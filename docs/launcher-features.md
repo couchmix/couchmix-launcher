@@ -270,27 +270,31 @@ Implementation order remains open.
 
 ## T Mac development and testing
 
-- Register local development projects.
+MVP:
+
+- Register a local development project.
 - Watch source files, rebuild/repack, and restart the cartridge.
 - Preserve or reset saves between test runs.
 - Run the full launcher, supervisor, and runner flow.
 - Launch directly into a chosen game.
 - Capture game logs.
-- FPS, frame-time, memory, and rendering diagnostics.
-- Controller-state inspection.
+- FPS, frame-time, and memory readouts.
+- Test malformed cartridges, controlled hangs, and Home recovery.
+- Deploy launcher and supervisor from Mac to Pi.
+- Copy a cartridge to the Pi and launch it remotely.
+
+Deferred past MVP:
+
 - Simulate multiple controllers.
 - Inject scripted input.
 - Record and replay input.
 - Fixed seeds and clocks for cooperating cartridges.
 - Frame stepping and screenshot comparisons.
 - Inspect game-provided debug state.
-- Test malformed cartridges and controlled hangs.
-- Verify Home recovery.
+- Rendering diagnostics.
 - Test offline, unavailable-network, and low-storage conditions.
-- Copy a cartridge to the Pi and launch it remotely.
 - Collect Pi diagnostics on the Mac.
 - Compare runs across cartridge and runner versions.
 - Open the project in its editor.
 - Validate package metadata and assets before publishing.
 - Generate a shareable cartridge and release manifest.
-- Deploy launcher and supervisor from Mac to Pi.
