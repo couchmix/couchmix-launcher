@@ -1,0 +1,63 @@
+# Milestone 001 spike
+
+Throwaway code for [MILESTONE_001](../docs/MILESTONE_001.md): the Pi display
+model, a stand-in launcher, a supervisor, a patched runner, and test carts.
+What survives is the measurements, the decisions, the carts, and the Pi config.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `runner/couchmix-runner.patch` | wasmcart-native patch: heartbeat fd, SIGUSR1/SIGUSR2 suspend and resume, input guard, and a fix for a crash when EGL fails to initialize. Applies to wasmcart-native `6f0581e`. |
+| `supervisor/couchmix_supervisor.py` | Launches games in systemd scopes, runs the heartbeat watchdog, pauses (SIGSTOP or cooperative), switches focus with `wlrctl`, rejects bad carts, logs everything to `events.jsonl`. |
+| `launcher/couchmix_launcher.py` | pygame launcher: cart list, Home menu, catches Home while the game has focus. |
+| `bench/couchmix_bench.py` | Runs the milestone checks, perf, and audio tests against a live supervisor, with an optional uinput virtual gamepad. |
+| `carts/` | Test carts in Zig (`probe`, `hang`, `crash`, `memhog`); packed carts in `carts/out/`. |
+| `pi/` | Pi setup, deploy, labwc config, systemd user units, the full run script, and the bare-KMS baseline. |
+| `sim/` | Docker images that stand in for the Pi: headless labwc, software GL, and optionally systemd. |
+
+## On a Pi 5
+
+1. Flash 64-bit Raspberry Pi OS Lite with Raspberry Pi Imager. Set the user,
+   Wi-Fi, and SSH key in Imager's settings.
+2. Boot it on the TV with a controller attached.
+3. From the Mac, in `spike/`:
+
+   ```sh
+   pi/deploy.sh pi@couchmix.local
+   ```
+
+   Reboot if setup says so. The Pi boots straight into labwc and the launcher.
+4. Pair a Bluetooth controller (`bluetoothctl`, then press the pad's pair button).
+5. Run everything (about 15 minutes; the console blanks for the KMS baseline):
+
+   ```sh
+   ssh pi@couchmix.local bash couchmix-spike/pi/run-milestone.sh
+   pi/collect.sh pi@couchmix.local
+   ```
+
+The reboot fallback only logs while `~/.config/couchmix/reboot-dry-run` exists.
+
+## In Docker (no Pi)
+
+```sh
+docker build -t couchmix-sim -f sim/Dockerfile .
+docker run --rm -u root --privileged -v /dev:/dev --memory=1536m --memory-swap=1536m \
+  -v "$PWD":/spike couchmix-sim sh /spike/sim/run-checks.sh
+
+docker build -t couchmix-sim-systemd -f sim/Dockerfile.systemd .
+docker run -d --name cm-sd --privileged --cgroupns=private -v /dev:/dev \
+  -v "$PWD":/spike couchmix-sim-systemd
+docker exec cm-sd /spike/sim/systemd-run-checks.sh
+```
+
+The sim checks behavior, not performance: it renders in software.
+
+## Rebuilding the carts
+
+Needs Zig 0.16:
+
+```sh
+cd carts && zig build --release
+npx wasmcart pack --wasm zig-out/bin/probe.wasm --name probe --version 0.1.0 --output out/probe.wasc
+```

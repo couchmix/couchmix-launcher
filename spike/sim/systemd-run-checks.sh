@@ -1,0 +1,55 @@
+#!/bin/sh
+# Inside the couchmix-sim-systemd container (as root): lay out the spike the
+# way pi/setup.sh does, start headless labwc and the user units as "couch",
+# then run the checks. Usage: docker exec cm-sd /spike/sim/systemd-run-checks.sh [bench args]
+set -eu
+U=couch
+H=/home/$U
+UID_=$(id -u $U)
+
+install -d -o $U -g $U $H/couchmix $H/couchmix/bin $H/couchmix/results $H/.config/systemd/user $H/.config/couchmix $H/.config/labwc
+ln -sfn /spike $H/couchmix-spike
+ln -sfn /usr/local/bin/wasmcart-run $H/couchmix/bin/wasmcart-run
+ln -sfn /spike/carts/out $H/couchmix/carts
+cp /spike/pi/systemd/* $H/.config/systemd/user/
+cp /spike/pi/labwc/rc.xml $H/.config/labwc/
+touch $H/.config/couchmix/reboot-dry-run
+rm -rf $H/couchmix/results/*
+chown -R $U:$U $H/.config $H/couchmix/results
+
+# Headless labwc as a user service stands in for the tty1 autologin session.
+cat > $H/.config/systemd/user/sim-labwc.service <<'EOF'
+[Service]
+Environment=WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 LIBGL_ALWAYS_SOFTWARE=1
+ExecStart=/usr/bin/labwc
+EOF
+chown $U:$U $H/.config/systemd/user/sim-labwc.service
+
+for _ in $(seq 1 50); do [ -S /run/user/$UID_/bus ] && break; sleep 0.2; done
+as_user() { runuser -u $U -- env XDG_RUNTIME_DIR=/run/user/$UID_ DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$UID_/bus "$@"; }
+
+as_user systemctl --user daemon-reload
+as_user systemctl --user start sim-labwc.service
+for _ in $(seq 1 50); do [ -S /run/user/$UID_/wayland-0 ] && break; sleep 0.1; done
+as_user systemctl --user set-environment WAYLAND_DISPLAY=wayland-0 DISPLAY=:0 \
+  SDL_AUDIODRIVER=dummy SDL_JOYSTICK_DISABLE_UDEV=1 LIBGL_ALWAYS_SOFTWARE=1
+as_user systemctl --user start couchmix.target
+sleep 2
+as_user systemctl --user --no-pager status couchmix-supervisor.service couchmix-launcher.service | grep -E 'Active|Main PID' || true
+echo "user manager controllers: $(cat /sys/fs/cgroup/user.slice/user-$UID_.slice/user@$UID_.service/cgroup.controllers 2>/dev/null)"
+
+# Stand-in for udev, which can't see device events in the container: give
+# new input nodes to the input group so the couch user's processes can read them.
+( while sleep 0.2; do chgrp input /dev/input/event* 2>/dev/null; chmod g+rw /dev/input/event* 2>/dev/null; done ) &
+fixer=$!
+
+[ $# -eq 0 ] && set -- checks --pad uinput
+status=0
+as_user env WAYLAND_DISPLAY=wayland-0 python3 /spike/bench/couchmix_bench.py "$@" \
+  --carts $H/couchmix/carts --results $H/couchmix/results || status=$?
+
+kill $fixer 2>/dev/null || true
+mkdir -p /spike/results/sim-systemd
+rm -rf /spike/results/sim-systemd/latest
+cp -r $H/couchmix/results /spike/results/sim-systemd/latest
+exit $status

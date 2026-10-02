@@ -1,0 +1,5 @@
+# Run by labwc once it is up. Hand the Wayland and Xwayland sockets to the
+# systemd user manager, then start the console.
+systemctl --user import-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
+dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE 2>/dev/null
+systemctl --user start couchmix.target

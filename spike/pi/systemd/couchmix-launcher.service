@@ -1,0 +1,15 @@
+[Unit]
+Description=Couchmix stand-in launcher (spike)
+PartOf=couchmix.target
+After=couchmix-supervisor.service
+
+[Service]
+ExecStart=/usr/bin/python3 %h/couchmix-spike/launcher/couchmix_launcher.py \
+  --results %h/couchmix/results
+Environment=SDL_VIDEODRIVER=wayland
+Restart=always
+RestartSec=0.5
+CPUWeight=200
+
+[Install]
+WantedBy=couchmix.target

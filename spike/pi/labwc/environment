@@ -1,0 +1,5 @@
+# Environment for labwc and everything it starts.
+XDG_CURRENT_DESKTOP=labwc:wlroots
+XDG_SESSION_TYPE=wayland
+# No pointer on the couch.
+XCURSOR_SIZE=1

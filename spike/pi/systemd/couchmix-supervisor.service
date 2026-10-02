@@ -1,0 +1,28 @@
+[Unit]
+Description=Couchmix supervisor (spike)
+PartOf=couchmix.target
+# Five failures in a minute means restarting isn't working: reboot.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+OnFailure=couchmix-reboot.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+WatchdogSec=5
+ExecStart=/usr/bin/python3 %h/couchmix-spike/supervisor/couchmix_supervisor.py \
+  --carts %h/couchmix/carts --results %h/couchmix/results \
+  --runner %h/couchmix/bin/wasmcart-run --runner-arg=--fullscreen
+Restart=on-failure
+RestartSec=1
+# Without this, OnFailure= (the reboot) fires on every crash, not only when
+# the start limit is hit. Needs systemd 254+.
+RestartMode=direct
+# Games run in their own scopes at CPUWeight=50; keep the console responsive.
+CPUWeight=200
+# Games are in separate scopes, so stopping this unit doesn't take them down.
+# The next supervisor reaps them on startup.
+KillMode=mixed
+
+[Install]
+WantedBy=couchmix.target

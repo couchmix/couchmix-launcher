@@ -1,0 +1,869 @@
+#!/usr/bin/env python3
+"""Milestone 001 checks, run against a live supervisor and launcher.
+
+  couchmix_bench.py checks [--pad uinput|none] [--only name,name]
+  couchmix_bench.py perf --cart blocks4-wat.wasc --cart hello_gl.wasc
+  couchmix_bench.py perf-file runs/xyz.frames          (analyze any frames file)
+  couchmix_bench.py audio [--pause-mode sigstop|coop]
+
+Writes <results>/bench-<time>/summary.{json,md}. Timestamps everywhere are
+CLOCK_MONOTONIC, shared by the supervisor, launcher, runner, and this script.
+"""
+
+import argparse
+import array
+import json
+import os
+import shutil
+import socket
+import statistics
+import subprocess
+import sys
+import threading
+import time
+import wave
+import zipfile
+
+# ─── supervisor client ────────────────────────────────────────────────────
+
+
+class Sup:
+    def __init__(self, path, timeout=20):
+        self.path = path
+        self.connect(timeout)
+
+    def connect(self, timeout):
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self.sock.connect(self.path)
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.2)
+        self.events = []
+        self.replies = []
+        self.cv = threading.Condition()
+        threading.Thread(target=self._read, args=(self.sock,), daemon=True).start()
+
+    def _read(self, sock):
+        buf = b""
+        while True:
+            try:
+                data = sock.recv(65536)
+            except OSError:
+                data = b""
+            if not data:
+                with self.cv:
+                    self.events.append({"event": "disconnected", "t_recv": time.monotonic()})
+                    self.cv.notify_all()
+                return
+            buf += data
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                msg = json.loads(line)
+                msg["t_recv"] = time.monotonic()
+                with self.cv:
+                    (self.replies if "reply_to" in msg else self.events).append(msg)
+                    self.cv.notify_all()
+
+    def call(self, cmd, timeout=5, **kw):
+        msg = {"cmd": cmd, "t": time.monotonic(), **kw}
+        with self.cv:
+            n = len(self.replies)
+        self.sock.sendall((json.dumps(msg) + "\n").encode())
+        deadline = time.monotonic() + timeout
+        with self.cv:
+            while True:
+                for r in self.replies[n:]:
+                    if r["reply_to"] == cmd:
+                        return r
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError(f"no reply to {cmd}")
+                self.cv.wait(left)
+
+    def mark(self):
+        with self.cv:
+            return len(self.events)
+
+    def wait(self, pred, since, timeout):
+        deadline = time.monotonic() + timeout
+        with self.cv:
+            while True:
+                for e in self.events[since:]:
+                    if pred(e):
+                        return e
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None
+                self.cv.wait(left)
+
+    def wait_state(self, state, since, timeout=15):
+        return self.wait(lambda e: e.get("event") == "state" and e.get("state") == state, since, timeout)
+
+    def wait_terminated(self, since, timeout=30):
+        return self.wait(lambda e: e.get("event") in ("terminated", "disconnected"), since, timeout)
+
+
+# ─── virtual gamepad ──────────────────────────────────────────────────────
+
+
+class Pad:
+    """A uinput clone of a wired Xbox 360 pad (xpad layout), which SDL maps."""
+
+    def __init__(self):
+        from evdev import AbsInfo, UInput, ecodes as e
+        self.e = e
+        stick = AbsInfo(0, -32768, 32767, 16, 128, 0)
+        trig = AbsInfo(0, 0, 255, 0, 0, 0)
+        hat = AbsInfo(0, -1, 1, 0, 0, 0)
+        caps = {
+            e.EV_KEY: [e.BTN_A, e.BTN_B, e.BTN_X, e.BTN_Y, e.BTN_TL, e.BTN_TR, e.BTN_SELECT,
+                       e.BTN_START, e.BTN_MODE, e.BTN_THUMBL, e.BTN_THUMBR],
+            e.EV_ABS: [(e.ABS_X, stick), (e.ABS_Y, stick), (e.ABS_Z, trig), (e.ABS_RX, stick),
+                       (e.ABS_RY, stick), (e.ABS_RZ, trig), (e.ABS_HAT0X, hat), (e.ABS_HAT0Y, hat)],
+        }
+        self.ui = UInput(caps, name="Microsoft X-Box 360 pad", vendor=0x045E, product=0x028E,
+                         version=0x110, bustype=e.BUS_USB)
+        self.keys = {"a": e.BTN_A, "b": e.BTN_B, "x": e.BTN_X, "y": e.BTN_Y, "home": e.BTN_MODE,
+                     "start": e.BTN_START, "select": e.BTN_SELECT}
+        time.sleep(1.5)  # let SDL in both processes notice the new device
+
+    def set(self, name, value):
+        e = self.e
+        if name in ("up", "down"):
+            self.ui.write(e.EV_ABS, e.ABS_HAT0Y, (-1 if name == "up" else 1) if value else 0)
+        else:
+            self.ui.write(e.EV_KEY, self.keys[name], 1 if value else 0)
+        self.ui.syn()
+
+    def down(self, name):
+        t = time.monotonic()
+        self.set(name, True)
+        return t
+
+    def up(self, name):
+        self.set(name, False)
+
+    def tap(self, name, hold=0.08):
+        t = self.down(name)
+        time.sleep(hold)
+        self.up(name)
+        return t
+
+
+# ─── log access ───────────────────────────────────────────────────────────
+
+
+def read_jsonl(path, since=0.0):
+    out = []
+    try:
+        with open(path) as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if r.get("t", 0) >= since:
+                    out.append(r)
+    except OSError:
+        pass
+    return out
+
+
+def read_frames(path):
+    """Frames as (frame, seconds). Reads the supervisor's "frame us" files and
+    the runner's raw heartbeat ("F frame us"; other kinds are skipped)."""
+    out = []
+    try:
+        with open(path) as f:
+            for line in f:
+                p = line.split()
+                if len(p) == 3 and p[0] == "F":
+                    p = p[1:]
+                if len(p) == 2 and p[0].isdigit():
+                    out.append((int(p[0]), int(p[1]) / 1e6))
+    except OSError:
+        pass
+    return out
+
+
+def pct(xs, p):
+    if not xs:
+        return None
+    xs = sorted(xs)
+    k = min(len(xs) - 1, max(0, int(round(p / 100 * (len(xs) - 1)))))
+    return xs[k]
+
+
+def ms(x):
+    return None if x is None else round(x * 1000, 1)
+
+
+class Ctx:
+    def __init__(self, args):
+        self.args = args
+        self.res = args.results
+        self.out_dir = os.path.join(self.res, "bench-" + time.strftime("%Y%m%d-%H%M%S"))
+        os.makedirs(self.out_dir, exist_ok=True)
+        self.sup = Sup(args.socket)
+        self.pad = None
+        if args.pad == "uinput":
+            self.pad = Pad()
+        self.results = []
+
+    def sup_events(self, since=0.0):
+        return read_jsonl(os.path.join(self.res, "events.jsonl"), since)
+
+    def launcher_events(self, since=0.0):
+        return read_jsonl(os.path.join(self.res, "launcher.jsonl"), since)
+
+    def last_launch(self):
+        ls = [e for e in self.sup_events() if e["kind"] == "launch"]
+        return ls[-1] if ls else None
+
+    def wait_launcher(self, kind, since, timeout=3.0, **match):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            for e in self.launcher_events(since):
+                if e["kind"] == kind and all(e.get(k) == v for k, v in match.items()):
+                    return e
+            time.sleep(0.02)
+        return None
+
+    def active(self, app_id):
+        if not shutil.which("wlrctl"):
+            return None
+        r = subprocess.run(["wlrctl", "toplevel", "find", f"app_id:{app_id}", "state:active"],
+                           capture_output=True)
+        return r.returncode == 0
+
+    def screenshot(self, name):
+        if shutil.which("grim") and self.args.screenshots:
+            subprocess.run(["grim", os.path.join(self.out_dir, name + ".png")], capture_output=True)
+
+    def systemd(self):
+        if not shutil.which("systemctl"):
+            return False
+        r = subprocess.run(["systemctl", "--user", "is-active", "couchmix-supervisor.service"],
+                           capture_output=True, text=True)
+        return r.stdout.strip() == "active"
+
+    # ── common actions ──
+    def launch(self, cart, args=(), want="running", timeout=20):
+        m = self.sup.mark()
+        r = self.sup.call("launch", cart=cart, args=list(args))
+        if not r.get("ok"):
+            return r, None
+        ev = self.sup.wait_state(want, m, timeout)
+        return r, ev
+
+    def press_home(self):
+        if self.pad:
+            return self.pad.tap("home")
+        t = time.monotonic()
+        self.sup.call("home", t=t)
+        return t
+
+    def ensure_idle(self):
+        st = self.sup.call("status")
+        if st.get("state") != "idle":
+            m = self.sup.mark()
+            self.sup.call("force_quit")
+            self.sup.wait_state("idle", m, 10)
+
+
+# ─── scenarios ────────────────────────────────────────────────────────────
+
+
+def sc_home_resume(ctx, mode):
+    """Home and Resume latency over N cycles, and no frames while paused."""
+    a = ctx.args
+    ctx.ensure_idle()
+    ctx.sup.call("set_pause_mode", mode=mode)
+    r, ev = ctx.launch("probe.wasc")
+    if not ev:
+        return {"passed": False, "error": f"probe did not start: {r}"}
+    time.sleep(1.0)
+    home_focus, home_painted, home_sup, resume_frame, frames_while_paused = [], [], [], [], 0
+    active_ok = True
+    frames_path = ctx.last_launch()["frames"]
+    for i in range(a.cycles):
+        m = ctx.sup.mark()
+        t_home = ctx.press_home()
+        if not ctx.sup.wait_state("paused", m, 3):
+            return {"passed": False, "error": f"cycle {i}: never paused"}
+        f = ctx.wait_launcher("focus_gained", t_home)
+        p = ctx.wait_launcher("painted", t_home, state="paused")
+        done = [e for e in ctx.sup_events(t_home) if e["kind"] == "home_done"]
+        if f:
+            home_focus.append(f["t"] - t_home)
+        if p:
+            home_painted.append(p["t"] - t_home)
+        if done:
+            home_sup.append(done[-1]["t"] - t_home)
+        if ctx.active("couchmix-launcher") is False:
+            active_ok = False
+        if i == 0:
+            ctx.screenshot(f"{mode}-paused")
+        time.sleep(0.5)
+        t_pause_end = time.monotonic()
+        m = ctx.sup.mark()
+        if ctx.pad:
+            t_res = ctx.pad.tap("a")  # "Resume" is the first menu item
+        else:
+            t_res = time.monotonic()
+            ctx.sup.call("resume", t=t_res)
+        ctx.sup.wait_state("running", m, 3)
+        frames = []
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            frames = [fr for fr in read_frames(frames_path) if fr[1] > t_res]
+            if frames:
+                break
+            time.sleep(0.02)
+        if frames:
+            resume_frame.append(frames[0][1] - t_res)
+        frames_while_paused += len([fr for fr in read_frames(frames_path)
+                                    if t_home + 0.1 < fr[1] < t_pause_end])
+        if ctx.active("couchmix-game") is False:
+            active_ok = False
+        if i == 0:
+            ctx.screenshot(f"{mode}-resumed")
+        time.sleep(0.5)
+    m = ctx.sup.mark()
+    ctx.sup.call("quit")
+    ctx.sup.wait_state("idle", m, 10)
+    limit = a.latency_limit
+    metrics = {
+        "cycles": a.cycles,
+        "home_to_supervisor_ms_p50": ms(pct(home_sup, 50)),
+        "home_to_launcher_focus_ms_p50": ms(pct(home_focus, 50)),
+        "home_to_launcher_focus_ms_p95": ms(pct(home_focus, 95)),
+        "home_to_menu_painted_ms_p95": ms(pct(home_painted, 95)),
+        "resume_to_game_frame_ms_p50": ms(pct(resume_frame, 50)),
+        "resume_to_game_frame_ms_p95": ms(pct(resume_frame, 95)),
+        "frames_rendered_while_paused": frames_while_paused,
+        "focus_followed": active_ok,
+    }
+    # Focus events need a keyboard in the seat, which a couch setup may not
+    # have; the paused menu being painted is the dependable signal.
+    worst_home = pct(home_painted, 95)
+    passed = (worst_home is not None and worst_home < limit
+              and pct(resume_frame, 95) is not None and pct(resume_frame, 95) < limit
+              and frames_while_paused == 0 and active_ok is not False)
+    return {"passed": passed, "metrics": metrics}
+
+
+def sc_stale_input(ctx, mode):
+    """Buttons pressed in the Home menu must not reach the game after Resume."""
+    if not ctx.pad:
+        return {"skipped": "needs --pad uinput"}
+    ctx.ensure_idle()
+    ctx.sup.call("set_pause_mode", mode=mode)
+    r, ev = ctx.launch("probe.wasc")
+    if not ev:
+        return {"passed": False, "error": f"probe did not start: {r}"}
+    pad = ctx.pad
+    time.sleep(1.0)
+    frames_path = ctx.last_launch()["frames"]
+    log_path = ctx.last_launch()["log"]
+    m = ctx.sup.mark()
+    pad.tap("home")
+    ctx.sup.wait_state("paused", m, 3)
+    time.sleep(0.2)
+    last_frame = read_frames(frames_path)[-1][0]
+    # Menu input while the game is paused.
+    for b in ("x", "y", "down", "up"):
+        pad.tap(b)
+        time.sleep(0.15)
+    # Choose Resume with A and keep holding it across the resume.
+    m = ctx.sup.mark()
+    pad.down("a")
+    ctx.sup.wait_state("running", m, 3)
+    time.sleep(0.4)
+    pad.up("a")
+    time.sleep(0.6)
+    pad.tap("b")  # the first deliberate in-game press
+    time.sleep(0.5)
+    m = ctx.sup.mark()
+    ctx.sup.call("quit")
+    ctx.sup.wait_state("idle", m, 10)
+    edges = []
+    for line in open(log_path, errors="replace"):
+        if "probe: edge" not in line:
+            continue
+        kv = dict(p.split("=", 1) for p in line.split() if "=" in p)
+        edges.append({"pad": int(kv["pad"]), "frame": int(kv["frame"]),
+                      "buttons": int(kv["buttons"], 16), "was": int(kv["was"], 16)})
+    after = [e for e in edges if e["frame"] > last_frame]
+    stale = []
+    for e in after:
+        if e["buttons"] & 0x2:  # B: the deliberate press
+            break
+        stale.append(e)
+    return {"passed": not stale, "metrics": {"stale_edges": len(stale), "stale": stale[:8],
+                                             "edges_after_resume": len(after)}}
+
+
+def sc_background_input(ctx):
+    """The launcher sees the Home button while the game has focus."""
+    if not ctx.pad:
+        return {"skipped": "needs --pad uinput"}
+    ctx.ensure_idle()
+    r, ev = ctx.launch("probe.wasc")
+    if not ev:
+        return {"passed": False, "error": f"probe did not start: {r}"}
+    time.sleep(1.0)
+    got = 0
+    trace = []
+    for _ in range(5):
+        m = ctx.sup.mark()
+        t = ctx.pad.tap("home")
+        p = ctx.sup.wait_state("paused", m, 2)
+        if p:
+            got += 1
+        hit = ctx.wait_launcher("pad_button", t, timeout=1)
+        # SDL's GameController layer holds Guide "down" for 250 ms after
+        # release and drops a new press inside that window.
+        time.sleep(0.4)
+        m = ctx.sup.mark()
+        t2 = ctx.pad.tap("home")  # Home again resumes
+        r = ctx.sup.wait_state("running", m, 2)
+        trace.append([round(p["t_recv"] - t, 3) if p else None, round(r["t_recv"] - t2, 3) if r else None])
+        time.sleep(0.4)
+    m = ctx.sup.mark()
+    ctx.sup.call("quit")
+    ctx.sup.wait_state("idle", m, 10)
+    return {"passed": got == 5, "metrics": {"home_presses_seen": got, "of": 5, "trace_s": trace,
+                                            "launcher_saw_it_unfocused": bool(hit and hit.get("focused") is False)}}
+
+
+def sc_paused_not_hung(ctx, mode):
+    """A paused game outlives the heartbeat deadline without being killed."""
+    ctx.ensure_idle()
+    ctx.sup.call("set_pause_mode", mode=mode)
+    r, ev = ctx.launch("probe.wasc")
+    if not ev:
+        return {"passed": False, "error": f"probe did not start: {r}"}
+    time.sleep(0.5)
+    m = ctx.sup.mark()
+    ctx.press_home()
+    ctx.sup.wait_state("paused", m, 3)
+    time.sleep(ctx.args.heartbeat_deadline + 1.5)
+    st = ctx.sup.call("status")
+    m = ctx.sup.mark()
+    ctx.sup.call("resume")
+    resumed = ctx.sup.wait_state("running", m, 3)
+    m = ctx.sup.mark()
+    ctx.sup.call("quit")
+    term = ctx.sup.wait_terminated(m, 10)
+    ok = st.get("state") == "paused" and resumed is not None and term and term.get("reason") == "quit"
+    return {"passed": bool(ok), "metrics": {"state_after_wait": st.get("state"),
+                                            "quit_reason": term and term.get("reason")}}
+
+
+def sc_quit(ctx):
+    """Quit to library: SIGTERM, the runner exits cleanly, the scope is gone."""
+    ctx.ensure_idle()
+    ctx.launch("probe.wasc")
+    time.sleep(0.5)
+    unit = ctx.last_launch().get("unit")
+    m = ctx.sup.mark()
+    t = time.monotonic()
+    ctx.sup.call("quit")
+    term = ctx.sup.wait_terminated(m, 10)
+    idle = ctx.sup.wait_state("idle", m, 5)
+    scope_gone = None
+    if unit:
+        r = subprocess.run(["systemctl", "--user", "is-active", unit + ".scope"],
+                           capture_output=True, text=True)
+        scope_gone = r.stdout.strip() != "active"
+    log = open(ctx.last_launch()["log"], errors="replace").read()
+    ok = term and term.get("reason") == "quit" and idle and scope_gone is not False
+    return {"passed": bool(ok), "metrics": {"reason": term and term.get("reason"),
+                                            "quit_ms": ms(idle and idle["t_recv"] - t),
+                                            "clean_shutdown_logged": "shutting down" in log,
+                                            "scope_gone": scope_gone,
+                                            "launcher_active": ctx.active("couchmix-launcher")}}
+
+
+def sc_force_quit_paused(ctx):
+    """Force quit from the Home menu while the game is paused."""
+    ctx.ensure_idle()
+    ctx.launch("probe.wasc")
+    time.sleep(0.5)
+    m = ctx.sup.mark()
+    ctx.press_home()
+    ctx.sup.wait_state("paused", m, 3)
+    m = ctx.sup.mark()
+    t = time.monotonic()
+    ctx.sup.call("force_quit")
+    term = ctx.sup.wait_terminated(m, 10)
+    idle = ctx.sup.wait_state("idle", m, 5)
+    ok = term and term.get("reason") == "force_quit" and idle
+    return {"passed": bool(ok), "metrics": {"reason": term and term.get("reason"),
+                                            "force_quit_ms": ms(idle and idle["t_recv"] - t),
+                                            "launcher_active": ctx.active("couchmix-launcher")}}
+
+
+def sc_hang(ctx):
+    """A cart that spins inside wc_render() is detected and killed."""
+    ctx.ensure_idle()
+    m = ctx.sup.mark()
+    r, ev = ctx.launch("hang.wasc")
+    if not ev:
+        return {"passed": False, "error": f"hang cart did not start: {r}"}
+    term = ctx.sup.wait_terminated(m, 30)
+    ctx.sup.wait_state("idle", m, 5)
+    launch = ctx.last_launch()
+    frames = read_frames(launch["frames"])
+    kills = [e for e in ctx.sup_events(launch["t"]) if e["kind"] == "kill"]
+    shown = ctx.wait_launcher("painted", kills[0]["t"] if kills else 0, timeout=3, state="idle")
+    last = frames[-1][1] if frames else None
+    ok = term and term.get("reason") == "hang"
+    return {"passed": bool(ok), "metrics": {
+        "reason": term and term.get("reason"), "detail": term and term.get("detail"),
+        "detect_s": round(kills[0]["t"] - last, 2) if kills and last else None,
+        "last_frame_to_library_painted_s": round(shown["t"] - last, 2) if shown and last else None,
+        "launcher_active": ctx.active("couchmix-launcher")}}
+
+
+def sc_crash_repeated(ctx):
+    """Three traps in a row block the cart until failures are reset."""
+    ctx.ensure_idle()
+    ctx.sup.call("reset_failures", cart="crash.wasc")
+    reasons = []
+    for _ in range(3):
+        m = ctx.sup.mark()
+        ctx.sup.call("launch", cart="crash.wasc")
+        term = ctx.sup.wait_terminated(m, 20)
+        reasons.append(term and term.get("reason"))
+        ctx.sup.wait_state("idle", m, 5)
+    fourth = ctx.sup.call("launch", cart="crash.wasc")
+    ctx.sup.call("reset_failures", cart="crash.wasc")
+    ok = reasons == ["trap"] * 3 and not fourth.get("ok") and fourth.get("reason") == "repeated_failures"
+    return {"passed": ok, "metrics": {"reasons": reasons, "fourth_launch": fourth.get("reason")}}
+
+
+def sc_malformed(ctx):
+    """A cart that isn't valid wasm is rejected before anything runs."""
+    ctx.ensure_idle()
+    path = os.path.join(ctx.args.carts, "zz-malformed.wasc")
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("manifest.json", json.dumps({"name": "malformed"}))
+        z.writestr("cart.wasm", b"this is not wasm")
+    try:
+        r = ctx.sup.call("launch", cart="zz-malformed.wasc")
+    finally:
+        os.remove(path)
+    ok = not r.get("ok") and r.get("reason") == "malformed"
+    return {"passed": ok, "metrics": {"reason": r.get("reason"), "detail": r.get("detail")}}
+
+
+def sc_oom(ctx):
+    """memhog grows until the cgroup's MemoryMax kills it; the launcher stays responsive."""
+    ctx.ensure_idle()
+    m = ctx.sup.mark()
+    r, ev = ctx.launch("memhog.wasc")
+    if not ev:
+        return {"passed": False, "error": f"memhog did not start: {r}"}
+    rtts = []
+    term = None
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        t = time.monotonic()
+        ctx.sup.call("status")
+        rtts.append(time.monotonic() - t)
+        term = ctx.sup.wait_terminated(m, 0.1)
+        if term:
+            break
+    ctx.sup.wait_state("idle", m, 5)
+    log = open(ctx.last_launch()["log"], errors="replace").read()
+    peak = [int(x.split()[0]) for x in log.split("memhog: ")[1:] if x.split()[0].isdigit()]
+    ok = term and term.get("reason") == "oom"
+    return {"passed": bool(ok), "metrics": {"reason": term and term.get("reason"),
+                                            "detail": term and term.get("detail"),
+                                            "peak_logged_mib": max(peak) if peak else None,
+                                            "status_rtt_ms_max": ms(max(rtts) if rtts else None),
+                                            "launcher_active": ctx.active("couchmix-launcher")}}
+
+
+def sc_gl(ctx):
+    """A GL cart launches (through Xwayland) and survives Home and Resume."""
+    ctx.ensure_idle()
+    r, ev = ctx.launch("hello_gl.wasc")
+    if not ev:
+        return {"passed": False, "error": f"GL cart did not start: {r}"}
+    launch = ctx.last_launch()
+    time.sleep(1)
+    m = ctx.sup.mark()
+    ctx.press_home()
+    paused = ctx.sup.wait_state("paused", m, 3)
+    time.sleep(0.3)
+    m = ctx.sup.mark()
+    ctx.sup.call("resume")
+    running = ctx.sup.wait_state("running", m, 3)
+    time.sleep(1)
+    m = ctx.sup.mark()
+    ctx.sup.call("quit")
+    term = ctx.sup.wait_terminated(m, 10)
+    ok = paused and running and term and term.get("reason") == "quit"
+    return {"passed": bool(ok), "metrics": {"video_driver": launch.get("video_driver"),
+                                            "frames": len(read_frames(launch["frames"]))}}
+
+
+def sc_restart_launcher(ctx):
+    if not ctx.systemd():
+        return {"skipped": "needs the systemd user services"}
+    t = time.monotonic()
+    subprocess.run(["systemctl", "--user", "kill", "-s", "KILL", "couchmix-launcher.service"])
+    back = ctx.wait_launcher("launcher_start", t, timeout=15)
+    return {"passed": back is not None,
+            "metrics": {"launcher_back_s": round(back["t"] - t, 2) if back else None}}
+
+
+def sc_restart_supervisor(ctx):
+    if not ctx.systemd():
+        return {"skipped": "needs the systemd user services"}
+    ctx.ensure_idle()
+    ctx.launch("probe.wasc")
+    time.sleep(0.5)
+    game = ctx.last_launch()
+    t = time.monotonic()
+    subprocess.run(["systemctl", "--user", "kill", "-s", "KILL", "couchmix-supervisor.service"])
+    time.sleep(0.5)
+    ctx.sup = Sup(ctx.args.socket, timeout=20)
+    back = time.monotonic()
+    st = ctx.sup.call("status")
+    time.sleep(1.5)
+    r = subprocess.run(["systemctl", "--user", "is-active", (game.get("unit") or "x") + ".scope"],
+                       capture_output=True, text=True)
+    reaped = [e for e in ctx.sup_events(t) if e["kind"] == "reap_stale"]
+    ok = st.get("state") == "idle" and r.stdout.strip() != "active" and reaped
+    return {"passed": bool(ok), "metrics": {"supervisor_back_s": round(back - t, 2),
+                                            "state": st.get("state"), "stale_game_reaped": bool(reaped),
+                                            "launcher_active": ctx.active("couchmix-launcher")}}
+
+
+def sc_reboot_fallback(ctx):
+    """Five supervisor failures in a minute trigger the reboot unit (dry run)."""
+    if not ctx.systemd():
+        return {"skipped": "needs the systemd user services"}
+    dry = os.path.expanduser("~/.config/couchmix/reboot-dry-run")
+    if not os.path.exists(dry):
+        return {"skipped": f"refusing to really reboot; create {dry}"}
+    ctx.ensure_idle()
+    log = os.path.join(ctx.res, "reboot.log")
+    before = open(log).read() if os.path.exists(log) else ""
+    for _ in range(6):
+        subprocess.run(["systemctl", "--user", "kill", "-s", "KILL", "couchmix-supervisor.service"])
+        time.sleep(1.5)
+    time.sleep(2)
+    after = open(log).read() if os.path.exists(log) else ""
+    fired = after[len(before):].strip()
+    subprocess.run(["systemctl", "--user", "reset-failed", "couchmix-supervisor.service"])
+    subprocess.run(["systemctl", "--user", "start", "couchmix-supervisor.service"])
+    ctx.sup = Sup(ctx.args.socket, timeout=20)
+    # Exactly one reboot, for the start limit; none for the single crashes.
+    would = fired.count("would reboot")
+    return {"passed": would == 1, "metrics": {"reboots": would, "reboot_log": fired}}
+
+
+CHECKS = [
+    ("home_resume_sigstop", lambda c: sc_home_resume(c, "sigstop")),
+    ("home_resume_coop", lambda c: sc_home_resume(c, "coop")),
+    ("stale_input_sigstop", lambda c: sc_stale_input(c, "sigstop")),
+    ("stale_input_coop", lambda c: sc_stale_input(c, "coop")),
+    ("background_input", sc_background_input),
+    ("paused_not_hung_sigstop", lambda c: sc_paused_not_hung(c, "sigstop")),
+    ("paused_not_hung_coop", lambda c: sc_paused_not_hung(c, "coop")),
+    ("quit", sc_quit),
+    ("force_quit_paused", sc_force_quit_paused),
+    ("hang", sc_hang),
+    ("crash_repeated", sc_crash_repeated),
+    ("malformed", sc_malformed),
+    ("oom", sc_oom),
+    ("gl", sc_gl),
+    ("restart_launcher", sc_restart_launcher),
+    ("restart_supervisor", sc_restart_supervisor),
+    ("reboot_fallback", sc_reboot_fallback),
+]
+
+
+# ─── perf ─────────────────────────────────────────────────────────────────
+
+
+def frame_stats(frames, skip_s=2.0):
+    if len(frames) < 3:
+        return None
+    t0 = frames[0][1] + skip_s
+    fr = [f for f in frames if f[1] >= t0]
+    if len(fr) < 3:
+        return None
+    dts = [b[1] - a[1] for a, b in zip(fr, fr[1:])]
+    span = fr[-1][1] - fr[0][1]
+    return {"frames": len(fr), "seconds": round(span, 2), "fps": round((len(fr) - 1) / span, 1),
+            "frame_ms_p50": ms(pct(dts, 50)), "frame_ms_p95": ms(pct(dts, 95)),
+            "frame_ms_p99": ms(pct(dts, 99)), "frame_ms_max": ms(max(dts)),
+            "over_20ms": sum(1 for d in dts if d > 0.020)}
+
+
+def run_perf(ctx):
+    out = {}
+    for cart in ctx.args.cart:
+        for label, extra in (("vsync", []), ("uncapped", ["--uncapped"])):
+            ctx.ensure_idle()
+            r, ev = ctx.launch(cart, args=extra + ctx.args.runner_arg)
+            if not ev:
+                out[f"{cart}/{label}"] = {"error": str(r)}
+                continue
+            time.sleep(ctx.args.seconds)
+            launch = ctx.last_launch()
+            m = ctx.sup.mark()
+            ctx.sup.call("quit")
+            ctx.sup.wait_state("idle", m, 10)
+            out[f"{cart}/{label}"] = frame_stats(read_frames(launch["frames"]))
+    return out
+
+
+# ─── audio ────────────────────────────────────────────────────────────────
+
+
+def analyze_wav(path, pauses):
+    with wave.open(path) as w:
+        ch, rate, width = w.getnchannels(), w.getframerate(), w.getsampwidth()
+        raw = w.readframes(w.getnframes())
+    if width != 2:
+        return {"error": f"expected 16-bit wav, got {width * 8}-bit"}
+    a = array.array("h", raw)
+    left = a[0::ch]
+    # A 440 Hz sine at amplitude 0.2 changes by at most ~380 counts per sample
+    # at 48 kHz. Anything far beyond that is a discontinuity: a pop or click.
+    jump = 2000
+    silence_amp = 200
+    pops, gaps = [], []
+    run_start = None
+    for i in range(1, len(left)):
+        if abs(left[i] - left[i - 1]) > jump:
+            pops.append(i / rate)
+        quiet = abs(left[i]) < silence_amp
+        if quiet and run_start is None:
+            run_start = i
+        elif not quiet and run_start is not None:
+            if (i - run_start) / rate > 0.03:  # a 440 Hz sine crosses zero every 1.1 ms
+                gaps.append((round(run_start / rate, 3), round((i - run_start) / rate, 3)))
+            run_start = None
+    # A click jumps out and back in; count discontinuities within 5 ms as one.
+    clicks = [p for i, p in enumerate(pops) if i == 0 or p - pops[i - 1] > 0.005]
+    return {"seconds": round(len(left) / rate, 2), "pops": len(clicks),
+            "pop_times_s": [round(p, 3) for p in clicks[:20]], "silent_gaps": gaps[:20],
+            "expected_gaps": pauses}
+
+
+def run_audio(ctx):
+    if not shutil.which("pw-record"):
+        return {"skipped": "pw-record not found"}
+    ctx.ensure_idle()
+    ctx.sup.call("set_pause_mode", mode=ctx.args.pause_mode)
+    wav = os.path.join(ctx.out_dir, f"audio-{ctx.args.pause_mode}.wav")
+    rec = subprocess.Popen(["pw-record", "-P", "{ stream.capture.sink=true }", "--rate", "48000",
+                            "--channels", "2", "--format", "s16", wav])
+    time.sleep(1.0)
+    ctx.launch("probe.wasc")
+    time.sleep(2.0)
+    pauses = 5
+    for _ in range(pauses):
+        m = ctx.sup.mark()
+        ctx.press_home()
+        ctx.sup.wait_state("paused", m, 3)
+        time.sleep(1.0)
+        m = ctx.sup.mark()
+        ctx.sup.call("resume")
+        ctx.sup.wait_state("running", m, 3)
+        time.sleep(1.5)
+    m = ctx.sup.mark()
+    ctx.sup.call("quit")
+    ctx.sup.wait_state("idle", m, 10)
+    time.sleep(0.5)
+    rec.terminate()
+    rec.wait()
+    result = analyze_wav(wav, pauses)
+    result["wav"] = wav
+    result["pause_mode"] = ctx.args.pause_mode
+    return result
+
+
+# ─── main ─────────────────────────────────────────────────────────────────
+
+
+def write_summary(ctx, kind, data):
+    with open(os.path.join(ctx.out_dir, "summary.json"), "w") as f:
+        json.dump({"kind": kind, "data": data}, f, indent=2)
+    lines = [f"# Bench {kind} ({time.strftime('%Y-%m-%d %H:%M')})", ""]
+    if kind == "checks":
+        lines += ["| Check | Result | Metrics |", "|---|---|---|"]
+        for name, r in data.items():
+            res = "skipped" if "skipped" in r else ("PASS" if r.get("passed") else "FAIL")
+            detail = r.get("skipped") or r.get("error") or json.dumps(r.get("metrics", {}))
+            lines.append(f"| {name} | {res} | {detail} |")
+    else:
+        lines += ["```json", json.dumps(data, indent=2), "```"]
+    with open(os.path.join(ctx.out_dir, "summary.md"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    print("\n".join(lines))
+    print(f"\nwritten to {ctx.out_dir}")
+
+
+def main():
+    rt = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("command", choices=["checks", "perf", "perf-file", "audio"])
+    p.add_argument("files", nargs="*")
+    p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
+    p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))
+    p.add_argument("--carts", default=os.path.expanduser("~/couchmix/carts"))
+    p.add_argument("--pad", choices=["uinput", "none"], default="none")
+    p.add_argument("--only", default="", help="comma-separated check names")
+    p.add_argument("--cycles", type=int, default=10)
+    p.add_argument("--latency-limit", type=float, default=0.200)
+    p.add_argument("--heartbeat-deadline", type=float, default=2.0)
+    p.add_argument("--screenshots", action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument("--cart", action="append", default=[], help="perf: cart to measure")
+    p.add_argument("--runner-arg", action="append", default=[], help="perf: extra runner arg")
+    p.add_argument("--seconds", type=float, default=20)
+    p.add_argument("--pause-mode", choices=["sigstop", "coop"], default="sigstop")
+    args = p.parse_args()
+
+    if args.command == "perf-file":
+        for f in args.files:
+            print(f, json.dumps(frame_stats(read_frames(f)), indent=2))
+        return
+
+    ctx = Ctx(args)
+    if args.command == "checks":
+        only = set(filter(None, args.only.split(",")))
+        data = {}
+        for name, fn in CHECKS:
+            if only and name not in only:
+                continue
+            print(f"== {name}", flush=True)
+            try:
+                data[name] = fn(ctx)
+            except Exception as e:  # noqa: BLE001 -- report and keep going
+                data[name] = {"passed": False, "error": f"{type(e).__name__}: {e}"}
+            print("   ", json.dumps(data[name]), flush=True)
+        write_summary(ctx, "checks", data)
+        failed = [n for n, r in data.items() if "skipped" not in r and not r.get("passed")]
+        sys.exit(1 if failed else 0)
+    elif args.command == "perf":
+        write_summary(ctx, "perf", run_perf(ctx))
+    elif args.command == "audio":
+        write_summary(ctx, "audio", run_audio(ctx))
+
+
+if __name__ == "__main__":
+    main()

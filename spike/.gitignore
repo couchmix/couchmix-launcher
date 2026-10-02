@@ -1,0 +1,6 @@
+carts/.zig-cache/
+carts/zig-out/
+carts/thirdparty/
+results/
+__pycache__/
+*.sav

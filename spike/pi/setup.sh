@@ -1,0 +1,121 @@
+#!/bin/bash
+# Set up a Raspberry Pi 5 for the milestone 001 spike. Run on the Pi as the
+# console user (it uses sudo), from ~/couchmix-spike after deploy.sh copied it.
+# Safe to re-run. Prints whether a reboot is needed at the end.
+set -euo pipefail
+
+SPIKE="$HOME/couchmix-spike"
+CM="$HOME/couchmix"
+LIBNODE_VERSION=v26.3.0-jsg9
+WASMCART_NATIVE_REV=6f0581ecb92841573cc0ca8569f2754d51548532
+need_reboot=0
+
+say() { printf '\n== %s\n' "$*"; }
+
+say "packages"
+sudo apt-get update -qq
+sudo apt-get install -y -qq --no-install-recommends \
+  git curl ca-certificates cmake g++ make pkg-config rsync \
+  libsdl2-dev libegl-dev libgles-dev libasound2-dev libpulse-dev libsamplerate0-dev \
+  libx11-dev libxext-dev libxcursor-dev libxi-dev libxfixes-dev libxrandr-dev libxss-dev \
+  libwayland-dev libxkbcommon-dev libdecor-0-dev libdrm-dev libgbm-dev \
+  labwc xwayland wlrctl grim wtype wayland-utils \
+  python3 python3-pygame python3-evdev fonts-dejavu-core \
+  pipewire pipewire-pulse wireplumber pipewire-bin \
+  bluez evtest mesa-utils-bin
+
+say "memory cgroup"
+if grep -qw memory /sys/fs/cgroup/cgroup.controllers; then
+  echo "memory controller enabled"
+else
+  CMDLINE=/boot/firmware/cmdline.txt
+  if ! grep -q cgroup_enable=memory "$CMDLINE"; then
+    sudo sed -i '1 s/$/ cgroup_enable=memory/' "$CMDLINE"
+    echo "added cgroup_enable=memory to $CMDLINE"
+  fi
+  need_reboot=1
+fi
+
+say "runner (wasmcart-native + couchmix patch)"
+mkdir -p "$CM/bin" "$CM/carts" "$CM/results" "$CM/src"
+stamp="$WASMCART_NATIVE_REV-$(sha256sum "$SPIKE/runner/couchmix-runner.patch" | cut -c1-16)"
+if [ "$(cat "$CM/bin/wasmcart-run.stamp" 2>/dev/null)" != "$stamp" ]; then
+  rm -rf "$CM/src/wasmcart-native"
+  git clone -q https://github.com/wasmcart/wasmcart-native.git "$CM/src/wasmcart-native"
+  cd "$CM/src/wasmcart-native"
+  git checkout -q "$WASMCART_NATIVE_REV"
+  git apply "$SPIKE/runner/couchmix-runner.patch"
+  mkdir -p deps/libnode
+  curl -sSL "https://github.com/wasmcart/build-libnode/releases/download/$LIBNODE_VERSION/libnode-linux-aarch64.tar.gz" \
+    | tar xz -C deps/libnode
+  mkdir -p build && cd build
+  cmake .. -DCMAKE_BUILD_TYPE=Release > /dev/null
+  make -j"$(nproc)" 2>&1 | tail -3
+  cp wasmcart-run "$CM/bin/wasmcart-run"
+  echo "$stamp" > "$CM/bin/wasmcart-run.stamp"
+  cd "$HOME"
+else
+  echo "up to date"
+fi
+
+say "carts"
+cp "$SPIKE"/carts/out/*.wasc "$CM/carts/"
+# Third-party carts for the perf runs, fetched rather than committed.
+if [ ! -e "$CM/carts/kenney_platformer.wasc" ]; then
+  curl -sSL -o "$CM/carts/kenney_platformer.wasc" \
+    https://github.com/wasmcart/wasmcart-godot-examples/releases/download/v0.1.0/kenney_platformer.wasc
+fi
+if [ ! -e "$CM/carts/blocks4-wat.wasc" ]; then
+  curl -sSL -o "$CM/carts/blocks4-wat.wasc" \
+    https://github.com/wasmcart/blocks4-wat/raw/main/blocks4-wat.wasc
+fi
+ls -l "$CM/carts"
+
+say "labwc session"
+mkdir -p "$HOME/.config/labwc"
+cp "$SPIKE"/pi/labwc/{rc.xml,autostart,environment} "$HOME/.config/labwc/"
+# Console autologin on tty1, which then execs labwc.
+sudo raspi-config nonint do_boot_behaviour B2
+if ! grep -q couchmix-labwc "$HOME/.bash_profile" 2>/dev/null; then
+  cat >> "$HOME/.bash_profile" <<'EOF'
+
+# couchmix-labwc: start the console session on the autologin tty.
+if [ -z "${WAYLAND_DISPLAY:-}" ] && [ "$(tty)" = /dev/tty1 ]; then
+  exec labwc > "$HOME/couchmix/results/labwc.log" 2>&1
+fi
+EOF
+fi
+
+say "systemd user units"
+mkdir -p "$HOME/.config/systemd/user" "$HOME/.config/couchmix"
+cp "$SPIKE"/pi/systemd/* "$HOME/.config/systemd/user/"
+# The reboot fallback only logs until this file is removed.
+touch "$HOME/.config/couchmix/reboot-dry-run"
+systemctl --user daemon-reload
+uid=$(id -u)
+ctl=/sys/fs/cgroup/user.slice/user-$uid.slice/user@$uid.service/cgroup.controllers
+if [ -e "$ctl" ]; then
+  echo "user manager controllers: $(cat "$ctl")"
+  grep -qw memory "$ctl" || echo "WARNING: memory controller not delegated to the user manager"
+fi
+
+say "uinput for the bench's virtual gamepad"
+echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' \
+  | sudo tee /etc/udev/rules.d/60-couchmix-uinput.rules > /dev/null
+sudo udevadm control --reload
+sudo udevadm trigger /dev/uinput 2>/dev/null || true
+if ! id -nG | grep -qw input; then
+  sudo usermod -aG input "$USER"
+  need_reboot=1
+fi
+
+say "hardware watchdog (reboots if the whole system locks up, e.g. a GPU hang)"
+sudo mkdir -p /etc/systemd/system.conf.d
+printf '[Manager]\nRuntimeWatchdogSec=15s\n' | sudo tee /etc/systemd/system.conf.d/couchmix-watchdog.conf > /dev/null
+
+say "done"
+if [ "$need_reboot" = 1 ]; then
+  echo "REBOOT NEEDED: sudo reboot"
+else
+  echo "no reboot needed; if labwc isn't running yet: sudo systemctl restart getty@tty1"
+fi

@@ -1,0 +1,20 @@
+[Unit]
+Description=Reboot because the Couchmix supervisor keeps failing (spike)
+
+[Service]
+Type=oneshot
+# While ~/.config/couchmix/reboot-dry-run exists, only log the reboot. The
+# autologin seat session is allowed to reboot without a password.
+# The supervisor's RestartMode=direct means this only runs once restarting
+# has stopped working (the start limit was hit). A supervisor that is broken
+# at boot would reboot forever, so within 5 minutes of boot stay up instead.
+ExecStart=/bin/sh -c 'mkdir -p %h/couchmix/results; \
+  up=$(cut -d. -f1 /proc/uptime); \
+  if [ "$up" -lt 300 ] && [ ! -e %h/.config/couchmix/reboot-dry-run ]; then \
+    echo "$(date -Is) not rebooting: booted $up s ago, staying up to avoid a reboot loop" >> %h/couchmix/results/reboot.log; \
+  elif [ -e %h/.config/couchmix/reboot-dry-run ]; then \
+    echo "$(date -Is) would reboot: supervisor failed repeatedly" >> %h/couchmix/results/reboot.log; \
+  else \
+    echo "$(date -Is) rebooting: supervisor failed repeatedly" >> %h/couchmix/results/reboot.log; \
+    systemctl reboot; \
+  fi'

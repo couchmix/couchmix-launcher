@@ -132,8 +132,9 @@ not bound CPU or memory, so the supervisor must.
 - Run each game in its own systemd scope with `MemoryMax` and `TasksMax`.
 - Give the launcher and supervisor a higher `CPUWeight` than the game.
 - Kill a game that misses its frame heartbeat deadline.
-- Reject carts over the size cap, declared wasm memory maximums over the memory
-  budget, and save regions over the save-size cap.
+- Reject carts over the size cap, initial wasm memory over the memory budget,
+  and save regions over the save-size cap. Most carts declare no memory
+  maximum, so `MemoryMax` is what limits growth (see MILESTONE_001).
 - Reject malformed or unsupported cartridges with a useful explanation.
 - Record why the supervisor terminated a game and show it to the player.
 - Recover to the launcher after forced termination.
