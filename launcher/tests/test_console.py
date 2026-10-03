@@ -1,0 +1,624 @@
+#!/usr/bin/env python3
+"""Unit tests for couchmix_launcher/console.py: the launcher's logic, with
+fake sockets and timers. Standard library only, so they run anywhere:
+
+  python3 -m unittest tests.test_console      (from launcher/)
+"""
+
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+from couchmix_launcher import library_ui as lib  # noqa: E402
+from couchmix_launcher import osk  # noqa: E402
+from couchmix_launcher.console import COLS, Console, safe  # noqa: E402
+
+NOW = 1_800_000_000.0
+
+
+class Sock:
+    def __init__(self, up=True):
+        self.up = up
+        self.sent = []
+
+    def send(self, **msg):
+        if not self.up:
+            return False
+        self.sent.append(msg)
+        return True
+
+    def cmds(self):
+        return [m["cmd"] for m in self.sent]
+
+    def last(self, cmd):
+        return next((m for m in reversed(self.sent) if m["cmd"] == cmd), None)
+
+
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def game(gid, name, state="installed", **kw):
+    return {"id": gid, "name": name, "state": state, "url": f"https://x.example/{gid}.wasc", **kw}
+
+
+GAMES = [
+    game("a1", "Alpha", last_played=NOW - 100),
+    game("b2", "Beta", state="not_installed", added=NOW - 50),
+    game("c3", "Gamma", state="downloading", added=NOW - 10),
+    game("d4", "Delta", state="failed", error={"kind": "not_found", "detail": "HTTP 404"}),
+]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.sup, self.inp, self.bt = Sock(), Sock(), Sock()
+        self.logged = []
+        self.timers = []
+        self.clock = Clock()
+        self.c = Console(self.sup, self.inp, self.bt, self.log, self.timer, clock=self.clock)
+
+    def log(self, kind, **fields):
+        self.logged.append({"kind": kind, **fields})
+
+    def timer(self, seconds, fn):
+        self.timers.append((self.clock() + seconds, fn))
+
+    def advance(self, seconds):
+        self.clock.t += seconds
+        due = [t for t in self.timers if t[0] <= self.clock()]
+        self.timers = [t for t in self.timers if t[0] > self.clock()]
+        for _, fn in due:
+            fn()
+
+    def kinds(self, kind):
+        return [r for r in self.logged if r["kind"] == kind]
+
+    def connect(self, games=GAMES, carts=(), state="idle"):
+        c = self.c
+        c.on_sup_up()
+        c.on_sup({"reply_to": "list", "ok": True, "carts": list(carts)})
+        c.on_sup({"reply_to": "status", "ok": True, "state": state})
+        c.on_sup({"reply_to": "library", "ok": True, "games": [dict(g) for g in games]})
+        c.on_input({"event": "pads", "pads": [{"key": "p0", "slot": 0, "name": "Pad"}]})
+        return c
+
+    def press(self, *actions):
+        for a in actions:
+            self.c.press(a, "pad0")
+
+
+class Look(Base):
+    def test_clear_until_the_supervisor_says_whats_in_front(self):
+        self.assertEqual(self.c.look(), "clear")
+        self.c.on_sup({"reply_to": "status", "ok": True, "state": "idle"})
+        self.assertEqual(self.c.look(), "content")
+
+    def test_clear_under_a_running_game(self):
+        self.c.on_sup({"reply_to": "status", "ok": True, "state": "running", "game": "a1"})
+        self.assertEqual(self.c.look(), "clear")
+
+    def test_no_supervisor_shows_the_library_after_a_while(self):
+        self.advance(1.0)
+        self.assertEqual(self.c.look(), "clear")
+        self.advance(1.0)
+        self.assertEqual(self.c.look(), "content")
+        self.assertTrue(self.kinds("state_unknown"))
+
+    def test_paused_is_the_menu(self):
+        self.connect()
+        self.c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        self.assertEqual(self.c.look(), "menu")
+        self.assertEqual(self.c.menu_view()["name"], "Alpha")
+
+
+class Library(Base):
+    def test_recently_played_first_then_add_and_controllers(self):
+        c = self.connect(carts=["probe.wasc"])
+        keys = [k for k, _ in c.lib_items()]
+        self.assertEqual(keys[0], ("game", "a1"))
+        self.assertEqual(keys[-3:], [("cart", "probe.wasc"), ("add",), ("controllers",)])
+        tiles = c.tiles()
+        self.assertEqual([t["key"] for t in tiles][-2:], ["add", "controllers"])
+        self.assertEqual(tiles[0]["status"], "")  # installed says nothing
+        self.assertEqual(next(t for t in tiles if t["key"] == "game:d4")["status"], "Download failed")
+        self.assertEqual(next(t for t in tiles if t["key"] == "controllers")["status"], "1 connected")
+        cover = tiles[0]["cover"]
+        self.assertRegex(cover["bg"], r"^#[0-9a-f]{6}$")
+        self.assertEqual(cover["initials"], "A")
+
+    def test_grid_moves(self):
+        games = [game(f"g{i}", f"Game {i}") for i in range(8)]
+        c = self.connect(games=games)  # 8 games, Add, Controllers: two rows of five
+        self.press("left")
+        self.assertEqual(c.lib_index(), 0)
+        self.press("right", "right")
+        self.assertEqual(c.lib_index(), 2)
+        self.press("down")
+        self.assertEqual(c.lib_index(), 2 + COLS)
+        self.press("down")  # no row below
+        self.assertEqual(c.lib_index(), 2 + COLS)
+        self.press("up")
+        self.assertEqual(c.lib_index(), 2)
+        self.press("right", "right", "right")  # into the next row
+        self.assertEqual(c.lib_index(), 5)
+        moved = self.kinds("focus_moved")[-1]
+        self.assertEqual((moved["screen"], moved["from"], moved["to"]), ("library", 4, 5))
+
+    def test_down_onto_a_short_last_row(self):
+        games = [game(f"g{i}", f"Game {i}") for i in range(6)]
+        c = self.connect(games=games)  # 6 games + 2: the last row has three
+        self.press("right", "right", "right", "right", "down")
+        self.assertEqual(c.lib_index(), 7, "the last tile, under the end of the row")
+
+    def test_focus_follows_the_game_when_the_order_changes(self):
+        c = self.connect()
+        self.press("right")  # Gamma, the most recently added
+        self.assertEqual(c.lib_items()[c.lib_index()][0], ("game", "c3"))
+        played = [dict(g) for g in GAMES]
+        played[2]["last_played"] = NOW
+        c.on_sup({"reply_to": "library", "ok": True, "games": played})
+        self.assertEqual(c.lib_index(), 0)
+        self.assertEqual(c.lib_items()[0][0], ("game", "c3"))
+
+    def test_empty_library(self):
+        c = self.connect(games=[])
+        self.assertTrue(c.header_view()["empty"])
+        self.assertEqual([k for k, _ in c.lib_items()], [("add",), ("controllers",)])
+        self.press("confirm")
+        self.assertEqual(c.screen, "add")
+
+    def test_a_supervisor_without_a_library(self):
+        c = self.c
+        c.on_sup_up()
+        c.on_sup({"reply_to": "list", "ok": True, "carts": ["hang.wasc", "probe.wasc"]})
+        c.on_sup({"reply_to": "status", "ok": True, "state": "idle"})
+        c.on_sup({"reply_to": "library", "ok": False, "error": "unknown command 'library'"})
+        self.assertIs(c.has_library, False)
+        self.assertEqual([k for k, _ in c.lib_items()],
+                         [("cart", "hang.wasc"), ("cart", "probe.wasc"), ("controllers",)])
+        self.press("right", "confirm")
+        self.assertEqual(c.launch_cmd, {"cmd": "launch", "cart": "probe.wasc"})
+        self.assertEqual(len(self.kinds("library_unsupported")), 1)
+
+    def test_storage_and_connection_in_the_header(self):
+        c = self.connect()
+        c.on_sup({"reply_to": "storage", "ok": True, "free": 41_200_000_000})
+        self.assertEqual(c.header_view()["status"], "41.2 GB free")
+        self.sup.up = False
+        c.on_sup_down()
+        self.assertEqual(c.header_view(), {"status": "Waiting for the console...", "connected": False,
+                                           "empty": False})
+
+
+class GamePage(Base):
+    def open(self, gid):
+        c = self.connect()
+        c.lib_key = ("game", gid)
+        self.press("confirm")
+        self.assertEqual((c.screen, c.page), ("game", gid))
+        self.assertEqual(self.sup.last("game"), {"cmd": "game", "id": gid})
+        return c
+
+    def test_the_page_says_what_the_record_says(self):
+        c = self.open("a1")
+        c.on_sup({"reply_to": "game", "ok": True, "game": game(
+            "a1", "Alpha", version="1.2", size=5_000_000, players=2, net_domains=["s.example"],
+            save={"state": "saved", "last_saved": None}, has_save=True)})
+        v = c.page_view()
+        self.assertEqual((v["name"], v["status"], v["tone"]), ("Alpha", "Ready to play.", "ok"))
+        facts = {f["label"]: f["value"] for f in v["facts"]}
+        self.assertEqual(facts["Version"], "1.2")
+        self.assertEqual(facts["Players"], "Up to 2 players")
+        self.assertEqual(facts["Network"], "s.example")
+        self.assertEqual(facts["Save data"], "Save data")
+        self.assertEqual(facts["Creator"], lib.NOT_PROVIDED)
+        self.assertEqual(v["actions"], ["Play", "Uninstall", "Remove from library", "Clear save data", "Back"])
+        self.assertEqual(v["progress"], -2.0)
+
+    def test_unknown_until_downloaded(self):
+        c = self.open("d4")
+        v = c.page_view()
+        self.assertEqual((v["status"], v["detail"]), (lib.ERRORS["not_found"], "HTTP 404"))
+        self.assertIn("Details", [f["label"] for f in v["facts"]])
+        self.assertEqual(v["actions"][0], "Retry")
+
+    def test_progress(self):
+        c = self.open("c3")
+        c.on_sup({"event": "download", "id": "c3", "state": "connecting"})
+        self.assertEqual(c.page_view()["progress"], -1.0)
+        c.on_sup({"event": "download", "id": "c3", "state": "downloading", "got": 25, "total": 100})
+        self.assertEqual(c.page_view()["progress"], 0.25)
+        self.assertEqual(next(t for t in c.tiles() if t["key"] == "game:c3")["progress"], 0.25)
+
+    def test_buttons_wrap_and_back_returns_focus(self):
+        c = self.open("a1")
+        n = len(c.page_actions())
+        self.press("up")
+        self.assertEqual(c.page_index(), n - 1)
+        self.press("down")
+        self.assertEqual(c.page_index(), 0)
+        self.press("back")
+        self.assertEqual(c.screen, "library")
+        self.assertEqual(c.lib_items()[c.lib_index()][0], ("game", "a1"))
+
+    def test_confirm_before_uninstall_and_b_keeps_it(self):
+        c = self.open("a1")
+        self.press("down", "confirm")  # Uninstall
+        self.assertEqual(c.dialog_view()["kind"], "confirm")
+        self.assertEqual(c.dialog_view()["title"], "Uninstall Alpha?")
+        self.assertEqual(c.hints()[0], ("A", "Yes"))
+        self.press("back")
+        self.assertEqual(c.dialog_view(), {})
+        self.assertNotIn("uninstall", self.sup.cmds())
+        self.press("confirm", "confirm")
+        self.assertEqual(self.sup.last("uninstall"), {"cmd": "uninstall", "id": "a1"})
+        c.on_sup({"reply_to": "uninstall", "ok": True, "save_kept": True})
+        self.assertEqual(c.toasts_said[-1], "Uninstalled Alpha. Its save data is kept.")
+
+    def test_remove_goes_back_to_the_library(self):
+        c = self.open("b2")
+        self.press("down", "confirm", "confirm")  # Remove from library, yes
+        c.on_sup({"reply_to": "remove", "ok": True})
+        self.assertEqual(c.screen, "library")
+        self.assertNotIn("b2", [g["id"] for g in c.games])
+
+    def test_refused_command_says_why(self):
+        c = self.open("b2")
+        self.press("confirm")  # Download
+        c.on_sup({"reply_to": "download", "ok": False, "error": "busy", "busy": "c3"})
+        self.assertEqual(c.toasts_said[-1], "Gamma is downloading. Wait for it to finish, or cancel it first.")
+
+    def test_play_anyway_after_repeated_failures(self):
+        c = self.open("a1")
+        c.on_sup({"event": "rejected", "game": "a1", "reason": "repeated_failures"})
+        self.assertIn("Choose Play anyway", c.toasts_said[-1])
+        self.assertEqual(c.page_view()["actions"][0], "Play anyway")
+        self.press("confirm")
+        self.assertEqual(self.sup.cmds()[-1], "reset_failures")
+        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "a1"})
+
+    def test_a_game_that_left_the_library_closes_its_page(self):
+        c = self.open("a1")
+        c.on_sup({"reply_to": "game", "ok": False, "error": "no_such_game"})
+        self.assertEqual(c.screen, "library")
+        self.assertEqual(c.toasts_said[-1], "That game isn't in the library anymore.")
+
+
+class Launching(Base):
+    def test_clear_first_then_launch(self):
+        c = self.connect()
+        self.press("confirm", "confirm")  # Alpha's page, Play
+        self.assertEqual(c.look(), "clear")
+        self.assertNotIn("launch", self.sup.cmds())
+        self.press("down")  # nothing on screen: ignored
+        self.assertEqual(c.page_index(), 0)
+        c.send_launch("frame")
+        self.assertEqual(self.sup.last("launch"), {"cmd": "launch", "game": "a1"})
+        self.assertEqual(self.kinds("launch_sent")[-1]["via"], "frame")
+        self.assertEqual(c.look(), "clear")
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        c.on_sup({"event": "state", "state": "running", "game": "a1"})
+        self.press("confirm")  # the game owns the pad
+        self.assertEqual(self.sup.cmds().count("launch"), 1)
+        c.on_sup({"event": "state", "state": "idle"})
+        self.assertEqual((c.look(), c.screen), ("content", "game"))
+
+    def test_a_refused_launch_shows_the_page_again(self):
+        c = self.connect()
+        self.press("confirm", "confirm")
+        c.send_launch("timer")
+        c.on_sup({"event": "rejected", "game": "a1", "reason": "not_installed"})
+        c.on_sup({"reply_to": "launch", "ok": False, "reason": "not_installed"})
+        self.assertEqual(c.look(), "content")
+        self.assertEqual(c.toasts_said[-1], "Alpha isn't installed.")
+
+    def test_no_supervisor_no_launch(self):
+        c = self.connect()
+        self.sup.up = False
+        self.press("confirm", "confirm")
+        self.assertIsNone(c.launch_cmd)
+        self.assertEqual(c.toasts_said[-1], "The console isn't answering. Try again in a moment.")
+
+
+class HomeMenu(Base):
+    def paused(self):
+        c = self.connect(state="running")
+        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        return c
+
+    def test_quit(self):
+        c = self.paused()
+        self.press("down", "confirm")
+        self.assertEqual(self.sup.last("quit")["cmd"], "quit")
+
+    def test_resume_clears_at_once(self):
+        c = self.paused()
+        self.press("back")
+        self.assertEqual(self.sup.cmds()[-1], "resume")
+        self.assertEqual(c.look(), "clear")
+        self.assertEqual(self.kinds("resume_press")[-1]["source"], "pad0")
+
+    def test_a_refused_resume_brings_the_menu_back(self):
+        c = self.paused()
+        self.press("confirm")
+        c.on_sup({"reply_to": "resume", "ok": False, "error": "no paused game"})
+        self.assertEqual(c.look(), "menu")
+        self.assertEqual(c.toasts_said, [])
+
+    def test_home_from_couchmix_input_isnt_sent_again(self):
+        c = self.paused()
+        n = len(self.sup.sent)
+        c.on_input({"event": "press", "action": "home", "slot": 0, "sent": "resume"})
+        self.assertEqual(len(self.sup.sent), n)
+        self.assertEqual(c.look(), "clear")
+
+    def test_the_menu_starts_on_resume_every_time(self):
+        c = self.paused()
+        self.press("down", "down")
+        c.on_sup({"event": "state", "state": "running", "game": "a1"})
+        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        self.assertEqual(c.menu_view()["focus"], 0)
+
+    def test_a_pad_lost_mid_game(self):
+        c = self.connect(state="running")
+        c.on_sup({"event": "pad_lost", "slot": 1, "why": "silent"})
+        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        self.assertEqual(c.menu_view()["notice"], "Player 2's controller disconnected. Reconnect it, then Resume.")
+        self.assertEqual(c.toasts_said[-1], c.menu_view()["notice"])
+        c.on_sup({"event": "state", "state": "running", "game": "a1"})
+        self.assertEqual(c.menu_view()["notice"], "")
+
+
+class AddGame(Base):
+    def open(self):
+        c = self.connect()
+        c.lib_key = ("add",)
+        self.press("confirm")
+        self.assertEqual((c.screen, c.kb.text), ("add", "https://"))
+        return c
+
+    def test_type_with_the_pad_and_add(self):
+        c = self.open()
+        url = "https://x.example/new.wasc"
+        for a in osk.plan(url):
+            self.press(a)
+        self.assertEqual(self.sup.last("add")["url"], url)
+        self.assertEqual(c.kb_view()["note"], "Adding...")
+        c.on_sup({"reply_to": "add", "ok": True, "id": "n5", "duplicate": False})
+        self.assertEqual((c.screen, c.page), ("game", "n5"))
+
+    def test_refused_address_stays_on_the_keyboard(self):
+        c = self.open()
+        c.type_text("ftp://example.com/x.wasc", paste=True)
+        self.press("start")
+        c.on_sup({"reply_to": "add", "ok": False, "error": "bad_url", "reason": "bad_scheme"})
+        self.assertEqual(c.screen, "add")
+        self.assertEqual(c.kb_view()["note"], lib.ADD_ERRORS["bad_scheme"])
+        self.assertEqual(c.kb_view()["tone"], "bad")
+
+    def test_nothing_typed(self):
+        c = self.open()
+        self.press("start")
+        self.assertEqual(c.add_error, "Type the game's address first.")
+        self.assertNotIn("add", self.sup.cmds())
+
+    def test_no_answer(self):
+        c = self.open()
+        c.type_text("x.example/g.wasc")
+        self.press("start")
+        self.advance(11)
+        self.assertEqual(c.add_error, "The console didn't answer. Try again.")
+        self.assertIsNone(c.add_pending)
+
+    def test_b_keeps_the_draft(self):
+        c = self.open()
+        c.type_text("x.example/long/way.wasc")
+        self.press("back")
+        self.assertEqual(c.screen, "library")
+        self.assertEqual(c.lib_items()[c.lib_index()][0], ("add",))
+        self.press("confirm")
+        self.assertEqual(c.kb.text, "https://x.example/long/way.wasc")
+        self.assertEqual(c.kb_view()["note"], "This is what you typed last time. Clear starts over.")
+
+    def test_typing_focuses_the_field(self):
+        c = self.open()
+        c.type_text("x.example/a.wasc")
+        self.assertEqual(c.kb_view()["row"], -1)
+        self.press("confirm")  # A on the field adds
+        self.assertEqual(self.sup.last("add")["url"], "https://x.example/a.wasc")
+
+    def test_added_while_another_downloads(self):
+        c = self.open()
+        c.type_text("x.example/g.wasc")
+        self.press("start")
+        c.on_sup({"reply_to": "add", "ok": True, "id": "n5", "started": False, "not_started": "busy",
+                  "busy": "c3"})
+        self.assertEqual(c.toasts_said[-1], "Added. Gamma is downloading; download this one when it's done.")
+
+    def test_a_duplicate_opens_the_existing_game(self):
+        c = self.open()
+        c.type_text("x.example/a1.wasc")
+        self.press("start")
+        c.on_sup({"reply_to": "add", "ok": True, "id": "a1", "duplicate": True})
+        self.assertEqual(c.page, "a1")
+        self.assertEqual(c.toasts_said[-1], "That game is already in your library.")
+
+    def test_shift_and_caret(self):
+        c = self.open()
+        self.press("y")
+        self.assertEqual(c.kb_view()["note"], "Shift is on: letters are capitals.")
+        self.press("lb")
+        self.assertEqual(c.kb_view()["cursor"], len("https://") - 1)
+
+
+class Controllers(Base):
+    PADS = [{"address": "AA:00", "name": "DualSense", "connected": True, "battery": 80},
+            {"address": "BB:00", "name": "Pro Controller", "connected": False, "battery": None}]
+
+    def open(self):
+        c = self.connect()
+        c.on_bt_up()
+        c.on_bt({"reply_to": "list", "ok": True, "pads": self.PADS})
+        c.lib_key = ("controllers",)
+        self.press("confirm")
+        self.assertEqual(c.screen, "controllers")
+        return c
+
+    def test_the_list(self):
+        c = self.open()
+        v = c.controllers_view()
+        self.assertEqual([i["label"] for i in v["items"]],
+                         ["Pair a controller", "Forget DualSense (connected)",
+                          "Forget Pro Controller (not connected)", "Back"])
+        self.assertEqual(v["items"][1]["battery"], "80%")
+        self.assertEqual(c.players_view(), [{"slot": 1, "name": "Pad", "battery": "", "silent": False}])
+
+    def test_forget(self):
+        self.open()
+        self.press("down", "confirm")
+        self.assertEqual(self.bt.last("forget"), {"cmd": "forget", "address": "AA:00"})
+
+    def test_pairing_with_live_status_and_back(self):
+        c = self.open()
+        self.press("confirm")
+        self.assertEqual((c.screen, self.bt.last("pair_start")["cmd"]), ("pairing", "pair_start"))
+        c.on_bt({"event": "found", "verdict": "candidate", "address": "CC:00", "name": "Wireless Controller"})
+        self.assertEqual(c.pairing_view()["lines"], ["Found Wireless Controller."])
+        c.on_bt({"event": "paired", "address": "CC:00", "name": "Wireless Controller"})
+        c.on_bt({"event": "session_done", "result": "paired", "address": "CC:00"})
+        self.assertFalse(c.pairing_view()["active"])
+        self.press("back")
+        self.assertEqual((c.screen, c.controllers_view()["focus"]), ("controllers", 0))
+        self.assertNotIn("pair_cancel", self.bt.cmds(), "nothing to cancel once it's done")
+
+    def test_back_while_pairing_cancels(self):
+        self.open()
+        self.press("confirm", "back")
+        self.assertEqual(self.bt.cmds()[-2:], ["pair_cancel", "list"])
+
+    def test_a_prompt_is_yes_or_no(self):
+        c = self.connect()
+        c.on_bt({"event": "prompt", "id": 3, "request": "authorize_service", "address": "1C:00",
+                 "name": "Wireless Controller"})
+        self.assertEqual(c.dialog_view()["title"], "Let Wireless Controller connect?")
+        self.press("right")  # only A and B count
+        self.assertEqual(c.lib_index(), 0)
+        self.press("confirm")
+        self.assertEqual(self.bt.last("answer"), {"cmd": "answer", "id": 3, "accept": True})
+        self.assertEqual(c.dialog_view(), {})
+
+    def test_power_button_opens_pairing(self):
+        c = self.connect()
+        c.power_pressed()
+        self.assertEqual(c.screen, "pairing")
+        self.assertEqual(self.kinds("pair_open")[-1]["why"], "power_button")
+
+    def test_power_button_during_a_game_opens_home(self):
+        c = self.connect(state="running")
+        c.power_pressed()
+        self.assertEqual(self.sup.cmds()[-1], "home")
+        self.assertIn("Quit the game first", c.toasts_said[-1])
+
+    def test_first_boot_with_no_controller_opens_pairing(self):
+        c = self.connect()
+        c.on_input({"event": "pads", "pads": []})
+        c.on_bt_up()
+        self.advance(21)
+        self.assertEqual((c.screen, self.kinds("pair_open")[-1]["why"]), ("pairing", "no_controller"))
+
+    def test_no_auto_pairing_with_a_pad(self):
+        c = self.connect()
+        self.advance(21)
+        self.assertEqual(c.screen, "library")
+
+
+class Toasts(Base):
+    def test_pads_coming_and_going(self):
+        c = self.connect()  # the first pads list isn't news
+        self.assertEqual(c.toasts_said, [])
+        c.on_input({"event": "pads", "pads": [{"key": "p0", "slot": 0, "name": "Pad"},
+                                               {"key": "p1", "slot": 1, "name": "DualSense"}]})
+        c.on_input({"event": "pads", "pads": [{"key": "p1", "slot": 1, "name": "DualSense"}]})
+        self.assertEqual(c.toasts_said, ["DualSense (player 2) connected.", "Pad (player 1) disconnected."])
+
+    def test_downloads_done_or_failed(self):
+        c = self.connect()
+        c.on_sup({"event": "download", "id": "c3", "state": "installed"})
+        c.on_sup({"event": "download", "id": "b2", "state": "failed", "error": {"kind": "offline"}})
+        c.on_sup({"event": "download", "id": "b2", "state": "failed", "error": {"kind": "offline"}})
+        self.assertEqual(c.toasts_said, ["Gamma is ready to play.", "Beta didn't download."])
+
+    def test_not_on_its_own_page(self):
+        c = self.connect()
+        c.lib_key = ("game", "c3")
+        self.press("confirm")
+        c.on_sup({"event": "download", "id": "c3", "state": "installed"})
+        self.assertEqual(c.toasts_said, [])
+
+    def test_couldnt_save(self):
+        c = self.connect()
+        c.on_sup({"event": "save_failed", "game": "a1", "reason": "write_failed"})
+        self.assertEqual(c.toasts_said[-1], "Couldn't save Alpha. Any earlier save is kept.")
+
+    def test_a_crash(self):
+        c = self.connect()
+        c.on_sup({"event": "terminated", "cart": "probe.wasc", "reason": "trap"})
+        self.assertEqual(c.toasts_said[-1], "Probe crashed.")
+        c.on_sup({"event": "terminated", "game": "a1", "reason": "quit"})
+        self.assertEqual(len(c.toasts_said), 1)
+
+    def test_one_at_a_time_in_order(self):
+        c = self.connect()
+        for text in ("one", "two", "two", "three"):
+            c.say(text)
+        self.assertEqual(c.next_toast(), "one")
+        self.assertEqual(c.next_toast(), "two")
+        self.assertEqual(c.next_toast(), "three")
+        self.assertIsNone(c.next_toast())
+
+    def test_the_queue_keeps_the_newest(self):
+        c = self.connect()
+        for i in range(10):
+            c.say(f"t{i}")
+        self.assertEqual(c.toast_queue, ["t6", "t7", "t8", "t9"])
+
+
+class Robustness(Base):
+    def test_text_thats_safe_to_draw(self):
+        self.assertEqual(safe("Evil\x00Game\ud800\tx"), "EvilGame x")
+        c = self.connect(games=[game("e1", "Evil\x00Game\ud800\x1b[2J")])
+        self.assertEqual(c.tiles()[0]["name"], "EvilGame[2J")
+
+    def test_a_stale_download_doesnt_outlive_the_supervisor(self):
+        c = self.connect()
+        c.on_sup({"event": "download", "id": "c3", "state": "downloading", "got": 1, "total": 2})
+        c.on_sup_down()
+        self.assertEqual(c.downloads, {})
+
+    def test_replies_are_matched_to_games_in_order(self):
+        c = self.connect()
+        c.open_game("a1")
+        c.game_action("download")
+        c.open_game("d4")
+        c.game_action("download")
+        c.on_sup({"reply_to": "download", "ok": False, "error": "already_installed"})
+        self.assertEqual(self.kinds("command_refused")[-1]["id"], "a1")
+        self.assertEqual(c.toasts_said[-1], "It's already installed.")
+
+    def test_presses_are_logged_with_window_focus(self):
+        c = self.connect()
+        c.window_focused = False
+        c.on_input({"event": "press", "action": "right", "slot": 0, "repeat": False})
+        self.assertEqual(self.kinds("pad_button")[-1], {"kind": "pad_button", "action": "right", "slot": 0,
+                                                        "repeat": False, "focused": False})
+
+
+if __name__ == "__main__":
+    unittest.main()

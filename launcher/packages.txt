@@ -1,0 +1,16 @@
+# The launcher's runtime, all from Debian trixie (Qt 6.8.2, PySide6 6.8.2.1).
+# Only LGPL Qt modules: Core, Gui, Network, Qml, Quick, Wayland.
+# python3-evdev is for the power button, which opens pairing.
+python3-pyside6.qtcore
+python3-pyside6.qtgui
+python3-pyside6.qtnetwork
+python3-pyside6.qtqml
+python3-pyside6.qtquick
+qml6-module-qtqml
+qml6-module-qtqml-models
+qml6-module-qtqml-workerscript
+qml6-module-qtquick
+qml6-module-qtquick-window
+qt6-wayland
+fonts-dejavu-core
+python3-evdev

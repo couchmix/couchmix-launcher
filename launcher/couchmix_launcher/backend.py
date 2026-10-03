@@ -1,0 +1,336 @@
+"""The bridge between Console (the launcher's logic) and QML.
+
+Every socket message, press, key and timer goes to the Console, and then
+refresh() works out what changed: each view (tiles, the game page, the
+keyboard, ...) is recomputed and handed to QML only if it differs. While a
+game is in front nothing is handed over at all: QML wouldn't draw it, and
+re-evaluating bindings behind a game is wasted CPU. The views catch up the
+moment the game leaves the front, before the first frame.
+
+The backend also owns what needs Qt: the render gate and frame records
+(render.py), clearing the window before a launch, toasts' timing, the
+keyboard and clipboard, and handing focus back to a game after a restart.
+"""
+
+import os
+import time
+
+from PySide6.QtCore import (QAbstractListModel, QByteArray, QModelIndex, QObject, QProcess, QTimer,
+                            Qt, Property, Signal, Slot)
+from PySide6.QtGui import QGuiApplication
+
+from . import osk
+from .console import GAME_FRONT, Console
+from .power import PowerButton
+from .sockets import LineSocket
+
+LAUNCH_FALLBACK_MS = 150  # send launch even if the clearing frame never comes
+TOAST_MS = 4500
+TOAST_GAP_MS = 350  # between one toast leaving and the next arriving
+GAME_APP_ID = "couchmix-game"
+
+
+class Tiles(QAbstractListModel):
+    """The library grid, for QML's Repeater. Reset only when the set of
+    tiles changes, so focus and animations survive status updates."""
+
+    ROLES = ("key", "kind", "name", "status", "tone", "progress", "cover")
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.rows = []
+        self.roles = {Qt.UserRole + i: QByteArray(r.encode()) for i, r in enumerate(self.ROLES)}
+
+    def roleNames(self):
+        return self.roles
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def data(self, index, role):
+        if not index.isValid() or not 0 <= index.row() < len(self.rows):
+            return None
+        i = role - Qt.UserRole
+        return self.rows[index.row()].get(self.ROLES[i]) if 0 <= i < len(self.ROLES) else None
+
+    def set_rows(self, rows):
+        if [r["key"] for r in rows] != [r["key"] for r in self.rows]:
+            self.beginResetModel()
+            self.rows = rows
+            self.endResetModel()
+            return
+        for i, (old, new) in enumerate(zip(self.rows, rows)):
+            if old != new:
+                self.rows[i] = new
+                self.dataChanged.emit(self.index(i), self.index(i))
+
+
+def view_property(name, kind):
+    """A read-only property for QML whose value lives in self.views."""
+    signal = Signal()
+    return signal, Property(kind, lambda self: self.views.get(name), notify=signal)
+
+
+class Backend(QObject):
+    # Animations that run on their own rather than in answer to a press:
+    # the frame records' ui_* figures leave them out.
+    LOOPS = ("progress", "pairing")
+
+    firstFrame = Signal()
+    cleared = Signal()  # a frame with nothing on it was swapped (render thread)
+
+    lookChanged = Signal()
+    frozenChanged = Signal()
+    screenChanged, screen = view_property("screen", str)
+    libFocusChanged, libFocus = view_property("libFocus", int)
+    headerChanged, header = view_property("header", "QVariantMap")
+    playersChanged, players = view_property("players", "QVariantList")
+    pageChanged, page = view_property("page", "QVariantMap")
+    kbChanged, kb = view_property("kb", "QVariantMap")
+    controllersChanged, controllers = view_property("controllers", "QVariantMap")
+    pairingChanged, pairing = view_property("pairing", "QVariantMap")
+    dialogChanged, dialog = view_property("dialog", "QVariantMap")
+    menuChanged, menu = view_property("menu", "QVariantMap")
+    hintsChanged, hints = view_property("hints", "QVariantList")
+    toastChanged, toast = view_property("toast", str)
+
+    VIEWS = {
+        "screen": lambda c: c.screen,
+        "libFocus": lambda c: c.lib_index(),
+        "header": Console.header_view,
+        "players": Console.players_view,
+        "page": Console.page_view,
+        "kb": Console.kb_view,
+        "controllers": Console.controllers_view,
+        "pairing": Console.pairing_view,
+        "dialog": Console.dialog_view,
+        "menu": Console.menu_view,
+        "hints": lambda c: [list(h) for h in c.hints()],
+        "toast": lambda c: c.toast or "",
+    }
+
+    def __init__(self, args, log, started=None, power=True):
+        super().__init__()
+        self.args, self.log = args, log
+        self.started = time.monotonic() if started is None else started
+        self.view = None
+        self.gate = None
+        self.frames = None
+        self.views = {}
+        self.look_ = "clear"
+        self.frozen_ = False
+        self.first_done = False
+        self.refocused = False
+        self.pending_paint = None  # the state whose first frame to log as painted
+        self.anims = {}
+        self.tiles_ = Tiles(self)
+        self.launch_armed = None
+        self.launch_timer = QTimer(self)
+        self.launch_timer.setSingleShot(True)
+        self.launch_timer.timeout.connect(lambda: self.send_launch("timer"))
+        self.cleared.connect(lambda: self.send_launch("frame"), Qt.QueuedConnection)
+        self.firstFrame.connect(self.on_first_frame, Qt.QueuedConnection)
+        self.toast_timer = QTimer(self)
+        self.toast_timer.setSingleShot(True)
+        self.toast_timer.setInterval(TOAST_MS)
+        self.toast_timer.timeout.connect(self.toast_done)
+        self.toast_gap = False
+        self.sup = LineSocket(args.socket, self.wrap(self.on_sup), self.wrap(self.on_sup_up),
+                              self.wrap(lambda: self.console.on_sup_down()), parent=self)
+        self.inp = LineSocket(args.input_socket, self.wrap(lambda m: self.console.on_input(m)), None,
+                              self.wrap(lambda: self.console.on_input_down()), parent=self)
+        self.bt = LineSocket(args.bt_socket, self.wrap(lambda m: self.console.on_bt(m)),
+                             self.wrap(lambda: self.console.on_bt_up()),
+                             self.wrap(lambda: self.console.on_bt_down()), parent=self)
+        self.console = Console(self.sup, self.inp, self.bt, log, self.timer)
+        self.power = PowerButton(self.wrap(lambda: self.console.power_pressed()), self) if power else None
+        self.push()  # QML reads every view as it loads
+
+    # ── plumbing ──
+    def wrap(self, fn):
+        def run(*a):
+            fn(*a)
+            self.refresh()
+        return run
+
+    def timer(self, seconds, fn):
+        QTimer.singleShot(int(seconds * 1000), self, self.wrap(fn))
+
+    def attach(self, view, gate, frames):
+        self.view, self.gate, self.frames = view, gate, frames
+        self.refresh()
+
+    def refresh(self):
+        """Hand QML what changed, and open or close the gate."""
+        if self.gate is None:
+            return
+        c = self.console
+        look = c.look()
+        # Frozen only once the first frame is out: that frame (clear) maps
+        # the window.
+        frozen = self.first_done and c.state in GAME_FRONT
+        if frozen and not self.frozen_:
+            self.frozen_ = True
+            self.gate.close()
+            self.frozenChanged.emit()
+        if not frozen:
+            self.push()
+        if look != self.look_:
+            self.look_ = look
+            self.lookChanged.emit()
+        if not frozen and self.frozen_:
+            self.frozen_ = False
+            self.frames.restart = True
+            self.gate.open()
+            self.frozenChanged.emit()
+        self.schedule_toast()
+        self.schedule_launch()
+
+    def push(self):
+        c = self.console
+        self.tiles_.set_rows(c.tiles())
+        for name, fn in self.VIEWS.items():
+            v = fn(c)
+            if name not in self.views or self.views[name] != v:
+                self.views[name] = v
+                getattr(self, name + "Changed").emit()
+
+    # ── properties and slots for QML ──
+    look = Property(str, lambda self: self.look_, notify=lookChanged)
+    frozen = Property(bool, lambda self: self.frozen_, notify=frozenChanged)
+    tiles = Property(QObject, lambda self: self.tiles_, constant=True)
+
+    def _kb_layout(self):
+        return [{"row": r, "col": k.col, "span": k.span, "label": k.label, "upper": k.caption(True),
+                 "action": k.action or ""} for r, row in enumerate(osk.LAYOUT) for k in row]
+
+    kbLayout = Property("QVariantList", _kb_layout, constant=True)
+
+    @Slot(str, bool)
+    def anim(self, name, running):
+        n = self.anims.get(name, 0) + (1 if running else -1)
+        if n > 0:
+            self.anims[name] = n
+        else:
+            self.anims.pop(name, None)
+
+    # ── the supervisor ──
+    def on_sup_up(self):
+        self.console.on_sup_up()
+
+    def on_sup(self, msg):
+        c = self.console
+        if msg.get("event") == "state":
+            state = msg.get("state") or "idle"
+            # The stand-in's rule: log the first frame after a state change,
+            # unless nothing will be drawn.
+            self.pending_paint = None if state in GAME_FRONT else state
+        elif msg.get("reply_to") == "status" and msg.get("ok"):
+            state = msg.get("state") or "idle"
+            if state not in GAME_FRONT and c.state in GAME_FRONT:
+                self.pending_paint = state
+        c.on_sup(msg)
+        if msg.get("reply_to") == "status":
+            self.refocus()
+
+    def on_first_frame(self):
+        self.first_done = True
+        self.refresh()
+        self.refocus()
+
+    def refocus(self):
+        """Started (or restarted) with a game in front: labwc gives a new
+        window focus and puts it on top, so hand both back to the game, as
+        the supervisor would. Once, after the first frame has mapped us."""
+        if self.refocused or not self.first_done or self.console.state not in GAME_FRONT:
+            return
+        self.refocused = True
+        self.log("refocus_game", state=self.console.state)
+        QProcess.startDetached("wlrctl", ["toplevel", "focus", f"app_id:{GAME_APP_ID}"])
+
+    # ── launching ──
+    def schedule_launch(self):
+        cmd = self.console.launch_cmd
+        if cmd is not None and cmd is not self.launch_armed:
+            self.launch_armed = cmd
+            self.launch_timer.start(LAUNCH_FALLBACK_MS)
+
+    def send_launch(self, via):
+        self.launch_timer.stop()
+        if self.console.launch_cmd is None:
+            return
+        self.console.send_launch(via)
+        self.refresh()
+
+    # ── toasts ──
+    def schedule_toast(self):
+        c = self.console
+        if self.look_ == "clear":
+            # Nobody can see it: hold it until the window shows again.
+            self.toast_timer.stop()
+            return
+        if c.toast is None and c.toast_queue and not self.toast_gap:
+            c.next_toast()
+            self.push()
+        if c.toast is not None and not self.toast_timer.isActive():
+            self.toast_timer.start()
+
+    def toast_done(self):
+        self.console.toast = None
+        self.toast_gap = True
+        QTimer.singleShot(TOAST_GAP_MS, self, self.end_toast_gap)
+        self.refresh()
+
+    def end_toast_gap(self):
+        self.toast_gap = False
+        self.refresh()
+
+    # ── the window ──
+    def focus_changed(self, gained):
+        self.console.window_focused = gained
+        self.log("focus_gained" if gained else "focus_lost", state=self.console.state)
+
+    KEYS = {Qt.Key_Up: "up", Qt.Key_Down: "down", Qt.Key_Left: "left", Qt.Key_Right: "right",
+            Qt.Key_Return: "confirm", Qt.Key_Enter: "confirm", Qt.Key_Select: "confirm",
+            Qt.Key_Escape: "back", Qt.Key_Back: "back", Qt.Key_Backspace: "x", Qt.Key_Delete: "delete",
+            Qt.Key_PageUp: "lb", Qt.Key_PageDown: "rb", Qt.Key_F1: "home", Qt.Key_Home: "home",
+            Qt.Key_F2: "y", Qt.Key_F3: "start"}
+
+    def key(self, ev):
+        """A key on a real keyboard (for development, and the Mac later):
+        arrows, Enter, Escape, Backspace (X), Page Up/Down (LB/RB), F1 or
+        Home (Home), F2 (Y), F3 (Start). On Add a game, typing and Ctrl+V go
+        into the field and Home/End move the caret. Qt repeats held keys."""
+        c = self.console
+        k, mods = ev.key(), ev.modifiers()
+        if c.screen == "add" and c.kb is not None and c.look() == "content":
+            if k == Qt.Key_V and mods & (Qt.ControlModifier | Qt.MetaModifier):
+                c.type_text(QGuiApplication.clipboard().text(), paste=True)
+                self.refresh()
+                return True
+            if k in (Qt.Key_Home, Qt.Key_End):
+                c.caret_home_end(k == Qt.Key_End)
+                self.refresh()
+                return True
+            if k not in self.KEYS and ev.text() and ev.text().isprintable():
+                c.type_text(ev.text())
+                self.refresh()
+                return True
+        action = self.KEYS.get(k)
+        if action:
+            c.press(action, "keyboard")
+            self.refresh()
+        return True
+
+    def close(self):
+        """Stop talking to everything (tests make several backends)."""
+        for s in (self.sup, self.inp, self.bt):
+            s.retry.stop()
+            s.on_message = s.on_up = s.on_down = lambda *a: None
+            s.sock.abort()
+        self.launch_timer.stop()
+        self.toast_timer.stop()
+
+
+def default_socket(name):
+    return os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), name)
