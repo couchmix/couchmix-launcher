@@ -28,7 +28,7 @@
  * when they arrive.
  */
 
-const { app, BrowserWindow, ipcMain, session } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, session } = require('electron');
 const fs = require('fs');
 const net = require('net');
 const os = require('os');
@@ -171,6 +171,11 @@ let win = null;
 let pageReady = false;
 const toPage = []; // messages that came before the page could take them
 let state = null; // the supervisor's
+// The first show waits for the supervisor's state, so a launcher restarted
+// under a running game doesn't flash over it; without a supervisor it shows
+// after STATE_WAIT_MS anyway.
+const STATE_WAIT_MS = 1000;
+let waitedForState = false;
 let shown = false;
 let readyToShow = false;
 
@@ -224,6 +229,10 @@ function applyState(st) {
 
 function showWindow() {
   if (shown || !readyToShow || GAME_IN_FRONT.includes(state)) return;
+  if (state === null && !waitedForState) return;
+  // Fullscreen only now: a window made with fullscreen: true is mapped on
+  // Wayland straight away, show: false or not.
+  if (!opts.windowed && !win.isFullScreen()) win.setFullScreen(true);
   win.show();
   shown = true;
   log('window_shown', { state });
@@ -231,11 +240,13 @@ function showWindow() {
 }
 
 function createWindow() {
-  const [w, h] = (opts.windowed || '1920x1080').split('x').map(Number);
+  const size = screen.getPrimaryDisplay().size;
+  const [w, h] = opts.windowed ? opts.windowed.split('x').map(Number) : [size.width, size.height];
   win = new BrowserWindow({
     width: w,
     height: h,
-    fullscreen: !opts.windowed,
+    x: 0,
+    y: 0,
     frame: false,
     show: false,
     transparent: !opts.opaque,
@@ -256,10 +267,14 @@ function createWindow() {
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.on('focus', () => log('focus_gained', { state }));
   win.on('blur', () => log('focus_lost', { state }));
+  // Electron's ready-to-show doesn't always come for a window that has never
+  // been mapped (it didn't after a kill -9 and restart), so the page saying
+  // it has built its first screen counts too.
   win.once('ready-to-show', () => {
-    readyToShow = true;
-    showWindow();
+    log('ready_to_show', { state });
+    pageCanShow();
   });
+  win.webContents.on('did-finish-load', () => log('page_loaded'));
   win.webContents.on('render-process-gone', (_e, d) => {
     log('renderer_gone', { reason: d.reason, code: d.exitCode });
     app.exit(1); // systemd restarts the whole launcher
@@ -270,9 +285,15 @@ function createWindow() {
 }
 
 // ── the bridge ──
+function pageCanShow() {
+  readyToShow = true;
+  showWindow();
+}
+
 ipcMain.on('ready', (e) => {
   if (!win || e.sender !== win.webContents) return;
   pageReady = true;
+  setImmediate(pageCanShow);
   win.webContents.send('msg', 'main', { event: 'hello', sup: sup.up, input: input.up, state });
   for (const [src, msg] of toPage.splice(0)) win.webContents.send('msg', src, msg);
 });
@@ -290,11 +311,22 @@ ipcMain.on('log', (e, kind, fields) => {
   log(kind, fields && typeof fields === 'object' ? fields : {});
 });
 
+setTimeout(() => {
+  waitedForState = true;
+  if (win && !win.isDestroyed()) showWindow();
+}, STATE_WAIT_MS);
+
 app.whenReady().then(() => {
   session.defaultSession.setPermissionRequestHandler((_wc, _p, cb) => cb(false));
-  const gpu = app.getGPUFeatureStatus();
-  log('gpu', { status: gpu });
   createWindow();
+  // Once the GPU process is up: is it V3D through ANGLE, or software?
+  setTimeout(() => {
+    app.getGPUInfo('basic').then((info) => {
+      const aux = info.auxAttributes || {};
+      log('gpu', { status: app.getGPUFeatureStatus(), gl_renderer: aux.glRenderer, gl_version: aux.glVersion,
+                   gl_implementation: aux.glImplementationParts, display_type: aux.displayType });
+    }).catch((e) => log('gpu', { status: app.getGPUFeatureStatus(), error: String(e) }));
+  }, 2000);
 });
 
 app.on('child-process-gone', (_e, d) => log('child_gone', { type: d.type, reason: d.reason, code: d.exitCode }));

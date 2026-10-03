@@ -12,10 +12,12 @@
 #          on its socket to send pad presses.
 # screens and home run the real couchmix-input (no /dev here, so no pads).
 # Output goes to proto/c/out/sim-<mode>/: PNGs, summary.json and every log.
+# LAUNCHER_ARGS (e.g. --opaque, --no-meter) go to the launcher, and OUT_TAG
+# is added to the output directory's name.
 set -eu
 MODE=${1:-screens}
 export SPIKE=/spike
-OUT=$SPIKE/proto/c/out/sim-$MODE
+OUT=$SPIKE/proto/c/out/sim-$MODE${OUT_TAG:-}
 rm -rf "$OUT" && mkdir -p "$OUT"
 
 . "$SPIKE/sim/start-labwc.sh"
@@ -46,10 +48,10 @@ fi
 WL=""
 [ "$MODE" = home ] && WL=client
 WAYLAND_DEBUG=$WL /opt/electron/electron --no-sandbox --ozone-platform=wayland \
-  "$SPIKE/proto/c/app" --results "$RES" > "$RES/electron.out" 2> "$RES/electron.wl" &
+  "$SPIKE/proto/c/app" --results "$RES" ${LAUNCHER_ARGS:-} > "$RES/electron.out" 2> "$RES/electron.wl" &
 
 status=0
 python3 "$SPIKE/proto/c/sim/drive.py" "$MODE" --results "$RES" --out "$OUT" || status=$?
-cp "$RES"/*.jsonl "$RES"/*.out "$OUT"/ 2>/dev/null || true
+cp "$RES"/*.jsonl "$RES"/*.out "$RES"/*.wl "$OUT"/ 2>/dev/null || true
 grep -Ev '^\[ *[0-9]+\.[0-9]+\]' "$RES/electron.wl" > "$OUT/electron.err" || true
 exit $status

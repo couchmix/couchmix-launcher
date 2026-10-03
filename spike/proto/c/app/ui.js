@@ -208,6 +208,12 @@ let toastTimer = null;
 
 const afterGame = []; // toasts that came while a game was in front
 
+// A toast now, or once the game is out of the way.
+function notify(text) {
+  if (isFrozen()) afterGame.push(text);
+  else toast(text);
+}
+
 function toast(text) {
   if (isFrozen()) return;
   if (toastQueue[toastQueue.length - 1] === text || $('toast').textContent === text && toastTimer) return;
@@ -522,14 +528,16 @@ function pageWords(it, rec) {
     ['How to play', `${who}. Each controller gets a player number when it connects, and its lights ` +
       'show which one. Move with the d-pad or the left stick, press A to choose and B to go back. ' +
       'Press Home at any time to pause the game and open the Home menu, where you can resume, ' +
-      'quit to the library or force a stuck game to stop. A controller with no Home button opens ' +
-      'the menu when you hold Start for two seconds.'],
+      'quit to the library or force a stuck game to stop. Press Home again, or B in the menu, to ' +
+      'go straight back to the game. A controller with no Home button opens the menu when you ' +
+      'hold Start for two seconds.'],
   ];
   const save = rec && (rec.has_save || (rec.save && rec.save.state === 'saved'));
   parts.push(['Saves', (save ? 'There is save data for this game on this console. ' : 'Nothing is saved yet. ') +
     'The game saves on its own while you play, and again when you quit from the Home menu. ' +
     'Save data stays on the console if you uninstall the game, so downloading it again later ' +
-    'picks up where you left off.']);
+    'picks up where you left off. If a save ever fails to write, the console tells you and keeps ' +
+    'the one before it.']);
   const facts = [];
   if (it.kind === 'game') {
     const v = rec.version || (rec.manifest || {}).version;
@@ -918,7 +926,6 @@ function renderHome() {
 }
 
 function pressHome(action) {
-  const t = performance.now();
   if (action === 'up' || action === 'down') {
     const j = (S.menuIdx + (action === 'down' ? 1 : -1) + MENU.length) % MENU.length;
     log('focus_moved', { screen: 'home', from: MENU[S.menuIdx][1], to: MENU[j][1], action });
@@ -933,7 +940,6 @@ function pressHome(action) {
     if (cmd === 'resume') log('resume_press', { source: 'confirm' });
     send(cmd);
   }
-  return t;
 }
 
 // ── screens and state ──
@@ -985,6 +991,11 @@ function setState(st, msg, fromStatus) {
   meterStart();
 }
 
+// "painted": two rAFs after the state change, so the frame with it has been
+// handed to the compositor. That's the stand-in's convention (after flip()).
+// It isn't the moment it reaches the screen: in the sim, labwc's
+// presentation feedback for that frame came 15-35 ms later, and
+// tools/presented.py gets the real time from a WAYLAND_DEBUG log.
 let paintToken = 0;
 function paintLog() {
   const token = ++paintToken;
@@ -1034,15 +1045,15 @@ function onSup(msg) {
   } else if (ev === 'state') {
     setState(msg.state, msg, false);
   } else if (ev === 'pad_lost') {
-    toast(`${msg.slot !== undefined && msg.slot !== null ? `Player ${msg.slot + 1}'s controller` : 'A controller'} disconnected. Reconnect it, then Resume.`);
+    notify(`${msg.slot !== undefined && msg.slot !== null ? `Player ${msg.slot + 1}'s controller` : 'A controller'} disconnected. Reconnect it, then Resume.`);
   } else if (ev === 'terminated' || ev === 'rejected') {
     const reason = msg.reason;
     if (reason === 'repeated_failures' && msg.game) {
       S.blocked.add(msg.game);
-      toast(`${titleOf(msg)} keeps failing, so it wasn't started. Choose Play anyway to try again.`);
+      notify(`${titleOf(msg)} keeps failing, so it wasn't started. Choose Play anyway to try again.`);
     } else if (reason && !['quit', 'exited'].includes(reason)) {
-      // The state goes idle right after this; the toast waits for it.
-      afterGame.push(`${titleOf(msg)} ${REASONS[reason] || reason}.`);
+      // A game that ended: the state goes idle right after this.
+      notify(`${titleOf(msg)} ${REASONS[reason] || reason}.`);
     }
     send('list');
     refreshLibrary();

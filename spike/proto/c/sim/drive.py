@@ -134,9 +134,11 @@ class Drive:
         with open(os.path.join(self.res, "electron.wl"), "rb") as f:
             f.seek(start)
             chunk = f.read(end - start).decode("utf-8", "replace")
-        return {"commits": len(re.findall(r"-> wl_surface@\d+\.commit\(", chunk)),
-                "attaches": len(re.findall(r"-> wl_surface@\d+\.attach\(", chunk)),
-                "frame_requests": len(re.findall(r"-> wl_surface@\d+\.frame\(", chunk))}
+        # libwayland writes "wl_surface#12", older versions "wl_surface@12".
+        return {"commits": len(re.findall(r"-> wl_surface[#@]\d+\.commit\(", chunk)),
+                "attaches": len(re.findall(r"-> wl_surface[#@]\d+\.attach\(", chunk)),
+                "frame_requests": len(re.findall(r"-> wl_surface[#@]\d+\.frame\(", chunk)),
+                "presented": len(re.findall(r"\.presented\(", chunk))}
 
     def toplevels(self):
         r = subprocess.run(["wlrctl", "toplevel", "list"], capture_output=True, text=True)
@@ -156,12 +158,12 @@ class Drive:
             raise SystemExit("no first_paint from the launcher")
         start = next((x for x in self.logs() if x["kind"] == "launcher_start"), None)
         self.summary["start_to_first_paint_s"] = round(e["t"] - start["t"], 3) if start else None
-        gpu = next((x for x in self.logs() if x["kind"] == "gpu"), None)
-        self.summary["gpu"] = gpu and gpu.get("status")
         time.sleep(0.5)
         self.summary["toplevels"] = self.toplevels()
         subprocess.run(["wlrctl", "toplevel", "focus", "app_id:couchmix-launcher"], check=False)
         time.sleep(1.5)  # covers decoded, attract running
+        gpu = self.wait_log("gpu", 0, timeout=5)
+        self.summary["gpu"] = gpu and {k: v for k, v in gpu.items() if k not in ("t", "kind")}
 
     # ── screens, against the fake supervisor ──
     def screens(self):
@@ -238,7 +240,9 @@ class Drive:
         s = self.summary
         time.sleep(3)
         s["memory_library"] = self.memory()
+        off0 = self.wl_size()
         s["cpu_library_attract"] = self.cpu(10)
+        s["cpu_library_attract"]["wayland"] = self.wl_requests(off0, self.wl_size())
         self.key("Return")  # a dev cart's page: nothing moves
         time.sleep(1.5)
         s["cpu_static_game_page"] = self.cpu(10)
@@ -319,6 +323,68 @@ class Drive:
         time.sleep(1)
         s["memory_end"] = self.memory()
         s["frames"] = self.frames_since(0)
+        sys.path.insert(0, "/spike/proto/c/tools")
+        import presented
+        s["presentation"] = presented.analyse(os.path.join(self.res, "electron.wl"), self.res)
+        self.restarts(sup)
+
+    def relaunch(self, name):
+        env = dict(os.environ, WAYLAND_DEBUG="client")
+        err = open(os.path.join(self.res, name + ".wl"), "w")
+        subprocess.Popen([ELECTRON, "--no-sandbox", "--ozone-platform=wayland", "/spike/proto/c/app",
+                          "--results", self.res], stdout=err, stderr=err, env=env)
+
+    def kill(self):
+        t = time.monotonic()
+        subprocess.run(["pkill", "-9", "-f", ELECTRON], check=False)
+        while self.pids():
+            time.sleep(0.01)
+        return t
+
+    def restarts(self, sup):
+        """kill -9 to the first frame; and a restart under a running game,
+        which mustn't show the window until Home."""
+        s = self.summary
+        t = self.kill()
+        self.relaunch("restart-idle")
+        first = self.wait_log("first_paint", t, timeout=15)
+        start = self.wait_log("launcher_start", t, timeout=1)
+        s["kill_to_first_paint_s"] = round(first["t"] - t, 3) if first else None
+        s["exec_to_first_paint_s"] = (round(first["t"] - start["t"] + start["since_exec_s"], 3)
+                                      if first and start and start.get("since_exec_s") is not None else None)
+        time.sleep(2)
+        m = sup.mark()
+        sup.call("launch", cart="probe.wasc")
+        sup.wait_state("running", m, 30)
+        time.sleep(1)
+        t = self.kill()
+        self.relaunch("restart-under-game")
+        started = self.wait_log("launcher_start", t, timeout=10)
+        time.sleep(3)
+        shown = [e for e in self.logs(t) if e["kind"] in ("window_shown", "first_paint")]
+        with open(os.path.join(self.res, "restart-under-game.wl"), errors="replace") as f:
+            wl = f.read()
+        s["restart_under_game"] = {
+            "launcher_started": bool(started),
+            "shown_while_game_runs": len(shown),
+            "toplevels": self.toplevels(),
+            "wayland_before_home": {
+                "xdg_toplevels": len(re.findall(r"-> xdg_surface[#@]\d+\.get_toplevel\(", wl)),
+                "attaches": len(re.findall(r"-> wl_surface[#@]\d+\.attach\(", wl)),
+                "commits": len(re.findall(r"-> wl_surface[#@]\d+\.commit\(", wl)),
+            },
+        }
+        self.shot("24-restart-under-game-before-home", 0)
+        t = time.monotonic()
+        m = sup.mark()
+        sup.call("home", t=t)
+        sup.wait_state("paused", m, 3)
+        p = self.wait_log("painted", t, state="paused")
+        s["restart_under_game"]["home_painted_ms"] = round((p["t"] - t) * 1000, 1) if p else None
+        self.shot("25-home-after-restart-under-game", 0.4)
+        m = sup.mark()
+        sup.call("quit")
+        sup.wait_state("idle", m, 10)
 
 
 class FakeInput:

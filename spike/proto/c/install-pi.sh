@@ -1,11 +1,11 @@
 #!/bin/bash
 # On the Pi: install slice C's runtime, Electron. It comes from the Mac as a
 # tarball (build.sh fetches it with npm in Docker); nothing is downloaded
-# from GitHub here. Run as the console user, after pi/deploy.sh:
+# from GitHub here. Run as the console user, after pi/deploy.sh (which
+# copies proto/c/out/ with the rest of spike/):
 #
-#   scp spike/proto/c/out/electron-v44.5.1-linux-arm64.tar.gz couchmix@couchmix.local:
 #   ssh couchmix@couchmix.local bash couchmix-spike/proto/c/install-pi.sh \
-#     electron-v44.5.1-linux-arm64.tar.gz
+#     couchmix-spike/proto/c/out/electron-v44.5.1-linux-arm64.tar.gz
 #
 # Installs Electron's libraries from Trixie, unpacks Electron to
 # ~/couchmix/proto-c/<name>/ with ~/couchmix/proto-c/electron pointing at
