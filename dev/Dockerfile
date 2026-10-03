@@ -13,12 +13,20 @@
 #
 # The context is the repo root; Dockerfile.dockerignore keeps it to the
 # console's own files. Run it (the state volume keeps carts, the library,
-# saves and logs across runs; -p publishes VNC on the Mac's loopback only):
+# saves and logs across runs):
 #
 #   docker run -d --rm --name couchmix-dev -p 127.0.0.1:5901:5900 \
 #     -v couchmix-dev-state:/home/couch/couchmix couchmix-dev
-#   open vnc://localhost:5901
+#   open vnc://:any@localhost:5901
 #   docker stop couchmix-dev          # quits the game first, so it saves
+#
+# VNC has no password: -p publishes it on the Mac's loopback only, so only
+# the Mac reaches it. Screen Sharing insists on asking for one, and any
+# will do; the one in the URL above saves the prompt (console/vnc-proxy
+# says why). Arrows, Enter and Escape drive the launcher; in a
+# game the keyboard is pad 0 (arrows or WASD, Z/Space A, X/Shift B, C X,
+# V Y, Q/E shoulders, Enter Start, Backspace Select), and F1 or Escape is
+# Home (console/rc.xml).
 #
 # A cart into the console: docker cp x.wasc couchmix-dev:/home/couch/couchmix/carts/
 # (the launcher lists carts when it connects and after each game). Other

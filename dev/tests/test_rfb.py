@@ -82,6 +82,10 @@ class FakeServer(threading.Thread):
             elif kind == 4:
                 down, key = struct.unpack(">BxxI", self.recv(7))
                 self.got["keys"].append((down, key))
+            elif kind == 5:
+                self.recv(5)  # a pointer event
+            else:
+                raise AssertionError(f"client message {kind}")
 
 
 def png_pixels(data):

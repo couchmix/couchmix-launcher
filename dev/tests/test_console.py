@@ -3,7 +3,8 @@
 through VNC from the Mac, the way Screen Sharing does: dev/rfb.py reads
 frames and types.
 
-  - The launcher's library is on screen after up.
+  - The launcher's library is on screen after up, to dev/rfb.py and to a
+    client that opens the way Screen Sharing does.
   - Enter on the probe's tile starts it, and its frame is on screen; the
     keyboard is the game's pad 0.
   - Home from the keyboard over a game: F1 opens the Home menu and Enter
@@ -30,7 +31,8 @@ import struct
 import time
 import unittest
 
-from devconsole import REPO, Console, have_image
+from devconsole import REPO, Console, have_image, rfb
+from test_vnc_proxy import ScreenSharingLike
 
 SHOTS = os.environ.get("COUCHMIX_DEV_SHOTS")
 
@@ -147,6 +149,22 @@ class Keyboard(Base):
     def test_1_the_library_is_on_screen(self):
         f = self.see(is_library, "library", timeout=30)
         self.assertEqual((f.width, f.height), (1920, 1080))
+
+    def test_1_screen_sharing_gets_in(self):
+        """Opened the way Screen Sharing opens (RFB 3.3, VNC authentication,
+        ZRLE wanted): through vnc-proxy, a whole frame in raw."""
+        self.see(is_library, "library", timeout=30)
+        c = ScreenSharingLike(self.con.port)
+        try:
+            c.handshake()
+            self.assertEqual(c.first_update(), [(0, 0, 1920, 1080, 0)])
+        finally:
+            c.close()
+        rgb = bytearray(1920 * 1080 * 3)
+        rgb[0::3], rgb[1::3], rgb[2::3] = c.pixels[2::4], c.pixels[1::4], c.pixels[0::4]
+        f = rfb.Frame(1920, 1080, bytes(rgb))
+        self.shot(f, "screen-sharing")
+        self.assertTrue(is_library(f))
 
     def test_2_enter_plays_the_probe_and_the_keyboard_is_pad_0(self):
         self.see(is_library, "library", timeout=30)

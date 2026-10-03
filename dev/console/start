@@ -16,7 +16,9 @@
 #     Home (rc.xml);
 #   - restart and shut down are dry runs; PipeWire is couchmix-system's
 #     stand-in (no sound leaves the container);
-#   - the output is HEADLESS-1 at COUCHMIX_DEV_MODE (default 1920x1080, 60 Hz).
+#   - the output is HEADLESS-1 at COUCHMIX_DEV_MODE, WxH at 60 Hz (default
+#     1920x1080, the Pi's mode; 1280x720 runs games no faster, see
+#     dev/tests/measure.py).
 #
 # Everything that should outlive the container is in ~/couchmix, the named
 # volume: carts, library, downloads, saves, results (logs) and the
@@ -24,7 +26,6 @@
 set -u
 STATE=$HOME/couchmix
 RESULTS=$STATE/results
-DEV=$HOME/couchmix-dev
 MODE=${COUCHMIX_DEV_MODE:-1920x1080}
 
 export XDG_RUNTIME_DIR=/tmp/xdg
@@ -86,15 +87,18 @@ done
 export WAYLAND_DISPLAY=wayland-0
 wlr-randr --output HEADLESS-1 --custom-mode "$MODE@60Hz" || echo "couchmix-dev: couldn't set $MODE"
 
-# Listens on every address inside the container, which is the only way the
-# published port reaches it; docker run publishes it on the Mac's
-# 127.0.0.1 only. No password: nothing outside the Mac can connect.
-# First, so its virtual keyboard is on the seat before any window maps.
-service wayvnc wayvnc 0.0.0.0 5900
+# VNC: wayvnc on the container's loopback, and vnc-proxy in front of it on
+# port 5900, which docker run publishes on the Mac's 127.0.0.1 only. The
+# proxy is what lets Screen Sharing in (see it). No password: nothing
+# outside the Mac can reach it (other containers on Docker's network
+# could). 30 frames a second at most, wayvnc's default. First, so its
+# virtual keyboard is on the seat before any window maps.
+service wayvnc wayvnc 127.0.0.1 5901
 for _ in $(seq 30); do
   [ -S "$XDG_RUNTIME_DIR/wayvncctl" ] && break
   sleep 0.1
 done
+service vnc-proxy python3 "$HOME/couchmix-dev/vnc-proxy" --listen 0.0.0.0:5900 --server 127.0.0.1:5901
 service supervisor python3 "$HOME/couchmix-spike/supervisor/couchmix_supervisor.py" \
   --no-scope --runner wasmcart-run --runner-arg=--fullscreen --keyboard-pad
 service input python3 "$HOME/couchmix-spike/input/couchmix_input.py"
