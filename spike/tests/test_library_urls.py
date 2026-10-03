@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""URL normalization and game IDs, table-driven.
+
+  python3 tests/test_library_urls.py -v        (from spike/; stdlib only)
+"""
+
+import hashlib
+import unittest
+
+import test_library_kit  # noqa: F401 -- puts spike/ on the path
+
+from library import urls
+
+SAME = [
+    # (as typed, normalized)
+    ("https://example.com/game.wasc", "https://example.com/game.wasc"),
+    ("  https://example.com/game.wasc \n", "https://example.com/game.wasc"),
+    ("HTTPS://EXAMPLE.COM/Game.wasc", "https://example.com/Game.wasc"),  # path case kept
+    ("Http://Example.com", "http://example.com/"),
+    ("https://example.com", "https://example.com/"),
+    ("https://example.com?x=1", "https://example.com/?x=1"),
+    ("https://example.com:443/a", "https://example.com/a"),
+    ("http://example.com:80/a", "http://example.com/a"),
+    ("https://example.com:80/a", "https://example.com:80/a"),
+    ("http://example.com:443/a", "http://example.com:443/a"),
+    ("https://example.com:8443/a", "https://example.com:8443/a"),
+    ("https://example.com:/a", "https://example.com/a"),  # empty port
+    ("https://example.com/a#frag", "https://example.com/a"),
+    ("https://example.com/a?b=1#frag", "https://example.com/a?b=1"),
+    ("https://example.com/a?", "https://example.com/a?"),  # an empty query is kept
+    ("https://example.com/a?B=1&a=2", "https://example.com/a?B=1&a=2"),  # order and case kept
+    ("https://example.com/a?x=%2F", "https://example.com/a?x=%2F"),
+    ("https://example.com/a%20b", "https://example.com/a%20b"),
+    ("https://example.com/a b", "https://example.com/a%20b"),
+    ("https://example.com/ü.wasc", "https://example.com/%C3%BC.wasc"),
+    ("https://example.com/a?q=ü", "https://example.com/a?q=%C3%BC"),
+    ("https://example.com/a|b", "https://example.com/a%7Cb"),
+    ("https://example.com/~me/x", "https://example.com/~me/x"),
+    ("https://bücher.de/x", "https://xn--bcher-kva.de/x"),
+    ("https://BÜCHER.de/x", "https://xn--bcher-kva.de/x"),
+    ("https://xn--bcher-kva.de/x", "https://xn--bcher-kva.de/x"),
+    ("https://example.com./x", "https://example.com./x"),
+    ("http://127.0.0.1:8000/x.wasc", "http://127.0.0.1:8000/x.wasc"),
+    ("http://[::1]:8000/x", "http://[::1]:8000/x"),
+    ("http://[0:0:0:0:0:0:0:1]/x", "http://[::1]/x"),
+    ("http://[::1]:80/x", "http://[::1]/x"),
+    ("https://my_host.lan/x", "https://my_host.lan/x"),
+    ("https://github.com/o/r/releases/download/v1.0/game.wasc",
+     "https://github.com/o/r/releases/download/v1.0/game.wasc"),
+]
+
+BAD = [
+    # (as typed, reason)
+    ("", "empty"),
+    ("   ", "empty"),
+    (None, "empty"),
+    ("github.com/o/r", "bad_scheme"),
+    ("example.com:8000/x", "bad_scheme"),
+    ("ftp://example.com/x", "bad_scheme"),
+    ("file:///etc/passwd", "bad_scheme"),
+    ("data:text/plain,hi", "bad_scheme"),
+    ("javascript:alert(1)", "bad_scheme"),
+    ("ws://example.com/x", "bad_scheme"),
+    ("http:/example.com", "bad_scheme"),
+    ("https:example.com", "bad_scheme"),
+    ("https://user:pw@example.com/x", "userinfo"),
+    ("https://user@example.com/x", "userinfo"),
+    ("https://", "bad_host"),
+    ("https:///x", "bad_host"),
+    ("https://exa mple.com/", "bad_host"),
+    ("https://a..b/", "bad_host"),
+    ("https://-a.com/", "bad_host"),
+    ("https://" + "a" * 64 + ".com/", "bad_host"),
+    ("https://[::1/", "bad_host"),
+    ("https://[nope]/", "bad_host"),
+    ("https://ex\\ample.com/", "bad_host"),
+    ("https://example.com:http/", "bad_port"),
+    ("https://example.com:0/", "bad_port"),
+    ("https://example.com:65536/", "bad_port"),
+    ("https://example.com/\x00", "bad_chars"),
+    ("https://exam\tple.com/", "bad_chars"),
+]
+
+
+class Normalize(unittest.TestCase):
+    def test_same(self):
+        for typed, want in SAME:
+            with self.subTest(typed=typed):
+                self.assertEqual(urls.normalize(typed), want)
+                # Normalizing is idempotent.
+                self.assertEqual(urls.normalize(want), want)
+
+    def test_bad(self):
+        for typed, reason in BAD:
+            with self.subTest(typed=typed):
+                with self.assertRaises(urls.BadURL) as cm:
+                    urls.normalize(typed)
+                self.assertEqual(cm.exception.reason, reason, cm.exception.detail)
+                self.assertTrue(cm.exception.detail)
+
+    def test_different_games(self):
+        distinct = ["https://example.com/a", "http://example.com/a", "https://example.com/a/",
+                    "https://example.com/A", "https://example.com/a?", "https://example.com/a?x",
+                    "https://example.com:8443/a", "https://www.example.com/a", "https://example.com/%7E",
+                    "https://example.com/~"]
+        ids = {urls.game_id(urls.normalize(u)) for u in distinct}
+        self.assertEqual(len(ids), len(distinct))
+
+
+class Ids(unittest.TestCase):
+    def test_id_is_sha256_prefix(self):
+        n = "https://example.com/game.wasc"
+        self.assertEqual(urls.game_id(n), hashlib.sha256(n.encode()).hexdigest()[:16])
+        self.assertRegex(urls.game_id(n), r"^[0-9a-f]{16}$")
+
+    def test_same_game_same_id(self):
+        a = urls.game_id(urls.normalize("HTTPS://Example.com:443/game.wasc#top"))
+        b = urls.game_id(urls.normalize("https://example.com/game.wasc"))
+        self.assertEqual(a, b)
+
+    def test_file_stem(self):
+        for url, stem in (("https://e.com/games/space-race.wasc", "space-race"),
+                          ("https://e.com/games/space%20race.wasc?dl=1", "space race"),
+                          ("https://e.com/games/", "games"),
+                          ("https://e.com/", ""),
+                          ("https://e.com/v1.2.3.wasc", "v1.2.3"),
+                          ("https://e.com/noext", "noext")):
+            with self.subTest(url=url):
+                self.assertEqual(urls.file_stem(url), stem)
+
+
+if __name__ == "__main__":
+    unittest.main()

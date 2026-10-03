@@ -1,0 +1,592 @@
+#!/usr/bin/env python3
+"""couchmix_fetch: download one cart, validate it, install it.
+
+The supervisor runs one of these per download, in a systemd scope with a low
+CPU weight and a memory cap, and reads its stdout: one JSON object per line.
+
+  {"state": "connecting"}
+  {"state": "downloading", "got": N, "total": N|null, "rate": bytes/s}   <= ~4/s
+  {"state": "verifying", "got": N, "total": N}
+  {"state": "installed", "size", "sha256", "etag", "last_modified", "final_url", "validation"}
+  {"state": "failed"|"interrupted", "error": {"kind", "retryable", "detail", ...}, "got", "total"}
+  {"state": "cancelled", "got", "total"}
+
+The last line is the outcome; the exit code says the same thing (0
+installed, 1 failed, 2 interrupted, 3 cancelled), for when the supervisor
+only gets the exit code.
+
+Files: downloads/<id>.part is the download so far and downloads/<id>.json
+what's needed to resume it (the URL, the validator, the total). The part is
+validated where it is, fsynced, and renamed to library/<id>/cart.wasc, so
+the library never holds a cart that's half written or wasn't validated.
+library/<id>/ must already exist: the supervisor makes it when the game is
+added, and a game removed mid-download has no directory to install into.
+
+Every hop is http or https, at most 5 redirects. Resume always asks the
+original URL again, with Range and If-Range (a strong ETag, else
+Last-Modified, else no resume). A whole-download stall deadline is kept by
+a watchdog thread, which also covers DNS lookups, where socket timeouts
+don't apply. Cancel is SIGTERM; the part is kept for the next try.
+
+  fetch.py --url URL --id ID --library DIR --downloads DIR [options]
+"""
+
+import argparse
+import collections
+import errno
+import hashlib
+import http.client
+import json
+import os
+import signal
+import socket
+import ssl
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from library import urls, validate  # noqa: E402
+
+MiB = 1 << 20
+USER_AGENT = "Couchmix-spike/0.3 (+couchmix_fetch)"
+MAX_REDIRECTS = 5
+CHUNK = 64 * 1024
+SPACE_CHECK_EVERY = 4 * MiB
+
+EXIT = {"installed": 0, "failed": 1, "interrupted": 2, "cancelled": 3}
+
+# Whether pressing Retry might help. The launcher offers Retry for every
+# error; this decides the wording.
+RETRYABLE = {
+    "offline": True, "host_not_found": True, "publisher_unavailable": True,
+    "not_found": False, "access_denied": False, "secure_connection_failed": False,
+    "too_many_redirects": False, "not_a_cart": False, "too_large": False,
+    "no_space": True, "interrupted": True, "invalid_cart": False,
+}
+
+# Errors after which the part is worthless or in the way.
+DISCARD_PART = {"not_a_cart", "too_large", "invalid_cart", "no_space"}
+
+
+class Fail(Exception):
+    def __init__(self, kind, detail, **extra):
+        super().__init__(detail)
+        self.kind = kind
+        self.detail = detail
+        self.extra = extra
+
+
+class Cancelled(Exception):
+    pass
+
+
+class Restart(Exception):
+    """The server's copy changed or it ignored our Range: start over."""
+
+
+class RedirectRefused(urllib.error.URLError):
+    pass
+
+
+class Redirects(urllib.request.HTTPRedirectHandler):
+    max_redirections = MAX_REDIRECTS
+
+    def __init__(self, log):
+        super().__init__()
+        self.log = log
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        scheme = urllib.parse.urlsplit(newurl).scheme.lower()
+        if scheme not in ("http", "https"):
+            raise RedirectRefused(f"redirected to a {scheme}: address ({newurl}); only http and https are followed")
+        self.log.append(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def build_opener(hops):
+    """http and https only (urlopen's default opener also reads file:// and
+    ftp://), no proxies, our own redirect limit."""
+    o = urllib.request.OpenerDirector()
+    for h in (urllib.request.UnknownHandler(), urllib.request.HTTPHandler(),
+              urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+              Redirects(hops), urllib.request.HTTPDefaultErrorHandler(),
+              urllib.request.HTTPErrorProcessor()):
+        o.add_handler(h)
+    return o
+
+
+# ─── output ───────────────────────────────────────────────────────────────
+
+_out_lock = threading.Lock()
+_finished = False
+
+
+def _write(line):
+    try:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+    except OSError:
+        pass  # the supervisor went away; the next one cleans up after us
+
+
+def emit(**msg):
+    with _out_lock:
+        if not _finished:
+            _write(json.dumps(msg) + "\n")
+
+
+def finish(state, **msg):
+    """Print the outcome line, once, whichever thread gets here first."""
+    global _finished
+    with _out_lock:
+        if _finished:
+            return False
+        _write(json.dumps({"state": state, **msg}) + "\n")
+        _finished = True
+        return True
+
+
+def error_dict(kind, detail, **extra):
+    return {"kind": kind, "retryable": RETRYABLE[kind], "detail": detail, **extra}
+
+
+# ─── classification ───────────────────────────────────────────────────────
+
+def classify_http(code, headers, host, hops=0):
+    if code in (401, 403, 451):
+        return Fail("access_denied", f"{host} refused access (HTTP {code})")
+    if code in (404, 410):
+        return Fail("not_found", f"nothing at this address on {host} (HTTP {code})")
+    if code == 429 or code >= 500:
+        extra = {}
+        ra = headers.get("Retry-After") if headers else None
+        if ra and ra.strip().isdigit():
+            extra["retry_after"] = int(ra.strip())
+        what = "is rate limiting downloads" if code == 429 else "had an error"
+        return Fail("publisher_unavailable", f"{host} {what} (HTTP {code})", **extra)
+    if 300 <= code < 400:
+        if hops >= MAX_REDIRECTS:
+            return Fail("too_many_redirects", f"more than {MAX_REDIRECTS} redirects, the last from {host}")
+        return Fail("too_many_redirects", f"{host} sent a redirect that can't be followed (HTTP {code})")
+    return Fail("not_found", f"{host} didn't serve the file (HTTP {code})")
+
+
+def classify_os(e, host, in_body):
+    """A network-level error. Mid-body, everything but a full disk is just
+    an interrupted download that can be resumed."""
+    if isinstance(e, OSError) and e.errno == errno.ENOSPC:
+        return Fail("no_space", "the disk filled up during the download")
+    if in_body:
+        if isinstance(e, (TimeoutError, socket.timeout)):
+            return Fail("interrupted", f"{host} stopped sending data")
+        return Fail("interrupted", f"the connection to {host} broke ({describe(e)})")
+    if isinstance(e, socket.gaierror):
+        if e.errno in (socket.EAI_NONAME, getattr(socket, "EAI_NODATA", -5)):
+            return Fail("host_not_found", f"there's no host called {host}")
+        return Fail("offline", f"couldn't look up {host} ({describe(e)})")
+    if isinstance(e, ssl.SSLCertVerificationError):
+        extra = {}
+        if e.verify_code in (9, 10):  # not yet valid, expired
+            extra["hint"] = "check_clock"
+        return Fail("secure_connection_failed", f"{host}'s certificate isn't valid ({e.verify_message})", **extra)
+    if isinstance(e, ssl.SSLError):
+        return Fail("secure_connection_failed", f"the secure connection to {host} failed ({e.reason or e})")
+    if isinstance(e, RedirectRefused):
+        return Fail("too_many_redirects", str(e.reason))
+    if isinstance(e, OSError) and e.errno in (errno.ENETUNREACH, errno.ENETDOWN):
+        return Fail("offline", f"no network route to {host}")
+    if isinstance(e, (TimeoutError, socket.timeout)):
+        return Fail("publisher_unavailable", f"{host} didn't answer in time")
+    if isinstance(e, ConnectionRefusedError):
+        return Fail("publisher_unavailable", f"{host} refused the connection")
+    if isinstance(e, (http.client.HTTPException, ConnectionError, OSError)):
+        return Fail("publisher_unavailable", f"{host} closed the connection ({describe(e)})")
+    return Fail("publisher_unavailable", f"{host}: {describe(e)}")
+
+
+def describe(e):
+    s = str(e) or type(e).__name__
+    return s if len(s) < 200 else s[:200] + "..."
+
+
+# ─── disk ─────────────────────────────────────────────────────────────────
+
+def free_bytes(path):
+    st = os.statvfs(path)
+    return st.f_bavail * st.f_frsize
+
+
+def fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write_json_atomic(path, obj):
+    tmp = f"{path}.tmp-{os.getpid()}"
+    with open(tmp, "w") as f:
+        json.dump(obj, f)
+    os.replace(tmp, path)
+
+
+def unlink(path):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
+# ─── the download ─────────────────────────────────────────────────────────
+
+class Fetch:
+    def __init__(self, a):
+        self.a = a
+        self.url = a.url
+        self.host = urllib.parse.urlsplit(a.url).hostname or "?"
+        self.part = os.path.join(a.downloads, a.id + ".part")
+        self.side = os.path.join(a.downloads, a.id + ".json")
+        self.dest_dir = os.path.join(a.library, a.id)
+        self.dest = os.path.join(self.dest_dir, "cart.wasc")
+        self.got = 0
+        self.total = None
+        # resolving, connecting, body, verifying, committing: what the
+        # watchdog blames a stall on, and whether it should watch at all.
+        self.phase = "resolving"
+        self.committing = False
+        self.cancel_requested = False
+        self.last_progress = time.monotonic()
+        self.samples = collections.deque()
+        self.last_emit = 0.0
+        self.etag = self.last_modified = None
+        self.final_url = a.url
+        self.hops = []
+
+    # progress, the stall clock and the rate all hang off this
+    def progress(self, force=False):
+        now = time.monotonic()
+        self.last_progress = now
+        self.samples.append((now, self.got))
+        while self.samples and now - self.samples[0][0] > 3.0:
+            self.samples.popleft()
+        if force or now - self.last_emit >= self.a.progress_every:
+            self.last_emit = now
+            t0, g0 = self.samples[0]
+            rate = int((self.got - g0) / (now - t0)) if now > t0 else 0
+            emit(state="downloading", got=self.got, total=self.total, rate=rate)
+
+    def load_sidecar(self):
+        try:
+            with open(self.side) as f:
+                sc = json.load(f)
+            return sc if isinstance(sc, dict) else None
+        except (OSError, ValueError):
+            return None
+
+    def discard(self):
+        unlink(self.part)
+        unlink(self.side)
+
+    def check_space(self, more):
+        """Room for `more` bytes plus the reserve, or no_space."""
+        free = free_bytes(self.a.downloads)
+        if free < more + self.a.reserve:
+            raise Fail("no_space", f"needs {more / MiB:.0f} MiB plus a {self.a.reserve / MiB:.0f} MiB reserve; "
+                                   f"{free / MiB:.0f} MiB free", free=free, need=more + self.a.reserve)
+
+    def current_host(self):
+        return urllib.parse.urlsplit(self.hops[-1]).hostname if self.hops else self.host
+
+    def resolve(self):
+        """Look the host up before urllib does, so a failure or a hung DNS
+        server is reported as what it is. The watchdog covers the hang."""
+        self.phase = "resolving"
+        u = urllib.parse.urlsplit(self.url)
+        try:
+            socket.getaddrinfo(u.hostname, u.port or (443 if u.scheme == "https" else 80),
+                               type=socket.SOCK_STREAM)
+        except socket.gaierror as e:
+            raise classify_os(e, self.host, False) from None
+
+    def request(self, have, sc):
+        self.phase = "connecting"
+        self.last_progress = time.monotonic()
+        headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity", "Accept": "*/*"}
+        if have:
+            headers["Range"] = f"bytes={have}-"
+            headers["If-Range"] = sc.get("etag") or sc["last_modified"]
+        req = urllib.request.Request(self.url, headers=headers)
+        self.hops.clear()
+        try:
+            return build_opener(self.hops).open(req, timeout=self.a.stall)
+        except urllib.error.HTTPError as e:
+            if e.code == 416:
+                return e
+            raise classify_http(e.code, e.headers, self.current_host(), len(self.hops)) from None
+        except RedirectRefused as e:
+            raise classify_os(e, self.current_host(), False) from None
+        except urllib.error.URLError as e:
+            reason = e.reason if isinstance(e.reason, BaseException) else e
+            raise classify_os(reason, self.current_host(), False) from None
+        except (OSError, http.client.HTTPException) as e:
+            raise classify_os(e, self.current_host(), False) from None
+
+    def run(self):
+        os.makedirs(self.a.downloads, exist_ok=True)
+        if not os.path.isdir(self.dest_dir):
+            raise Fail("interrupted", "the game was removed from the library during the download")
+        emit(state="connecting")
+        self.check_space(0)
+        self.resolve()
+
+        sc = self.load_sidecar()
+        have = os.path.getsize(self.part) if os.path.exists(self.part) else 0
+        if have and not (sc and sc.get("url") == self.url and (sc.get("etag") or sc.get("last_modified"))):
+            self.discard()  # can't resume safely without a validator
+            have, sc = 0, None
+        if have and sc.get("total") is not None and have > sc["total"]:
+            self.discard()
+            have, sc = 0, None
+
+        for attempt in range(2):
+            try:
+                return self.transfer(have, sc)
+            except Restart:
+                if attempt:
+                    raise Fail("interrupted", f"{self.host} keeps changing the file; try again") from None
+                self.discard()
+                have, sc = 0, None
+
+    def transfer(self, have, sc):
+        resp = self.request(have, sc)
+        self.final_url = getattr(resp, "url", None) or resp.geturl() or self.url
+        host = urllib.parse.urlsplit(self.final_url).hostname or self.host
+        code = getattr(resp, "status", None) or resp.getcode()
+        h = resp.headers
+        etag = h.get("ETag")
+        strong = etag if etag and not etag.startswith("W/") else None
+        last_mod = h.get("Last-Modified")
+
+        if code == 416:
+            resp.close()
+            # Asked for bytes past the end: either we already have it all or
+            # the file shrank. The sidecar's total says which.
+            if have and sc and sc.get("total") == have:
+                self.total, self.got = have, have
+                self.etag, self.last_modified = sc.get("etag"), sc.get("last_modified")
+                return self.verify(None)
+            raise Restart()
+
+        if code == 206:
+            if not have:
+                resp.close()
+                raise Restart()  # a range we didn't ask for
+            cr = h.get("Content-Range", "")
+            try:
+                unit, _, rng = cr.partition(" ")
+                span, _, tot = rng.partition("/")
+                start = int(span.split("-")[0])
+                total = int(tot)
+            except ValueError:
+                resp.close()
+                raise Restart() from None
+            if (unit != "bytes" or start != have or (sc.get("total") is not None and total != sc["total"])
+                    or (sc.get("etag") and strong and strong != sc["etag"])):
+                resp.close()
+                raise Restart()
+            self.total = total
+            self.etag, self.last_modified = sc.get("etag"), sc.get("last_modified")
+        elif code == 200:
+            if have:
+                self.discard()  # the server sent it all again (If-Range said it changed)
+                have = 0
+            cl = h.get("Content-Length")
+            self.total = int(cl) if cl and cl.strip().isdigit() else None
+            self.etag, self.last_modified = strong, last_mod
+        else:
+            resp.close()
+            raise classify_http(code, h, host)
+
+        if self.total is not None and self.total > self.a.max_bytes:
+            resp.close()
+            raise Fail("too_large", f"the cartridge is {self.total / MiB:.0f} MiB; the limit is {self.a.max_bytes / MiB:.0f} MiB",
+                       size=self.total)
+        self.check_space((self.total - have) if self.total is not None else 0)
+
+        if not have:
+            write_json_atomic(self.side, {"url": self.url, "etag": self.etag, "last_modified": self.last_modified,
+                                          "total": self.total, "final_url": self.final_url, "started": time.time()})
+        hasher = hashlib.sha256()
+        if have:
+            with open(self.part, "rb") as f:
+                while chunk := f.read(MiB):
+                    hasher.update(chunk)
+        ctype = (h.get("Content-Type") or "").lower()
+        return self.body(resp, have, hasher, ctype)
+
+    def body(self, resp, have, hasher, ctype):
+        self.got = have
+        self.phase = "body"
+        self.progress(force=True)
+        sniff = b"" if not have else None
+        since_space = 0
+        # Unbuffered: if the watchdog has to exit the process, what's on
+        # disk is exactly what was written, a clean prefix to resume from.
+        with open(self.part, "ab" if have else "wb", buffering=0) as f:
+            try:
+                while True:
+                    chunk = resp.read(CHUNK)
+                    if not chunk:
+                        break
+                    if sniff is not None:
+                        sniff += chunk
+                        if len(sniff) >= 4:
+                            self.sniff(sniff, ctype)
+                            sniff = None
+                    if self.got + len(chunk) > self.a.max_bytes:
+                        raise Fail("too_large", f"the cartridge is over the {self.a.max_bytes / MiB:.0f} MiB limit")
+                    f.write(chunk)
+                    hasher.update(chunk)
+                    self.got += len(chunk)
+                    since_space += len(chunk)
+                    if since_space >= SPACE_CHECK_EVERY:
+                        since_space = 0
+                        if free_bytes(self.a.downloads) < self.a.reserve:
+                            raise Fail("no_space", "the disk is nearly full")
+                    self.progress()
+            except (Fail, Cancelled):
+                raise
+            except (OSError, http.client.HTTPException, ValueError) as e:
+                raise classify_os(e, self.host, True) from None
+            finally:
+                resp.close()
+            if sniff is not None:
+                self.sniff(sniff, ctype)  # fewer than 4 bytes in all
+            if self.total is not None and self.got < self.total:
+                raise Fail("interrupted", f"the connection closed after {self.got} of {self.total} bytes")
+            self.progress(force=True)
+            os.fsync(f.fileno())
+        if self.total is None:
+            self.total = self.got
+        return self.verify(hasher.hexdigest())
+
+    def sniff(self, head, ctype):
+        if head[:4] == validate.ZIP_MAGIC:
+            return
+        if "html" in ctype or head.lstrip()[:1] == b"<":
+            raise Fail("not_a_cart", "this address is a web page, not a cartridge", hint="web_page")
+        if head[:4] == validate.WASM_MAGIC:
+            raise Fail("not_a_cart", "this is a bare .wasm file, not a .wasc cartridge")
+        raise Fail("not_a_cart", "this address isn't a cartridge")
+
+    def verify(self, sha):
+        self.phase = "verifying"
+        emit(state="verifying", got=self.got, total=self.total)
+        if sha is None:
+            sha = validate.sha256_file(self.part)
+        res = validate.validate(self.part, url=self.url, memory_budget=self.a.memory_budget)
+        if not res["ok"]:
+            raise Fail("invalid_cart", res["detail"], reason=res["reason"], validation=res)
+        # From here the install either happens or it doesn't: a SIGTERM now
+        # is noted and ignored, so "cancelled" never describes an installed cart.
+        self.committing = True
+        self.phase = "committing"
+        try:
+            os.chmod(self.part, 0o444)
+            os.rename(self.part, self.dest)
+            fsync_dir(self.dest_dir)
+            fsync_dir(self.a.downloads)
+        except FileNotFoundError:
+            raise Fail("interrupted", "the game was removed from the library during the download") from None
+        except OSError as e:
+            if e.errno == errno.ENOSPC:
+                raise Fail("no_space", "the disk filled up while installing") from None
+            raise
+        unlink(self.side)
+        finish("installed", size=self.got, sha256=sha, etag=self.etag, last_modified=self.last_modified,
+               final_url=self.final_url, redirects=list(self.hops), validation=res)
+        return 0
+
+
+def main():
+    p = argparse.ArgumentParser(description="Download, validate and install one cart.")
+    p.add_argument("--url", required=True, help="the game's normalized URL")
+    p.add_argument("--id", required=True)
+    p.add_argument("--library", required=True)
+    p.add_argument("--downloads", required=True)
+    p.add_argument("--stall", type=float, default=30.0,
+                   help="give up after this many seconds without progress, DNS included")
+    p.add_argument("--max-bytes", type=int, default=validate.CAPS["wasc_bytes"])
+    p.add_argument("--reserve", type=int, default=256 * MiB,
+                   help="free space to leave for saves and logs")
+    p.add_argument("--memory-budget", type=int, default=validate.DEFAULT_MEMORY_BUDGET)
+    p.add_argument("--progress-every", type=float, default=0.25)
+    a = p.parse_args()
+    if urls.normalize(a.url) != a.url or urls.game_id(a.url) != a.id:
+        p.error("--url must be normalized and --id must be its id")
+
+    fx = Fetch(a)
+
+    def on_term(*_):
+        if fx.committing:
+            fx.cancel_requested = True
+            return
+        raise Cancelled()
+
+    signal.signal(signal.SIGTERM, on_term)
+    signal.signal(signal.SIGINT, on_term)
+
+    def watchdog():
+        """The stall deadline, from outside the code that's stalled. Socket
+        timeouts catch most stalls first; this catches the rest, DNS above
+        all, by printing the outcome and leaving without unwinding."""
+        while True:
+            time.sleep(0.2)
+            if fx.phase in ("verifying", "committing"):
+                continue
+            idle = time.monotonic() - fx.last_progress
+            if idle <= a.stall + 1.0:
+                continue
+            if fx.phase == "body":
+                state, err = "interrupted", error_dict("interrupted", f"no data from {fx.host} for {idle:.0f}s")
+            elif fx.phase == "resolving":
+                state, err = "failed", error_dict("offline", f"no answer looking up {fx.host} for {idle:.0f}s")
+            else:
+                state, err = "failed", error_dict("publisher_unavailable",
+                                                  f"no answer from {fx.current_host()} for {idle:.0f}s")
+            if finish(state, error=err, got=fx.got, total=fx.total):
+                os._exit(EXIT[state])
+            return
+
+    threading.Thread(target=watchdog, daemon=True).start()
+    try:
+        sys.exit(fx.run())
+    except Cancelled:
+        finish("cancelled", got=fx.got, total=fx.total)
+        sys.exit(EXIT["cancelled"])
+    except Fail as f:
+        if f.kind in DISCARD_PART:
+            fx.discard()
+        state = "interrupted" if f.kind == "interrupted" else "failed"
+        extra = dict(f.extra)
+        validation = extra.pop("validation", None)
+        msg = {"error": error_dict(f.kind, f.detail, **extra), "got": fx.got, "total": fx.total}
+        if validation is not None:
+            msg["validation"] = validation
+        finish(state, **msg)
+        sys.exit(EXIT[state])
+    except Exception as e:  # noqa: BLE001 -- a bug here still ends in a kind
+        import traceback
+        traceback.print_exc()
+        finish("interrupted", error=error_dict("interrupted", f"internal error: {describe(e)}"),
+               got=fx.got, total=fx.total)
+        sys.exit(EXIT["interrupted"])
+
+
+if __name__ == "__main__":
+    main()
