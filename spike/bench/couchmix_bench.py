@@ -617,9 +617,20 @@ def sc_launch_progress(ctx):
     """The Qt launcher's starting screen. A fast cart (probe) gets none: the
     launcher freezes behind it on the clear frame it drew before the
     launch. A slow one (zz-slow, a billion steps in wc_init) gets it from a
-    second in, until the runner reports it loaded; the launcher then draws
-    a clear frame and freezes on it before the game is in front, so Home
-    later raises nothing stale. The stand-in has none: skipped."""
+    second in until its first frame. Either way the game's window maps
+    below the launcher's (the labwc rule) and the supervisor raises it once
+    the launcher, frozen on a clear frame, says "cleared" (hold_raise): so
+    Home later raises nothing stale, and no frame of the launcher's up to
+    that clear one is drawn under the game, which stalls Qt 100 ms a frame
+    (the launcher logs those as slow_swap). Fails on a freeze after the
+    game is in front, or a slow swap before the freeze. In front is the
+    raise; without a hold, the first frame (labwc raises a new window as
+    it maps, and the rule only lowers games). The raise is the
+    supervisor's wlrctl focus, which has to succeed: labwc raises a window
+    it activates. The game being active proves nothing here, as it has
+    the keyboard from its map on, below the launcher, and a clear
+    launcher over it looks the same as none. The stand-in has no starting
+    screen: skipped."""
     if not ctx.qt_launcher():
         return {"skipped": "needs the Qt launcher (the stand-in has no starting screen)"}
     ctx.ensure_idle()
@@ -634,19 +645,32 @@ def sc_launch_progress(ctx):
         if not r.get("ok"):
             return {"error": f"{cart} did not start: {r}"}, False, [], None, t
         running = ctx.sup.wait_state("running", m, 30)
-        loaded = ctx.sup.wait(lambda e: e.get("event") == "loaded", m, 1)
-        time.sleep(0.5)
+        time.sleep(0.8)  # past the supervisor's --raise-hold
         evs = ctx.launcher_events(t)
         kinds = lambda k: [e for e in evs if e["kind"] == k]  # noqa: E731
         shown, frozen = kinds("launch_shown"), kinds("frozen")
-        last = frozen[-1] if frozen else None
+        # The freeze that counts comes after the starting screen, if any:
+        # one before it was on the clear frame ahead of it.
+        last = frozen[-1] if frozen and (not shown or frozen[-1]["t"] > shown[-1]["t"]) else None
+        sup = ctx.sup_events(t)
+        first = next((e for e in sup if e["kind"] == "first_frame"), None)
+        raises = [e for e in sup if e["kind"] == "raise"]
+        raised = next((e for e in sup if e["kind"] == "focus" and e.get("app_id") == "couchmix-game"
+                       and e.get("ok") and first and e["t"] >= first["t"]), None)
+        covered = [e for e in kinds("slow_swap") if not last or e["t"] <= last["t"]]
+        front = raised if raises else first
         out = {"launch_to_starting_screen_ms": ms(shown[0]["t"] - t if shown else None),
-               "loaded_to_frozen_ms": ms(last["t"] - loaded["t_recv"] if last and loaded else None),
-               "frozen_before_running": bool(last and running and last["t"] <= running["t_recv"]),
+               "first_frame_to_frozen_ms": ms(last["t"] - first["t"] if last and first else None),
+               "first_frame_to_raise_ms": ms(raised["t"] - first["t"] if raised and first else None),
+               "raised_via": raises[-1]["via"] if raises else "first_frame",
+               "frozen_before_front": bool(last and front and last["t"] <= front["t"]),
+               "slow_swaps": len(covered),
+               "raise_failed": len([e for e in sup if e["kind"] == "raise_failed"]),
                "fallback_freezes": len(kinds("freeze_without_clear_frame")),
                "hidden_frames": len(kinds("hidden_frame")), "game_active": ctx.active("couchmix-game")}
-        ok = (running and loaded and last and not out["fallback_freezes"] and not out["hidden_frames"]
-              and out["game_active"] is not False)
+        ok = (running and last and raised and out["frozen_before_front"]
+              and not covered and out["raised_via"] != "timeout" and not out["raise_failed"]
+              and not out["fallback_freezes"] and not out["hidden_frames"] and out["game_active"] is not False)
         return out, bool(ok), shown, running, t
 
     fast, fast_ok, fast_shown, _, _ = run("probe.wasc")

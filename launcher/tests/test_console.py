@@ -469,8 +469,9 @@ class Launching(Base):
         self.assertEqual((c.look(), c.screen), ("content", "game"))
 
     def test_a_slow_start_shows_the_starting_screen(self):
-        """From a second in until the runner has loaded the cart: then clear
-        again, before the game's window shows over ours."""
+        """From a second in. With no hold from the supervisor (here it never
+        answers hold_raise), only until the runner has loaded the cart: then
+        clear again, before the game's window shows over ours."""
         c = self.connect()
         self.press("confirm", "confirm")
         c.send_launch("frame")
@@ -490,6 +491,102 @@ class Launching(Base):
         self.assertEqual(self.kinds("loaded_seen")[-1]["game"], "a1")
         c.on_sup({"event": "state", "state": "running", "game": "a1"})
         self.assertEqual(c.look(), "clear")
+
+    def test_the_game_waits_below_until_the_window_is_clear(self):
+        """A launch asks the supervisor to hold the game's window below ours
+        from its first frame. Held, the starting screen stays past "loaded"
+        until that frame (a Godot cart: seconds), and "cleared" goes once,
+        when the backend has frozen on a clear frame."""
+        c = self.connect()
+        self.press("confirm", "confirm")
+        c.send_launch("frame")
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        self.assertEqual(self.sup.cmds()[-1], "hold_raise")
+        c.on_sup({"reply_to": "hold_raise", "ok": True})
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        self.assertEqual(self.sup.cmds().count("hold_raise"), 1, "once a launch")
+        self.advance(1.1)
+        c.on_sup({"event": "loaded", "game": "a1", "cart": "a1"})
+        self.advance(3)
+        self.assertEqual((c.look(), c.launch_view()["title"]), ("launching", "Starting Alpha..."))
+        c.raise_cleared()  # not before the game's first frame
+        c.on_sup({"event": "state", "state": "running", "game": "a1"})
+        self.assertEqual((c.look(), c.launch_view()), ("clear", {}))
+        self.assertNotIn("cleared", self.sup.cmds())
+        c.raise_cleared()
+        c.raise_cleared()
+        self.assertEqual(self.sup.cmds().count("cleared"), 1)
+        self.assertEqual(self.kinds("cleared_sent")[-1]["state"], "running")
+
+    def test_a_supervisor_that_wont_hold_the_game(self):
+        """An older supervisor: "loaded" clears the screen, as before."""
+        c = self.connect()
+        self.press("confirm", "confirm")
+        c.send_launch("frame")
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        c.on_sup({"reply_to": "hold_raise", "ok": False, "error": "unknown command 'hold_raise'"})
+        self.advance(1.1)
+        self.assertEqual(c.look(), "launching")
+        c.on_sup({"event": "loaded", "game": "a1", "cart": "a1"})
+        self.assertEqual(c.look(), "clear")
+        c.on_sup({"event": "state", "state": "running", "game": "a1"})
+        c.raise_cleared()
+        self.assertNotIn("cleared", self.sup.cmds())
+        self.assertEqual(c.toasts_said, [], "nothing for the player to act on")
+        self.assertEqual(self.kinds("command_refused")[-1]["cmd"], "hold_raise")
+
+    def test_a_fast_start_says_cleared_at_its_first_frame(self):
+        """The usual launch: no starting screen, the window clear (and the
+        backend frozen on it) before the game's first frame, so "cleared"
+        goes as soon as the game runs."""
+        c = self.connect()
+        self.press("confirm", "confirm")
+        c.send_launch("frame")
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        c.on_sup({"reply_to": "hold_raise", "ok": True})
+        c.on_sup({"event": "loaded", "game": "a1", "cart": "a1"})
+        self.advance(0.3)
+        self.assertEqual(c.look(), "clear")
+        c.on_sup({"event": "state", "state": "running", "game": "a1"})
+        c.raise_cleared()
+        self.assertEqual(self.sup.cmds()[-1], "cleared")
+
+    def test_a_supervisor_restarted_mid_launch(self):
+        """Its status says idle: the launch is over, and the next one gets
+        its own starting screen clock, not the dead one's."""
+        c = self.connect()
+        self.press("confirm", "confirm")
+        c.send_launch("frame")
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        c.on_sup({"reply_to": "hold_raise", "ok": True})
+        self.advance(1.5)
+        self.assertEqual(c.look(), "launching")
+        c.on_sup_down()
+        self.assertFalse(c.raise_held)
+        self.advance(2)
+        self.connect()  # back, and idle
+        self.assertIsNone(c.starting)
+        self.assertEqual(c.look(), "content")
+        self.press("confirm")  # Play again, on the page still up
+        c.send_launch("frame")
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        self.assertEqual(c.look(), "clear")
+        self.advance(0.5)
+        self.assertEqual(c.look(), "clear", "a fast start shows no starting screen")
+        self.advance(0.6)
+        self.assertEqual(c.look(), "launching")
+
+    def test_a_launch_that_fails_drops_the_hold(self):
+        c = self.connect()
+        self.press("confirm", "confirm")
+        c.send_launch("frame")
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        c.on_sup({"reply_to": "hold_raise", "ok": True})
+        c.on_sup({"event": "terminated", "game": "a1", "reason": "crashed"})
+        c.on_sup({"event": "state", "state": "idle"})
+        self.assertFalse(c.raise_held)
+        c.raise_cleared()
+        self.assertNotIn("cleared", self.sup.cmds())
 
     def test_loaded_before_the_screen_is_due(self):
         c = self.connect()
@@ -606,6 +703,7 @@ class HomeMenu(Base):
         self.assertEqual(self.kinds("restart_press")[-1]["game"], "a1")
         c.on_sup({"reply_to": "restart", "ok": True})
         c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        self.assertEqual(self.sup.cmds()[-1], "hold_raise", "the new game waits below ours too")
         c.on_sup({"event": "terminated", "game": "a1", "reason": "quit", "restart": True})
         self.assertEqual(c.look(), "clear")
         self.press("confirm")  # the game owns the pad

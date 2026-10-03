@@ -13,7 +13,11 @@ carries a state change, frameSwapped logs it as "painted", and tells the
 backend when a clear frame is out (it freezes on that); it also logs
 first_frame, first_content, launch_shown (the starting screen is up),
 hidden_frame (a frame swapped while the gate was closed: there should be
-none) and, every 3 s while anything animates,
+none), slow_swap (a swap that waited SLOW_SWAP_S or more: Qt Wayland waits
+up to 100 ms for the last frame's callback, which a covered window never
+gets, so this is a frame drawn under the game; timed only while a game
+may be over us, see backend.watch_swaps) and, every 3 s while anything
+animates,
 "frames" {n, p50_ms, p95_ms, p99_ms, max_ms, dropped, hitches, ui_*,
 anims}. Frame times are swap to swap, not presentation. No Python may
 block the GUI thread with the GIL held while these run, or both threads
@@ -28,6 +32,7 @@ from PySide6.QtCore import QEvent, QObject, QSize
 from PySide6.QtGui import QExposeEvent, QGuiApplication, QRegion, QResizeEvent
 
 FRAMES_EVERY_S = 3.0
+SLOW_SWAP_S = 0.08
 
 
 def pct(xs, p):
@@ -114,6 +119,7 @@ class Frames:
         self.sync_seq = 0
         self.launch_seq = None  # the look_seq whose starting screen was logged
         self.paint = None
+        self.rendered = None  # when the frame being swapped was rendered
         self.restart = False  # set by the GUI thread when the gate opens
         self.last = None
         self.prev_anims = self.sync_anims = False
@@ -139,9 +145,16 @@ class Frames:
             self.paint = b.pending_paint
             b.pending_paint = None
 
+    def rendered_now(self):  # afterRendering, while the backend watches swaps
+        self.rendered = time.monotonic()
+
     def swapped(self):
         t = time.monotonic()
         self.count += 1
+        rendered, self.rendered = self.rendered, None
+        if rendered is not None and t - rendered >= SLOW_SWAP_S:
+            self.log("slow_swap", t=t, ms=round((t - rendered) * 1000, 1), look=self.sync_look,
+                     state=self.b.console.state)
         if self.first:
             self.first = False
             self.log("first_frame", t=t, since_start_s=round(t - self.b.started, 3),
@@ -163,6 +176,7 @@ class Frames:
         elif self.sync_look == "launching" and self.launch_seq != self.sync_seq:
             self.launch_seq = self.sync_seq
             self.log("launch_shown", t=t, state=self.b.console.state)
+            self.b.launchDrawn.emit()
         if self.last is not None and self.prev_anims and self.sync_anims:
             self.dts.append(t - self.last)
             if self.prev_ui and self.sync_ui:

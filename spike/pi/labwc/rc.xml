@@ -14,6 +14,12 @@
   </focus>
   <windowRules>
     <windowRule identifier="couchmix-*" serverDecoration="no" skipWindowSwitcher="yes" />
+    <!-- A game's window maps below the launcher's: the launcher may still be
+         showing the starting screen, and clears it before the supervisor
+         raises the game (its hold_raise). -->
+    <windowRule identifier="couchmix-game">
+      <action name="Lower" />
+    </windowRule>
   </windowRules>
   <keyboard>
     <!-- No default keybinds: nothing on the couch should open a menu or

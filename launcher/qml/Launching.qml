@@ -1,9 +1,11 @@
 // A game that's slow to start: its cover, "Starting <name>..." and a bar
 // that sweeps. Most carts are in front within a second on the Pi, which
 // this waits out (console.py, LAUNCH_SHOW_S); a Godot one took 9 s, a
-// blank screen until now. It goes, and the window clears, as soon as the
-// runner says it has loaded the cart, before the game's window shows over
-// ours: the frame left here is what a later Home raises (backend.py).
+// blank screen until now. It stays until the game's first frame, the
+// game's window held below ours, and goes with a clear frame before the
+// supervisor raises the game: the frame left here is what a later Home
+// raises (backend.py). With a supervisor that won't hold the game, it
+// goes when the runner says it has loaded the cart.
 import QtQuick
 
 Item {

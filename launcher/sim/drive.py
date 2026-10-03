@@ -535,7 +535,10 @@ def real(ctx):
 
 def restart(ctx, content=True):
     """Kill the unit; seconds to launcher_start, first_frame and (unless a
-    game is in front) first_content, the first frame with the library."""
+    game is in front) first_content, the first frame with the library.
+    reset-failed first: five starts in a minute is the unit's start limit
+    (milestone 007, the reboot), and these kills are on purpose."""
+    subprocess.run(["systemctl", "--user", "reset-failed", "couchmix-launcher.service"])
     t = time.monotonic()
     subprocess.run(["systemctl", "--user", "kill", "-s", "KILL", "couchmix-launcher.service"])
     s = ctx.wait_log("launcher_start", t, timeout=15)
@@ -582,8 +585,11 @@ def systemd(ctx):
     ctx.check("restarted_under_game", k["first_frame_s"] is not None, k)
     ctx.check("nothing_drawn_over_the_game", k["first_content_s"] is None and ctx.hidden(t) == 0)
     ctx.check("refocused_the_game", ctx.wait_log("refocus_game", t, timeout=1))
+    # The new launcher's window takes the focus as it maps: the game has it
+    # again only if refocus gave it back. With no launcher back, nothing
+    # took it, so that alone proves nothing.
     r = subprocess.run(["wlrctl", "toplevel", "find", "app_id:couchmix-game", "state:active"])
-    ctx.check("game_kept_focus", r.returncode == 0)
+    ctx.check("game_kept_focus", k["first_frame_s"] is not None and r.returncode == 0)
     ctx.shot("s1-after-restart-under-game")
     m = time.monotonic()
     sup.call("home", t=m)
