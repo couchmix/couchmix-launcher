@@ -50,6 +50,14 @@ docker build -t m6-pw system/sim/pipewire
 docker run --rm -v "$PWD/system":/system:ro m6-pw sh /system/sim/pipewire/check.sh
 ```
 
+Restart over a paused game against the real supervisor and runner (the
+save is on disk before logind is asked) needs wasmcart-run, so it runs in
+the sim image (skipped elsewhere):
+
+```sh
+docker run --rm -v "$PWD":/repo -w /repo/system m5-sim python3 -m unittest tests.test_power_real
+```
+
 The EDID reading against edid-decode, over its corpus of real TVs' and
 monitors' EDIDs:
 
