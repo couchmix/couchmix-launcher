@@ -18,6 +18,7 @@ game. look() says which of these the window shows: "content", "menu", or
 "clear" (nothing, while a game is starting or in front).
 """
 
+import functools
 import time
 
 from . import library_ui as lib
@@ -128,8 +129,11 @@ def clean_download(d, gid):
             "error": err if isinstance(err, dict) else None}
 
 
+@functools.lru_cache(maxsize=1024)
 def cover_view(key, name):
-    """lib.cover's placeholder, with colours QML can read."""
+    """lib.cover's placeholder, with colours QML can read. Cached: every
+    refresh rebuilds every tile, and the hash was most of that, on the way
+    from Home to the menu too. Nothing changes the dict it returns."""
     c = lib.cover(key, name)
     return {"bg": hex_color(c["bg"]), "stripe": hex_color(c["stripe"]), "stripeW": c["stripe_w"] / 256,
             "gap": c["gap"] / 256, "slant": c["slant"], "initials": c["initials"]}
