@@ -85,6 +85,10 @@ def build(args, log, started=STARTED, power=True):
     screen = view.screen()
     hz = screen.refreshRate() if screen and screen.refreshRate() > 1 else 60.0
     frames = Frames(backend, log, 1.0 / hz)
+    if screen:
+        # couchmix-system can change the mode (50 Hz on some TVs): frame
+        # times are judged against the refresh the screen has now.
+        screen.refreshRateChanged.connect(lambda r: setattr(frames, "period", 1.0 / r) if r > 1 else None)
     # Direct: these run on the render thread, and are timed there.
     view.afterSynchronizing.connect(frames.synced, Qt.DirectConnection)
     view.frameSwapped.connect(frames.swapped, Qt.DirectConnection)
