@@ -1,4 +1,4 @@
-// A notification at the bottom of the screen: rises and fades in, and
+// A notification at the top of the screen: drops and fades in, and
 // leaves the same way. The backend decides what it says and for how long
 // (backend.toast, empty when there's none).
 import QtQuick
@@ -12,10 +12,10 @@ Rectangle {
 
     visible: shown && opacity > 0
     anchors.horizontalCenter: parent.horizontalCenter
-    // Low, clear of every screen's content; over the button hints for the
-    // few seconds it's up.
-    y: parent.height - height - 36 * u + offset
-    width: Math.min(parent.width - 240 * u, label.implicitWidth + 96 * u)
+    // At the top, between each screen's title and the header's right end:
+    // the one band no screen uses. It drops in from above.
+    y: 26 * u - offset
+    width: Math.min(1060 * u, label.implicitWidth + 96 * u)  // clear of the titles
     height: label.implicitHeight + 40 * u
     radius: 24 * u
     color: "#2c3244"
@@ -37,7 +37,7 @@ Rectangle {
     Text {
         id: label
         anchors.centerIn: parent
-        width: Math.min(implicitWidth, toast.parent.width - 336 * toast.u)
+        width: Math.min(implicitWidth, 964 * toast.u)
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.WordWrap
         maximumLineCount: 3

@@ -19,7 +19,7 @@ Fader {
     Cover {
         id: cover
         x: page.margin
-        y: 110 * page.u
+        y: 128 * page.u
         width: page.side
         height: page.side
         spec: page.info.cover || ({})
@@ -74,7 +74,7 @@ Fader {
     Column {
         id: about
         x: cover.x + cover.width + 80 * page.u
-        y: 100 * page.u
+        y: 118 * page.u
         width: parent.width - x - page.margin
         spacing: 10 * page.u
 

@@ -10,6 +10,9 @@ checks it. Screenshots are grim's, of the whole 1920x1080 output.
            wtype), then Home and Resume through the supervisor socket,
            timing Home to the painted menu and checking nothing is drawn
            while the game is in front.
+  systemd  under the user manager, with the unit from launcher/systemd
+           (after spike/sim/systemd-run-checks.sh; see init.sh): kill and
+           restart, and a restart while a game is in front.
 
 Writes the screenshots and summary.json to --out; exits non-zero if a
 check fails.
@@ -446,10 +449,61 @@ def real(ctx):
     ctx.summary["frames"] = [e for e in ctx.events() if e["kind"] == "frames"][-4:]
 
 
+def restart(ctx, content=True):
+    """Kill the unit; seconds to launcher_start, first_frame and (unless a
+    game is in front) first_content, the first frame with the library."""
+    t = time.monotonic()
+    subprocess.run(["systemctl", "--user", "kill", "-s", "KILL", "couchmix-launcher.service"])
+    s = ctx.wait_log("launcher_start", t, timeout=15)
+    f = ctx.wait_log("first_frame", t, timeout=15)
+    c = ctx.wait_log("first_content", t, timeout=15 if content else 2)
+    r = lambda e: round(e["t"] - t, 3) if e else None  # noqa: E731
+    return {"launcher_start_s": r(s), "first_frame_s": r(f), "first_content_s": r(c)}
+
+
+def systemd(ctx):
+    """Under the user manager (spike/sim/systemd-run-checks.sh has set it
+    up with launcher/systemd's unit): kill and restart, and a restart while
+    a game is in front, which must draw nothing over it and leave it focused."""
+    a = ctx.args
+    if not ctx.wait_log("first_frame", 0, timeout=20):
+        sys.exit("no first frame from couchmix-launcher.service")
+    apps = subprocess.run(["wlrctl", "toplevel", "list"], capture_output=True, text=True).stdout
+    ctx.check("app_id", "couchmix-launcher" in apps, apps.strip())
+    kills = [restart(ctx) for _ in range(3)]
+    ctx.summary["kill_restart"] = kills
+    ctx.check("restart_under_2s", all(k["first_content_s"] and k["first_content_s"] < 2 for k in kills),
+              [k["first_content_s"] for k in kills])
+    sup = Client(a.socket)
+    m = time.monotonic()
+    sup.call("launch", cart="probe.wasc")
+    ctx.check("probe_runs", sup.wait_state("running", m, 20))
+    time.sleep(1)
+    t = time.monotonic()
+    k = restart(ctx, content=False)
+    time.sleep(1.5)
+    ctx.summary["restart_under_game"] = k
+    ctx.check("restarted_under_game", k["first_frame_s"] is not None, k)
+    ctx.check("nothing_drawn_over_the_game", k["first_content_s"] is None and ctx.hidden(t) == 0)
+    ctx.check("refocused_the_game", ctx.wait_log("refocus_game", t, timeout=1))
+    r = subprocess.run(["wlrctl", "toplevel", "find", "app_id:couchmix-game", "state:active"])
+    ctx.check("game_kept_focus", r.returncode == 0)
+    ctx.shot("s1-after-restart-under-game")
+    m = time.monotonic()
+    sup.call("home", t=m)
+    p = ctx.wait_log("painted", m, timeout=3, state="paused")
+    ctx.check("home_after_restart", p, round((p["t"] - m) * 1000, 1) if p else None)
+    ctx.shot("s2-home-after-restart")
+    m = time.monotonic()
+    sup.call("force_quit")
+    ctx.check("back_to_the_library", sup.wait_state("idle", m, 10)
+              and ctx.wait_log("painted", m, timeout=3, state="idle"))
+
+
 def main():
     rt = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
     p = argparse.ArgumentParser()
-    p.add_argument("mode", choices=["screens", "real"])
+    p.add_argument("mode", choices=["screens", "real", "systemd"])
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
     p.add_argument("--input-socket", default=os.path.join(rt, "couchmix-input.sock"))
     p.add_argument("--bt-socket", default=os.path.join(rt, "couchmix-bt.sock"))
@@ -458,7 +512,7 @@ def main():
     p.add_argument("--cycles", type=int, default=10)
     a = p.parse_args()
     ctx = Ctx(a)
-    {"screens": screens, "real": real}[a.mode](ctx)
+    {"screens": screens, "real": real, "systemd": systemd}[a.mode](ctx)
     sys.exit(ctx.save())
 
 

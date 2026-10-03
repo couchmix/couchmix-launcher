@@ -28,7 +28,11 @@ Fader {
         SequentialAnimation on opacity {
             running: pair.info.active === true && pair.active && root.live
             loops: Animation.Infinite
-            onRunningChanged: backend.anim("pairing", running)
+            onRunningChanged: {
+                backend.anim("pairing", running)
+                if (!running)
+                    icon.opacity = 1  // not left half faded when pairing ends
+            }
             NumberAnimation { from: 1; to: 0.35; duration: 900; easing.type: Easing.InOutSine }
             NumberAnimation { from: 0.35; to: 1; duration: 900; easing.type: Easing.InOutSine }
         }
