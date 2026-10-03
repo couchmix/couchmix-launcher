@@ -139,3 +139,116 @@ and couchmix-input:
 - The Mac flow beyond noting how each stack would run there (this Mac's
   environment stays as it is).
 - Fonts, art direction, and accessibility beyond readability.
+
+## Results
+
+Status: **done**, overnight on 2026-10-03, in the sim and then on the Pi at
+1080p60. Screenshots of each candidate (library, game page, keyboard, Home
+over a game) are in `spike/results/m004/<a|a2|b|c>/`, which git ignores.
+
+### couchmix-input
+
+The pad code now lives in its own service, `spike/input/`. It talks to SDL
+through ctypes, with only the joystick and controller subsystems: no window,
+no audio. It loads the runner's mapping file and reads Home from the raw
+button. Any UI is now a socket client.
+
+- **Home got faster:** the service sends Home to the supervisor the moment
+  the pad's node has input, instead of waiting for the launcher's next frame.
+  On the Pi, press to menu painted is 23 ms p95, down from 39 ms.
+- **The stand-in launcher stopped opening an audio stream it never used.**
+- **The service itself:** 0% CPU, 0.3 wakeups/s and 17 MB PSS.
+- **A test catches the old dropped-second-press bug:** Home twice, 60 ms
+  apart.
+
+### The candidates on the Pi
+
+A is pygame (software surfaces, dirty rects), A2 is pygame drawing through
+`_sdl2.video` textures, B is Qt Quick from PySide6 (Trixie's Qt 6.8), and C
+is Electron. The same slice, the real supervisor, runner and couchmix-input.
+
+| | A | A2 | B | C |
+|---|---|---|---|---|
+| Restart after a kill (s) | 1.19 | 1.22 | 1.20 | 1.20 |
+| Cold start, caches dropped (s) | 1.19 | 1.14 | 1.69 | **2.99** |
+| PSS at rest / after 5 min browsing (MB) | 103 / 126 | 78 / 75 | 143 / 143 | 200 / 227 |
+| GPU memory, total (MB) | 48 | 50-69 | 75-79 | 55-74 |
+| CPU in the library, attract animation only (% of a core) | **80** | 8.9 | 7.7 | 15 |
+| CPU animating | **90** | 9.3 | 8.6 | 22 |
+| CPU and wakeups hidden behind a game | 0, 0/s | 0, 0/s | 0, 0/s | 0.03%, 0.8/s |
+| Game cost while hidden (probe, blocks4-wat, Godot) | none measurable | none | none | none |
+| Focus moves: p95 frame time, dropped | 23 ms, 0 | 16.8 ms, 0 | 16.7 ms, 0 | 16.8 ms, 0 |
+| 5 min browsing: dropped frames per 100 | 6.6 | 1.4 | **0** | 1.3 |
+| Dim fade: p95, dropped per 100 | **36 ms, 107** | 16.8 ms, 1.5 | 16.8 ms, 2.5 | 17.3 ms, 1.3 |
+| Home to menu painted p95 (ms) | 11 | 2.2 | 17.5 | 17.9 |
+
+- **The hidden cost is nil for all four.** Under 1.5%, the run-to-run spread
+  of blocks4-wat, game frame rates can't be told apart from the launcher
+  being stopped.
+- **The text** is readable from the sofa in all four (DejaVu Sans, 32-34 px).
+- **C crashes on every normal stop:** SIGTERM ends Electron with SIGTRAP,
+  and systemd marks the unit failed.
+- **A's CPU doubles when a pad is connected,** from 39% to 80%; nobody found
+  why.
+
+### Findings
+
+- **Software compositing is out.** A can't run the dim fade at 60 fps and
+  spends most of a core on an idle attract animation. The same program
+  drawing through GPU textures (A2) costs a tenth.
+- **Every stack can go fully idle behind a game** if it's told to. All four
+  drew nothing and used no CPU while hidden, so the milestone 001 lesson
+  holds without depending on the toolkit.
+- **Qt's wakeups look alarming but cost little:** about 590/s, from its
+  Wayland event threads, for 7.7% of a core.
+- **Electron is the cheapest to write screens in and the most expensive to
+  run:** twice B's CPU, 1.5 times its memory, a 3 s cold start, six
+  processes, and the crash on stop.
+
+### Success criteria
+
+| Criterion | A | A2 | B | C |
+|---|---|---|---|---|
+| Hidden: under 2% game cost, under 0.5% CPU | Met | Met | Met | Met |
+| Home under 100 ms p95 | Met | Met | Met | Met |
+| No dropped animation frames at p95 | **No** | Met | Met | Met |
+| Restart under 2 s | Met | Met | Met | **No** (cold 3.0 s) |
+| Under 300 MB PSS | Met | Met | Met | Met |
+
+### Decision
+
+**The launcher will be Qt Quick (QML) with PySide6,** from Trixie's packages
+(Qt 6.8, LGPL modules only). Four reasons:
+
+- **It's the only candidate with no dropped frames** across five minutes of
+  browsing, and it has the lowest CPU at rest and while animating.
+- **It's fully idle while hidden** or on a static page.
+- **It costs 143 MB, flat,** and restarts in 1.2 s.
+- **QML does the layout, focus, scrolling and animation** that would
+  otherwise be hand-written. That's most of the work in the MVP's screens,
+  and the stated reason pygame was being replaced.
+
+A2 is the fallback if memory ever decides it (75 MB, the fastest Home), at
+the cost of writing every widget ourselves on an experimental pygame API.
+
+What moves over from the spike:
+- couchmix-input as is;
+- B's hide gate (an event filter and paused animations while a game is in
+  front);
+- the clear frame before a launch;
+- the `painted` and `frames` logging the bench reads;
+- `osk.py` and `library_ui.py` (the keyboard logic and every sentence the UI
+  says);
+- the `bench/m004` measurement scripts.
+
+The stand-in launcher stays as the reference until the real one passes the
+same bench.
+
+### Still open
+
+- A2's and B's numbers come from the slice, not a full launcher. The full
+  one should be held to the same table.
+- Why A's CPU doubles with a pad connected wasn't found. It doesn't matter
+  for the decision.
+- The Mac flow for Qt: PySide6 in a venv is the obvious route, but this
+  Mac's environment was left alone, so it's untried.
