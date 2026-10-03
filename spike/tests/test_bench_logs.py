@@ -53,6 +53,24 @@ class AfterAReboot(unittest.TestCase):
         self.append({"t": 200.0, "kind": "launcher_start"})
         self.assertEqual([r["t"] for r in log.read()], [200.0])
 
+    def test_a_shorter_log_under_the_same_inode_is_read_from_the_top(self):
+        # ext4 and overlayfs give the next file the inode just freed, so a
+        # replaced log can look like the same file. Truncating keeps the inode.
+        self.append(*({"t": float(i), "kind": "frames"} for i in range(100)))
+        log = Log(self.path)
+        open(self.path, "w").close()
+        self.append({"t": 200.0, "kind": "launcher_start"})
+        self.assertEqual(os.stat(self.path).st_ino, log.inode)
+        self.assertEqual([r["t"] for r in log.read()], [200.0])
+
+    def test_a_rotated_log_is_read_on_in_the_old_file(self):
+        self.append({"t": 1.0, "kind": "launcher_start"})
+        log = Log(self.path)
+        self.append({"t": 2.0, "kind": "focus_gained"})
+        os.replace(self.path, self.path + ".1")
+        self.append({"t": 3.0, "kind": "focus_lost"})
+        self.assertEqual([r["t"] for r in log.read()], [2.0, 3.0])
+
 
 if __name__ == "__main__":
     unittest.main()

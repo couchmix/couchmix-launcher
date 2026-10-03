@@ -167,7 +167,8 @@ class Pad:
 def _read_records(path, since, start, out):
     try:
         with open(path) as f:
-            f.seek(start)
+            if start <= os.fstat(f.fileno()).st_size:
+                f.seek(start)
             for line in f:
                 try:
                     r = json.loads(line)
@@ -183,7 +184,9 @@ def read_jsonl(path, since=0.0, start=0, inode=None):
     """Records with t >= since that were written after byte offset start of
     the file whose inode is given. The logs rotate by size (path.1 holds
     the ones before path): if the file was rotated since, the rest of it is
-    in path.1, and path is read from the top."""
+    in path.1, and path is read from the top. So is a file shorter than
+    start: it was replaced, and ext4 and overlayfs hand a freed inode to
+    the next file at once, so the inode alone doesn't show it."""
     out = []
     try:
         cur = os.stat(path).st_ino
