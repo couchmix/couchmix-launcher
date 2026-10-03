@@ -1,7 +1,10 @@
 # MVP status
 
 Every item in [mvp.md](mvp.md), checked on 2026-10-03 against the code on
-this branch (milestone 007, task 1). A status is one of:
+this branch (milestone 007, task 1), then updated for the gaps built after
+it: networking per game, the launcher's reboot fallback, the launch
+deadline's tests, Restart game, Browse library over a paused game, the
+starting screen, and bounded logs. A status is one of:
 
 - **done:** code, plus a test, bench check or measurement that shows it;
 - **partial:** what's missing is said;
@@ -12,26 +15,31 @@ this branch (milestone 007, task 1). A status is one of:
 Measurements from the milestone docs are cited only next to the code or
 check that produced them.
 
-## What ran for this audit
+## What ran
 
-All passed.
+All passed, on the code with the gaps built (branch `m007-gaps`).
 
 | Suite | Where | Result |
 |---|---|---|
-| Launcher logic: `test_console`, `test_console_settings`, `test_osk`, `test_library_ui` | the Mac's Python, standard library only | 187 |
-| couchmix-system: `system/tests` | the Mac's Python | 97 (1 skipped, below) |
-| Restart over a paused game, real runner: `test_power_real` | `m6-sim` | 1 |
-| Library: urls, validator, fetch, store, supervisor (`spike/tests/run-library-tests.sh`) | `couchmix-sim`, no network | 186 |
-| Launcher headless UI: `test_launcher_ui`, `test_settings_ui`, `test_power` | `m6-sim` | 36 |
-| Launcher end to end against the real supervisor and runner: `test_launcher_library` | `m6-sim`, no network | 8 |
-| couchmix-bt against python-dbusmock | `cmbt-test` | 65 |
-| couchmix-input | `m6-sim` | 30 (2 skipped: need `/dev/uinput`) |
+| Launcher logic: `test_console`, `test_console_settings`, `test_osk`, `test_library_ui` | the Mac's Python, standard library only | 224 |
+| couchmix-system: `system/tests` | the Mac's Python | 98 (1 skipped, below) |
+| Restart over a paused game, real runner: `test_power_real` | `m7-net-sim` | 1 |
+| Library: urls, validator, fetch, store, supervisor (`spike/tests/run-library-tests.sh`) | `couchmix-sim`, no network | 212 |
+| Crash injection: `test_library_crash`, default loops | `couchmix-sim`, no network | 4 |
+| Launcher headless UI: `test_launcher_ui`, `test_settings_ui`, `test_power` | `m7-net-sim` | 41 |
+| Launcher end to end against the real supervisor and runner: `test_launcher_library` | `m7-net-sim`, no network | 12 |
+| couchmix-bt against python-dbusmock | `cmbt-test` | 66 |
+| couchmix-input | `m7-net-sim` | 31 (2 skipped: need `/dev/uinput`) |
 | couchmix-system's sound against real PipeWire (`system/sim/pipewire/check.sh`) | `m6-pw` | every check ok |
+| The bench without a pad, Qt launcher and couchmix-system (`spike/sim/run-checks.sh checks --pad none`) | `m7-net-sim` | every check that runs passes; pad and systemd checks skip |
+| The bench without a pad in the systemd sim (`spike/sim/systemd-run-checks.sh checks --pad none`) | `m7-gaps-sd` (couchmix-sim + systemd + the launcher's packages) | every check that runs passes, including `restart_launcher`, `restart_supervisor`, `reboot_fallback`, `reboot_fallback_launcher` |
+| The launcher's sim drives (`launcher/sim/run.sh screens`, `run.sh real`) | `m7-net-sim` | pass |
 
-Not run here: the uinput sim bench (it needs `/dev`), crash injection
-(`test_library_crash`), the runner's own tests, and anything on the Pi.
-Bench results below are from the milestone docs, and name the bench check
-in `spike/bench/couchmix_bench.py`.
+Not run here: the uinput sim bench (it needs `/dev`, which another task's
+container had mounted the whole time), the runner's own tests (the runner
+is unchanged since networking per game), and anything on the Pi. Bench
+results below are from the milestone docs unless they name a check added
+in milestone 007, which ran in the sim.
 
 Milestone 006 has no Results section, so none of its Pi checks (mode
 switching, the HDMI recording, Restart timing) is on record. Its items
@@ -43,18 +51,15 @@ below rest on tests.
 
 | Status | Items |
 |---|---|
-| done | 65 |
-| partial | 5 (1 of them the Mac flow) |
-| missing | 14 (11 of them the Mac flow) |
+| done | 72 |
+| partial | 1 (the Mac flow) |
+| missing | 11 (the Mac flow) |
 | needs hands | 2 |
 
 The Mac flow (T, and B's and Q's Mac items) is out of scope for milestone
-007: it needs Python packages on the Mac. Outside it, what's missing or
-partial is:
-- C: Continue the running game.
-- G: launch progress, a test of the launch deadline, and Restart.
-- Q: the launcher's reboot fallback, and networking per game.
-- S: logs that are overwritten and never rotated.
+007: it needs Python packages on the Mac. Outside it, nothing is missing or
+partial. At the audit, before the gaps were built: 65 done, 5 partial, 14
+missing.
 
 ## A First setup and startup
 
@@ -84,7 +89,7 @@ partial is:
 |---|---|---|
 | All added games | done | `Library.cmd_library`, `Console.lib_items`; `test_recently_played_first_then_add_controllers_and_settings`. |
 | Recently played games | done | Sorted by `last_played` (`store.cmd_library`, `library_ui.sort_games`); `test_recently_played_first`, `Sorting.test_recently_played_first_then_newest_added`. |
-| Continue the currently running game | missing | While a game is paused, `Console.look()` is the Home menu: the library can't be reached, and no tile says a game is running. |
+| Continue the currently running game | done | The Home menu's Browse library (`Console.browse_library`) puts the screens back over the paused game, which stays paused. Its tile comes first, marked Paused (`lib_items`, `tiles`); its page has Resume, Restart game and Quit game (`PAUSED_ACTIONS`). B in the library goes back to the menu, and Home resumes (couchmix-input sends it). Play on another game asks to quit the paused one first, then plays it once the state is idle (`ask_switch`, `switched`). `test_console.Browse` (11), `test_launcher_ui.test_browse_the_library_over_a_paused_game`, end to end `test_launcher_library.Play.test_browse_the_library_over_the_paused_game` (real runner: Resume from its page, then Quit and play, the save written as it quits). Bench `home_library_resume` (uinput pad, Qt launcher) wasn't run here. |
 
 ## E Individual game pages
 
@@ -111,11 +116,11 @@ partial is:
 
 | Item | Status | Evidence |
 |---|---|---|
-| Visible launch progress | missing | `Console.look()` is "clear" from Play until the game's first frame. On the Pi that's 0.5-0.9 s for 2D and GL carts and 9.2-9.6 s for the Godot cart (`first_frame` `launch_s` in the M001 Pi `events.jsonl`), with nothing on screen. |
-| A deadline for failed or stuck initialization | partial | `Supervisor.watchdog` kills with `launch_timeout` after `--launch-deadline` (15 s), and the launcher says "took too long to start" (`REASONS`). No test or bench check reaches it: `hang.wasc` hangs after its first frames. |
+| Visible launch progress | done | A starting screen (the cover, "Starting <name>...", a sweeping bar; `Launching.qml`, `Console.launch_view`) once a launch has taken 1 s (`LAUNCH_SHOW_S`), and "Some games take a while to start." from 5 s. Carts in front sooner (0.5-0.9 s on the Pi, M001) show nothing new. It clears when the supervisor relays the runner's I line (event `loaded`), before the game's window shows over the launcher's: once covered, Qt draws nothing more there, and the last frame is what a later Home raises, so the launcher now freezes only after a clear frame is out (`Backend.refresh`, with a 300 ms fallback). `test_console.Launching`, `test_launcher_ui.test_a_slow_start_shows_the_starting_screen`, `test_a_launch_by_someone_else_freezes_after_a_clear_frame`, end to end `test_a_slow_start` (a cart that counts to a billion in `wc_init`). Bench `launch_progress` (sim): the screen at 1.1 s for that cart, the launcher frozen on its clear frame 23-84 ms after `loaded` and before the first frame; nothing for probe. |
+| A deadline for failed or stuck initialization | done | `Supervisor.watchdog` kills with `launch_timeout` after `--launch-deadline` (15 s), and the launcher says "took too long to start" (`REASONS`). `test_library_supervisor.LaunchDeadline` (a fake runner stuck in `wc_init`: killed between 1.5 and 2.5 s with a 1.5 s deadline, counted as a failure, three in a row block it; a 1 s start is left alone), `RealRunner.test_a_cart_stuck_in_wc_init_is_killed_at_the_deadline` (`stall_cart`, whose `wc_init` spins), `test_console.Launching.test_a_game_that_takes_too_long_to_start`. Bench `launch_deadline` (sim): killed 15.0 s after launch, with the toast. |
 | Prevent duplicate launches | done | `Supervisor.launch` refuses while a game exists; the launcher ignores presses from Play until the state changes (`test_clear_first_then_launch` counts one launch). |
 | Open a Home menu during gameplay | done | Bench `home_resume_coop`; M005 Pi: Home to menu p95 20.3 ms. |
-| Resume, restart, return to the library, force quit | partial | `MENU` is Resume, Quit to library, Force quit; no Restart. Bench `quit` (M001 Pi 213 ms), `force_quit_paused` (37 ms). |
+| Resume, restart, return to the library, force quit | done | `MENU` is Resume, Browse library, Restart game, Quit to library, Force quit. The supervisor's `restart` quits the game as Quit does (SIGTERM: the runner saves), then launches the same game or dev cart with the same arguments and pads; the state stays launching from the command to the new game's first frame, so the library never shows (`Supervisor.restart`, `relaunch`). `test_library_supervisor.RestartGame` (6), `RealRunner.test_restart_saves_then_plays_on_from_the_save`, `test_console.HomeMenu`, `test_launcher_ui.test_restart_from_the_home_menu`, end to end `test_restart_from_the_home_menu`. Bench `restart_game` (sim: 210-530 ms from the command to running, never idle), `quit` (M001 Pi 213 ms), `force_quit_paused` (37 ms). |
 | Pause when opening Home | done | SIGUSR1 cooperative pause (`Supervisor.home`); bench `paused_not_hung_coop`, "no frames while paused" (M001 sim and Pi). |
 | Restore the launcher after a crash | done | `Supervisor.wait_game` focuses the launcher and says why; bench `hang` (library painted 2.1 s after the last frame), `crash_repeated`; `Toasts.test_a_crash`. |
 | Restart a crashed launcher | done | `Restart=always` in `launcher/systemd/couchmix-launcher.service`; bench `restart_launcher` (M005 Pi 1.21 s). |
@@ -193,7 +198,7 @@ partial is:
 | Record why a game was terminated and show it | done | `terminated` events and `last_run` (`Library.record_run`); `REASONS` toasts (`test_a_crash`). |
 | Recover to the launcher after a forced kill | done | Bench `hang`, `oom`, `force_quit_paused`. |
 | Stop retrying after repeated launch failures | done | `Supervisor.failures`, 3 in a row; bench `crash_repeated`; `test_play_anyway_after_repeated_failures`. The count is in memory, so a supervisor restart clears it. |
-| Reboot when the launcher or supervisor keeps failing | partial | The supervisor's unit has `OnFailure=couchmix-reboot.service` (bench `reboot_fallback`, dry run). The launcher's has none: five crashes in 10 s (systemd's default limit) leave it stopped. `setup.sh` also leaves the Pi in dry run. |
+| Reboot when the launcher or supervisor keeps failing | done | Both units (`couchmix-supervisor.service`, and the launcher's in `launcher/systemd/` and the stand-in's) have `StartLimitIntervalSec=60`, `StartLimitBurst=5`, `RestartMode=direct` and `OnFailure=couchmix-reboot@%n.service`, a template whose log line names the unit. Bench `reboot_fallback` and `reboot_fallback_launcher` (systemd sim, dry run): six kills 1.5 s apart, exactly one "would reboot: couchmix-launcher.service failed repeatedly", and the launcher back after. `setup.sh` still leaves the Pi in dry run, which is the user's call. |
 | Show a game's source URL and network destinations | done | Address and Network on the game page (`Console.page_view`); `test_the_page_says_what_the_record_says` checks Network. |
 | Allow or deny networking per game | done | The runner's `--no-net` refuses every `wc_peer_open` whatever the manifest grants (fork branch `no-net`, merged into couchmix at `0a834ce`; `test/no_net_test.py` dials a granted host on a local server with and without it). The record keeps `network` (allow, deny, or unset), `set_network` changes it, and a library game runs with `--no-net` unless it's allow; new domains ask again (`test_library_supervisor.Network`, and `RealRunner.test_the_runner_refuses_the_network_until_its_allowed` with the real runner). The game page lists the domains with Allow network / Deny network, and the first Play asks Allow or Not now (`test_console.Network`, `test_library_ui.Network`, `test_launcher_ui.test_the_network_question_before_the_first_play`, end to end `test_the_network_question_reaches_the_runner`). Dev carts get what their manifest grants. |
 | Save data isolated by game and profile | done | `saves/<profile>/<id>.sav`; carts have no filesystem access (wasmcart). |
@@ -211,7 +216,7 @@ partial is:
 
 | Item | Status | Evidence |
 |---|---|---|
-| Launcher, supervisor and game logs on disk | partial | `launcher.jsonl` (`log.py`), `events.jsonl` (`EventLog`), `runs/NNN-<id>.log` and `.frames` per launch, `input.jsonl`, `bt-events.jsonl`. But `launch_seq` starts at 1 in every supervisor, so the first launch after a restart or reboot overwrites `runs/001-<id>.log`, the log most likely to explain a crash. Nothing is rotated: `.frames` alone is a line per frame, about 3 MB an hour of play. |
+| Launcher, supervisor and game logs on disk | done | `launcher.jsonl` (`log.py`), `events.jsonl`, `runs/<n>-<id>.log` and `.frames` per launch, `input.jsonl`, `bt-events.jsonl`, `system.jsonl`. Run numbers carry on from the highest in `runs/` (`Supervisor.last_run`), so a restart or reboot overwrites nothing. Bounded: the five JSONL logs rotate to `.1` at 8 MB; a run's `.frames` rotates at 16 MB and its `.log` is cut back to its first 64 KiB (the load) past 16 MB (`cut_run_log`; the runner's stdout appends); only the newest 40 runs are kept, at most 100 MB (`prune_runs`). About 230 MB in all, inside the 256 MiB download reserve. `test_library_supervisor.Logs` (5), and a rotation test in each service's suite. |
 
 ## T Mac development and testing
 
@@ -224,7 +229,7 @@ All of T but the deploy is the Mac flow, out of scope for milestone 007.
 | Preserve or reset saves between runs | missing | The Mac flow. Dev carts keep `saves/<profile>/dev-<name>.sav`; nothing resets it. |
 | The full launcher, supervisor and runner flow | missing | The Mac flow (PySide6 in a venv, untried, M004). It runs in the Docker sim. |
 | Launch directly into a chosen game | missing | The Mac flow. The supervisor's `launch` takes a dev cart by name. |
-| Capture game logs | missing | The Mac flow. On Linux, `runs/NNN-<name>.log` (see S). |
+| Capture game logs | missing | The Mac flow. On Linux, `runs/<n>-<name>.log` (see S). |
 | FPS, frame-time and memory readouts | missing | The Mac flow. `.frames`, `memory.peak` in `last_run`, and the bench's `perf` exist; nothing shows them live. |
 | Malformed carts, controlled hangs and Home recovery | missing | The Mac flow. Bench `malformed`, `hang`, `home_resume_*` in the sim and on the Pi. |
 | Deploy the launcher and supervisor to the Pi | done | `spike/pi/deploy.sh`, `launcher/deploy.sh`, `system/deploy.sh` (rsync and ssh, no Python on the Mac); used for M005 and M006. |
