@@ -840,6 +840,16 @@ def build_images(sim):
         raise Fail(f"building {sim.image} failed:\n{r.stderr.strip()}")
 
 
+def runner_pin():
+    """The runner revision spike/sim/Dockerfile builds, or None."""
+    try:
+        with open(os.path.join(REPO, BASE_IMAGES[0][1])) as f:
+            m = re.search(r"^ARG WASMCART_NATIVE_REV=([0-9a-f]+)\s*$", f.read(), re.M)
+    except OSError:
+        return None
+    return m.group(1) if m else None
+
+
 def vnc_answers(port):
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=2) as s:
@@ -891,6 +901,15 @@ def cmd_up(args, target, project):
                 raise Fail(f"the console didn't come up within 60 s (docker logs {target.container})")
             time.sleep(0.2)
         say(f"up: {url} (keyboard: arrows, Enter; F1 or Escape is Home; in a game Z is A, X is B)")
+    # The runner is couchmix-sim's, built once: say when the checkout (and
+    # so the Pi, whose setup.sh pins the same) has moved on from it.
+    pin = runner_pin()
+    have = subprocess.run(["docker", "exec", target.container, "cat", "/home/couch/couchmix-runner.stamp"],
+                          capture_output=True, text=True).stdout.strip()
+    if pin and have and have != pin:
+        builds = "; ".join(f"docker build -t {n} -f {f} {c}" for n, f, c in BASE_IMAGES)
+        say(f"its runner is {have[:12]}, but spike/sim/Dockerfile pins {pin[:12]}. From {REPO}: "
+            f"{builds}; then couchmix-dev down and up")
     if sys.platform == "darwin" and not args.no_open:
         subprocess.run(["open", url])
 

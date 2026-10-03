@@ -236,6 +236,12 @@ class Offline(unittest.TestCase):
                                                      "peak": 300000 * 1024})
         self.assertIsNone(game_memory(43, proc, cg))
 
+    def test_the_runner_pin_is_the_pis(self):
+        pin = cmdev.runner_pin()
+        self.assertRegex(pin, r"^[0-9a-f]{40}$")
+        with open(os.path.join(REPO, "spike", "pi", "setup.sh")) as f:
+            self.assertIn(f"\nWASMCART_NATIVE_REV={pin}\n", f.read(), "up compares the sim's runner to this")
+
     def test_stats_lines(self):
         line = cmdev.stats_line
         self.assertEqual(line({"state": "idle"}, {}), "idle: no game running")
@@ -654,6 +660,7 @@ class Sim(ToolCase):
         self.assertIsNotNone(self.vnc.wait(is_library, timeout=30), "the library isn't on screen")
         out = self.tool("up", "--no-open")
         self.assertIn("is up already", out)
+        self.assertNotIn("pins", out, "the console's runner is the one the checkout pins")
         sys.stderr.write(f"\n  up (image build included): {self.up_s:.1f} s ")
 
     def test_2_run_builds_and_plays(self):
