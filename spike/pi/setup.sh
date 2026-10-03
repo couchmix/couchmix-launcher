@@ -133,6 +133,15 @@ echo 'SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="*Controller Touchpad",
   | sudo tee /etc/udev/rules.d/61-couchmix-pad-touchpad.rules > /dev/null
 sudo udevadm control --reload
 
+say "pad LEDs show the player number"
+# The launcher writes each pad's player LEDs (and a DualShock 4's lightbar)
+# from its slot. The kernel creates the LED files root-only.
+cat <<'RULES' | sudo tee /etc/udev/rules.d/62-couchmix-pad-leds.rules > /dev/null
+SUBSYSTEM=="leds", KERNEL=="*:player-*", RUN+="/bin/chgrp input /sys%p/brightness", RUN+="/bin/chmod g+w /sys%p/brightness"
+SUBSYSTEM=="leds", KERNEL=="input*:red|input*:green|input*:blue", RUN+="/bin/chgrp input /sys%p/brightness", RUN+="/bin/chmod g+w /sys%p/brightness"
+RULES
+sudo udevadm control --reload
+
 say "uhid and hid-tools for the bench's fake Bluetooth pads"
 # fake_pads.py makes DualShock 4 and DualSense pads out of uhid, which the
 # real hid-playstation driver binds to. /dev/uhid is root-only by default.

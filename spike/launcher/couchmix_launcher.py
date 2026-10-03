@@ -119,6 +119,48 @@ def battery(node):
     return text or None
 
 
+# Player LEDs, the way each console family numbers players. A pad's LED class
+# devices hang off its HID device and are renamed on every reconnect, so they
+# are found from the pad's current input node each time.
+PLAYER_LEDS = {
+    4: [{1}, {2}, {3}, {4}],                    # Switch: one LED per player
+    5: [{3}, {2, 4}, {1, 3, 5}, {1, 2, 4, 5}],  # DualSense, as on a PS5
+}
+LIGHTBAR = [(0, 0, 64), (64, 0, 0), (0, 64, 0), (32, 0, 32)]  # DualShock 4, as on a PS4
+
+
+def write_sys(path, value):
+    try:
+        with open(path, "w") as f:
+            f.write(str(value))
+        return True
+    except OSError:
+        return False
+
+
+def set_pad_leds(node, slot):
+    """Show the pad's player number on its LEDs. Needs the udev rule in
+    spike/pi/setup.sh; without it the kernel's own numbering stays."""
+    if not node:
+        return False
+    base = f"/sys/class/input/{node}/device/device/leds"
+    try:
+        leds = os.listdir(base)
+    except OSError:
+        return False
+    players = sorted((l for l in leds if ":player-" in l), key=lambda l: int(l.rsplit("-", 1)[1]))
+    ok = False
+    if players and len(players) in PLAYER_LEDS and slot < len(PLAYER_LEDS[len(players)]):
+        lit = PLAYER_LEDS[len(players)][slot]
+        for i, led in enumerate(players, 1):
+            ok = write_sys(f"{base}/{led}/brightness", 1 if i in lit else 0) or ok
+    colors = {l.rsplit(":", 1)[-1]: l for l in leds if l.rsplit(":", 1)[-1] in ("red", "green", "blue")}
+    if len(colors) == 3 and slot < len(LIGHTBAR):
+        for name, v in zip(("red", "green", "blue"), LIGHTBAR[slot]):
+            ok = write_sys(f"{base}/{colors[name]}/brightness", v) or ok
+    return ok
+
+
 REASONS = {
     "hang": "stopped responding",
     "launch_timeout": "took too long to start",
@@ -286,6 +328,17 @@ class Launcher:
 
     def push_slots(self):
         self.client.send(cmd="set_pads", pads={str(s): k for s, k in self.slots.items()})
+        self.show_slots(self.slots)
+
+    def show_slots(self, slots):
+        """Light each connected pad's LEDs for its slot ({slot: key})."""
+        by_key = {p["key"]: p for p in self.pads.values()}
+        for slot, key in slots.items():
+            pad = by_key.get(key)
+            if pad and pad.get("shown") != int(slot):
+                if set_pad_leds(pad["node"], int(slot)):
+                    pad["shown"] = int(slot)
+                    self.log("pad_leds", key=key, slot=int(slot))
 
     def check_home_hold(self):
         """Home for pads without one: Start held for HOME_HOLD_S."""
@@ -358,6 +411,7 @@ class Launcher:
             self.connected = False
         elif ev == "slots":
             self.game_slots = msg.get("slots", {})
+            self.show_slots({int(s): v["key"] for s, v in self.game_slots.items() if v["connected"]})
         elif ev == "state":
             if msg["state"] == "idle" and self.state != "idle" and self.game_slots:
                 self.state = "idle"
