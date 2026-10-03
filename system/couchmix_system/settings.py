@@ -18,16 +18,23 @@ import threading
 DEFAULTS = {"display": {"overrides": {}}, "sound": {"volume": 80, "muted": False}}
 
 
-def load(path):
+def load(path, log=None):
     """The settings, with defaults for whatever the file lacks or has
-    wrong. A missing or unreadable file is all defaults."""
+    wrong. A missing or unreadable file is all defaults; one that's there
+    but unreadable is logged, as the next save replaces it."""
     data = copy.deepcopy(DEFAULTS)
     try:
         with open(path) as f:
             saved = json.load(f)
-    except (OSError, ValueError):
+    except FileNotFoundError:
+        return data
+    except (OSError, ValueError) as e:
+        if log:
+            log("settings_unreadable", error=str(e)[:300])
         return data
     if not isinstance(saved, dict):
+        if log:
+            log("settings_unreadable", error=f"not an object: {type(saved).__name__}")
         return data
     over = (saved.get("display") or {}).get("overrides") if isinstance(saved.get("display"), dict) else None
     if isinstance(over, dict):
@@ -45,11 +52,20 @@ def write_atomically(path, text):
     d = os.path.dirname(path) or "."
     os.makedirs(d, exist_ok=True)
     tmp = f"{path}.tmp"
-    with open(tmp, "w") as f:
-        f.write(text)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        # A full disk, say: the old file is as it was, and no half-written
+        # copy is left taking up room.
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
     fd = os.open(d, os.O_RDONLY)
     try:
         os.fsync(fd)
@@ -60,7 +76,7 @@ def write_atomically(path, text):
 class Settings:
     def __init__(self, path, log):
         self.path, self.log = path, log
-        self.data = load(path)
+        self.data = load(path, log)
         self.cv = threading.Condition()
         self.pending = None  # the text to write next
         self.busy = False

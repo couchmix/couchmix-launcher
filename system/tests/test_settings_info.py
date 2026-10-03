@@ -56,7 +56,37 @@ class SettingsFile(unittest.TestCase):
         s = Settings(self.path, lambda kind, **f: logged.append(kind))
         s.save()
         self.assertTrue(s.flush())
+        self.assertEqual(logged, ["settings_unreadable", "settings_error"])
+        self.assertFalse(os.path.exists(self.path + ".tmp"), "no half-written copy left")
+
+    def test_a_full_disk_keeps_the_old_file(self):
+        self.write('{"sound": {"volume": 35, "muted": false}}')
+        logged = []
+        s = Settings(self.path, lambda kind, **f: logged.append(kind))
+        real = os.fsync
+
+        def full(fd):
+            raise OSError(28, "No space left on device")
+        os.fsync = full
+        try:
+            s.data["sound"]["volume"] = 50
+            s.save()
+            self.assertTrue(s.flush())
+        finally:
+            os.fsync = real
         self.assertEqual(logged, ["settings_error"])
+        self.assertEqual(load(self.path)["sound"]["volume"], 35)
+        self.assertEqual(os.listdir(os.path.dirname(self.path)), ["settings.json"])
+
+    def test_a_broken_file_is_logged_and_replaced(self):
+        self.write('{"sound": {"volu')
+        logged = []
+        s = Settings(self.path, lambda kind, **f: logged.append(kind))
+        self.assertEqual(s.data, DEFAULTS)
+        self.assertEqual(logged, ["settings_unreadable"])
+        s.save()
+        self.assertTrue(s.flush())
+        self.assertEqual(load(self.path), DEFAULTS)
 
 
 def runner(replies):
