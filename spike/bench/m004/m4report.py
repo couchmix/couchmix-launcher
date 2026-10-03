@@ -47,7 +47,7 @@ def norm(cand, r, want):
             return None
         return {"n": s["n"], "p50": s["p50_ms"], "p95": s["p95_ms"], "p99": s["p99_ms"], "max": s["max_ms"],
                 "dropped": s["dropped"]}
-    if cand == "b":
+    if cand in ("b", "q"):  # Q, the Qt launcher, logs as B did
         anims = r.get("anims") or []
         if want == "attract":
             if anims != ["attract"]:
