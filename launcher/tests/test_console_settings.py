@@ -209,7 +209,7 @@ class DisplayModes(SystemBase):
         self.assertEqual(c.screen, "settings", "B answered the dialog, not the screen")
 
     def test_automatic_from_the_list(self):
-        c = self.settings()
+        self.settings()
         self.press("confirm", "confirm")
         self.assertEqual(self.system.last("set_mode")["mode"], "auto")
 

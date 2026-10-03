@@ -62,7 +62,7 @@ import time
 import traceback
 
 from . import display, info
-from .display import AUTO, TRIAL_S, Display, Randr
+from .display import TRIAL_S, Display, Randr
 from .settings import Settings
 from .sound import STEP, Sound, Wpctl
 
