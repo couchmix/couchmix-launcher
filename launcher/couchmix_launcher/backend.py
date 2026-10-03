@@ -205,6 +205,9 @@ class Backend(QObject):
             self.frames.restart = True
             self.gate.open()
             self.frozenChanged.emit()
+        still = c.state == "paused" and c.resume_pending
+        if still != self.gate.still:
+            self.gate.set_still(still)
         self.schedule_toast()
         self.schedule_launch()
 
