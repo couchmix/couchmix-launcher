@@ -340,6 +340,24 @@ class Keeping(unittest.TestCase):
         self.assertEqual(self.settings.data["display"]["overrides"], {})
         self.assertEqual(self.current(), "1920x1080@60000")
 
+    def test_a_choice_is_tried_even_after_a_failure(self):
+        self.d.refresh("start")
+        self.randr.refuse.add("1280x720@60000")
+        self.assertEqual(self.d.choose(None, "1280x720@60000"), "The display didn't take that mode.")
+        self.randr.refuse.clear()
+        self.assertIsNone(self.d.choose(None, "1280x720@60000"))
+        self.assertEqual(self.current(), "1280x720@60000")
+
+    def test_a_trial_goes_back_even_to_a_mode_that_once_failed(self):
+        """1080p60 failed once at start (the TV stayed at 4K30, and polls
+        leave it be); a trial going back must still leave the trial mode."""
+        self.randr.refuse.add("1920x1080@60000")
+        self.d.refresh("start")
+        self.randr.refuse.clear()
+        self.d.choose(None, "1280x720@60000")
+        self.d.revert("timeout")
+        self.assertEqual(self.current(), "1920x1080@60000")
+
     def test_a_bad_choice_leaves_a_trial_running(self):
         self.d.refresh("start")
         self.d.choose(None, "1280x720@60000")

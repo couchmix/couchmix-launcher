@@ -353,6 +353,7 @@ class Display:
                 self.trial = {"output": o.name, "display": o.display, "mode": mode,
                               "until": self.clock() + TRIAL_S}
         self.log("mode_chosen", output=o.name, display=o.display, mode=key, keep=keep)
+        self.try_again(o.name)
         self.refresh("chosen")
         now = self.first(o.name)
         if key != AUTO and (now is None or now.current != mode):
@@ -377,7 +378,15 @@ class Display:
         t, self.trial = self.trial, None
         if t:
             self.log("mode_reverted", output=t["output"], mode=t["mode"].key, why=why)
+            self.try_again(t["output"])
             self.refresh("reverted")
+
+    def try_again(self, name):
+        """Forget the modes that wouldn't apply on this output. Polls don't
+        ask for them again, but the player choosing a mode, or a trial
+        going back, must really try: one failure (a moment the compositor
+        said no) mustn't leave the screen in a mode that was on trial."""
+        self.failed = {f for f in self.failed if f[0][0] != name}
 
     def wire(self):
         outs = []
