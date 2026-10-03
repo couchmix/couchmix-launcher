@@ -8,8 +8,8 @@ whether the save came with it. It logs "scratch: color rrggbb" at init.
 
 Its build is build.py, run in Docker (in the dev image, which has
 python3), so the Mac needs no toolchain: it writes the wasm module byte
-by byte and packs out/scratch.wasc. A color that isn't six hex digits
-fails the build.
+by byte and packs out/scratch.wasc, the same bytes for the same source.
+A color that isn't six hex digits fails the build.
 """
 
 import json
@@ -128,8 +128,10 @@ module = (b"\0asm\x01\x00\x00\x00"
 
 os.makedirs("out", exist_ok=True)
 with zipfile.ZipFile("out/scratch.wasc.tmp", "w") as z:
-    z.writestr("manifest.json", json.dumps({"name": "Scratch", "version": "1.0", "abi": 3}))
-    z.writestr("cart.wasm", module)
+    # Fixed times: the same source makes the same cart.
+    for name_, data in (("manifest.json", json.dumps({"name": "Scratch", "version": "1.0", "abi": 3})),
+                        ("cart.wasm", module)):
+        z.writestr(zipfile.ZipInfo(name_, date_time=(2026, 1, 1, 0, 0, 0)), data)
 os.replace("out/scratch.wasc.tmp", "out/scratch.wasc")
 print("out/scratch.wasc: color %s, %d bytes of wasm" % (hexcolor, len(module)))
 '''

@@ -13,13 +13,16 @@ build packs its cart in Docker, and the screen read over VNC:
   - run --watch: an edit is on screen, with the save's counter carried
     over, within 5 s plus the build's own time (timed, three edits); a
     failed build prints the error and leaves the game running; ^C leaves
-    it running too;
+    it running too; started on a broken build, it keeps watching; an
+    unchanged cart isn't restarted;
   - run --reset-save starts from no save, and keeps the old one aside;
   - logs prints the game's log and follows it into the next run, and ^C
     leaves nothing running in the console;
   - stats reads fps, frame time and memory;
   - push lists a cart in the launcher at once, and push --launch plays it;
-  - check runs the bench's malformed, hang and Home checks.
+  - check runs the bench's malformed, hang and Home checks;
+  - a watch carries on through down and up, and the game through both
+    with its save.
 
 Needs Docker and couchmix-dev-base (dev/Dockerfile says how to build it);
 skips without them. up builds the dev image from this checkout, named
@@ -388,7 +391,7 @@ class Sim(unittest.TestCase):
             scratch.set_color(self.dir, color)
             f = self.scratch_on_screen(color)
             seen = time.monotonic() - t0
-            built = float(w.wait_for(r"restarted: built in ([\d.]+) s", m).group(1))
+            built = float(w.wait_for(r"restarted on the sim .*: built in ([\d.]+) s", m).group(1))
             times.append((seen, built))
             # The counter carried on from the save the restart wrote: a
             # fresh save would start it again from 0.
@@ -415,6 +418,22 @@ class Sim(unittest.TestCase):
         self.assertGreater(scratch.counter(f), a)
         st = self.sup("status")
         self.assertEqual((st["state"], st["pid"]), ("running", pid))
+
+    def test_3b_a_broken_start_keeps_watching_and_the_same_cart_carries_on(self):
+        scratch.set_color(self.dir, "zz")
+        w = self.bg("run", "--watch")
+        w.wait_for(r"the build failed \([\d.]+ s\):")
+        w.wait_for(r"watching")
+        m = w.mark()
+        scratch.set_color(self.dir, self.COLORS[-1])
+        w.wait_for(r"scratch\.wasc restarted on the sim", m)
+        self.scratch_on_screen(self.COLORS[-1])
+        pid = self.sup("status")["pid"]
+        m = w.mark()
+        scratch.set_color(self.dir, self.COLORS[-1])  # saved again, unchanged
+        w.wait_for(r"built in [\d.]+ s, the same cart, so the game carries on", m)
+        self.assertEqual(self.sup("status")["pid"], pid)
+        self.assertEqual(w.interrupt(), 130)
 
     def test_4_reset_save_starts_afresh(self):
         time.sleep(1.0)
@@ -478,6 +497,24 @@ class Sim(unittest.TestCase):
         self.assertIn("quitting probe.wasc first", r.stdout)
         carts = docker("exec", self.name, "ls", "/home/couch/couchmix/carts").stdout.split()
         self.assertEqual(carts, ["probe.wasc", "scratch.wasc"], "hang.wasc was taken away again")
+
+    def test_9_a_watch_outlives_down_and_up(self):
+        w = self.bg("run", "--watch")
+        w.wait_for(r"scratch\.wasc launched on the sim")
+        f = self.scratch_on_screen("123456")
+        time.sleep(1.0)
+        before = self.counter_now()
+        self.vnc.close()
+        self.assertIn("down (the game saved", self.tool("down"))
+        w.wait_for(r"lost (touch with the sim|the supervisor).*; still watching")
+        self.tool("up", "--no-open")
+        type(self).vnc = rfb.RFB(port=self.port)
+        m = w.mark()
+        scratch.set_color(self.dir, "3050c0")
+        w.wait_for(r"scratch\.wasc launched on the sim", m)
+        f = self.scratch_on_screen("3050c0")
+        self.assertGreaterEqual(scratch.counter(f), before, "down saved it, and up kept it")
+        self.assertEqual(w.interrupt(), 130)
 
 
 FAKEPI_IMAGE = os.environ.get("COUCHMIX_DEV_FAKEPI_IMAGE", "couchmix-dev-fakepi")
@@ -568,7 +605,7 @@ class FakePi(unittest.TestCase):
         scratch.set_color(self.dir, "c05030")
         f = self.scratch_on_screen("c05030")
         seen = time.monotonic() - t0
-        built = float(w.wait_for(r"restarted: built in ([\d.]+) s", m).group(1))
+        built = float(w.wait_for(r"restarted on the Pi \(fakepi\): built in ([\d.]+) s", m).group(1))
         self.assertGreaterEqual(scratch.counter(f), before, "the save didn't carry over")
         self.assertLess(seen - built, 5.0)
         sys.stderr.write(f"\n  over ssh, edit to screen: {seen:.2f} s (build {built:.2f}) ")

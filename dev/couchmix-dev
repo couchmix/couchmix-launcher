@@ -426,8 +426,11 @@ class Sim:
                 self.container, "python3", "-c", script, *args]
 
     def running(self):
-        r = subprocess.run(["docker", "container", "inspect", "-f", "{{.State.Running}}", self.container],
-                           capture_output=True, text=True)
+        try:
+            r = subprocess.run(["docker", "container", "inspect", "-f", "{{.State.Running}}", self.container],
+                               capture_output=True, text=True)
+        except OSError:
+            return False
         return r.returncode == 0 and r.stdout.strip() == "true"
 
     def ready(self):
@@ -467,19 +470,33 @@ class Agent:
 
     def __init__(self, target):
         self.target = target
-        try:
-            self.p = subprocess.Popen(target.python(AGENT), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        except OSError as e:
-            raise Fail(f"can't reach {target}: {e}")
         self.cv = threading.Condition()
         self.wlock = threading.Lock()
         self.replies = {}
         self.sup_msgs = []
-        self.closed = False
         self.next_id = 0
+        self.start()
+
+    def start(self):
+        try:
+            self.p = subprocess.Popen(self.target.python(AGENT), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        except OSError as e:
+            raise Fail(f"can't reach {self.target}: {e}")
+        self.closed = self.said_closed = False
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
-        self.hello = self.op("hello", timeout=30)
+        try:
+            self.hello = self.op("hello", timeout=30)
+        except Fail:
+            self.close()
+            raise Fail(f"can't reach {self.target}")
+
+    def ensure(self):
+        """Starts again if the far end went (the sim went down and up
+        under a watch, a dropped ssh connection)."""
+        if self.closed:
+            self.close()
+            self.start()
 
     def read(self):
         for line in self.p.stdout:
@@ -873,41 +890,57 @@ def cmd_run(args, target, project):
     if not project:
         raise Fail(f"no {PROJECT_FILE} here or above: couchmix-dev init")
     target.ready()
-    say(f"building {project.name}..." if project.build_cmd else f"pushing {project.cart}")
-    ok, out, took = project.build()
-    if not ok:
-        raise Fail(f"the build failed ({took:.2f} s):\n{out.rstrip()}")
-    if args.verbose and out.strip():
-        say(out.rstrip())
     agent = Agent(target)
     try:
-        last, how, start = deploy(agent, project, args.reset_save)
-        built = f"built in {took:.2f} s, " if project.build_cmd else ""
-        say(f"{stamp()} {project.console_cart} {how} on {target}: {built}first frame {start:.2f} s later")
+        say(f"building {project.name}..." if project.build_cmd else f"pushing {project.cart}")
+        ok, last = cycle(agent, project, None, args.reset_save, args.verbose)
         if args.watch:
             watch(agent, project, last, args.verbose)
+        elif not ok:
+            sys.exit(1)
     finally:
         agent.close()
 
 
-def deploy(agent, project, reset_save=False):
-    """Copies the cart over and plays it: (the bytes sent, how, seconds
-    to its first frame)."""
+def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, build=None):
+    """Builds (or takes build, a build's result), and if that works copies
+    the cart over and puts it in front (a restart if it's running: the
+    save is written first). A failed build leaves the game alone. Says
+    how it went, and returns (it worked, the cart now on the console or
+    None)."""
+    ok, out, took = build or project.build()
+    if not ok:
+        keeps = "; the game keeps running" if last else ""
+        say(f"{stamp()} the build failed ({took:.2f} s){keeps}:\n{out.rstrip()}")
+        return False, last
+    if verbose and out.strip():
+        say(out.rstrip())
+    built = f"built in {took:.2f} s, " if project.build_cmd else ""
     with open(project.cart, "rb") as f:
         data = f.read()
-    agent.put("carts/" + project.console_cart, data)
     try:
-        agent.sup("carts_changed")
-    except Fail:
-        pass  # a supervisor from before it: the launcher catches up later
-    how, took = play(agent, project.console_cart, reset_save, project.save)
-    return data, how, took
+        agent.ensure()
+        if data == last and not reset_save:
+            st = agent.sup("status")
+            if st.get("cart") == project.console_cart and st.get("state") != "idle":
+                say(f"{stamp()} {built}the same cart, so the game carries on")
+                return True, last
+        agent.put("carts/" + project.console_cart, data)
+        try:
+            agent.sup("carts_changed")
+        except Fail:
+            pass  # a supervisor from before it: the launcher catches up later
+        how, start = play(agent, project.console_cart, reset_save, project.save)
+    except Fail as e:
+        say(f"{stamp()} {e}")
+        return False, None
+    after = f", {time.monotonic() - t_change:.2f} s after the change" if t_change else ""
+    say(f"{stamp()} {project.console_cart} {how} on {agent.target}: {built}first frame {start:.2f} s later{after}")
+    return True, data
 
 
 def watch(agent, project, last, verbose=False):
-    """Polls the watched files; on a change, builds, and if that works
-    puts the new cart in front with a restart (the save is written
-    first). A failed build leaves the game alone."""
+    """Polls the watched files, and runs a cycle on each change."""
     mark = agent.mark()
     outputs = set()      # watched files the build itself writes
     during_last = None
@@ -929,7 +962,7 @@ def watch(agent, project, last, verbose=False):
         t_change = time.monotonic()
         what = changed(base, snap)
         say(f"{stamp()} {', '.join(what[:3])}{' and more' if len(what) > 3 else ''} changed")
-        ok, out, took = project.build()
+        build = project.build()
         after = project.scan(outputs)
         during = changed(snap, after)
         if during and during == during_last:
@@ -940,36 +973,23 @@ def watch(agent, project, last, verbose=False):
             snap = project.scan(outputs)
         during_last = during
         base = snap  # an edit made during the build starts another
-        if not ok:
-            say(f"{stamp()} the build failed ({took:.2f} s); the game keeps running:\n{out.rstrip()}")
-            continue
-        if verbose and out.strip():
-            say(out.rstrip())
-        with open(project.cart, "rb") as f:
-            data = f.read()
-        try:
-            st = agent.sup("status")
-            if data == last and st.get("cart") == project.console_cart and st.get("state") != "idle":
-                say(f"{stamp()} built in {took:.2f} s; the same cart, so the game carries on")
-                continue
-            last, how, start = deploy(agent, project)
-            built = f"built in {took:.2f} s, " if project.build_cmd else ""
-            say(f"{stamp()} {how}: {built}first frame {start:.2f} s later, "
-                f"{time.monotonic() - t_change:.2f} s after the change")
-        except Fail as e:
-            say(f"{stamp()} {e}")
+        _, last = cycle(agent, project, last, verbose=verbose, t_change=t_change, build=build)
         mark = agent.mark()
 
 
 def report(agent, project, mark):
-    """Says when the game ends by itself while we watch: a trap, a hang."""
+    """Says when the game ends by itself while we watch (a trap, a hang),
+    or the console goes."""
     news, mark = agent.news(mark)
     for m in news:
         if m.get("event") == "terminated" and m.get("cart") == project.console_cart \
                 and not m.get("restart") and m.get("reason") not in ("quit", "exited"):
             say(f"{stamp()} {project.console_cart} ended: {refusal(m)}")
         elif m.get("event") == "disconnected":
-            say(f"{stamp()} lost the supervisor")
+            say(f"{stamp()} lost the supervisor; still watching")
+    if agent.closed and not agent.said_closed:
+        agent.said_closed = True
+        say(f"{stamp()} lost touch with {agent.target}; still watching")
     return mark
 
 
