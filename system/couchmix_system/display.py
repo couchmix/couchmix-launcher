@@ -275,6 +275,12 @@ class Display:
             changed = self.outputs != [] or self.error != self.randr.error
             self.outputs, self.error = [], self.randr.error
             return changed
+        t = self.trial
+        if t and not any(o.enabled and o.name == t["output"] and o.display == t["display"] for o in outputs):
+            # The TV on trial went, or another took its port: the trial was
+            # for that TV, and Keep mustn't remember the mode for it.
+            self.trial = None
+            self.log("mode_reverted", output=t["output"], mode=t["mode"].key, why="display_changed")
         tried = {}
         for o in outputs:
             if not o.enabled:

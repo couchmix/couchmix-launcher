@@ -283,6 +283,18 @@ class Keeping(unittest.TestCase):
         self.assertEqual(self.current(), "1920x1080@60000")
         self.assertEqual(self.settings.data["display"]["overrides"], {})
 
+    def test_a_trial_ends_when_its_tv_does(self):
+        """Another TV on the port mid-trial, listing the same mode: it gets
+        its own rules, and Keep has nothing to remember for either TV."""
+        self.d.refresh("start")
+        self.d.choose(None, "1280x720@60000")
+        self.randr.plug("lg-1080p")
+        self.d.refresh("hotplug")
+        self.assertIsNone(self.d.wire()["trial"])
+        self.assertEqual(self.current(), "1920x1080@60000")
+        self.assertEqual(self.d.keep(), "There's no mode to keep.")
+        self.assertEqual(self.settings.data["display"]["overrides"], {})
+
     def test_kept_is_kept_for_this_tv_only(self):
         self.d.refresh("start")
         self.d.choose("HDMI-A-1", "1280x720@60000")
