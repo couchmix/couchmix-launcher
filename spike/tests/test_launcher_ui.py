@@ -515,6 +515,40 @@ class Headless(unittest.TestCase):
         la.lib_key = ("controllers",)
         self.shot("library-bottom")
 
+    def test_controllers_and_pairing_still_work(self):
+        """The path the milestone 002 pairing check drives with a pad, here
+        against couchmix_bt's fake backend (one paired pad, and discovery
+        that finds a new one after 2 s)."""
+        import subprocess
+        bt_sock = os.path.join(self.tmp, "bt.sock")
+        bt = subprocess.Popen([sys.executable, os.path.join(HERE, "..", "bt", "couchmix_bt.py"),
+                               "--backend", "fake", "--socket", bt_sock, "--results", self.tmp],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            self.start_fake()
+            la = self.launcher()
+            la.bt = cl.Client(bt_sock, la.bt_inbox)
+            self.assertTrue(self.pump(lambda: la.has_library and la.bt_up and la.bt_pads))
+            self.tap("up")  # wraps to Controllers
+            self.tap("a")
+            self.assertEqual(la.screen, "controllers")
+            self.tap("a")  # Pair a controller
+            self.assertEqual(la.screen, "pairing")
+            self.assertTrue(self.pump(lambda: self.logged("pair_done"), timeout=15))
+            self.shot("pairing")
+            self.tap("b")
+            self.assertEqual(la.screen, "controllers")
+            first = la.controller_items()[1][1][1]
+            self.tap("down")
+            self.tap("a")  # Forget the first pad
+            self.assertEqual(self.logged("forget_press")[-1]["address"], first)
+            self.tap("b")
+            self.assertEqual(la.screen, "library")
+            self.assertEqual(la.lib_key, ("controllers",), "focus comes back to Controllers")
+        finally:
+            bt.terminate()
+            bt.wait()
+
     def test_falls_back_without_a_library(self):
         StubLegacy(self.sock)
         la = self.launcher()
