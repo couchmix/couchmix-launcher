@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Spike supervisor for Couchmix milestones 001 and 002.
+"""Spike supervisor for Couchmix milestones 001 to 003.
 
-Owns the game process. Talks to the launcher (and test harness) over a Unix
-socket using one JSON object per line.
+Owns the game process and the cart library. Talks to the launcher (and test
+harness) over a Unix socket using one JSON object per line.
 
 Commands (client -> supervisor):
-  {"cmd": "list"}                      carts available to launch
-  {"cmd": "launch", "cart": "x.wasc"}  start a game
+  {"cmd": "list"}                      dev carts in --carts, for the bench
+  {"cmd": "launch", "game": id}        start a game from the library
+  {"cmd": "launch", "cart": "x.wasc"}  start a dev cart from --carts
   {"cmd": "pad_lost", "key": ..., "why": "silent|removed"}
                                        a pad in a slot dropped mid-game; the
                                        game is paused
@@ -18,17 +19,41 @@ Commands (client -> supervisor):
   {"cmd": "quit"}                      SIGTERM the game (it saves), then SIGKILL
   {"cmd": "force_quit"}                SIGKILL the game
   {"cmd": "status"}
-  {"cmd": "reset_failures", "cart": "x.wasc"}
+  {"cmd": "reset_failures", "cart": "x.wasc"} or {"game": id}
   {"cmd": "mark", "name": "...", ...}  write a marker into the event log
   {"cmd": "set_pause_mode", "mode": "sigstop|coop"}  spike only
 
+Library commands (milestone 003; see library/store.py):
+  {"cmd": "add", "url": ...}           -> {id, duplicate}; starts the download
+  {"cmd": "library"}                   every game: id, name, state, size,
+                                       has_save, last_played
+  {"cmd": "game", "id": ...}           the full record, for the game page
+  {"cmd": "download", "id": ...}       download, retry or resume
+  {"cmd": "cancel_download", "id": ...}
+  {"cmd": "uninstall", "id": ...}      removes the cart; keeps the record, saves
+  {"cmd": "remove", "id": ...}         removes the record too; keeps the saves
+  {"cmd": "clear_save", "id": ...}     moves the save aside, never deletes it
+  {"cmd": "storage"}                   free space, reserve, carts and saves
+
 Events (supervisor -> every client):
-  {"event": "state", "state": "idle|launching|running|paused", "cart": ...}
-  {"event": "terminated", "cart": ..., "reason": ..., "detail": ...}
-  {"event": "rejected", "cart": ..., "reason": ..., "detail": ...}
+  {"event": "state", "state": "idle|launching|running|paused", "cart": ..., "game": ...}
+  {"event": "terminated", "cart": ..., "game": ..., "reason": ..., "detail": ...}
+  {"event": "rejected", "cart": ..., "game": ..., "reason": ..., "detail": ...}
   {"event": "pad_lost", "key": ..., "slot": ..., "why": ...}
   {"event": "slots", "slots": {"0": {"key": ..., "connected": true}, ...}}
       while a game runs, every time the runner reports a slot change
+  {"event": "download", "id", "state", "got", "total", "rate", "error"}
+      state: connecting, downloading, verifying, installed, failed,
+      cancelled or interrupted; error: {kind, retryable, detail}; ~4/s at most
+  {"event": "library_changed", "id": ...}
+  {"event": "saved", "game": ..., "cart": ..., "frame": ...}   a save is on disk
+  {"event": "save_failed", "game": ..., "cart": ..., "reason": ...}   a write failed
+  {"event": "save_set_aside", "game": ..., "cart": ...}   the save didn't fit
+      the cart and was moved to <save>.invalid-<n>; the game started fresh
+
+"cart" in game events is the dev cart's file name, or the game's id.
+Every game runs with --save <saves>/<profile>/<id>.sav (dev carts:
+dev-<name>.sav) and --save-every, so its saves live outside the library.
 
 Every command and event is also appended to <results>/events.jsonl with a
 CLOCK_MONOTONIC timestamp, which is the same clock the runner's heartbeat
@@ -45,103 +70,33 @@ import subprocess
 import sys
 import threading
 import time
-import zipfile
+import traceback
 
-PAGE = 64 * 1024
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from library import store, validate  # noqa: E402
 
+LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "uninstall", "remove",
+                    "clear_save", "storage")
 
-# ─── Cart inspection ──────────────────────────────────────────────────────
-
-def _leb(buf, pos):
-    result = shift = 0
-    while True:
-        b = buf[pos]
-        pos += 1
-        result |= (b & 0x7F) << shift
-        shift += 7
-        if not b & 0x80:
-            return result, pos
-
-
-def _limits(buf, pos):
-    flags = buf[pos]
-    pos += 1
-    lo, pos = _leb(buf, pos)
-    hi = None
-    if flags & 0x01:
-        hi, pos = _leb(buf, pos)
-    return lo, hi, pos
-
-
-def wasm_facts(wasm):
-    """Return (min_pages, max_pages or None, imports_gl) for a wasm module.
-
-    Memory 0 may be defined or imported. A cart is a GL cart iff it imports
-    from the "gl" module (the spec's ground truth)."""
-    if wasm[:4] != b"\0asm":
-        raise ValueError("not a wasm module")
-    pos = 8
-    mem = (0, 0)
-    imports_gl = False
-    while pos < len(wasm):
-        sid = wasm[pos]
-        size, pos = _leb(wasm, pos + 1)
-        end = pos + size
-        if sid == 2:  # imports
-            count, p = _leb(wasm, pos)
-            for _ in range(count):
-                n, p = _leb(wasm, p)
-                if wasm[p:p + n] == b"gl":
-                    imports_gl = True
-                p += n
-                n, p = _leb(wasm, p)
-                p += n
-                kind = wasm[p]
-                p += 1
-                if kind == 0:
-                    _, p = _leb(wasm, p)
-                elif kind == 1:
-                    p += 1
-                    _, _, p = _limits(wasm, p)
-                elif kind == 2:
-                    lo, hi, p = _limits(wasm, p)
-                    mem = (lo, hi)
-                elif kind == 3:
-                    p += 2
-                elif kind == 4:
-                    p += 1
-                    _, p = _leb(wasm, p)
-        elif sid == 5:  # memory
-            count, p = _leb(wasm, pos)
-            if count:
-                lo, hi, _ = _limits(wasm, p)
-                mem = (lo, hi)
-        pos = end
-    return mem[0], mem[1], imports_gl
-
-
-def inspect_cart(path):
-    """Read what the pre-launch checks need without instantiating anything."""
-    info = {"bytes": os.path.getsize(path)}
-    if path.endswith(".wasm"):
-        wasm = open(path, "rb").read()
-        manifest = {}
-    else:
-        with zipfile.ZipFile(path) as z:
-            names = set(z.namelist())
-            manifest = json.loads(z.read("manifest.json")) if "manifest.json" in names else {}
-            wasm = z.read(manifest.get("entry", "cart.wasm"))
-    lo, hi, info["gl"] = wasm_facts(wasm)
-    info["manifest"] = manifest
-    info["mem_min_bytes"] = lo * PAGE
-    # No declared maximum means the wasm32 ceiling.
-    info["mem_max_bytes"] = (hi if hi is not None else 65536) * PAGE
-    info["mem_max_declared"] = hi is not None
-    info["net_domains"] = (manifest.get("net") or {}).get("domains", [])
-    return info
+# Client output backlogs: past LAGGING, download progress is skipped for
+# that client; past BACKLOG, it isn't reading and is dropped. A game page
+# reply can carry a manifest of up to 1 MiB.
+CLIENT_LAGGING = 64 * 1024
+CLIENT_BACKLOG = 8 * 1024 * 1024
+CLIENT_MAX_LINE = 1024 * 1024  # a command longer than this is junk
 
 
 # ─── Small helpers ────────────────────────────────────────────────────────
+
+def runner_line(log, prefix):
+    """(line number, text without "wasmcart: ") of the last log line that
+    starts with prefix, or (-1, None)."""
+    found, at = None, -1
+    for i, line in enumerate(log.splitlines()):
+        if line.startswith(prefix):
+            found, at = line, i
+    return at, (found.split("wasmcart: ", 1)[-1].strip() if found else None)
+
 
 def parse_bytes(s):
     s = str(s).strip().upper()
@@ -170,8 +125,9 @@ class EventLog:
         self.f = open(path, "a", buffering=1)
         self.lock = threading.Lock()
 
-    def write(self, kind, **fields):
-        rec = {"t": time.monotonic(), "kind": kind, **fields}
+    def write(self, kind, /, **fields):
+        # Positional-only: a client's command can carry a field named "kind".
+        rec = {"t": time.monotonic(), **fields, "kind": kind}
         with self.lock:
             self.f.write(json.dumps(rec) + "\n")
         return rec
@@ -180,8 +136,12 @@ class EventLog:
 # ─── Game process ─────────────────────────────────────────────────────────
 
 class Game:
-    def __init__(self, cart, proc, hb_read_fd, unit, log_path, frames_path):
-        self.cart = cart
+    def __init__(self, cart, proc, hb_read_fd, unit, log_path, frames_path, game_id=None, save_path=None):
+        self.cart = cart            # dev cart file name, or the library id
+        self.game_id = game_id      # library id, or None for a dev cart
+        self.save_path = save_path
+        self.started_wall = time.time()
+        self.mem_peak = None        # the scope's memory.peak, when there's a scope
         self.proc = proc
         self.pid = proc.pid
         self.hb = os.fdopen(hb_read_fd, "r", buffering=1)
@@ -198,6 +158,13 @@ class Game:
         self.oom_kills = 0
 
 
+class Client:
+    def __init__(self, sock):
+        self.sock = sock
+        self.out = bytearray()  # lines not yet taken by the socket
+        self.inbuf = b""        # a command not yet ended by a newline
+
+
 class Supervisor:
     def __init__(self, args):
         self.args = args
@@ -209,40 +176,98 @@ class Supervisor:
         self.slots = {}
         self.state = "idle"
         self.game = None
-        self.failures = {}  # cart -> consecutive abnormal exits
+        self.failures = {}  # cart or game id -> consecutive abnormal exits
         self.launch_seq = 0
         self.mem_max = parse_bytes(args.memory_max)
         self.mem_budget = parse_bytes(args.memory_budget or args.memory_max)
         self.max_cart = parse_bytes(args.max_cart_bytes)
+        args.download_reserve = parse_bytes(args.download_reserve)
+        self.library = store.Library(self)
+        self.dev_checks = {}  # dev cart path -> ((size, mtime_ns), validation)
+        # Wakes the serve loop when a client has output waiting.
+        self.wake_r, self.wake_w = os.pipe()
+        os.set_blocking(self.wake_r, False)
+        os.set_blocking(self.wake_w, False)
+
+    def running_game_id(self):
+        return self.game.game_id if self.game else None
+
+    def keepalive(self):
+        """For long work under the lock, which keeps the watchdog thread
+        from pinging systemd: this is progress, not a hang."""
+        sd_notify("WATCHDOG=1")
 
     # ── client I/O ──
-    def broadcast(self, msg):
-        line = (json.dumps(msg) + "\n").encode()
-        for c in list(self.clients):
+    #
+    # Nothing here ever waits on a client. Sends happen under the lock, and
+    # a client that stopped reading (a stuck tool, a hung launcher) would
+    # otherwise fill its socket buffer within minutes of download progress
+    # and block the supervisor there until the systemd watchdog killed it,
+    # game and all. So each client has an output buffer: a line goes out as
+    # far as the socket takes it now, and the serve loop sends the rest when
+    # the socket is writable. Progress is skipped for a client that's
+    # behind, and one that's far behind is dropped (the launcher reconnects).
+    # Every send is under the lock, so lines never interleave.
+
+    def send_line(self, c, line, droppable=False):
+        if c not in self.clients:
+            return
+        if droppable and len(c.out) > CLIENT_LAGGING:
+            return
+        c.out += line
+        self.flush_client(c)
+        if c.out:
+            if len(c.out) > CLIENT_BACKLOG:
+                self.events.write("client_dropped", why="not reading", backlog=len(c.out))
+                self.drop_client(c)
+            else:
+                self.wake_serve()
+
+    def flush_client(self, c):
+        while c.out:
             try:
-                c.sendall(line)
+                n = c.sock.send(c.out)
+            except (BlockingIOError, InterruptedError):
+                return
             except OSError:
                 self.drop_client(c)
+                return
+            del c.out[:n]
+
+    def broadcast(self, msg, droppable=False):
+        line = (json.dumps(msg) + "\n").encode()
+        with self.lock:
+            for c in list(self.clients):
+                self.send_line(c, line, droppable)
 
     def reply(self, conn, msg):
-        try:
-            conn.sendall((json.dumps(msg) + "\n").encode())
-        except OSError:
-            self.drop_client(conn)
+        with self.lock:
+            self.send_line(conn, (json.dumps(msg) + "\n").encode())
 
     def drop_client(self, c):
+        """Stop sending to a client. The serve loop owns the socket: shutting
+        it down makes it read as closed there, and the loop unregisters and
+        closes it, so no closed fd is left in the selector to be reused."""
         if c in self.clients:
             self.clients.remove(c)
+        c.out.clear()
         try:
-            c.close()
+            c.sock.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
+
+    def wake_serve(self):
+        try:
+            os.write(self.wake_w, b"x")
+        except OSError:
+            pass  # full: it's awake already
 
     def set_state(self, state):
         self.state = state
         cart = self.game.cart if self.game else None
-        self.events.write("state", state=state, cart=cart)
-        self.broadcast({"event": "state", "state": state, "cart": cart})
+        gid = self.game.game_id if self.game else None
+        self.events.write("state", state=state, cart=cart, game=gid)
+        self.broadcast({"event": "state", "state": state, "cart": cart, "game": gid})
 
     # ── focus ──
     def focus(self, app_id):
@@ -256,46 +281,110 @@ class Supervisor:
         return ok
 
     # ── launch ──
-    def precheck(self, cart, path):
-        try:
-            info = inspect_cart(path)
-        except Exception as e:  # noqa: BLE001 -- any parse failure is a reject
-            return None, ("malformed", f"could not read cart: {e}")
-        if info["bytes"] > self.max_cart:
-            return info, ("cart_too_large", f"{info['bytes']} bytes > {self.max_cart}")
-        # Most carts declare no memory maximum, so the declared maximum can't
-        # gate launches; the cgroup's MemoryMax is the real limit. A cart whose
-        # INITIAL memory is over budget can never run, so that one is rejected.
-        if info["mem_min_bytes"] > self.mem_budget:
-            return info, ("memory_over_budget",
-                          f"needs {info['mem_min_bytes'] >> 20} MiB at start > budget {self.mem_budget >> 20} MiB")
-        if self.args.reject_declared_max and info["mem_max_bytes"] > self.mem_budget:
-            what = "declares" if info["mem_max_declared"] else "has no maximum, so may use"
-            return info, ("memory_over_budget",
-                          f"{what} {info['mem_max_bytes'] >> 20} MiB > budget {self.mem_budget >> 20} MiB")
-        if self.failures.get(cart, 0) >= self.args.max_failures:
-            return info, ("repeated_failures",
-                          f"failed {self.failures[cart]} times in a row; reset to try again")
+    def check_dev_cart(self, cart, path):
+        """A dev cart gets the install-time validator at launch, cached until
+        the file changes. Returns (info, None) or (info, (reason, detail))."""
+        st = os.stat(path)
+        key = (st.st_size, st.st_mtime_ns)
+        cached = self.dev_checks.get(path)
+        if cached and cached[0] == key:
+            res = cached[1]
+        else:
+            # Under the lock, so not the full CRC pass: a dev cart is
+            # copied here by hand, not downloaded.
+            res = validate.validate(path, memory_budget=self.mem_budget,
+                                    caps={"wasc_bytes": self.max_cart}, full=False)
+            self.dev_checks[path] = (key, res)
+        info = {"bytes": res["size"], "gl": res["meta"].get("gl"),
+                "mem_min_bytes": (res["wasm"] or {}).get("mem_min_bytes"),
+                "mem_max_bytes": (res["wasm"] or {}).get("mem_max_bytes"),
+                "validation": {"reason": res["reason"], "took_s": res["took_s"]}}
+        if not res["ok"]:
+            # The reasons the milestone 001/002 bench knows, kept.
+            reason = {"memory_over_budget": "memory_over_budget",
+                      "abi_unsupported": "abi_unsupported"}.get(res["reason"], "malformed")
+            if res["size"] and res["size"] > self.max_cart:
+                reason = "cart_too_large"
+            return info, (reason, res["detail"])
         return info, None
 
-    def launch(self, cart, extra_args=(), pads=None):
+    def check_library_game(self, gid):
+        """Returns (rec, info, None) or (rec, info, (reason, detail)), or
+        (None, None, error) when there's nothing to launch."""
+        rec = self.library.games.get(gid)
+        if not rec:
+            return None, None, "no such game"
+        if rec["state"] == "unplayable":
+            u = rec.get("unplayable") or {}
+            return rec, None, ("unplayable", u.get("detail") or u.get("reason") or "this game can't run here")
+        if rec["state"] != "installed":
+            return None, None, f"not installed (state {rec['state']})"
+        problem = self.library.check_installed(gid)
+        if problem:
+            return rec, None, problem
+        wasm = (rec.get("validation") or {}).get("wasm") or {}
+        info = {"bytes": rec["size"], "gl": rec.get("gl"), "mem_min_bytes": wasm.get("mem_min_bytes"),
+                "mem_max_bytes": wasm.get("mem_max_bytes")}
+        return rec, info, None
+
+    def precheck_limits(self, key, info):
+        """The checks that depend on this supervisor's settings and history."""
+        mem_min = info.get("mem_min_bytes") or 0
+        if mem_min > self.mem_budget:
+            return ("memory_over_budget",
+                    f"needs {mem_min >> 20} MiB at start > budget {self.mem_budget >> 20} MiB")
+        # Most carts declare no memory maximum, so the declared maximum can't
+        # gate launches; the cgroup's MemoryMax is the real limit.
+        if self.args.reject_declared_max:
+            mem_max = info.get("mem_max_bytes")
+            what = "declares" if mem_max is not None else "has no maximum, so may use"
+            mem_max = mem_max if mem_max is not None else 65536 * 65536
+            if mem_max > self.mem_budget:
+                return ("memory_over_budget",
+                        f"{what} {mem_max >> 20} MiB > budget {self.mem_budget >> 20} MiB")
+        if self.failures.get(key, 0) >= self.args.max_failures:
+            return ("repeated_failures",
+                    f"failed {self.failures[key]} times in a row; reset to try again")
+        return None
+
+    def reject(self, key, gid, reason, detail):
+        self.broadcast({"event": "rejected", "cart": key, "game": gid, "reason": reason, "detail": detail})
+        return {"ok": False, "reason": reason, "detail": detail}
+
+    def launch(self, cart=None, extra_args=(), pads=None, game=None):
         with self.lock:
             if self.game:
                 return {"ok": False, "error": "a game is already running"}
-            path = os.path.join(self.args.carts, os.path.basename(cart))
-            if not os.path.exists(path):
-                return {"ok": False, "error": f"no such cart: {cart}"}
-            info, problem = self.precheck(cart, path)
-            self.events.write("precheck", cart=cart, info=info, problem=problem)
+            if game:
+                rec, info, problem = self.check_library_game(game)
+                if rec is None:
+                    return {"ok": False, "error": problem}
+                key, gid, path = game, game, self.library.cart(game)
+                save_path = self.library.save_path(game)
+                label = game
+                problem = problem or self.precheck_limits(key, info)
+            else:
+                cart = os.path.basename(cart or "")
+                path = os.path.join(self.args.carts, cart)
+                if not cart or not os.path.isfile(path):
+                    return {"ok": False, "error": f"no such cart: {cart}"}
+                key, gid = cart, None
+                label = os.path.splitext(cart)[0]
+                save_path = os.path.join(self.library.saves, f"dev-{label}.sav")
+                info, problem = self.check_dev_cart(cart, path)
+                problem = problem or self.precheck_limits(key, info)
+            self.events.write("precheck", cart=key, game=gid, info=info, problem=problem)
             if problem:
-                reason, detail = problem
-                self.broadcast({"event": "rejected", "cart": cart, "reason": reason, "detail": detail})
-                return {"ok": False, "reason": reason, "detail": detail}
+                return self.reject(key, gid, *problem)
+            os.makedirs(os.path.dirname(save_path), exist_ok=True)
+            save_args = ["--save", save_path]
+            if self.args.save_every > 0:
+                save_args += ["--save-every", str(self.args.save_every)]
 
             self.launch_seq += 1
             run_dir = os.path.join(self.args.results, "runs")
             os.makedirs(run_dir, exist_ok=True)
-            stem = f"{self.launch_seq:03d}-{os.path.splitext(cart)[0]}"
+            stem = f"{self.launch_seq:03d}-{label}"
             log_path = os.path.join(run_dir, stem + ".log")
             frames_path = os.path.join(run_dir, stem + ".frames")
 
@@ -331,7 +420,7 @@ class Supervisor:
             for kv in self.args.game_env:
                 k, _, v = kv.partition("=")
                 env[k] = v
-            cmd = [self.args.runner, path] + self.args.runner_arg + list(extra_args)
+            cmd = [self.args.runner, path] + save_args + self.args.runner_arg + list(extra_args)
             unit = None
             if self.args.scope:
                 unit = f"couchmix-game-{os.getpid()}-{self.launch_seq}"
@@ -346,11 +435,13 @@ class Supervisor:
                                     stderr=subprocess.STDOUT, start_new_session=True)
             os.close(w)
             logf.close()
-            self.game = Game(cart, proc, r, unit, log_path, frames_path)
+            self.game = Game(key, proc, r, unit, log_path, frames_path, game_id=gid, save_path=save_path)
             self.write_pidfile()
-            self.events.write("launch", cart=cart, pid=proc.pid, unit=unit, cmd=cmd, gl=info.get("gl"),
-                              video_driver=env.get("SDL_VIDEODRIVER"),
-                              log=log_path, frames=frames_path)
+            self.events.write("launch", cart=key, game=gid, pid=proc.pid, unit=unit, cmd=cmd,
+                              gl=info.get("gl"), video_driver=env.get("SDL_VIDEODRIVER"),
+                              log=log_path, frames=frames_path, save=save_path)
+            if gid:
+                self.library.mark_played(gid)
             threading.Thread(target=self.read_heartbeat, args=(self.game,), daemon=True).start()
             threading.Thread(target=self.wait_game, args=(self.game,), daemon=True).start()
             self.set_state("launching")
@@ -361,6 +452,15 @@ class Supervisor:
             parts = line.split()
             if len(parts) == 5 and parts[0] == "L":
                 self.slot_changed(game, int(parts[1]), parts[3] == "1", parts[4], int(parts[2]))
+                continue
+            # Save lines: W a save is on disk, E a save write failed, I what
+            # the runner learned at load. Not heartbeats: a save may be
+            # written off the render thread, so it says nothing about frames.
+            if parts and parts[0] in ("W", "E", "I"):
+                try:
+                    self.save_line(game, parts)
+                except (ValueError, IndexError):
+                    pass
                 continue
             if len(parts) != 3:
                 continue
@@ -382,6 +482,36 @@ class Supervisor:
                 self.events.write("runner_" + {"S": "suspended", "R": "resumed"}[kind],
                                   frame=frame, runner_us=us)
         game.frames.flush()
+
+    def save_line(self, game, parts):
+        kind = parts[0]
+        if kind == "W" and len(parts) >= 3:
+            frame, us = int(parts[1]), int(parts[2])
+            self.events.write("saved", cart=game.cart, game=game.game_id, frame=frame, runner_us=us)
+            self.broadcast({"event": "saved", "cart": game.cart, "game": game.game_id, "id": game.game_id,
+                            "frame": frame})
+        elif kind == "E" and len(parts) >= 3:
+            # write_failed: a save couldn't be written (the old one is
+            # intact). save_set_aside: the save on disk didn't fit the cart's
+            # save region, so the runner moved it to <save>.invalid-<n> and
+            # the game starts fresh.
+            frame, us = int(parts[1]), int(parts[2])
+            reason = " ".join(parts[3:]) or "unknown"
+            event = "save_set_aside" if reason == "save_set_aside" else "save_failed"
+            self.events.write(event, cart=game.cart, game=game.game_id, frame=frame,
+                              runner_us=us, reason=reason)
+            self.broadcast({"event": event, "cart": game.cart, "game": game.game_id,
+                            "id": game.game_id, "reason": reason})
+            if event == "save_set_aside" and game.game_id:
+                with self.lock:
+                    self.library.record_save_set_aside(game.game_id)
+        elif kind == "I" and len(parts) >= 4:
+            abi, save_size, us = int(parts[1]), int(parts[2]), int(parts[3])
+            self.events.write("runner_info", cart=game.cart, game=game.game_id, abi=abi,
+                              save_size=save_size, runner_us=us)
+            if game.game_id:
+                with self.lock:
+                    self.library.record_info(game.game_id, abi, save_size)
 
     def slot_changed(self, game, slot, connected, key, us):
         """The runner gave a pad a slot, or saw the pad in a slot leave."""
@@ -440,6 +570,17 @@ class Supervisor:
             pass
         return None
 
+    def read_mem_peak(self, game):
+        """The game scope's memory high-water mark, to calibrate the memory
+        caps. Only with a scope: without one the cgroup is the supervisor's."""
+        if not (game.unit and game.cgroup):
+            return
+        try:
+            with open(os.path.join(game.cgroup, "memory.peak")) as f:
+                game.mem_peak = max(game.mem_peak or 0, int(f.read().split()[0]))
+        except (OSError, ValueError, IndexError):
+            pass
+
     def read_oom_kills(self, game):
         if not game.cgroup:
             return
@@ -454,15 +595,26 @@ class Supervisor:
     def wait_game(self, game):
         rc = game.proc.wait()
         self.read_oom_kills(game)
+        self.read_mem_peak(game)
         with self.lock:
             reason, detail = game.kill_reason, game.kill_detail
             if not reason:
                 reason, detail = self.classify_exit(game, rc)
             normal = reason in ("exited", "quit")
-            self.failures[game.cart] = 0 if normal else self.failures.get(game.cart, 0) + 1
-            rec = self.events.write("terminated", cart=game.cart, rc=rc, reason=reason,
-                                    detail=detail, ran_s=time.monotonic() - game.started,
-                                    consecutive_failures=self.failures[game.cart])
+            # A cart the runner refuses outright will never run here, so it
+            # isn't a failure to count: it's unplayable, with the reason.
+            unplayable = reason in store.UNPLAYABLE_REASONS
+            if normal:
+                self.failures[game.cart] = 0
+            elif not unplayable:
+                self.failures[game.cart] = self.failures.get(game.cart, 0) + 1
+            ran_s = time.monotonic() - game.started
+            rec = self.events.write("terminated", cart=game.cart, game=game.game_id, rc=rc, reason=reason,
+                                    detail=detail, ran_s=ran_s, memory_peak=game.mem_peak,
+                                    consecutive_failures=self.failures.get(game.cart, 0))
+            if game.game_id:
+                self.library.record_run(game.game_id, game.started_wall, ran_s, reason, detail, rc,
+                                        game.mem_peak, save_locked=self.save_locked(game))
             if game.unit:
                 subprocess.run(["systemctl", "--user", "reset-failed", game.unit + ".scope"],
                                capture_output=True)
@@ -470,8 +622,8 @@ class Supervisor:
             if game.paused and self.args.pause == "sigstop":
                 self.mute_rumble(False)
             self.write_pidfile()
-            self.broadcast({"event": "terminated", "cart": rec["cart"], "reason": reason,
-                            "detail": detail})
+            self.broadcast({"event": "terminated", "cart": rec["cart"], "game": game.game_id,
+                            "reason": reason, "detail": detail})
             self.focus("couchmix-launcher")
             self.set_state("idle")
 
@@ -485,6 +637,22 @@ class Supervisor:
             if game.unit:
                 return "oom", f"killed at MemoryMax={self.mem_max >> 20} MiB"
             return "oom", "killed by the kernel OOM killer"
+        # The runner's load-time refusals (wasmcart-native couchmix branch):
+        # these carts can never run here. A refusal fails the load, and the
+        # runner then says "failed to load". The same save-region line also
+        # comes after wc_init, when the runner locks the save and plays on;
+        # a cart that then dies before its first frame (a trap in its first
+        # render, no GL) isn't refused, and mustn't be marked unplayable.
+        if game.first_frame is None:
+            failed, _ = runner_line(log, "wasmcart: failed to load")
+            at, line = runner_line(log, "wasmcart: ABI version mismatch")
+            if 0 <= at < failed:
+                return "abi_unsupported", line
+            at, line = runner_line(log, "wasmcart: save region")
+            if 0 <= at < failed and "too large" in line:
+                return "save_too_large", line
+            if 0 <= at < failed and "out of bounds" in line:
+                return "save_invalid", line
         if "cart trapped" in log:
             return "trap", "the cart hit a WebAssembly trap"
         if "failed to load" in log:
@@ -494,6 +662,22 @@ class Supervisor:
         if rc < 0:
             return "crashed", f"signal {signal.Signals(-rc).name}"
         return "crashed", f"exit code {rc}"
+
+    def save_locked(self, game):
+        """The runner's line if it played this game without saving: the
+        save region moved during wc_init, or failed its check there. The
+        save on disk is safe, but nothing from the session was kept, and
+        the game page should say so. Logged at load, so near the start."""
+        try:
+            with open(game.log_path, errors="replace") as f:
+                log = f.read(64 * 1024)
+        except OSError:
+            return None
+        failed, _ = runner_line(log, "wasmcart: failed to load")
+        at, line = runner_line(log, "wasmcart: save region")
+        if at < 0 or at < failed:
+            return None  # none, or the load refused (classify_exit's case)
+        return line
 
     def unit_result(self, unit):
         r = subprocess.run(["systemctl", "--user", "show", "-p", "Result", "--value",
@@ -580,6 +764,7 @@ class Supervisor:
                 if game.cgroup is None:
                     game.cgroup = self.cgroup_of(game.pid)
                 self.read_oom_kills(game)
+                self.read_mem_peak(game)
                 now = time.monotonic()
                 if self.state == "launching" and now - game.started > a.launch_deadline:
                     self.kill_game("launch_timeout", f"no frame within {a.launch_deadline}s")
@@ -644,7 +829,14 @@ class Supervisor:
             carts = sorted(c for c in os.listdir(self.args.carts) if c.endswith((".wasc", ".wasm")))
             return {"ok": True, "carts": carts, "failures": self.failures}
         if cmd == "launch":
-            return self.launch(msg.get("cart", ""), msg.get("args", []), msg.get("pads"))
+            return self.launch(msg.get("cart", ""), msg.get("args", []), msg.get("pads"), game=msg.get("game"))
+        if cmd in LIBRARY_COMMANDS:
+            try:
+                return getattr(self.library, "cmd_" + cmd)(msg)
+            except OSError as e:
+                # A full or failing disk is an answer, not a supervisor crash.
+                self.events.write("library_error", cmd=cmd, error=str(e))
+                return {"ok": False, "error": "disk_error", "detail": str(e)}
         if cmd == "home":
             return self.home(msg.get("t"))
         if cmd == "resume":
@@ -656,6 +848,7 @@ class Supervisor:
         if cmd == "status":
             g = self.game
             return {"ok": True, "state": self.state, "cart": g.cart if g else None,
+                    "game": g.game_id if g else None,
                     "pid": g.pid if g else None, "pause_mode": self.args.pause,
                     "slots": self.slots}
         if cmd == "pad_lost":
@@ -668,7 +861,7 @@ class Supervisor:
                           for k, v in pads.items()}
             return {"ok": True}
         if cmd == "reset_failures":
-            self.failures.pop(msg.get("cart"), None)
+            self.failures.pop(msg.get("game") or msg.get("cart"), None)
             return {"ok": True}
         if cmd == "mark":
             return {"ok": True}
@@ -689,45 +882,80 @@ class Supervisor:
         srv.bind(path)
         srv.listen(8)
         sel = selectors.DefaultSelector()
-        sel.register(srv, selectors.EVENT_READ)
-        bufs = {}
+        sel.register(srv, selectors.EVENT_READ, "listen")
+        sel.register(self.wake_r, selectors.EVENT_READ, "wake")
         self.reap_stale()
+        with self.lock:
+            self.library.reap_stale_worker()
+            self.library.reconcile()
         threading.Thread(target=self.watchdog, daemon=True).start()
         self.events.write("supervisor_start", pid=os.getpid(), args=vars(self.args))
         sd_notify("READY=1")
         print(f"couchmix-supervisor: listening on {path}", flush=True)
         while True:
-            for key, _ in sel.select(timeout=1.0):
-                if key.fileobj is srv:
-                    conn, _ = srv.accept()
-                    sel.register(conn, selectors.EVENT_READ)
-                    bufs[conn] = b""
+            # Ask for writability only where output is waiting.
+            with self.lock:
+                for key in list(sel.get_map().values()):
+                    c = key.data
+                    if isinstance(c, Client):
+                        want = selectors.EVENT_READ | (selectors.EVENT_WRITE if c.out else 0)
+                        if key.events != want:
+                            sel.modify(c.sock, want, c)
+            for key, events in sel.select(timeout=1.0):
+                if key.data == "listen":
+                    sock, _ = srv.accept()
+                    sock.setblocking(False)
+                    c = Client(sock)
+                    sel.register(sock, selectors.EVENT_READ, c)
                     with self.lock:
-                        self.clients.append(conn)
+                        self.clients.append(c)
                     continue
-                conn = key.fileobj
+                if key.data == "wake":
+                    try:
+                        while os.read(self.wake_r, 4096):
+                            pass
+                    except BlockingIOError:
+                        pass
+                    continue
+                c = key.data
+                if events & selectors.EVENT_WRITE:
+                    with self.lock:
+                        self.flush_client(c)
+                if not events & selectors.EVENT_READ:
+                    continue
                 try:
-                    data = conn.recv(65536)
+                    data = c.sock.recv(65536)
+                except (BlockingIOError, InterruptedError):
+                    continue
                 except OSError:
                     data = b""
-                if not data:
-                    sel.unregister(conn)
-                    bufs.pop(conn, None)
+                c.inbuf += data
+                if not data or len(c.inbuf) > CLIENT_MAX_LINE and b"\n" not in c.inbuf:
+                    sel.unregister(c.sock)
                     with self.lock:
-                        self.drop_client(conn)
+                        self.drop_client(c)
+                    c.sock.close()
                     continue
-                bufs[conn] += data
-                while b"\n" in bufs[conn]:
-                    line, bufs[conn] = bufs[conn].split(b"\n", 1)
+                while b"\n" in c.inbuf:
+                    line, c.inbuf = c.inbuf.split(b"\n", 1)
                     try:
                         msg = json.loads(line)
+                        if not isinstance(msg, dict):
+                            raise ValueError("not an object")
                     except ValueError:
-                        self.reply(conn, {"ok": False, "error": "bad json"})
+                        self.reply(c, {"ok": False, "error": "bad json"})
                         continue
                     with self.lock:
-                        resp = self.handle(conn, msg)
-                    resp["reply_to"] = msg.get("cmd")
-                    self.reply(conn, resp)
+                        try:
+                            resp = self.handle(c, msg)
+                        except Exception as e:  # noqa: BLE001
+                            # A bug in one command is that command's error,
+                            # not the end of every game and download.
+                            self.events.write("command_crashed", cmd=msg.get("cmd"), error=repr(e),
+                                              trace=traceback.format_exc())
+                            resp = {"ok": False, "error": "internal_error", "detail": repr(e)}
+                        resp["reply_to"] = msg.get("cmd")
+                        self.reply(c, resp)
 
 
 def main():
@@ -735,8 +963,24 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
     p.add_argument("--runtime-dir", default=rt)
-    p.add_argument("--carts", default=os.path.expanduser("~/couchmix/carts"))
+    p.add_argument("--carts", default=os.path.expanduser("~/couchmix/carts"),
+                   help="dev carts, launched by file name")
     p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))
+    p.add_argument("--library", default=os.path.expanduser("~/couchmix/library"),
+                   help="installed games: <id>/game.json and <id>/cart.wasc")
+    p.add_argument("--downloads", default=os.path.expanduser("~/couchmix/downloads"))
+    p.add_argument("--saves", default=os.path.expanduser("~/couchmix/saves"),
+                   help="saves, under <profile>/; never touched by uninstall or remove")
+    p.add_argument("--profile", default="default")
+    p.add_argument("--save-every", type=int, default=10,
+                   help="seconds between the runner's periodic saves (0: only on exit)")
+    p.add_argument("--fetch-python", default=sys.executable or "python3")
+    p.add_argument("--fetch-cpu-weight", type=int, default=20)
+    p.add_argument("--fetch-memory-max", default="512M")
+    p.add_argument("--download-stall", type=float, default=30.0,
+                   help="seconds without progress (DNS included) before a download gives up")
+    p.add_argument("--download-reserve", default="256M",
+                   help="free space a download must leave for saves and logs")
     p.add_argument("--runner", default="wasmcart-run")
     p.add_argument("--runner-arg", action="append", default=[],
                    help="extra runner argument (repeatable), e.g. --runner-arg=--fullscreen")

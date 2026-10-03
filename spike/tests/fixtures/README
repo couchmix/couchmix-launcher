@@ -1,0 +1,9 @@
+Carts from the wasmcart repo's test/fixtures (MIT, see wasmcart.LICENSE),
+copied so the library tests don't depend on a checkout:
+
+  savecart.wasc   ABI v3; writes a counter into its 8-byte save region every
+                  frame (magic 0x5A5EDA7A, then the counter)
+  yieldcart.wasc  ABI v3; imports wc_frame_yield, which the runner can't run
+  hello-v4.wasc   ABI v4 (the current upstream); manifest says "abi": 4
+  sjlj.wasc       ABI v3; wasm exceptions and a shared memory it defines
+                  itself, which the runner loads fine

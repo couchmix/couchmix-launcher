@@ -1,0 +1,491 @@
+"""Shared pieces for the library tests: tiny wasm modules written byte by
+byte, carts zipped around them, zips built by hand for the cases zipfile
+won't write (lying sizes, encryption flags, bombs), a supervisor run in a
+subprocess with a client for its socket, and a fake runner that writes the
+runner's heartbeat and log lines.
+
+No tests in here; the test_library_* modules import it.
+"""
+
+import io
+import json
+import os
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+import warnings
+import zipfile
+import zlib
+
+SPIKE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TESTS = os.path.join(SPIKE, "tests")
+FIXTURES = os.path.join(TESTS, "fixtures")
+CARTS = os.path.join(SPIKE, "carts", "out")
+for p in (SPIKE, TESTS):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+MiB = 1 << 20
+
+
+# ─── wasm ─────────────────────────────────────────────────────────────────
+
+def leb(n):
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def name(s):
+    b = s.encode()
+    return leb(len(b)) + b
+
+
+def section(sid, payload):
+    return bytes([sid]) + leb(len(payload)) + payload
+
+
+def limits(lo, hi=None, flags=0):
+    if hi is not None:
+        flags |= 0x01
+    return bytes([flags]) + leb(lo) + (leb(hi) if hi is not None else b"")
+
+
+def imp_func(mod, field):
+    return (mod, field, b"\x00" + leb(0))
+
+
+def imp_mem(lo=1, hi=None, flags=0):
+    return ("env", "memory", b"\x02" + limits(lo, hi, flags))
+
+
+def imp_global(mod, field, valtype=0x7F, mutable=False):
+    return (mod, field, bytes([0x03, valtype, int(mutable)]))
+
+
+def imp_table(mod, field, lo=0, hi=None, elem=0x70):
+    return (mod, field, bytes([0x01, elem]) + limits(lo, hi))
+
+
+def imp_tag(mod, field):
+    return (mod, field, b"\x04\x00" + leb(0))
+
+
+def wasm(imports=(), funcs=("wc_get_info", "wc_render", "wc_init"), memory=(1, None, 0),
+         export_memory=True, exports=(), customs=(), code=None, tail=b"", early=b""):
+    """A module that's valid as far as the validator looks.
+
+    imports: (module, name, desc) from imp_*; funcs: exported functions,
+    defined here; memory: (min pages, max pages or None, extra flags) or
+    None; exports: extra (name, kind, index); customs: custom sections
+    (name, bytes) put after the exports, before the code section; early:
+    raw bytes put right after the type section, before the imports; code:
+    the code section's payload, or None for real empty bodies; tail: bytes
+    after it."""
+    out = b"\0asm\x01\x00\x00\x00"
+    out += section(1, leb(1) + b"\x60\x00\x00")  # one type: () -> ()
+    out += early
+    if imports:
+        out += section(2, leb(len(imports)) + b"".join(name(m) + name(f) + d for m, f, d in imports))
+    out += section(3, leb(len(funcs)) + b"\x00" * len(funcs))
+    if memory is not None:
+        lo, hi, flags = memory
+        out += section(5, leb(1) + limits(lo, hi, flags))
+    nimp = sum(1 for _, _, d in imports if d[0] == 0)
+    ex = [(f, 0, nimp + i) for i, f in enumerate(funcs)]
+    if export_memory:
+        ex.append(("memory", 2, 0))
+    ex += list(exports)
+    out += section(7, leb(len(ex)) + b"".join(name(n) + bytes([k]) + leb(i) for n, k, i in ex))
+    for cname, payload in customs:
+        out += section(0, name(cname) + payload)
+    if code is None:
+        code = leb(len(funcs)) + b"\x02\x00\x0b" * len(funcs)
+    out += section(10, code)
+    return out + tail
+
+
+# ─── carts ────────────────────────────────────────────────────────────────
+
+DEFAULT_MANIFEST = {"name": "Test Cart", "version": "1.2.3", "abi": 3, "entry": "cart.wasm"}
+
+
+def cart(manifest=DEFAULT_MANIFEST, wasm_bytes=None, files=(), wasm_name="cart.wasm",
+         compression=zipfile.ZIP_DEFLATED):
+    """A .wasc as bytes. manifest: dict, raw str/bytes, or None for none.
+    files: extra (name, bytes), duplicates allowed."""
+    buf = io.BytesIO()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # zipfile warns about duplicate names
+        with zipfile.ZipFile(buf, "w", compression) as z:
+            if manifest is not None:
+                raw = manifest if isinstance(manifest, (str, bytes)) else json.dumps(manifest)
+                z.writestr("manifest.json", raw)
+            if wasm_bytes is not False:
+                z.writestr(wasm_name, wasm() if wasm_bytes is None else wasm_bytes)
+            for n, data in files:
+                z.writestr(n, data)
+    return buf.getvalue()
+
+
+def write(path, data):
+    with open(path, "wb") as f:
+        f.write(data)
+    return path
+
+
+def raw_zip(entries, prefix=b""):
+    """A zip built by hand. entries: dicts with name, data (what's stored),
+    and optionally method, crc, usize (the declared uncompressed size),
+    flags. Offsets are relative to the start of the zip, after prefix."""
+    local, central = b"", b""
+    for e in entries:
+        nm = e["name"].encode()
+        data = e["data"]
+        method = e.get("method", 0)
+        crc = e.get("crc", zlib.crc32(data) if method == 0 else 0)
+        usize = e.get("usize", len(data))
+        flags = e.get("flags", 0)
+        off = len(local)
+        local += struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, flags, method, 0, 0x21,
+                             crc, len(data), usize, len(nm), 0) + nm + data
+        central += struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, flags, method, 0, 0x21,
+                               crc, len(data), usize, len(nm), 0, 0, 0, 0, 0, off) + nm
+    eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, len(entries), len(entries),
+                       len(central), len(local), 0)
+    return prefix + local + central + eocd
+
+
+def deflate(data):
+    c = zlib.compressobj(9, zlib.DEFLATED, -15)
+    return c.compress(data) + c.flush()
+
+
+def deflate_zeros(n, head=b""):
+    """Raw deflate of head + n zero bytes, built in pieces so a bomb never
+    sits in memory. Returns (stream, crc of the whole)."""
+    c = zlib.compressobj(9, zlib.DEFLATED, -15)
+    out = [c.compress(head)]
+    crc = zlib.crc32(head)
+    zero = bytes(MiB)
+    left = n
+    while left:
+        k = min(left, MiB)
+        out.append(c.compress(zero[:k]))
+        crc = zlib.crc32(zero[:k], crc)
+        left -= k
+    out.append(c.flush())
+    return b"".join(out), crc
+
+
+def bomb_cart(unpacked, declared=None, head=None):
+    """cart.wasm that really unpacks to `unpacked` bytes and declares
+    `declared` (default: the truth)."""
+    head = wasm() if head is None else head
+    stream, crc = deflate_zeros(unpacked - len(head), head)
+    return raw_zip([
+        {"name": "manifest.json", "data": json.dumps(DEFAULT_MANIFEST).encode()},
+        {"name": "cart.wasm", "data": stream, "method": 8, "crc": crc,
+         "usize": unpacked if declared is None else declared},
+    ])
+
+
+def patch_declared_size(data, entry, size):
+    """Rewrite an entry's uncompressed size in both its local header and the
+    central directory, leaving everything else alone."""
+    b = bytearray(data)
+    nm = entry.encode()
+    i = 0
+    while (i := b.find(b"PK\x03\x04", i)) != -1:
+        n = struct.unpack_from("<H", b, i + 26)[0]
+        if bytes(b[i + 30:i + 30 + n]) == nm:
+            struct.pack_into("<I", b, i + 22, size)
+        i += 4
+    i = 0
+    while (i := b.find(b"PK\x01\x02", i)) != -1:
+        n = struct.unpack_from("<H", b, i + 28)[0]
+        if bytes(b[i + 46:i + 46 + n]) == nm:
+            struct.pack_into("<I", b, i + 24, size)
+        i += 4
+    return bytes(b)
+
+
+def fixture(name):
+    with open(os.path.join(FIXTURES, name), "rb") as f:
+        return f.read()
+
+
+def spike_cart(name):
+    with open(os.path.join(CARTS, name), "rb") as f:
+        return f.read()
+
+
+# ─── a supervisor to talk to ──────────────────────────────────────────────
+
+SUPERVISOR = os.path.join(SPIKE, "supervisor", "couchmix_supervisor.py")
+
+
+class Client:
+    """One connection to the supervisor's socket. Every message it sends
+    back (replies and broadcast events) is kept, in order."""
+
+    def __init__(self, path, timeout=10):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                self.sock.connect(path)
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.05)
+        self.msgs = []
+        self.cond = threading.Condition()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        buf = b""
+        while True:
+            try:
+                data = self.sock.recv(65536)
+            except OSError:
+                data = b""
+            if not data:
+                with self.cond:
+                    self.msgs.append({"event": "_closed"})
+                    self.cond.notify_all()
+                return
+            buf += data
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                with self.cond:
+                    self.msgs.append(json.loads(line))
+                    self.cond.notify_all()
+
+    def mark(self):
+        with self.cond:
+            return len(self.msgs)
+
+    def wait(self, pred, since=0, timeout=10):
+        deadline = time.monotonic() + timeout
+        with self.cond:
+            while True:
+                for m in self.msgs[since:]:
+                    if pred(m):
+                        return m
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None
+                self.cond.wait(left)
+
+    def call(self, cmd, timeout=15, **kw):
+        since = self.mark()
+        self.sock.sendall((json.dumps({"cmd": cmd, **kw}) + "\n").encode())
+        r = self.wait(lambda m: m.get("reply_to") == cmd, since, timeout)
+        if r is None:
+            raise TimeoutError(f"no reply to {cmd}")
+        return r
+
+    def events(self, name, since=0, **match):
+        with self.cond:
+            return [m for m in self.msgs[since:] if m.get("event") == name
+                    and all(m.get(k) == v for k, v in match.items())]
+
+    def wait_event(self, name, since=0, timeout=10, **match):
+        return self.wait(lambda m: m.get("event") == name and all(m.get(k) == v for k, v in match.items()),
+                         since, timeout)
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+class Supervisor:
+    """The real supervisor in a subprocess, --no-scope, everything under root."""
+
+    def __init__(self, root, runner="wasmcart-run", extra=(), save_every=1):
+        self.root = root
+        self.dirs = {k: os.path.join(root, k) for k in
+                     ("carts", "results", "library", "downloads", "saves", "run")}
+        for d in self.dirs.values():
+            os.makedirs(d, exist_ok=True)
+        self.sock = os.path.join(self.dirs["run"], "s.sock")
+        self.cmd = [sys.executable, "-B", SUPERVISOR, "--no-scope", "--focus", "none",
+                    "--socket", self.sock, "--runtime-dir", self.dirs["run"],
+                    "--carts", self.dirs["carts"], "--results", self.dirs["results"],
+                    "--library", self.dirs["library"], "--downloads", self.dirs["downloads"],
+                    "--saves", self.dirs["saves"], "--runner", runner,
+                    "--video-driver", "offscreen", "--game-env", "SDL_AUDIODRIVER=dummy",
+                    "--save-every", str(save_every), "--download-stall", "3",
+                    "--download-reserve", "0", "--launch-deadline", "20", *extra]
+        self.proc = None
+        self.clients = []
+
+    def start(self):
+        if os.path.exists(self.sock):
+            os.remove(self.sock)
+        log = open(os.path.join(self.root, "supervisor.out"), "a")
+        self.proc = subprocess.Popen(self.cmd, stdout=log, stderr=subprocess.STDOUT)
+        log.close()
+        deadline = time.monotonic() + 15
+        while not os.path.exists(self.sock):
+            if self.proc.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError("supervisor didn't start:\n" + self.output())
+            time.sleep(0.05)
+        # The socket is bound before the reap and reconcile; the first reply
+        # comes after them.
+        c = self.client()
+        c.call("status", timeout=30)
+        return c
+
+    def client(self):
+        c = Client(self.sock)
+        self.clients.append(c)
+        return c
+
+    def output(self):
+        try:
+            with open(os.path.join(self.root, "supervisor.out")) as f:
+                return f.read()[-4000:]
+        except OSError:
+            return ""
+
+    def kill(self, sig=signal.SIGKILL):
+        if self.proc and self.proc.poll() is None:
+            self.proc.send_signal(sig)
+            self.proc.wait(timeout=10)
+        for c in self.clients:
+            c.close()
+        self.clients = []
+
+    def children(self):
+        """pids the supervisor left running: its game and its download."""
+        out = []
+        for name in ("couchmix-game.pid", "couchmix-fetch.pid"):
+            try:
+                with open(os.path.join(self.dirs["run"], name)) as f:
+                    out.append(int(f.read().split()[0]))
+            except (OSError, ValueError, IndexError):
+                pass
+        return out
+
+    def cleanup(self):
+        self.kill()
+        for pid in self.children():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+    def events(self):
+        out = []
+        try:
+            with open(os.path.join(self.dirs["results"], "events.jsonl")) as f:
+                for line in f:
+                    out.append(json.loads(line))
+        except OSError:
+            pass
+        return out
+
+    def record(self, gid):
+        with open(os.path.join(self.dirs["library"], gid, "game.json")) as f:
+            return json.load(f)
+
+    def cart_path(self, gid):
+        return os.path.join(self.dirs["library"], gid, "cart.wasc")
+
+    def save_path(self, gid, profile="default"):
+        return os.path.join(self.dirs["saves"], profile, gid + ".sav")
+
+
+FAKE_RUNNER = r'''#!/usr/bin/env python3
+# A stand-in for wasmcart-run: does what <dir>/fake-mode says, writes
+# heartbeat lines like the real one, and records how it was started.
+import json, os, signal, sys, time
+here = os.path.dirname(os.path.abspath(__file__))
+mpath = os.path.join(here, "fake-mode")
+mode = open(mpath).read().strip() if os.path.exists(mpath) else "run"
+with open(os.path.join(here, "fake-argv.jsonl"), "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\n")
+fd = int(os.environ.get("COUCHMIX_HEARTBEAT_FD", "-1"))
+hb = os.fdopen(fd, "w", buffering=1) if fd >= 0 else open(os.devnull, "w")
+us = lambda: int(time.monotonic() * 1e6)
+# The real runner's lines (wasmcart-native couchmix branch): a refusal fails
+# the load, and main() then says "failed to load".
+if mode == "abi":
+    print("wasmcart: loading cart", flush=True)
+    print("wasmcart: ABI version mismatch: cart=4, host supports 1-3. "
+          "Rebuild the cart against the current wasmcart.h.", flush=True)
+    print(f"wasmcart: failed to load {sys.argv[1]}", flush=True)
+    sys.exit(1)
+if mode == "save_too_large":
+    print("wasmcart: save region too large: 8388608 bytes, this host keeps at most 4194304", flush=True)
+    print(f"wasmcart: failed to load {sys.argv[1]}", flush=True)
+    sys.exit(1)
+if mode == "save_oob":
+    print("wasmcart: save region out of bounds: 64 bytes at 4294967200, memory is 65536 bytes", flush=True)
+    print(f"wasmcart: failed to load {sys.argv[1]}", flush=True)
+    sys.exit(1)
+if mode == "locked_then_crash":
+    # The check after wc_init: logged, the save locked, the load goes on;
+    # then the cart dies before its first frame for its own reasons.
+    print("wasmcart: save region out of bounds: 64 bytes at 4294967200, memory is 65536 bytes", flush=True)
+    print("wasmcart: loaded Test Cart (320x240, 2D, ABI v3)", flush=True)
+    sys.exit(1)
+if mode == "trap":
+    hb.write(f"F 1 {us()}\n")
+    print("wasmcart: cart trapped, exiting", flush=True)
+    sys.exit(1)
+if mode == "moved":
+    print("wasmcart: save region moved during wc_init (8 bytes at 1024, then 8 at 2048): "
+          "not saving, so the save on disk survives", flush=True)
+save = sys.argv[sys.argv.index("--save") + 1] if "--save" in sys.argv and mode != "moved" else None
+stop = []
+signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+hb.write(f"I 3 8 {us()}\n")
+frame = 0
+while not stop:
+    frame += 1
+    hb.write(f"F {frame} {us()}\n")
+    if frame == 5 and save:
+        with open(save + ".tmp", "wb") as f:
+            f.write(b"fakesave")
+        os.replace(save + ".tmp", save)
+        hb.write(f"W {frame} {us()}\n")
+    if frame == 6:
+        hb.write(f"E 0 {us()} write_failed\n")
+    if frame == 7 and mode == "set_aside":
+        hb.write(f"E 0 {us()} save_set_aside\n")
+    if frame == 8 and mode == "locked":
+        print("wasmcart: save region out of bounds: 64 bytes at 4294967200, memory is 65536 bytes", flush=True)
+    if frame == 12 and mode == "locked":
+        sys.exit(0)
+    time.sleep(1 / 60)
+sys.exit(0)
+'''
+
+
+def fake_runner(root):
+    path = os.path.join(root, "fake-runner")
+    with open(path, "w") as f:
+        f.write(FAKE_RUNNER)
+    os.chmod(path, 0o755)
+    return path
+
+
+def set_fake_mode(root, mode):
+    with open(os.path.join(root, "fake-mode"), "w") as f:
+        f.write(mode)
