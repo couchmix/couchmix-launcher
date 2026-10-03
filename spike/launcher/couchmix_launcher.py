@@ -902,6 +902,7 @@ class Launcher:
         self.confirm = None
         if self.screen == "add":
             self.close_add()
+        self.page = self.page_rec = None
         self.set_screen("pairing")
         self.pair_lines = ["Put your controller in pairing mode.",
                            "Hold its pairing or sync button until the lights flash."]
@@ -1047,7 +1048,8 @@ class Launcher:
             mods = pygame.key.get_mods()
             if self.screen == "add" and ev.key == pygame.K_v and mods & (pygame.KMOD_CTRL | pygame.KMOD_META):
                 self.type_text(clipboard_text(), paste=True)
-            elif self.screen == "add" and ev.key in (pygame.K_HOME, pygame.K_END) and self.kb:
+            elif self.screen == "add" and ev.key in (pygame.K_HOME, pygame.K_END) and self.kb \
+                    and self.state == "idle":
                 self.kb.caret_home() if ev.key == pygame.K_HOME else self.kb.caret_end()
             elif ev.key in self.KEYS:
                 action = self.KEYS[ev.key]
@@ -1210,7 +1212,8 @@ class Launcher:
         elif rt in ("download", "cancel_download", "uninstall", "remove", "clear_save"):
             self.on_done(msg)
         elif rt and not msg.get("ok"):
-            self.message = msg.get("detail") or msg.get("error")
+            reason = msg.get("reason")
+            self.message = msg.get("detail") or msg.get("error") or REASONS.get(reason, reason)
 
     def on_library(self, msg):
         if not msg.get("ok"):
@@ -1234,7 +1237,8 @@ class Launcher:
                 self.close_game()
                 self.say("That game isn't in the library anymore.")
             return
-        gid = rec.get("id")
+        gid = rec.get("id") or (msg.get("game") if isinstance(msg.get("game"), str) else None)
+        rec.setdefault("id", gid)
         dl = rec.get("download")
         if isinstance(dl, dict) and dl.get("state") in lib.ACTIVE and gid not in self.downloads:
             self.downloads[gid] = {"id": gid, **dl}
@@ -1271,14 +1275,16 @@ class Launcher:
             self.message = msg.get("detail") or msg.get("error") or f"{cmd} didn't work."
             self.log("command_refused", cmd=cmd, id=gid, error=msg.get("error"))
             return
-        name = self.name_of(gid) if gid else "The game"
+        rec = self.game_rec(gid) if gid else None
+        name = lib.display_name(rec) if rec else "the game"
+        kept = " Its save data is kept." if rec and lib.has_save(rec) else ""
         if cmd == "remove":
             self.games = [g for g in self.games if g.get("id") != gid]
             if self.page == gid:
                 self.close_game()
-            self.say(f"Removed {name}. Its save data is kept.")
+            self.say(f"Removed {name}.{kept}")
         elif cmd == "uninstall":
-            self.say(f"Uninstalled {name}. Its save data is kept.")
+            self.say(f"Uninstalled {name}.{kept}")
         elif cmd == "clear_save":
             rec = self.game_rec(gid)
             if rec:

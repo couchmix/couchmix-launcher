@@ -150,6 +150,13 @@ class Editing(unittest.TestCase):
         kb.press()
         self.assertEqual(kb.text, "https://github.com/me/repo/releases/download/")
 
+    def test_single_keys_always_type(self):
+        kb = Keyboard("")
+        for label in ("f", "t", "p", ":", "/", "/", ".", "."):
+            focus_label(kb, label)
+            kb.press()
+        self.assertEqual(kb.text, "ftp://..")
+
     def test_length_cap(self):
         kb = Keyboard("https://" + "a" * (osk.MAX_LEN - 9))
         kb.type_text("bcd")
@@ -285,6 +292,52 @@ class Ready(unittest.TestCase):
         for text, ok in [("", False), ("https://", False), ("http://", False), ("  https://  ", False),
                          ("https://a", True), ("example.com/x.wasc", True), ("ftp://x", True)]:
             self.assertEqual(Keyboard(text).ready(), ok, text)
+
+
+def drive(actions):
+    """Play controller presses into a fresh keyboard, as the launcher maps them."""
+    kb = Keyboard()
+    for a in actions:
+        if a in osk.MOVES:
+            kb.move(*osk.MOVES[a])
+        elif a == "confirm":
+            if kb.press() == "submit":
+                return kb.value(), kb
+        elif a == "start":
+            return kb.value(), kb
+        else:
+            {"y": kb.toggle_shift, "x": kb.backspace,
+             "lb": lambda: kb.caret(-1), "rb": lambda: kb.caret(1)}[a]()
+    return None, kb
+
+
+class Plan(unittest.TestCase):
+    URLS = [
+        "https://github.com/me/Space-Demo/releases/download/v1.2.0/Space_Demo.wasc",
+        "https://raw.githubusercontent.com/me/carts/main/out/probe.wasc",
+        "https://github.com/me/carts/raw/main/probe.wasc",
+        "http://192.168.1.20:8000/knights.wasc",
+        "https://example.io/a~b/c%20d.wasc?x=1&y=2#top",
+        "https://me@example.com/+x.wasc",
+        "ftp://example.com/x.wasc",
+    ]
+
+    def test_plans_type_the_url(self):
+        for url in self.URLS:
+            got, kb = drive(osk.plan(url))
+            self.assertEqual(got, url)
+            self.assertEqual(kb.inputs, len(osk.plan(url)) - 1, "start isn't counted")
+
+    def test_shortcuts_save_presses(self):
+        url = self.URLS[0]
+        actions = osk.plan(url)
+        self.assertLess(actions.count("confirm"), len(url) - len("https://"))
+        # Roughly a minute of pressing at three presses a second.
+        self.assertLess(len(actions), 200)
+
+    def test_off_grid_characters_are_refused(self):
+        with self.assertRaises(ValueError):
+            osk.plan("https://example.com/é.wasc")
 
 
 class View(unittest.TestCase):
