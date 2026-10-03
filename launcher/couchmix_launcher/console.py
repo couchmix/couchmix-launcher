@@ -599,8 +599,9 @@ class Console:
             self.add_error = None
 
     def type_text(self, text, paste=False):
-        """Text from a real keyboard, or the clipboard."""
-        if self.screen != "add" or not self.kb or self.add_pending or self.look() != "content":
+        """Text from a real keyboard, or the clipboard. Not while a BlueZ
+        prompt is over the keyboard: that takes yes or no."""
+        if not self.typing() or self.add_pending:
             return
         n = self.kb.type_text(text, paste=paste)
         if paste:
@@ -612,8 +613,12 @@ class Console:
             self.kb.focus_field()
             self.add_error = None
 
+    def typing(self):
+        """Is a real keyboard typing into Add a game's field?"""
+        return self.screen == "add" and bool(self.kb) and not self.prompt and self.look() == "content"
+
     def caret_home_end(self, end):
-        if self.screen == "add" and self.kb and self.look() == "content":
+        if self.typing():
             self.kb.caret_end() if end else self.kb.caret_home()
 
     def submit_add(self):

@@ -331,7 +331,7 @@ class Backend(QObject):
         screen, e.g. Remove in the confirm its first press opened."""
         c = self.console
         k, mods = ev.key(), ev.modifiers()
-        if c.screen == "add" and c.kb is not None and c.look() == "content":
+        if c.typing():
             if k == Qt.Key_V and mods & (Qt.ControlModifier | Qt.MetaModifier):
                 self.wrap(c.type_text)(QGuiApplication.clipboard().text(), True)
                 return True

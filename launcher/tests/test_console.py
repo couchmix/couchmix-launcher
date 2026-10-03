@@ -454,6 +454,19 @@ class AddGame(Base):
         self.press("confirm")  # A on the field adds
         self.assertEqual(self.sup.last("add")["url"], "https://x.example/a.wasc")
 
+    def test_a_prompt_over_the_keyboard_takes_the_keys(self):
+        """A BlueZ prompt over Add a game: typing doesn't go into the field
+        behind it, and Enter answers it."""
+        c = self.open()
+        c.on_bt({"event": "prompt", "id": 3, "request": "authorize_service", "address": "AA:00"})
+        c.type_text("abc")
+        c.caret_home_end(False)
+        self.assertEqual((c.kb.text, c.kb.cursor), ("https://", 8))
+        self.press("confirm")
+        self.assertEqual(self.bt.last("answer"), {"cmd": "answer", "id": 3, "accept": True})
+        c.type_text("abc")
+        self.assertEqual(c.kb.text, "https://abc")
+
     def test_added_while_another_downloads(self):
         c = self.open()
         c.type_text("x.example/g.wasc")
