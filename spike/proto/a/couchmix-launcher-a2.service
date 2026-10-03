@@ -1,0 +1,18 @@
+[Unit]
+Description=Couchmix launcher, slice A2: pygame, _sdl2.video textures (milestone 004 spike)
+PartOf=couchmix.target
+After=couchmix-supervisor.service couchmix-input.service
+# One launcher at a time: starting this one stops the stand-in or A.
+Conflicts=couchmix-launcher.service couchmix-launcher-a.service
+
+[Service]
+ExecStart=/usr/bin/python3 %h/couchmix-spike/proto/a/launcher_a.py --renderer gpu \
+  --results %h/couchmix/results
+Environment=SDL_VIDEODRIVER=wayland
+Restart=always
+RestartSec=0.5
+CPUWeight=200
+
+# No [Install]: couchmix.target still wants the stand-in. Start this by hand
+# (systemctl --user start couchmix-launcher-a2.service); starting the target
+# again brings the stand-in back.
