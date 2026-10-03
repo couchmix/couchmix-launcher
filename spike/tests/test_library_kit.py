@@ -487,13 +487,17 @@ class Supervisor:
 
 FAKE_RUNNER = r'''#!/usr/bin/env python3
 # A stand-in for wasmcart-run: does what <dir>/fake-mode says, writes
-# heartbeat lines like the real one, and records how it was started.
+# heartbeat lines like the real one, pauses on SIGUSR1 and resumes on
+# SIGUSR2 as the couchmix runner does, and records how it was started (its
+# arguments, and the player slots it was given).
 import json, os, signal, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
 mpath = os.path.join(here, "fake-mode")
 mode = open(mpath).read().strip() if os.path.exists(mpath) else "run"
 with open(os.path.join(here, "fake-argv.jsonl"), "a") as f:
     f.write(json.dumps(sys.argv[1:]) + "\n")
+with open(os.path.join(here, "fake-slots.jsonl"), "a") as f:
+    f.write(json.dumps(os.environ.get("COUCHMIX_PAD_SLOTS")) + "\n")
 fd = int(os.environ.get("COUCHMIX_HEARTBEAT_FD", "-1"))
 hb = os.fdopen(fd, "w", buffering=1) if fd >= 0 else open(os.devnull, "w")
 us = lambda: int(time.monotonic() * 1e6)
@@ -537,9 +541,24 @@ if mode == "moved":
 save = sys.argv[sys.argv.index("--save") + 1] if "--save" in sys.argv and mode != "moved" else None
 stop = []
 signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+held = []  # suspended by the supervisor
+signal.signal(signal.SIGUSR1, lambda *_: held.append(1))
+signal.signal(signal.SIGUSR2, lambda *_: held.clear())
 hb.write(f"I 3 8 {us()}\n")
 frame = 0
+suspended = False
 while not stop:
+    if held:
+        # No frames while suspended, but a heartbeat every 250 ms.
+        if not suspended:
+            suspended = True
+            hb.write(f"S {frame} {us()}\n")
+        hb.write(f"P {frame} {us()}\n")
+        time.sleep(0.25)
+        continue
+    if suspended:
+        suspended = False
+        hb.write(f"R {frame} {us()}\n")
     frame += 1
     hb.write(f"F {frame} {us()}\n")
     if frame == 5 and save:

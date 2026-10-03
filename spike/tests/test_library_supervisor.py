@@ -664,6 +664,104 @@ class LaunchDeadline(Base):
         self.assertEqual(self.game(gid)["failures"], 0)
 
 
+class RestartGame(Base):
+    """Restart from the Home menu: quit with a save, then the same launch
+    again, with the state at launching the whole way."""
+
+    def lines(self, name):
+        with open(os.path.join(self.root, name)) as f:
+            return [json.loads(line) for line in f]
+
+    def paused(self, **launch):
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", **launch)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(0.2)
+        self.assertTrue(self.c.call("home")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="paused"))
+
+    def test_restart_over_the_paused_game(self):
+        gid = self.install("/game.wasc")
+        self.assertTrue(self.c.call("set_pads", pads={"0": "pad-a", "1": "pad-b"})["ok"])
+        self.paused(game=gid)
+        m = self.c.mark()
+        self.assertTrue(self.c.call("restart")["ok"])
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertEqual((term["reason"], term["game"], term["restart"]), ("quit", gid, True))
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        states = [e["state"] for e in self.c.events("state", m)]
+        self.assertEqual(states[0], "launching")
+        self.assertNotIn("idle", states, "the library never shows in between")
+        st = self.c.call("status")
+        self.assertEqual((st["state"], st["game"]), ("running", gid))
+        # The same launch: arguments, save and pads.
+        argv = self.lines("fake-argv.jsonl")
+        self.assertEqual(len(argv), 2)
+        self.assertEqual(argv[0], argv[1])
+        self.assertEqual(self.lines("fake-slots.jsonl"), ["0=pad-a,1=pad-b"] * 2)
+        g = self.game(gid)
+        self.assertEqual((g["play_count"], g["failures"], g["last_run"]["reason"]), (2, 0, "quit"))
+        m = self.c.mark()
+        self.c.call("quit")
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertEqual((term["reason"], term["restart"]), ("quit", False))
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
+
+    def test_a_dev_cart_keeps_its_arguments(self):
+        with open(os.path.join(self.sup.dirs["carts"], "probe.wasc"), "wb") as f:
+            f.write(spike_cart("probe.wasc"))
+        self.paused(cart="probe.wasc", args=["--uncapped"])
+        m = self.c.mark()
+        self.assertTrue(self.c.call("restart")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"))
+        argv = self.lines("fake-argv.jsonl")
+        self.assertEqual(argv[0], argv[1])
+        self.assertIn("--uncapped", argv[1])
+        self.c.call("quit")
+
+    def test_a_running_game_restarts_too(self):
+        gid = self.install("/game.wasc")
+        m = self.c.mark()
+        self.c.call("launch", game=gid)
+        self.c.wait_event("state", m, 20, state="running")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("restart")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"))
+        self.assertEqual(len(self.lines("fake-argv.jsonl")), 2)
+        self.c.call("quit")
+
+    def test_nothing_to_restart(self):
+        r = self.c.call("restart")
+        self.assertEqual((r["ok"], r["error"]), (False, "no game to restart (state idle)"))
+
+    def test_quit_during_a_restart_wins(self):
+        gid = self.install("/game.wasc")
+        self.paused(game=gid)
+        m = self.c.mark()
+        # In order on one connection: the fake takes up to 250 ms to see the
+        # SIGTERM while paused, so the force quit lands before it exits.
+        self.c.sock.sendall(b'{"cmd": "restart"}\n{"cmd": "force_quit"}\n')
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertEqual((term["reason"], term["restart"]), ("force_quit", False))
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
+        time.sleep(0.3)
+        self.assertEqual(len(self.lines("fake-argv.jsonl")), 1)
+
+    def test_a_relaunch_that_cant_start_ends_at_idle(self):
+        path = os.path.join(self.sup.dirs["carts"], "probe.wasc")
+        with open(path, "wb") as f:
+            f.write(spike_cart("probe.wasc"))
+        self.paused(cart="probe.wasc")
+        os.remove(path)
+        m = self.c.mark()
+        self.assertTrue(self.c.call("restart")["ok"])
+        rej = self.c.wait_event("rejected", m, 15)
+        self.assertEqual((rej["cart"], rej["reason"], rej["detail"]),
+                         ("probe.wasc", "restart_failed", "no such cart: probe.wasc"))
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
+        self.assertEqual(self.c.call("status")["state"], "idle")
+
+
 class Network(Base):
     """A game that asks for the network runs with --no-net until the player
     says yes to it."""
@@ -1206,6 +1304,33 @@ class RealRunner(Base):
 
     def last_launch_log(self):
         return [e for e in self.sup.events() if e["kind"] == "launch"][-1]["log"]
+
+    def test_restart_saves_then_plays_on_from_the_save(self):
+        """Restart over the paused game: the runner saves as it quits, and
+        the new run loads that save."""
+        gid = self.install("/savecart.wasc")
+        save = self.sup.save_path(gid)
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(2.5)
+        self.assertTrue(self.c.call("home")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="paused"))
+        m = self.c.mark()
+        self.assertTrue(self.c.call("restart")["ok"])
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertEqual((term["reason"], term["restart"]), ("quit", True), self.sup.output())
+        before = self.counter(save)  # on disk before the new run starts
+        self.assertGreater(before, 10)
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        self.assertNotIn("idle", [e["state"] for e in self.c.events("state", m)])
+        time.sleep(0.8)  # far less than the first run
+        m = self.c.mark()
+        self.c.call("quit")
+        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "quit")
+        self.assertGreater(self.counter(save), before, "the new run started from the save")
+        launches = [e for e in self.sup.events() if e["kind"] == "launch"]
+        self.assertEqual([e["save"] for e in launches], [save, save])
 
     def test_a_cart_stuck_in_wc_init_is_killed_at_the_deadline(self):
         self.srv.put("/stall.wasc", stall_cart())

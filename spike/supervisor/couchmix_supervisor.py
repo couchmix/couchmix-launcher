@@ -18,6 +18,11 @@ Commands (client -> supervisor):
   {"cmd": "resume", "t": <monotonic>}  raise the game and continue it
   {"cmd": "quit"}                      SIGTERM the game (it saves), then SIGKILL
   {"cmd": "force_quit"}                SIGKILL the game
+  {"cmd": "restart"}                   quit the game as quit does, then launch it
+                                       again (same game or dev cart, arguments
+                                       and pads); the state goes to launching at
+                                       once and stays there until the new game's
+                                       first frame, never idle in between
   {"cmd": "status"}
   {"cmd": "reset_failures", "cart": "x.wasc"} or {"game": id}
   {"cmd": "mark", "name": "...", ...}  write a marker into the event log
@@ -46,7 +51,8 @@ Library records reach the disk on the store's writer thread, not the loop
 
 Events (supervisor -> every client):
   {"event": "state", "state": "idle|launching|running|paused", "cart": ..., "game": ...}
-  {"event": "terminated", "cart": ..., "game": ..., "reason": ..., "detail": ...}
+  {"event": "terminated", "cart": ..., "game": ..., "reason": ..., "detail": ...,
+      "restart": bool}                 restart: it's being launched again
   {"event": "rejected", "cart": ..., "game": ..., "reason": ..., "detail": ...}
   {"event": "pad_lost", "key": ..., "slot": ..., "why": ...}
   {"event": "slots", "slots": {"0": {"key": ..., "connected": true}, ...}}
@@ -148,9 +154,12 @@ class EventLog:
 # ─── Game process ─────────────────────────────────────────────────────────
 
 class Game:
-    def __init__(self, cart, proc, hb_read_fd, unit, log_path, frames_path, game_id=None, save_path=None):
+    def __init__(self, cart, proc, hb_read_fd, unit, log_path, frames_path, game_id=None, save_path=None,
+                 spec=None):
         self.cart = cart            # dev cart file name, or the library id
         self.game_id = game_id      # library id, or None for a dev cart
+        self.spec = spec or {}      # launch()'s arguments, to launch it again
+        self.restart = False        # launch it again once it has exited
         self.save_path = save_path
         self.started_wall = time.time()
         self.mem_peak = None        # the scope's memory.peak, when there's a scope
@@ -452,7 +461,8 @@ class Supervisor:
                                     stderr=subprocess.STDOUT, start_new_session=True)
             os.close(w)
             logf.close()
-            self.game = Game(key, proc, r, unit, log_path, frames_path, game_id=gid, save_path=save_path)
+            self.game = Game(key, proc, r, unit, log_path, frames_path, game_id=gid, save_path=save_path,
+                             spec={"cart": cart, "extra_args": list(extra_args), "game": game})
             self.write_pidfile()
             self.events.write("launch", cart=key, game=gid, pid=proc.pid, unit=unit, cmd=cmd,
                               gl=info.get("gl"), video_driver=env.get("SDL_VIDEODRIVER"),
@@ -641,9 +651,24 @@ class Supervisor:
                 self.mute_rumble(False)
             self.write_pidfile()
             self.broadcast({"event": "terminated", "cart": rec["cart"], "game": game.game_id,
-                            "reason": reason, "detail": detail})
+                            "reason": reason, "detail": detail, "restart": game.restart})
+            if game.restart and self.relaunch(game):
+                return
             self.focus("couchmix-launcher")
             self.set_state("idle")
+
+    def relaunch(self, game):
+        """The second half of a restart: the same launch again, with the
+        pads the game had (self.slots, the runner's numbering). A refusal
+        is said like any other, and the caller goes back to idle."""
+        r = self.launch(**game.spec)
+        if r.get("ok"):
+            return True
+        self.events.write("restart_failed", cart=game.cart, game=game.game_id, result=r)
+        if not r.get("reason"):  # launch() said nothing to the clients
+            self.broadcast({"event": "rejected", "cart": game.cart, "game": game.game_id,
+                            "reason": "restart_failed", "detail": r.get("error")})
+        return False
 
     def classify_exit(self, game, rc):
         log = ""
@@ -753,12 +778,30 @@ class Supervisor:
         with self.lock:
             if not self.game:
                 return {"ok": False, "error": "no game"}
+            self.game.restart = False  # quit wins over a restart under way
             if force:
                 self.kill_game("force_quit", "force quit from the Home menu")
             else:
                 self.kill_game("quit", None, signal.SIGTERM)
                 game = self.game
                 threading.Timer(self.args.quit_grace, self._quit_timeout, args=(game,)).start()
+            return {"ok": True}
+
+    def restart(self):
+        """Quit with a save, then launch the same game again (wait_game
+        does the second half). The state is launching from now on: the
+        launcher shows nothing of the library in the gap, couchmix-input
+        keeps the pads with the game, and the watchdog leaves the old game
+        alone (its kill is under way)."""
+        with self.lock:
+            game = self.game
+            if not game or self.state not in ("running", "paused") or game.kill_reason:
+                return {"ok": False, "error": f"no game to restart (state {self.state})"}
+            game.restart = True
+            self.events.write("restart", cart=game.cart, game=game.game_id, state=self.state)
+            self.kill_game("quit", None, signal.SIGTERM)
+            threading.Timer(self.args.quit_grace, self._quit_timeout, args=(game,)).start()
+            self.set_state("launching")
             return {"ok": True}
 
     def _quit_timeout(self, game):
@@ -863,6 +906,8 @@ class Supervisor:
             return self.quit(force=False)
         if cmd == "force_quit":
             return self.quit(force=True)
+        if cmd == "restart":
+            return self.restart()
         if cmd == "status":
             g = self.game
             return {"ok": True, "state": self.state, "cart": g.cart if g else None,
