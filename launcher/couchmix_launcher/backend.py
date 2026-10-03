@@ -333,21 +333,17 @@ class Backend(QObject):
         k, mods = ev.key(), ev.modifiers()
         if c.screen == "add" and c.kb is not None and c.look() == "content":
             if k == Qt.Key_V and mods & (Qt.ControlModifier | Qt.MetaModifier):
-                c.type_text(QGuiApplication.clipboard().text(), paste=True)
-                self.refresh()
+                self.wrap(c.type_text)(QGuiApplication.clipboard().text(), True)
                 return True
             if k in (Qt.Key_Home, Qt.Key_End):
-                c.caret_home_end(k == Qt.Key_End)
-                self.refresh()
+                self.wrap(c.caret_home_end)(k == Qt.Key_End)
                 return True
             if k not in self.KEYS and ev.text() and ev.text().isprintable():
-                c.type_text(ev.text())
-                self.refresh()
+                self.wrap(c.type_text)(ev.text())
                 return True
         action = self.KEYS.get(k)
         if action and (action in REPEATS or not ev.isAutoRepeat()):
-            c.press(action, "keyboard")
-            self.refresh()
+            self.wrap(c.press)(action, "keyboard")
         return True
 
     def close(self):
