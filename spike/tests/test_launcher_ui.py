@@ -790,6 +790,23 @@ class Headless(Driver, unittest.TestCase):
         la.open_add()
         self.assertEqual(la.kb.text, "https://", "once added, the keyboard starts fresh")
 
+    def test_ctrl_v_reads_the_modifiers_the_key_came_with(self):
+        """By the time a frame's events are read, a quick Ctrl+V has let go
+        of Ctrl: the event's own mod says it was held."""
+        self.start_fake()
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library))
+        la.open_add()
+        orig = cl.clipboard_text
+        cl.clipboard_text = lambda: "https://x.example/pasted.wasc\n"
+        try:
+            la.handle_pygame(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_v, mod=pygame.KMOD_LCTRL,
+                                                unicode="v", scancode=0))
+        finally:
+            cl.clipboard_text = orig
+        self.assertEqual(la.kb.text, "https://x.example/pasted.wasc")
+        self.assertEqual(self.logged("paste")[-1]["chars"], len("https://x.example/pasted.wasc"))
+
     def test_save_reports(self):
         self.start_fake()
         la = self.launcher()

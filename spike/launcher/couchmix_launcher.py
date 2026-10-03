@@ -1099,7 +1099,9 @@ class Launcher:
         if ev.type == pygame.QUIT:
             return False
         if ev.type == pygame.KEYDOWN:
-            mods = pygame.key.get_mods()
+            # The modifiers when the key went down, not now: events are read
+            # once a frame, and a quick Ctrl+V has let go of Ctrl by then.
+            mods = getattr(ev, "mod", 0)
             if self.screen == "add" and ev.key == pygame.K_v and mods & (pygame.KMOD_CTRL | pygame.KMOD_META):
                 self.type_text(clipboard_text(), paste=True)
             elif self.screen == "add" and ev.key in (pygame.K_HOME, pygame.K_END) and self.kb \
