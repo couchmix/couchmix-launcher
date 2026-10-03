@@ -1,7 +1,8 @@
 // The library: every game, recently played first, then dev carts, Add a
-// game and Controllers, five to a row. The focused tile grows, with a glow
-// that moves to it in 150 ms; the grid scrolls a row at a time to keep it
-// in view. Which tile has focus is the backend's (libFocus).
+// game, Controllers and Settings, five to a row. The focused tile grows,
+// with a glow that moves to it in 150 ms; the grid scrolls a row at a time
+// to keep it in view. Which tile has focus, and the first row in view, are
+// the backend's (libFocus, libRow), so both come back after a restart.
 import QtQuick
 
 Fader {
@@ -18,19 +19,10 @@ Fader {
     readonly property real glowPad: 52 * u
     readonly property int index: backend.libFocus
     readonly property bool animate: active && root.live
-    property int firstRow: 0
+    readonly property int firstRow: backend.libRow
 
     function colOf(i) { return i % cols }
     function rowOf(i) { return Math.floor(i / cols) }
-    function keepInView() {
-        var r = rowOf(index)
-        if (r < firstRow)
-            firstRow = r
-        else if (r > firstRow + 1)
-            firstRow = r - 1
-    }
-    onIndexChanged: keepInView()
-    Component.onCompleted: keepInView()
 
     Text {
         x: lib.margin
@@ -178,6 +170,11 @@ Fader {
                                 anchors.centerIn: parent
                                 visible: t.kind === "controllers"
                                 width: 150 * lib.u
+                            }
+                            GearIcon {
+                                anchors.centerIn: parent
+                                visible: t.kind === "settings"
+                                width: 140 * lib.u
                             }
                         }
 

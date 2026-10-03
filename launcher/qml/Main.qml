@@ -11,7 +11,9 @@ Item {
     width: 1920
     height: 1080
 
-    readonly property real u: height / 1080
+    // Laid out for 1920x1080, and scaled to whatever mode the TV is in; a
+    // narrower shape than 16:9 scales by its width.
+    readonly property real u: Math.min(height / 1080, width / 1920)
     readonly property bool frozen: backend.frozen
     readonly property string look: backend.look
     readonly property string screen: backend.screen
@@ -56,6 +58,7 @@ Item {
         AddGame { anchors.fill: parent; active: root.screen === "add" }
         Controllers { anchors.fill: parent; active: root.screen === "controllers" }
         Pairing { anchors.fill: parent; active: root.screen === "pairing" }
+        Settings { anchors.fill: parent; active: root.screen === "settings" }
 
         Hints {
             objectName: "hints"
@@ -77,6 +80,13 @@ Item {
     Dialog {
         anchors.fill: parent
         shown: root.look !== "clear" && backend.dialog.kind !== undefined
+    }
+
+    // The power menu, and the screen while the console restarts or shuts
+    // down.
+    Power {
+        anchors.fill: parent
+        shown: root.look !== "clear"
     }
 
     Toast {

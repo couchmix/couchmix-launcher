@@ -235,7 +235,8 @@ def screens(ctx):
         """The library's tiles, worked out as the launcher does."""
         games = lib.sort_games((sup.call("library") or {}).get("games") or [])
         carts = (sup.call("list") or {}).get("carts") or []
-        return [f"game:{g['id']}" for g in games] + [f"cart:{c}" for c in carts] + ["add", "controllers"]
+        return ([f"game:{g['id']}" for g in games] + [f"cart:{c}" for c in carts]
+                + ["add", "controllers", "settings"])
 
     def to(key):
         """Focus a library tile (an index, or its key) from wherever focus
@@ -259,9 +260,10 @@ def screens(ctx):
     # The fake's demo library, recently played first: 0 Probe, 1 Hello GL,
     # 2 Lantern Keep, 3 the long name; then by when added: 4 starfield-racer
     # (downloading), 5 missing (failed), 6 Neon Drift (can't be played),
-    # 7 Blocks Party, 8 Save Hog; 9-14 dev carts; 15 Add a game; 16 Controllers.
+    # 7 Blocks Party, 8 Save Hog; 9-14 dev carts; 15 Add a game; 16 Controllers;
+    # 17 Settings.
     ctx.shot("01-library")
-    to(16)
+    to(17)
     ctx.shot("02-library-bottom")
     to(0)
     pad.press("confirm", 0.3)

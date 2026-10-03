@@ -49,10 +49,11 @@ class Driver:
            "has_home": True, "silent": False}
     shots = os.environ.get("COUCHMIX_SCREENS")
 
-    def launcher(self, bt_socket=None):
+    def launcher(self, bt_socket=None, system_socket=None, state=None):
         args = types.SimpleNamespace(
             socket=self.sock, input_socket=os.path.join(self.tmp, "no-input.sock"),
-            bt_socket=bt_socket or os.path.join(self.tmp, "no-bt.sock"), results=self.tmp)
+            bt_socket=bt_socket or os.path.join(self.tmp, "no-bt.sock"), results=self.tmp,
+            system_socket=system_socket or os.path.join(self.tmp, "no-system.sock"), state=state)
         del WARNINGS[:]
         self.backend, self.view, _ = build(args, Log(self.tmp), power=False)
         self.view.resize(1920, 1080)

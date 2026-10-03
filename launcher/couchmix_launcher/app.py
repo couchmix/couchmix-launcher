@@ -5,9 +5,11 @@ the Home menu, in Qt Quick (QML) with Python for the sockets.
 
 Inputs: couchmix-input for every pad action, Home and player slots (its
 socket, couchmix-input.sock); the supervisor for games and the library
-(couchmix.sock); couchmix-bt for pairing (couchmix-bt.sock); the Pi's
-power button; a real keyboard for development. All three sockets reconnect
-on their own, so the services can start and restart in any order.
+(couchmix.sock); couchmix-bt for pairing (couchmix-bt.sock); couchmix-system for Settings
+and the power menu (couchmix-system.sock); the Pi's power button; a real
+keyboard for development. Every socket reconnects on its own, so the
+services can start and restart in any order. The library's place is kept in
+--state (~/couchmix/launcher-state.json).
 
 The window is native Wayland with app_id couchmix-launcher, which the labwc
 rules and the supervisor's focus switching (wlrctl) match. It starts
@@ -49,6 +51,9 @@ def parse_args(argv=None):
     p.add_argument("--socket", default=default_socket("couchmix.sock"))
     p.add_argument("--input-socket", default=default_socket("couchmix-input.sock"))
     p.add_argument("--bt-socket", default=default_socket("couchmix-bt.sock"))
+    p.add_argument("--system-socket", default=default_socket("couchmix-system.sock"))
+    p.add_argument("--state", default=os.path.expanduser("~/couchmix/launcher-state.json"),
+                   help="where the library's place is kept across restarts")
     p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))
     p.add_argument("--windowed", action="store_true")
     p.add_argument("--size", default="1280x720", help="window size with --windowed")

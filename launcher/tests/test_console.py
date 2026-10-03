@@ -121,13 +121,13 @@ class Look(Base):
 
 
 class Library(Base):
-    def test_recently_played_first_then_add_and_controllers(self):
+    def test_recently_played_first_then_add_controllers_and_settings(self):
         c = self.connect(carts=["probe.wasc"])
         keys = [k for k, _ in c.lib_items()]
         self.assertEqual(keys[0], ("game", "a1"))
-        self.assertEqual(keys[-3:], [("cart", "probe.wasc"), ("add",), ("controllers",)])
+        self.assertEqual(keys[-4:], [("cart", "probe.wasc"), ("add",), ("controllers",), ("settings",)])
         tiles = c.tiles()
-        self.assertEqual([t["key"] for t in tiles][-2:], ["add", "controllers"])
+        self.assertEqual([t["key"] for t in tiles][-3:], ["add", "controllers", "settings"])
         self.assertEqual(tiles[0]["status"], "")  # installed says nothing
         self.assertEqual(next(t for t in tiles if t["key"] == "game:d4")["status"], "Download failed")
         self.assertEqual(next(t for t in tiles if t["key"] == "controllers")["status"], "1 connected")
@@ -136,8 +136,8 @@ class Library(Base):
         self.assertEqual(cover["initials"], "A")
 
     def test_grid_moves(self):
-        games = [game(f"g{i}", f"Game {i}") for i in range(8)]
-        c = self.connect(games=games)  # 8 games, Add, Controllers: two rows of five
+        games = [game(f"g{i}", f"Game {i}") for i in range(7)]
+        c = self.connect(games=games)  # 7 games, Add, Controllers, Settings: two rows of five
         self.press("left")
         self.assertEqual(c.lib_index(), 0)
         self.press("right", "right")
@@ -154,8 +154,8 @@ class Library(Base):
         self.assertEqual((moved["screen"], moved["from"], moved["to"]), ("library", 4, 5))
 
     def test_down_onto_a_short_last_row(self):
-        games = [game(f"g{i}", f"Game {i}") for i in range(6)]
-        c = self.connect(games=games)  # 6 games + 2: the last row has three
+        games = [game(f"g{i}", f"Game {i}") for i in range(5)]
+        c = self.connect(games=games)  # 5 games + 3: the last row has three
         self.press("right", "right", "right", "right", "down")
         self.assertEqual(c.lib_index(), 7, "the last tile, under the end of the row")
 
@@ -172,7 +172,7 @@ class Library(Base):
     def test_empty_library(self):
         c = self.connect(games=[])
         self.assertTrue(c.header_view()["empty"])
-        self.assertEqual([k for k, _ in c.lib_items()], [("add",), ("controllers",)])
+        self.assertEqual([k for k, _ in c.lib_items()], [("add",), ("controllers",), ("settings",)])
         self.press("confirm")
         self.assertEqual(c.screen, "add")
 
@@ -184,7 +184,7 @@ class Library(Base):
         c.on_sup({"reply_to": "library", "ok": False, "error": "unknown command 'library'"})
         self.assertIs(c.has_library, False)
         self.assertEqual([k for k, _ in c.lib_items()],
-                         [("cart", "hang.wasc"), ("cart", "probe.wasc"), ("controllers",)])
+                         [("cart", "hang.wasc"), ("cart", "probe.wasc"), ("controllers",), ("settings",)])
         self.press("right", "confirm")
         self.assertEqual(c.launch_cmd, {"cmd": "launch", "cart": "probe.wasc"})
         self.assertEqual(len(self.kinds("library_unsupported")), 1)

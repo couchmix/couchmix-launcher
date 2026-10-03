@@ -26,7 +26,9 @@ couchmix-input, and mustn't also choose whatever has focus.
 """
 
 import functools
+import json
 import math
+import os
 import time
 
 from . import library_ui as lib
@@ -75,6 +77,25 @@ HINTS = {
     "menu": [("A", "Select"), ("B", "Resume")],
     "dialog": [("A", "Yes"), ("B", "No")],
 }
+
+# Milestone 006: Settings, the power menu and the library's place, with
+# couchmix-system (system/ at the repo root) behind the first two.
+HOME_HOLD_S = 2.0  # Home held this long in the library, or into the Home menu: the power menu
+LOW_STORAGE = 1 << 30  # under this free: a warning in Settings, and a toast once
+PLACE_SAVE_S = 0.3  # the library's place is written this long after it last moved
+NO_SYSTEM = "The console's system service isn't running, so this isn't available right now."
+SETTINGS_ROWS = [("display", "Display"), ("sound", "Sound"), ("storage", "Storage"), ("about", "About"),
+                 ("reboot", "Restart"), ("poweroff", "Shut down"), ("back", "Back")]
+POWER_MENU = [("Restart", "reboot"), ("Shut down", "poweroff"), ("Cancel", "cancel")]
+POWER_WORDS = {"reboot": ("Restart", "Restarting..."), "poweroff": ("Shut down", "Shutting down...")}
+SETTINGS_HINTS = {"rows": [("A", "Select"), ("B", "Back")],
+                  "sound": [("←→", "Volume"), ("A", "Mute"), ("B", "Back")],
+                  "modes": [("A", "Use"), ("B", "Back")], "power": [("A", "Select"), ("B", "Cancel")]}
+RULES = {"1080p60": "Chosen automatically: 1080p at 60 Hz, the best this console does.",
+         "largest": "Chosen automatically: the largest mode up to 1080p that this TV offers at 50 Hz or more.",
+         "preferred": "Chosen automatically: the TV's own choice, as it offers nothing up to 1080p "
+                      "at 50 Hz or more."}
+SIZES = {(3840, 2160): "4K", (2560, 1440): "1440p", (1920, 1080): "1080p", (1280, 720): "720p"}
 
 
 def safe(text, limit=400):
@@ -147,8 +168,75 @@ def cover_view(key, name):
             "gap": c["gap"] / 256, "slant": c["slant"], "initials": c["initials"]}
 
 
+class NoSocket:
+    """A service that isn't there: a Console made without couchmix-system."""
+    up = False
+
+    def send(self, **msg):
+        return False
+
+
+def mode_of(v):
+    """A display mode from couchmix-system, checked: {id, label, short},
+    or None."""
+    if not isinstance(v, dict) or not string(v.get("id")):
+        return None
+    w, h, hz = pixels(v.get("width")), pixels(v.get("height")), number(v.get("hz"))
+    short = SIZES.get((w, h)) or (f"{w}x{h}" if w and h else "")
+    if hz:
+        short += ", " + f"{hz:.2f}".rstrip("0").rstrip(".") + " Hz"
+    return {"id": safe(v["id"], 40), "label": safe(v.get("label") or v["id"], 80), "short": safe(short, 40)}
+
+
+def pixels(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 < v < 100000 else None
+
+
+def fmt_uptime(s):
+    s = number(s)
+    if s is None:
+        return None
+    d, h, m = int(s // 86400), int(s % 86400 // 3600), int(s % 3600 // 60)
+    if d:
+        return f"{lib.plural(d, 'day')}, {lib.plural(h, 'hour')}"
+    if h:
+        return f"{lib.plural(h, 'hour')}, {lib.plural(m, 'minute')}"
+    return lib.plural(m, "minute")
+
+
+def read_place(path):
+    """The library's place from launcher-state.json: {"focus": [...],
+    "index": n, "first_row": n}, or None."""
+    try:
+        with open(path) as f:
+            p = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(p, dict):
+        return None
+    focus = p.get("focus")
+    ok = (isinstance(focus, list) and 1 <= len(focus) <= 2 and all(isinstance(k, str) for k in focus)
+          and focus[0] in ("game", "cart", "add", "controllers", "settings"))
+    return {"focus": tuple(focus) if ok else None, "index": slot_of(p.get("index")) or 0,
+            "first_row": slot_of(p.get("first_row")) or 0}
+
+
+def write_place(path, place):
+    """Atomically (a temporary file renamed over it), but not fsynced: an
+    fsync on the GUI thread can wait seconds behind a download's writeback
+    on the SD card. A kill or crash keeps what was written, and a restart
+    from the menu syncs as the system goes down; a power cut may lose the
+    last move, which is harmless."""
+    tmp = path + ".tmp"
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(tmp, "w") as f:
+        json.dump({"focus": list(place["focus"]) if place["focus"] else None, "index": place["index"],
+                   "first_row": place["first_row"]}, f)
+    os.replace(tmp, path)
+
+
 class Console:
-    def __init__(self, sup, inp, bt, log, timer, clock=time.monotonic):
+    def __init__(self, sup, inp, bt, log, timer, clock=time.monotonic, system=None, place_path=None):
         self.sup, self.inp, self.bt = sup, inp, bt
         self.log = log
         self.timer = timer
@@ -211,6 +299,31 @@ class Console:
         self.toasts_said = []  # every toast, for tests and the log
         self.quiet = set()  # toasts drawn quietly: news, but nothing to act on
         self.save_warnings = {}  # game or cart -> its "Couldn't save" toast, until a save works
+        # couchmix-system: Settings, the power menu (milestone 006).
+        self.system = system or NoSocket()
+        self.sys = {}  # its latest state: display, sound, power
+        self.sys_info = None  # its answer to "info": versions and facts
+        self.set_sel = 0  # the focused Settings row
+        self.modes_open = False  # Settings' list of display modes
+        self.mode_sel = 0
+        self.trial_until = None  # a display mode on trial goes back by itself then
+        self.trial_id = None
+        self.trial_answered = None  # answered here: hidden until the service agrees
+        self.trial_seq = 0
+        self.power_menu = False
+        self.power_sel = 0
+        self.power_ask = None  # "reboot" or "poweroff" while its confirm is up
+        self.powering = None  # the action under way, from the press until the console goes down
+        self.home_held = None  # (pad key, n) while a pad's Home is down
+        self.home_n = 0
+        self.low_storage = False  # said, until there's room again
+        # The library's place, kept in launcher-state.json across restarts.
+        self.place_path = place_path
+        self.first_row = 0  # the first row in view
+        self.place_saved = None
+        self.place_due = False
+        self.place_pending = None  # restored, until the library is in
+        self.restore_place()
         timer(STATE_WAIT_S, self.state_timeout)
         timer(AUTO_PAIR_AFTER_S, self.check_auto_pair)
 
@@ -284,6 +397,8 @@ class Console:
     def press(self, action, source, key=None):
         """A positional action from a pad (couchmix-input, which says which
         pad as key) or the keyboard."""
+        if self.powering:
+            return  # restarting or shutting down: nothing to choose now
         if action == "home":  # from the keyboard or the power button
             self.log("home_press", source=source, state=self.state)
             if self.state in GAME_FRONT:
@@ -302,6 +417,12 @@ class Console:
                 self.bt.send(cmd="answer", id=self.prompt.get("id"), accept=accept)
                 self.prompt = None
             return
+        if self.power_menu:
+            return self.press_power_menu(action)
+        if self.power_ask:
+            return self.press_power_ask(action)
+        if self.trial_shown():
+            return self.press_trial(action)
         if self.new_pad_shown():
             if action == "back":
                 return self.dismiss_new_pad(source)
@@ -311,6 +432,8 @@ class Console:
             return self.press_menu(action, source)
         if self.confirm:
             return self.press_confirm(action)
+        if self.screen == "settings":
+            return self.press_settings(action)
         handler = {"controllers": self.press_controllers, "pairing": self.press_pairing,
                    "game": self.press_game, "add": self.press_add}.get(self.screen, self.press_library)
         handler(action)
@@ -333,12 +456,16 @@ class Console:
                 # would hide the next pause's menu.
                 if msg.get("sent") == "resume" and self.state == "paused":
                     self.resume_pending = True
+                self.home_down(string(msg.get("key")), msg.get("via"))
             elif action:
                 self.press(action, f"pad{slot}", string(msg.get("key")))
+        elif ev == "release" and msg.get("action") == "home":
+            self.home_up(string(msg.get("key")))
 
     def on_input_down(self):
         self.pads = []
         self.pads_seen = False
+        self.home_held = None
 
     def pads_changed(self, pads):
         """Toasts for pads coming and going. The first list after a
@@ -394,6 +521,7 @@ class Console:
         if self.has_library:
             items.append((("add",), None))
         items.append((("controllers",), None))
+        items.append((("settings",), None))
         return items
 
     def lib_index(self, items=None):
@@ -428,6 +556,8 @@ class Console:
                 self.play({"cmd": "launch", "cart": key[1]})
             elif key[0] == "add":
                 self.open_add()
+            elif key[0] == "settings":
+                self.open_settings()
             else:
                 self.open_controllers()
             return
@@ -934,6 +1064,7 @@ class Console:
         elif rt == "storage":
             if msg.get("ok"):
                 self.storage = msg
+                self.check_storage()
         elif rt in ("download", "cancel_download", "uninstall", "remove", "clear_save"):
             self.on_done(msg)
         elif rt in ("home", "resume") and not msg.get("ok"):
@@ -979,6 +1110,7 @@ class Console:
                 if self.has_library is not False:
                     self.log("library_unsupported")
                 self.has_library = False
+                self.place_arrived()
                 # The supervisor was swapped for one without a library: the
                 # game page and the keyboard have nothing behind them now.
                 if self.screen == "game":
@@ -990,6 +1122,7 @@ class Console:
         self.has_library = True
         if first:
             self.refresh_details()
+        self.place_arrived()
         games = msg.get("games")
         if games is None:
             games = msg.get("library")
@@ -1153,6 +1286,9 @@ class Console:
                          cover=cover_view(key[1], pretty_cart(key[1])))
             elif key[0] == "add":
                 t.update(name="Add a game", status="")
+            elif key[0] == "settings":
+                low = self.storage_low()
+                t.update(name="Settings", status="Low on storage" if low else "", tone="bad" if low else "dim")
             else:
                 n = len(self.numbered())
                 t.update(name="Controllers", status=f"{n} connected" if n else "Pair a controller",
@@ -1258,6 +1394,8 @@ class Console:
             who = safe(self.prompt.get("name") or self.prompt.get("address") or "A controller", 60)
             title = f"Pair {who}?" if self.prompt.get("request") == "confirmation" else f"Let {who} connect?"
             return {"kind": "prompt", "title": title, "body": "", "yes": "Yes", "no": "No"}
+        if self.power_ask or self.trial_shown():
+            return self.system_dialog()
         if self.confirm and self.state == "idle":
             title, body, yes = lib.CONFIRM[self.confirm["cmd"]]
             return {"kind": "confirm", "title": safe(title.format(name=self.confirm["name"]), 300),
@@ -1279,6 +1417,8 @@ class Console:
                 "items": [m[0] for m in MENU], "focus": self.menu_sel, "notice": self.menu_notice or ""}
 
     def hints(self):
+        if not self.prompt and (more := self.system_hints()) is not None:
+            return more
         if self.prompt or (self.confirm and self.state == "idle"):
             return HINTS["dialog"]
         if self.state == "paused":
@@ -1286,3 +1426,461 @@ class Console:
         if self.screen == "pairing" and not self.pairing:
             return [("B", "Back")]
         return HINTS.get(self.screen, [])
+
+    # ── couchmix-system: Settings and the power menu (milestone 006) ──
+    def on_system_up(self):
+        self.system.send(cmd="info")
+
+    def on_system_down(self):
+        self.sys = {}
+        self.trial_until = self.trial_id = None
+        # A restart takes the service down with everything else: the
+        # overlay stays until the screen goes.
+
+    def on_system(self, msg):
+        """A message from couchmix-system."""
+        ev, rt = msg.get("event"), msg.get("reply_to")
+        if ev == "system":
+            self.sys = {"display": self.clean_display(msg.get("display")), "sound": self.clean_sound(msg.get("sound")),
+                        "power": msg.get("power") if isinstance(msg.get("power"), dict) else None}
+            self.trial_changed()
+            self.power_changed()
+        elif rt == "info" and msg.get("ok"):
+            self.sys_info = msg
+        elif rt in ("set_mode", "keep_mode", "revert_mode", "volume", "mute", "power") and not msg.get("ok"):
+            self.log("system_refused", cmd=rt, error=msg.get("error"), detail=msg.get("detail"))
+            if rt == "power":
+                verb = POWER_WORDS.get(self.powering, ("do that",))[0].lower()
+                self.powering = None
+                self.say(f"The console couldn't {verb} right now.")
+            else:
+                self.say(safe(msg.get("error") or "That didn't work.", 200))
+
+    @staticmethod
+    def clean_display(d):
+        d = d if isinstance(d, dict) else {}
+        outs = []
+        for o in dicts(d.get("outputs")):
+            name = string(o.get("name"))
+            if name:
+                outs.append({"name": safe(name, 40), "display": safe(o.get("display") or name, 120),
+                             "mode": mode_of(o.get("mode")), "auto": mode_of(o.get("auto")),
+                             "rule": string(o.get("rule")), "override": mode_of(o.get("override")),
+                             "preferred": mode_of(o.get("preferred")),
+                             "modes": [m for m in map(mode_of, dicts(o.get("modes"))[:200]) if m]})
+        t = d.get("trial") if isinstance(d.get("trial"), dict) else {}
+        trial = {"mode": mode_of(t.get("mode")), "seconds": number(t.get("seconds")) or 0} if mode_of(t.get("mode")) else None
+        return {"outputs": outs, "trial": trial, "error": string(d.get("error"))}
+
+    @staticmethod
+    def clean_sound(s):
+        s = s if isinstance(s, dict) else {}
+        vol = number(s.get("volume"))
+        return {"volume": None if vol is None else int(max(0, min(100, vol))), "muted": s.get("muted") is True,
+                "output": string(s.get("output")), "error": string(s.get("error"))}
+
+    def output(self):
+        """The display the launcher is on: couchmix-system's first."""
+        outs = (self.sys.get("display") or {}).get("outputs") or []
+        return outs[0] if outs else None
+
+    # The display mode on trial: Keep, or it goes back by itself.
+    def trial_changed(self):
+        t = self.sys["display"]["trial"]
+        if not t:
+            self.trial_until = self.trial_id = self.trial_answered = None
+        elif t["mode"]["id"] not in (self.trial_id, self.trial_answered):
+            self.trial_id = t["mode"]["id"]
+            self.trial_until = self.clock() + t["seconds"]  # its clock may not be ours: count from now
+            self.trial_seq += 1
+            self.trial_tick(self.trial_seq)
+
+    def trial_tick(self, seq):
+        """Once a second while the trial counts down, so the dialog's time
+        is worked out again."""
+        if seq == self.trial_seq and self.trial_until and self.clock() < self.trial_until:
+            self.timer(min(1.0, self.trial_until - self.clock()), lambda: self.trial_tick(seq))
+
+    def trial_shown(self):
+        return bool(self.trial_id) and self.look() != "clear"
+
+    def press_trial(self, action):
+        if action in ("confirm", "back"):
+            keep = action == "confirm"
+            self.log("mode_answer", mode=self.trial_id, keep=keep)
+            self.trial_answered, self.trial_id, self.trial_until = self.trial_id, None, None
+            self.trial_seq += 1
+            self.send_system("keep_mode" if keep else "revert_mode")
+
+    # The power menu, its confirm, and the screen while it happens.
+    def home_down(self, key, via):
+        """A pad's Home went down. Held for HOME_HOLD_S, it opens the power
+        menu: in the library, or over the game this press paused. Start
+        held into Home ("hold") is released at once, so it never is."""
+        if key is None or via == "hold":
+            return
+        self.home_n += 1
+        n = self.home_n
+        self.home_held = (key, n)
+        self.timer(HOME_HOLD_S, lambda: self.home_hold_due(n))
+
+    def home_up(self, key):
+        if self.home_held and self.home_held[0] == key:
+            self.home_held = None
+
+    def home_hold_due(self, n):
+        if not self.home_held or self.home_held[1] != n:
+            return
+        key, _ = self.home_held
+        self.home_held = None
+        if key not in {p.get("key") for p in self.pads}:
+            return  # the pad dropped while held: no release was coming
+        self.open_power_menu("home_held")
+
+    def open_power_menu(self, why):
+        if self.powering or self.prompt or self.state not in ("idle", "paused") or self.look() == "clear":
+            return
+        self.power_menu, self.power_sel = True, 0
+        self.log("power_menu", why=why, state=self.state)
+
+    def press_power_menu(self, action):
+        n = len(POWER_MENU)
+        if action in ("up", "left"):
+            self.power_sel = (self.power_sel - 1) % n
+        elif action in ("down", "right"):
+            self.power_sel = (self.power_sel + 1) % n
+        elif action == "back":
+            self.power_menu = False
+        elif action == "confirm":
+            self.power_menu = False
+            what = POWER_MENU[self.power_sel][1]
+            if what in POWER_WORDS:
+                self.ask_power(what)
+
+    def ask_power(self, action):
+        self.power_ask = action
+        self.log("power_ask", action=action, state=self.state)
+
+    def press_power_ask(self, action):
+        if action == "confirm":
+            what, self.power_ask = self.power_ask, None
+            self.log("power_press", action=what, state=self.state, game=self.game or self.cart)
+            if self.send_system("power", action=what):
+                self.powering = what
+        elif action == "back":
+            self.log("power_cancel", action=self.power_ask)
+            self.power_ask = None
+
+    def power_changed(self):
+        p = self.sys.get("power") or {}
+        state, action = string(p.get("state")), p.get("action")
+        if state in ("quitting", "going") and action in POWER_WORDS:
+            self.powering = action  # asked here, or from elsewhere (a tool over SSH)
+            self.power_menu, self.power_ask = False, None
+        elif self.powering and state in ("failed", "dry_run"):
+            verb = POWER_WORDS[self.powering][0].lower()
+            detail = safe(p.get("detail") or "", 160)
+            self.powering = None
+            self.log("power_" + state, detail=detail)
+            if state == "dry_run":
+                self.say(f"Dry run, so no {verb}: {detail}", quiet=True)
+            else:
+                self.say(f"The console couldn't {verb}." + (f" ({detail})" if detail else ""))
+
+    def system_dialog(self):
+        """The power confirm, or Keep this display mode."""
+        if self.power_ask:
+            verb = POWER_WORDS[self.power_ask][0]
+            game = "The game is saved and closed first. " if self.state == "paused" else ""
+            if self.power_ask == "reboot":
+                return {"kind": "confirm", "title": "Restart the console?",
+                        "body": game + "It comes back on by itself.", "yes": verb, "no": "Cancel"}
+            return {"kind": "confirm", "title": "Shut down the console?",
+                    "body": game + "To turn it on again, press its power button.", "yes": verb, "no": "Cancel"}
+        mode = self.sys["display"]["trial"]["mode"]
+        left = max(0, math.ceil(self.trial_until - self.clock())) if self.trial_until else 0
+        return {"kind": "keep", "title": "Keep this display mode?",
+                "body": f"{mode['label']}. If you don't answer, it goes back in {left} s.",
+                "yes": "Keep", "no": "Go back"}
+
+    def system_hints(self):
+        """The hints for what's here, or None to leave it to hints()."""
+        if self.power_ask or self.trial_shown():
+            return HINTS["dialog"]
+        if self.power_menu or self.powering:
+            return []  # the power menu shows its own
+        if self.screen == "settings" and self.state == "idle":
+            if self.modes_open:
+                return SETTINGS_HINTS["modes"]
+            return SETTINGS_HINTS["sound" if self.setting() == "sound" else "rows"]
+        return None
+
+    def power_view(self):
+        if self.powering:
+            quitting = (self.sys.get("power") or {}).get("state") == "quitting"
+            return {"going": True, "title": POWER_WORDS[self.powering][1],
+                    "detail": "Saving and closing the game first." if quitting else ""}
+        if self.power_menu:
+            return {"menu": True, "title": "Power", "items": [m[0] for m in POWER_MENU], "focus": self.power_sel,
+                    "hints": [list(h) for h in SETTINGS_HINTS["power"]]}
+        return {}
+
+    # Settings: Display, Sound, Storage, About, Restart, Shut down.
+    def open_settings(self):
+        self.lib_key = ("settings",)
+        self.set_sel = 0
+        self.modes_open = False
+        self.set_screen("settings")
+        self.system.send(cmd="info")
+        if self.has_library:
+            self.sup.send(cmd="storage")
+
+    def setting(self):
+        return SETTINGS_ROWS[self.set_sel][0]
+
+    def send_system(self, cmd, **kw):
+        self.log("system_cmd", cmd=cmd, **kw)
+        if not self.system.send(cmd=cmd, **kw):
+            self.say(NO_SYSTEM)
+            return False
+        return True
+
+    def press_settings(self, action):
+        if self.modes_open:
+            return self.press_modes(action)
+        what = self.setting()
+        if action in ("up", "down"):
+            i = self.set_sel
+            self.set_sel = (i + (1 if action == "down" else -1)) % len(SETTINGS_ROWS)
+            self.log("focus_moved", screen="settings", **{"from": i, "to": self.set_sel})
+            if self.setting() == "about":
+                self.system.send(cmd="info")  # uptime and temperature, as they are now
+        elif action in ("left", "right") and what == "sound":
+            self.send_system("volume", step=1 if action == "right" else -1)
+        elif action == "back" or action == "confirm" and what == "back":
+            self.set_screen("library")
+        elif action == "confirm":
+            if what == "display":
+                self.open_modes()
+            elif what == "sound":
+                self.send_system("mute")
+            elif what in POWER_WORDS:
+                self.ask_power(what)
+
+    def mode_items(self):
+        """[(mode id or "auto", label, detail)] for the display's list."""
+        o = self.output()
+        if not o:
+            return []
+        cur = (o["mode"] or {}).get("id")
+        pref = (o["preferred"] or {}).get("id")
+        auto = f"Automatic: {o['auto']['short']}" if o["auto"] else "Automatic"
+        items = [("auto", auto, "" if o["override"] else "On")]
+        for m in o["modes"]:
+            items.append((m["id"], m["label"], "In use" if m["id"] == cur else "TV's choice" if m["id"] == pref else ""))
+        return items
+
+    def open_modes(self):
+        o = self.output()
+        if not o or not o["modes"]:
+            self.say(NO_SYSTEM if not self.system.up else "This display has no modes to choose from.")
+            return
+        ids = [i[0] for i in self.mode_items()]
+        mine = (o["override"] or {}).get("id")
+        self.mode_sel = ids.index(mine) if mine in ids else 0
+        self.modes_open = True
+        self.log("modes_open", output=o["name"], modes=len(o["modes"]))
+
+    def press_modes(self, action):
+        items = self.mode_items()
+        if not items:
+            self.modes_open = False
+            return
+        i = self.mode_sel = min(self.mode_sel, len(items) - 1)
+        if action in ("up", "down"):
+            self.mode_sel = (i + (1 if action == "down" else -1)) % len(items)
+            self.log("focus_moved", screen="modes", **{"from": i, "to": self.mode_sel})
+        elif action == "back":
+            self.modes_open = False
+        elif action == "confirm":
+            self.modes_open = False
+            self.send_system("set_mode", mode=items[i][0], output=self.output()["name"])
+
+    def settings_view(self):
+        if self.screen != "settings":
+            return {}
+        up = bool(self.system.up)
+        if self.modes_open:
+            items = self.mode_items()
+            self.mode_sel = min(self.mode_sel, max(0, len(items) - 1))
+            return {"title": "Display mode", "items": [{"label": label, "detail": d} for _, label, d in items],
+                    "focus": self.mode_sel, "panel": self.mode_panel(items[self.mode_sel] if items else None),
+                    "system": up}
+        return {"title": "Settings", "items": [{"label": label, "detail": self.setting_detail(what)}
+                                               for what, label in SETTINGS_ROWS],
+                "focus": self.set_sel, "panel": self.setting_panel(self.setting()), "system": up}
+
+    def setting_detail(self, what):
+        if what == "display":
+            o = self.output()
+            return o["mode"]["short"] if o and o["mode"] else ""
+        if what == "sound":
+            s = self.sys.get("sound")
+            if not s or s["volume"] is None:
+                return ""
+            return "Muted" if s["muted"] else f"{s['volume']}%"
+        if what == "storage":
+            free = lib.fmt_size((self.storage or {}).get("free"))
+            return f"{free} free" if free else ""
+        return ""
+
+    @staticmethod
+    def panel(title, lines=(), note="", tone="dim", bar=-2.0, bar_tone="accent"):
+        """What the right of Settings shows: a title, label and value lines
+        ("Not known" for a value that's missing), a bar from 0 to 1 (-2:
+        none) and a note."""
+        return {"title": title, "note": safe(note, 400), "tone": tone, "bar": bar, "barTone": bar_tone,
+                "lines": [{"label": k, "value": safe(v, 200) if v else "Not known", "dim": not v} for k, v in lines]}
+
+    def setting_panel(self, what):
+        if what == "storage":
+            return self.storage_panel()
+        if what == "back":
+            return {}
+        if not self.system.up:
+            return self.panel(dict(SETTINGS_ROWS)[what], note=NO_SYSTEM, tone="bad")
+        if what == "display":
+            o = self.output()
+            if not o:
+                err = (self.sys.get("display") or {}).get("error")
+                return self.panel("Display", note=f"No display information: {err}" if err else
+                                  "No display information yet.")
+            if o["override"]:
+                how = "Chosen by you." + (f" Automatic would be {o['auto']['label']}." if o["auto"] else "")
+            else:
+                how = RULES.get(o["rule"], "The console leaves this display's mode as it is.")
+            return self.panel("Display", [("TV", o["display"]), ("Mode", (o["mode"] or {}).get("label")),
+                                          ("TV's choice", (o["preferred"] or {}).get("label"))],
+                              how + " Press A to choose another mode.")
+        if what == "sound":
+            s = self.sys.get("sound") or {}
+            vol = s.get("volume")
+            level = None if vol is None else f"{vol}%" + (", muted" if s.get("muted") else "")
+            return self.panel("Sound", [("Volume", level), ("Output", s.get("output") or s.get("error"))],
+                              "Left and right change the volume. A mutes and unmutes.",
+                              bar=(vol or 0) / 100, bar_tone="dim" if s.get("muted") else "accent")
+        if what == "about":
+            i = self.sys_info or {}
+            v = i.get("versions") if isinstance(i.get("versions"), dict) else {}
+            temp = number(i.get("temperature_c"))
+            return self.panel("About", [
+                ("Runner", v.get("runner")), ("Launcher", v.get("launcher")), ("System", v.get("system")),
+                ("Spike", v.get("spike")), ("OS", v.get("os")), ("Kernel", v.get("kernel")), ("labwc", v.get("labwc")),
+                ("Uptime", fmt_uptime(i.get("uptime_s"))),
+                ("Temperature", None if temp is None else f"{temp:.0f} °C"),
+                ("Throttled", self.throttle_text(i.get("throttled")))])
+        if what == "reboot":
+            return self.panel("Restart", note="Restarts the console. It comes back on by itself.")
+        return self.panel("Shut down", note="Turns the console off. To turn it on again, press its power button.")
+
+    @staticmethod
+    def throttle_text(t):
+        if not isinstance(t, dict):
+            return None
+        now = [safe(x, 40) for x in t.get("now") or [] if isinstance(x, str)]
+        before = [safe(x, 40) for x in t.get("since_boot") or [] if isinstance(x, str)]
+        if now:
+            return "Yes: " + ", ".join(now)
+        if before:
+            return "Not now. Since it started: " + ", ".join(before)
+        return "No"
+
+    def storage_panel(self):
+        st = self.storage or {}
+        free, total = number(st.get("free")), number(st.get("total"))
+        if free is None:
+            return self.panel("Storage", note="The console hasn't said yet." if self.sup.up else
+                              "Waiting for the console...")
+        low = self.storage_low()
+        reserve = lib.fmt_size(st.get("reserve"))
+        return self.panel("Storage", [
+            ("Free", lib.fmt_size(free)), ("Games", lib.fmt_size(st.get("carts_bytes"))),
+            ("Saves", lib.fmt_size(st.get("saves_bytes"))),
+            ("Kept free", f"{reserve}, for saves and logs" if reserve else None), ("Total", lib.fmt_size(total))],
+            "Storage is almost full. Uninstall a game to make room." if low else "", "bad" if low else "dim",
+            bar=1 - free / total if total else -2.0, bar_tone="bad" if low else "busy")
+
+    def mode_panel(self, item):
+        if not item:
+            return {}
+        mid, label, _ = item
+        if mid == "auto":
+            rule = RULES.get(self.output()["rule"], "The console leaves this display's mode as it is.")
+            return self.panel("Automatic", note=rule + " It picks again for another TV.")
+        return self.panel(label, note="You'll be asked to keep it. If the TV shows nothing, wait: it goes back "
+                                      "by itself in 15 seconds.")
+
+    # Storage running low.
+    def storage_low(self):
+        free = number((self.storage or {}).get("free"))
+        return free is not None and free < LOW_STORAGE
+
+    def check_storage(self):
+        """A toast once when free space drops under LOW_STORAGE, and again
+        only after there's been a quarter more than that."""
+        free = number(self.storage.get("free"))
+        if free is None:
+            return
+        if free < LOW_STORAGE and not self.low_storage:
+            self.say(f"Storage is almost full: {lib.fmt_size(free)} free. Uninstall a game to make room.")
+        self.low_storage = free < LOW_STORAGE or (self.low_storage and free < LOW_STORAGE * 1.25)
+
+    # ── the library's place, across restarts (launcher-state.json) ──
+    def restore_place(self):
+        p = read_place(self.place_path) if self.place_path else None
+        if not p:
+            return
+        self.lib_key, self.lib_idx, self.first_row = p["focus"], p["index"], p["first_row"]
+        self.place_pending = self.place_saved = p
+        self.log("place_restored", focus=list(p["focus"]) if p["focus"] else None, index=p["index"],
+                 first_row=p["first_row"])
+
+    def place_arrived(self):
+        """The library is in. A restored game that's gone leaves focus at
+        its position."""
+        p, self.place_pending = self.place_pending, None
+        if p and self.lib_key not in [k for k, _ in self.lib_items()]:
+            self.lib_idx = p["index"]
+
+    def lib_first_row(self):
+        """The library's first row in view (Library.qml scrolls to it). It
+        moves only to keep the focused tile in view, and comes back where
+        it was after a restart. Worked out on every refresh, which is also
+        when a moved place is booked to be saved."""
+        if self.place_pending is None:
+            r = self.lib_index() // COLS
+            if r < self.first_row:
+                self.first_row = r
+            elif r > self.first_row + 1:
+                self.first_row = r - 1
+            self.keep_place()
+        return self.first_row
+
+    def place(self):
+        return {"focus": self.lib_key, "index": self.lib_idx, "first_row": self.first_row}
+
+    def keep_place(self):
+        if self.place_path and not self.place_due and self.place() != self.place_saved:
+            self.place_due = True
+            self.timer(PLACE_SAVE_S, self.save_place)
+
+    def save_place(self):
+        self.place_due = False
+        place = self.place()
+        if place == self.place_saved:
+            return
+        self.place_saved = place
+        try:
+            write_place(self.place_path, place)
+        except OSError as e:
+            self.log("place_error", error=str(e))

@@ -1,0 +1,474 @@
+#!/usr/bin/env python3
+"""Unit tests for milestone 006 in console.py: Settings, the power menu,
+the display mode on trial, low storage, and the library's place across a
+restart. couchmix-system's state comes from the real service's Display
+(system/couchmix_system) over a recorded TV, so the launcher reads what
+the service sends. Standard library only:
+
+  python3 -m unittest tests.test_console_settings      (from launcher/)
+"""
+
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(REPO, "system"))
+sys.path.insert(0, os.path.join(REPO, "system", "tests"))
+sys.path.insert(0, HERE)
+
+from couchmix_launcher.console import (HOME_HOLD_S, LOW_STORAGE, NO_SYSTEM, PLACE_SAVE_S, Console,  # noqa: E402
+                                       read_place)
+from couchmix_system.display import Display  # noqa: E402
+from test_console import GAMES, Base, Clock, Sock, game  # noqa: E402
+from test_display import FakeRandr, FakeSettings  # noqa: E402
+
+
+def system_state(tv="samsung-4k30", volume=80, muted=False, power=None, trial=None):
+    """A "system" event as couchmix-system sends it, for a recorded TV
+    after its first pass (the 4K30 Samsung is then at 1080p60)."""
+    d = Display(FakeRandr(tv), FakeSettings(), lambda *a, **k: None, time.monotonic)
+    d.refresh("start")
+    if trial:
+        d.choose(None, trial)
+    return {"event": "system", "display": d.wire(),
+            "sound": {"volume": volume, "muted": muted, "step": 5,
+                      "output": "Built-in Audio Digital Stereo (HDMI)", "error": None},
+            "power": power}
+
+
+class SystemBase(Base):
+    def setUp(self):
+        super().setUp()
+        self.system = Sock()
+        self.c = Console(self.sup, self.inp, self.bt, self.log, self.timer, clock=self.clock, system=self.system)
+
+    def settings(self, **state):
+        c = self.connect()
+        c.on_system(system_state(**state))
+        c.lib_key = ("settings",)
+        self.press("confirm")
+        self.assertEqual(c.screen, "settings")
+        return c
+
+    def to_row(self, name):
+        rows = [r["label"] for r in self.c.settings_view()["items"]]
+        while rows[self.c.set_sel] != name:
+            self.press("down")
+
+    def panel_lines(self):
+        return {ln["label"]: ln["value"] for ln in self.c.settings_view()["panel"]["lines"]}
+
+
+class SettingsScreen(SystemBase):
+    def test_last_in_the_library(self):
+        c = self.connect()
+        self.assertEqual(c.lib_items()[-1][0], ("settings",))
+        self.assertEqual(c.tiles()[-1]["name"], "Settings")
+        c.lib_key = ("settings",)
+        self.press("confirm")
+        self.assertEqual(c.screen, "settings")
+        self.assertEqual(self.system.cmds(), ["info"])
+        self.assertEqual(self.sup.cmds()[-1], "storage")
+        self.press("back")
+        self.assertEqual((c.screen, c.lib_key), ("library", ("settings",)))
+
+    def test_the_rows_say_what_each_is_now(self):
+        c = self.settings()
+        c.on_sup({"reply_to": "storage", "ok": True, "free": 41_200_000_000, "total": 63_000_000_000})
+        v = c.settings_view()
+        self.assertEqual(v["title"], "Settings")
+        self.assertEqual([(r["label"], r["detail"]) for r in v["items"]],
+                         [("Display", "1080p, 60 Hz"), ("Sound", "80%"), ("Storage", "41.2 GB free"),
+                          ("About", ""), ("Restart", ""), ("Shut down", ""), ("Back", "")])
+        self.assertEqual(self.panel_lines(), {"TV": "Samsung Electric Company SAMSUNG 0x01000E00",
+                                              "Mode": "1080p (1920x1080), 60 Hz",
+                                              "TV's choice": "4K (3840x2160), 30 Hz"})
+        self.assertTrue(v["panel"]["note"].startswith("Chosen automatically: 1080p at 60 Hz"))
+        self.assertEqual(c.hints(), [("A", "Select"), ("B", "Back")])
+
+    def test_sound_left_right_and_a(self):
+        c = self.settings()
+        self.to_row("Sound")
+        self.assertEqual(c.hints()[0], ("←→", "Volume"))
+        self.press("right", "right", "left", "confirm")
+        self.assertEqual(self.system.sent[-4:], [{"cmd": "volume", "step": 1}, {"cmd": "volume", "step": 1},
+                                                 {"cmd": "volume", "step": -1}, {"cmd": "mute"}])
+        c.on_system(system_state(volume=85, muted=True))
+        self.assertEqual(c.settings_view()["items"][1]["detail"], "Muted")
+        panel = c.settings_view()["panel"]
+        self.assertEqual((self.panel_lines()["Volume"], panel["bar"], panel["barTone"]), ("85%, muted", 0.85, "dim"))
+
+    def test_left_and_right_do_nothing_elsewhere(self):
+        c = self.settings()
+        self.press("left", "right")
+        self.assertEqual(self.system.cmds(), ["info"])
+        self.assertEqual(c.set_sel, 0)
+
+    def test_the_rows_wrap_and_about_asks_again(self):
+        c = self.settings()
+        self.press("up")
+        self.assertEqual(c.settings_view()["items"][c.set_sel]["label"], "Back")
+        self.press("confirm")
+        self.assertEqual(c.screen, "library")
+        c.lib_key = ("settings",)
+        self.press("confirm", "down", "down", "down")
+        self.assertEqual(self.system.cmds()[-1], "info", "uptime and temperature, fresh")
+
+    def test_about(self):
+        c = self.settings()
+        c.on_system({"reply_to": "info", "ok": True, "uptime_s": 93784, "temperature_c": 57.4,
+                     "throttled": {"raw": "0x50000", "now": [], "since_boot": ["under-voltage", "throttled"]},
+                     "versions": {"runner": "440d811b6b0a", "launcher": "11c2ae0f00ba", "system": "11c2ae0f00ba",
+                                  "spike": "11c2ae0f00ba-dirty", "os": "Debian GNU/Linux 13 (trixie)",
+                                  "kernel": "6.12.47+rpt-rpi-2712", "labwc": None}})
+        self.to_row("About")
+        lines = self.panel_lines()
+        self.assertEqual(lines["Runner"], "440d811b6b0a")
+        self.assertEqual(lines["labwc"], "Not known")
+        self.assertEqual(lines["Uptime"], "1 day, 2 hours")
+        self.assertEqual(lines["Temperature"], "57 °C")
+        self.assertEqual(lines["Throttled"], "Not now. Since it started: under-voltage, throttled")
+        self.assertEqual(Console.throttle_text({"now": ["under-voltage"], "since_boot": []}), "Yes: under-voltage")
+        self.assertEqual(Console.throttle_text({"now": [], "since_boot": []}), "No")
+
+    def test_storage(self):
+        c = self.settings()
+        self.to_row("Storage")
+        self.assertEqual(c.settings_view()["panel"]["note"], "The console hasn't said yet.")
+        c.on_sup({"reply_to": "storage", "ok": True, "free": 41_200_000_000, "total": 63_000_000_000,
+                  "reserve": 256 << 20, "carts_bytes": 1_300_000_000, "saves_bytes": 12_288})
+        self.assertEqual(self.panel_lines(), {"Free": "41.2 GB", "Games": "1.3 GB", "Saves": "12 KB",
+                                              "Kept free": "268.4 MB, for saves and logs", "Total": "63.0 GB"})
+        panel = c.settings_view()["panel"]
+        self.assertAlmostEqual(panel["bar"], 1 - 41.2 / 63)
+        self.assertEqual((panel["note"], panel["barTone"]), ("", "busy"))
+
+    def test_without_couchmix_system(self):
+        self.system.up = False
+        c = self.settings()
+        self.assertEqual(c.settings_view()["panel"]["note"], NO_SYSTEM)
+        self.to_row("Restart")
+        self.press("confirm", "confirm")
+        self.assertEqual(c.toasts_said[-1], NO_SYSTEM)
+        self.assertIsNone(c.powering)
+        self.to_row("Storage")
+        self.assertNotEqual(c.settings_view()["panel"]["note"], NO_SYSTEM, "storage is the supervisor's")
+
+
+class DisplayModes(SystemBase):
+    def test_the_list(self):
+        c = self.settings()
+        self.press("confirm")  # Display
+        v = c.settings_view()
+        self.assertEqual(v["title"], "Display mode")
+        items = [(r["label"], r["detail"]) for r in v["items"]]
+        self.assertEqual(items[0], ("Automatic: 1080p, 60 Hz", "On"))
+        self.assertEqual(items[1], ("4K (3840x2160), 30 Hz", "TV's choice"))
+        self.assertIn(("1080p (1920x1080), 60 Hz", "In use"), items)
+        self.assertEqual(len(items), 40)
+        self.assertEqual(c.hints(), [("A", "Use"), ("B", "Back")])
+        self.press("back")
+        self.assertEqual((c.screen, c.modes_open), ("settings", False))
+
+    def test_choose_then_keep(self):
+        c = self.settings()
+        self.press("confirm")
+        ids = [i[0] for i in c.mode_items()]
+        for _ in range(ids.index("1280x720@60000")):
+            self.press("down")
+        self.assertIn("goes back by itself in 15 seconds", c.settings_view()["panel"]["note"])
+        self.press("confirm")
+        self.assertEqual(self.system.last("set_mode"), {"cmd": "set_mode", "mode": "1280x720@60000", "output": "HDMI-A-1"})
+        self.assertFalse(c.modes_open)
+        c.on_system(system_state(trial="1280x720@60000"))
+        d = c.dialog_view()
+        self.assertEqual((d["kind"], d["title"], d["yes"], d["no"]),
+                         ("keep", "Keep this display mode?", "Keep", "Go back"))
+        self.assertEqual(d["body"], "720p (1280x720), 60 Hz. If you don't answer, it goes back in 15 s.")
+        self.assertEqual(c.hints(), [("A", "Yes"), ("B", "No")])
+        self.advance(5)
+        self.assertIn("goes back in 10 s", c.dialog_view()["body"])
+        self.press("down")  # nothing but A or B
+        self.press("confirm")
+        self.assertEqual(self.system.cmds()[-1], "keep_mode")
+        self.assertEqual(c.dialog_view(), {})
+        c.on_system(system_state(trial="1280x720@60000"))  # sent before the keep arrived
+        self.assertEqual(c.dialog_view(), {}, "the same trial doesn't come back")
+
+    def test_b_goes_back(self):
+        c = self.settings()
+        c.on_system(system_state(trial="1920x1080@50000"))
+        self.press("back")
+        self.assertEqual(self.system.cmds()[-1], "revert_mode")
+        self.assertEqual(c.screen, "settings", "B answered the dialog, not the screen")
+
+    def test_automatic_from_the_list(self):
+        c = self.settings()
+        self.press("confirm", "confirm")
+        self.assertEqual(self.system.last("set_mode")["mode"], "auto")
+
+    def test_a_tv_with_nothing_to_choose(self):
+        c = self.settings(tv="headless")
+        self.assertEqual(c.settings_view()["items"][0]["detail"], "1080p")
+        self.assertIn("leaves this display's mode as it is", c.settings_view()["panel"]["note"])
+
+
+class PowerMenu(SystemBase):
+    def hold_home(self, seconds, via="button"):
+        self.c.on_input({"event": "press", "action": "home", "slot": 0, "key": "p0", "via": via,
+                         "sent": {"running": "home", "paused": "resume"}.get(self.c.state)})
+        self.advance(seconds)
+
+    def release_home(self):
+        self.c.on_input({"event": "release", "action": "home", "slot": 0, "key": "p0"})
+
+    def test_home_held_in_the_library(self):
+        c = self.connect()
+        self.hold_home(HOME_HOLD_S - 0.5)
+        self.release_home()
+        self.advance(1)
+        self.assertFalse(c.power_menu, "a short press isn't a hold")
+        self.hold_home(HOME_HOLD_S)
+        self.assertTrue(c.power_menu)
+        v = c.power_view()
+        self.assertEqual((v["title"], v["items"], v["focus"]), ("Power", ["Restart", "Shut down", "Cancel"], 0))
+        self.assertEqual(c.hints(), [], "the menu shows its own")
+        self.release_home()
+        self.assertTrue(c.power_menu, "letting go doesn't close it")
+        self.press("down", "confirm")
+        self.assertFalse(c.power_menu)
+        d = c.dialog_view()
+        self.assertEqual((d["kind"], d["title"], d["yes"]), ("confirm", "Shut down the console?", "Shut down"))
+        self.press("back")
+        self.assertEqual((c.dialog_view(), c.power_ask), ({}, None))
+        self.assertNotIn("power", self.system.cmds())
+
+    def test_cancel(self):
+        c = self.connect()
+        self.hold_home(HOME_HOLD_S)
+        self.press("up", "confirm")  # Cancel
+        self.assertEqual((c.power_menu, c.power_ask), (False, None))
+        self.hold_home(HOME_HOLD_S)
+        self.press("back")
+        self.assertFalse(c.power_menu)
+
+    def test_start_held_into_home_isnt_a_hold(self):
+        c = self.connect()
+        self.hold_home(HOME_HOLD_S + 1, via="hold")
+        self.assertFalse(c.power_menu)
+
+    def test_a_pad_that_dropped_while_held(self):
+        c = self.connect()
+        self.c.on_input({"event": "press", "action": "home", "slot": 0, "key": "p0", "via": "button"})
+        c.on_input({"event": "pads", "pads": []})
+        self.advance(HOME_HOLD_S)
+        self.assertFalse(c.power_menu)
+
+    def test_over_the_game_the_press_paused(self):
+        c = self.connect(state="running")
+        self.hold_home(0.05)
+        c.on_sup({"event": "state", "state": "paused", "game": "a1"})  # couchmix-input sent home
+        self.assertEqual(c.look(), "menu")
+        self.advance(HOME_HOLD_S)
+        self.assertTrue(c.power_menu)
+        self.press("confirm")
+        d = c.dialog_view()
+        self.assertEqual(d["body"], "The game is saved and closed first. It comes back on by itself.")
+        self.press("confirm")
+        self.assertEqual(self.system.last("power"), {"cmd": "power", "action": "reboot"})
+        self.assertEqual(c.power_view()["title"], "Restarting...")
+
+    def test_not_while_a_game_runs(self):
+        c = self.connect(state="running")
+        self.hold_home(HOME_HOLD_S)  # couchmix-input's Home resumed nothing: still running
+        self.assertFalse(c.power_menu)
+
+
+class Restarting(SystemBase):
+    def restart(self):
+        c = self.settings()
+        self.to_row("Restart")
+        self.press("confirm")
+        self.assertEqual(c.dialog_view()["title"], "Restart the console?")
+        self.press("confirm")
+        self.assertEqual(self.system.last("power"), {"cmd": "power", "action": "reboot"})
+        return c
+
+    def test_the_screen_while_it_happens(self):
+        c = self.restart()
+        self.assertEqual(c.power_view(), {"going": True, "title": "Restarting...", "detail": ""})
+        self.press("back", "down")
+        self.assertEqual(c.screen, "settings", "nothing to choose now")
+        c.on_system(system_state(power={"action": "reboot", "state": "going", "detail": None}))
+        self.assertTrue(c.power_view()["going"])
+        self.assertEqual(c.hints(), [])
+
+    def test_a_game_saved_first(self):
+        """Asked over SSH while a game runs: the screen says so once the
+        game is out of the way."""
+        c = self.connect(state="running")
+        c.on_system(system_state(power={"action": "poweroff", "state": "quitting", "detail": None}))
+        self.assertEqual(c.power_view(), {"going": True, "title": "Shutting down...",
+                                          "detail": "Saving and closing the game first."})
+
+    def test_dry_run(self):
+        c = self.restart()
+        c.on_system(system_state(power={"action": "reboot", "state": "dry_run",
+                                        "detail": "dry run: logind answers yes to CanReboot"}))
+        self.assertEqual((c.powering, c.power_view()), (None, {}))
+        self.assertEqual(c.toasts_said[-1], "Dry run, so no restart: dry run: logind answers yes to CanReboot")
+
+    def test_logind_says_no(self):
+        c = self.restart()
+        c.on_system(system_state(power={"action": "reboot", "state": "failed",
+                                        "detail": "Call to Reboot failed: Access denied"}))
+        self.assertIsNone(c.powering)
+        self.assertEqual(c.toasts_said[-1], "The console couldn't restart. (Call to Reboot failed: Access denied)")
+
+    def test_an_old_failure_isnt_news(self):
+        c = self.connect()
+        c.on_system(system_state(power={"action": "reboot", "state": "failed", "detail": "x"}))
+        self.assertEqual(c.toasts_said, [])
+
+    def test_refused(self):
+        c = self.restart()
+        c.on_system({"reply_to": "power", "ok": False, "error": "busy"})
+        self.assertIsNone(c.powering)
+        self.assertEqual(c.toasts_said[-1], "The console couldn't restart right now.")
+
+
+class LowStorage(SystemBase):
+    def test_a_toast_once_and_a_warning(self):
+        c = self.connect()
+        c.on_sup({"reply_to": "storage", "ok": True, "free": 800_000_000, "total": 30_000_000_000})
+        self.assertEqual(c.toasts_said[-1], "Storage is almost full: 800.0 MB free. Uninstall a game to make room.")
+        settings = next(t for t in c.tiles() if t["key"] == "settings")
+        self.assertEqual((settings["status"], settings["tone"]), ("Low on storage", "bad"))
+        c.on_sup({"reply_to": "storage", "ok": True, "free": 700_000_000})
+        c.on_sup({"reply_to": "storage", "ok": True, "free": LOW_STORAGE + 1000})  # barely back
+        c.on_sup({"reply_to": "storage", "ok": True, "free": 900_000_000})
+        self.assertEqual(len([t for t in c.toasts_said if t.startswith("Storage")]), 1)
+        c.on_sup({"reply_to": "storage", "ok": True, "free": 5_000_000_000})  # room again
+        c.on_sup({"reply_to": "storage", "ok": True, "free": 900_000_000})
+        self.assertEqual(len([t for t in c.toasts_said if t.startswith("Storage")]), 2)
+        c.lib_key = ("settings",)
+        self.press("confirm", "down", "down")
+        panel = c.settings_view()["panel"]
+        self.assertEqual((panel["note"], panel["tone"], panel["barTone"]),
+                         ("Storage is almost full. Uninstall a game to make room.", "bad", "bad"))
+
+
+class OddMessages(SystemBase):
+    def test_nothing_from_couchmix_system_breaks_a_view(self):
+        c = self.settings()
+        odd = [
+            {"event": "system"},
+            {"event": "system", "display": [], "sound": "loud", "power": 5},
+            {"event": "system", "display": {"outputs": [5, {"name": 7}, {"name": "X", "modes": [1, {"id": 3}],
+                                                                       "mode": {"id": "a", "width": True,
+                                                                                "hz": float("nan")}}],
+                                            "trial": {"mode": {"id": None}}},
+             "sound": {"volume": float("inf"), "muted": "yes"}, "power": {"state": "going", "action": "explode"}},
+            {"event": "system", "display": {"outputs": [{"name": "X", "modes": [{"id": "1x1@1", "label": "\x00"}]}],
+                                            "trial": {"mode": {"id": "1x1@1"}, "seconds": "soon"}}},
+            {"reply_to": "info", "ok": True, "versions": [], "uptime_s": "long", "throttled": {"now": [1, None]}},
+        ]
+        for msg in odd:
+            c.on_system(msg)
+            for row in range(7):
+                c.set_sel = row
+                json.dumps(c.settings_view())
+            json.dumps([c.dialog_view(), c.power_view(), c.hints(), c.tiles()])
+        self.assertIsNone(c.powering)
+        c.modes_open = True
+        json.dumps(c.settings_view())
+        self.press("confirm")
+
+
+class Place(Base):
+    def setUp(self):
+        super().setUp()
+        self.path = os.path.join(tempfile.mkdtemp(prefix="m6-place-"), "couchmix", "launcher-state.json")
+        self.c = self.console()
+
+    def console(self):
+        self.timers = []
+        return Console(self.sup, self.inp, self.bt, self.log, self.timer, clock=self.clock, place_path=self.path)
+
+    def many(self, n=17):
+        return [game(f"g{i:02}", f"Game {i}", last_played=1000 - i) for i in range(n)]
+
+    def test_kept_across_a_restart(self):
+        c = self.connect(games=self.many())
+        self.press("down", "down", "down", "right")  # row 3: the grid scrolls down two rows
+        self.assertEqual((c.lib_index(), c.lib_first_row()), (16, 2))
+        self.press("up")  # row 2: in view, so no scrolling
+        self.assertEqual((c.lib_index(), c.lib_first_row()), (11, 2))
+        self.advance(PLACE_SAVE_S)
+        self.assertEqual(read_place(self.path), {"focus": ("game", "g11"), "index": 11, "first_row": 2})
+
+        self.c = c = self.console()
+        self.assertEqual(c.lib_first_row(), 2, "before the library is in, too")
+        self.connect(games=self.many())
+        self.assertEqual((c.lib_index(), c.lib_first_row()), (11, 2))
+        self.assertTrue(self.kinds("place_restored"))
+
+    def test_the_game_page_is_the_games_place(self):
+        c = self.connect(games=self.many())
+        self.press("right", "confirm")
+        self.assertEqual(c.screen, "game")
+        c.lib_first_row()
+        self.advance(PLACE_SAVE_S)
+        self.assertEqual(read_place(self.path)["focus"], ("game", "g01"))
+
+    def test_a_removed_game_leaves_focus_where_it_was(self):
+        c = self.connect(games=self.many())
+        self.press("down", "right")
+        c.lib_first_row()
+        self.advance(PLACE_SAVE_S)
+        self.c = c = self.console()
+        self.connect(games=[g for g in self.many() if g["id"] != "g06"])
+        self.assertEqual(c.lib_index(), 6)
+        self.assertEqual(c.lib_items()[6][0], ("game", "g07"))
+
+    def test_written_once_a_burst_of_moves_settles(self):
+        c = self.connect(games=self.many())
+        for _ in range(4):
+            self.press("right")
+            c.lib_first_row()
+        self.assertEqual(len(self.timers), 1 + 2, "one save booked (and the two start-up timers)")
+        self.advance(PLACE_SAVE_S)
+        self.assertEqual(read_place(self.path)["index"], 4)
+
+    def test_a_broken_file_is_ignored(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        for text in ("", "{", "[1]", '{"focus": ["nope"], "index": -3}', '{"focus": [1, 2], "first_row": "x"}'):
+            with open(self.path, "w") as f:
+                f.write(text)
+            self.c = c = self.console()
+            self.connect()
+            self.assertEqual((c.lib_index(), c.lib_first_row()), (0, 0), text)
+
+    def test_nowhere_to_write_is_logged(self):
+        self.path = "/proc/no/such/dir/launcher-state.json"
+        self.c = c = self.console()
+        self.connect()
+        self.press("right")
+        c.lib_first_row()
+        self.advance(PLACE_SAVE_S)
+        self.assertTrue(self.kinds("place_error"))
+
+    def test_without_a_path_nothing_is_written(self):
+        c = Console(Sock(), Sock(), Sock(), self.log, self.timer, clock=Clock())
+        c.on_sup({"reply_to": "library", "ok": True, "games": GAMES})
+        c.lib_first_row()
+        self.assertFalse(c.place_due)
+
+
+if __name__ == "__main__":
+    unittest.main()

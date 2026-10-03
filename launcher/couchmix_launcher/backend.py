@@ -99,6 +99,9 @@ class Backend(QObject):
     hintsChanged, hints = view_property("hints", "QVariantList")
     toastChanged, toast = view_property("toast", str)
     toastQuietChanged, toastQuiet = view_property("toastQuiet", bool)
+    libRowChanged, libRow = view_property("libRow", int)
+    settingsChanged, settings = view_property("settings", "QVariantMap")
+    powerScreenChanged, powerScreen = view_property("powerScreen", "QVariantMap")
 
     VIEWS = {
         "screen": lambda c: c.screen,
@@ -117,6 +120,9 @@ class Backend(QObject):
         # Before toast: Toast.qml reads it when the text changes.
         "toastQuiet": lambda c: c.toast in c.quiet,
         "toast": lambda c: c.toast or "",
+        "libRow": Console.lib_first_row,
+        "settings": Console.settings_view,
+        "powerScreen": Console.power_view,
     }
 
     def __init__(self, args, log, started=None, power=True):
@@ -153,7 +159,13 @@ class Backend(QObject):
         self.bt = LineSocket(args.bt_socket, self.wrap(lambda m: self.console.on_bt(m)),
                              self.wrap(lambda: self.console.on_bt_up()),
                              self.wrap(lambda: self.console.on_bt_down()), parent=self)
-        self.console = Console(self.sup, self.inp, self.bt, log, self.timer)
+        # couchmix-system: Settings and the power menu (milestone 006).
+        self.system = LineSocket(getattr(args, "system_socket", None) or default_socket("couchmix-system.sock"),
+                                 self.wrap(lambda m: self.console.on_system(m)),
+                                 self.wrap(lambda: self.console.on_system_up()),
+                                 self.wrap(lambda: self.console.on_system_down()), parent=self)
+        self.console = Console(self.sup, self.inp, self.bt, log, self.timer, system=self.system,
+                               place_path=getattr(args, "state", None))
         self.power = PowerButton(self.wrap(lambda: self.console.power_pressed()), self) if power else None
         self.push()  # QML reads every view as it loads
 
@@ -353,7 +365,7 @@ class Backend(QObject):
 
     def close(self):
         """Stop talking to everything (tests make several backends)."""
-        for s in (self.sup, self.inp, self.bt):
+        for s in (self.sup, self.inp, self.bt, self.system):
             s.close()
         self.launch_timer.stop()
         self.toast_timer.stop()

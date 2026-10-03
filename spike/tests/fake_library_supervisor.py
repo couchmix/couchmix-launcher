@@ -367,9 +367,11 @@ class Fake:
         if cmd == "library":
             return {"ok": True, "games": [self.summary(x) for x in self.games.values()]}
         if cmd == "storage":
+            # The real one's fields (library/store.py's cmd_storage).
             used = sum(x.get("size") or 0 for x in self.games.values() if x.get("has_cart"))
-            return {"ok": True, "free": 41_200_000_000, "reserve": 256 << 20, "carts": used,
-                    "saves": 3 * 4096}
+            return {"ok": True, "free": 41_200_000_000, "total": 63_000_000_000, "reserve": 256 << 20,
+                    "carts_bytes": used, "saves_bytes": 3 * 4096, "downloads_bytes": 0,
+                    "games": len(self.games)}
         if cmd == "add":
             try:
                 nid = game_id(msg.get("url") or "")
