@@ -121,6 +121,7 @@ from library import store, validate  # noqa: E402
 LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "uninstall", "remove",
                     "clear_save", "set_network", "storage")
 
+RAISE_RETRY_S = 0.1  # a raise that failed is tried once more after this
 # Client output backlogs: past LAGGING, download progress is skipped for
 # that client; past BACKLOG, it isn't reading and is dropped. A game page
 # reply can carry a manifest of up to 1 MiB.
@@ -385,7 +386,22 @@ class Supervisor:
                               waited=time.monotonic() - game.first_frame)
             # Home may have come first: the launcher is up, and stays.
             if self.state == "running":
-                self.focus("couchmix-game")
+                self.raise_window(game)
+
+    def raise_window(self, game):
+        """Activate the game's window, which labwc also raises. Once more
+        after RAISE_RETRY_S if wlrctl fails, and logged if that fails too:
+        the window maps below the launcher's, so unraised it would stay
+        there."""
+        if not self.focus("couchmix-game"):
+            threading.Timer(RAISE_RETRY_S, self.raise_again, args=(game,)).start()
+
+    def raise_again(self, game):
+        with self.lock:
+            if self.game is not game or self.state != "running":
+                return
+            if not self.focus("couchmix-game"):
+                self.events.write("raise_failed", cart=game.cart, game=game.game_id)
 
     def focus(self, app_id):
         t0 = time.monotonic()
@@ -671,14 +687,13 @@ class Supervisor:
                         if self.game is game and self.state == "launching":
                             # Pending before "running" goes out: the
                             # launcher's "cleared" can come straight back.
-                            hold = self.raise_hold and self.args.focus_game_on_launch
-                            game.raise_pending = hold
+                            hold = game.raise_pending = self.raise_hold
                             self.set_state("running")
                             if hold:
                                 threading.Timer(self.args.raise_hold, self.raise_game,
                                                 args=(game, "timeout")).start()
-                            elif self.args.focus_game_on_launch:
-                                self.focus("couchmix-game")
+                            else:
+                                self.raise_window(game)
                 if now - game.log_checked > 1.0:  # a stat a second, off the loop
                     game.log_checked = now
                     self.cut_run_log(game)
@@ -1248,7 +1263,6 @@ def main():
                    help="let the keyboard drive pad 0 (off by default: on the Pi the only "
                         "keyboard is usually the TV remote over HDMI-CEC)")
     p.add_argument("--focus", choices=["wlrctl", "none"], default="wlrctl")
-    p.add_argument("--focus-game-on-launch", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--raise-hold", type=float, default=0.5,
                    help="at most this long after a game's first frame, the launcher on top (hold_raise)")
     p.add_argument("--scope", action=argparse.BooleanOptionalAction, default=True,

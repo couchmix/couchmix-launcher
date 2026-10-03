@@ -736,6 +736,59 @@ class RaiseHold(Base):
         self.assertTrue(self.c.call("cleared")["ok"])
 
 
+# A wlrctl that fails <bin>/fails times for the game's window, then works.
+FAKE_WLRCTL = """#!/bin/sh
+here=$(dirname "$0")
+echo "$*" >> "$here/wlrctl.log"
+case "$*" in
+  *couchmix-game*)
+    n=$(cat "$here/fails" 2>/dev/null || echo 0)
+    if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$here/fails"; exit 1; fi;;
+esac
+exit 0
+"""
+
+
+class RaiseRetry(Base):
+    """A raise wlrctl couldn't do is tried once more, then logged: the
+    game's window maps below the launcher's, so it would stay there."""
+
+    def setUp(self):
+        self.srv.clear()
+        self.root = tempfile.mkdtemp(prefix="m3lib-sup-")
+        self.bin = os.path.join(self.root, "bin")
+        os.makedirs(self.bin)
+        with open(os.path.join(self.bin, "wlrctl"), "w") as f:
+            f.write(FAKE_WLRCTL)
+        os.chmod(os.path.join(self.bin, "wlrctl"), 0o755)
+        self.sup = Supervisor(self.root, runner=fake_runner(self.root), extra=("--focus", "wlrctl"),
+                              env={"PATH": self.bin + os.pathsep + os.environ["PATH"]})
+        self.c = self.sup.start()
+
+    def launch_failing(self, fails):
+        with open(os.path.join(self.bin, "fails"), "w") as f:
+            f.write(str(fails))
+        gid = self.install("/game.wasc")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(0.5)
+        evs = self.sup.events()
+        first = [e for e in evs if e["kind"] == "first_frame"][-1]
+        return ([e["ok"] for e in evs if e["kind"] == "focus" and e["app_id"] == "couchmix-game"
+                 and e["t"] >= first["t"]],
+                [e for e in evs if e["kind"] == "raise_failed"])
+
+    def test_once_more(self):
+        self.assertEqual(self.launch_failing(1), ([False, True], []))
+        self.c.call("quit")
+
+    def test_then_logged(self):
+        focus, failed = self.launch_failing(5)
+        self.assertEqual((focus, len(failed)), ([False, False], 1))
+        self.c.call("quit")
+
+
 class RestartGame(Base):
     """Restart from the Home menu: quit with a save, then the same launch
     again, with the state at launching the whole way."""
