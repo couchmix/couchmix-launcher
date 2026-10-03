@@ -19,22 +19,25 @@ class LineSocket(QObject):
         self.path = path
         self.on_message, self.on_up, self.on_down = on_message, on_up, on_down
         self.up = False
+        self.closed = False
         self.buf = b""
         self.sock = QLocalSocket(self)
         self.sock.connected.connect(self._connected)
-        self.sock.disconnected.connect(self._disconnected)
+        # Retries follow the state, not errorOccurred: Qt 6.8 emits that
+        # while the socket still says Connecting, and a retry keyed on it
+        # never happens if the server wasn't up yet.
+        self.sock.stateChanged.connect(self._state)
         self.sock.readyRead.connect(self._read)
-        self.sock.errorOccurred.connect(self._error)
         self.retry = QTimer(self)
         self.retry.setSingleShot(True)
         self.retry.setInterval(RETRY_MS)
         self.retry.timeout.connect(self._connect)
         # From the event loop: connecting can call on_up at once, before the
         # owner has finished setting up.
-        QTimer.singleShot(0, self._connect)
+        QTimer.singleShot(0, self, self._connect)
 
     def _connect(self):
-        if self.sock.state() == QLocalSocket.LocalSocketState.UnconnectedState:
+        if not self.closed and self.sock.state() == QLocalSocket.LocalSocketState.UnconnectedState:
             self.sock.connectToServer(self.path)
 
     def _connected(self):
@@ -43,15 +46,19 @@ class LineSocket(QObject):
         if self.on_up:
             self.on_up()
 
-    def _disconnected(self):
+    def _state(self, state):
+        if state != QLocalSocket.LocalSocketState.UnconnectedState or self.closed:
+            return
         was, self.up = self.up, False
         if was and self.on_down:
             self.on_down()
         self.retry.start()
 
-    def _error(self, _err):
-        if self.sock.state() == QLocalSocket.LocalSocketState.UnconnectedState and not self.up:
-            self.retry.start()
+    def close(self):
+        """Stop for good (tests make several launchers in one process)."""
+        self.closed = True
+        self.retry.stop()
+        self.sock.abort()
 
     def _read(self):
         self.buf += bytes(self.sock.readAll().data())

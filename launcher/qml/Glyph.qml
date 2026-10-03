@@ -5,6 +5,7 @@ import QtQuick
 Rectangle {
     property string label
     property color fill: root.cFg
+    property color ink: root.cBg
     readonly property bool round: label.length === 1
 
     height: 40 * root.u
@@ -16,7 +17,7 @@ Rectangle {
         id: name
         anchors.centerIn: parent
         text: parent.label
-        color: root.cBg
+        color: parent.ink
         font.family: root.sans
         font.pixelSize: (parent.round ? 26 : 22) * root.u
         font.bold: true

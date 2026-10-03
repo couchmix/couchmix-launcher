@@ -47,7 +47,7 @@ class Driver:
 
     PAD = {"key": "test-pad", "slot": 0, "name": "Xbox 360 Controller", "battery": None,
            "has_home": True, "silent": False}
-    shots = None
+    shots = os.environ.get("COUCHMIX_SCREENS")
 
     def launcher(self, bt_socket=None):
         args = types.SimpleNamespace(
@@ -78,6 +78,9 @@ class Driver:
         self.backend.wrap(self.backend.on_sup)(msg)
 
     def pump(self, until=None, timeout=5.0):
+        # Tests call the Console directly too (open_add, type_text, ...),
+        # which the backend doesn't see: hand QML the result first.
+        self.backend.refresh()
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             qt.processEvents()
@@ -122,11 +125,24 @@ class Driver:
         self.tap("down", (labels.index(label) - sel) % len(labels))
         self.assertEqual(self.la.page_actions()[self.la.page_index()][0], label)
 
+    def key(self, key, text="", mods=None):
+        """A key on a real keyboard, through the window's event filter."""
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+        ev = QKeyEvent(QEvent.Type.KeyPress, key, mods or Qt.KeyboardModifier.NoModifier, text)
+        QGuiApplication.sendEvent(self.view, ev)
+        self.pump(timeout=0.03)
+
+    def draw(self):
+        """Render the window as it is now; returns the image."""
+        self.pump(timeout=0.3)  # let fades finish
+        return self.view.grabWindow()
+
     def shot(self, name):
+        img = self.draw()
         if self.shots:
             os.makedirs(self.shots, exist_ok=True)
-            self.pump(timeout=0.3)  # let fades finish
-            self.view.grabWindow().save(os.path.join(self.shots, name + ".png"))
+            img.save(os.path.join(self.shots, name + ".png"))
 
     def logged(self, kind):
         with open(os.path.join(self.tmp, "launcher.jsonl")) as f:

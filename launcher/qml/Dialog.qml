@@ -69,7 +69,12 @@ Item {
                         id: yes
                         anchors.centerIn: parent
                         spacing: 14 * dlg.u
-                        Glyph { anchors.verticalCenter: parent.verticalCenter; label: "A"; fill: root.cBg }
+                        Glyph {
+                            anchors.verticalCenter: parent.verticalCenter
+                            label: "A"
+                            fill: root.cBg
+                            ink: dlg.warn ? root.cBad : root.cAccent
+                        }
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             text: dlg.info.yes || "Yes"

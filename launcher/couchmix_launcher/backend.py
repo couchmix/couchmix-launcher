@@ -325,9 +325,7 @@ class Backend(QObject):
     def close(self):
         """Stop talking to everything (tests make several backends)."""
         for s in (self.sup, self.inp, self.bt):
-            s.retry.stop()
-            s.on_message = s.on_up = s.on_down = lambda *a: None
-            s.sock.abort()
+            s.close()
         self.launch_timer.stop()
         self.toast_timer.stop()
 

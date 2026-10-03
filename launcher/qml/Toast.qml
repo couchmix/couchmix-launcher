@@ -12,7 +12,7 @@ Rectangle {
 
     visible: shown && opacity > 0
     anchors.horizontalCenter: parent.horizontalCenter
-    y: parent.height - height - 120 * u + offset
+    y: parent.height - height - 96 * u + offset
     width: Math.min(parent.width - 240 * u, label.implicitWidth + 96 * u)
     height: label.implicitHeight + 40 * u
     radius: 24 * u

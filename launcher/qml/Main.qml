@@ -61,6 +61,7 @@ Item {
             anchors.right: parent.right
             anchors.rightMargin: 120 * root.u
             y: parent.height - 76 * root.u
+            visible: backend.dialog.kind === undefined  // a dialog has its own A and B
             hints: backend.hints
         }
     }

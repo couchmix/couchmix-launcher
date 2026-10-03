@@ -1,0 +1,396 @@
+#!/usr/bin/env python3
+"""The launcher itself, headless: the backend and its QML in an offscreen
+window, driven with pad presses and keys against the spike's fake library
+supervisor (spike/tests/fake_library_supervisor.py). The stand-in's
+Headless tests (spike/tests/test_launcher_ui.py), moved over, plus what
+only the Qt launcher has: the clear frame before a launch, the gate
+behind a game, toasts, and QML that never warns.
+
+Needs PySide6: in the sim, from the repo root,
+
+  docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest -v tests.test_launcher_ui
+
+With COUCHMIX_SCREENS=<dir> it saves what it renders there.
+"""
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import driver  # noqa: E402
+from driver import Driver, SPIKE, qt  # noqa: E402
+
+sys.path.insert(0, os.path.join(SPIKE, "tests"))
+
+if qt:
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QGuiApplication
+    from couchmix_launcher import library_ui as lib
+
+
+class StubLegacy:
+    """A milestone 001/002 supervisor: list and status, nothing else."""
+
+    def __init__(self, path):
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.srv.bind(path)
+        self.srv.listen(4)
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        while True:
+            conn, _ = self.srv.accept()
+            threading.Thread(target=self.serve, args=(conn,), daemon=True).start()
+
+    def serve(self, conn):
+        buf = b""
+        while True:
+            data = conn.recv(65536)
+            if not data:
+                return
+            buf += data
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                cmd = json.loads(line).get("cmd")
+                if cmd == "list":
+                    r = {"ok": True, "carts": ["hang.wasc", "probe.wasc"]}
+                elif cmd == "status":
+                    r = {"ok": True, "state": "idle", "slots": {}}
+                else:
+                    r = {"ok": False, "error": f"unknown command {cmd!r}"}
+                r["reply_to"] = cmd
+                conn.sendall((json.dumps(r) + "\n").encode())
+
+
+@unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
+class Headless(Driver, unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="m5ui-")
+        self.sock = os.path.join(self.tmp, "sup.sock")
+
+    def tearDown(self):
+        self.assertEqual(self.qml_warnings(), [])
+
+    def start_fake(self, play_seconds=0.6):
+        import fake_library_supervisor as fls
+        args = types.SimpleNamespace(socket=self.sock, carts=None, seed="demo", play_seconds=play_seconds)
+        self.fake = fls.Fake(args)
+        threading.Thread(target=self.fake.serve, daemon=True).start()
+        for _ in range(100):
+            if os.path.exists(self.sock):
+                break
+            time.sleep(0.02)
+
+    def fake_call(self, msg):
+        """Send the fake supervisor a command on a connection of our own."""
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.connect(self.sock)
+        s.sendall((json.dumps(msg) + "\n").encode())
+        s.recv(65536)
+        s.close()
+
+    def ready(self):
+        self.start_fake()
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
+        return la
+
+    def test_add_a_game_with_the_pad_then_play_and_remove_it(self):
+        la = self.ready()
+        items = la.lib_items()
+        self.assertEqual(items[0][1]["name"], "Probe")  # played most recently
+        self.assertEqual([k for k, _ in items[-2:]], [("add",), ("controllers",)])
+        self.shot("library")
+
+        # Add a game is the tile before Controllers, at the end.
+        self.tap("right", len(items) - 2)
+        self.assertEqual(la.lib_items()[la.lib_index()][0], ("add",))
+        self.tap("a")
+        self.assertEqual(la.screen, "add")
+        self.assertEqual(la.kb.text, "https://")
+        self.tap("down", 4)  # the shortcut row
+        self.tap("a")
+        self.assertEqual(la.kb.text, "https://github.com/")
+        # The real keyboard and the pad together: type, then fix it up.
+        for ch in "me/demo/releases/download/v1/demo.wascx":
+            self.key(0, ch)
+        self.assertEqual(la.kb_view()["row"], -1, "typing moves focus to the field")
+        self.tap("x")  # backspace
+        self.tap("lb", 9)  # to just before "demo.wasc"
+        self.tap("y")  # shift
+        self.tap("down")  # back onto the grid, top row
+        self.tap("down")  # q row
+        self.tap("right", 2)  # e
+        self.tap("a")
+        self.assertEqual(la.kb.text, "https://github.com/me/demo/releases/download/v1/Edemo.wasc")
+        self.shot("add-shift")
+        self.tap("x")
+        self.tap("y")
+        self.assertFalse(la.kb.shift)
+        self.tap("start")
+        self.assertTrue(self.pump(lambda: la.screen == "game"))
+        gid = la.page
+        self.assertEqual(self.logged("add_reply")[-1]["id"], gid)
+        sub = self.logged("add_submit")[-1]
+        self.assertEqual(sub["url"], "https://github.com/me/demo/releases/download/v1/demo.wasc")
+        self.assertGreater(sub["inputs"], 10)
+        self.assertGreater(sub["typed"], 10)
+
+        # Progress, then installed.
+        self.assertTrue(self.pump(lambda: (la.downloads.get(gid) or {}).get("state") == "downloading"))
+        self.shot("game-downloading")
+        self.assertTrue(self.pump(lambda: la.page_rec.get("state") == "installed", timeout=15))
+        seen = [r["state"] for r in self.logged("download_seen") if r["id"] == gid]
+        self.assertEqual((seen[0], seen[-1]), ("connecting", "installed"))
+        self.assertEqual(la.page_actions()[0], ("Play", "play"))
+        self.shot("game-installed")
+
+        # Play: the window clears, then the launch goes; the fake runs it
+        # briefly and it comes back with a save.
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.state == "running"))
+        self.assertIn(self.logged("launch_sent")[-1]["via"], ("frame", "timer"))
+        self.assertTrue(self.pump(lambda: la.state == "idle" and lib.has_save(la.page_rec), timeout=5))
+        self.assertEqual(la.screen, "game", "back on the game page after playing")
+        self.assertTrue(lib.save_text(la.page_rec).startswith("Save data, last written just now"))
+        self.assertEqual(self.logged("play_press")[-1]["id"], gid)
+        self.assertEqual(self.logged("save_seen")[-1]["id"], gid)
+        self.assertTrue(self.pump(lambda: self.logged("painted") and self.logged("painted")[-1]["state"] == "idle"))
+
+        # Clear save data asks first; B keeps it.
+        self.tap_to("Clear save data")
+        self.tap("a")
+        self.assertEqual(la.confirm["cmd"], "clear_save")
+        self.shot("confirm-clear")
+        self.tap("b")
+        self.assertIsNone(la.confirm)
+        self.assertEqual(la.screen, "game")
+        self.tap("a")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: lib.save_text(la.page_rec) == "Cleared"))
+
+        # Remove from library: back to the library, the game gone.
+        self.assertNotIn("Clear save data", [a[0] for a in la.page_actions()])
+        self.tap_to("Remove from library")
+        self.tap("a")
+        self.assertEqual(la.confirm["cmd"], "remove")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.screen == "library" and gid not in [g["id"] for g in la.games]))
+        self.assertTrue(self.logged("remove_press"))
+
+    def test_failed_download_explains_and_retries(self):
+        la = self.ready()
+        la.open_add()
+        la.type_text("x.example/fail-offline/g.wasc", paste=True)
+        self.tap("start")
+        self.assertTrue(self.pump(lambda: la.screen == "game" and la.page_rec.get("state") == "failed"))
+        tone, text, _, _ = lib.status(la.page_rec, la.downloads.get(la.page))
+        self.assertEqual((tone, text), ("bad", lib.ERRORS["offline"]))
+        self.assertEqual(la.page_actions()[0], ("Retry", "download"))
+        self.assertEqual(self.logged("error_shown")[-1]["error"], "offline")
+        self.shot("game-failed")
+        self.tap("a")  # Retry
+        self.assertTrue(self.pump(lambda: (la.downloads.get(la.page) or {}).get("state") == "connecting"))
+
+    def test_refused_url_stays_on_the_keyboard(self):
+        la = self.ready()
+        la.open_add()
+        la.type_text("ftp://example.com/x.wasc", paste=True)
+        self.tap("start")
+        self.assertTrue(self.pump(lambda: la.add_error))
+        self.assertEqual((la.screen, la.add_error), ("add", lib.ADD_ERRORS["bad_scheme"]))
+        self.shot("add-refused")
+        la.kb = driver.osk.Keyboard()
+        self.tap("start")  # nothing typed yet
+        self.assertEqual(la.add_error, "Type the game's address first.")
+        self.tap("b")
+        self.assertEqual(la.screen, "library")
+        self.assertEqual(la.lib_key, ("add",), "focus comes back to Add a game")
+
+    def test_ctrl_v_pastes(self):
+        la = self.ready()
+        la.open_add()
+        QGuiApplication.clipboard().setText("https://x.example/pasted.wasc\n")
+        self.key(Qt.Key_V, "v", Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(la.kb.text, "https://x.example/pasted.wasc")
+        self.assertEqual(self.logged("paste")[-1]["chars"], len("https://x.example/pasted.wasc"))
+        self.key(Qt.Key_Home)
+        self.assertEqual(la.kb.cursor, 0)
+
+    def test_duplicate_opens_the_existing_game(self):
+        la = self.ready()
+        probe = next(g for g in la.games if g["name"] == "Probe")
+        la.open_add()
+        la.type_text(probe["url"], paste=True)
+        self.tap("start")
+        self.assertTrue(self.pump(lambda: la.screen == "game"))
+        self.assertEqual(la.page, probe["id"])
+        self.assertIn("already in your library", la.toasts_said[-1])
+
+    def test_pad_home_is_left_to_couchmix_input(self):
+        """couchmix-input pauses the game itself; the launcher sending home
+        too would get an error back."""
+        la = self.ready()
+        sent = []
+        orig = la.sup.send
+        la.sup.send = lambda **m: sent.append(m["cmd"]) or orig(**m)
+        la.state = "running"
+        self.input({"event": "press", "action": "home", "slot": 0, "key": "test-pad", "sent": "home"})
+        self.assertNotIn("home", sent)
+        self.assertEqual(self.logged("home_press")[-1]["sent"], "home")
+        # F1 on a real keyboard isn't a pad: the launcher sends it.
+        self.key(Qt.Key_F1)
+        self.assertEqual(sent, ["home"])
+        la.state = "idle"
+
+    def test_home_menu_over_a_game_and_nothing_drawn_behind_it(self):
+        self.start_fake(play_seconds=30)
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
+        self.tap("a")  # Probe's page
+        self.tap("a")  # Play
+        self.assertTrue(self.pump(lambda: la.state == "running"))
+        self.assertTrue(self.backend.frozen_ and self.backend.gate.closed)
+        swaps = self.backend.frames.count
+        self.pump(timeout=0.5)
+        self.assertEqual(self.backend.frames.count, swaps, "no frames while the game is in front")
+        self.fake_call({"cmd": "home"})
+        self.assertTrue(self.pump(lambda: la.state == "paused" and self.logged("painted")
+                                  and self.logged("painted")[-1]["state"] == "paused"))
+        self.assertEqual(self.backend.look_, "menu")
+        self.shot("home-menu")
+        self.tap("down")
+        self.assertEqual(la.menu_view()["focus"], 1)
+        self.tap("up")
+        self.tap("a")  # Resume
+        self.assertTrue(self.pump(lambda: la.state == "running"))
+        self.fake_call({"cmd": "home"})
+        self.assertTrue(self.pump(lambda: la.state == "paused"))
+        self.tap("down")
+        self.tap("a")  # Quit to library
+        self.assertTrue(self.pump(lambda: la.state == "idle" and la.look() == "content", timeout=8))
+        self.assertEqual(self.logged("hidden_frame"), [])
+
+    def test_toasts_come_and_go(self):
+        la = self.ready()
+        self.fake_call({"cmd": "fake", "op": "event", "event": {"event": "download", "id": "nope",
+                                                                "state": "installed"}})
+        self.assertTrue(self.pump(lambda: self.backend.views.get("toast") == "The game is ready to play."))
+        self.shot("library-toast")
+        self.assertTrue(self.pump(lambda: self.backend.views.get("toast") == "", timeout=6))
+
+    def test_repeats_and_the_players_line(self):
+        la = self.ready()
+        self.tap("right")
+        for _ in range(3):
+            self.button("right", repeat=True)
+        self.assertEqual(la.lib_index(), 4)
+        self.input({"event": "pads", "pads": [
+            dict(self.PAD, battery="80%"), dict(self.PAD, key="p2", slot=1, name="DualSense", silent=True),
+            dict(self.PAD, key="p3", slot=None, name="Unnumbered")]})
+        self.assertEqual([p["slot"] for p in self.backend.views["players"]], [1, 2])
+        self.assertEqual(la.toasts_said[-2:], ["DualSense (player 2) connected.", "Unnumbered connected."])
+        self.shot("library-pads")
+        self.backend.wrap(la.on_input_down)()
+        self.assertEqual(la.pads, [])
+
+    def test_every_game_page_renders(self):
+        la = self.ready()
+        for g in list(la.games):
+            la.open_game(g["id"])
+            self.assertTrue(self.pump(lambda: "save" in la.page_rec))  # the full record
+            self.shot("game-" + lib.display_name(g).split()[0].lower())
+            la.close_game()
+        # And the library scrolled to the bottom.
+        la.lib_key = ("controllers",)
+        self.shot("library-bottom")
+
+    def test_controllers_and_pairing(self):
+        """The path the milestone 002 pairing check drives with a pad, here
+        against couchmix_bt's fake backend (one paired pad, and discovery
+        that finds a new one after 2 s)."""
+        bt_sock = os.path.join(self.tmp, "bt.sock")
+        bt = subprocess.Popen([sys.executable, os.path.join(SPIKE, "bt", "couchmix_bt.py"),
+                               "--backend", "fake", "--socket", bt_sock, "--results", self.tmp],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(bt.wait)
+        self.addCleanup(bt.terminate)
+        self.start_fake()
+        la = self.launcher(bt_socket=bt_sock)
+        self.assertTrue(self.pump(lambda: la.has_library and la.bt.up and la.bt_pads, timeout=10))
+        la.lib_key = ("controllers",)
+        self.tap("a")
+        self.assertEqual(la.screen, "controllers")
+        self.shot("controllers")
+        self.tap("a")  # Pair a controller
+        self.assertEqual(la.screen, "pairing")
+        self.shot("pairing")
+        self.assertTrue(self.pump(lambda: self.logged("pair_done"), timeout=15))
+        self.shot("paired")
+        self.tap("b")
+        self.assertEqual((la.screen, la.ctl_sel), ("controllers", 0))
+        first = la.controller_items()[1][1][1]
+        self.tap("down")
+        self.tap("a")  # Forget the first pad
+        self.assertEqual(self.logged("forget_press")[-1]["address"], first)
+        self.tap("b")
+        self.assertEqual(la.screen, "library")
+        self.assertEqual(la.lib_key, ("controllers",), "focus comes back to Controllers")
+
+    def test_a_prompt_over_the_library(self):
+        la = self.ready()
+        self.backend.wrap(la.on_bt)({"event": "prompt", "id": 4, "request": "authorize_service",
+                                     "address": "1C:A0:B8:00:00:01", "name": "Wireless Controller"})
+        self.assertEqual(self.backend.views["dialog"]["kind"], "prompt")
+        self.shot("prompt")
+
+    def test_falls_back_without_a_library(self):
+        StubLegacy(self.sock)
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library is False and la.carts and la.look() == "content"))
+        self.assertEqual([k for k, _ in la.lib_items()],
+                         [("cart", "hang.wasc"), ("cart", "probe.wasc"), ("controllers",)])
+        self.tap("right")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: self.logged("launch_sent")))
+        self.assertEqual(self.logged("launch_press")[-1]["cart"], "probe.wasc")
+        self.assertEqual(len(self.logged("library_unsupported")), 1)
+        self.shot("legacy")
+
+    def test_a_name_that_cant_be_drawn(self):
+        la = self.ready()
+        bad = {"id": "badbadbadbadbad0", "name": "Evil\x00Game\ud800\x1b[2J", "state": "installed",
+               "url": "http://[::1/evil.wasc", "notes": ["a note with a \x00 in it"], "version": "1\x00"}
+        la.games.insert(0, bad)
+        la.lib_key = ("game", bad["id"])
+        self.draw()
+        la.open_game(bad["id"])
+        la.page_rec = dict(bad, save={"state": "saved", "mtime": time.time()})
+        self.draw()
+        la.say(bad["name"] + " is ready to play.")
+        self.draw()
+
+    def test_starts_clear_under_a_running_game(self):
+        """A launcher restarted while a game is in front draws nothing over
+        it: its first frame is clear, then it freezes."""
+        self.start_fake(play_seconds=30)
+        self.fake_call({"cmd": "launch", "game": next(iter(self.fake.games))})
+        time.sleep(0.8)  # launching, then running after 0.5 s
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.state == "running" and self.backend.frozen_))
+        self.assertEqual(self.logged("first_content"), [])
+        self.assertTrue(self.logged("refocus_game"))
+        self.fake_call({"cmd": "force_quit"})
+
+
+if __name__ == "__main__":
+    unittest.main()
