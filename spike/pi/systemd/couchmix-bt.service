@@ -1,0 +1,18 @@
+[Unit]
+Description=Couchmix Bluetooth manager (spike)
+PartOf=couchmix.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+# Needs python3-dbus-fast. It waits for bluetoothd by itself, so there's no
+# ordering against bluetooth.service (a system unit the user manager can't
+# order against anyway).
+ExecStart=/usr/bin/python3 %h/couchmix-spike/bt/couchmix_bt.py --results %h/couchmix/results
+# It exits 1 if it loses the system bus; a restart reconnects and registers
+# the agent again.
+Restart=on-failure
+RestartSec=1
+
+[Install]
+WantedBy=couchmix.target
