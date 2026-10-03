@@ -45,6 +45,7 @@ ACCENT = (255, 196, 64)
 WARN = (255, 110, 90)
 
 MAX_SLOTS = 4
+LOST_AFTER_S = 0.5  # a pad that streams and goes this quiet has dropped
 HOME_HOLD_S = 2.0  # hold Start this long on a pad with no Home button
 
 
@@ -161,6 +162,94 @@ def set_pad_leds(node, slot):
     return ok
 
 
+class PadWatch:
+    """Notices a pad that stopped talking before the kernel does.
+
+    A Bluetooth pad that goes out of range or loses power stays "connected"
+    until the link supervision timeout, 20 s by the spec, and the game holds
+    its last input all that time. Switch and PlayStation pads send reports
+    continuously even when untouched (through their motion-sensor node), so
+    silence from one of them means it's gone. Pads that only report on
+    change (Xbox, uinput) never stream, and only the kernel can call them.
+    """
+
+    def __init__(self):
+        self.nodes = {}  # key -> [InputDevice]
+        self.last = {}  # key -> monotonic of the last event
+        self.streaming = {}  # key -> recent event times, to tell streamers
+        self.lost = set()
+
+    def watch(self, key, node):
+        try:
+            from evdev import InputDevice, ecodes
+        except ImportError:
+            return
+        if not node or key in self.nodes:
+            return
+        devs = []
+        for n in os.listdir("/sys/class/input"):
+            if not n.startswith("event"):
+                continue
+            # Only the pad's motion-sensor node, which shares its key: that's
+            # the one that streams while nobody touches the pad. A pad that
+            # has none is never judged by silence.
+            k = read_sys(f"/sys/class/input/{n}/device/uniq") or \
+                read_sys(f"/sys/class/input/{n}/device/phys")
+            if k and clean_key(k) == key:
+                try:
+                    d = InputDevice(f"/dev/input/{n}")
+                except OSError:
+                    continue
+                if ecodes.INPUT_PROP_ACCELEROMETER in d.input_props():
+                    devs.append(d)
+                else:
+                    d.close()
+        self.nodes[key] = devs
+        self.last[key] = time.monotonic()
+        self.streaming[key] = []
+
+    def forget(self, key):
+        for d in self.nodes.pop(key, []):
+            try:
+                d.close()
+            except OSError:
+                pass
+        self.last.pop(key, None)
+        self.streaming.pop(key, None)
+        self.lost.discard(key)
+
+    def poll(self):
+        """Read what's waiting. Returns ([newly lost keys], [keys back])."""
+        now = time.monotonic()
+        lost, back = [], []
+        for key, devs in self.nodes.items():
+            got = False
+            for d in devs:
+                try:
+                    while d.read_one() is not None:
+                        got = True
+                except (BlockingIOError, OSError):
+                    pass
+            if got:
+                self.last[key] = now
+                times = self.streaming[key]
+                times.append(now)
+                del times[:-30]
+                if key in self.lost:
+                    self.lost.discard(key)
+                    back.append(key)
+            elif key not in self.lost and self.streams(key) and now - self.last[key] > LOST_AFTER_S:
+                self.lost.add(key)
+                lost.append(key)
+        return lost, back
+
+    def streams(self, key):
+        # Input in 30 polls within a second at the launcher's 60 Hz: the
+        # sensor streams, so silence means something.
+        times = self.streaming.get(key) or []
+        return len(times) >= 30 and times[-1] - times[0] < 1.0
+
+
 REASONS = {
     "hang": "stopped responding",
     "launch_timeout": "took too long to start",
@@ -248,6 +337,7 @@ class Launcher:
         self.slots = {}  # slot -> key; in the library the launcher numbers players
         self.pending_paint = None  # log the first paint after this state change
         self.game_slots = {}  # the runner's slots while a game runs
+        self.watch = PadWatch()
 
     def log(self, kind, **fields):
         self.log_f.write(json.dumps({"t": time.monotonic(), "kind": kind, **fields}) + "\n")
@@ -371,12 +461,16 @@ class Launcher:
                 has_home = True
             self.pads[iid] = {"c": c, "key": key, "node": node, "start": None,
                               "has_home": has_home}
+            self.watch.watch(key, node)
             slot = self.assign_slot(key)
             self.log("pad_added", name=c.name, key=key, node=node, slot=slot)
         elif ev.type == pygame.CONTROLLERDEVICEREMOVED:
             pad = self.pads.pop(ev.instance_id, None)
             if pad:
                 self.release_slot(pad["key"])
+                self.watch.forget(pad["key"])
+                if self.state == "running":
+                    self.client.send(cmd="pad_lost", key=pad["key"], why="removed")
             self.log("pad_removed", name=pad["c"].name if pad else None,
                      key=pad["key"] if pad else None)
         elif ev.type == pygame.CONTROLLERBUTTONDOWN:
@@ -422,6 +516,10 @@ class Launcher:
             self.menu_sel = 0
             self.pending_paint = self.state
             self.log("state", state=self.state)
+        elif ev == "pad_lost":
+            slot = msg.get("slot")
+            who = f"Player {slot + 1}'s controller" if slot is not None else "A controller"
+            self.message = f"{who} disconnected. Reconnect it, then Resume."
         elif ev in ("terminated", "rejected"):
             reason = msg.get("reason")
             if reason not in ("quit", "exited"):
@@ -509,6 +607,13 @@ class Launcher:
                 dirty = True
             if self.check_home_hold():
                 dirty = True
+            lost, back = self.watch.poll()
+            for key in lost:
+                self.log("pad_silent", key=key)
+                if self.state == "running":
+                    self.client.send(cmd="pad_lost", key=key, why="silent")
+            for key in back:
+                self.log("pad_back", key=key)
             while True:
                 try:
                     self.handle_msg(self.inbox.get_nowait())

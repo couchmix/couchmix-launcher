@@ -7,6 +7,9 @@ socket using one JSON object per line.
 Commands (client -> supervisor):
   {"cmd": "list"}                      carts available to launch
   {"cmd": "launch", "cart": "x.wasc"}  start a game
+  {"cmd": "pad_lost", "key": ..., "why": "silent|removed"}
+                                       a pad in a slot dropped mid-game; the
+                                       game is paused
   {"cmd": "set_pads", "pads": {"0": key, ...}}  the launcher's player slots;
                                        handed to the next game, and back to
                                        a restarted launcher in "status"
@@ -23,6 +26,7 @@ Events (supervisor -> every client):
   {"event": "state", "state": "idle|launching|running|paused", "cart": ...}
   {"event": "terminated", "cart": ..., "reason": ..., "detail": ...}
   {"event": "rejected", "cart": ..., "reason": ..., "detail": ...}
+  {"event": "pad_lost", "key": ..., "slot": ..., "why": ...}
   {"event": "slots", "slots": {"0": {"key": ..., "connected": true}, ...}}
       while a game runs, every time the runner reports a slot change
 
@@ -388,6 +392,22 @@ class Supervisor:
                               connected=connected, runner_us=us)
             self.broadcast({"event": "slots", "slots": self.slots})
 
+    def pad_lost(self, key, why, t_seen=None):
+        """A pad playing this game dropped: pause, as a console does.
+
+        Pausing also stops the game acting on the input the pad was holding
+        when it went, which it would otherwise keep until the kernel gave up
+        on the link.
+        """
+        with self.lock:
+            slot = next((int(s) for s, v in self.slots.items() if v["key"] == key), None)
+            self.events.write("pad_lost", key=key, slot=slot, why=why, t_seen=t_seen)
+            if slot is None or self.state != "running":
+                return {"ok": True, "paused": False}
+            r = self.home(t_seen)
+            self.broadcast({"event": "pad_lost", "key": key, "slot": slot, "why": why})
+            return {"ok": True, "paused": r.get("ok", False)}
+
     def mute_rumble(self, mute):
         """Silence every pad's force feedback, or bring it back.
 
@@ -638,6 +658,8 @@ class Supervisor:
             return {"ok": True, "state": self.state, "cart": g.cart if g else None,
                     "pid": g.pid if g else None, "pause_mode": self.args.pause,
                     "slots": self.slots}
+        if cmd == "pad_lost":
+            return self.pad_lost(msg.get("key"), msg.get("why"), msg.get("t"))
         if cmd == "set_pads":
             if self.game:
                 return {"ok": False, "error": "the game owns the slots while it runs"}
