@@ -17,6 +17,7 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 | `systemd/couchmix-system.service` | The user unit, in `couchmix.target`, ordered before the launcher. |
 | `sim/` | Stand-ins for wlr-randr (a recorded TV) and PipeWire (`pw-dump`, `wpctl`) for the Docker sims; `sim/pipewire/`, a check against the real PipeWire; `sim/edid/`, the EDID reading checked against edid-decode over real displays' EDIDs. |
 | `tests/` | Unit tests, and `wlr-randr/`: what wlr-randr prints for four kinds of TV and the sim's headless output. |
+| `pi/` | Checks that need the real Pi: `check_sound.py` (volume and mute against a PipeWire recording of the HDMI sink) and `check_restart.py` (a real Restart over a game with a save, timed). |
 
 ## Defaults
 
@@ -77,6 +78,19 @@ python3 -m couchmix_system --send '{"cmd": "status"}'             # from ~/couch
 python3 -m couchmix_system --send '{"cmd": "set_mode", "mode": "1280x720@60000", "keep": true}'
 python3 -m couchmix_system --send '{"cmd": "power", "action": "reboot"}' --follow 15
 ```
+
+The checks in `pi/`, on the Pi:
+
+```sh
+python3 ~/couchmix-system/pi/check_sound.py           # the probe's tone at 80, 40 and muted
+python3 ~/couchmix-system/pi/check_sound.py --source tone   # the same sine from pw-play
+python3 ~/couchmix-system/pi/check_restart.py press   # with savecart running; it restarts
+python3 ~/couchmix-system/pi/check_restart.py after   # once it's back
+```
+
+A sink's monitor hears what goes into the sink, before its volume and mute,
+unless `monitor.channel-volumes` is on: `check_sound.py` turns it on for the
+recording and off after.
 
 In the Docker sims it runs with `COUCHMIX_SYSTEM` set (see
 `spike/sim/run-checks.sh` and `systemd-run-checks.sh`), and always in
