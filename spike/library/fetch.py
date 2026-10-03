@@ -34,6 +34,7 @@ don't apply. Cancel is SIGTERM; the part is kept for the next try.
 import argparse
 import collections
 import errno
+import fcntl
 import hashlib
 import http.client
 import json
@@ -339,12 +340,22 @@ class Fetch:
 
     def run(self):
         os.makedirs(self.a.downloads, exist_ok=True)
+        if not os.path.isdir(self.dest_dir):
+            raise Fail("interrupted", "the game was removed from the library during the download")
+        # One worker per game, whatever the supervisor thinks: a worker
+        # orphaned by a supervisor crash and not reaped would otherwise write
+        # the same part. The lock is on the game's directory, so there's no
+        # lock file to clean up, and the kernel drops it when we die.
+        self.lock_fd = os.open(self.dest_dir, os.O_RDONLY)
+        try:
+            fcntl.flock(self.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Fail("interrupted", "another download of this game is still running; "
+                                      "try again in a moment") from None
         # A worker killed while writing the sidecar leaves its temp file.
         for f in os.listdir(self.a.downloads):
             if f.startswith(self.a.id + ".json.tmp-"):
                 unlink(os.path.join(self.a.downloads, f))
-        if not os.path.isdir(self.dest_dir):
-            raise Fail("interrupted", "the game was removed from the library during the download")
         emit(state="connecting")
         self.check_space(0)
         self.resolve()

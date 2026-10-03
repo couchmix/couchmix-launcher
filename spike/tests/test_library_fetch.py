@@ -565,6 +565,27 @@ class Interrupted(FetchBase):
         self.assertInstalled(self.run_worker(url), self.small)
         self.assertIsNone(self.srv.requests("/game.wasc")[-1]["range"])
 
+    def test_one_worker_per_game(self):
+        # A second worker for the same game (an orphan the supervisor
+        # didn't reap) is turned away rather than write the same part.
+        self.srv.always("/big.wasc", {"rate": MiB})
+        url, gid = self.game(self.srv.url("/big.wasc"))
+        self.gid = gid
+        cmd = [sys.executable, WORKER, "--url", url, "--id", gid, "--library", self.lib, "--downloads", self.dl,
+               "--reserve", "0"]
+        first = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        try:
+            self.assertEqual(json.loads(first.stdout.readline())["state"], "connecting")
+            r = self.run_worker(self.srv.url("/big.wasc"))
+            self.assertEqual((r.state, r.kind), ("interrupted", "interrupted"), r)
+            self.assertIn("another download", r.error["detail"])
+        finally:
+            first.kill()
+            first.wait()
+            first.stdout.close()
+        self.srv.always("/big.wasc", None)
+        self.retry_ok("/big.wasc", self.big)
+
     def test_game_removed_mid_download(self):
         url, gid = self.game(self.srv.url("/game.wasc"))
         os.rmdir(os.path.join(self.lib, gid))

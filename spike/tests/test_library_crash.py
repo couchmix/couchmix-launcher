@@ -175,6 +175,8 @@ class Crash(unittest.TestCase):
               file=sys.stderr)
         self.assertGreater(len(mid), len(offsets) // 4, "too few kills landed mid-download")
 
+    @unittest.skipUnless(os.path.exists("/proc/self/stat"),
+                         "the supervisor finds an orphaned worker through /proc (Linux only)")
     def test_kill_the_supervisor_mid_install(self):
         n = loops("CRASH_SUPERVISOR_LOOPS", 15)
         rng = random.Random(os.environ.get("CRASH_SEED", "supervisor"))

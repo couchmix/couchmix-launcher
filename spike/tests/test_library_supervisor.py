@@ -488,6 +488,8 @@ class Restart(Base):
         self.sup.kill()
         self.c = self.sup.start()
 
+    @unittest.skipUnless(os.path.exists("/proc/self/stat"),
+                         "the supervisor finds an orphaned worker through /proc (Linux only)")
     def test_killed_mid_download_becomes_interrupted(self):
         self.srv.always("/big.wasc", {"rate": MiB})
         m = self.c.mark()
@@ -495,11 +497,9 @@ class Restart(Base):
         self.c.wait(lambda e: e.get("event") == "download" and e.get("got", 0) > 300_000, m, 15)
         worker = self.sup.children()
         self.restart()
-        # The old worker is gone, not racing the new supervisor. (The reap
-        # checks /proc/<pid>/cmdline, so only on Linux.)
-        if os.path.exists("/proc/self/cmdline"):
-            for pid in worker:
-                self.assertFalse(store.pid_alive(pid))
+        # The old worker is gone, not racing the new supervisor.
+        for pid in worker:
+            self.assertFalse(store.pid_alive(pid))
         g = self.game(gid)
         self.assertEqual((g["state"], g["error"]["kind"], g["error"]["retryable"]), ("failed", "interrupted", True))
         self.assertGreater(g["partial"]["got"], 300_000)
