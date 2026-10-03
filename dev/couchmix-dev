@@ -813,10 +813,19 @@ def build_images(sim):
                                 os.path.join(REPO, context)])
             if r.returncode != 0:
                 raise Fail(f"building {name} failed")
-    rev = subprocess.run(["git", "-C", REPO, "describe", "--always", "--dirty", "--abbrev=12"],
-                         capture_output=True, text=True).stdout.strip() or "unknown"
-    r = subprocess.run(["docker", "build", "-q", "-t", sim.image, "-f", os.path.join(REPO, "dev", "Dockerfile"),
-                        "--build-arg", f"COUCHMIX_REVISION={rev}", REPO], capture_output=True, text=True)
+    try:
+        rev = subprocess.run(["git", "-C", REPO, "describe", "--always", "--dirty", "--abbrev=12"],
+                             capture_output=True, text=True).stdout.strip()
+    except OSError:
+        rev = ""
+    cmd = ["docker", "build", "-t", sim.image, "-f", os.path.join(REPO, "dev", "Dockerfile"),
+           "--build-arg", f"COUCHMIX_REVISION={rev or 'unknown'}", REPO]
+    if not have_image(sim.image):
+        say(f"building {sim.image} (once; later ups rebuild only what changed)")
+        if subprocess.run(cmd).returncode != 0:
+            raise Fail(f"building {sim.image} failed")
+        return
+    r = subprocess.run(cmd[:2] + ["-q"] + cmd[2:], capture_output=True, text=True)
     if r.returncode != 0:
         raise Fail(f"building {sim.image} failed:\n{r.stderr.strip()}")
 
@@ -832,7 +841,10 @@ def vnc_answers(port):
 def cmd_up(args, target, project):
     if isinstance(target, Pi):
         agent = Agent(target)
-        st = agent.sup("status")
+        try:
+            st = agent.sup("status")
+        finally:
+            agent.close()
         say(f"{target} is up: {st.get('state')}{' ' + st['cart'] if st.get('cart') else ''}"
             " (the Pi's console starts at boot; spike/pi/deploy.sh updates it)")
         return
@@ -882,8 +894,7 @@ def cmd_down(args, target, project):
         return
     # The entrypoint quits the game first, so it saves.
     subprocess.run(["docker", "stop", "-t", "15", target.container], capture_output=True)
-    say("down (the game saved; carts, saves and logs are kept in the "
-        f"{target.volume} volume)")
+    say(f"down (a game that was running saved first; carts, saves and logs stay in the {target.volume} volume)")
 
 
 def cmd_run(args, target, project):

@@ -511,7 +511,7 @@ class Sim(ToolCase):
         time.sleep(1.0)
         before = self.counter_now()
         self.vnc.close()
-        self.assertIn("down (the game saved", self.tool("down"))
+        self.assertIn("down (a game that was running saved first", self.tool("down"))
         w.wait_for(r"lost (touch with the sim|the supervisor).*; still watching")
         self.tool("up", "--no-open")
         type(self).vnc = rfb.RFB(port=self.port)

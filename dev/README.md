@@ -1,0 +1,96 @@
+# Making a game on the Mac
+
+`couchmix-dev` runs your game on a Couchmix console while you work on it:
+the dev console in Docker, which you see and play in Screen Sharing, or a
+Pi on your network. You need Docker Desktop and macOS's own `python3`;
+nothing else gets installed.
+
+```
+alias couchmix-dev="python3 ~/couchmix/dev/couchmix-dev"    # wherever your checkout is
+couchmix-dev up
+```
+
+`up` starts the console and opens it in Screen Sharing. The first time it
+builds the images, which takes a while: the runner is compiled from
+source. After that, `up` takes a couple of seconds, and it rebuilds the
+console from your checkout each time, so it never runs older code. Click
+into the Screen Sharing window to type:
+
+| Key | Launcher | Game |
+|---|---|---|
+| Arrows | move | d-pad (WASD too) |
+| Enter | choose | Start |
+| Escape | back | Home |
+| F1 | Home | Home |
+| Z / Space, X / Shift, C, V | | A, B, X, Y |
+| Q, E | | L, R |
+| Backspace | X | Select |
+| Ctrl+V | paste into Add a game | |
+
+`couchmix-dev down` stops it. Your carts, saves and logs are kept for the
+next `up`. There's no sound, and pads on the Mac don't reach it: the
+keyboard is player 1.
+
+## Your game
+
+In your game's directory, say how it builds and what it makes:
+
+```
+couchmix-dev init --build "zig build -Doptimize=ReleaseSmall" \
+  --cart zig-out/bin/mygame.wasc --watch "src/**/*.zig" --watch build.zig
+```
+
+That writes `couchmix-dev.json`. The build runs on your Mac, with your
+toolchain; leave `--build` out if something else builds the cart, and
+the cart itself is watched. Then:
+
+```
+couchmix-dev run --watch
+```
+
+It builds, copies the cart to the console and starts it, without the
+launcher in between. On every save of a watched file it builds again and
+restarts the game, which writes its save first, so you carry on where you
+were. In the dev console the new build is on screen within about a second
+of the build finishing. A failed build prints its errors and leaves the
+game running; so does a game that crashes, which also says why.
+`--reset-save` starts from no save (the old one is kept as
+`dev-<name>.sav.reset` on the console).
+
+The cart is `<name>.wasc` on the console and has a tile in the library,
+so you can also start it from there.
+
+## While it runs
+
+- `couchmix-dev logs` follows your game's log: what it prints with
+  `wc_log`, and the runner's own lines. It moves on to each new run.
+- `couchmix-dev stats` shows frames per second, frame time (p50 and p99)
+  and memory every second. In the dev console expect 52-57 fps where the
+  Pi gives 60: Docker Desktop's timers oversleep. Memory there is the
+  runner's resident set; on the Pi it's the game's scope, which is what
+  its 1 GB limit applies to.
+- `couchmix-dev check` runs the console's own checks: a malformed cart is
+  refused, a hung game is killed and the library comes back, and Home
+  pauses and resumes a game. It quits your game first.
+- `couchmix-dev push some.wasc [--launch]` copies any cart over, and
+  plays it.
+
+## On the Pi
+
+Every command takes `--target pi` (or put `"target": "pi"` in
+`couchmix-dev.json`), and `--pi user@host` if it isn't
+`couchmix@couchmix.local`. It uses ssh, so set up a key first; the
+console must be deployed (`spike/pi/deploy.sh`). `COUCHMIX_DEV_SSH`
+passes ssh options, such as `-F` and a config file. `up` and `down` don't
+apply: the Pi's console starts at boot.
+
+## Tests
+
+```
+python3 -m unittest discover -s dev/tests -v
+```
+
+The ones that need Docker skip without it. `test_tool.py` drives
+`couchmix-dev` with a scratch project whose build runs in Docker, and
+checks the screen over VNC; `COUCHMIX_DEV_PI=user@host` adds its checks
+against a real Pi.

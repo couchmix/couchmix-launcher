@@ -3,8 +3,9 @@
 # and the runner) in one container, headless, with wayvnc so macOS Screen
 # Sharing shows it and the keyboard plays it. See console/start.
 #
-# Built on the launcher's sim image, which is built on the spike's. From
-# the repo root:
+# couchmix-dev up builds and runs it (README.md); by hand, it's built on
+# the launcher's sim image, which is built on the spike's. From the repo
+# root:
 #
 #   docker build -t couchmix-sim -f spike/sim/Dockerfile spike/sim
 #   docker build -t couchmix-dev-base -f launcher/sim/Dockerfile launcher
@@ -28,9 +29,10 @@
 # V Y, Q/E shoulders, Enter Start, Backspace Select), and F1 or Escape is
 # Home (console/rc.xml).
 #
-# A cart into the console: docker cp x.wasc couchmix-dev:/home/couch/couchmix/carts/
-# (the launcher lists carts when it connects and after each game). Other
-# output sizes: -e COUCHMIX_DEV_MODE=1280x720.
+# A cart into the console: couchmix-dev push x.wasc, which also tells the
+# launcher to list it (a docker cp shows when the launcher next lists the
+# carts: when it connects and after each game). Other output sizes:
+# -e COUCHMIX_DEV_MODE=1280x720.
 
 ARG BASE=couchmix-dev-base
 FROM ${BASE}
