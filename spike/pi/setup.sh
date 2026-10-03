@@ -41,8 +41,8 @@ else
 fi
 
 say "console mode"
-# The same mode labwc sets (pi/labwc/environment), for the bare-KMS baseline
-# and the boot console.
+# 1080p60 for the boot console and the bare-KMS baseline. Under labwc,
+# couchmix-system picks the mode for whatever TV is connected.
 CMDLINE=/boot/firmware/cmdline.txt
 if ! grep -q 'video=HDMI-A-1:' "$CMDLINE"; then
   sudo sed -i '1 s/$/ video=HDMI-A-1:1920x1080@60/' "$CMDLINE"
@@ -108,6 +108,14 @@ fi
 say "systemd user units"
 mkdir -p "$HOME/.config/systemd/user" "$HOME/.config/couchmix"
 cp "$SPIKE"/pi/systemd/* "$HOME/.config/systemd/user/"
+# couchmix-system (the repo's system/, which pi/deploy.sh copies to
+# ~/couchmix-system): the display mode, HDMI sound, restart and shutdown.
+SYSTEM="$HOME/couchmix-system"
+if [ -f "$SYSTEM/systemd/couchmix-system.service" ]; then
+  cp "$SYSTEM/systemd/couchmix-system.service" "$HOME/.config/systemd/user/"
+else
+  echo "WARNING: no $SYSTEM: nothing will set the display mode or the volume"
+fi
 # The reboot fallback only logs until this file is removed.
 touch "$HOME/.config/couchmix/reboot-dry-run"
 # Keep the user manager up when the console session stops (the KMS baseline

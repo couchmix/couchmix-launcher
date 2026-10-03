@@ -319,9 +319,9 @@ class Restarting(SystemBase):
     def test_dry_run(self):
         c = self.restart()
         c.on_system(system_state(power={"action": "reboot", "state": "dry_run",
-                                        "detail": "dry run: logind answers yes to CanReboot"}))
+                                        "detail": "logind answers yes to CanReboot"}))
         self.assertEqual((c.powering, c.power_view()), (None, {}))
-        self.assertEqual(c.toasts_said[-1], "Dry run, so no restart: dry run: logind answers yes to CanReboot")
+        self.assertEqual(c.toasts_said[-1], "Dry run, so no restart: logind answers yes to CanReboot.")
 
     def test_logind_says_no(self):
         c = self.restart()

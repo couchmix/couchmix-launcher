@@ -3,6 +3,3 @@ XDG_CURRENT_DESKTOP=labwc:wlroots
 XDG_SESSION_TYPE=wayland
 # No pointer on the couch.
 XCURSOR_SIZE=1
-# Output mode set at startup (see autostart). 1080p60 is the milestone's
-# target; leave empty for the TV's preferred mode.
-COUCHMIX_OUTPUT_MODE=1920x1080@60Hz

@@ -20,6 +20,22 @@ if [ -n "${COUCHMIX_LAUNCHER:-}" ]; then
   ln -sfn "$COUCHMIX_LAUNCHER" $H/couchmix-launcher
   cp "$COUCHMIX_LAUNCHER/systemd/couchmix-launcher.service" $H/.config/systemd/user/
 fi
+# With COUCHMIX_SYSTEM=<dir> (the repo's system/, mounted there),
+# couchmix-system runs from its own unit, with power as a dry run, and the
+# stand-ins in <dir>/sim/bin for a wlr-randr or PipeWire the image lacks.
+if [ -n "${COUCHMIX_SYSTEM:-}" ]; then
+  ln -sfn "$COUCHMIX_SYSTEM" $H/couchmix-system
+  cp "$COUCHMIX_SYSTEM/systemd/couchmix-system.service" $H/.config/systemd/user/
+  FAKES=$H/.local/couchmix-fakes
+  mkdir -p $FAKES $H/.config/systemd/user/couchmix-system.service.d
+  command -v wlr-randr > /dev/null || ln -sfn "$COUCHMIX_SYSTEM/sim/bin/wlr-randr" $FAKES/
+  if ! command -v wpctl > /dev/null || ! command -v pw-dump > /dev/null; then
+    ln -sfn "$COUCHMIX_SYSTEM/sim/bin/wpctl" "$COUCHMIX_SYSTEM/sim/bin/pw-dump" $FAKES/
+  fi
+  printf '[Service]\nEnvironment=PATH=%s:/usr/local/bin:/usr/bin:/bin\nExecStart=\nExecStart=/usr/bin/python3 -m couchmix_system --results %%h/couchmix/results --power-dry-run\n' \
+    "$FAKES" > $H/.config/systemd/user/couchmix-system.service.d/sim.conf
+  chown -R $U:$U $H/.local
+fi
 cp /spike/pi/labwc/rc.xml $H/.config/labwc/
 touch $H/.config/couchmix/reboot-dry-run
 rm -rf $H/couchmix/results/*

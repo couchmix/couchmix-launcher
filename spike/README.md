@@ -47,8 +47,9 @@ What survives is the measurements, the decisions, the carts, and the Pi config.
    pi/collect.sh pi@couchmix.local    # once milestone.log ends with "done"
    ```
 
-   The labwc session sets 1080p60 (`COUCHMIX_OUTPUT_MODE` in
-   `pi/labwc/environment`); TVs often prefer 4K at 30 Hz.
+   couchmix-system (`system/` at the repo root, which `pi/deploy.sh`
+   copies too) picks the output mode: 1080p60 when the TV offers it. TVs
+   often prefer 4K at 30 Hz.
 
 The reboot fallback only logs while `~/.config/couchmix/reboot-dry-run` exists.
 

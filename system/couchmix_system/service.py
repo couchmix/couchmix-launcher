@@ -314,7 +314,7 @@ class Service:
             out = info.run_text(self.run, ["busctl", "call", "org.freedesktop.login1", "/org/freedesktop/login1",
                                            "org.freedesktop.login1.Manager", method])
             m = re.search(r'"([\w-]+)"', out or "")
-            return True, f"dry run: logind answers {m[1] if m else 'nothing'} to {method}"
+            return True, f"logind answers {m[1] if m else 'nothing'} to {method}"
         try:
             r = self.run(["systemctl", "--no-ask-password", action], capture_output=True, text=True,
                          timeout=30)

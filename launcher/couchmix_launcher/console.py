@@ -1583,7 +1583,7 @@ class Console:
             self.powering = None
             self.log("power_" + state, detail=detail)
             if state == "dry_run":
-                self.say(f"Dry run, so no {verb}: {detail}", quiet=True)
+                self.say(f"Dry run, so no {verb}: {detail}.", quiet=True)
             else:
                 self.say(f"The console couldn't {verb}." + (f" ({detail})" if detail else ""))
 

@@ -335,7 +335,7 @@ class Power(Base):
         self.assertTrue(c.call("power", action="reboot")["ok"])
         done = c.state(lambda m: (m["power"] or {}).get("state") == "dry_run")
         self.assertEqual(done["power"], {"action": "reboot", "state": "dry_run",
-                                         "detail": "dry run: logind answers yes to CanReboot"})
+                                         "detail": "logind answers yes to CanReboot"})
         self.assertEqual(self.systemctl(), [])
         busctl = [a for _, a in self.ran if a[0] == "busctl"]
         self.assertEqual(busctl[0][-1], "CanReboot")
