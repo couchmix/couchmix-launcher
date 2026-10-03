@@ -487,6 +487,23 @@ class Place(Base):
         self.advance(PLACE_SAVE_S)
         self.assertEqual(read_place(self.path)["index"], 4)
 
+    def test_with_the_supervisor_away_what_there_is_stays_in_view(self):
+        """The restored row is two rows down, but with no supervisor there's
+        no library: only Controllers and Settings, in the first row. The
+        grid shows them, and the place comes back once the library is in."""
+        c = self.connect(games=self.many())
+        self.press("down", "down", "down", "right")
+        c.lib_first_row()
+        self.advance(PLACE_SAVE_S)
+        self.sup.up = False
+        self.c = c = self.console()
+        c.state_timeout()
+        self.assertEqual(c.look(), "content")
+        self.assertEqual((c.lib_index(), c.lib_first_row()), (1, 0))
+        self.sup.up = True
+        self.connect(games=self.many())
+        self.assertEqual((c.lib_index(), c.lib_first_row()), (16, 2))
+
     def test_a_broken_file_is_ignored(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         for text in ("", "{", "[1]", '{"focus": ["nope"], "index": -3}', '{"focus": [1, 2], "first_row": "x"}'):

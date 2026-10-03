@@ -1890,6 +1890,10 @@ class Console:
         moves only to keep the focused tile in view, and comes back where
         it was after a restart. Worked out on every refresh, which is also
         when a moved place is booked to be saved."""
+        if self.place_pending is not None and not self.sup.up:
+            # The restored row waits for the library, which can't come while
+            # the supervisor is away: meanwhile, what there is stays in view.
+            return max(0, self.lib_index() // COLS - 1)
         if self.place_pending is None:
             r = self.lib_index() // COLS
             if r < self.first_row:
