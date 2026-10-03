@@ -13,6 +13,7 @@ Last-Modified, Range and If-Range, and applies faults:
   redirect_chain   `hops` redirects in a row, then the cart
   redirect_loop    a redirect to itself, forever
   redirect_ftp     a redirect to ftp://
+  redirect_body    a redirect to `to` whose own body never ends
   stall        send `after` bytes of the body, then nothing for `seconds`
   short        send `after` bytes of a body that's longer, then close
   wrong_length Content-Length off by `delta`; the real body follows
@@ -21,7 +22,8 @@ Last-Modified, Range and If-Range, and applies faults:
 and modifiers that combine with any of them: `rate` (bytes/s), `no_range`
 (ignore Range), `ignore_if_range` (honor Range even when the validator
 changed, as a broken server would), `etag` (override; null for none),
-`no_last_modified`, `content_type`.
+`no_last_modified`, `content_type`, `extra` (that many junk bytes after
+the body, which only a chunked answer can carry).
 
 Faults come from a script, one per request, per path:
 
@@ -251,6 +253,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self.redirect(path)
         if kind == "redirect_ftp":
             return self.redirect(f"ftp://{self.fs.host}{path}")
+        if kind == "redirect_body":
+            # urllib's redirect handler reads a redirect's body to the end
+            # before following it: this one has no end.
+            self.send_response(302)
+            self.send_header("Location", fault["to"])
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            chunk = b"%x\r\n" % (64 * 1024) + b"z" * (64 * 1024) + b"\r\n"
+            sent = 0
+            while not self.fs.stopping.is_set() and sent < (4 << 30):
+                self.wfile.write(chunk)
+                sent += len(chunk)
+            self.close_connection = True
+            return
 
         with self.fs.lock:
             content = self.fs.files.get(path)
@@ -278,7 +294,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     end = min(int(b), size - 1) if b.isdigit() else size - 1
                     status = 206
 
-        body = data[start:end + 1]
+        body = data[start:end + 1] + b"\0" * int(fault.get("extra", 0))
         kind = fault.get("kind", "ok")
         self.send_response(status)
         self.send_header("Content-Type", fault.get("content_type", "application/octet-stream"))

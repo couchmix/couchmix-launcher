@@ -57,7 +57,13 @@ MiB = 1 << 20
 USER_AGENT = "Couchmix-spike/0.3 (+couchmix_fetch)"
 MAX_REDIRECTS = 5
 CHUNK = 64 * 1024
+# Every 4 MiB: check free space, and push what's written to the disk. On
+# the Pi's SD card (ext4, data=ordered), a save's fsync waits for every
+# dirty page of the download; unsynced, saves took up to 25 s while a
+# download wrote, and at most 0.4 s with a sync every 4 MiB.
 SPACE_CHECK_EVERY = 4 * MiB
+SYNC_EVERY = 4 * MiB
+fdatasync = getattr(os, "fdatasync", os.fsync)  # macOS has no fdatasync
 
 EXIT = {"installed": 0, "failed": 1, "interrupted": 2, "cancelled": 3}
 
@@ -82,8 +88,10 @@ class Fail(Exception):
         self.extra = extra
 
 
-class Cancelled(Exception):
-    pass
+class Cancelled(BaseException):
+    """Raised by the SIGTERM handler, wherever the main thread is. Not an
+    Exception, so no "except Exception" on the way out swallows it: the
+    validator's would turn a cancel during verifying into a damaged cart."""
 
 
 class Restart(Exception):
@@ -106,7 +114,13 @@ class Redirects(urllib.request.HTTPRedirectHandler):
         if scheme not in ("http", "https"):
             raise RedirectRefused(f"redirected to a {scheme}: address ({newurl}); only http and https are followed")
         self.log.append(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None:
+            # urllib reads the whole redirect body (fp.read()) before it
+            # follows the redirect: a 302 with an endless body would be read
+            # into memory until the cap killed us. Closed, it reads as empty.
+            fp.close()
+        return new
 
 
 def build_opener(hops):
@@ -261,6 +275,7 @@ class Fetch:
         # watchdog blames a stall on, and whether it should watch at all.
         self.phase = "resolving"
         self.committing = False
+        self.reporting = False
         self.cancel_requested = False
         self.last_progress = time.monotonic()
         self.samples = collections.deque()
@@ -453,7 +468,7 @@ class Fetch:
         self.phase = "body"
         self.progress(force=True)
         sniff = b"" if not have else None
-        since_space = 0
+        since_space = since_sync = 0
         # Unbuffered: if the watchdog has to exit the process, what's on
         # disk is exactly what was written, a clean prefix to resume from.
         with open(self.part, "ab" if have else "wb", buffering=0) as f:
@@ -469,10 +484,18 @@ class Fetch:
                             sniff = None
                     if self.got + len(chunk) > self.a.max_bytes:
                         raise Fail("too_large", f"the cartridge is over the {self.a.max_bytes / MiB:.0f} MiB limit")
+                    if self.total is not None and self.got + len(chunk) > self.total:
+                        # More than the Content-Range total said (a chunked
+                        # 206): whatever this is, it isn't that file.
+                        raise Restart()
                     f.write(chunk)
                     hasher.update(chunk)
                     self.got += len(chunk)
                     since_space += len(chunk)
+                    since_sync += len(chunk)
+                    if since_sync >= SYNC_EVERY:
+                        since_sync = 0
+                        fdatasync(f.fileno())
                     if since_space >= SPACE_CHECK_EVERY:
                         since_space = 0
                         if free_bytes(self.a.downloads) < self.a.reserve:
@@ -516,6 +539,10 @@ class Fetch:
         self.committing = True
         self.phase = "committing"
         try:
+            # The body loop synced what it wrote, but a part finished by an
+            # earlier worker (the 416 path) may not have been.
+            with open(self.part, "rb") as f:
+                os.fsync(f.fileno())
             os.chmod(self.part, 0o444)
             os.rename(self.part, self.dest)
             fsync_dir(self.dest_dir)
@@ -528,8 +555,14 @@ class Fetch:
             raise
         unlink(self.side)
         finish("installed", size=self.got, sha256=sha, etag=self.etag, last_modified=self.last_modified,
-               final_url=self.final_url, redirects=list(self.hops), validation=res)
+               final_url=self.final_url, redirects=list(self.hops), insecure=self.insecure(),
+               validation=res)
         return 0
+
+    def insecure(self):
+        """Whether any hop was plain http. urllib follows https -> http
+        without a word, so a game added as https can arrive over http."""
+        return any(urllib.parse.urlsplit(u).scheme.lower() == "http" for u in [self.url, *self.hops])
 
 
 def main():
@@ -552,7 +585,9 @@ def main():
     fx = Fetch(a)
 
     def on_term(*_):
-        if fx.committing:
+        # Not while installing (so "cancelled" never describes an installed
+        # cart), and not once the outcome is being reported.
+        if fx.committing or fx.reporting:
             fx.cancel_requested = True
             return
         raise Cancelled()
@@ -593,9 +628,11 @@ def main():
                 raise Fail("no_space", "the disk is full") from None
             raise
     except Cancelled:
+        fx.reporting = True
         finish("cancelled", got=fx.got, total=fx.total)
         sys.exit(EXIT["cancelled"])
     except Fail as f:
+        fx.reporting = True
         if f.kind in DISCARD_PART:
             fx.discard()
         state = "interrupted" if f.kind == "interrupted" else "failed"
@@ -607,6 +644,7 @@ def main():
         finish(state, **msg)
         sys.exit(EXIT[state])
     except Exception as e:  # noqa: BLE001 -- a bug here still ends in a kind
+        fx.reporting = True
         traceback.print_exc()
         finish("interrupted", error=error_dict("interrupted", f"internal error: {describe(e)}"),
                got=fx.got, total=fx.total)

@@ -12,10 +12,12 @@ are skipped without it:
   COUCHMIX_TEST_SMALLFS=DIR a small tmpfs, for a disk that really fills up
 """
 
+import argparse
 import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -37,6 +39,35 @@ DNS = os.environ.get("COUCHMIX_TEST_DNS") == "1"
 NONET = os.environ.get("COUCHMIX_TEST_NONET") == "1"
 SMALLFS = os.environ.get("COUCHMIX_TEST_SMALLFS")
 FULL = DNS and NONET and bool(SMALLFS)
+
+# The worker run with something swapped out first: python3 -c WRAPPER ARGS.
+_RUN_WORKER = f"""
+import sys, runpy
+sys.argv = [{WORKER!r}] + sys.argv[1:]
+runpy.run_path({WORKER!r}, run_name="__main__")
+"""
+# Validation that takes 5 s, so a SIGTERM lands in the middle of it.
+SLOW_VALIDATE = f"""
+import sys, time
+sys.path.insert(0, {SPIKE!r})
+from library import validate
+real = validate._inflate_all
+def slow(z):
+    time.sleep(5)
+    return real(z)
+validate._inflate_all = slow
+""" + _RUN_WORKER
+# Counts fdatasync calls and says how many on stderr at exit.
+COUNT_SYNCS = """
+import atexit, os, sys
+calls = []
+real = getattr(os, "fdatasync", os.fsync)
+def counted(fd):
+    calls.append(fd)
+    return real(fd)
+os.fdatasync = counted
+atexit.register(lambda: sys.stderr.write(f"syncs {len(calls)}\\n"))
+""" + _RUN_WORKER
 
 
 def big_cart(size, seed=b"a"):
@@ -107,10 +138,12 @@ class FetchBase(unittest.TestCase):
         os.makedirs(os.path.join(self.lib, gid), exist_ok=True)
         return url, gid
 
-    def run_worker(self, url, stall=2.0, reserve=0, extra=(), on_line=None, timeout=60, downloads=None):
+    def run_worker(self, url, stall=2.0, reserve=0, extra=(), on_line=None, timeout=60, downloads=None,
+                   wrapper=None):
         url, gid = self.game(url)
         self.gid = gid
-        cmd = [sys.executable, WORKER, "--url", url, "--id", gid, "--library", self.lib,
+        start = [sys.executable, "-c", wrapper] if wrapper else [sys.executable, WORKER]
+        cmd = [*start, "--url", url, "--id", gid, "--library", self.lib,
                "--downloads", downloads or self.dl, "--stall", str(stall), "--reserve", str(reserve), *extra]
         t0 = time.monotonic()
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -212,6 +245,34 @@ class Success(FetchBase):
         r = self.run_worker(self.srv.url("/game.wasc"))
         self.assertInstalled(r, spike_cart("probe.wasc"))
         self.assertIn("localhost", r.last["final_url"])
+
+    def test_redirect_with_an_endless_body(self):
+        # urllib reads a redirect's body to its end before following it;
+        # this one has none, so that would never finish (or fill memory).
+        self.srv.script("/game.wasc", {"kind": "redirect_body", "to": "/probe.wasc"})
+        r = self.run_worker(self.srv.url("/game.wasc"), stall=3)
+        self.assertInstalled(r, spike_cart("probe.wasc"))
+        self.assertLess(r.took, 3)
+
+    def test_insecure_when_any_hop_is_http(self):
+        self.assertTrue(self.run_worker(self.srv.url("/game.wasc")).last["insecure"])
+        a = argparse.Namespace(url="https://example.com/g.wasc", id="x", library="/l", downloads="/d")
+        fx = fetch.Fetch(a)
+        self.assertFalse(fx.insecure())
+        fx.hops.append("https://cdn.example.com/g.wasc")
+        self.assertFalse(fx.insecure())
+        fx.hops.append("http://mirror.example.com/g.wasc")
+        self.assertTrue(fx.insecure())
+
+    def test_syncs_as_it_writes(self):
+        # On the Pi's SD card, a save's fsync waits for every dirty page of
+        # a download: the worker pushes its writes out every 4 MiB.
+        data = big_cart(9 * MiB, seed=b"sync")
+        self.srv.put("/sync.wasc", data)
+        r = self.run_worker(self.srv.url("/sync.wasc"), wrapper=COUNT_SYNCS)
+        self.assertInstalled(r, data)
+        syncs = int(re.search(r"syncs (\d+)", r.stderr).group(1))
+        self.assertGreaterEqual(syncs, len(data) // fetch.SYNC_EVERY)
 
 
 class HttpErrors(FetchBase):
@@ -515,6 +576,17 @@ class Interrupted(FetchBase):
         reqs = self.srv.requests("/v.wasc")
         self.assertEqual([q["range"] for q in reqs], [None, "bytes=1000000-", None])
 
+    def test_resume_answer_longer_than_its_range(self):
+        # A chunked 206 that runs past the Content-Range total isn't the
+        # file: start over rather than install the tail end of something.
+        self.srv.script("/big.wasc", {"kind": "short", "after": 1_000_000})
+        self.run_worker(self.srv.url("/big.wasc"))
+        self.srv.script("/big.wasc", {"kind": "chunked", "extra": 5000})
+        r = self.run_worker(self.srv.url("/big.wasc"))
+        self.assertInstalled(r, self.big)
+        reqs = self.srv.requests("/big.wasc")
+        self.assertEqual([q["range"] for q in reqs], [None, "bytes=1000000-", None])
+
     def test_no_validator_means_no_resume(self):
         self.srv.put("/nv.wasc", self.big, etag=None, last_modified=None)
         self.srv.script("/nv.wasc", {"kind": "short", "after": 1_000_000})
@@ -615,6 +687,21 @@ class Cancel(FetchBase):
         self.assertFalse(os.path.exists(self.dest()))
         r = self.retry_ok("/big.wasc", self.big)
         self.assertTrue(self.srv.requests("/big.wasc")[-1]["range"])
+
+    def test_cancel_while_verifying(self):
+        # The validator catches Exception for a hostile archive; a cancel
+        # raised in the middle of it used to be caught there and come out
+        # as a damaged cart: the part thrown away, the game unplayable.
+        def on_line(p, msg):
+            if msg["state"] == "verifying":
+                threading.Timer(0.3, p.send_signal, args=(signal.SIGTERM,)).start()
+
+        r = self.run_worker(self.srv.url("/game.wasc"), on_line=on_line, wrapper=SLOW_VALIDATE)
+        self.assertEqual((r.state, r.rc), ("cancelled", 3), r)
+        self.assertLess(r.took, 4)
+        self.assertTrue(os.path.exists(self.part()))
+        self.assertFalse(os.path.exists(self.dest()))
+        self.retry_ok("/game.wasc", self.small)
 
     def test_cancel_while_connecting(self):
         self.srv.script("/game.wasc", {"kind": "delay", "delay": 20})
