@@ -37,7 +37,7 @@ from test_display import FakeRandr  # noqa: E402
 from test_sound import HDMI0, HDMI1, FakeAudio  # noqa: E402
 
 if qt:
-    from couchmix_launcher.console import HOME_HOLD_S, read_place
+    from couchmix_launcher.console import HOME_HOLD_S, KEEP_AFTER_S, read_place
 
 
 class System:
@@ -196,6 +196,7 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: self.backend.views["dialog"].get("kind") == "keep"))
         self.assertEqual(self.sys.randr.outs[0].current.key, "1280x720@60000")
         self.shot("settings-keep-mode")
+        time.sleep(KEEP_AFTER_S)  # an A sooner isn't taken as Keep
         self.tap("a")
         self.assertTrue(self.pump(lambda: (la.output()["override"] or {}).get("id") == "1280x720@60000"))
         self.assertEqual(self.backend.views["dialog"], {})
@@ -265,7 +266,8 @@ class Headless(Driver, unittest.TestCase):
         self.shot("power-menu-over-game")
         self.tap("a")  # Restart
         self.assertEqual(self.backend.views["dialog"]["body"],
-                         "The game is saved and closed first. It comes back on by itself.")
+                         "The game is saved and closed first. starfield-racer stops downloading; "
+                         "Resume picks it up later. It comes back on by itself.")
         self.shot("power-restart-confirm-over-game")
         self.tap("a")
         self.assertTrue(self.pump(lambda: la.state == "idle", timeout=8))

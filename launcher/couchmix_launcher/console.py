@@ -84,6 +84,10 @@ HOME_HOLD_S = 2.0  # Home held this long in the library, or into the Home menu: 
 LOW_STORAGE = 1 << 30  # under this free: a warning in Settings, and a toast once
 PLACE_SAVE_S = 0.3  # the library's place is written this long after it last moved
 POWER_GIVE_UP_S = 60.0  # "Restarting..." and still here: it isn't happening
+# A TV goes dark for a few seconds while it takes a new mode, and a second
+# A pressed into the dark would keep a mode nobody has seen: Keep counts
+# only from this long after the dialog came up (Go back always does).
+KEEP_AFTER_S = 2.0
 NO_SYSTEM = "The console's system service isn't running, so this isn't available right now."
 SETTINGS_ROWS = [("display", "Display"), ("sound", "Sound"), ("storage", "Storage"), ("about", "About"),
                  ("reboot", "Restart"), ("poweroff", "Shut down"), ("back", "Back")]
@@ -319,6 +323,7 @@ class Console:
         self.trial_id = None
         self.trial_answered = None  # answered here: hidden until the service agrees
         self.trial_seq = 0
+        self.trial_since = None  # when this trial's dialog came up
         self.power_menu = False
         self.power_sel = 0
         self.power_ask = None  # "reboot" or "poweroff" while its confirm is up
@@ -1510,6 +1515,7 @@ class Console:
         elif t["mode"]["id"] not in (self.trial_id, self.trial_answered):
             self.trial_id = t["mode"]["id"]
             self.trial_until = self.clock() + t["seconds"]  # its clock may not be ours: count from now
+            self.trial_since = self.clock()
             self.trial_seq += 1
             self.trial_tick(self.trial_seq)
 
@@ -1525,6 +1531,9 @@ class Console:
     def press_trial(self, action):
         if action in ("confirm", "back"):
             keep = action == "confirm"
+            if keep and self.clock() < self.trial_since + KEEP_AFTER_S:
+                self.log("mode_keep_too_soon", mode=self.trial_id)
+                return
             self.log("mode_answer", mode=self.trial_id, keep=keep)
             self.trial_answered, self.trial_id, self.trial_until = self.trial_id, None, None
             self.trial_seq += 1

@@ -21,8 +21,8 @@ sys.path.insert(0, os.path.join(REPO, "system"))
 sys.path.insert(0, os.path.join(REPO, "system", "tests"))
 sys.path.insert(0, HERE)
 
-from couchmix_launcher.console import (HOME_HOLD_S, LOW_STORAGE, NO_SYSTEM, PLACE_SAVE_S, POWER_GIVE_UP_S,  # noqa: E402
-                                       Console, read_place)
+from couchmix_launcher.console import (HOME_HOLD_S, KEEP_AFTER_S, LOW_STORAGE, NO_SYSTEM,  # noqa: E402
+                                       PLACE_SAVE_S, POWER_GIVE_UP_S, Console, read_place)
 from couchmix_system.display import Display  # noqa: E402
 from test_console import GAMES, Base, Clock, Sock, game  # noqa: E402
 from test_display import FakeRandr, FakeSettings  # noqa: E402
@@ -200,6 +200,22 @@ class DisplayModes(SystemBase):
         self.assertEqual(c.dialog_view(), {})
         c.on_system(system_state(trial="1280x720@60000"))  # sent before the keep arrived
         self.assertEqual(c.dialog_view(), {}, "the same trial doesn't come back")
+
+    def test_an_a_into_the_dark_doesnt_keep_it(self):
+        """The A that chose the mode, pressed again while the TV is still
+        dark taking it: not a Keep. B still goes back at once."""
+        c = self.settings()
+        self.press("confirm")
+        c.on_system(system_state(trial="1280x720@60000"))
+        self.press("confirm")
+        self.assertNotIn("keep_mode", self.system.cmds())
+        self.assertEqual(c.dialog_view()["kind"], "keep", "still asking")
+        self.advance(KEEP_AFTER_S)
+        self.press("confirm")
+        self.assertEqual(self.system.cmds()[-1], "keep_mode")
+        c.on_system(system_state(trial="1920x1080@50000"))
+        self.press("back")
+        self.assertEqual(self.system.cmds()[-1], "revert_mode")
 
     def test_b_goes_back(self):
         c = self.settings()
