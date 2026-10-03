@@ -1125,13 +1125,13 @@ class Console:
         self.has_library = True
         if first:
             self.refresh_details()
-        self.place_arrived()
         games = msg.get("games")
         if games is None:
             games = msg.get("library")
         self.games = lib.sort_games([g for g in dicts(games) if string(g.get("id"))])
         for g in self.games:
             self.sync_download(g)
+        self.place_arrived()
 
     def sync_download(self, rec):
         """Square the download events with a record that's just come in.

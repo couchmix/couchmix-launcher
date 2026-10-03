@@ -74,7 +74,7 @@ HOTPLUG_CHECKS_S = (0.5, 2.0, 5.0)  # labwc takes a moment to bring an output up
 DISPLAY_EVERY_S = 30.0
 SOUND_EVERY_S = 60.0
 SOUND_SETTLE_S = 1.0  # PipeWire changes come in bursts
-MONITOR_RETRY_S = 5.0
+MONITOR_RETRY_S = (5.0, 60.0)  # PipeWire away: look again after 5 s, then less often
 CLIENT_BACKLOG = 1 << 20
 
 
@@ -165,6 +165,7 @@ class Service:
         self.power = None  # {"action", "state", "detail", "n"} once asked
         self.power_n = 0
         self.monitor = None
+        self.monitor_retry = MONITOR_RETRY_S[0]
         self.sound_due = False
         self.drm = None
         self.sent = None  # the last state broadcast
@@ -267,14 +268,16 @@ class Service:
             data = b""
         self.sound_soon()
         if data:
+            self.monitor_retry = MONITOR_RETRY_S[0]
             return
         # pw-dump quit: PipeWire stopped or restarted. Look again soon.
         self.sel.unregister(p.stdout)
         p.stdout.close()
         p.wait()
         self.monitor = None
-        self.log("pipewire_monitor_ended", rc=p.returncode)
-        self.after(MONITOR_RETRY_S, self.start_monitor)
+        self.log("pipewire_monitor_ended", rc=p.returncode, retry_s=self.monitor_retry)
+        self.after(self.monitor_retry, self.start_monitor)
+        self.monitor_retry = min(MONITOR_RETRY_S[1], self.monitor_retry * 2)
 
     # ── power ──
     def power_start(self, action):

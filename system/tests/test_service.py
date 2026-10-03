@@ -160,7 +160,7 @@ class Base(unittest.TestCase):
         self.patch(service, "DRM_EVERY_S", 0.05)
         self.patch(service, "HOTPLUG_CHECKS_S", (0.05, 0.3))
         self.patch(service, "SOUND_SETTLE_S", 0.05)
-        self.patch(service, "MONITOR_RETRY_S", 0.1)
+        self.patch(service, "MONITOR_RETRY_S", (0.1, 0.2))
 
     def patch(self, mod, name, value):
         old = getattr(mod, name)

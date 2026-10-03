@@ -18,6 +18,7 @@ it, and a volume something else set is put back too.
 
 import json
 import re
+import shutil
 import subprocess
 from dataclasses import dataclass
 
@@ -129,10 +130,16 @@ class Wpctl:
 
     def monitor(self):
         """A process that prints whenever PipeWire's objects change (and
-        exits when PipeWire goes), or None."""
+        exits when PipeWire goes), or None. Its stdout is a pipe, so it's
+        line-buffered with stdbuf, in case pw-dump leaves flushing to stdio."""
+        if not shutil.which("pw-dump"):
+            return None
+        cmd = ["pw-dump", "--monitor"]
+        if shutil.which("stdbuf"):
+            cmd = ["stdbuf", "-oL", *cmd]
         try:
-            return subprocess.Popen(["pw-dump", "--monitor"], stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+            return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    stdin=subprocess.DEVNULL)
         except OSError:
             return None
 

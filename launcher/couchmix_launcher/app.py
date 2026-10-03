@@ -5,11 +5,12 @@ the Home menu, in Qt Quick (QML) with Python for the sockets.
 
 Inputs: couchmix-input for every pad action, Home and player slots (its
 socket, couchmix-input.sock); the supervisor for games and the library
-(couchmix.sock); couchmix-bt for pairing (couchmix-bt.sock); couchmix-system for Settings
-and the power menu (couchmix-system.sock); the Pi's power button; a real
-keyboard for development. Every socket reconnects on its own, so the
-services can start and restart in any order. The library's place is kept in
---state (~/couchmix/launcher-state.json).
+(couchmix.sock); couchmix-bt for pairing (couchmix-bt.sock);
+couchmix-system for Settings and the power menu (couchmix-system.sock);
+the Pi's power button; a real keyboard for development. Every socket
+reconnects on its own, so the services can start and restart in any
+order. The library's place is kept in --state
+(~/couchmix/launcher-state.json).
 
 The window is native Wayland with app_id couchmix-launcher, which the labwc
 rules and the supervisor's focus switching (wlrctl) match. It starts

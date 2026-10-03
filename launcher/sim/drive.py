@@ -556,6 +556,18 @@ def systemd(ctx):
     ctx.summary["kill_restart"] = kills
     ctx.check("restart_under_2s", all(k["first_content_s"] and k["first_content_s"] < 2 for k in kills),
               [k["first_content_s"] for k in kills])
+    # The library's place comes back after a kill (milestone 006): two
+    # tiles right, then killed once launcher-state.json has it.
+    time.sleep(0.5)
+    m = time.monotonic()
+    wtype("Right", "Right")
+    moved = [e["to"] for e in ctx.events(m) if e["kind"] == "focus_moved" and e["screen"] == "library"]
+    time.sleep(1.0)
+    t = time.monotonic()
+    restart(ctx)
+    back = ctx.wait_log("place_restored", t, timeout=5)
+    ctx.check("place_kept_across_a_kill", moved and back and back["index"] == moved[-1],
+              {"moved_to": moved[-1] if moved else None, "restored": back and back["index"]})
     sup = Client(a.socket)
     m = time.monotonic()
     sup.call("launch", cart="probe.wasc")
