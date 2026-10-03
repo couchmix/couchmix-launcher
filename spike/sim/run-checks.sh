@@ -25,6 +25,8 @@ cp "$SPIKE"/carts/thirdparty/*.wasc "$CARTS"/ 2>/dev/null || true
 python3 "$SPIKE/supervisor/couchmix_supervisor.py" --no-scope \
   --carts "$CARTS" --results "$RESULTS" --runner-arg=--fullscreen \
   > "$RESULTS/supervisor.out" 2>&1 &
+python3 "$SPIKE/bt/couchmix_bt.py" --backend fake --results "$RESULTS" \
+  > "$RESULTS/bt.out" 2>&1 &
 python3 "$SPIKE/launcher/couchmix_launcher.py" --results "$RESULTS" \
   > "$RESULTS/launcher.out" 2>&1 &
 

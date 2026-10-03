@@ -8,7 +8,9 @@ NotifyAccess=main
 # Needs python3-dbus-fast. It waits for bluetoothd by itself, so there's no
 # ordering against bluetooth.service (a system unit the user manager can't
 # order against anyway).
-ExecStart=/usr/bin/python3 %h/couchmix-spike/bt/couchmix_bt.py --results %h/couchmix/results
+# A prompt that waits holds up every other pad's connection (BlueZ handles
+# one authorization at a time), so keep it short.
+ExecStart=/usr/bin/python3 %h/couchmix-spike/bt/couchmix_bt.py --results %h/couchmix/results --prompt-timeout 15
 # It exits 1 if it loses the system bus; a restart reconnects and registers
 # the agent again.
 Restart=on-failure

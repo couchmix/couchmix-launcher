@@ -417,6 +417,7 @@ class Launcher:
         self.started = time.monotonic()
         self.auto_pair_done = False
         self.power = PowerButton()
+        self.power_scanned = time.monotonic()
 
     def log(self, kind, **fields):
         self.log_f.write(json.dumps({"t": time.monotonic(), "kind": kind, **fields}) + "\n")
@@ -825,6 +826,9 @@ class Launcher:
                     dirty = True
                 except queue.Empty:
                     break
+            if time.monotonic() - self.power_scanned > 3.0:  # one plugged in later
+                self.power_scanned = time.monotonic()
+                self.power.rescan()
             if self.power.pressed():
                 self.log("power_press", state=self.state)
                 if self.state in ("running", "launching", "paused"):

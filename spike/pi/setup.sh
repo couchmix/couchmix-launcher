@@ -23,7 +23,7 @@ sudo apt-get install -y -qq --no-install-recommends \
   libx11-dev libxext-dev libxcursor-dev libxi-dev libxfixes-dev libxrandr-dev libxss-dev \
   libwayland-dev libxkbcommon-dev libdecor-0-dev libdrm-dev libgbm-dev \
   labwc xwayland wlrctl wlr-randr grim wtype wayland-utils \
-  python3 python3-pygame python3-evdev fonts-dejavu-core \
+  python3 python3-pygame python3-evdev python3-dbus-fast fonts-dejavu-core \
   pipewire pipewire-pulse wireplumber pipewire-bin \
   bluez evtest mesa-utils-bin \
   python3-venv iperf3

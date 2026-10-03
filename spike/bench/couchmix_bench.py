@@ -761,6 +761,79 @@ def sc_pad_slots(ctx):
             c.close()
 
 
+def sc_pairing(ctx):
+    """Pairing driven from the launcher with the Bluetooth manager's fake backend.
+
+    A (uinput) power button opens pairing; a fake pad turns up in pairing
+    mode and is paired; a DualShock 4 on a cable asks to pair and the
+    launcher's prompt is answered with A; a pad is forgotten from the
+    Controllers screen.
+    """
+    if not ctx.pad:
+        return {"skipped": "needs --pad uinput"}
+    path = os.path.join(os.path.dirname(ctx.args.socket), "couchmix-bt.sock")
+    if not os.path.exists(path):
+        return {"skipped": "no couchmix-bt"}
+    bt = Sup(path, timeout=5)
+    if bt.call("status").get("backend") != "fake":
+        return {"skipped": "needs couchmix-bt --backend fake"}
+    from evdev import UInput, ecodes as e
+    ctx.ensure_idle()
+    out = {}
+
+    def bt_event(kind, since, timeout=8.0, **match):
+        return bt.wait(lambda m: m.get("event") == kind and
+                       all(m.get(k) == v for k, v in match.items()), since, timeout)
+
+    power = UInput({e.EV_KEY: [e.KEY_POWER]}, name="Couchmix Test Power Button")
+    try:
+        time.sleep(4.0)  # the launcher rescans for power buttons every few seconds
+        m = bt.mark()
+        t0 = time.monotonic()
+        power.write(e.EV_KEY, e.KEY_POWER, 1); power.syn()
+        power.write(e.EV_KEY, e.KEY_POWER, 0); power.syn()
+        opened = ctx.wait_launcher("pair_open", t0, timeout=3.0, why="power_button")
+        discovering = bt_event("discovering", m, on=True)
+        out["power_opens_pairing"] = bool(opened and discovering)
+
+        # The fake backend has a pad of its own in pairing mode too; whichever
+        # it finds first gets paired.
+        bt.call("fake", op="advertise", address="E4:17:D8:00:02:AA", name="Pro Controller", after=0.5)
+        done = bt_event("session_done", m, timeout=15.0)
+        out["paired"] = bool(done and done.get("result") == "paired")
+        listed = [p["address"] for p in bt.call("list").get("pads", [])]
+        out["listed"] = bool(done) and done.get("address") in listed
+
+        m = bt.mark()
+        cable = "1C:A0:B8:00:00:01"
+        bt.call("fake", op="authorize", address=cable)
+        asked = ctx.wait_launcher("prompt", t0, timeout=5.0)
+        time.sleep(0.3)
+        ctx.pad.tap("a")
+        closed = bt_event("prompt_closed", m, timeout=5.0)
+        trusted = [p for p in bt.call("list").get("pads", []) if p["address"] == cable]
+        out["cable_prompt_answered"] = bool(asked and closed and closed.get("result") == "accepted"
+                                            and trusted and trusted[0].get("trusted"))
+
+        # From the pairing screen: B to the Controllers screen, down to the
+        # first pad ("Forget ..."), A.
+        m = bt.mark()
+        first = sorted(bt.call("list").get("pads", []), key=lambda p: (p["name"] or "", p["address"]))[0]
+        ctx.pad.tap("b")
+        time.sleep(0.3)
+        ctx.pad.tap("down")
+        time.sleep(0.3)
+        ctx.pad.tap("a")
+        gone = bt_event("forgotten", m, timeout=5.0, address=first["address"])
+        out["forgot_from_menu"] = bool(gone)
+        ctx.pad.tap("b")  # back to the library
+        time.sleep(0.3)
+    finally:
+        power.close()
+    out["passed"] = all(v for k, v in out.items() if k != "passed")
+    return out
+
+
 CHECKS = [
     ("home_resume_sigstop", lambda c: sc_home_resume(c, "sigstop")),
     ("home_resume_coop", lambda c: sc_home_resume(c, "coop")),
@@ -780,6 +853,7 @@ CHECKS = [
     ("restart_supervisor", sc_restart_supervisor),
     ("reboot_fallback", sc_reboot_fallback),
     ("pad_slots", sc_pad_slots),
+    ("pairing", sc_pairing),
 ]
 
 
