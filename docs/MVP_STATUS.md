@@ -45,8 +45,9 @@ Milestone 006's Pi checks (mode switching, the HDMI recording, Restart
 timing) are in its Results, which landed after this audit; the I and P
 items below cite tests only.
 
-The review afterwards ran the uinput sim bench too: every check passed,
-`home_library_resume` included.
+The review afterwards ran the uinput sim bench too: every check passed but
+`stale_input_sigstop` (known since milestone 005; cooperative pause is the
+default), `home_library_resume` included.
 
 ## Summary
 
