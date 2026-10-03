@@ -1,0 +1,55 @@
+# couchmix-system
+
+The box itself, for the launcher ([milestone 006](../docs/MILESTONE_006.md)):
+a user service like couchmix-input that keeps the display in a good mode and
+the sound on HDMI at the player's volume, restarts and shuts the console
+down, and knows its versions and health. The launcher's Settings screen and
+power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
+
+| Path | What |
+|---|---|
+| `couchmix_system/service.py` | The loop and the socket protocol (its docstring has every command and event), the supervisor link, power. |
+| `couchmix_system/display.py` | wlr-randr's output read (`--json`, or the plain text before 0.4), the mode rules, the player's choice with a 15 s trial. |
+| `couchmix_system/sound.py` | Which sink is the HDMI one, and volume and mute through `wpctl`, behind an interface tests fake. |
+| `couchmix_system/settings.py` | `~/couchmix/settings.json`, written atomically on a thread of its own. |
+| `couchmix_system/info.py` | Versions, uptime, temperature, throttling. |
+| `systemd/couchmix-system.service` | The user unit, in `couchmix.target`, ordered before the launcher. |
+| `sim/` | Stand-ins for wlr-randr (a recorded TV) and PipeWire (`pw-dump`, `wpctl`) for the Docker sims. |
+| `tests/` | Unit tests, and `wlr-randr/`: what wlr-randr prints for four kinds of TV and the sim's headless output. |
+
+## Defaults
+
+- **Display:** 1920x1080 at 60 Hz (or 59.94); else the largest mode up to
+  1080p at 50 Hz or more, of the TV's shape if it offers one; else the TV's
+  preferred mode. Picked at start, when a DRM connector's status or EDID
+  changes, and every 30 s. A mode the player picks goes back after 15 s
+  unless kept; a kept one is remembered per TV, by its EDID name.
+- **Sound:** 80%, not muted, on the HDMI sink of the port the TV is on.
+  Steps of 5%. A volume change unmutes.
+- **Power:** a game in front is quit the way Quit does (it saves), with up to
+  10 s to exit, then `systemctl --no-ask-password reboot` (or `poweroff`).
+  `--power-dry-run` asks logind `CanReboot`/`CanPowerOff` instead.
+
+## Tests
+
+Standard library only:
+
+```sh
+cd system && python3 -m unittest discover -s tests
+```
+
+## Running it
+
+On the Pi, `spike/pi/deploy.sh` copies this directory to `~/couchmix-system`
+and `pi/setup.sh` installs the unit; `system/deploy.sh pi@couchmix.local`
+updates just this. To ask it things over SSH:
+
+```sh
+python3 -m couchmix_system --send '{"cmd": "status"}'             # from ~/couchmix-system
+python3 -m couchmix_system --send '{"cmd": "set_mode", "mode": "1280x720@60000", "keep": true}'
+python3 -m couchmix_system --send '{"cmd": "power", "action": "reboot"}' --follow 15
+```
+
+In the Docker sims it runs with `COUCHMIX_SYSTEM` set (see
+`spike/sim/run-checks.sh` and `systemd-run-checks.sh`), and always in
+`launcher/sim/run.sh`.

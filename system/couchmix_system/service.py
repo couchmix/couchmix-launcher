@@ -17,7 +17,8 @@ whenever something in them changes:
    "power": null | {"action": "reboot|poweroff",
                     "state": "quitting|going|failed|dry_run", "detail": ...}}
   MODE: {"id": "1920x1080@60000", "width", "height", "hz", "label"}. The
-  first output is the one the launcher shows.
+  first output is the one the launcher shows. failed and dry_run are said
+  once; power is null again after them.
 
 Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
   {"cmd": "status"}                     -> display, sound, power
@@ -305,6 +306,8 @@ class Service:
         p["detail"] = detail
         self.log("power_called", action=p["action"], ok=ok, state=p["state"], detail=detail)
         self.publish()
+        if p["state"] != "going":
+            self.power = None  # said once: not news to whoever connects next
 
     def logind(self, action):
         """(ok, detail). systemctl asks logind over D-Bus; polkit lets the

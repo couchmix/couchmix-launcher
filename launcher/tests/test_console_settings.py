@@ -21,8 +21,8 @@ sys.path.insert(0, os.path.join(REPO, "system"))
 sys.path.insert(0, os.path.join(REPO, "system", "tests"))
 sys.path.insert(0, HERE)
 
-from couchmix_launcher.console import (HOME_HOLD_S, LOW_STORAGE, NO_SYSTEM, PLACE_SAVE_S, Console,  # noqa: E402
-                                       read_place)
+from couchmix_launcher.console import (HOME_HOLD_S, LOW_STORAGE, NO_SYSTEM, PLACE_SAVE_S, POWER_GIVE_UP_S,  # noqa: E402
+                                       Console, read_place)
 from couchmix_system.display import Display  # noqa: E402
 from test_console import GAMES, Base, Clock, Sock, game  # noqa: E402
 from test_display import FakeRandr, FakeSettings  # noqa: E402
@@ -329,6 +329,34 @@ class Restarting(SystemBase):
                                         "detail": "Call to Reboot failed: Access denied"}))
         self.assertIsNone(c.powering)
         self.assertEqual(c.toasts_said[-1], "The console couldn't restart. (Call to Reboot failed: Access denied)")
+
+    def test_a_state_from_before_the_ask_is_no_answer(self):
+        c = self.restart()
+        c.on_system(system_state())  # sent before the service read the ask
+        self.assertEqual(c.powering, "reboot")
+
+    def test_the_service_restarted_instead(self):
+        c = self.restart()
+        c.on_system(system_state(power={"action": "reboot", "state": "going", "detail": None}))
+        c.on_system_down()
+        self.assertTrue(c.power_view()["going"], "going down is what a restart looks like")
+        c.on_system(system_state())
+        self.assertEqual((c.powering, c.toasts_said[-1]), (None, "The console didn't restart."))
+
+    def test_the_service_went_before_it_answered(self):
+        c = self.restart()
+        c.on_system_down()
+        c.on_system(system_state())
+        self.assertIsNone(c.powering)
+
+    def test_it_never_happened(self):
+        c = self.restart()
+        c.on_system(system_state(power={"action": "reboot", "state": "going", "detail": None}))
+        self.advance(POWER_GIVE_UP_S)
+        self.assertIsNone(c.powering)
+        self.assertEqual(c.toasts_said[-1], "The console didn't restart.")
+        self.press("down")
+        self.assertEqual(c.set_sel, 5, "the screen answers again")
 
     def test_an_old_failure_isnt_news(self):
         c = self.connect()

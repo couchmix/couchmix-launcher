@@ -83,6 +83,7 @@ HINTS = {
 HOME_HOLD_S = 2.0  # Home held this long in the library, or into the Home menu: the power menu
 LOW_STORAGE = 1 << 30  # under this free: a warning in Settings, and a toast once
 PLACE_SAVE_S = 0.3  # the library's place is written this long after it last moved
+POWER_GIVE_UP_S = 60.0  # "Restarting..." and still here: it isn't happening
 NO_SYSTEM = "The console's system service isn't running, so this isn't available right now."
 SETTINGS_ROWS = [("display", "Display"), ("sound", "Sound"), ("storage", "Storage"), ("about", "About"),
                  ("reboot", "Restart"), ("poweroff", "Shut down"), ("back", "Back")]
@@ -314,6 +315,8 @@ class Console:
         self.power_sel = 0
         self.power_ask = None  # "reboot" or "poweroff" while its confirm is up
         self.powering = None  # the action under way, from the press until the console goes down
+        self.power_seen = False  # couchmix-system has said it's under way
+        self.power_n = 0
         self.home_held = None  # (pad key, n) while a pad's Home is down
         self.home_n = 0
         self.low_storage = False  # said, until there's room again
@@ -1434,8 +1437,10 @@ class Console:
     def on_system_down(self):
         self.sys = {}
         self.trial_until = self.trial_id = None
-        # A restart takes the service down with everything else: the
-        # overlay stays until the screen goes.
+        # A restart takes the service down with everything else, so the
+        # screen stays as it is; if the service comes back instead, its
+        # first state ends it.
+        self.power_seen = bool(self.powering)
 
     def on_system(self, msg):
         """A message from couchmix-system."""
@@ -1566,26 +1571,47 @@ class Console:
             what, self.power_ask = self.power_ask, None
             self.log("power_press", action=what, state=self.state, game=self.game or self.cart)
             if self.send_system("power", action=what):
-                self.powering = what
+                self.start_powering(what)
         elif action == "back":
             self.log("power_cancel", action=self.power_ask)
             self.power_ask = None
 
+    def start_powering(self, action):
+        """Nothing to choose until the console goes down. If it hasn't
+        after POWER_GIVE_UP_S, the screen comes back."""
+        if self.powering == action:
+            return
+        self.powering, self.power_seen = action, False
+        self.power_menu, self.power_ask = False, None
+        self.power_n += 1
+        n = self.power_n
+        self.timer(POWER_GIVE_UP_S, lambda: self.power_done(None, "", n))
+
     def power_changed(self):
+        """couchmix-system says how a restart or shutdown is going: under
+        way, failed, or (a dry run) not done. Once it has said it's under
+        way, a state with no power in it means it stopped (the service
+        restarted, say)."""
         p = self.sys.get("power") or {}
         state, action = string(p.get("state")), p.get("action")
         if state in ("quitting", "going") and action in POWER_WORDS:
-            self.powering = action  # asked here, or from elsewhere (a tool over SSH)
-            self.power_menu, self.power_ask = False, None
-        elif self.powering and state in ("failed", "dry_run"):
-            verb = POWER_WORDS[self.powering][0].lower()
-            detail = safe(p.get("detail") or "", 160)
-            self.powering = None
-            self.log("power_" + state, detail=detail)
-            if state == "dry_run":
-                self.say(f"Dry run, so no {verb}: {detail}.", quiet=True)
-            else:
-                self.say(f"The console couldn't {verb}." + (f" ({detail})" if detail else ""))
+            self.start_powering(action)  # asked here, or from elsewhere (a tool over SSH)
+            self.power_seen = True
+        elif self.powering and (state in ("failed", "dry_run") or self.power_seen):
+            self.power_done(state, safe(p.get("detail") or "", 160))
+
+    def power_done(self, state, detail, n=None):
+        if not self.powering or n is not None and n != self.power_n:
+            return
+        verb = POWER_WORDS[self.powering][0].lower()
+        self.powering = None
+        self.log("power_stopped", state=state, detail=detail)
+        if state == "dry_run":
+            self.say(f"Dry run, so no {verb}: {detail}.", quiet=True)
+        elif detail:
+            self.say(f"The console couldn't {verb}. ({detail})")
+        else:
+            self.say(f"The console didn't {verb}.")
 
     def system_dialog(self):
         """The power confirm, or Keep this display mode."""

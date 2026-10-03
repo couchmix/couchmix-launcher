@@ -12,7 +12,7 @@ the bench on the Pi.
 | `couchmix_launcher/render.py` | Draws nothing while a game is in front (the gate), and the `painted`, `first_frame` and `frames` records the bench reads. |
 | `couchmix_launcher/app.py` | The window: native Wayland, app_id `couchmix-launcher`, fullscreen from the first frame. |
 | `couchmix_launcher/osk.py`, `library_ui.py` | The URL keyboard and every sentence the UI says, moved over from the spike. |
-| `qml/` | The screens: library, game page, Add a game, controllers, pairing, the Home menu, dialogs and toasts. |
+| `qml/` | The screens: library, game page, Add a game, controllers, pairing, Settings, the Home menu, the power menu, dialogs and toasts. |
 | `systemd/couchmix-launcher.service` | The user unit, under the stand-in's name, so `couchmix.target` and the bench use it. |
 | `sim/` | The Docker image (`m5-sim`) and a headless run under labwc that screenshots every screen. |
 | `tests/` | Unit tests for the Console, the keyboard and the sentences; the launcher headless against the fake supervisor; the end-to-end library flow against the real one. |
@@ -22,8 +22,12 @@ the bench on the Pi.
 The unit tests need only Python:
 
 ```sh
-cd launcher && python3 -m unittest tests.test_console tests.test_osk tests.test_library_ui
+cd launcher && python3 -m unittest tests.test_console tests.test_console_settings tests.test_osk tests.test_library_ui
 ```
+
+`test_console_settings` and `test_settings_ui` (milestone 006: Settings,
+the power menu, the library's place) use the real couchmix-system from
+`../system`.
 
 The rest need PySide6, so they run in the sim image. From the repo root,
 after building `couchmix-sim` (`spike/README.md`):
@@ -31,6 +35,7 @@ after building `couchmix-sim` (`spike/README.md`):
 ```sh
 docker build -t m5-sim -f launcher/sim/Dockerfile launcher
 docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_launcher_ui
+docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_settings_ui
 docker run --rm --network none -v "$PWD":/repo -w /repo/launcher m5-sim \
   python3 -m unittest tests.test_launcher_library
 ```

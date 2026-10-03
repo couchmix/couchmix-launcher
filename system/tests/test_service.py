@@ -38,6 +38,7 @@ class Lines:
                 time.sleep(0.01)
         self.cv = threading.Condition()
         self.msgs = []
+        self.mark = 0  # where the messages stood when the last command went
         threading.Thread(target=self.read, daemon=True).start()
 
     def read(self):
@@ -57,6 +58,8 @@ class Lines:
                     self.cv.notify_all()
 
     def send(self, msg):
+        with self.cv:
+            self.mark = len(self.msgs)
         self.sock.sendall((json.dumps(msg) + "\n").encode())
 
     def wait(self, pred, timeout=5.0, since=0):
@@ -77,8 +80,9 @@ class Lines:
         return self.wait(lambda m: m.get("reply_to") == cmd, since=n)
 
     def state(self, pred, timeout=5.0):
-        """The first system event from now on that pred accepts."""
-        return self.wait(lambda m: m.get("event") == "system" and pred(m), timeout, since=len(self.msgs))
+        """The first system event since the last command that pred
+        accepts: it may have come in before its reply."""
+        return self.wait(lambda m: m.get("event") == "system" and pred(m), timeout, since=self.mark)
 
     def close(self):
         self.sock.close()
@@ -196,6 +200,7 @@ class Base(unittest.TestCase):
         self.addCleanup(self.stop)
         self.c = Lines(self.svc.args.listen)
         self.addCleanup(self.c.close)
+        self.c.wait(lambda m: m.get("event") == "system")  # the state on connect
         return self.c
 
     def loop(self, svc):
