@@ -43,6 +43,7 @@ except ImportError:
 
 DEVICE = "org.bluez.Device1"
 ADAPTER = "org.bluez.Adapter1"
+AGENT_MANAGER = "org.bluez.AgentManager1"
 PROPS = "org.freedesktop.DBus.Properties"
 TEST_IFACE = "com.couchmix.Test"
 AGENT_PATH = "/couchmix/bt/agent"
@@ -224,6 +225,35 @@ ret = key
 AGENT_REPLY = 'ret = self.agent_replies.get(args[0], "")'
 GET_ATTR = 'ret = str(getattr(self, args[0], ""))'
 
+# Adapter discovery calls that take a while to answer, as BlueZ's do while
+# the controller works. The mock blocks meanwhile, which is fine: the
+# manager is a separate process.
+SLOW_START_DISCOVERY = """
+time.sleep(1.0)
+self.UpdateProperties("org.bluez.Adapter1", {"Discovering": dbus.Boolean(True)})
+"""
+SLOW_STOP_DISCOVERY = """
+time.sleep(1.0)
+self.UpdateProperties("org.bluez.Adapter1", {"Discovering": dbus.Boolean(False)})
+"""
+
+# RemoveDevice on a connected pad whose link is dying: BlueZ answers only
+# once the disconnect completes, which can take as long as the link
+# supervision timeout.
+SLOW_REMOVE_DEVICE = """
+time.sleep(5.5)
+self.RemoveObject(args[0])
+objects["/"].EmitSignal("org.freedesktop.DBus.ObjectManager", "InterfacesRemoved", "oas",
+                        [dbus.ObjectPath(args[0]), ["org.bluez.Device1"]])
+"""
+
+# BlueZ with AlwaysPairable=false: the adapter stops being bondable when the
+# last agent goes away.
+UNREGISTER_CLEARS_PAIRABLE = """
+self.agent_paths.remove(args[0])
+objects["/org/bluez/hci0"].UpdateProperties("org.bluez.Adapter1", {"Pairable": dbus.Boolean(False)})
+"""
+
 
 @unittest.skipIf(dbusmock is None, "needs python-dbusmock and dbus-python (run bt/run-tests.sh)")
 class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
@@ -359,6 +389,26 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
         self.assertEqual(self.client.wait("session_done")["result"], "scanned")
         self.assertEqual(self.calls(ADAPTER_PATH, "RemoveDevice"), [])
 
+    def test_read_only_puts_pairable_back_on_exit(self):
+        # Pairable was on before we started, as on the Pi. Unregistering our
+        # agent clears it; read-only mode has to leave it as it found it.
+        self.mock(ADAPTER_PATH).UpdateProperties(ADAPTER, {"Pairable": dbus.Boolean(True)})
+        self.mock("/org/bluez").AddMethod(AGENT_MANAGER, "UnregisterAgent", "o", "", UNREGISTER_CLEARS_PAIRABLE)
+        self.start_manager("--read-only")
+        self.assertEqual(self.mgr.stop(), 0)
+        self.assertEqual(self.calls("/org/bluez", "UnregisterAgent"), [[AGENT_PATH]])
+        self.assertTrue(self.prop(ADAPTER_PATH, ADAPTER, "Pairable"))
+
+    def test_stop_leaves_pairable_to_bluez(self):
+        # Outside read-only mode, Pairable going off as the agent goes is
+        # BlueZ's call; the manager mustn't turn it back on on its way out.
+        self.mock("/org/bluez").AddMethod(AGENT_MANAGER, "UnregisterAgent", "o", "", UNREGISTER_CLEARS_PAIRABLE)
+        self.start_manager()
+        wait_until(lambda: self.prop(ADAPTER_PATH, ADAPTER, "Pairable"), what="Pairable")
+        self.assertEqual(self.mgr.stop(), 0)
+        time.sleep(0.3)
+        self.assertFalse(self.prop(ADAPTER_PATH, ADAPTER, "Pairable"))
+
     # ── pairing ──
     def test_pairs_the_first_gamepad_and_ignores_everything_else(self):
         self.start_manager()
@@ -486,6 +536,16 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
         self.assertEqual(c.all("paired"), [])
         self.assertEqual(c.all("forgotten"), [])
 
+    def test_not_bonded_is_reported_even_if_removing_fails(self):
+        self.mock(ADAPTER_PATH).AddMethod(ADAPTER, "RemoveDevice", "o", "", pair_error("org.bluez.Error.Failed"))
+        self.start_manager()
+        c = self.client
+        c.cmd("pair_start")
+        c.wait("discovering", on=True)
+        self.add_device("E4:17:D8:00:00:01", pair=PAIR_NOT_BONDED)
+        self.assertEqual(c.wait("failed")["reason"], "not_bonded")
+        self.assertEqual(c.wait("session_done")["result"], "not_bonded")
+
     def test_connect_is_retried(self):
         self.start_manager()
         c = self.client
@@ -525,6 +585,49 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
         self.assertFalse(self.prop(ADAPTER_PATH, ADAPTER, "Discovering"))
         self.assertEqual(len(self.calls(ADAPTER_PATH, "StopDiscovery")), 2)
         self.assertFalse(c.cmd("pair_cancel")["ok"])
+
+    def test_cancel_while_discovery_starts_still_stops_it(self):
+        # The user backs out of pairing at once. BlueZ starts discovery
+        # anyway, and it would run as long as the manager does.
+        self.mock(ADAPTER_PATH).AddMethod(ADAPTER, "StartDiscovery", "", "", SLOW_START_DISCOVERY)
+        self.start_manager()
+        c = self.client
+        self.assertTrue(c.cmd("pair_start")["ok"])
+        time.sleep(0.3)  # the filter is set; StartDiscovery hasn't answered yet
+        self.assertTrue(c.cmd("pair_cancel")["ok"])
+        self.assertEqual(c.wait("session_done")["result"], "canceled")
+        wait_until(lambda: not self.prop(ADAPTER_PATH, ADAPTER, "Discovering"), what="discovery stopped")
+        self.assertEqual(len(self.calls(ADAPTER_PATH, "StopDiscovery")), 1)
+
+    def test_cancel_before_the_session_runs(self):
+        # Both commands in one read, so the cancel lands before the session's
+        # task has taken its first step.
+        self.start_manager()
+        c = self.client
+        c.sock.sendall(b'{"cmd": "pair_start"}\n{"cmd": "pair_cancel"}\n')
+        self.assertTrue(c.replies.get(timeout=5)["ok"])
+        self.assertTrue(c.replies.get(timeout=5)["ok"])
+        self.assertEqual(c.wait("session_done")["result"], "canceled")
+        self.assertEqual(self.calls(ADAPTER_PATH, "StartDiscovery"), [])
+        self.assertTrue(c.cmd("pair_start")["ok"])
+        c.wait("discovering", on=True)
+
+    def test_cancel_during_cleanup_still_ends_the_session(self):
+        self.mock(ADAPTER_PATH).AddMethod(ADAPTER, "StopDiscovery", "", "", SLOW_STOP_DISCOVERY)
+        self.start_manager()
+        c = self.client
+        c.cmd("pair_start", timeout=0.3)
+        self.assertEqual(c.wait("failed")["reason"], "timeout")
+        # The session is stopping discovery now, and the user backs out.
+        self.assertTrue(c.cmd("pair_cancel")["ok"])
+        self.assertEqual(c.wait("session_done")["result"], "timeout")
+        self.assertFalse(self.prop(ADAPTER_PATH, ADAPTER, "Discovering"))
+        self.assertTrue(c.cmd("pair_start")["ok"])
+
+    def test_rssi_min_must_be_a_number(self):
+        self.start_manager()
+        self.assertFalse(self.client.cmd("pair_start", rssi_min="-70")["ok"])
+        self.assertIsNone(self.client.cmd("status")["session"])
 
     def test_one_session_at_a_time(self):
         self.start_manager()
@@ -570,6 +673,35 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
         self.assertEqual(c.wait("prompt_closed", id=p["id"])["result"], "accepted")
         wait_until(lambda: self.prop(ds4, DEVICE, "Trusted"), what="Trusted")
         self.assertFalse(c.cmd("answer", id=p["id"], accept=True)["ok"])
+
+    def test_cable_ds4_announced_after_the_request_is_still_trusted(self):
+        # BlueZ can ask the agent about a DS4 it just created before its
+        # InterfacesAdded reaches the manager.
+        self.start_manager()
+        c = self.client
+        key = self.call_agent("AuthorizeService", "/org/bluez/hci0/dev_1C_A0_B8_00_00_01", HID_UUID)
+        time.sleep(0.2)
+        ds4 = self.add_device("1C:A0:B8:00:00:01", "Wireless Controller", rssi=None, pair=None)
+        p = c.wait("prompt", request="authorize_service")
+        self.assertEqual(p["name"], "Wireless Controller")
+        c.cmd("answer", id=p["id"], accept=True)
+        self.assertEqual(self.agent_reply(key), "ok")
+        wait_until(lambda: self.prop(ds4, DEVICE, "Trusted"), what="Trusted")
+
+    def test_prompt_survives_the_client_reconnecting(self):
+        self.start_manager("--prompt-timeout", "10")
+        ds4 = self.add_device("1C:A0:B8:00:00:01", "Wireless Controller", rssi=None, pair=None)
+        key = self.call_agent("AuthorizeService", ds4, HID_UUID)
+        first = self.client.wait("prompt")
+        # The supervisor restarts while the prompt is up.
+        self.client.close()
+        self.client = Client(self.mgr.sock)
+        p = self.client.wait("prompt", id=first["id"])
+        self.assertEqual((p["address"], p["name"], p["uuid"]), ("1C:A0:B8:00:00:01", "Wireless Controller", HID_UUID))
+        self.assertLessEqual(p["timeout"], 10)
+        self.assertTrue(self.client.cmd("answer", id=p["id"], accept=True)["ok"])
+        self.assertEqual(self.agent_reply(key), "ok")
+        wait_until(lambda: self.prop(ds4, DEVICE, "Trusted"), what="Trusted")
 
     def test_prompt_rejected(self):
         self.start_manager()
@@ -680,6 +812,16 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
         self.assertEqual(c.cmd("list")["pads"], [])
         self.assertEqual(len(c.all("forgotten")), 1)
         self.assertFalse(c.cmd("forget", address="E4:17:D8:00:00:01")["ok"])
+
+    def test_forget_a_pad_slow_to_disconnect_is_forgotten_once(self):
+        self.add_paired_pad("E4:17:D8:00:00:01", connected=True)
+        self.mock(ADAPTER_PATH).AddMethod(ADAPTER, "RemoveDevice", "o", "", SLOW_REMOVE_DEVICE)
+        self.start_manager()
+        c = self.client
+        self.assertTrue(c.cmd("forget", address="E4:17:D8:00:00:01")["ok"])
+        c.wait("forgotten", address="E4:17:D8:00:00:01", reason="forget")
+        time.sleep(0.3)
+        self.assertEqual([e["reason"] for e in c.all("forgotten")], ["forget"])
 
     def test_pad_dropping_its_own_bond_is_forgotten(self):
         # A virtual cable unplug from the pad makes BlueZ drop the bond.

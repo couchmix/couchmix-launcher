@@ -37,6 +37,9 @@ Events (manager -> every client):
   {"event": "prompt_closed", "id": 3, "result": "accepted|rejected|timeout|canceled"}
   {"event": "bluez", "up": true}
 
+A client that connects while a prompt is open gets that prompt event too,
+with the time left as its timeout, so a restarted supervisor can answer it.
+
 Every pair or scan session ends with exactly one session_done. Its result is
 "paired" on success, "scanned" for a scan, or the failure reason (timeout,
 canceled, pair_failed, already_exists, not_bonded, connect_failed, bluez_gone,
@@ -49,7 +52,9 @@ including every RSSI reading discovery reports.
 --backend fake runs without BlueZ or D-Bus (the Mac, the Docker sim), and
 --read-only runs against a real adapter without pairing, trusting,
 connecting or removing anything: discovery and the agent only, and the agent
-rejects every request.
+rejects every request. Registering the agent still makes BlueZ turn Pairable
+on while it runs and off when it exits, so on exit it puts Pairable back the
+way it found it.
 """
 
 import argparse
@@ -180,6 +185,8 @@ class BluezBackend:
         self.agent_registered = False
         self.agent_default = False
         self.generation = 0        # bumped on every bluetoothd (re)start
+        self.stopping = False
+        self.pairable_at_start = None  # --read-only puts it back on exit
 
     # ── plumbing ──
     async def call(self, path, iface, member, sig="", body=(), dest=BLUEZ, timeout=None):
@@ -224,13 +231,37 @@ class BluezBackend:
             self.core.spawn(self.bluez_up(), "bluez_up")
 
     async def stop(self):
+        # Unregistering the last agent turns Pairable off (below); don't turn
+        # it back on on our way out.
+        self.stopping = True
         if self.owner and self.agent_registered:
             try:
                 await self.call("/org/bluez", AGENT_MANAGER, "UnregisterAgent", "o", [AGENT_PATH], timeout=2)
             except (BtError, asyncio.TimeoutError):
                 pass
+            else:
+                if self.args.read_only:
+                    await self.restore_pairable()
         if self.bus:
             self.bus.disconnect()
+
+    async def restore_pairable(self):
+        """--read-only promises to leave the adapter as it found it. But with
+        AlwaysPairable off (the default), BlueZ makes the adapter bondable
+        while any agent is registered and clears that when the last one goes.
+        So if Pairable was on before we started, unregistering our agent
+        turns it off, and we turn it back on. If it was off, it ends off."""
+        if self.pairable_at_start is not True or not self.adapter_path:
+            return
+        deadline = time.monotonic() + 1.0
+        while self.adapter.get("Pairable") is not False and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        if self.adapter.get("Pairable") is False:
+            try:
+                await self.set_prop(self.adapter_path, ADAPTER, "Pairable", "b", True)
+                self.core.log("adapter_restored", name="Pairable", value=True)
+            except (BtError, asyncio.TimeoutError) as e:
+                self.core.log("adapter_error", name="Pairable", error=getattr(e, "name", "timeout"))
 
     async def wait_closed(self):
         await self.bus.wait_for_disconnect()
@@ -288,6 +319,8 @@ class BluezBackend:
                     dev.battery = self.unwrap(ifaces[BATTERY]).get("Percentage")
                 self.devices[dev.address] = dev
                 self.paths[path] = dev.address
+        if self.pairable_at_start is None and self.adapter_path:
+            self.pairable_at_start = self.adapter.get("Pairable")  # before our agent changes it
         await self.register_agent()
         if self.adapter_path:
             await self.setup_adapter()
@@ -382,6 +415,8 @@ class BluezBackend:
     def added(self, path, ifaces):
         if ADAPTER in ifaces and self.adapter_path is None and self.wanted_adapter(path):
             self.adapter_path, self.adapter = path, ifaces[ADAPTER]
+            if self.pairable_at_start is None:
+                self.pairable_at_start = self.adapter.get("Pairable")
             self.core.spawn(self.setup_adapter(), "setup_adapter")
         if DEVICE in ifaces and self.adapter_path and path.startswith(self.adapter_path + "/"):
             props = ifaces[DEVICE]
@@ -415,7 +450,7 @@ class BluezBackend:
             self.adapter.update(changed)
             for k in invalidated:
                 self.adapter.pop(k, None)
-            if changed.get("Pairable") is False and not self.args.read_only:
+            if changed.get("Pairable") is False and not self.args.read_only and not self.stopping:
                 self.core.log("adapter_pairable_off", detail="turning it back on")
                 self.core.spawn(self.setup_adapter(), "setup_adapter")
         elif iface == DEVICE and path in self.paths:
@@ -722,6 +757,19 @@ class Session:
         self.target = None       # the pad being paired
         self.repaired = set()
         self.task = None
+        self.early_cancel = None  # a cancel that came before the task ran
+
+    def cancel(self, reason=None):
+        """End the session early. A task canceled before its first step is
+        closed without running its try/finally, and a cancel landing in the
+        cleanup skips the rest of it. Either way there'd be no StopDiscovery
+        and no session_done, and the session would stay stuck, refusing every
+        later pair_start. So a cancel before the task runs is left for
+        run_session to find, and one during the cleanup is dropped."""
+        if self.state == "starting":
+            self.early_cancel = reason or "canceled"
+        elif self.task and self.state not in ("stopping", "done"):
+            self.task.cancel(reason)
 
     def describe(self):
         return {"id": self.id, "mode": self.mode, "state": self.state, "transport": self.transport,
@@ -736,7 +784,9 @@ class Prompt:
         self.address = address
         self.fields = fields
         self.timeout = timeout
+        self.deadline = time.monotonic() + timeout
         self.future = asyncio.get_running_loop().create_future()
+        self.event = {}  # the prompt event, for clients that connect later
 
 
 class Manager:
@@ -750,11 +800,14 @@ class Manager:
         self.prompts = {}
         self.prompt_seq = 0
         self.announced = set()          # pads we last reported as connected
-        self.expected_removals = set()  # pads we're removing ourselves
+        self.removing = {}              # address -> our RemoveDevice calls in flight
+        self.removed_at = {}            # address -> when our last RemoveDevice returned
+        self.tasks = set()
 
     # ── output ──
     def spawn(self, coro, where):
-        """Run a coroutine in the background, logging what it raises."""
+        """Run a coroutine in the background, logging what it raises. The
+        loop keeps only weak references to tasks, so hold one until it ends."""
         async def run():
             try:
                 await coro
@@ -762,7 +815,10 @@ class Manager:
                 pass
             except Exception as e:  # noqa: BLE001
                 self.log("error", where=where, detail=repr(e))
-        return asyncio.ensure_future(run())
+        task = asyncio.ensure_future(run())
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        return task
 
     def log(self, kind, **fields):
         self.events.write(kind, **fields)
@@ -793,9 +849,19 @@ class Manager:
         for address in sorted(self.announced):
             self.emit("disconnected", address=address)
         self.announced.clear()
-        if self.session and self.session.task:
-            self.session.task.cancel("bluez_gone")
+        if self.session:
+            self.session.cancel("bluez_gone")
         self.agent_cancel()
+
+    def expected_removal(self, address):
+        """Whether we removed this pad ourselves. BlueZ's InterfacesRemoved
+        can come before RemoveDevice's reply or just after it, and for a
+        connected pad the reply waits for the link to drop, which takes as
+        long as a dying link takes. So count the call while it's in flight
+        and for a few seconds after it returns."""
+        if self.removing.get(address):
+            return True
+        return time.monotonic() - self.removed_at.get(address, float("-inf")) < 5.0
 
     def on_device_added(self, dev):
         self.check_connected(dev)
@@ -803,7 +869,7 @@ class Manager:
 
     def on_device_changed(self, dev, before, changed, invalidated):
         if changed.get("Paired") is False and before.get("Paired"):
-            if dev.address not in self.expected_removals:
+            if not self.expected_removal(dev.address):
                 # A pad that sends a virtual cable unplug makes BlueZ drop
                 # its bond, with nobody asking.
                 self.emit("forgotten", address=dev.address, name=dev.name, reason="unpaired")
@@ -814,7 +880,7 @@ class Manager:
         if dev.address in self.announced:
             self.announced.discard(dev.address)
             self.emit("disconnected", address=dev.address, name=dev.name, icon=dev.icon)
-        if dev.paired and dev.address not in self.expected_removals:
+        if dev.paired and not self.expected_removal(dev.address):
             self.emit("forgotten", address=dev.address, name=dev.name, reason="removed")
         if self.session:
             self.session.seen.pop(dev.address, None)
@@ -871,18 +937,17 @@ class Manager:
     async def discover(self, s, on):
         if on == s.discovering:
             return
+        # Flip the flag before the call. Results can arrive before
+        # StartDiscovery's reply. And if the call fails, times out or is
+        # canceled, BlueZ may have started discovery anyway, so the session's
+        # cleanup must still send StopDiscovery; discovery is tied to our bus
+        # connection and would otherwise run until the service exits.
+        # Devices already reporting RSSI from someone else's discovery are
+        # judged when their next reading arrives.
+        s.discovering = on
         if on:
-            # Set first: results can arrive before StartDiscovery's reply.
-            # Devices already reporting RSSI from someone else's discovery are
-            # judged when their next reading arrives.
-            s.discovering = True
-            try:
-                await self.backend.start_discovery(s.transport)
-            except BaseException:
-                s.discovering = False
-                raise
+            await self.backend.start_discovery(s.transport)
         else:
-            s.discovering = False
             await self.backend.stop_discovery()
         self.emit("discovering", session=s.id, on=on, **({"transport": s.transport} if on else {}))
 
@@ -903,6 +968,8 @@ class Manager:
     async def run_session(self, s):
         result = "error"
         try:
+            if s.early_cancel:
+                raise asyncio.CancelledError(s.early_cancel)
             if s.mode == "scan":
                 s.state = "discovering"
                 await self.discover(s, True)
@@ -923,6 +990,7 @@ class Manager:
             self.log("error", where="session", detail=repr(e))
             self.emit("failed", session=s.id, reason="error", address=s.target, detail=repr(e))
         finally:
+            s.state = "stopping"  # no more cancels, see Session.cancel
             if s.discovering and self.backend.ready:
                 try:
                     await self.discover(s, False)
@@ -983,8 +1051,12 @@ class Manager:
             bonded = await self.wait_bonded(address)
             if bonded is False:
                 # Paired but not bonded: it works until it disconnects, then
-                # can't come back. Don't leave that half-state behind.
-                await self.remove(dev, None)
+                # can't come back. Don't leave that half-state behind, but
+                # report not_bonded even if the cleanup fails.
+                try:
+                    await self.remove(dev, None)
+                except (BtError, asyncio.TimeoutError) as e:
+                    self.log("remove_failed", address=address, detail=repr(e))
                 raise SessionFailed("not_bonded", address, None,
                                     "Pair succeeded but BlueZ kept no bond; is the agent registered "
                                     "and Pairable on?")
@@ -1032,16 +1104,20 @@ class Manager:
     async def remove(self, dev, reason):
         address = dev.address
         was_paired = dev.paired
-        self.expected_removals.add(address)
-        asyncio.get_running_loop().call_later(5.0, self.expected_removals.discard, address)
-        await self.backend.remove(address)
+        self.removing[address] = self.removing.get(address, 0) + 1
+        try:
+            await self.backend.remove(address)
+        finally:
+            self.removing[address] -= 1
+            if not self.removing[address]:
+                del self.removing[address]
+            self.removed_at[address] = time.monotonic()
         if reason and (was_paired or reason == "forget"):
             self.emit("forgotten", address=address, name=dev.name, reason=reason)
 
     # ── prompts ──
     async def agent_request(self, kind, address, **fields):
         """BlueZ is asking the agent something. Returns True to accept."""
-        dev = self.backend.devices.get(address)
         self.log("agent_request", request=kind, address=address, **fields)
         if self.args.read_only:
             return False
@@ -1056,11 +1132,15 @@ class Manager:
         if not self.clients:
             self.log("agent_reject", request=kind, address=address, detail="no client to ask")
             return False
+        # BlueZ can ask about a device before its InterfacesAdded reaches us
+        # (a DualShock 4 just plugged in): give it a moment, for the name.
+        dev = await self.wait_device(address, 1.0)
         self.prompt_seq += 1
         p = Prompt(self.prompt_seq, kind, address, fields, self.args.prompt_timeout)
         self.prompts[p.id] = p
-        self.emit("prompt", id=p.id, request=kind, address=address, name=dev.name if dev else address,
-                  icon=dev.icon if dev else None, timeout=p.timeout, **fields)
+        p.event = dict(id=p.id, request=kind, address=address, name=dev.name if dev else address,
+                       icon=dev.icon if dev else None, timeout=p.timeout, **fields)
+        self.emit("prompt", **p.event)
         try:
             accepted = await asyncio.wait_for(asyncio.shield(p.future), p.timeout)
             result = {True: "accepted", False: "rejected", None: "canceled"}[accepted]
@@ -1069,14 +1149,28 @@ class Manager:
         finally:
             self.prompts.pop(p.id, None)
         self.emit("prompt_closed", id=p.id, result=result)
-        if accepted and kind == "authorize_service" and dev and not dev.trusted:
+        if accepted and kind == "authorize_service":
             # BlueZ never trusts a DualShock 4 paired by cable; without this
             # every later connection would ask again.
             self.spawn(self.trust(address), "trust")
         return bool(accepted)
 
+    async def wait_device(self, address, timeout):
+        deadline = time.monotonic() + timeout
+        while (dev := self.backend.devices.get(address)) is None and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        return dev
+
     async def trust(self, address):
         await asyncio.sleep(0)  # let the agent's reply go out first
+        # Look the device up again: it may not have been on the bus yet when
+        # BlueZ asked.
+        dev = await self.wait_device(address, 5.0)
+        if dev is None:
+            self.log("trust_failed", address=address, detail="the device never appeared")
+            return
+        if dev.trusted:
+            return
         try:
             await self.backend.set_trusted(address, True)
             self.log("trusted", address=address)
@@ -1104,6 +1198,10 @@ class Manager:
         else:
             window = float(msg.get("timeout", self.args.pair_window))
             rssi_min = msg.get("rssi_min", self.args.rssi_min)
+            # Checked here: a bad value would fail in the signal handler on
+            # every reading, and the session would just never find anything.
+            if rssi_min is not None and (isinstance(rssi_min, bool) or not isinstance(rssi_min, (int, float))):
+                return {"ok": False, "error": "rssi_min must be a number or null"}
         self.session_seq += 1
         s = Session(self.session_seq, mode, transport, rssi_min, window)
         self.session = s
@@ -1131,7 +1229,7 @@ class Manager:
         if cmd == "pair_cancel":
             if not self.session:
                 return {"ok": False, "error": "no session"}
-            self.session.task.cancel()
+            self.session.cancel()
             return {"ok": True}
         if cmd == "forget":
             if self.args.read_only:
@@ -1141,7 +1239,7 @@ class Manager:
             if dev is None:
                 return {"ok": False, "error": f"no device {address}"}
             if self.session and self.session.target == address:
-                self.session.task.cancel()
+                self.session.cancel()
             try:
                 await self.remove(dev, "forget")
             except BtError as e:
@@ -1161,6 +1259,12 @@ class Manager:
 
     async def on_client(self, reader, writer):
         self.clients.append(writer)
+        # A client that connects mid-prompt, like a restarted supervisor,
+        # still gets to answer it.
+        for p in list(self.prompts.values()):
+            if not p.future.done():
+                remaining = round(max(0.0, p.deadline - time.monotonic()), 1)
+                self.send(writer, (json.dumps({"event": "prompt", **p.event, "timeout": remaining}) + "\n").encode())
         try:
             while line := await reader.readline():
                 try:
@@ -1201,9 +1305,10 @@ class Manager:
         code = 0 if stop.done() else 1
         if closed.done():
             self.log("bus_lost", detail="the system bus connection closed")
-        if self.session and self.session.task:
-            self.session.task.cancel()
-            await asyncio.gather(self.session.task, return_exceptions=True)
+        s = self.session
+        if s and s.task:
+            s.cancel()
+            await asyncio.gather(s.task, return_exceptions=True)
         await self.backend.stop()
         server.close()
         self.log("stop", code=code)
