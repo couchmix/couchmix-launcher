@@ -478,7 +478,11 @@ class Console:
             self.log("home_press", source=source, state=self.state)
             if self.state in GAME_FRONT:
                 self.sup.send(cmd="home")
-            elif self.state == "paused":
+            elif self.state == "paused" and not self.switch:
+                # Not mid-switch: that quit is already on its way, and Home
+                # must not race a resume against it. Otherwise resume, and
+                # drop any browse dialog (menu_choose does), so it can't come
+                # back stale once the game ends.
                 self.menu_choose("resume", source)
             return
         # The game owns every other input while it is in front, and there's
@@ -531,6 +535,10 @@ class Console:
                 # would hide the next pause's menu.
                 if msg.get("sent") == "resume" and self.state == "paused":
                     self.resume_pending = True
+                    # Back to the game: a browse dialog (a switch question,
+                    # or Uninstall/Remove on another game's page) is moot and
+                    # must not reappear stale over the library when it ends.
+                    self.confirm = None
                 self.home_down(string(msg.get("key")), msg.get("via"))
             elif action:
                 self.press(action, f"pad{slot}", string(msg.get("key")))
@@ -580,6 +588,10 @@ class Console:
             return self.browse_library(source)
         if cmd == "resume":
             self.log("resume_press", source=source)
+            # A browse dialog (a switch question, or Uninstall/Remove on
+            # another game's page) is moot once we go back to the game, and
+            # would reappear stale over the library when it ends.
+            self.confirm = None
             # Clear at once: the game is in front again before the next frame.
             self.resume_pending = True
         elif cmd == "restart":

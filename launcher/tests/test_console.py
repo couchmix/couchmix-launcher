@@ -799,6 +799,43 @@ class Browse(Base):
         self.assertIsNone(c.launch_cmd)
         self.assertEqual(c.dialog_view()["kind"], "network")
 
+    def test_home_while_the_switch_question_is_up_resumes_and_drops_it(self):
+        # Open Alpha, Play (the switch question), then Home: the game
+        # resumes and the question mustn't come back over the library when
+        # the game later ends.
+        for home in ("input", "key"):
+            with self.subTest(home=home):
+                c = self.paused()
+                c.open_game("a1")
+                self.press("confirm")  # Play -> "Quit Echo and play Alpha?"
+                self.assertEqual(c.confirm["cmd"], "switch")
+                if home == "input":
+                    c.on_input({"event": "press", "action": "home", "slot": 0,
+                                "key": "p0", "sent": "resume"})
+                else:
+                    self.press("home")
+                self.assertIsNone(c.confirm, home)
+                self.assertNotIn("quit", self.sup.cmds())
+                c.on_sup({"event": "state", "state": "running", "game": "e5"})
+                c.on_sup({"event": "state", "state": "idle"})
+                self.assertEqual(c.dialog_view(), {}, "no stale dialog once it ends")
+                self.assertIsNone(c.switch)
+
+    def test_home_during_a_committed_switch_doesnt_race_a_resume(self):
+        # Once "Quit and play" is confirmed the quit is on its way; a Home
+        # press (keyboard/power) must not send a resume against it.
+        c = self.paused()
+        c.open_game("a1")
+        self.press("confirm", "confirm")  # Play, Quit and play
+        self.assertEqual(c.switch, ("game", "a1"))
+        self.assertEqual(self.sup.cmds()[-1], "quit")
+        before = list(self.sup.cmds())
+        self.press("home")
+        self.assertEqual(self.sup.cmds(), before, "no resume while the switch quit is in flight")
+        c.on_sup({"event": "terminated", "game": "e5", "reason": "quit"})
+        c.on_sup({"event": "state", "state": "idle"})
+        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "a1"})
+
     def test_the_paused_game_already_gone(self):
         c = self.paused()
         c.open_game("a1")
