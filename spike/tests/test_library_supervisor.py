@@ -19,6 +19,7 @@ import shutil
 import signal
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -26,8 +27,8 @@ import time
 import unittest
 import zipfile
 
-from test_library_kit import (MiB, Supervisor, cart, fake_runner, fixture, set_fake_mode, spike_cart,
-                              wasm)
+from test_library_kit import (SPIKE, MiB, Supervisor, cart, fake_runner, fixture, set_fake_mode,
+                              spike_cart, wasm)
 
 from fault_server import FaultServer
 from library import store, urls
@@ -746,6 +747,28 @@ class Restart(Base):
         self.c.call("download", id=gid)
         self.assertEqual(self.wait_download(gid, m)["state"], "installed")
         self.assertTrue(self.srv.requests("/big.wasc")[-1]["range"])
+
+    @unittest.skipUnless(os.path.exists("/proc/self/stat"), "finds workers through /proc (Linux only)")
+    def test_a_worker_the_pidfile_doesnt_name_is_reaped(self):
+        # A supervisor killed between starting a worker and writing the
+        # pidfile leaves one running that only its command line names.
+        self.srv.always("/big.wasc", {"rate": MiB // 4})
+        self.sup.kill()
+        url = urls.normalize(self.url("/big.wasc"))
+        gid = urls.game_id(url)
+        os.makedirs(os.path.join(self.sup.dirs["library"], gid))
+        worker = subprocess.Popen([sys.executable, "-B", os.path.join(SPIKE, "library", "fetch.py"),
+                                   "--url", url, "--id", gid, "--library", self.sup.dirs["library"],
+                                   "--downloads", self.sup.dirs["downloads"], "--reserve", "0"],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            time.sleep(0.5)
+            self.assertIsNone(worker.poll())
+            self.c = self.sup.start()
+            self.assertEqual(worker.wait(timeout=5), -signal.SIGKILL)
+        finally:
+            if worker.poll() is None:
+                worker.kill()
 
     def test_stale_files_go(self):
         gid = self.install("/game.wasc")

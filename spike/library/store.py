@@ -10,9 +10,9 @@ Layout (docs/MILESTONE_003.md), all under one filesystem:
 
 The supervisor is the only writer of game.json, always through a temp file,
 fsync and rename, on the store's writer thread (Writer, below). The fetch
-worker is the only thing that puts a cart in place. Every Library method
-runs with the supervisor's lock held; the writer never takes it while it
-waits for the disk.
+worker is the only thing that puts a cart in place. Library's methods run
+with the supervisor's lock held (write_failed, which only logs, aside); the
+writer never holds it while it waits for the disk.
 
 States: downloading, installed, failed, not_installed (uninstalled, or added
 while offline), unplayable (refused at validation or by the runner).
@@ -815,19 +815,41 @@ class Library:
                 self.sup.events.write("reap_stale_fetch", unit=unit)
                 subprocess.run(["systemctl", "--user", "kill", "-s", "SIGKILL", unit], capture_output=True)
                 subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True)
-        try:
-            pid = int(open(self.pidfile()).read().split()[0])
-            with open(f"/proc/{pid}/cmdline", "rb") as f:
-                if b"fetch.py" in f.read():
-                    os.kill(pid, signal.SIGKILL)
-                    self.sup.events.write("reap_stale_fetch", pid=pid)
-                    for _ in range(50):
-                        if not pid_alive(pid):
-                            break
-                        time.sleep(0.05)
-        except (OSError, ValueError, IndexError):
-            pass
+        killed = []
+        for pid in self.stale_workers():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                continue
+            killed.append(pid)
+            self.sup.events.write("reap_stale_fetch", pid=pid)
+        for _ in range(50):
+            if not any(pid_alive(p) for p in killed):
+                break
+            time.sleep(0.05)
         unlink(self.pidfile())
+
+    def stale_workers(self):
+        """Fetch workers for this library, found by their command line. The
+        pidfile isn't enough: it's written just after the worker starts, and
+        a supervisor killed in between leaves a worker it doesn't name."""
+        mark = b"\0--library\0" + os.fsencode(self.root) + b"\0"
+        pids = []
+        try:
+            names = os.listdir("/proc")
+        except OSError:
+            return pids
+        for name in names:
+            if not name.isdigit() or int(name) == os.getpid():
+                continue
+            try:
+                with open(f"/proc/{name}/cmdline", "rb") as f:
+                    cmd = f.read()
+            except OSError:
+                continue
+            if b"fetch.py\0" in cmd and mark in cmd:
+                pids.append(int(name))
+        return pids
 
     def reconcile(self):
         """Make the disk and the records agree after whatever happened:
