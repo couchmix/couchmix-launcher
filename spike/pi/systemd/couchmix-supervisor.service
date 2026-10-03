@@ -4,7 +4,7 @@ PartOf=couchmix.target
 # Five failures in a minute means restarting isn't working: reboot.
 StartLimitIntervalSec=60
 StartLimitBurst=5
-OnFailure=couchmix-reboot.service
+OnFailure=couchmix-reboot@%n.service
 
 [Service]
 Type=notify

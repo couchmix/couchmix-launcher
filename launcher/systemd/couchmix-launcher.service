@@ -8,7 +8,7 @@ After=couchmix-supervisor.service couchmix-input.service
 # screen.
 StartLimitIntervalSec=60
 StartLimitBurst=5
-OnFailure=couchmix-reboot.service
+OnFailure=couchmix-reboot@%n.service
 
 [Service]
 # Pads come from couchmix-input, which also sends Home to the supervisor;

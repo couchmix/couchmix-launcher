@@ -430,7 +430,7 @@ class Headless(Driver, unittest.TestCase):
         self.assertGreater(self.logged("launch_shown")[-1]["t"] - t, 1.0)
         self.assertEqual(self.backend.look_, "launching")
         self.assertFalse(self.backend.frozen_)
-        self.assertTrue(self.backend.gate.still, "exposes held: the game may map over us")
+        self.assertFalse(self.backend.gate.still, "exposes pass: the game's window isn't there yet")
         self.assertEqual(self.item("launchTitle").property("text"), "Starting Probe...")
         self.assertTrue(self.item("launchCover").isVisible())
         self.assertIn("progress", self.backend.anims)

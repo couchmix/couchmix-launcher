@@ -245,10 +245,12 @@ class Backend(QObject):
                 self.freeze_timer.start()
         else:
             self.freeze_timer.stop()
-        # Still (see render.Gate): a Resume on its way, or the game in front
-        # before the clear frame is out. The game's window may already be
-        # over ours, and an expose drawn under it would stall this thread.
-        still = (c.state == "paused" and c.resume_pending) or (front and not frozen)
+        # Still (see render.Gate): a Resume on its way, or the game running
+        # and the clear frame not out yet. The game's window is over ours,
+        # and an expose drawn under it would stall this thread. Not while a
+        # game starts: its window isn't there yet, and holding exposes
+        # could keep the starting screen from ever being drawn.
+        still = (c.state == "paused" and c.resume_pending) or (c.state == "running" and not frozen)
         if still != self.gate.still:
             self.gate.set_still(still)
         self.schedule_toast()
