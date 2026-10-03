@@ -7,7 +7,7 @@ Runs against the live supervisor (and launcher) on the Pi:
      and find its save under saves/, outside the library.
   2. Validate the 60 MB Godot cart the way an install does (every entry
      inflated once for its CRC) and time it.
-  3. Play the Godot cart while a 400 MB download runs at the worker's low
+  3. Play the Godot cart while a 200 MB download (the cart cap is 256 MiB) runs at the worker's low
      CPU weight, and compare its frame rate with the same cart alone.
 
   python3 tests/library_pi_test.py
@@ -124,7 +124,7 @@ def main():
     # 3. The Godot cart's frame rate with a big download running.
     big_dir = os.path.join(CM, "bigcart")
     os.makedirs(big_dir, exist_ok=True)
-    big = os.path.join(big_dir, "big.wasc")
+    big = os.path.join(big_dir, "big200.wasc")
     if not os.path.exists(big):
         with zipfile.ZipFile(os.path.join(CM, "carts", "probe.wasc")) as z:
             man, wasm = z.read("manifest.json"), z.read("cart.wasm")
@@ -132,9 +132,9 @@ def main():
             z.writestr("manifest.json", man)
             z.writestr("cart.wasm", wasm)
             with z.open("assets/noise.bin", "w") as f:
-                for _ in range(400):
+                for _ in range(200):
                     f.write(random.randbytes(1 << 20))
-        os.sync()  # don't leave 400 MB of writeback for everything else to wait on
+        os.sync()  # don't leave 200 MB of writeback for everything else to wait on
     server = subprocess.Popen([sys.executable, os.path.join(HERE, "fault_server.py"), "serve",
                                "--dir", big_dir, "--host", "127.0.0.1", "--port", "8765"],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -147,7 +147,7 @@ def main():
         base_from = int(time.monotonic() * 1e6)
         time.sleep(20)
         alone = fps(frames, base_from)
-        r = sup.call("add", url="http://127.0.0.1:8765/big.wasc?run=%d" % int(time.time()))
+        r = sup.call("add", url="http://127.0.0.1:8765/big200.wasc?run=%d" % int(time.time()))
         big_id = r.get("id")
         dl_from = int(time.monotonic() * 1e6)
         t = time.monotonic()
@@ -158,9 +158,9 @@ def main():
         sup.call("quit")
         sup.wait_state("idle", 15)
         out["godot_with_download"] = {"fps_alone": round(alone, 1), "fps_during_download": round(during, 1),
-                                      "download_state": done and done.get("state"),
+                                      "download_state": done and done.get("state"), "download_error": done and done.get("error"),
                                       "download_s": round(took, 1),
-                                      "MB_per_s": round(400 / took, 1) if took else None}
+                                      "MB_per_s": round(200 / took, 1) if took else None}
         if big_id:
             sup.call("remove", id=big_id)
     finally:
