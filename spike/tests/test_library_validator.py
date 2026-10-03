@@ -141,6 +141,7 @@ class ZipRules(Base):
         self.assertIn(b"PK\x06\x06", data[-200:])
         self.accepted(data)
         self.refused(data, "too_large", caps={"entries": 69_999})
+        self.refused(b"PK\x03\x04" + b"\0" * 60 + data, "zip_ambiguous")
 
     def test_zip_bomb_declared_honestly(self):
         # 300 MiB of zeros that packs to ~300 KB: refused from the

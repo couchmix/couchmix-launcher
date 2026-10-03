@@ -437,10 +437,20 @@ def _count_entries(path, caps):
             end = None
         if not end:
             raise Refused("zip_damaged", "the cartridge's archive is damaged (no central directory)")
-        size_cd = end[zipfile._ECD_SIZE]
-        start = end[zipfile._ECD_LOCATION] - size_cd
+        size_cd, offset_cd = end[zipfile._ECD_SIZE], end[zipfile._ECD_OFFSET]
         if end[zipfile._ECD_SIGNATURE] == zipfile.stringEndArchive64:
-            start -= zipfile.sizeEndCentDir64 + zipfile.sizeEndCentDir64Locator
+            # Where a zip64 end record says it is moved between 3.13
+            # releases (Debian's 3.13.5 and 3.13.7 differ), so trust the
+            # directory's own offset: data in front of the archive is
+            # refused anyway, and then it's off.
+            start = offset_cd
+            f.seek(start)
+            if size_cd and f.read(4) != b"PK\x01\x02":
+                raise Refused("zip_ambiguous", "the cartridge has data in front of its archive")
+        else:
+            # The directory ends where the end record starts, wherever the
+            # archive itself starts (zipfile's own reckoning).
+            start = end[zipfile._ECD_LOCATION] - size_cd
         if start < 0:
             raise Refused("zip_damaged", "the cartridge's archive is damaged (bad central directory)")
         f.seek(start)
