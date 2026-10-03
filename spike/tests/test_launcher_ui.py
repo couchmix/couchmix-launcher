@@ -217,6 +217,138 @@ class Facts(unittest.TestCase):
         self.assertEqual(lib.cover("x", "the 3rd!")["initials"], "T3")
 
 
+def store_record(**kw):
+    """A record shaped like the supervisor's library (library/store.py
+    new_record, then what a download or a run adds)."""
+    rec = {"id": "0123456789abcdef", "url": "https://x.example/blocks.wasc",
+           "normalized_url": "https://x.example/blocks.wasc", "state": "not_installed",
+           "added": NOW - 60, "name": "blocks", "name_source": "url", "version": None, "players": None,
+           "domains": [], "notes": [], "gl": None, "stubbed_gl": [], "abi": None, "creator": None,
+           "description": None, "cover": None, "size": None, "sha256": None, "final_url": None,
+           "installed_at": None, "validation": None, "error": None, "unplayable": None,
+           "partial": None, "last_played": None, "save": {"state": "none", "last_saved": None},
+           "has_save": False, "download": None}
+    rec.update(kw)
+    return rec
+
+
+def installed(**kw):
+    meta = {"name": "Blocks", "version": "2.0", "players": 2, "domains": ["scores.example"],
+            "notes": [], "stubbed_gl": []}
+    fields = dict(state="installed", size=5_000_000, installed_at=NOW - 30,
+                  final_url="https://cdn.x.example/blocks.wasc", validation={"ok": True, "meta": meta},
+                  **{k: v for k, v in meta.items() if k != "notes"})
+    return store_record(**{**fields, **kw})
+
+
+class StoreRecords(unittest.TestCase):
+    """The supervisor's library writes its records differently from the
+    fake: flattened manifest fields that are None until a download, the
+    validator's reasons, unplayable kept apart from error."""
+
+    def test_nothing_is_known_before_the_first_download(self):
+        rec = store_record(state="failed", error={"kind": "not_found", "retryable": False,
+                                                  "detail": "HTTP 404"})
+        self.assertFalse(lib.known(rec))
+        for f in (lib.version_text, lib.players_text, lib.network_text):
+            self.assertEqual(f(rec), lib.NOT_KNOWN, f.__name__)
+
+    def test_facts_after_install(self):
+        rec = installed()
+        self.assertTrue(lib.known(rec))
+        self.assertEqual(lib.version_text(rec), "2.0")
+        self.assertEqual(lib.players_text(rec), "Up to 2 players")
+        self.assertEqual(lib.network_text(rec), "scores.example")
+        # The store's None means the manifest's players wasn't 1 to 4.
+        self.assertEqual(lib.players_text(installed(players=None)), lib.NOT_PROVIDED)
+        self.assertEqual(lib.version_text(installed(version=None)), lib.NOT_PROVIDED)
+
+    def test_save_times(self):
+        rec = installed(save={"state": "saved", "last_saved": NOW - 300, "bytes": 8}, has_save=True)
+        self.assertEqual(lib.save_text(rec, NOW), "Save data, last written 5 minutes ago")
+        summary = {"id": "g", "has_save": True, "last_saved": NOW - 7200}
+        self.assertEqual(lib.save_text(summary, NOW), "Save data, last written 2 hours ago")
+        self.assertEqual(lib.save_text(installed(save={"state": "cleared", "last_saved": None})), "Cleared")
+
+    def test_unplayable_says_why(self):
+        # Refused at validation: the store keeps the reason in unplayable,
+        # and the download's error says only invalid_cart.
+        rec = store_record(state="unplayable", unplayable={"reason": "abi_unsupported", "detail": "ABI v4",
+                                                           "source": "validation"},
+                           error={"kind": "invalid_cart", "reason": "abi_unsupported", "detail": "ABI v4"})
+        tone, text, detail, _ = lib.status(rec)
+        self.assertEqual((tone, text, detail), ("bad", lib.UNPLAYABLE["abi_unsupported"], "ABI v4"))
+        self.assertEqual([a[0] for a in lib.actions(rec)], ["Remove from library", "Back"])
+        # Refused by the runner: the cart is still there to uninstall.
+        rec = installed(state="unplayable", unplayable={"reason": "save_too_large", "detail": "8 MiB",
+                                                        "source": "runner"})
+        self.assertEqual(lib.status(rec)[1], lib.UNPLAYABLE["save_too_large"])
+        self.assertIn("Uninstall", [a[0] for a in lib.actions(rec)])
+        for reason in ("wasm_frame_yield", "zip_ambiguous", "bad_net_domains", "manifest_damaged"):
+            rec = store_record(state="unplayable", unplayable={"reason": reason, "detail": "x"})
+            self.assertNotEqual(lib.status(rec)[1], lib.UNPLAYABLE_DEFAULT, reason)
+
+    def test_a_cart_that_changed_on_disk(self):
+        rec = store_record(state="failed", error={"kind": "invalid_cart", "retryable": False,
+                                                  "reason": "cart_changed", "detail": "download it again"})
+        self.assertEqual(lib.status(rec)[1], lib.UNPLAYABLE["cart_changed"])
+        self.assertEqual(lib.actions(rec)[0], ("Retry", "download"))
+
+    def test_added_while_offline(self):
+        # The store files it under not_installed, with the error.
+        rec = store_record(error={"kind": "offline", "retryable": True, "detail": "no route"})
+        tone, text, detail, _ = lib.status(rec)
+        self.assertEqual((tone, text, detail), ("bad", lib.ERRORS["offline"], "no route"))
+        self.assertEqual(lib.actions(rec)[0], ("Retry", "download"))
+        self.assertEqual(lib.row_status(rec), ("Not installed", "dim"))
+
+    def test_a_cancelled_download_resumes(self):
+        rec = store_record(partial={"got": 1_000_000, "total": 5_000_000})
+        self.assertEqual(lib.actions(rec)[0], ("Resume download", "download"))
+        self.assertEqual(lib.actions(store_record())[0], ("Download", "download"))
+
+    def test_gl_note_once_in_the_launchers_words(self):
+        note = "uses 2 GL function(s) this console only stubs (glReadPixels, glFoo); it may not draw correctly"
+        rec = installed(stubbed_gl=["glReadPixels", "glFoo"],
+                        notes=[note, "players is 7 in the manifest; the console treats it as 1"])
+        n = lib.notes(rec)
+        self.assertEqual(n[0], "Players is 7 in the manifest; the console treats it as 1.")
+        self.assertIn("only stubs here (glReadPixels, glFoo)", n[1])
+        self.assertEqual(len(n), 2)
+
+    def test_redirected_to_plain_http(self):
+        self.assertEqual(lib.notes(installed()), [])
+        n = lib.notes(installed(final_url="http://cdn.x.example/blocks.wasc"))
+        self.assertEqual(n, ["It was downloaded over plain http, which isn't secure."])
+        n = lib.notes(installed(url="http://x.example/blocks.wasc"))
+        self.assertEqual(n, ["Its address is plain http, which isn't secure."])
+
+    def test_add_refusals(self):
+        self.assertEqual(lib.add_error({"ok": False, "error": "bad_url", "reason": "bad_scheme",
+                                        "detail": "ftp: addresses aren't supported"}),
+                         lib.ADD_ERRORS["bad_scheme"])
+        self.assertEqual(lib.add_error({"ok": False, "error": "unsupported_scheme"}),
+                         lib.ADD_ERRORS["unsupported_scheme"])
+        self.assertEqual(lib.add_error({"ok": False, "error": "bad_url", "reason": "new_rule"}), lib.ADD_DEFAULT)
+
+    def test_command_refusals(self):
+        names = {"b": "Starfield"}.get
+        self.assertEqual(lib.command_error({"error": "busy", "busy": "b"}, names),
+                         "Starfield is downloading. Wait for it to finish, or cancel it first.")
+        self.assertEqual(lib.command_error({"error": "running", "detail": "quit the game first"}),
+                         "Quit the game first.")
+        self.assertEqual(lib.command_error({"error": "odd", "detail": "the disk said no"}), "The disk said no.")
+        self.assertEqual(lib.command_error({"error": "odd"}), lib.COMMAND_DEFAULT)
+
+    def test_malformed_values_dont_raise(self):
+        rec = {"id": "g", "url": "http://[::1/broken.wasc"}
+        self.assertEqual(lib.display_name(rec), "Untitled game")
+        self.assertEqual(lib.notes(rec), [])
+        dl = {"state": "downloading", "got": 7_000, "total": 5_000}
+        self.assertEqual(lib.row_status({"state": "downloading"}, dl), ("Downloading 100%", "busy"))
+        self.assertEqual(lib.fmt_ago(-1e300, NOW), "a long time ago")
+
+
 # ── the launcher, headless ──
 
 try:
@@ -264,22 +396,10 @@ class StubLegacy:
                 conn.sendall((json.dumps(r) + "\n").encode())
 
 
-@unittest.skipIf(cl is None, "needs pygame (run it in the sim image)")
-class Headless(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="m3ui-")
-        self.sock = os.path.join(self.tmp, "sup.sock")
-        self.shots = os.environ.get("COUCHMIX_SCREENS")
-
-    def start_fake(self, play_seconds=0.6):
-        import fake_library_supervisor as fls
-        args = types.SimpleNamespace(socket=self.sock, carts=None, seed="demo", play_seconds=play_seconds)
-        self.fake = fls.Fake(args)
-        threading.Thread(target=self.fake.serve, daemon=True).start()
-        for _ in range(100):
-            if os.path.exists(self.sock):
-                break
-            time.sleep(0.02)
+class Driver:
+    """A headless launcher and a pretend pad to drive it with. Needs
+    self.tmp (results go there) and self.sock (the supervisor's socket).
+    test_launcher_library.py uses it too."""
 
     def launcher(self):
         args = types.SimpleNamespace(socket=self.sock, bt_socket=os.path.join(self.tmp, "none.sock"),
@@ -314,14 +434,23 @@ class Headless(unittest.TestCase):
         self.pump(timeout=0.05)
 
     def tap(self, name, n=1):
-        b = {"a": pygame.CONTROLLER_BUTTON_A, "b": pygame.CONTROLLER_BUTTON_B,
+        """A button by name; "confirm" is A, as osk.plan() says it."""
+        b = {"a": pygame.CONTROLLER_BUTTON_A, "confirm": pygame.CONTROLLER_BUTTON_A,
+             "b": pygame.CONTROLLER_BUTTON_B,
              "x": pygame.CONTROLLER_BUTTON_X, "y": pygame.CONTROLLER_BUTTON_Y,
              "lb": pygame.CONTROLLER_BUTTON_LEFTSHOULDER, "rb": pygame.CONTROLLER_BUTTON_RIGHTSHOULDER,
-             "start": pygame.CONTROLLER_BUTTON_START,
+             "start": pygame.CONTROLLER_BUTTON_START, "home": pygame.CONTROLLER_BUTTON_GUIDE,
              "up": pygame.CONTROLLER_BUTTON_DPAD_UP, "down": pygame.CONTROLLER_BUTTON_DPAD_DOWN,
              "left": pygame.CONTROLLER_BUTTON_DPAD_LEFT, "right": pygame.CONTROLLER_BUTTON_DPAD_RIGHT}[name]
         for _ in range(n):
             self.button(b)
+
+    def type_with_pad(self, url):
+        """Type url on the on-screen keyboard and submit it, with the
+        presses osk.plan() works out."""
+        self.assertEqual(self.la.screen, "add")
+        for name in cl.osk.plan(url):
+            self.tap(name)
 
     def shot(self, name):
         if self.shots:
@@ -332,6 +461,31 @@ class Headless(unittest.TestCase):
     def logged(self, kind):
         with open(os.path.join(self.tmp, "launcher.jsonl")) as f:
             return [r for r in map(json.loads, f) if r["kind"] == kind]
+
+    def tap_to(self, label):
+        """Move along the game page's buttons to label."""
+        labels = [a[0] for a in self.la.page_actions()]
+        sel = self.la.page_index(self.la.page_actions())
+        self.tap("right", (labels.index(label) - sel) % len(labels))
+        self.assertEqual(self.la.page_actions()[self.la.page_index(self.la.page_actions())][0], label)
+
+
+@unittest.skipIf(cl is None, "needs pygame (run it in the sim image)")
+class Headless(Driver, unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="m3ui-")
+        self.sock = os.path.join(self.tmp, "sup.sock")
+        self.shots = os.environ.get("COUCHMIX_SCREENS")
+
+    def start_fake(self, play_seconds=0.6):
+        import fake_library_supervisor as fls
+        args = types.SimpleNamespace(socket=self.sock, carts=None, seed="demo", play_seconds=play_seconds)
+        self.fake = fls.Fake(args)
+        threading.Thread(target=self.fake.serve, daemon=True).start()
+        for _ in range(100):
+            if os.path.exists(self.sock):
+                break
+            time.sleep(0.02)
 
     def test_add_a_game_with_the_pad_then_play_and_remove_it(self):
         self.start_fake()
@@ -560,6 +714,113 @@ class Headless(unittest.TestCase):
         self.assertEqual(self.logged("launch_press")[-1]["cart"], "probe.wasc")
         self.assertEqual(len(self.logged("library_unsupported")), 1)
         self.shot("legacy")
+
+    # ── found in review ──
+
+    def test_a_cart_name_pygame_cant_draw_doesnt_crash_it(self):
+        """pygame raises on a NUL or a lone surrogate, and a manifest's name
+        can carry both: the launcher would die every time it drew the
+        library."""
+        self.start_fake()
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games))
+        bad = {"id": "badbadbadbadbad0", "name": "Evil\x00Game\ud800\x1b[2J", "state": "installed",
+               "url": "http://[::1/evil.wasc", "notes": ["a note with a \x00 in it"], "version": "1\x00"}
+        la.games.insert(0, bad)
+        la.lib_key = ("game", bad["id"])
+        la.draw(la.surface)
+        la.open_game(bad["id"])
+        la.page_rec = dict(bad, save={"state": "saved", "mtime": NOW})
+        la.draw(la.surface)
+        la.say(bad["name"] + " is ready to play.")
+        la.message = "Couldn't save " + bad["name"]
+        la.draw(la.surface)
+        self.assertEqual(cl.safe("Evil\x00Game\ud800\tx"), "EvilGame x")
+
+    def test_a_stale_download_doesnt_outlive_the_supervisor(self):
+        """A "downloading" event outranks the record. If the supervisor
+        restarts mid-download, no event ends it: the record has to."""
+        self.start_fake()
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games))
+        probe = next(g for g in la.games if g["name"] == "Probe")
+        la.downloads[probe["id"]] = {"event": "download", "id": probe["id"], "state": "downloading",
+                                     "got": 5, "total": 10}
+        self.assertEqual(lib.row_status(probe, la.downloads[probe["id"]])[0], "Downloading 50%")
+        la.refresh_library()
+        self.assertTrue(self.pump(lambda: probe["id"] not in la.downloads))
+        # And a lost connection drops them all.
+        star = next(g for g in la.games if g["state"] == "downloading")
+        self.assertTrue(self.pump(lambda: star["id"] in la.downloads))
+        la.handle_msg({"event": "disconnected", "socket": True})
+        self.assertEqual(la.downloads, {})
+
+    def test_replies_are_matched_to_games_in_order(self):
+        self.start_fake()
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games))
+        probe = next(g for g in la.games if g["name"] == "Probe")
+        missing = next(g for g in la.games if g["state"] == "failed")
+        la.open_game(probe["id"])
+        la.game_action("download")  # refused: it's installed
+        la.open_game(missing["id"])
+        la.game_action("download")  # starts
+        self.assertTrue(self.pump(lambda: self.logged("command_refused")))
+        self.assertEqual(self.logged("command_refused")[-1]["id"], probe["id"])
+        self.assertEqual(la.message, "It's already installed.")
+        # The store's "busy" names the game in the way.
+        la.pending["download"] = [missing["id"]]
+        la.handle_msg({"reply_to": "download", "ok": False, "error": "busy", "busy": probe["id"]})
+        self.assertEqual(la.message, "Probe is downloading. Wait for it to finish, or cancel it first.")
+
+    def test_b_on_the_keyboard_keeps_what_was_typed(self):
+        self.start_fake()
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library))
+        la.open_add()
+        la.type_text("x.example/long/way/to/type.wasc")
+        self.tap("b")
+        self.assertEqual(la.screen, "library")
+        self.tap("a")  # focus is on Add a game
+        self.assertEqual(la.kb.text, "https://x.example/long/way/to/type.wasc")
+        self.shot("add-draft")
+        self.tap("start")
+        self.assertTrue(self.pump(lambda: la.screen == "game"))
+        la.close_game()
+        la.open_add()
+        self.assertEqual(la.kb.text, "https://", "once added, the keyboard starts fresh")
+
+    def test_save_reports(self):
+        self.start_fake()
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games))
+        probe = next(g for g in la.games if g["name"] == "Probe")
+        la.handle_msg({"event": "save_failed", "game": probe["id"], "id": probe["id"], "reason": "write_failed"})
+        self.assertEqual(la.message, "Couldn't save Probe. Any earlier save is kept.")
+        la.handle_msg({"event": "saved", "game": probe["id"], "id": probe["id"]})
+        self.assertIsNone(la.message, "a save that worked takes it back")
+        la.handle_msg({"event": "save_set_aside", "game": probe["id"], "id": probe["id"]})
+        self.assertIn("Probe's save data didn't match the game", la.message)
+
+    def test_added_while_another_downloads(self):
+        self.start_fake()
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games))
+        star = next(g for g in la.games if g["state"] == "downloading")
+        la.open_add()
+        la.add_url = "https://x.example/g.wasc"
+        la.handle_msg({"reply_to": "add", "ok": True, "id": star["id"], "duplicate": False,
+                       "started": False, "not_started": "busy", "busy": star["id"]})
+        self.assertEqual(la.screen, "game")
+        self.assertIn("starfield-racer is downloading", la.toast[0])
+
+    def test_a_supervisor_without_a_library_closes_the_game_page(self):
+        self.start_fake()
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games))
+        la.open_game(la.games[0]["id"])
+        la.handle_msg({"reply_to": "library", "ok": False, "error": "unknown command 'library'"})
+        self.assertEqual((la.screen, la.has_library), ("library", False))
 
 
 if __name__ == "__main__":

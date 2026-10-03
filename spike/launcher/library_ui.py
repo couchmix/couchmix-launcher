@@ -7,6 +7,14 @@ last_played, and on the full record the manifest, network domains, save
 details, the last error and notes. Fields can be missing, since a game that
 was never downloaded has no manifest. A download event ({id, state, got,
 total, rate, error}) is newer than the record it belongs to while it lasts.
+
+The supervisor's library (library/store.py) flattens the manifest into the
+record: version, players and domains are None or empty until a download
+has been validated, and players is None when the manifest's value isn't 1
+to 4 (absent already became 1). A game refused at validation or by the
+runner carries unplayable: {reason, detail, source}; the save is
+{state, last_saved}. The older spellings (manifest, net_domains,
+gl_stubbed, save.mtime) are read too.
 """
 
 import colorsys
@@ -37,22 +45,60 @@ ERRORS = {
 }
 ERROR_DEFAULT = "The download didn't work."
 
-# Why a game is unplayable: refused at validation, or by the runner.
+# Why a game is unplayable: refused at validation (the validator's reason),
+# or by the runner. The detail line under it gives the specifics.
+_DAMAGED = "This cartridge is damaged or incomplete."
+_UNSUPPORTED = "This game needs something this console's wasmcart doesn't support."
 UNPLAYABLE = {
     "abi_unsupported": "This game was made for a newer version of wasmcart than this console runs.",
     "save_too_large": "This game wants more save space than this console allows.",
     "save_invalid": "This game describes its save data wrongly, so it can't run safely.",
     "invalid_cart": ERRORS["invalid_cart"],
     "memory_over_budget": "This game needs more memory than this console has.",
+    "too_large": ERRORS["too_large"],
+    "bad_net_domains": "This game asks to connect to network addresses that aren't allowed.",
+    "wasm_frame_yield": _UNSUPPORTED,
+    "wasm_bad_import": _UNSUPPORTED,
+    "wasm_memory": _UNSUPPORTED,
+    "wasm_missing_export": _DAMAGED,
+    "wasm_damaged": _DAMAGED,
+    "no_wasm": _DAMAGED,
+    "manifest_damaged": _DAMAGED,
+    "zip_damaged": _DAMAGED,
+    "not_a_zip": ERRORS["invalid_cart"],
+    "missing": _DAMAGED,
+    "zip_ambiguous": "This cartridge is packed in a way this console doesn't accept.",
+    "zip_unsupported": "This cartridge is packed in a way this console doesn't accept.",
+    "cart_changed": "The installed copy changed on disk, so it was taken out. Download it again.",
 }
 UNPLAYABLE_DEFAULT = "This game can't run on this console."
 
-# What "add" can be refused for, when the reply has no detail.
+# What "add" can be refused for: the store's reasons (error "bad_url",
+# reason ...), and the plain error codes the fake supervisor uses.
 ADD_ERRORS = {
     "invalid_url": "That isn't a web address. It should start with https://.",
     "unsupported_scheme": "Only http and https addresses work.",
+    "bad_scheme": "Only addresses that start with https:// or http:// work.",
+    "bad_host": "The website's name in that address isn't valid. Check it.",
+    "bad_port": "The port number in that address isn't valid. Check it.",
+    "userinfo": "Addresses with a user name or password in them aren't supported.",
+    "empty": "Type the game's address first.",
+    "bad_chars": "That address has characters in it that can't be in a web address.",
 }
 ADD_DEFAULT = "That address didn't work. Check it and try again."
+
+# Why a command from the game page was refused. {busy} is the name of the
+# game that's downloading.
+COMMAND_ERRORS = {
+    "busy": "{busy} is downloading. Wait for it to finish, or cancel it first.",
+    "running": "Quit the game first.",
+    "already_installed": "It's already installed.",
+    "installed": "It's already installed.",
+    "not_downloading": "It isn't downloading anymore.",
+    "no_such_game": "That game isn't in the library anymore.",
+    "disk_error": "The console couldn't write to its storage.",
+}
+COMMAND_DEFAULT = "That didn't work. Try again."
 
 CONFIRM = {
     "clear_save": ("Clear the save data for {name}?",
@@ -106,7 +152,10 @@ def fmt_ago(t, now=None):
         return "yesterday"
     if d < 7 * 86400:
         return f"{int(d // 86400)} days ago"
-    lt = time.localtime(t)
+    try:
+        lt = time.localtime(t)
+    except (OverflowError, OSError, ValueError):
+        return "a long time ago"
     return f"on {time.strftime('%b', lt)} {lt.tm_mday}"
 
 
@@ -123,13 +172,26 @@ def manifest(rec):
 
 def known(rec):
     """Has the cart been read? Before its first download nothing from the
-    manifest is known, which isn't the same as the manifest leaving it out."""
-    return isinstance(rec.get("manifest"), dict) or any(
-        k in rec for k in ("version", "players", "net_domains"))
+    manifest is known, which isn't the same as the manifest leaving it out.
+    The store's records carry version and players as None from the moment
+    a game is added, so it's a value, or a validation result, that counts,
+    not the key."""
+    if isinstance(rec.get("manifest"), dict) or isinstance(rec.get("validation"), dict):
+        return True
+    return any(rec.get(k) is not None for k in ("version", "players", "net_domains"))
+
+
+def split_url(url):
+    """urlsplit, but never raising: a malformed address (an unclosed "[")
+    mustn't take the launcher down while it draws a name."""
+    try:
+        return urllib.parse.urlsplit(str(url or ""))
+    except ValueError:
+        return urllib.parse.SplitResult("", "", "", "", "")
 
 
 def url_stem(url):
-    path = urllib.parse.urlsplit(url or "").path
+    path = split_url(url).path
     stem = urllib.parse.unquote(path.rstrip("/").rsplit("/", 1)[-1])
     return stem[:-5] if stem.lower().endswith(".wasc") else stem
 
@@ -142,8 +204,10 @@ def display_name(rec):
 
 
 def version_text(rec):
-    v = rec.get("version", manifest(rec).get("version"))
-    if isinstance(v, (str, int, float)) and str(v).strip():
+    v = rec.get("version")
+    if v is None:
+        v = manifest(rec).get("version")
+    if isinstance(v, (str, int, float)) and not isinstance(v, bool) and str(v).strip():
         return str(v).strip()
     return NOT_PROVIDED if known(rec) else NOT_KNOWN
 
@@ -151,9 +215,14 @@ def version_text(rec):
 def players_text(rec):
     if not known(rec):
         return NOT_KNOWN
-    p = rec.get("players", manifest(rec).get("players", 1))
-    if p is None:
-        p = 1  # absent means one player (the spec's default)
+    if "players" in rec:
+        # The supervisor's reading: absent already became 1, and None means
+        # the manifest says something other than 1 to 4.
+        p = rec["players"]
+    else:
+        p = manifest(rec).get("players", 1)
+        if p is None:
+            p = 1  # absent means one player (the spec's default)
     if isinstance(p, bool) or not isinstance(p, int) or not 1 <= p <= 4:
         return NOT_PROVIDED
     return "1 player" if p == 1 else f"Up to {p} players"
@@ -171,6 +240,8 @@ def size_text(rec, dl=None):
 def domains(rec):
     d = rec.get("net_domains")
     if d is None:
+        d = rec.get("domains")  # the store's spelling
+    if d is None:
         net = manifest(rec).get("net") or {}
         d = net.get("domains") or net.get("websocket") if isinstance(net, dict) else None
     return [str(x) for x in d] if isinstance(d, list) else []
@@ -185,13 +256,16 @@ def network_text(rec):
 
 def save_state(rec):
     """(none | saved | cleared, when it was saved or None)."""
+    def first(d, *keys):
+        return next((d[k] for k in keys if d.get(k) is not None), None)
+
     s = rec.get("save")
     if isinstance(s, dict):
         state = s.get("state")
-        when = to_epoch(s.get("mtime", s.get("saved_at")))
+        when = to_epoch(first(s, "last_saved", "mtime", "saved_at"))
     else:
         state = rec.get("save_state")
-        when = to_epoch(rec.get("save_mtime", rec.get("saved_at")))
+        when = to_epoch(first(rec, "last_saved", "save_mtime", "saved_at"))
     if state not in ("none", "saved", "cleared"):
         if rec.get("has_save"):
             state = "saved"
@@ -217,16 +291,45 @@ def has_save(rec):
     return save_state(rec)[0] == "saved"
 
 
-def notes(rec):
-    out = [str(n) for n in rec.get("notes") or [] if n]
+def stubbed_gl(rec):
+    """GL functions the cart imports that the runner only stubs."""
     v = rec.get("validation") if isinstance(rec.get("validation"), dict) else {}
-    stubs = v.get("gl_stubbed") or rec.get("gl_stubbed")
+    meta = v.get("meta") if isinstance(v.get("meta"), dict) else {}
+    for s in (rec.get("stubbed_gl"), rec.get("gl_stubbed"), v.get("gl_stubbed"), meta.get("stubbed_gl")):
+        if isinstance(s, list) and s:
+            return [str(x) for x in s]
+    return []
+
+
+def _sentence(s):
+    s = s.strip()
+    if not s:
+        return s
+    s = s[0].upper() + s[1:]
+    return s if s[-1] in ".!?" else s + "."
+
+
+def notes(rec):
+    """The notes under the game's facts. The supervisor's own notes come
+    first, as sentences; the stubbed-GL note is the launcher's wording,
+    and replaces the supervisor's version of it."""
+    stubs = stubbed_gl(rec)
+    out = []
+    for n in rec.get("notes") or []:
+        n = str(n) if n else ""
+        if n and not any(name in n for name in stubs):
+            out.append(_sentence(n))
     if stubs:
         shown = ", ".join(stubs[:4]) + (f" and {len(stubs) - 4} more" if len(stubs) > 4 else "")
         out.append(f"Some graphics calls it uses are only stubs here ({shown}), "
                    "so parts of it may not draw.")
-    if urllib.parse.urlsplit(rec.get("url") or "").scheme.lower() == "http" \
-            or rec.get("not_secure") or rec.get("insecure"):
+    # Plain http if it was asked for, or if a redirect went there (urllib
+    # follows https -> http without a word).
+    def scheme(k):
+        return split_url(rec.get(k)).scheme.lower()
+    if scheme("url") == "http":
+        out.append("Its address is plain http, which isn't secure.")
+    elif scheme("final_url") == "http" or rec.get("not_secure") or rec.get("insecure"):
         out.append("It was downloaded over plain http, which isn't secure.")
     return out
 
@@ -245,12 +348,18 @@ def state_of(rec, dl=None):
 
 
 def error_of(rec, dl=None):
-    """The error to explain, as {kind, retryable, detail}, or None."""
-    if dl and dl.get("state") in ("failed", "interrupted") and state_of(rec, dl) == "failed":
+    """The error to explain, as {kind, retryable, detail}, or None. For an
+    unplayable game, kind is why it can't be played: the store keeps that
+    in unplayable {reason, detail}, apart from the last download's error."""
+    st = state_of(rec, dl)
+    if dl and dl.get("state") in ("failed", "interrupted") and st == "failed":
         e = dl.get("error") or {}
         if dl.get("state") == "interrupted" and not e.get("kind"):
             e = {"kind": "interrupted", "retryable": True, **e}
         return e
+    u = rec.get("unplayable")
+    if st == "unplayable" and isinstance(u, dict) and u.get("reason"):
+        return {"kind": u["reason"], "retryable": False, "detail": u.get("detail")}
     e = rec.get("error")
     if isinstance(e, dict):
         return e
@@ -261,12 +370,56 @@ def error_of(rec, dl=None):
     return None
 
 
-def error_sentence(kind):
-    return ERRORS.get(kind, ERROR_DEFAULT)
+def _codes(e):
+    """An error's reason, then its kind: the store's invalid_cart says
+    which rule refused the cart in reason."""
+    if isinstance(e, dict):
+        return [k for k in (e.get("reason"), e.get("kind")) if isinstance(k, str)]
+    return [e] if isinstance(e, str) else []
 
 
-def unplayable_sentence(kind):
-    return UNPLAYABLE.get(kind, UNPLAYABLE_DEFAULT)
+def error_sentence(e):
+    """For a failed download: e is the error, or just its kind."""
+    codes = _codes(e)
+    if codes and codes[-1] == "invalid_cart" and codes[0] in UNPLAYABLE:
+        return UNPLAYABLE[codes[0]]
+    for k in reversed(codes):
+        if k in ERRORS:
+            return ERRORS[k]
+    return ERROR_DEFAULT
+
+
+def unplayable_sentence(e):
+    for k in _codes(e):
+        if k in UNPLAYABLE:
+            return UNPLAYABLE[k]
+    return UNPLAYABLE_DEFAULT
+
+
+def add_error(msg):
+    """The sentence for a refused "add"."""
+    for k in (msg.get("reason"), msg.get("error")):
+        if isinstance(k, str) and k in ADD_ERRORS:
+            return ADD_ERRORS[k]
+    return ADD_DEFAULT
+
+
+def command_error(msg, name_of=lambda gid: "Another game"):
+    """The sentence for a refused game page command. name_of turns the
+    busy game's id into its name."""
+    err = msg.get("error")
+    if err in COMMAND_ERRORS:
+        return COMMAND_ERRORS[err].format(busy=name_of(msg.get("busy")))
+    detail = msg.get("detail")
+    return _sentence(detail) if isinstance(detail, str) and detail.strip() else COMMAND_DEFAULT
+
+
+def has_cart(rec):
+    """Is there a cart on disk? The store doesn't say outright, but a cart
+    that was installed and then refused by the runner keeps installed_at."""
+    if "has_cart" in rec:
+        return bool(rec["has_cart"])
+    return bool(rec.get("installed_at"))
 
 
 def progress(dl):
@@ -292,7 +445,8 @@ def row_status(rec, dl=None):
     if st == "downloading":
         d = dl or {}
         if d.get("state") == "downloading" and d.get("total"):
-            return f"Downloading {int(100 * (d.get('got') or 0) / d['total'])}%", "busy"
+            pct = max(0, min(100, int(100 * (d.get("got") or 0) / d["total"])))
+            return f"Downloading {pct}%", "busy"
         if d.get("state") == "verifying":
             return "Checking...", "busy"
         if d.get("state") == "connecting":
@@ -320,15 +474,26 @@ def status(rec, dl=None, now=None):
         return "ok", "Ready to play.", None, None
     if st == "failed":
         e = error_of(rec, dl) or {}
-        return "bad", error_sentence(e.get("kind")), e.get("detail"), None
+        return "bad", error_sentence(e), e.get("detail"), None
     if st == "unplayable":
         e = error_of(rec, dl) or {}
-        return "bad", unplayable_sentence(e.get("kind")), e.get("detail"), None
+        return "bad", unplayable_sentence(e), e.get("detail"), None
     if dl and dl.get("state") == "cancelled":
         return "dim", "Download cancelled.", None, None
+    e = error_of(rec, dl)
+    if e and e.get("kind"):
+        # Not installed, with a reason: the store files a game added while
+        # offline here rather than under failed.
+        return "bad", error_sentence(e), e.get("detail"), None
     if has_save(rec):
         return "dim", "Not installed. Its save data is kept for when you download it again.", None, None
     return "dim", "Not installed. Download it to play.", None, None
+
+
+def resumable(rec):
+    """Part of a cancelled download is kept to resume from."""
+    p = rec.get("partial")
+    return isinstance(p, dict) and isinstance(p.get("got"), int) and p["got"] > 0
 
 
 def actions(rec, dl=None):
@@ -343,8 +508,14 @@ def actions(rec, dl=None):
         e = error_of(rec, dl) or {}
         out.append(("Resume download" if e.get("kind") == "interrupted" else "Retry", "download"))
     elif st == "not_installed":
-        out.append(("Download", "download"))
-    if st == "installed" or (st == "unplayable" and rec.get("has_cart")):
+        e = error_of(rec, dl)
+        if e and e.get("kind"):
+            out.append(("Retry", "download"))
+        elif resumable(rec):
+            out.append(("Resume download", "download"))
+        else:
+            out.append(("Download", "download"))
+    if st == "installed" or (st == "unplayable" and has_cart(rec)):
         out.append(("Uninstall", "uninstall"))
     out.append(("Remove from library", "remove"))
     if has_save(rec):

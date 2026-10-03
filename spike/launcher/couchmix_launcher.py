@@ -79,6 +79,7 @@ HOME_HOLD_S = 2.0  # hold Start this long on a pad with no Home button
 AUTO_PAIR_AFTER_S = 20.0  # first boot: no controller paired or plugged in by then
 PAIR_TIMEOUT_S = 120
 ADD_TIMEOUT_S = 10.0  # no reply to "add" by then: say so
+NOT_ANSWERING = "The console isn't answering. Try again in a moment."
 TOAST_S = 5.0
 STICK_ON, STICK_OFF = 20000, 12000  # left stick as a d-pad, with hysteresis
 POWER_BUTTONS = ("pwr_button", "Couchmix Test Power Button")  # the Pi 5's, and the bench's
@@ -332,6 +333,8 @@ REASONS = {
     "save_invalid": "describes its save data wrongly, so it can't run safely",
     "not_installed": "isn't installed",
     "cart_changed": "changed on disk since it was installed, so it wasn't started",
+    "unplayable": "can't be played on this console",
+    "disk_error": "couldn't be started: the console couldn't read its storage",
 }
 
 
@@ -426,9 +429,11 @@ class Client:
                 while b"\n" in buf:
                     line, buf = buf.split(b"\n", 1)
                     try:
-                        self.inbox.put(json.loads(line))
+                        msg = json.loads(line)
                     except ValueError:
-                        pass
+                        continue
+                    if isinstance(msg, dict):  # the handlers all call msg.get
+                        self.inbox.put(msg)
             with self.lock:
                 self.sock = None
             self.inbox.put({"event": "disconnected", "socket": True})
@@ -448,8 +453,21 @@ class Client:
 
 # ── drawing helpers ──
 
+def safe(text, limit=400):
+    """Text pygame will draw. It raises on a NUL or a lone surrogate, and a
+    cart's manifest name (or a server's error text) can carry either: one
+    such name would take the launcher down every time it drew the library.
+    Other control characters go too, and long strings are cut before
+    they're measured."""
+    text = str(text)[:limit]
+    if text.isprintable():
+        return text
+    return "".join(ch if ch.isprintable() else " " if ch.isspace() else "" for ch in text)
+
+
 def fit(font, text, width):
     """text, cut short with an ellipsis to fit width pixels."""
+    text = safe(text)
     if font.size(text)[0] <= width:
         return text
     lo, hi = 0, len(text)
@@ -464,7 +482,7 @@ def fit(font, text, width):
 
 def wrap(font, text, width, max_lines=3):
     lines, cur = [], ""
-    for word in text.split():
+    for word in safe(text, 2000).split():
         t = f"{cur} {word}" if cur else word
         if cur and font.size(t)[0] > width:
             lines.append(cur)
@@ -481,7 +499,7 @@ def wrap(font, text, width, max_lines=3):
 
 def blit(surf, font, text, color, **at):
     """Draw text placed like a Rect (topleft=, midright=, ...). Returns its rect."""
-    img = font.render(text, True, color)
+    img = font.render(safe(text), True, color)
     r = img.get_rect(**at)
     surf.blit(img, r)
     return r
@@ -570,13 +588,19 @@ class Launcher:
         self.page_sel = None  # the focused action's label
         self.page_idx = 0
         self.confirm = None  # {"cmd", "id", "name"} while asking
-        self.pending = {}  # command -> id, for replies that don't name it
+        # command -> [id, ...] in the order sent, for replies that don't name
+        # the game: the supervisor answers one connection's commands in order.
+        self.pending = {}
         self.kb = None  # the on-screen keyboard, on the add screen
         self.kb_scroll = 0
+        self.add_draft = None  # what was typed when B left the keyboard
+        self.add_restored = False
         self.add_error = None
         self.add_pending = None  # when "add" was sent
+        self.add_url = None  # what was sent
         self.add_opened = None
         self.toast = None  # (text, until)
+        self.save_warning = None  # (game, the message) after a save failed
         self.repeater = osk.Repeater()
         self.sticks = {}  # (instance id, axis) -> the direction it's held in
         self.surface = None
@@ -677,6 +701,11 @@ class Launcher:
         rec = self.game_rec(gid)
         return lib.display_name(rec) if rec else "The game"
 
+    def other_game(self, gid):
+        """The name of the game that's in the way (the one downloading)."""
+        rec = self.game_rec(gid) if gid else None
+        return lib.display_name(rec) if rec else "Another game"
+
     def press_library(self, action):
         items = self.lib_items()
         i = self.lib_index(items)
@@ -705,9 +734,25 @@ class Launcher:
             return
         self.client.send(cmd="library")
         if self.has_library:
-            self.client.send(cmd="storage")
-            if self.page:
-                self.client.send(cmd="game", id=self.page)
+            self.refresh_details()
+
+    def refresh_details(self):
+        self.client.send(cmd="storage")
+        if self.page:
+            self.send_game_cmd("game", self.page)
+
+    def send_game_cmd(self, cmd, gid):
+        """A library command about one game. Its reply doesn't always name
+        the game, so it's matched back in the order sent."""
+        if not self.client.send(cmd=cmd, id=gid):
+            return False
+        self.pending.setdefault(cmd, []).append(gid)
+        return True
+
+    def replied(self, cmd):
+        """The game the oldest unanswered cmd was about."""
+        q = self.pending.get(cmd)
+        return q.pop(0) if q else None
 
     # ── game page ──
     def open_game(self, gid):
@@ -717,7 +762,7 @@ class Launcher:
         self.page_idx = 0
         self.lib_key = ("game", gid)
         self.set_screen("game")
-        self.client.send(cmd="game", id=gid)
+        self.send_game_cmd("game", gid)
         err = lib.error_of(self.page_rec, self.downloads.get(gid))
         self.log("game_open", id=gid, state=self.page_rec.get("state"),
                  error=err.get("kind") if err else None)
@@ -725,6 +770,7 @@ class Launcher:
     def close_game(self):
         self.page = None
         self.page_rec = None
+        self.confirm = None  # a question about this game has no answer now
         self.set_screen("library")
 
     def page_actions(self):
@@ -762,13 +808,14 @@ class Launcher:
             self.client.send(cmd="launch", game=gid, pads={str(s): k for s, k in self.slots.items()})
         elif cmd == "download":
             self.log("download_press", id=gid, state=(self.page_rec or {}).get("state"))
-            self.downloads.pop(gid, None)  # the last attempt's result is stale now
-            self.pending["download"] = gid
-            self.client.send(cmd="download", id=gid)
+            if self.send_game_cmd("download", gid):
+                self.downloads.pop(gid, None)  # the last attempt's result is stale now
+            else:
+                self.message = NOT_ANSWERING
         elif cmd == "cancel_download":
             self.log("cancel_press", id=gid)
-            self.pending["cancel_download"] = gid
-            self.client.send(cmd="cancel_download", id=gid)
+            if not self.send_game_cmd("cancel_download", gid):
+                self.message = NOT_ANSWERING
         elif cmd in lib.CONFIRM:
             self.confirm = {"cmd": cmd, "id": gid, "name": self.name_of(gid)}
             self.log("confirm_open", cmd=cmd, id=gid)
@@ -777,8 +824,8 @@ class Launcher:
         c = self.confirm
         if action == "confirm":
             self.log(c["cmd"] + "_press", id=c["id"])  # uninstall_press, remove_press, ...
-            self.pending[c["cmd"]] = c["id"]
-            self.client.send(cmd=c["cmd"], id=c["id"])
+            if not self.send_game_cmd(c["cmd"], c["id"]):
+                self.message = NOT_ANSWERING
             self.confirm = None
         elif action == "back":
             self.log("confirm_cancel", cmd=c["cmd"], id=c["id"])
@@ -786,7 +833,11 @@ class Launcher:
 
     # ── add a game ──
     def open_add(self):
-        self.kb = osk.Keyboard()
+        # A URL can take a couple of hundred presses, so one press of B
+        # mustn't throw it away: what was typed comes back, and Clear
+        # starts over.
+        self.kb = osk.Keyboard(self.add_draft) if self.add_draft else osk.Keyboard()
+        self.add_restored = bool(self.add_draft)
         self.kb_scroll = 0
         self.add_error = None
         self.add_pending = None
@@ -794,9 +845,11 @@ class Launcher:
         self.lib_key = ("add",)
         self.set_screen("add")
         pygame.key.start_text_input()
-        self.log("add_open")
+        self.log("add_open", draft=bool(self.add_draft))
 
     def close_add(self):
+        if self.kb:
+            self.add_draft = self.kb.text if self.kb.text != osk.PREFILL else None
         self.kb = None
         pygame.key.stop_text_input()
         self.set_screen("library")
@@ -804,7 +857,8 @@ class Launcher:
     def press_add(self, action):
         kb = self.kb
         if action == "back":
-            self.log("add_cancel", took_s=round(time.monotonic() - self.add_opened, 2))
+            self.log("add_cancel", took_s=round(time.monotonic() - self.add_opened, 2),
+                     kept=kb.text != osk.PREFILL)
             self.close_add()
             return
         if self.add_pending:
@@ -847,13 +901,13 @@ class Launcher:
         if not kb.ready():
             self.add_error = "Type the game's address first."
             return
-        url = kb.value()
+        url = self.add_url = kb.value()
         self.log("add_submit", url=url, took_s=round(time.monotonic() - self.add_opened, 2),
                  inputs=kb.inputs, typed=kb.typed, pasted=kb.pasted)
         if self.client.send(cmd="add", url=url):
             self.add_pending = time.monotonic()
         else:
-            self.add_error = "The console isn't answering. Try again in a moment."
+            self.add_error = NOT_ANSWERING
 
     def check_add_timeout(self):
         if self.add_pending and time.monotonic() - self.add_pending > ADD_TIMEOUT_S:
@@ -1149,7 +1203,14 @@ class Launcher:
             self.refresh_library()
         elif ev == "disconnected":
             self.connected = False
+            if self.add_pending:
+                self.add_error = "Lost touch with the console. Try again in a moment."
             self.add_pending = None
+            # Replies to what was asked won't come now, and a download that
+            # was running may have ended without an event: drop both, or a
+            # stale "downloading" would outrank the record forever.
+            self.pending.clear()
+            self.downloads.clear()
         elif ev == "slots":
             self.game_slots = msg.get("slots", {})
             self.show_slots({int(s): v["key"] for s, v in self.game_slots.items() if v["connected"]})
@@ -1185,9 +1246,17 @@ class Launcher:
         elif ev == "saved":
             self.on_saved(msg)
         elif ev in ("save_failed", "save_error"):
-            self.message = f"Couldn't save {self.title_of(msg)}."
+            self.log("save_failed_seen", id=msg.get("id") or msg.get("game"), reason=msg.get("reason"))
+            self.message = f"Couldn't save {self.title_of(msg)}. Any earlier save is kept."
             if msg.get("detail"):
                 self.message += f" ({msg['detail']})"
+            self.save_warning = (msg.get("id") or msg.get("game"), self.message)
+        elif ev == "save_set_aside":
+            # The save on disk didn't fit the cart, so the runner moved it to
+            # <save>.invalid-<n> and the game started fresh.
+            self.log("save_set_aside_seen", id=msg.get("id") or msg.get("game"))
+            self.message = (f"{self.title_of(msg)}'s save data didn't match the game, so it was "
+                            "set aside and the game started fresh.")
         elif rt == "list" and msg.get("ok"):
             self.carts = msg["carts"]
         elif rt == "status" and msg.get("ok"):
@@ -1221,27 +1290,52 @@ class Launcher:
                 if self.has_library is not False:
                     self.log("library_unsupported")
                 self.has_library = False
+                # The supervisor was swapped for one without a library: the
+                # game page and the keyboard have nothing behind them now.
+                if self.screen == "game":
+                    self.close_game()
+                elif self.screen == "add":
+                    self.close_add()
             return
-        if not self.has_library:
-            self.client.send(cmd="storage")
+        first = not self.has_library
         self.has_library = True
+        if first:
+            self.refresh_details()
         games = msg.get("games")
         if games is None:
             games = msg.get("library") or []
         self.games = lib.sort_games([g for g in games if isinstance(g, dict) and g.get("id")])
+        for g in self.games:
+            self.sync_download(g)
+
+    def sync_download(self, rec):
+        """Square the download events with a record that's just come in.
+        Replies and events arrive in the order the supervisor sent them, so
+        a record that says nothing is downloading is newer than an
+        in-progress event (one left over from a supervisor that restarted,
+        say); and a record that carries its download's progress fills in a
+        launcher that started mid-download."""
+        gid = rec.get("id")
+        dl = rec.get("download")
+        cur = self.downloads.get(gid)
+        if isinstance(dl, dict) and dl.get("state") in lib.ACTIVE:
+            if not cur or cur.get("state") not in lib.ACTIVE:
+                self.downloads[gid] = {"id": gid, **dl}
+        elif rec.get("state") not in (None, "downloading") and cur and cur.get("state") in lib.ACTIVE:
+            del self.downloads[gid]
 
     def on_game(self, msg):
+        asked = self.replied("game")
         rec = msg.get("game") if isinstance(msg.get("game"), dict) else msg
         if not msg.get("ok"):
-            if self.page and msg.get("id") in (None, self.page) and self.screen == "game":
+            gone = asked or msg.get("id")
+            if self.page and gone == self.page and self.screen == "game":
                 self.close_game()
                 self.say("That game isn't in the library anymore.")
             return
-        gid = rec.get("id") or (msg.get("game") if isinstance(msg.get("game"), str) else None)
+        gid = rec.get("id") or asked
         rec.setdefault("id", gid)
-        dl = rec.get("download")
-        if isinstance(dl, dict) and dl.get("state") in lib.ACTIVE and gid not in self.downloads:
-            self.downloads[gid] = {"id": gid, **dl}
+        self.sync_download(rec)
         if gid and gid == self.page:
             self.page_rec = rec
         for i, g in enumerate(self.games):
@@ -1253,31 +1347,43 @@ class Launcher:
         pending, self.add_pending = self.add_pending, None
         if not msg.get("ok"):
             err = msg.get("error")
-            self.log("add_refused", error=err, detail=msg.get("detail"))
-            self.add_error = lib.ADD_ERRORS.get(err) or msg.get("detail") or lib.ADD_DEFAULT
+            self.log("add_refused", error=err, reason=msg.get("reason"), detail=msg.get("detail"))
+            self.add_error = lib.add_error(msg)
             return
         gid = msg.get("id")
         self.log("add_reply", id=gid, duplicate=bool(msg.get("duplicate")),
+                 started=msg.get("started"), not_started=msg.get("not_started"),
                  took_s=round(time.monotonic() - pending, 3) if pending else None)
+        if self.add_draft and self.add_draft.strip() == self.add_url:
+            self.add_draft = None  # it's in the library now
         if self.screen != "add" or not gid:
             return  # the player left the keyboard meanwhile; the library shows it
         self.close_add()
+        self.add_draft = None
         self.client.send(cmd="library")
         self.open_game(gid)
         if msg.get("duplicate"):
             self.say("That game is already in your library.")
+        elif msg.get("started") is False:
+            if msg.get("not_started") == "busy" or msg.get("busy"):
+                # One download runs at a time, and another is going.
+                self.say(f"Added. {self.other_game(msg.get('busy'))} is downloading; "
+                         "download this one when it's done.")
+            else:
+                self.say("Added. Choose Download to get it.")
 
     def on_done(self, msg):
         """A reply to a command from the game page."""
         cmd = msg["reply_to"]
-        gid = self.pending.pop(cmd, None)
+        gid = self.replied(cmd)
         if not msg.get("ok"):
-            self.message = msg.get("detail") or msg.get("error") or f"{cmd} didn't work."
-            self.log("command_refused", cmd=cmd, id=gid, error=msg.get("error"))
+            self.message = lib.command_error(msg, self.other_game)
+            self.log("command_refused", cmd=cmd, id=gid, error=msg.get("error"), detail=msg.get("detail"))
             return
         rec = self.game_rec(gid) if gid else None
         name = lib.display_name(rec) if rec else "the game"
-        kept = " Its save data is kept." if rec and lib.has_save(rec) else ""
+        saved = msg["save_kept"] if "save_kept" in msg else rec and lib.has_save(rec)
+        kept = " Its save data is kept." if saved else ""
         if cmd == "remove":
             self.games = [g for g in self.games if g.get("id") != gid]
             if self.page == gid:
@@ -1315,6 +1421,10 @@ class Launcher:
     def on_saved(self, msg):
         gid = msg.get("id") or msg.get("game")
         self.log("save_seen", id=gid)
+        # A later save that worked takes back "Couldn't save".
+        if self.save_warning and self.save_warning[0] == gid and self.message == self.save_warning[1]:
+            self.message = None
+        self.save_warning = None
         for rec in self.games + ([self.page_rec] if self.page_rec else []):
             if rec.get("id") == gid:
                 rec.update(has_save=True, save={"state": "saved", "mtime": time.time()})
@@ -1383,10 +1493,17 @@ class Launcher:
                     text += f"  ·  battery {bat}"
                 yy = blit(s, F.small, text, DIM, bottomleft=(x, yy)).top
         if self.toast and time.monotonic() < self.toast[1]:
-            img = F.mid.render(fit(F.mid, self.toast[0], int(w * 0.5)), True, FG)
-            r = img.get_rect(center=(w // 2, y + F.big.get_height() // 2))
+            # Up to two lines: the end of a toast ("Its save data is kept.")
+            # is often the part that matters, so it isn't cut to one.
+            lines = wrap(F.mid, self.toast[0], int(w * 0.62), 2) or [" "]
+            imgs = [F.mid.render(line, True, FG) for line in lines]
+            r = pygame.Rect(0, 0, max(i.get_width() for i in imgs), sum(i.get_height() for i in imgs))
+            r.midtop = (w // 2, y)
             pygame.draw.rect(s, PANEL_HI, r.inflate(int(h * 0.05), int(h * 0.025)), border_radius=12)
-            s.blit(img, r)
+            ty = r.y
+            for img in imgs:
+                s.blit(img, img.get_rect(midtop=(w // 2, ty)))
+                ty += img.get_height()
         if self.message:
             blit(s, F.small, fit(F.small, self.message, w - 2 * x), WARN,
                  bottomleft=(x, min(yy - 8, foot - int(h * 0.05))))
@@ -1608,6 +1725,8 @@ class Launcher:
             blit(s, F.small, fit(F.small, self.add_error, w - 2 * x), WARN, topleft=(x, y))
         elif kb.shift:
             blit(s, F.small, "Shift is on: letters are capitals.", ACCENT, topleft=(x, y))
+        elif self.add_restored and not (kb.inputs or kb.typed or kb.pasted):
+            blit(s, F.small, "This is what you typed last time. Clear starts over.", DIM, topleft=(x, y))
         y += int(F.small.get_height() * 1.5)
 
         # The grid.

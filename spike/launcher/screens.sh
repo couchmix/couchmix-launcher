@@ -100,8 +100,10 @@ fi
 key Return; shot 18-add-refused 1.0
 key Escape
 
-# A download that fails.
-key Return
+# A download that fails. The refused address comes back when the keyboard
+# opens again; Clear (up twice to the bottom row, right three) starts over.
+key Return; shot 18b-add-draft-restored
+key Up 2; key Right 3; key Return
 wtype "x.example/fail-not_found/lost.wasc"
 key Return; shot 19-game-add-failed 2.5
 key Escape
