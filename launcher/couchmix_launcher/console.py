@@ -18,8 +18,9 @@ quit the paused game to play another) or a BlueZ prompt. While a game is
 paused the Home menu is the screen, over the game, until the player
 chooses Browse library: then the screens are back, with the paused game
 first in the library, and the game stays paused until Resume (or Home).
-look() says which of these the window shows: "content", "menu", or
-"clear" (nothing, while a game is starting or in front).
+look() says which of these the window shows: "content", "menu",
+"launching" (a game that's slow to start: its name and a moving bar) or
+"clear" (nothing, while a game starts or is in front).
 
 A pad couchmix-bt paired by itself (it watches for pads in pairing mode
 while the library is up) gets a pop-up over the screens: press A on it to
@@ -39,7 +40,13 @@ from . import library_ui as lib
 from . import osk
 
 GAME_FRONT = ("launching", "running")
+SCREENS = ("content", "menu")  # the looks with something to choose on them
 STATE_WAIT_S = 1.5  # show the library without a supervisor after this
+# A launch shows the starting screen once it has taken LAUNCH_SHOW_S: most
+# carts are in front sooner (0.5-0.9 s on the Pi), a Godot one takes 9 s.
+# And from LAUNCH_SLOW_S, a line that some games take a while.
+LAUNCH_SHOW_S = 1.0
+LAUNCH_SLOW_S = 5.0
 AUTO_PAIR_AFTER_S = 20.0  # first boot: no controller paired or plugged in by then
 PAIR_TIMEOUT_S = 120
 ADD_TIMEOUT_S = 10.0  # no reply to "add" by then: say so
@@ -284,6 +291,10 @@ class Console:
         # Launching: the window clears first (see backend.py), then "launch".
         self.launch_cmd = None
         self.launch_waiting = False  # sent; until the state changes or it fails
+        # What's starting, from the press until its first frame (or until
+        # it doesn't start): {"game", "cart", "restart"}, and since when.
+        self.starting = None
+        self.starting_since = None
         self.resume_pending = False  # Resume chosen: clear until the game is in front
         self.restart_pending = False  # Restart chosen: clear until the supervisor answers
         self.browsing = False  # the screens over the paused game, not the Home menu
@@ -386,15 +397,33 @@ class Console:
                      focus=self.lib_index() if name == "library" else None)
 
     def look(self):
-        if not self.state_known or self.state in GAME_FRONT:
+        if not self.state_known or self.state == "running":
             return "clear"
+        starting = "launching" if self.starting_shown() else "clear"
+        if self.state == "launching":
+            return starting
         if self.state == "paused":
-            if self.resume_pending or self.restart_pending or self.switch:
-                return "clear"
+            if self.resume_pending:
+                return "clear"  # the game is in front again before the next frame
+            if self.restart_pending:
+                return starting
+            if self.switch:
+                return "content"  # until the paused game has quit; then the launch
             return "content" if self.browsing else "menu"
         if self.launch_cmd or self.launch_waiting:
-            return "clear"
+            return starting
         return "content"
+
+    def starting_shown(self):
+        """The starting screen is up once a launch has taken LAUNCH_SHOW_S,
+        until the supervisor says the runner has loaded the cart. The
+        game's window shows a moment after that, over ours, and from then
+        on Qt draws nothing here: the frame we drew last is what a later
+        Home raises for a frame or two, so it has to be clear by then
+        (milestone 004). Clearing at "loaded" gives that frame a head
+        start of the game's first frame."""
+        s = self.starting
+        return s is not None and not s.get("loaded") and self.clock() - self.starting_since >= LAUNCH_SHOW_S
 
     def at_screens(self):
         """The screens are up: nothing running, or the library browsed over
@@ -452,9 +481,9 @@ class Console:
             elif self.state == "paused":
                 self.menu_choose("resume", source)
             return
-        # The game owns every other input while it is in front, and nothing
-        # is on screen while a launch is under way.
-        if self.state in GAME_FRONT or self.look() == "clear":
+        # The game owns every other input while it is in front, and there's
+        # nothing to choose while one starts.
+        if self.state in GAME_FRONT or self.look() not in SCREENS or self.switch:
             return
         if self.prompt:
             if action in ("confirm", "back"):
@@ -555,11 +584,14 @@ class Console:
             self.resume_pending = True
         elif cmd == "restart":
             self.log("restart_press", source=source, game=self.game or self.cart)
-            # Clear at once too: that's the frame left behind the new game.
+            # Clear at once, while we're in front: the new game's window
+            # will cover ours.
             self.restart_pending = True
+            self.begin_launch({"game": self.game, "cart": self.cart, "restart": True})
         self.log("menu", cmd=cmd)
         if not self.sup.send(cmd=cmd, t=self.clock()):
             self.resume_pending = self.restart_pending = False
+            self.starting = None
             self.say(NOT_ANSWERING)
 
     def browse_library(self, source):
@@ -857,7 +889,20 @@ class Console:
             self.say(NOT_ANSWERING)
             return
         self.launch_cmd = cmd
+        self.begin_launch({k: cmd[k] for k in ("game", "cart") if k in cmd})
         self.log("play", **{k: v for k, v in cmd.items() if k != "cmd"})
+
+    def begin_launch(self, what):
+        """What the starting screen names. Its clock starts with the first
+        launch of an episode; a restart's second launch carries on."""
+        if self.starting is None:
+            self.starting_since = self.clock()
+            # Wake a refresh then: the starting screen comes up, and later
+            # says it's taking a while. A little after: Qt's timers can
+            # fire up to 5% early.
+            self.timer(LAUNCH_SHOW_S + 0.06, lambda: None)
+            self.timer(LAUNCH_SLOW_S + 0.06, lambda: None)
+        self.starting = {**(self.starting or {}), **{k: v for k, v in what.items() if v is not None}}
 
     def send_launch(self, via="frame"):
         cmd, self.launch_cmd = self.launch_cmd, None
@@ -872,6 +917,8 @@ class Console:
     def launch_failed(self):
         self.launch_cmd = None
         self.launch_waiting = False
+        if self.state not in GAME_FRONT:
+            self.starting = None
 
     # ── add a game ──
     def open_add(self):
@@ -1183,6 +1230,14 @@ class Console:
             self.browsing = False
         if state in GAME_FRONT:
             self.switch = None  # a game started meanwhile, from somewhere else
+        if state == "launching":
+            # Ours, or started from elsewhere (a tool, the bench): either
+            # way the starting screen names what the supervisor says.
+            mine = self.starting and (self.starting.get("game") or self.starting.get("cart")) in (
+                msg.get("game"), msg.get("cart"))
+            self.begin_launch({"game": msg.get("game"), "cart": msg.get("cart")} if not mine else {})
+        elif state == "running" or (state == "idle" and event) or (state == "paused" and old != "paused"):
+            self.starting = None
         if state != "paused":
             self.menu_notice = None
         if state in GAME_FRONT:
@@ -1213,6 +1268,12 @@ class Console:
             self.log("pad_lost_seen", slot=slot, why=msg.get("why"))
         elif ev in ("terminated", "rejected"):
             self.on_ended(msg)
+        elif ev == "loaded":
+            # The runner has loaded the cart; its window shows with its
+            # first frame. Clear now, while we're still in front.
+            if self.starting is not None and self.state == "launching":
+                self.starting["loaded"] = True
+            self.log("loaded_seen", game=msg.get("game"), cart=msg.get("cart"))
         elif ev == "download":
             self.on_download(msg)
         elif ev == "library_changed":
@@ -1265,6 +1326,7 @@ class Console:
         elif rt == "restart" and not msg.get("ok"):
             # The game ended meanwhile, or a supervisor from before restart.
             self.restart_pending = False
+            self.starting = None
             self.log("command_refused", cmd=rt, error=msg.get("error"))
             self.say("The game couldn't be restarted.")
         elif rt == "launch" and not msg.get("ok"):
@@ -1623,6 +1685,21 @@ class Console:
         return {"title": f"New controller: {p['name']}.", "body": "Press A on it to keep it.",
                 "left": left, "fraction": min(1.0, left / p["seconds"]), "no": "Not mine"}
 
+    def launch_view(self):
+        """The starting screen, for a game that's slow to start: on the Pi
+        a Godot cart took 9 s to its first frame, which was a blank screen."""
+        if self.look() != "launching" or not self.starting:
+            return {}
+        gid, cart = string(self.starting.get("game")), string(self.starting.get("cart"))
+        # A library game's name is in its record, which a launcher that has
+        # just started may not have yet.
+        name = self.name_of(gid) if gid and self.game_rec(gid) else pretty_cart(cart) if cart and not gid else None
+        verb = "Restarting" if self.starting.get("restart") else "Starting"
+        slow = self.clock() - self.starting_since >= LAUNCH_SLOW_S
+        return {"title": safe(f"{verb} {name}..." if name else f"{verb} a game...", 200),
+                "cover": cover_view(gid or cart, name) if name else {},
+                "note": "Some games take a while to start." if slow else ""}
+
     def menu_view(self):
         return {"name": safe(self.title_of({"game": self.game, "cart": self.cart}), 120),
                 "items": [m[0] for m in MENU], "focus": self.menu_sel, "notice": self.menu_notice or ""}
@@ -1721,7 +1798,7 @@ class Console:
             self.timer(min(1.0, self.trial_until - self.clock()), lambda: self.trial_tick(seq))
 
     def trial_shown(self):
-        return bool(self.trial_id) and self.look() != "clear"
+        return bool(self.trial_id) and self.look() in SCREENS
 
     def press_trial(self, action):
         if action in ("confirm", "back"):
@@ -1760,7 +1837,7 @@ class Console:
         self.open_power_menu("home_held")
 
     def open_power_menu(self, why):
-        if self.powering or self.prompt or self.state not in ("idle", "paused") or self.look() == "clear":
+        if self.powering or self.prompt or self.state not in ("idle", "paused") or self.look() not in SCREENS:
             return
         self.power_menu, self.power_sel = True, 0
         self.log("power_menu", why=why, state=self.state)

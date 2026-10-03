@@ -26,6 +26,7 @@ import shutil
 import struct
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -40,7 +41,8 @@ from couchmix_launcher import osk  # noqa: E402
 
 try:
     from fault_server import FaultServer
-    from test_library_kit import Supervisor, cart, fake_runner, fixture, peer_cart, set_fake_mode, spike_cart
+    from test_library_kit import (Supervisor, cart, fake_runner, fixture, peer_cart, set_fake_mode, slow_cart,
+                                  spike_cart)
 except ImportError:  # the library isn't on this branch
     FaultServer = None
 
@@ -230,7 +232,7 @@ class Play(Base, unittest.TestCase):
         seen = len(self.logged("save_seen"))
         self.tap("a")
         self.assertTrue(self.pump(lambda: la.state == "running", 20), self.sup.output())
-        self.assertTrue(self.backend.frozen_, "nothing drawn while the game is in front")
+        self.assertTrue(self.pump(lambda: self.backend.frozen_), "nothing drawn while the game is in front")
         self.assertTrue(self.pump(lambda: len(self.logged("save_seen")) > seen, 10), self.sup.output())
         self.tap("home")
         self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10), self.sup.output())
@@ -381,6 +383,35 @@ class Play(Base, unittest.TestCase):
         ends = [e for e in self.sup.events() if e["kind"] == "terminated"]
         self.assertEqual((ends[-1]["game"], ends[-1]["reason"]), (gid, "quit"))
         self.assertGreater(self.counter(gid), 10, "saved as it quit")
+        self.tap("home")
+        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10))
+        self.menu_to("Quit to library")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.state == "idle", 15), self.sup.output())
+
+    def test_a_slow_start(self):
+        """A cart whose wc_init takes about 2 s: the starting screen from a
+        second in, cleared as soon as the runner has loaded the cart (its I
+        line), with the launcher frozen on that clear frame before the game
+        is in front."""
+        la = self.la
+        self.srv.put("/slow.wasc", slow_cart(1_000_000_000, title="Slowpoke"))
+        self.add_by_pasting("/slow.wasc")
+        self.assertEqual(self.settle()[1], "Ready to play.")
+        t = time.monotonic()
+        self.tap("a")  # Play
+        self.assertTrue(self.pump(lambda: self.logged("launch_shown"), 10), self.sup.output())
+        self.assertGreater(self.logged("launch_shown")[-1]["t"] - t, 1.0)
+        self.assertEqual(self.backend.views["launch"]["title"], "Starting Slowpoke...")
+        self.shot("real-starting")
+        self.assertTrue(self.pump(lambda: la.state == "running", 20), self.sup.output())
+        self.assertTrue(self.pump(lambda: self.backend.frozen_))
+        loaded = self.logged("loaded_seen")[-1]["t"]
+        first = [e for e in self.sup.events() if e["kind"] == "first_frame"][-1]["t"]
+        frozen = self.logged("frozen")[-1]
+        self.assertLess(loaded, first, "loaded comes before the first frame")
+        self.assertGreater(frozen["t"], loaded)
+        self.assertEqual(self.logged("freeze_without_clear_frame"), [])
         self.tap("home")
         self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10))
         self.menu_to("Quit to library")

@@ -155,6 +155,7 @@ class Fake:
         self.progress = {}  # id -> the last download event
         self.state = "idle"
         self.running = None  # (id or None, cart or None, deadline)
+        self.loaded = False  # said "loaded" for the game launching
         self.launches = []  # (id or cart, the game's network answer then), for tests
         self.slots = {}
         for gid, g in self.games.items():
@@ -300,7 +301,11 @@ class Fake:
                 if not self.running:
                     continue
                 gid, cart, deadline = self.running
-                if self.state == "launching" and time.monotonic() > deadline - self.args.play_seconds:
+                start = deadline - self.args.play_seconds
+                if self.state == "launching" and not self.loaded and time.monotonic() > start - 0.05:
+                    self.loaded = True  # the real runner's I line, just before its first frame
+                    self.broadcast({"event": "loaded", "game": gid, "cart": cart or gid})
+                if self.state == "launching" and time.monotonic() > start:
                     self.set_state("running")
                 elif self.state == "paused":
                     self.running = (gid, cart, deadline + 0.1)
@@ -346,8 +351,9 @@ class Fake:
         elif cart not in self.carts():
             return {"ok": False, "error": f"no such cart: {cart}"}
         self.launches.append((gid or cart, self.games[gid].get("network") if gid else None))
-        delay = 0.5 if not (gid and self.games[gid].get("_launch")) else 0.2
+        delay = getattr(self.args, "launch_seconds", 0.5) if not (gid and self.games[gid].get("_launch")) else 0.2
         self.running = (gid, cart, time.monotonic() + delay + self.args.play_seconds)
+        self.loaded = False
         self.set_state("launching")
         return {"ok": True, "pid": 0}
 
@@ -535,6 +541,7 @@ def main():
     p.add_argument("--carts", default=None, help="dev carts to list, like the real --carts")
     p.add_argument("--seed", choices=["demo", "empty"], default="demo")
     p.add_argument("--play-seconds", type=float, default=2.0)
+    p.add_argument("--launch-seconds", type=float, default=0.5, help="from launch to the first frame")
     Fake(p.parse_args()).serve()
 
 

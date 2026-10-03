@@ -21,7 +21,7 @@ from PySide6.QtCore import (QAbstractListModel, QByteArray, QModelIndex, QObject
 from PySide6.QtGui import QGuiApplication
 
 from . import osk
-from .console import GAME_FRONT, Console
+from .console import GAME_FRONT, SCREENS, Console
 from .power import PowerButton
 from .sockets import LineSocket
 
@@ -98,6 +98,7 @@ class Backend(QObject):
     dialogChanged, dialog = view_property("dialog", "QVariantMap")
     newPadChanged, newPad = view_property("newPad", "QVariantMap")
     menuChanged, menu = view_property("menu", "QVariantMap")
+    launchChanged, launch = view_property("launch", "QVariantMap")
     hintsChanged, hints = view_property("hints", "QVariantList")
     toastChanged, toast = view_property("toast", str)
     toastQuietChanged, toastQuiet = view_property("toastQuiet", bool)
@@ -118,6 +119,7 @@ class Backend(QObject):
         "dialog": Console.dialog_view,
         "newPad": Console.new_pad_view,
         "menu": Console.menu_view,
+        "launch": Console.launch_view,
         "hints": lambda c: [list(h) for h in c.hints()],
         # Before toast: Toast.qml reads it when the text changes.
         "toastQuiet": lambda c: c.toast in c.quiet,
@@ -137,6 +139,7 @@ class Backend(QObject):
         self.views = {}
         self.look_ = "clear"
         self.look_seq = 0  # one more every time the look changes
+        self.look_since = time.monotonic()  # when it last did
         self.clear_drawn = False  # a clear frame is out since the look became clear
         self.frozen_ = False
         self.first_done = False
@@ -211,6 +214,7 @@ class Backend(QObject):
         look = c.look()
         if look != self.look_:
             self.look_seq += 1
+            self.look_since = time.monotonic()
             self.clear_drawn = False
         # Frozen while a game is in front, but only once a frame with
         # nothing on it is out: that's the frame a later Home raises over
@@ -222,6 +226,7 @@ class Backend(QObject):
             self.frozen_ = True
             self.gate.close()
             self.frozenChanged.emit()
+            self.log("frozen", state=c.state, clear_ms=round((time.monotonic() - self.look_since) * 1000, 1))
         if not frozen:
             self.push()
         if look != self.look_:
@@ -232,7 +237,10 @@ class Backend(QObject):
             self.frames.restart = True
             self.gate.open()
             self.frozenChanged.emit()
-        if front and not frozen:
+        # From when the window went clear. With the game's window over ours
+        # (a Resume from a tool, say) Qt draws nothing more here, so the
+        # clear frame never comes.
+        if front and look == "clear" and not frozen:
             if not self.freeze_timer.isActive():
                 self.freeze_timer.start()
         else:
@@ -349,8 +357,9 @@ class Backend(QObject):
     # ── toasts ──
     def schedule_toast(self):
         c = self.console
-        if self.look_ == "clear":
-            # Nobody can see it: hold it until the window shows again.
+        if self.look_ not in SCREENS:
+            # Nobody can see it, or a game is about to cover it: hold it
+            # until there's a screen again.
             self.toast_timer.stop()
             return
         if c.toast is None and c.toast_queue and not self.toast_gap:

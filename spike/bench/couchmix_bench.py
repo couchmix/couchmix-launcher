@@ -241,10 +241,13 @@ class Ctx:
         return None
 
     def active(self, app_id):
+        return self.toplevel(f"app_id:{app_id}", "state:active")
+
+    def toplevel(self, *match):
+        """Is there a window that matches (wlrctl's criteria)? None without wlrctl."""
         if not shutil.which("wlrctl"):
             return None
-        r = subprocess.run(["wlrctl", "toplevel", "find", f"app_id:{app_id}", "state:active"],
-                           capture_output=True)
+        r = subprocess.run(["wlrctl", "toplevel", "find", *match], capture_output=True)
         return r.returncode == 0
 
     def screenshot(self, name):
@@ -555,6 +558,71 @@ def sc_quit(ctx):
                                             "launcher_active": ctx.active("couchmix-launcher")}}
 
 
+def sc_launch_progress(ctx):
+    """The Qt launcher's starting screen. A fast cart (probe) gets none: the
+    launcher freezes behind it on the clear frame it drew before the
+    launch. A slow one (zz-slow, a billion steps in wc_init) gets it from a
+    second in, until the runner reports it loaded; the launcher then draws
+    a clear frame and freezes on it before the game is in front, so Home
+    later raises nothing stale. The stand-in has none: skipped."""
+    starts = [e for e in ctx.launcher_events() if e["kind"] == "launcher_start"]
+    if not starts or "platform" not in starts[-1]:
+        return {"skipped": "needs the Qt launcher (the stand-in has no starting screen)"}
+    ctx.ensure_idle()
+    time.sleep(1.0)  # the last check's game gone, the library drawn again
+
+    def run(cart, after=None):
+        if after is not None:  # the library on screen again first, as when someone chooses Play
+            ctx.wait_launcher("painted", after, timeout=3, state="idle")
+        m = ctx.sup.mark()
+        t = time.monotonic()
+        r = ctx.sup.call("launch", cart=cart)
+        if not r.get("ok"):
+            return {"error": f"{cart} did not start: {r}"}, False, [], None, t
+        running = ctx.sup.wait_state("running", m, 30)
+        loaded = ctx.sup.wait(lambda e: e.get("event") == "loaded", m, 1)
+        time.sleep(0.5)
+        evs = ctx.launcher_events(t)
+        kinds = lambda k: [e for e in evs if e["kind"] == k]  # noqa: E731
+        shown, frozen = kinds("launch_shown"), kinds("frozen")
+        last = frozen[-1] if frozen else None
+        out = {"launch_to_starting_screen_ms": ms(shown[0]["t"] - t if shown else None),
+               "loaded_to_frozen_ms": ms(last["t"] - loaded["t_recv"] if last and loaded else None),
+               "frozen_before_running": bool(last and running and last["t"] <= running["t_recv"]),
+               "fallback_freezes": len(kinds("freeze_without_clear_frame")),
+               "hidden_frames": len(kinds("hidden_frame")), "game_active": ctx.active("couchmix-game")}
+        ok = (running and loaded and last and not out["fallback_freezes"] and not out["hidden_frames"]
+              and out["game_active"] is not False)
+        return out, bool(ok), shown, running, t
+
+    fast, fast_ok, fast_shown, _, _ = run("probe.wasc")
+    m = ctx.sup.mark()
+    t_quit = time.monotonic()
+    ctx.sup.call("quit")
+    ctx.sup.wait_state("idle", m, 10)
+    path = os.path.join(ctx.args.carts, "zz-slow.wasc")
+    with open(path, "wb") as f:
+        f.write(slow_cart())
+    try:
+        slow, slow_ok, slow_shown, running, t = run("zz-slow.wasc", after=t_quit)
+        ctx.screenshot("slow-cart-running")
+        m = ctx.sup.mark()
+        t_home = ctx.press_home()
+        paused = ctx.sup.wait_state("paused", m, 3)
+        painted = ctx.wait_launcher("painted", t_home, state="paused")
+        slow["home_to_menu_painted_ms"] = ms(painted and painted["t"] - t_home)
+        m = ctx.sup.mark()
+        ctx.sup.call("quit")
+        ctx.sup.wait_state("idle", m, 10)
+    finally:
+        os.remove(path)
+    slow["starting_screen_up_s"] = round(running["t_recv"] - slow_shown[0]["t"], 2) if slow_shown and running \
+        else None
+    ok = (fast_ok and not fast_shown and slow_ok and slow_shown and slow_shown[0]["t"] - t >= 1.0
+          and paused and painted)
+    return {"passed": bool(ok), "metrics": {"fast": fast, "slow": slow}}
+
+
 def sc_restart_game(ctx):
     """Restart over the paused game: it quits as Quit does, the same cart
     starts again with the same arguments, and the state never goes idle,
@@ -668,10 +736,11 @@ def sc_malformed(ctx):
     return {"passed": ok, "metrics": {"reason": r.get("reason"), "detail": r.get("detail")}}
 
 
-def stall_cart():
-    """A .wasc whose wc_init spins forever: it loads, but never draws a
-    frame. Written byte by byte (no Zig needed): wc_get_info returns a
-    wc_info_t at 1024 (ABI 3, 8x8), wc_init is loop/br 0, wc_render is empty."""
+def init_cart(name_, init, locals_=b"\x00"):
+    """A .wasc written byte by byte (no Zig needed), with init as the body
+    of its wc_init: wc_get_info returns a wc_info_t at 1024 (ABI 3, 8x8)
+    and wc_render does nothing. The same module as spike/tests'
+    test_library_kit.init_cart, which this bench mustn't depend on."""
     def leb(n):
         out = bytearray()
         while True:
@@ -689,8 +758,8 @@ def stall_cart():
     def name(s):
         return leb(len(s)) + s.encode()
 
-    def body(code):
-        return leb(len(code) + 2) + b"\x00" + code + b"\x0b"
+    def body(code, decl=b"\x00"):
+        return leb(len(decl) + len(code) + 1) + decl + code + b"\x0b"
 
     info = b"".join(n.to_bytes(4, "little") for n in (3, 8, 8, 4096) + (0,) * 9)
     module = (b"\0asm\x01\x00\x00\x00"
@@ -698,13 +767,26 @@ def stall_cart():
               + sec(3, vec([b"\x00", b"\x01", b"\x01"])) + sec(5, vec([b"\x00\x01"]))
               + sec(7, vec([name("memory") + b"\x02\x00", name("wc_get_info") + b"\x00\x00",
                             name("wc_init") + b"\x00\x01", name("wc_render") + b"\x00\x02"]))
-              + sec(10, vec([body(b"\x41\x80\x08"), body(b"\x03\x40\x0c\x00\x0b"), body(b"")]))
+              + sec(10, vec([body(b"\x41\x80\x08"), body(init, locals_), body(b"")]))
               + sec(11, vec([b"\x00\x41\x80\x08\x0b" + leb(len(info)) + info])))
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("manifest.json", json.dumps({"name": "Stall", "version": "1.0", "abi": 3}))
+        z.writestr("manifest.json", json.dumps({"name": name_, "version": "1.0", "abi": 3}))
         z.writestr("cart.wasm", module)
     return buf.getvalue()
+
+
+def stall_cart():
+    """wc_init spins forever: it loads, but never draws a frame."""
+    return init_cart("Stall", b"\x03\x40\x0c\x00\x0b")  # loop, br 0, end
+
+
+def slow_cart():
+    """wc_init counts to a billion, then the cart runs: about 2 s in the
+    Docker sim, longer on the Pi."""
+    # loop: local.get 0, i32.const 1, i32.add, local.tee 0, i32.const 1e9, i32.lt_u, br_if 0
+    return init_cart("Slow", b"\x03\x40\x20\x00\x41\x01\x6a\x22\x00\x41\x80\x94\xeb\xdc\x03"
+                             b"\x49\x0d\x00\x0b", locals_=b"\x01\x01\x7f")
 
 
 def sc_launch_deadline(ctx):
@@ -738,9 +820,11 @@ def sc_launch_deadline(ctx):
         time.sleep(0.02)
     ok = (term and term.get("reason") == "launch_timeout" and killed_after is not None
           and deadline <= killed_after < deadline + 1 and told)
+    shown = [e for e in ctx.launcher_events(launch["t"]) if e["kind"] == "launch_shown"]
     return {"passed": bool(ok), "metrics": {
         "reason": term and term.get("reason"), "deadline_s": deadline,
         "killed_after_s": round(killed_after, 2) if killed_after else None,
+        "starting_screen_shown": bool(shown),
         "toast": told, "launcher_active": ctx.active("couchmix-launcher")}}
 
 
@@ -1129,6 +1213,7 @@ CHECKS = [
     ("paused_not_hung_sigstop", lambda c: sc_paused_not_hung(c, "sigstop")),
     ("paused_not_hung_coop", lambda c: sc_paused_not_hung(c, "coop")),
     ("quit", sc_quit),
+    ("launch_progress", sc_launch_progress),
     ("restart_game", sc_restart_game),
     ("force_quit_paused", sc_force_quit_paused),
     ("hang", sc_hang),

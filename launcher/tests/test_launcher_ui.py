@@ -123,7 +123,8 @@ class Headless(Driver, unittest.TestCase):
 
     def start_fake(self, play_seconds=0.6):
         import fake_library_supervisor as fls
-        args = types.SimpleNamespace(socket=self.sock, carts=None, seed="demo", play_seconds=play_seconds)
+        args = types.SimpleNamespace(socket=self.sock, carts=None, seed="demo", play_seconds=play_seconds,
+                                     launch_seconds=0.5)
         self.fake = fls.Fake(args)
         threading.Thread(target=self.fake.serve, daemon=True).start()
         for _ in range(100):
@@ -320,8 +321,8 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
         self.tap("a")  # Probe's page
         self.tap("a")  # Play
-        self.assertTrue(self.pump(lambda: la.state == "running"))
-        self.assertTrue(self.backend.frozen_ and self.backend.gate.closed)
+        self.assertTrue(self.pump(lambda: la.state == "running" and self.backend.frozen_))
+        self.assertTrue(self.backend.gate.closed)
         swaps = self.backend.frames.count
         self.pump(timeout=0.5)
         self.assertEqual(self.backend.frames.count, swaps, "no frames while the game is in front")
@@ -412,16 +413,58 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: self.backend.frozen_))
         self.fake_call({"cmd": "force_quit"})
 
+    def test_a_slow_start_shows_the_starting_screen(self):
+        """A game that takes more than a second: its cover, "Starting
+        Probe..." and a sweeping bar, until the runner says it has loaded
+        the cart; then clear again, before the game's window shows."""
+        self.start_fake(play_seconds=30)
+        self.fake.args.launch_seconds = 1.8
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
+        self.tap("a")  # Probe's page
+        t = time.monotonic()
+        self.tap("a")  # Play
+        self.assertTrue(self.pump(lambda: la.state == "launching" and self.backend.frozen_))
+        self.assertEqual(self.logged("launch_shown"), [])
+        self.assertTrue(self.pump(lambda: self.logged("launch_shown")))
+        self.assertGreater(self.logged("launch_shown")[-1]["t"] - t, 1.0)
+        self.assertEqual(self.backend.look_, "launching")
+        self.assertFalse(self.backend.frozen_)
+        self.assertTrue(self.backend.gate.still, "exposes held: the game may map over us")
+        self.assertEqual(self.item("launchTitle").property("text"), "Starting Probe...")
+        self.assertTrue(self.item("launchCover").isVisible())
+        self.assertIn("progress", self.backend.anims)
+        self.shot("starting")
+        # loaded, a moment before running: clear, and frozen on that.
+        self.assertTrue(self.pump(lambda: self.logged("loaded_seen")))
+        self.assertTrue(self.pump(lambda: self.backend.frozen_))
+        self.assertEqual(self.backend.look_, "clear")
+        self.assertGreater(self.logged("frozen")[-1]["t"], self.logged("loaded_seen")[-1]["t"])
+        self.assertTrue(self.pump(lambda: la.state == "running"))
+        self.assertEqual(self.logged("freeze_without_clear_frame"), [])
+        self.assertNotIn("progress", self.backend.anims)
+        swaps = self.backend.frames.count
+        self.pump(timeout=0.3)
+        self.assertEqual(self.backend.frames.count, swaps)
+        self.assertEqual(self.logged("hidden_frame"), [])
+        self.fake_call({"cmd": "home"})
+        self.assertTrue(self.pump(lambda: la.state == "paused" and self.backend.look_ == "menu"))
+        self.fake_call({"cmd": "force_quit"})
+
     def test_a_launch_by_someone_else_freezes_after_a_clear_frame(self):
         """A game started from outside the launcher (the bench, a tool): the
         library was on screen, so a clear frame goes out before the gate
-        closes, or a later Home would raise the library over the game."""
+        closes, or a later Home would raise the library over the game. A
+        fast start shows no starting screen."""
         la = self.ready()
         self.assertTrue(self.pump(lambda: self.logged("first_content")))
         self.fake_call({"cmd": "launch", "game": la.games[0]["id"]})
-        self.assertTrue(self.pump(lambda: self.backend.frozen_ and la.state in ("launching", "running")))
+        self.assertTrue(self.pump(lambda: self.backend.frozen_ and la.state == "launching"))
         self.assertEqual(self.backend.look_, "clear")
+        self.assertTrue(self.pump(lambda: la.state == "running"))
+        self.assertTrue(self.backend.frozen_)
         self.assertEqual(self.logged("freeze_without_clear_frame"), [])
+        self.assertEqual(self.logged("launch_shown"), [])
         swaps = self.backend.frames.count
         self.pump(timeout=0.5)
         self.assertEqual(self.backend.frames.count, swaps, "no frames once frozen")

@@ -187,13 +187,13 @@ def peer_cart(addr, domains, title="Peer Cart"):
 
 
 
-def stall_cart(title="Stall Cart"):
-    """A cart that runs on the real runner and never finishes starting:
-    its wc_init spins forever, so there's never a frame."""
+def init_cart(title, init, locals_=b"\x00"):
+    """A cart that runs on the real runner: an 8x8 screen it never draws
+    on, and init as the body of its wc_init (locals_ declares its locals)."""
     INFO, FB = 1024, 4096
 
-    def body(code):
-        b = b"\x00" + code + b"\x0b"
+    def body(code, decl=b"\x00"):
+        b = decl + code + b"\x0b"
         return leb(len(b)) + b
 
     def vec(items):
@@ -203,12 +203,26 @@ def stall_cart(title="Stall Cart"):
     types = vec([b"\x60\x00\x01\x7f", b"\x60\x00\x00"])
     exports = vec([name("memory") + b"\x02" + leb(0), name("wc_get_info") + b"\x00" + leb(0),
                    name("wc_init") + b"\x00" + leb(1), name("wc_render") + b"\x00" + leb(2)])
-    spin = b"\x03\x40\x0c\x00\x0b"  # loop, br 0, end
     module = (b"\0asm\x01\x00\x00\x00" + section(1, types) + section(3, vec([leb(0), leb(1), leb(1)]))
               + section(5, vec([limits(1)])) + section(7, exports)
-              + section(10, vec([body(b"\x41" + sleb(INFO)), body(spin), body(b"")]))
+              + section(10, vec([body(b"\x41" + sleb(INFO)), body(init, locals_), body(b"")]))
               + section(11, vec([b"\x00\x41" + sleb(INFO) + b"\x0b" + leb(len(info)) + info])))
     return cart(manifest={"name": title, "version": "1.0", "abi": 3}, wasm_bytes=module)
+
+
+def stall_cart(title="Stall Cart"):
+    """Never finishes starting: wc_init spins forever, so there's never a
+    frame."""
+    return init_cart(title, b"\x03\x40\x0c\x00\x0b")  # loop, br 0, end
+
+
+def slow_cart(count, title="Slow Cart"):
+    """Slow to start: wc_init counts to count (unsigned 32-bit), then the
+    cart runs. Counting to 2e9 took about 2 s in the Docker sim."""
+    n = count - (1 << 32) if count >= 1 << 31 else count
+    # local.get 0, i32.const 1, i32.add, local.tee 0, i32.const n, i32.lt_u, br_if 0
+    step = b"\x20\x00\x41\x01\x6a\x22\x00\x41" + sleb(n) + b"\x49\x0d\x00"
+    return init_cart(title, b"\x03\x40" + step + b"\x0b", locals_=b"\x01\x01\x7f")
 
 
 def write(path, data):

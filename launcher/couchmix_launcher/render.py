@@ -11,8 +11,9 @@ renders nothing at all.
 Frames runs on the render thread. afterSynchronizing marks which frame
 carries a state change, frameSwapped logs it as "painted", and tells the
 backend when a clear frame is out (it freezes on that); it also logs
-first_frame, first_content, hidden_frame (a frame swapped while the gate
-was closed: there should be none) and, every 3 s while anything animates,
+first_frame, first_content, launch_shown (the starting screen is up),
+hidden_frame (a frame swapped while the gate was closed: there should be
+none) and, every 3 s while anything animates,
 "frames" {n, p50_ms, p95_ms, p99_ms, max_ms, dropped, hitches, ui_*,
 anims}. Frame times are swap to swap, not presentation. No Python may
 block the GUI thread with the GIL held while these run, or both threads
@@ -111,6 +112,7 @@ class Frames:
         self.sync_frozen = False
         self.sync_look = None
         self.sync_seq = 0
+        self.launch_seq = None  # the look_seq whose starting screen was logged
         self.paint = None
         self.restart = False  # set by the GUI thread when the gate opens
         self.last = None
@@ -158,6 +160,9 @@ class Frames:
             self.b.clearDrawn.emit(self.sync_seq)
             if self.b.console.launch_cmd:
                 self.b.cleared.emit()
+        elif self.sync_look == "launching" and self.launch_seq != self.sync_seq:
+            self.launch_seq = self.sync_seq
+            self.log("launch_shown", t=t, state=self.b.console.state)
         if self.last is not None and self.prev_anims and self.sync_anims:
             self.dts.append(t - self.last)
             if self.prev_ui and self.sync_ui:

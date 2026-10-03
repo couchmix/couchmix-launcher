@@ -54,6 +54,8 @@ Events (supervisor -> every client):
   {"event": "terminated", "cart": ..., "game": ..., "reason": ..., "detail": ...,
       "restart": bool}                 restart: it's being launched again
   {"event": "rejected", "cart": ..., "game": ..., "reason": ..., "detail": ...}
+  {"event": "loaded", "cart": ..., "game": ...}   the runner has loaded the cart
+      (its I line); its window shows with its first frame, moments later
   {"event": "pad_lost", "key": ..., "slot": ..., "why": ...}
   {"event": "slots", "slots": {"0": {"key": ..., "connected": true}, ...}}
       while a game runs, every time the runner reports a slot change
@@ -537,6 +539,9 @@ class Supervisor:
             abi, save_size, us = int(parts[1]), int(parts[2]), int(parts[3])
             self.events.write("runner_info", cart=game.cart, game=game.game_id, abi=abi,
                               save_size=save_size, runner_us=us)
+            # The launcher clears its window on this, while it's still in
+            # front: the game's window is about to cover it.
+            self.broadcast({"event": "loaded", "cart": game.cart, "game": game.game_id})
             if game.game_id:
                 with self.lock:
                     self.library.record_info(game.game_id, abi, save_size)

@@ -463,6 +463,10 @@ class FakeRunner(Base):
         self.assertEqual(argv[0], self.sup.cart_path(gid))
         self.assertEqual(argv[argv.index("--save") + 1], self.sup.save_path(gid))
         self.assertEqual(argv[argv.index("--save-every") + 1], "1")
+        # Its I line: loaded, which the launcher clears its window on.
+        loaded = self.c.events("loaded", m, game=gid)
+        self.assertEqual(len(loaded), 1)
+        self.assertEqual(loaded[0]["cart"], gid)
         # The fake wrote its save at frame 5 and said W.
         self.assertEqual(self.read(self.sup.save_path(gid)), b"fakesave")
         saved = self.c.events("saved", m, game=gid)
