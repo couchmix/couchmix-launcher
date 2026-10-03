@@ -109,6 +109,7 @@ class Library:
         self.games = {}
         self.dl = None
         self.seq = 0
+        self.zero_cache = {}  # save path -> ((size, mtime_ns, inode), all zero)
 
     # ── paths ──
     def dir(self, gid):
@@ -157,7 +158,8 @@ class Library:
                 "domains": [], "notes": [], "gl": None, "stubbed_gl": [], "abi": None,
                 "creator": None, "description": None, "cover": None,
                 "size": None, "sha256": None, "etag": None, "last_modified": None,
-                "final_url": None, "installed_at": None, "validation": None, "error": None,
+                "final_url": None, "redirects": [], "insecure": url.startswith("http:"),
+                "installed_at": None, "validation": None, "error": None,
                 "unplayable": None, "partial": None, "last_played": None, "play_count": 0,
                 "last_run": None, "memory_peak_max": None, "runner_abi": None, "save_size": None,
                 "save_cleared_at": None, "save_set_aside_at": None}
@@ -176,16 +178,38 @@ class Library:
         rec["unplayable"] = {"reason": reason, "detail": detail, "source": source, "at": time.time()}
 
     def save_status(self, gid):
+        """saved, cleared or none. Cleared is a save moved aside here, or
+        one the game itself zeroed: the runner never writes an all-zero
+        save where there was none, so an all-zero file means the game had
+        progress and cleared it (the spec's "cleared", not "never saved")."""
         rec = self.games.get(gid) or {}
+        path = self.save_path(gid)
         try:
-            st = os.stat(self.save_path(gid))
+            st = os.stat(path)
             if st.st_size > 0:
-                return {"state": "saved", "last_saved": st.st_mtime, "bytes": st.st_size}
+                if not self.all_zero(path, st):
+                    return {"state": "saved", "last_saved": st.st_mtime, "bytes": st.st_size}
+                return {"state": "cleared", "last_saved": st.st_mtime, "cleared_at": st.st_mtime,
+                        "bytes": st.st_size}
         except OSError:
             pass
         if rec.get("save_cleared_at"):
             return {"state": "cleared", "last_saved": None, "cleared_at": rec["save_cleared_at"]}
         return {"state": "none", "last_saved": None}
+
+    def all_zero(self, path, st):
+        key = (st.st_size, st.st_mtime_ns, st.st_ino)
+        cached = self.zero_cache.get(path)
+        if cached and cached[0] == key:
+            return cached[1]
+        zero = True
+        with open(path, "rb") as f:
+            while chunk := f.read(1 << 20):
+                if chunk.count(0) != len(chunk):
+                    zero = False
+                    break
+        self.zero_cache[path] = (key, zero)
+        return zero
 
     def summary(self, rec):
         gid = rec["id"]
@@ -304,9 +328,12 @@ class Library:
         # One rename takes the record and the cart away together; the trash
         # is emptied now, or by reconcile after a crash.
         trash = os.path.join(self.root, f".trash-{gid}-{time.time_ns()}")
-        os.rename(self.dir(gid), trash)
-        fsync_dir(self.root)
-        shutil.rmtree(trash, ignore_errors=True)
+        try:
+            os.rename(self.dir(gid), trash)
+            fsync_dir(self.root)
+            shutil.rmtree(trash, ignore_errors=True)
+        except FileNotFoundError:
+            pass  # already gone from the disk; forgetting it is all that's left
         del self.games[gid]
         self.sup.failures.pop(gid, None)
         self.sup.events.write("removed", id=gid)
@@ -485,8 +512,19 @@ class Library:
             self.apply_validation(rec, msg.get("validation") or {})
             rec.update(state="installed", size=msg.get("size"), sha256=msg.get("sha256"),
                        etag=msg.get("etag"), last_modified=msg.get("last_modified"),
-                       final_url=msg.get("final_url"), installed_at=time.time(), error=None,
+                       final_url=msg.get("final_url"), redirects=msg.get("redirects") or [],
+                       insecure=bool(msg.get("insecure")), installed_at=time.time(), error=None,
                        unplayable=None, partial=None)
+        elif os.path.exists(self.cart(dl.gid)):
+            # A cart in place, but no "installed" from the worker: it was
+            # killed between its rename and its last line (the SIGKILL after
+            # a cancel's grace, the OOM killer). Left as it was, the game
+            # couldn't be played (not installed) or downloaded (a cart is
+            # there) until a restart. The disk decides, as after a restart.
+            self.reconcile_one(rec, [])
+            if rec["state"] == "installed":
+                state, err = "installed", None
+                dl.state = state
         elif state == "installed":
             # Says installed, but there's no cart: removed underneath it.
             rec.update(state="not_installed", error=None)
@@ -565,16 +603,19 @@ class Library:
             self.changed(gid)
             return "not_installed", "the cartridge file is missing; download it again"
         if size != rec["size"] or validate.sha256_file(path, self.sup.keepalive) != rec["sha256"]:
-            # Not the bytes that were validated. Take it out of the library.
-            unlink(path)
-            fsync_dir(self.dir(gid))
-            rec.update(state="failed", installed_at=None, error={
-                "kind": "invalid_cart", "retryable": False, "reason": "cart_changed",
-                "detail": "the installed cartridge changed on disk; download it again"})
+            self.discard_changed_cart(rec)
             self.write(rec)
             self.changed(gid)
-            return "cart_changed", "the installed cartridge changed on disk; download it again"
+            return "cart_changed", CART_CHANGED
         return None
+
+    def discard_changed_cart(self, rec):
+        """Not the bytes that were validated: take the cart out of the
+        library. Downloading it again is the fix."""
+        unlink(self.cart(rec["id"]))
+        fsync_dir(self.dir(rec["id"]))
+        rec.update(state="failed", installed_at=None, error={
+            "kind": "invalid_cart", "retryable": False, "reason": "cart_changed", "detail": CART_CHANGED})
 
     # ── startup ──
     def reap_stale_worker(self):
@@ -672,6 +713,13 @@ class Library:
                 size = None
             if rec["state"] == "installed" and size == rec.get("size"):
                 return
+            if rec["state"] == "installed":
+                # Installed, and not the size it was installed at: changed
+                # on disk, not a cart the record doesn't know. The same
+                # verdict as the hash check at launch.
+                self.discard_changed_cart(rec)
+                notes.append(("changed_cart_removed", gid))
+                return
             # A cart the record doesn't know: the worker installed it and
             # the supervisor died before writing the record, or the record
             # is out of date. Revalidate rather than trust either. Only the
@@ -687,7 +735,8 @@ class Library:
                 except (OSError, ValueError):
                     pass
                 self.apply_validation(rec, res)
-                rec.update(state="installed", size=res["size"], sha256=validate.sha256_file(cart),
+                rec.update(state="installed", size=res["size"],
+                           sha256=validate.sha256_file(cart, self.sup.keepalive),
                            etag=side.get("etag", rec.get("etag")),
                            last_modified=side.get("last_modified", rec.get("last_modified")),
                            installed_at=rec.get("installed_at") or os.path.getmtime(cart),
@@ -710,4 +759,5 @@ class Library:
 
 
 UNPLAYABLE_REASONS = ("abi_unsupported", "save_too_large", "save_invalid")
+CART_CHANGED = "the installed cartridge changed on disk; download it again"
 

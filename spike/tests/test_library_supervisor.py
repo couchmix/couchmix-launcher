@@ -33,6 +33,16 @@ from library import store, urls
 RUNNER = shutil.which("wasmcart-run")
 DNS = os.environ.get("COUCHMIX_TEST_DNS") == "1"
 
+# A --fetch-python that runs the real worker, passes on all it says but its
+# outcome, and dies as if SIGKILLed between its rename and its last line.
+DIES_BEFORE_THE_END = """#!/usr/bin/env python3
+import os, signal, subprocess, sys
+p = subprocess.run([sys.executable] + sys.argv[1:], stdout=subprocess.PIPE, text=True)
+sys.stdout.write("".join(line + "\\n" for line in p.stdout.splitlines()[:-1]))
+sys.stdout.flush()
+os.kill(os.getpid(), signal.SIGKILL)
+"""
+
 
 def big(size, seed=b"x"):
     blob = hashlib.sha256(seed).digest() * (size // 32 + 1)
@@ -159,6 +169,7 @@ class Add(Base):
         self.assertEqual(g["save"]["state"], "none")
         self.assertFalse(g["has_save"])
         self.assertEqual(g["url"], self.url("/big.wasc"))
+        self.assertTrue(g["insecure"])  # plain http: the game page can say "not secure"
         self.assertEqual(self.sup.record(gid)["state"], "installed")
         self.assertEqual(os.stat(self.sup.cart_path(gid)).st_mode & 0o777, 0o444)
 
@@ -402,6 +413,23 @@ class KeepsSaves(Base):
         self.assertEqual(self.c.call("clear_save", id=gid)["moved_to"], save + ".cleared-2")
         self.assertEqual(self.c.call("clear_save", id=gid)["had_save"], False)
 
+    def test_a_save_the_game_zeroed_is_cleared(self):
+        # The runner never writes an all-zero save where there was none, so
+        # one on disk is a game that had progress and cleared it itself.
+        gid = self.install("/game.wasc")
+        self.write_save(gid, bytes(64))
+        g = self.game(gid)
+        self.assertEqual((g["save"]["state"], g["has_save"]), ("cleared", False))
+        self.assertFalse(self.c.call("library")["games"][0]["has_save"])
+        self.write_save(gid, bytes(63) + b"\x01")
+        self.assertEqual(self.game(gid)["save"]["state"], "saved")
+
+    def test_remove_when_the_directory_is_already_gone(self):
+        gid = self.install("/game.wasc")
+        shutil.rmtree(os.path.join(self.sup.dirs["library"], gid))
+        self.assertTrue(self.c.call("remove", id=gid)["ok"])
+        self.assertEqual(self.c.call("library")["games"], [])
+
 
 class FakeRunner(Base):
     """The runner's lines and exit logs, without the runner."""
@@ -616,7 +644,13 @@ class Restart(Base):
         self.assertTrue(g["sha256"])
 
     def test_invalid_cart_on_disk_is_removed(self):
+        # A cart the record doesn't know (the record says failed), and it
+        # isn't valid: out, and the game says why.
         gid = self.install("/game.wasc")
+        rec = self.sup.record(gid)
+        rec.update(state="failed")
+        with open(os.path.join(self.sup.dirs["library"], gid, "game.json"), "w") as f:
+            json.dump(rec, f)
         path = self.sup.cart_path(gid)
         os.chmod(path, 0o644)
         with open(path, "wb") as f:
@@ -625,6 +659,42 @@ class Restart(Base):
         g = self.game(gid)
         self.assertFalse(os.path.exists(path))
         self.assertEqual((g["state"], g["unplayable"]["reason"]), ("unplayable", "wasm_damaged"))
+
+    def test_installed_cart_that_changed_size_is_removed(self):
+        # An installed cart isn't revalidated and adopted with a new hash
+        # when it changes on disk, valid or not: the same verdict as the
+        # hash check at launch, and downloading it again is the fix.
+        for replacement in (cart(wasm_bytes=b"garbage"), cart(manifest={"name": "Other", "abi": 3})):
+            gid = self.install("/game.wasc")
+            path = self.sup.cart_path(gid)
+            os.chmod(path, 0o644)
+            with open(path, "wb") as f:
+                f.write(replacement)
+            self.restart()
+            g = self.game(gid)
+            self.assertFalse(os.path.exists(path))
+            self.assertEqual((g["state"], g["error"]["reason"]), ("failed", "cart_changed"))
+            self.assertTrue(self.c.call("remove", id=gid)["ok"])
+
+    def test_worker_killed_after_its_rename_is_adopted(self):
+        # The worker put the cart in place and died before its last line
+        # (the SIGKILL after a cancel's grace, the OOM killer). The game
+        # used to sit there, neither playable nor downloadable.
+        self.sup.cleanup()
+        wrapper = os.path.join(self.root, "dies-before-the-end")
+        with open(wrapper, "w") as f:
+            f.write(DIES_BEFORE_THE_END)
+        os.chmod(wrapper, 0o755)
+        self.sup = Supervisor(self.root, runner=fake_runner(self.root), extra=["--fetch-python", wrapper])
+        self.c = self.sup.start()
+        m = self.c.mark()
+        gid = self.add("/game.wasc")["id"]
+        ev = self.wait_download(gid, m)
+        self.assertEqual(ev["state"], "installed", ev)
+        g = self.game(gid)
+        self.assertEqual(g["state"], "installed")
+        self.assertEqual(g["sha256"], hashlib.sha256(self.read(self.sup.cart_path(gid))).hexdigest())
+        self.assertEqual(self.launch_and_quit(gid, 0.2)["reason"], "quit")
 
     def test_record_whose_cart_is_missing(self):
         gid = self.install("/game.wasc")
