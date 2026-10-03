@@ -574,6 +574,150 @@ class Controllers(Base):
         self.assertEqual(c.screen, "library")
 
 
+class NewPad(Base):
+    """A pad couchmix-bt paired by itself: a pop-up until A on it keeps it,
+    or nobody presses it in time. Other pads keep driving the screen."""
+
+    ADDRESS = "E4:17:D8:00:00:07"
+    KEY = "e4:17:d8:00:00:07"  # couchmix-input's key for it
+
+    def paired(self, **kw):
+        c = self.c
+        c.on_bt({"event": "auto_paired", "address": self.ADDRESS, "name": "Pro Controller",
+                 "keep_by": self.clock() + 30, "seconds": 30, **kw})
+        return c
+
+    def pad(self, action, key="p0", slot=0):
+        self.c.on_input({"event": "press", "action": action, "slot": slot, "key": key, "repeat": False})
+
+    def setUp(self):
+        super().setUp()
+        self.connect()
+        self.c.on_bt_up()
+
+    def test_a_pop_up_with_the_time_left(self):
+        c = self.paired()
+        v = c.new_pad_view()
+        self.assertEqual((v["title"], v["body"], v["left"], v["fraction"], v["no"]),
+                         ("New controller: Pro Controller.", "Press A on it to keep it.", 30, 1.0, "Not mine"))
+        self.advance(1.0)
+        self.assertEqual(c.new_pad_view()["left"], 29)
+        self.advance(10.4)
+        self.assertEqual(c.new_pad_view()["left"], 19)
+        self.assertAlmostEqual(c.new_pad_view()["fraction"], 19 / 30)
+        self.assertEqual(self.bt.last("list"), {"cmd": "list"})
+
+    def test_kept(self):
+        c = self.paired()
+        c.on_bt({"event": "auto_pair_kept", "address": self.ADDRESS, "name": "Pro Controller", "why": "pressed"})
+        self.assertEqual(c.new_pad_view(), {})
+        self.assertEqual(c.toasts_said[-1], "Pro Controller is ready.")
+        self.assertEqual(c.next_toast(), "Pro Controller is ready.")
+        self.assertNotIn(c.toast, c.quiet)
+
+    def test_not_kept_is_a_quiet_toast(self):
+        c = self.paired()
+        c.on_bt({"event": "auto_pair_dropped", "address": self.ADDRESS, "name": "Pro Controller",
+                 "reason": "timeout", "cooldown": 600})
+        self.assertEqual(c.new_pad_view(), {})
+        self.assertEqual(c.next_toast(), "Pro Controller wasn't kept.")
+        self.assertIn(c.toast, c.quiet)
+        self.assertIsNone(c.next_toast())
+        self.assertEqual(c.quiet, set())
+
+    def test_other_pads_still_drive_the_screen(self):
+        c = self.paired()
+        self.pad("right")
+        self.assertEqual(c.lib_index(), 1)
+        self.pad("left")
+        self.pad("confirm")
+        self.assertEqual(c.screen, "game", "A on another pad still chooses")
+        self.assertTrue(c.new_pad_view())
+        self.assertIsNone(self.bt.last("auto_pair_drop"))
+
+    def test_the_new_pads_presses_are_the_pop_ups(self):
+        c = self.paired()
+        for action in ("right", "confirm", "down", "start"):
+            self.pad(action, key=self.KEY, slot=1)
+        self.assertEqual((c.screen, c.lib_index()), ("library", 0), "its A mustn't open a game too")
+        self.assertIsNone(self.bt.last("auto_pair_drop"))
+        self.assertTrue(c.new_pad_view())
+
+    def test_b_on_any_pad_dismisses_it_and_drops_the_pad(self):
+        c = self.paired()
+        self.pad("confirm")  # a game page, under the pop-up
+        self.pad("back")
+        self.assertEqual(c.screen, "game", "B went to the pop-up, not the page")
+        self.assertEqual(self.bt.last("auto_pair_drop"), {"cmd": "auto_pair_drop", "address": self.ADDRESS})
+        self.assertEqual(c.new_pad_view(), {})
+        self.pad("back")
+        self.assertEqual(c.screen, "library")
+        self.assertEqual(self.bt.cmds().count("auto_pair_drop"), 1)
+        # The keyboard's Escape is B too.
+        self.paired(address="E4:17:D8:00:00:08")
+        c.press("back", "keyboard")
+        self.assertEqual(self.bt.last("auto_pair_drop")["address"], "E4:17:D8:00:00:08")
+
+    def test_b_from_the_new_pad_drops_it_too(self):
+        self.paired()
+        self.pad("back", key=self.KEY, slot=1)
+        self.assertEqual(self.bt.last("auto_pair_drop")["address"], self.ADDRESS)
+
+    def test_out_of_the_way_of_a_prompt_and_a_game(self):
+        c = self.paired()
+        c.on_bt({"event": "prompt", "id": 3, "request": "authorize_service", "address": "1C:00",
+                 "name": "Wireless Controller"})
+        self.assertEqual(c.new_pad_view(), {})
+        self.pad("back")  # answers the prompt
+        self.assertEqual(self.bt.last("answer"), {"cmd": "answer", "id": 3, "accept": False})
+        self.assertIsNone(self.bt.last("auto_pair_drop"))
+        self.assertTrue(c.new_pad_view())
+        c.on_sup({"event": "state", "state": "running", "game": "a1"})
+        self.assertEqual(c.new_pad_view(), {})
+        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        self.assertEqual(c.new_pad_view(), {})
+        self.pad("back")  # Home menu: resume
+        self.assertEqual(self.sup.cmds()[-1], "resume")
+        self.assertIsNone(self.bt.last("auto_pair_drop"))
+        c.on_sup({"event": "state", "state": "idle"})
+        self.assertTrue(c.new_pad_view())
+
+    def test_gone_once_its_time_is_up(self):
+        c = self.paired()
+        self.advance(30.5)
+        self.assertEqual(c.new_pad_view(), {})
+        self.pad("right")
+        self.assertEqual(c.lib_index(), 1)
+        self.pad("back")
+        self.assertIsNone(self.bt.last("auto_pair_drop"))
+        self.assertEqual(self.timers, [], "the countdown stops")
+
+    def test_a_new_window_after_a_game(self):
+        """couchmix-bt holds the window during a game and sends auto_paired
+        again with a fresh one: the pop-up comes back with the new time."""
+        c = self.paired()
+        c.on_sup({"event": "state", "state": "running", "game": "a1"})
+        self.advance(40)
+        c.on_sup({"event": "state", "state": "idle"})
+        self.assertEqual(c.new_pad_view(), {})
+        self.paired()
+        self.assertEqual(c.new_pad_view()["left"], 30)
+
+    def test_bluetooth_going_away_takes_it_down(self):
+        c = self.paired()
+        c.on_bt_down()
+        self.assertEqual(c.new_pad_view(), {})
+
+    def test_a_deadline_on_another_clock(self):
+        c = self.paired(keep_by=5.0)
+        self.assertEqual(c.new_pad_view()["left"], 30)
+
+    def test_someone_elses_kept_or_dropped_leaves_it(self):
+        c = self.paired()
+        c.on_bt({"event": "auto_pair_dropped", "address": "AA:BB:CC:00:00:01", "name": "Other"})
+        self.assertTrue(c.new_pad_view())
+
+
 class Toasts(Base):
     def test_pads_coming_and_going(self):
         c = self.connect()  # the first pads list isn't news
@@ -725,17 +869,21 @@ class Robustness(Base):
                                                                       "slot": any_(), "name": any_(),
                                                                       "battery": any_()}]])})
                 elif r < 0.7:
-                    c.on_bt({"event": rnd.choice(["found", "paired", "failed", "session_done", "prompt"]),
+                    c.on_bt({"event": rnd.choice(["found", "paired", "failed", "session_done", "prompt",
+                                                  "auto_paired", "auto_pair_kept", "auto_pair_dropped"]),
                              "reply_to": rnd.choice([None, "list", "pair_start"]), "ok": any_(),
                              "verdict": "candidate", "pads": rnd.choice([any_(), [{"address": any_(),
                                                                                    "name": any_(),
                                                                                    "battery": any_()}]]),
-                             "name": any_(), "address": any_(), "reason": any_(), "error": any_()})
+                             "name": any_(), "address": rnd.choice(["E4:17:D8:00:00:07", any_()]),
+                             "reason": any_(), "error": any_(), "keep_by": rnd.choice([1010.0, any_()]),
+                             "seconds": any_()})
                 else:
-                    c.press(rnd.choice(["up", "down", "left", "right", "confirm", "back", "x", "start"]), "pad0")
+                    c.press(rnd.choice(["up", "down", "left", "right", "confirm", "back", "x", "start"]), "pad0",
+                            rnd.choice([None, "e4:17:d8:00:00:07"]))
                 for view in (c.tiles, c.header_view, c.players_view, c.page_status_view, c.page_view,
-                             c.kb_view, c.controllers_view, c.pairing_view, c.dialog_view, c.menu_view,
-                             c.hints):
+                             c.kb_view, c.controllers_view, c.pairing_view, c.dialog_view, c.new_pad_view,
+                             c.menu_view, c.hints):
                     json.dumps(view())
 
     def test_presses_are_logged_with_window_focus(self):
