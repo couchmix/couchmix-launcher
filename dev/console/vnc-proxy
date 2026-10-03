@@ -79,8 +79,11 @@ def screen_sharing(c, s):
                 s.sendall(bytes([kind]) + recv(c, SIZES[kind] - 1))
             elif kind == 6:
                 head = recv(c, 7)
-                (n,) = struct.unpack(">3xI", head)
-                s.sendall(bytes([kind]) + head + recv(c, n))
+                # Signed: with the extended clipboard, a negative length is
+                # an extended message of -length bytes. Read unsigned, it
+                # would wait for gigabytes and the keyboard would stop.
+                (n,) = struct.unpack(">3xi", head)
+                s.sendall(bytes([kind]) + head + recv(c, abs(n)))
             else:
                 s.sendall(bytes([kind]))
                 return pipe(c, s)

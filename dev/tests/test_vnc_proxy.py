@@ -14,6 +14,7 @@ import socket
 import struct
 import threading
 import unittest
+import zlib
 
 from devconsole import REPO, rfb
 from test_rfb import BLUE, RED, FakeServer, bgrx
@@ -113,6 +114,20 @@ class Proxy(unittest.TestCase):
         c.close()
         srv.done.wait(5)
         self.assertEqual(srv.got["keys"], [(1, 0xFFBE), (0, 0xFFBE)])
+
+    def test_an_extended_clipboard_message_doesnt_stop_the_keys(self):
+        srv = FakeServer()
+        c = ScreenSharingLike(self.start(srv))
+        c.handshake()
+        # Extended clipboard: a negative length, then that many bytes (the
+        # flags word for "provide text" and its zlib'd text).
+        body = struct.pack(">I", 0x08000001) + zlib.compress(struct.pack(">I", 6) + b"hello\0")
+        c.s.sendall(struct.pack(">B3xi", 6, -len(body)) + body + struct.pack(">BBxxI", 4, 1, 0xFF0D)
+                    + struct.pack(">B3xI", 6, 2) + b"hi" + struct.pack(">BBxxI", 4, 0, 0xFF0D))
+        c.close()
+        srv.done.wait(5)
+        self.assertEqual(srv.got["cut"], [body, b"hi"])
+        self.assertEqual(srv.got["keys"], [(1, 0xFF0D), (0, 0xFF0D)])
 
     def test_other_clients_pass_through(self):
         whole = bgrx(*BLUE) * 8

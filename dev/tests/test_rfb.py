@@ -85,8 +85,9 @@ class FakeServer(threading.Thread):
             elif kind == 5:
                 self.recv(5)  # a pointer event
             elif kind == 6:
-                (n,) = struct.unpack(">3xI", self.recv(7))
-                self.got["cut"].append(self.recv(n))
+                # Negative: an extended clipboard message of -n bytes.
+                (n,) = struct.unpack(">3xi", self.recv(7))
+                self.got["cut"].append(self.recv(abs(n)))
             else:
                 raise AssertionError(f"client message {kind}")
 
