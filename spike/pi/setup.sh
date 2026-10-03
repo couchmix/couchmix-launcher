@@ -42,7 +42,9 @@ fi
 
 say "console mode"
 # 1080p60 for the boot console and the bare-KMS baseline. Under labwc,
-# couchmix-system picks the mode for whatever TV is connected.
+# couchmix-system picks the mode for whatever TV is connected. The kernel
+# adds this mode even to a TV that doesn't list it; couchmix-system reads
+# the EDID and leaves such a made-up mode out (system/couchmix_system/edid.py).
 CMDLINE=/boot/firmware/cmdline.txt
 if ! grep -q 'video=HDMI-A-1:' "$CMDLINE"; then
   sudo sed -i '1 s/$/ video=HDMI-A-1:1920x1080@60/' "$CMDLINE"

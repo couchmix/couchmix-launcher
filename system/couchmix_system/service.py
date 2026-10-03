@@ -61,7 +61,7 @@ import sys
 import time
 import traceback
 
-from . import display, info
+from . import display, edid, info
 from .display import TRIAL_S, Display, Randr
 from .settings import Settings
 from .sound import STEP, Sound, Wpctl
@@ -152,7 +152,9 @@ class Service:
         os.makedirs(args.results, exist_ok=True)
         self.log_f = open(os.path.join(args.results, "system.jsonl"), "a", buffering=1)
         self.settings = Settings(args.settings, self.log)
-        self.display = Display(randr or Randr(args.wlr_randr, run), self.settings, self.log, time.monotonic)
+        cmdline = edid.read_cmdline(args.kernel_cmdline)
+        self.display = Display(randr or Randr(args.wlr_randr, run), self.settings, self.log, time.monotonic,
+                               invented=lambda name: edid.invented(name, cmdline, args.drm))
         self.audio = audio or Wpctl(run)
         self.sound = Sound(self.audio, self.settings, self.log)
         self.sel = selectors.DefaultSelector()
@@ -610,6 +612,8 @@ def main(argv=None):
     p.add_argument("--settings", default=os.path.join(home, "couchmix", "settings.json"))
     p.add_argument("--wlr-randr", default="wlr-randr", help="the wlr-randr command")
     p.add_argument("--drm", default="/sys/class/drm", help="where the DRM connectors are, to notice hotplugs")
+    p.add_argument("--kernel-cmdline", default="/proc/cmdline",
+                   help="its video= mode is checked against the TV's EDID (see edid.py)")
     p.add_argument("--power-dry-run", action="store_true",
                    help="Restart and Shut down only ask logind whether they could")
     p.add_argument("--launcher-dir", default=os.path.join(home, "couchmix-launcher"))

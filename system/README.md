@@ -10,18 +10,22 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 |---|---|
 | `couchmix_system/service.py` | The loop and the socket protocol (its docstring has every command and event), the supervisor link, power. |
 | `couchmix_system/display.py` | wlr-randr's output read (`--json`, or the plain text before 0.4), the mode rules, the player's choice with a 15 s trial. |
+| `couchmix_system/edid.py` | The mode the kernel command line's `video=` makes up for a TV that doesn't list it, told apart by the TV's EDID, so it's never picked. |
 | `couchmix_system/sound.py` | Which sink is the HDMI one, and volume and mute through `wpctl`, behind an interface tests fake. |
 | `couchmix_system/settings.py` | `~/couchmix/settings.json`, written atomically on a thread of its own. |
 | `couchmix_system/info.py` | Versions, uptime, temperature, throttling. |
 | `systemd/couchmix-system.service` | The user unit, in `couchmix.target`, ordered before the launcher. |
-| `sim/` | Stand-ins for wlr-randr (a recorded TV) and PipeWire (`pw-dump`, `wpctl`) for the Docker sims; `sim/pipewire/`, a check against the real PipeWire. |
+| `sim/` | Stand-ins for wlr-randr (a recorded TV) and PipeWire (`pw-dump`, `wpctl`) for the Docker sims; `sim/pipewire/`, a check against the real PipeWire; `sim/edid/`, the EDID reading checked against edid-decode over real displays' EDIDs. |
 | `tests/` | Unit tests, and `wlr-randr/`: what wlr-randr prints for four kinds of TV and the sim's headless output. |
 
 ## Defaults
 
 - **Display:** 1920x1080 at 60 Hz (or 59.94); else the largest mode up to
   1080p at 50 Hz or more, of the TV's shape if it offers one; else the TV's
-  preferred mode. Picked at start, when a DRM connector's status or EDID
+  preferred mode. The 1080p60 that the Pi's kernel command line
+  (`video=HDMI-A-1:1920x1080@60`, for the boot console) adds to a TV
+  without one isn't the TV's, and is left out. Picked at start, when a DRM
+  connector's status or EDID
   changes, and every 30 s. A mode the player picks goes back after 15 s
   unless kept; a kept one is remembered per TV, by its EDID name.
 - **Sound:** 80%, not muted, on the HDMI sink of the port the TV is on.
@@ -44,6 +48,14 @@ sinks named like the Pi's HDMI ones), from the repo root:
 ```sh
 docker build -t m6-pw system/sim/pipewire
 docker run --rm -v "$PWD/system":/system:ro m6-pw sh /system/sim/pipewire/check.sh
+```
+
+The EDID reading against edid-decode, over its corpus of real TVs' and
+monitors' EDIDs:
+
+```sh
+docker build -t m6-edid system/sim/edid
+docker run --rm -v "$PWD/system":/system:ro m6-edid python3 /system/sim/edid/check.py
 ```
 
 ## Running it

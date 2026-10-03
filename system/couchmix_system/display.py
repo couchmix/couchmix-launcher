@@ -14,6 +14,9 @@ output changes, gets:
      across the screen;
   4. else the TV's preferred mode.
 
+A mode the kernel command line made up for a TV that doesn't list it isn't
+the TV's, and is left out of its list (edid.py).
+
 Modes keep wlroots' integer refresh in mHz (59940). wlr-randr prints it
 through a float (59.939999) and matches --mode on the exact mHz, after
 rounding what it's given: three decimals round-trip.
@@ -250,8 +253,12 @@ class Display:
     player chooses is a trial first: it goes back by itself after TRIAL_S
     unless kept, in case the TV shows nothing in it."""
 
-    def __init__(self, randr, settings, log, clock):
+    def __init__(self, randr, settings, log, clock, invented=None):
         self.randr, self.settings, self.log, self.clock = randr, settings, log, clock
+        # connector -> (width, height, Hz) of a mode the kernel command line
+        # made up that the TV doesn't list (see edid.py), or None.
+        self.invented = invented or (lambda name: None)
+        self.dropped = {}  # what was left out of each output's list, as last logged
         self.outputs = []
         self.error = None
         self.failed = set()  # (fingerprint, mode) that wouldn't apply: not tried again on that output
@@ -281,6 +288,7 @@ class Display:
             # for that TV, and Keep mustn't remember the mode for it.
             self.trial = None
             self.log("mode_reverted", output=t["output"], mode=t["mode"].key, why="display_changed")
+        self.drop_invented(outputs)
         tried = {}
         for o in outputs:
             if not o.enabled:
@@ -295,7 +303,10 @@ class Display:
             if not ok:
                 self.failed.add((o.fingerprint(), mode))
         if tried:
-            outputs = self.randr.outputs() or outputs
+            again = self.randr.outputs()
+            if again:
+                self.drop_invented(again)
+                outputs = again
             # Said yes but kept another mode: don't ask again every poll.
             for o in outputs:
                 if o.name in tried and o.current != tried[o.name]:
@@ -303,6 +314,19 @@ class Display:
         changed = outputs != self.outputs or self.error is not None
         self.outputs, self.error = outputs, None
         return changed
+
+    def drop_invented(self, outputs):
+        """Take the kernel's made-up mode out of each output's list: the TV
+        doesn't offer it, so it's neither picked nor offered."""
+        for o in outputs:
+            fake = self.invented(o.name)
+            gone = [m for m in o.modes if fake and (m.width, m.height) == fake[:2]
+                    and round(m.mhz / 1000) == fake[2]]
+            o.modes = [m for m in o.modes if m not in gone]
+            keys = [m.key for m in gone]
+            if keys != self.dropped.get(o.name, []):
+                self.dropped[o.name] = keys
+                self.log("modes_invented", output=o.name, display=o.display, modes=keys)
 
     def first(self, name=None):
         """The output by name, or the first enabled one."""

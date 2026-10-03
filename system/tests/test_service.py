@@ -22,6 +22,7 @@ sys.path.insert(0, HERE)
 from couchmix_system import display, service  # noqa: E402
 from couchmix_system.service import Service  # noqa: E402
 from test_display import FakeRandr  # noqa: E402
+from test_edid import CMDLINE, TV_720P, sharp_with_the_kernels_mode  # noqa: E402
 from test_sound import HDMI0, HDMI1, FakeAudio  # noqa: E402
 
 
@@ -190,8 +191,12 @@ class Base(unittest.TestCase):
         return types.SimpleNamespace(
             listen=os.path.join(self.tmp, "system.sock"), socket=os.path.join(self.tmp, "sup.sock"),
             results=self.tmp, settings=os.path.join(self.tmp, "settings.json"), wlr_randr="wlr-randr",
-            drm=self.drm, power_dry_run=dry_run, launcher_dir=os.path.join(self.tmp, "launcher"),
+            drm=self.drm, kernel_cmdline=self.cmdline_path(), power_dry_run=dry_run,
+            launcher_dir=os.path.join(self.tmp, "launcher"),
             spike_dir=os.path.join(self.tmp, "spike"), runner_stamp=os.path.join(self.tmp, "stamp"))
+
+    def cmdline_path(self):
+        return os.path.join(self.tmp, "cmdline")
 
     def start(self, dry_run=True, sup_state=None, hang=False, status_delay=0.0):
         if sup_state and not self.sup:
@@ -310,6 +315,18 @@ class Display(Base):
                       and m["display"]["outputs"][0]["mode"]["id"] == "1920x1080@60000", timeout=3)
         self.assertTrue(got, self.logged("mode_set"))
         self.assertTrue(self.logged("hotplug"))
+
+    def test_a_720p_tv_isnt_put_in_the_kernels_1080p60(self):
+        """The kernel command line's video= mode, made up for a TV without
+        it: the service reads /proc/cmdline and the EDID in sysfs itself."""
+        with open(self.cmdline_path(), "w") as f:
+            f.write(CMDLINE + "\n")
+        self.connector("connected", TV_720P)
+        self.randr = sharp_with_the_kernels_mode()
+        first = self.start().wait(lambda m: m.get("event") == "system")
+        out = first["display"]["outputs"][0]
+        self.assertEqual(out["mode"]["id"], "1280x720@60000")
+        self.assertNotIn("1920x1080@60001", [m["id"] for m in out["modes"]])
 
     def test_settings_survive_a_restart(self):
         c = self.start()
