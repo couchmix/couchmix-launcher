@@ -667,8 +667,11 @@ class Library:
             try:
                 with open(os.path.join(path, "game.json")) as f:
                     rec = json.load(f)
-                if rec.get("id") != name or rec.get("state") not in GAME_STATES:
+                if not isinstance(rec, dict) or rec.get("id") != name or rec.get("state") not in GAME_STATES:
                     raise ValueError("not a record for this directory")
+                url = rec.get("normalized_url")
+                if not isinstance(url, str) or urls.game_id(url) != name:
+                    raise ValueError("its URL isn't this game's")
             except (OSError, ValueError) as e:
                 # No record: the add was cut off before game.json landed
                 # (the directory comes first). Without the URL there's no
@@ -679,6 +682,9 @@ class Library:
                 else:
                     notes.append(("orphan", f"{name}: {e}"))
                 continue
+            # A field added since the record was written gets its default,
+            # so nothing later trips over a key an older record lacks.
+            rec = {**self.new_record(rec.get("url") or url, url, name), **rec}
             self.games[name] = rec
             before = json.dumps(rec, sort_keys=True)
             self.reconcile_one(rec, notes)

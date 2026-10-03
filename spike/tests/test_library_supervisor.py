@@ -696,6 +696,30 @@ class Restart(Base):
         self.assertEqual(g["sha256"], hashlib.sha256(self.read(self.sup.cart_path(gid))).hexdigest())
         self.assertEqual(self.launch_and_quit(gid, 0.2)["reason"], "quit")
 
+    def test_odd_records_dont_stop_a_start(self):
+        # A record from before a field existed gets its default; one that
+        # isn't a record (valid JSON, wrong shape) is left alone, and the
+        # supervisor still starts.
+        old = self.install("/game.wasc")
+        rec = self.sup.record(old)
+        for k in ("redirects", "insecure", "save_set_aside_at", "last_played", "added"):
+            rec.pop(k, None)
+        with open(os.path.join(self.sup.dirs["library"], old, "game.json"), "w") as f:
+            json.dump(rec, f)
+        odd = os.path.join(self.sup.dirs["library"], "00000000000000aa")
+        os.makedirs(odd)
+        with open(os.path.join(odd, "game.json"), "w") as f:
+            f.write("[]")
+        wrong = os.path.join(self.sup.dirs["library"], "00000000000000bb")
+        os.makedirs(wrong)
+        with open(os.path.join(wrong, "game.json"), "w") as f:
+            json.dump({**rec, "id": "00000000000000bb"}, f)  # someone else's URL
+        self.restart()
+        lib = self.c.call("library")
+        self.assertEqual([g["id"] for g in lib["games"]], [old])
+        self.assertEqual(self.game(old)["state"], "installed")
+        self.assertTrue(os.path.exists(odd))
+
     def test_record_whose_cart_is_missing(self):
         gid = self.install("/game.wasc")
         os.remove(self.sup.cart_path(gid))
