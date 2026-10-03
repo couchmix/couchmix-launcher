@@ -165,6 +165,18 @@ say "hardware watchdog (reboots if the whole system locks up, e.g. a GPU hang)"
 sudo mkdir -p /etc/systemd/system.conf.d
 printf '[Manager]\nRuntimeWatchdogSec=15s\n' | sudo tee /etc/systemd/system.conf.d/couchmix-watchdog.conf > /dev/null
 
+say "launcher (Qt Quick)"
+# The launcher is the repo's launcher/, which deploy.sh copies to
+# ~/couchmix-launcher. Its install-pi.sh installs PySide6 and puts its unit
+# in place of pi/systemd/couchmix-launcher.service, the pygame stand-in's,
+# which stays the fallback:
+#   bash ~/couchmix-launcher/install-pi.sh --standin
+if [ -f "$HOME/couchmix-launcher/install-pi.sh" ]; then
+  bash "$HOME/couchmix-launcher/install-pi.sh"
+else
+  echo "no ~/couchmix-launcher: the stand-in launcher stays"
+fi
+
 say "done"
 if [ "$need_reboot" = 1 ]; then
   echo "REBOOT NEEDED: sudo reboot"

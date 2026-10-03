@@ -38,14 +38,25 @@ def pct(xs, p):
 class Gate(QObject):
     """Closed while a game is in front: the window gets no update requests,
     exposes or resizes. Also hands key presses and focus changes to the
-    backend."""
+    backend.
+
+    Still while a Resume is on its way: update requests pass, so the clear
+    frame is drawn, but exposes and resizes are held. The supervisor puts
+    the game in front before it says so, and losing focus brings a
+    configure, so an expose, while the gate is still open. Qt renders an
+    expose's frame with the GUI thread waiting, and that frame's swap waits
+    up to 100 ms for the frame callback of the one before, which the
+    covered window never gets: the GUI thread stopped for 100 ms after
+    every Resume."""
 
     HELD = (QEvent.Type.UpdateRequest, QEvent.Type.Expose, QEvent.Type.Resize)
+    HELD_STILL = (QEvent.Type.Expose, QEvent.Type.Resize)
 
     def __init__(self, view, backend):
         super().__init__()
         self.view, self.backend = view, backend
         self.closed = False
+        self.still = False
         self.held = set()
 
     def eventFilter(self, obj, ev):
@@ -54,7 +65,7 @@ class Gate(QObject):
             return self.backend.key(ev)
         if t in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):
             self.backend.focus_changed(t == QEvent.Type.FocusIn)
-        if self.closed and t in self.HELD:
+        if (self.closed and t in self.HELD) or (self.still and t in self.HELD_STILL):
             self.held.add(t)
             return True
         return False
@@ -62,11 +73,19 @@ class Gate(QObject):
     def close(self):
         self.closed = True
 
+    def set_still(self, still):
+        self.still = still
+        if not still and not self.closed and self.held:
+            self.replay()
+
     def open(self):
+        self.closed = False
+        self.replay()
+
+    def replay(self):
         """Replay what was held, posted rather than sent: a synchronous
         expose would block this thread on the render thread with the GIL
         held."""
-        self.closed = False
         if QEvent.Type.Resize in self.held:
             QGuiApplication.postEvent(self.view, QResizeEvent(self.view.size(), QSize()))
         if QEvent.Type.Expose in self.held:

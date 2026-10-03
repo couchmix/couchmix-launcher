@@ -342,6 +342,36 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.state == "idle" and la.look() == "content", timeout=8))
         self.assertEqual(self.logged("hidden_frame"), [])
 
+    def test_an_expose_while_resuming_is_held(self):
+        """The game is in front before the supervisor says it's running, and
+        losing focus to it brings an expose: drawn, its frame would wait on
+        a frame callback the covered window never gets, with the GUI thread
+        blocked. Held instead, and given back if the Resume is refused."""
+        from PySide6.QtCore import QEvent
+        from PySide6.QtGui import QExposeEvent, QRegion
+        self.start_fake(play_seconds=30)
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
+        self.tap("a")  # Probe's page
+        self.tap("a")  # Play
+        self.assertTrue(self.pump(lambda: la.state == "running"))
+        self.fake_call({"cmd": "home"})
+        self.assertTrue(self.pump(lambda: la.state == "paused" and self.backend.look_ == "menu"))
+        gate = self.backend.gate
+        send = la.sup.send
+        la.sup.send = lambda **m: True  # the supervisor hasn't answered yet
+        self.tap("a")  # Resume
+        self.assertTrue(la.resume_pending and gate.still and not gate.closed)
+        self.pump(timeout=0.3)  # the clear frame is drawn
+        self.assertEqual(self.backend.look_, "clear")
+        QGuiApplication.sendEvent(self.view, QExposeEvent(QRegion(0, 0, 1920, 1080)))
+        self.assertEqual(gate.held, {QEvent.Type.Expose})
+        la.sup.send = send
+        self.sup_msg({"reply_to": "resume", "ok": False, "error": "no paused game (state paused)"})
+        self.assertTrue(self.pump(lambda: self.backend.look_ == "menu"))
+        self.assertFalse(gate.still)
+        self.assertEqual(gate.held, set())
+
     def test_toasts_come_and_go(self):
         la = self.ready()
         self.fake_call({"cmd": "fake", "op": "event", "event": {"event": "download", "id": "nope",
