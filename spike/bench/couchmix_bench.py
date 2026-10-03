@@ -12,6 +12,7 @@ CLOCK_MONOTONIC, shared by the supervisor, launcher, runner, and this script.
 
 import argparse
 import array
+import io
 import json
 import re
 import os
@@ -576,6 +577,82 @@ def sc_malformed(ctx):
     return {"passed": ok, "metrics": {"reason": r.get("reason"), "detail": r.get("detail")}}
 
 
+def stall_cart():
+    """A .wasc whose wc_init spins forever: it loads, but never draws a
+    frame. Written byte by byte (no Zig needed): wc_get_info returns a
+    wc_info_t at 1024 (ABI 3, 8x8), wc_init is loop/br 0, wc_render is empty."""
+    def leb(n):
+        out = bytearray()
+        while True:
+            b, n = n & 0x7F, n >> 7
+            out.append(b | 0x80 if n else b)
+            if not n:
+                return bytes(out)
+
+    def vec(items):
+        return leb(len(items)) + b"".join(items)
+
+    def sec(sid, payload):
+        return bytes([sid]) + leb(len(payload)) + payload
+
+    def name(s):
+        return leb(len(s)) + s.encode()
+
+    def body(code):
+        return leb(len(code) + 2) + b"\x00" + code + b"\x0b"
+
+    info = b"".join(n.to_bytes(4, "little") for n in (3, 8, 8, 4096) + (0,) * 9)
+    module = (b"\0asm\x01\x00\x00\x00"
+              + sec(1, vec([b"\x60\x00\x01\x7f", b"\x60\x00\x00"]))
+              + sec(3, vec([b"\x00", b"\x01", b"\x01"])) + sec(5, vec([b"\x00\x01"]))
+              + sec(7, vec([name("memory") + b"\x02\x00", name("wc_get_info") + b"\x00\x00",
+                            name("wc_init") + b"\x00\x01", name("wc_render") + b"\x00\x02"]))
+              + sec(10, vec([body(b"\x41\x80\x08"), body(b"\x03\x40\x0c\x00\x0b"), body(b"")]))
+              + sec(11, vec([b"\x00\x41\x80\x08\x0b" + leb(len(info)) + info])))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("manifest.json", json.dumps({"name": "Stall", "version": "1.0", "abi": 3}))
+        z.writestr("cart.wasm", module)
+    return buf.getvalue()
+
+
+def sc_launch_deadline(ctx):
+    """A cart stuck in wc_init is killed at the launch deadline, and the
+    launcher says it took too long to start."""
+    ctx.ensure_idle()
+    starts = [e for e in ctx.sup_events() if e["kind"] == "supervisor_start"]
+    deadline = (starts[-1].get("args") or {}).get("launch_deadline", 15.0) if starts else 15.0
+    path = os.path.join(ctx.args.carts, "zz-stall.wasc")
+    with open(path, "wb") as f:
+        f.write(stall_cart())
+    try:
+        m = ctx.sup.mark()
+        r = ctx.sup.call("launch", cart="zz-stall.wasc")
+        if not r.get("ok"):
+            return {"passed": False, "error": f"stall cart refused: {r}"}
+        launch = ctx.last_launch()
+        term = ctx.sup.wait_terminated(m, deadline + 10)
+        ctx.sup.wait_state("idle", m, 5)
+    finally:
+        os.remove(path)
+        ctx.sup.call("reset_failures", cart="zz-stall.wasc")
+    kills = [e for e in ctx.sup_events(launch["t"]) if e["kind"] == "kill"]
+    killed_after = kills[0]["t"] - launch["t"] if kills else None
+    told = None
+    for _ in range(150):
+        told = next((e["text"] for e in ctx.launcher_events(launch["t"])
+                     if e["kind"] == "toast" and "took too long to start" in e.get("text", "")), None)
+        if told:
+            break
+        time.sleep(0.02)
+    ok = (term and term.get("reason") == "launch_timeout" and killed_after is not None
+          and deadline <= killed_after < deadline + 1 and told)
+    return {"passed": bool(ok), "metrics": {
+        "reason": term and term.get("reason"), "deadline_s": deadline,
+        "killed_after_s": round(killed_after, 2) if killed_after else None,
+        "toast": told, "launcher_active": ctx.active("couchmix-launcher")}}
+
+
 def sc_oom(ctx):
     """memhog grows until the cgroup's MemoryMax kills it; the launcher stays responsive."""
     ctx.ensure_idle()
@@ -964,6 +1041,7 @@ CHECKS = [
     ("hang", sc_hang),
     ("crash_repeated", sc_crash_repeated),
     ("malformed", sc_malformed),
+    ("launch_deadline", sc_launch_deadline),
     ("oom", sc_oom),
     ("gl", sc_gl),
     ("restart_launcher", sc_restart_launcher),

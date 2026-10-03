@@ -28,7 +28,7 @@ import unittest
 import zipfile
 
 from test_library_kit import (SPIKE, MiB, Supervisor, cart, fake_runner, fixture, peer_cart, set_fake_mode,
-                              spike_cart, wasm)
+                              spike_cart, stall_cart, wasm)
 
 from fault_server import FaultServer
 from library import store, urls
@@ -64,6 +64,7 @@ def net_cart(domains):
 
 class Base(unittest.TestCase):
     runner = None  # fake unless a class says otherwise
+    extra = ()  # more supervisor arguments
 
     @classmethod
     def setUpClass(cls):
@@ -84,7 +85,7 @@ class Base(unittest.TestCase):
         self.srv.clear()
         self.root = tempfile.mkdtemp(prefix="m3lib-sup-")
         runner = self.runner or fake_runner(self.root)
-        self.sup = Supervisor(self.root, runner=runner)
+        self.sup = Supervisor(self.root, runner=runner, extra=self.extra)
         self.c = self.sup.start()
 
     def tearDown(self):
@@ -612,6 +613,55 @@ class FakeRunner(Base):
         self.c.call("quit")
         self.c.wait_event("state", m, 15, state="idle")
         self.assertTrue(self.c.call("uninstall", id=gid)["ok"])
+
+
+class LaunchDeadline(Base):
+    """A game that never finishes starting is killed at --launch-deadline,
+    and that counts as a failure."""
+    extra = ("--launch-deadline", "1.5")
+
+    def stalled_launch(self, gid):
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertIsNotNone(term, self.sup.output())
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
+        return term
+
+    def test_no_frame_by_the_deadline(self):
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "stall")
+        term = self.stalled_launch(gid)
+        self.assertEqual((term["reason"], term["detail"]), ("launch_timeout", "no frame within 1.5s"))
+        evs = self.sup.events()
+        launch = [e for e in evs if e["kind"] == "launch"][-1]
+        kill = [e for e in evs if e["kind"] == "kill"][-1]
+        self.assertEqual((kill["reason"], kill["sig"]), ("launch_timeout", "SIGKILL"))
+        # Not before the deadline, and soon after it: the watchdog looks
+        # every 50 ms.
+        self.assertGreaterEqual(kill["t"] - launch["t"], 1.5)
+        self.assertLess(kill["t"] - launch["t"], 2.5)
+        self.assertEqual([e for e in evs if e["kind"] == "first_frame"], [])
+        self.assertEqual(self.c.events("state", 0, state="running"), [])
+        g = self.game(gid)
+        self.assertEqual(g["last_run"]["reason"], "launch_timeout")
+        self.assertEqual((g["state"], g["failures"]), ("installed", 1))
+
+    def test_three_in_a_row_block_it(self):
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "stall")
+        for _ in range(3):
+            self.assertEqual(self.stalled_launch(gid)["reason"], "launch_timeout")
+        r = self.c.call("launch", game=gid)
+        self.assertEqual((r["ok"], r["reason"]), (False, "repeated_failures"))
+
+    def test_a_slow_start_inside_the_deadline_is_fine(self):
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "slow_start")  # its first frame after 1 s
+        self.assertEqual(self.launch_and_quit(gid, run_for=2.0)["reason"], "quit")
+        first = [e for e in self.sup.events() if e["kind"] == "first_frame"][-1]
+        self.assertGreater(first["launch_s"], 1.0)
+        self.assertEqual(self.game(gid)["failures"], 0)
 
 
 class Network(Base):
@@ -1156,6 +1206,24 @@ class RealRunner(Base):
 
     def last_launch_log(self):
         return [e for e in self.sup.events() if e["kind"] == "launch"][-1]["log"]
+
+    def test_a_cart_stuck_in_wc_init_is_killed_at_the_deadline(self):
+        self.srv.put("/stall.wasc", stall_cart())
+        gid = self.install("/stall.wasc")
+        self.sup.cleanup()  # again, with a short deadline
+        self.sup = Supervisor(self.root, runner=self.runner, extra=("--launch-deadline", "2"))
+        self.c = self.sup.start()
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        term = self.c.wait_event("terminated", m, 20)
+        self.assertEqual((term["reason"], term["detail"]), ("launch_timeout", "no frame within 2.0s"),
+                         self.sup.output())
+        evs = self.sup.events()
+        launch = [e for e in evs if e["kind"] == "launch"][-1]
+        kill = [e for e in evs if e["kind"] == "kill"][-1]
+        self.assertGreaterEqual(kill["t"] - launch["t"], 2.0)
+        self.assertEqual([e for e in evs if e["kind"] == "first_frame"], [])
+        self.assertEqual(self.game(gid)["failures"], 1)
 
     def test_v4_dev_cart_is_refused_before_running(self):
         with open(os.path.join(self.sup.dirs["carts"], "hello-v4.wasc"), "wb") as f:

@@ -187,6 +187,30 @@ def peer_cart(addr, domains, title="Peer Cart"):
 
 
 
+def stall_cart(title="Stall Cart"):
+    """A cart that runs on the real runner and never finishes starting:
+    its wc_init spins forever, so there's never a frame."""
+    INFO, FB = 1024, 4096
+
+    def body(code):
+        b = b"\x00" + code + b"\x0b"
+        return leb(len(b)) + b
+
+    def vec(items):
+        return leb(len(items)) + b"".join(items)
+
+    info = struct.pack("<13I", 3, 8, 8, FB, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    types = vec([b"\x60\x00\x01\x7f", b"\x60\x00\x00"])
+    exports = vec([name("memory") + b"\x02" + leb(0), name("wc_get_info") + b"\x00" + leb(0),
+                   name("wc_init") + b"\x00" + leb(1), name("wc_render") + b"\x00" + leb(2)])
+    spin = b"\x03\x40\x0c\x00\x0b"  # loop, br 0, end
+    module = (b"\0asm\x01\x00\x00\x00" + section(1, types) + section(3, vec([leb(0), leb(1), leb(1)]))
+              + section(5, vec([limits(1)])) + section(7, exports)
+              + section(10, vec([body(b"\x41" + sleb(INFO)), body(spin), body(b"")]))
+              + section(11, vec([b"\x00\x41" + sleb(INFO) + b"\x0b" + leb(len(info)) + info])))
+    return cart(manifest={"name": title, "version": "1.0", "abi": 3}, wasm_bytes=module)
+
+
 def write(path, data):
     with open(path, "wb") as f:
         f.write(data)
@@ -499,6 +523,14 @@ if mode == "trap":
     hb.write(f"F 1 {us()}\n")
     print("wasmcart: cart trapped, exiting", flush=True)
     sys.exit(1)
+if mode == "stall":
+    # Stuck in wc_init: loaded, but never a frame.
+    print("wasmcart: loading cart", flush=True)
+    hb.write(f"I 3 8 {us()}\n")
+    while True:
+        time.sleep(1)
+if mode == "slow_start":
+    time.sleep(1.0)  # a long wc_init that does end
 if mode == "moved":
     print("wasmcart: save region moved during wc_init (8 bytes at 1024, then 8 at 2048): "
           "not saving, so the save on disk survives", flush=True)
