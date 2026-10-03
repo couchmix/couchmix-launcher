@@ -133,6 +133,15 @@ class ZipRules(Base):
         r = self.refused(bytes(data), "too_large", caps={"entries": 50})
         self.assertIn("more than 50", r["detail"])
 
+    def test_entry_count_with_a_zip64_directory(self):
+        # Over 65,535 entries the end record moves to zip64, and the count
+        # has to find the directory the same way zipfile does.
+        files = [(f"a/{i}", b"") for i in range(70_000)]
+        data = cart(files=files, compression=zipfile.ZIP_STORED)
+        self.assertIn(b"PK\x06\x06", data[-200:])
+        self.accepted(data)
+        self.refused(data, "too_large", caps={"entries": 69_999})
+
     def test_zip_bomb_declared_honestly(self):
         # 300 MiB of zeros that packs to ~300 KB: refused from the
         # central directory, without inflating.
