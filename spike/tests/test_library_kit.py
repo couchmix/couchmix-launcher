@@ -8,8 +8,13 @@ No tests in here; the test_library_* modules import it.
 import io
 import json
 import os
+import signal
+import socket
 import struct
+import subprocess
 import sys
+import threading
+import time
 import warnings
 import zipfile
 import zlib
@@ -210,3 +215,241 @@ def fixture(name):
 def spike_cart(name):
     with open(os.path.join(CARTS, name), "rb") as f:
         return f.read()
+
+
+# ─── a supervisor to talk to ──────────────────────────────────────────────
+
+SUPERVISOR = os.path.join(SPIKE, "supervisor", "couchmix_supervisor.py")
+
+
+class Client:
+    """One connection to the supervisor's socket. Every message it sends
+    back (replies and broadcast events) is kept, in order."""
+
+    def __init__(self, path, timeout=10):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                self.sock.connect(path)
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.05)
+        self.msgs = []
+        self.cond = threading.Condition()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        buf = b""
+        while True:
+            try:
+                data = self.sock.recv(65536)
+            except OSError:
+                data = b""
+            if not data:
+                with self.cond:
+                    self.msgs.append({"event": "_closed"})
+                    self.cond.notify_all()
+                return
+            buf += data
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                with self.cond:
+                    self.msgs.append(json.loads(line))
+                    self.cond.notify_all()
+
+    def mark(self):
+        with self.cond:
+            return len(self.msgs)
+
+    def wait(self, pred, since=0, timeout=10):
+        deadline = time.monotonic() + timeout
+        with self.cond:
+            while True:
+                for m in self.msgs[since:]:
+                    if pred(m):
+                        return m
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None
+                self.cond.wait(left)
+
+    def call(self, cmd, timeout=15, **kw):
+        since = self.mark()
+        self.sock.sendall((json.dumps({"cmd": cmd, **kw}) + "\n").encode())
+        r = self.wait(lambda m: m.get("reply_to") == cmd, since, timeout)
+        if r is None:
+            raise TimeoutError(f"no reply to {cmd}")
+        return r
+
+    def events(self, name, since=0, **match):
+        with self.cond:
+            return [m for m in self.msgs[since:] if m.get("event") == name
+                    and all(m.get(k) == v for k, v in match.items())]
+
+    def wait_event(self, name, since=0, timeout=10, **match):
+        return self.wait(lambda m: m.get("event") == name and all(m.get(k) == v for k, v in match.items()),
+                         since, timeout)
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+class Supervisor:
+    """The real supervisor in a subprocess, --no-scope, everything under root."""
+
+    def __init__(self, root, runner="wasmcart-run", extra=(), save_every=1):
+        self.root = root
+        self.dirs = {k: os.path.join(root, k) for k in
+                     ("carts", "results", "library", "downloads", "saves", "run")}
+        for d in self.dirs.values():
+            os.makedirs(d, exist_ok=True)
+        self.sock = os.path.join(self.dirs["run"], "s.sock")
+        self.cmd = [sys.executable, "-B", SUPERVISOR, "--no-scope", "--focus", "none",
+                    "--socket", self.sock, "--runtime-dir", self.dirs["run"],
+                    "--carts", self.dirs["carts"], "--results", self.dirs["results"],
+                    "--library", self.dirs["library"], "--downloads", self.dirs["downloads"],
+                    "--saves", self.dirs["saves"], "--runner", runner,
+                    "--video-driver", "offscreen", "--game-env", "SDL_AUDIODRIVER=dummy",
+                    "--save-every", str(save_every), "--download-stall", "3",
+                    "--download-reserve", "0", "--launch-deadline", "20", *extra]
+        self.proc = None
+        self.clients = []
+
+    def start(self):
+        if os.path.exists(self.sock):
+            os.remove(self.sock)
+        log = open(os.path.join(self.root, "supervisor.out"), "a")
+        self.proc = subprocess.Popen(self.cmd, stdout=log, stderr=subprocess.STDOUT)
+        log.close()
+        deadline = time.monotonic() + 15
+        while not os.path.exists(self.sock):
+            if self.proc.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError("supervisor didn't start:\n" + self.output())
+            time.sleep(0.05)
+        return self.client()
+
+    def client(self):
+        c = Client(self.sock)
+        self.clients.append(c)
+        return c
+
+    def output(self):
+        try:
+            with open(os.path.join(self.root, "supervisor.out")) as f:
+                return f.read()[-4000:]
+        except OSError:
+            return ""
+
+    def kill(self, sig=signal.SIGKILL):
+        if self.proc and self.proc.poll() is None:
+            self.proc.send_signal(sig)
+            self.proc.wait(timeout=10)
+        for c in self.clients:
+            c.close()
+        self.clients = []
+
+    def children(self):
+        """pids the supervisor left running: its game and its download."""
+        out = []
+        for name in ("couchmix-game.pid", "couchmix-fetch.pid"):
+            try:
+                with open(os.path.join(self.dirs["run"], name)) as f:
+                    out.append(int(f.read().split()[0]))
+            except (OSError, ValueError, IndexError):
+                pass
+        return out
+
+    def cleanup(self):
+        self.kill()
+        for pid in self.children():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+    def events(self):
+        out = []
+        try:
+            with open(os.path.join(self.dirs["results"], "events.jsonl")) as f:
+                for line in f:
+                    out.append(json.loads(line))
+        except OSError:
+            pass
+        return out
+
+    def record(self, gid):
+        with open(os.path.join(self.dirs["library"], gid, "game.json")) as f:
+            return json.load(f)
+
+    def cart_path(self, gid):
+        return os.path.join(self.dirs["library"], gid, "cart.wasc")
+
+    def save_path(self, gid, profile="default"):
+        return os.path.join(self.dirs["saves"], profile, gid + ".sav")
+
+
+FAKE_RUNNER = r'''#!/usr/bin/env python3
+# A stand-in for wasmcart-run: does what <dir>/fake-mode says, writes
+# heartbeat lines like the real one, and records how it was started.
+import json, os, signal, sys, time
+here = os.path.dirname(os.path.abspath(__file__))
+mpath = os.path.join(here, "fake-mode")
+mode = open(mpath).read().strip() if os.path.exists(mpath) else "run"
+with open(os.path.join(here, "fake-argv.jsonl"), "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\n")
+fd = int(os.environ.get("COUCHMIX_HEARTBEAT_FD", "-1"))
+hb = os.fdopen(fd, "w", buffering=1) if fd >= 0 else open(os.devnull, "w")
+us = lambda: int(time.monotonic() * 1e6)
+if mode == "abi":
+    print("wasmcart: loading cart", flush=True)
+    print("wasmcart: ABI version mismatch: cart is v4, this runner supports 1-3", flush=True)
+    print("wasmcart: failed to load cart", flush=True)
+    sys.exit(1)
+if mode == "save_too_large":
+    print("wasmcart: save region of 8388608 bytes is too large (limit 4194304)", flush=True)
+    print("wasmcart: failed to load cart", flush=True)
+    sys.exit(1)
+if mode == "save_oob":
+    print("wasmcart: save region 0xfffffff0+64 is out of bounds (memory is 65536 bytes)", flush=True)
+    sys.exit(1)
+if mode == "trap":
+    hb.write(f"F 1 {us()}\n")
+    print("wasmcart: cart trapped, exiting", flush=True)
+    sys.exit(1)
+save = sys.argv[sys.argv.index("--save") + 1] if "--save" in sys.argv else None
+stop = []
+signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+hb.write(f"I 3 8 {us()}\n")
+frame = 0
+while not stop:
+    frame += 1
+    hb.write(f"F {frame} {us()}\n")
+    if frame == 5 and save:
+        with open(save + ".tmp", "wb") as f:
+            f.write(b"fakesave")
+        os.replace(save + ".tmp", save)
+        hb.write(f"W {frame} {us()}\n")
+    if frame == 6:
+        hb.write(f"E {frame} {us()} write failed: no space left\n")
+    time.sleep(1 / 60)
+sys.exit(0)
+'''
+
+
+def fake_runner(root):
+    path = os.path.join(root, "fake-runner")
+    with open(path, "w") as f:
+        f.write(FAKE_RUNNER)
+    os.chmod(path, 0o755)
+    return path
+
+
+def set_fake_mode(root, mode):
+    with open(os.path.join(root, "fake-mode"), "w") as f:
+        f.write(mode)

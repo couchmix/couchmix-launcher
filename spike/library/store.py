@@ -1,0 +1,693 @@
+"""The library as the supervisor keeps it: records on disk, the one download
+at a time, and putting things right after a crash.
+
+Layout (docs/MILESTONE_003.md), all under one filesystem:
+
+  library/<id>/game.json   the record; exists from the moment a game is added
+  library/<id>/cart.wasc   the installed cart, read-only, only renamed in
+  downloads/<id>.part      a download in progress, and .json to resume it
+  saves/<profile>/<id>.sav the save; uninstall and remove never touch it
+
+The supervisor is the only writer of game.json, always through a temp file,
+fsync and rename. The fetch worker is the only thing that puts a cart in
+place. Every method here runs with the supervisor's lock held.
+
+States: downloading, installed, failed, not_installed (uninstalled, or added
+while offline), unplayable (refused at validation or by the runner).
+"""
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import threading
+import time
+
+from library import urls, validate
+
+GAME_STATES = ("downloading", "installed", "failed", "not_installed", "unplayable")
+FETCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fetch.py")
+PROGRESS_EVERY = 0.25  # at most ~4 download events a second
+KILL_GRACE = 3.0
+
+
+def fsync_dir(path):
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write_json_atomic(path, obj):
+    tmp = f"{path}.tmp-{os.getpid()}"
+    with open(tmp, "w") as f:
+        json.dump(obj, f, indent=1, sort_keys=True)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    fsync_dir(os.path.dirname(path))
+
+
+def unlink(path):
+    try:
+        os.unlink(path)
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def pid_alive(pid):
+    """Running, not just not reaped: a killed process whose parent died is
+    a zombie until init gets to it, and it can't touch files any more."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except (OSError, IndexError):
+        return False
+
+
+def du(path):
+    total = 0
+    for root, _, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass
+    return total
+
+
+class Download:
+    def __init__(self, gid, proc, unit):
+        self.gid = gid
+        self.proc = proc
+        self.unit = unit
+        self.state = "connecting"
+        self.got = 0
+        self.total = None
+        self.rate = 0
+        self.final = None        # the worker's outcome line
+        self.cancelled = False   # cancel_download asked for it
+        self.dropped = False     # uninstall/remove killed it; ignore its outcome
+        self.last_event = 0.0
+        self.started = time.monotonic()
+
+
+class Library:
+    def __init__(self, sup):
+        self.sup = sup
+        a = sup.args
+        self.root = a.library
+        self.downloads = a.downloads
+        self.saves = os.path.join(a.saves, a.profile)
+        self.games = {}
+        self.dl = None
+        self.seq = 0
+
+    # ── paths ──
+    def dir(self, gid):
+        return os.path.join(self.root, gid)
+
+    def cart(self, gid):
+        return os.path.join(self.root, gid, "cart.wasc")
+
+    def record_path(self, gid):
+        return os.path.join(self.root, gid, "game.json")
+
+    def save_path(self, gid):
+        return os.path.join(self.saves, gid + ".sav")
+
+    def part(self, gid):
+        return os.path.join(self.downloads, gid + ".part")
+
+    def sidecar(self, gid):
+        return os.path.join(self.downloads, gid + ".json")
+
+    def pidfile(self):
+        return os.path.join(self.sup.args.runtime_dir, "couchmix-fetch.pid")
+
+    # ── records ──
+    def write(self, rec):
+        rec["updated"] = time.time()
+        write_json_atomic(self.record_path(rec["id"]), rec)
+
+    def changed(self, gid=None):
+        self.sup.events.write("library_changed", id=gid)
+        self.sup.broadcast({"event": "library_changed", "id": gid})
+
+    def new_record(self, entered, url, gid):
+        stem = urls.file_stem(url)
+        return {"id": gid, "url": entered, "normalized_url": url, "state": "not_installed",
+                "added": time.time(), "name": stem or "Untitled game",
+                "name_source": "url" if stem else "default", "version": None, "players": None,
+                "domains": [], "notes": [], "gl": None, "stubbed_gl": [], "abi": None,
+                "creator": None, "description": None, "cover": None,
+                "size": None, "sha256": None, "etag": None, "last_modified": None,
+                "final_url": None, "installed_at": None, "validation": None, "error": None,
+                "unplayable": None, "partial": None, "last_played": None, "play_count": 0,
+                "last_run": None, "memory_peak_max": None, "runner_abi": None, "save_size": None,
+                "save_cleared_at": None}
+
+    def apply_validation(self, rec, res):
+        """Copy what the game page shows from a validation result."""
+        meta = res.get("meta") or {}
+        for k in ("name", "name_source", "version", "players", "domains", "notes", "gl",
+                  "stubbed_gl", "abi", "creator", "description", "cover"):
+            if k in meta:
+                rec[k] = meta[k]
+        rec["validation"] = res
+
+    def set_unplayable(self, rec, reason, detail, source):
+        rec["state"] = "unplayable"
+        rec["unplayable"] = {"reason": reason, "detail": detail, "source": source, "at": time.time()}
+
+    def save_status(self, gid):
+        rec = self.games.get(gid) or {}
+        try:
+            st = os.stat(self.save_path(gid))
+            if st.st_size > 0:
+                return {"state": "saved", "last_saved": st.st_mtime, "bytes": st.st_size}
+        except OSError:
+            pass
+        if rec.get("save_cleared_at"):
+            return {"state": "cleared", "last_saved": None, "cleared_at": rec["save_cleared_at"]}
+        return {"state": "none", "last_saved": None}
+
+    def summary(self, rec):
+        gid = rec["id"]
+        save = self.save_status(gid)
+        out = {"id": gid, "name": rec["name"], "state": rec["state"], "size": rec["size"],
+               "has_save": save["state"] == "saved", "last_saved": save["last_saved"],
+               "last_played": rec["last_played"], "added": rec["added"],
+               "error": rec["error"], "unplayable": rec["unplayable"]}
+        if self.dl and self.dl.gid == gid:
+            out["download"] = {"state": self.dl.state, "got": self.dl.got, "total": self.dl.total,
+                               "rate": self.dl.rate}
+        return out
+
+    # ── commands ──
+    def cmd_add(self, msg):
+        entered = msg.get("url")
+        try:
+            url = urls.normalize(entered)
+        except urls.BadURL as e:
+            return {"ok": False, "error": "bad_url", "reason": e.reason, "detail": e.detail}
+        gid = urls.game_id(url)
+        if gid in self.games:
+            return {"ok": True, "id": gid, "duplicate": True, "state": self.games[gid]["state"]}
+        os.makedirs(self.dir(gid), exist_ok=True)
+        fsync_dir(self.root)
+        rec = self.new_record(entered.strip(), url, gid)
+        self.games[gid] = rec
+        self.write(rec)
+        self.sup.events.write("game_added", id=gid, url=url)
+        started = self.start_download(gid)
+        self.changed(gid)
+        out = {"ok": True, "id": gid, "duplicate": False, "started": started.get("ok", False)}
+        if not started.get("ok"):
+            out["not_started"] = started.get("error")
+            if "busy" in started:
+                out["busy"] = started["busy"]
+        return out
+
+    def cmd_library(self, msg):
+        games = sorted(self.games.values(),
+                       key=lambda r: (-(r["last_played"] or 0), -(r["added"] or 0)))
+        return {"ok": True, "games": [self.summary(r) for r in games]}
+
+    def cmd_game(self, msg):
+        rec = self.games.get(msg.get("id"))
+        if not rec:
+            return {"ok": False, "error": "no_such_game"}
+        gid = rec["id"]
+        game = dict(rec)
+        game["save"] = self.save_status(gid)
+        game["has_save"] = game["save"]["state"] == "saved"
+        game["save_path"] = self.save_path(gid)
+        game["running"] = self.sup.running_game_id() == gid
+        game["failures"] = self.sup.failures.get(gid, 0)
+        game["download"] = None
+        if self.dl and self.dl.gid == gid:
+            game["download"] = {"state": self.dl.state, "got": self.dl.got, "total": self.dl.total,
+                                "rate": self.dl.rate}
+        return {"ok": True, "game": game}
+
+    def cmd_download(self, msg):
+        gid = msg.get("id")
+        if gid not in self.games:
+            return {"ok": False, "error": "no_such_game"}
+        r = self.start_download(gid)
+        if r.get("ok"):
+            self.changed(gid)
+        return r
+
+    def cmd_cancel_download(self, msg):
+        gid = msg.get("id")
+        dl = self.dl
+        if not dl or dl.gid != gid:
+            return {"ok": False, "error": "not_downloading"}
+        dl.cancelled = True
+        self.signal_worker(dl, signal.SIGTERM)
+        threading.Timer(KILL_GRACE, self._kill_late, args=(dl,)).start()
+        return {"ok": True}
+
+    def _kill_late(self, dl):
+        with self.sup.lock:
+            if self.dl is dl:
+                self.signal_worker(dl, signal.SIGKILL)
+
+    def cmd_uninstall(self, msg):
+        gid = msg.get("id")
+        rec = self.games.get(gid)
+        if not rec:
+            return {"ok": False, "error": "no_such_game"}
+        if self.sup.running_game_id() == gid:
+            return {"ok": False, "error": "running", "detail": "quit the game first"}
+        self.drop_download(gid)
+        unlink(self.part(gid))
+        unlink(self.sidecar(gid))
+        # Cart first, then the record: a crash in between leaves an
+        # "installed" record with no cart, which reconcile turns into
+        # not_installed. The other order would bring the cart back.
+        removed = unlink(self.cart(gid))
+        fsync_dir(self.dir(gid))
+        rec.update(state="not_installed", error=None, partial=None, unplayable=None,
+                   installed_at=None)
+        self.write(rec)
+        self.sup.events.write("uninstalled", id=gid, removed_cart=removed)
+        self.changed(gid)
+        return {"ok": True}
+
+    def cmd_remove(self, msg):
+        gid = msg.get("id")
+        if gid not in self.games:
+            return {"ok": False, "error": "no_such_game"}
+        if self.sup.running_game_id() == gid:
+            return {"ok": False, "error": "running", "detail": "quit the game first"}
+        self.drop_download(gid)
+        unlink(self.part(gid))
+        unlink(self.sidecar(gid))
+        # One rename takes the record and the cart away together; the trash
+        # is emptied now, or by reconcile after a crash.
+        trash = os.path.join(self.root, f".trash-{gid}-{time.time_ns()}")
+        os.rename(self.dir(gid), trash)
+        fsync_dir(self.root)
+        shutil.rmtree(trash, ignore_errors=True)
+        del self.games[gid]
+        self.sup.failures.pop(gid, None)
+        self.sup.events.write("removed", id=gid)
+        self.changed(gid)
+        return {"ok": True, "save_kept": os.path.exists(self.save_path(gid))}
+
+    def cmd_clear_save(self, msg):
+        gid = msg.get("id")
+        rec = self.games.get(gid)
+        if not rec:
+            return {"ok": False, "error": "no_such_game"}
+        if self.sup.running_game_id() == gid:
+            return {"ok": False, "error": "running", "detail": "quit the game first"}
+        moved = self.move_save_aside(self.save_path(gid))
+        rec["save_cleared_at"] = time.time()
+        self.write(rec)
+        self.sup.events.write("save_cleared", id=gid, moved_to=moved)
+        self.changed(gid)
+        return {"ok": True, "had_save": moved is not None, "moved_to": moved}
+
+    @staticmethod
+    def move_save_aside(path):
+        """Never delete a save: rename it to <save>.cleared-<n>."""
+        if not os.path.exists(path):
+            return None
+        n = 1
+        while os.path.exists(f"{path}.cleared-{n}"):
+            n += 1
+        dest = f"{path}.cleared-{n}"
+        os.rename(path, dest)
+        fsync_dir(os.path.dirname(path))
+        return dest
+
+    def cmd_storage(self, msg):
+        st = os.statvfs(self.root)
+        carts = sum(os.path.getsize(self.cart(g)) for g in self.games if os.path.exists(self.cart(g)))
+        return {"ok": True, "free": st.f_bavail * st.f_frsize, "total": st.f_blocks * st.f_frsize,
+                "reserve": self.sup.args.download_reserve, "carts_bytes": carts,
+                "saves_bytes": du(os.path.dirname(self.saves)), "downloads_bytes": du(self.downloads),
+                "games": len(self.games)}
+
+    # ── downloads ──
+    def start_download(self, gid):
+        rec = self.games[gid]
+        if self.dl:
+            if self.dl.gid == gid:
+                return {"ok": True, "already": True}
+            return {"ok": False, "error": "busy", "busy": self.dl.gid}
+        if rec["state"] == "installed" or os.path.exists(self.cart(gid)):
+            return {"ok": False, "error": "already_installed"}
+        a = self.sup.args
+        cmd = [a.fetch_python, FETCH, "--url", rec["normalized_url"], "--id", gid,
+               "--library", self.root, "--downloads", self.downloads,
+               "--stall", str(a.download_stall), "--reserve", str(a.download_reserve),
+               "--max-bytes", str(self.sup.max_cart), "--memory-budget", str(self.sup.mem_budget)]
+        unit = None
+        self.seq += 1
+        if a.scope:
+            # Like a game: a scope of its own, so it doesn't inherit the
+            # supervisor's CPUWeight=200, and a memory cap for validation.
+            unit = f"couchmix-fetch-{os.getpid()}-{self.seq}"
+            cmd = ["systemd-run", "--user", "--scope", "--quiet", f"--unit={unit}",
+                   "-p", f"CPUWeight={a.fetch_cpu_weight}", "-p", f"MemoryMax={a.fetch_memory_max}",
+                   "-p", "MemorySwapMax=0", "--"] + cmd
+        os.makedirs(self.downloads, exist_ok=True)
+        log_dir = os.path.join(a.results, "downloads")
+        os.makedirs(log_dir, exist_ok=True)
+        with open(os.path.join(log_dir, f"{gid}.log"), "a") as log:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True,
+                                    start_new_session=True)
+        dl = Download(gid, proc, unit)
+        self.dl = dl
+        self.write_pidfile()
+        rec.update(state="downloading", error=None, unplayable=None)
+        self.write(rec)
+        self.sup.events.write("download_start", id=gid, pid=proc.pid, unit=unit, cmd=cmd)
+        self.event(dl, "connecting")
+        threading.Thread(target=self.read_worker, args=(dl,), daemon=True).start()
+        return {"ok": True}
+
+    def write_pidfile(self):
+        try:
+            if self.dl:
+                with open(self.pidfile(), "w") as f:
+                    f.write(f"{self.dl.proc.pid} {self.dl.unit or ''}\n")
+            else:
+                unlink(self.pidfile())
+        except OSError:
+            pass
+
+    def signal_worker(self, dl, sig):
+        try:
+            os.kill(dl.proc.pid, sig)
+        except ProcessLookupError:
+            pass
+
+    def drop_download(self, gid):
+        """Kill this game's download outright, and forget it: its outcome
+        no longer matters, the game is being uninstalled or removed."""
+        dl = self.dl
+        if not dl or dl.gid != gid:
+            return
+        dl.dropped = True
+        self.signal_worker(dl, signal.SIGKILL)
+        try:
+            dl.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        self.dl = None
+        self.write_pidfile()
+        self.sup.events.write("download_dropped", id=gid)
+        self.event(dl, "cancelled")
+
+    def event(self, dl, state, error=None):
+        dl.last_event = time.monotonic()
+        msg = {"event": "download", "id": dl.gid, "state": state, "got": dl.got, "total": dl.total,
+               "rate": dl.rate, "error": error}
+        self.sup.broadcast(msg)
+        if state != "downloading":
+            self.sup.events.write("download", **{k: v for k, v in msg.items() if k != "event"})
+
+    def read_worker(self, dl):
+        for line in dl.proc.stdout:
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            with self.sup.lock:
+                self.on_line(dl, msg)
+        rc = dl.proc.wait()
+        with self.sup.lock:
+            self.on_exit(dl, rc)
+
+    def on_line(self, dl, msg):
+        if dl.dropped:
+            return
+        state = msg.get("state")
+        dl.got = msg.get("got", dl.got)
+        dl.total = msg.get("total", dl.total)
+        dl.rate = msg.get("rate", dl.rate)
+        if state in ("installed", "failed", "interrupted", "cancelled"):
+            dl.final = msg
+            return
+        changed = state != dl.state
+        dl.state = state
+        if changed or time.monotonic() - dl.last_event >= PROGRESS_EVERY:
+            self.event(dl, state)
+
+    def on_exit(self, dl, rc):
+        if self.dl is dl:
+            self.dl = None
+            self.write_pidfile()
+        rec = self.games.get(dl.gid)
+        if dl.dropped or rec is None:
+            return
+        if dl.unit:
+            subprocess.run(["systemctl", "--user", "reset-failed", dl.unit + ".scope"], capture_output=True)
+        msg = dl.final
+        if msg is None:
+            # Killed before it could say: SIGKILL after a cancel, the OOM
+            # killer, a crash. The part is still there to resume from.
+            if dl.cancelled:
+                msg = {"state": "cancelled"}
+            else:
+                msg = {"state": "interrupted", "error": {
+                    "kind": "interrupted", "retryable": True,
+                    "detail": f"the download stopped unexpectedly (exit {rc})"}}
+        state = msg["state"]
+        err = msg.get("error")
+        dl.state = state
+        self.sup.events.write("download_end", id=dl.gid, rc=rc, state=state, error=err,
+                              took=time.monotonic() - dl.started)
+        if state == "installed" and os.path.exists(self.cart(dl.gid)):
+            self.apply_validation(rec, msg.get("validation") or {})
+            rec.update(state="installed", size=msg.get("size"), sha256=msg.get("sha256"),
+                       etag=msg.get("etag"), last_modified=msg.get("last_modified"),
+                       final_url=msg.get("final_url"), installed_at=time.time(), error=None,
+                       unplayable=None, partial=None)
+        elif state == "installed":
+            # Says installed, but there's no cart: removed underneath it.
+            rec.update(state="not_installed", error=None)
+        elif state == "cancelled":
+            rec.update(state="not_installed", error=None, partial=self.partial(dl.gid))
+        elif err and err.get("kind") == "invalid_cart":
+            if msg.get("validation"):
+                self.apply_validation(rec, msg["validation"])
+            self.set_unplayable(rec, err.get("reason"), err.get("detail"), "validation")
+            rec.update(error=err, partial=None)
+        elif err and err.get("kind") == "offline":
+            rec.update(state="not_installed", error=err, partial=self.partial(dl.gid))
+        else:
+            rec.update(state="failed", error=err, partial=self.partial(dl.gid))
+        self.write(rec)
+        self.event(dl, state, err)
+        self.changed(dl.gid)
+
+    def partial(self, gid):
+        try:
+            got = os.path.getsize(self.part(gid))
+        except OSError:
+            return None
+        total = None
+        try:
+            with open(self.sidecar(gid)) as f:
+                total = json.load(f).get("total")
+        except (OSError, ValueError, AttributeError):
+            pass
+        return {"got": got, "total": total}
+
+    # ── after a game runs ──
+    def record_run(self, gid, started_wall, ran_s, reason, detail, rc, memory_peak):
+        rec = self.games.get(gid)
+        if not rec:
+            return
+        rec["last_run"] = {"started": started_wall, "ran_s": round(ran_s, 2), "reason": reason,
+                           "detail": detail, "rc": rc, "memory_peak": memory_peak}
+        if memory_peak:
+            rec["memory_peak_max"] = max(rec.get("memory_peak_max") or 0, memory_peak)
+        if reason in UNPLAYABLE_REASONS:
+            self.set_unplayable(rec, reason, detail, "runner")
+        self.write(rec)
+        self.changed(gid)
+
+    def record_info(self, gid, abi, save_size):
+        rec = self.games.get(gid)
+        if rec and (rec.get("runner_abi"), rec.get("save_size")) != (abi, save_size):
+            rec["runner_abi"], rec["save_size"] = abi, save_size
+            self.write(rec)
+
+    def mark_played(self, gid):
+        rec = self.games[gid]
+        rec["last_played"] = time.time()
+        rec["play_count"] = (rec.get("play_count") or 0) + 1
+        self.write(rec)
+        self.changed(gid)
+
+    def check_installed(self, gid):
+        """Launch-time check: the file's size and hash, nothing more.
+        Returns None, or (reason, detail) to refuse with."""
+        rec = self.games[gid]
+        path = self.cart(gid)
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            rec.update(state="not_installed", installed_at=None)
+            self.write(rec)
+            self.changed(gid)
+            return "not_installed", "the cartridge file is missing; download it again"
+        if size != rec["size"] or validate.sha256_file(path) != rec["sha256"]:
+            # Not the bytes that were validated. Take it out of the library.
+            unlink(path)
+            fsync_dir(self.dir(gid))
+            rec.update(state="failed", installed_at=None, error={
+                "kind": "invalid_cart", "retryable": False, "reason": "cart_changed",
+                "detail": "the installed cartridge changed on disk; download it again"})
+            self.write(rec)
+            self.changed(gid)
+            return "cart_changed", "the installed cartridge changed on disk; download it again"
+        return None
+
+    # ── startup ──
+    def reap_stale_worker(self):
+        """A worker left by a crashed supervisor would race reconcile for
+        the cart. Kill it first."""
+        if self.sup.args.scope:
+            r = subprocess.run(["systemctl", "--user", "list-units", "--plain", "--no-legend",
+                                "couchmix-fetch-*.scope"], capture_output=True, text=True)
+            for line in r.stdout.splitlines():
+                unit = line.split()[0]
+                self.sup.events.write("reap_stale_fetch", unit=unit)
+                subprocess.run(["systemctl", "--user", "kill", "-s", "SIGKILL", unit], capture_output=True)
+                subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True)
+        try:
+            pid = int(open(self.pidfile()).read().split()[0])
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                if b"fetch.py" in f.read():
+                    os.kill(pid, signal.SIGKILL)
+                    self.sup.events.write("reap_stale_fetch", pid=pid)
+                    for _ in range(50):
+                        if not pid_alive(pid):
+                            break
+                        time.sleep(0.05)
+        except (OSError, ValueError, IndexError):
+            pass
+        unlink(self.pidfile())
+
+    def reconcile(self):
+        """Make the disk and the records agree after whatever happened:
+        a downloading record whose worker is gone becomes interrupted,
+        stale temp files go, a cart the record doesn't know is revalidated
+        (and removed if it isn't valid), a record whose cart is missing is
+        no longer installed."""
+        for d in (self.root, self.downloads, self.saves):
+            os.makedirs(d, exist_ok=True)
+        notes = []
+        for name in sorted(os.listdir(self.root)):
+            path = os.path.join(self.root, name)
+            if name.startswith(".trash-"):
+                shutil.rmtree(path, ignore_errors=True)
+                notes.append(("trash_emptied", name))
+                continue
+            if not os.path.isdir(path):
+                continue
+            for f in os.listdir(path):
+                if f.startswith("game.json.tmp") or f.startswith("cart.wasc.tmp"):
+                    unlink(os.path.join(path, f))
+                    notes.append(("temp_removed", f"{name}/{f}"))
+            try:
+                with open(os.path.join(path, "game.json")) as f:
+                    rec = json.load(f)
+                if rec.get("id") != name or rec.get("state") not in GAME_STATES:
+                    raise ValueError("not a record for this directory")
+            except (OSError, ValueError) as e:
+                # No record: the add was cut off before game.json landed
+                # (the directory comes first). Without the URL there's no
+                # game; an empty or cart-only directory is left for a person.
+                if not os.listdir(path):
+                    os.rmdir(path)
+                    notes.append(("empty_dir_removed", name))
+                else:
+                    notes.append(("orphan", f"{name}: {e}"))
+                continue
+            self.games[name] = rec
+            before = json.dumps(rec, sort_keys=True)
+            self.reconcile_one(rec, notes)
+            if json.dumps(rec, sort_keys=True) != before:
+                self.write(rec)
+        for f in sorted(os.listdir(self.downloads)):
+            gid = f.split(".", 1)[0]
+            if gid not in self.games or ".tmp" in f:
+                unlink(os.path.join(self.downloads, f))
+                notes.append(("download_removed", f))
+        for f in sorted(os.listdir(self.saves)):
+            if f.endswith(".sav.tmp"):
+                # The runner's half-written save; the real one is untouched.
+                unlink(os.path.join(self.saves, f))
+                notes.append(("save_temp_removed", f))
+        for what, detail in notes:
+            self.sup.events.write("reconcile", what=what, detail=detail)
+        return notes
+
+    def reconcile_one(self, rec, notes):
+        gid = rec["id"]
+        cart = self.cart(gid)
+        if rec["state"] == "downloading":
+            rec.update(state="failed", partial=self.partial(gid), error={
+                "kind": "interrupted", "retryable": True,
+                "detail": "the download stopped when the console restarted"})
+            notes.append(("download_interrupted", gid))
+        if os.path.exists(cart):
+            try:
+                size = os.path.getsize(cart)
+            except OSError:
+                size = None
+            if rec["state"] == "installed" and size == rec.get("size"):
+                return
+            # A cart the record doesn't know: the worker installed it and
+            # the supervisor died before writing the record, or the record
+            # is out of date. Revalidate rather than trust either.
+            res = validate.validate(cart, url=rec["normalized_url"], memory_budget=self.sup.mem_budget)
+            if res["ok"]:
+                side = {}
+                try:
+                    with open(self.sidecar(gid)) as f:
+                        side = json.load(f)
+                except (OSError, ValueError):
+                    pass
+                self.apply_validation(rec, res)
+                rec.update(state="installed", size=res["size"], sha256=validate.sha256_file(cart),
+                           etag=side.get("etag", rec.get("etag")),
+                           last_modified=side.get("last_modified", rec.get("last_modified")),
+                           installed_at=rec.get("installed_at") or os.path.getmtime(cart),
+                           error=None, unplayable=None, partial=None)
+                unlink(self.part(gid))
+                unlink(self.sidecar(gid))
+                notes.append(("cart_adopted", gid))
+            else:
+                unlink(cart)
+                fsync_dir(self.dir(gid))
+                self.apply_validation(rec, res)
+                self.set_unplayable(rec, res["reason"], res["detail"], "validation")
+                rec["installed_at"] = None
+                notes.append(("invalid_cart_removed", f"{gid}: {res['reason']}"))
+            return
+        if rec["state"] == "installed" or (rec["state"] == "unplayable"
+                                           and (rec.get("unplayable") or {}).get("source") == "runner"):
+            rec.update(state="not_installed", installed_at=None, unplayable=None)
+            notes.append(("cart_missing", gid))
+
+
+UNPLAYABLE_REASONS = ("abi_unsupported", "save_too_large", "save_invalid")
+
