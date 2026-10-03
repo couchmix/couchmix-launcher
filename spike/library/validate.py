@@ -499,11 +499,18 @@ def validate(path, url=None, memory_budget=DEFAULT_MEMORY_BUDGET, caps=None):
     return res
 
 
-def sha256_file(path):
+def sha256_file(path, tick=None):
+    """The file's SHA-256. tick() is called every 32 MiB, for a caller that
+    has to show it's alive meanwhile (a 256 MiB cart read cold from an SD
+    card takes seconds)."""
     h = hashlib.sha256()
+    n = 0
     with open(path, "rb") as f:
         while chunk := f.read(MiB):
             h.update(chunk)
+            n += 1
+            if tick and n % 32 == 0:
+                tick()
     return h.hexdigest()
 
 

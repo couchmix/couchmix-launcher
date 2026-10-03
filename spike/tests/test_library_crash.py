@@ -20,22 +20,23 @@ wasmcart-run (the couchmix-sim container).
 """
 
 import hashlib
+import io
 import json
 import os
 import random
 import shutil
-import signal
 import struct
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import zipfile
 
 from test_library_kit import SPIKE, MiB, Supervisor, fixture, wasm
 
 from fault_server import FaultServer
-from library import urls, validate
+from library import urls
 
 WORKER = os.path.join(SPIKE, "library", "fetch.py")
 RUNNER = shutil.which("wasmcart-run")
@@ -47,8 +48,6 @@ def loops(name, default):
 
 
 def big(size):
-    import io
-    import zipfile
     blob = bytearray()
     h = b"crash"
     while len(blob) < size:

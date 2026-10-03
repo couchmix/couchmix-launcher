@@ -19,7 +19,8 @@ cd "$(dirname "$0")/.."
 exec docker run --rm --init --name "m3lib-tests-$$" --network none -u root \
   --tmpfs /small:rw,size=16m,mode=1777 --memory=2g \
   -v "$PWD":/spike:ro \
-  -e CRASH_LOOPS -e COUCHMIX_TEST_VERBOSE \
+  -e CRASH_LOOPS -e CRASH_WORKER_LOOPS -e CRASH_SUPERVISOR_LOOPS -e CRASH_RUNNER_LOOPS \
+  -e CRASH_SEED -e COUCHMIX_TEST_VERBOSE \
   couchmix-sim sh -c '
     printf "nameserver 127.0.0.1\noptions timeout:30 attempts:1\n" > /etc/resolv.conf
     python3 -B /spike/tests/fault_server.py dns > /tmp/dns.log 2>&1 &
@@ -27,6 +28,8 @@ exec docker run --rm --init --name "m3lib-tests-$$" --network none -u root \
     cd /spike/tests
     exec runuser -u couch -- env HOME=/home/couch PYTHONDONTWRITEBYTECODE=1 \
       COUCHMIX_TEST_DNS=1 COUCHMIX_TEST_NONET=1 COUCHMIX_TEST_SMALLFS=/small \
-      CRASH_LOOPS="$CRASH_LOOPS" COUCHMIX_TEST_VERBOSE="$COUCHMIX_TEST_VERBOSE" \
+      CRASH_LOOPS="$CRASH_LOOPS" CRASH_WORKER_LOOPS="$CRASH_WORKER_LOOPS" \
+      CRASH_SUPERVISOR_LOOPS="$CRASH_SUPERVISOR_LOOPS" CRASH_RUNNER_LOOPS="$CRASH_RUNNER_LOOPS" \
+      CRASH_SEED="$CRASH_SEED" COUCHMIX_TEST_VERBOSE="$COUCHMIX_TEST_VERBOSE" \
       python3 -m unittest -v "$@"
   ' sh "$@"

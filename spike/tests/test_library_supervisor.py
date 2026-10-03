@@ -11,6 +11,8 @@ RealRunner need wasmcart-run on the PATH and run the savecart fixture
 offscreen (the couchmix-sim container has it).
 """
 
+import hashlib
+import io
 import json
 import os
 import shutil
@@ -19,6 +21,7 @@ import struct
 import tempfile
 import time
 import unittest
+import zipfile
 
 from test_library_kit import (MiB, Supervisor, cart, fake_runner, fixture, set_fake_mode, spike_cart,
                               wasm)
@@ -31,9 +34,6 @@ DNS = os.environ.get("COUCHMIX_TEST_DNS") == "1"
 
 
 def big(size, seed=b"x"):
-    import hashlib
-    import io
-    import zipfile
     blob = hashlib.sha256(seed).digest() * (size // 32 + 1)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
@@ -143,9 +143,9 @@ class Add(Base):
         self.assertIn("downloading", states)
         self.assertEqual(states[-2:], ["verifying", "installed"])
         prog = [e for e in downloads if e["state"] == "downloading"]
-        span = downloads[-1]["_t"] - downloads[0]["_t"] if "_t" in downloads[0] else None
+        # 3 MiB at 2 MiB/s: about 1.5 s, so no more than ~4 a second.
         self.assertGreaterEqual(len(prog), 2)
-        self.assertLessEqual(len(prog), 4 * 2.5 + 4, f"{len(prog)} progress events {span}")
+        self.assertLessEqual(len(prog), 4 * 2.5 + 4, f"{len(prog)} progress events")
         self.assertTrue(all(e["total"] == len(self.big) for e in prog))
         self.assertTrue(self.c.events("library_changed", m, id=gid))
 

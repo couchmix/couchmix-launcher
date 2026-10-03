@@ -61,7 +61,6 @@ uses, so latencies can be computed across processes.
 import argparse
 import json
 import os
-import re
 import selectors
 import signal
 import socket
@@ -169,6 +168,11 @@ class Supervisor:
 
     def running_game_id(self):
         return self.game.game_id if self.game else None
+
+    def keepalive(self):
+        """For long work under the lock, which keeps the watchdog thread
+        from pinging systemd: this is progress, not a hang."""
+        sd_notify("WATCHDOG=1")
 
     # ── client I/O ──
     def broadcast(self, msg):

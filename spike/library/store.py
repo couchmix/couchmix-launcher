@@ -555,7 +555,7 @@ class Library:
             self.write(rec)
             self.changed(gid)
             return "not_installed", "the cartridge file is missing; download it again"
-        if size != rec["size"] or validate.sha256_file(path) != rec["sha256"]:
+        if size != rec["size"] or validate.sha256_file(path, self.sup.keepalive) != rec["sha256"]:
             # Not the bytes that were validated. Take it out of the library.
             unlink(path)
             fsync_dir(self.dir(gid))

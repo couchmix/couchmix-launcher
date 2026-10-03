@@ -1,6 +1,8 @@
-"""Builders for the library tests: tiny wasm modules written byte by byte,
-carts zipped around them, and zips built by hand for the cases zipfile won't
-write (lying sizes, encryption flags, bombs).
+"""Shared pieces for the library tests: tiny wasm modules written byte by
+byte, carts zipped around them, zips built by hand for the cases zipfile
+won't write (lying sizes, encryption flags, bombs), a supervisor run in a
+subprocess with a client for its socket, and a fake runner that writes the
+runner's heartbeat and log lines.
 
 No tests in here; the test_library_* modules import it.
 """
