@@ -263,7 +263,11 @@ class Console:
             if action == "home":
                 # couchmix-input has already paused or resumed the game.
                 self.log("home_press", source=f"pad{slot}", state=self.state, sent=msg.get("sent"))
-                if msg.get("sent") == "resume":
+                # Only for the pause on screen: couchmix-input can see "paused"
+                # a moment longer than we do, and a second Home in that moment
+                # sends a resume the supervisor refuses. Taken as pending, it
+                # would hide the next pause's menu.
+                if msg.get("sent") == "resume" and self.state == "paused":
                     self.resume_pending = True
             elif action:
                 self.press(action, f"pad{slot}")
@@ -740,8 +744,10 @@ class Console:
         self.state_known = True
         self.cart = msg.get("cart")
         self.game = msg.get("game")
-        if state != "paused":
+        if state != "paused" or old != "paused":
+            # A Resume asked for under an earlier pause is no answer to this one.
             self.resume_pending = False
+        if state != "paused":
             self.menu_notice = None
         if state != "idle":
             self.launch_cmd = None

@@ -362,6 +362,21 @@ class HomeMenu(Base):
         self.assertEqual(len(self.sup.sent), n)
         self.assertEqual(c.look(), "clear")
 
+    def test_a_refused_second_home_doesnt_hide_the_next_menu(self):
+        """Home twice, fast: couchmix-input still saw "paused" for the second
+        and sent a resume the supervisor refused. That press reaches us after
+        the game is running again; the next pause must still show the menu."""
+        c = self.paused()
+        c.on_input({"event": "press", "action": "home", "slot": 0, "sent": "resume"})
+        c.on_sup({"event": "state", "state": "running", "game": "a1"})
+        c.on_input({"event": "press", "action": "home", "slot": 0, "sent": "resume"})  # refused
+        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        self.assertEqual(c.look(), "menu")
+        # And a resume from the menu still clears until the game is back.
+        self.press("confirm")
+        c.on_sup({"reply_to": "status", "ok": True, "state": "paused", "game": "a1"})
+        self.assertEqual(c.look(), "clear")
+
     def test_the_menu_starts_on_resume_every_time(self):
         c = self.paused()
         self.press("down", "down")
