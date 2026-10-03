@@ -10,7 +10,7 @@ What survives is the measurements, the decisions, the carts, and the Pi config.
 |---|---|
 | (runner) | Not in this tree: the `couchmix` branch of [criccomini/wasmcart-native](https://github.com/criccomini/wasmcart-native/tree/couchmix), pinned in `pi/setup.sh` and `sim/Dockerfile`. It is upstream plus our open PRs (EGL crash, lifecycle, native Wayland GL, KMSDRM GL) plus Couchmix's hooks: heartbeat fd, SIGUSR1/SIGUSR2 suspend, resume input guard, audio fades. It stays on the pre-ABI-v4 base until v4 carts exist. |
 | `supervisor/couchmix_supervisor.py` | Launches games in systemd scopes, runs the heartbeat watchdog, pauses (SIGSTOP or cooperative), switches focus with `wlrctl`, rejects bad carts, logs everything to `events.jsonl`. |
-| `launcher/couchmix_launcher.py` | pygame launcher: cart list, Home menu, catches Home while the game has focus. |
+| `launcher/couchmix_launcher.py` | The pygame stand-in launcher, now the fallback for the Qt one in the repo's `launcher/`. |
 | `bt/couchmix_bt.py` | Milestone 002's Bluetooth manager (`couchmix-bt` user service): pairs the first gamepad discovery finds, forgets pads, and passes BlueZ's authorization requests on as prompts. Own socket, same JSON-lines style as the supervisor. |
 | `bench/couchmix_bench.py` | Runs the milestone checks, perf, and audio tests against a live supervisor, with an optional uinput virtual gamepad. |
 | `carts/` | Test carts in Zig (`probe`, `hang`, `crash`, `memhog`); packed carts in `carts/out/`. |
@@ -36,7 +36,10 @@ What survives is the measurements, the decisions, the carts, and the Pi config.
    pi/deploy.sh pi@couchmix.local
    ```
 
-   Reboot if setup says so. The Pi boots straight into labwc and the launcher.
+   That copies the repo's `launcher/` too, and setup installs it: the Pi
+   boots straight into labwc and the Qt launcher. Reboot if setup says so.
+   The stand-in (`launcher/couchmix_launcher.py`) is the fallback:
+   `bash ~/couchmix-launcher/install-pi.sh --standin` on the Pi.
 4. Pair a Bluetooth controller (`bluetoothctl`, then press the pad's pair button).
 5. Run everything (about 15 minutes; the console blanks for the KMS baseline).
    Run it detached so a dropped SSH connection doesn't kill it:

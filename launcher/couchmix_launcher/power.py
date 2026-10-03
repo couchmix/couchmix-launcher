@@ -9,6 +9,12 @@ a hardware power-off in the Pi's power chip and never reaches us.
 The button's evdev node is watched with a socket notifier and /dev/input
 with inotify (QFileSystemWatcher), so nothing polls: the launcher stays
 asleep until something happens. Without python3-evdev it does nothing.
+
+A scan finds the button by the names in sysfs and opens only that node.
+Closing an evdev node waits out an RCU grace period, 10-25 ms each on the
+Pi 5, and this runs on the GUI thread: opening and closing every input
+device three times after each pad came or went held the GUI thread for
+100-200 ms a scan, long enough to delay the Home menu by half a second.
 """
 
 import os
@@ -18,6 +24,7 @@ from PySide6.QtCore import QFileSystemWatcher, QObject, QSocketNotifier, QTimer
 
 POWER_BUTTONS = ("pwr_button", "Couchmix Test Power Button")  # the Pi 5's, and the bench's
 INPUT_DIR = "/dev/input"
+SYS_INPUT = "/sys/class/input"
 # After /dev/input changes: a new node's permissions come a moment later
 # (udev, or the sim's stand-in for it).
 RESCAN_AFTER_MS = (200, 1000, 3000)
@@ -26,6 +33,16 @@ try:
     from evdev import InputDevice, ecodes, list_devices
 except ImportError:
     InputDevice = None
+
+
+def sys_name(path):
+    """An event node's device name, read from sysfs without opening the
+    node; None if it's gone."""
+    try:
+        with open(os.path.join(SYS_INPUT, os.path.basename(path), "device", "name")) as f:
+            return f.read().strip()
+    except OSError:
+        return None
 
 
 class PowerButton(QObject):
@@ -59,7 +76,7 @@ class PowerButton(QObject):
         except OSError:
             return
         for path in paths:
-            if path in self.devs:
+            if path in self.devs or sys_name(path) not in POWER_BUTTONS:
                 continue
             try:
                 d = InputDevice(path)

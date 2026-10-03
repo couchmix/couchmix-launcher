@@ -3,7 +3,9 @@
 
   m4measure.py CANDIDATE [--phases switch,start,...] [--out DIR]
 
-CANDIDATE is a, a2, b or c (proto/<x>'s user units). Run it on the Pi as
+CANDIDATE is a, a2, b or c (proto/<x>'s user units), or q: the Qt launcher
+in the repo's launcher/ (milestone 005), as couchmix-launcher.service.
+Run it on the Pi as
 the console user with couchmix.target up; run-pi.sh starts it detached.
 It stops every other launcher unit, starts the candidate's, and runs the
 phases in order (all by default), writing <out>/result.json after each:
@@ -22,9 +24,9 @@ phases in order (all by default), writing <out>/result.json after each:
             with the launcher hidden and with its unit stopped, 3 rounds
 
 "First frame with the library on it" is each slice's own record: first_frame
-(A, A2: its first present), first_content (B: the first frame that isn't
-the clear one), first_paint (C: two rAFs after the window is shown). None of
-them logs "painted" at start, only after a state change.
+(A, A2: its first present), first_content (B and Q: the first frame that
+isn't the clear one), first_paint (C: two rAFs after the window is shown).
+None of them logs "painted" at start, only after a state change.
 """
 
 import argparse
@@ -53,6 +55,7 @@ CANDIDATES = {
     "a2": {"unit": "couchmix-launcher-a2.service", "first": "first_frame", "page": "page", "kb": "add"},
     "b": {"unit": "couchmix-launcher-b.service", "first": "first_content", "page": "page", "kb": "keyboard"},
     "c": {"unit": "couchmix-launcher-c.service", "first": "first_paint", "page": "game", "kb": "add"},
+    "q": {"unit": "couchmix-launcher.service", "first": "first_content", "page": "game", "kb": "add"},
 }
 START_KINDS = ("launcher_start", "first_frame", "first_content", "first_paint", "painted", "window_shown",
                "ready_to_show")
@@ -173,7 +176,10 @@ class Run:
     def to_top_tile(self):
         for _ in range(3):
             self.tap("up", 0.25)
-        if self.name != "b":  # A and C: up from the top row is the Add header
+        if self.name == "q":  # a grid, the most recently played game first
+            for _ in range(5):
+                self.tap("left", 0.15)
+        elif self.name != "b":  # A and C: up from the top row is the Add header
             self.tap("down", 0.3)
 
     def open_page(self):
@@ -182,7 +188,13 @@ class Run:
         return self.wait_screen((self.c["page"],), t) is not None
 
     def open_keyboard(self):
-        if self.name == "b":  # B's Add is the grid's last tile
+        if self.name == "q":  # Add a game is the next to last tile, Controllers the last
+            for _ in range(4):
+                self.tap("down", 0.15)
+            for _ in range(5):
+                self.tap("right", 0.12)
+            self.tap("left", 0.2)
+        elif self.name == "b":  # B's Add is the grid's last tile
             for _ in range(4):
                 self.tap("down", 0.15)
             for _ in range(14):
