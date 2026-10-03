@@ -326,6 +326,18 @@ class Restarting(SystemBase):
         self.assertEqual(self.system.last("power"), {"cmd": "power", "action": "reboot"})
         return c
 
+    def test_a_download_under_way_is_mentioned(self):
+        c = self.settings()
+        c.on_sup({"event": "download", "id": "c3", "state": "downloading", "got": 10, "total": 100})
+        self.to_row("Restart")
+        self.press("confirm")
+        self.assertEqual(c.dialog_view()["body"],
+                         "Gamma stops downloading; Resume picks it up later. It comes back on by itself.")
+        self.press("back")
+        c.on_sup({"event": "download", "id": "c3", "state": "installed"})
+        self.press("confirm")
+        self.assertEqual(c.dialog_view()["body"], "It comes back on by itself.")
+
     def test_the_screen_while_it_happens(self):
         c = self.restart()
         self.assertEqual(c.power_view(), {"going": True, "title": "Restarting...", "detail": ""})

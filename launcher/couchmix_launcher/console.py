@@ -1631,6 +1631,10 @@ class Console:
         if self.power_ask:
             verb = POWER_WORDS[self.power_ask][0]
             game = "The game is saved and closed first. " if self.state == "paused" else ""
+            busy = next((g for g, d in self.downloads.items()
+                         if d.get("state") in ("connecting", "downloading", "verifying")), None)
+            if busy:  # cut off, it's "interrupted" after the restart
+                game += f"{self.name_of(busy)} stops downloading; Resume picks it up later. "
             if self.power_ask == "reboot":
                 return {"kind": "confirm", "title": "Restart the console?",
                         "body": game + "It comes back on by itself.", "yes": verb, "no": "Cancel"}
