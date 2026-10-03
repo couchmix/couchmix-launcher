@@ -1141,6 +1141,7 @@ class Launcher:
         if ev == "connected":
             self.connected = True
             self.has_library = None  # it may be a different supervisor now
+            self.storage = None
             self.client.send(cmd="list")
             self.client.send(cmd="status")
             self.refresh_library()
@@ -1453,7 +1454,7 @@ class Launcher:
             blit(s, F.mid, fit(F.mid, label, rr.left - x - 30), ACCENT if focused else FG,
                  midleft=(x, r.centery))
             if frac is not None:
-                bar = pygame.Rect(x, r.bottom - 12, r.right - 24 - x, 6)
+                bar = pygame.Rect(x, r.bottom - 2, r.right - 24 - x, 5)  # in the gap below the row
                 pygame.draw.rect(s, PANEL, bar, border_radius=3)
                 pygame.draw.rect(s, BUSY, (bar.x, bar.y, int(bar.w * frac), bar.h), border_radius=3)
             y += row
@@ -1487,7 +1488,7 @@ class Launcher:
         rec = self.page_rec or {"id": self.page}
         dl = self.downloads.get(self.page)
         name = lib.display_name(rec)
-        by = h - int(h * 0.2)  # the buttons' top; nothing else goes below it
+        by = h - int(h * 0.22)  # the buttons' top; below them only the message line
         line = int(F.small.get_height() * 1.2)
 
         # Left: a placeholder, since no manifest has a cover yet.
@@ -1580,7 +1581,7 @@ class Launcher:
         on_field = kb.row == osk.FIELD
         pygame.draw.rect(s, PANEL, field, border_radius=10)
         pygame.draw.rect(s, ACCENT if on_field else DIM, field, 4 if on_field else 2, border_radius=10)
-        inner = field.inflate(-48, 0)
+        inner = field.inflate(-80, 0)  # room for "…" at either end
         widths = [F.width(c) for c in kb.text]
         start, end = osk.view(widths, kb.cursor, inner.w - 6, self.kb_scroll)
         self.kb_scroll = start
@@ -1589,9 +1590,9 @@ class Launcher:
         ch = F.mono.get_height()
         pygame.draw.rect(s, ACCENT, (cx - 1, field.centery - ch // 2, 4, ch))
         if start > 0:
-            blit(s, F.small, "…", DIM, midright=(inner.x - 4, field.centery))
+            blit(s, F.small, "…", DIM, midright=(inner.x - 6, field.centery))
         if end < len(kb.text):
-            blit(s, F.small, "…", DIM, midleft=(inner.right + 4, field.centery))
+            blit(s, F.small, "…", DIM, midleft=(inner.right + 6, field.centery))
         y = field.bottom + 10
 
         # One line under the field: what went wrong, or what's happening.

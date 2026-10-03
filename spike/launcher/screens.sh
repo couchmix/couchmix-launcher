@@ -29,6 +29,13 @@ if [ "$SIZE" != 1280x720 ]; then
   wlr-randr --output HEADLESS-1 --custom-mode "$SIZE" || echo "can't set $SIZE; staying at 1280x720"
 fi
 
+# The headless seat has no keyboard until wtype makes one. A fullscreen window
+# that starts before any keyboard exists never gets keyboard focus, even when
+# focused again later: SDL then sends key presses but no text. So a wtype
+# that does nothing for an hour keeps a keyboard on the seat from the start.
+wtype -s 3600000 &
+sleep 0.5
+
 RES=/tmp/screens-results
 rm -rf "$RES" && mkdir -p "$RES"
 SOCK=$XDG_RUNTIME_DIR/couchmix.sock
@@ -40,10 +47,6 @@ python3 "$SPIKE/launcher/couchmix_launcher.py" --socket "$SOCK" --results "$RES"
   > "$RES/launcher.out" 2>&1 &
 sleep 4
 wlrctl toplevel focus app_id:couchmix-launcher || true
-# The seat has no keyboard until wtype makes one, and the launcher binds it
-# only then: the first key would be lost. F12 does nothing in the launcher.
-wtype -k F12
-sleep 1
 
 key() {  # key NAME [COUNT]
   n=${2:-1}
@@ -103,15 +106,19 @@ wtype "x.example/fail-not_found/lost.wasc"
 key Return; shot 19-game-add-failed 2.5
 key Escape
 
-# Play Probe: the fake runs it for 2 s, and it comes back with a save.
+# Play Probe: the fake runs it for 2 s, and it comes back with a save. Home
+# (F1) on the way, for the Home menu.
 key Up 4; key Return; key Return
-shot 20-after-play 4.5
-key Escape; shot 21-library-after-play
+sleep 0.8
+key F1; shot 20-home-menu 0.8
+key Escape
+shot 21-after-play 4.5
+key Escape; shot 22-library-after-play
 
 # Save Hog: refused by the "runner" for its save size. After the two new
 # games it's row 10.
 key Down 10; key Return; key Return
-shot 22-runner-refused 3.0
+shot 23-runner-refused 3.0
 key Escape
 
 # The real supervisor. Before milestone 003 it has no library, and the
@@ -121,7 +128,7 @@ sleep 0.5
 mkdir -p /tmp/screens-carts && cp "$SPIKE"/carts/out/*.wasc /tmp/screens-carts/
 python3 "$SPIKE/supervisor/couchmix_supervisor.py" --no-scope --focus none --socket "$SOCK" \
   --carts /tmp/screens-carts --results "$RES" > "$RES/supervisor.out" 2>&1 &
-shot 23-real-supervisor 3.0
+shot 24-real-supervisor 3.0
 
 cp "$RES"/launcher.jsonl "$RES"/*.out "$OUT"/
 echo "screens in $OUT"
