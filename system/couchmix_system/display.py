@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 
 AUTO = "auto"
 TRIAL_S = 15  # a chosen mode goes back by itself unless kept within this
+RETRY_S = 300  # a mode that wouldn't apply is asked for again after this, not on every poll
 SHAPE_SLACK = 0.02  # aspect ratios this close count as the same shape
 # Common names for sizes, for the Settings screen.
 NAMES = {(3840, 2160): "4K", (2560, 1440): "1440p", (1920, 1080): "1080p", (1280, 720): "720p",
@@ -261,7 +262,7 @@ class Display:
         self.dropped = {}  # what was left out of each output's list, as last logged
         self.outputs = []
         self.error = None
-        self.failed = set()  # (fingerprint, mode) that wouldn't apply: not tried again on that output
+        self.failed = {}  # (fingerprint, mode) that wouldn't apply on that output -> when
         self.trial = None  # {"output", "display", "mode", "until"}
 
     def overrides(self):
@@ -294,14 +295,15 @@ class Display:
             if not o.enabled:
                 continue
             mode, rule = self.want(o)
-            if mode is None or mode == o.current or (o.fingerprint(), mode) in self.failed:
+            failed = self.failed.get((o.fingerprint(), mode))
+            if mode is None or mode == o.current or failed is not None and self.clock() < failed + RETRY_S:
                 continue
             ok, err = self.randr.set_mode(o.name, mode)
             self.log("mode_set", output=o.name, display=o.display, mode=mode.key, rule=rule, why=why,
                      was=o.current.key if o.current else None, ok=ok, error=err)
             tried[o.name] = mode
             if not ok:
-                self.failed.add((o.fingerprint(), mode))
+                self.failed[(o.fingerprint(), mode)] = self.clock()
         if tried:
             again = self.randr.outputs()
             if again:
@@ -310,7 +312,7 @@ class Display:
             # Said yes but kept another mode: don't ask again every poll.
             for o in outputs:
                 if o.name in tried and o.current != tried[o.name]:
-                    self.failed.add((o.fingerprint(), tried[o.name]))
+                    self.failed[(o.fingerprint(), tried[o.name])] = self.clock()
         changed = outputs != self.outputs or self.error is not None
         self.outputs, self.error = outputs, None
         return changed
@@ -386,7 +388,7 @@ class Display:
         ask for them again, but the player choosing a mode, or a trial
         going back, must really try: one failure (a moment the compositor
         said no) mustn't leave the screen in a mode that was on trial."""
-        self.failed = {f for f in self.failed if f[0][0] != name}
+        self.failed = {f: t for f, t in self.failed.items() if f[0][0] != name}
 
     def wire(self):
         outs = []

@@ -23,7 +23,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from couchmix_system.display import (AUTO, Display, Mode, Output, Randr, parse_json,  # noqa: E402
+from couchmix_system.display import (AUTO, RETRY_S, Display, Mode, Output, Randr, parse_json,  # noqa: E402
                                      parse_text, pick)
 
 SAMPLES = os.path.join(HERE, "wlr-randr")
@@ -375,6 +375,19 @@ class Keeping(unittest.TestCase):
         self.randr.outs[0].current = mode("1280x720@60000")
         self.randr.refuse.clear()
         self.d.refresh("hotplug")
+        self.assertEqual(self.current(), "1920x1080@60000")
+
+    def test_but_again_every_few_minutes(self):
+        """A failure at boot mustn't leave a 4K30 TV at 4K30 until it's
+        unplugged."""
+        self.randr.refuse.add("1920x1080@60000")
+        self.d.refresh("start")
+        self.randr.refuse.clear()
+        self.now += RETRY_S - 1
+        self.d.refresh("poll")
+        self.assertEqual(self.current(), "3840x2160@30000")
+        self.now += 1
+        self.d.refresh("poll")
         self.assertEqual(self.current(), "1920x1080@60000")
 
     def test_no_compositor(self):
