@@ -34,6 +34,11 @@ Library commands (milestone 003; see library/store.py):
   {"cmd": "remove", "id": ...}         removes the record too; keeps the saves
   {"cmd": "clear_save", "id": ...}     moves the save aside, never deletes it
   {"cmd": "storage"}                   free space, reserve, carts and saves
+  {"cmd": "sync"}                      replies once every library write
+                                       before it is on disk (tests, tools)
+
+Library records reach the disk on the store's writer thread, not the loop
+(see store.Writer): replies come from memory, the files follow.
 
 Events (supervisor -> every client):
   {"event": "state", "state": "idle|launching|running|paused", "cart": ..., "game": ...}
@@ -865,6 +870,10 @@ class Supervisor:
             return {"ok": True}
         if cmd == "mark":
             return {"ok": True}
+        if cmd == "sync":
+            # Answered from the writer's thread, so the loop doesn't wait.
+            self.library.writer.after(lambda: self.reply(conn, {"ok": True, "reply_to": "sync"}))
+            return None
         if cmd == "set_pause_mode":  # spike only: lets the bench compare modes
             if self.game:
                 return {"ok": False, "error": "a game is running"}
@@ -888,6 +897,8 @@ class Supervisor:
         with self.lock:
             self.library.reap_stale_worker()
             self.library.reconcile()
+        # What reconcile repaired is on disk before anyone is answered.
+        self.library.writer.flush()
         threading.Thread(target=self.watchdog, daemon=True).start()
         self.events.write("supervisor_start", pid=os.getpid(), args=vars(self.args))
         sd_notify("READY=1")
@@ -954,8 +965,9 @@ class Supervisor:
                             self.events.write("command_crashed", cmd=msg.get("cmd"), error=repr(e),
                                               trace=traceback.format_exc())
                             resp = {"ok": False, "error": "internal_error", "detail": repr(e)}
-                        resp["reply_to"] = msg.get("cmd")
-                        self.reply(c, resp)
+                        if resp is not None:  # None: answered later
+                            resp["reply_to"] = msg.get("cmd")
+                            self.reply(c, resp)
 
 
 def main():
@@ -1013,8 +1025,36 @@ def main():
     p.add_argument("--quit-grace", type=float, default=3.0)
     p.add_argument("--max-failures", type=int, default=3)
     args = p.parse_args()
+    slow_fsync_for_tests()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    Supervisor(args).serve()
+    sup = Supervisor(args)
+    try:
+        sup.serve()
+    finally:
+        # Stopped (SIGTERM from systemd, or ^C): what the writer has queued
+        # reaches the disk before we go, and no download starts meanwhile.
+        with sup.lock:
+            sup.library.closing = True
+        sup.library.writer.flush()
+
+
+def slow_fsync_for_tests():
+    """Tests only: every fsync in this process made slow, like one on the
+    Pi's SD card behind someone else's writeback, to show none of them is on
+    the loop. COUCHMIX_TEST_FSYNC_DELAY is seconds added to each;
+    COUCHMIX_TEST_FSYNC_GATE is a file each waits on while it exists."""
+    delay = float(os.environ.get("COUCHMIX_TEST_FSYNC_DELAY") or 0)
+    gate = os.environ.get("COUCHMIX_TEST_FSYNC_GATE")
+    if not delay and not gate:
+        return
+    real = os.fsync
+
+    def fsync(fd):
+        time.sleep(delay)
+        while gate and os.path.exists(gate):
+            time.sleep(0.02)
+        real(fd)
+    os.fsync = fsync
 
 
 if __name__ == "__main__":
