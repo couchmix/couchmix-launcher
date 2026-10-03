@@ -10,7 +10,7 @@ LIBNODE_VERSION=v26.3.0-jsg9
 # The runner: the couchmix branch of the wasmcart-native fork (upstream plus
 # our open PRs plus Couchmix's hooks), pinned.
 WASMCART_NATIVE_REPO=https://github.com/criccomini/wasmcart-native.git
-WASMCART_NATIVE_REV=a5ee7b30ff0acc4a6496354ced94fb4e0bc20c97
+WASMCART_NATIVE_REV=440d811b6b0a882f3b1f892880e90ebb1c022fbc
 need_reboot=0
 
 say() { printf '\n== %s\n' "$*"; }
