@@ -491,10 +491,72 @@ class HomeMenu(Base):
         c.on_sup({"event": "state", "state": "paused", "game": "a1"})
         return c
 
+    def choose(self, label):
+        """Down the Home menu to label, then A."""
+        for _ in range(10):
+            v = self.c.menu_view()
+            if v["items"][v["focus"]] == label:
+                return self.press("confirm")
+            self.press("down")
+        self.fail(f"{label} isn't on the Home menu")
+
+    def test_the_items(self):
+        c = self.paused()
+        self.assertEqual(c.menu_view()["items"][:3], ["Resume", "Restart game", "Quit to library"])
+        self.assertEqual(c.menu_view()["items"][-1], "Force quit")
+
     def test_quit(self):
         c = self.paused()
-        self.press("down", "confirm")
+        self.choose("Quit to library")
         self.assertEqual(self.sup.last("quit")["cmd"], "quit")
+
+    def test_restart(self):
+        """Restart game: clear at once (the frame left behind the new game),
+        and the supervisor holds launching until the new game is in front."""
+        c = self.paused()
+        self.choose("Restart game")
+        self.assertEqual(self.sup.cmds()[-1], "restart")
+        self.assertEqual(c.look(), "clear")
+        self.assertEqual(self.kinds("restart_press")[-1]["game"], "a1")
+        c.on_sup({"reply_to": "restart", "ok": True})
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        c.on_sup({"event": "terminated", "game": "a1", "reason": "quit", "restart": True})
+        self.assertEqual(c.look(), "clear")
+        self.press("confirm")  # the game owns the pad
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        c.on_sup({"event": "state", "state": "running", "game": "a1"})
+        self.assertEqual(c.look(), "clear")
+        self.assertEqual(self.sup.cmds().count("restart"), 1)
+        self.assertNotIn("launch", self.sup.cmds())
+        self.assertEqual(c.toasts_said, [])
+        # Home over the new game: the menu, from the top.
+        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        self.assertEqual((c.look(), c.menu_view()["focus"]), ("menu", 0))
+
+    def test_a_refused_restart_brings_the_menu_back(self):
+        c = self.paused()
+        self.choose("Restart game")
+        c.on_sup({"reply_to": "restart", "ok": False, "error": "unknown command 'restart'"})
+        self.assertEqual(c.look(), "menu")
+        self.assertEqual(c.toasts_said, ["The game couldn't be restarted."])
+
+    def test_no_supervisor_to_restart(self):
+        c = self.paused()
+        self.sup.up = False
+        self.choose("Restart game")
+        self.assertEqual(c.look(), "menu")
+        self.assertEqual(c.toasts_said, ["The console isn't answering. Try again in a moment."])
+
+    def test_a_restart_that_couldnt_start_again(self):
+        c = self.paused()
+        self.choose("Restart game")
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        c.on_sup({"event": "terminated", "game": "a1", "reason": "quit", "restart": True})
+        c.on_sup({"event": "rejected", "game": "a1", "reason": "restart_failed",
+                  "detail": "not installed (state not_installed)"})
+        c.on_sup({"event": "state", "state": "idle"})
+        self.assertEqual(c.look(), "content")
+        self.assertEqual(c.toasts_said, ["Alpha couldn't be started again. (not installed (state not_installed))"])
 
     def test_resume_clears_at_once(self):
         c = self.paused()

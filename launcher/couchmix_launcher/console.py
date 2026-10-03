@@ -64,9 +64,14 @@ REASONS = {
     "cart_changed": "changed on disk since it was installed, so it wasn't started",
     "unplayable": "can't be played on this console",
     "disk_error": "couldn't be started: the console couldn't read its storage",
+    "restart_failed": "couldn't be started again",
 }
 
-MENU = [("Resume", "resume"), ("Quit to library", "quit"), ("Force quit", "force_quit")]
+# Restart game quits with a save and launches the same game again; the
+# supervisor holds the state at launching in between, so the library never
+# shows.
+MENU = [("Resume", "resume"), ("Restart game", "restart"), ("Quit to library", "quit"),
+        ("Force quit", "force_quit")]
 
 HINTS = {
     "library": [("A", "Select")],
@@ -274,6 +279,7 @@ class Console:
         self.launch_cmd = None
         self.launch_waiting = False  # sent; until the state changes or it fails
         self.resume_pending = False  # Resume chosen: clear until the game is in front
+        self.restart_pending = False  # Restart chosen: clear until the supervisor answers
         self.menu_sel = 0
         self.menu_notice = None  # on the Home menu: a pad that dropped
         # couchmix-input.
@@ -375,7 +381,7 @@ class Console:
         if not self.state_known or self.state in GAME_FRONT:
             return "clear"
         if self.state == "paused":
-            return "clear" if self.resume_pending else "menu"
+            return "clear" if self.resume_pending or self.restart_pending else "menu"
         if self.launch_cmd or self.launch_waiting:
             return "clear"
         return "content"
@@ -522,9 +528,13 @@ class Console:
             self.log("resume_press", source=source)
             # Clear at once: the game is in front again before the next frame.
             self.resume_pending = True
+        elif cmd == "restart":
+            self.log("restart_press", source=source, game=self.game or self.cart)
+            # Clear at once too: that's the frame left behind the new game.
+            self.restart_pending = True
         self.log("menu", cmd=cmd)
         if not self.sup.send(cmd=cmd, t=self.clock()):
-            self.resume_pending = False
+            self.resume_pending = self.restart_pending = False
             self.say(NOT_ANSWERING)
 
     # ── library ──
@@ -1068,7 +1078,7 @@ class Console:
         self.game = msg.get("game")
         if state != "paused" or old != "paused":
             # A Resume asked for under an earlier pause is no answer to this one.
-            self.resume_pending = False
+            self.resume_pending = self.restart_pending = False
         if state != "paused":
             self.menu_notice = None
         if state in GAME_FRONT:
@@ -1144,6 +1154,11 @@ class Console:
             self.log("command_refused", cmd=rt, error=msg.get("error"))
             if rt == "resume":
                 self.resume_pending = False
+        elif rt == "restart" and not msg.get("ok"):
+            # The game ended meanwhile, or a supervisor from before restart.
+            self.restart_pending = False
+            self.log("command_refused", cmd=rt, error=msg.get("error"))
+            self.say("The game couldn't be restarted.")
         elif rt == "launch" and not msg.get("ok"):
             self.launch_failed()
             if msg.get("reason"):

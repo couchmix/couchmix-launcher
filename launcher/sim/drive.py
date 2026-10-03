@@ -382,7 +382,9 @@ def screens(ctx):
     m = time.monotonic()
     sup.call("home", t=m)
     ctx.wait_log("painted", m, timeout=3, state="paused")
-    pad.press("down", 0.1)
+    # Quit to library is second from the end: up wraps round to it.
+    pad.press("up", 0.1)
+    pad.press("up", 0.1)
     m = time.monotonic()
     pad.press("confirm", 0.1)  # Quit to library
     ctx.check("quit_to_library", sup.wait_state("idle", m, 8))
@@ -522,7 +524,7 @@ def real(ctx):
     sup.call("home", t=m)
     ctx.wait_log("painted", m, timeout=3, state="paused")
     time.sleep(0.3)
-    wtype("Down", "Return")  # Quit to library
+    wtype("Up", "Up", "Return")  # Quit to library, second from the end
     ctx.check("quit_to_library", sup.wait_state("idle", m, 10))
     ctx.check("painted_after_quit", ctx.wait_log("painted", m, timeout=3, state="idle"))
     ctx.shot("r5-after-quit", 0.8)

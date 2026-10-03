@@ -337,10 +337,54 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.state == "running"))
         self.fake_call({"cmd": "home"})
         self.assertTrue(self.pump(lambda: la.state == "paused"))
-        self.tap("down")
-        self.tap("a")  # Quit to library
+        self.menu_to("Quit to library")
+        self.tap("a")
         self.assertTrue(self.pump(lambda: la.state == "idle" and la.look() == "content", timeout=8))
         self.assertEqual(self.logged("hidden_frame"), [])
+
+    def test_restart_from_the_home_menu(self):
+        """Restart game: the same game again, with nothing of the library
+        drawn in between, and frozen behind it after a clear frame."""
+        self.start_fake(play_seconds=30)
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
+        self.tap("a")  # Probe's page
+        self.tap("a")  # Play
+        self.assertTrue(self.pump(lambda: la.state == "running" and self.backend.frozen_))
+        self.fake_call({"cmd": "home"})
+        self.assertTrue(self.pump(lambda: la.state == "paused" and self.backend.look_ == "menu"))
+        self.menu_to("Restart game")
+        self.shot("home-menu-restart")
+        states, painted = len(self.logged("state")), len(self.logged("painted"))
+        self.tap("a")
+        self.assertEqual(self.backend.look_, "clear")
+        self.assertTrue(self.pump(lambda: len(self.fake.launches) == 2 and la.state == "running"
+                                  and self.backend.frozen_ and self.backend.gate.closed))
+        self.assertEqual(self.fake.launches[0][0], self.fake.launches[1][0])
+        self.assertNotIn("idle", [r["state"] for r in self.logged("state")[states:]])
+        self.assertEqual(self.logged("painted")[painted:], [], "nothing drawn but the clear frame")
+        self.assertEqual(self.logged("freeze_without_clear_frame"), [])
+        self.assertEqual(self.logged("hidden_frame"), [])
+        self.assertEqual(la.toasts_said, [])
+        self.fake_call({"cmd": "home"})
+        self.assertTrue(self.pump(lambda: la.state == "paused" and self.backend.look_ == "menu"))
+        self.assertEqual(la.menu_view()["focus"], 0)
+        self.fake_call({"cmd": "force_quit"})
+
+    def test_a_launch_by_someone_else_freezes_after_a_clear_frame(self):
+        """A game started from outside the launcher (the bench, a tool): the
+        library was on screen, so a clear frame goes out before the gate
+        closes, or a later Home would raise the library over the game."""
+        la = self.ready()
+        self.assertTrue(self.pump(lambda: self.logged("first_content")))
+        self.fake_call({"cmd": "launch", "game": la.games[0]["id"]})
+        self.assertTrue(self.pump(lambda: self.backend.frozen_ and la.state in ("launching", "running")))
+        self.assertEqual(self.backend.look_, "clear")
+        self.assertEqual(self.logged("freeze_without_clear_frame"), [])
+        swaps = self.backend.frames.count
+        self.pump(timeout=0.5)
+        self.assertEqual(self.backend.frames.count, swaps, "no frames once frozen")
+        self.fake_call({"cmd": "force_quit"})
 
     def test_an_expose_while_resuming_is_held(self):
         """The game is in front before the supervisor says it's running, and

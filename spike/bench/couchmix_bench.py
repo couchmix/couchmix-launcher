@@ -504,6 +504,46 @@ def sc_quit(ctx):
                                             "launcher_active": ctx.active("couchmix-launcher")}}
 
 
+def sc_restart_game(ctx):
+    """Restart over the paused game: it quits as Quit does, the same cart
+    starts again with the same arguments, and the state never goes idle,
+    so the launcher never shows the library in between."""
+    ctx.ensure_idle()
+    r, ev = ctx.launch("probe.wasc")
+    if not ev:
+        return {"passed": False, "error": f"probe did not start: {r}"}
+    time.sleep(0.5)
+    first = ctx.last_launch()
+    m = ctx.sup.mark()
+    ctx.press_home()
+    if not ctx.sup.wait_state("paused", m, 3):
+        return {"passed": False, "error": "never paused"}
+    time.sleep(0.3)
+    m = ctx.sup.mark()
+    t = time.monotonic()
+    r = ctx.sup.call("restart")
+    term = ctx.sup.wait_terminated(m, 10)
+    running = ctx.sup.wait_state("running", m, 20)
+    second = ctx.last_launch()
+    states = [e["state"] for e in ctx.sup.events[m:] if e.get("event") == "state"]
+    shown = [e for e in ctx.launcher_events(t) if e["kind"] == "painted" and e.get("state") == "idle"]
+    m = ctx.sup.mark()
+    ctx.sup.call("quit")
+    ctx.sup.wait_state("idle", m, 10)
+
+    def argv(launch):
+        """The runner's command line, past systemd-run's (its unit name differs)."""
+        cmd = launch["cmd"]
+        return cmd[cmd.index("--") + 1:] if "--" in cmd else cmd
+    same = second["t"] > first["t"] and argv(second) == argv(first)
+    ok = (r.get("ok") and term and term.get("reason") == "quit" and term.get("restart") is True
+          and running and "idle" not in states and same and not shown)
+    return {"passed": bool(ok), "metrics": {
+        "restart_to_running_ms": ms(running and running["t_recv"] - t), "states": states,
+        "same_launch": same, "library_painted_between": len(shown),
+        "launcher_active": ctx.active("couchmix-launcher")}}
+
+
 def sc_force_quit_paused(ctx):
     """Force quit from the Home menu while the game is paused."""
     ctx.ensure_idle()
@@ -1037,6 +1077,7 @@ CHECKS = [
     ("paused_not_hung_sigstop", lambda c: sc_paused_not_hung(c, "sigstop")),
     ("paused_not_hung_coop", lambda c: sc_paused_not_hung(c, "coop")),
     ("quit", sc_quit),
+    ("restart_game", sc_restart_game),
     ("force_quit_paused", sc_force_quit_paused),
     ("hang", sc_hang),
     ("crash_repeated", sc_crash_repeated),

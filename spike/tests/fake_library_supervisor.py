@@ -20,8 +20,8 @@ What a download does depends on its URL, so a test can ask for any outcome:
 
 Also like the real supervisor: list (dev carts in --carts), status,
 set_pads, mark, reset_failures, launch {cart} or {game}, home, resume, quit,
-force_quit. A
-launched game "runs" for --play-seconds, writes a save and exits. Spike
+force_quit, restart. A launched game "runs" for --play-seconds, writes a
+save and exits; a restart saves, then launches it again. Spike
 only: {"cmd": "fake", "op": "event", "event": {...}} broadcasts any event,
 and {"cmd": "fake", "op": "seed", "seed": "demo"} resets the library.
 """
@@ -307,7 +307,7 @@ class Fake:
                 elif self.state == "running" and time.monotonic() > deadline:
                     self.end_game("exited")
 
-    def end_game(self, reason):
+    def end_game(self, reason, restart=False):
         gid, cart, _ = self.running
         g = self.games.get(gid) if gid else None
         if g:
@@ -322,9 +322,14 @@ class Fake:
                 g["save"] = {"state": "saved", "last_saved": time.time()}
                 self.broadcast({"event": "saved", "game": gid, "id": gid, "cart": gid})
         self.broadcast({"event": "terminated", "game": gid, "cart": cart or (g and g["url"]),
-                        "reason": reason, "detail": None})
+                        "reason": reason, "detail": None, "restart": restart})
         self.running = None
-        self.set_state("idle")
+        if restart:
+            # Straight back to launching, never idle: the real supervisor's
+            # restart.
+            self.launch({"game": gid, "cart": cart})
+        else:
+            self.set_state("idle")
         self.changed()
 
     def launch(self, msg):
@@ -453,6 +458,12 @@ class Fake:
             if not self.running:
                 return {"ok": False, "error": "no game"}
             self.end_game("quit" if cmd == "quit" else "force_quit")
+            return {"ok": True}
+        if cmd == "restart":
+            if not self.running or self.state not in ("running", "paused"):
+                return {"ok": False, "error": f"no game to restart (state {self.state})"}
+            self.set_state("launching")
+            self.end_game("quit", restart=True)
             return {"ok": True}
         if cmd == "fake":
             if msg.get("op") == "event":

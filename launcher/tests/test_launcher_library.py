@@ -236,8 +236,8 @@ class Play(Base, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10), self.sup.output())
         self.assertTrue(self.pump(lambda: self.logged("painted")[-1]["state"] == "paused"))
         self.shot("real-home")
-        self.tap("down")
-        self.tap("a")  # Quit to library
+        self.menu_to("Quit to library")
+        self.tap("a")
         self.assertTrue(self.pump(lambda: la.state == "idle", 15), self.sup.output())
         self.assertTrue(self.pump(lambda: lib.has_save(la.page_rec)))
         self.assertEqual(la.screen, "game")
@@ -311,6 +311,35 @@ class Play(Base, unittest.TestCase):
         self.assertTrue(any(n.startswith(gid + ".sav.cleared-") for n in saves), saves)
         self.shot("real-cleared")
 
+    def test_restart_from_the_home_menu(self):
+        """Home, Restart game: the runner saves as it quits, the same game
+        starts again from that save, and the library never shows."""
+        la = self.la
+        gid = self.add_by_pasting("/savecart.wasc")
+        self.assertEqual(self.settle()[1], "Ready to play.")
+        self.tap("a")  # Play
+        self.assertTrue(self.pump(lambda: la.state == "running", 20), self.sup.output())
+        self.pump(timeout=2.5)
+        self.tap("home")
+        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10), self.sup.output())
+        self.menu_to("Restart game")
+        states = len(self.logged("state"))
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: len([e for e in self.sup.events() if e["kind"] == "launch"]) == 2
+                                  and la.state == "running", 20), self.sup.output())
+        before = self.counter(gid)  # the save the first run left
+        self.assertGreater(before, 10)
+        self.assertNotIn("idle", [r["state"] for r in self.logged("state")[states:]])
+        self.assertTrue(self.pump(lambda: self.backend.frozen_))
+        self.pump(timeout=0.8)
+        self.tap("home")
+        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10))
+        self.menu_to("Quit to library")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.state == "idle", 15), self.sup.output())
+        self.assertGreater(self.counter(gid), before, "the second run played on from the save")
+        self.assertEqual(la.screen, "game")
+
     def test_the_network_question_reaches_the_runner(self):
         """A game that dials a host its manifest grants: the first Play
         asks, Not now runs it with the runner refusing the dial, and Allow
@@ -334,8 +363,8 @@ class Play(Base, unittest.TestCase):
             self.assertTrue(self.pump(lambda: la.state == "running", 20), self.sup.output())
             self.tap("home")
             self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10))
-            self.tap("down")
-            self.tap("a")  # Quit to library
+            self.menu_to("Quit to library")
+            self.tap("a")
             self.assertTrue(self.pump(lambda: la.state == "idle", 15), self.sup.output())
             launches = [e for e in self.sup.events() if e["kind"] == "launch"]
             self.assertEqual(len(launches), n + 1)
