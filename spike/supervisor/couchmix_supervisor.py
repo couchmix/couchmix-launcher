@@ -23,6 +23,13 @@ Commands (client -> supervisor):
                                        and pads); the state goes to launching at
                                        once and stays there until the new game's
                                        first frame, never idle in between
+  {"cmd": "hold_raise"}                while a game launches: when it has its
+                                       first frame, leave the launcher on top
+                                       until it says "cleared" (or
+                                       --raise-hold seconds pass); the game's
+                                       window maps below it (the labwc rule)
+  {"cmd": "cleared"}                   the launcher's window is clear: raise
+                                       the game now
   {"cmd": "status"}
   {"cmd": "reset_failures", "cart": "x.wasc"} or {"game": id}
   {"cmd": "mark", "name": "...", ...}  write a marker into the event log
@@ -55,7 +62,8 @@ Events (supervisor -> every client):
       "restart": bool}                 restart: it's being launched again
   {"event": "rejected", "cart": ..., "game": ..., "reason": ..., "detail": ...}
   {"event": "loaded", "cart": ..., "game": ...}   the runner has loaded the cart
-      (its I line); its window shows with its first frame, moments later
+      (its I line); its window maps with its first frame, which can be
+      moments or seconds later (a Godot cart)
   {"event": "pad_lost", "key": ..., "slot": ..., "why": ...}
   {"event": "slots", "slots": {"0": {"key": ..., "connected": true}, ...}}
       while a game runs, every time the runner reports a slot change
@@ -221,6 +229,7 @@ class Game:
         self.first_frame = None
         self.last_beat = None
         self.paused = False
+        self.raise_pending = False  # first frame out, held below the launcher
         self.kill_reason = None  # set when the supervisor decides to kill
         self.kill_detail = None
         self.cgroup = None
@@ -249,6 +258,7 @@ class Supervisor:
         self.slots = {}
         self.state = "idle"
         self.game = None
+        self.raise_hold = False  # the launcher asked: see hold_raise()
         self.failures = {}  # cart or game id -> consecutive abnormal exits
         self.launch_seq = self.last_run()
         self.mem_max = parse_bytes(args.memory_max)
@@ -336,6 +346,8 @@ class Supervisor:
             pass  # full: it's awake already
 
     def set_state(self, state):
+        if state != "launching":
+            self.raise_hold = False
         self.state = state
         cart = self.game.cart if self.game else None
         gid = self.game.game_id if self.game else None
@@ -343,6 +355,38 @@ class Supervisor:
         self.broadcast({"event": "state", "state": state, "cart": cart, "game": gid})
 
     # ── focus ──
+    def hold_raise(self):
+        """The game's window maps below the launcher's (spike/pi/labwc/rc.xml),
+        which may still show the starting screen. Raised with its first
+        frame, the game would cover that screen before the launcher had
+        cleared it: the launcher's last frame is what a later Home shows
+        for a moment, and a covered window's frames stall Qt 100 ms each.
+        So the launcher asks this as a launch begins, and says "cleared"
+        once its window is clear; the game is raised then, or after
+        --raise-hold."""
+        with self.lock:
+            if self.state != "launching":
+                return {"ok": False, "error": f"no game launching (state {self.state})"}
+            self.raise_hold = True
+            return {"ok": True}
+
+    def cleared(self):
+        with self.lock:
+            if self.game and self.game.raise_pending:
+                self.raise_game(self.game, "cleared")
+        return {"ok": True}
+
+    def raise_game(self, game, via):
+        with self.lock:
+            if self.game is not game or not game.raise_pending:
+                return
+            game.raise_pending = False
+            self.events.write("raise", cart=game.cart, game=game.game_id, via=via,
+                              waited=time.monotonic() - game.first_frame)
+            # Home may have come first: the launcher is up, and stays.
+            if self.state == "running":
+                self.focus("couchmix-game")
+
     def focus(self, app_id):
         t0 = time.monotonic()
         ok = True
@@ -625,8 +669,15 @@ class Supervisor:
                                       launch_s=now - game.started, runner_us=us)
                     with self.lock:
                         if self.game is game and self.state == "launching":
+                            # Pending before "running" goes out: the
+                            # launcher's "cleared" can come straight back.
+                            hold = self.raise_hold and self.args.focus_game_on_launch
+                            game.raise_pending = hold
                             self.set_state("running")
-                            if self.args.focus_game_on_launch:
+                            if hold:
+                                threading.Timer(self.args.raise_hold, self.raise_game,
+                                                args=(game, "timeout")).start()
+                            elif self.args.focus_game_on_launch:
                                 self.focus("couchmix-game")
                 if now - game.log_checked > 1.0:  # a stat a second, off the loop
                     game.log_checked = now
@@ -1036,6 +1087,10 @@ class Supervisor:
             return self.quit(force=True)
         if cmd == "restart":
             return self.restart()
+        if cmd == "hold_raise":
+            return self.hold_raise()
+        if cmd == "cleared":
+            return self.cleared()
         if cmd == "status":
             g = self.game
             return {"ok": True, "state": self.state, "cart": g.cart if g else None,
@@ -1194,6 +1249,8 @@ def main():
                         "keyboard is usually the TV remote over HDMI-CEC)")
     p.add_argument("--focus", choices=["wlrctl", "none"], default="wlrctl")
     p.add_argument("--focus-game-on-launch", action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument("--raise-hold", type=float, default=0.5,
+                   help="at most this long after a game's first frame, the launcher on top (hold_raise)")
     p.add_argument("--scope", action=argparse.BooleanOptionalAction, default=True,
                    help="run each game in a systemd user scope (default on)")
     p.add_argument("--memory-max", default="1G")

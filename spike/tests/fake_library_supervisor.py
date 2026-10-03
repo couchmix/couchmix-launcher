@@ -20,8 +20,10 @@ What a download does depends on its URL, so a test can ask for any outcome:
 
 Also like the real supervisor: list (dev carts in --carts), status,
 set_pads, mark, reset_failures, launch {cart} or {game}, home, resume, quit,
-force_quit, restart. A launched game "runs" for --play-seconds, writes a
-save and exits; a restart saves, then launches it again. Spike
+force_quit, restart, hold_raise and cleared (how each game was raised goes
+in raises: "first_frame", or "cleared" after a hold). A launched game
+"runs" for --play-seconds, writes a save and exits; a restart saves, then
+launches it again. Spike
 only: {"cmd": "fake", "op": "event", "event": {...}} broadcasts any event,
 and {"cmd": "fake", "op": "seed", "seed": "demo"} resets the library.
 """
@@ -158,6 +160,9 @@ class Fake:
         self.loaded = False  # said "loaded" for the game launching
         self.launches = []  # (id or cart, the game's network answer then), for tests
         self.slots = {}
+        self.raise_hold = False  # hold_raise for the game launching
+        self.raise_pending = False  # first frame out, waiting for "cleared"
+        self.raises = []  # how each game was raised: "first_frame" or "cleared"
         for gid, g in self.games.items():
             if g["state"] == "downloading":
                 self.start_download(gid)
@@ -290,6 +295,8 @@ class Fake:
 
     # ── the pretend game ──
     def set_state(self, state):
+        if state != "launching":
+            self.raise_hold = False
         self.state = state
         gid, cart, _ = self.running or (None, None, 0)
         self.broadcast({"event": "state", "state": state, "cart": cart, "game": gid})
@@ -306,6 +313,9 @@ class Fake:
                     self.loaded = True  # the real runner's I line, just before its first frame
                     self.broadcast({"event": "loaded", "game": gid, "cart": cart or gid})
                 if self.state == "launching" and time.monotonic() > start:
+                    self.raise_pending = self.raise_hold
+                    if not self.raise_pending:
+                        self.raises.append("first_frame")
                     self.set_state("running")
                 elif self.state == "paused":
                     self.running = (gid, cart, deadline + 0.1)
@@ -450,6 +460,16 @@ class Fake:
             return {"ok": True, "network": g["network"]}
         if cmd == "launch":
             return self.launch(msg)
+        if cmd == "hold_raise":
+            if self.state != "launching":
+                return {"ok": False, "error": f"no game launching (state {self.state})"}
+            self.raise_hold = True
+            return {"ok": True}
+        if cmd == "cleared":
+            if self.raise_pending:
+                self.raise_pending = False
+                self.raises.append("cleared")
+            return {"ok": True}
         if cmd == "home":
             if self.state != "running":
                 return {"ok": False, "error": f"no running game (state {self.state})"}

@@ -668,6 +668,74 @@ class LaunchDeadline(Base):
         self.assertEqual(self.game(gid)["failures"], 0)
 
 
+class RaiseHold(Base):
+    """hold_raise: the launcher's starting screen is over the game's window,
+    which maps below it, so the game is raised only once the launcher says
+    "cleared", or --raise-hold after its first frame."""
+    extra = ("--raise-hold", "0.4")
+
+    def held_launch(self, gid):
+        set_fake_mode(self.root, "slow_start")  # its first frame after 1 s
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertTrue(self.c.call("hold_raise")["ok"])
+        st = self.c.wait_event("state", m, 20, state="running")
+        self.assertIsNotNone(st, self.sup.output())
+        return st
+
+    def raised(self):
+        evs = self.sup.events()
+        first = [e for e in evs if e["kind"] == "first_frame"][-1]
+        after = [e for e in evs if e["t"] >= first["t"]]
+        return ([e for e in after if e["kind"] == "raise"],
+                [e["app_id"] for e in after if e["kind"] == "focus"])
+
+    def test_raised_when_the_launcher_says_cleared(self):
+        gid = self.install("/game.wasc")
+        self.held_launch(gid)
+        self.assertEqual(self.raised(), ([], []), "held below the launcher")
+        self.assertTrue(self.c.call("cleared")["ok"])
+        raises, focus = self.raised()
+        self.assertEqual(([r["via"] for r in raises], focus), (["cleared"], ["couchmix-game"]))
+        self.assertLess(raises[0]["waited"], 0.4)
+        self.assertTrue(self.c.call("cleared")["ok"], "a second one is no harm")
+        time.sleep(0.5)
+        self.assertEqual(len(self.raised()[0]), 1)
+        self.c.call("quit")
+
+    def test_raised_anyway_if_the_launcher_never_clears(self):
+        gid = self.install("/game.wasc")
+        self.held_launch(gid)
+        time.sleep(0.7)
+        raises, focus = self.raised()
+        self.assertEqual(([r["via"] for r in raises], focus), (["timeout"], ["couchmix-game"]))
+        self.assertGreaterEqual(raises[0]["waited"], 0.4)
+        self.c.call("quit")
+
+    def test_home_before_the_raise_leaves_the_launcher_up(self):
+        gid = self.install("/game.wasc")
+        self.held_launch(gid)
+        self.assertTrue(self.c.call("home")["ok"])
+        self.assertTrue(self.c.call("cleared")["ok"])
+        raises, focus = self.raised()
+        self.assertEqual(([r["via"] for r in raises], focus), (["cleared"], ["couchmix-launcher"]))
+        self.c.call("quit")
+
+    def test_without_a_hold_the_game_is_raised_with_its_first_frame(self):
+        gid = self.install("/game.wasc")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"))
+        time.sleep(0.1)
+        self.assertEqual(self.raised(), ([], ["couchmix-game"]))
+        self.c.call("quit")
+
+    def test_only_while_launching(self):
+        r = self.c.call("hold_raise")
+        self.assertEqual((r["ok"], r["error"]), (False, "no game launching (state idle)"))
+        self.assertTrue(self.c.call("cleared")["ok"])
+
+
 class RestartGame(Base):
     """Restart from the Home menu: quit with a save, then the same launch
     again, with the state at launching the whole way."""
