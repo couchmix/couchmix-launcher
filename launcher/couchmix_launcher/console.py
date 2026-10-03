@@ -180,7 +180,8 @@ class Console:
     def set_screen(self, name):
         if name != self.screen:
             self.screen = name
-            self.log("screen", screen=name, id=self.page if name == "game" else None)
+            self.log("screen", screen=name, id=self.page if name == "game" else None,
+                     focus=self.lib_index() if name == "library" else None)
 
     def look(self):
         if not self.state_known or self.state in GAME_FRONT:
@@ -757,10 +758,13 @@ class Console:
         if ev == "state":
             self.set_state(msg, True)
         elif ev == "pad_lost":
+            # The supervisor pauses the game, so this goes on the Home menu,
+            # for as long as it's up: a toast would expire before the pad is
+            # back, or outlive the pause.
             slot = msg.get("slot")
             who = f"Player {slot + 1}'s controller" if isinstance(slot, int) else "A controller"
             self.menu_notice = f"{who} disconnected. Reconnect it, then Resume."
-            self.say(self.menu_notice)
+            self.log("pad_lost_seen", slot=slot, why=msg.get("why"))
         elif ev in ("terminated", "rejected"):
             self.on_ended(msg)
         elif ev == "download":

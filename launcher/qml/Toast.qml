@@ -12,7 +12,9 @@ Rectangle {
 
     visible: shown && opacity > 0
     anchors.horizontalCenter: parent.horizontalCenter
-    y: parent.height - height - 96 * u + offset
+    // Low, clear of every screen's content; over the button hints for the
+    // few seconds it's up.
+    y: parent.height - height - 36 * u + offset
     width: Math.min(parent.width - 240 * u, label.implicitWidth + 96 * u)
     height: label.implicitHeight + 40 * u
     radius: 24 * u

@@ -10,7 +10,7 @@ Fader {
     readonly property real margin: 120 * u
     readonly property real gap: 12 * u
     readonly property real colW: (width - 2 * margin - 11 * gap) / 12
-    readonly property real keyH: 82 * u
+    readonly property real keyH: 80 * u
     readonly property var kb: backend.kb
     readonly property bool shift: kb.shift === true
 
@@ -74,6 +74,16 @@ Fader {
                 color: root.cAccent
             }
         }
+        // Scrolled: the start of the address is off to the left.
+        Text {
+            visible: clipper.shift > 0
+            x: 4 * kbs.u
+            anchors.verticalCenter: parent.verticalCenter
+            text: "…"
+            color: root.cDim
+            font.family: root.sans
+            font.pixelSize: 36 * kbs.u
+        }
     }
 
     // One line under the field: what went wrong, or what's happening.
@@ -91,7 +101,7 @@ Fader {
     Item {
         id: keys
         x: kbs.margin
-        y: 366 * kbs.u
+        y: 356 * kbs.u
         width: kbs.width - 2 * kbs.margin
 
         Repeater {

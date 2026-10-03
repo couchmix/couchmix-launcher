@@ -371,7 +371,7 @@ class HomeMenu(Base):
         c.on_sup({"event": "pad_lost", "slot": 1, "why": "silent"})
         c.on_sup({"event": "state", "state": "paused", "game": "a1"})
         self.assertEqual(c.menu_view()["notice"], "Player 2's controller disconnected. Reconnect it, then Resume.")
-        self.assertEqual(c.toasts_said[-1], c.menu_view()["notice"])
+        self.assertEqual(c.toasts_said, [], "on the menu while it's up, not a toast that outlives it")
         c.on_sup({"event": "state", "state": "running", "game": "a1"})
         self.assertEqual(c.menu_view()["notice"], "")
 

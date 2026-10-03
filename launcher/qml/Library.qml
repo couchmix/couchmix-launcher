@@ -76,7 +76,7 @@ Fader {
             height: lib.headroom
             gradient: Gradient {
                 GradientStop { position: 0.0; color: "#191c28" }
-                GradientStop { position: 0.6; color: "#e0191c28" }
+                GradientStop { position: 0.7; color: "#191c28" }
                 GradientStop { position: 1.0; color: "#00191c28" }
             }
         }
