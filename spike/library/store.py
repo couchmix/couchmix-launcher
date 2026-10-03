@@ -9,13 +9,16 @@ Layout (docs/MILESTONE_003.md), all under one filesystem:
   saves/<profile>/<id>.sav the save; uninstall and remove never touch it
 
 The supervisor is the only writer of game.json, always through a temp file,
-fsync and rename. The fetch worker is the only thing that puts a cart in
-place. Every method here runs with the supervisor's lock held.
+fsync and rename, on the store's writer thread (Writer, below). The fetch
+worker is the only thing that puts a cart in place. Every Library method
+runs with the supervisor's lock held; the writer never takes it while it
+waits for the disk.
 
 States: downloading, installed, failed, not_installed (uninstalled, or added
 while offline), unplayable (refused at validation or by the runner).
 """
 
+import collections
 import json
 import os
 import shutil
@@ -23,6 +26,7 @@ import signal
 import subprocess
 import threading
 import time
+import traceback
 
 from library import urls, validate
 
@@ -43,15 +47,147 @@ def fsync_dir(path):
         os.close(fd)
 
 
-def write_json_atomic(path, obj):
-    tmp = f"{path}.tmp-{os.getpid()}"
-    with open(tmp, "w") as f:
-        json.dump(obj, f, indent=1, sort_keys=True)
-        f.write("\n")
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
-    fsync_dir(os.path.dirname(path))
+class Writer:
+    """The store's disk syncs, on a thread of their own.
+
+    On the Pi's SD card (ext4, data=ordered) an fsync can wait tens of
+    seconds behind other processes' unflushed writes. On the supervisor's
+    loop that held up Home and launches, and once outlasted the systemd
+    watchdog. So the loop changes memory and the names on disk (mkdir,
+    rename, unlink, which don't wait for data), and this thread makes it
+    durable. One queue, applied in order:
+
+    - write(): temp file, fsync, rename, so a file on disk is always the old
+      version or the new one. A newer write of a file replaces one still
+      queued, unless a barrier is queued between them.
+    - dirty(): a directory the loop changed. Directory syncs are coalesced:
+      each dirty directory is synced once, before the next rename into it
+      (so a cart's unlink is durable before the record that says it's
+      gone), before a barrier, and when the queue runs dry.
+    - after(fn): fn runs here once everything queued before it is durable.
+      What another process relies on (a fetch worker renaming a cart into
+      library/<id>/) waits for it this way, without the loop waiting.
+      flush() is the same, waited for.
+
+    No lock is held across an fsync: the loop only ever waits for the
+    queue's own lock, which this thread holds for list operations.
+    """
+
+    def __init__(self, on_error):
+        self.on_error = on_error  # (path or None, exception), called on this thread
+        self.cond = threading.Condition()
+        self.queue = collections.deque()  # [kind, path, data or fn]
+        self.writes = {}  # path -> its queued write, while a newer one may replace it
+        self.dirty_dirs = set()
+        threading.Thread(target=self.run, name="store-writer", daemon=True).start()
+
+    def write(self, path, data):
+        with self.cond:
+            op = self.writes.get(path)
+            if op is not None:
+                op[2] = data
+                return
+            op = ["write", path, data]
+            self.writes[path] = op
+            self.queue.append(op)
+            self.cond.notify()
+
+    def discard(self, path):
+        """Drop queued writes of path: its directory is going away."""
+        with self.cond:
+            self.writes.pop(path, None)
+            for op in self.queue:
+                if op[0] == "write" and op[1] == path:
+                    op[2] = None
+
+    def dirty(self, d):
+        with self.cond:
+            self.dirty_dirs.add(d)
+            self.cond.notify()
+
+    def rmtree(self, path):
+        """Delete a directory the loop renamed aside, once the rename is
+        durable: otherwise a power cut could bring the old name back with
+        half its files."""
+        with self.cond:
+            self.queue.append(["rmtree", path, None])
+            self.cond.notify()
+
+    def after(self, fn):
+        with self.cond:
+            self.queue.append(["call", None, fn])
+            self.writes.clear()  # a later write mustn't move ahead of fn
+            self.cond.notify()
+
+    def flush(self, timeout=None):
+        """Wait until everything queued so far is durable. Never with the
+        supervisor's lock held: that's what keeps the watchdog pinging."""
+        done = threading.Event()
+        self.after(done.set)
+        return done.wait(timeout)
+
+    def run(self):
+        while True:
+            with self.cond:
+                while not self.queue and not self.dirty_dirs:
+                    self.cond.wait()
+                op = self.queue.popleft() if self.queue else None
+                if op and self.writes.get(op[1]) is op:
+                    del self.writes[op[1]]  # started: a newer write queues behind it
+            if op is None:
+                self.sync_dirs()  # the queue ran dry
+            elif op[0] == "call":
+                self.sync_dirs()
+                self.guard(None, op[2])
+            elif op[0] == "rmtree":
+                self.guard(op[1], self.remove_tree, op[1])
+            elif op[2] is not None:
+                self.guard(op[1], self.replace, op[1], op[2])
+
+    def guard(self, path, fn, *args):
+        # The thread outlives any one failure: a full disk, a bug in a callback.
+        try:
+            fn(*args)
+        except Exception as e:  # noqa: BLE001
+            try:
+                self.on_error(path, e)
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+
+    def replace(self, path, data):
+        tmp = f"{path}.tmp-{os.getpid()}"
+        try:
+            with open(tmp, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            self.sync_dir(os.path.dirname(path))
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        self.dirty(os.path.dirname(path))
+
+    def remove_tree(self, path):
+        self.sync_dir(os.path.dirname(path))
+        shutil.rmtree(path, ignore_errors=True)
+
+    def sync_dir(self, d):
+        """Sync d if it changed since its last sync."""
+        with self.cond:
+            if d not in self.dirty_dirs:
+                return
+            self.dirty_dirs.discard(d)
+        fsync_dir(d)
+
+    def sync_dirs(self):
+        with self.cond:
+            dirs, self.dirty_dirs = self.dirty_dirs, set()
+        for d in sorted(dirs):
+            self.guard(d, fsync_dir, d)
 
 
 def unlink(path):
@@ -84,10 +220,10 @@ def du(path):
 
 
 class Download:
-    def __init__(self, gid, proc, unit):
+    def __init__(self, gid):
         self.gid = gid
-        self.proc = proc
-        self.unit = unit
+        self.proc = None  # the worker, once the writer has the record on disk
+        self.unit = None
         self.state = "connecting"
         self.got = 0
         self.total = None
@@ -110,6 +246,8 @@ class Library:
         self.dl = None
         self.seq = 0
         self.zero_cache = {}  # save path -> ((size, mtime_ns, inode), all zero)
+        self.writer = Writer(self.write_failed)
+        self.closing = False  # shutting down: start no more workers
 
     # ── paths ──
     def dir(self, gid):
@@ -135,16 +273,25 @@ class Library:
 
     # ── records ──
     def write(self, rec):
-        """Persist a record. If the disk refuses (full, read-only), the
-        record in memory stays right and reconcile repairs the file after a
-        restart; a failed write mustn't take the supervisor down."""
+        """Queue a record for the writer. The record in memory is what every
+        reply says; the file follows. Serialized now, so the writer never
+        reads a record the loop is changing."""
         rec["updated"] = time.time()
-        try:
-            write_json_atomic(self.record_path(rec["id"]), rec)
-            return True
-        except OSError as e:
-            self.sup.events.write("record_write_failed", id=rec["id"], error=str(e))
-            return False
+        data = (json.dumps(rec, indent=1, sort_keys=True) + "\n").encode()
+        self.writer.write(self.record_path(rec["id"]), data)
+
+    def write_failed(self, path, e):
+        """On the writer's thread. If the disk refuses (full, read-only),
+        the record in memory stays right and reconcile repairs the file
+        after a restart; a failed write mustn't take the supervisor down."""
+        if not isinstance(e, OSError):
+            self.sup.events.write("writer_error", path=path, error=repr(e), trace=traceback.format_exc())
+        elif path and os.path.basename(path) == "game.json":
+            gid = os.path.basename(os.path.dirname(path))
+            if gid in self.games:  # else removed while its write was under way
+                self.sup.events.write("record_write_failed", id=gid, error=str(e))
+        else:
+            self.sup.events.write("sync_failed", path=path, error=str(e))
 
     def changed(self, gid=None):
         self.sup.events.write("library_changed", id=gid)
@@ -237,7 +384,7 @@ class Library:
         if gid in self.games:
             return {"ok": True, "id": gid, "duplicate": True, "state": self.games[gid]["state"]}
         os.makedirs(self.dir(gid), exist_ok=True)
-        fsync_dir(self.root)
+        self.writer.dirty(self.root)
         rec = self.new_record(entered.strip(), url, gid)
         self.games[gid] = rec
         self.write(rec)
@@ -288,6 +435,11 @@ class Library:
         if not dl or dl.gid != gid:
             return {"ok": False, "error": "not_downloading"}
         dl.cancelled = True
+        if dl.proc is None:
+            # Still waiting for its record to reach the disk: there's no
+            # worker to stop, and spawn() won't start one now.
+            self.on_exit(dl, None)
+            return {"ok": True}
         self.signal_worker(dl, signal.SIGTERM)
         threading.Timer(KILL_GRACE, self._kill_late, args=(dl,)).start()
         return {"ok": True}
@@ -309,9 +461,10 @@ class Library:
         unlink(self.sidecar(gid))
         # Cart first, then the record: a crash in between leaves an
         # "installed" record with no cart, which reconcile turns into
-        # not_installed. The other order would bring the cart back.
+        # not_installed. The other order would bring the cart back. The
+        # writer syncs the unlink before it renames the record in.
         removed = unlink(self.cart(gid))
-        fsync_dir(self.dir(gid))
+        self.writer.dirty(self.dir(gid))
         rec.update(state="not_installed", error=None, partial=None, unplayable=None,
                    installed_at=None)
         self.write(rec)
@@ -328,13 +481,16 @@ class Library:
         self.drop_download(gid)
         unlink(self.part(gid))
         unlink(self.sidecar(gid))
-        # One rename takes the record and the cart away together; the trash
-        # is emptied now, or by reconcile after a crash.
+        # One rename takes the record and the cart away together. The writer
+        # empties the trash once the rename is durable, or reconcile does
+        # after a crash. A write of the record still queued would fail, or
+        # land in the directory of the same game added again: drop it.
+        self.writer.discard(self.record_path(gid))
         trash = os.path.join(self.root, f".trash-{gid}-{time.time_ns()}")
         try:
             os.rename(self.dir(gid), trash)
-            fsync_dir(self.root)
-            shutil.rmtree(trash, ignore_errors=True)
+            self.writer.dirty(self.root)
+            self.writer.rmtree(trash)
         except FileNotFoundError:
             pass  # already gone from the disk; forgetting it is all that's left
         del self.games[gid]
@@ -358,8 +514,7 @@ class Library:
         self.changed(gid)
         return {"ok": True, "had_save": moved is not None, "moved_to": moved}
 
-    @staticmethod
-    def move_save_aside(path):
+    def move_save_aside(self, path):
         """Never delete a save: rename it to <save>.cleared-<n>."""
         if not os.path.exists(path):
             return None
@@ -368,7 +523,7 @@ class Library:
             n += 1
         dest = f"{path}.cleared-{n}"
         os.rename(path, dest)
-        fsync_dir(os.path.dirname(path))
+        self.writer.dirty(os.path.dirname(path))
         return dest
 
     def cmd_storage(self, msg):
@@ -388,39 +543,59 @@ class Library:
             return {"ok": False, "error": "busy", "busy": self.dl.gid}
         if rec["state"] == "installed" or os.path.exists(self.cart(gid)):
             return {"ok": False, "error": "already_installed"}
-        a = self.sup.args
-        cmd = [a.fetch_python, FETCH, "--url", rec["normalized_url"], "--id", gid,
-               "--library", self.root, "--downloads", self.downloads,
-               "--stall", str(a.download_stall), "--reserve", str(a.download_reserve),
-               "--max-bytes", str(self.sup.max_cart), "--memory-budget", str(self.sup.mem_budget)]
-        unit = None
-        self.seq += 1
-        if a.scope:
-            # Like a game: a scope of its own, so it doesn't inherit the
-            # supervisor's CPUWeight=200, and a memory cap for validation.
-            unit = f"couchmix-fetch-{os.getpid()}-{self.seq}"
-            cmd = ["systemd-run", "--user", "--scope", "--quiet", f"--unit={unit}",
-                   "-p", f"CPUWeight={a.fetch_cpu_weight}", "-p", f"MemoryMax={a.fetch_memory_max}",
-                   "-p", "MemorySwapMax=0", "--"] + cmd
-        os.makedirs(self.downloads, exist_ok=True)
-        log_dir = os.path.join(a.results, "downloads")
-        os.makedirs(log_dir, exist_ok=True)
-        with open(os.path.join(log_dir, f"{gid}.log"), "a") as log:
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True,
-                                    start_new_session=True)
-        dl = Download(gid, proc, unit)
+        dl = Download(gid)
         self.dl = dl
-        self.write_pidfile()
         rec.update(state="downloading", error=None, unplayable=None)
         self.write(rec)
-        self.sup.events.write("download_start", id=gid, pid=proc.pid, unit=unit, cmd=cmd)
         self.event(dl, "connecting")
-        threading.Thread(target=self.read_worker, args=(dl,), daemon=True).start()
+        # The worker renames its cart into library/<id>/. Before it can, the
+        # record and the directory must be on disk, or a crash could leave
+        # a cart with no record (or an old record that says "installed").
+        # The writer starts it once they are; the loop doesn't wait.
+        self.writer.after(lambda: self.spawn(dl))
         return {"ok": True}
+
+    def spawn(self, dl):
+        """On the writer's thread, everything queued before the download
+        now durable."""
+        with self.sup.lock:
+            if self.dl is not dl or self.closing:
+                return  # cancelled, uninstalled or removed meanwhile, or shutting down
+            gid = dl.gid
+            a = self.sup.args
+            cmd = [a.fetch_python, FETCH, "--url", self.games[gid]["normalized_url"], "--id", gid,
+                   "--library", self.root, "--downloads", self.downloads,
+                   "--stall", str(a.download_stall), "--reserve", str(a.download_reserve),
+                   "--max-bytes", str(self.sup.max_cart), "--memory-budget", str(self.sup.mem_budget)]
+            unit = None
+            self.seq += 1
+            if a.scope:
+                # Like a game: a scope of its own, so it doesn't inherit the
+                # supervisor's CPUWeight=200, and a memory cap for validation.
+                unit = f"couchmix-fetch-{os.getpid()}-{self.seq}"
+                cmd = ["systemd-run", "--user", "--scope", "--quiet", f"--unit={unit}",
+                       "-p", f"CPUWeight={a.fetch_cpu_weight}", "-p", f"MemoryMax={a.fetch_memory_max}",
+                       "-p", "MemorySwapMax=0", "--"] + cmd
+            try:
+                os.makedirs(self.downloads, exist_ok=True)
+                log_dir = os.path.join(a.results, "downloads")
+                os.makedirs(log_dir, exist_ok=True)
+                with open(os.path.join(log_dir, f"{gid}.log"), "a") as log:
+                    dl.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True,
+                                               start_new_session=True)
+            except OSError as e:
+                dl.final = {"state": "interrupted", "error": {
+                    "kind": "interrupted", "retryable": True, "detail": f"the download couldn't start: {e}"}}
+                self.on_exit(dl, None)
+                return
+            dl.unit = unit
+            self.write_pidfile()
+            self.sup.events.write("download_start", id=gid, pid=dl.proc.pid, unit=unit, cmd=cmd)
+            threading.Thread(target=self.read_worker, args=(dl,), daemon=True).start()
 
     def write_pidfile(self):
         try:
-            if self.dl:
+            if self.dl and self.dl.proc:
                 with open(self.pidfile(), "w") as f:
                     f.write(f"{self.dl.proc.pid} {self.dl.unit or ''}\n")
             else:
@@ -429,6 +604,8 @@ class Library:
             pass
 
     def signal_worker(self, dl, sig):
+        if dl.proc is None:
+            return
         try:
             os.kill(dl.proc.pid, sig)
         except ProcessLookupError:
@@ -441,11 +618,12 @@ class Library:
         if not dl or dl.gid != gid:
             return
         dl.dropped = True
-        self.signal_worker(dl, signal.SIGKILL)
-        try:
-            dl.proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
+        if dl.proc:
+            self.signal_worker(dl, signal.SIGKILL)
+            try:
+                dl.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
         self.dl = None
         self.write_pidfile()
         self.sup.events.write("download_dropped", id=gid)
@@ -469,6 +647,7 @@ class Library:
                 continue
             with self.sup.lock:
                 self.on_line(dl, msg)
+        dl.proc.stdout.close()
         rc = dl.proc.wait()
         with self.sup.lock:
             self.on_exit(dl, rc)
@@ -620,7 +799,7 @@ class Library:
         """Not the bytes that were validated: take the cart out of the
         library. Downloading it again is the fix."""
         unlink(self.cart(rec["id"]))
-        fsync_dir(self.dir(rec["id"]))
+        self.writer.dirty(self.dir(rec["id"]))  # synced before the record's rename
         rec.update(state="failed", installed_at=None, error={
             "kind": "invalid_cart", "retryable": False, "reason": "cart_changed", "detail": CART_CHANGED})
 
@@ -759,7 +938,7 @@ class Library:
                 notes.append(("cart_adopted", gid))
             else:
                 unlink(cart)
-                fsync_dir(self.dir(gid))
+                self.writer.dirty(self.dir(gid))
                 self.apply_validation(rec, res)
                 self.set_unplayable(rec, res["reason"], res["detail"], "validation")
                 rec["installed_at"] = None

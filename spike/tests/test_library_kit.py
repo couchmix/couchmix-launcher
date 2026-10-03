@@ -316,8 +316,9 @@ class Client:
 class Supervisor:
     """The real supervisor in a subprocess, --no-scope, everything under root."""
 
-    def __init__(self, root, runner="wasmcart-run", extra=(), save_every=1):
+    def __init__(self, root, runner="wasmcart-run", extra=(), save_every=1, env=None):
         self.root = root
+        self.env = {**os.environ, **(env or {})}
         self.dirs = {k: os.path.join(root, k) for k in
                      ("carts", "results", "library", "downloads", "saves", "run")}
         for d in self.dirs.values():
@@ -338,7 +339,7 @@ class Supervisor:
         if os.path.exists(self.sock):
             os.remove(self.sock)
         log = open(os.path.join(self.root, "supervisor.out"), "a")
-        self.proc = subprocess.Popen(self.cmd, stdout=log, stderr=subprocess.STDOUT)
+        self.proc = subprocess.Popen(self.cmd, stdout=log, stderr=subprocess.STDOUT, env=self.env)
         log.close()
         deadline = time.monotonic() + 15
         while not os.path.exists(self.sock):

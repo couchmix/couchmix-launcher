@@ -19,7 +19,9 @@ import shutil
 import signal
 import socket
 import struct
+import sys
 import tempfile
+import threading
 import time
 import unittest
 import zipfile
@@ -107,6 +109,9 @@ class Base(unittest.TestCase):
         r = self.add(path)
         ev = self.wait_download(r["id"], m)
         self.assertEqual(ev["state"], "installed", ev)
+        # And the record on disk says so: tests read it, or kill the
+        # supervisor and expect it there after the restart.
+        self.assertTrue(self.c.call("sync")["ok"])
         return r["id"]
 
     def game(self, gid):
@@ -170,6 +175,7 @@ class Add(Base):
         self.assertFalse(g["has_save"])
         self.assertEqual(g["url"], self.url("/big.wasc"))
         self.assertTrue(g["insecure"])  # plain http: the game page can say "not secure"
+        self.c.call("sync")
         self.assertEqual(self.sup.record(gid)["state"], "installed")
         self.assertEqual(os.stat(self.sup.cart_path(gid)).st_mode & 0o777, 0o444)
 
@@ -602,6 +608,119 @@ class FakeRunner(Base):
         self.assertTrue(self.c.call("uninstall", id=gid)["ok"])
 
 
+class SlowDisk(Base):
+    """Every fsync in the supervisor held for 10 s, as on the Pi's SD card
+    behind a big writeback (COUCHMIX_TEST_FSYNC_GATE): replies and the
+    systemd watchdog ping go on, and a download waits for its record."""
+
+    STALL = 10.0
+
+    def setUp(self):
+        self.srv.clear()
+        self.root = tempfile.mkdtemp(prefix="m3lib-slow-")
+        self.gate = os.path.join(self.root, "fsync-gate")
+        self.notes = []
+        self.notify = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.notify.bind(os.path.join(self.root, "notify"))
+        threading.Thread(target=self.read_notify, daemon=True).start()
+        # sigstop: the fake runner has no handler for coop's SIGUSR1.
+        self.sup = Supervisor(self.root, runner=fake_runner(self.root), extra=["--pause", "sigstop"],
+                              env={"COUCHMIX_TEST_FSYNC_GATE": self.gate,
+                                   "NOTIFY_SOCKET": os.path.join(self.root, "notify")})
+        self.c = self.sup.start()
+
+    def read_notify(self):
+        while True:
+            try:
+                data = self.notify.recv(256)
+            except OSError:
+                return
+            self.notes.append((time.monotonic(), data.decode()))
+
+    def tearDown(self):
+        if os.path.exists(self.gate):
+            os.remove(self.gate)
+        super().tearDown()
+        self.notify.close()
+
+    def test_replies_and_the_watchdog_go_on_through_a_10s_fsync_stall(self):
+        gid = self.install("/game.wasc")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        open(self.gate, "w").close()
+        t0 = time.monotonic()
+        big = self.add("/big.wasc")["id"]  # its record write is the first to stall
+        since = self.c.mark()
+        self.c.sock.sendall(b'{"cmd": "sync"}\n')
+        took = []
+        while time.monotonic() - t0 < self.STALL:
+            for cmd, kw in (("status", {}), ("library", {}), ("game", {"id": big}), ("home", {}),
+                            ("resume", {})):
+                t = time.monotonic()
+                r = self.c.call(cmd, timeout=5, **kw)
+                took.append(time.monotonic() - t)
+                self.assertTrue(r["ok"], (cmd, r))
+            time.sleep(0.1)
+        end = time.monotonic()
+        # Still stalled: the new game's record isn't on disk, so its worker
+        # hasn't started, and sync hasn't answered. Memory has the game.
+        self.assertFalse(os.path.exists(os.path.join(self.sup.dirs["library"], big, "game.json")))
+        self.assertEqual(self.game(big)["state"], "downloading")
+        self.assertEqual([e["state"] for e in self.c.events("download", m, id=big)], ["connecting"])
+        self.assertIsNone(self.c.wait(lambda x: x.get("reply_to") == "sync", since, 0))
+        os.remove(self.gate)
+        self.assertEqual(self.wait_download(big, m)["state"], "installed")
+        self.assertIsNotNone(self.c.wait(lambda x: x.get("reply_to") == "sync", since, 10))
+
+        pings = [t for t, note in self.notes if note == "WATCHDOG=1" and t0 <= t <= end]
+        gaps = [b - a for a, b in zip([t0] + pings, pings + [end])]
+        self.assertLess(max(took), 1.0, f"a reply took {max(took):.2f} s")
+        self.assertGreaterEqual(len(pings), self.STALL - 2, f"{len(pings)} watchdog pings in {self.STALL} s")
+        self.assertLess(max(gaps), 2.5, f"no watchdog ping for {max(gaps):.2f} s")
+        self.c.call("quit")
+        self.c.wait_event("terminated", m, 15)
+        self.c.call("sync")
+        self.assertEqual(self.sup.record(big)["state"], "installed")
+        self.assertEqual(self.sup.record(gid)["play_count"], 1)
+        print(f"\n  {self.STALL:.0f} s fsync stall: {len(took)} replies, slowest {max(took) * 1000:.0f} ms; "
+              f"{len(pings)} watchdog pings, longest gap {max(gaps):.2f} s", file=sys.stderr)
+
+    def test_reconcile_is_on_disk_before_the_first_reply(self):
+        gid = self.install("/game.wasc")
+        os.remove(self.sup.cart_path(gid))
+        self.sup.kill()
+        open(self.gate, "w").close()
+        started = []
+        t = threading.Thread(target=lambda: started.append(self.sup.start()), daemon=True)
+        t.start()
+        time.sleep(1.5)
+        self.assertEqual(started, [], "it answered with reconcile's repair still queued")
+        os.remove(self.gate)
+        t.join(30)
+        self.c = started[0]
+        self.assertEqual(self.sup.record(gid)["state"], "not_installed")
+
+    def test_sigterm_waits_for_whats_queued(self):
+        gid = self.install("/game.wasc")
+        save = self.write_save(gid)
+        open(self.gate, "w").close()
+        self.assertTrue(self.c.call("clear_save", id=gid)["ok"])
+        big = self.add("/big.wasc")["id"]
+        self.sup.proc.send_signal(signal.SIGTERM)
+        time.sleep(1.0)
+        self.assertIsNone(self.sup.proc.poll(), "it left with writes queued")
+        os.remove(self.gate)
+        self.assertEqual(self.sup.proc.wait(timeout=10), 0)
+        self.assertTrue(os.path.exists(save + ".cleared-1"))
+        self.assertTrue(self.sup.record(gid)["save_cleared_at"])
+        self.assertEqual(self.sup.record(big)["state"], "downloading")
+        # Stopping, it started no worker for the download it had queued.
+        self.assertFalse([e for e in self.sup.events() if e["kind"] == "download_start" and e["id"] == big])
+        self.c = self.sup.start()
+        self.assertEqual(self.game(big)["error"]["kind"], "interrupted")
+
+
 class Restart(Base):
     def restart(self):
         self.sup.kill()
@@ -779,6 +898,7 @@ class RealRunner(Base):
         g = self.game(gid)
         self.assertEqual((g["runner_abi"], g["save_size"]), (3, 8))
         lib_dir = os.path.join(self.sup.dirs["library"], gid)
+        self.c.call("sync")  # else the record's temp file may be there
         self.assertEqual(sorted(os.listdir(lib_dir)), ["cart.wasc", "game.json"])
         # A shorter second run that still ends higher: the save was loaded.
         self.launch_and_quit(gid, run_for=0.8)

@@ -9,9 +9,10 @@ OnFailure=couchmix-reboot.service
 [Service]
 Type=notify
 NotifyAccess=main
-# Long enough to ride out an fsync stuck behind a big writeback (the library
-# syncs game records on this loop; on the Pi's SD card one waited 25 s
-# behind 1.5 GB of unflushed writes), short enough to catch a real hang.
+# Raised from 5 s after a game record's fsync on the supervisor's loop waited
+# 25 s behind 1.5 GB of unflushed writes on the Pi's SD card. Those syncs are
+# now on the library's writer thread and nothing on the loop waits for the
+# disk, so 20 s is margin; still short enough to catch a real hang.
 WatchdogSec=20
 ExecStart=/usr/bin/python3 %h/couchmix-spike/supervisor/couchmix_supervisor.py \
   --carts %h/couchmix/carts --results %h/couchmix/results \
