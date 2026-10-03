@@ -879,8 +879,10 @@ class Launcher:
                 self.prompt = None
 
     def new_pad_shown(self):
+        """Not under a dialog: B there is the dialog's No."""
         p = self.new_pad
-        return bool(p) and self.state == "idle" and not self.prompt and time.monotonic() < p["keep_by"]
+        return (bool(p) and self.state == "idle" and not self.prompt and not self.confirm
+                and time.monotonic() < p["keep_by"])
 
     def check_auto_pair(self):
         """First boot: nothing paired, nothing plugged in. Open pairing."""

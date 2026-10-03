@@ -72,9 +72,18 @@ The sim checks behavior, not performance: it renders in software.
 `bt/couchmix_bt.py` keeps a NoInputNoOutput agent registered as BlueZ's
 default and the adapter pairable, and takes commands on
 `$XDG_RUNTIME_DIR/couchmix-bt.sock`: `list`, `pair_start`, `scan`,
-`pair_cancel`, `forget` and `answer` (for prompts). Its docstring has the
-full protocol. Everything it sees, including every RSSI reading during
-discovery, goes to `bt-events.jsonl` in the results directory.
+`pair_cancel`, `forget`, `answer` (for prompts), `auto_pair` and
+`auto_pair_drop`. Its docstring has the full protocol. Everything it sees,
+including every RSSI reading during a pairing or scan session, goes to
+`bt-events.jsonl` in the results directory.
+
+It also pairs a pad in pairing mode by itself, the way a Switch does. While
+the supervisor is idle it runs discovery in bursts (5 s, then 10 s off),
+pairs a gamepad nobody has paired that's at -70 dBm or stronger, and keeps
+it only if A is pressed on it within 30 s (it hears presses from
+couchmix-input); otherwise it removes it and leaves it alone for 10
+minutes. `--no-auto-pair` starts with that off, and
+`--send '{"cmd": "auto_pair", "on": true}'` turns it on or off while it runs.
 
 On the Pi it needs `python3-dbus-fast` and runs as `couchmix-bt.service`, part
 of `couchmix.target`. To look around without changing anything (no pairing,
@@ -89,8 +98,9 @@ kill %1
 ```
 
 On the Mac, `--backend fake` needs only Python: a pretend adapter with one
-paired pad, where every discovery finds a new gamepad after 2 s, and a `fake`
-command makes pads drop, wake, unplug themselves or ask for authorization.
+paired pad, where every pair or scan session finds a new gamepad after 2 s, and a
+`fake` command puts pads in pairing mode (which the watch then finds) and
+makes them drop, wake, unplug themselves or ask for authorization.
 
 The tests run it against python-dbusmock's `bluez5` template on a private
 system bus in Docker, extending the template at runtime with gamepads that

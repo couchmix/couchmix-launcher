@@ -757,9 +757,10 @@ class Console:
 
     # ── a pad couchmix-bt paired by itself ──
     def new_pad_shown(self):
+        """Not under a dialog: B there is the dialog's No."""
         p = self.new_pad
         return (bool(p) and self.state == "idle" and self.look() == "content" and not self.prompt
-                and self.clock() < p["keep_by"])
+                and not self.confirm and self.clock() < p["keep_by"])
 
     def on_new_pad(self, msg):
         address = string(msg.get("address"))

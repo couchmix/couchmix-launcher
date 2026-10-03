@@ -1465,8 +1465,15 @@ class Manager:
                          detail=e.detail)
         except asyncio.CancelledError as e:
             result = (e.args[0] if e.args else None) or "canceled"
-        except BtError as e:
-            self.log("auto_failed", burst=s.id, reason="error", address=s.target, error=e.name, detail=e.text)
+        except (BtError, asyncio.TimeoutError) as e:
+            name = getattr(e, "name", "timeout")
+            if s.target:
+                self.log("auto_failed", burst=s.id, reason="error", address=s.target, error=name,
+                         detail=getattr(e, "text", ""))
+            else:
+                # Discovery itself failing (an adapter rfkill'd, say) would
+                # say so every 15 s: it goes in auto_burst, below.
+                result = f"error: {name}"
         except Exception as e:  # noqa: BLE001 -- the burst fails, the service lives
             self.log("error", where="burst", detail=repr(e))
         finally:
@@ -1498,6 +1505,11 @@ class Manager:
 
     # ── the neighbour guard ──
     def paired_event(self, g):
+        # Inquiry often has no name yet (BlueZ shows the address); by the
+        # time the pad is connected it usually has.
+        dev = self.backend.devices.get(g.address)
+        if dev and dev.name != dev.address and dev.name != g.address.replace(":", "-"):
+            g.name = dev.name
         return {"event": "auto_paired", "address": g.address, "name": g.name,
                 "keep_by": round(g.keep_by if g.keep_by is not None else time.monotonic(), 3),
                 "seconds": self.args.keep_window}

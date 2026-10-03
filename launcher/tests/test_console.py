@@ -682,6 +682,16 @@ class NewPad(Base):
         c.on_sup({"event": "state", "state": "idle"})
         self.assertTrue(c.new_pad_view())
 
+    def test_under_a_confirm_dialog_b_is_the_dialogs(self):
+        c = self.paired()
+        c.open_game("a1")
+        c.game_action("uninstall")
+        self.assertEqual(c.new_pad_view(), {})
+        self.pad("back")
+        self.assertIsNone(c.confirm)
+        self.assertIsNone(self.bt.last("auto_pair_drop"))
+        self.assertTrue(c.new_pad_view())
+
     def test_gone_once_its_time_is_up(self):
         c = self.paired()
         self.advance(30.5)
