@@ -440,7 +440,7 @@ class Fetch:
         with open(self.part, "ab" if have else "wb", buffering=0) as f:
             try:
                 while True:
-                    chunk = resp.read(CHUNK)
+                    chunk = resp.read1(CHUNK)  # whatever has arrived: a stall loses nothing
                     if not chunk:
                         break
                     if sniff is not None:
