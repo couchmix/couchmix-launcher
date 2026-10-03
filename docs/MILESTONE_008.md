@@ -102,3 +102,52 @@ doesn't own toolchains.
   the MVP's T. A native path is for the user to decide.
 - **Pads on the Mac:** Docker can't see them. The keyboard plays as pad 0.
 - **Sound from the sim.** It would need an audio server on the Mac.
+
+## Results
+
+Status: **done**, in the sim and on the Pi. Everything is in `dev/`; a game
+developer starts from [dev/README.md](../dev/README.md).
+- **The dev console** is the whole console in Docker:
+  - labwc at 1920x1080, the supervisor, the Qt launcher, couchmix-input and
+    couchmix-system;
+  - wayvnc behind a small proxy, so Screen Sharing works;
+  - saves, logs, the library and settings in a named volume.
+- **F1 or Escape is Home** over a game; Escape no longer quits it.
+- **`couchmix-dev`** is one standard-library file that runs on Python 3.9 and
+  later. It has `init`, `up`, `down`, `run [--watch] [--reset-save]`,
+  `logs`, `stats`, `check` and `push`, each with `--target sim|pi`.
+- **Tests:** 58 in `dev/tests`, plus 4 that need a real Pi. The review
+  fixed 10 problems, among them `docker stop` losing a game's save while it
+  was paused, and `--reset-save` doing nothing after a failed first build.
+- **MVP_STATUS:** 81 done, 3 partial, 0 missing, 2 needing hands.
+
+| Check | Sim | Pi |
+|---|---|---|
+| An edit on screen, save kept, after the build | 0.4-0.9 s (builds 0.2-1.6 s) | 0.34 s (build 0.53 s, total 0.87 s) |
+| `push --launch`, then `stats` on the probe | 54-57 fps, p99 20-24 ms | 60.2 fps, p50 16.7 ms, p99 16.8 ms, 57 MB from the game's scope |
+| `check`: Home, hang, malformed | pass | pass; Home to menu p95 21.5 ms |
+| `logs` | pass | pass |
+
+### Findings
+
+- **Screen Sharing and wayvnc don't get along.** Screen Sharing on macOS 15
+  answers in RFB 3.3, which wayvnc refuses, and waits forever without a
+  password. Once in, it asks for ZRLE, which it can't decode from wayvnc,
+  and reconnects in a loop: grey and black flicker on screen. `vnc-proxy`
+  in the container gets it in, accepts any password, and strips ZRLE so
+  it gets raw frames. Other clients pass through untouched.
+- **The sim runs games at 47-57 fps, not 60.** Docker Desktop's VM
+  oversleeps (a 13 ms sleep runs 2.5 ms over at p50), and the runner sleeps
+  once a frame. Software GL isn't the limit: uncapped, the probe runs at 350
+  fps. 720p is no faster.
+- **`<default>no</default>` in labwc's config loads the defaults.** Any
+  `<default>` element does, so on the Pi Alt-F4 closed the running game.
+  It's removed from `spike/pi/labwc/rc.xml`.
+
+### Still open
+
+- Screen Sharing's clipboard and Command+V are untried.
+- The dev console is arm64 only, so Intel Macs can't run it.
+- Port 5900 has no password. It's published on the Mac's loopback only,
+  but other containers on Docker's network can reach it.
+- Games in the dev console have no memory limit, since there's no scope.
