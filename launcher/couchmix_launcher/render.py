@@ -9,7 +9,8 @@ losing focus), and QML pauses every animation on backend.frozen. Qt then
 renders nothing at all.
 
 Frames runs on the render thread. afterSynchronizing marks which frame
-carries a state change, frameSwapped logs it as "painted"; it also logs
+carries a state change, frameSwapped logs it as "painted", and tells the
+backend when a clear frame is out (it freezes on that); it also logs
 first_frame, first_content, hidden_frame (a frame swapped while the gate
 was closed: there should be none) and, every 3 s while anything animates,
 "frames" {n, p50_ms, p95_ms, p99_ms, max_ms, dropped, hitches, ui_*,
@@ -109,6 +110,7 @@ class Frames:
         self.count = 0  # frames swapped, ever
         self.sync_frozen = False
         self.sync_look = None
+        self.sync_seq = 0
         self.paint = None
         self.restart = False  # set by the GUI thread when the gate opens
         self.last = None
@@ -123,6 +125,7 @@ class Frames:
         b = self.b
         self.sync_frozen = b.gate.closed
         self.sync_look = b.look_
+        self.sync_seq = b.look_seq
         self.sync_anims = bool(b.anims)
         self.sync_ui = any(n not in b.LOOPS for n in b.anims)
         self.names.update(b.anims)
@@ -151,8 +154,10 @@ class Frames:
         if self.paint is not None:
             self.log("painted", t=t, state=self.paint)
             self.paint = None
-        if self.sync_look == "clear" and self.b.console.launch_cmd:
-            self.b.cleared.emit()
+        if self.sync_look == "clear":
+            self.b.clearDrawn.emit(self.sync_seq)
+            if self.b.console.launch_cmd:
+                self.b.cleared.emit()
         if self.last is not None and self.prev_anims and self.sync_anims:
             self.dts.append(t - self.last)
             if self.prev_ui and self.sync_ui:
