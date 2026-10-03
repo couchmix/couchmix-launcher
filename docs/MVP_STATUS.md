@@ -74,14 +74,13 @@ For the Mac flow (milestone 008, branches `m008-tool` and its review,
 
 | Status | Items |
 |---|---|
-| done | 81 |
-| partial | 3 (the Mac flow) |
+| done | 82 |
+| partial | 2 (the Mac flow) |
 | missing | 0 |
 | needs hands | 2 |
 
 What's partial: a mouse on the Mac, and nobody has looked at the console
-in Screen Sharing's window or full screen (B); and copying a cart to the
-Pi and launching it, which ran only against a stand-in for the Pi (T).
+in Screen Sharing's window or full screen (B).
 After milestone 007: 72 done, 1 partial, 11 missing, all the Mac flow. At
 the audit, before the gaps were built: 65 done, 5 partial, 14 missing.
 
@@ -262,4 +261,4 @@ read over VNC shows both the build and the save.
 | FPS, frame-time and memory readouts | done | `couchmix-dev stats` reads the run's `.frames` (fps, frame time p50, p99, max over 5 s) and the game's memory (the scope's `memory.current` on the Pi, the runner's resident set in the sim), every second (`test_tool.Offline.test_stats_from_the_newest_run`, `test_memory_from_the_scope_or_the_resident_set` on a fake cgroup tree, `Sim.test_6`: 54-57 fps, p50 17-18 ms, p99 20-24 ms, 200 MB resident in the sim). The scope's reading hasn't run on a Pi. |
 | Malformed carts, controlled hangs and Home recovery | done | `couchmix-dev check` runs the bench's `malformed`, `hang` and `home_resume_coop` on the target, adding the probe and hang carts if they're missing and taking them away after, and putting back the supervisor's pause mode, which the bench's Home checks change (`test_tool.Sim.test_8`, `FakePi.test_6`: all pass; Home to the menu painted p95 30-31 ms, a hang killed 2.0 s after the last frame; the pause mode, `Sim.test_8b`). |
 | Deploy the launcher and supervisor to the Pi | done | `spike/pi/deploy.sh`, `launcher/deploy.sh`, `system/deploy.sh` (rsync and ssh, no Python on the Mac); used for M005 and M006. |
-| Copy a cart to the Pi and launch it remotely | partial | `couchmix-dev push x.wasc --launch --target pi` copies it over ssh and launches it; `run`, `logs`, `stats` and `check` take `--target pi` too. All of it passes over ssh against a container that plays the Pi (`test_tool.FakePi`, `dev/tests/fakepi`). Missing: a run on the Pi, which is `COUCHMIX_DEV_PI=user@host` and `test_tool.OnThePi` (milestone 008, task 4). |
+| Copy a cart to the Pi and launch it remotely | done | `couchmix-dev push x.wasc --launch --target pi` copies it over ssh and launches it; `run`, `logs`, `stats` and `check` take `--target pi` too. `test_tool.OnThePi` on the Pi (milestone 008): the probe pushed and launched at 60.2 fps, an edit on screen 0.87 s after saving with its save kept, `logs`, and `check` passing. Also against a container that plays the Pi (`test_tool.FakePi`). |
