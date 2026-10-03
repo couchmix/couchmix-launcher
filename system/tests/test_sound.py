@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Which sink is the console's, and keeping the player's volume and mute
+on it, against a fake Audio; and the real Wpctl's reading of pw-dump and
+wpctl output. Standard library only."""
+
+import json
+import os
+import subprocess
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+
+from couchmix_system.sound import AudioError, Sink, Sound, Wpctl, clamp, hdmi_port, pick_sink  # noqa: E402
+
+# A Pi 5: one ALSA card per HDMI port.
+HDMI0 = Sink(57, "alsa_output.platform-107c701400.hdmi.hdmi-stereo", "Built-in Audio Digital Stereo (HDMI)",
+             "vc4-hdmi-0")
+HDMI1 = Sink(58, "alsa_output.platform-107c706400.hdmi.hdmi-stereo", "Built-in Audio Digital Stereo (HDMI 2)",
+             "vc4-hdmi-1")
+USB = Sink(70, "alsa_output.usb-C-Media_USB_Audio-00.analog-stereo", "USB Audio Analog Stereo", "USB Audio")
+BT = Sink(80, "bluez_output.AC_80_0A_00_00_01.1", "Headphones")
+
+
+class FakeAudio:
+    """PipeWire as Sound sees it. Volumes are percent, as wpctl shows them;
+    PipeWire starts a new sink at 40%, as WirePlumber does."""
+
+    def __init__(self, sinks, default=None):
+        self.sinks, self.default = list(sinks), default
+        self.levels = {s.id: [40, False] for s in self.sinks}
+        self.calls = []
+        self.down = False
+
+    def state(self):
+        if self.down:
+            raise AudioError("pw-dump: failed to connect: Host is down")
+        return list(self.sinks), self.default
+
+    def volume(self, sink_id):
+        if sink_id not in self.levels:
+            raise AudioError(f"Object '{sink_id}' not found")
+        return tuple(self.levels[sink_id])
+
+    def set_default(self, sink_id):
+        self.calls.append(("default", sink_id))
+        self.default = next(s.name for s in self.sinks if s.id == sink_id)
+
+    def set_volume(self, sink_id, volume):
+        self.volume(sink_id)
+        self.calls.append(("volume", sink_id, volume))
+        self.levels[sink_id][0] = volume
+
+    def set_mute(self, sink_id, muted):
+        self.calls.append(("mute", sink_id, muted))
+        self.levels[sink_id][1] = muted
+
+    def restart(self, new_ids=100):
+        """PipeWire restarted: the same sinks under new ids, at 40%."""
+        self.sinks = [Sink(s.id + new_ids, s.name, s.description, s.card) for s in self.sinks]
+        self.levels = {s.id: [40, False] for s in self.sinks}
+
+
+class FakeSettings:
+    def __init__(self, volume=80, muted=False):
+        self.data = {"display": {"overrides": {}}, "sound": {"volume": volume, "muted": muted}}
+        self.saves = 0
+
+    def save(self):
+        self.saves += 1
+
+
+class Picking(unittest.TestCase):
+    def test_the_port_the_display_is_on(self):
+        self.assertEqual(pick_sink([HDMI0, HDMI1], "HDMI-A-1", default=HDMI1.name), HDMI0)
+        self.assertEqual(pick_sink([HDMI0, HDMI1], "HDMI-A-2", default=HDMI0.name), HDMI1)
+
+    def test_without_a_display_the_default_then_the_first(self):
+        self.assertEqual(pick_sink([HDMI0, HDMI1], None, default=HDMI1.name), HDMI1)
+        self.assertEqual(pick_sink([HDMI1, HDMI0], None, default=USB.name), HDMI0)
+
+    def test_hdmi_over_usb_and_bluetooth(self):
+        self.assertEqual(pick_sink([USB, BT, HDMI1], "HDMI-A-1", default=BT.name), HDMI1)
+
+    def test_no_hdmi_no_change(self):
+        self.assertIsNone(pick_sink([USB, BT], "HDMI-A-1", default=USB.name))
+        self.assertIsNone(pick_sink([], "HDMI-A-1"))
+
+    def test_a_pc_gpus_hdmi(self):
+        gpu = Sink(90, "alsa_output.pci-0000_01_00.1.hdmi-stereo", "TU106 High Definition Audio Controller "
+                   "Digital Stereo (HDMI)", "HDA NVidia")
+        self.assertTrue(gpu.hdmi)
+        self.assertIsNone(gpu.port)
+        self.assertEqual(pick_sink([USB, gpu], "HDMI-A-1"), gpu)
+
+    def test_ports(self):
+        self.assertEqual((hdmi_port("HDMI-A-1"), hdmi_port("HDMI-A-2"), hdmi_port("DP-1"), hdmi_port(None)),
+                         (0, 1, None, None))
+        self.assertEqual((HDMI0.port, HDMI1.port, USB.port), (0, 1, None))
+
+    def test_volume_steps(self):
+        self.assertEqual([clamp(v) for v in (-5, 0, 3, 52, 97.6, 104, 200)], [0, 0, 5, 50, 100, 100, 100])
+
+
+class Keeping(unittest.TestCase):
+    def setUp(self):
+        self.audio = FakeAudio([HDMI0, HDMI1], default=HDMI1.name)
+        self.settings = FakeSettings()
+        self.logged = []
+        self.s = Sound(self.audio, self.settings, lambda kind, **f: self.logged.append(kind))
+
+    def test_hdmi_made_the_default_at_the_players_volume(self):
+        self.assertTrue(self.s.sync("HDMI-A-1"))
+        self.assertEqual(self.audio.calls, [("default", 57), ("volume", 57, 80)])
+        self.assertEqual(self.s.wire(), {"volume": 80, "muted": False, "step": 5,
+                                         "output": "Built-in Audio Digital Stereo (HDMI)", "error": None})
+        self.audio.calls.clear()
+        self.assertFalse(self.s.sync("HDMI-A-1"))
+        self.assertEqual(self.audio.calls, [], "nothing to do the second time")
+
+    def test_put_back_after_pipewire_restarts(self):
+        self.s.sync("HDMI-A-1")
+        self.s.change(muted=True)
+        self.audio.restart()
+        self.audio.default = HDMI1.name
+        self.audio.calls.clear()
+        self.s.sync("HDMI-A-1")
+        self.assertEqual(self.audio.calls, [("default", 157), ("volume", 157, 80), ("mute", 157, True)])
+
+    def test_someone_elses_volume_is_put_back(self):
+        self.s.sync("HDMI-A-1")
+        self.audio.levels[57][0] = 100
+        self.s.sync("HDMI-A-1")
+        self.assertEqual(self.audio.levels[57], [80, False])
+
+    def test_volume_and_mute(self):
+        self.s.sync("HDMI-A-1")
+        self.s.change(muted=True)
+        self.assertEqual(self.audio.levels[57], [80, True])
+        self.s.change(volume=85)
+        self.assertEqual(self.audio.levels[57], [85, False], "a volume change unmutes")
+        self.s.change(volume=103)
+        self.assertEqual(self.settings.data["sound"], {"volume": 100, "muted": False})
+        self.assertEqual(self.settings.saves, 3)
+
+    def test_changed_while_theres_no_sink(self):
+        self.audio.down = True
+        self.s.sync("HDMI-A-1")
+        self.assertEqual(self.s.wire()["error"], "PipeWire isn't answering.")
+        self.s.change(volume=30)
+        self.assertEqual(self.audio.calls, [])
+        self.audio.down = False
+        self.s.sync("HDMI-A-1")
+        self.assertEqual(self.audio.levels[57], [30, False])
+
+    def test_the_sink_went_away_between_reads(self):
+        self.s.sync("HDMI-A-1")
+        self.audio.restart()
+        self.s.change(volume=50)  # to the old id: fails, so it looks again
+        self.assertEqual(self.audio.levels[157], [50, False])
+
+    def test_no_hdmi(self):
+        audio = FakeAudio([USB], default=USB.name)
+        s = Sound(audio, self.settings, lambda *a, **k: None)
+        s.sync("HDMI-A-1")
+        self.assertEqual((s.wire()["output"], s.wire()["error"]), (None, "No HDMI sound output."))
+        self.assertEqual(audio.calls, [])
+
+
+# What pw-dump prints on a Pi 5 under PipeWire 1.4, cut down to the objects
+# and properties that matter here.
+PW_DUMP = [
+    {"id": 0, "type": "PipeWire:Interface:Core", "version": 4,
+     "info": {"name": "pipewire-0", "props": {"core.name": "pipewire-0"}}},
+    {"id": 41, "type": "PipeWire:Interface:Metadata", "version": 3,
+     "props": {"metadata.name": "default"},
+     "metadata": [{"subject": 0, "key": "default.configured.audio.sink", "type": "Spa:String:JSON",
+                   "value": {"name": HDMI1.name}},
+                  {"subject": 0, "key": "default.audio.sink", "type": "Spa:String:JSON",
+                   "value": {"name": HDMI1.name}}]},
+    {"id": 57, "type": "PipeWire:Interface:Node", "version": 3,
+     "info": {"max-input-ports": 8, "state": "suspended",
+              "props": {"alsa.card_name": "vc4-hdmi-0", "api.alsa.path": "hdmi:0", "device.api": "alsa",
+                        "media.class": "Audio/Sink", "node.description": HDMI0.description,
+                        "node.name": HDMI0.name, "node.nick": "MAI PCM i2s-hifi-0", "object.id": 57}}},
+    {"id": 58, "type": "PipeWire:Interface:Node", "version": 3,
+     "info": {"state": "idle",
+              "props": {"alsa.card_name": "vc4-hdmi-1", "media.class": "Audio/Sink",
+                        "node.description": HDMI1.description, "node.name": HDMI1.name}}},
+    {"id": 90, "type": "PipeWire:Interface:Node", "version": 3,
+     "info": {"props": {"media.class": "Stream/Output/Audio", "node.name": "wasmcart-run",
+                        "application.name": "wasmcart-run"}}},
+]
+
+
+class RealWpctl(unittest.TestCase):
+    def runner(self, replies):
+        calls = []
+
+        def run(args, **kw):
+            calls.append(args)
+            out = replies.get(tuple(args), (0, "", ""))
+            if isinstance(out, Exception):
+                raise out
+            return subprocess.CompletedProcess(args, out[0], out[1], out[2])
+        return run, calls
+
+    def test_reads_sinks_and_the_default_from_pw_dump(self):
+        run, _ = self.runner({("pw-dump",): (0, json.dumps(PW_DUMP), "")})
+        sinks, default = Wpctl(run).state()
+        self.assertEqual(sinks, [HDMI0, HDMI1])
+        self.assertEqual(default, HDMI1.name)
+
+    def test_volume(self):
+        run, _ = self.runner({("wpctl", "get-volume", "57"): (0, "Volume: 0.40\n", ""),
+                              ("wpctl", "get-volume", "58"): (0, "Volume: 0.85 [MUTED]\n", "")})
+        w = Wpctl(run)
+        self.assertEqual(w.volume(57), (40, False))
+        self.assertEqual(w.volume(58), (85, True))
+
+    def test_changes(self):
+        run, calls = self.runner({})
+        w = Wpctl(run)
+        w.set_default(57)
+        w.set_volume(57, 55)
+        w.set_mute(57, True)
+        w.set_mute(57, False)
+        self.assertEqual(calls, [["wpctl", "set-default", "57"], ["wpctl", "set-volume", "57", "0.55"],
+                                 ["wpctl", "set-mute", "57", "1"], ["wpctl", "set-mute", "57", "0"]])
+
+    def test_no_pipewire(self):
+        run, _ = self.runner({("pw-dump",): (1, "", "pw-dump: can't connect: Host is down\n"),
+                              ("wpctl", "get-volume", "57"): FileNotFoundError()})
+        w = Wpctl(run)
+        with self.assertRaisesRegex(AudioError, "Host is down"):
+            w.state()
+        with self.assertRaisesRegex(AudioError, "isn't installed"):
+            w.volume(57)
+
+
+if __name__ == "__main__":
+    unittest.main()

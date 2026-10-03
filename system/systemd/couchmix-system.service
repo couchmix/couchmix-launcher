@@ -1,0 +1,22 @@
+[Unit]
+Description=Couchmix system: display mode, sound, restart and shutdown
+PartOf=couchmix.target
+# The launcher starts once the display mode is set (the service says READY
+# after its first pass), so its first frame is already in that mode.
+Before=couchmix-launcher.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+# Needs WAYLAND_DISPLAY (labwc's autostart imports it into the user manager
+# before starting couchmix.target), wlr-randr, and PipeWire's pw-dump and
+# wpctl. It reconnects to the supervisor by itself, and the launcher to it.
+Environment=PYTHONPATH=%h/couchmix-system
+ExecStart=/usr/bin/python3 -m couchmix_system --results %h/couchmix/results
+Restart=always
+RestartSec=1
+# wlr-randr and its mode change take a few seconds at worst.
+TimeoutStartSec=20
+
+[Install]
+WantedBy=couchmix.target
