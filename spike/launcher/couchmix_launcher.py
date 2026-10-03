@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Stand-in launcher for Couchmix milestones 001 to 003.
 
-A fullscreen pygame window with the library and a Home menu. It reads every
-gamepad even while the game has focus (SDL ignores unfocused gamepad input
-unless SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1), so it can catch the Home
-button. Everything else goes through the supervisor socket.
+A fullscreen pygame window with the library and a Home menu. Pads come
+from couchmix-input (spike/input/couchmix_input.py) on its own socket, as
+positional presses; it numbers players, lights LEDs, watches for silent pads
+and sends Home to the supervisor, so the launcher only draws and reacts. The
+keyboard is read here, since it follows window focus. Everything else goes
+through the supervisor socket.
 
 Controls: d-pad, left stick or arrows to move, A or Enter to choose, B or
-Escape to go back, Home (Guide) or F1 to open the Home menu. A pad without a
-Home button opens it by holding Start for 2 s. On the keyboard screen, Y
+Escape to go back, Home or F1 to open the Home menu. A pad without a Home
+button opens it by holding Start for 2 s. On the keyboard screen, Y
 toggles shift, X (Backspace) deletes, LB/RB (Page Up/Down) move the caret,
-and Start submits on a short press.
+and Start submits.
 
 Library (milestone 003): every added game, recently played first, then Add
 a game and Controllers. A game opens its page: what the manifest says, the
@@ -21,9 +23,8 @@ library commands do the work, and download events drive the progress bars.
 Against a supervisor without the "library" command it falls back to the
 milestone 001/002 list of dev carts.
 
-Player slots: pads are numbered in connection order, keyed by the same
-identity the runner uses (the input node's uniq, else its phys), and the
-table goes to the supervisor, which hands it to the next game.
+Player slots are couchmix-input's: it numbers pads in connection order and
+hands the table to the supervisor. The launcher shows them.
 
 Controllers: pairing and forgetting, through the Bluetooth manager
 (spike/bt/couchmix_bt.py) on its own socket. With no controller at all,
@@ -44,19 +45,12 @@ import subprocess
 import threading
 import time
 
-# Both must be set before SDL initializes.
-os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")
+# Set before SDL initializes.
 os.environ.setdefault("SDL_VIDEO_WAYLAND_WMCLASS", "couchmix-launcher")
 os.environ.setdefault("SDL_VIDEO_X11_WMCLASS", "couchmix-launcher")
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
-# The same input setup the supervisor gives games: evdev only, and the bottom
-# face button is A whatever its label, so confirm is the same button here as
-# in a game.
-os.environ.setdefault("SDL_JOYSTICK_HIDAPI", "0")
-os.environ.setdefault("SDL_GAMECONTROLLER_USE_BUTTON_LABELS", "0")
 
 import pygame  # noqa: E402
-from pygame._sdl2 import controller  # noqa: E402
 
 import library_ui as lib  # noqa: E402
 import osk  # noqa: E402
@@ -73,30 +67,24 @@ BUSY = (110, 175, 255)
 PRIMARY = (54, 104, 74)  # the keyboard's Add game key
 TONES = {"ok": OK, "busy": BUSY, "bad": WARN, "dim": DIM}
 
-MAX_SLOTS = 4
-LOST_AFTER_S = 0.5  # a pad that streams and goes this quiet has dropped
-HOME_HOLD_S = 2.0  # hold Start this long on a pad with no Home button
 AUTO_PAIR_AFTER_S = 20.0  # first boot: no controller paired or plugged in by then
 PAIR_TIMEOUT_S = 120
 ADD_TIMEOUT_S = 10.0  # no reply to "add" by then: say so
 NOT_ANSWERING = "The console isn't answering. Try again in a moment."
 TOAST_S = 5.0
-STICK_ON, STICK_OFF = 20000, 12000  # left stick as a d-pad, with hysteresis
 POWER_BUTTONS = ("pwr_button", "Couchmix Test Power Button")  # the Pi 5's, and the bench's
-REPEATS = ("up", "down", "left", "right", "x", "lb", "rb", "delete")
+REPEATS = ("up", "down", "left", "right", "x", "lb", "rb", "delete")  # held keys repeat
 FONT_DIRS = ("/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/truetype/freefont")
 
 
 def _sdl():
-    """The SDL pygame already loaded, for the calls pygame doesn't wrap. On
-    the Mac it's the dylib bundled with pygame."""
+    """The SDL pygame already loaded, for the clipboard, which pygame
+    doesn't wrap. On the Mac it's the dylib bundled with pygame."""
     names = ["libSDL2-2.0.so.0", "libSDL2.so"]
     names += glob.glob(os.path.join(os.path.dirname(pygame.__file__), ".dylibs", "libSDL2*.dylib"))
     for name in names:
         try:
             lib_ = ctypes.CDLL(name)
-            lib_.SDL_JoystickPathForIndex.restype = ctypes.c_char_p
-            lib_.SDL_JoystickPathForIndex.argtypes = [ctypes.c_int]
             lib_.SDL_GetClipboardText.restype = ctypes.c_void_p
             lib_.SDL_free.argtypes = [ctypes.c_void_p]
             return lib_
@@ -127,191 +115,6 @@ def clipboard_text():
         return pygame.scrap.get_text() or ""
     except (pygame.error, AttributeError, ImportError):
         return ""
-
-
-def clean_key(key):
-    """Match pad_key_clean() in the runner (src/pad_slots.h)."""
-    out = []
-    for ch in key:
-        if ch <= " " or ch in ",=" or ch == "\x7f":
-            out.append("_")
-        else:
-            out.append(ch.lower())
-    return "".join(out)[:63]
-
-
-def read_sys(path):
-    try:
-        with open(path) as f:
-            return f.readline().strip()
-    except OSError:
-        return ""
-
-
-def pad_identity(device_index, instance_id):
-    """(key, event node) for a pad: the same key the runner computes."""
-    node = None
-    if SDL:
-        path = SDL.SDL_JoystickPathForIndex(device_index)
-        if path and path.startswith(b"/dev/input/") and b"/" not in path[11:]:
-            node = path[11:].decode()
-    key = ""
-    if node:
-        key = read_sys(f"/sys/class/input/{node}/device/uniq") or \
-            read_sys(f"/sys/class/input/{node}/device/phys")
-    return clean_key(key) if key else f"sdl-{instance_id}", node
-
-
-def battery(node):
-    """The pad's battery from sysfs, or None. SDL's evdev backend has none.
-
-    The power supply hangs off the HID device, two levels up from the input
-    node. hid-playstation gives a percentage; hid-nintendo only a level.
-    """
-    if not node:
-        return None
-    base = f"/sys/class/input/{node}/device/device/power_supply"
-    try:
-        supply = sorted(os.listdir(base))[0]
-    except (OSError, IndexError):
-        return None
-    cap = read_sys(f"{base}/{supply}/capacity")
-    level = read_sys(f"{base}/{supply}/capacity_level")
-    status = read_sys(f"{base}/{supply}/status")
-    text = f"{cap}%" if cap else (level.lower() if level and level != "Unknown" else "")
-    if status == "Charging":
-        text += " charging"
-    return text or None
-
-
-# Player LEDs, the way each console family numbers players. A pad's LED class
-# devices hang off its HID device and are renamed on every reconnect, so they
-# are found from the pad's current input node each time.
-PLAYER_LEDS = {
-    4: [{1}, {2}, {3}, {4}],                    # Switch: one LED per player
-    5: [{3}, {2, 4}, {1, 3, 5}, {1, 2, 4, 5}],  # DualSense, as on a PS5
-}
-LIGHTBAR = [(0, 0, 64), (64, 0, 0), (0, 64, 0), (32, 0, 32)]  # DualShock 4, as on a PS4
-
-
-def write_sys(path, value):
-    try:
-        with open(path, "w") as f:
-            f.write(str(value))
-        return True
-    except OSError:
-        return False
-
-
-def set_pad_leds(node, slot):
-    """Show the pad's player number on its LEDs. Needs the udev rule in
-    spike/pi/setup.sh; without it the kernel's own numbering stays."""
-    if not node:
-        return False
-    base = f"/sys/class/input/{node}/device/device/leds"
-    try:
-        leds = os.listdir(base)
-    except OSError:
-        return False
-    players = sorted((l for l in leds if ":player-" in l), key=lambda l: int(l.rsplit("-", 1)[1]))
-    ok = False
-    if players and len(players) in PLAYER_LEDS and slot < len(PLAYER_LEDS[len(players)]):
-        lit = PLAYER_LEDS[len(players)][slot]
-        for i, led in enumerate(players, 1):
-            ok = write_sys(f"{base}/{led}/brightness", 1 if i in lit else 0) or ok
-    colors = {l.rsplit(":", 1)[-1]: l for l in leds if l.rsplit(":", 1)[-1] in ("red", "green", "blue")}
-    if len(colors) == 3 and slot < len(LIGHTBAR):
-        for name, v in zip(("red", "green", "blue"), LIGHTBAR[slot]):
-            ok = write_sys(f"{base}/{colors[name]}/brightness", v) or ok
-    return ok
-
-
-class PadWatch:
-    """Notices a pad that stopped talking before the kernel does.
-
-    A Bluetooth pad that goes out of range or loses power stays "connected"
-    until the link supervision timeout, 20 s by the spec, and the game holds
-    its last input all that time. Switch and PlayStation pads send reports
-    continuously even when untouched (through their motion-sensor node), so
-    silence from one of them means it's gone. Pads that only report on
-    change (Xbox, uinput) never stream, and only the kernel can call them.
-    """
-
-    def __init__(self):
-        self.nodes = {}  # key -> [InputDevice]
-        self.last = {}  # key -> monotonic of the last event
-        self.streaming = {}  # key -> recent event times, to tell streamers
-        self.lost = set()
-
-    def watch(self, key, node):
-        try:
-            from evdev import InputDevice, ecodes
-        except ImportError:
-            return
-        if not node or key in self.nodes:
-            return
-        devs = []
-        for n in os.listdir("/sys/class/input"):
-            if not n.startswith("event"):
-                continue
-            # Only the pad's motion-sensor node, which shares its key: that's
-            # the one that streams while nobody touches the pad. A pad that
-            # has none is never judged by silence.
-            k = read_sys(f"/sys/class/input/{n}/device/uniq") or \
-                read_sys(f"/sys/class/input/{n}/device/phys")
-            if k and clean_key(k) == key:
-                try:
-                    d = InputDevice(f"/dev/input/{n}")
-                except OSError:
-                    continue
-                if ecodes.INPUT_PROP_ACCELEROMETER in d.input_props():
-                    devs.append(d)
-                else:
-                    d.close()
-        self.nodes[key] = devs
-        self.last[key] = time.monotonic()
-        self.streaming[key] = []
-
-    def forget(self, key):
-        for d in self.nodes.pop(key, []):
-            try:
-                d.close()
-            except OSError:
-                pass
-        self.last.pop(key, None)
-        self.streaming.pop(key, None)
-        self.lost.discard(key)
-
-    def poll(self):
-        """Read what's waiting. Returns ([newly lost keys], [keys back])."""
-        now = time.monotonic()
-        lost, back = [], []
-        for key, devs in self.nodes.items():
-            got = False
-            for d in devs:
-                try:
-                    while d.read_one() is not None:
-                        got = True
-                except (BlockingIOError, OSError):
-                    pass
-            if got:
-                self.last[key] = now
-                times = self.streaming[key]
-                times.append(now)
-                del times[:-30]
-                if key in self.lost:
-                    self.lost.discard(key)
-                    back.append(key)
-            elif key not in self.lost and self.streams(key) and now - self.last[key] > LOST_AFTER_S:
-                self.lost.add(key)
-                lost.append(key)
-        return lost, back
-
-    def streams(self, key):
-        # Input in 30 polls within a second at the launcher's 60 Hz: the
-        # sensor streams, so silence means something.
-        times = self.streaming.get(key) or []
-        return len(times) >= 30 and times[-1] - times[0] < 1.0
 
 
 REASONS = {
@@ -554,11 +357,11 @@ class Launcher:
         self.game = None  # the library game the supervisor is running, if any
         self.menu_sel = 0
         self.message = None
-        self.pads = {}  # SDL instance id -> {"c": Controller, "key": ..., "node": ..., "start": t}
-        self.slots = {}  # slot -> key; in the library the launcher numbers players
+        # Pads, from couchmix-input: [{"key", "slot", "name", "battery", ...}].
+        self.input_inbox = queue.Queue()
+        self.input = Client(args.input_socket, self.input_inbox)
+        self.pads = []
         self.pending_paint = None  # log the first paint after this state change
-        self.game_slots = {}  # the runner's slots while a game runs
-        self.watch = PadWatch()
         # Bluetooth: its own socket, its own inbox.
         self.bt_inbox = queue.Queue()
         self.bt = Client(args.bt_socket, self.bt_inbox)
@@ -602,8 +405,7 @@ class Launcher:
         self.toast = None  # (text, until)
         self.save_warning = None  # (game, the message) after a save failed
         self.blocked = set()  # games the supervisor refused for repeated failures
-        self.repeater = osk.Repeater()
-        self.sticks = {}  # (instance id, axis) -> the direction it's held in
+        self.repeater = osk.Repeater()  # held keys on a real keyboard
         self.surface = None
         self.fonts = None
         self.dirty = True
@@ -623,9 +425,26 @@ class Launcher:
         self.toast = (text, time.monotonic() + TOAST_S)
 
     # ── input ──
+    def handle_input(self, msg):
+        """A message from couchmix-input."""
+        ev = msg.get("event")
+        if ev == "pads":
+            self.pads = msg.get("pads") or []
+        elif ev == "disconnected" and msg.get("socket"):
+            self.pads = []
+        elif ev == "press":
+            action, source = msg.get("action"), f"pad{msg.get('slot')}"
+            self.log("pad_button", action=action, slot=msg.get("slot"), repeat=msg.get("repeat"),
+                     focused=pygame.key.get_focused())
+            if action == "home":
+                # couchmix-input has already paused or resumed the game.
+                self.log("home_press", source=source, state=self.state, sent=msg.get("sent"))
+            elif action:
+                self.press(action, source)
+
     def press(self, action, source):
         t = time.monotonic()
-        if action == "home":
+        if action == "home":  # from the keyboard or the power button
             self.log("home_press", source=source, state=self.state)
             if self.state in ("running", "launching"):
                 self.client.send(cmd="home", t=t)
@@ -721,8 +540,7 @@ class Launcher:
                 self.open_game(key[1])
             elif key[0] == "cart":
                 self.log("launch_press", cart=key[1])
-                self.client.send(cmd="launch", cart=key[1],
-                                 pads={str(s): k for s, k in self.slots.items()})
+                self.client.send(cmd="launch", cart=key[1])  # with couchmix-input's slots
             elif key[0] == "add":
                 self.open_add()
             else:
@@ -815,7 +633,7 @@ class Launcher:
             if gid in self.blocked:
                 self.blocked.discard(gid)
                 self.client.send(cmd="reset_failures", game=gid)
-            self.client.send(cmd="launch", game=gid, pads={str(s): k for s, k in self.slots.items()})
+            self.client.send(cmd="launch", game=gid)  # with couchmix-input's slots
         elif cmd == "download":
             self.log("download_press", id=gid, state=(self.page_rec or {}).get("state"))
             if self.send_game_cmd("download", gid):
@@ -1025,63 +843,9 @@ class Launcher:
         self.start_pairing("no_controller")
         return True
 
-    # ── player slots ──
-    def connected_keys(self):
-        return {p["key"] for p in self.pads.values()}
-
-    def assign_slot(self, key):
-        """Connection order: a known key keeps its slot, else the lowest free."""
-        if self.state in ("running", "launching", "paused"):
-            return None  # the game numbers pads while it runs
-        for slot, k in self.slots.items():
-            if k == key:
-                return slot
-        for slot in range(MAX_SLOTS):
-            if slot not in self.slots:
-                self.slots[slot] = key
-                self.push_slots()
-                return slot
-        return None
-
-    def release_slot(self, key):
-        if self.state in ("running", "launching", "paused"):
-            return
-        for slot, k in list(self.slots.items()):
-            if k == key:
-                del self.slots[slot]
-                self.push_slots()
-
-    def adopt_game_slots(self, slots):
-        """Back in the library: keep the game's numbering for pads still here."""
-        here = self.connected_keys()
-        self.slots = {int(s): v["key"] for s, v in slots.items() if v["key"] in here}
-        for key in sorted(here - set(self.slots.values())):
-            self.assign_slot(key)
-        self.push_slots()
-
-    def push_slots(self):
-        self.client.send(cmd="set_pads", pads={str(s): k for s, k in self.slots.items()})
-        self.show_slots(self.slots)
-
-    def show_slots(self, slots):
-        """Light each connected pad's LEDs for its slot ({slot: key})."""
-        by_key = {p["key"]: p for p in self.pads.values()}
-        for slot, key in slots.items():
-            pad = by_key.get(key)
-            if pad and pad.get("shown") != int(slot):
-                if set_pad_leds(pad["node"], int(slot)):
-                    pad["shown"] = int(slot)
-                    self.log("pad_leds", key=key, slot=int(slot))
-
-    def check_home_hold(self):
-        """Home for pads without one: Start held for HOME_HOLD_S."""
-        now = time.monotonic()
-        for iid, pad in self.pads.items():
-            if pad["start"] is not None and now - pad["start"] >= HOME_HOLD_S:
-                pad["start"] = None  # once per hold
-                self.press("home", f"pad{iid}-start-hold")
-                return True
-        return False
+    def numbered(self):
+        """The pads that have a player number, by number."""
+        return sorted((p for p in self.pads if isinstance(p.get("slot"), int)), key=lambda p: p["slot"])
 
     def menu_items(self):
         return [("Resume", "resume"), ("Quit to library", "quit"), ("Force quit", "force_quit")]
@@ -1093,18 +857,6 @@ class Launcher:
             pygame.K_HOME: "home", pygame.K_BACKSPACE: "x", pygame.K_DELETE: "delete",
             pygame.K_PAGEUP: "lb", pygame.K_PAGEDOWN: "rb",
             0x40000077: "confirm"}  # SDLK_SELECT, which pygame doesn't name: a TV remote's OK
-    BUTTONS = {pygame.CONTROLLER_BUTTON_DPAD_UP: "up",
-               pygame.CONTROLLER_BUTTON_DPAD_DOWN: "down",
-               pygame.CONTROLLER_BUTTON_DPAD_LEFT: "left",
-               pygame.CONTROLLER_BUTTON_DPAD_RIGHT: "right",
-               pygame.CONTROLLER_BUTTON_A: "confirm",
-               pygame.CONTROLLER_BUTTON_B: "back",
-               pygame.CONTROLLER_BUTTON_X: "x",
-               pygame.CONTROLLER_BUTTON_Y: "y",
-               pygame.CONTROLLER_BUTTON_LEFTSHOULDER: "lb",
-               pygame.CONTROLLER_BUTTON_RIGHTSHOULDER: "rb",
-               pygame.CONTROLLER_BUTTON_GUIDE: "home"}
-
     def handle_pygame(self, ev):
         now = time.monotonic()
         if ev.type == pygame.QUIT:
@@ -1127,69 +879,6 @@ class Launcher:
             self.repeater.up(("key", ev.key))
         elif ev.type == pygame.TEXTINPUT:
             self.type_text(ev.text)
-        elif ev.type == pygame.CONTROLLERDEVICEADDED:
-            c = controller.Controller(ev.device_index)
-            iid = c.as_joystick().get_instance_id()
-            key, node = pad_identity(ev.device_index, iid)
-            try:
-                has_home = "guide" in c.get_mapping()
-            except Exception:
-                has_home = True
-            self.pads[iid] = {"c": c, "key": key, "node": node, "start": None,
-                              "start_t": None, "has_home": has_home}
-            self.watch.watch(key, node)
-            slot = self.assign_slot(key)
-            self.log("pad_added", name=c.name, key=key, node=node, slot=slot)
-        elif ev.type == pygame.CONTROLLERDEVICEREMOVED:
-            pad = self.pads.pop(ev.instance_id, None)
-            self.repeater.clear()
-            if pad:
-                self.release_slot(pad["key"])
-                self.watch.forget(pad["key"])
-                if self.state == "running":
-                    self.client.send(cmd="pad_lost", key=pad["key"], why="removed")
-            self.log("pad_removed", name=pad["c"].name if pad else None,
-                     key=pad["key"] if pad else None)
-        elif ev.type == pygame.CONTROLLERBUTTONDOWN:
-            self.log("pad_button", button=ev.button, focused=pygame.key.get_focused())
-            pad = self.pads.get(ev.instance_id)
-            if pad and ev.button == pygame.CONTROLLER_BUTTON_START:
-                pad["start_t"] = now
-                if not pad["has_home"]:
-                    pad["start"] = now
-            if ev.button in self.BUTTONS:
-                action = self.BUTTONS[ev.button]
-                self.press(action, f"pad{ev.instance_id}")
-                if action in REPEATS:
-                    self.repeater.down(("pad", ev.instance_id, ev.button), action, now)
-        elif ev.type == pygame.CONTROLLERBUTTONUP:
-            self.repeater.up(("pad", ev.instance_id, ev.button))
-            pad = self.pads.get(ev.instance_id)
-            if pad and ev.button == pygame.CONTROLLER_BUTTON_START:
-                # Start is Home when held on a pad without one, so it acts on
-                # a short release, and not at all once the hold opened Home.
-                if pad["start_t"] is not None and (pad["has_home"] or pad["start"] is not None):
-                    self.press("start", f"pad{ev.instance_id}")
-                pad["start"] = pad["start_t"] = None
-        elif ev.type == pygame.CONTROLLERAXISMOTION and ev.axis in (
-                pygame.CONTROLLER_AXIS_LEFTX, pygame.CONTROLLER_AXIS_LEFTY):
-            src = ("axis", ev.instance_id, ev.axis)
-            neg, pos = ("left", "right") if ev.axis == pygame.CONTROLLER_AXIS_LEFTX else ("up", "down")
-            cur = self.sticks.get(src)
-            if ev.value <= -STICK_ON:
-                want = neg
-            elif ev.value >= STICK_ON:
-                want = pos
-            else:
-                want = cur if abs(ev.value) > STICK_OFF else None
-            if want != cur:
-                self.sticks[src] = want
-                self.repeater.up(src)
-                if want:
-                    self.press(want, f"pad{ev.instance_id}-stick")
-                    self.repeater.down(src, want, now)
-            else:
-                return True  # stick noise: nothing to redraw
         elif ev.type == pygame.WINDOWFOCUSGAINED:
             self.log("focus_gained", state=self.state)
         elif ev.type == pygame.WINDOWFOCUSLOST:
@@ -1224,14 +913,7 @@ class Launcher:
             # stale "downloading" would outrank the record forever.
             self.pending.clear()
             self.downloads.clear()
-        elif ev == "slots":
-            self.game_slots = msg.get("slots", {})
-            self.show_slots({int(s): v["key"] for s, v in self.game_slots.items() if v["connected"]})
         elif ev == "state":
-            if msg["state"] == "idle" and self.state != "idle" and self.game_slots:
-                self.state = "idle"
-                self.adopt_game_slots(self.game_slots)
-                self.game_slots = {}
             self.state = msg["state"]
             self.cart = msg.get("cart")
             self.game = msg.get("game")
@@ -1280,12 +962,6 @@ class Launcher:
             self.state = msg["state"]
             self.cart = msg.get("cart")
             self.game = msg.get("game")
-            # A restarted launcher picks the numbering back up from the
-            # supervisor, which kept it.
-            if self.state == "idle":
-                self.adopt_game_slots(msg.get("slots") or {})
-            else:
-                self.game_slots = msg.get("slots") or {}
         elif rt == "library":
             self.on_library(msg)
         elif rt == "game":
@@ -1508,16 +1184,13 @@ class Launcher:
         yy = foot - int(h * 0.05)  # the message's baseline, above the hints
         if self.screen == "library" and self.state == "idle":
             # Controllers, by player slot.
-            by_key = {p["key"]: p for p in self.pads.values()}
             yy = foot
-            for slot in sorted(self.slots, reverse=True):
-                pad = by_key.get(self.slots[slot])
-                if not pad:
-                    continue
-                text = f"P{slot + 1}  {pad['c'].name}"
-                bat = battery(pad["node"])
-                if bat:
-                    text += f"  ·  battery {bat}"
+            for pad in reversed(self.numbered()):
+                text = f"P{pad['slot'] + 1}  {pad.get('name') or 'Controller'}"
+                if pad.get("battery"):
+                    text += f"  ·  battery {pad['battery']}"
+                if pad.get("silent"):
+                    text += "  ·  not responding"
                 yy = blit(s, F.small, text, DIM, bottomleft=(x, yy)).top
         if self.toast and time.monotonic() < self.toast[1]:
             # Up to two lines: the end of a toast ("Its save data is kept.")
@@ -1567,7 +1240,7 @@ class Launcher:
                  DIM, topleft=(x, top))
             top += int(F.small.get_height() * 1.8)
         row = int(h * 0.078)
-        bottom = h - int(h * 0.17) - int(F.small.get_height() * 1.2) * len(self.slots)
+        bottom = h - int(h * 0.17) - int(F.small.get_height() * 1.2) * len(self.numbered())
         shown = max(1, (bottom - top) // row)
         if sel < self.lib_first:
             self.lib_first = sel
@@ -1814,8 +1487,11 @@ class Launcher:
 
     # ── main loop ──
     def setup(self):
-        pygame.init()
-        controller.init()
+        # Only what's drawn with. pygame.init() would also open an audio
+        # stream that runs all the time, and the joystick subsystem, which
+        # couchmix-input has.
+        pygame.display.init()
+        pygame.font.init()
         flags = 0 if self.args.windowed else pygame.FULLSCREEN
         size = tuple(int(v) for v in self.args.size.split("x")) if self.args.windowed else (0, 0)
         self.surface = pygame.display.set_mode(size, flags)
@@ -1835,8 +1511,14 @@ class Launcher:
         for action in self.repeater.due(now):
             self.press(action, "repeat")
             self.dirty = True
-        if self.check_home_hold():
-            self.dirty = True
+        while True:
+            try:
+                msg = self.input_inbox.get_nowait()
+            except queue.Empty:
+                break
+            self.handle_input(msg)
+            if msg.get("event") != "release":  # nothing acts on a release
+                self.dirty = True
         while True:
             try:
                 self.handle_bt(self.bt_inbox.get_nowait())
@@ -1857,13 +1539,6 @@ class Launcher:
             self.dirty = True
         if self.check_auto_pair():
             self.dirty = True
-        lost, back = self.watch.poll()
-        for key in lost:
-            self.log("pad_silent", key=key)
-            if self.state == "running":
-                self.client.send(cmd="pad_lost", key=key, why="silent")
-        for key in back:
-            self.log("pad_back", key=key)
         while True:
             try:
                 self.handle_msg(self.inbox.get_nowait())
@@ -1880,7 +1555,8 @@ class Launcher:
         # Draw only when something changed, and never while a game is in
         # front: a hidden launcher redrawing 1080p at 60fps cost games on
         # the Pi 5 two thirds of their frame rate (a Godot cart went from
-        # 27 fps to 9). Input is still polled at 60Hz, so Home stays quick.
+        # 27 fps to 9). Home doesn't wait for this loop: couchmix-input
+        # sends it to the supervisor.
         if self.state in ("running", "launching"):
             self.pending_paint = None
             self.dirty = False
@@ -1905,6 +1581,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
     p.add_argument("--bt-socket", default=os.path.join(rt, "couchmix-bt.sock"))
+    p.add_argument("--input-socket", default=os.path.join(rt, "couchmix-input.sock"))
     p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))
     p.add_argument("--windowed", action="store_true")
     p.add_argument("--size", default="1280x720", help="window size with --windowed")
