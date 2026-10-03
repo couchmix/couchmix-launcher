@@ -17,8 +17,10 @@
   </windowRules>
   <keyboard>
     <!-- No default keybinds: nothing on the couch should open a menu or
-         terminal. Ctrl+Alt+Backspace exits labwc during the spike. -->
-    <default>no</default>
+         terminal, or close the game (Alt-F4). labwc loads its defaults when
+         there are no keybinds, or when there's a <default> element at all:
+         <default>no</default> loaded them. This keybind keeps them out.
+         Ctrl+Alt+Backspace exits labwc during the spike. -->
     <keybind key="C-A-BackSpace"><action name="Exit" /></keybind>
   </keyboard>
   <mouse>
