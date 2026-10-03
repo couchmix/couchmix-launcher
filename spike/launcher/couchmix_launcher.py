@@ -601,12 +601,14 @@ class Launcher:
         self.add_opened = None
         self.toast = None  # (text, until)
         self.save_warning = None  # (game, the message) after a save failed
+        self.blocked = set()  # games the supervisor refused for repeated failures
         self.repeater = osk.Repeater()
         self.sticks = {}  # (instance id, axis) -> the direction it's held in
         self.surface = None
         self.fonts = None
         self.dirty = True
         self.last_draw = 0.0
+        self.redraw_at = None  # an animation's next frame
 
     def log(self, kind, **fields):
         self.log_f.write(json.dumps({"t": time.monotonic(), "kind": kind, **fields}) + "\n")
@@ -774,7 +776,12 @@ class Launcher:
         self.set_screen("library")
 
     def page_actions(self):
-        return lib.actions(self.page_rec or {}, self.downloads.get(self.page))
+        acts = lib.actions(self.page_rec or {}, self.downloads.get(self.page))
+        if self.page in self.blocked:
+            # The supervisor stopped launching it after repeated failures;
+            # Play anyway resets the count, so a controller can get it back.
+            acts = [("Play anyway", c) if c == "play" else (label, c) for label, c in acts]
+        return acts
 
     def page_index(self, acts):
         """The focused button. When it goes away (Clear save data, once
@@ -804,7 +811,10 @@ class Launcher:
         if cmd == "back":
             self.close_game()
         elif cmd == "play":
-            self.log("play_press", id=gid)
+            self.log("play_press", id=gid, anyway=gid in self.blocked)
+            if gid in self.blocked:
+                self.blocked.discard(gid)
+                self.client.send(cmd="reset_failures", game=gid)
             self.client.send(cmd="launch", game=gid, pads={str(s): k for s, k in self.slots.items()})
         elif cmd == "download":
             self.log("download_press", id=gid, state=(self.page_rec or {}).get("state"))
@@ -839,6 +849,7 @@ class Launcher:
         self.kb = osk.Keyboard(self.add_draft) if self.add_draft else osk.Keyboard()
         self.add_restored = bool(self.add_draft)
         self.kb_scroll = 0
+        self.message = None  # it would sit on the keyboard's bottom row
         self.add_error = None
         self.add_pending = None
         self.add_opened = time.monotonic()
@@ -1234,7 +1245,11 @@ class Launcher:
             self.message = f"{who} disconnected. Reconnect it, then Resume."
         elif ev in ("terminated", "rejected"):
             reason = msg.get("reason")
-            if reason not in ("quit", "exited"):
+            if reason == "repeated_failures" and msg.get("game"):
+                self.blocked.add(msg["game"])
+                self.message = (f"{self.title_of(msg)} keeps failing, so it wasn't started. "
+                                "Choose Play anyway to try again.")
+            elif reason not in ("quit", "exited"):
                 why = REASONS.get(reason, reason)
                 self.message = f"{self.title_of(msg)} {why}."
                 if msg.get("detail"):
@@ -1282,6 +1297,10 @@ class Launcher:
                 self.storage = msg
         elif rt in ("download", "cancel_download", "uninstall", "remove", "clear_save"):
             self.on_done(msg)
+        elif rt == "launch" and not msg.get("ok") and msg.get("reason"):
+            # A refusal with a reason was broadcast as "rejected" first, and
+            # that message says it better than the bare detail would.
+            self.log("launch_refused", reason=msg.get("reason"), detail=msg.get("detail"))
         elif rt and not msg.get("ok"):
             reason = msg.get("reason")
             self.message = msg.get("detail") or msg.get("error") or REASONS.get(reason, reason)
@@ -1643,7 +1662,9 @@ class Launcher:
                 p = (time.monotonic() * 0.6) % 1.0
                 pygame.draw.rect(s, BUSY, (bar.x + int((bar.w - bar.w // 5) * p), bar.y,
                                            bar.w // 5, bar.h), border_radius=bar.h // 2)
-                self.dirty = True
+                # 20 frames a second is smooth enough, and a whole-screen
+                # redraw at 60 takes CPU from the download (CPUWeight 20).
+                self.redraw_at = time.monotonic() + 0.05
             y = bar.bottom
         y += int(h * 0.03)
 
@@ -1845,8 +1866,10 @@ class Launcher:
                 break
         if self.check_add_timeout():
             self.dirty = True
-        # Once a second for the clock-driven bits ("2 minutes ago", toasts).
-        if now - self.last_draw > 1.0:
+        # Once a second for the clock-driven bits ("2 minutes ago", toasts),
+        # and sooner when something animates.
+        if now - self.last_draw > 1.0 or (self.redraw_at and now >= self.redraw_at):
+            self.redraw_at = None
             self.dirty = True
         # Draw only when something changed, and never while a game is in
         # front: a hidden launcher redrawing 1080p at 60fps cost games on

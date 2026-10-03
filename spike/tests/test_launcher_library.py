@@ -38,7 +38,7 @@ import library_ui as lib  # noqa: E402
 
 try:
     from fault_server import FaultServer
-    from test_library_kit import Supervisor, cart, fake_runner, fixture
+    from test_library_kit import Supervisor, cart, fake_runner, fixture, set_fake_mode
 except ImportError:  # the library isn't on this branch yet
     FaultServer = None
 
@@ -157,6 +157,27 @@ class Errors(Base, unittest.TestCase):
         self.la.draw(self.la.surface)
         self.la.close_game()
         self.la.draw(self.la.surface)
+
+    def test_a_game_that_keeps_failing_can_be_played_anyway(self):
+        la = self.la
+        gid = self.add_by_pasting("/game.wasc")
+        self.assertEqual(self.settle()[1], "Ready to play.")
+        set_fake_mode(self.tmp, "trap")
+        for _ in range(3):  # the supervisor's --max-failures
+            n = len(self.logged("state"))
+            self.tap_to("Play")
+            self.tap("a")
+            self.assertTrue(self.pump(lambda: len(self.logged("state")) > n and la.state == "idle"
+                                      and la.message and "crashed" in la.message, 15), self.sup.output())
+        self.tap_to("Play")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.page_actions()[0] == ("Play anyway", "play")), la.message)
+        self.assertIn("keeps failing", la.message)
+        set_fake_mode(self.tmp, "run")
+        self.tap_to("Play anyway")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.state == "running", 15), self.sup.output())
+        self.assertEqual(la.game, gid)
 
     def test_one_download_at_a_time(self):
         la = self.la

@@ -215,6 +215,16 @@ class RealKeyboard(unittest.TestCase):
         kb.type_text("example.com/x.wasc?from=https://other")
         self.assertTrue(kb.value().startswith("https://example.com/"))
 
+    def test_a_huge_paste_is_cut_before_its_cleaned(self):
+        """A clipboard can hold megabytes; cleaning all of it, a character at
+        a time, would freeze the launcher."""
+        import time
+        kb = Keyboard()
+        t0 = time.monotonic()
+        n = kb.type_text("a" * 50_000_000, paste=True)
+        self.assertLess(time.monotonic() - t0, 0.5)
+        self.assertEqual((len(kb.text), n), (osk.MAX_LEN, osk.MAX_LEN - len(osk.PREFILL)))
+
 
 class Focus(unittest.TestCase):
     def test_starts_on_the_grid(self):

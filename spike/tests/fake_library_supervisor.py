@@ -19,7 +19,8 @@ What a download does depends on its URL, so a test can ask for any outcome:
   anything else        installs
 
 Also like the real supervisor: list (dev carts in --carts), status,
-set_pads, mark, launch {cart} or {game}, home, resume, quit, force_quit. A
+set_pads, mark, reset_failures, launch {cart} or {game}, home, resume, quit,
+force_quit. A
 launched game "runs" for --play-seconds, writes a save and exits. Spike
 only: {"cmd": "fake", "op": "event", "event": {...}} broadcasts any event,
 and {"cmd": "fake", "op": "seed", "seed": "demo"} resets the library.
@@ -351,7 +352,7 @@ class Fake:
         if cmd == "set_pads":
             self.slots = {str(k): {"key": v, "connected": True} for k, v in (msg.get("pads") or {}).items()}
             return {"ok": True}
-        if cmd == "mark":
+        if cmd in ("mark", "reset_failures"):
             return {"ok": True}
         if cmd == "library":
             return {"ok": True, "games": [self.summary(x) for x in self.games.values()]}

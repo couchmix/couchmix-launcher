@@ -831,6 +831,41 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(la.screen, "game")
         self.assertIn("starfield-racer is downloading", la.toast[0])
 
+    def test_a_blocked_game_can_be_played_anyway(self):
+        """After repeated failures the supervisor refuses to start a game
+        until its count is reset: Play anyway does that from the pad."""
+        self.start_fake()
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games))
+        probe = next(g for g in la.games if g["name"] == "Probe")
+        la.open_game(probe["id"])
+        la.handle_msg({"event": "rejected", "game": probe["id"], "cart": probe["id"],
+                       "reason": "repeated_failures", "detail": "failed 3 times in a row; reset to try again"})
+        # The launch reply comes after the event, and doesn't overwrite it.
+        la.handle_msg({"reply_to": "launch", "ok": False, "reason": "repeated_failures",
+                       "detail": "failed 3 times in a row; reset to try again"})
+        self.assertIn("Choose Play anyway", la.message)
+        self.assertEqual(la.page_actions()[0], ("Play anyway", "play"))
+        sent = []
+        orig = la.client.send
+        la.client.send = lambda **m: sent.append(m["cmd"]) or orig(**m)
+        self.tap("a")
+        self.assertEqual(sent[:2], ["reset_failures", "launch"])
+        self.assertTrue(self.logged("play_press")[-1]["anyway"])
+        self.assertEqual(la.page_actions()[0][0], "Play")
+
+    def test_an_unknown_size_download_animates_at_20_fps(self):
+        self.start_fake()
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games))
+        star = next(g for g in la.games if g["state"] == "downloading")
+        la.open_game(star["id"])
+        la.downloads[star["id"]] = {"id": star["id"], "state": "connecting"}
+        la.dirty = True
+        la.tick()
+        self.assertFalse(la.dirty)
+        self.assertIsNotNone(la.redraw_at, "the next frame is booked, not drawn at once")
+
     def test_a_supervisor_without_a_library_closes_the_game_page(self):
         self.start_fake()
         la = self.launcher()

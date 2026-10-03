@@ -179,7 +179,7 @@ class Keyboard:
 
     def type_text(self, s, paste=False):
         """Text from a real keyboard (TEXTINPUT) or the clipboard."""
-        s = clean(s)
+        s = clean(s[:4 * MAX_LEN])  # a clipboard can hold megabytes
         if not s:
             return 0
         if paste:
