@@ -4,7 +4,10 @@
 Without Docker (Offline): the project file, the watched files, and the
 agent that runs on the console, run here on the Mac against a fake
 ~/couchmix: putting carts, moving a save aside, stats from a .frames file,
-memory from a scope or the resident set.
+memory from a scope or the resident set. And run and run --watch against
+a fake supervisor (Cycle): a failed build touches nothing on the console,
+--reset-save waits for a build that works, an edit saved during the first
+build is built, a crash is said and the watch carries on.
 
 Against the dev console (Sim), with a scratch project (scratch.py) whose
 build packs its cart in Docker, and the screen read over VNC:
@@ -34,14 +37,15 @@ The console is couchmix-dev-tooltest, with its own volume, on a free port;
 both are removed after.
 """
 
+import argparse
 import importlib.machinery
 import importlib.util
 import json
 import os
 import re
-import shlex
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -49,6 +53,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 import scratch
 from devconsole import REPO, have_image, free_port, rfb, docker
@@ -242,6 +247,281 @@ class Offline(unittest.TestCase):
                   "memory": {"source": "scope", "current": 52428800, "peak": 62914560}}),
             "g.wasc running: 59.9 fps, frame time p50 16.7 ms, p99 17.2 ms, max 18.0 ms; "
             "memory 52.4 MB (scope, peak 62.9 MB)")
+
+
+class FakeSupervisor:
+    """Just enough of the supervisor's socket for couchmix-dev's cycle:
+    status, launch and restart of dev carts (in front at once), quit,
+    reset_failures and carts_changed. A game's quit or restart writes its
+    save, as the runner does on SIGTERM. .cmds is what it was asked, and
+    .played the bytes of each cart it started."""
+
+    def __init__(self, home):
+        self.carts = os.path.join(home, "couchmix", "carts")
+        self.saves = os.path.join(home, "couchmix", "saves", "default")
+        self.state, self.cart, self.runs = "idle", None, 0
+        self.cmds, self.played, self.clients = [], [], []
+        self.lock = threading.RLock()
+        self.lsock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        # A relative path, bound from home: a temp dir's full path can be
+        # longer than a Unix socket's path may be.
+        cwd = os.getcwd()
+        os.chdir(home)
+        try:
+            self.lsock.bind("sup.sock")
+        finally:
+            os.chdir(cwd)
+        self.lsock.listen(4)
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def close(self):
+        self.lsock.close()
+        for c in self.clients:
+            c.close()
+
+    def accept(self):
+        while True:
+            try:
+                c, _ = self.lsock.accept()
+            except OSError:
+                return
+            self.clients.append(c)
+            threading.Thread(target=self.serve, args=(c,), daemon=True).start()
+
+    def send(self, c, msg):
+        try:
+            c.sendall((json.dumps(msg) + "\n").encode())
+        except OSError:
+            pass
+
+    def broadcast(self, msg):
+        for c in list(self.clients):
+            self.send(c, msg)
+
+    def set_state(self, state):
+        self.state = state
+        self.broadcast({"event": "state", "state": state, "cart": self.cart})
+
+    def start(self):
+        with open(os.path.join(self.carts, self.cart), "rb") as f:
+            self.played.append(f.read())
+        self.runs += 1
+        self.set_state("launching")
+        self.set_state("running")
+
+    def end(self, restart):
+        os.makedirs(self.saves, exist_ok=True)
+        with open(os.path.join(self.saves, f"dev-{os.path.splitext(self.cart)[0]}.sav"), "wb") as f:
+            f.write(b"saved by run %d" % self.runs)
+        self.broadcast({"event": "terminated", "cart": self.cart, "reason": "quit", "restart": restart})
+
+    def serve(self, c):
+        try:
+            for line in c.makefile("rb"):
+                self.handle(c, json.loads(line))
+        except (OSError, ValueError):
+            pass  # closed
+
+    def handle(self, c, msg):
+        cmd = msg["cmd"]
+        with self.lock:
+            self.cmds.append(cmd)
+            r, after = {"ok": True}, None
+            if cmd == "status":
+                r.update(state=self.state, cart=self.cart, pid=self.runs or None)
+            elif cmd == "launch":
+                if self.state != "idle":
+                    r = {"ok": False, "error": "a game is already running"}
+                elif not os.path.isfile(os.path.join(self.carts, msg["cart"])):
+                    r = {"ok": False, "error": "no such cart"}
+                else:
+                    self.cart, after = msg["cart"], self.start
+            elif cmd == "quit" and self.state in ("running", "paused"):
+                after = self.quit
+            elif cmd == "restart" and self.state in ("running", "paused"):
+                after = self.restart
+            elif cmd == "carts_changed":
+                after = self.carts_changed
+            elif cmd != "reset_failures":
+                r = {"ok": False, "error": f"can't {cmd} now"}
+            r["reply_to"] = cmd
+            self.send(c, r)
+            if after:
+                after()
+
+    def quit(self):
+        self.end(False)
+        self.cart = None
+        self.set_state("idle")
+
+    def restart(self):
+        self.end(True)
+        self.start()
+
+    def carts_changed(self):
+        self.broadcast({"event": "carts_changed"})
+
+    def crash(self):
+        with self.lock:
+            self.broadcast({"event": "terminated", "cart": self.cart, "reason": "trap",
+                            "detail": "unreachable", "restart": False})
+            self.cart = None
+            self.set_state("idle")
+
+
+class HereWithSup(Here):
+    """Here, with a FakeSupervisor's socket in home."""
+
+    def python(self, script, *args):
+        return ["sh", "-c", 'cd "$0" && exec "$@"', self.home, "env", f"HOME={self.home}",
+                "COUCHMIX_SOCKET=sup.sock", sys.executable, "-c", script, *args]
+
+    def ready(self):
+        pass
+
+
+class Cycle(unittest.TestCase):
+    """run and run --watch against a FakeSupervisor, with a project whose
+    build is a shell command: what reaches the console, and when."""
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp(prefix="couchmix-dev-cycle-")
+        self.addCleanup(shutil.rmtree, self.home, True)
+        os.makedirs(os.path.join(self.home, "couchmix", "carts"))
+        self.sup = FakeSupervisor(self.home)
+        self.addCleanup(self.sup.close)
+        self.dir = os.path.join(self.home, "game [old]")  # a glob's [] in its path
+        os.makedirs(os.path.join(self.dir, "src"))
+        self.lines = []
+        say = mock.patch.object(cmdev, "say", lambda msg, stream=None: self.lines.append(msg))
+        say.start()
+        self.addCleanup(say.stop)
+
+    def project(self, build, src):
+        """build fails unless src/x says good; it copies src/x to g.wasc."""
+        self.write("src/x", src)
+        with open(os.path.join(self.dir, "couchmix-dev.json"), "w") as f:
+            json.dump({"name": "g", "build": build, "cart": "g.wasc", "watch": ["src/**/*"]}, f)
+        return cmdev.Project(os.path.join(self.dir, "couchmix-dev.json"))
+
+    def write(self, rel, text):
+        with open(os.path.join(self.dir, rel), "w") as f:
+            f.write(text)
+
+    def agent(self):
+        a = cmdev.Agent(HereWithSup(self.home))
+        self.addCleanup(a.close)
+        return a
+
+    def save(self, suffix=""):
+        try:
+            with open(os.path.join(self.sup.saves, "dev-g.sav" + suffix), "rb") as f:
+                return f.read()
+        except FileNotFoundError:
+            return None
+
+    def test_the_watched_files_are_found_in_a_directory_named_like_a_glob(self):
+        p = self.project("true", "good")
+        self.assertEqual(sorted(p.scan()), ["src/x"])
+
+    def test_reset_save_waits_for_a_build_that_works(self):
+        os.makedirs(self.sup.saves)
+        with open(os.path.join(self.sup.saves, "dev-g.sav"), "wb") as f:
+            f.write(b"progress")
+        p = self.project("grep -q good src/x && cp src/x g.wasc", "bad")
+        a = self.agent()
+        ok, last, reset = cmdev.cycle(a, p, None, reset_save=True)
+        self.assertEqual((ok, last, reset), (False, None, True))
+        self.assertEqual(self.sup.cmds, [], "a failed build touches nothing on the console")
+        self.assertEqual(self.save(), b"progress")
+        self.write("src/x", "good")
+        ok, last, reset = cmdev.cycle(a, p, last, reset)
+        self.assertEqual((ok, last, reset), (True, b"good", False))
+        self.assertEqual(self.save(".reset"), b"progress", "set aside, as asked, once the build worked")
+        self.assertEqual(self.sup.played, [b"good"])
+        self.assertIsNone(self.save(), "and the game started without it")
+
+    def test_a_failed_build_leaves_the_game_alone(self):
+        p = self.project("grep -q good src/x && cp src/x g.wasc", "good 1")
+        a = self.agent()
+        ok, last, _ = cmdev.cycle(a, p, None)
+        self.assertTrue(ok)
+        n = len(self.sup.cmds)
+        self.write("src/x", "bad")
+        self.assertEqual(cmdev.cycle(a, p, last), (False, last, False))
+        self.assertEqual(self.sup.cmds[n:], [])
+        self.assertEqual(self.sup.state, "running")
+        self.write("src/x", "good 2")
+        self.assertEqual(cmdev.cycle(a, p, last)[:2], (True, b"good 2"))
+        self.assertIn("restart", self.sup.cmds[n:])
+        self.assertEqual(self.save(), b"saved by run 1", "the restart wrote the save first")
+        self.assertEqual(self.sup.played, [b"good 1", b"good 2"])
+
+    def test_no_build_and_no_cart_yet(self):
+        p = self.project("", "good")
+        ok, out, _ = p.build()
+        self.assertFalse(ok)
+        self.assertIn("there's no g.wasc", out)
+        self.assertEqual(cmdev.cycle(None, p, None), (False, None, False))
+        self.assertIn("there's no g.wasc", self.lines[-1])
+
+    def watch(self, p):
+        """couchmix-dev run --watch in a thread, until the test ends (as
+        ^C would end it)."""
+        args = argparse.Namespace(watch=True, reset_save=False, verbose=False)
+        stop = threading.Event()
+        report = cmdev.report
+
+        def stoppable(*a):
+            if stop.is_set():
+                raise KeyboardInterrupt
+            return report(*a)
+
+        def run():
+            try:
+                cmdev.cmd_run(args, HereWithSup(self.home), p)
+            except KeyboardInterrupt:
+                pass
+        patch = mock.patch.object(cmdev, "report", stoppable)
+        patch.start()
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        self.addCleanup(patch.stop)
+        self.addCleanup(t.join, 10)
+        self.addCleanup(stop.set)
+
+    def wait_until(self, pred, timeout=10):
+        deadline = time.monotonic() + timeout
+        while not pred():
+            self.assertLess(time.monotonic(), deadline, "\n".join(self.lines))
+            time.sleep(0.05)
+
+    def test_an_edit_saved_during_the_first_build_is_built(self):
+        # The first build sees v1, and src/x changes before it ends, as if
+        # saved meanwhile; the watch must build that too.
+        p = self.project("cp src/x g.wasc && if [ ! -e .edited ]; then touch .edited; "
+                         "echo 'good, edited' > src/x; fi", "good v1")
+        self.watch(p)
+        self.wait_until(lambda: len(self.sup.played) == 2)
+        self.assertEqual(self.sup.played, [b"good v1", b"good, edited\n"])
+
+    def test_a_crash_is_said_and_the_watch_carries_on(self):
+        p = self.project("cp src/x g.wasc", "v1")
+        self.watch(p)
+        self.wait_until(lambda: any(line.startswith("watching") for line in self.lines))
+        self.sup.crash()
+        self.wait_until(lambda: any(line.endswith("g.wasc ended: trap (unreachable)") for line in self.lines))
+        self.write("src/x", "v2, fixed")
+        self.wait_until(lambda: len(self.sup.played) == 2)
+        self.assertEqual(self.sup.played[-1], b"v2, fixed")
+        self.assertEqual(self.sup.cmds[-1], "launch", "launched again: nothing was running")
+
+
+class Ssh(unittest.TestCase):
+    def test_a_tilde_in_couchmix_dev_ssh(self):
+        with mock.patch.dict(os.environ, {"COUCHMIX_DEV_SSH": "-F '~/.ssh/couchmix config'"}):
+            ssh = cmdev.Pi("pi").ssh()
+        self.assertEqual(ssh[-2:], ["-F", os.path.expanduser("~/.ssh/couchmix config")])
 
 
 # ─── against the dev console ──────────────────────────────────────────────
@@ -504,6 +784,12 @@ class Sim(ToolCase):
         carts = docker("exec", self.name, "ls", "/home/couch/couchmix/carts").stdout.split()
         self.assertEqual(carts, ["probe.wasc", "scratch.wasc"], "hang.wasc was taken away again")
 
+    def test_8b_check_puts_the_pause_mode_back(self):
+        self.assertEqual(self.sup("status")["pause_mode"], "coop")
+        r = self.run_tool(["check", "--only", "home_resume_sigstop"], timeout=300)
+        self.assertIn("home_resume_sigstop", r.stdout, r.stderr)
+        self.assertEqual(self.sup("status")["pause_mode"], "coop", "the bench left it sigstop")
+
     def test_9_a_watch_outlives_down_and_up(self):
         w = self.bg("run", "--watch")
         w.wait_for(r"scratch\.wasc launched on the sim")
@@ -674,8 +960,8 @@ class OnThePi(ToolCase):
 
     def counter(self):
         """The scratch game's counter in its save on the Pi."""
-        r = subprocess.run(["ssh", "-T", *shlex.split(os.environ.get("COUCHMIX_DEV_SSH", "")), PI,
-                            "cat couchmix/saves/default/dev-scratch.sav"], capture_output=True, timeout=30)
+        r = subprocess.run(cmdev.Pi(PI).ssh() + [PI, "cat couchmix/saves/default/dev-scratch.sav"],
+                           capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
         self.assertEqual(len(r.stdout), 8, r.stderr)
         magic, n = struct.unpack("<II", r.stdout)
         self.assertEqual(magic, 0x5C7A7C40)

@@ -450,8 +450,9 @@ class Pi:
         return f"the Pi ({self.host})"
 
     def ssh(self):
-        return (["ssh", "-T", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"]
-                + shlex.split(os.environ.get("COUCHMIX_DEV_SSH", "")))
+        # ~ expanded here: in quotes the shell leaves it, and ssh -F doesn't.
+        extra = [os.path.expanduser(a) for a in shlex.split(os.environ.get("COUCHMIX_DEV_SSH", ""))]
+        return ["ssh", "-T", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"] + extra
 
     def python(self, script, *args):
         # The console's session isn't this login's: its socket and Wayland
@@ -625,7 +626,17 @@ def stop_game(agent):
         wait_idle(agent, mark)
 
 
-def play(agent, cart, reset_save=False, save=None):
+def save_aside(agent, save):
+    """Quits whatever runs, then moves save to .reset, so the next launch
+    starts without it."""
+    if agent.sup("status").get("state") != "idle":
+        stop_game(agent)  # first, or its quit would write the save back
+    moved = agent.op("aside", path=save)
+    if moved.get("moved"):
+        say(f"the old save is {moved['to']} now")
+
+
+def play(agent, cart):
     """Puts cart (already in the console's carts) in front, and returns
     (how, seconds from the command to its first frame). If it's the game
     running, a restart: the supervisor quits it with a save and launches
@@ -635,13 +646,6 @@ def play(agent, cart, reset_save=False, save=None):
     # block is for players.
     agent.sup("reset_failures", cart=cart)
     st = agent.sup("status")
-    if reset_save:
-        if st.get("state") != "idle":
-            stop_game(agent)  # first, or its quit would write the save back
-            st = {"state": "idle"}
-        moved = agent.op("aside", path=save)
-        if moved.get("moved"):
-            say(f"the old save is {moved['to']} now")
     t0, mark = time.monotonic(), agent.mark()
     restarted = False
     if st.get("state") in ("running", "paused") and st.get("cart") == cart:
@@ -704,8 +708,12 @@ class Project:
         self.save = f"saves/default/dev-{self.name}.sav"
 
     def build(self):
-        """(ok, output, seconds)."""
+        """(ok, output, seconds). With no build command, whether the cart
+        is there: something else makes it, and may not have yet."""
+        rel = os.path.relpath(self.cart, self.dir)
         if not self.build_cmd:
+            if not os.path.isfile(self.cart):
+                return False, f"there's no {rel} (no build command: something else makes it)", 0.0
             return True, "", 0.0
         t = time.monotonic()
         r = subprocess.run(self.build_cmd, shell=True, cwd=self.dir, env=dict(os.environ, PWD=self.dir),
@@ -715,15 +723,17 @@ class Project:
         if r.returncode != 0:
             return False, out + f"\n(exit {r.returncode})", took
         if not os.path.isfile(self.cart):
-            return False, out + f"\nthe build made no {os.path.relpath(self.cart, self.dir)}", took
+            return False, out + f"\nthe build made no {rel}", took
         return True, out, took
 
     def scan(self, skip=()):
         """{relative path: (mtime, size)} of the watched files."""
         out = {}
         cart = os.path.relpath(self.cart, self.dir)
+        # Escaped: a directory named "game [old]" is a path, not a pattern.
+        root = glob.escape(self.dir)
         for pat in self.watch:
-            for p in glob.glob(os.path.join(self.dir, pat), recursive=True):
+            for p in glob.glob(os.path.join(root, pat), recursive=True):
                 rel = os.path.relpath(p, self.dir)
                 if (self.build_cmd and rel == cart) or rel in skip or not os.path.isfile(p):
                     continue
@@ -903,10 +913,12 @@ def cmd_run(args, target, project):
     target.ready()
     agent = Agent(target)
     try:
+        # Before the first build: an edit saved while it runs is a change.
+        base = project.scan() if args.watch else None
         say(f"building {project.name}..." if project.build_cmd else f"pushing {project.cart}")
-        ok, last = cycle(agent, project, None, args.reset_save, args.verbose)
+        ok, last, reset = cycle(agent, project, None, args.reset_save, args.verbose)
         if args.watch:
-            watch(agent, project, last, args.verbose)
+            watch(agent, project, last, base, reset, args.verbose)
         elif not ok:
             sys.exit(1)
     finally:
@@ -918,44 +930,58 @@ def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, 
     the cart over and puts it in front (a restart if it's running: the
     save is written first). A failed build leaves the game alone. Says
     how it went, and returns (it worked, the cart now on the console or
-    None)."""
+    None, whether reset_save is still to do: it waits for a cycle that
+    gets as far as the launch)."""
     ok, out, took = build or project.build()
+    keeps = "; the game keeps running" if last else ""
     if not ok:
-        keeps = "; the game keeps running" if last else ""
-        say(f"{stamp()} the build failed ({took:.2f} s){keeps}:\n{out.rstrip()}")
-        return False, last
+        if project.build_cmd:
+            say(f"{stamp()} the build failed ({took:.2f} s){keeps}:\n{out.rstrip()}")
+        else:
+            say(f"{stamp()} {out.rstrip()}{keeps}")
+        return False, last, reset_save
     if verbose and out.strip():
         say(out.rstrip())
     built = f"built in {took:.2f} s, " if project.build_cmd else ""
-    with open(project.cart, "rb") as f:
-        data = f.read()
+    try:
+        with open(project.cart, "rb") as f:
+            data = f.read()
+    except OSError as e:  # gone since the build looked (something else makes it)
+        say(f"{stamp()} can't read the cart: {e}{keeps}")
+        return False, last, reset_save
     try:
         agent.ensure()
         if data == last and not reset_save:
             st = agent.sup("status")
             if st.get("cart") == project.console_cart and st.get("state") != "idle":
                 say(f"{stamp()} {built}the same cart, so the game carries on")
-                return True, last
+                return True, last, False
         agent.put("carts/" + project.console_cart, data)
         try:
             agent.sup("carts_changed")
         except Fail:
             pass  # a supervisor from before it: the launcher catches up later
-        how, start = play(agent, project.console_cart, reset_save, project.save)
+        if reset_save:
+            save_aside(agent, project.save)
+            reset_save = False
+        how, start = play(agent, project.console_cart)
     except Fail as e:
         say(f"{stamp()} {e}")
-        return False, None
+        return False, None, reset_save
     after = f", {time.monotonic() - t_change:.2f} s after the change" if t_change else ""
     say(f"{stamp()} {project.console_cart} {how} on {agent.target}: {built}first frame {start:.2f} s later{after}")
-    return True, data
+    return True, data, False
 
 
-def watch(agent, project, last, verbose=False):
-    """Polls the watched files, and runs a cycle on each change."""
+def watch(agent, project, last, base=None, reset_save=False, verbose=False):
+    """Polls the watched files, and runs a cycle on each change. base is
+    the watched files as the last build began (default: as they are now),
+    and reset_save a --reset-save still to do."""
     mark = agent.mark()
     outputs = set()      # watched files the build itself writes
     during_last = None
-    base = project.scan()
+    if base is None:
+        base = project.scan()
     say(f"watching {', '.join(project.watch)} ({len(base)} files); ^C to stop")
     while True:
         time.sleep(POLL)
@@ -984,7 +1010,7 @@ def watch(agent, project, last, verbose=False):
             snap = project.scan(outputs)
         during_last = during
         base = snap  # an edit made during the build starts another
-        _, last = cycle(agent, project, last, verbose=verbose, t_change=t_change, build=build)
+        _, last, reset_save = cycle(agent, project, last, reset_save, verbose, t_change, build)
         mark = agent.mark()
 
 
@@ -1086,6 +1112,7 @@ def cmd_check(args, target, project):
     target.ready()
     agent = Agent(target)
     added = []
+    st = {}
     try:
         home = agent.hello["home"]
         bench = f"{home}/couchmix-spike/bench/couchmix_bench.py"
@@ -1106,6 +1133,12 @@ def cmd_check(args, target, project):
     finally:
         try:
             agent.sup("reset_failures", cart="hang.wasc")
+            # The bench's Home checks set the supervisor's pause mode and
+            # leave it: put back the console's, so Home pauses a game as
+            # it did before (sigstop is the bench's comparison, not the
+            # console's).
+            if st.get("pause_mode"):
+                agent.sup("set_pause_mode", mode=st["pause_mode"])
             for c in added:
                 agent.op("rm", path="carts/" + c)
             if added:
