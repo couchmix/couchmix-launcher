@@ -13,6 +13,13 @@ opens it by holding Start for 2 s.
 Player slots: pads are numbered in connection order, keyed by the same
 identity the runner uses (the input node's uniq, else its phys), and the
 table goes to the supervisor, which hands it to the next game.
+
+Controllers: the last library entry opens pairing and forgetting, through
+the Bluetooth manager (spike/bt/couchmix_bt.py) on its own socket. With no
+controller at all, there are two ways in: the Pi's power button opens
+pairing (the launcher holds logind's power-key inhibitor, so while it runs
+the button doesn't shut down), and if no controller has ever been paired and
+none is plugged in 20 s after start, pairing opens by itself.
 """
 
 import argparse
@@ -21,6 +28,7 @@ import json
 import os
 import queue
 import socket
+import subprocess
 import threading
 import time
 
@@ -47,6 +55,9 @@ WARN = (255, 110, 90)
 MAX_SLOTS = 4
 LOST_AFTER_S = 0.5  # a pad that streams and goes this quiet has dropped
 HOME_HOLD_S = 2.0  # hold Start this long on a pad with no Home button
+AUTO_PAIR_AFTER_S = 20.0  # first boot: no controller paired or plugged in by then
+PAIR_TIMEOUT_S = 120
+POWER_BUTTONS = ("pwr_button", "Couchmix Test Power Button")  # the Pi 5's, and the bench's
 
 
 def _sdl():
@@ -266,6 +277,61 @@ REASONS = {
 }
 
 
+class PowerButton:
+    """The Pi's power button opens pairing while the launcher runs.
+
+    logind powers off on a press unless someone holds a handle-power-key
+    inhibitor. The launcher holds one through systemd-inhibit, whose child
+    (cat) lives as long as its stdin pipe: if the launcher dies, the pipe
+    closes, the inhibitor goes, and the button shuts down again. A long press
+    is a hardware power-off in the Pi's power chip and never reaches us.
+    """
+
+    def __init__(self):
+        self.inhibitor = None
+        self.devs = []
+        try:
+            self.inhibitor = subprocess.Popen(
+                ["systemd-inhibit", "--what=handle-power-key", "--who=Couchmix launcher",
+                 "--why=The power button opens controller pairing", "--mode=block", "cat"],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
+        self.rescan()
+
+    def rescan(self):
+        try:
+            from evdev import InputDevice, ecodes, list_devices
+        except ImportError:
+            return
+        known = {d.path for d in self.devs}
+        for path in list_devices():
+            if path in known:
+                continue
+            try:
+                d = InputDevice(path)
+            except OSError:
+                continue
+            if d.name in POWER_BUTTONS and ecodes.KEY_POWER in d.capabilities().get(ecodes.EV_KEY, []):
+                self.devs.append(d)
+            else:
+                d.close()
+
+    def pressed(self):
+        from evdev import ecodes
+        hit = False
+        for d in list(self.devs):
+            try:
+                while (ev := d.read_one()) is not None:
+                    if ev.type == ecodes.EV_KEY and ev.code == ecodes.KEY_POWER and ev.value == 1:
+                        hit = True
+            except BlockingIOError:
+                pass
+            except OSError:
+                self.devs.remove(d)
+        return hit
+
+
 class Client:
     """Line-delimited JSON over the supervisor socket, reconnecting forever."""
 
@@ -286,7 +352,7 @@ class Client:
                 continue
             with self.lock:
                 self.sock = s
-            self.inbox.put({"event": "connected"})
+            self.inbox.put({"event": "connected", "socket": True})
             buf = b""
             while True:
                 try:
@@ -304,7 +370,7 @@ class Client:
                         pass
             with self.lock:
                 self.sock = None
-            self.inbox.put({"event": "disconnected"})
+            self.inbox.put({"event": "disconnected", "socket": True})
             time.sleep(0.5)
 
     def send(self, **msg):
@@ -338,6 +404,19 @@ class Launcher:
         self.pending_paint = None  # log the first paint after this state change
         self.game_slots = {}  # the runner's slots while a game runs
         self.watch = PadWatch()
+        # Bluetooth: its own socket, its own inbox.
+        self.bt_inbox = queue.Queue()
+        self.bt = Client(args.bt_socket, self.bt_inbox)
+        self.bt_up = False
+        self.bt_pads = []  # paired pads, from the manager's list
+        self.screen = "library"  # library | controllers | pairing (in the idle state)
+        self.ctl_sel = 0
+        self.pair_lines = []  # what the pairing screen says
+        self.pairing = False
+        self.prompt = None  # an authorization request waiting for yes/no
+        self.started = time.monotonic()
+        self.auto_pair_done = False
+        self.power = PowerButton()
 
     def log(self, kind, **fields):
         self.log_f.write(json.dumps({"t": time.monotonic(), "kind": kind, **fields}) + "\n")
@@ -370,17 +449,127 @@ class Launcher:
                     self.log("resume_press", source=source)
                 self.client.send(cmd=cmd, t=t)
             return
-        if not self.carts:
+        if self.prompt:
+            if action in ("confirm", "back"):
+                accept = action == "confirm"
+                self.log("prompt_answer", id=self.prompt["id"], accept=accept)
+                self.bt.send(cmd="answer", id=self.prompt["id"], accept=accept)
+                self.prompt = None
             return
+        if self.screen == "controllers":
+            return self.press_controllers(action)
+        if self.screen == "pairing":
+            if action == "back":
+                self.bt.send(cmd="pair_cancel")
+                self.screen = "controllers"
+            return
+        items = len(self.carts) + 1  # the carts, then Controllers
         if action == "up":
-            self.sel = (self.sel - 1) % len(self.carts)
+            self.sel = (self.sel - 1) % items
         elif action == "down":
-            self.sel = (self.sel + 1) % len(self.carts)
+            self.sel = (self.sel + 1) % items
         elif action == "confirm":
             self.message = None
+            if self.sel == len(self.carts):
+                self.open_controllers()
+                return
             self.log("launch_press", cart=self.carts[self.sel])
             self.client.send(cmd="launch", cart=self.carts[self.sel],
                              pads={str(s): k for s, k in self.slots.items()})
+
+    # ── controllers and pairing ──
+    def controller_items(self):
+        items = [("Pair a controller", ("pair", None))]
+        for pad in self.bt_pads:
+            state = "connected" if pad.get("connected") else "not connected"
+            items.append((f"Forget {pad.get('name') or pad['address']} ({state})",
+                          ("forget", pad["address"])))
+        items.append(("Back", ("back", None)))
+        return items
+
+    def open_controllers(self):
+        self.screen = "controllers"
+        self.ctl_sel = 0
+        self.bt.send(cmd="list")
+
+    def press_controllers(self, action):
+        items = self.controller_items()
+        if action == "up":
+            self.ctl_sel = (self.ctl_sel - 1) % len(items)
+        elif action == "down":
+            self.ctl_sel = (self.ctl_sel + 1) % len(items)
+        elif action == "back":
+            self.screen = "library"
+        elif action == "confirm":
+            what, address = items[self.ctl_sel][1]
+            if what == "pair":
+                self.start_pairing("menu")
+            elif what == "forget":
+                self.log("forget_press", address=address)
+                self.bt.send(cmd="forget", address=address)
+            else:
+                self.screen = "library"
+
+    def start_pairing(self, why):
+        if self.state != "idle":
+            return
+        self.log("pair_open", why=why)
+        self.screen = "pairing"
+        self.pair_lines = ["Put your controller in pairing mode.",
+                           "Hold its pairing or sync button until the lights flash."]
+        if not self.bt_up:
+            self.pair_lines = ["Bluetooth isn't running."]
+            return
+        self.pairing = True
+        self.bt.send(cmd="pair_start", timeout=PAIR_TIMEOUT_S)
+
+    def handle_bt(self, msg):
+        ev = msg.get("event")
+        if ev == "connected" and msg.get("socket"):
+            self.bt_up = True
+            self.bt.send(cmd="list")
+        elif ev == "disconnected" and msg.get("socket"):
+            self.bt_up = False
+        elif msg.get("reply_to") == "list" and msg.get("ok"):
+            self.bt_pads = msg.get("pads", [])
+            self.ctl_sel = min(self.ctl_sel, len(self.controller_items()) - 1)
+        elif msg.get("reply_to") == "pair_start" and not msg.get("ok"):
+            self.pair_lines = [f"Can't pair right now: {msg.get('error')}"]
+            self.pairing = False
+        elif ev == "found" and msg.get("verdict") == "candidate":
+            self.pair_lines = [f"Found {msg.get('name') or msg['address']}."]
+        elif ev == "pairing":
+            self.pair_lines = [f"Pairing {msg.get('name') or msg['address']}..."]
+        elif ev == "paired":
+            self.pair_lines = [f"Paired {msg.get('name') or msg['address']}. Press any button on it."]
+        elif ev == "failed":
+            self.pair_lines = [f"Pairing didn't work ({msg.get('reason')}).",
+                               "Press B to go back, or put the controller in pairing mode again."]
+        elif ev == "session_done":
+            self.pairing = False
+            self.log("pair_done", result=msg.get("result"), address=msg.get("address"))
+            if msg.get("result") == "timeout":
+                self.pair_lines = ["No controller in pairing mode turned up.",
+                                   "Press B to go back."]
+            self.bt.send(cmd="list")
+        elif ev in ("forgotten", "connected", "disconnected"):
+            self.bt.send(cmd="list")
+        elif ev == "prompt":
+            self.prompt = msg
+            self.log("prompt", id=msg.get("id"), request=msg.get("request"), address=msg.get("address"))
+        elif ev == "prompt_closed":
+            if self.prompt and self.prompt.get("id") == msg.get("id"):
+                self.prompt = None
+
+    def check_auto_pair(self):
+        """First boot: nothing paired, nothing plugged in. Open pairing."""
+        if self.auto_pair_done or time.monotonic() - self.started < AUTO_PAIR_AFTER_S:
+            return False
+        self.auto_pair_done = True
+        if self.pads or self.bt_pads or self.state != "idle" or not self.bt_up:
+            return False
+        self.start_pairing("no_controller")
+        return True
 
     # ── player slots ──
     def connected_keys(self):
@@ -565,8 +754,23 @@ class Launcher:
                 y += int(mid.get_height() * 1.3)
         elif self.state in ("running", "launching"):
             screen.blit(mid.render(f"{self.state.title()}: {self.cart}", True, DIM), (x, y))
+        elif self.screen == "controllers":
+            screen.blit(mid.render("Controllers", True, DIM), (x, y))
+            y += int(mid.get_height() * 1.6)
+            for i, (label, _) in enumerate(self.controller_items()):
+                color = ACCENT if i == self.ctl_sel else FG
+                prefix = "> " if i == self.ctl_sel else "  "
+                screen.blit(mid.render(prefix + label, True, color), (x, y))
+                y += int(mid.get_height() * 1.3)
+        elif self.screen == "pairing":
+            screen.blit(mid.render("Pair a controller", True, DIM), (x, y))
+            y += int(mid.get_height() * 1.6)
+            for line in self.pair_lines:
+                screen.blit(mid.render(line, True, FG), (x, y))
+                y += int(mid.get_height() * 1.3)
+            screen.blit(small.render("B: back", True, DIM), (x, y + small.get_height()))
         else:
-            for i, cart in enumerate(self.carts):
+            for i, cart in enumerate(self.carts + ["Controllers"]):
                 color = ACCENT if i == self.sel else FG
                 prefix = "> " if i == self.sel else "  "
                 screen.blit(mid.render(prefix + cart, True, color), (x, y))
@@ -584,6 +788,14 @@ class Launcher:
                     text += f"  ·  battery {bat}"
                 screen.blit(small.render(text, True, DIM), (x, y))
                 y += int(small.get_height() * 1.2)
+        if self.prompt:
+            who = self.prompt.get("name") or self.prompt.get("address")
+            ask = f"Let {who} connect?" if self.prompt.get("request") != "confirmation" \
+                else f"Pair {who}?"
+            pygame.draw.rect(screen, (40, 44, 60), (x - 20, h // 2 - mid.get_height() * 2,
+                                                    w - 2 * x + 40, mid.get_height() * 4))
+            screen.blit(mid.render(ask, True, FG), (x, h // 2 - mid.get_height()))
+            screen.blit(small.render("A: yes   B: no", True, ACCENT), (x, h // 2 + small.get_height()))
         if self.message:
             screen.blit(small.render(self.message, True, WARN), (x, h - int(h * 0.1)))
 
@@ -606,6 +818,23 @@ class Launcher:
                 running = self.handle_pygame(ev) and running
                 dirty = True
             if self.check_home_hold():
+                dirty = True
+            while True:
+                try:
+                    self.handle_bt(self.bt_inbox.get_nowait())
+                    dirty = True
+                except queue.Empty:
+                    break
+            if self.power.pressed():
+                self.log("power_press", state=self.state)
+                if self.state in ("running", "launching", "paused"):
+                    self.message = "Quit the game first, then press the power button to pair."
+                    if self.state == "running":
+                        self.press("home", "power")
+                else:
+                    self.start_pairing("power_button")
+                dirty = True
+            if self.check_auto_pair():
                 dirty = True
             lost, back = self.watch.poll()
             for key in lost:
@@ -641,6 +870,7 @@ def main():
     rt = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
+    p.add_argument("--bt-socket", default=os.path.join(rt, "couchmix-bt.sock"))
     p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))
     p.add_argument("--windowed", action="store_true")
     Launcher(p.parse_args()).run()
