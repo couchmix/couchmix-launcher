@@ -25,8 +25,8 @@ phases in order (all by default), writing <out>/result.json after each:
 
 "First frame with the library on it" is each slice's own record: first_frame
 (A, A2: its first present), first_content (B and Q: the first frame that
-isn't the clear one), first_paint (C: two rAFs after the window is shown). None of
-them logs "painted" at start, only after a state change.
+isn't the clear one), first_paint (C: two rAFs after the window is shown).
+None of them logs "painted" at start, only after a state change.
 """
 
 import argparse
