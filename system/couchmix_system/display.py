@@ -324,6 +324,14 @@ class Display:
                               "until": self.clock() + TRIAL_S}
         self.log("mode_chosen", output=o.name, display=o.display, mode=key, keep=keep)
         self.refresh("chosen")
+        now = self.first(o.name)
+        if key != AUTO and (now is None or now.current != mode):
+            # Refused: nothing to keep, and nothing to remember.
+            self.trial = None
+            if keep:
+                self.overrides().pop(o.display, None)
+                self.settings.save()
+            return "The display didn't take that mode."
         return None
 
     def keep(self):

@@ -319,6 +319,15 @@ class Keeping(unittest.TestCase):
         self.assertEqual(self.d.keep(), "There's no mode to keep.")
         self.assertEqual(self.current(), "1920x1080@60000")
 
+    def test_a_mode_the_display_refuses(self):
+        self.d.refresh("start")
+        self.randr.refuse.add("1280x720@50000")
+        self.assertEqual(self.d.choose(None, "1280x720@50000"), "The display didn't take that mode.")
+        self.assertIsNone(self.d.trial)
+        self.assertEqual(self.d.choose(None, "1280x720@50000", keep=True), "The display didn't take that mode.")
+        self.assertEqual(self.settings.data["display"]["overrides"], {})
+        self.assertEqual(self.current(), "1920x1080@60000")
+
     def test_a_bad_choice_leaves_a_trial_running(self):
         self.d.refresh("start")
         self.d.choose(None, "1280x720@60000")
