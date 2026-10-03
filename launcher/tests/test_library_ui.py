@@ -131,6 +131,53 @@ class Actions(unittest.TestCase):
             self.assertIn(cmd, lib.CONFIRM)
 
 
+class Network(unittest.TestCase):
+    """Allow and Deny on the page, and the question before the first Play,
+    for a game that asks for network domains."""
+
+    def labels(self, **kw):
+        return [a[0] for a in lib.actions({"state": "installed", "domains": ["s.example"], **kw})]
+
+    def test_buttons_by_answer(self):
+        self.assertEqual(self.labels(network=None),
+                         ["Play", "Allow network", "Deny network", "Uninstall", "Remove from library", "Back"])
+        self.assertEqual(self.labels(network="allow"),
+                         ["Play", "Deny network", "Uninstall", "Remove from library", "Back"])
+        self.assertEqual(self.labels(network="deny"),
+                         ["Play", "Allow network", "Uninstall", "Remove from library", "Back"])
+        self.assertEqual(dict(lib.actions({"state": "installed", "domains": ["s.example"], "network": None})),
+                         {"Play": "play", "Allow network": "allow_network", "Deny network": "deny_network",
+                          "Uninstall": "uninstall", "Remove from library": "remove", "Back": "back"})
+
+    def test_not_for_every_game(self):
+        # No domains; a supervisor that doesn't keep an answer (no key);
+        # a game that can't run. An uninstalled one can still be answered.
+        self.assertNotIn("Allow network", self.labels(network=None, domains=[]))
+        self.assertNotIn("Allow network", [a[0] for a in lib.actions({"state": "installed",
+                                                                       "domains": ["s.example"]})])
+        self.assertNotIn("Allow network", self.labels(network=None, state="unplayable"))
+        self.assertIn("Allow network", self.labels(network="deny", state="not_installed"))
+
+    def test_asks_first_only_without_an_answer(self):
+        rec = {"state": "installed", "net_domains": ["s.example"], "network": None}
+        self.assertTrue(lib.asks_first(rec))
+        self.assertFalse(lib.asks_first({**rec, "network": "deny"}))
+        self.assertFalse(lib.asks_first({**rec, "network": "allow"}))
+        self.assertFalse(lib.asks_first({**rec, "net_domains": []}))
+        self.assertFalse(lib.asks_first({"state": "installed", "net_domains": ["s.example"]}))
+        self.assertFalse(lib.asks_first({**rec, "state": "unplayable"}))
+
+    def test_words(self):
+        self.assertEqual(lib.network_use_text({"network": None}), "Asks the first time you play")
+        self.assertEqual(lib.network_use_text({"network": "allow"}), "Allowed")
+        self.assertEqual(lib.network_use_text({"network": "deny"}), "Not allowed. It plays offline.")
+        self.assertEqual(lib.network_use_text({"network": 5}), "Asks the first time you play")
+        self.assertEqual(lib.some_domains(["a"]), "a")
+        self.assertEqual(lib.some_domains(["a", "b"]), "a and b")
+        self.assertEqual(lib.some_domains(["a", "b", "c"]), "a, b and c")
+        self.assertEqual(lib.some_domains(["a", "b", "c", "d", "e"]), "a, b, c and 2 more")
+
+
 class Facts(unittest.TestCase):
     def test_unknown_until_downloaded(self):
         rec = {"state": "downloading", "url": "https://x.example/g.wasc"}
@@ -211,7 +258,7 @@ def store_record(**kw):
            "description": None, "cover": None, "size": None, "sha256": None, "final_url": None,
            "installed_at": None, "validation": None, "error": None, "unplayable": None,
            "partial": None, "last_played": None, "save": {"state": "none", "last_saved": None},
-           "has_save": False, "download": None}
+           "has_save": False, "download": None, "network": None}
     rec.update(kw)
     return rec
 

@@ -14,7 +14,9 @@ has been validated, and players is None when the manifest's value isn't 1
 to 4 (absent already became 1). A game refused at validation or by the
 runner carries unplayable: {reason, detail, source}; the save is
 {state, last_saved}. The older spellings (manifest, net_domains,
-gl_stubbed, save.mtime) are read too.
+gl_stubbed, save.mtime) are read too. network is the player's answer for a
+game that asks for network domains: "allow", "deny", or None until asked;
+a supervisor without the key can't keep a game offline.
 """
 
 import colorsys
@@ -99,6 +101,12 @@ COMMAND_ERRORS = {
     "disk_error": "The console couldn't write to its storage.",
 }
 COMMAND_DEFAULT = "That didn't work. Try again."
+
+# Before the first Play of a game that asks for the network. A is Allow,
+# B is Not now: either way the game starts, and Not now keeps it offline.
+NET_ASK = ("Let {name} use the network?",
+           "It wants to connect to {domains}. Not now plays it offline. "
+           "You can change this on its page.")
 
 CONFIRM = {
     "clear_save": ("Clear the save data for {name}?",
@@ -252,6 +260,35 @@ def network_text(rec):
         return NOT_KNOWN
     d = domains(rec)
     return ", ".join(d) if d else "None. It plays offline."
+
+
+def some_domains(d, most=3):
+    """The first few, for a sentence; the game page lists them all."""
+    if len(d) <= most:
+        return " and ".join([", ".join(d[:-1]), d[-1]] if len(d) > 1 else d)
+    return f"{', '.join(d[:most])} and {len(d) - most} more"
+
+
+def network_choice(rec):
+    """allow, deny, or None: not asked yet."""
+    v = rec.get("network")
+    return v if v in ("allow", "deny") else None
+
+
+def wants_network(rec):
+    """The game asks for network domains, and the supervisor keeps the
+    player's answer (its records carry network, even when it's None)."""
+    return "network" in rec and bool(domains(rec)) and rec.get("state") != "unplayable"
+
+
+def asks_first(rec):
+    """Play asks before it launches: nobody has said yes or no yet."""
+    return wants_network(rec) and network_choice(rec) is None
+
+
+def network_use_text(rec):
+    return {"allow": "Allowed", "deny": "Not allowed. It plays offline."}.get(
+        network_choice(rec), "Asks the first time you play")
 
 
 def save_state(rec):
@@ -515,6 +552,12 @@ def actions(rec, dl=None):
             out.append(("Resume download", "download"))
         else:
             out.append(("Download", "download"))
+    if wants_network(rec):
+        # The one that changes the answer; both until there is one.
+        if network_choice(rec) != "allow":
+            out.append(("Allow network", "allow_network"))
+        if network_choice(rec) != "deny":
+            out.append(("Deny network", "deny_network"))
     if st == "installed" or (st == "unplayable" and has_cart(rec)):
         out.append(("Uninstall", "uninstall"))
     out.append(("Remove from library", "remove"))

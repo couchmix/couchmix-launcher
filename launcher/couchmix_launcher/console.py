@@ -12,8 +12,9 @@ timer(seconds, fn) runs fn later; every timer callback checks it still
 applies, so nothing ever needs cancelling.
 
 Screens (while no game is in front): library, game, add, controllers,
-pairing. Over them: a confirm dialog (uninstall, remove, clear save) or a
-BlueZ prompt. While a game is paused the Home menu is the screen, over the
+pairing. Over them: a confirm dialog (uninstall, remove, clear save, or
+whether a game may use the network, before its first Play) or a BlueZ
+prompt. While a game is paused the Home menu is the screen, over the
 game. look() says which of these the window shows: "content", "menu", or
 "clear" (nothing, while a game is starting or in front).
 
@@ -297,7 +298,7 @@ class Console:
         self.page_rec = None
         self.page_sel = None  # the focused button's label
         self.page_idx = 0
-        self.confirm = None  # {"cmd", "id", "name"} while asking
+        self.confirm = None  # {"cmd", "id", "name"} while asking; "network" also has the launch
         self.ctl_sel = 0
         self.kb = None  # the on-screen keyboard, on the add screen
         self.add_draft = None  # what was typed when B left the keyboard
@@ -665,7 +666,21 @@ class Console:
             if gid in self.blocked:
                 self.blocked.discard(gid)
                 self.sup.send(cmd="reset_failures", game=gid)
-            self.play({"cmd": "launch", "game": gid})
+            launch = {"cmd": "launch", "game": gid}
+            if lib.asks_first(self.page_rec or {}):
+                self.confirm = {"cmd": "network", "id": gid, "name": self.name_of(gid),
+                                "domains": lib.domains(self.page_rec), "launch": launch}
+                self.log("confirm_open", cmd="network", id=gid)
+            else:
+                self.play(launch)
+        elif cmd in ("allow_network", "deny_network"):
+            allow = cmd == "allow_network"
+            self.log("network_press", id=gid, allow=allow)
+            if self.set_network(gid, allow):
+                # The button pressed goes, and its opposite takes the focus.
+                self.page_sel = "Deny network" if allow else "Allow network"
+            else:
+                self.say(NOT_ANSWERING)
         elif cmd == "download":
             self.log("download_press", id=gid, state=(self.page_rec or {}).get("state"))
             if self.send_game_cmd("download", gid):
@@ -682,6 +697,10 @@ class Console:
 
     def press_confirm(self, action):
         c = self.confirm
+        if c["cmd"] == "network":
+            if action in ("confirm", "back"):
+                self.answer_network(action == "confirm")
+            return
         if action == "confirm":
             self.log(c["cmd"] + "_press", id=c["id"])  # uninstall_press, remove_press, ...
             if not self.send_game_cmd(c["cmd"], c["id"]):
@@ -690,6 +709,37 @@ class Console:
         elif action == "back":
             self.log("confirm_cancel", cmd=c["cmd"], id=c["id"])
             self.confirm = None
+
+    def answer_network(self, allow):
+        """Allow (A) or Not now (B), then the launch it was asked for. The
+        answer goes first: the supervisor reads the record at launch, and
+        answers one connection's commands in order."""
+        c, self.confirm = self.confirm, None
+        self.log("network_answer", id=c["id"], allow=allow)
+        if not self.set_network(c["id"], allow):
+            self.say(NOT_ANSWERING)
+            return
+        self.play(c["launch"])
+
+    def set_network(self, gid, allow):
+        if not self.sup.send(cmd="set_network", id=gid, allow=allow):
+            return False
+        self.pending.setdefault("set_network", []).append(gid)
+        # Shown now, not after the round trip: the page's buttons change
+        # under the focus. A refusal fetches the record again.
+        for rec in self.games + ([self.page_rec] if self.page_rec else []):
+            if rec.get("id") == gid:
+                rec["network"] = "allow" if allow else "deny"
+        return True
+
+    def on_network(self, msg):
+        gid = self.replied("set_network")
+        if msg.get("ok"):
+            return
+        self.say(lib.command_error(msg, self.other_game))
+        self.log("command_refused", cmd="set_network", id=gid, error=msg.get("error"),
+                 detail=msg.get("detail"))
+        self.refresh_library()  # and the page: what the supervisor kept
 
     # ── launching ──
     def play(self, cmd):
@@ -1085,6 +1135,8 @@ class Console:
                 self.check_storage()
         elif rt in ("download", "cancel_download", "uninstall", "remove", "clear_save"):
             self.on_done(msg)
+        elif rt == "set_network":
+            self.on_network(msg)
         elif rt in ("home", "resume") and not msg.get("ok"):
             # A race with couchmix-input, which sends these too: nothing for
             # the player to act on. A refused Resume leaves the game paused,
@@ -1181,8 +1233,8 @@ class Console:
             self.page_rec = rec
         for i, g in enumerate(self.games):
             if g.get("id") == gid:
-                self.games[i] = {**g, **{k: rec[k] for k in ("state", "name", "has_save", "size")
-                                          if k in rec}}
+                self.games[i] = {**g, **{k: rec[k] for k in ("state", "name", "has_save", "size",
+                                                             "network", "domains") if k in rec}}
 
     def on_add(self, msg):
         pending, self.add_pending = self.add_pending, None
@@ -1353,6 +1405,8 @@ class Console:
         if lib.known(rec):
             facts += [("Version", lib.version_text(rec)), ("Size", size),
                       ("Players", lib.players_text(rec)), ("Network", lib.network_text(rec))]
+            if lib.wants_network(rec):
+                facts.append(("Network use", lib.network_use_text(rec)))
         else:
             if size != lib.NOT_KNOWN:
                 facts.append(("Size", size))
@@ -1414,6 +1468,11 @@ class Console:
             return {"kind": "prompt", "title": title, "body": "", "yes": "Yes", "no": "No"}
         if self.power_ask or self.trial_shown():
             return self.system_dialog()
+        if self.confirm and self.state == "idle" and self.confirm["cmd"] == "network":
+            title, body = lib.NET_ASK
+            return {"kind": "network", "title": safe(title.format(name=self.confirm["name"]), 300),
+                    "body": safe(body.format(domains=lib.some_domains(self.confirm["domains"])), 600),
+                    "yes": "Allow", "no": "Not now"}
         if self.confirm and self.state == "idle":
             title, body, yes = lib.CONFIRM[self.confirm["cmd"]]
             return {"kind": "confirm", "title": safe(title.format(name=self.confirm["name"]), 300),

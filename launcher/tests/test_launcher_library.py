@@ -40,7 +40,7 @@ from couchmix_launcher import osk  # noqa: E402
 
 try:
     from fault_server import FaultServer
-    from test_library_kit import Supervisor, cart, fake_runner, fixture, set_fake_mode
+    from test_library_kit import Supervisor, cart, fake_runner, fixture, peer_cart, set_fake_mode
 except ImportError:  # the library isn't on this branch
     FaultServer = None
 
@@ -310,6 +310,51 @@ class Play(Base, unittest.TestCase):
         saves = os.listdir(os.path.dirname(self.sup.save_path(gid)))
         self.assertTrue(any(n.startswith(gid + ".sav.cleared-") for n in saves), saves)
         self.shot("real-cleared")
+
+    def test_the_network_question_reaches_the_runner(self):
+        """A game that dials a host its manifest grants: the first Play
+        asks, Not now runs it with the runner refusing the dial, and Allow
+        on the page lets the next run dial. The dial needs no DNS: the
+        runner's answer to wc_peer_open is all the cart logs."""
+        la = self.la
+        self.srv.put("/dial.wasc", peer_cart("ws://peer.test:9/", ["peer.test"], title="Dialer"))
+        gid = self.add_by_pasting("/dial.wasc")
+        self.assertEqual(self.settle()[1], "Ready to play.")
+        self.assertTrue(self.pump(lambda: "network" in la.page_rec))  # the full record
+        self.assertEqual(lib.network_use_text(la.page_rec), "Asks the first time you play")
+
+        def run(answer=None):
+            n = len([e for e in self.sup.events() if e["kind"] == "launch"])
+            self.tap_to("Play")
+            self.tap("a")
+            if answer:
+                self.assertEqual(self.backend.views["dialog"]["kind"], "network")
+                self.shot("real-network-question")
+                self.tap(answer)
+            self.assertTrue(self.pump(lambda: la.state == "running", 20), self.sup.output())
+            self.tap("home")
+            self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10))
+            self.tap("down")
+            self.tap("a")  # Quit to library
+            self.assertTrue(self.pump(lambda: la.state == "idle", 15), self.sup.output())
+            launches = [e for e in self.sup.events() if e["kind"] == "launch"]
+            self.assertEqual(len(launches), n + 1)
+            with open(launches[-1]["log"]) as f:
+                return launches[-1], f.read()
+
+        launch, log = run("b")  # Not now
+        self.assertIn("--no-net", launch["cmd"])
+        self.assertIn("networking is off for this cart", log)
+        self.assertIn("peer open: refused", log)
+        self.assertTrue(self.pump(lambda: la.page_rec.get("network") == "deny"))
+        self.assertEqual(self.sup.record(gid)["network"], "deny")
+
+        self.tap_to("Allow network")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: self.sup.record(gid)["network"] == "allow"), self.sup.output())
+        launch, log = run()  # no question now
+        self.assertNotIn("--no-net", launch["cmd"])
+        self.assertIn("peer open: ok", log)
 
 
 if __name__ == "__main__":

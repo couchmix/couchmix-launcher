@@ -406,6 +406,41 @@ class Headless(Driver, unittest.TestCase):
         la.lib_key = ("controllers",)
         self.shot("library-bottom")
 
+    def test_the_network_question_before_the_first_play(self):
+        """Blocks Party asks for a scores server: its page has Allow and
+        Deny, its first Play asks, and the answer reaches the supervisor
+        before the launch does."""
+        la = self.ready()
+        gid = next(g["id"] for g in la.games if g.get("name") == "Blocks Party")
+        la.lib_key = ("game", gid)
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: "save" in la.page_rec))
+        self.assertEqual([a[0] for a in la.page_actions()][:3], ["Play", "Allow network", "Deny network"])
+        facts = {f["label"]: f["value"] for f in self.backend.views["page"]["facts"]}
+        self.assertEqual(facts["Network use"], "Asks the first time you play")
+        self.shot("game-network")
+        self.tap("a")  # Play
+        d = self.backend.views["dialog"]
+        self.assertEqual((d["kind"], d["yes"], d["no"]), ("network", "Allow", "Not now"))
+        self.assertIn("scores.blocksparty.example", d["body"])
+        self.assertEqual(self.backend.look_, "content")
+        self.shot("network-question")
+        self.tap("b")  # Not now
+        self.assertTrue(self.pump(lambda: la.state == "running"))
+        self.assertEqual(self.fake.launches[-1], (gid, "deny"))
+        self.assertTrue(self.pump(lambda: la.state == "idle" and la.look() == "content", timeout=8))
+        self.assertTrue(self.pump(lambda: la.page_rec.get("network") == "deny"))
+        self.assertEqual([a[0] for a in la.page_actions()][:2], ["Play", "Allow network"])
+        self.tap("down")
+        self.tap("a")  # Allow network
+        self.assertTrue(self.pump(lambda: self.fake.games[gid]["network"] == "allow"))
+        self.assertEqual(la.page_actions()[la.page_index()][0], "Deny network")
+        self.tap("up")
+        self.tap("a")  # Play: no question this time
+        self.assertEqual(self.backend.views["dialog"], {})
+        self.assertTrue(self.pump(lambda: la.state == "running"))
+        self.assertEqual(self.fake.launches[-1], (gid, "allow"))
+
     def test_controllers_and_pairing(self):
         """The path the milestone 002 pairing check drives with a pad, here
         against couchmix_bt's fake backend (one paired pad, and discovery
@@ -498,7 +533,7 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: "save" in la.page_rec))
         la.page_rec = dict(
             la.page_rec, name=long + " " + long, state="failed", version="1.0-" + "x" * 80, players=4,
-            domains=[f"api{i}.{'sub' * 12}.example" for i in range(8)],
+            net_domains=[f"api{i}.{'sub' * 12}.example" for i in range(8)],
             url="http://x.example/" + "path/" * 60 + "game.wasc",
             error={"kind": "publisher_unavailable", "detail": "HTTP 503 " + "y" * 200},
             notes=[long + " " + long + " " + long, "players is 9 in the manifest"],
@@ -507,6 +542,20 @@ class Headless(Driver, unittest.TestCase):
         clear_of_hints("about")
         details = clear_of_hints("details")
         self.assertIn("Network", [it.property("text") for it, _ in details], "the facts are still there")
+
+        # The most buttons a page has: installed, save data, and a game that
+        # asks for the network with no answer yet (Allow and Deny both).
+        la.page_rec = dict(la.page_rec, state="installed", error=None, network=None)
+        self.assertEqual(len(la.page_actions()), 7)
+        la.page_idx, la.page_sel = 6, None
+        buttons = clear_of_hints("buttons")
+        labels = [it.property("text") for it, _ in buttons if it.property("text")]
+        self.assertEqual(labels, [a[0] for a in la.page_actions()])
+        boxes = sorted((self.box(it) for it in self.item("buttons").childItems()
+                        if it.objectName() == "pageButton"), key=lambda b: b[1])
+        self.assertEqual(len(boxes), 7)
+        self.assertTrue(all(a[3] <= b[1] for a, b in zip(boxes, boxes[1:])), f"buttons overlap: {boxes}")
+        self.shot("game-most-buttons")
 
         la.close_game()
         la.open_controllers()

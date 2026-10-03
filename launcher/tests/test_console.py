@@ -296,6 +296,145 @@ class GamePage(Base):
         self.assertEqual(c.toasts_said[-1], "That game isn't in the library anymore.")
 
 
+NETTY = game("n5", "Netty", version="1.0", players=1, net_domains=["scores.example", "chat.example"],
+             network=None, last_played=NOW)
+
+
+class Network(Base):
+    """A game that asks for network domains: Allow and Deny on its page,
+    and the question before its first Play."""
+
+    def open(self, **kw):
+        rec = dict(NETTY, **kw)
+        c = self.connect(games=[rec] + GAMES)
+        c.lib_key = ("game", "n5")
+        self.press("confirm")
+        c.on_sup({"reply_to": "game", "ok": True, "game": dict(rec)})
+        return c
+
+    def labels(self):
+        return [a[0] for a in self.c.page_actions()]
+
+    def test_the_page_lists_the_domains_and_both_answers(self):
+        c = self.open()
+        facts = {f["label"]: f["value"] for f in c.page_view()["facts"]}
+        self.assertEqual(facts["Network"], "scores.example, chat.example")
+        self.assertEqual(facts["Network use"], "Asks the first time you play")
+        self.assertEqual(self.labels(), ["Play", "Allow network", "Deny network", "Uninstall",
+                                         "Remove from library", "Back"])
+
+    def test_allow_then_deny_on_the_page(self):
+        c = self.open()
+        self.press("down", "confirm")  # Allow network
+        self.assertEqual(self.sup.last("set_network"), {"cmd": "set_network", "id": "n5", "allow": True})
+        self.assertEqual(self.labels(), ["Play", "Deny network", "Uninstall", "Remove from library", "Back"])
+        self.assertEqual(self.labels()[c.page_index()], "Deny network", "the opposite takes the focus")
+        facts = {f["label"]: f["value"] for f in c.page_view()["facts"]}
+        self.assertEqual(facts["Network use"], "Allowed")
+        self.assertEqual(c.games[0]["network"], "allow", "the library's copy too")
+        c.on_sup({"reply_to": "set_network", "ok": True, "network": "allow"})
+        self.assertEqual(c.toasts_said, [])
+        self.press("confirm")  # Deny network
+        self.assertEqual(self.sup.last("set_network"), {"cmd": "set_network", "id": "n5", "allow": False})
+        self.assertEqual(self.labels(), ["Play", "Allow network", "Uninstall", "Remove from library", "Back"])
+        self.assertEqual(self.labels()[c.page_index()], "Allow network")
+        self.assertEqual({f["label"]: f["value"] for f in c.page_view()["facts"]}["Network use"],
+                         "Not allowed. It plays offline.")
+
+    def test_a_refused_answer_says_why_and_reloads(self):
+        c = self.open()
+        self.press("down", "confirm")
+        n = self.sup.cmds().count("library")
+        c.on_sup({"reply_to": "set_network", "ok": False, "error": "running", "detail": "quit the game first"})
+        self.assertEqual(c.toasts_said[-1], "Quit the game first.")
+        self.assertEqual(self.sup.cmds().count("library"), n + 1)
+        self.assertEqual(self.sup.last("game"), {"cmd": "game", "id": "n5"})
+        self.assertEqual(c.pending.get("set_network"), [])
+
+    def test_the_first_play_asks_and_allow_launches_after_the_answer(self):
+        c = self.open()
+        self.press("confirm")  # Play
+        d = c.dialog_view()
+        self.assertEqual((d["kind"], d["title"], d["yes"], d["no"]),
+                         ("network", "Let Netty use the network?", "Allow", "Not now"))
+        self.assertIn("scores.example and chat.example", d["body"])
+        self.assertIsNone(c.launch_cmd)
+        self.assertNotIn("set_network", self.sup.cmds())
+        self.assertEqual(c.look(), "content")
+        self.press("down", "left")  # the dialog has only A and B
+        self.assertTrue(c.dialog_view())
+        self.press("confirm")  # Allow
+        self.assertEqual(c.dialog_view(), {})
+        self.assertEqual(self.sup.last("set_network"), {"cmd": "set_network", "id": "n5", "allow": True})
+        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "n5"})
+        c.send_launch("frame")
+        cmds = self.sup.cmds()
+        self.assertLess(cmds.index("set_network"), cmds.index("launch"), "the answer goes first")
+        self.assertEqual(self.kinds("network_answer")[-1], {"kind": "network_answer", "id": "n5", "allow": True})
+
+    def test_not_now_plays_offline_and_isnt_asked_again(self):
+        c = self.open()
+        self.press("confirm", "back")  # Play, Not now
+        self.assertEqual(self.sup.last("set_network"), {"cmd": "set_network", "id": "n5", "allow": False})
+        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "n5"})
+        c.send_launch("frame")
+        c.on_sup({"event": "state", "state": "launching", "game": "n5"})
+        c.on_sup({"event": "state", "state": "running", "game": "n5"})
+        c.on_sup({"event": "state", "state": "idle"})
+        self.assertEqual(self.labels()[0], "Play")
+        self.press("confirm")  # Play again: no question
+        self.assertEqual(c.dialog_view(), {})
+        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "n5"})
+
+    def test_an_answered_game_isnt_asked(self):
+        for answer in ("allow", "deny"):
+            self.setUp()
+            c = self.open(network=answer)
+            self.press("confirm")
+            self.assertEqual(c.dialog_view(), {}, answer)
+            self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "n5"}, answer)
+
+    def test_no_question_without_domains_or_from_an_older_supervisor(self):
+        c = self.open(net_domains=[])
+        self.press("confirm")
+        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "n5"})
+        self.setUp()
+        rec = {k: v for k, v in NETTY.items() if k != "network"}
+        c = self.connect(games=[rec])
+        c.lib_key = ("game", "n5")
+        self.press("confirm")
+        c.on_sup({"reply_to": "game", "ok": True, "game": dict(rec)})
+        self.assertNotIn("Allow network", self.labels())
+        self.assertNotIn("Network use", [f["label"] for f in c.page_view()["facts"]])
+        self.press("confirm")
+        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "n5"})
+
+    def test_play_anyway_asks_too(self):
+        c = self.open()
+        c.on_sup({"event": "rejected", "game": "n5", "reason": "repeated_failures"})
+        self.press("confirm")  # Play anyway
+        self.assertEqual(self.sup.cmds()[-1], "reset_failures")
+        self.assertEqual(c.dialog_view()["kind"], "network")
+        self.press("confirm")
+        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "n5"})
+
+    def test_no_supervisor_when_answering(self):
+        c = self.open()
+        self.press("confirm")
+        self.sup.up = False
+        self.press("confirm")
+        self.assertEqual(c.dialog_view(), {})
+        self.assertIsNone(c.launch_cmd)
+        self.assertEqual(c.toasts_said[-1], "The console isn't answering. Try again in a moment.")
+        self.assertEqual(c.page_rec["network"], None, "nothing was kept")
+
+    def test_leaving_the_page_drops_the_question(self):
+        c = self.open()
+        self.press("confirm")
+        c.on_sup({"reply_to": "game", "ok": False, "error": "no_such_game", "id": "n5"})
+        self.assertEqual((c.screen, c.dialog_view()), ("library", {}))
+
+
 class Launching(Base):
     def test_clear_first_then_launch(self):
         c = self.connect()
