@@ -456,6 +456,25 @@ class Headless(Driver, unittest.TestCase):
                 self.assertLessEqual(r["menuLabel"][2], r["menuDetail"][0], "a name runs into its battery")
         clear_of_hints("ctlPlayers")
 
+    def test_a_cover_with_wide_stripes_still_shows_them(self):
+        """zz022's cover has the widest stripes for its gap (28/256 and
+        12/256 of the tile): both its colours show, not one plain block."""
+        la = self.ready()
+        spec = lib.cover("zz022", "Wide")
+        self.assertEqual((spec["stripe_w"], spec["gap"]), (28, 12))
+        la.games.insert(0, {"id": "zz022", "name": "Wide", "state": "installed", "last_played": time.time()})
+        la.lib_key = ("game", "zz022")
+        img = self.draw()
+        seen = {"bg": 0, "stripe": 0}
+        for x in range(140, 230, 3):  # the tile's top left, clear of its initials
+            for y in range(244, 330, 3):
+                c = img.pixelColor(x, y)
+                for k in seen:
+                    if sum(abs(a - b) for a, b in zip((c.red(), c.green(), c.blue()), spec[k])) < 12:
+                        seen[k] += 1
+        self.assertGreater(seen["bg"], 30, seen)
+        self.assertGreater(seen["stripe"], 30, seen)
+
     def test_a_bug_on_one_message_doesnt_stop_the_screen(self):
         """A handler or a view that raises is logged once and skipped: what
         comes after it still reaches the screen."""

@@ -19,7 +19,11 @@ Rectangle {
         model: Math.ceil(2 * c.side / c.step) + 1
         delegate: Rectangle {
             required property int index
-            width: (c.spec.stripeW || 0.1) * c.side
+            // stripeW and gap are measured across the tile, as the stand-in
+            // drew them; at 45 degrees a stripe that wide is narrower by
+            // sqrt(2). Unscaled, the widest stripes with the smallest gaps
+            // closed up into a plain tile.
+            width: (c.spec.stripeW || 0.1) * c.side * Math.SQRT1_2
             height: c.side * 1.5
             x: -c.side / 2 + index * c.step - width / 2
             y: (c.side - height) / 2
