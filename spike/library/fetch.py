@@ -339,6 +339,10 @@ class Fetch:
 
     def run(self):
         os.makedirs(self.a.downloads, exist_ok=True)
+        # A worker killed while writing the sidecar leaves its temp file.
+        for f in os.listdir(self.a.downloads):
+            if f.startswith(self.a.id + ".json.tmp-"):
+                unlink(os.path.join(self.a.downloads, f))
         if not os.path.isdir(self.dest_dir):
             raise Fail("interrupted", "the game was removed from the library during the download")
         emit(state="connecting")
