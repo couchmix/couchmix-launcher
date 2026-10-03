@@ -120,7 +120,7 @@ class Errors(Base, unittest.TestCase):
         self.assertEqual(lib.players_text(rec), lib.NOT_KNOWN)
         self.assertEqual(lib.network_text(rec), lib.NOT_KNOWN)
         self.assertEqual(self.la.page_actions()[0], ("Retry", "download"))
-        self.assertEqual(self.backend.views["page"]["status"], lib.ERRORS["not_found"])
+        self.assertEqual(self.backend.views["pageStatus"]["status"], lib.ERRORS["not_found"])
         self.shot("real-not-found")
         # The fault goes away; Retry installs it.
         self.srv.clear()

@@ -1028,13 +1028,21 @@ class Console:
                         "battery": battery_text(p.get("battery")), "silent": bool(p.get("silent"))})
         return out
 
+    def page_status_view(self):
+        """The game page's state line and progress, apart from the rest of
+        the page: they change with every download event, the rest seldom."""
+        if self.screen != "game" or not self.page:
+            return {}
+        tone, sentence, detail, frac = lib.status(self.page_rec or {"id": self.page}, self.downloads.get(self.page))
+        return {"tone": tone, "status": safe(sentence, 300), "detail": safe(detail or "", 300),
+                "progress": -2.0 if frac is None else float(frac)}
+
     def page_view(self):
         if self.screen != "game" or not self.page:
             return {}
         rec = self.page_rec or {"id": self.page}
         dl = self.downloads.get(self.page)
         name = lib.display_name(rec)
-        tone, sentence, detail, frac = lib.status(rec, dl)
         size = lib.size_text(rec, dl)
         facts = [("Creator", lib.NOT_PROVIDED)]
         if lib.known(rec):
@@ -1049,8 +1057,6 @@ class Console:
         acts = self.page_actions()
         return {
             "id": self.page, "name": safe(name, 200), "cover": cover_view(self.page, name),
-            "tone": tone, "status": safe(sentence, 300), "detail": safe(detail or "", 300),
-            "progress": -2.0 if frac is None else float(frac),
             "facts": [{"label": k, "value": safe(v, 300),
                        "dim": v in (lib.NOT_PROVIDED, lib.NOT_KNOWN) or k == "Details"} for k, v in facts],
             "notes": [safe(n, 300) for n in lib.notes(rec)],

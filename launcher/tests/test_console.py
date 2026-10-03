@@ -211,8 +211,8 @@ class GamePage(Base):
         c.on_sup({"reply_to": "game", "ok": True, "game": game(
             "a1", "Alpha", version="1.2", size=5_000_000, players=2, net_domains=["s.example"],
             save={"state": "saved", "last_saved": None}, has_save=True)})
-        v = c.page_view()
-        self.assertEqual((v["name"], v["status"], v["tone"]), ("Alpha", "Ready to play.", "ok"))
+        v, st = c.page_view(), c.page_status_view()
+        self.assertEqual((v["name"], st["status"], st["tone"]), ("Alpha", "Ready to play.", "ok"))
         facts = {f["label"]: f["value"] for f in v["facts"]}
         self.assertEqual(facts["Version"], "1.2")
         self.assertEqual(facts["Players"], "Up to 2 players")
@@ -220,21 +220,24 @@ class GamePage(Base):
         self.assertEqual(facts["Save data"], "Save data")
         self.assertEqual(facts["Creator"], lib.NOT_PROVIDED)
         self.assertEqual(v["actions"], ["Play", "Uninstall", "Remove from library", "Clear save data", "Back"])
-        self.assertEqual(v["progress"], -2.0)
+        self.assertEqual(st["progress"], -2.0)
 
     def test_unknown_until_downloaded(self):
         c = self.open("d4")
-        v = c.page_view()
-        self.assertEqual((v["status"], v["detail"]), (lib.ERRORS["not_found"], "HTTP 404"))
+        v, st = c.page_view(), c.page_status_view()
+        self.assertEqual((st["status"], st["detail"]), (lib.ERRORS["not_found"], "HTTP 404"))
         self.assertIn("Details", [f["label"] for f in v["facts"]])
         self.assertEqual(v["actions"][0], "Retry")
 
     def test_progress(self):
         c = self.open("c3")
         c.on_sup({"event": "download", "id": "c3", "state": "connecting"})
-        self.assertEqual(c.page_view()["progress"], -1.0)
+        self.assertEqual(c.page_status_view()["progress"], -1.0)
+        c.on_sup({"event": "download", "id": "c3", "state": "downloading", "got": 10, "total": 100})
+        page = c.page_view()
         c.on_sup({"event": "download", "id": "c3", "state": "downloading", "got": 25, "total": 100})
-        self.assertEqual(c.page_view()["progress"], 0.25)
+        self.assertEqual(c.page_status_view()["progress"], 0.25)
+        self.assertEqual(c.page_view(), page, "progress alone leaves the rest of the page as it was")
         self.assertEqual(next(t for t in c.tiles() if t["key"] == "game:c3")["progress"], 0.25)
 
     def test_buttons_wrap_and_back_returns_focus(self):

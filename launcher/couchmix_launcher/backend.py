@@ -86,6 +86,7 @@ class Backend(QObject):
     headerChanged, header = view_property("header", "QVariantMap")
     playersChanged, players = view_property("players", "QVariantList")
     pageChanged, page = view_property("page", "QVariantMap")
+    pageStatusChanged, pageStatus = view_property("pageStatus", "QVariantMap")
     kbChanged, kb = view_property("kb", "QVariantMap")
     controllersChanged, controllers = view_property("controllers", "QVariantMap")
     pairingChanged, pairing = view_property("pairing", "QVariantMap")
@@ -100,6 +101,7 @@ class Backend(QObject):
         "header": Console.header_view,
         "players": Console.players_view,
         "page": Console.page_view,
+        "pageStatus": Console.page_status_view,
         "kb": Console.kb_view,
         "controllers": Console.controllers_view,
         "pairing": Console.pairing_view,

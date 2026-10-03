@@ -10,6 +10,7 @@ Fader {
 
     readonly property real u: root.u
     readonly property var info: backend.page
+    readonly property var status: backend.pageStatus
     readonly property var actions: info.actions || []
     readonly property real margin: 120 * u
     readonly property real side: 380 * u
@@ -91,8 +92,8 @@ Fader {
         }
         Text {
             width: parent.width
-            text: page.info.status || ""
-            color: root.tone(page.info.tone)
+            text: page.status.status || ""
+            color: root.tone(page.status.tone)
             font.family: root.sans
             font.pixelSize: 36 * page.u
             wrapMode: Text.WordWrap
@@ -102,7 +103,7 @@ Fader {
         Text {
             width: parent.width
             visible: text !== ""
-            text: page.info.detail || ""
+            text: page.status.detail || ""
             color: root.cDim
             font.family: root.sans
             font.pixelSize: 28 * page.u
@@ -111,12 +112,12 @@ Fader {
         Item {
             width: parent.width
             height: 40 * page.u
-            visible: page.info.progress !== undefined && page.info.progress > -2
+            visible: page.status.progress !== undefined && page.status.progress > -2
             ProgressBar {
                 anchors.verticalCenter: parent.verticalCenter
                 width: parent.width
                 height: 18 * page.u
-                value: page.info.progress === undefined ? 0 : page.info.progress
+                value: page.status.progress === undefined ? 0 : page.status.progress
                 live: page.active && root.live
             }
         }
