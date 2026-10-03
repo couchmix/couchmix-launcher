@@ -32,12 +32,19 @@ there are two ways in: the Pi's power button opens pairing (the launcher
 holds logind's power-key inhibitor, so while it runs the button doesn't shut
 down), and if no controller has ever been paired and none is plugged in 20 s
 after start, pairing opens by itself.
+
+The Bluetooth manager also pairs a pad in pairing mode by itself while the
+library is up. Then a pop-up says to press A on it to keep it. It isn't a
+dialog: other pads still drive the screen, B on any pad dismisses it (and
+drops the pad), and the new pad's own presses go to it alone, since its A
+is the manager's to hear (through couchmix-input).
 """
 
 import argparse
 import ctypes
 import glob
 import json
+import math
 import os
 import queue
 import socket
@@ -373,6 +380,9 @@ class Launcher:
         self.pair_lines = []  # what the pairing screen says
         self.pairing = False
         self.prompt = None  # an authorization request waiting for yes/no
+        # A pad the manager paired by itself, waiting for A on it:
+        # {"address", "key", "name", "keep_by", "seconds"}.
+        self.new_pad = None
         self.started = time.monotonic()
         self.auto_pair_done = False
         self.power = PowerButton()
@@ -402,7 +412,7 @@ class Launcher:
         self.add_pending = None  # when "add" was sent
         self.add_url = None  # what was sent
         self.add_opened = None
-        self.toast = None  # (text, until)
+        self.toast = None  # (text, until, quiet)
         self.save_warning = None  # (game, the message) after a save failed
         self.blocked = set()  # games the supervisor refused for repeated failures
         self.repeater = osk.Repeater()  # held keys on a real keyboard
@@ -421,8 +431,10 @@ class Launcher:
             self.repeater.clear()
             self.log("screen", screen=name, id=self.page if name == "game" else None)
 
-    def say(self, text):
-        self.toast = (text, time.monotonic() + TOAST_S)
+    def say(self, text, quiet=False):
+        """quiet: news with nothing to act on, drawn dimmer."""
+        self.toast = (text, time.monotonic() + TOAST_S, quiet)
+        self.log("toast", text=text, **({"quiet": True} if quiet else {}))
 
     # ── input ──
     def handle_input(self, msg):
@@ -440,9 +452,9 @@ class Launcher:
                 # couchmix-input has already paused or resumed the game.
                 self.log("home_press", source=source, state=self.state, sent=msg.get("sent"))
             elif action:
-                self.press(action, source)
+                self.press(action, source, msg.get("key"))
 
-    def press(self, action, source):
+    def press(self, action, source, key=None):
         t = time.monotonic()
         if action == "home":  # from the keyboard or the power button
             self.log("home_press", source=source, state=self.state)
@@ -476,6 +488,15 @@ class Launcher:
                 self.bt.send(cmd="answer", id=self.prompt["id"], accept=accept)
                 self.prompt = None
             return
+        if self.new_pad_shown():
+            if action == "back":
+                p, self.new_pad = self.new_pad, None
+                self.log("new_pad_dismissed", address=p["address"], source=source)
+                if not self.bt.send(cmd="auto_pair_drop", address=p["address"]):
+                    self.say("Bluetooth isn't answering. Try again in a moment.")
+                return
+            if key is not None and key == self.new_pad["key"]:
+                return  # the new pad's: the manager hears its A itself
         if self.confirm:
             return self.press_confirm(action)
         if self.screen == "controllers":
@@ -802,6 +823,30 @@ class Launcher:
             self.bt.send(cmd="list")
         elif ev == "disconnected" and msg.get("socket"):
             self.bt_up = False
+            self.new_pad = None  # the manager sends it again if it's still waiting
+        elif ev == "auto_paired" and isinstance(msg.get("address"), str):
+            seconds = msg.get("seconds")
+            seconds = seconds if isinstance(seconds, (int, float)) and seconds > 0 else 30.0
+            keep_by = msg.get("keep_by")
+            now = time.monotonic()
+            if not isinstance(keep_by, (int, float)) or not -2 < keep_by - now <= seconds + 2:
+                keep_by = now + seconds  # not our clock: count from now
+            self.new_pad = {"address": msg["address"], "key": msg["address"].lower(),
+                            "name": safe(msg.get("name") or msg["address"], 60), "keep_by": keep_by,
+                            "seconds": seconds}
+            self.log("new_pad_shown", address=msg["address"], left=round(keep_by - now, 1))
+            self.bt.send(cmd="list")
+        elif ev in ("auto_pair_kept", "auto_pair_dropped"):
+            if self.new_pad and self.new_pad["address"] == msg.get("address"):
+                self.new_pad = None
+            name = safe(msg.get("name") or msg.get("address") or "The controller", 60)
+            if ev == "auto_pair_kept":
+                self.log("new_pad_kept", address=msg.get("address"), why=msg.get("why"))
+                self.say(f"{name} is ready.")
+            else:
+                self.log("new_pad_dropped", address=msg.get("address"), reason=msg.get("reason"))
+                self.say(f"{name} wasn't kept.", quiet=True)
+            self.bt.send(cmd="list")
         elif msg.get("reply_to") == "list" and msg.get("ok"):
             self.bt_pads = msg.get("pads", [])
             self.ctl_sel = min(self.ctl_sel, len(self.controller_items()) - 1)
@@ -832,6 +877,12 @@ class Launcher:
         elif ev == "prompt_closed":
             if self.prompt and self.prompt.get("id") == msg.get("id"):
                 self.prompt = None
+
+    def new_pad_shown(self):
+        """Not under a dialog: B there is the dialog's No."""
+        p = self.new_pad
+        return (bool(p) and self.state == "idle" and not self.prompt and not self.confirm
+                and time.monotonic() < p["keep_by"])
 
     def check_auto_pair(self):
         """First boot: nothing paired, nothing plugged in. Open pairing."""
@@ -1192,14 +1243,19 @@ class Launcher:
                 if pad.get("silent"):
                     text += "  ·  not responding"
                 yy = blit(s, F.small, text, DIM, bottomleft=(x, yy)).top
+        if self.new_pad_shown():
+            self.draw_new_pad(s, foot - int(h * 0.06))
         if self.toast and time.monotonic() < self.toast[1]:
             # Up to two lines: the end of a toast ("Its save data is kept.")
-            # is often the part that matters, so it isn't cut to one.
+            # is often the part that matters, so it isn't cut to one. A
+            # quiet one is dimmer.
+            quiet = self.toast[2]
             lines = wrap(F.mid, self.toast[0], int(w * 0.62), 2) or [" "]
-            imgs = [F.mid.render(line, True, FG) for line in lines]
+            imgs = [F.mid.render(line, True, DIM if quiet else FG) for line in lines]
             r = pygame.Rect(0, 0, max(i.get_width() for i in imgs), sum(i.get_height() for i in imgs))
             r.midtop = (w // 2, y)
-            pygame.draw.rect(s, PANEL_HI, r.inflate(int(h * 0.05), int(h * 0.025)), border_radius=12)
+            pygame.draw.rect(s, PANEL if quiet else PANEL_HI, r.inflate(int(h * 0.05), int(h * 0.025)),
+                             border_radius=12)
             ty = r.y
             for img in imgs:
                 s.blit(img, img.get_rect(midtop=(w // 2, ty)))
@@ -1214,6 +1270,28 @@ class Launcher:
             ask = f"Let {who} connect?" if self.prompt.get("request") != "confirmation" \
                 else f"Pair {who}?"
             self.draw_dialog(s, ask, None, ("A: yes", "B: no"), ACCENT)
+
+    def draw_new_pad(self, s, bottom):
+        """The pop-up for a pad the manager paired by itself, above the
+        hints. No shade: the screen behind it still works."""
+        F = self.fonts
+        w, h = s.get_size()
+        p = self.new_pad
+        left = max(1, math.ceil(p["keep_by"] - time.monotonic()))
+        box = pygame.Rect(0, 0, int(w * 0.66), int(h * 0.17))
+        box.midbottom = (w // 2, bottom)
+        pygame.draw.rect(s, PANEL, box, border_radius=16)
+        pygame.draw.rect(s, ACCENT, box, 3, border_radius=16)
+        pad = int(h * 0.028)
+        x = box.x + pad
+        secs = blit(s, F.big, f"{left} s", ACCENT, topright=(box.right - pad, box.y + pad))
+        no = blit(s, F.small, "B: not mine", DIM, bottomright=(box.right - pad, box.bottom - pad))
+        blit(s, F.big, fit(F.big, f"New controller: {p['name']}.", secs.left - x - pad), FG,
+             topleft=(x, box.y + pad))
+        blit(s, F.mid, fit(F.mid, "Press A on it to keep it.", no.left - x - pad), FG,
+             bottomleft=(x, box.bottom - pad))
+        bar = pygame.Rect(box.x + 16, box.bottom - 12, int((box.w - 32) * min(1.0, left / p["seconds"])), 6)
+        pygame.draw.rect(s, ACCENT, bar, border_radius=3)
 
     def draw_list(self, s, labels, sel, top):
         """The plain menus (Home, Controllers): one row each, the focused one boxed."""

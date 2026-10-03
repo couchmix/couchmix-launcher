@@ -16,9 +16,17 @@ pairing. Over them: a confirm dialog (uninstall, remove, clear save) or a
 BlueZ prompt. While a game is paused the Home menu is the screen, over the
 game. look() says which of these the window shows: "content", "menu", or
 "clear" (nothing, while a game is starting or in front).
+
+A pad couchmix-bt paired by itself (it watches for pads in pairing mode
+while the library is up) gets a pop-up over the screens: press A on it to
+keep it. The pop-up isn't a dialog. Every other pad still drives the
+screen, except that B on any pad dismisses it, and the new pad's own
+presses go to it alone: its A is couchmix-bt's to hear, through
+couchmix-input, and mustn't also choose whatever has focus.
 """
 
 import functools
+import math
 import time
 
 from . import library_ui as lib
@@ -176,6 +184,10 @@ class Console:
         self.pair_lines = []
         self.prompt = None
         self.auto_pair_done = False
+        # A pad couchmix-bt paired by itself, waiting for A on it:
+        # {"address", "key", "name", "keep_by", "seconds"}.
+        self.new_pad = None
+        self.new_pad_seq = 0  # one countdown tick chain per pop-up
         # Screens.
         self.screen = "library"
         self.lib_key = None  # the focused tile, kept across re-sorts
@@ -197,15 +209,20 @@ class Console:
         self.toast = None
         self.toast_queue = []
         self.toasts_said = []  # every toast, for tests and the log
+        self.quiet = set()  # toasts drawn quietly: news, but nothing to act on
         self.save_warnings = {}  # game or cart -> its "Couldn't save" toast, until a save works
         timer(STATE_WAIT_S, self.state_timeout)
         timer(AUTO_PAIR_AFTER_S, self.check_auto_pair)
 
     # ── small helpers ──
-    def say(self, text):
+    def say(self, text, quiet=False):
         text = safe(text, 300)
         self.toasts_said.append(text)
-        self.log("toast", text=text)
+        self.log("toast", text=text, **({"quiet": True} if quiet else {}))
+        if quiet:
+            self.quiet.add(text)
+        else:
+            self.quiet.discard(text)
         if text == self.toast or text in self.toast_queue:
             return
         self.toast_queue.append(text)
@@ -215,6 +232,7 @@ class Console:
         """The Qt side shows a toast for a few seconds, then calls this for
         the next one (None when there's none)."""
         self.toast = self.toast_queue.pop(0) if self.toast_queue else None
+        self.quiet &= set(self.toast_queue) | {self.toast}
         return self.toast
 
     def set_screen(self, name):
@@ -263,8 +281,9 @@ class Console:
         return sorted((p for p in self.pads if slot_of(p.get("slot")) is not None), key=lambda p: p["slot"])
 
     # ── presses ──
-    def press(self, action, source):
-        """A positional action from a pad (couchmix-input) or the keyboard."""
+    def press(self, action, source, key=None):
+        """A positional action from a pad (couchmix-input, which says which
+        pad as key) or the keyboard."""
         if action == "home":  # from the keyboard or the power button
             self.log("home_press", source=source, state=self.state)
             if self.state in GAME_FRONT:
@@ -283,6 +302,11 @@ class Console:
                 self.bt.send(cmd="answer", id=self.prompt.get("id"), accept=accept)
                 self.prompt = None
             return
+        if self.new_pad_shown():
+            if action == "back":
+                return self.dismiss_new_pad(source)
+            if key is not None and key == self.new_pad["key"]:
+                return  # the new pad's: couchmix-bt hears its A itself
         if self.state == "paused":
             return self.press_menu(action, source)
         if self.confirm:
@@ -310,7 +334,7 @@ class Console:
                 if msg.get("sent") == "resume" and self.state == "paused":
                     self.resume_pending = True
             elif action:
-                self.press(action, f"pad{slot}")
+                self.press(action, f"pad{slot}", string(msg.get("key")))
 
     def on_input_down(self):
         self.pads = []
@@ -727,8 +751,50 @@ class Console:
     def on_bt_down(self):
         self.pairing = False
         self.prompt = None
+        self.new_pad = None  # couchmix-bt sends it again if it's still waiting
         if self.screen == "pairing":
             self.pair_lines = ["Bluetooth stopped. Press B to go back."]
+
+    # ── a pad couchmix-bt paired by itself ──
+    def new_pad_shown(self):
+        """Not under a dialog: B there is the dialog's No."""
+        p = self.new_pad
+        return (bool(p) and self.state == "idle" and self.look() == "content" and not self.prompt
+                and not self.confirm and self.clock() < p["keep_by"])
+
+    def on_new_pad(self, msg):
+        address = string(msg.get("address"))
+        if not address:
+            return
+        seconds = number(msg.get("seconds"))
+        seconds = seconds if seconds and seconds > 0 else 30.0
+        keep_by = number(msg.get("keep_by"))
+        left = None if keep_by is None else keep_by - self.clock()
+        if left is None or not -2 < left <= seconds + 2:
+            keep_by = self.clock() + seconds  # not our clock: count from now
+        self.new_pad = {"address": address, "key": address.lower(),
+                        "name": safe(msg.get("name") or address, 60), "keep_by": keep_by, "seconds": seconds}
+        self.log("new_pad_shown", address=address, left=round(keep_by - self.clock(), 1))
+        self.new_pad_seq += 1
+        self.new_pad_tick(self.new_pad_seq)
+
+    def new_pad_tick(self, seq):
+        """Once a second while the pop-up counts down, so the view (and the
+        time it shows) is worked out again."""
+        p = self.new_pad
+        if seq == self.new_pad_seq and p and self.clock() < p["keep_by"]:
+            self.timer(min(1.0, p["keep_by"] - self.clock()), lambda: self.new_pad_tick(seq))
+
+    def new_pad_done(self, msg):
+        address = string(msg.get("address"))
+        if self.new_pad and self.new_pad["address"] == address:
+            self.new_pad = None
+
+    def dismiss_new_pad(self, source):
+        p, self.new_pad = self.new_pad, None
+        self.log("new_pad_dismissed", address=p["address"], source=source)
+        if not self.bt.send(cmd="auto_pair_drop", address=p["address"]):
+            self.say(NOT_ANSWERING)
 
     def on_bt(self, msg):
         ev = msg.get("event")
@@ -762,6 +828,19 @@ class Console:
         elif ev == "prompt_closed":
             if self.prompt and self.prompt.get("id") == msg.get("id"):
                 self.prompt = None
+        elif ev == "auto_paired":
+            self.on_new_pad(msg)
+            self.bt.send(cmd="list")
+        elif ev == "auto_pair_kept":
+            self.new_pad_done(msg)
+            self.log("new_pad_kept", address=msg.get("address"), why=msg.get("why"))
+            self.say(f"{name} is ready.")
+            self.bt.send(cmd="list")
+        elif ev == "auto_pair_dropped":
+            self.new_pad_done(msg)
+            self.log("new_pad_dropped", address=msg.get("address"), reason=msg.get("reason"))
+            self.say(f"{name} wasn't kept.", quiet=True)
+            self.bt.send(cmd="list")
 
     # ── the supervisor ──
     def on_sup_up(self):
@@ -1184,6 +1263,16 @@ class Console:
             return {"kind": "confirm", "title": safe(title.format(name=self.confirm["name"]), 300),
                     "body": body, "yes": yes, "no": "Cancel"}
         return {}
+
+    def new_pad_view(self):
+        """The pop-up for a pad couchmix-bt paired by itself. left is whole
+        seconds, so the view changes once a second, not on every refresh."""
+        if not self.new_pad_shown():
+            return {}
+        p = self.new_pad
+        left = max(1, math.ceil(p["keep_by"] - self.clock()))
+        return {"title": f"New controller: {p['name']}.", "body": "Press A on it to keep it.",
+                "left": left, "fraction": min(1.0, left / p["seconds"]), "no": "Not mine"}
 
     def menu_view(self):
         return {"name": safe(self.title_of({"game": self.game, "cart": self.cart}), 120),

@@ -77,7 +77,7 @@ def view_property(name, kind):
 class Backend(QObject):
     # Animations that run on their own rather than in answer to a press:
     # the frame records' ui_* figures leave them out.
-    LOOPS = ("progress", "pairing")
+    LOOPS = ("progress", "pairing", "newpad")
 
     firstFrame = Signal()
     cleared = Signal()  # a frame with nothing on it was swapped (render thread)
@@ -94,9 +94,11 @@ class Backend(QObject):
     controllersChanged, controllers = view_property("controllers", "QVariantMap")
     pairingChanged, pairing = view_property("pairing", "QVariantMap")
     dialogChanged, dialog = view_property("dialog", "QVariantMap")
+    newPadChanged, newPad = view_property("newPad", "QVariantMap")
     menuChanged, menu = view_property("menu", "QVariantMap")
     hintsChanged, hints = view_property("hints", "QVariantList")
     toastChanged, toast = view_property("toast", str)
+    toastQuietChanged, toastQuiet = view_property("toastQuiet", bool)
 
     VIEWS = {
         "screen": lambda c: c.screen,
@@ -109,8 +111,11 @@ class Backend(QObject):
         "controllers": Console.controllers_view,
         "pairing": Console.pairing_view,
         "dialog": Console.dialog_view,
+        "newPad": Console.new_pad_view,
         "menu": Console.menu_view,
         "hints": lambda c: [list(h) for h in c.hints()],
+        # Before toast: Toast.qml reads it when the text changes.
+        "toastQuiet": lambda c: c.toast in c.quiet,
         "toast": lambda c: c.toast or "",
     }
 

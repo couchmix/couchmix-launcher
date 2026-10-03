@@ -415,9 +415,9 @@ class Driver:
         self.presses = []
         orig = la.press
 
-        def press(action, source):
+        def press(action, source, key=None):
             self.presses.append(action)
-            return orig(action, source)
+            return orig(action, source, key)
         la.press = press
         self.la = la
         return la
@@ -658,6 +658,48 @@ class Headless(Driver, unittest.TestCase):
         self.shot("library-pads")
         la.handle_input({"event": "disconnected", "socket": True})
         self.assertEqual(la.pads, [])
+
+    def test_a_pad_the_manager_paired_by_itself(self):
+        """The pop-up for a pad couchmix-bt paired by itself: other pads
+        still drive the library, the new pad's A isn't the library's, B on
+        any pad dismisses it and drops the pad, and the toasts after."""
+        self.start_fake()
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games))
+        sent = []
+        la.bt.send = lambda **msg: sent.append(msg) or True
+        new = {"event": "auto_paired", "address": "E4:17:D8:00:00:07", "name": "Pro Controller",
+               "keep_by": time.monotonic() + 30, "seconds": 30}
+        la.handle_bt(new)
+        self.assertTrue(la.new_pad_shown())
+        self.shot("new-pad")
+        self.tap("down")  # another pad
+        self.assertEqual(la.lib_idx, 1)
+        la.handle_input({"event": "press", "action": "confirm", "slot": 1, "key": "e4:17:d8:00:00:07",
+                         "repeat": False, "via": "button"})
+        self.assertEqual(la.screen, "library", "the new pad's A isn't the library's")
+        self.tap("b")
+        self.assertEqual(sent[-1], {"cmd": "auto_pair_drop", "address": "E4:17:D8:00:00:07"})
+        self.assertFalse(la.new_pad_shown())
+        la.handle_bt({"event": "auto_pair_dropped", "address": "E4:17:D8:00:00:07", "name": "Pro Controller",
+                      "reason": "dismissed"})
+        self.assertEqual(la.toast[0::2], ("Pro Controller wasn't kept.", True))
+        self.shot("new-pad-not-kept")
+
+        la.handle_bt(dict(new, address="E4:17:D8:00:00:08", name="Wireless\x00 Controller " * 6))
+        self.assertTrue(la.new_pad_shown())
+        la.draw(la.surface)  # a long name with a NUL in it draws
+        la.handle_bt({"event": "auto_pair_kept", "address": "E4:17:D8:00:00:08", "name": "DualSense",
+                      "why": "pressed"})
+        self.assertFalse(la.new_pad_shown())
+        self.assertEqual(la.toast[0::2], ("DualSense is ready.", False))
+        # Gone with its time, and B is the library's again.
+        la.handle_bt(dict(new, keep_by=time.monotonic() + 0.2))
+        time.sleep(0.3)
+        self.assertFalse(la.new_pad_shown())
+        n = len(sent)
+        self.tap("b")
+        self.assertEqual(len([m for m in sent[n:] if m["cmd"] == "auto_pair_drop"]), 0)
 
     def test_every_game_page_renders(self):
         self.start_fake()

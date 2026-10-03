@@ -37,6 +37,47 @@ if qt:
     from couchmix_launcher import library_ui as lib
 
 
+class Presses:
+    """couchmix-input's socket, for couchmix-bt to hear presses on: the
+    launcher's own presses come through Driver.input."""
+
+    def __init__(self, path):
+        self.path = path
+        self.conns = []
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.srv.bind(path)
+        self.srv.listen(2)
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                self.conns.append(self.srv.accept()[0])
+            except OSError:
+                return
+
+    def send(self, msg):
+        for c in list(self.conns):
+            c.sendall((json.dumps(msg) + "\n").encode())
+
+    def close(self):
+        self.srv.close()
+        for c in self.conns:
+            c.close()
+
+
+def bt_call(path, **msg):
+    """One command to couchmix-bt, and its reply."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.connect(path)
+        s.sendall((json.dumps(msg) + "\n").encode())
+        f = s.makefile("rb")
+        while True:
+            reply = json.loads(f.readline())
+            if reply.get("reply_to") == msg["cmd"]:
+                return reply
+
+
 class StubLegacy:
     """A milestone 001/002 supervisor: list and status, nothing else."""
 
@@ -496,6 +537,66 @@ class Headless(Driver, unittest.TestCase):
         self.tap("right")
         self.assertEqual(self.backend.views["libFocus"], 2)
         self.assertEqual([e["where"] for e in self.logged("error")], ["handler", "hints"])
+
+    def test_a_pad_couchmix_bt_paired_by_itself(self):
+        """The whole path against couchmix_bt's fake backend, following the
+        fake supervisor: a pad in pairing mode is paired while the library
+        is up; the pop-up shows above the hints, a long name kept to its
+        line; other pads still move focus; A on the new pad (couchmix-bt
+        hears it from couchmix-input) keeps it, and B on any pad drops the
+        next one."""
+        presses = Presses(os.path.join(self.tmp, "bt-input.sock"))
+        self.addCleanup(presses.close)
+        bt_sock = os.path.join(self.tmp, "bt.sock")
+        self.start_fake()
+        bt = subprocess.Popen([sys.executable, os.path.join(SPIKE, "bt", "couchmix_bt.py"),
+                               "--backend", "fake", "--socket", bt_sock, "--results", self.tmp,
+                               "--supervisor-socket", self.sock, "--input-socket", presses.path,
+                               "--auto-burst", "1", "--auto-pause", "0.2", "--connect-delay", "0.1"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(bt.wait)
+        self.addCleanup(bt.terminate)
+        la = self.launcher(bt_socket=bt_sock)
+        self.assertTrue(self.pump(lambda: la.has_library and la.bt.up and presses.conns, timeout=10))
+        long = "Super Ultra Mega Extreme Championship Edition Wireless Controller XL"
+        bt_call(bt_sock, cmd="fake", op="advertise", address="E4:17:D8:00:00:07", name=long, after=0.2)
+        card = self.item("newPad")
+        self.assertTrue(self.pump(card.isVisible, timeout=10))
+        self.assertTrue(self.item("newPadTitle").property("text").startswith("New controller: Super Ultra"))
+        self.assertIn(self.item("newPadLeft").property("text"), ("30 s", "29 s"))
+        self.draw()
+        hints = self.box(self.item("hints"))
+        for it, (left, top, right, bottom) in self.drawn(card):
+            where = f"{it.objectName() or type(it).__name__} at {(left, top, right, bottom)}"
+            self.assertTrue(left >= 0 and top >= 0 and right <= 1920 and bottom <= 1080, where)
+            self.assertFalse(left < hints[2] and right > hints[0] and top < hints[3] and bottom > hints[1],
+                             f"{where} is under the hints at {hints}")
+        self.shot("new-pad")
+
+        self.tap("right")  # another pad
+        self.assertEqual(self.backend.views["libFocus"], 1)
+        a = {"event": "press", "action": "confirm", "slot": 1, "key": "e4:17:d8:00:00:07", "repeat": False,
+             "via": "button"}
+        self.input(a)
+        presses.send(a)
+        self.assertEqual(la.screen, "library", "the new pad's A isn't the library's")
+        self.assertTrue(self.pump(lambda: self.backend.views.get("toast") == f"{long[:60]} is ready.", timeout=5))
+        self.assertFalse(card.isVisible())
+        self.assertFalse(self.backend.views["toastQuiet"])
+
+        bt_call(bt_sock, cmd="fake", op="advertise", address="E4:17:D8:00:00:08", name="Neighbour's pad",
+                after=0.2)
+        self.assertTrue(self.pump(card.isVisible, timeout=10))
+        self.draw()
+        self.assertFalse(self.item("newPadTitle").property("truncated"), "a usual name fits whole")
+        self.tap("b")
+        self.assertFalse(card.isVisible())
+        self.assertEqual(la.screen, "library")
+        self.assertTrue(self.pump(lambda: self.backend.views.get("toast") == "Neighbour's pad wasn't kept.",
+                                  timeout=8))
+        self.assertTrue(self.backend.views["toastQuiet"])
+        self.shot("new-pad-not-kept")
+        self.assertNotIn("E4:17:D8:00:00:08", [p["address"] for p in bt_call(bt_sock, cmd="list")["pads"]])
 
     def test_starts_clear_under_a_running_game(self):
         """A launcher restarted while a game is in front draws nothing over
