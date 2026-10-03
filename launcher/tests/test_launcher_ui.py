@@ -371,6 +371,47 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(la.menu_view()["focus"], 0)
         self.fake_call({"cmd": "force_quit"})
 
+    def test_browse_the_library_over_a_paused_game(self):
+        """Browse library from the Home menu: the paused game first, its page
+        with Resume; B goes back to the menu; Play on another game quits the
+        paused one, then starts."""
+        la = self.ready()
+        hello = next(g["id"] for g in la.games if g["name"] == "Hello GL")
+        probe = next(g["id"] for g in la.games if g["name"] == "Probe")
+        self.assertNotEqual(la.lib_items()[0][0], ("game", hello))
+        self.fake.args.play_seconds = 30
+        self.fake_call({"cmd": "launch", "game": hello})
+        self.assertTrue(self.pump(lambda: la.state == "running" and self.backend.frozen_))
+        self.fake_call({"cmd": "home"})
+        self.assertTrue(self.pump(lambda: la.state == "paused" and self.backend.look_ == "menu"))
+        self.shot("home-menu-five")
+        self.menu_to("Browse library")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: self.backend.look_ == "content" and not self.backend.frozen_))
+        self.assertEqual(la.lib_items()[0][0], ("game", hello))
+        self.assertEqual(self.backend.views["libFocus"], 0)
+        tile = self.backend.tiles_.rows[0]
+        self.assertEqual((tile["name"], tile["status"]), ("Hello GL", "Paused"))
+        self.assertEqual(self.backend.views["hints"][-1], ["Home", "Resume"])
+        self.shot("library-over-paused-game")
+        self.tap("a")
+        self.assertEqual(self.backend.views["page"]["actions"], ["Resume", "Restart game", "Quit game", "Back"])
+        self.shot("page-of-the-paused-game")
+        self.tap("b")
+        self.tap("b")
+        self.assertEqual(self.backend.look_, "menu")
+        self.menu_to("Browse library")
+        self.tap("a")
+        la.open_game(probe)
+        self.tap("a")  # Play
+        self.assertEqual(self.backend.views["dialog"]["title"], "Quit Hello GL and play Probe?")
+        self.shot("quit-and-play")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.state == "running" and len(self.fake.launches) == 2))
+        self.assertEqual([x[0] for x in self.fake.launches], [hello, probe])
+        self.assertTrue(self.pump(lambda: self.backend.frozen_))
+        self.fake_call({"cmd": "force_quit"})
+
     def test_a_launch_by_someone_else_freezes_after_a_clear_frame(self):
         """A game started from outside the launcher (the bench, a tool): the
         library was on screen, so a clear frame goes out before the gate

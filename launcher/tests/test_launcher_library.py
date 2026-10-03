@@ -40,7 +40,7 @@ from couchmix_launcher import osk  # noqa: E402
 
 try:
     from fault_server import FaultServer
-    from test_library_kit import Supervisor, cart, fake_runner, fixture, peer_cart, set_fake_mode
+    from test_library_kit import Supervisor, cart, fake_runner, fixture, peer_cart, set_fake_mode, spike_cart
 except ImportError:  # the library isn't on this branch
     FaultServer = None
 
@@ -339,6 +339,53 @@ class Play(Base, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.state == "idle", 15), self.sup.output())
         self.assertGreater(self.counter(gid), before, "the second run played on from the save")
         self.assertEqual(la.screen, "game")
+
+    def test_browse_the_library_over_the_paused_game(self):
+        """Home, Browse library: the paused game first, Resume from its page;
+        then Play on another game quits the paused one (with its save) and
+        starts the other."""
+        la = self.la
+        self.srv.put("/probe.wasc", spike_cart("probe.wasc"))
+        probe = self.add_by_pasting("/probe.wasc")
+        self.assertEqual(self.settle()[1], "Ready to play.")
+        gid = self.add_by_pasting("/savecart.wasc")
+        self.assertEqual(self.settle()[1], "Ready to play.")
+        self.tap("a")  # Play savecart
+        self.assertTrue(self.pump(lambda: la.state == "running", 20), self.sup.output())
+        self.pump(timeout=1.0)
+        self.tap("home")
+        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10))
+        self.menu_to("Browse library")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: self.backend.look_ == "content"))
+        self.assertEqual(la.lib_items()[0][0], ("game", gid))
+        self.assertEqual(self.backend.tiles_.rows[0]["status"], "Paused")
+        self.tap("a")  # its page
+        self.assertEqual(la.page_actions()[0], ("Resume", "resume"))
+        self.tap("a")  # Resume
+        self.assertTrue(self.pump(lambda: la.state == "running", 10), self.sup.output())
+        self.assertTrue(self.pump(lambda: self.backend.frozen_))
+        self.assertTrue([e for e in self.sup.events() if e["kind"] == "runner_resumed"])
+
+        self.tap("home")
+        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10))
+        self.menu_to("Browse library")
+        self.tap("a")
+        self.tap("right")  # probe, the next most recent
+        self.assertEqual(la.lib_items()[la.lib_index()][0], ("game", probe))
+        self.tap("a")
+        self.tap("a")  # Play
+        self.assertEqual(la.confirm["cmd"], "switch")
+        self.tap("a")  # Quit and play
+        self.assertTrue(self.pump(lambda: la.state == "running" and la.game == probe, 20), self.sup.output())
+        ends = [e for e in self.sup.events() if e["kind"] == "terminated"]
+        self.assertEqual((ends[-1]["game"], ends[-1]["reason"]), (gid, "quit"))
+        self.assertGreater(self.counter(gid), 10, "saved as it quit")
+        self.tap("home")
+        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10))
+        self.menu_to("Quit to library")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.state == "idle", 15), self.sup.output())
 
     def test_the_network_question_reaches_the_runner(self):
         """A game that dials a host its manifest grants: the first Play

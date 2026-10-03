@@ -422,6 +422,57 @@ def sc_stale_input(ctx, mode):
                                              "edges_after_resume": len(after)}}
 
 
+def sc_home_library_resume(ctx):
+    """Home, Browse library, then A on the paused cart's tile (first and
+    focused) resumes it: with the pad, through the Qt launcher. No frames
+    while the library is up; the game plays on after."""
+    if not ctx.pad:
+        return {"skipped": "needs --pad uinput"}
+    starts = [e for e in ctx.launcher_events() if e["kind"] == "launcher_start"]
+    if not starts or "platform" not in starts[-1]:
+        return {"skipped": "needs the Qt launcher (Browse library is on its Home menu)"}
+    ctx.ensure_idle()
+    ctx.sup.call("set_pause_mode", mode="coop")
+    r, ev = ctx.launch("probe.wasc")
+    if not ev:
+        return {"passed": False, "error": f"probe did not start: {r}"}
+    time.sleep(1.0)
+    frames_path = ctx.last_launch()["frames"]
+    m = ctx.sup.mark()
+    t_home = ctx.pad.tap("home")
+    if not ctx.sup.wait_state("paused", m, 3):
+        return {"passed": False, "error": "never paused"}
+    ctx.wait_launcher("painted", t_home, state="paused")
+    time.sleep(0.3)
+    ctx.pad.tap("down")  # Browse library, second on the menu
+    time.sleep(0.2)
+    ctx.pad.tap("a")
+    browsed = ctx.wait_launcher("browse_library", t_home)
+    time.sleep(0.5)
+    ctx.screenshot("library-over-paused-game")
+    m = ctx.sup.mark()
+    t_res = ctx.pad.tap("a")  # the paused cart's tile
+    resumed = ctx.sup.wait_state("running", m, 3)
+    frames = []
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline and not frames:
+        frames = [fr for fr in read_frames(frames_path) if fr[1] > t_res]
+        time.sleep(0.02)
+    evs = ctx.sup_events(t_home)
+    took = [e["runner_us"] / 1e6 for e in evs if e["kind"] == "runner_suspended"]
+    start = took[0] if took else t_home
+    while_paused = len([fr for fr in read_frames(frames_path) if start + 0.005 < fr[1] < t_res])
+    press = ctx.wait_launcher("resume_press", t_home, timeout=1)
+    m = ctx.sup.mark()
+    ctx.sup.call("quit")
+    ctx.sup.wait_state("idle", m, 10)
+    ok = browsed and resumed and frames and while_paused == 0 and press and press.get("source") == "library"
+    return {"passed": bool(ok), "metrics": {
+        "browsed": bool(browsed), "resumed_from": press and press.get("source"),
+        "resume_to_game_frame_ms": ms(frames[0][1] - t_res if frames else None),
+        "frames_while_paused": while_paused, "game_active": ctx.active("couchmix-game")}}
+
+
 def sc_background_input(ctx):
     """The launcher sees the Home button while the game has focus."""
     if not ctx.pad:
@@ -1074,6 +1125,7 @@ CHECKS = [
     ("stale_input_sigstop", lambda c: sc_stale_input(c, "sigstop")),
     ("stale_input_coop", lambda c: sc_stale_input(c, "coop")),
     ("background_input", sc_background_input),
+    ("home_library_resume", sc_home_library_resume),
     ("paused_not_hung_sigstop", lambda c: sc_paused_not_hung(c, "sigstop")),
     ("paused_not_hung_coop", lambda c: sc_paused_not_hung(c, "coop")),
     ("quit", sc_quit),
