@@ -1,0 +1,15 @@
+# The sim with Electron: couchmix-sim plus Electron's runtime libraries (the
+# same list install-pi.sh puts on the Pi) and the dist build.sh fetched.
+# Built by build.sh, with its output directory as the context.
+FROM couchmix-sim
+ARG TAR
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libxkbcommon0 libxss1 libxtst6 \
+      libatspi2.0-0t64 libsecret-1-0 libnotify4 libuuid1 \
+      wlr-randr wl-clipboard \
+    && rm -rf /var/lib/apt/lists/*
+ADD ${TAR} /opt/electron/
+RUN missing=$(ldd /opt/electron/electron | grep 'not found' || true); \
+    [ -z "$missing" ] || { echo "$missing"; exit 1; }
+USER couch
