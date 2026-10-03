@@ -1,0 +1,1253 @@
+#!/usr/bin/env python3
+"""couchmix-dev: make a game for Couchmix from the Mac.
+
+  couchmix-dev init [--build CMD] [--cart PATH] [--watch GLOB]... [--name NAME]
+  couchmix-dev up [--no-open]          start the sim console (Docker), show it
+  couchmix-dev down                    stop it (the running game saves first)
+  couchmix-dev run [--watch] [--reset-save]
+                                       build, copy the cart over, play it; with
+                                       --watch, rebuild and restart on every edit
+  couchmix-dev logs [-n N] [--no-follow]   the game's log, followed
+  couchmix-dev stats [--once] [--json]     fps, frame time, memory, every second
+  couchmix-dev check [--only NAMES]        the bench's malformed, hang, Home checks
+  couchmix-dev push CART [--launch]        copy any cart over, and play it
+
+Every command takes --target sim|pi (default: the project's "target", else
+sim) and --pi USER@HOST (default: the project's "pi", else
+couchmix@couchmix.local), and -C DIR to run as if from DIR.
+
+A project is a directory with a couchmix-dev.json, which init writes:
+
+  {"name": "mygame", "build": "zig build", "cart": "zig-out/mygame.wasc",
+   "watch": ["src/**/*", "build.zig"]}
+
+The build runs here on the Mac, in the project's directory, with the
+project's own toolchain. The cart becomes ~/couchmix/carts/<name>.wasc on the
+console and runs as a dev cart: its save is saves/default/dev-<name>.sav,
+kept between runs unless --reset-save (which moves it to .sav.reset).
+
+The sim is a container (dev/Dockerfile: labwc, the supervisor, the launcher
+and the runner, as on the Pi) with VNC on the Mac's loopback; up opens it in
+Screen Sharing. The Pi is reached over ssh, as spike/pi/deploy.sh does; the
+console must already be deployed there.
+
+Standard library only, Python 3.9 or later: macOS's own python3 runs it.
+Settings for the sim, from the environment: COUCHMIX_DEV_IMAGE (couchmix-dev),
+COUCHMIX_DEV_CONTAINER (couchmix-dev), COUCHMIX_DEV_VOLUME
+(couchmix-dev-state), COUCHMIX_DEV_PORT (5901). COUCHMIX_DEV_SSH holds
+extra ssh arguments for the Pi (say "-F ~/.ssh/couchmix_config").
+"""
+
+import argparse
+import glob
+import json
+import os
+import re
+import shlex
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+PROJECT_FILE = "couchmix-dev.json"
+DEFAULT_PI = "couchmix@couchmix.local"
+IMAGE = os.environ.get("COUCHMIX_DEV_IMAGE", "couchmix-dev")
+CONTAINER = os.environ.get("COUCHMIX_DEV_CONTAINER", "couchmix-dev")
+VOLUME = os.environ.get("COUCHMIX_DEV_VOLUME", "couchmix-dev-state")
+PORT = int(os.environ.get("COUCHMIX_DEV_PORT", "5901"))
+# What dev/Dockerfile builds on (its ARG BASE), and what that builds on.
+BASE_IMAGES = [
+    ("couchmix-sim", "spike/sim/Dockerfile", "spike/sim"),
+    ("couchmix-dev-base", "launcher/sim/Dockerfile", "launcher"),
+]
+# The bench's checks that need no pad, and the carts they launch.
+CHECKS = "malformed,hang,home_resume_coop"
+CHECK_CARTS = ("probe.wasc", "hang.wasc")
+LAUNCH_WAIT = 25.0  # the supervisor's launch deadline (15 s) and some
+POLL = 0.2          # seconds between looks at the watched files
+
+
+class Fail(Exception):
+    """Something to tell the developer, then stop."""
+
+
+def say(msg, stream=None):
+    print(msg, file=stream or sys.stdout, flush=True)
+
+
+def stamp():
+    return time.strftime("%H:%M:%S")
+
+
+# ─── On the console ───────────────────────────────────────────────────────
+#
+# Small programs run there with python3 -c, over docker exec or ssh. Both
+# targets have the Pi's layout: ~/couchmix (carts, results, saves) and the
+# supervisor's socket in $XDG_RUNTIME_DIR.
+
+# The agent: one per command, holding the supervisor's socket, so a watch
+# loop pays for docker exec or an ssh login once, not per restart. JSON
+# lines in and out; "put" is followed by its bytes. Every supervisor
+# message is passed on as {"sup": ...}, and every op is answered with
+# {"r": id, "ok": ...}.
+AGENT = r'''
+import json, os, re, socket, sys, threading, time
+
+CM = os.path.expanduser("~/couchmix")
+RUN = re.compile(r"^(\d+)-(.+)\.(log|frames)$")
+lock = threading.Lock()
+
+
+def emit(msg):
+    line = json.dumps(msg) + "\n"
+    with lock:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+
+
+def sock_path():
+    rt = os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid()
+    return os.environ.get("COUCHMIX_SOCKET") or os.path.join(rt, "couchmix.sock")
+
+
+def inside(rel):
+    p = os.path.normpath(os.path.join(CM, rel))
+    if not p.startswith(CM + os.sep):
+        raise ValueError("%s is outside ~/couchmix" % rel)
+    return p
+
+
+class Sup:
+    def __init__(self):
+        self.s = None
+
+    def send(self, msg):
+        if self.s is None:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.connect(sock_path())
+            self.s = s
+            threading.Thread(target=self.read, args=(s,), daemon=True).start()
+        self.s.sendall((json.dumps(msg) + "\n").encode())
+
+    def read(self, s):
+        for line in s.makefile("rb"):
+            try:
+                emit({"sup": json.loads(line)})
+            except ValueError:
+                pass
+        if self.s is s:
+            self.s = None
+        emit({"sup": {"event": "disconnected"}})
+
+
+def newest_run(kind):
+    try:
+        names = os.listdir(os.path.join(CM, "results", "runs"))
+    except OSError:
+        return None
+    runs = [(int(m.group(1)), n) for n in names for m in [RUN.match(n)] if m and m.group(3) == kind]
+    return max(runs)[1] if runs else None
+
+
+def pct(xs, p):
+    xs = sorted(xs)
+    return xs[min(len(xs) - 1, max(0, int(round(p / 100.0 * (len(xs) - 1)))))]
+
+
+def game_memory(pid, proc="/proc", cgroot="/sys/fs/cgroup"):
+    """The game's memory. In a scope of its own (the Pi), the scope's
+    memory.current, which is what MemoryMax holds it to; without one (the
+    sim runs --no-scope), the runner's resident set."""
+    if not pid:
+        return None
+    rel = ""
+    try:
+        with open("%s/%d/cgroup" % (proc, pid)) as f:
+            rel = next((l[3:].strip() for l in f if l.startswith("0::")), "")
+    except OSError:
+        return None
+    if "/couchmix-game-" in rel:
+        def num(name):
+            try:
+                with open(os.path.join(cgroot + rel, name)) as f:
+                    v = f.read().split()[0]
+                return None if v == "max" else int(v)
+            except (OSError, ValueError, IndexError):
+                return None
+        cur = num("memory.current")
+        if cur is not None:
+            return {"source": "scope", "current": cur, "peak": num("memory.peak"), "max": num("memory.max")}
+    try:
+        with open("%s/%d/status" % (proc, pid)) as f:
+            st = dict(l.split(":", 1) for l in f if ":" in l)
+        kb = lambda k: int(st[k].split()[0]) * 1024 if k in st else None
+        return {"source": "rss", "current": kb("VmRSS"), "peak": kb("VmHWM")}
+    except (OSError, ValueError):
+        return None
+
+
+def frame_times(path, since):
+    """The runner's frame times (CLOCK_MONOTONIC seconds) at or after since,
+    from the end of a run's .frames ("frame us" a line)."""
+    with open(path, "rb") as f:
+        f.seek(0, 2)
+        size = f.tell()
+        start = max(0, size - 256 * 1024)
+        f.seek(start)
+        lines = f.read().split(b"\n")
+    if start:
+        lines = lines[1:]  # cut through
+    out = []
+    for line in lines:
+        p = line.split()
+        if len(p) == 2 and p[1].isdigit():
+            t = int(p[1]) / 1e6
+            if t >= since:
+                out.append(t)
+    return out
+
+
+def op_stats(m):
+    window = float(m.get("window") or 5.0)
+    run = newest_run("frames")
+    out = {"ok": True, "run": run, "window": window, "memory": game_memory(m.get("pid"))}
+    if not run:
+        return out
+    now = time.monotonic()
+    ts = frame_times(os.path.join(CM, "results", "runs", run), now - window)
+    out["frames"] = len(ts)
+    if ts:
+        out["last_frame_age"] = now - ts[-1]
+    if len(ts) >= 2:
+        dts = [b - a for a, b in zip(ts, ts[1:])]
+        out["fps"] = (len(ts) - 1) / (ts[-1] - ts[0])
+        out["p50_ms"] = pct(dts, 50) * 1000
+        out["p99_ms"] = pct(dts, 99) * 1000
+        out["max_ms"] = max(dts) * 1000
+    return out
+
+
+def op_put(m, inp):
+    path = inside(m["path"])
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".couchmix-dev-tmp"
+    left = int(m["size"])
+    with open(tmp, "wb") as f:
+        while left:
+            chunk = inp.read(min(left, 1 << 20))
+            if not chunk:
+                raise EOFError("the cart was cut short")
+            f.write(chunk)
+            left -= len(chunk)
+        f.flush()
+        os.fsync(f.fileno())
+    # A rename: a runner still playing the old cart keeps its file.
+    os.replace(tmp, path)
+    return {"ok": True}
+
+
+def op_aside(m):
+    path = inside(m["path"])
+    if not os.path.exists(path):
+        return {"ok": True, "moved": False}
+    os.replace(path, path + ".reset")
+    return {"ok": True, "moved": True, "to": m["path"] + ".reset"}
+
+
+def op_tail(m):
+    run = newest_run("log")
+    if not run:
+        return {"ok": True, "run": None, "text": ""}
+    with open(os.path.join(CM, "results", "runs", run), "rb") as f:
+        f.seek(0, 2)
+        f.seek(max(0, f.tell() - 64 * 1024))
+        lines = f.read().decode("utf-8", "replace").splitlines()
+    return {"ok": True, "run": run, "text": "\n".join(lines[-int(m.get("lines", 20)):])}
+
+
+def main():
+    sup = Sup()
+    inp = sys.stdin.buffer
+    while True:
+        line = inp.readline()
+        if not line:
+            return
+        try:
+            m = json.loads(line)
+        except ValueError:
+            continue
+        op = m.get("op")
+        try:
+            if op == "put":
+                r = op_put(m, inp)
+            elif op == "sup":
+                try:
+                    sup.send(m["msg"])
+                    r = {"ok": True}
+                except OSError as e:
+                    r = {"ok": False, "error": "no supervisor at %s (%s)" % (sock_path(), e)}
+            elif op == "hello":
+                r = {"ok": True, "home": os.path.expanduser("~"), "socket": sock_path(),
+                     "python": sys.version.split()[0]}
+            elif op == "aside":
+                r = op_aside(m)
+            elif op == "rm":
+                path = inside(m["path"])
+                if os.path.exists(path):
+                    os.remove(path)
+                r = {"ok": True}
+            elif op == "ls":
+                path = inside(m["path"])
+                r = {"ok": True, "names": sorted(os.listdir(path)) if os.path.isdir(path) else []}
+            elif op == "stats":
+                r = op_stats(m)
+            elif op == "tail":
+                r = op_tail(m)
+            else:
+                r = {"ok": False, "error": "unknown op %r" % op}
+        except Exception as e:
+            r = {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+        r["r"] = m.get("id")
+        emit(r)
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+# The game's log: the newest run's, then each newer run's as it starts.
+# Ends when its stdin does: docker exec leaves a command running after the
+# client goes, so the Mac end going (^C) must be noticed here.
+FOLLOW = r'''
+import os, re, sys, threading, time
+
+RUNS = os.path.expanduser("~/couchmix/results/runs")
+RUN = re.compile(r"^(\d+)-.+\.log$")
+lines, follow = int(sys.argv[1]), sys.argv[2] == "1"
+out = sys.stdout.buffer
+
+
+def newest():
+    try:
+        names = os.listdir(RUNS)
+    except OSError:
+        return None
+    runs = [(int(m.group(1)), n) for n in names for m in [RUN.match(n)] if m]
+    return max(runs)[1] if runs else None
+
+
+def gone():
+    try:
+        sys.stdin.buffer.read()
+    finally:
+        os._exit(0)
+
+
+if follow:
+    threading.Thread(target=gone, daemon=True).start()
+cur, pos = newest(), 0
+if cur is None:
+    out.write(b"(no game has run yet)\n")
+else:
+    with open(os.path.join(RUNS, cur), "rb") as f:
+        f.seek(0, 2)
+        pos = f.tell()
+        f.seek(max(0, pos - 256 * 1024))
+        text = f.read().splitlines(True)
+    out.write(("== %s\n" % cur).encode())
+    out.write(b"".join(text[-lines:] if lines > 0 else []))
+out.flush()
+while follow:
+    data = b""
+    if cur:
+        try:
+            with open(os.path.join(RUNS, cur), "rb") as f:
+                size = os.fstat(f.fileno()).st_size
+                pos = min(pos, size)  # cut back to its head by the supervisor
+                f.seek(pos)
+                data = f.read()
+        except OSError:
+            pass
+    if data:
+        pos += len(data)
+        out.write(data)
+        out.flush()
+        continue
+    n = newest()
+    if n != cur:
+        cur, pos = n, 0
+        out.write(("== %s\n" % cur).encode())
+        out.flush()
+        continue
+    time.sleep(0.2)
+'''
+
+# Runs a command there, and stops it when the Mac end goes (see FOLLOW).
+GUARD = r'''
+import os, signal, subprocess, sys, threading
+
+p = subprocess.Popen(sys.argv[1:], start_new_session=True)
+
+
+def gone():
+    try:
+        sys.stdin.buffer.read()
+    finally:
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except OSError:
+            pass
+
+
+threading.Thread(target=gone, daemon=True).start()
+# Not sys.exit: shutting down with gone() blocked reading stdin is fatal.
+os._exit(p.wait())
+'''
+
+
+# ─── Targets ──────────────────────────────────────────────────────────────
+
+
+class Sim:
+    """The dev console in Docker (dev/Dockerfile)."""
+    name = "sim"
+
+    def __init__(self, image=IMAGE, container=CONTAINER, volume=VOLUME, port=PORT):
+        self.image, self.container, self.volume, self.port = image, container, volume, port
+
+    def __str__(self):
+        return f"the sim ({self.container})"
+
+    def python(self, script, *args):
+        # The console's own environment, which docker exec doesn't give.
+        return ["docker", "exec", "-i", "-e", "XDG_RUNTIME_DIR=/tmp/xdg", "-e", "WAYLAND_DISPLAY=wayland-0",
+                self.container, "python3", "-c", script, *args]
+
+    def running(self):
+        try:
+            r = subprocess.run(["docker", "container", "inspect", "-f", "{{.State.Running}}", self.container],
+                               capture_output=True, text=True)
+        except OSError:
+            return False
+        return r.returncode == 0 and r.stdout.strip() == "true"
+
+    def ready(self):
+        if not self.running():
+            docker_ok()
+            raise Fail("the sim console isn't up: couchmix-dev up")
+
+
+class Pi:
+    """The Pi, over ssh, with the console deployed (spike/pi/deploy.sh)."""
+    name = "pi"
+
+    def __init__(self, host):
+        self.host = host
+
+    def __str__(self):
+        return f"the Pi ({self.host})"
+
+    def ssh(self):
+        # ~ expanded here: in quotes the shell leaves it, and ssh -F doesn't.
+        extra = [os.path.expanduser(a) for a in shlex.split(os.environ.get("COUCHMIX_DEV_SSH", ""))]
+        return ["ssh", "-T", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"] + extra
+
+    def python(self, script, *args):
+        # The console's session isn't this login's: its socket and Wayland
+        # display are where the Pi's user manager has them.
+        cmd = ('export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" '
+               'WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"; exec '
+               + " ".join(shlex.quote(a) for a in ["python3", "-c", script, *args]))
+        return self.ssh() + [self.host, cmd]
+
+    def ready(self):
+        pass  # the agent's hello says whether it's there
+
+
+class Agent:
+    """The AGENT program on the target, and the supervisor behind it."""
+
+    def __init__(self, target):
+        self.target = target
+        self.cv = threading.Condition()
+        self.wlock = threading.Lock()
+        self.replies = {}
+        self.sup_msgs = []
+        self.next_id = 0
+        self.start()
+
+    def start(self):
+        try:
+            self.p = subprocess.Popen(self.target.python(AGENT), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        except OSError as e:
+            raise Fail(f"can't reach {self.target}: {e}")
+        self.closed = self.said_closed = False
+        self.reader = threading.Thread(target=self.read, daemon=True)
+        self.reader.start()
+        try:
+            self.hello = self.op("hello", timeout=30)
+        except Fail:
+            self.close()
+            raise Fail(f"can't reach {self.target}")
+
+    def ensure(self):
+        """Starts again if the far end went (the sim went down and up
+        under a watch, a dropped ssh connection)."""
+        if self.closed:
+            self.close()
+            self.start()
+
+    def read(self):
+        for line in self.p.stdout:
+            try:
+                m = json.loads(line)
+            except ValueError:
+                continue
+            with self.cv:
+                if "sup" in m:
+                    m["sup"]["t_recv"] = time.monotonic()
+                    self.sup_msgs.append(m["sup"])
+                elif "r" in m:
+                    self.replies[m["r"]] = m
+                self.cv.notify_all()
+        with self.cv:
+            self.closed = True
+            self.cv.notify_all()
+
+    def op(self, name, data=None, timeout=30, **kw):
+        with self.cv:
+            self.next_id += 1
+            i = self.next_id
+        msg = dict(kw, op=name, id=i)
+        if data is not None:
+            msg["size"] = len(data)
+        try:
+            with self.wlock:
+                self.p.stdin.write((json.dumps(msg) + "\n").encode())
+                if data is not None:
+                    self.p.stdin.write(data)
+                self.p.stdin.flush()
+        except OSError:
+            pass  # gone: said below
+        deadline = time.monotonic() + timeout
+        with self.cv:
+            while i not in self.replies:
+                left = deadline - time.monotonic()
+                if self.closed or left <= 0:
+                    raise Fail(f"lost touch with {self.target}" if self.closed
+                               else f"{self.target} didn't answer ({name})")
+                self.cv.wait(left)
+            r = self.replies.pop(i)
+        if not r.get("ok"):
+            raise Fail(f"{self.target}: {r.get('error')}")
+        return r
+
+    def mark(self):
+        with self.cv:
+            return len(self.sup_msgs)
+
+    def wait(self, pred, since, timeout):
+        """The first supervisor message from since on that pred accepts, or
+        None after timeout."""
+        deadline = time.monotonic() + timeout
+        with self.cv:
+            while True:
+                for m in self.sup_msgs[since:]:
+                    if pred(m):
+                        return m
+                left = deadline - time.monotonic()
+                if left <= 0 or self.closed:
+                    return None
+                self.cv.wait(left)
+
+    def news(self, since):
+        """Supervisor messages from since on, and where they end."""
+        with self.cv:
+            return self.sup_msgs[since:], len(self.sup_msgs)
+
+    def sup(self, cmd, timeout=10, **kw):
+        mark = self.mark()
+        self.op("sup", msg=dict(kw, cmd=cmd))
+        reply = self.wait(lambda m: m.get("reply_to") == cmd or m.get("event") == "disconnected", mark, timeout)
+        if reply is None or reply.get("event") == "disconnected":
+            raise Fail(f"the supervisor on {self.target} didn't answer {cmd}")
+        return reply
+
+    def put(self, path, data):
+        return self.op("put", data=data, path=path, timeout=60 + len(data) / 1e6)
+
+    def close(self):
+        try:
+            self.p.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.p.kill()
+            self.p.wait()
+        self.reader.join(2)
+        self.p.stdout.close()
+
+
+def remote(target, script, *args):
+    """Runs a script there with this terminal's output, until it ends or
+    ^C. Its stdin stays open meanwhile: closing it is how it learns we've
+    gone (see FOLLOW and GUARD)."""
+    p = subprocess.Popen(target.python(script, *args), stdin=subprocess.PIPE)
+    try:
+        return p.wait()
+    except KeyboardInterrupt:
+        p.stdin.close()
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            p.kill()
+        raise
+    finally:
+        if p.stdin and not p.stdin.closed:
+            p.stdin.close()
+
+
+# ─── Playing a cart ───────────────────────────────────────────────────────
+
+
+def wait_idle(agent, mark, timeout=15):
+    if not agent.wait(lambda m: m.get("event") == "state" and m.get("state") == "idle", mark, timeout):
+        raise Fail("the game didn't stop")
+
+
+def stop_game(agent):
+    """Quit whatever is running, as Quit does (it saves), and wait for idle."""
+    mark = agent.mark()
+    if agent.sup("quit").get("ok"):
+        wait_idle(agent, mark)
+
+
+def save_aside(agent, save):
+    """Quits whatever runs, then moves save to .reset, so the next launch
+    starts without it."""
+    if agent.sup("status").get("state") != "idle":
+        stop_game(agent)  # first, or its quit would write the save back
+    moved = agent.op("aside", path=save)
+    if moved.get("moved"):
+        say(f"the old save is {moved['to']} now")
+
+
+def play(agent, cart):
+    """Puts cart (already in the console's carts) in front, and returns
+    (how, seconds from the command to its first frame). If it's the game
+    running, a restart: the supervisor quits it with a save and launches
+    it again. Anything else running is quit first. Raises Fail with the
+    supervisor's reason if it doesn't start."""
+    # A developer's cart fails a lot; the supervisor's three-in-a-row
+    # block is for players.
+    agent.sup("reset_failures", cart=cart)
+    st = agent.sup("status")
+    t0, mark = time.monotonic(), agent.mark()
+    restarted = False
+    if st.get("state") in ("running", "paused") and st.get("cart") == cart:
+        restarted = agent.sup("restart").get("ok")
+        if not restarted:  # it ended, or is still starting
+            st = agent.sup("status")
+    if not restarted:
+        if st.get("state") != "idle":
+            stop_game(agent)
+        t0, mark = time.monotonic(), agent.mark()
+        r = agent.sup("launch", cart=cart)
+        if not r.get("ok"):
+            raise Fail(f"{cart} was refused: {refusal(r)}")
+
+    def done(m):
+        ev = m.get("event")
+        return ev == "disconnected" or m.get("cart") == cart and (
+            (ev == "state" and m.get("state") == "running") or ev == "rejected"
+            or (ev == "terminated" and not m.get("restart")))
+    e = agent.wait(done, mark, LAUNCH_WAIT)
+    if e is None:
+        raise Fail(f"{cart} didn't start within {LAUNCH_WAIT:.0f} s")
+    if e.get("event") == "disconnected":
+        raise Fail("the supervisor went away")
+    if e.get("event") == "rejected":
+        raise Fail(f"{cart} was refused: {refusal(e)}")
+    if e.get("event") == "terminated":
+        tail = agent.op("tail", lines=15)
+        log = f"\n-- the end of {tail['run']}:\n{tail['text']}" if tail.get("text") else ""
+        raise Fail(f"{cart} ended before its first frame: {refusal(e)}{log}")
+    return "restarted" if restarted else "launched", e["t_recv"] - t0
+
+
+def refusal(r):
+    reason = r.get("reason") or r.get("error") or "unknown"
+    return f"{reason} ({r['detail']})" if r.get("detail") else reason
+
+
+# ─── Projects ─────────────────────────────────────────────────────────────
+
+
+class Project:
+    def __init__(self, path):
+        self.path = path
+        self.dir = os.path.dirname(path)
+        try:
+            with open(path) as f:
+                self.cfg = json.load(f)
+        except (OSError, ValueError) as e:
+            raise Fail(f"{path}: {e}")
+        c = self.cfg
+        self.name = clean_name(c.get("name") or os.path.basename(self.dir))
+        self.build_cmd = c.get("build") or ""
+        if not c.get("cart"):
+            raise Fail(f"{path} names no cart")
+        self.cart = os.path.join(self.dir, c["cart"])
+        self.watch = c.get("watch") or ([c["cart"]] if not self.build_cmd else ["**/*"])
+        ext = os.path.splitext(self.cart)[1]
+        self.console_cart = self.name + (ext if ext in (".wasc", ".wasm") else ".wasc")
+        self.save = f"saves/default/dev-{self.name}.sav"
+
+    def build(self):
+        """(ok, output, seconds). With no build command, whether the cart
+        is there: something else makes it, and may not have yet."""
+        rel = os.path.relpath(self.cart, self.dir)
+        if not self.build_cmd:
+            if not os.path.isfile(self.cart):
+                return False, f"there's no {rel} (no build command: something else makes it)", 0.0
+            return True, "", 0.0
+        t = time.monotonic()
+        r = subprocess.run(self.build_cmd, shell=True, cwd=self.dir, env=dict(os.environ, PWD=self.dir),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        out = r.stdout.decode("utf-8", "replace")
+        took = time.monotonic() - t
+        if r.returncode != 0:
+            return False, out + f"\n(exit {r.returncode})", took
+        if not os.path.isfile(self.cart):
+            return False, out + f"\nthe build made no {rel}", took
+        return True, out, took
+
+    def scan(self, skip=()):
+        """{relative path: (mtime, size)} of the watched files."""
+        out = {}
+        cart = os.path.relpath(self.cart, self.dir)
+        # Escaped: a directory named "game [old]" is a path, not a pattern.
+        root = glob.escape(self.dir)
+        for pat in self.watch:
+            for p in glob.glob(os.path.join(root, pat), recursive=True):
+                rel = os.path.relpath(p, self.dir)
+                if (self.build_cmd and rel == cart) or rel in skip or not os.path.isfile(p):
+                    continue
+                try:
+                    st = os.stat(p)
+                except OSError:
+                    continue
+                out[rel] = (st.st_mtime_ns, st.st_size)
+        return out
+
+
+def clean_name(name):
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-.") or "game"
+
+
+def find_project(start):
+    d = os.path.abspath(start)
+    while True:
+        p = os.path.join(d, PROJECT_FILE)
+        if os.path.isfile(p):
+            return Project(p)
+        up = os.path.dirname(d)
+        if up == d:
+            return None
+        d = up
+
+
+def changed(a, b):
+    return sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
+
+
+# ─── Commands ─────────────────────────────────────────────────────────────
+
+
+def cmd_init(args, project):
+    d = os.path.abspath(".")
+    path = os.path.join(d, PROJECT_FILE)
+    if os.path.exists(path) and not args.force:
+        raise Fail(f"{path} is there already (--force to write it again)")
+    name = clean_name(args.name or os.path.basename(d))
+    cart = args.cart or f"{name}.wasc"
+    if args.watch:
+        watch = args.watch
+    elif not args.build:
+        watch = [cart]  # built elsewhere: the cart is what changes
+    else:
+        watch = ["src/**/*"] if os.path.isdir(os.path.join(d, "src")) else ["**/*"]
+    cfg = {"name": name, "build": args.build or "", "cart": cart, "watch": watch}
+    if args.target:
+        cfg["target"] = args.target
+    if args.pi:
+        cfg["pi"] = args.pi
+    with open(path, "w") as f:
+        json.dump(cfg, f, indent=2)
+        f.write("\n")
+    say(f"wrote {path}:\n{json.dumps(cfg, indent=2)}")
+    if not args.build:
+        say("no build command: run pushes the cart as it is, and --watch watches it")
+    say("next: couchmix-dev up, then couchmix-dev run --watch")
+
+
+def docker_ok():
+    try:
+        r = subprocess.run(["docker", "info", "--format", "{{.ServerVersion}}"], capture_output=True, text=True)
+    except OSError:
+        raise Fail("docker isn't installed: the sim needs Docker Desktop")
+    if r.returncode != 0:
+        raise Fail("docker isn't running: start Docker Desktop")
+
+
+def have_image(name):
+    return subprocess.run(["docker", "image", "inspect", name], capture_output=True).returncode == 0
+
+
+def build_images(sim):
+    """The dev image from this checkout, and what it's built on if missing.
+    A rebuild with nothing changed takes about half a second, so it's
+    every up: the console never runs code older than the checkout."""
+    if not os.path.isfile(os.path.join(REPO, "dev", "Dockerfile")):
+        if have_image(sim.image):
+            return
+        raise Fail(f"no {sim.image} image, and no Couchmix checkout at {REPO} to build one from")
+    for name, dockerfile, context in BASE_IMAGES:
+        if not have_image(name):
+            say(f"building {name} (once; the first one builds the runner and takes a while)")
+            r = subprocess.run(["docker", "build", "-t", name, "-f", os.path.join(REPO, dockerfile),
+                                os.path.join(REPO, context)])
+            if r.returncode != 0:
+                raise Fail(f"building {name} failed")
+    try:
+        rev = subprocess.run(["git", "-C", REPO, "describe", "--always", "--dirty", "--abbrev=12"],
+                             capture_output=True, text=True).stdout.strip()
+    except OSError:
+        rev = ""
+    cmd = ["docker", "build", "-t", sim.image, "-f", os.path.join(REPO, "dev", "Dockerfile"),
+           "--build-arg", f"COUCHMIX_REVISION={rev or 'unknown'}", REPO]
+    if not have_image(sim.image):
+        say(f"building {sim.image} (once; later ups rebuild only what changed)")
+        if subprocess.run(cmd).returncode != 0:
+            raise Fail(f"building {sim.image} failed")
+        return
+    r = subprocess.run(cmd[:2] + ["-q"] + cmd[2:], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise Fail(f"building {sim.image} failed:\n{r.stderr.strip()}")
+
+
+def runner_pin():
+    """The runner revision spike/sim/Dockerfile builds, or None."""
+    try:
+        with open(os.path.join(REPO, BASE_IMAGES[0][1])) as f:
+            m = re.search(r"^ARG WASMCART_NATIVE_REV=([0-9a-f]+)\s*$", f.read(), re.M)
+    except OSError:
+        return None
+    return m.group(1) if m else None
+
+
+def vnc_answers(port):
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=2) as s:
+            return s.recv(12).startswith(b"RFB ")
+    except OSError:
+        return False
+
+
+def cmd_up(args, target, project):
+    if isinstance(target, Pi):
+        agent = Agent(target)
+        try:
+            st = agent.sup("status")
+        finally:
+            agent.close()
+        say(f"{target} is up: {st.get('state')}{' ' + st['cart'] if st.get('cart') else ''}"
+            " (the Pi's console starts at boot; spike/pi/deploy.sh updates it)")
+        return
+    docker_ok()
+    build_images(target)
+    url = f"vnc://:any@localhost:{target.port}"
+    if target.running():
+        image = subprocess.run(["docker", "container", "inspect", "-f", "{{.Image}}", target.container],
+                               capture_output=True, text=True).stdout.strip()
+        current = subprocess.run(["docker", "image", "inspect", "-f", "{{.Id}}", target.image],
+                                 capture_output=True, text=True).stdout.strip()
+        say(f"{target} is up already, at {url}")
+        if image and current and image != current:
+            say("it runs an older build of the console: couchmix-dev down, then up, to use this checkout's")
+    else:
+        subprocess.run(["docker", "rm", "-f", target.container], capture_output=True)
+        cmd = ["docker", "run", "-d", "--rm", "--name", target.container,
+               "-p", f"127.0.0.1:{target.port}:5900", "-v", f"{target.volume}:/home/couch/couchmix"]
+        if args.mode:
+            cmd += ["-e", f"COUCHMIX_DEV_MODE={args.mode}"]
+        r = subprocess.run(cmd + [target.image], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise Fail(f"docker run failed: {r.stderr.strip()}")
+        deadline = time.monotonic() + 60
+        while True:
+            sock = subprocess.run(["docker", "exec", target.container, "test", "-S", "/tmp/xdg/couchmix.sock"],
+                                  capture_output=True).returncode == 0
+            if sock and vnc_answers(target.port):
+                break
+            if not target.running():
+                logs = subprocess.run(["docker", "logs", target.container], capture_output=True, text=True)
+                raise Fail(f"the console stopped:\n{logs.stdout}{logs.stderr}")
+            if time.monotonic() > deadline:
+                raise Fail(f"the console didn't come up within 60 s (docker logs {target.container})")
+            time.sleep(0.2)
+        say(f"up: {url} (keyboard: arrows, Enter; F1 or Escape is Home; in a game Z is A, X is B)")
+    # The runner is couchmix-sim's, built once: say when the checkout (and
+    # so the Pi, whose setup.sh pins the same) has moved on from it.
+    pin = runner_pin()
+    have = subprocess.run(["docker", "exec", target.container, "cat", "/home/couch/couchmix-runner.stamp"],
+                          capture_output=True, text=True).stdout.strip()
+    if pin and have and have != pin:
+        builds = "; ".join(f"docker build -t {n} -f {f} {c}" for n, f, c in BASE_IMAGES)
+        say(f"its runner is {have[:12]}, but spike/sim/Dockerfile pins {pin[:12]}. From {REPO}: "
+            f"{builds}; then couchmix-dev down and up")
+    if sys.platform == "darwin" and not args.no_open:
+        subprocess.run(["open", url])
+
+
+def cmd_down(args, target, project):
+    if isinstance(target, Pi):
+        raise Fail("the Pi's console isn't stopped from here")
+    docker_ok()
+    if not target.running():
+        say(f"{target} isn't up")
+        return
+    # The entrypoint quits the game first, so it saves.
+    subprocess.run(["docker", "stop", "-t", "15", target.container], capture_output=True)
+    say(f"down (a game that was running saved first; carts, saves and logs stay in the {target.volume} volume)")
+
+
+def cmd_run(args, target, project):
+    if not project:
+        raise Fail(f"no {PROJECT_FILE} here or above: couchmix-dev init")
+    target.ready()
+    agent = Agent(target)
+    try:
+        # Before the first build: an edit saved while it runs is a change.
+        base = project.scan() if args.watch else None
+        say(f"building {project.name}..." if project.build_cmd else f"pushing {project.cart}")
+        ok, last, reset = cycle(agent, project, None, args.reset_save, args.verbose)
+        if args.watch:
+            watch(agent, project, last, base, reset, args.verbose)
+        elif not ok:
+            sys.exit(1)
+    finally:
+        agent.close()
+
+
+def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, build=None):
+    """Builds (or takes build, a build's result), and if that works copies
+    the cart over and puts it in front (a restart if it's running: the
+    save is written first). A failed build leaves the game alone. Says
+    how it went, and returns (it worked, the cart now on the console or
+    None, whether reset_save is still to do: it waits for a cycle that
+    gets as far as the launch)."""
+    ok, out, took = build or project.build()
+    keeps = "; the game keeps running" if last else ""
+    if not ok:
+        if project.build_cmd:
+            say(f"{stamp()} the build failed ({took:.2f} s){keeps}:\n{out.rstrip()}")
+        else:
+            say(f"{stamp()} {out.rstrip()}{keeps}")
+        return False, last, reset_save
+    if verbose and out.strip():
+        say(out.rstrip())
+    built = f"built in {took:.2f} s, " if project.build_cmd else ""
+    try:
+        with open(project.cart, "rb") as f:
+            data = f.read()
+    except OSError as e:  # gone since the build looked (something else makes it)
+        say(f"{stamp()} can't read the cart: {e}{keeps}")
+        return False, last, reset_save
+    try:
+        agent.ensure()
+        if data == last and not reset_save:
+            st = agent.sup("status")
+            if st.get("cart") == project.console_cart and st.get("state") != "idle":
+                say(f"{stamp()} {built}the same cart, so the game carries on")
+                return True, last, False
+        agent.put("carts/" + project.console_cart, data)
+        try:
+            agent.sup("carts_changed")
+        except Fail:
+            pass  # a supervisor from before it: the launcher catches up later
+        if reset_save:
+            save_aside(agent, project.save)
+            reset_save = False
+        how, start = play(agent, project.console_cart)
+    except Fail as e:
+        say(f"{stamp()} {e}")
+        return False, None, reset_save
+    after = f", {time.monotonic() - t_change:.2f} s after the change" if t_change else ""
+    say(f"{stamp()} {project.console_cart} {how} on {agent.target}: {built}first frame {start:.2f} s later{after}")
+    return True, data, False
+
+
+def watch(agent, project, last, base=None, reset_save=False, verbose=False):
+    """Polls the watched files, and runs a cycle on each change. base is
+    the watched files as the last build began (default: as they are now),
+    and reset_save a --reset-save still to do."""
+    mark = agent.mark()
+    outputs = set()      # watched files the build itself writes
+    during_last = None
+    if base is None:
+        base = project.scan()
+    say(f"watching {', '.join(project.watch)} ({len(base)} files); ^C to stop")
+    while True:
+        time.sleep(POLL)
+        mark = report(agent, project, mark)
+        snap = project.scan(outputs)
+        if snap == base:
+            continue
+        # Editors save in steps; let it settle.
+        for _ in range(10):
+            time.sleep(0.05)
+            again = project.scan(outputs)
+            if again == snap:
+                break
+            snap = again
+        t_change = time.monotonic()
+        what = changed(base, snap)
+        say(f"{stamp()} {', '.join(what[:3])}{' and more' if len(what) > 3 else ''} changed")
+        build = project.build()
+        after = project.scan(outputs)
+        during = changed(snap, after)
+        if during and during == during_last:
+            # The build changed them again: it writes them. Stop watching
+            # those, or every build starts the next.
+            outputs.update(during)
+            say(f"not watching {', '.join(during)} any more: the build writes it")
+            snap = project.scan(outputs)
+        during_last = during
+        base = snap  # an edit made during the build starts another
+        _, last, reset_save = cycle(agent, project, last, reset_save, verbose, t_change, build)
+        mark = agent.mark()
+
+
+def report(agent, project, mark):
+    """Says when the game ends by itself while we watch (a trap, a hang),
+    or the console goes."""
+    news, mark = agent.news(mark)
+    for m in news:
+        if m.get("event") == "terminated" and m.get("cart") == project.console_cart \
+                and not m.get("restart") and m.get("reason") not in ("quit", "exited"):
+            say(f"{stamp()} {project.console_cart} ended: {refusal(m)}")
+        elif m.get("event") == "disconnected":
+            say(f"{stamp()} lost the supervisor; still watching")
+    if agent.closed and not agent.said_closed:
+        agent.said_closed = True
+        say(f"{stamp()} lost touch with {agent.target}; still watching")
+    return mark
+
+
+def cmd_push(args, target, project):
+    target.ready()
+    try:
+        with open(args.cart, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        raise Fail(str(e))
+    name = os.path.basename(args.cart)
+    agent = Agent(target)
+    try:
+        agent.put("carts/" + name, data)
+        try:
+            agent.sup("carts_changed")
+        except Fail:
+            pass
+        say(f"pushed {name} ({len(data)} bytes) to {target}")
+        if args.launch:
+            how, took = play(agent, name)
+            say(f"{name} {how}: first frame {took:.2f} s later")
+    finally:
+        agent.close()
+
+
+def cmd_logs(args, target, project):
+    target.ready()
+    try:
+        sys.exit(remote(target, FOLLOW, str(args.lines), "0" if args.no_follow else "1"))
+    except KeyboardInterrupt:
+        pass
+
+
+def mb(n):
+    return f"{n / 1e6:.1f} MB" if n is not None else "?"
+
+
+def stats_line(st, s):
+    state = st.get("state")
+    if state == "idle":
+        return "idle: no game running"
+    head = f"{st.get('cart')} {state}"
+    if state == "paused" or not s.get("fps"):
+        line = f"{head}: no frames in the last {s['window']:.0f} s"
+    else:
+        line = (f"{head}: {s['fps']:.1f} fps, frame time p50 {s['p50_ms']:.1f} ms, "
+                f"p99 {s['p99_ms']:.1f} ms, max {s['max_ms']:.1f} ms")
+    mem = s.get("memory")
+    if mem:
+        what = "scope" if mem["source"] == "scope" else "resident"
+        line += f"; memory {mb(mem['current'])} ({what}, peak {mb(mem.get('peak'))})"
+    return line
+
+
+def cmd_stats(args, target, project):
+    target.ready()
+    agent = Agent(target)
+    tty = sys.stdout.isatty() and not args.json and not args.once
+    try:
+        while True:
+            st = agent.sup("status")
+            s = agent.op("stats", pid=st.get("pid") if st.get("state") != "idle" else None, window=args.window)
+            if args.json:
+                s.pop("r", None)
+                say(json.dumps({"state": st.get("state"), "cart": st.get("cart"), **s}))
+            elif tty:
+                sys.stdout.write("\r\033[K" + stats_line(st, s))
+                sys.stdout.flush()
+            else:
+                say(stats_line(st, s))
+            if args.once:
+                return
+            time.sleep(1.0)
+    except KeyboardInterrupt:
+        if tty:
+            say("")
+    finally:
+        agent.close()
+
+
+def cmd_check(args, target, project):
+    target.ready()
+    agent = Agent(target)
+    added = []
+    st = {}
+    try:
+        home = agent.hello["home"]
+        bench = f"{home}/couchmix-spike/bench/couchmix_bench.py"
+        st = agent.sup("status")
+        if st.get("state") != "idle":
+            say(f"quitting {st.get('cart') or st.get('game')} first (it saves)")
+            stop_game(agent)
+        have = agent.op("ls", path="carts")["names"]
+        for c in CHECK_CARTS:
+            if c not in have:
+                with open(os.path.join(REPO, "spike", "carts", "out", c), "rb") as f:
+                    agent.put("carts/" + c, f.read())
+                added.append(c)
+        # Each hang counts as a failure, and three in a row block the cart.
+        agent.sup("reset_failures", cart="hang.wasc")
+        rc = remote(target, GUARD, "python3", bench, "checks", "--pad", "none", "--only", args.only,
+                    "--no-screenshots", "--carts", f"{home}/couchmix/carts", "--results", f"{home}/couchmix/results")
+    finally:
+        try:
+            agent.sup("reset_failures", cart="hang.wasc")
+            # The bench's Home checks set the supervisor's pause mode and
+            # leave it: put back the console's, so Home pauses a game as
+            # it did before (sigstop is the bench's comparison, not the
+            # console's).
+            if st.get("pause_mode"):
+                agent.sup("set_pause_mode", mode=st["pause_mode"])
+            for c in added:
+                agent.op("rm", path="carts/" + c)
+            if added:
+                agent.sup("carts_changed")
+        finally:
+            agent.close()
+    sys.exit(rc)
+
+
+# ─── main ─────────────────────────────────────────────────────────────────
+
+
+def main(argv=None):
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--target", choices=["sim", "pi"], default=argparse.SUPPRESS,
+                        help="where the console is (default: the project's, else sim)")
+    common.add_argument("--pi", metavar="USER@HOST", default=argparse.SUPPRESS,
+                        help=f"the Pi (default: the project's, else {DEFAULT_PI})")
+    common.add_argument("-C", dest="dir", metavar="DIR", default=argparse.SUPPRESS,
+                        help="run as if from DIR")
+    p = argparse.ArgumentParser(prog="couchmix-dev", parents=[common],
+                                description=__doc__.split("\n")[0],
+                                formatter_class=argparse.RawDescriptionHelpFormatter,
+                                epilog=__doc__.split("\n\n")[1])
+    sub = p.add_subparsers(dest="command", required=True)
+
+    s = sub.add_parser("init", parents=[common], help="make this directory a project")
+    s.add_argument("--name", help="the cart's name on the console (default: this directory's)")
+    s.add_argument("--build", help="the build command, run here in a shell")
+    s.add_argument("--cart", help="the cart the build makes, relative to here")
+    s.add_argument("--watch", action="append", help="files to watch, as a glob (** for any depth); repeat")
+    s.add_argument("--force", action="store_true", help="write it again")
+    s.set_defaults(fn=cmd_init)
+
+    s = sub.add_parser("up", parents=[common], help="start the sim console")
+    s.add_argument("--no-open", action="store_true", help="don't open Screen Sharing")
+    s.add_argument("--mode", help="the output, WxH (default 1920x1080, the Pi's)")
+    s.set_defaults(fn=cmd_up)
+
+    s = sub.add_parser("down", parents=[common], help="stop the sim console")
+    s.set_defaults(fn=cmd_down)
+
+    s = sub.add_parser("run", parents=[common], help="build, copy the cart over, and play it")
+    s.add_argument("--watch", action="store_true", help="then rebuild and restart on every change")
+    s.add_argument("--reset-save", action="store_true", help="start without the save (it's moved aside)")
+    s.add_argument("-v", "--verbose", action="store_true", help="show the build's output when it works too")
+    s.set_defaults(fn=cmd_run)
+
+    s = sub.add_parser("logs", parents=[common], help="the game's log, followed")
+    s.add_argument("-n", "--lines", type=int, default=40, help="lines of the latest run's log to start with")
+    s.add_argument("--no-follow", action="store_true")
+    s.set_defaults(fn=cmd_logs)
+
+    s = sub.add_parser("stats", parents=[common], help="frames per second, frame time and memory")
+    s.add_argument("--once", action="store_true")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--window", type=float, default=5.0, help="seconds of frames each reading covers")
+    s.set_defaults(fn=cmd_stats)
+
+    s = sub.add_parser("check", parents=[common], help="the bench's malformed-cart, hang and Home checks")
+    s.add_argument("--only", default=CHECKS, help=f"bench checks to run (default {CHECKS})")
+    s.set_defaults(fn=cmd_check)
+
+    s = sub.add_parser("push", parents=[common], help="copy a cart to the console")
+    s.add_argument("cart")
+    s.add_argument("--launch", action="store_true", help="and play it")
+    s.set_defaults(fn=cmd_push)
+
+    args = p.parse_args(argv)
+    args.target, args.pi = getattr(args, "target", None), getattr(args, "pi", None)
+    try:
+        if getattr(args, "dir", None):
+            os.chdir(args.dir)
+        if args.fn is cmd_init:
+            return cmd_init(args, None)
+        project = find_project(".")
+        cfg = project.cfg if project else {}
+        args.target = args.target or cfg.get("target") or "sim"
+        if args.target not in ("sim", "pi"):
+            raise Fail(f"target {args.target!r} in {PROJECT_FILE}: sim or pi")
+        target = Sim() if args.target == "sim" else Pi(args.pi or cfg.get("pi") or DEFAULT_PI)
+        return args.fn(args, target, project)
+    except Fail as e:
+        say(f"couchmix-dev: {e}", sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        if args.command == "run":
+            say(f"\nstopped; the game is still running on the {args.target}")
+        sys.exit(130)
+
+
+if __name__ == "__main__":
+    main()

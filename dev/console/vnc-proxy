@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Lets macOS Screen Sharing talk to wayvnc. The published VNC port is this;
+wayvnc listens on 127.0.0.1 behind it.
+
+wayvnc (neatvnc 0.9) and Screen Sharing don't get on, for two reasons,
+both seen in Screen Sharing's log and on the wire:
+
+  - Screen Sharing answers a 3.8 server with RFB 3.3, which neatvnc
+    refuses ("Unsupported version"). In 3.3 the server names the security
+    type; Screen Sharing then needs VNC authentication (offered None, it
+    waits forever), so it's offered that and any password passes: the
+    port is only on the Mac's loopback, and wayvnc itself has no password.
+    open vnc://:any@localhost:5901 skips the password prompt.
+  - Screen Sharing asks for 32-bit pixels at depth 32 and prefers ZRLE.
+    neatvnc's ZRLE then sends 3-byte compressed pixels where the spec (and
+    Screen Sharing) has 4 at depth 32: "Unknown ZRLE tile subencoding",
+    disconnect, reconnect, forever. So ZRLE is struck from its encodings,
+    and neatvnc sends raw.
+
+Any other client (3.7 or 3.8: dev/rfb.py, TigerVNC, ...) is passed
+through untouched.
+
+  vnc-proxy [--listen 0.0.0.0:5900] [--server 127.0.0.1:5901]
+"""
+
+import argparse
+import socket
+import struct
+import sys
+import threading
+
+ZRLE = 16
+# Client message sizes, for walking Screen Sharing's messages to its
+# SetEncodings: SetPixelFormat, FramebufferUpdateRequest, KeyEvent,
+# PointerEvent. ClientCutText (6) and SetEncodings (2) carry lengths.
+SIZES = {0: 20, 3: 10, 4: 8, 5: 6}
+
+
+def recv(s, n):
+    buf = b""
+    while len(buf) < n:
+        d = s.recv(n - len(buf))
+        if not d:
+            raise EOFError
+        buf += d
+    return buf
+
+
+def pipe(src, dst):
+    try:
+        while True:
+            d = src.recv(1 << 18)
+            if not d:
+                break
+            dst.sendall(d)
+    except OSError:
+        pass
+    finally:
+        for s in (src, dst):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+
+def screen_sharing(c, s):
+    """Screen Sharing's messages to wayvnc, minus ZRLE. Its first byte
+    is ClientInit. On a message type this doesn't know, the rest goes
+    through as it is."""
+    try:
+        s.sendall(recv(c, 1))
+        while True:
+            (kind,) = recv(c, 1)
+            if kind == 2:
+                (n,) = struct.unpack(">xH", recv(c, 3))
+                encs = [e for e in struct.unpack(f">{n}i", recv(c, 4 * n)) if e != ZRLE]
+                s.sendall(struct.pack(">BxH", 2, len(encs)) + struct.pack(f">{len(encs)}i", *encs))
+            elif kind in SIZES:
+                s.sendall(bytes([kind]) + recv(c, SIZES[kind] - 1))
+            elif kind == 6:
+                head = recv(c, 7)
+                # Signed: with the extended clipboard, a negative length is
+                # an extended message of -length bytes. Read unsigned, it
+                # would wait for gigabytes and the keyboard would stop.
+                (n,) = struct.unpack(">3xi", head)
+                s.sendall(bytes([kind]) + head + recv(c, abs(n)))
+            else:
+                s.sendall(bytes([kind]))
+                return pipe(c, s)
+    except (EOFError, OSError):
+        pass
+    for x in (c, s):
+        try:
+            x.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+
+def serve(c, server):
+    try:
+        s = socket.create_connection(server, timeout=5)
+    except OSError as e:
+        print(f"vnc-proxy: wayvnc: {e}", file=sys.stderr, flush=True)
+        c.close()
+        return
+    try:
+        c.settimeout(30)
+        version = recv(s, 12)
+        c.sendall(version)
+        theirs = recv(c, 12)
+        if theirs != b"RFB 003.003\n":
+            s.sendall(theirs)
+            c.settimeout(None)
+            s.settimeout(None)
+            threading.Thread(target=pipe, args=(s, c), daemon=True).start()
+            return pipe(c, s)
+        # 3.8 to wayvnc, with None.
+        s.sendall(b"RFB 003.008\n")
+        (n,) = recv(s, 1)
+        if 1 not in recv(s, n):
+            raise EOFError("wayvnc wants a password")
+        s.sendall(b"\x01")
+        if struct.unpack(">I", recv(s, 4))[0] != 0:
+            raise EOFError("wayvnc refused")
+        # 3.3 to the client: VNC authentication, any answer passes.
+        c.sendall(struct.pack(">I", 2) + bytes(16))
+        recv(c, 16)
+        c.sendall(struct.pack(">I", 0))
+        c.settimeout(None)
+        s.settimeout(None)
+        threading.Thread(target=pipe, args=(s, c), daemon=True).start()
+        screen_sharing(c, s)
+    except (EOFError, OSError) as e:
+        print(f"vnc-proxy: {e!r}", file=sys.stderr, flush=True)
+        c.close()
+        s.close()
+
+
+def address(text):
+    host, _, port = text.rpartition(":")
+    return host, int(port)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--listen", type=address, default=("0.0.0.0", 5900))
+    p.add_argument("--server", type=address, default=("127.0.0.1", 5901))
+    a = p.parse_args()
+    lsock = socket.socket()
+    lsock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    lsock.bind(a.listen)
+    lsock.listen(8)
+    print(f"vnc-proxy: {a.listen[0]}:{a.listen[1]} to {a.server[0]}:{a.server[1]}", flush=True)
+    while True:
+        c, _ = lsock.accept()
+        c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        threading.Thread(target=serve, args=(c, a.server), daemon=True).start()
+
+
+if __name__ == "__main__":
+    main()

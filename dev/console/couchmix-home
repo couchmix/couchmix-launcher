@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""Home from the keyboard: labwc runs this on F1 or Escape (rc.xml) when
+a window other than the launcher's has focus, which is a game.
+
+Sends the supervisor home, as a pad's Home does through couchmix-input.
+The supervisor refuses unless a game is running, so a key held over the
+menu (labwc repeats keybinds) or pressed while a game is still starting
+does nothing. Resuming is the launcher's: it has focus then, and gets the
+key itself.
+"""
+
+import json
+import os
+import socket
+import sys
+import time
+
+path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "couchmix.sock")
+try:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(2.0)
+    s.connect(path)
+    # t is CLOCK_MONOTONIC, the supervisor's clock: events.jsonl then times
+    # the key to the pause as it does a pad's press.
+    s.sendall((json.dumps({"cmd": "home", "t": time.monotonic(), "via": "keyboard"}) + "\n").encode())
+    for line in s.makefile("rb"):  # events can come before the reply
+        msg = json.loads(line)
+        if msg.get("reply_to") == "home":
+            sys.exit(0 if msg.get("ok") else 1)
+except (OSError, ValueError) as e:
+    print(f"couchmix-home: {e}", file=sys.stderr)
+    sys.exit(1)

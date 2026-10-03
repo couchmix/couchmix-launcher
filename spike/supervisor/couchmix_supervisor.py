@@ -6,6 +6,9 @@ harness) over a Unix socket using one JSON object per line.
 
 Commands (client -> supervisor):
   {"cmd": "list"}                      dev carts in --carts, for the bench
+  {"cmd": "carts_changed"}             someone put a cart in --carts (couchmix-dev
+                                       push): tells every client, so the launcher
+                                       lists them again
   {"cmd": "launch", "game": id}        start a game from the library
   {"cmd": "launch", "cart": "x.wasc"}  start a dev cart from --carts
   {"cmd": "pad_lost", "key": ..., "why": "silent|removed"}
@@ -63,6 +66,7 @@ Events (supervisor -> every client):
       state: connecting, downloading, verifying, installed, failed,
       cancelled or interrupted; error: {kind, retryable, detail}; ~4/s at most
   {"event": "library_changed", "id": ...}
+  {"event": "carts_changed"}           the dev carts may be different: "list" again
   {"event": "saved", "game": ..., "cart": ..., "frame": ...}   a save is on disk
   {"event": "save_failed", "game": ..., "cart": ..., "reason": ...}   a write failed
   {"event": "save_set_aside", "game": ..., "cart": ...}   the save didn't fit
@@ -1017,6 +1021,11 @@ class Supervisor:
         if cmd == "list":
             carts = sorted(c for c in os.listdir(self.args.carts) if c.endswith((".wasc", ".wasm")))
             return {"ok": True, "carts": carts, "failures": self.failures}
+        if cmd == "carts_changed":
+            # The launcher lists dev carts when it connects and after each
+            # game; a cart copied in meanwhile would wait for one of those.
+            self.broadcast({"event": "carts_changed"})
+            return {"ok": True}
         if cmd == "launch":
             return self.launch(msg.get("cart", ""), msg.get("args", []), msg.get("pads"), game=msg.get("game"))
         if cmd in LIBRARY_COMMANDS:

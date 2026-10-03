@@ -4,7 +4,10 @@ Every item in [mvp.md](mvp.md), checked on 2026-10-03 against the code on
 this branch (milestone 007, task 1), then updated for the gaps built after
 it: networking per game, the launcher's reboot fallback, the launch
 deadline's tests, Restart game, Browse library over a paused game, the
-starting screen, and bounded logs. A status is one of:
+starting screen, and bounded logs. The Mac flow (T, and B's and Q's Mac
+items) was updated in milestone 008, for the dev console and
+`couchmix-dev` (branch `m008-tool`, reviewed on `m008-review`). A status
+is one of:
 
 - **done:** code, plus a test, bench check or measurement that shows it;
 - **partial:** what's missing is said;
@@ -49,21 +52,38 @@ The review afterwards ran the uinput sim bench too: every check passed but
 `stale_input_sigstop` (known since milestone 005; cooperative pause is the
 default), `home_library_resume` included.
 
+For the Mac flow (milestone 008, branches `m008-tool` and its review,
+`m008-review`), all passed:
+
+| Suite | Where | Result |
+|---|---|---|
+| `couchmix-dev` without Docker, the RFB client and vnc-proxy (`dev/tests`: `test_tool.Offline`, `test_tool.Cycle` against a fake supervisor, `test_tool.Ssh`, `test_rfb`, `test_vnc_proxy`) | the Mac's Python 3.13, and `python:3.9-slim` | 30 |
+| `couchmix-dev` against the dev console, with a scratch project built in Docker and the screen read over VNC (`test_tool.Sim`) | the dev image | 11 |
+| `couchmix-dev --target pi` over ssh, against a container that plays the Pi (`test_tool.FakePi`, and `test_tool.OnThePi` pointed at it) | the dev image with sshd | 10 |
+| The dev console from the keyboard over VNC, the clipboard, and its state across down and up (`test_console`) | the dev image | 11 |
+| Launcher logic, with `carts_changed` | the Mac's Python | 227 |
+| Launcher headless UI and power (`test_launcher_ui`, `test_settings_ui`, `test_power`); the library end to end (`test_launcher_library`) | the launcher's sim image | 41; 12 |
+| The library suite (`run-library-tests.sh`), the supervisor's 79 with `carts_changed` among them | `couchmix-sim`, no network | 217 |
+| The sim bench without a pad (`run-checks.sh checks --pad none`, the Qt launcher and couchmix-system) | the launcher's sim image | 14 pass; the rest need uinput or systemd |
+
+`test_tool.OnThePi` hasn't run on a Pi: it is milestone 008's task 4.
+
 ## Summary
 
 87 items (J's second points at B).
 
 | Status | Items |
 |---|---|
-| done | 72 |
-| partial | 1 (the Mac flow) |
-| missing | 11 (the Mac flow) |
+| done | 81 |
+| partial | 3 (the Mac flow) |
+| missing | 0 |
 | needs hands | 2 |
 
-The Mac flow (T, and B's and Q's Mac items) is out of scope for milestone
-007: it needs Python packages on the Mac. Outside it, nothing is missing or
-partial. At the audit, before the gaps were built: 65 done, 5 partial, 14
-missing.
+What's partial: a mouse on the Mac, and nobody has looked at the console
+in Screen Sharing's window or full screen (B); and copying a cart to the
+Pi and launching it, which ran only against a stand-in for the Pi (T).
+After milestone 007: 72 done, 1 partial, 11 missing, all the Mac flow. At
+the audit, before the gaps were built: 65 done, 5 partial, 14 missing.
 
 ## A First setup and startup
 
@@ -84,8 +104,8 @@ missing.
 | Readable text from across a room | needs hands | HANDS_ON 10. Text is 28-64 px at 1080p, except the library's status badges (21 px) and a pad's battery line on Controllers (26 px). `test_long_text_fits_at_1080p`. |
 | Restore focus after a dialog or a game | done | `test_buttons_wrap_and_back_returns_focus`, `test_confirm_before_uninstall_and_b_keeps_it`; back from a game to its page: `test_clear_first_then_launch`. |
 | On-screen keyboard for URLs | done | `osk.py`; `test_osk`, `AddGame.test_type_with_the_pad_and_add`. Whether typing a URL with a pad is quick enough is HANDS_ON 9. |
-| Clipboard and keyboard/mouse input on the Mac | missing | The Mac flow. Ctrl+V and the keyboard work under Linux (`Backend.key`, `test_ctrl_v_pastes`); nothing handles a mouse, and the cursor is hidden. |
-| Windowed and fullscreen modes | missing | The Mac flow. `--windowed --size` exists (`app.py`) and the runner is fullscreen only through `--runner-arg=--fullscreen`; never run on the Mac. |
+| Clipboard and keyboard/mouse input on the Mac | partial | The Mac plays the dev console (`dev/`) over VNC. Keyboard: the launcher's keys, the runner's keyboard pad in games, and F1 or Escape for Home over a game, a labwc keybind (`dev/console/rc.xml`); `test_console.Keyboard`. Clipboard: a viewer's clipboard reaches the console's (wayvnc puts it on the Wayland clipboard), and Ctrl+V pastes it into Add a game, which sends the URL to the supervisor (`test_console.Clipboard`, with `rfb.py`'s ClientCutText). Missing: a mouse (nothing handles one, and the cursor is hidden); whether Screen Sharing itself sends its clipboard to wayvnc, and which key its Command+V arrives as, is untried. |
+| Windowed and fullscreen modes | partial | The console is a Screen Sharing window (`couchmix-dev up` opens it), which Screen Sharing also shows full screen and scales. Screen Sharing connected and got whole 1080p frames (milestone 008, task 1), but nobody has looked at either mode. The native `--windowed` path is out of scope (M008). |
 
 ## C Home screen and library
 
@@ -206,7 +226,7 @@ missing.
 | Show a game's source URL and network destinations | done | Address and Network on the game page (`Console.page_view`); `test_the_page_says_what_the_record_says` checks Network. |
 | Allow or deny networking per game | done | The runner's `--no-net` refuses every `wc_peer_open` whatever the manifest grants (fork branch `no-net`, merged into couchmix at `0a834ce`; `test/no_net_test.py` dials a granted host on a local server with and without it). The record keeps `network` (allow, deny, or unset), `set_network` changes it, and a library game runs with `--no-net` unless it's allow; new domains ask again (`test_library_supervisor.Network`, and `RealRunner.test_the_runner_refuses_the_network_until_its_allowed` with the real runner). The game page lists the domains with Allow network / Deny network, and the first Play asks Allow or Not now (`test_console.Network`, `test_library_ui.Network`, `test_launcher_ui.test_the_network_question_before_the_first_play`, end to end `test_the_network_question_reaches_the_runner`). Dev carts get what their manifest grants. |
 | Save data isolated by game and profile | done | `saves/<profile>/<id>.sav`; carts have no filesystem access (wasmcart). |
-| On the Mac: heartbeat, pre-launch checks, kill on timeout | missing | The Mac flow. The supervisor's `--no-scope` path does exactly this, and the plain Docker sim runs it (`spike/sim/run-checks.sh`). |
+| On the Mac: heartbeat, pre-launch checks, kill on timeout | done | The dev console's supervisor runs `--no-scope` (`dev/console/start`): the heartbeat watchdog, prechecks and launch deadline as on the Pi, without a `MemoryMax` per game. `couchmix-dev check` runs the bench's `malformed` and `hang` against it (`test_tool.Sim.test_8_check`: refused as malformed; killed 2.0 s after the last frame, the library painted 2.0 s after). |
 
 ## R Notifications and help
 
@@ -224,17 +244,22 @@ missing.
 
 ## T Mac development and testing
 
-All of T but the deploy is the Mac flow, out of scope for milestone 007.
+Milestone 008: the Mac runs the console in Docker (the dev console,
+`dev/Dockerfile`), shown in Screen Sharing, and `dev/couchmix-dev`, one
+standard-library Python file, drives it or the Pi over ssh (`dev/README.md`).
+The tests (`dev/tests/test_tool.py`) use a scratch project whose build
+packs its cart in Docker; it draws its save's frame counter, so a frame
+read over VNC shows both the build and the save.
 
 | Item | Status | Evidence |
 |---|---|---|
-| Register a local development project | missing | The Mac flow. |
-| Watch, rebuild, repack and restart | missing | The Mac flow. |
-| Preserve or reset saves between runs | missing | The Mac flow. Dev carts keep `saves/<profile>/dev-<name>.sav`; nothing resets it. |
-| The full launcher, supervisor and runner flow | missing | The Mac flow (PySide6 in a venv, untried, M004). It runs in the Docker sim. |
-| Launch directly into a chosen game | missing | The Mac flow. The supervisor's `launch` takes a dev cart by name. |
-| Capture game logs | missing | The Mac flow. On Linux, `runs/<n>-<name>.log` (see S). |
-| FPS, frame-time and memory readouts | missing | The Mac flow. `.frames`, `memory.peak` in `last_run`, and the bench's `perf` exist; nothing shows them live. |
-| Malformed carts, controlled hangs and Home recovery | missing | The Mac flow. Bench `malformed`, `hang`, `home_resume_*` in the sim and on the Pi. |
+| Register a local development project | done | `couchmix-dev init` writes `couchmix-dev.json` (build command, cart, watched globs); commands find it from anywhere inside the project. `test_tool.Offline.test_init_writes_the_project`, `test_the_project_is_found_from_inside_it`. |
+| Watch, rebuild, repack and restart | done | `couchmix-dev run --watch` polls the watched files, builds on the Mac, copies the cart over (a rename, so the running game keeps its file) and restarts it through the supervisor's `restart`. A failed build prints its errors and leaves the game running; the watch says why a game crashed and carries on, and keeps watching through a broken first build and the console going down and up; an edit saved during a build, the first included, is built next. `test_tool.Sim.test_3_*`, `test_3b_*`, `test_9_*`; against a fake supervisor, `test_tool.Cycle`. Timed over six runs of three edits, from saving the file to the new build on screen per VNC: 0.63-3.33 s, of which the build (`docker run`) took 0.22-1.64 s, leaving 0.39-1.69 s (median 0.53) against the 5 s allowed. Over ssh to the Pi stand-in, four runs: 0.42-1.33 s past the build. |
+| Preserve or reset saves between runs | done | The restart writes the save before the new build starts: the counter on screen carries on (`test_3`). `--reset-save` quits the game, moves `dev-<name>.sav` to `.sav.reset`, and the game starts from zero (`test_4`); under a watch it waits for a build that works (`Cycle.test_reset_save_waits_for_a_build_that_works`). Down and up keep it, a game paused with SIGSTOP included (`test_9`, `test_console.Persistence`). |
+| The full launcher, supervisor and runner flow | done | The dev console runs labwc, the supervisor, couchmix-input, couchmix-system, the Qt launcher and the runner as the Pi does (`dev/console/start`), headless with wayvnc; `couchmix-dev up` builds it from the checkout and opens Screen Sharing (`test_tool.Sim.test_1`: the library on screen; `test_console.Keyboard`: play, Home, resume, quit from the keyboard). Without systemd: no scope per game, no Bluetooth, no sound. The native PySide6 path is out of scope (M008). |
+| Launch directly into a chosen game | done | `couchmix-dev run` and `push --launch` launch a dev cart by name, quitting whatever runs first (`test_tool.Sim.test_2`, `test_7`, `FakePi.test_2`). `push` alone puts a tile in the launcher at once: the supervisor's new `carts_changed` makes it list the carts again (`test_7`; `test_carts_changed_tells_every_client`; launcher `test_a_pushed_cart_gets_a_tile_at_once`). |
+| Capture game logs | done | `couchmix-dev logs` prints the newest run's log and follows it into each new run; ^C leaves nothing running on the console (`test_tool.Sim.test_5`, `FakePi.test_4`). |
+| FPS, frame-time and memory readouts | done | `couchmix-dev stats` reads the run's `.frames` (fps, frame time p50, p99, max over 5 s) and the game's memory (the scope's `memory.current` on the Pi, the runner's resident set in the sim), every second (`test_tool.Offline.test_stats_from_the_newest_run`, `test_memory_from_the_scope_or_the_resident_set` on a fake cgroup tree, `Sim.test_6`: 54-57 fps, p50 17-18 ms, p99 20-24 ms, 200 MB resident in the sim). The scope's reading hasn't run on a Pi. |
+| Malformed carts, controlled hangs and Home recovery | done | `couchmix-dev check` runs the bench's `malformed`, `hang` and `home_resume_coop` on the target, adding the probe and hang carts if they're missing and taking them away after, and putting back the supervisor's pause mode, which the bench's Home checks change (`test_tool.Sim.test_8`, `FakePi.test_6`: all pass; Home to the menu painted p95 30-31 ms, a hang killed 2.0 s after the last frame; the pause mode, `Sim.test_8b`). |
 | Deploy the launcher and supervisor to the Pi | done | `spike/pi/deploy.sh`, `launcher/deploy.sh`, `system/deploy.sh` (rsync and ssh, no Python on the Mac); used for M005 and M006. |
-| Copy a cart to the Pi and launch it remotely | partial | Deploy copies `spike/carts/out` to `~/couchmix/carts`; nothing launches one remotely except the bench. |
+| Copy a cart to the Pi and launch it remotely | partial | `couchmix-dev push x.wasc --launch --target pi` copies it over ssh and launches it; `run`, `logs`, `stats` and `check` take `--target pi` too. All of it passes over ssh against a container that plays the Pi (`test_tool.FakePi`, `dev/tests/fakepi`). Missing: a run on the Pi, which is `COUCHMIX_DEV_PI=user@host` and `test_tool.OnThePi` (milestone 008, task 4). |
