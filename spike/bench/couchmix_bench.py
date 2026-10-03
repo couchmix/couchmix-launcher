@@ -269,6 +269,15 @@ class Ctx:
     def launcher_events(self, since=0.0):
         return self.launcher_log.read(since)
 
+    def qt_launcher(self):
+        """Whether the running launcher is the Qt one: its start record has a
+        platform. It started before the bench, most likely, so this reads
+        the whole log, and takes the last start in file order (timestamps
+        restart at every boot)."""
+        starts = [e for e in read_jsonl(self.launcher_log.path)
+                  if e["kind"] == "launcher_start"]
+        return bool(starts) and "platform" in starts[-1]
+
     def last_launch(self):
         ls = [e for e in self.sup_events() if e["kind"] == "launch"]
         return ls[-1] if ls else None
@@ -473,8 +482,7 @@ def sc_home_library_resume(ctx):
     while the library is up; the game plays on after."""
     if not ctx.pad:
         return {"skipped": "needs --pad uinput"}
-    starts = [e for e in ctx.launcher_events() if e["kind"] == "launcher_start"]
-    if not starts or "platform" not in starts[-1]:
+    if not ctx.qt_launcher():
         return {"skipped": "needs the Qt launcher (Browse library is on its Home menu)"}
     ctx.ensure_idle()
     ctx.sup.call("set_pause_mode", mode="coop")
@@ -607,8 +615,7 @@ def sc_launch_progress(ctx):
     second in, until the runner reports it loaded; the launcher then draws
     a clear frame and freezes on it before the game is in front, so Home
     later raises nothing stale. The stand-in has none: skipped."""
-    starts = [e for e in ctx.launcher_events() if e["kind"] == "launcher_start"]
-    if not starts or "platform" not in starts[-1]:
+    if not ctx.qt_launcher():
         return {"skipped": "needs the Qt launcher (the stand-in has no starting screen)"}
     ctx.ensure_idle()
     time.sleep(1.0)  # the last check's game gone, the library drawn again
