@@ -1,0 +1,532 @@
+#!/usr/bin/env python3
+"""Tests for the launcher's library screens.
+
+Two parts:
+  - launcher/library_ui.py, the pure logic (what each screen says): standard
+    library only, runs anywhere.
+  - the launcher itself, headless (SDL's dummy video driver), driven with
+    synthetic pad and keyboard events against fake_library_supervisor.py:
+    needs pygame, so it's skipped without it. In the sim, from spike/:
+
+      docker run --rm -v "$PWD":/spike -w /spike couchmix-sim python3 tests/test_launcher_ui.py
+
+    With COUCHMIX_SCREENS=<dir> it also saves the screens it renders there.
+"""
+
+import json
+import os
+import socket
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "launcher"))
+sys.path.insert(0, HERE)
+
+import library_ui as lib  # noqa: E402
+
+NOW = 1_800_000_000.0
+
+
+class Names(unittest.TestCase):
+    def test_name_from_record_then_manifest_then_url(self):
+        self.assertEqual(lib.display_name({"name": " Probe "}), "Probe")
+        self.assertEqual(lib.display_name({"name": "", "manifest": {"name": "Blocks"}}), "Blocks")
+        self.assertEqual(lib.display_name({"url": "https://x.example/a/My%20Game.wasc?x=1"}), "My Game")
+        self.assertEqual(lib.display_name({"url": "https://x.example/"}), "Untitled game")
+        self.assertEqual(lib.display_name({"name": 7, "url": "https://x.example/g.WASC"}), "g")
+
+
+class Sorting(unittest.TestCase):
+    def test_recently_played_first_then_newest_added(self):
+        games = [
+            {"id": "a", "name": "Old", "last_played": NOW - 9000, "added": NOW - 99999},
+            {"id": "b", "name": "New", "added": NOW - 10},
+            {"id": "c", "name": "Recent", "last_played": NOW - 10},
+            {"id": "d", "name": "alpha", "added": NOW - 500},
+            {"id": "e", "name": "Beta", "added": NOW - 500},
+            {"id": "f", "name": "Iso", "last_played": "2027-01-15T05:00:00+00:00"},  # NOW - 3 h
+        ]
+        self.assertEqual([g["id"] for g in lib.sort_games(games)], ["c", "a", "f", "b", "d", "e"])
+
+
+class States(unittest.TestCase):
+    def test_row_labels(self):
+        cases = [
+            ({"state": "installed"}, None, ("Installed", "ok")),
+            ({"state": "not_installed"}, None, ("Not installed", "dim")),
+            ({"state": "unplayable"}, None, ("Can't be played", "bad")),
+            ({"state": "failed", "error": {"kind": "not_found"}}, None, ("Download failed", "bad")),
+            ({"state": "failed", "error": {"kind": "interrupted"}}, None, ("Download interrupted", "bad")),
+            ({"state": "downloading"}, None, ("Downloading", "busy")),
+            ({"state": "downloading"}, {"state": "connecting"}, ("Connecting...", "busy")),
+            ({"state": "downloading"}, {"state": "downloading", "got": 42, "total": 100},
+             ("Downloading 42%", "busy")),
+            ({"state": "downloading"}, {"state": "downloading", "got": 5}, ("Downloading", "busy")),
+            ({"state": "downloading"}, {"state": "verifying"}, ("Checking...", "busy")),
+            # A newer event wins over the record until the record catches up.
+            ({"state": "failed"}, {"state": "connecting"}, ("Connecting...", "busy")),
+            ({"state": "downloading"}, {"state": "installed"}, ("Installed", "ok")),
+            ({"state": "downloading"}, {"state": "cancelled"}, ("Not installed", "dim")),
+            ({"state": "downloading"}, {"state": "interrupted"}, ("Download interrupted", "bad")),
+            ({}, None, ("Not installed", "dim")),
+        ]
+        for rec, dl, want in cases:
+            self.assertEqual(lib.row_status(rec, dl), want, (rec, dl))
+
+    def test_old_event_doesnt_override_a_settled_record(self):
+        self.assertEqual(lib.state_of({"state": "installed"}, {"state": "failed"}), "installed")
+
+    def test_error_from_event_or_record(self):
+        dl = {"state": "failed", "error": {"kind": "offline", "retryable": True}}
+        self.assertEqual(lib.error_of({"state": "downloading"}, dl)["kind"], "offline")
+        self.assertEqual(lib.error_of({"state": "failed", "error": {"kind": "no_space"}})["kind"], "no_space")
+        self.assertEqual(lib.error_of({"state": "unplayable", "reason": "abi_unsupported",
+                                       "detail": "ABI 4"}), {"kind": "abi_unsupported", "detail": "ABI 4"})
+        self.assertEqual(lib.error_of({"state": "downloading"}, {"state": "interrupted"})["kind"], "interrupted")
+        self.assertIsNone(lib.error_of({"state": "installed"}))
+
+    def test_a_sentence_for_every_error_kind(self):
+        kinds = ["offline", "host_not_found", "publisher_unavailable", "not_found", "access_denied",
+                 "secure_connection_failed", "too_many_redirects", "not_a_cart", "too_large",
+                 "no_space", "interrupted", "invalid_cart"]
+        self.assertEqual(sorted(lib.ERRORS), sorted(kinds))
+        self.assertEqual(lib.error_sentence("not_a_cart"), "This address is a web page, not a cartridge.")
+        self.assertEqual(lib.error_sentence("something_new"), lib.ERROR_DEFAULT)
+        for s in lib.ERRORS.values():
+            self.assertTrue(s.endswith("."), s)
+        for kind in ("abi_unsupported", "save_too_large", "save_invalid"):
+            self.assertNotEqual(lib.unplayable_sentence(kind), lib.UNPLAYABLE_DEFAULT)
+
+    def test_status_lines(self):
+        self.assertEqual(lib.status({"state": "installed"})[:2], ("ok", "Ready to play."))
+        tone, text, detail, frac = lib.status({"state": "failed", "error": {"kind": "not_found", "detail": "HTTP 404"}})
+        self.assertEqual((tone, text, detail, frac), ("bad", lib.ERRORS["not_found"], "HTTP 404", None))
+        tone, text, _, frac = lib.status({"state": "downloading"},
+                                         {"state": "downloading", "got": 1_500_000, "total": 6_000_000,
+                                          "rate": 2_000_000})
+        self.assertEqual((tone, frac), ("busy", 0.25))
+        self.assertEqual(text, "Downloading 1.5 MB of 6.0 MB  ·  2.0 MB/s")
+        self.assertEqual(lib.status({"state": "downloading"}, {"state": "connecting"})[3], -1.0)
+        self.assertIn("save data is kept", lib.status({"state": "not_installed", "has_save": True})[1])
+        self.assertEqual(lib.status({"state": "unplayable", "error": {"kind": "abi_unsupported"}})[1],
+                         lib.UNPLAYABLE["abi_unsupported"])
+
+
+class Actions(unittest.TestCase):
+    def labels(self, rec, dl=None):
+        return [a[0] for a in lib.actions(rec, dl)]
+
+    def test_by_state(self):
+        self.assertEqual(self.labels({"state": "installed"}),
+                         ["Play", "Uninstall", "Remove from library", "Back"])
+        self.assertEqual(self.labels({"state": "installed", "has_save": True}),
+                         ["Play", "Uninstall", "Remove from library", "Clear save data", "Back"])
+        self.assertEqual(self.labels({"state": "downloading"}),
+                         ["Cancel download", "Remove from library", "Back"])
+        self.assertEqual(self.labels({"state": "failed", "error": {"kind": "offline"}}),
+                         ["Retry", "Remove from library", "Back"])
+        self.assertEqual(self.labels({"state": "failed", "error": {"kind": "interrupted"}}),
+                         ["Resume download", "Remove from library", "Back"])
+        self.assertEqual(self.labels({"state": "not_installed", "save": {"state": "saved"}}),
+                         ["Download", "Remove from library", "Clear save data", "Back"])
+        self.assertEqual(self.labels({"state": "unplayable"}), ["Remove from library", "Back"])
+        self.assertEqual(self.labels({"state": "unplayable", "has_cart": True}),
+                         ["Uninstall", "Remove from library", "Back"])
+
+    def test_commands(self):
+        cmds = dict(lib.actions({"state": "installed", "has_save": True}))
+        self.assertEqual(cmds, {"Play": "play", "Uninstall": "uninstall", "Remove from library": "remove",
+                                "Clear save data": "clear_save", "Back": "back"})
+        self.assertEqual(dict(lib.actions({"state": "failed"}))["Retry"], "download")
+        for cmd in ("uninstall", "remove", "clear_save"):
+            self.assertIn(cmd, lib.CONFIRM)
+
+
+class Facts(unittest.TestCase):
+    def test_unknown_until_downloaded(self):
+        rec = {"state": "downloading", "url": "https://x.example/g.wasc"}
+        for f in (lib.version_text, lib.players_text, lib.network_text, lib.size_text):
+            self.assertEqual(f(rec), lib.NOT_KNOWN, f.__name__)
+        self.assertEqual(lib.size_text(rec, {"total": 2_500_000}), "2.5 MB")
+
+    def test_manifest_defaults(self):
+        rec = {"manifest": {}}
+        self.assertEqual(lib.version_text(rec), lib.NOT_PROVIDED)
+        self.assertEqual(lib.players_text(rec), "1 player")
+        self.assertEqual(lib.network_text(rec), "None. It plays offline.")
+
+    def test_players(self):
+        for p, want in [(1, "1 player"), (2, "Up to 2 players"), (4, "Up to 4 players"),
+                        (0, lib.NOT_PROVIDED), (5, lib.NOT_PROVIDED), (1.5, lib.NOT_PROVIDED),
+                        (True, lib.NOT_PROVIDED), ("2", lib.NOT_PROVIDED), (None, "1 player")]:
+            self.assertEqual(lib.players_text({"manifest": {"players": p}}), want, p)
+        self.assertEqual(lib.players_text({"players": 3, "manifest": {"players": 1}}), "Up to 3 players")
+
+    def test_network(self):
+        self.assertEqual(lib.network_text({"net_domains": ["a.example", "b.example"]}), "a.example, b.example")
+        self.assertEqual(lib.network_text({"manifest": {"net": {"domains": ["m.example"]}}}), "m.example")
+        self.assertEqual(lib.network_text({"manifest": {"net": {"websocket": ["w.example"]}}}), "w.example")
+
+    def test_save_text(self):
+        self.assertEqual(lib.save_text({}), "No save data")
+        self.assertEqual(lib.save_text({"has_save": True}), "Save data")
+        self.assertEqual(lib.save_text({"save": {"state": "saved", "mtime": NOW - 30}}, NOW),
+                         "Save data, last written just now")
+        self.assertEqual(lib.save_text({"save": {"state": "saved", "mtime": NOW - 300}}, NOW),
+                         "Save data, last written 5 minutes ago")
+        self.assertEqual(lib.save_text({"has_save": True, "save_mtime": NOW - 7200}, NOW),
+                         "Save data, last written 2 hours ago")
+        self.assertEqual(lib.save_text({"save": {"state": "cleared"}}), "Cleared")
+        self.assertEqual(lib.save_text({"save_cleared": True}), "Cleared")
+        self.assertEqual(lib.save_text({"save": {"state": "none"}, "has_save": True}), "No save data")
+
+    def test_notes(self):
+        stubs = ["glA", "glB", "glC", "glD", "glE", "glF"]
+        n = lib.notes({"validation": {"gl_stubbed": stubs}, "url": "http://lan:8000/g.wasc",
+                       "notes": ["From the supervisor."]})
+        self.assertEqual(n[0], "From the supervisor.")
+        self.assertIn("glA, glB, glC, glD and 2 more", n[1])
+        self.assertIn("isn't secure", n[2])
+        self.assertEqual(lib.notes({"url": "https://x.example/g.wasc"}), [])
+        self.assertEqual(len(lib.notes({"url": "https://x.example/g.wasc", "not_secure": True})), 1)
+
+    def test_formatting(self):
+        self.assertEqual([lib.fmt_size(n) for n in (0, 999, 37_412, 1_500_000, 2_500_000_000)],
+                         ["0 bytes", "999 bytes", "37 KB", "1.5 MB", "2.5 GB"])
+        self.assertIsNone(lib.fmt_size(None))
+        self.assertEqual(lib.fmt_ago(NOW - 59, NOW), "just now")
+        self.assertEqual(lib.fmt_ago(NOW - 60, NOW), "1 minute ago")
+        self.assertEqual(lib.fmt_ago(NOW - 3600, NOW), "1 hour ago")
+        self.assertEqual(lib.fmt_ago(NOW - 100_000, NOW), "yesterday")
+        self.assertEqual(lib.fmt_ago(NOW - 3 * 86400, NOW), "3 days ago")
+        self.assertTrue(lib.fmt_ago(NOW - 30 * 86400, NOW).startswith("on "))
+        self.assertEqual(lib.to_epoch("1970-01-01T00:01:00Z"), 60.0)
+        self.assertIsNone(lib.to_epoch("yesterday"))
+
+    def test_cover_is_stable_and_differs_by_id(self):
+        a = lib.cover("0123456789abcdef", "Blocks Party")
+        self.assertEqual(a, lib.cover("0123456789abcdef", "Blocks Party"))
+        self.assertEqual(a["initials"], "BP")
+        self.assertNotEqual(a["bg"], lib.cover("fedcba9876543210", "Blocks Party")["bg"])
+        self.assertEqual(lib.cover("x", "")["initials"], "?")
+        self.assertEqual(lib.cover("x", "the 3rd!")["initials"], "T3")
+
+
+# ── the launcher, headless ──
+
+try:
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+    import pygame  # noqa: F401
+    import couchmix_launcher as cl
+except ImportError:
+    cl = None
+
+
+class StubLegacy:
+    """A milestone 001/002 supervisor: list and status, nothing else."""
+
+    def __init__(self, path):
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.srv.bind(path)
+        self.srv.listen(4)
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        while True:
+            conn, _ = self.srv.accept()
+            threading.Thread(target=self.serve, args=(conn,), daemon=True).start()
+
+    def serve(self, conn):
+        buf = b""
+        while True:
+            data = conn.recv(65536)
+            if not data:
+                return
+            buf += data
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                cmd = json.loads(line).get("cmd")
+                if cmd == "list":
+                    r = {"ok": True, "carts": ["hang.wasc", "probe.wasc"]}
+                elif cmd == "status":
+                    r = {"ok": True, "state": "idle", "slots": {}}
+                elif cmd in ("set_pads",):
+                    r = {"ok": True}
+                else:
+                    r = {"ok": False, "error": f"unknown command {cmd!r}"}
+                r["reply_to"] = cmd
+                conn.sendall((json.dumps(r) + "\n").encode())
+
+
+@unittest.skipIf(cl is None, "needs pygame (run it in the sim image)")
+class Headless(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="m3ui-")
+        self.sock = os.path.join(self.tmp, "sup.sock")
+        self.shots = os.environ.get("COUCHMIX_SCREENS")
+
+    def start_fake(self, play_seconds=0.6):
+        import fake_library_supervisor as fls
+        args = types.SimpleNamespace(socket=self.sock, carts=None, seed="demo", play_seconds=play_seconds)
+        self.fake = fls.Fake(args)
+        threading.Thread(target=self.fake.serve, daemon=True).start()
+        for _ in range(100):
+            if os.path.exists(self.sock):
+                break
+            time.sleep(0.02)
+
+    def launcher(self):
+        args = types.SimpleNamespace(socket=self.sock, bt_socket=os.path.join(self.tmp, "none.sock"),
+                                     results=self.tmp, windowed=True, size="1920x1080")
+        la = cl.Launcher(args)
+        la.setup()
+        la.pads[0] = {"c": types.SimpleNamespace(name="Xbox 360 Controller"), "key": "test-pad",
+                      "node": None, "start": None, "start_t": None, "has_home": True}
+        self.presses = []
+        orig = la.press
+
+        def press(action, source):
+            self.presses.append(action)
+            return orig(action, source)
+        la.press = press
+        self.la = la
+        return la
+
+    def pump(self, until=None, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.la.tick()
+            if until and until():
+                return True
+            time.sleep(0.01)
+        return until is None
+
+    def button(self, b, up=True):
+        self.la.handle_pygame(pygame.event.Event(pygame.CONTROLLERBUTTONDOWN, instance_id=0, button=b))
+        if up:
+            self.la.handle_pygame(pygame.event.Event(pygame.CONTROLLERBUTTONUP, instance_id=0, button=b))
+        self.pump(timeout=0.05)
+
+    def tap(self, name, n=1):
+        b = {"a": pygame.CONTROLLER_BUTTON_A, "b": pygame.CONTROLLER_BUTTON_B,
+             "x": pygame.CONTROLLER_BUTTON_X, "y": pygame.CONTROLLER_BUTTON_Y,
+             "lb": pygame.CONTROLLER_BUTTON_LEFTSHOULDER, "rb": pygame.CONTROLLER_BUTTON_RIGHTSHOULDER,
+             "start": pygame.CONTROLLER_BUTTON_START,
+             "up": pygame.CONTROLLER_BUTTON_DPAD_UP, "down": pygame.CONTROLLER_BUTTON_DPAD_DOWN,
+             "left": pygame.CONTROLLER_BUTTON_DPAD_LEFT, "right": pygame.CONTROLLER_BUTTON_DPAD_RIGHT}[name]
+        for _ in range(n):
+            self.button(b)
+
+    def shot(self, name):
+        if self.shots:
+            os.makedirs(self.shots, exist_ok=True)
+            self.la.draw(self.la.surface)
+            pygame.image.save(self.la.surface, os.path.join(self.shots, name + ".png"))
+
+    def logged(self, kind):
+        with open(os.path.join(self.tmp, "launcher.jsonl")) as f:
+            return [r for r in map(json.loads, f) if r["kind"] == kind]
+
+    def test_add_a_game_with_the_pad_then_play_and_remove_it(self):
+        self.start_fake()
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games))
+        items = la.lib_items()
+        self.assertEqual(items[0][1]["name"], "Probe")  # played most recently
+        self.assertEqual([k for k, _ in items[-2:]], [("add",), ("controllers",)])
+        self.shot("library")
+
+        # Up wraps to Controllers, then Add a game.
+        self.tap("up", 2)
+        self.tap("a")
+        self.assertEqual(la.screen, "add")
+        self.assertEqual(la.kb.text, "https://")
+        self.tap("down", 4)  # the shortcut row
+        self.tap("a")
+        self.assertEqual(la.kb.text, "https://github.com/")
+        # The real keyboard and the pad together: type, then fix it up.
+        la.handle_pygame(pygame.event.Event(pygame.TEXTINPUT, text="me/demo/releases/download/v1/demo.wascx"))
+        self.assertIsNone(la.kb.focused(), "typing moves focus to the field")
+        self.tap("x")  # backspace
+        self.tap("lb", 9)  # to just before "demo.wasc"
+        self.tap("y")  # shift
+        self.tap("down")  # back onto the grid, top row
+        self.tap("down")  # q row
+        self.tap("right", 2)  # e
+        self.tap("a")
+        self.assertEqual(la.kb.text, "https://github.com/me/demo/releases/download/v1/Edemo.wasc")
+        self.shot("add-shift")
+        self.tap("x")
+        self.tap("y")
+        self.assertFalse(la.kb.shift)
+        self.tap("start")
+        self.assertTrue(self.pump(lambda: la.screen == "game"))
+        gid = la.page
+        self.assertEqual(self.logged("add_reply")[-1]["id"], gid)
+        sub = self.logged("add_submit")[-1]
+        self.assertEqual(sub["url"], "https://github.com/me/demo/releases/download/v1/demo.wasc")
+        self.assertGreater(sub["inputs"], 10)
+        self.assertGreater(sub["typed"], 10)
+
+        # Progress, then installed.
+        self.assertTrue(self.pump(lambda: (la.downloads.get(gid) or {}).get("state") == "downloading"))
+        self.shot("game-downloading")
+        self.assertTrue(self.pump(lambda: la.page_rec.get("state") == "installed", timeout=15))
+        seen = [r["state"] for r in self.logged("download_seen") if r["id"] == gid]
+        self.assertEqual(seen[0], "connecting")
+        self.assertEqual(seen[-1], "installed")
+        self.assertEqual(la.page_actions()[0], ("Play", "play"))
+        self.shot("game-installed")
+
+        # Play: the fake runs it briefly and it comes back with a save.
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.state == "running"))
+        self.assertTrue(self.pump(lambda: la.state == "idle" and lib.has_save(la.page_rec), timeout=5))
+        self.assertEqual(la.screen, "game", "back on the game page after playing")
+        self.assertTrue(lib.save_text(la.page_rec).startswith("Save data, last written just now"))
+        self.assertEqual(self.logged("play_press")[-1]["id"], gid)
+        self.assertEqual(self.logged("save_seen")[-1]["id"], gid)
+
+        # Clear save data asks first; B keeps it.
+        labels = [a[0] for a in la.page_actions()]
+        self.tap("right", labels.index("Clear save data"))
+        self.tap("a")
+        self.assertEqual(la.confirm["cmd"], "clear_save")
+        self.shot("confirm-clear")
+        self.tap("b")
+        self.assertIsNone(la.confirm)
+        self.assertEqual(la.screen, "game")
+        self.tap("a")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: lib.save_text(la.page_rec) == "Cleared"))
+
+        # Remove from library: back to the library, the game gone.
+        acts = la.page_actions()
+        labels = [a[0] for a in acts]
+        self.assertNotIn("Clear save data", labels)
+        sel = la.page_index(acts)
+        self.tap("right", (labels.index("Remove from library") - sel) % len(labels))
+        self.tap("a")
+        self.assertEqual(la.confirm["cmd"], "remove")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.screen == "library" and gid not in [g["id"] for g in la.games]))
+        self.assertTrue(self.logged("remove_press"))
+
+    def test_failed_download_explains_and_retries(self):
+        self.start_fake()
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library))
+        la.open_add()
+        la.type_text("x.example/fail-offline/g.wasc", paste=True)
+        self.tap("start")
+        self.assertTrue(self.pump(lambda: la.screen == "game" and la.page_rec.get("state") == "failed"))
+        tone, text, _, _ = lib.status(la.page_rec, la.downloads.get(la.page))
+        self.assertEqual((tone, text), ("bad", lib.ERRORS["offline"]))
+        self.assertEqual(la.page_actions()[0], ("Retry", "download"))
+        self.assertEqual(self.logged("error_shown")[-1]["error"], "offline")
+        self.shot("game-failed")
+        self.tap("a")  # Retry
+        self.assertTrue(self.pump(lambda: (la.downloads.get(la.page) or {}).get("state") == "connecting"))
+
+    def test_refused_url_stays_on_the_keyboard(self):
+        self.start_fake()
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library))
+        la.open_add()
+        la.type_text("ftp://example.com/x.wasc", paste=True)
+        self.tap("start")
+        self.assertTrue(self.pump(lambda: la.add_error))
+        self.assertEqual(la.screen, "add")
+        self.assertEqual(la.add_error, lib.ADD_ERRORS["unsupported_scheme"])
+        self.shot("add-refused")
+        la.kb = cl.osk.Keyboard()
+        self.tap("start")  # nothing typed yet
+        self.assertEqual(la.add_error, "Type the game's address first.")
+        self.tap("b")
+        self.assertEqual(la.screen, "library")
+        self.assertEqual(la.lib_key, ("add",), "focus comes back to Add a game")
+
+    def test_duplicate_opens_the_existing_game(self):
+        self.start_fake()
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games))
+        probe = next(g for g in la.games if g["name"] == "Probe")
+        la.open_add()
+        la.type_text(probe["url"], paste=True)
+        self.tap("start")
+        self.assertTrue(self.pump(lambda: la.screen == "game"))
+        self.assertEqual(la.page, probe["id"])
+        self.assertIn("already in your library", la.toast[0])
+
+    def test_start_held_on_a_pad_without_home_isnt_a_submit(self):
+        self.start_fake()
+        la = self.launcher()
+        la.pads[0]["has_home"] = False
+        self.assertTrue(self.pump(lambda: la.has_library))
+        la.open_add()
+        la.type_text("x.example/g.wasc")
+        start = pygame.CONTROLLER_BUTTON_START
+        la.handle_pygame(pygame.event.Event(pygame.CONTROLLERBUTTONDOWN, instance_id=0, button=start))
+        la.pads[0]["start"] -= cl.HOME_HOLD_S  # as if held that long
+        self.pump(timeout=0.1)
+        la.handle_pygame(pygame.event.Event(pygame.CONTROLLERBUTTONUP, instance_id=0, button=start))
+        self.assertIn("home", self.presses)
+        self.assertNotIn("start", self.presses)
+        self.assertIsNone(la.add_pending)
+        # A short press does submit.
+        self.tap("start")
+        self.assertIn("start", self.presses)
+
+    def test_stick_and_held_dpad_repeat(self):
+        self.start_fake()
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games))
+        axis = pygame.CONTROLLER_AXIS_LEFTY
+        for v in (25000, 30000, 26000, 15000):  # one push, with noise
+            la.handle_pygame(pygame.event.Event(pygame.CONTROLLERAXISMOTION, instance_id=0, axis=axis, value=v))
+        self.assertEqual(self.presses.count("down"), 1)
+        la.handle_pygame(pygame.event.Event(pygame.CONTROLLERAXISMOTION, instance_id=0, axis=axis, value=0))
+        la.handle_pygame(pygame.event.Event(pygame.CONTROLLERBUTTONDOWN, instance_id=0,
+                                            button=pygame.CONTROLLER_BUTTON_DPAD_DOWN))
+        self.pump(timeout=0.75)
+        la.handle_pygame(pygame.event.Event(pygame.CONTROLLERBUTTONUP, instance_id=0,
+                                            button=pygame.CONTROLLER_BUTTON_DPAD_DOWN))
+        n = self.presses.count("down")
+        self.assertGreaterEqual(n, 4, "held for 0.75 s: one press and a few repeats")
+        self.pump(timeout=0.3)
+        self.assertEqual(self.presses.count("down"), n, "released: no more")
+
+    def test_every_game_page_renders(self):
+        self.start_fake()
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games))
+        for g in list(la.games):
+            la.open_game(g["id"])
+            self.assertTrue(self.pump(lambda: "save" in la.page_rec))  # the full record
+            self.shot("game-" + lib.display_name(g).split()[0].lower())
+            la.close_game()
+        # And the scrolled library, focus at the bottom.
+        la.lib_key = ("controllers",)
+        self.shot("library-bottom")
+
+    def test_falls_back_without_a_library(self):
+        StubLegacy(self.sock)
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library is False and la.carts))
+        self.assertEqual([k for k, _ in la.lib_items()],
+                         [("cart", "hang.wasc"), ("cart", "probe.wasc"), ("controllers",)])
+        self.tap("down")
+        self.tap("a")
+        self.assertEqual(self.logged("launch_press")[-1]["cart"], "probe.wasc")
+        self.assertEqual(len(self.logged("library_unsupported")), 1)
+        self.shot("legacy")
+
+
+if __name__ == "__main__":
+    unittest.main()

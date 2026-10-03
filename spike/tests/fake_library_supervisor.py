@@ -1,0 +1,506 @@
+#!/usr/bin/env python3
+"""A stand-in supervisor for the launcher's library screens.
+
+Speaks MILESTONE_003's socket protocol (add, library, game, download,
+cancel_download, uninstall, remove, clear_save, storage, and launch by game
+ID) with canned games and simulated downloads, so the launcher can be run
+and screenshotted in the Docker sim without the real library, fetch worker
+or runner. Nothing touches the network or the disk.
+
+  python3 tests/fake_library_supervisor.py [--socket PATH] [--carts DIR] [--seed demo|empty]
+
+What a download does depends on its URL, so a test can ask for any outcome:
+  .../fail-<kind>/...  fails with that error kind (not_found, offline, ...);
+                       no_space and interrupted fail partway through
+  ...slow...           a tenth of the speed
+  ...v4...             downloads, then is refused: made for a newer wasmcart
+  ...nosize...         no Content-Length, so progress has no total
+  not ending in .wasc  not_a_cart
+  anything else        installs
+
+Also like the real supervisor: list (dev carts in --carts), status,
+set_pads, mark, launch {cart} or {game}, home, resume, quit, force_quit. A
+launched game "runs" for --play-seconds, writes a save and exits. Spike
+only: {"cmd": "fake", "op": "event", "event": {...}} broadcasts any event,
+and {"cmd": "fake", "op": "seed", "seed": "demo"} resets the library.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import selectors
+import socket
+import threading
+import time
+import urllib.parse
+
+KINDS = ("offline", "host_not_found", "publisher_unavailable", "not_found", "access_denied",
+         "secure_connection_failed", "too_many_redirects", "not_a_cart", "too_large",
+         "no_space", "interrupted", "invalid_cart")
+RETRYABLE = ("offline", "host_not_found", "publisher_unavailable", "interrupted", "no_space",
+             "secure_connection_failed")
+DETAILS = {
+    "offline": "no network route",
+    "host_not_found": "DNS lookup failed",
+    "publisher_unavailable": "HTTP 503 from the server",
+    "not_found": "HTTP 404",
+    "access_denied": "HTTP 403",
+    "secure_connection_failed": "certificate verify failed",
+    "too_many_redirects": "more than 5 redirects",
+    "not_a_cart": "the server sent text/html",
+    "too_large": "312 MB is over the 256 MB cap",
+    "no_space": "needs 48 MB plus the 256 MB reserve",
+    "interrupted": "the connection closed early",
+    "invalid_cart": "made for a newer wasmcart (ABI 4)",
+}
+SPEED = 2_000_000  # bytes a second
+
+
+class FakeError(Exception):
+    pass
+
+
+def normalize(url):
+    """Just enough of MILESTONE_003's rules for the fake: http or https, a
+    host, lowercase scheme and host, no fragment, "/" for an empty path."""
+    try:
+        u = urllib.parse.urlsplit(url.strip())
+        u.port  # raises on a port that isn't a number
+    except ValueError as e:
+        raise FakeError("invalid_url", f"can't read the address: {e}")
+    if u.scheme.lower() not in ("http", "https"):
+        raise FakeError("unsupported_scheme", f"{u.scheme or 'no'} scheme")
+    if not u.hostname or u.username or u.password:
+        raise FakeError("invalid_url", "no host, or a user name in it")
+    return urllib.parse.urlunsplit((u.scheme.lower(), u.netloc.lower(), u.path or "/", u.query, ""))
+
+
+def game_id(url):
+    return hashlib.sha256(normalize(url).encode()).hexdigest()[:16]
+
+
+def pretty(url):
+    """A manifest name for a downloaded game: its file name, tidied."""
+    stem = urllib.parse.urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1]
+    stem = re.sub(r"\.wasc$", "", stem, flags=re.I)
+    return " ".join(w.capitalize() for w in re.split(r"[-_.]+", stem) if w) or "Untitled"
+
+
+def seed(kind):
+    now = time.time()
+    if kind != "demo":
+        return {}
+    games = [
+        dict(url="https://github.com/example/probe/releases/download/v0.1.0/probe.wasc",
+             name="Probe", version="0.1.0", size=37_412, players=1, net_domains=[],
+             state="installed", has_cart=True, added=now - 3 * 86400, last_played=now - 3600,
+             save={"state": "saved", "mtime": now - 1200}),
+        dict(url="https://github.com/example/blocks/releases/download/v2.4.1/blocks-party.wasc",
+             name="Blocks Party", version="2.4.1", size=18_900_000, players=4,
+             net_domains=["scores.blocksparty.example"], state="installed", has_cart=True,
+             added=now - 2 * 86400),
+        dict(url="https://github.com/example/hello-gl/raw/main/hello_gl.wasc",
+             name="Hello GL", version="0.1.0", size=210_000, players=1, net_domains=[],
+             state="installed", has_cart=True, added=now - 6 * 86400, last_played=now - 2 * 86400,
+             validation={"gl_stubbed": ["glGetQueryObjectuiv", "glReadPixels"]}),
+        dict(url="https://github.com/example/starfield/releases/download/v1.2/starfield-racer.wasc",
+             state="downloading", added=now - 300, _plan={"speed": 250_000, "total": 48_000_000,
+                                                          "got": 16_800_000}),
+        dict(url="https://example.com/games/missing.wasc", state="failed", added=now - 3600,
+             error={"kind": "not_found", "retryable": False, "detail": "HTTP 404 from example.com"}),
+        dict(url="https://lantern.example/keep/lantern-keep.wasc", name="Lantern Keep",
+             version="1.0.2", size=5_100_000, players=2, net_domains=[], state="not_installed",
+             has_cart=False, added=now - 9 * 86400, last_played=now - 3 * 86400,
+             save={"state": "saved", "mtime": now - 3 * 86400}),
+        dict(url="https://github.com/example/neon/releases/download/v2.0.0/neon-drift.wasc",
+             name="Neon Drift", version="2.0.0", size=9_800_000, players=2, net_domains=[],
+             state="unplayable", has_cart=False, added=now - 86400,
+             error={"kind": "abi_unsupported", "retryable": False,
+                    "detail": "The cartridge says ABI 4; this console runs 1 to 3."}),
+        dict(url="http://192.168.1.20:8000/knights.wasc",
+             name="The Extraordinarily Long-Named Adventure of the Couch Potato Knights",
+             version="0.9.0-beta.3+build.2026.10.02", size=61_200_000, players=2,
+             net_domains=["api.couchknights.example", "cdn.couchknights.example",
+                          "leaderboard.couchknights.example"],
+             state="installed", has_cart=True, added=now - 12 * 86400, last_played=now - 5 * 86400,
+             save={"state": "cleared"}),
+        dict(url="https://github.com/example/savehog/releases/download/v1/save-hog.wasc",
+             name="Save Hog", version="1.0.0", size=880_000, players=1, net_domains=[],
+             state="installed", has_cart=True, added=now - 4 * 86400, _launch="save_too_large"),
+    ]
+    out = {}
+    for g in games:
+        g["id"] = game_id(g["url"])
+        g["normalized_url"] = normalize(g["url"])
+        if "version" in g:
+            g["manifest"] = {"name": g.get("name"), "version": g["version"], "players": g["players"]}
+        out[g["id"]] = g
+    return out
+
+
+class Fake:
+    def __init__(self, args):
+        self.args = args
+        self.lock = threading.RLock()
+        self.clients = []
+        self.games = seed(args.seed)
+        self.kept_saves = {}  # id -> save, for games removed from the library
+        self.cancels = {}  # id -> Event, for downloads in progress
+        self.progress = {}  # id -> the last download event
+        self.state = "idle"
+        self.running = None  # (id or None, cart or None, deadline)
+        self.slots = {}
+        for gid, g in self.games.items():
+            if g["state"] == "downloading":
+                self.start_download(gid)
+        threading.Thread(target=self.ticker, daemon=True).start()
+
+    # ── client I/O ──
+    def broadcast(self, msg):
+        line = (json.dumps(msg) + "\n").encode()
+        with self.lock:
+            for c in list(self.clients):
+                try:
+                    c.sendall(line)
+                except OSError:
+                    self.clients.remove(c)
+
+    def changed(self):
+        self.broadcast({"event": "library_changed"})
+
+    # ── records ──
+    def summary(self, g):
+        keep = ("id", "url", "name", "state", "size", "last_played", "added", "error")
+        out = {k: g[k] for k in keep if k in g}
+        out["has_save"] = (g.get("save") or {}).get("state") == "saved"
+        return out
+
+    def full(self, g):
+        out = {k: v for k, v in g.items() if not k.startswith("_")}
+        out["has_save"] = (g.get("save") or {}).get("state") == "saved"
+        out.setdefault("save", {"state": "none"})
+        if g["id"] in self.progress and g["state"] == "downloading":
+            out["download"] = self.progress[g["id"]]
+        return out
+
+    # ── downloads ──
+    def plan(self, g):
+        url = g["url"]
+        # 2 to 12 MB, the same for the same URL: a few seconds at SPEED.
+        p = {"speed": SPEED, "total": 2_000_000 + int(g["id"][:2], 16) * 40_000, "got": 0, "fail": None}
+        p.update(g.get("_plan") or {})
+        m = re.search(r"fail-([a-z_]+)", url)
+        if m and m.group(1) in KINDS:
+            p["fail"] = m.group(1)
+        elif not urllib.parse.urlsplit(url).path.lower().endswith(".wasc"):
+            p["fail"] = "not_a_cart"
+        if "slow" in url:
+            p["speed"] //= 10
+        if "nosize" in url:
+            p["total"] = None
+        p["got"] = max(p["got"], g.get("_got", 0))  # resume after an interruption
+        return p
+
+    def emit(self, gid, state, got=0, total=None, rate=None, error=None):
+        ev = {"event": "download", "id": gid, "state": state, "got": got, "total": total,
+              "rate": rate, "error": error}
+        with self.lock:
+            self.progress[gid] = ev
+        self.broadcast(ev)
+
+    def start_download(self, gid):
+        cancel = threading.Event()
+        self.cancels[gid] = cancel
+        self.games[gid]["state"] = "downloading"
+        self.games[gid].pop("error", None)
+        threading.Thread(target=self.download, args=(gid, cancel), daemon=True).start()
+
+    def download(self, gid, cancel):
+        g = self.games[gid]
+        p = self.plan(g)
+        total = p["total"]
+        self.emit(gid, "connecting")
+        if cancel.wait(0.8):
+            return self.finish(gid, "cancelled")
+        fail = p["fail"]
+        if fail and fail not in ("no_space", "interrupted", "invalid_cart", "too_large"):
+            return self.finish(gid, "failed", fail)
+        if fail == "too_large":
+            return self.finish(gid, "failed", fail)
+        got = p["got"]
+        size = total or 6_500_000
+        stop_at = size * 0.6 if fail in ("no_space", "interrupted") else None
+        while got < size:
+            if cancel.wait(0.25):
+                g["_got"] = got
+                return self.finish(gid, "cancelled")
+            got = min(size, got + p["speed"] // 4)
+            self.emit(gid, "downloading", got, total, p["speed"])
+            if stop_at and got >= stop_at:
+                g["_got"] = got if fail == "interrupted" else 0
+                return self.finish(gid, "interrupted" if fail == "interrupted" else "failed", fail)
+        self.emit(gid, "verifying", got, total)
+        if cancel.wait(0.8):
+            return self.finish(gid, "cancelled")
+        if "v4" in g["url"] or fail == "invalid_cart":
+            g.update(state="unplayable", size=got, has_cart=False,
+                     manifest={"name": g.get("name") or pretty(g["url"]), "abi": 4})
+            g["name"] = g["manifest"]["name"]
+            g["error"] = {"kind": "abi_unsupported", "retryable": False, "detail": DETAILS["invalid_cart"]}
+            return self.finish(gid, "failed", "invalid_cart", keep_state=True)
+        g.update(state="installed", size=got, has_cart=True)
+        g.setdefault("name", pretty(g["url"]))
+        g.setdefault("version", "1.0.0")
+        g.setdefault("players", 1)
+        g.setdefault("net_domains", [])
+        g["manifest"] = {"name": g["name"], "version": g["version"], "players": g["players"]}
+        g.pop("_got", None)
+        self.finish(gid, "installed", total=got)
+
+    def finish(self, gid, state, kind=None, keep_state=False, total=None):
+        g = self.games.get(gid)
+        self.cancels.pop(gid, None)
+        error = {"kind": kind, "retryable": kind in RETRYABLE, "detail": DETAILS.get(kind)} if kind else None
+        if g and not keep_state:
+            if state in ("failed", "interrupted"):
+                g["state"] = "failed"
+                g["error"] = error
+            elif state == "cancelled":
+                g["state"] = "installed" if g.get("has_cart") else "not_installed"
+        self.emit(gid, state, total or 0, total, None, error)
+        with self.lock:
+            self.progress.pop(gid, None)
+        self.changed()
+
+    # ── the pretend game ──
+    def set_state(self, state):
+        self.state = state
+        gid, cart, _ = self.running or (None, None, 0)
+        self.broadcast({"event": "state", "state": state, "cart": cart, "game": gid})
+
+    def ticker(self):
+        while True:
+            time.sleep(0.1)
+            with self.lock:
+                if not self.running:
+                    continue
+                gid, cart, deadline = self.running
+                if self.state == "launching" and time.monotonic() > deadline - self.args.play_seconds:
+                    self.set_state("running")
+                elif self.state == "paused":
+                    self.running = (gid, cart, deadline + 0.1)
+                elif self.state == "running" and time.monotonic() > deadline:
+                    self.end_game("exited")
+
+    def end_game(self, reason):
+        gid, cart, _ = self.running
+        g = self.games.get(gid) if gid else None
+        if g:
+            g["last_played"] = time.time()
+            refusal = g.get("_launch")
+            if refusal:
+                reason = refusal
+                g.update(state="unplayable", error={"kind": refusal, "retryable": False,
+                                                    "detail": "the save region is 6 MiB; the cap is 4 MiB"})
+            else:
+                g["save"] = {"state": "saved", "mtime": time.time()}
+                self.broadcast({"event": "saved", "id": gid})
+        self.broadcast({"event": "terminated", "game": gid, "cart": cart or (g and g["url"]),
+                        "reason": reason, "detail": None})
+        self.running = None
+        self.set_state("idle")
+        self.changed()
+
+    def launch(self, msg):
+        if self.running:
+            return {"ok": False, "error": "a game is already running"}
+        gid, cart = msg.get("game"), msg.get("cart")
+        if gid:
+            g = self.games.get(gid)
+            if not g:
+                return {"ok": False, "error": "no_such_game", "detail": "That game isn't in the library."}
+            if g["state"] != "installed":
+                self.broadcast({"event": "rejected", "game": gid, "reason": "not_installed", "detail": None})
+                return {"ok": False, "reason": "not_installed", "detail": "The game isn't installed."}
+        elif cart not in self.carts():
+            return {"ok": False, "error": f"no such cart: {cart}"}
+        delay = 0.5 if not (gid and self.games[gid].get("_launch")) else 0.2
+        self.running = (gid, cart, time.monotonic() + delay + self.args.play_seconds)
+        self.set_state("launching")
+        return {"ok": True, "pid": 0}
+
+    def carts(self):
+        try:
+            return sorted(c for c in os.listdir(self.args.carts) if c.endswith((".wasc", ".wasm")))
+        except (OSError, TypeError):
+            return []
+
+    # ── commands ──
+    def handle(self, msg):
+        cmd = msg.get("cmd")
+        gid = msg.get("id")
+        g = self.games.get(gid)
+        if cmd == "list":
+            return {"ok": True, "carts": self.carts(), "failures": {}}
+        if cmd == "status":
+            r = self.running or (None, None, 0)
+            return {"ok": True, "state": self.state, "game": r[0], "cart": r[1], "pid": None,
+                    "pause_mode": "coop", "slots": self.slots}
+        if cmd == "set_pads":
+            self.slots = {str(k): {"key": v, "connected": True} for k, v in (msg.get("pads") or {}).items()}
+            return {"ok": True}
+        if cmd == "mark":
+            return {"ok": True}
+        if cmd == "library":
+            return {"ok": True, "games": [self.summary(x) for x in self.games.values()]}
+        if cmd == "storage":
+            used = sum(x.get("size") or 0 for x in self.games.values() if x.get("has_cart"))
+            return {"ok": True, "free": 41_200_000_000, "reserve": 256 << 20, "carts": used,
+                    "saves": 3 * 4096}
+        if cmd == "add":
+            try:
+                nid = game_id(msg.get("url") or "")
+            except FakeError as e:
+                return {"ok": False, "error": e.args[0], "detail": None}
+            if nid in self.games:
+                return {"ok": True, "id": nid, "duplicate": True}
+            url = msg["url"].strip()
+            self.games[nid] = {"id": nid, "url": url, "normalized_url": normalize(url),
+                               "state": "downloading", "added": time.time()}
+            if nid in self.kept_saves:
+                self.games[nid]["save"] = self.kept_saves.pop(nid)
+            self.start_download(nid)
+            self.changed()
+            return {"ok": True, "id": nid, "duplicate": False}
+        if cmd in ("game", "download", "cancel_download", "uninstall", "remove", "clear_save") and not g:
+            return {"ok": False, "error": "no_such_game", "detail": "That game isn't in the library."}
+        busy = self.running and self.running[0] == gid
+        if cmd == "game":
+            return {"ok": True, "game": self.full(g)}
+        if cmd == "download":
+            if gid in self.cancels:
+                return {"ok": True, "already": True}
+            if g["state"] == "installed":
+                return {"ok": False, "error": "installed", "detail": "It's already installed."}
+            self.start_download(gid)
+            self.changed()
+            return {"ok": True}
+        if cmd == "cancel_download":
+            ev = self.cancels.get(gid)
+            if not ev:
+                return {"ok": False, "error": "not_downloading", "detail": "It isn't downloading."}
+            ev.set()
+            return {"ok": True}
+        if cmd in ("uninstall", "clear_save", "remove") and busy:
+            return {"ok": False, "error": "running", "detail": "Quit the game first."}
+        if cmd == "uninstall":
+            g.update(state="not_installed", has_cart=False)
+            g.pop("error", None)
+            self.changed()
+            return {"ok": True}
+        if cmd == "remove":
+            if gid in self.cancels:
+                self.cancels[gid].set()
+            if (g.get("save") or {}).get("state") == "saved":
+                self.kept_saves[gid] = g["save"]
+            del self.games[gid]
+            self.changed()
+            return {"ok": True}
+        if cmd == "clear_save":
+            g["save"] = {"state": "cleared"}
+            self.changed()
+            return {"ok": True}
+        if cmd == "launch":
+            return self.launch(msg)
+        if cmd == "home":
+            if self.state != "running":
+                return {"ok": False, "error": f"no running game (state {self.state})"}
+            self.set_state("paused")
+            return {"ok": True}
+        if cmd == "resume":
+            if self.state != "paused":
+                return {"ok": False, "error": f"no paused game (state {self.state})"}
+            self.set_state("running")
+            return {"ok": True}
+        if cmd in ("quit", "force_quit"):
+            if not self.running:
+                return {"ok": False, "error": "no game"}
+            self.end_game("quit" if cmd == "quit" else "force_quit")
+            return {"ok": True}
+        if cmd == "fake":
+            if msg.get("op") == "event":
+                self.broadcast(msg.get("event") or {})
+            elif msg.get("op") == "seed":
+                for ev in list(self.cancels.values()):
+                    ev.set()
+                self.games = seed(msg.get("seed") or "demo")
+                for x in list(self.games):
+                    if self.games[x]["state"] == "downloading":
+                        self.start_download(x)
+                self.changed()
+            return {"ok": True}
+        return {"ok": False, "error": f"unknown command {cmd!r}"}
+
+    def serve(self):
+        path = self.args.socket
+        if os.path.exists(path):
+            os.remove(path)
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(path)
+        srv.listen(8)
+        sel = selectors.DefaultSelector()
+        sel.register(srv, selectors.EVENT_READ)
+        bufs = {}
+        print(f"fake-library-supervisor: listening on {path}", flush=True)
+        while True:
+            for key, _ in sel.select(timeout=1.0):
+                if key.fileobj is srv:
+                    conn, _ = srv.accept()
+                    sel.register(conn, selectors.EVENT_READ)
+                    bufs[conn] = b""
+                    with self.lock:
+                        self.clients.append(conn)
+                    continue
+                conn = key.fileobj
+                try:
+                    data = conn.recv(65536)
+                except OSError:
+                    data = b""
+                if not data:
+                    sel.unregister(conn)
+                    bufs.pop(conn, None)
+                    with self.lock:
+                        if conn in self.clients:
+                            self.clients.remove(conn)
+                    conn.close()
+                    continue
+                bufs[conn] += data
+                while b"\n" in bufs[conn]:
+                    line, bufs[conn] = bufs[conn].split(b"\n", 1)
+                    try:
+                        msg = json.loads(line)
+                    except ValueError:
+                        continue
+                    with self.lock:
+                        resp = self.handle(msg)
+                        resp["reply_to"] = msg.get("cmd")
+                        try:
+                            conn.sendall((json.dumps(resp) + "\n").encode())
+                        except OSError:
+                            pass
+
+
+def main():
+    rt = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
+    p.add_argument("--carts", default=None, help="dev carts to list, like the real --carts")
+    p.add_argument("--seed", choices=["demo", "empty"], default="demo")
+    p.add_argument("--play-seconds", type=float, default=2.0)
+    Fake(p.parse_args()).serve()
+
+
+if __name__ == "__main__":
+    main()

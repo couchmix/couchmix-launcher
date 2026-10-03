@@ -1,29 +1,41 @@
 #!/usr/bin/env python3
-"""Stand-in launcher for Couchmix milestones 001 and 002.
+"""Stand-in launcher for Couchmix milestones 001 to 003.
 
-A fullscreen pygame window with a cart list and a Home menu. It reads every
+A fullscreen pygame window with the library and a Home menu. It reads every
 gamepad even while the game has focus (SDL ignores unfocused gamepad input
 unless SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1), so it can catch the Home
 button. Everything else goes through the supervisor socket.
 
-Controls: d-pad or arrows to move, A or Enter to choose, B or Escape to go
-back, Home (Guide) or F1 to open the Home menu. A pad without a Home button
-opens it by holding Start for 2 s.
+Controls: d-pad, left stick or arrows to move, A or Enter to choose, B or
+Escape to go back, Home (Guide) or F1 to open the Home menu. A pad without a
+Home button opens it by holding Start for 2 s. On the keyboard screen, Y
+toggles shift, X (Backspace) deletes, LB/RB (Page Up/Down) move the caret,
+and Start submits on a short press.
+
+Library (milestone 003): every added game, recently played first, then Add
+a game and Controllers. A game opens its page: what the manifest says, the
+save data, and Play, Download, Retry, Cancel, Uninstall, Remove and Clear
+save. Add a game is an on-screen keyboard (osk.py) that a real keyboard can
+type into and paste into. The launcher stays a thin client: the supervisor's
+library commands do the work, and download events drive the progress bars.
+Against a supervisor without the "library" command it falls back to the
+milestone 001/002 list of dev carts.
 
 Player slots: pads are numbered in connection order, keyed by the same
 identity the runner uses (the input node's uniq, else its phys), and the
 table goes to the supervisor, which hands it to the next game.
 
-Controllers: the last library entry opens pairing and forgetting, through
-the Bluetooth manager (spike/bt/couchmix_bt.py) on its own socket. With no
-controller at all, there are two ways in: the Pi's power button opens
-pairing (the launcher holds logind's power-key inhibitor, so while it runs
-the button doesn't shut down), and if no controller has ever been paired and
-none is plugged in 20 s after start, pairing opens by itself.
+Controllers: pairing and forgetting, through the Bluetooth manager
+(spike/bt/couchmix_bt.py) on its own socket. With no controller at all,
+there are two ways in: the Pi's power button opens pairing (the launcher
+holds logind's power-key inhibitor, so while it runs the button doesn't shut
+down), and if no controller has ever been paired and none is plugged in 20 s
+after start, pairing opens by itself.
 """
 
 import argparse
 import ctypes
+import glob
 import json
 import os
 import queue
@@ -46,34 +58,74 @@ os.environ.setdefault("SDL_GAMECONTROLLER_USE_BUTTON_LABELS", "0")
 import pygame  # noqa: E402
 from pygame._sdl2 import controller  # noqa: E402
 
+import library_ui as lib  # noqa: E402
+import osk  # noqa: E402
+
 BG = (18, 20, 28)
 FG = (235, 235, 240)
 DIM = (130, 135, 150)
 ACCENT = (255, 196, 64)
 WARN = (255, 110, 90)
+PANEL = (36, 40, 54)
+PANEL_HI = (52, 58, 80)
+OK = (120, 210, 140)
+BUSY = (110, 175, 255)
+PRIMARY = (54, 104, 74)  # the keyboard's Add game key
+TONES = {"ok": OK, "busy": BUSY, "bad": WARN, "dim": DIM}
 
 MAX_SLOTS = 4
 LOST_AFTER_S = 0.5  # a pad that streams and goes this quiet has dropped
 HOME_HOLD_S = 2.0  # hold Start this long on a pad with no Home button
 AUTO_PAIR_AFTER_S = 20.0  # first boot: no controller paired or plugged in by then
 PAIR_TIMEOUT_S = 120
+ADD_TIMEOUT_S = 10.0  # no reply to "add" by then: say so
+TOAST_S = 5.0
+STICK_ON, STICK_OFF = 20000, 12000  # left stick as a d-pad, with hysteresis
 POWER_BUTTONS = ("pwr_button", "Couchmix Test Power Button")  # the Pi 5's, and the bench's
+REPEATS = ("up", "down", "left", "right", "x", "lb", "rb", "delete")
+FONT_DIRS = ("/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/truetype/freefont")
 
 
 def _sdl():
-    """The SDL pygame already loaded, for the calls pygame doesn't wrap."""
-    for name in ("libSDL2-2.0.so.0", "libSDL2.so"):
+    """The SDL pygame already loaded, for the calls pygame doesn't wrap. On
+    the Mac it's the dylib bundled with pygame."""
+    names = ["libSDL2-2.0.so.0", "libSDL2.so"]
+    names += glob.glob(os.path.join(os.path.dirname(pygame.__file__), ".dylibs", "libSDL2*.dylib"))
+    for name in names:
         try:
-            lib = ctypes.CDLL(name)
-            lib.SDL_JoystickPathForIndex.restype = ctypes.c_char_p
-            lib.SDL_JoystickPathForIndex.argtypes = [ctypes.c_int]
-            return lib
+            lib_ = ctypes.CDLL(name)
+            lib_.SDL_JoystickPathForIndex.restype = ctypes.c_char_p
+            lib_.SDL_JoystickPathForIndex.argtypes = [ctypes.c_int]
+            lib_.SDL_GetClipboardText.restype = ctypes.c_void_p
+            lib_.SDL_free.argtypes = [ctypes.c_void_p]
+            return lib_
         except (OSError, AttributeError):
             pass
     return None
 
 
 SDL = _sdl()
+
+
+def clipboard_text():
+    """What's on the clipboard, or "". SDL hands back a copy we must free."""
+    if SDL:
+        try:
+            p = SDL.SDL_GetClipboardText()
+            if p:
+                try:
+                    return ctypes.string_at(p).decode("utf-8", "replace")
+                finally:
+                    SDL.SDL_free(p)
+        except (OSError, AttributeError):
+            pass
+    try:
+        import pygame.scrap
+        if not pygame.scrap.get_init():
+            pygame.scrap.init()
+        return pygame.scrap.get_text() or ""
+    except (pygame.error, AttributeError, ImportError):
+        return ""
 
 
 def clean_key(key):
@@ -274,6 +326,12 @@ REASONS = {
     "cart_too_large": "is too large",
     "memory_over_budget": "needs more memory than this console allows",
     "repeated_failures": "keeps failing, so it was blocked",
+    # Milestone 003: the runner's refusals, and the library's launch checks.
+    "abi_unsupported": "was made for a newer version of wasmcart than this console runs",
+    "save_too_large": "wants more save space than this console allows",
+    "save_invalid": "describes its save data wrongly, so it can't run safely",
+    "not_installed": "isn't installed",
+    "cart_changed": "changed on disk since it was installed, so it wasn't started",
 }
 
 
@@ -318,6 +376,8 @@ class PowerButton:
                 d.close()
 
     def pressed(self):
+        if not self.devs:
+            return False
         from evdev import ecodes
         hit = False
         for d in list(self.devs):
@@ -344,10 +404,11 @@ class Client:
 
     def run(self):
         while True:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             try:
-                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 s.connect(self.path)
             except OSError:
+                s.close()
                 time.sleep(0.5)
                 continue
             with self.lock:
@@ -385,6 +446,82 @@ class Client:
                 return False
 
 
+# ── drawing helpers ──
+
+def fit(font, text, width):
+    """text, cut short with an ellipsis to fit width pixels."""
+    if font.size(text)[0] <= width:
+        return text
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if font.size(text[:mid] + "…")[0] <= width:
+            lo = mid
+        else:
+            hi = mid - 1
+    return text[:lo].rstrip() + "…"
+
+
+def wrap(font, text, width, max_lines=3):
+    lines, cur = [], ""
+    for word in text.split():
+        t = f"{cur} {word}" if cur else word
+        if cur and font.size(t)[0] > width:
+            lines.append(cur)
+            cur = word
+        else:
+            cur = t
+    if cur:
+        lines.append(cur)
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        lines[-1] += " …"
+    return [fit(font, line, width) for line in lines]
+
+
+def blit(surf, font, text, color, **at):
+    """Draw text placed like a Rect (topleft=, midright=, ...). Returns its rect."""
+    img = font.render(text, True, color)
+    r = img.get_rect(**at)
+    surf.blit(img, r)
+    return r
+
+
+class Fonts:
+    """DejaVu where it's installed (it tells l from 1 from I, which URLs
+    need), else pygame's own font. Sizes follow the screen's height, so 1080p
+    text is big enough to read from the couch."""
+
+    def __init__(self, h):
+        def path(name):
+            for d in FONT_DIRS:
+                p = os.path.join(d, name)
+                if os.path.exists(p):
+                    return p
+            return None
+        self.regular = path("DejaVuSans.ttf") or path("FreeSans.ttf")
+        self.bold = path("DejaVuSans-Bold.ttf") or path("FreeSansBold.ttf") or self.regular
+        self.monopath = path("DejaVuSansMono.ttf") or path("FreeMono.ttf") or self.regular
+        self.cache = {}
+        self.title = self.get(self.bold, int(h * 0.062))
+        self.big = self.get(self.bold, int(h * 0.05))
+        self.mid = self.get(self.regular, int(h * 0.04))
+        self.small = self.get(self.regular, int(h * 0.031))
+        self.mono = self.get(self.monopath, int(h * 0.04))
+        self.mono_w = {}  # the field's per-character widths
+
+    def get(self, path, size):
+        size = max(10, size)
+        if (path, size) not in self.cache:
+            self.cache[(path, size)] = pygame.font.Font(path, size)
+        return self.cache[(path, size)]
+
+    def width(self, ch):
+        if ch not in self.mono_w:
+            self.mono_w[ch] = self.mono.size(ch)[0]
+        return self.mono_w[ch]
+
+
 class Launcher:
     def __init__(self, args):
         self.args = args
@@ -394,9 +531,9 @@ class Launcher:
         self.log_f = open(os.path.join(args.results, "launcher.jsonl"), "a", buffering=1)
         self.connected = False
         self.carts = []
-        self.sel = 0
         self.state = "idle"
         self.cart = None
+        self.game = None  # the library game the supervisor is running, if any
         self.menu_sel = 0
         self.message = None
         self.pads = {}  # SDL instance id -> {"c": Controller, "key": ..., "node": ..., "start": t}
@@ -409,7 +546,8 @@ class Launcher:
         self.bt = Client(args.bt_socket, self.bt_inbox)
         self.bt_up = False
         self.bt_pads = []  # paired pads, from the manager's list
-        self.screen = "library"  # library | controllers | pairing (in the idle state)
+        # library | game | add | controllers | pairing (in the idle state)
+        self.screen = "library"
         self.ctl_sel = 0
         self.pair_lines = []  # what the pairing screen says
         self.pairing = False
@@ -418,9 +556,45 @@ class Launcher:
         self.auto_pair_done = False
         self.power = PowerButton()
         self.power_scanned = time.monotonic()
+        # The library (milestone 003). None until the supervisor says whether
+        # it has one; False means a milestone 001/002 supervisor.
+        self.has_library = None
+        self.games = []  # records, recently played first
+        self.downloads = {}  # id -> the latest download event
+        self.storage = None
+        self.lib_key = None  # the focused library item, kept across re-sorts
+        self.lib_idx = 0
+        self.lib_first = 0  # the first row shown
+        self.page = None  # the open game page's id
+        self.page_rec = None
+        self.page_sel = None  # the focused action's label
+        self.page_idx = 0
+        self.confirm = None  # {"cmd", "id", "name"} while asking
+        self.pending = {}  # command -> id, for replies that don't name it
+        self.kb = None  # the on-screen keyboard, on the add screen
+        self.kb_scroll = 0
+        self.add_error = None
+        self.add_pending = None  # when "add" was sent
+        self.add_opened = None
+        self.toast = None  # (text, until)
+        self.repeater = osk.Repeater()
+        self.sticks = {}  # (instance id, axis) -> the direction it's held in
+        self.surface = None
+        self.fonts = None
+        self.dirty = True
+        self.last_draw = 0.0
 
     def log(self, kind, **fields):
         self.log_f.write(json.dumps({"t": time.monotonic(), "kind": kind, **fields}) + "\n")
+
+    def set_screen(self, name):
+        if name != self.screen:
+            self.screen = name
+            self.repeater.clear()
+            self.log("screen", screen=name, id=self.page if name == "game" else None)
+
+    def say(self, text):
+        self.toast = (text, time.monotonic() + TOAST_S)
 
     # ── input ──
     def press(self, action, source):
@@ -457,26 +631,236 @@ class Launcher:
                 self.bt.send(cmd="answer", id=self.prompt["id"], accept=accept)
                 self.prompt = None
             return
+        if self.confirm:
+            return self.press_confirm(action)
         if self.screen == "controllers":
             return self.press_controllers(action)
         if self.screen == "pairing":
             if action == "back":
                 self.bt.send(cmd="pair_cancel")
-                self.screen = "controllers"
+                self.set_screen("controllers")
             return
-        items = len(self.carts) + 1  # the carts, then Controllers
-        if action == "up":
-            self.sel = (self.sel - 1) % items
-        elif action == "down":
-            self.sel = (self.sel + 1) % items
+        if self.screen == "game":
+            return self.press_game(action)
+        if self.screen == "add":
+            return self.press_add(action)
+        return self.press_library(action)
+
+    # ── library ──
+    def lib_items(self):
+        """[(key, record or None)]: games, dev carts, Add a game, Controllers.
+        Without a library it's the milestone 001/002 list: carts, Controllers."""
+        items = []
+        if self.has_library:
+            items += [(("game", g["id"]), g) for g in self.games]
+        items += [(("cart", c), None) for c in self.carts]
+        if self.has_library:
+            items.append((("add",), None))
+        items.append((("controllers",), None))
+        return items
+
+    def lib_index(self, items):
+        for i, (key, _) in enumerate(items):
+            if key == self.lib_key:
+                self.lib_idx = i
+                return i
+        # Gone (removed, or not loaded yet): stay at the same position.
+        self.lib_idx = max(0, min(self.lib_idx, len(items) - 1))
+        return self.lib_idx
+
+    def game_rec(self, gid):
+        if self.page_rec and self.page_rec.get("id") == gid:
+            return self.page_rec
+        return next((g for g in self.games if g.get("id") == gid), None)
+
+    def name_of(self, gid):
+        rec = self.game_rec(gid)
+        return lib.display_name(rec) if rec else "The game"
+
+    def press_library(self, action):
+        items = self.lib_items()
+        i = self.lib_index(items)
+        if action in ("up", "down"):
+            i = (i + (1 if action == "down" else -1)) % len(items)
+            self.lib_key, self.lib_idx = items[i][0], i
         elif action == "confirm":
             self.message = None
-            if self.sel == len(self.carts):
+            key = items[i][0]
+            if key[0] == "game":
+                self.open_game(key[1])
+            elif key[0] == "cart":
+                self.log("launch_press", cart=key[1])
+                self.client.send(cmd="launch", cart=key[1],
+                                 pads={str(s): k for s, k in self.slots.items()})
+            elif key[0] == "add":
+                self.open_add()
+            else:
                 self.open_controllers()
-                return
-            self.log("launch_press", cart=self.carts[self.sel])
-            self.client.send(cmd="launch", cart=self.carts[self.sel],
-                             pads={str(s): k for s, k in self.slots.items()})
+
+    def refresh_library(self):
+        """Ask for everything the library screens show. The supervisor
+        answers "library" with an error if it predates milestone 003, and
+        then it's asked again only when it reconnects."""
+        if self.has_library is False:
+            return
+        self.client.send(cmd="library")
+        if self.has_library:
+            self.client.send(cmd="storage")
+            if self.page:
+                self.client.send(cmd="game", id=self.page)
+
+    # ── game page ──
+    def open_game(self, gid):
+        self.page = gid
+        self.page_rec = dict(self.game_rec(gid) or {"id": gid})
+        self.page_sel = None
+        self.page_idx = 0
+        self.lib_key = ("game", gid)
+        self.set_screen("game")
+        self.client.send(cmd="game", id=gid)
+        err = lib.error_of(self.page_rec, self.downloads.get(gid))
+        self.log("game_open", id=gid, state=self.page_rec.get("state"),
+                 error=err.get("kind") if err else None)
+
+    def close_game(self):
+        self.page = None
+        self.page_rec = None
+        self.set_screen("library")
+
+    def page_actions(self):
+        return lib.actions(self.page_rec or {}, self.downloads.get(self.page))
+
+    def page_index(self, acts):
+        """The focused button. When it goes away (Clear save data, once
+        cleared), focus stays where it was, as in the library."""
+        labels = [a[0] for a in acts]
+        if self.page_sel in labels:
+            self.page_idx = labels.index(self.page_sel)
+        else:
+            self.page_idx = max(0, min(self.page_idx, len(labels) - 1))
+        return self.page_idx
+
+    def press_game(self, action):
+        acts = self.page_actions()
+        i = self.page_index(acts)
+        if action in ("left", "up", "right", "down"):
+            i = (i + (1 if action in ("right", "down") else -1)) % len(acts)
+            self.page_sel = acts[i][0]
+        elif action == "back":
+            self.close_game()
+        elif action == "confirm":
+            self.message = None
+            self.page_sel = acts[i][0]
+            self.game_action(acts[i][1])
+
+    def game_action(self, cmd):
+        gid = self.page
+        if cmd == "back":
+            self.close_game()
+        elif cmd == "play":
+            self.log("play_press", id=gid)
+            self.client.send(cmd="launch", game=gid, pads={str(s): k for s, k in self.slots.items()})
+        elif cmd == "download":
+            self.log("download_press", id=gid, state=(self.page_rec or {}).get("state"))
+            self.downloads.pop(gid, None)  # the last attempt's result is stale now
+            self.pending["download"] = gid
+            self.client.send(cmd="download", id=gid)
+        elif cmd == "cancel_download":
+            self.log("cancel_press", id=gid)
+            self.pending["cancel_download"] = gid
+            self.client.send(cmd="cancel_download", id=gid)
+        elif cmd in lib.CONFIRM:
+            self.confirm = {"cmd": cmd, "id": gid, "name": self.name_of(gid)}
+            self.log("confirm_open", cmd=cmd, id=gid)
+
+    def press_confirm(self, action):
+        c = self.confirm
+        if action == "confirm":
+            self.log(c["cmd"] + "_press", id=c["id"])  # uninstall_press, remove_press, ...
+            self.pending[c["cmd"]] = c["id"]
+            self.client.send(cmd=c["cmd"], id=c["id"])
+            self.confirm = None
+        elif action == "back":
+            self.log("confirm_cancel", cmd=c["cmd"], id=c["id"])
+            self.confirm = None
+
+    # ── add a game ──
+    def open_add(self):
+        self.kb = osk.Keyboard()
+        self.kb_scroll = 0
+        self.add_error = None
+        self.add_pending = None
+        self.add_opened = time.monotonic()
+        self.lib_key = ("add",)
+        self.set_screen("add")
+        pygame.key.start_text_input()
+        self.log("add_open")
+
+    def close_add(self):
+        self.kb = None
+        pygame.key.stop_text_input()
+        self.set_screen("library")
+
+    def press_add(self, action):
+        kb = self.kb
+        if action == "back":
+            self.log("add_cancel", took_s=round(time.monotonic() - self.add_opened, 2))
+            self.close_add()
+            return
+        if self.add_pending:
+            return  # waiting for the supervisor's answer
+        before = kb.text
+        moves = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
+        if action in moves:
+            kb.move(*moves[action])
+        elif action == "confirm":
+            if kb.press() == "submit":
+                return self.submit_add()
+        elif action == "start":
+            return self.submit_add()
+        elif action == "x":
+            kb.backspace()
+        elif action == "delete":
+            kb.delete()
+        elif action == "y":
+            kb.toggle_shift()
+        elif action in ("lb", "rb"):
+            kb.caret(-1 if action == "lb" else 1)
+        if kb.text != before:
+            self.add_error = None
+
+    def type_text(self, text, paste=False):
+        if self.screen != "add" or not self.kb or self.add_pending or self.state != "idle":
+            return
+        n = self.kb.type_text(text, paste=paste)
+        if paste:
+            self.log("paste", chars=n)
+            if not n:
+                self.add_error = "There's nothing to paste."
+        if n:
+            # Typing on a real keyboard: the field takes focus, so Enter adds.
+            self.kb.focus_field()
+            self.add_error = None
+
+    def submit_add(self):
+        kb = self.kb
+        if not kb.ready():
+            self.add_error = "Type the game's address first."
+            return
+        url = kb.value()
+        self.log("add_submit", url=url, took_s=round(time.monotonic() - self.add_opened, 2),
+                 inputs=kb.inputs, typed=kb.typed, pasted=kb.pasted)
+        if self.client.send(cmd="add", url=url):
+            self.add_pending = time.monotonic()
+        else:
+            self.add_error = "The console isn't answering. Try again in a moment."
+
+    def check_add_timeout(self):
+        if self.add_pending and time.monotonic() - self.add_pending > ADD_TIMEOUT_S:
+            self.add_pending = None
+            self.add_error = "The console didn't answer. Try again."
+            return True
+        return False
 
     # ── controllers and pairing ──
     def controller_items(self):
@@ -489,7 +873,7 @@ class Launcher:
         return items
 
     def open_controllers(self):
-        self.screen = "controllers"
+        self.set_screen("controllers")
         self.ctl_sel = 0
         self.bt.send(cmd="list")
 
@@ -500,7 +884,7 @@ class Launcher:
         elif action == "down":
             self.ctl_sel = (self.ctl_sel + 1) % len(items)
         elif action == "back":
-            self.screen = "library"
+            self.set_screen("library")
         elif action == "confirm":
             what, address = items[self.ctl_sel][1]
             if what == "pair":
@@ -509,13 +893,16 @@ class Launcher:
                 self.log("forget_press", address=address)
                 self.bt.send(cmd="forget", address=address)
             else:
-                self.screen = "library"
+                self.set_screen("library")
 
     def start_pairing(self, why):
         if self.state != "idle":
             return
         self.log("pair_open", why=why)
-        self.screen = "pairing"
+        self.confirm = None
+        if self.screen == "add":
+            self.close_add()
+        self.set_screen("pairing")
         self.pair_lines = ["Put your controller in pairing mode.",
                            "Hold its pairing or sync button until the lights flash."]
         if not self.bt_up:
@@ -633,14 +1020,44 @@ class Launcher:
     def menu_items(self):
         return [("Resume", "resume"), ("Quit to library", "quit"), ("Force quit", "force_quit")]
 
+    # ── pygame events ──
+    KEYS = {pygame.K_UP: "up", pygame.K_DOWN: "down", pygame.K_LEFT: "left",
+            pygame.K_RIGHT: "right", pygame.K_RETURN: "confirm", pygame.K_KP_ENTER: "confirm",
+            pygame.K_ESCAPE: "back", pygame.K_AC_BACK: "back", pygame.K_F1: "home",
+            pygame.K_HOME: "home", pygame.K_BACKSPACE: "x", pygame.K_DELETE: "delete",
+            pygame.K_PAGEUP: "lb", pygame.K_PAGEDOWN: "rb",
+            0x40000077: "confirm"}  # SDLK_SELECT, which pygame doesn't name: a TV remote's OK
+    BUTTONS = {pygame.CONTROLLER_BUTTON_DPAD_UP: "up",
+               pygame.CONTROLLER_BUTTON_DPAD_DOWN: "down",
+               pygame.CONTROLLER_BUTTON_DPAD_LEFT: "left",
+               pygame.CONTROLLER_BUTTON_DPAD_RIGHT: "right",
+               pygame.CONTROLLER_BUTTON_A: "confirm",
+               pygame.CONTROLLER_BUTTON_B: "back",
+               pygame.CONTROLLER_BUTTON_X: "x",
+               pygame.CONTROLLER_BUTTON_Y: "y",
+               pygame.CONTROLLER_BUTTON_LEFTSHOULDER: "lb",
+               pygame.CONTROLLER_BUTTON_RIGHTSHOULDER: "rb",
+               pygame.CONTROLLER_BUTTON_GUIDE: "home"}
+
     def handle_pygame(self, ev):
+        now = time.monotonic()
         if ev.type == pygame.QUIT:
             return False
         if ev.type == pygame.KEYDOWN:
-            keymap = {pygame.K_UP: "up", pygame.K_DOWN: "down", pygame.K_RETURN: "confirm",
-                      pygame.K_ESCAPE: "back", pygame.K_F1: "home", pygame.K_HOME: "home"}
-            if ev.key in keymap:
-                self.press(keymap[ev.key], "keyboard")
+            mods = pygame.key.get_mods()
+            if self.screen == "add" and ev.key == pygame.K_v and mods & (pygame.KMOD_CTRL | pygame.KMOD_META):
+                self.type_text(clipboard_text(), paste=True)
+            elif self.screen == "add" and ev.key in (pygame.K_HOME, pygame.K_END) and self.kb:
+                self.kb.caret_home() if ev.key == pygame.K_HOME else self.kb.caret_end()
+            elif ev.key in self.KEYS:
+                action = self.KEYS[ev.key]
+                self.press(action, "keyboard")
+                if action in REPEATS:
+                    self.repeater.down(("key", ev.key), action, now)
+        elif ev.type == pygame.KEYUP:
+            self.repeater.up(("key", ev.key))
+        elif ev.type == pygame.TEXTINPUT:
+            self.type_text(ev.text)
         elif ev.type == pygame.CONTROLLERDEVICEADDED:
             c = controller.Controller(ev.device_index)
             iid = c.as_joystick().get_instance_id()
@@ -650,12 +1067,13 @@ class Launcher:
             except Exception:
                 has_home = True
             self.pads[iid] = {"c": c, "key": key, "node": node, "start": None,
-                              "has_home": has_home}
+                              "start_t": None, "has_home": has_home}
             self.watch.watch(key, node)
             slot = self.assign_slot(key)
             self.log("pad_added", name=c.name, key=key, node=node, slot=slot)
         elif ev.type == pygame.CONTROLLERDEVICEREMOVED:
             pad = self.pads.pop(ev.instance_id, None)
+            self.repeater.clear()
             if pad:
                 self.release_slot(pad["key"])
                 self.watch.forget(pad["key"])
@@ -664,35 +1082,71 @@ class Launcher:
             self.log("pad_removed", name=pad["c"].name if pad else None,
                      key=pad["key"] if pad else None)
         elif ev.type == pygame.CONTROLLERBUTTONDOWN:
-            btnmap = {pygame.CONTROLLER_BUTTON_DPAD_UP: "up",
-                      pygame.CONTROLLER_BUTTON_DPAD_DOWN: "down",
-                      pygame.CONTROLLER_BUTTON_A: "confirm",
-                      pygame.CONTROLLER_BUTTON_B: "back",
-                      pygame.CONTROLLER_BUTTON_GUIDE: "home"}
             self.log("pad_button", button=ev.button, focused=pygame.key.get_focused())
             pad = self.pads.get(ev.instance_id)
-            if pad and ev.button == pygame.CONTROLLER_BUTTON_START and not pad["has_home"]:
-                pad["start"] = time.monotonic()
-            if ev.button in btnmap:
-                self.press(btnmap[ev.button], f"pad{ev.instance_id}")
+            if pad and ev.button == pygame.CONTROLLER_BUTTON_START:
+                pad["start_t"] = now
+                if not pad["has_home"]:
+                    pad["start"] = now
+            if ev.button in self.BUTTONS:
+                action = self.BUTTONS[ev.button]
+                self.press(action, f"pad{ev.instance_id}")
+                if action in REPEATS:
+                    self.repeater.down(("pad", ev.instance_id, ev.button), action, now)
         elif ev.type == pygame.CONTROLLERBUTTONUP:
+            self.repeater.up(("pad", ev.instance_id, ev.button))
             pad = self.pads.get(ev.instance_id)
             if pad and ev.button == pygame.CONTROLLER_BUTTON_START:
-                pad["start"] = None
+                # Start is Home when held on a pad without one, so it acts on
+                # a short release, and not at all once the hold opened Home.
+                if pad["start_t"] is not None and (pad["has_home"] or pad["start"] is not None):
+                    self.press("start", f"pad{ev.instance_id}")
+                pad["start"] = pad["start_t"] = None
+        elif ev.type == pygame.CONTROLLERAXISMOTION and ev.axis in (
+                pygame.CONTROLLER_AXIS_LEFTX, pygame.CONTROLLER_AXIS_LEFTY):
+            src = ("axis", ev.instance_id, ev.axis)
+            neg, pos = ("left", "right") if ev.axis == pygame.CONTROLLER_AXIS_LEFTX else ("up", "down")
+            cur = self.sticks.get(src)
+            if ev.value <= -STICK_ON:
+                want = neg
+            elif ev.value >= STICK_ON:
+                want = pos
+            else:
+                want = cur if abs(ev.value) > STICK_OFF else None
+            if want != cur:
+                self.sticks[src] = want
+                self.repeater.up(src)
+                if want:
+                    self.press(want, f"pad{ev.instance_id}-stick")
+                    self.repeater.down(src, want, now)
+            else:
+                return True  # stick noise: nothing to redraw
         elif ev.type == pygame.WINDOWFOCUSGAINED:
             self.log("focus_gained", state=self.state)
         elif ev.type == pygame.WINDOWFOCUSLOST:
             self.log("focus_lost", state=self.state)
+        self.dirty = True
         return True
+
+    # ── supervisor messages ──
+    def title_of(self, msg):
+        gid = msg.get("game") or msg.get("id")
+        if gid and self.game_rec(gid):
+            return self.name_of(gid)
+        return msg.get("cart") or "The game"
 
     def handle_msg(self, msg):
         ev = msg.get("event")
+        rt = msg.get("reply_to")
         if ev == "connected":
             self.connected = True
+            self.has_library = None  # it may be a different supervisor now
             self.client.send(cmd="list")
             self.client.send(cmd="status")
+            self.refresh_library()
         elif ev == "disconnected":
             self.connected = False
+            self.add_pending = None
         elif ev == "slots":
             self.game_slots = msg.get("slots", {})
             self.show_slots({int(s): v["key"] for s, v in self.game_slots.items() if v["connected"]})
@@ -703,7 +1157,9 @@ class Launcher:
                 self.game_slots = {}
             self.state = msg["state"]
             self.cart = msg.get("cart")
+            self.game = msg.get("game")
             self.menu_sel = 0
+            self.repeater.clear()
             self.pending_paint = self.state
             self.log("state", state=self.state)
         elif ev == "pad_lost":
@@ -714,72 +1170,203 @@ class Launcher:
             reason = msg.get("reason")
             if reason not in ("quit", "exited"):
                 why = REASONS.get(reason, reason)
-                self.message = f"{msg.get('cart')} {why}."
+                self.message = f"{self.title_of(msg)} {why}."
                 if msg.get("detail"):
                     self.message += f" ({msg['detail']})"
             self.client.send(cmd="list")
-        elif msg.get("reply_to") == "list" and msg.get("ok"):
+            self.refresh_library()
+        elif ev == "download":
+            self.on_download(msg)
+        elif ev == "library_changed":
+            self.refresh_library()
+        elif ev == "saved":
+            self.on_saved(msg)
+        elif ev in ("save_failed", "save_error"):
+            self.message = f"Couldn't save {self.title_of(msg)}."
+            if msg.get("detail"):
+                self.message += f" ({msg['detail']})"
+        elif rt == "list" and msg.get("ok"):
             self.carts = msg["carts"]
-            self.sel = min(self.sel, max(0, len(self.carts) - 1))
-        elif msg.get("reply_to") == "status" and msg.get("ok"):
+        elif rt == "status" and msg.get("ok"):
             self.state = msg["state"]
             self.cart = msg.get("cart")
+            self.game = msg.get("game")
             # A restarted launcher picks the numbering back up from the
             # supervisor, which kept it.
             if self.state == "idle":
                 self.adopt_game_slots(msg.get("slots") or {})
             else:
                 self.game_slots = msg.get("slots") or {}
-        elif msg.get("reply_to") and not msg.get("ok"):
+        elif rt == "library":
+            self.on_library(msg)
+        elif rt == "game":
+            self.on_game(msg)
+        elif rt == "add":
+            self.on_add(msg)
+        elif rt == "storage":
+            if msg.get("ok"):
+                self.storage = msg
+        elif rt in ("download", "cancel_download", "uninstall", "remove", "clear_save"):
+            self.on_done(msg)
+        elif rt and not msg.get("ok"):
             self.message = msg.get("detail") or msg.get("error")
 
+    def on_library(self, msg):
+        if not msg.get("ok"):
+            if "unknown command" in str(msg.get("error")):
+                if self.has_library is not False:
+                    self.log("library_unsupported")
+                self.has_library = False
+            return
+        if not self.has_library:
+            self.client.send(cmd="storage")
+        self.has_library = True
+        games = msg.get("games")
+        if games is None:
+            games = msg.get("library") or []
+        self.games = lib.sort_games([g for g in games if isinstance(g, dict) and g.get("id")])
+
+    def on_game(self, msg):
+        rec = msg.get("game") if isinstance(msg.get("game"), dict) else msg
+        if not msg.get("ok"):
+            if self.page and msg.get("id") in (None, self.page) and self.screen == "game":
+                self.close_game()
+                self.say("That game isn't in the library anymore.")
+            return
+        gid = rec.get("id")
+        dl = rec.get("download")
+        if isinstance(dl, dict) and dl.get("state") in lib.ACTIVE and gid not in self.downloads:
+            self.downloads[gid] = {"id": gid, **dl}
+        if gid and gid == self.page:
+            self.page_rec = rec
+        for i, g in enumerate(self.games):
+            if g.get("id") == gid:
+                self.games[i] = {**g, **{k: rec[k] for k in ("state", "name", "has_save", "size")
+                                          if k in rec}}
+
+    def on_add(self, msg):
+        pending, self.add_pending = self.add_pending, None
+        if not msg.get("ok"):
+            err = msg.get("error")
+            self.log("add_refused", error=err, detail=msg.get("detail"))
+            self.add_error = lib.ADD_ERRORS.get(err) or msg.get("detail") or lib.ADD_DEFAULT
+            return
+        gid = msg.get("id")
+        self.log("add_reply", id=gid, duplicate=bool(msg.get("duplicate")),
+                 took_s=round(time.monotonic() - pending, 3) if pending else None)
+        if self.screen != "add" or not gid:
+            return  # the player left the keyboard meanwhile; the library shows it
+        self.close_add()
+        self.client.send(cmd="library")
+        self.open_game(gid)
+        if msg.get("duplicate"):
+            self.say("That game is already in your library.")
+
+    def on_done(self, msg):
+        """A reply to a command from the game page."""
+        cmd = msg["reply_to"]
+        gid = self.pending.pop(cmd, None)
+        if not msg.get("ok"):
+            self.message = msg.get("detail") or msg.get("error") or f"{cmd} didn't work."
+            self.log("command_refused", cmd=cmd, id=gid, error=msg.get("error"))
+            return
+        name = self.name_of(gid) if gid else "The game"
+        if cmd == "remove":
+            self.games = [g for g in self.games if g.get("id") != gid]
+            if self.page == gid:
+                self.close_game()
+            self.say(f"Removed {name}. Its save data is kept.")
+        elif cmd == "uninstall":
+            self.say(f"Uninstalled {name}. Its save data is kept.")
+        elif cmd == "clear_save":
+            rec = self.game_rec(gid)
+            if rec:
+                rec.update(has_save=False, save={"state": "cleared"})
+            self.say("Save data cleared.")
+        self.refresh_library()
+
+    def on_download(self, msg):
+        gid, st = msg.get("id"), msg.get("state")
+        prev = self.downloads.get(gid)
+        self.downloads[gid] = msg
+        if not prev or prev.get("state") != st:
+            err = msg.get("error") or {}
+            self.log("download_seen", id=gid, state=st, got=msg.get("got"), total=msg.get("total"),
+                     error=err.get("kind"))
+            if st in ("failed", "interrupted") and self.page == gid and self.screen == "game":
+                self.log("error_shown", id=gid, error=err.get("kind") or st)
+        if st in ("installed", "failed", "cancelled", "interrupted"):
+            if not prev or prev.get("state") != st:
+                self.refresh_library()
+                if not (self.screen == "game" and self.page == gid):
+                    name = self.name_of(gid)
+                    if st == "installed":
+                        self.say(f"{name} is ready to play.")
+                    elif st != "cancelled":
+                        self.say(f"{name} didn't download.")
+
+    def on_saved(self, msg):
+        gid = msg.get("id") or msg.get("game")
+        self.log("save_seen", id=gid)
+        for rec in self.games + ([self.page_rec] if self.page_rec else []):
+            if rec.get("id") == gid:
+                rec.update(has_save=True, save={"state": "saved", "mtime": time.time()})
+
     # ── drawing ──
-    def draw(self, screen, fonts):
-        big, mid, small = fonts
-        screen.fill(BG)
-        w, h = screen.get_size()
-        x = int(w * 0.08)
-        y = int(h * 0.08)
-        screen.blit(big.render("Couchmix", True, FG), (x, y))
+    def draw(self, s):
+        F = self.fonts
+        s.fill(BG)
+        w, h = s.get_size()
+        x = self.margin = int(w * 0.06)
+        y = int(h * 0.05)
+        blit(s, F.big, "Couchmix", FG, topleft=(x, y))
         status = "connected" if self.connected else "waiting for supervisor..."
-        screen.blit(small.render(status, True, DIM), (x, y + big.get_height()))
-        y += int(big.get_height() * 1.8)
+        if self.connected and self.storage and lib.fmt_size(self.storage.get("free")):
+            status += f"  ·  {lib.fmt_size(self.storage['free'])} free"
+        blit(s, F.small, status, DIM, midright=(w - x, y + F.big.get_height() // 2))
+        top = y + int(F.big.get_height() * 1.6)
+        hints = ""
 
         if self.state == "paused":
-            screen.blit(mid.render(f"Paused: {self.cart}", True, DIM), (x, y))
-            y += int(mid.get_height() * 1.6)
-            for i, (label, _) in enumerate(self.menu_items()):
-                color = ACCENT if i == self.menu_sel else FG
-                prefix = "> " if i == self.menu_sel else "  "
-                screen.blit(mid.render(prefix + label, True, color), (x, y))
-                y += int(mid.get_height() * 1.3)
+            title = self.title_of({"game": self.game, "cart": self.cart})
+            blit(s, F.mid, f"Paused: {title}", DIM, topleft=(x, top))
+            self.draw_list(s, [label for label, _ in self.menu_items()], self.menu_sel,
+                           top + int(F.mid.get_height() * 1.6))
+            hints = "A: select    B: resume"
         elif self.state in ("running", "launching"):
-            screen.blit(mid.render(f"{self.state.title()}: {self.cart}", True, DIM), (x, y))
+            title = self.title_of({"game": self.game, "cart": self.cart})
+            blit(s, F.mid, f"{self.state.title()}: {title}", DIM, topleft=(x, top))
         elif self.screen == "controllers":
-            screen.blit(mid.render("Controllers", True, DIM), (x, y))
-            y += int(mid.get_height() * 1.6)
-            for i, (label, _) in enumerate(self.controller_items()):
-                color = ACCENT if i == self.ctl_sel else FG
-                prefix = "> " if i == self.ctl_sel else "  "
-                screen.blit(mid.render(prefix + label, True, color), (x, y))
-                y += int(mid.get_height() * 1.3)
+            blit(s, F.mid, "Controllers", DIM, topleft=(x, top))
+            self.draw_list(s, [label for label, _ in self.controller_items()], self.ctl_sel,
+                           top + int(F.mid.get_height() * 1.6))
+            hints = "A: select    B: back"
         elif self.screen == "pairing":
-            screen.blit(mid.render("Pair a controller", True, DIM), (x, y))
-            y += int(mid.get_height() * 1.6)
+            blit(s, F.mid, "Pair a controller", DIM, topleft=(x, top))
+            yy = top + int(F.mid.get_height() * 1.6)
             for line in self.pair_lines:
-                screen.blit(mid.render(line, True, FG), (x, y))
-                y += int(mid.get_height() * 1.3)
-            screen.blit(small.render("B: back", True, DIM), (x, y + small.get_height()))
+                blit(s, F.mid, line, FG, topleft=(x, yy))
+                yy += int(F.mid.get_height() * 1.3)
+            hints = "B: back"
+        elif self.screen == "game":
+            self.draw_game(s, top)
+            hints = "A: select    B: back"
+        elif self.screen == "add":
+            self.draw_add(s, top)
+            hints = "A: type   Y: shift   X: delete   LB/RB: move cursor   Start: add   B: cancel"
         else:
-            for i, cart in enumerate(self.carts + ["Controllers"]):
-                color = ACCENT if i == self.sel else FG
-                prefix = "> " if i == self.sel else "  "
-                screen.blit(mid.render(prefix + cart, True, color), (x, y))
-                y += int(mid.get_height() * 1.3)
+            self.draw_library(s, top)
+            hints = "A: select"
+
+        foot = h - int(h * 0.04)
+        if hints:
+            blit(s, F.small, hints, DIM, bottomright=(w - x, foot))
+        yy = foot - int(h * 0.05)  # the message's baseline, above the hints
+        if self.screen == "library" and self.state == "idle":
             # Controllers, by player slot.
-            y += int(small.get_height())
             by_key = {p["key"]: p for p in self.pads.values()}
-            for slot in sorted(self.slots):
+            yy = foot
+            for slot in sorted(self.slots, reverse=True):
                 pad = by_key.get(self.slots[slot])
                 if not pad:
                     continue
@@ -787,87 +1374,373 @@ class Launcher:
                 bat = battery(pad["node"])
                 if bat:
                     text += f"  ·  battery {bat}"
-                screen.blit(small.render(text, True, DIM), (x, y))
-                y += int(small.get_height() * 1.2)
+                yy = blit(s, F.small, text, DIM, bottomleft=(x, yy)).top
+        if self.toast and time.monotonic() < self.toast[1]:
+            img = F.mid.render(fit(F.mid, self.toast[0], int(w * 0.5)), True, FG)
+            r = img.get_rect(center=(w // 2, y + F.big.get_height() // 2))
+            pygame.draw.rect(s, PANEL_HI, r.inflate(int(h * 0.05), int(h * 0.025)), border_radius=12)
+            s.blit(img, r)
+        if self.message:
+            blit(s, F.small, fit(F.small, self.message, w - 2 * x), WARN,
+                 bottomleft=(x, min(yy - 8, foot - int(h * 0.05))))
+        if self.confirm:
+            self.draw_confirm(s)
         if self.prompt:
             who = self.prompt.get("name") or self.prompt.get("address")
             ask = f"Let {who} connect?" if self.prompt.get("request") != "confirmation" \
                 else f"Pair {who}?"
-            pygame.draw.rect(screen, (40, 44, 60), (x - 20, h // 2 - mid.get_height() * 2,
-                                                    w - 2 * x + 40, mid.get_height() * 4))
-            screen.blit(mid.render(ask, True, FG), (x, h // 2 - mid.get_height()))
-            screen.blit(small.render("A: yes   B: no", True, ACCENT), (x, h // 2 + small.get_height()))
-        if self.message:
-            screen.blit(small.render(self.message, True, WARN), (x, h - int(h * 0.1)))
+            self.draw_dialog(s, ask, None, ("A: yes", "B: no"), ACCENT)
 
-    def run(self):
+    def draw_list(self, s, labels, sel, top):
+        """The plain menus (Home, Controllers): one row each, the focused one boxed."""
+        F = self.fonts
+        w, h = s.get_size()
+        x = self.margin
+        row = int(F.mid.get_height() * 1.45)
+        for i, label in enumerate(labels):
+            r = pygame.Rect(x - 20, top + i * row, w - 2 * x + 40, row - 8)
+            if i == sel:
+                pygame.draw.rect(s, PANEL_HI, r, border_radius=10)
+                pygame.draw.rect(s, ACCENT, r, 3, border_radius=10)
+            blit(s, F.mid, fit(F.mid, label, r.w - 40), ACCENT if i == sel else FG,
+                 midleft=(x, r.centery))
+
+    def draw_library(self, s, top):
+        F = self.fonts
+        w, h = s.get_size()
+        x = self.margin
+        items = self.lib_items()
+        sel = self.lib_index(items)
+        if self.has_library and not self.games:
+            blit(s, F.small, "No games yet. Choose Add a game to add one by its address.",
+                 DIM, topleft=(x, top))
+            top += int(F.small.get_height() * 1.8)
+        row = int(h * 0.078)
+        bottom = h - int(h * 0.17) - int(F.small.get_height() * 1.2) * len(self.slots)
+        shown = max(1, (bottom - top) // row)
+        if sel < self.lib_first:
+            self.lib_first = sel
+        elif sel >= self.lib_first + shown:
+            self.lib_first = sel - shown + 1
+        self.lib_first = max(0, min(self.lib_first, max(0, len(items) - shown)))
+        y = top
+        for i in range(self.lib_first, min(len(items), self.lib_first + shown)):
+            key, rec = items[i]
+            r = pygame.Rect(x - 20, y, w - 2 * x + 40, row - 10)
+            focused = i == sel
+            if key[0] == "add" and i > 0:
+                pygame.draw.line(s, PANEL_HI, (x, y - 5), (w - x, y - 5), 2)
+            if focused:
+                pygame.draw.rect(s, PANEL_HI, r, border_radius=10)
+                pygame.draw.rect(s, ACCENT, r, 3, border_radius=10)
+            right, tone, frac = "", "dim", None
+            if key[0] == "game":
+                label = lib.display_name(rec)
+                dl = self.downloads.get(key[1])
+                right, tone = lib.row_status(rec, dl)
+                if lib.state_of(rec, dl) == "downloading":
+                    frac, _ = lib.progress(dl)
+            elif key[0] == "cart":
+                label, right = key[1], "Dev cart"
+            elif key[0] == "add":
+                label, right = "Add a game", "by its web address"
+            else:
+                label = "Controllers"
+                right = f"{len(self.pads)} connected" if self.pads else "Pair a controller"
+            rimg = F.small.render(right, True, TONES[tone])
+            rr = rimg.get_rect(midright=(r.right - 24, r.centery))
+            s.blit(rimg, rr)
+            blit(s, F.mid, fit(F.mid, label, rr.left - x - 30), ACCENT if focused else FG,
+                 midleft=(x, r.centery))
+            if frac is not None:
+                bar = pygame.Rect(x, r.bottom - 12, r.right - 24 - x, 6)
+                pygame.draw.rect(s, PANEL, bar, border_radius=3)
+                pygame.draw.rect(s, BUSY, (bar.x, bar.y, int(bar.w * frac), bar.h), border_radius=3)
+            y += row
+        # Arrows when the list runs off either end.
+        ax = w - x + 4
+        if self.lib_first > 0:
+            pygame.draw.polygon(s, DIM, [(ax, top - 18), (ax + 24, top - 18), (ax + 12, top - 32)])
+        if self.lib_first + shown < len(items):
+            pygame.draw.polygon(s, DIM, [(ax, y + 4), (ax + 24, y + 4), (ax + 12, y + 18)])
+
+    def draw_cover(self, s, rect, gid, name):
+        """The placeholder tile: no manifest has a cover yet."""
+        spec = lib.cover(gid, name)
+        tile = pygame.Surface(rect.size)
+        tile.fill(spec["bg"])
+        side = rect.w
+        sw = max(2, side * spec["stripe_w"] // 256)
+        step = sw + max(2, side * spec["gap"] // 256)
+        for off in range(-side, 2 * side, step):
+            a, b = ((off, side), (off + side, 0)) if spec["slant"] > 0 else ((off, 0), (off + side, side))
+            pygame.draw.line(tile, spec["stripe"], a, b, sw)
+        font = self.fonts.get(self.fonts.bold, int(side * 0.36))
+        blit(tile, font, spec["initials"], FG, center=(side // 2, side // 2))
+        s.blit(tile, rect)
+        pygame.draw.rect(s, PANEL_HI, rect, 3)
+
+    def draw_game(self, s, top):
+        F = self.fonts
+        w, h = s.get_size()
+        x = self.margin
+        rec = self.page_rec or {"id": self.page}
+        dl = self.downloads.get(self.page)
+        name = lib.display_name(rec)
+        by = h - int(h * 0.2)  # the buttons' top; nothing else goes below it
+        line = int(F.small.get_height() * 1.2)
+
+        # Left: a placeholder, since no manifest has a cover yet.
+        side = int(h * 0.34)
+        cover = pygame.Rect(x, top + 6, side, side)
+        self.draw_cover(s, cover, self.page, name)
+        blit(s, F.small, fit(F.small, f"Cover: {lib.NOT_PROVIDED}", side), DIM,
+             topleft=(x, cover.bottom + 14))
+
+        x2 = cover.right + int(w * 0.03)
+        width = w - x - x2
+        y = blit(s, F.title, fit(F.title, name, width), FG, topleft=(x2, top - 4)).bottom + 8
+
+        # What state it's in: the most important line on the page.
+        tone, sentence, detail, frac = lib.status(rec, dl)
+        for text in wrap(F.mid, sentence, width, 2):
+            y = blit(s, F.mid, text, TONES[tone], topleft=(x2, y)).bottom
+        if detail:
+            y = blit(s, F.small, fit(F.small, detail, width), DIM, topleft=(x2, y + 4)).bottom
+        if frac is not None:
+            bar = pygame.Rect(x2, y + 14, width, int(h * 0.024))
+            pygame.draw.rect(s, PANEL, bar, border_radius=bar.h // 2)
+            if frac >= 0:
+                pygame.draw.rect(s, BUSY, (bar.x, bar.y, max(bar.h, int(bar.w * frac)), bar.h),
+                                 border_radius=bar.h // 2)
+            else:  # size unknown: a block that sweeps across
+                p = (time.monotonic() * 0.6) % 1.0
+                pygame.draw.rect(s, BUSY, (bar.x + int((bar.w - bar.w // 5) * p), bar.y,
+                                           bar.w // 5, bar.h), border_radius=bar.h // 2)
+                self.dirty = True
+            y = bar.bottom
+        y += int(h * 0.03)
+
+        # The manifest's facts. Before the first download none are known,
+        # and one line says so instead of four.
+        size = lib.size_text(rec, dl)
+        rows = [("Creator", lib.NOT_PROVIDED)]
+        if lib.known(rec):
+            rows += [("Version", lib.version_text(rec)), ("Size", size),
+                     ("Players", lib.players_text(rec)), ("Network", lib.network_text(rec))]
+        else:
+            if size != lib.NOT_KNOWN:
+                rows.append(("Size", size))
+            rows.append(("Details", "Version, players and network show once it's downloaded."))
+        rows += [("Save data", lib.save_text(rec)),
+                 ("Description", lib.NOT_PROVIDED),
+                 ("Address", rec.get("url") or rec.get("normalized_url") or "")]
+        label_w = max(F.small.size(label)[0] for label, _ in rows) + int(w * 0.02)
+        for label, value in rows:
+            if y + line > by:
+                break
+            blit(s, F.small, label, DIM, topleft=(x2, y))
+            color = DIM if value in (lib.NOT_PROVIDED, lib.NOT_KNOWN) or label == "Details" else FG
+            blit(s, F.small, fit(F.small, value, width - label_w), color, topleft=(x2 + label_w, y))
+            y += line
+        y += line // 3
+        for note in lib.notes(rec):
+            for text in wrap(F.small, note, width, 2):
+                if y + line > by:
+                    break
+                y = blit(s, F.small, text, ACCENT, topleft=(x2, y)).bottom
+
+        # The buttons, along the bottom.
+        acts = self.page_actions()
+        sel = self.page_index(acts)
+        font = F.mid
+        pad, gap = int(w * 0.018), int(w * 0.012)
+        if sum(font.size(a[0])[0] + 2 * pad + gap for a in acts) > w - 2 * x:
+            font = F.small
+        bx, bh = x, int(h * 0.07)
+        for i, (label, _) in enumerate(acts):
+            r = pygame.Rect(bx, by, font.size(label)[0] + 2 * pad, bh)
+            focused = i == sel
+            pygame.draw.rect(s, ACCENT if focused else PANEL, r, border_radius=12)
+            blit(s, font, label, BG if focused else FG, center=r.center)
+            bx = r.right + gap
+
+    def draw_add(self, s, top):
+        F = self.fonts
+        kb = self.kb
+        w, h = s.get_size()
+        x = self.margin
+        y = blit(s, F.big, "Add a game", FG, topleft=(x, top - 4)).bottom + 4
+        blit(s, F.small, "Type the address of a .wasc file. A keyboard works too, and Ctrl+V pastes.",
+             DIM, topleft=(x, y))
+        y += int(F.small.get_height() * 1.5)
+
+        # The field, scrolled so the caret is always in sight.
+        field = pygame.Rect(x, y, w - 2 * x, int(h * 0.085))
+        on_field = kb.row == osk.FIELD
+        pygame.draw.rect(s, PANEL, field, border_radius=10)
+        pygame.draw.rect(s, ACCENT if on_field else DIM, field, 4 if on_field else 2, border_radius=10)
+        inner = field.inflate(-48, 0)
+        widths = [F.width(c) for c in kb.text]
+        start, end = osk.view(widths, kb.cursor, inner.w - 6, self.kb_scroll)
+        self.kb_scroll = start
+        blit(s, F.mono, kb.text[start:end], FG, midleft=(inner.x, field.centery))
+        cx = inner.x + sum(widths[start:kb.cursor])
+        ch = F.mono.get_height()
+        pygame.draw.rect(s, ACCENT, (cx - 1, field.centery - ch // 2, 4, ch))
+        if start > 0:
+            blit(s, F.small, "…", DIM, midright=(inner.x - 4, field.centery))
+        if end < len(kb.text):
+            blit(s, F.small, "…", DIM, midleft=(inner.right + 4, field.centery))
+        y = field.bottom + 10
+
+        # One line under the field: what went wrong, or what's happening.
+        if self.add_pending:
+            blit(s, F.small, "Adding...", BUSY, topleft=(x, y))
+        elif self.add_error:
+            blit(s, F.small, fit(F.small, self.add_error, w - 2 * x), WARN, topleft=(x, y))
+        elif kb.shift:
+            blit(s, F.small, "Shift is on: letters are capitals.", ACCENT, topleft=(x, y))
+        y += int(F.small.get_height() * 1.5)
+
+        # The grid.
+        gap = int(w * 0.006)
+        unit = (w - 2 * x - (osk.COLS - 1) * gap) / osk.COLS
+        kh = int((h * 0.955 - F.small.get_height() * 1.6 - y) / len(osk.LAYOUT)) - gap
+        focus = kb.focused()
+        for r, keys in enumerate(osk.LAYOUT):
+            ky = y + r * (kh + gap)
+            for k in keys:
+                rect = pygame.Rect(int(x + k.col * (unit + gap)), ky,
+                                   int(k.span * unit + (k.span - 1) * gap), kh)
+                fill, color = PANEL, FG
+                if k.action == osk.DONE:
+                    fill = PRIMARY
+                if k is focus:
+                    fill, color = ACCENT, BG
+                pygame.draw.rect(s, fill, rect, border_radius=8)
+                if k.action == osk.SHIFT and kb.shift:
+                    pygame.draw.rect(s, ACCENT, rect, 4, border_radius=8)
+                    if k is not focus:
+                        color = ACCENT
+                cap = k.caption(kb.shift)
+                font = F.mid if len(cap) == 1 else F.small
+                blit(s, font, fit(font, cap, rect.w - 8), color, center=rect.center)
+
+    def draw_dialog(self, s, title, body, buttons, color):
+        F = self.fonts
+        w, h = s.get_size()
+        shade = pygame.Surface((w, h), pygame.SRCALPHA)
+        shade.fill((0, 0, 0, 150))
+        s.blit(shade, (0, 0))
+        box = pygame.Rect(0, 0, int(w * 0.64), int(h * 0.28))
+        box.center = (w // 2, h // 2)
+        pygame.draw.rect(s, PANEL, box, border_radius=16)
+        pygame.draw.rect(s, color, box, 3, border_radius=16)
+        y = box.y + int(h * 0.04)
+        for line in wrap(F.big, title, box.w - 80, 2):
+            y = blit(s, F.big, line, FG, midtop=(box.centerx, y)).bottom
+        if body:
+            y += 10
+            for line in wrap(F.small, body, box.w - 80, 2):
+                y = blit(s, F.small, line, DIM, midtop=(box.centerx, y)).bottom
+        # A's answer in the dialog's color, B's plain.
+        yes, no = (F.mid.render(t, True, c) for t, c in zip(buttons, (color, FG)))
+        gap = int(w * 0.05)
+        left = box.centerx - (yes.get_width() + gap + no.get_width()) // 2
+        base = box.bottom - int(h * 0.035)
+        s.blit(yes, yes.get_rect(bottomleft=(left, base)))
+        s.blit(no, no.get_rect(bottomleft=(left + yes.get_width() + gap, base)))
+
+    def draw_confirm(self, s):
+        title, body, yes = lib.CONFIRM[self.confirm["cmd"]]
+        self.draw_dialog(s, title.format(name=self.confirm["name"]), body,
+                         (f"A: {yes.lower()}", "B: cancel"), WARN)
+
+    # ── main loop ──
+    def setup(self):
         pygame.init()
         controller.init()
         flags = 0 if self.args.windowed else pygame.FULLSCREEN
-        size = (1280, 720) if self.args.windowed else (0, 0)
-        screen = pygame.display.set_mode(size, flags)
+        size = tuple(int(v) for v in self.args.size.split("x")) if self.args.windowed else (0, 0)
+        self.surface = pygame.display.set_mode(size, flags)
         pygame.display.set_caption("Couchmix")
         pygame.mouse.set_visible(False)
-        h = screen.get_height()
-        fonts = [pygame.font.Font(None, max(12, int(h * f))) for f in (0.11, 0.06, 0.035)]
-        self.log("launcher_start", size=screen.get_size(), driver=pygame.display.get_driver())
-        clock = pygame.time.Clock()
+        pygame.key.stop_text_input()  # only the keyboard screen takes text
+        self.fonts = Fonts(self.surface.get_height())
+        self.log("launcher_start", size=self.surface.get_size(), driver=pygame.display.get_driver())
+        self.clock = pygame.time.Clock()
+
+    def tick(self):
+        """One pass of the loop. Returns False to quit."""
         running = True
-        dirty = True
-        while running:
-            for ev in pygame.event.get():
-                running = self.handle_pygame(ev) and running
-                dirty = True
-            if self.check_home_hold():
-                dirty = True
-            while True:
-                try:
-                    self.handle_bt(self.bt_inbox.get_nowait())
-                    dirty = True
-                except queue.Empty:
-                    break
-            if time.monotonic() - self.power_scanned > 3.0:  # one plugged in later
-                self.power_scanned = time.monotonic()
-                self.power.rescan()
-            if self.power.pressed():
-                self.log("power_press", state=self.state)
-                if self.state in ("running", "launching", "paused"):
-                    self.message = "Quit the game first, then press the power button to pair."
-                    if self.state == "running":
-                        self.press("home", "power")
-                else:
-                    self.start_pairing("power_button")
-                dirty = True
-            if self.check_auto_pair():
-                dirty = True
-            lost, back = self.watch.poll()
-            for key in lost:
-                self.log("pad_silent", key=key)
+        for ev in pygame.event.get():
+            running = self.handle_pygame(ev) and running
+        now = time.monotonic()
+        for action in self.repeater.due(now):
+            self.press(action, "repeat")
+            self.dirty = True
+        if self.check_home_hold():
+            self.dirty = True
+        while True:
+            try:
+                self.handle_bt(self.bt_inbox.get_nowait())
+                self.dirty = True
+            except queue.Empty:
+                break
+        if now - self.power_scanned > 3.0:  # one plugged in later
+            self.power_scanned = now
+            self.power.rescan()
+        if self.power.pressed():
+            self.log("power_press", state=self.state)
+            if self.state in ("running", "launching", "paused"):
+                self.message = "Quit the game first, then press the power button to pair."
                 if self.state == "running":
-                    self.client.send(cmd="pad_lost", key=key, why="silent")
-            for key in back:
-                self.log("pad_back", key=key)
-            while True:
-                try:
-                    self.handle_msg(self.inbox.get_nowait())
-                    dirty = True
-                except queue.Empty:
-                    break
-            # Draw only when something changed, and never while a game is in
-            # front: a hidden launcher redrawing 1080p at 60fps cost games on
-            # the Pi 5 two thirds of their frame rate (a Godot cart went from
-            # 27 fps to 9). Input is still polled at 60Hz, so Home stays quick.
-            if self.state in ("running", "launching"):
+                    self.press("home", "power")
+            else:
+                self.start_pairing("power_button")
+            self.dirty = True
+        if self.check_auto_pair():
+            self.dirty = True
+        lost, back = self.watch.poll()
+        for key in lost:
+            self.log("pad_silent", key=key)
+            if self.state == "running":
+                self.client.send(cmd="pad_lost", key=key, why="silent")
+        for key in back:
+            self.log("pad_back", key=key)
+        while True:
+            try:
+                self.handle_msg(self.inbox.get_nowait())
+                self.dirty = True
+            except queue.Empty:
+                break
+        if self.check_add_timeout():
+            self.dirty = True
+        # Once a second for the clock-driven bits ("2 minutes ago", toasts).
+        if now - self.last_draw > 1.0:
+            self.dirty = True
+        # Draw only when something changed, and never while a game is in
+        # front: a hidden launcher redrawing 1080p at 60fps cost games on
+        # the Pi 5 two thirds of their frame rate (a Godot cart went from
+        # 27 fps to 9). Input is still polled at 60Hz, so Home stays quick.
+        if self.state in ("running", "launching"):
+            self.pending_paint = None
+            self.dirty = False
+        elif self.dirty:
+            self.dirty = False
+            self.last_draw = now
+            self.draw(self.surface)
+            pygame.display.flip()
+            if self.pending_paint:
+                self.log("painted", state=self.pending_paint)
                 self.pending_paint = None
-                dirty = False
-            elif dirty:
-                self.draw(screen, fonts)
-                pygame.display.flip()
-                if self.pending_paint:
-                    self.log("painted", state=self.pending_paint)
-                    self.pending_paint = None
-                dirty = False
-            clock.tick(60)
+        return running
+
+    def run(self):
+        self.setup()
+        while self.tick():
+            self.clock.tick(60)
 
 
 def main():
@@ -877,6 +1750,7 @@ def main():
     p.add_argument("--bt-socket", default=os.path.join(rt, "couchmix-bt.sock"))
     p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))
     p.add_argument("--windowed", action="store_true")
+    p.add_argument("--size", default="1280x720", help="window size with --windowed")
     Launcher(p.parse_args()).run()
 
 
