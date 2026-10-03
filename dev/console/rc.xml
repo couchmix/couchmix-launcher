@@ -30,6 +30,12 @@
     <windowRule identifier="couchmix-game">
       <action name="WarpCursor" to="output" x="-1" y="-1" />
     </windowRule>
+    <!-- As on the Pi (spike/pi/labwc/rc.xml): a game's window maps below
+         the launcher's, which may still show the starting screen, and the
+         supervisor raises it once the launcher says it's clear. -->
+    <windowRule identifier="couchmix-game">
+      <action name="Lower" />
+    </windowRule>
   </windowRules>
   <keyboard>
     <!-- These replace labwc's defaults (Alt-Tab, Alt-F4 and the rest),
