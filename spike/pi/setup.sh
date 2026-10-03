@@ -121,6 +121,18 @@ if [ -e "$ctl" ]; then
   grep -qw memory "$ctl" || echo "WARNING: memory controller not delegated to the user manager"
 fi
 
+say "launcher (Qt Quick)"
+# The launcher is the repo's launcher/, which deploy.sh copies to
+# ~/couchmix-launcher. Its install-pi.sh installs PySide6 and puts its unit
+# in place of pi/systemd/couchmix-launcher.service, the pygame stand-in's,
+# which stays the fallback:
+#   bash ~/couchmix-launcher/install-pi.sh --standin
+if [ -f "$HOME/couchmix-launcher/install-pi.sh" ]; then
+  bash "$HOME/couchmix-launcher/install-pi.sh"
+else
+  echo "no ~/couchmix-launcher: the stand-in launcher stays"
+fi
+
 say "uinput for the bench's virtual gamepad"
 echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' \
   | sudo tee /etc/udev/rules.d/60-couchmix-uinput.rules > /dev/null

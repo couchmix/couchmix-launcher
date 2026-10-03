@@ -2,8 +2,7 @@
 
 The console's launcher, in Qt Quick (QML) with Python for the sockets
 ([milestone 005](../docs/MILESTONE_005.md)). It replaces the pygame stand-in
-in `spike/launcher/`, which stays as the reference until this one has passed
-the bench on the Pi.
+in `spike/launcher/`, which stays as the fallback.
 
 | Path | What |
 |---|---|
@@ -50,16 +49,24 @@ bench runs against this launcher when `COUCHMIX_LAUNCHER` is set; see
 
 ## On the Pi
 
-With the spike deployed (`spike/pi/deploy.sh`), from the Mac:
+It's the default: `spike/pi/deploy.sh` copies `launcher/` to
+`~/couchmix-launcher` along with the spike, and the spike's `pi/setup.sh`
+runs `install-pi.sh`, which installs PySide6 from apt (`packages.txt`) and
+puts this unit in place of the stand-in's. To update only the launcher,
+from the Mac:
 
 ```sh
-launcher/deploy.sh pi@couchmix.local
+launcher/deploy.sh pi@couchmix.local [--units-only]
 ```
 
-That copies `launcher/` to `~/couchmix-launcher`, installs PySide6 from
-apt (`packages.txt`) and puts this unit in place of the stand-in's.
-`install-pi.sh --standin` puts the stand-in back. Re-running the spike's
-`pi/setup.sh` also restores the stand-in, so run `deploy.sh` again after it.
+The pygame stand-in is the fallback. On the Pi, switch to it and back:
+
+```sh
+bash ~/couchmix-launcher/install-pi.sh --standin
+bash ~/couchmix-launcher/install-pi.sh --units-only
+```
+
+Either restarts the launcher if the console is up.
 
 ## A keyboard
 
