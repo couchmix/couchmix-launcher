@@ -397,17 +397,21 @@ class StubLegacy:
 
 
 class Driver:
-    """A headless launcher and a pretend pad to drive it with. Needs
+    """A headless launcher and a pretend pad to drive it with: presses as
+    couchmix-input sends them (its own tests cover the pad side). Needs
     self.tmp (results go there) and self.sock (the supervisor's socket).
     test_launcher_library.py uses it too."""
 
+    PAD = {"key": "test-pad", "slot": 0, "name": "Xbox 360 Controller", "battery": None,
+           "has_home": True, "silent": False}
+
     def launcher(self):
         args = types.SimpleNamespace(socket=self.sock, bt_socket=os.path.join(self.tmp, "none.sock"),
+                                     input_socket=os.path.join(self.tmp, "no-input.sock"),
                                      results=self.tmp, windowed=True, size="1920x1080")
         la = cl.Launcher(args)
         la.setup()
-        la.pads[0] = {"c": types.SimpleNamespace(name="Xbox 360 Controller"), "key": "test-pad",
-                      "node": None, "start": None, "start_t": None, "has_home": True}
+        la.handle_input({"event": "pads", "pads": [dict(self.PAD)]})
         self.presses = []
         orig = la.press
 
@@ -427,23 +431,26 @@ class Driver:
             time.sleep(0.01)
         return until is None
 
-    def button(self, b, up=True):
-        self.la.handle_pygame(pygame.event.Event(pygame.CONTROLLERBUTTONDOWN, instance_id=0, button=b))
-        if up:
-            self.la.handle_pygame(pygame.event.Event(pygame.CONTROLLERBUTTONUP, instance_id=0, button=b))
+    def button(self, action, repeat=False):
+        """A press and release from couchmix-input. Home it sends to the
+        supervisor itself before the launcher hears of it, so this does too."""
+        msg = {"event": "press", "t": time.monotonic(), "action": action, "slot": 0, "key": "test-pad",
+               "repeat": repeat, "via": "button"}
+        if action == "home":
+            msg["sent"] = {"running": "home", "paused": "resume"}.get(self.la.state)
+            if msg["sent"]:
+                self.la.client.send(cmd=msg["sent"])
+        self.la.handle_input(msg)
+        if not repeat:
+            self.la.handle_input({"event": "release", "t": time.monotonic(), "action": action, "slot": 0,
+                                  "key": "test-pad"})
         self.pump(timeout=0.05)
 
     def tap(self, name, n=1):
         """A button by name; "confirm" is A, as osk.plan() says it."""
-        b = {"a": pygame.CONTROLLER_BUTTON_A, "confirm": pygame.CONTROLLER_BUTTON_A,
-             "b": pygame.CONTROLLER_BUTTON_B,
-             "x": pygame.CONTROLLER_BUTTON_X, "y": pygame.CONTROLLER_BUTTON_Y,
-             "lb": pygame.CONTROLLER_BUTTON_LEFTSHOULDER, "rb": pygame.CONTROLLER_BUTTON_RIGHTSHOULDER,
-             "start": pygame.CONTROLLER_BUTTON_START, "home": pygame.CONTROLLER_BUTTON_GUIDE,
-             "up": pygame.CONTROLLER_BUTTON_DPAD_UP, "down": pygame.CONTROLLER_BUTTON_DPAD_DOWN,
-             "left": pygame.CONTROLLER_BUTTON_DPAD_LEFT, "right": pygame.CONTROLLER_BUTTON_DPAD_RIGHT}[name]
+        action = {"a": "confirm", "b": "back"}.get(name, name)
         for _ in range(n):
-            self.button(b)
+            self.button(action)
 
     def type_with_pad(self, url):
         """Type url on the on-screen keyboard and submit it, with the
@@ -618,43 +625,39 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(la.page, probe["id"])
         self.assertIn("already in your library", la.toast[0])
 
-    def test_start_held_on_a_pad_without_home_isnt_a_submit(self):
-        self.start_fake()
-        la = self.launcher()
-        la.pads[0]["has_home"] = False
-        self.assertTrue(self.pump(lambda: la.has_library))
-        la.open_add()
-        la.type_text("x.example/g.wasc")
-        start = pygame.CONTROLLER_BUTTON_START
-        la.handle_pygame(pygame.event.Event(pygame.CONTROLLERBUTTONDOWN, instance_id=0, button=start))
-        la.pads[0]["start"] -= cl.HOME_HOLD_S  # as if held that long
-        self.pump(timeout=0.1)
-        la.handle_pygame(pygame.event.Event(pygame.CONTROLLERBUTTONUP, instance_id=0, button=start))
-        self.assertIn("home", self.presses)
-        self.assertNotIn("start", self.presses)
-        self.assertIsNone(la.add_pending)
-        # A short press does submit.
-        self.tap("start")
-        self.assertIn("start", self.presses)
-
-    def test_stick_and_held_dpad_repeat(self):
+    def test_pad_home_is_left_to_couchmix_input(self):
+        """couchmix-input pauses the game itself; the launcher sending home
+        too would get an error back and show it."""
         self.start_fake()
         la = self.launcher()
         self.assertTrue(self.pump(lambda: la.has_library and la.games))
-        axis = pygame.CONTROLLER_AXIS_LEFTY
-        for v in (25000, 30000, 26000, 15000):  # one push, with noise
-            la.handle_pygame(pygame.event.Event(pygame.CONTROLLERAXISMOTION, instance_id=0, axis=axis, value=v))
-        self.assertEqual(self.presses.count("down"), 1)
-        la.handle_pygame(pygame.event.Event(pygame.CONTROLLERAXISMOTION, instance_id=0, axis=axis, value=0))
-        la.handle_pygame(pygame.event.Event(pygame.CONTROLLERBUTTONDOWN, instance_id=0,
-                                            button=pygame.CONTROLLER_BUTTON_DPAD_DOWN))
-        self.pump(timeout=0.75)
-        la.handle_pygame(pygame.event.Event(pygame.CONTROLLERBUTTONUP, instance_id=0,
-                                            button=pygame.CONTROLLER_BUTTON_DPAD_DOWN))
-        n = self.presses.count("down")
-        self.assertGreaterEqual(n, 4, "held for 0.75 s: one press and a few repeats")
-        self.pump(timeout=0.3)
-        self.assertEqual(self.presses.count("down"), n, "released: no more")
+        sent = []
+        orig = la.client.send
+        la.client.send = lambda **m: sent.append(m["cmd"]) or orig(**m)
+        la.state = "running"
+        la.handle_input({"event": "press", "action": "home", "slot": 0, "key": "test-pad", "sent": "home"})
+        self.assertNotIn("home", sent)
+        self.assertEqual(self.logged("home_press")[-1]["sent"], "home")
+        # F1 on a real keyboard isn't a pad: the launcher sends it.
+        la.handle_pygame(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F1, mod=0, unicode="", scancode=0))
+        self.assertEqual(sent, ["home"])
+
+    def test_repeats_and_the_controllers_line(self):
+        self.start_fake()
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games))
+        self.tap("down")
+        for _ in range(3):
+            self.button("down", repeat=True)
+        self.assertEqual(la.lib_idx, 4)
+        la.handle_input({"event": "pads", "pads": [
+            dict(self.PAD, battery="80%"), dict(self.PAD, key="p2", slot=1, name="DualSense", silent=True),
+            dict(self.PAD, key="p3", slot=None, name="Unnumbered")]})
+        self.assertEqual([p["key"] for p in la.numbered()], ["test-pad", "p2"])
+        la.draw(la.surface)
+        self.shot("library-pads")
+        la.handle_input({"event": "disconnected", "socket": True})
+        self.assertEqual(la.pads, [])
 
     def test_every_game_page_renders(self):
         self.start_fake()

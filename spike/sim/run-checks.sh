@@ -1,5 +1,6 @@
 #!/bin/sh
-# Run the milestone 001 checks in the sim container. From spike/:
+# Run the milestone 001 checks in the sim container (supervisor, Bluetooth
+# manager, couchmix-input, launcher). From spike/:
 #
 #   docker run --rm -u root --privileged -v /dev:/dev --memory=1536m --memory-swap=1536m \
 #     -v "$PWD":/spike couchmix-sim sh /spike/sim/run-checks.sh [bench command and args]
@@ -27,6 +28,8 @@ python3 "$SPIKE/supervisor/couchmix_supervisor.py" --no-scope \
   > "$RESULTS/supervisor.out" 2>&1 &
 python3 "$SPIKE/bt/couchmix_bt.py" --backend fake --results "$RESULTS" \
   > "$RESULTS/bt.out" 2>&1 &
+python3 "$SPIKE/input/couchmix_input.py" --results "$RESULTS" \
+  > "$RESULTS/input.out" 2>&1 &
 python3 "$SPIKE/launcher/couchmix_launcher.py" --results "$RESULTS" \
   > "$RESULTS/launcher.out" 2>&1 &
 

@@ -1,0 +1,654 @@
+#!/usr/bin/env python3
+"""Tests for couchmix_input.py.
+
+Most need only Python: the slot and button logic, the silence watchdog with
+pretend sensor nodes, and the service's protocol against a pretend
+supervisor and a client on real Unix sockets, with pads put in by hand. From
+spike/, anywhere:
+
+    python3 input/test_couchmix_input.py
+
+UinputTest runs the real service (SDL through ctypes) against a uinput
+Xbox 360 pad. It needs libSDL2, python3-evdev and a writable /dev/uinput,
+so it's skipped elsewhere. In the sim, from spike/ (it binds /dev):
+
+    docker run --rm -u root --privileged -v /dev:/dev -v "$PWD":/spike -w /spike \\
+      couchmix-sim python3 input/test_couchmix_input.py UinputTest
+"""
+
+import json
+import os
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import couchmix_input as ci  # noqa: E402
+
+
+class Keys(unittest.TestCase):
+    def test_like_the_runner(self):
+        self.assertEqual(ci.clean_key("E4:17:D8:C5:97:08"), "e4:17:d8:c5:97:08")
+        self.assertEqual(ci.clean_key("usb-0000:01:00.0-1/input0"), "usb-0000:01:00.0-1/input0")
+        self.assertEqual(ci.clean_key("a b,c=d\x7f"), "a_b_c_d_")
+        self.assertEqual(len(ci.clean_key("x" * 100)), 63)
+
+
+class Inotify(unittest.TestCase):
+    def test_only_event_nodes_count(self):
+        r, w = os.pipe()
+        os.set_blocking(r, False)
+
+        def ev(mask, name):
+            name = name.encode() + b"\0" * (16 - len(name))
+            return struct.pack("iIII", 1, mask, 0, len(name)) + name
+
+        os.write(w, ev(ci.IN_ATTRIB, "js0") + ev(ci.IN_CREATE, "event7") + ev(ci.IN_DELETE, "by-id"))
+        self.assertEqual(ci.inotify_changes(r), ci.IN_CREATE)
+        self.assertEqual(ci.inotify_changes(r), 0)
+        os.close(r)
+        os.close(w)
+
+
+class SlotsTest(unittest.TestCase):
+    def test_connection_order_and_lowest_free(self):
+        s = ci.Slots()
+        self.assertEqual([s.assign(k) for k in "abcd"], [0, 1, 2, 3])
+        self.assertIsNone(s.assign("e"), "four slots")
+        self.assertEqual(s.assign("c"), 2, "a known pad keeps its slot")
+        self.assertTrue(s.release("b"))
+        self.assertFalse(s.release("b"))
+        self.assertEqual(s.assign("e"), 1)
+        self.assertEqual(s.wire(), {"0": "a", "1": "e", "2": "c", "3": "d"})
+
+    def test_adopt_keeps_their_numbers_for_pads_still_here(self):
+        s = ci.Slots()
+        for k in "ab":
+            s.assign(k)
+        # The game moved b to 2 and gave c 1; d left during the game; e and
+        # f came back in that order without a number.
+        s.adopt({"0": "a", "2": "b", "1": "c", "3": "d"}, ["a", "b", "c", "e", "f"])
+        self.assertEqual(s.wire(), {"0": "a", "1": "c", "2": "b", "3": "e"})
+        s.adopt({}, ["f", "a"])
+        self.assertEqual(s.wire(), {"0": "f", "1": "a"}, "nothing to keep: connection order")
+
+
+def run(acts, *calls):
+    """Collect what a series of Actions calls returns."""
+    out = []
+    for name, *args in calls:
+        out += getattr(acts, name)(*args)
+    return [(kind, action, via, rep) for _, kind, action, via, rep in out]
+
+
+class ActionsTest(unittest.TestCase):
+    def test_press_and_release(self):
+        a = ci.Actions()
+        self.assertEqual(run(a, ("button", 1, "confirm", True, 0.0), ("button", 1, "confirm", False, 0.1)),
+                         [("press", "confirm", "button", False), ("release", "confirm", "button", False)])
+        self.assertEqual(run(a, ("button", 1, "confirm", False, 0.2)), [], "no release without a press")
+
+    def test_held_direction_repeats_and_stops(self):
+        a = ci.Actions(delay=0.4, every=0.08)
+        run(a, ("button", 1, "down", True, 0.0))
+        self.assertEqual(a.next_due(), 0.4)
+        self.assertEqual(run(a, ("due", 0.3)), [])
+        self.assertEqual(run(a, ("due", 0.41)), [("press", "down", "button", True)])
+        # A stalled loop gets one repeat, not a burst.
+        self.assertEqual(run(a, ("due", 2.0)), [("press", "down", "button", True)])
+        self.assertEqual(run(a, ("button", 1, "down", False, 2.05)), [("release", "down", "button", False)])
+        self.assertEqual(run(a, ("due", 5.0)), [])
+        self.assertIsNone(a.next_due())
+
+    def test_only_directions_and_editing_keys_repeat(self):
+        a = ci.Actions()
+        run(a, ("button", 1, "confirm", True, 0.0), ("button", 1, "x", True, 0.0))
+        self.assertEqual(run(a, ("due", 1.0)), [("press", "x", "button", True)])
+
+    def test_stop_repeats_keeps_the_release(self):
+        a = ci.Actions()
+        run(a, ("button", 1, "right", True, 0.0))
+        a.stop_repeats()
+        self.assertEqual(run(a, ("due", 1.0)), [])
+        self.assertEqual(run(a, ("button", 1, "right", False, 1.1)), [("release", "right", "button", False)])
+
+    def test_stick_is_a_dpad_with_hysteresis(self):
+        a = ci.Actions()
+        got = run(a, ("axis", 1, ci.AXIS_LEFTY, 25000, 0.0), ("axis", 1, ci.AXIS_LEFTY, 30000, 0.01),
+                  ("axis", 1, ci.AXIS_LEFTY, 15000, 0.02))  # one push, with noise
+        self.assertEqual(got, [("press", "down", "stick", False)])
+        self.assertEqual(run(a, ("axis", 1, ci.AXIS_LEFTY, 0, 0.1)), [("release", "down", "stick", False)])
+        got = run(a, ("axis", 1, ci.AXIS_LEFTX, -25000, 0.2), ("axis", 1, ci.AXIS_LEFTX, 25000, 0.3))
+        self.assertEqual(got, [("press", "left", "stick", False), ("release", "left", "stick", False),
+                               ("press", "right", "stick", False)])
+        self.assertEqual(run(a, ("axis", 1, 2, 30000, 0.4)), [], "the right stick isn't a d-pad")
+
+    def test_start_on_a_pad_with_home(self):
+        a = ci.Actions()
+        self.assertEqual(run(a, ("button", 1, "start", True, 0.0, True)), [("press", "start", "button", False)])
+        self.assertEqual(run(a, ("due", 5.0)), [], "held Start isn't Home on a pad that has one")
+
+    def test_start_held_on_a_pad_without_home_is_home_not_start(self):
+        a = ci.Actions(hold=2.0)
+        self.assertEqual(run(a, ("button", 1, "start", True, 0.0, False)), [])
+        self.assertEqual(a.next_due(), 2.0)
+        self.assertEqual(run(a, ("due", 1.9)), [])
+        self.assertEqual(run(a, ("due", 2.0)), [("press", "home", "hold", False),
+                                                 ("release", "home", "hold", False)])
+        self.assertEqual(run(a, ("due", 9.0)), [], "once per hold")
+        self.assertEqual(run(a, ("button", 1, "start", False, 9.1, False)), [], "and not Start too")
+        # A short press is Start, on release.
+        self.assertEqual(run(a, ("button", 1, "start", True, 10.0, False)), [])
+        self.assertEqual(run(a, ("button", 1, "start", False, 10.2, False)),
+                         [("press", "start", "button", False), ("release", "start", "button", False)])
+
+    def test_home_is_a_button_that_doesnt_repeat(self):
+        a = ci.Actions()
+        run(a, ("button", 1, "home", True, 0.0))
+        self.assertEqual(run(a, ("due", 3.0)), [])
+
+    def test_forget(self):
+        a = ci.Actions()
+        run(a, ("button", 1, "up", True, 0.0), ("button", 2, "up", True, 0.0),
+            ("button", 1, "start", True, 0.0, False), ("axis", 1, ci.AXIS_LEFTX, 30000, 0.0))
+        a.forget(1)
+        self.assertEqual([k[0] for k in a.held], [2])
+        self.assertEqual((a.sticks, a.starts), ({}, {}))
+
+
+class FakeSensor:
+    def __init__(self):
+        self.queued = 0
+
+    def read_one(self):
+        if self.queued:
+            self.queued -= 1
+            return object()
+        return None
+
+    def close(self):
+        pass
+
+
+class WatchTest(unittest.TestCase):
+    def test_a_streaming_pad_that_goes_quiet_is_lost_then_back(self):
+        w = ci.PadWatch(every=0.05)
+        sensor = FakeSensor()
+        w.watch("p", None, devs=[sensor])
+        t = 100.0
+        for _ in range(20):  # a second of reports
+            sensor.queued = 3
+            t += 0.05
+            self.assertEqual(w.poll(t), ([], []))
+        self.assertTrue(w.streams("p"))
+        for _ in range(9):  # 0.45 s of nothing
+            t += 0.05
+            self.assertEqual(w.poll(t), ([], []))
+        t += 0.1
+        self.assertEqual(w.poll(t), (["p"], []))
+        self.assertEqual(w.poll(t + 0.05), ([], []), "once")
+        sensor.queued = 1
+        self.assertEqual(w.poll(t + 0.1), ([], ["p"]))
+
+    def test_a_pad_that_doesnt_stream_is_never_lost(self):
+        w = ci.PadWatch(every=0.05)
+        sensor = FakeSensor()
+        w.watch("p", None, devs=[sensor])
+        t = 100.0
+        for i in range(60):  # a report now and then
+            sensor.queued = 1 if i % 6 == 0 else 0
+            t += 0.05
+            self.assertEqual(w.poll(t), ([], []))
+        self.assertFalse(w.streams("p"))
+
+    def test_no_sensor_no_watching(self):
+        w = ci.PadWatch()
+        w.watch("p", None, devs=[])
+        self.assertFalse(w.active())
+        w.forget("p")
+        self.assertEqual(w.nodes, {})
+
+
+# ── the service, against a pretend supervisor ──
+
+class FakeSupervisor:
+    """Accepts the service, records its commands, answers them, and sends
+    the events a test asks for. Pauses on home and resumes on resume, as the
+    real one does."""
+
+    def __init__(self, path, state="idle", slots=None):
+        self.state, self.slots = state, dict(slots or {})
+        self.cmds = []
+        self.conn = None
+        self.lock = threading.Lock()
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.srv.bind(path)
+        self.srv.listen(2)
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        while True:
+            try:
+                conn, _ = self.srv.accept()
+            except OSError:
+                return
+            self.conn = conn
+            buf = b""
+            while True:
+                try:
+                    data = conn.recv(65536)
+                except OSError:
+                    data = b""
+                if not data:
+                    break
+                buf += data
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    self.handle(json.loads(line))
+
+    def handle(self, msg):
+        with self.lock:
+            self.cmds.append(msg)
+        cmd = msg["cmd"]
+        r = {"reply_to": cmd, "ok": True}
+        if cmd == "status":
+            r.update(state=self.state, slots=self.slots)
+        elif cmd == "set_pads":
+            self.slots = {s: {"key": k, "connected": True} for s, k in msg["pads"].items()}
+        self.send(r)
+        if cmd == "home" and self.state == "running":
+            self.set_state("paused")
+        elif cmd == "resume" and self.state == "paused":
+            self.set_state("running")
+
+    def set_state(self, state):
+        self.state = state
+        self.send({"event": "state", "state": state, "cart": "x.wasc", "game": None})
+
+    def send(self, msg):
+        try:
+            self.conn.sendall((json.dumps(msg) + "\n").encode())
+        except (OSError, AttributeError):
+            pass
+
+    def sent(self, cmd):
+        with self.lock:
+            return [c for c in self.cmds if c["cmd"] == cmd]
+
+    def close(self):
+        # shutdown first: on Linux a close doesn't end a recv() another
+        # thread is blocked in, and the peer wouldn't see the end.
+        for s in (self.srv, self.conn):
+            if s:
+                try:
+                    s.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                s.close()
+
+
+class UI:
+    """A client of the service: reads its lines without blocking."""
+
+    def __init__(self, path):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.connect(path)
+        self.sock.setblocking(False)
+        self.buf = b""
+        self.msgs = []
+
+    def read(self):
+        try:
+            while True:
+                data = self.sock.recv(65536)
+                if not data:
+                    break
+                self.buf += data
+        except BlockingIOError:
+            pass
+        while b"\n" in self.buf:
+            line, self.buf = self.buf.split(b"\n", 1)
+            self.msgs.append(json.loads(line))
+
+    def send(self, **msg):
+        self.sock.sendall((json.dumps(msg) + "\n").encode())
+
+    def events(self, kind):
+        return [m for m in self.msgs if m.get("event") == kind]
+
+    def presses(self):
+        return [m["action"] for m in self.events("press")]
+
+
+class ServiceTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="m4in-")
+        self.sup_path = os.path.join(self.tmp, "sup.sock")
+        self.args = types.SimpleNamespace(listen=os.path.join(self.tmp, "input.sock"), socket=self.sup_path,
+                                          results=self.tmp, mappings="")
+        self.sup = None
+        self.svc = ci.Service(self.args)
+        self.svc.listen()
+        self.ui = None
+
+    def tearDown(self):
+        self.svc.close()
+        if self.ui:
+            self.ui.sock.close()
+        if self.sup:
+            self.sup.close()
+
+    def start(self, state="idle", slots=None, ui=True):
+        self.sup = FakeSupervisor(self.sup_path, state, slots)
+        self.until(lambda: self.svc.synced)
+        if ui:
+            self.ui = UI(self.args.listen)
+            self.until(lambda: self.ui.events("pads"))
+
+    def until(self, pred, timeout=3.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.svc.step(max_wait=0.01)
+            if self.ui:
+                self.ui.read()
+            if pred():
+                return True
+        self.fail("timed out")
+
+    def settle(self, s=0.1):
+        deadline = time.monotonic() + s
+        while time.monotonic() < deadline:
+            self.svc.step(max_wait=0.01)
+            if self.ui:
+                self.ui.read()
+
+    def add_pad(self, iid, key, has_home=True):
+        self.svc.pad_added(ci.Pad(iid, None, key, None, f"Pad {key}", 8 if has_home else None, has_home))
+
+    def tap(self, iid, action, has_home=True):
+        now = time.monotonic()
+        self.svc.emit(self.svc.actions.button(iid, action, True, now, has_home))
+        self.svc.emit(self.svc.actions.button(iid, action, False, now + 0.05, has_home))
+
+    def test_pads_and_slots_reach_the_ui_and_the_supervisor(self):
+        self.start()
+        self.assertEqual(self.ui.events("pads")[0]["pads"], [])
+        self.add_pad(10, "pad-a")
+        self.add_pad(11, "pad-b")
+        self.until(lambda: len(self.ui.events("pads")[-1]["pads"]) == 2)
+        pads = self.ui.events("pads")[-1]["pads"]
+        self.assertEqual([(p["key"], p["slot"], p["has_home"], p["silent"]) for p in pads],
+                         [("pad-a", 0, True, False), ("pad-b", 1, True, False)])
+        self.assertEqual(set(pads[0]), {"key", "slot", "name", "battery", "has_home", "silent"})
+        self.until(lambda: self.sup.slots.get("1", {}).get("key") == "pad-b")
+        self.svc.pad_removed(10)
+        self.until(lambda: "0" not in self.sup.slots)
+        self.add_pad(12, "pad-c")
+        self.until(lambda: self.sup.slots.get("0", {}).get("key") == "pad-c")
+
+    def test_presses_with_slot_and_time(self):
+        self.start()
+        self.add_pad(10, "pad-a")
+        self.add_pad(11, "pad-b")
+        self.tap(11, "confirm")
+        self.until(lambda: self.ui.events("release"))
+        press, release = self.ui.events("press")[0], self.ui.events("release")[0]
+        self.assertEqual({k: press[k] for k in ("action", "slot", "key", "repeat", "via")},
+                         {"action": "confirm", "slot": 1, "key": "pad-b", "repeat": False, "via": "button"})
+        self.assertAlmostEqual(press["t"], time.monotonic(), delta=1.0)
+        self.assertEqual((release["action"], release["slot"]), ("confirm", 1))
+
+    def test_home_goes_to_the_supervisor_and_toggles(self):
+        self.start(state="running")
+        self.add_pad(10, "pad-a")
+        self.tap(10, "home")
+        self.until(lambda: self.svc.state == "paused")
+        self.tap(10, "home")
+        self.until(lambda: self.svc.state == "running")
+        self.assertEqual([c["cmd"] for c in self.sup.cmds if c["cmd"] in ("home", "resume")], ["home", "resume"])
+        self.until(lambda: len(self.ui.events("press")) == 2)
+        self.assertEqual([p["sent"] for p in self.ui.events("press")], ["home", "resume"])
+        # In the library Home goes nowhere, and the UI hears it.
+        self.sup.set_state("idle")
+        self.until(lambda: self.svc.state == "idle")
+        self.tap(10, "home")
+        self.until(lambda: len(self.ui.events("press")) == 3)
+        self.assertIsNone(self.ui.events("press")[-1]["sent"])
+        self.assertEqual(len(self.sup.sent("home")), 1)
+
+    def test_held_start_is_home_on_a_pad_without_one(self):
+        self.svc.actions.hold = 0.2
+        self.start(state="running")
+        self.add_pad(10, "pad-a", has_home=False)
+        self.svc.emit(self.svc.actions.button(10, "start", True, time.monotonic(), False))
+        self.until(lambda: self.sup.sent("home"))
+        self.assertEqual(self.ui.events("press")[-1]["via"], "hold")
+
+    def test_the_game_has_the_pads_while_it_runs(self):
+        self.start(state="running")
+        self.add_pad(10, "pad-a")
+        self.tap(10, "confirm")
+        self.tap(10, "home")
+        self.until(lambda: self.svc.state == "paused")
+        self.tap(10, "down")
+        self.until(lambda: "down" in self.ui.presses())
+        self.assertEqual(self.ui.presses(), ["home", "down"], "nothing but Home while it ran")
+
+    def test_held_direction_stops_repeating_when_home_opens(self):
+        self.svc.actions.delay, self.svc.actions.every = 0.05, 0.02
+        self.start()
+        self.add_pad(10, "pad-a")
+        self.svc.emit(self.svc.actions.button(10, "right", True, time.monotonic()))
+        self.until(lambda: len(self.ui.events("press")) >= 3)
+        self.assertTrue(all(p["repeat"] for p in self.ui.events("press")[1:]))
+        self.sup.set_state("launching")
+        self.until(lambda: self.svc.state == "launching")
+        n = len(self.ui.events("press"))
+        self.sup.set_state("paused")
+        self.until(lambda: self.svc.state == "paused")
+        self.settle(0.2)
+        self.assertEqual(len(self.ui.events("press")), n)
+
+    def test_game_slots_while_it_runs_then_back_in_the_library(self):
+        self.start()
+        self.add_pad(10, "pad-a")
+        self.add_pad(11, "pad-b")
+        self.sup.set_state("launching")
+        self.until(lambda: self.svc.state == "launching")
+        self.assertEqual(self.svc.slot_of("pad-b"), 1, "the runner starts from ours")
+        # The runner moves b to 2 and gives a new pad c slot 1.
+        self.add_pad(12, "pad-c")
+        self.assertIsNone(self.svc.slots.of("pad-c"), "the game numbers pads while it runs")
+        self.sup.set_state("running")
+        self.sup.send({"event": "slots", "slots": {
+            "0": {"key": "pad-a", "connected": True}, "1": {"key": "pad-c", "connected": True},
+            "2": {"key": "pad-b", "connected": True}}})
+        self.until(lambda: self.svc.slot_of("pad-b") == 2)
+        pads = {p["key"]: p["slot"] for p in self.ui.events("pads")[-1]["pads"]}
+        self.assertEqual(pads, {"pad-a": 0, "pad-c": 1, "pad-b": 2})
+        self.ui.send(cmd="set_slots", slots={"0": "pad-b"})
+        self.until(lambda: any(m.get("reply_to") == "set_slots" for m in self.ui.msgs))
+        self.assertFalse([m for m in self.ui.msgs if m.get("reply_to") == "set_slots"][0]["ok"])
+        # b leaves during the game: no slot change until it's over.
+        self.svc.pad_removed(11)
+        self.until(lambda: self.sup.sent("pad_lost"))
+        self.assertEqual(self.sup.sent("pad_lost")[0]["key"], "pad-b")
+        self.sup.set_state("idle")
+        self.until(lambda: self.svc.state == "idle")
+        self.until(lambda: self.sup.slots.get("1", {}).get("key") == "pad-c")
+        self.assertEqual(self.svc.slots.wire(), {"0": "pad-a", "1": "pad-c"})
+
+    def test_a_restarted_service_takes_the_supervisors_numbering(self):
+        self.add_pad(10, "pad-a")
+        self.add_pad(11, "pad-b")
+        self.assertEqual(self.svc.slots.wire(), {"0": "pad-a", "1": "pad-b"})
+        self.start(slots={"0": {"key": "pad-b", "connected": True}, "3": {"key": "pad-a", "connected": True}})
+        self.assertEqual(self.svc.slots.wire(), {"0": "pad-b", "3": "pad-a"})
+
+    def test_a_restarted_supervisor_gets_ours(self):
+        self.add_pad(10, "pad-a")
+        self.start()
+        self.until(lambda: self.sup.sent("set_pads"))
+        self.assertEqual(self.sup.sent("set_pads")[-1]["pads"], {"0": "pad-a"})
+
+    def test_commands(self):
+        self.start()
+        self.add_pad(10, "pad-a")
+        self.add_pad(11, "pad-b")
+
+        def ask(**msg):
+            self.ui.send(**msg)
+            n = len([m for m in self.ui.msgs if m.get("reply_to") == msg["cmd"]])
+            self.until(lambda: len([m for m in self.ui.msgs if m.get("reply_to") == msg["cmd"]]) > n)
+            return [m for m in self.ui.msgs if m.get("reply_to") == msg["cmd"]][-1]
+
+        self.assertEqual([p["key"] for p in ask(cmd="pads")["pads"]], ["pad-a", "pad-b"])
+        st = ask(cmd="status")
+        self.assertEqual((st["state"], st["supervisor"], st["slots"]), ("idle", True, {"0": "pad-a", "1": "pad-b"}))
+        r = ask(cmd="set_slots", slots={"0": "pad-b", "2": "pad-a"})
+        self.assertTrue(r["ok"], r)
+        self.until(lambda: self.sup.slots.get("2", {}).get("key") == "pad-a")
+        self.assertEqual([(p["key"], p["slot"]) for p in self.ui.events("pads")[-1]["pads"]],
+                         [("pad-b", 0), ("pad-a", 2)])
+        self.assertFalse(ask(cmd="set_slots", slots={"7": "pad-a"})["ok"])
+        self.assertFalse(ask(cmd="set_slots", slots={"0": "pad-a", "1": "pad-a"})["ok"])
+        self.assertFalse(ask(cmd="set_slots", slots=["pad-a"])["ok"])
+        self.assertEqual(ask(cmd="set_leds", key="pad-a", slot=1)["error"], "no LEDs it can write")
+        self.assertEqual(ask(cmd="set_leds", key="nope", slot=1)["error"], "no such pad")
+        self.assertFalse(ask(cmd="rumble", key="pad-a")["ok"])
+        self.assertIn("unknown command", ask(cmd="frobnicate")["error"])
+
+    def test_survives_a_supervisor_restart(self):
+        self.start(state="running")
+        self.add_pad(10, "pad-a")
+        self.sup.close()
+        self.until(lambda: self.svc.sup is None)
+        self.assertIsNone(self.svc.state)
+        self.tap(10, "home")  # nowhere to send it
+        self.until(lambda: self.ui.events("press"))
+        self.assertIsNone(self.ui.events("press")[-1]["sent"])
+        os.remove(self.sup_path)
+        self.sup = FakeSupervisor(self.sup_path, "idle")
+        self.until(lambda: self.svc.synced and self.sup.sent("set_pads"))
+        self.assertEqual(self.sup.sent("set_pads")[-1]["pads"], {"0": "pad-a"})
+
+    def test_a_ui_that_goes_away_is_dropped(self):
+        self.start()
+        self.ui.sock.close()
+        self.add_pad(10, "pad-a")
+        self.ui = None
+        self.settle(0.1)
+        self.assertEqual(self.svc.clients, [])
+
+
+# ── the real thing, with a uinput pad ──
+
+def can_uinput():
+    try:
+        import evdev  # noqa: F401
+        ci.SDL()
+    except (ImportError, OSError):
+        return False
+    return os.access("/dev/uinput", os.W_OK)
+
+
+@unittest.skipUnless(sys.platform.startswith("linux") and can_uinput(),
+                     "needs Linux, libSDL2, python3-evdev and /dev/uinput (run it in the sim)")
+class UinputTest(unittest.TestCase):
+    """The bench's pad: a uinput clone of a wired Xbox 360 pad."""
+
+    def setUp(self):
+        from evdev import AbsInfo, UInput, ecodes as e
+        self.e = e
+        self.tmp = tempfile.mkdtemp(prefix="m4in-u-")
+        self.sup = FakeSupervisor(os.path.join(self.tmp, "sup.sock"), "running")
+        self.listen = os.path.join(self.tmp, "input.sock")
+        env = dict(os.environ, SDL_JOYSTICK_DISABLE_UDEV="1")  # no udev in a container
+        self.proc = subprocess.Popen([sys.executable, os.path.join(HERE, "couchmix_input.py"),
+                                      "--listen", self.listen, "--socket", self.sup.srv.getsockname(),
+                                      "--results", self.tmp], env=env)
+        stick = AbsInfo(0, -32768, 32767, 16, 128, 0)
+        hat = AbsInfo(0, -1, 1, 0, 0, 0)
+        caps = {e.EV_KEY: [e.BTN_A, e.BTN_B, e.BTN_X, e.BTN_Y, e.BTN_TL, e.BTN_TR, e.BTN_SELECT,
+                           e.BTN_START, e.BTN_MODE, e.BTN_THUMBL, e.BTN_THUMBR],
+                e.EV_ABS: [(e.ABS_X, stick), (e.ABS_Y, stick), (e.ABS_Z, AbsInfo(0, 0, 255, 0, 0, 0)),
+                           (e.ABS_RX, stick), (e.ABS_RY, stick), (e.ABS_RZ, AbsInfo(0, 0, 255, 0, 0, 0)),
+                           (e.ABS_HAT0X, hat), (e.ABS_HAT0Y, hat)]}
+        self.pad = UInput(caps, name="Microsoft X-Box 360 pad", vendor=0x045E, product=0x028E,
+                          version=0x110, bustype=e.BUS_USB, phys="m4in-test/pad0")
+        for _ in range(100):
+            if os.path.exists(self.listen):
+                break
+            time.sleep(0.05)
+        self.ui = UI(self.listen)
+        self.wait(lambda: any(p["key"] == "m4in-test/pad0" for p in self.ui.events("pads")[-1]["pads"]))
+
+    def tearDown(self):
+        self.pad.close()
+        self.ui.sock.close()
+        self.proc.terminate()
+        self.proc.wait(5)
+        self.sup.close()
+
+    def wait(self, pred, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.ui.read()
+            if self.ui.events("pads") and pred():
+                return True
+            time.sleep(0.005)
+        self.fail(f"timed out; got {self.ui.msgs[-5:]}")
+
+    def write(self, typ, code, value):
+        self.pad.write(typ, code, value)
+        self.pad.syn()
+
+    def test_buttons_hat_and_stick_by_position(self):
+        e = self.e
+        self.sup.set_state("idle")
+        time.sleep(0.2)
+        for code in (e.BTN_A, e.BTN_B, e.BTN_SELECT):
+            self.write(e.EV_KEY, code, 1)
+            self.write(e.EV_KEY, code, 0)
+        self.write(e.EV_ABS, e.ABS_HAT0Y, -1)
+        self.write(e.EV_ABS, e.ABS_HAT0Y, 0)
+        self.write(e.EV_ABS, e.ABS_Y, 30000)
+        self.write(e.EV_ABS, e.ABS_Y, 0)
+        self.wait(lambda: len(self.ui.events("press")) >= 5)
+        got = [(p["action"], p["via"], p["slot"]) for p in self.ui.events("press")]
+        self.assertEqual(got, [("confirm", "button", 0), ("back", "button", 0), ("select", "button", 0),
+                               ("up", "button", 0), ("down", "stick", 0)])
+
+    def test_home_twice_inside_250_ms(self):
+        """SDL's controller layer would drop the second press: it holds
+        Guide's release for 250 ms and ignores a press inside that window."""
+        e = self.e
+        t0 = time.monotonic()
+        self.write(e.EV_KEY, e.BTN_MODE, 1)
+        self.write(e.EV_KEY, e.BTN_MODE, 0)
+        self.wait(lambda: self.sup.state == "paused")
+        time.sleep(0.05)
+        self.write(e.EV_KEY, e.BTN_MODE, 1)
+        self.write(e.EV_KEY, e.BTN_MODE, 0)
+        self.wait(lambda: self.sup.state == "running")
+        took = time.monotonic() - t0
+        self.assertLess(took, 0.25)
+        self.assertEqual([c["cmd"] for c in self.sup.cmds if c["cmd"] in ("home", "resume")], ["home", "resume"])
+        homes = [p for p in self.ui.events("press") if p["action"] == "home"]
+        self.assertEqual([p["sent"] for p in homes], ["home", "resume"])
+        # Press to the supervisor's command, from the service's own log.
+        with open(os.path.join(self.tmp, "input.jsonl")) as f:
+            logged = [json.loads(line) for line in f]
+        self.assertEqual(len([r for r in logged if r["kind"] == "home_press"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
