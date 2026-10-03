@@ -227,8 +227,10 @@ class Supervisor:
         if cached and cached[0] == key:
             res = cached[1]
         else:
+            # Under the lock, so not the full CRC pass: a dev cart is
+            # copied here by hand, not downloaded.
             res = validate.validate(path, memory_budget=self.mem_budget,
-                                    caps={"wasc_bytes": self.max_cart})
+                                    caps={"wasc_bytes": self.max_cart}, full=False)
             self.dev_checks[path] = (key, res)
         info = {"bytes": res["size"], "gl": res["meta"].get("gl"),
                 "mem_min_bytes": (res["wasm"] or {}).get("mem_min_bytes"),

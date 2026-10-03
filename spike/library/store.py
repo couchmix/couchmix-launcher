@@ -672,8 +672,11 @@ class Library:
                 return
             # A cart the record doesn't know: the worker installed it and
             # the supervisor died before writing the record, or the record
-            # is out of date. Revalidate rather than trust either.
-            res = validate.validate(cart, url=rec["normalized_url"], memory_budget=self.sup.mem_budget)
+            # is out of date. Revalidate rather than trust either. Only the
+            # worker renames carts in, after its own full check, so the
+            # quick one does here, under the lock.
+            res = validate.validate(cart, url=rec["normalized_url"], memory_budget=self.sup.mem_budget,
+                                    full=False)
             if res["ok"]:
                 side = {}
                 try:

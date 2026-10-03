@@ -69,21 +69,32 @@ def imp_mem(lo=1, hi=None, flags=0):
     return ("env", "memory", b"\x02" + limits(lo, hi, flags))
 
 
-def imp_global(mod, field):
-    return (mod, field, b"\x03\x7f\x00")
+def imp_global(mod, field, valtype=0x7F, mutable=False):
+    return (mod, field, bytes([0x03, valtype, int(mutable)]))
+
+
+def imp_table(mod, field, lo=0, hi=None, elem=0x70):
+    return (mod, field, bytes([0x01, elem]) + limits(lo, hi))
+
+
+def imp_tag(mod, field):
+    return (mod, field, b"\x04\x00" + leb(0))
 
 
 def wasm(imports=(), funcs=("wc_get_info", "wc_render", "wc_init"), memory=(1, None, 0),
-         export_memory=True, exports=(), customs=(), code=None, tail=b""):
+         export_memory=True, exports=(), customs=(), code=None, tail=b"", early=b""):
     """A module that's valid as far as the validator looks.
 
     imports: (module, name, desc) from imp_*; funcs: exported functions,
     defined here; memory: (min pages, max pages or None, extra flags) or
     None; exports: extra (name, kind, index); customs: custom sections
-    (name, bytes) put before the code section; code: the code section's
-    payload, or None for real empty bodies; tail: bytes after it."""
+    (name, bytes) put after the exports, before the code section; early:
+    raw bytes put right after the type section, before the imports; code:
+    the code section's payload, or None for real empty bodies; tail: bytes
+    after it."""
     out = b"\0asm\x01\x00\x00\x00"
     out += section(1, leb(1) + b"\x60\x00\x00")  # one type: () -> ()
+    out += early
     if imports:
         out += section(2, leb(len(imports)) + b"".join(name(m) + name(f) + d for m, f, d in imports))
     out += section(3, leb(len(funcs)) + b"\x00" * len(funcs))

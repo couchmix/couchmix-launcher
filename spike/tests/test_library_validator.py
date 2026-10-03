@@ -13,8 +13,8 @@ import unittest
 import zipfile
 
 from test_library_kit import (DEFAULT_MANIFEST, MiB, bomb_cart, cart, deflate, fixture, imp_func,
-                              imp_global, imp_mem, patch_declared_size, raw_zip, spike_cart, wasm,
-                              write)
+                              imp_global, imp_mem, imp_table, imp_tag, name, patch_declared_size,
+                              raw_zip, section, spike_cart, wasm, write)
 
 from library import validate
 
@@ -116,10 +116,22 @@ class ZipRules(Base):
         self.assertIn("unpacks to", r["detail"])
 
     def test_entry_count_cap(self):
-        files = [(f"a/{i}", b"") for i in range(validate.CAPS["entries"])]
-        r = self.refused(cart(files=files, compression=zipfile.ZIP_STORED), "too_large")
+        self.assertEqual(validate.CAPS["entries"], 100_000)  # the reference host's limit
+        files = [(f"a/{i}", b"") for i in range(50)]
+        r = self.refused(cart(files=files, compression=zipfile.ZIP_STORED), "too_large", caps={"entries": 51})
         self.assertIn("files", r["detail"])
-        self.accepted(cart(files=files[:20]))
+        self.accepted(cart(files=files[:20]), caps={"entries": 51})
+
+    def test_entry_count_counted_before_parsing(self):
+        # The end record claims 2 entries; the directory holds 60. zipfile
+        # would build all 60 (or millions) before anyone could count them.
+        entries = [{"name": "manifest.json", "data": b"{}"}, {"name": "cart.wasm", "data": wasm()}]
+        entries += [{"name": f"a/{i}", "data": b""} for i in range(58)]
+        data = bytearray(raw_zip(entries))
+        eocd = data.rfind(b"PK\x05\x06")
+        data[eocd + 8:eocd + 12] = b"\x02\x00\x02\x00"
+        r = self.refused(bytes(data), "too_large", caps={"entries": 50})
+        self.assertIn("more than 50", r["detail"])
 
     def test_zip_bomb_declared_honestly(self):
         # 300 MiB of zeros that packs to ~300 KB: refused from the
@@ -132,14 +144,26 @@ class ZipRules(Base):
 
     def test_zip_bomb_lying_about_its_size(self):
         # Declares 4 KiB and really holds 300 MiB: zipfile stops at the
-        # declared size, and the validator never asks for more than the
-        # prefix, so it's cheap and the cart (which has a valid prefix) is
-        # judged on that prefix alone.
+        # declared size, so it's cheap either way. The full check finds the
+        # CRC wrong; the quick one judges the prefix alone.
         data = bomb_cart(300 * MiB, declared=4096)
         t = time.monotonic()
-        r = self.check(data)
+        self.refused(data, "zip_damaged")
+        r = self.check(data, full=False)
         self.assertLess(time.monotonic() - t, 1.0)
         self.assertLessEqual(r["wasm"]["prefix_bytes"] if r["wasm"] else 0, 4096)
+
+    def test_crc_of_every_entry(self):
+        # One flipped byte in an asset (stored, so it stays readable): only
+        # inflating every entry notices, as the runner would mid-game.
+        good = cart(files=[("assets/level.bin", b"level data " * 100)], compression=zipfile.ZIP_STORED)
+        bad = bytearray(good)
+        bad[bad.find(b"level data ") + 3] ^= 0x01
+        r = self.refused(bytes(bad), "zip_damaged")
+        self.assertIn("assets/level.bin", r["detail"])
+        self.assertTrue(r["full"])
+        self.assertTrue(self.check(bytes(bad), full=False)["ok"])
+        self.accepted(good)
 
 
 class ManifestRules(Base):
@@ -209,6 +233,12 @@ class ManifestRules(Base):
             self.assertEqual(r["meta"]["players"], shown, given)
             if shown is None:
                 self.assertTrue(r["meta"]["notes"])
+        # The runner reads 0 as 1, but 5 or -1 as a slot count it can't use.
+        notes = lambda p: self.accepted(cart(manifest={"players": p}))["meta"]["notes"][0]  # noqa: E731
+        self.assertIn("treats it as 1", notes(0))
+        self.assertIn("treats it as 1", notes("2"))
+        self.assertNotIn("treats it as 1", notes(5))
+        self.assertNotIn("treats it as 1", notes(-1))
 
     def test_not_provided_fields(self):
         m = self.accepted(cart(manifest={**DEFAULT_MANIFEST, "creator": "someone"}))["meta"]
@@ -225,6 +255,34 @@ class ManifestRules(Base):
         # miniz looks names up ignoring case, so the runner would find it.
         self.accepted(cart(wasm_name="CART.WASM"))
 
+    def test_entry_names_the_runner_cant_look_up(self):
+        # It keeps 255 bytes of the name and compares raw bytes.
+        long = "a" * 252 + ".wasm"
+        for entry in (long, "ca\x00rt.wasm", "spiel/über.wasm"):
+            self.refused(cart(manifest={"entry": entry}, wasm_name=entry), "manifest_damaged")
+        ok = "a" * 250 + ".wasm"
+        self.accepted(cart(manifest={"entry": ok}, wasm_name=ok))
+
+    def test_keys_are_read_as_the_runner_reads_them(self):
+        # cJSON ignores case in keys.
+        r = self.accepted(cart(manifest={"Name": "Shouty", "PLAYERS": 2, "Net": {"Domains": ["a.example.com"]}}))
+        self.assertEqual((r["meta"]["name"], r["meta"]["players"], r["meta"]["domains"]),
+                         ("Shouty", 2, ["a.example.com"]))
+        self.refused(cart(manifest={"ABI": 4}), "abi_unsupported")
+        # Two keys the same but for case: cJSON takes the first, json the
+        # last, so the domains checked here wouldn't be the ones it uses.
+        raw = '{"NET": {"domains": ["127.0.0.1"]}, "net": {"domains": ["ok.example.com"]}}'
+        r = self.refused(cart(manifest=raw), "manifest_damaged")
+        self.assertIn("twice", r["detail"])
+        self.refused(cart(manifest='{"abi": 4, "abi": 3}'), "manifest_damaged")
+        self.refused(cart(manifest='{"net": {"domains": ["a.com"], "Domains": ["b.com"]}}'), "manifest_damaged")
+
+    def test_utf8_only(self):
+        # json.loads would read UTF-16; cJSON wouldn't.
+        raw = json.dumps({"name": "x", "abi": 4}).encode("utf-16")
+        self.refused(cart(manifest=raw), "manifest_damaged")
+        self.refused(cart(manifest=b"\xef\xbb\xbf" + b'{"name": "x"}'), "manifest_damaged")
+
     def test_no_wasm(self):
         self.refused(cart(wasm_bytes=False), "no_wasm")
 
@@ -234,8 +292,10 @@ class NetRules(Base):
         return cart(manifest={**DEFAULT_MANIFEST, "net": {key: domains}})
 
     def test_good_domains_are_listed(self):
-        r = self.accepted(self.net(["api.mygame.com", "Leaderboard.Example.com", "nas", "bücher.de"]))
-        self.assertEqual(r["meta"]["domains"], ["api.mygame.com", "Leaderboard.Example.com", "nas", "bücher.de"])
+        good = ["api.mygame.com", "Leaderboard.Example.com", "nas", "bücher.de", "1.2.3.4.example",
+                "3d.games.io"]
+        r = self.accepted(self.net(good))
+        self.assertEqual(r["meta"]["domains"], good)
 
     def test_websocket_spelling(self):
         r = self.accepted(self.net(["ws.example.com"], key="websocket"))
@@ -259,6 +319,10 @@ class NetRules(Base):
             "https://example.com": "scheme", "wss://example.com": "scheme",
             "example.com/path": "path",
             "": "not a domain", "exa mple.com": "not a domain", "-bad-.com": "not a domain",
+            # What inet_aton and the URL parser read as an IPv4 address.
+            "127.1": "raw IP", "2130706433": "raw IP", "0x7f.1": "raw IP", "0x7f000001": "raw IP",
+            "0177.0.0.1": "raw IP", "10.0.0.7.": "raw IP",
+            "a" * 64 + ".com": "not a domain", ("a" * 60 + ".") * 5 + "com": "not a domain",
         }
         for d, why in cases.items():
             r = self.refused(self.net(["ok.example.com", d]), "bad_net_domains")
@@ -289,16 +353,44 @@ class WasmRules(Base):
             self.refused(cart(wasm_bytes=wasm(imports=[imp_func(mod, "x")])), "wasm_bad_import")
 
     def test_frame_yield(self):
-        self.refused(cart(wasm_bytes=wasm(imports=[imp_func("env", "wc_frame_yield")])), "wasm_frame_yield")
+        # Refused only with asyncify, where the stub never resumes the cart.
+        yielding = [imp_func("env", "wc_frame_yield")]
+        for asyncify in ("wc_yield_buffer", "asyncify_start_unwind"):
+            w = wasm(imports=yielding, exports=[(asyncify, 0, 1)])
+            self.refused(cart(wasm_bytes=w), "wasm_frame_yield")
         self.refused(fixture("yieldcart.wasc"), "wasm_frame_yield")
+        # Without it, the stub is a no-op and the cart runs.
+        self.accepted(cart(wasm_bytes=wasm(imports=yielding)))
 
     def test_imported_memory(self):
         self.refused(cart(wasm_bytes=wasm(imports=[imp_mem()], memory=None, export_memory=True)), "wasm_memory")
 
     def test_shared_and_64bit_memory(self):
-        self.refused(cart(wasm_bytes=wasm(memory=(1, 10, 0x02))), "wasm_memory")
+        # Shared memory the cart defines loads; 64-bit memory doesn't.
+        r = self.accepted(cart(wasm_bytes=wasm(memory=(1, 10, 0x02))))
+        self.assertTrue(r["wasm"]["mem_shared"])
         r = self.refused(cart(wasm_bytes=wasm(memory=(1, None, 0x04))), "wasm_memory")
         self.assertIn("64-bit", r["detail"])
+
+    def test_sjlj_fixture(self):
+        # A real v3 cart with a shared memory of its own and wasm exceptions.
+        self.accepted(fixture("sjlj.wasc"))
+
+    def test_invoke_imports(self):
+        # Stubbed to return 0: every call made through one is skipped.
+        r = self.refused(cart(wasm_bytes=wasm(imports=[imp_func("env", "invoke_vii")])), "wasm_bad_import")
+        self.assertIn("invoke_vii", r["detail"])
+
+    def test_imports_the_stubs_cant_satisfy(self):
+        # The runner stubs a missing table as an empty funcref table with no
+        # maximum, and a missing global as a mutable i32: anything else is
+        # a LinkError at instantiate.
+        self.accepted(cart(wasm_bytes=wasm(imports=[imp_table("env", "t", 0)])))
+        self.accepted(cart(wasm_bytes=wasm(imports=[imp_global("env", "g", 0x7F, mutable=True)])))
+        for imp in (imp_table("env", "t", 1), imp_table("env", "t", 0, 10), imp_table("env", "t", 0, elem=0x6F),
+                    imp_global("env", "g", 0x7F, mutable=False), imp_global("env", "g", 0x7E, mutable=True),
+                    imp_global("env", "g", 0x7C, mutable=True), imp_tag("env", "e")):
+            self.refused(cart(wasm_bytes=wasm(imports=[imp])), "wasm_bad_import")
 
     def test_no_memory(self):
         self.refused(cart(wasm_bytes=wasm(memory=None, export_memory=False)), "wasm_missing_export")
@@ -324,17 +416,39 @@ class WasmRules(Base):
 
     def test_stops_at_the_code_section(self):
         # 8 MiB of garbage where the function bodies should be, then more
-        # garbage: the validator never reads it.
+        # garbage: the structural checks never parse it.
         junk = os.urandom(1024) * (8 * 1024)
         w = wasm(code=junk, tail=b"\xff" * 1000)
         r = self.accepted(cart(wasm_bytes=w))
         self.assertLess(r["wasm"]["prefix_bytes"], 400)
         self.assertGreater(r["wasm"]["bytes"], 8 * MiB)
 
-    def test_skips_custom_sections_before_code(self):
+    def test_stops_at_the_export_section(self):
+        # Custom sections after the exports aren't read at all.
         w = wasm(customs=[("producers", b"x" * (3 * MiB))])
         r = self.accepted(cart(wasm_bytes=w))
+        self.assertLess(r["wasm"]["prefix_bytes"], 400)
+
+    def test_skips_custom_sections_before_the_imports(self):
+        early = section(0, name("name") + b"x" * (3 * MiB))
+        r = self.accepted(cart(wasm_bytes=wasm(imports=[imp_func("env", "wc_log")], early=early)))
         self.assertGreater(r["wasm"]["prefix_bytes"], 3 * MiB)
+        self.assertEqual(r["wasm"]["imports"], 1)
+
+    def test_empty_sections_dont_spin(self):
+        # 16 MiB of zeros is 8 million empty custom sections, which took
+        # Python 3.5 s on the Pi. Thousands of sections aren't a cart.
+        t = time.monotonic()
+        r = self.refused(cart(wasm_bytes=wasm(early=bytes(16 * MiB))), "wasm_damaged", full=False)
+        self.assertIn("sections", r["detail"])
+        self.assertLess(time.monotonic() - t, 1.0)
+        # A few hundred are fine.
+        self.accepted(cart(wasm_bytes=wasm(early=bytes(600))))
+
+    def test_parsed_section_cap(self):
+        imports = [imp_func("env", "wc_" + "x" * 1000 + str(i)) for i in range(17 * 1024)]
+        r = self.refused(cart(wasm_bytes=wasm(imports=imports)), "wasm_damaged", full=False)
+        self.assertIn("limit", r["detail"])
 
     def test_gl_detection_and_stubs(self):
         r = self.accepted(cart(wasm_bytes=wasm()))

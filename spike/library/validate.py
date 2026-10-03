@@ -2,8 +2,9 @@
 
 A cart is validated once, when it's downloaded, and the result goes into
 the game's record; a launch only checks the file's size and hash. Standard
-library only, and it never inflates more of the archive than the manifest
-and the wasm prefix up to the code section, so a zip bomb costs nothing.
+library only. Every declared size is checked against the caps before a
+byte is inflated, so a zip bomb costs nothing; the structural checks read
+the manifest and the wasm only up to its export section.
 
 What's checked, and why (see docs/MILESTONE_003.md):
 
@@ -11,21 +12,32 @@ What's checked, and why (see docs/MILESTONE_003.md):
   in the archive, so anything they could read differently is refused:
   prepended data, duplicate names, names that differ only in case (miniz
   looks files up case-insensitively). Stored and deflate only, nothing
-  encrypted, and every declared size under the caps before a byte is read.
+  encrypted, every declared size under the caps, and the entry count
+  checked before zipfile builds an object per entry. With full=True (the
+  install), every entry is then inflated once, output discarded, so a
+  damaged or badly spliced download fails its CRC here and not mid-game.
 
   The manifest. Absent is fine (the runner has defaults). Present but not
-  a JSON object is a damaged cart. An `abi` above 3 is a cart made for a
-  newer wasmcart: the runner would load it and read garbage input.
+  a JSON object is a damaged cart. The runner (cJSON) reads keys ignoring
+  case and takes the first of two the same, Python's json the reverse, so
+  keys that collide are refused and the rest are read case-insensitively.
+  An `abi` above 3 is a cart made for a newer wasmcart: the runner would
+  load it and read garbage input.
 
   The wasm. It must export wc_get_info, wc_render and memory; import only
-  from modules the runner provides; not import wc_frame_yield (the runner
-  stubs it and the cart hangs on its first frame); not import its memory
-  (a LinkError), or use shared or 64-bit memory; and start within the
-  memory budget. GL functions the runner only stubs are listed as a note
-  for the game page, not refused.
+  from modules the runner provides; not import wc_frame_yield while built
+  with asyncify (the runner's stub never resumes it, so the cart hangs on
+  its first frame); not import memory, tags, a table it needs entries in,
+  or a global the runner's stub (a mutable i32) can't stand in for, all of
+  which fail to instantiate; not import env.invoke_* (stubbed to return 0,
+  so every call through them is skipped); not use 64-bit memory; and start
+  within the memory budget. Shared memory the cart defines itself is fine.
+  GL functions the runner only stubs are listed as a note for the game
+  page, not refused.
 
-  Network domains, as the spec says: no wildcards, raw IPs, localhost,
-  ports or schemes, and at most 8 (the runner silently keeps the first 8).
+  Network domains, as the spec says: no wildcards, raw IPs (in any spelling
+  the resolver would take as one), localhost, ports or schemes, and at most
+  8 (the runner silently keeps the first 8).
 
     python3 validate.py CART.wasc [URL]     prints the result as JSON
 """
@@ -35,9 +47,12 @@ import ipaddress
 import json
 import os
 import re
+import string
+import struct
 import sys
 import time
 import zipfile
+import zlib
 
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -49,20 +64,39 @@ CAPS = {
     "wasm_bytes": 128 * MiB,      # cart.wasm, uncompressed
     "entry_bytes": 256 * MiB,     # any other single entry (assets load whole)
     "total_bytes": 1024 * MiB,    # everything, uncompressed
-    "entries": 10_000,
+    # The reference host's MAX_ARCHIVE_ENTRIES: a cart it runs isn't
+    # refused here for having many small assets.
+    "entries": 100_000,
     "manifest_bytes": 1 * MiB,
 }
 DEFAULT_MEMORY_BUDGET = 1024 * MiB
 MAX_ABI = 3
 MAX_DOMAINS = 8
+MAX_ENTRY_NAME = 255  # the runner copies manifest.entry into a char[256]
 PAGE = 64 * 1024
 ZIP_MAGIC = b"PK\x03\x04"
 WASM_MAGIC = b"\0asm"
 ALLOWED_MODULES = {"env", "gl", "wasi_snapshot_preview1", "wasi_unstable"}
 
-# Sections that come before the code section and can be skipped unread.
-_CODE, _DATA = 10, 11
+# The walk stops at the export section, the last one it needs, or at
+# anything that only comes after it. A module is a dozen sections plus a
+# few custom ones; thousands of empty custom sections are a way to make
+# Python spin (3.5 s per 16 MiB of zeros on the Pi), not a cart.
+_EXPORT = 7
+_AFTER_EXPORTS = {8, 9, 10, 11, 12}
 _KNOWN_SECTIONS = set(range(0, 14))
+MAX_SECTIONS = 1000
+MAX_PARSED_SECTION = 16 * MiB  # imports, memories, exports: read whole
+
+# The runner's import stubs (cart_host.cpp): what each kind can stand in for.
+_I32, _FUNCREF = 0x7F, 0x70
+
+# miniz and cJSON compare names with ASCII tolower, nothing more.
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def fold(s):
+    return s.translate(_ASCII_LOWER)
 
 
 class Refused(Exception):
@@ -174,19 +208,21 @@ class _Buf:
 
 
 def parse_wasm_prefix(f, size):
-    """Read a wasm module's sections up to the code section.
+    """Read a wasm module's sections up to its export section.
 
-    Returns {"imports": [(module, name, kind, limits)], "exports": {name: kind},
-    "memories": [(flags, min, max)], "prefix_bytes": n}."""
+    Returns {"imports": [(module, name, kind, desc)], "exports": {name: kind},
+    "memories": [(flags, min, max)], "prefix_bytes": n}. desc is the limits
+    for a memory, (element type, limits) for a table, (value type, mutable)
+    for a global, None otherwise."""
     s = _Stream(f, size)
     if s.read(4) != WASM_MAGIC:
         raise Refused("wasm_damaged", "cart.wasm isn't a WebAssembly module")
     if s.read(4) != b"\x01\x00\x00\x00":
         raise Refused("wasm_damaged", "cart.wasm is a WebAssembly version this console can't run")
     imports, exports, memories = [], {}, []
-    while True:
+    for _ in range(MAX_SECTIONS):
         sid = s.byte()
-        if sid is None or sid in (_CODE, _DATA):
+        if sid is None or sid in _AFTER_EXPORTS:
             break
         if sid not in _KNOWN_SECTIONS:
             raise Refused("wasm_damaged", f"unknown section {sid} in cart.wasm")
@@ -194,29 +230,30 @@ def parse_wasm_prefix(f, size):
         if sid not in (2, 5, 7):
             s.skip(length)
             continue
+        if length > MAX_PARSED_SECTION:
+            raise Refused("wasm_damaged", f"section {sid} of cart.wasm is {mib(length)}; "
+                                          f"the limit is {mib(MAX_PARSED_SECTION)}")
         b = _Buf(s.read(length))
         count = b.leb()
         for _ in range(count):
             if sid == 2:
                 mod, name = b.name(), b.name()
                 kind = b.byte()
-                lim = None
+                desc = None
                 if kind == 0:
                     b.leb()
                 elif kind == 1:
-                    b.byte()
-                    lim = b.limits()
+                    desc = (b.byte(), b.limits())
                 elif kind == 2:
-                    lim = b.limits()
+                    desc = b.limits()
                 elif kind == 3:
-                    b.byte()
-                    b.byte()
+                    desc = (b.byte(), b.byte())
                 elif kind == 4:
                     b.byte()
                     b.leb()
                 else:
                     raise Refused("wasm_damaged", f"unknown import kind {kind} in cart.wasm")
-                imports.append((mod, name, kind, lim))
+                imports.append((mod, name, kind, desc))
             elif sid == 5:
                 memories.append(b.limits())
             else:
@@ -224,6 +261,10 @@ def parse_wasm_prefix(f, size):
                 kind = b.byte()
                 b.leb()
                 exports[name] = kind
+        if sid == _EXPORT:
+            break
+    else:
+        raise Refused("wasm_damaged", f"cart.wasm has more than {MAX_SECTIONS} sections before its code")
     return {"imports": imports, "exports": exports, "memories": memories, "prefix_bytes": s.pos}
 
 
@@ -242,16 +283,32 @@ def check_wasm(facts, budget):
             raise Refused("wasm_missing_export", f"cart.wasm doesn't export the function {fn}")
     if ex.get("memory") != 2:
         raise Refused("wasm_missing_export", "cart.wasm doesn't export its memory")
+    # wc_frame_yield only matters to a cart built with asyncify: the stub
+    # returns without unwinding, and the cart waits forever for its rewind.
+    # Elsewhere the import is a harmless no-op.
+    asyncify = "wc_yield_buffer" in ex or any(n.startswith("asyncify_") for n in ex)
     gl, stubbed = False, []
-    for mod, name, kind, lim in facts["imports"]:
+    for mod, name, kind, desc in facts["imports"]:
         if mod not in ALLOWED_MODULES:
             raise Refused("wasm_bad_import",
                           f"cart.wasm imports from {mod!r}, which this console doesn't provide")
-        if mod == "env" and name == "wc_frame_yield":
+        if mod == "env" and name == "wc_frame_yield" and asyncify:
             raise Refused("wasm_frame_yield",
                           "the cart needs wc_frame_yield, which this console doesn't support")
+        if kind == 0 and mod == "env" and name.startswith("invoke_"):
+            raise Refused("wasm_bad_import",
+                          f"cart.wasm imports {name}, for C++ exceptions or setjmp, "
+                          "which this console doesn't support")
+        # The stub table is funcref, empty, with no maximum.
+        if kind == 1 and (desc[0] != _FUNCREF or desc[1][1] > 0 or desc[1][2] is not None):
+            raise Refused("wasm_bad_import", f"cart.wasm imports a table ({mod}.{name}) this console can't provide")
         if kind == 2:
             raise Refused("wasm_memory", "cart.wasm imports its memory instead of defining it")
+        if kind == 3 and desc != (_I32, 1):
+            raise Refused("wasm_bad_import", f"cart.wasm imports a global ({mod}.{name}) this console can't provide")
+        if kind == 4:
+            raise Refused("wasm_bad_import", f"cart.wasm imports an exception tag ({mod}.{name}), "
+                                             "which this console doesn't provide")
         if is_gl_import(mod, name, kind):
             gl = True
             if kind == 0 and name not in RUNNER_GL:
@@ -261,9 +318,8 @@ def check_wasm(facts, budget):
     flags, lo, hi = facts["memories"][0]
     if flags & 0x04:
         raise Refused("wasm_memory", "cart.wasm uses 64-bit memory")
-    if flags & 0x02:
-        raise Refused("wasm_memory", "cart.wasm uses shared memory")
-    mem = {"mem_min_bytes": lo * PAGE, "mem_max_bytes": None if hi is None else hi * PAGE}
+    mem = {"mem_min_bytes": lo * PAGE, "mem_max_bytes": None if hi is None else hi * PAGE,
+           "mem_shared": bool(flags & 0x02)}
     if lo * PAGE > budget:
         raise Refused("memory_over_budget",
                       f"the cart needs {mib(lo * PAGE)} of memory to start; the limit is {mib(budget)}")
@@ -273,6 +329,7 @@ def check_wasm(facts, budget):
 # ─── manifest ─────────────────────────────────────────────────────────────
 
 _LABEL = re.compile(r"^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?$")
+_NUMERIC_LABEL = re.compile(r"^(0x[0-9a-f]*|[0-9]+)$")
 
 
 def check_domain(d):
@@ -302,8 +359,14 @@ def check_domain(d):
         except UnicodeError:
             return "not a domain name"
     # A single label (a LAN name) is allowed: the spec doesn't forbid it.
-    if not all(_LABEL.match(lb) for lb in host.rstrip(".").split(".")):
+    labels = host.rstrip(".").split(".")
+    if len(host.rstrip(".")) > 253 or not all(len(lb) <= 63 and _LABEL.match(lb) for lb in labels):
         return "not a domain name"
+    # "127.1", "2130706433" and "0x7f.1" aren't names: inet_aton and the
+    # WHATWG URL parser (which the runner's WebSocket uses) read a host
+    # whose last label is a number as an IPv4 address.
+    if _NUMERIC_LABEL.match(labels[-1]):
+        return "raw IP addresses aren't allowed"
     return None
 
 
@@ -333,7 +396,15 @@ def page_meta(manifest, url):
     players = m.get("players", 1)
     if isinstance(players, bool) or not isinstance(players, int) or not 1 <= players <= 4:
         if "players" in m:
-            notes.append(f"players is {players!r} in the manifest; the console treats it as 1")
+            # The runner reads a number's integer part (cJSON's valueint)
+            # into an unsigned slot count, unclamped, and anything else as 1.
+            number = isinstance(players, (int, float)) and not isinstance(players, bool)
+            try:
+                as_one = not number or int(players) in (0, 1)
+            except (OverflowError, ValueError):
+                as_one = False
+            notes.append(f"players is {players!r} in the manifest; " +
+                         ("the console treats it as 1" if as_one else "it isn't a number of players the console can use"))
         players = None
     return {"name": name, "name_source": source, "version": version, "players": players,
             # Not in the ABI v3 manifest; the game page says "Not provided".
@@ -354,49 +425,99 @@ def manifest_abi(manifest):
 
 # ─── the whole cart ───────────────────────────────────────────────────────
 
+def _count_entries(path, caps):
+    """Walk the central directory's headers and count them, before zipfile
+    builds an object for each. zipfile's own loop runs to the directory's
+    size, whatever count the archive claims, and a 256 MiB cart of 46-byte
+    headers would be gigabytes of ZipInfo."""
+    with open(path, "rb") as f:
+        try:
+            end = zipfile._EndRecData(f)
+        except OSError:
+            end = None
+        if not end:
+            raise Refused("zip_damaged", "the cartridge's archive is damaged (no central directory)")
+        size_cd = end[zipfile._ECD_SIZE]
+        start = end[zipfile._ECD_LOCATION] - size_cd
+        if end[zipfile._ECD_SIGNATURE] == zipfile.stringEndArchive64:
+            start -= zipfile.sizeEndCentDir64 + zipfile.sizeEndCentDir64Locator
+        if start < 0:
+            raise Refused("zip_damaged", "the cartridge's archive is damaged (bad central directory)")
+        f.seek(start)
+        n = pos = 0
+        while pos < size_cd:
+            hdr = f.read(46)
+            if len(hdr) < 46 or hdr[:4] != b"PK\x01\x02":
+                raise Refused("zip_damaged", "the cartridge's archive is damaged (bad central directory)")
+            skip = sum(struct.unpack_from("<HHH", hdr, 28))  # name, extra, comment
+            f.seek(skip, os.SEEK_CUR)
+            pos += 46 + skip
+            n += 1
+            if n > caps["entries"]:
+                raise Refused("too_large", f"the cartridge has more than {caps['entries']} files")
+
+
 def _check_zip(path, caps):
     with open(path, "rb") as f:
         if f.read(4) != ZIP_MAGIC:
             raise Refused("not_a_zip", "this isn't a cartridge (it isn't a zip archive)")
+    _count_entries(path, caps)
     try:
         z = zipfile.ZipFile(path)
     except (zipfile.BadZipFile, OSError, ValueError, EOFError) as e:
         raise Refused("zip_damaged", f"the cartridge's archive is damaged ({e})") from None
-    infos = z.infolist()
-    if len(infos) > caps["entries"]:
+    try:
+        return (z, *_check_entries(z.infolist(), caps))
+    except Refused:
         z.close()
+        raise
+
+
+def _check_entries(infos, caps):
+    if len(infos) > caps["entries"]:
         raise Refused("too_large", f"the cartridge has {len(infos)} files; the limit is {caps['entries']}")
     names, folded = set(), set()
     total = 0
     for i in infos:
         if i.filename in names:
-            z.close()
             raise Refused("zip_ambiguous", f"the cartridge has two files named {i.filename!r}")
-        if i.filename.casefold() in folded:
-            z.close()
+        # miniz's rule (ASCII case only) and Unicode's: refusing a few more
+        # archives than strictly needed is cheaper than a wrong guess.
+        keys = {fold(i.filename), i.filename.casefold()}
+        if keys & folded:
             raise Refused("zip_ambiguous",
                           f"the cartridge has two files whose names differ only in case ({i.filename!r})")
         names.add(i.filename)
-        folded.add(i.filename.casefold())
+        folded |= keys
         if i.flag_bits & 0x1:
-            z.close()
             raise Refused("zip_unsupported", f"{i.filename!r} in the cartridge is encrypted")
         if i.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
-            z.close()
             raise Refused("zip_unsupported",
                           f"{i.filename!r} uses compression method {i.compress_type}; only stored and deflate are supported")
         if i.file_size > caps["entry_bytes"]:
-            z.close()
             raise Refused("too_large", f"{i.filename!r} unpacks to {mib(i.file_size)}; the limit is {mib(caps['entry_bytes'])}")
         total += i.file_size
     if total > caps["total_bytes"]:
-        z.close()
         raise Refused("too_large", f"the cartridge unpacks to {mib(total)}; the limit is {mib(caps['total_bytes'])}")
     if infos and min(i.header_offset for i in infos) != 0:
-        z.close()
         raise Refused("zip_ambiguous", "the cartridge has data in front of its archive")
-    by_fold = {i.filename.casefold(): i for i in infos}
-    return z, by_fold, total
+    # Looked up the way miniz does: ASCII case ignored.
+    by_fold = {fold(i.filename): i for i in infos}
+    return by_fold, total
+
+
+def _manifest_object(pairs):
+    """json's object hook: keys folded the way cJSON compares them, and two
+    keys that fold the same refused, since cJSON takes the first and json
+    the last (a second "net" could hide the domains the runner uses)."""
+    out = {}
+    for k, v in pairs:
+        f = fold(k)
+        if f in out:
+            raise Refused("manifest_damaged", f"manifest.json has the key {k!r} twice "
+                                              "(keys that differ only in case count as the same)")
+        out[f] = v
+    return out
 
 
 def _read_manifest(z, by_fold, caps):
@@ -407,10 +528,12 @@ def _read_manifest(z, by_fold, caps):
         raise Refused("manifest_damaged", f"manifest.json is {mib(info.file_size)}; the limit is {mib(caps['manifest_bytes'])}")
     try:
         raw = z.read(info)
-    except (zipfile.BadZipFile, OSError, EOFError, ValueError) as e:
+    except (zipfile.BadZipFile, OSError, EOFError, ValueError, zlib.error) as e:
         raise Refused("zip_damaged", f"manifest.json can't be read ({e})") from None
     try:
-        manifest = json.loads(raw)
+        # UTF-8 only, as cJSON reads it: json.loads would also take UTF-16
+        # or a BOM, and read a manifest the runner can't.
+        manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=_manifest_object)
     except ValueError as e:
         raise Refused("manifest_damaged", f"manifest.json isn't valid JSON ({e})") from None
     if not isinstance(manifest, dict):
@@ -418,14 +541,42 @@ def _read_manifest(z, by_fold, caps):
     return manifest
 
 
-def validate(path, url=None, memory_budget=DEFAULT_MEMORY_BUDGET, caps=None):
+def _entry_name(manifest):
+    entry = (manifest or {}).get("entry")
+    if not isinstance(entry, str) or not entry:
+        return "cart.wasm"
+    # The runner copies it into 255 bytes and compares raw bytes; past that,
+    # or with a NUL in it, it would look for a different file.
+    if not entry.isascii() or len(entry) > MAX_ENTRY_NAME or any(ord(c) < 0x20 for c in entry):
+        raise Refused("manifest_damaged", f"manifest.json names an entry ({entry[:60]!r}) "
+                                          "this console can't look up")
+    return entry
+
+
+def _inflate_all(z):
+    """Read every entry to its end, output thrown away: zipfile checks each
+    CRC there. Bounded by the declared sizes, which are under the caps."""
+    for i in z.infolist():
+        try:
+            with z.open(i) as f:
+                while f.read(MiB):
+                    pass
+        except (zipfile.BadZipFile, OSError, EOFError, ValueError, zlib.error) as e:
+            raise Refused("zip_damaged", f"{i.filename!r} in the cartridge is damaged ({e})") from None
+
+
+def validate(path, url=None, memory_budget=DEFAULT_MEMORY_BUDGET, caps=None, full=True):
     """Validate a .wasc. Never raises for a bad cart: returns a dict with
     ok, reason, detail, size, meta (for the game page), wasm facts, the raw
-    manifest and took_s."""
+    manifest and took_s.
+
+    full=False skips inflating every entry (the CRC check), for a caller
+    holding the supervisor's lock that can't spend seconds on a 1 GiB cart.
+    Everything else is the same, and cheap."""
     caps = {**CAPS, **(caps or {})}
     t0 = time.monotonic()
     res = {"ok": False, "reason": None, "detail": None, "size": None, "meta": None,
-           "manifest": None, "wasm": None, "took_s": None}
+           "manifest": None, "wasm": None, "full": full, "took_s": None}
     z = None
     try:
         try:
@@ -457,9 +608,8 @@ def validate(path, url=None, memory_budget=DEFAULT_MEMORY_BUDGET, caps=None):
                 if why:
                     raise Refused("bad_net_domains", f"network domain {d!r}: {why}")
 
-        entry = (manifest or {}).get("entry")
-        entry = entry if isinstance(entry, str) and entry else "cart.wasm"
-        info = by_fold.get(entry.casefold())
+        entry = _entry_name(manifest)
+        info = by_fold.get(fold(entry))
         if info is None:
             raise Refused("no_wasm", f"the cartridge has no {entry}")
         if info.file_size > caps["wasm_bytes"]:
@@ -467,7 +617,7 @@ def validate(path, url=None, memory_budget=DEFAULT_MEMORY_BUDGET, caps=None):
         try:
             with z.open(info) as f:
                 facts = parse_wasm_prefix(f, info.file_size)
-        except (zipfile.BadZipFile, OSError, EOFError, ValueError) as e:
+        except (zipfile.BadZipFile, OSError, EOFError, ValueError, zlib.error) as e:
             raise Refused("zip_damaged", f"{entry} can't be read ({e})") from None
         gl, stubbed, mem = check_wasm(facts, memory_budget)
         meta["gl"] = gl
@@ -480,10 +630,12 @@ def validate(path, url=None, memory_budget=DEFAULT_MEMORY_BUDGET, caps=None):
                        "compressed_bytes": info.compress_size,
                        "prefix_bytes": facts["prefix_bytes"], "imports": len(facts["imports"]),
                        "unpacked_total": total, **mem}
+        if full:
+            _inflate_all(z)
         res["ok"] = True
     except Refused as r:
         res["reason"], res["detail"] = r.reason, r.detail
-    except Exception as e:  # noqa: BLE001 -- zlib.error and anything else odd
+    except Exception as e:  # noqa: BLE001 -- anything else odd in a hostile archive
         res["reason"], res["detail"] = "zip_damaged", f"the cartridge can't be read ({type(e).__name__}: {e})"
     finally:
         if z is not None:
