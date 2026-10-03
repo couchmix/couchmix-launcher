@@ -807,6 +807,23 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(la.kb.text, "https://x.example/pasted.wasc")
         self.assertEqual(self.logged("paste")[-1]["chars"], len("https://x.example/pasted.wasc"))
 
+    def test_a_late_add_reply_doesnt_throw_away_new_typing(self):
+        self.start_fake()
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library))
+        la.open_add()
+        la.type_text("x.example/first.wasc")
+        la.submit_add()
+        la.add_pending = None  # as if it timed out before the reply came
+        la.type_text("-second")
+        self.assertTrue(self.pump(lambda: self.logged("add_reply")))
+        self.assertEqual(la.screen, "add")
+        self.assertEqual(la.kb.text, "https://x.example/first.wasc-second")
+        # An answer while still waiting opens the game, as usual.
+        la.kb = cl.osk.Keyboard("https://x.example/third.wasc")
+        la.submit_add()
+        self.assertTrue(self.pump(lambda: la.screen == "game"))
+
     def test_save_reports(self):
         self.start_fake()
         la = self.launcher()
@@ -826,6 +843,7 @@ class Headless(Driver, unittest.TestCase):
         star = next(g for g in la.games if g["state"] == "downloading")
         la.open_add()
         la.add_url = "https://x.example/g.wasc"
+        la.add_pending = time.monotonic()
         la.handle_msg({"reply_to": "add", "ok": True, "id": star["id"], "duplicate": False,
                        "started": False, "not_started": "busy", "busy": star["id"]})
         self.assertEqual(la.screen, "game")

@@ -1379,6 +1379,12 @@ class Launcher:
             self.add_draft = None  # it's in the library now
         if self.screen != "add" or not gid:
             return  # the player left the keyboard meanwhile; the library shows it
+        if pending is None and self.kb and self.kb.value() != self.add_url:
+            # A late answer, after "didn't answer", and the player has typed
+            # on since: don't throw that away to open the page.
+            self.say("The address you added earlier is in your library.")
+            self.client.send(cmd="library")
+            return
         self.close_add()
         self.add_draft = None
         self.client.send(cmd="library")
