@@ -1,0 +1,9 @@
+{
+  "name": "couchmix-launcher",
+  "productName": "couchmix-launcher",
+  "version": "0.0.4",
+  "private": true,
+  "description": "Milestone 004 slice C: the launcher in Electron",
+  "main": "main.js",
+  "desktopName": "couchmix-launcher.desktop"
+}

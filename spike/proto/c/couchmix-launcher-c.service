@@ -1,0 +1,24 @@
+[Unit]
+Description=Couchmix launcher, milestone 004 slice C: Electron (spike)
+PartOf=couchmix.target
+After=couchmix-supervisor.service couchmix-input.service
+# One launcher at a time: starting this stops the stand-in, and the other
+# way round. To boot into this one:
+#   systemctl --user mask couchmix-launcher.service
+#   systemctl --user enable couchmix-launcher-c.service
+# and back: disable this, unmask the stand-in.
+Conflicts=couchmix-launcher.service
+
+[Service]
+# Electron from install-pi.sh. The Ozone platform has to be on the command
+# line; main.js adds the rest (ANGLE on GLES, no background networking or
+# component updates). The Wayland app_id is couchmix-launcher, from the app's
+# desktop name, which the labwc rule and the supervisor's wlrctl match.
+ExecStart=%h/couchmix/proto-c/electron/electron --ozone-platform=wayland \
+  %h/couchmix-spike/proto/c/app --results %h/couchmix/results
+Restart=always
+RestartSec=0.5
+CPUWeight=200
+
+[Install]
+WantedBy=couchmix.target
