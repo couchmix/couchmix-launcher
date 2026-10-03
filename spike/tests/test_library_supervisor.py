@@ -384,7 +384,8 @@ class FakeRunner(Base):
         self.assertTrue(saved)
         self.assertEqual(saved[0]["id"], gid)
         failed = self.c.events("save_failed", m, game=gid)
-        self.assertEqual(failed[0]["reason"], "write failed: no space left")
+        self.assertEqual(failed[0]["reason"], "write_failed")
+        self.assertEqual(self.c.events("save_set_aside", m), [])
         g = self.game(gid)
         self.assertEqual((g["runner_abi"], g["save_size"]), (3, 8))
         self.assertEqual(g["save"]["state"], "saved")
@@ -442,6 +443,26 @@ class FakeRunner(Base):
                 term = self.c.wait_event("terminated", m, 15)
                 self.assertEqual(term["reason"], reason)
                 self.c.wait_event("state", m, 5, state="idle")
+
+    def test_save_set_aside(self):
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "set_aside")
+        m = self.c.mark()
+        self.launch_and_quit(gid, run_for=0.5)
+        ev = self.c.events("save_set_aside", m, game=gid)
+        self.assertEqual(len(ev), 1)
+        self.assertTrue(self.game(gid)["save_set_aside_at"])
+
+    def test_save_region_line_mid_game_is_not_a_refusal(self):
+        # The runner checks the region again after wc_init and, if it's
+        # bad, plays on without saving. The game then exits normally.
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "locked")
+        m = self.c.mark()
+        self.c.call("launch", game=gid)
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertEqual(term["reason"], "exited")
+        self.assertEqual(self.game(gid)["state"], "installed")
 
     def test_traps_still_count(self):
         gid = self.install("/game.wasc")
@@ -583,10 +604,16 @@ class RealRunner(Base):
     def test_launch_by_id_writes_the_save_under_saves(self):
         gid = self.install("/savecart.wasc")
         save = self.sup.save_path(gid)
+        m = self.c.mark()
         term = self.launch_and_quit(gid, run_for=2.5)
         self.assertEqual(term["reason"], "quit", self.sup.output())
         first = self.counter(save)
         self.assertGreater(first, 10)
+        # The runner's save reports: W for each save on disk (--save-every 1,
+        # so at least two), I with the ABI and save size after load.
+        self.assertGreaterEqual(len(self.c.events("saved", m, game=gid)), 2)
+        g = self.game(gid)
+        self.assertEqual((g["runner_abi"], g["save_size"]), (3, 8))
         lib_dir = os.path.join(self.sup.dirs["library"], gid)
         self.assertEqual(sorted(os.listdir(lib_dir)), ["cart.wasc", "game.json"])
         # A shorter second run that still ends higher: the save was loaded.

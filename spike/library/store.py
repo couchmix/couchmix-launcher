@@ -160,7 +160,7 @@ class Library:
                 "final_url": None, "installed_at": None, "validation": None, "error": None,
                 "unplayable": None, "partial": None, "last_played": None, "play_count": 0,
                 "last_run": None, "memory_peak_max": None, "runner_abi": None, "save_size": None,
-                "save_cleared_at": None}
+                "save_cleared_at": None, "save_set_aside_at": None}
 
     def apply_validation(self, rec, res):
         """Copy what the game page shows from a validation result."""
@@ -535,6 +535,13 @@ class Library:
         if rec and (rec.get("runner_abi"), rec.get("save_size")) != (abi, save_size):
             rec["runner_abi"], rec["save_size"] = abi, save_size
             self.write(rec)
+
+    def record_save_set_aside(self, gid):
+        rec = self.games.get(gid)
+        if rec:
+            rec["save_set_aside_at"] = time.time()
+            self.write(rec)
+            self.changed(gid)
 
     def mark_played(self, gid):
         rec = self.games[gid]

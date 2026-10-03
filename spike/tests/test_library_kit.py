@@ -442,7 +442,13 @@ while not stop:
         os.replace(save + ".tmp", save)
         hb.write(f"W {frame} {us()}\n")
     if frame == 6:
-        hb.write(f"E {frame} {us()} write failed: no space left\n")
+        hb.write(f"E 0 {us()} write_failed\n")
+    if frame == 7 and mode == "set_aside":
+        hb.write(f"E 0 {us()} save_set_aside\n")
+    if frame == 8 and mode == "locked":
+        print("wasmcart: save region out of bounds: 64 bytes at 4294967200, memory is 65536 bytes", flush=True)
+    if frame == 12 and mode == "locked":
+        sys.exit(0)
     time.sleep(1 / 60)
 sys.exit(0)
 '''

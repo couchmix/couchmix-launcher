@@ -47,7 +47,9 @@ Events (supervisor -> every client):
       cancelled or interrupted; error: {kind, retryable, detail}; ~4/s at most
   {"event": "library_changed", "id": ...}
   {"event": "saved", "game": ..., "cart": ..., "frame": ...}   a save is on disk
-  {"event": "save_failed", "game": ..., "cart": ..., "reason": ...}
+  {"event": "save_failed", "game": ..., "cart": ..., "reason": ...}   a write failed
+  {"event": "save_set_aside", "game": ..., "cart": ...}   the save didn't fit
+      the cart and was moved to <save>.invalid-<n>; the game started fresh
 
 "cart" in game events is the dev cart's file name, or the game's id.
 Every game runs with --save <saves>/<profile>/<id>.sav (dev carts:
@@ -424,12 +426,20 @@ class Supervisor:
             self.broadcast({"event": "saved", "cart": game.cart, "game": game.game_id, "id": game.game_id,
                             "frame": frame})
         elif kind == "E" and len(parts) >= 3:
+            # write_failed: a save couldn't be written (the old one is
+            # intact). save_set_aside: the save on disk didn't fit the cart's
+            # save region, so the runner moved it to <save>.invalid-<n> and
+            # the game starts fresh.
             frame, us = int(parts[1]), int(parts[2])
             reason = " ".join(parts[3:]) or "unknown"
-            self.events.write("save_failed", cart=game.cart, game=game.game_id, frame=frame,
+            event = "save_set_aside" if reason == "save_set_aside" else "save_failed"
+            self.events.write(event, cart=game.cart, game=game.game_id, frame=frame,
                               runner_us=us, reason=reason)
-            self.broadcast({"event": "save_failed", "cart": game.cart, "game": game.game_id,
+            self.broadcast({"event": event, "cart": game.cart, "game": game.game_id,
                             "id": game.game_id, "reason": reason})
+            if event == "save_set_aside" and game.game_id:
+                with self.lock:
+                    self.library.record_save_set_aside(game.game_id)
         elif kind == "I" and len(parts) >= 4:
             abi, save_size, us = int(parts[1]), int(parts[2]), int(parts[3])
             self.events.write("runner_info", cart=game.cart, game=game.game_id, abi=abi,
@@ -563,14 +573,17 @@ class Supervisor:
                 return "oom", f"killed at MemoryMax={self.mem_max >> 20} MiB"
             return "oom", "killed by the kernel OOM killer"
         # The runner's load-time refusals (wasmcart-native couchmix branch):
-        # these carts can never run here.
-        if "wasmcart: ABI version mismatch" in log:
-            return "abi_unsupported", runner_line(log, "wasmcart: ABI version mismatch")
-        line = runner_line(log, "wasmcart: save region")
-        if line and "too large" in line:
-            return "save_too_large", line
-        if line and "out of bounds" in line:
-            return "save_invalid", line
+        # these carts can never run here. Only before the first frame: the
+        # runner checks the save region again after wc_init, logs the same
+        # line, and then plays on without saving, which isn't a refusal.
+        if game.first_frame is None:
+            if "wasmcart: ABI version mismatch" in log:
+                return "abi_unsupported", runner_line(log, "wasmcart: ABI version mismatch")
+            line = runner_line(log, "wasmcart: save region")
+            if line and "too large" in line:
+                return "save_too_large", line
+            if line and "out of bounds" in line:
+                return "save_invalid", line
         if "cart trapped" in log:
             return "trap", "the cart hit a WebAssembly trap"
         if "failed to load" in log:
