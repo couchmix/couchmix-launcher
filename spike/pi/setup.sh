@@ -10,7 +10,7 @@ LIBNODE_VERSION=v26.3.0-jsg9
 # The runner: the couchmix branch of the wasmcart-native fork (upstream plus
 # our open PRs plus Couchmix's hooks), pinned.
 WASMCART_NATIVE_REPO=https://github.com/criccomini/wasmcart-native.git
-WASMCART_NATIVE_REV=171370ac194334f5253342814ad2fed772fdbd50
+WASMCART_NATIVE_REV=440d811b6b0a882f3b1f892880e90ebb1c022fbc
 need_reboot=0
 
 say() { printf '\n== %s\n' "$*"; }
@@ -58,11 +58,17 @@ if [ "$(cat "$CM/bin/wasmcart-run.stamp" 2>/dev/null)" != "$stamp" ]; then
   git clone -q "$WASMCART_NATIVE_REPO" "$CM/src/wasmcart-native"
   cd "$CM/src/wasmcart-native"
   git checkout -q "$WASMCART_NATIVE_REV"
-  mkdir -p deps/libnode
-  curl -sSL "https://github.com/wasmcart/build-libnode/releases/download/$LIBNODE_VERSION/libnode-linux-aarch64.tar.gz" \
-    | tar xz -C deps/libnode
+  # libnode is 266 MB and only changes with LIBNODE_VERSION: fetch it once
+  # per version, not on every runner rev (over the Pi's Wi-Fi it took 15+ min).
+  libnode="$CM/cache/libnode-$LIBNODE_VERSION"
+  if [ ! -f "$libnode/.complete" ]; then
+    rm -rf "$libnode" && mkdir -p "$libnode"
+    curl -sSL "https://github.com/wasmcart/build-libnode/releases/download/$LIBNODE_VERSION/libnode-linux-aarch64.tar.gz" \
+      | tar xz -C "$libnode"
+    touch "$libnode/.complete"
+  fi
   mkdir -p build && cd build
-  cmake .. -DCMAKE_BUILD_TYPE=Release > /dev/null
+  cmake .. -DCMAKE_BUILD_TYPE=Release -DLIBNODE_DIR="$libnode" > /dev/null
   make -j"$(nproc)" 2>&1 | tail -3
   cp wasmcart-run "$CM/bin/wasmcart-run"
   echo "$stamp" > "$CM/bin/wasmcart-run.stamp"
