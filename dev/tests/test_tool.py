@@ -1,0 +1,484 @@
+#!/usr/bin/env python3
+"""couchmix-dev (milestone 008, task 3), used as a game developer would.
+
+Without Docker (Offline): the project file, the watched files, and the
+agent that runs on the console, run here on the Mac against a fake
+~/couchmix: putting carts, moving a save aside, stats from a .frames file,
+memory from a scope or the resident set.
+
+Against the dev console (Sim), with a scratch project (scratch.py) whose
+build packs its cart in Docker, and the screen read over VNC:
+  - up shows the launcher's library; up again says it's up;
+  - run builds and plays the cart;
+  - run --watch: an edit is on screen, with the save's counter carried
+    over, within 5 s plus the build's own time (timed, three edits); a
+    failed build prints the error and leaves the game running; ^C leaves
+    it running too;
+  - run --reset-save starts from no save, and keeps the old one aside;
+  - logs prints the game's log and follows it into the next run, and ^C
+    leaves nothing running in the console;
+  - stats reads fps, frame time and memory;
+  - push lists a cart in the launcher at once, and push --launch plays it;
+  - check runs the bench's malformed, hang and Home checks.
+
+Needs Docker and couchmix-dev-base (dev/Dockerfile says how to build it);
+skips without them. up builds the dev image from this checkout, named
+COUCHMIX_DEV_IMAGE (default couchmix-dev). From the repo root:
+
+  python3 -m unittest discover -s dev/tests -v
+
+The console is couchmix-dev-tooltest, with its own volume, on a free port;
+both are removed after.
+"""
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+import scratch
+from devconsole import REPO, have_image, free_port, rfb, docker
+from test_console import is_library, is_probe
+
+TOOL = os.path.join(REPO, "dev", "couchmix-dev")
+IMAGE = os.environ.get("COUCHMIX_DEV_IMAGE", "couchmix-dev")
+
+
+def load_tool():
+    loader = importlib.machinery.SourceFileLoader("couchmix_dev", TOOL)
+    spec = importlib.util.spec_from_loader("couchmix_dev", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+cmdev = load_tool()
+
+
+def agent_namespace():
+    """The agent's functions, to call here."""
+    ns = {"__name__": "agent"}
+    exec(cmdev.AGENT, ns)
+    return ns
+
+
+class Here:
+    """A target that is this Mac, with HOME somewhere else: the agent's
+    ~/couchmix is a temp dir."""
+    name = "here"
+
+    def __init__(self, home):
+        self.home = home
+
+    def __str__(self):
+        return "here"
+
+    def python(self, script, *args):
+        return ["env", f"HOME={self.home}", "COUCHMIX_SOCKET=" + os.path.join(self.home, "no.sock"),
+                sys.executable, "-c", script, *args]
+
+
+class Offline(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="couchmix-dev-test-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def tool(self, *args, cwd=None):
+        return subprocess.run([sys.executable, TOOL, *args], cwd=cwd or self.dir, capture_output=True, text=True)
+
+    def test_init_writes_the_project(self):
+        d = os.path.join(self.dir, "My Game")
+        os.makedirs(os.path.join(d, "src"))
+        r = self.tool("init", "--build", "zig build", "--cart", "zig-out/game.wasc", cwd=d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(scratch.config(d), {"name": "My-Game", "build": "zig build",
+                                             "cart": "zig-out/game.wasc", "watch": ["src/**/*"]})
+        r = self.tool("init", "--build", "make", cwd=d)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--force", r.stderr)
+        r = self.tool("init", "--cart", "game.wasc", "--target", "pi", "--pi", "me@pi.local", "--force", cwd=d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(scratch.config(d), {"name": "My-Game", "build": "", "cart": "game.wasc",
+                                             "watch": ["game.wasc"], "target": "pi", "pi": "me@pi.local"})
+
+    def test_the_project_is_found_from_inside_it(self):
+        scratch.make(self.dir, "123456")
+        self.assertEqual(self.tool("init", "--build", "true", "--cart", "out/x.wasc").returncode, 0)
+        p = cmdev.find_project(os.path.join(self.dir, "src"))
+        self.assertEqual(p.dir, self.dir)
+        self.assertEqual((p.name, p.console_cart, p.save), (os.path.basename(self.dir), p.name + ".wasc",
+                                                            f"saves/default/dev-{p.name}.sav"))
+        self.assertIsNone(cmdev.find_project("/"))
+
+    def test_the_watched_files_but_not_the_cart(self):
+        scratch.make(self.dir, "123456")
+        path = os.path.join(self.dir, "couchmix-dev.json")
+        with open(path, "w") as f:
+            json.dump({"build": "true", "cart": "out/x.wasc", "watch": ["**/*"]}, f)
+        os.makedirs(os.path.join(self.dir, "out"))
+        open(os.path.join(self.dir, "out", "x.wasc"), "w").close()
+        p = cmdev.Project(path)
+        a = p.scan()
+        self.assertEqual(sorted(a), ["build.py", "couchmix-dev.json", "src/game.cfg"])
+        time.sleep(0.01)
+        scratch.set_color(self.dir, "654321")
+        open(os.path.join(self.dir, "src", "new.txt"), "w").close()
+        os.remove(os.path.join(self.dir, "build.py"))
+        with open(os.path.join(self.dir, "out", "x.wasc"), "w") as f:
+            f.write("rebuilt")
+        self.assertEqual(cmdev.changed(a, p.scan()), ["build.py", "src/game.cfg", "src/new.txt"])
+        self.assertNotIn("src/game.cfg", p.scan(skip={"src/game.cfg"}))
+
+    def test_a_failed_build_says_why(self):
+        scratch.make(self.dir, "123456")
+        with open(os.path.join(self.dir, "couchmix-dev.json"), "w") as f:
+            json.dump({"build": "echo half; echo broken >&2; exit 3", "cart": "x.wasc"}, f)
+        ok, out, _ = cmdev.Project(os.path.join(self.dir, "couchmix-dev.json")).build()
+        self.assertFalse(ok)
+        self.assertEqual(out.split("\n")[:2], ["half", "broken"])
+        self.assertIn("exit 3", out)
+        with open(os.path.join(self.dir, "couchmix-dev.json"), "w") as f:
+            json.dump({"build": "true", "cart": "x.wasc"}, f)
+        ok, out, _ = cmdev.Project(os.path.join(self.dir, "couchmix-dev.json")).build()
+        self.assertFalse(ok, "the build worked but made no cart")
+        self.assertIn("made no x.wasc", out)
+
+    def agent(self):
+        a = cmdev.Agent(Here(self.dir))
+        self.addCleanup(a.close)
+        return a
+
+    def test_the_agent_puts_carts_and_moves_saves_aside(self):
+        a = self.agent()
+        self.assertEqual(a.hello["home"], self.dir)
+        data = os.urandom(3 << 20)
+        a.put("carts/big.wasc", data)
+        with open(os.path.join(self.dir, "couchmix", "carts", "big.wasc"), "rb") as f:
+            self.assertEqual(f.read(), data)
+        self.assertEqual(a.op("ls", path="carts")["names"], ["big.wasc"])
+        save = os.path.join(self.dir, "couchmix", "saves", "default", "dev-big.sav")
+        os.makedirs(os.path.dirname(save))
+        with open(save, "wb") as f:
+            f.write(b"progress")
+        r = a.op("aside", path="saves/default/dev-big.sav")
+        self.assertEqual((r["moved"], r["to"]), (True, "saves/default/dev-big.sav.reset"))
+        self.assertFalse(os.path.exists(save))
+        with open(save + ".reset", "rb") as f:
+            self.assertEqual(f.read(), b"progress")
+        self.assertFalse(a.op("aside", path="saves/default/dev-big.sav")["moved"])
+        a.op("rm", path="carts/big.wasc")
+        self.assertEqual(a.op("ls", path="carts")["names"], [])
+        with self.assertRaises(cmdev.Fail):
+            a.put("../outside", b"x")
+
+    def test_no_supervisor_is_said(self):
+        with self.assertRaisesRegex(cmdev.Fail, "no supervisor at"):
+            self.agent().sup("status")
+
+    def test_stats_from_the_newest_run(self):
+        runs = os.path.join(self.dir, "couchmix", "results", "runs")
+        os.makedirs(runs)
+        now = time.monotonic()
+        with open(os.path.join(runs, "000009-old.frames"), "w") as f:
+            f.write("1 1\n")
+        # The newest run: 60 fps for 3 s, one 50 ms frame, then the latest.
+        ts = [now - 3.1 + i / 60 for i in range(180)]
+        ts.append(ts[-1] + 0.05)
+        with open(os.path.join(runs, "000010-game.frames"), "w") as f:
+            f.writelines(f"{i} {int(t * 1e6)}\n" for i, t in enumerate(ts))
+        a = self.agent()
+        s = a.op("stats", window=5)
+        self.assertEqual((s["run"], s["frames"]), ("000010-game.frames", 181))
+        self.assertAlmostEqual(s["fps"], 180 / (179 / 60 + 0.05), delta=0.1)
+        self.assertAlmostEqual(s["p50_ms"], 16.7, delta=0.2)
+        self.assertAlmostEqual(s["max_ms"], 50.0, delta=0.2)
+        self.assertLess(s["last_frame_age"], 1.0)
+        # A window is the last so many seconds of frames.
+        self.assertLess(a.op("stats", window=1)["frames"], 70)
+
+    def test_memory_from_the_scope_or_the_resident_set(self):
+        game_memory = agent_namespace()["game_memory"]
+        proc, cg = os.path.join(self.dir, "proc"), os.path.join(self.dir, "cg")
+        scope = "/user.slice/user-1000.slice/user@1000.service/app.slice/couchmix-game-77-3.scope"
+        os.makedirs(os.path.join(proc, "42"))
+        os.makedirs(cg + scope)
+        for name, v in (("memory.current", "52428800\n"), ("memory.peak", "62914560\n"), ("memory.max", "1073741824\n")):
+            with open(cg + scope + "/" + name, "w") as f:
+                f.write(v)
+        with open(os.path.join(proc, "42", "cgroup"), "w") as f:
+            f.write("0::" + scope + "\n")
+        with open(os.path.join(proc, "42", "status"), "w") as f:
+            f.write("Name:\twasmcart-run\nVmHWM:\t  300000 kB\nVmRSS:\t  200000 kB\n")
+        self.assertEqual(game_memory(42, proc, cg), {"source": "scope", "current": 52428800, "peak": 62914560,
+                                                     "max": 1073741824})
+        with open(os.path.join(proc, "42", "cgroup"), "w") as f:
+            f.write("0::/\n")  # no scope: the sim's --no-scope
+        self.assertEqual(game_memory(42, proc, cg), {"source": "rss", "current": 200000 * 1024,
+                                                     "peak": 300000 * 1024})
+        self.assertIsNone(game_memory(43, proc, cg))
+
+    def test_stats_lines(self):
+        line = cmdev.stats_line
+        self.assertEqual(line({"state": "idle"}, {}), "idle: no game running")
+        self.assertEqual(line({"state": "paused", "cart": "g.wasc"}, {"window": 5.0, "fps": 0, "memory": None}),
+                         "g.wasc paused: no frames in the last 5 s")
+        self.assertEqual(
+            line({"state": "running", "cart": "g.wasc"},
+                 {"window": 5.0, "fps": 59.94, "p50_ms": 16.68, "p99_ms": 17.2, "max_ms": 18.0,
+                  "memory": {"source": "scope", "current": 52428800, "peak": 62914560}}),
+            "g.wasc running: 59.9 fps, frame time p50 16.7 ms, p99 17.2 ms, max 18.0 ms; "
+            "memory 52.4 MB (scope, peak 62.9 MB)")
+
+
+# ─── against the dev console ──────────────────────────────────────────────
+
+
+class Bg:
+    """The tool running in the background, its output collected."""
+
+    def __init__(self, args, cwd, env):
+        self.p = subprocess.Popen([sys.executable, TOOL, *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                  start_new_session=True)
+        self.lines = []
+        self.t = threading.Thread(target=self.read, daemon=True)
+        self.t.start()
+
+    def read(self):
+        for line in self.p.stdout:
+            self.lines.append(line.rstrip("\n"))
+
+    def mark(self):
+        return len(self.lines)
+
+    def wait_for(self, pattern, since=0, timeout=30):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            for line in self.lines[since:]:
+                m = re.search(pattern, line)
+                if m:
+                    return m
+            if self.p.poll() is not None and not self.t.is_alive():
+                break
+            time.sleep(0.02)
+        raise AssertionError(f"no {pattern!r} in:\n" + "\n".join(self.lines))
+
+    def interrupt(self):
+        """^C, which a terminal sends to the whole group."""
+        os.killpg(self.p.pid, signal.SIGINT)
+        rc = self.p.wait(timeout=15)
+        self.t.join(5)
+        self.p.stdout.close()
+        return rc
+
+
+def need_console(cls):
+    ok = have_image("couchmix-dev-base")
+    return unittest.skipUnless(ok, "needs Docker and the couchmix-dev-base image (see dev/Dockerfile)")(cls)
+
+
+@need_console
+class Sim(unittest.TestCase):
+    """One console and one project for the whole flow, in order."""
+    name = "couchmix-dev-tooltest"
+    COLORS = ["c05030", "30a050", "a030b0"]  # the edits; none black or white
+
+    @classmethod
+    def setUpClass(cls):
+        cls.port = free_port()
+        cls.env = dict(os.environ, COUCHMIX_DEV_IMAGE=IMAGE, COUCHMIX_DEV_CONTAINER=cls.name,
+                       COUCHMIX_DEV_VOLUME=cls.name + "-state", COUCHMIX_DEV_PORT=str(cls.port))
+        cls.cleanup()
+        cls.dir = tempfile.mkdtemp(prefix="couchmix-dev-scratch-")
+        scratch.make(cls.dir, "3050c0")
+        r = cls.run_tool(["init", "--name", "scratch", "--build", scratch.build_command(IMAGE),
+                          "--cart", "out/scratch.wasc", "--watch", "src/**/*", "--watch", "build.py"])
+        assert r.returncode == 0, r.stderr
+        t = time.monotonic()
+        r = cls.run_tool(["up", "--no-open"], timeout=900)
+        assert r.returncode == 0, r.stdout + r.stderr
+        cls.up_s = time.monotonic() - t
+        cls.vnc = rfb.RFB(port=cls.port)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.vnc.close()
+        cls.cleanup()
+        shutil.rmtree(cls.dir, ignore_errors=True)
+
+    @classmethod
+    def cleanup(cls):
+        docker("rm", "-f", cls.name, check=False)
+        docker("volume", "rm", "-f", cls.name + "-state", check=False)
+
+    @classmethod
+    def run_tool(cls, args, timeout=120):
+        return subprocess.run([sys.executable, TOOL, *args], cwd=cls.dir, env=cls.env, capture_output=True,
+                              text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+
+    def tool(self, *args, timeout=120):
+        r = self.run_tool(list(args), timeout)
+        self.assertEqual(r.returncode, 0, f"couchmix-dev {' '.join(args)}:\n{r.stdout}{r.stderr}")
+        return r.stdout
+
+    def bg(self, *args):
+        b = Bg(list(args), self.dir, self.env)
+        self.addCleanup(lambda: b.p.poll() is None and b.interrupt())
+        return b
+
+    def sup(self, cmd, **kw):
+        out = docker("exec", "-e", "XDG_RUNTIME_DIR=/tmp/xdg", self.name, "python3", "-c",
+                     "import json, socket, sys\n"
+                     "s = socket.socket(socket.AF_UNIX); s.connect('/tmp/xdg/couchmix.sock')\n"
+                     "s.sendall((sys.argv[1] + '\\n').encode())\n"
+                     "for l in s.makefile():\n"
+                     "    m = json.loads(l)\n"
+                     "    if m.get('reply_to') == json.loads(sys.argv[1])['cmd']: print(l); break\n",
+                     json.dumps(dict(kw, cmd=cmd))).stdout
+        return json.loads(out)
+
+    def events(self):
+        out = docker("exec", self.name, "cat", "/home/couch/couchmix/results/events.jsonl").stdout
+        return [json.loads(l) for l in out.splitlines() if l.strip()]
+
+    def scratch_on_screen(self, color, timeout=15):
+        """The first frame with the game in this color on it."""
+        want = scratch.rgb(color)
+        f = self.vnc.wait(lambda f: scratch.color_of(f) == want and scratch.counter(f) is not None,
+                          timeout=timeout, every=0.02)
+        self.assertIsNotNone(f, f"{color} never on screen; it shows {scratch.color_of(self.vnc.last)}")
+        return f
+
+    def counter_now(self):
+        return scratch.counter(self.vnc.frame())
+
+    def test_1_up_shows_the_library(self):
+        self.assertIsNotNone(self.vnc.wait(is_library, timeout=30), "the library isn't on screen")
+        out = self.tool("up", "--no-open")
+        self.assertIn("is up already", out)
+        sys.stderr.write(f"\n  up (image build included): {self.up_s:.1f} s ")
+
+    def test_2_run_builds_and_plays(self):
+        out = self.tool("run")
+        self.assertRegex(out, r"scratch\.wasc launched on the sim .*: built in [\d.]+ s, first frame [\d.]+ s later")
+        f = self.scratch_on_screen("3050c0")
+        time.sleep(0.5)
+        self.assertGreater(self.counter_now(), scratch.counter(f), "the game is running")
+        self.assertEqual(self.sup("status")["cart"], "scratch.wasc")
+
+    def test_3_watch_puts_each_edit_on_screen_with_the_save(self):
+        w = self.bg("run", "--watch")
+        w.wait_for(r"watching src/\*\*/\*, build\.py \(2 files\)")
+        times = []
+        for i, color in enumerate(self.COLORS):
+            time.sleep(1.0)
+            before = self.counter_now()
+            self.assertIsNotNone(before)
+            m = w.mark()
+            t0 = time.monotonic()
+            scratch.set_color(self.dir, color)
+            f = self.scratch_on_screen(color)
+            seen = time.monotonic() - t0
+            built = float(w.wait_for(r"restarted: built in ([\d.]+) s", m).group(1))
+            times.append((seen, built))
+            # The counter carried on from the save the restart wrote: a
+            # fresh save would start it again from 0.
+            self.assertGreaterEqual(scratch.counter(f), before, "the save didn't carry over")
+            self.assertLess(seen - built, 5.0)
+            if i == 0:
+                self.failed_build_leaves_it_running(w, color)
+        sys.stderr.write("\n  edit to screen, s (build): " + ", ".join(f"{s:.2f} ({b:.2f})" for s, b in times) + " ")
+        rc = w.interrupt()
+        self.assertEqual(rc, 130)
+        self.assertIn("the game is still running", w.lines[-1])
+        self.assertEqual(self.sup("status")["state"], "running")
+
+    def failed_build_leaves_it_running(self, w, color):
+        pid = self.sup("status")["pid"]
+        m = w.mark()
+        scratch.set_color(self.dir, "zz")
+        w.wait_for(r"the build failed \([\d.]+ s\); the game keeps running", m)
+        w.wait_for(r"color must be six hex digits \(rrggbb\), not 'zz'", m)
+        a = self.counter_now()
+        time.sleep(0.5)
+        f = self.vnc.frame()
+        self.assertEqual(scratch.color_of(f), scratch.rgb(color))
+        self.assertGreater(scratch.counter(f), a)
+        st = self.sup("status")
+        self.assertEqual((st["state"], st["pid"]), ("running", pid))
+
+    def test_4_reset_save_starts_afresh(self):
+        time.sleep(1.0)
+        self.assertGreater(self.counter_now(), 120)
+        out = self.tool("run", "--reset-save")
+        self.assertIn("the old save is saves/default/dev-scratch.sav.reset now", out)
+        self.assertLess(self.counter_now(), 100, "the game started from no save")
+        ls = docker("exec", self.name, "ls", "/home/couch/couchmix/saves/default").stdout.split()
+        self.assertIn("dev-scratch.sav.reset", ls)
+
+    def test_5_logs(self):
+        out = self.tool("logs", "--no-follow", "-n", "50")
+        self.assertRegex(out, r"== \d+-scratch\.log")
+        self.assertIn(f"scratch: color {self.COLORS[-1]}", out)
+        # Followed into the next run.
+        f = self.bg("logs", "-n", "0")
+        f.wait_for(r"== \d+-scratch\.log")
+        scratch.set_color(self.dir, "123456")
+        self.tool("run")
+        f.wait_for(r"wasmcart \[cart\]: scratch: color 123456")
+        self.assertEqual(len([line for line in f.lines if line.startswith("== ")]), 2, f.lines)
+        f.interrupt()
+        time.sleep(0.5)
+        ps = docker("exec", self.name, "ps", "-eo", "args").stdout
+        self.assertNotIn("couchmix/results/runs", ps, "the follower outlived ^C")
+
+    def test_6_stats(self):
+        time.sleep(1.0)
+        s = json.loads(self.tool("stats", "--once", "--json"))
+        self.assertEqual((s["state"], s["cart"]), ("running", "scratch.wasc"))
+        self.assertGreater(s["fps"], 20)
+        self.assertGreater(s["p99_ms"], s["p50_ms"] * 0.9)
+        self.assertEqual(s["memory"]["source"], "rss")  # the sim runs games without a scope
+        self.assertGreater(s["memory"]["current"], 10 << 20)
+        out = self.tool("stats", "--once")
+        self.assertRegex(out, r"^scratch\.wasc running: [\d.]+ fps, frame time p50 [\d.]+ ms, p99 [\d.]+ ms")
+        sys.stderr.write(f"\n  stats: {out.strip()} ")
+
+    def test_7_push(self):
+        before = len(self.events())
+        out = self.tool("push", os.path.join(REPO, "spike", "carts", "out", "probe.wasc"))
+        self.assertIn("pushed probe.wasc", out)
+        # The launcher heard, and listed the carts again.
+        deadline = time.monotonic() + 5
+        while True:
+            cmds = [e.get("cmd") for e in self.events()[before:] if e.get("kind") == "cmd"]
+            if "carts_changed" in cmds and "list" in cmds[cmds.index("carts_changed"):]:
+                break
+            self.assertLess(time.monotonic(), deadline, cmds)
+            time.sleep(0.1)
+        self.assertEqual(self.sup("status")["cart"], "scratch.wasc", "push alone doesn't launch")
+        out = self.tool("push", os.path.join(REPO, "spike", "carts", "out", "probe.wasc"), "--launch")
+        self.assertRegex(out, r"probe\.wasc launched: first frame")
+        self.assertIsNotNone(self.vnc.wait(is_probe, timeout=10))
+
+    def test_8_check(self):
+        r = self.run_tool(["check"], timeout=300)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for name in ("malformed", "hang", "home_resume_coop"):
+            self.assertRegex(r.stdout, rf"\| {name} \| PASS \|")
+        self.assertIn("quitting probe.wasc first", r.stdout)
+        carts = docker("exec", self.name, "ls", "/home/couch/couchmix/carts").stdout.split()
+        self.assertEqual(carts, ["probe.wasc", "scratch.wasc"], "hang.wasc was taken away again")
+
+
+if __name__ == "__main__":
+    unittest.main()
