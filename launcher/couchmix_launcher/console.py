@@ -295,6 +295,10 @@ class Console:
         # it doesn't start): {"game", "cart", "restart"}, and since when.
         self.starting = None
         self.starting_since = None
+        # The supervisor holds the game's window below ours from its first
+        # frame until we say "cleared" (hold_raise): asked when a launch
+        # begins, and True once it agreed.
+        self.raise_held = False
         self.resume_pending = False  # Resume chosen: clear until the game is in front
         self.restart_pending = False  # Restart chosen: clear until the supervisor answers
         self.browsing = False  # the screens over the paused game, not the Home menu
@@ -416,14 +420,20 @@ class Console:
 
     def starting_shown(self):
         """The starting screen is up once a launch has taken LAUNCH_SHOW_S,
-        until the supervisor says the runner has loaded the cart. The
-        game's window shows a moment after that, over ours, and from then
-        on Qt draws nothing here: the frame we drew last is what a later
-        Home raises for a frame or two, so it has to be clear by then
-        (milestone 004). Clearing at "loaded" gives that frame a head
-        start of the game's first frame."""
+        until the game's first frame: the game's window maps below ours,
+        and the supervisor raises it once we say the window is clear
+        (hold_raise). The frame we draw last is what a later Home raises
+        for a frame or two, so it has to be clear (milestone 004), and
+        drawn while we're on top: a covered window's frames stall Qt for
+        100 ms each.
+
+        A supervisor that won't hold the game raises it with its first
+        frame: then the screen goes at "loaded", the runner having loaded
+        the cart, for a head start on that frame. It's a race, and on the
+        Pi it was lost often (milestone 007)."""
         s = self.starting
-        return s is not None and not s.get("loaded") and self.clock() - self.starting_since >= LAUNCH_SHOW_S
+        return (s is not None and (self.raise_held or not s.get("loaded"))
+                and self.clock() - self.starting_since >= LAUNCH_SHOW_S)
 
     def at_screens(self):
         """The screens are up: nothing running, or the library browsed over
@@ -916,6 +926,14 @@ class Console:
             self.timer(LAUNCH_SLOW_S + 0.06, lambda: None)
         self.starting = {**(self.starting or {}), **{k: v for k, v in what.items() if v is not None}}
 
+    def raise_cleared(self):
+        """The window is clear, and frozen on it (backend.py), with the
+        game's first frame out: the supervisor may raise the game now."""
+        if self.raise_held and self.state == "running":
+            self.raise_held = False
+            self.log("cleared_sent", state=self.state)
+            self.sup.send(cmd="cleared")
+
     def send_launch(self, via="frame"):
         cmd, self.launch_cmd = self.launch_cmd, None
         if not cmd:
@@ -1231,6 +1249,13 @@ class Console:
         if not isinstance(state, str):
             return
         old = self.state
+        if state == "launching" and old != "launching":
+            # A launch begins (ours or anyone's, or a restart): ask that the
+            # game's window stay below ours until we're clear.
+            self.raise_held = False
+            self.sup.send(cmd="hold_raise")
+        elif state not in GAME_FRONT:
+            self.raise_held = False
         self.state = state
         self.state_known = True
         self.cart = msg.get("cart")
@@ -1281,8 +1306,9 @@ class Console:
         elif ev in ("terminated", "rejected"):
             self.on_ended(msg)
         elif ev == "loaded":
-            # The runner has loaded the cart; its window shows with its
-            # first frame. Clear now, while we're still in front.
+            # The runner has loaded the cart; its window maps with its first
+            # frame. Unless the supervisor holds it below ours, clear now,
+            # while we're still in front (starting_shown).
             if self.starting is not None and self.state == "launching":
                 self.starting["loaded"] = True
             self.log("loaded_seen", game=msg.get("game"), cart=msg.get("cart"))
@@ -1326,6 +1352,10 @@ class Console:
             self.on_done(msg)
         elif rt == "set_network":
             self.on_network(msg)
+        elif rt == "hold_raise":
+            self.raise_held = bool(msg.get("ok")) and self.state == "launching"
+            if not msg.get("ok"):
+                self.log("command_refused", cmd=rt, error=msg.get("error"))
         elif rt in ("home", "resume") and not msg.get("ok"):
             # A race with couchmix-input, which sends these too: nothing for
             # the player to act on. A refused Resume leaves the game paused,

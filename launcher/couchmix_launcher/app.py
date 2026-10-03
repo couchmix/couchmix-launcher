@@ -91,6 +91,7 @@ def build(args, log, started=STARTED, power=True):
         screen.refreshRateChanged.connect(lambda r: setattr(frames, "period", 1.0 / r) if r > 1 else None)
     # Direct: these run on the render thread, and are timed there.
     view.afterSynchronizing.connect(frames.synced, Qt.DirectConnection)
+    view.afterRendering.connect(frames.rendered_now, Qt.DirectConnection)
     view.frameSwapped.connect(frames.swapped, Qt.DirectConnection)
     backend.attach(view, gate, frames)
     return backend, view, hz

@@ -94,6 +94,7 @@ class Backend(QObject):
     firstFrame = Signal()
     cleared = Signal()  # a frame with nothing on it was swapped (render thread)
     clearDrawn = Signal(int)  # the same, with the look_seq it was drawn under
+    launchDrawn = Signal()  # the starting screen is out (render thread)
 
     lookChanged = Signal()
     frozenChanged = Signal()
@@ -165,6 +166,7 @@ class Backend(QObject):
         self.launch_timer.timeout.connect(lambda: self.send_launch("timer"))
         self.cleared.connect(lambda: self.send_launch("frame"), Qt.QueuedConnection)
         self.clearDrawn.connect(self.on_clear_drawn, Qt.QueuedConnection)
+        self.launchDrawn.connect(self.refresh, Qt.QueuedConnection)
         self.freeze_timer = QTimer(self)
         self.freeze_timer.setSingleShot(True)
         self.freeze_timer.setInterval(FREEZE_FALLBACK_MS)
@@ -239,6 +241,8 @@ class Backend(QObject):
             self.gate.close()
             self.frozenChanged.emit()
             self.log("frozen", state=c.state, clear_ms=round((time.monotonic() - self.look_since) * 1000, 1))
+        if frozen and c.state == "running":
+            c.raise_cleared()  # the game's window waits below ours for this
         # Frozen yet or not: pushed while the clear frame was on its way,
         # the running game's views (the library in another order) kept the
         # UI thread busy past it, 100 ms on the Pi, and the next Home had to
@@ -263,10 +267,16 @@ class Backend(QObject):
             self.freeze_timer.stop()
         # Still (see render.Gate): a Resume on its way, or the game running
         # and the clear frame not out yet. The game's window is over ours,
-        # and an expose drawn under it would stall this thread. Not while a
-        # game starts: its window isn't there yet, and holding exposes
-        # could keep the starting screen from ever being drawn.
-        still = (c.state == "paused" and c.resume_pending) or (c.state == "running" and not frozen)
+        # or about to be, and an expose drawn under it would stall this
+        # thread. Also once the starting screen is out: the game's window
+        # maps below ours and takes the focus, and that expose, drawn with
+        # the starting screen animating, held this thread for 40-70 ms in
+        # the sim, past the "running" that clears it. Not before it's out:
+        # the gate opening for it replays what it held, and an expose held
+        # again then could keep it from ever being drawn.
+        starting_out = look == "launching" and self.frames is not None and self.frames.launch_seq == self.look_seq
+        still = ((c.state == "paused" and c.resume_pending) or (c.state == "running" and not frozen)
+                 or starting_out)
         if still != self.gate.still:
             self.gate.set_still(still)
         self.schedule_toast()

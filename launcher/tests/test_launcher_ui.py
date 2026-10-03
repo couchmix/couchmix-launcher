@@ -415,8 +415,9 @@ class Headless(Driver, unittest.TestCase):
 
     def test_a_slow_start_shows_the_starting_screen(self):
         """A game that takes more than a second: its cover, "Starting
-        Probe..." and a sweeping bar, until the runner says it has loaded
-        the cart; then clear again, before the game's window shows."""
+        Probe..." and a sweeping bar, until the game's first frame. The
+        supervisor holds the game's window below ours until we've drawn a
+        clear frame and said "cleared"."""
         self.start_fake(play_seconds=30)
         self.fake.args.launch_seconds = 1.8
         la = self.launcher()
@@ -425,22 +426,31 @@ class Headless(Driver, unittest.TestCase):
         t = time.monotonic()
         self.tap("a")  # Play
         self.assertTrue(self.pump(lambda: la.state == "launching" and self.backend.frozen_))
+        self.assertTrue(self.pump(lambda: la.raise_held))
         self.assertEqual(self.logged("launch_shown"), [])
         self.assertTrue(self.pump(lambda: self.logged("launch_shown")))
         self.assertGreater(self.logged("launch_shown")[-1]["t"] - t, 1.0)
         self.assertEqual(self.backend.look_, "launching")
         self.assertFalse(self.backend.frozen_)
-        self.assertFalse(self.backend.gate.still, "exposes pass: the game's window isn't there yet")
+        self.assertTrue(self.pump(lambda: self.backend.gate.still),
+                        "exposes held once it's out: the game's window maps below ours")
         self.assertEqual(self.item("launchTitle").property("text"), "Starting Probe...")
         self.assertTrue(self.item("launchCover").isVisible())
         self.assertIn("progress", self.backend.anims)
         self.shot("starting")
-        # loaded, a moment before running: clear, and frozen on that.
+        # loaded, a moment before the first frame: held, so still up.
         self.assertTrue(self.pump(lambda: self.logged("loaded_seen")))
-        self.assertTrue(self.pump(lambda: self.backend.frozen_))
-        self.assertEqual(self.backend.look_, "clear")
-        self.assertGreater(self.logged("frozen")[-1]["t"], self.logged("loaded_seen")[-1]["t"])
-        self.assertTrue(self.pump(lambda: la.state == "running"))
+        self.pump(timeout=0.02)
+        self.assertEqual(self.backend.look_, "launching")
+        # The first frame: clear, frozen on it, then "cleared".
+        self.assertTrue(self.pump(lambda: self.logged("cleared_sent")))
+        running = next(r for r in self.logged("state") if r["state"] == "running")
+        frozen = self.logged("frozen")[-1]
+        self.assertEqual((self.backend.look_, frozen["state"]), ("clear", "running"))
+        self.assertGreater(frozen["t"], running["t"])
+        self.assertGreaterEqual(self.logged("cleared_sent")[-1]["t"], frozen["t"])
+        self.assertTrue(self.pump(lambda: self.fake.raises))
+        self.assertEqual(self.fake.raises, ["cleared"])
         self.assertEqual(self.logged("freeze_without_clear_frame"), [])
         self.assertNotIn("progress", self.backend.anims)
         swaps = self.backend.frames.count
