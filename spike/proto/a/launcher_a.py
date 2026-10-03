@@ -19,17 +19,20 @@ supervisor itself. Games, Home, Resume and Quit go through the supervisor
 exactly as the stand-in launcher does. A keyboard works too (arrows, Enter,
 Escape, F1 for Home, F2 for a test toast), for the sim.
 
-While a game is in front (supervisor state launching or running) nothing
-is drawn or presented and the loop sleeps until a socket or Wayland has
-something for it: the main loop waits on the Wayland display's fd and a
-wake pipe the socket threads write to, so a state change wakes it at once.
+While a game is starting or in front (supervisor state launching or
+running) nothing is drawn or presented, after a single splash frame as the
+game starts (see draw_splash). The loop sleeps until a socket or Wayland
+has something for it: it waits on the Wayland display's fd and on a pipe
+the socket threads write to, so a state change wakes it at once.
 
 Logs to <results>/launcher.jsonl in the stand-in's format: launcher_start,
 first_frame, state, painted (the first frame presented after each state
-change, which the bench's home_resume reads), screen, focus_moved, toast,
-hidden (wakeups and presents while a game was in front: presents must be
-0), and frames every few seconds while animating (frame-time percentiles,
-dropped frames, overall and per animation).
+change, which the bench's home_resume reads; "launching" is the splash),
+screen, focus_moved, toast, hidden (wakeups and presents after the splash
+while a game was starting or in front: presents must be 0), and frames
+every few seconds while animating (frame-time percentiles, dropped frames,
+overall and per animation, the share of the screen uploaded, and the
+caches' size).
 """
 
 import argparse
@@ -507,6 +510,7 @@ class Launcher:
         self.samples_t0 = time.monotonic()
         self.hidden_wakeups = 0
         self.hidden_presents = 0
+        self.splash = False
         self.wl_fd = None
         self.wl_wakes = 0  # Wayland-only wakeups in the current second
         self.wl_window = 0.0
@@ -1108,6 +1112,8 @@ class Launcher:
         if state in HIDDEN and prev not in HIDDEN:
             self.hidden_wakeups = 0
             self.hidden_presents = 0
+            # One last frame as the game starts (see draw_splash), then none.
+            self.splash = state == "launching"
         if state != prev:
             self.flush_frames(now)  # the Home menu's frames apart from the screen's under it
             self.last_present = None
@@ -1163,6 +1169,9 @@ class Launcher:
 
     # ── drawing ──
     def draw_scene(self, now):
+        if self.state in HIDDEN:
+            self.draw_splash()
+            return
         if self.state == "paused":
             self.draw_home(now)
         elif self.screen == "page":
@@ -1446,16 +1455,25 @@ class Launcher:
                 surf.blit(img, img.get_rect(center=r.center))
         return surf
 
-    def draw_home(self, now):
-        L, F, c = self.L, self.F, self.c
+    def draw_splash(self):
+        """The frame left on screen while the game starts: what the Home
+        menu's first frame will have under its card (A: the blurred cover;
+        A2: nothing, so the game shows). When Home raises the launcher,
+        labwc shows this buffer until the menu is drawn, so there's no
+        flash of the screen the game was started from."""
+        c = self.c
         if c.translucent:
             c.clear((0, 0, 0, 0))
+            return
+        key = ("backdrop", self.cat_of_running())
+        if c.has(key):
+            c.draw(c.images[key], 0, 0)
         else:
-            key = ("backdrop", self.cat_of_running())
-            if c.has(key):
-                c.draw(c.images[key], 0, 0)
-            else:
-                c.clear(BG)
+            c.clear(BG)
+
+    def draw_home(self, now):
+        L, F, c = self.L, self.F, self.c
+        self.draw_splash()
         k = ease((now - self.dim_t0) / DIM_S)
         c.fill((0, 0, L.w, L.h), (0, 0, 0, int(DIM_ALPHA * k)))
         card = L.card
@@ -1515,7 +1533,7 @@ class Launcher:
                 self.invalidate(self.toast_extent())
         return tags
 
-    def frame(self, now, tags):
+    def frame(self, now, tags, splash=False):
         regions = self.c.regions(self.dirty, self.full)
         self.full = False
         self.dirty = []
@@ -1526,7 +1544,7 @@ class Launcher:
         self.hl_drawn = self.hl.value(now) if self.hl.b else None
         self.c.present(regions)
         t = time.monotonic()
-        if self.state in HIDDEN:  # run() never gets here while hidden; counted so the log shows it
+        if self.state in HIDDEN and not splash:  # never, by run(); counted so the log shows it
             self.hidden_presents += 1
         if tags and self.last_present is not None:
             self.samples.append((t - self.last_present, tuple(tags)))
@@ -1629,7 +1647,12 @@ class Launcher:
                 self.invalidate()
             if self.state in HIDDEN:
                 # Draw nothing while a game is in front.
-                self.hidden_wakeups += 1
+                if self.splash:
+                    self.splash = False
+                    self.full = True
+                    self.frame(now, [], splash=True)
+                else:
+                    self.hidden_wakeups += 1
                 self.full, self.dirty = False, []
                 self.animating = False
             else:

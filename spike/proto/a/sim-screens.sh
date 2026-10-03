@@ -8,8 +8,11 @@
 # the launcher at 1920x1080 under headless labwc, drives it with wtype and
 # saves PNGs with grim to results/proto-a/<renderer>/. Then the fake library
 # supervisor, for a library with games in it. Then sim_check.py home: Home
-# and Resume latency, presents and Wayland commits while the game is in
-# front (both must be 0), and the launcher's memory. Look at the PNGs.
+# and Resume latency over 20 rounds, presents and Wayland commits while the
+# game is in front (both must be 0), and the launcher's memory. Last, a
+# kill -9 and restart, and its CPU animating, still and hidden. The JSON
+# lands beside the PNGs. Look at the PNGs. Sim numbers say nothing about
+# the Pi: llvmpipe and pixman do all the GPU's work here.
 set -eu
 R=${1:-sw}
 export SPIKE=${SPIKE:-/spike}
@@ -101,7 +104,7 @@ sleep 0.5
 python3 "$SPIKE/supervisor/couchmix_supervisor.py" --no-scope --carts "$CARTS" --results "$RES" \
   --runner-arg=--fullscreen > "$RES/supervisor2.out" 2>&1 &
 sleep 2
-python3 "$A/sim_check.py" home --socket "$SOCK" --results "$RES" --cycles 10 \
+python3 "$A/sim_check.py" home --socket "$SOCK" --results "$RES" --cycles 20 \
   --wayland-log "$RES/wayland.log" | tee "$OUT/home-check.json"
 sleep 1
 echo "memory after the run:"
