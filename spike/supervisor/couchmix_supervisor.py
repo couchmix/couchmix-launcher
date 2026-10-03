@@ -89,6 +89,9 @@ Logs stay bounded on the console's card (milestone 007):
     --run-log-max is cut back to its first 64 KiB, which hold the load;
   - only the newest --runs-keep runs are kept, and no more than
     --runs-max-bytes of them; never the running game's.
+With the defaults that's at most about 80 MB for the five services' logs,
+100 MB of old runs and 48 MB for the running game's: inside the 256 MiB
+a download must leave free (--download-reserve).
 """
 
 import argparse
@@ -1209,7 +1212,7 @@ def main():
     p.add_argument("--max-failures", type=int, default=3)
     p.add_argument("--log-max", default="8M", help="events.jsonl rotates to events.jsonl.1 past this")
     p.add_argument("--runs-keep", type=int, default=40, help="the newest games' run logs kept in runs/")
-    p.add_argument("--runs-max-bytes", default="200M", help="and no more than this of them")
+    p.add_argument("--runs-max-bytes", default="100M", help="and no more than this of them")
     p.add_argument("--frames-max", default="16M", help="a run's .frames rotates to .frames.1 past this")
     p.add_argument("--run-log-max", default="16M", help="a run's .log is cut back past this")
     args = p.parse_args()
