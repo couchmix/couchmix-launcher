@@ -149,11 +149,11 @@ class Headless(Driver, unittest.TestCase):
         la = self.ready()
         items = la.lib_items()
         self.assertEqual(items[0][1]["name"], "Probe")  # played most recently
-        self.assertEqual([k for k, _ in items[-2:]], [("add",), ("controllers",)])
+        self.assertEqual([k for k, _ in items[-3:]], [("add",), ("controllers",), ("settings",)])
         self.shot("library")
 
-        # Add a game is the tile before Controllers, at the end.
-        self.tap("right", len(items) - 2)
+        # Add a game is the tile before Controllers and Settings, at the end.
+        self.tap("right", len(items) - 3)
         self.assertEqual(la.lib_items()[la.lib_index()][0], ("add",))
         self.tap("a")
         self.assertEqual(la.screen, "add")
@@ -450,7 +450,7 @@ class Headless(Driver, unittest.TestCase):
         la = self.launcher()
         self.assertTrue(self.pump(lambda: la.has_library is False and la.carts and la.look() == "content"))
         self.assertEqual([k for k, _ in la.lib_items()],
-                         [("cart", "hang.wasc"), ("cart", "probe.wasc"), ("controllers",)])
+                         [("cart", "hang.wasc"), ("cart", "probe.wasc"), ("controllers",), ("settings",)])
         self.tap("right")
         self.tap("a")
         self.assertTrue(self.pump(lambda: self.logged("launch_sent")))

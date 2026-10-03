@@ -18,6 +18,12 @@
 #   docker run --rm -u root --privileged -v /dev:/dev --memory=1536m --memory-swap=1536m \
 #     -v "$PWD":/spike -v "$PWD/../launcher":/launcher -e COUCHMIX_LAUNCHER=/launcher \
 #     m5-sim sh /spike/sim/run-checks.sh
+#
+# COUCHMIX_SYSTEM=<dir> also runs couchmix-system (the repo's system/,
+# mounted at <dir>), with power as a dry run. Where the image has no
+# wlr-randr (couchmix-sim) or no PipeWire (either image), the stand-ins in
+# <dir>/sim/bin take their place: a recorded 4K30 TV and two HDMI sinks.
+# Add -v "$PWD/../system":/system -e COUCHMIX_SYSTEM=/system.
 set -e
 export SPIKE=/spike
 . "$SPIKE/sim/start-labwc.sh"
@@ -38,6 +44,16 @@ python3 "$SPIKE/bt/couchmix_bt.py" --backend fake --results "$RESULTS" \
   > "$RESULTS/bt.out" 2>&1 &
 python3 "$SPIKE/input/couchmix_input.py" --results "$RESULTS" \
   > "$RESULTS/input.out" 2>&1 &
+if [ -n "${COUCHMIX_SYSTEM:-}" ]; then
+  FAKES=/tmp/couchmix-fakes-bin
+  rm -rf "$FAKES" /tmp/couchmix-settings.json && mkdir -p "$FAKES"
+  command -v wlr-randr > /dev/null || ln -s "$COUCHMIX_SYSTEM/sim/bin/wlr-randr" "$FAKES/"
+  if ! command -v wpctl > /dev/null || ! command -v pw-dump > /dev/null; then
+    ln -s "$COUCHMIX_SYSTEM/sim/bin/wpctl" "$COUCHMIX_SYSTEM/sim/bin/pw-dump" "$FAKES/"
+  fi
+  PATH="$FAKES:$PATH" PYTHONPATH="$COUCHMIX_SYSTEM" python3 -m couchmix_system --results "$RESULTS" \
+    --settings /tmp/couchmix-settings.json --power-dry-run > "$RESULTS/system.out" 2>&1 &
+fi
 if [ -n "${COUCHMIX_LAUNCHER:-}" ]; then
   PYTHONPATH="$COUCHMIX_LAUNCHER" python3 -m couchmix_launcher --results "$RESULTS" \
     > "$RESULTS/launcher.out" 2>&1 &

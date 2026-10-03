@@ -2,11 +2,8 @@
 # systemd user manager, then start the console.
 systemctl --user import-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
 dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE 2>/dev/null
-# Output mode: the TV's preferred mode can be a poor fit for games (4K at
-# 30Hz, say). COUCHMIX_OUTPUT_MODE comes from ./environment; empty keeps the
-# preferred mode.
-if [ -n "$COUCHMIX_OUTPUT_MODE" ]; then
-  out=$(wlr-randr | awk 'NR==1 {print $1}')
-  wlr-randr --output "$out" --mode "$COUCHMIX_OUTPUT_MODE"
-fi
+# The output mode is couchmix-system's (part of couchmix.target): it picks
+# one for whatever TV is connected, before the launcher's first frame, and
+# again when the TV changes. The TV's preferred mode can be a poor fit for
+# games (4K at 30 Hz, say).
 systemctl --user start couchmix.target

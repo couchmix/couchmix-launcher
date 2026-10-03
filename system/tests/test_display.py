@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+"""Mode selection against wlr-randr's output for four kinds of TV, and the
+Display that keeps each output in its mode. Standard library only:
+
+  python3 -m unittest discover -s tests      (from system/)
+
+The samples in wlr-randr/ are what wlr-randr 0.4.1 prints, with and without
+--json, for TVs whose EDID mode lists are typical of their kind. They were
+built, not captured (only the Pi's own TV has been seen, preferring 4K at
+30 Hz): refresh rates in mHz the way wlroots computes them from each
+mode's CEA or VESA timing, interlaced modes left out as wlroots does,
+modes in the order DRM sorts them, and numbers printed through wlr-randr's
+float, as its source does (59.939999). headless.* is the sim's labwc,
+captured.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+
+from couchmix_system.display import (AUTO, RETRY_S, Display, Mode, Output, Randr, parse_json,  # noqa: E402
+                                     parse_text, pick)
+
+SAMPLES = os.path.join(HERE, "wlr-randr")
+TVS = ("samsung-4k30", "lg-1080p", "sharp-720p", "vizio-1080p5994")
+
+
+def sample(name, ext="json"):
+    with open(os.path.join(SAMPLES, f"{name}.{ext}")) as f:
+        return f.read()
+
+
+def outputs(name):
+    return parse_json(sample(name))
+
+
+def mode(text):
+    """"1920x1080@59940" to a Mode."""
+    return Mode.from_key(text)
+
+
+class FakeSettings:
+    def __init__(self):
+        self.data = {"display": {"overrides": {}}, "sound": {"volume": 80, "muted": False}}
+        self.saves = 0
+
+    def save(self):
+        self.saves += 1
+
+
+class FakeRandr:
+    """A compositor with outputs from the samples: set_mode changes the
+    current mode the way wlr-randr would, refusing modes not listed."""
+
+    def __init__(self, *names):
+        self.plug(*names)
+        self.sets = []
+        self.refuse = set()
+        self.error = None
+        self.down = False
+
+    def plug(self, *names):
+        self.outs = [o for n in names for o in outputs(n)]
+
+    def outputs(self):
+        if self.down:
+            self.error = "failed to connect to display"
+            return None
+        return [Output(o.name, o.make, o.model, o.serial, o.enabled, list(o.modes), o.preferred, o.current)
+                for o in self.outs]
+
+    def set_mode(self, name, m):
+        self.sets.append((name, m.key))
+        o = next(o for o in self.outs if o.name == name)
+        if m not in o.modes or m.key in self.refuse:
+            return False, "failed to apply configuration"
+        o.current = m
+        return True, None
+
+
+class Parsing(unittest.TestCase):
+    def test_text_and_json_say_the_same(self):
+        for tv in TVS + ("headless",):
+            with self.subTest(tv=tv):
+                self.assertEqual(parse_text(sample(tv, "txt")), parse_json(sample(tv)))
+
+    def test_the_samsung(self):
+        (o,) = outputs("samsung-4k30")
+        self.assertEqual((o.name, o.display), ("HDMI-A-1", "Samsung Electric Company SAMSUNG 0x01000E00"))
+        self.assertEqual(o.preferred, mode("3840x2160@30000"))
+        self.assertEqual(o.current, o.preferred)
+        self.assertIn(mode("1920x1080@59940"), o.modes)
+        self.assertEqual(len(o.modes), 39)
+
+    def test_no_serial(self):
+        (o,) = parse_text(sample("sharp-720p", "txt"))
+        self.assertEqual((o.serial, o.display), (None, "Sharp Corporation SHARP HDMI"))
+
+    def test_headless_has_no_refresh_and_no_name(self):
+        (o,) = outputs("headless")
+        self.assertEqual((o.current, o.preferred, o.display), (Mode(1920, 1080, 0), None, "HEADLESS-1"))
+
+    def test_two_outputs_and_a_disabled_one(self):
+        text = sample("samsung-4k30", "txt") + sample("lg-1080p", "txt").replace(
+            "HDMI-A-1", "HDMI-A-2").replace("Enabled: yes", "Enabled: no")
+        a, b = parse_text(text)
+        self.assertEqual((a.name, a.enabled, b.name, b.enabled), ("HDMI-A-1", True, "HDMI-A-2", False))
+        self.assertEqual(b.display, "Goldstar Company Ltd LG TV 0x01010101")
+
+    def test_every_mode_round_trips_through_wlr_randr(self):
+        """--mode is matched on the exact mHz, after wlr-randr's
+        round(strtod(refresh) * 1000)."""
+        for tv in TVS:
+            for m in outputs(tv)[0].modes:
+                arg = m.arg()
+                size, rate = arg.split("@")
+                self.assertEqual(round(float(rate.removesuffix("Hz")) * 1000), m.mhz, arg)
+                self.assertEqual(size, f"{m.width}x{m.height}")
+
+    def test_labels(self):
+        self.assertEqual(mode("1920x1080@59940").label(), "1080p (1920x1080), 59.94 Hz")
+        self.assertEqual(mode("3840x2160@30000").label(), "4K (3840x2160), 30 Hz")
+        self.assertEqual(mode("1024x768@60004").label(), "1024x768, 60 Hz")
+        self.assertEqual(mode("1920x1080@23976").label(), "1080p (1920x1080), 23.98 Hz")
+        self.assertEqual(Mode(1920, 1080).label(), "1080p (1920x1080)")
+
+    def test_keys(self):
+        self.assertEqual(Mode.from_key("1280x720@60000"), Mode(1280, 720, 60000))
+        for bad in ("auto", "1280x720", "1280x720@", "x@1", None, 5, "1280x720@60000 "):
+            self.assertIsNone(Mode.from_key(bad), bad)
+
+
+class Picking(unittest.TestCase):
+    def check(self, tv, want, rule):
+        (o,) = outputs(tv)
+        got, why = pick(o)
+        self.assertEqual((got and got.key, why), (want, rule), tv)
+
+    def test_a_4k30_tv_gets_1080p60(self):
+        self.check("samsung-4k30", "1920x1080@60000", "1080p60")
+
+    def test_a_1080p_tv_keeps_1080p60(self):
+        self.check("lg-1080p", "1920x1080@60000", "1080p60")
+
+    def test_a_720p_tv_gets_720p60(self):
+        """Not 1080p at 24 Hz (too slow), nor the 5:4 1280x1024 (larger,
+        but not the TV's shape)."""
+        self.check("sharp-720p", "1280x720@60000", "largest")
+
+    def test_a_tv_with_1080p_only_at_59_94(self):
+        self.check("vizio-1080p5994", "1920x1080@59940", "1080p60")
+
+    def test_the_sim_is_left_alone(self):
+        self.check("headless", None, None)
+
+    def test_60_beats_59_94_when_both_are_there(self):
+        o = Output("HDMI-A-1", modes=[mode("1920x1080@59940"), mode("1920x1080@60000")])
+        self.assertEqual(pick(o)[0], mode("1920x1080@60000"))
+
+    def test_a_50_hz_tv(self):
+        o = Output("HDMI-A-1", modes=[mode("3840x2160@25000"), mode("1920x1080@50000"),
+                                      mode("1920x1080@25000"), mode("1280x720@50000")])
+        o.preferred = o.modes[0]
+        self.assertEqual(pick(o), (mode("1920x1080@50000"), "largest"))
+
+    def test_a_tv_with_nothing_fast_enough_gets_its_preferred_mode(self):
+        o = Output("HDMI-A-1", modes=[mode("3840x2160@30000"), mode("1920x1080@24000")])
+        o.preferred = o.modes[0]
+        self.assertEqual(pick(o), (mode("3840x2160@30000"), "preferred"))
+
+    def test_a_monitor_without_1080p_keeps_its_shape(self):
+        o = Output("DP-1", modes=[mode("1920x1200@59950"), mode("1680x1050@59883"), mode("1280x1024@60020"),
+                                  mode("1440x900@59887")])
+        o.preferred = o.modes[0]
+        self.assertEqual(pick(o), (mode("1680x1050@59883"), "largest"))
+
+    def test_shape_only_when_the_preferred_mode_has_one_to_match(self):
+        o = Output("HDMI-A-1", modes=[mode("2560x1080@60000"), mode("1280x1024@60020"), mode("1024x768@60004")])
+        o.preferred = o.modes[0]
+        self.assertEqual(pick(o), (mode("1280x1024@60020"), "largest"))
+
+    def test_closest_to_60_among_the_same_size(self):
+        o = Output("HDMI-A-1", modes=[mode("1280x720@50000"), mode("1280x720@75000"), mode("1280x720@59940")])
+        self.assertEqual(pick(o)[0], mode("1280x720@59940"))
+
+    def test_the_players_choice_if_listed(self):
+        (o,) = outputs("samsung-4k30")
+        self.assertEqual(pick(o, mode("1280x720@50000")), (mode("1280x720@50000"), "yours"))
+        self.assertEqual(pick(o, mode("1366x768@59790")), (mode("1920x1080@60000"), "1080p60"))
+
+
+class Wlr(unittest.TestCase):
+    def runner(self, replies):
+        calls = []
+
+        def run(args, **kw):
+            calls.append(args[1:])
+            out = replies[tuple(args[1:])]
+            if isinstance(out, Exception):
+                raise out
+            rc, stdout, stderr = out
+            return subprocess.CompletedProcess(args, rc, stdout, stderr)
+        return run, calls
+
+    def test_json_first(self):
+        run, calls = self.runner({("--json",): (0, sample("samsung-4k30"), "")})
+        self.assertEqual(Randr(run=run).outputs(), outputs("samsung-4k30"))
+        self.assertEqual(calls, [["--json"]])
+
+    def test_an_older_wlr_randr_is_read_as_text_from_then_on(self):
+        run, calls = self.runner({("--json",): (1, "", "wlr-randr: unrecognized option '--json'\n"),
+                                  (): (0, sample("lg-1080p", "txt"), "")})
+        r = Randr(run=run)
+        self.assertEqual(r.outputs(), outputs("lg-1080p"))
+        self.assertEqual(r.outputs(), outputs("lg-1080p"))
+        self.assertEqual(calls, [["--json"], [], []])
+
+    def test_no_compositor(self):
+        run, _ = self.runner({("--json",): (1, "", "failed to connect to display\n")})
+        r = Randr(run=run)
+        self.assertIsNone(r.outputs())
+        self.assertEqual(r.error, "failed to connect to display")
+
+    def test_not_installed(self):
+        run, _ = self.runner({("--json",): FileNotFoundError()})
+        r = Randr(run=run)
+        self.assertIsNone(r.outputs())
+        self.assertEqual(r.error, "wlr-randr isn't installed")
+
+    def test_setting_a_mode(self):
+        run, calls = self.runner({("--output", "HDMI-A-1", "--mode", "1920x1080@59.940Hz"): (0, "", ""),
+                                  ("--output", "HDMI-A-1", "--mode", "3840x2160@60.000Hz"):
+                                      (1, "", "unknown mode: 3840x2160@60.000Hz\n")})
+        r = Randr(run=run)
+        self.assertEqual(r.set_mode("HDMI-A-1", mode("1920x1080@59940")), (True, None))
+        self.assertEqual(r.set_mode("HDMI-A-1", mode("3840x2160@60000")),
+                         (False, "unknown mode: 3840x2160@60.000Hz"))
+
+
+class Keeping(unittest.TestCase):
+    def setUp(self):
+        self.randr = FakeRandr("samsung-4k30")
+        self.settings = FakeSettings()
+        self.logged = []
+        self.now = 100.0
+        self.d = Display(self.randr, self.settings, lambda kind, **f: self.logged.append({"kind": kind, **f}),
+                         lambda: self.now)
+
+    def current(self):
+        return self.randr.outs[0].current.key
+
+    def test_the_4k30_tv_is_put_in_1080p60_once(self):
+        self.assertTrue(self.d.refresh("start"))
+        self.assertEqual(self.current(), "1920x1080@60000")
+        set_ = [r for r in self.logged if r["kind"] == "mode_set"]
+        self.assertEqual([(r["mode"], r["rule"], r["was"]) for r in set_],
+                         [("1920x1080@60000", "1080p60", "3840x2160@30000")])
+        self.assertEqual(self.d.wire()["outputs"][0]["mode"]["id"], "1920x1080@60000")
+        self.assertFalse(self.d.refresh("poll"))
+        self.assertEqual(len(self.randr.sets), 1)
+
+    def test_put_back_after_a_replug(self):
+        """labwc brings a replugged TV up in its preferred mode."""
+        self.d.refresh("start")
+        self.randr.outs[0].current = self.randr.outs[0].preferred
+        self.d.refresh("hotplug")
+        self.assertEqual(self.current(), "1920x1080@60000")
+
+    def test_a_trial_goes_back_unless_kept(self):
+        self.d.refresh("start")
+        self.assertIsNone(self.d.choose(None, "1280x720@60000"))
+        self.assertEqual(self.current(), "1280x720@60000")
+        trial = self.d.wire()["trial"]
+        self.assertEqual((trial["output"], trial["mode"]["id"], trial["seconds"]), ("HDMI-A-1", "1280x720@60000", 15))
+        self.assertEqual(self.d.wire()["outputs"][0]["override"], None)
+        self.assertFalse(self.d.refresh("poll"), "a poll doesn't undo the trial")
+        self.d.revert("timeout")
+        self.assertEqual(self.current(), "1920x1080@60000")
+        self.assertEqual(self.settings.data["display"]["overrides"], {})
+
+    def test_a_trial_ends_when_its_tv_does(self):
+        """Another TV on the port mid-trial, listing the same mode: it gets
+        its own rules, and Keep has nothing to remember for either TV."""
+        self.d.refresh("start")
+        self.d.choose(None, "1280x720@60000")
+        self.randr.plug("lg-1080p")
+        self.d.refresh("hotplug")
+        self.assertIsNone(self.d.wire()["trial"])
+        self.assertEqual(self.current(), "1920x1080@60000")
+        self.assertEqual(self.d.keep(), "There's no mode to keep.")
+        self.assertEqual(self.settings.data["display"]["overrides"], {})
+
+    def test_kept_is_kept_for_this_tv_only(self):
+        self.d.refresh("start")
+        self.d.choose("HDMI-A-1", "1280x720@60000")
+        self.assertIsNone(self.d.keep())
+        name = "Samsung Electric Company SAMSUNG 0x01000E00"
+        self.assertEqual(self.settings.data["display"]["overrides"], {name: "1280x720@60000"})
+        self.assertGreater(self.settings.saves, 0)
+        self.d.refresh("poll")
+        self.assertEqual(self.current(), "1280x720@60000")
+        self.assertEqual(self.d.wire()["outputs"][0]["override"]["id"], "1280x720@60000")
+        # Another TV on the same port: its own rules.
+        self.randr.plug("vizio-1080p5994")
+        self.d.refresh("hotplug")
+        self.assertEqual(self.current(), "1920x1080@59940")
+        # The Samsung back: the player's choice again.
+        self.randr.plug("samsung-4k30")
+        self.d.refresh("hotplug")
+        self.assertEqual(self.current(), "1280x720@60000")
+        # Automatic forgets it.
+        self.assertIsNone(self.d.choose(None, AUTO))
+        self.assertEqual(self.current(), "1920x1080@60000")
+        self.assertEqual(self.settings.data["display"]["overrides"], {})
+
+    def test_keep_straight_away(self):
+        self.d.refresh("start")
+        self.d.choose(None, "1920x1080@50000", keep=True)
+        self.assertIsNone(self.d.trial)
+        self.assertEqual(self.current(), "1920x1080@50000")
+
+    def test_a_mode_the_tv_doesnt_list(self):
+        self.d.refresh("start")
+        self.assertEqual(self.d.choose(None, "1366x768@59790"), "This display doesn't offer that mode.")
+        self.assertEqual(self.d.choose(None, "nonsense"), "This display doesn't offer that mode.")
+        self.assertEqual(self.d.keep(), "There's no mode to keep.")
+        self.assertEqual(self.current(), "1920x1080@60000")
+
+    def test_a_mode_the_display_refuses(self):
+        self.d.refresh("start")
+        self.randr.refuse.add("1280x720@50000")
+        self.assertEqual(self.d.choose(None, "1280x720@50000"), "The display didn't take that mode.")
+        self.assertIsNone(self.d.trial)
+        self.assertEqual(self.d.choose(None, "1280x720@50000", keep=True), "The display didn't take that mode.")
+        self.assertEqual(self.settings.data["display"]["overrides"], {})
+        self.assertEqual(self.current(), "1920x1080@60000")
+
+    def test_a_choice_is_tried_even_after_a_failure(self):
+        self.d.refresh("start")
+        self.randr.refuse.add("1280x720@60000")
+        self.assertEqual(self.d.choose(None, "1280x720@60000"), "The display didn't take that mode.")
+        self.randr.refuse.clear()
+        self.assertIsNone(self.d.choose(None, "1280x720@60000"))
+        self.assertEqual(self.current(), "1280x720@60000")
+
+    def test_a_trial_goes_back_even_to_a_mode_that_once_failed(self):
+        """1080p60 failed once at start (the TV stayed at 4K30, and polls
+        leave it be); a trial going back must still leave the trial mode."""
+        self.randr.refuse.add("1920x1080@60000")
+        self.d.refresh("start")
+        self.randr.refuse.clear()
+        self.d.choose(None, "1280x720@60000")
+        self.d.revert("timeout")
+        self.assertEqual(self.current(), "1920x1080@60000")
+
+    def test_a_bad_choice_leaves_a_trial_running(self):
+        self.d.refresh("start")
+        self.d.choose(None, "1280x720@60000")
+        self.d.choose(None, "1366x768@59790")
+        self.assertIsNotNone(self.d.trial)
+
+    def test_a_mode_that_wont_apply_isnt_tried_on_every_poll(self):
+        self.randr.refuse.add("1920x1080@60000")
+        self.d.refresh("start")
+        self.d.refresh("poll")
+        self.assertEqual(self.randr.sets, [("HDMI-A-1", "1920x1080@60000")])
+        self.assertEqual(self.current(), "3840x2160@30000")
+        # Another TV: tried again.
+        self.randr.plug("lg-1080p")
+        self.randr.outs[0].current = mode("1280x720@60000")
+        self.randr.refuse.clear()
+        self.d.refresh("hotplug")
+        self.assertEqual(self.current(), "1920x1080@60000")
+
+    def test_but_again_every_few_minutes(self):
+        """A failure at boot mustn't leave a 4K30 TV at 4K30 until it's
+        unplugged."""
+        self.randr.refuse.add("1920x1080@60000")
+        self.d.refresh("start")
+        self.randr.refuse.clear()
+        self.now += RETRY_S - 1
+        self.d.refresh("poll")
+        self.assertEqual(self.current(), "3840x2160@30000")
+        self.now += 1
+        self.d.refresh("poll")
+        self.assertEqual(self.current(), "1920x1080@60000")
+
+    def test_no_compositor(self):
+        self.randr.down = True
+        self.assertTrue(self.d.refresh("start"))
+        self.assertEqual(self.d.wire(), {"outputs": [], "trial": None, "error": "failed to connect to display"})
+        self.assertEqual(self.d.choose(None, AUTO), "No display is connected.")
+        self.randr.down = False
+        self.assertTrue(self.d.refresh("poll"))
+        self.assertIsNone(self.d.wire()["error"])
+
+    def test_what_the_launcher_is_told(self):
+        self.d.refresh("start")
+        out = self.d.wire()["outputs"][0]
+        self.assertEqual(out["display"], "Samsung Electric Company SAMSUNG 0x01000E00")
+        self.assertEqual((out["auto"]["id"], out["rule"]), ("1920x1080@60000", "1080p60"))
+        self.assertEqual(out["preferred"]["label"], "4K (3840x2160), 30 Hz")
+        self.assertEqual(len(out["modes"]), 39)
+        json.dumps(out)  # it goes over a socket
+
+
+if __name__ == "__main__":
+    unittest.main()

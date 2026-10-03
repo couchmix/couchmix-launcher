@@ -39,6 +39,17 @@ else
     > "$RESULTS/supervisor.out" 2>&1 &
   python3 "$SPIKE/input/couchmix_input.py" --results "$RESULTS" > "$RESULTS/input.out" 2>&1 &
 fi
+# couchmix-system (the repo's system/), with power as a dry run and a
+# stand-in PipeWire; for the screens, a recorded 4K30 TV's wlr-randr too
+# (the headless output lists just one mode). A real run has labwc's own.
+FAKES=/tmp/couchmix-fakes-bin
+rm -rf "$FAKES" && mkdir -p "$FAKES"
+ln -s "$REPO/system/sim/bin/wpctl" "$REPO/system/sim/bin/pw-dump" "$FAKES/"
+if [ "$MODE" = screens ]; then
+  ln -s "$REPO/system/sim/bin/wlr-randr" "$FAKES/"
+fi
+PATH="$FAKES:$PATH" PYTHONPATH="$REPO/system" python3 -m couchmix_system --results "$RESULTS" \
+  --settings /tmp/couchmix-settings.json --power-dry-run > "$RESULTS/system.out" 2>&1 &
 # A keyboard on the seat before the launcher's window exists, for wtype.
 wtype -s 3600000 &
 sleep 0.5

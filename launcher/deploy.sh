@@ -8,4 +8,6 @@ HOST=${1:?usage: launcher/deploy.sh user@host [install-pi.sh args]}
 shift
 cd "$(dirname "$0")"
 rsync -az --delete --exclude results/ --exclude '__pycache__/' ./ "$HOST:couchmix-launcher/"
+# The copy on the Pi has no .git: Settings > About reads this.
+git describe --always --dirty --abbrev=12 | ssh "$HOST" 'cat > couchmix-launcher/REVISION'
 ssh -t "$HOST" bash couchmix-launcher/install-pi.sh "$@"

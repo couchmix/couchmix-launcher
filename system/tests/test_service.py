@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+"""couchmix-system over its socket, with a fake compositor, fake PipeWire
+and a fake supervisor: the state on connect, volume and mute, a display
+mode tried and kept, a TV plugged in, power with and without a game in
+front, and settings across a restart. Standard library only."""
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+
+from couchmix_system import display, service  # noqa: E402
+from couchmix_system.service import Service  # noqa: E402
+from test_display import FakeRandr  # noqa: E402
+from test_edid import CMDLINE, TV_720P, sharp_with_the_kernels_mode  # noqa: E402
+from test_sound import HDMI0, HDMI1, FakeAudio  # noqa: E402
+
+
+class Lines:
+    """A JSON-lines client: what came in, and waiting for it."""
+
+    def __init__(self, path):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        for _ in range(200):
+            try:
+                self.sock.connect(path)
+                break
+            except OSError:
+                time.sleep(0.01)
+        self.cv = threading.Condition()
+        self.msgs = []
+        self.mark = 0  # where the messages stood when the last command went
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        buf = b""
+        while True:
+            try:
+                data = self.sock.recv(65536)
+            except OSError:
+                return
+            if not data:
+                return
+            buf += data
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                with self.cv:
+                    self.msgs.append(json.loads(line))
+                    self.cv.notify_all()
+
+    def send(self, msg):
+        with self.cv:
+            self.mark = len(self.msgs)
+        self.sock.sendall((json.dumps(msg) + "\n").encode())
+
+    def wait(self, pred, timeout=5.0, since=0):
+        deadline = time.monotonic() + timeout
+        with self.cv:
+            while True:
+                for m in self.msgs[since:]:
+                    if pred(m):
+                        return m
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None
+                self.cv.wait(left)
+
+    def call(self, cmd, **kw):
+        n = len(self.msgs)
+        self.send({"cmd": cmd, **kw})
+        return self.wait(lambda m: m.get("reply_to") == cmd, since=n)
+
+    def state(self, pred, timeout=5.0):
+        """The first system event since the last command that pred
+        accepts: it may have come in before its reply."""
+        return self.wait(lambda m: m.get("event") == "system" and pred(m), timeout, since=self.mark)
+
+    def close(self):
+        self.sock.close()
+
+
+class FakeSupervisor:
+    """status, and quit: the game "saves" and exits after a moment (unless
+    hang), then it's idle."""
+
+    def __init__(self, path, state="idle", hang=False, status_delay=0.0):
+        self.state, self.hang = state, hang
+        self.status_delay = status_delay  # a slow status reply, with a download event before it
+        self.cmds = []
+        self.conns = []
+        self.idle_at = None
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.srv.bind(path)
+        self.srv.listen(4)
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                c, _ = self.srv.accept()
+            except OSError:
+                return
+            self.conns.append(c)
+            threading.Thread(target=self.serve, args=(c,), daemon=True).start()
+
+    def say(self, msg):
+        for c in list(self.conns):
+            try:
+                c.sendall((json.dumps(msg) + "\n").encode())
+            except OSError:
+                pass
+
+    def serve(self, c):
+        f = c.makefile("rb")
+        for line in f:
+            msg = json.loads(line)
+            self.cmds.append(msg["cmd"])
+            if msg["cmd"] == "status":
+                if self.status_delay:
+                    self.say({"event": "download", "id": "g2", "state": "downloading"})
+                    time.sleep(self.status_delay)
+                reply = {"ok": True, "state": self.state}
+            elif msg["cmd"] == "quit" and self.state != "idle":
+                reply = {"ok": True}
+                if not self.hang:
+                    threading.Timer(0.3, self.quit_done).start()
+            else:
+                reply = {"ok": False, "error": "no game"}
+            c.sendall((json.dumps({**reply, "reply_to": msg["cmd"]}) + "\n").encode())
+
+    def quit_done(self):
+        self.say({"event": "saved", "game": "g1"})
+        self.say({"event": "terminated", "game": "g1", "reason": "quit"})
+        self.state = "idle"
+        self.idle_at = time.monotonic()
+        self.say({"event": "state", "state": "idle"})
+
+    def close(self):
+        self.srv.close()
+        for c in self.conns:
+            c.close()
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="m6-system-")
+        self.drm = os.path.join(self.tmp, "drm")
+        self.connector("connected", b"samsung")
+        self.randr = FakeRandr("samsung-4k30")
+        self.audio = FakeAudio([HDMI0, HDMI1], default=HDMI1.name)
+        self.ran = []  # (when, args) of every command the service ran
+        self.replies = {}
+        self.sup = None
+        # Quicker than for real, so the tests don't wait.
+        self.patch(service, "DRM_EVERY_S", 0.05)
+        self.patch(service, "HOTPLUG_CHECKS_S", (0.05, 0.3))
+        self.patch(service, "SOUND_SETTLE_S", 0.05)
+        self.patch(service, "MONITOR_RETRY_S", (0.1, 0.2))
+
+    def patch(self, mod, name, value):
+        old = getattr(mod, name)
+        setattr(mod, name, value)
+        self.addCleanup(setattr, mod, name, old)
+
+    def connector(self, status, edid):
+        d = os.path.join(self.drm, "card1-HDMI-A-1")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "status"), "w") as f:
+            f.write(status + "\n")
+        with open(os.path.join(d, "edid"), "wb") as f:
+            f.write(edid)
+
+    def run_cmd(self, args, **kw):
+        self.ran.append((time.monotonic(), list(args)))
+        rc, out, err = self.replies.get(args[0], (0, "", ""))
+        if rc is None:
+            raise FileNotFoundError(args[0])
+        return subprocess.CompletedProcess(args, rc, out, err)
+
+    def args(self, dry_run=True):
+        return types.SimpleNamespace(
+            listen=os.path.join(self.tmp, "system.sock"), socket=os.path.join(self.tmp, "sup.sock"),
+            results=self.tmp, settings=os.path.join(self.tmp, "settings.json"), wlr_randr="wlr-randr",
+            drm=self.drm, kernel_cmdline=self.cmdline_path(), power_dry_run=dry_run,
+            launcher_dir=os.path.join(self.tmp, "launcher"),
+            spike_dir=os.path.join(self.tmp, "spike"), runner_stamp=os.path.join(self.tmp, "stamp"))
+
+    def cmdline_path(self):
+        return os.path.join(self.tmp, "cmdline")
+
+    def start(self, dry_run=True, sup_state=None, hang=False, status_delay=0.0):
+        if sup_state and not self.sup:
+            self.sup = FakeSupervisor(os.path.join(self.tmp, "sup.sock"), sup_state, hang, status_delay)
+            self.addCleanup(self.sup.close)
+        self.svc = Service(self.args(dry_run), randr=self.randr, audio=self.audio, run=self.run_cmd)
+        self.svc.start()
+        self.thread = threading.Thread(target=self.loop, args=(self.svc,), daemon=True)
+        self.thread.start()
+        self.addCleanup(self.stop)
+        self.c = Lines(self.svc.args.listen)
+        self.addCleanup(self.c.close)
+        self.c.wait(lambda m: m.get("event") == "system")  # the state on connect
+        return self.c
+
+    def loop(self, svc):
+        while svc.running:
+            svc.step(0.02)
+
+    def stop(self):
+        if self.svc.running:
+            self.svc.running = False
+            self.thread.join(5)
+            self.svc.close()
+
+    def logged(self, kind):
+        with open(os.path.join(self.tmp, "system.jsonl")) as f:
+            return [r for r in map(json.loads, f) if r["kind"] == kind]
+
+    def systemctl(self):
+        return [(t, a) for t, a in self.ran if a[0] == "systemctl"]
+
+
+class Basics(Base):
+    def test_the_state_on_connect(self):
+        c = self.start()
+        first = c.wait(lambda m: m.get("event") == "system")
+        out = first["display"]["outputs"][0]
+        self.assertEqual((out["name"], out["mode"]["id"], out["rule"]), ("HDMI-A-1", "1920x1080@60000", "1080p60"))
+        self.assertEqual(first["sound"], {"volume": 80, "muted": False, "step": 5,
+                                          "output": "Built-in Audio Digital Stereo (HDMI)", "error": None})
+        self.assertIsNone(first["power"])
+        self.assertEqual(self.audio.default, HDMI0.name, "the HDMI port the TV is on")
+        self.assertEqual(c.call("status")["display"], first["display"])
+
+    def test_volume_and_mute(self):
+        c = self.start()
+        self.assertEqual(c.call("volume", step=1)["volume"], 85)
+        self.assertTrue(c.state(lambda m: m["sound"]["volume"] == 85, timeout=1) or c.call("status"))
+        self.assertEqual(self.audio.levels[57], [85, False])
+        self.assertTrue(c.call("mute")["muted"])
+        self.assertEqual(self.audio.levels[57], [85, True])
+        self.assertEqual(c.call("volume", step=-1)["volume"], 80)
+        self.assertEqual(self.audio.levels[57], [80, False])
+        self.assertFalse(c.call("mute", on=False)["muted"])
+        self.assertEqual(c.call("volume", set=12)["volume"], 10)
+        self.assertFalse(c.call("volume", step="up")["ok"])
+        self.svc.settings.flush()
+        with open(self.svc.args.settings) as f:
+            self.assertEqual(json.load(f)["sound"], {"volume": 10, "muted": False})
+
+    def test_info(self):
+        c = self.start()
+        r = c.call("info")
+        self.assertTrue(r["ok"])
+        self.assertEqual(set(r["versions"]), {"runner", "launcher", "spike", "system", "os", "kernel", "labwc"})
+        self.assertEqual(set(r) - {"ok", "reply_to", "versions"}, {"uptime_s", "temperature_c", "throttled"})
+
+    def test_send_from_the_command_line(self):
+        import contextlib
+        import io
+        self.start()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = service.send(self.svc.args.listen, '{"cmd": "volume", "step": -1}')
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out.getvalue())["volume"], 75)
+
+    def test_odd_input_is_answered_and_survived(self):
+        c = self.start()
+        c.sock.sendall(b"not json\n[1, 2]\n")
+        self.assertEqual(c.call("nope")["error"], "unknown command 'nope'")
+        self.assertFalse(c.call("power", action="explode")["ok"])
+        self.assertFalse(c.call("set_mode", mode=["x"])["ok"])
+        self.assertTrue(c.call("status")["ok"])
+
+
+class Display(Base):
+    def test_a_mode_tried_then_kept(self):
+        c = self.start()
+        self.assertTrue(c.call("set_mode", mode="1280x720@60000")["ok"])
+        m = c.state(lambda m: m["display"]["trial"] is not None, timeout=1) or c.call("status")
+        self.assertEqual(m["display"]["trial"]["mode"]["id"], "1280x720@60000")
+        self.assertEqual(self.randr.outs[0].current.key, "1280x720@60000")
+        self.assertTrue(c.call("keep_mode")["ok"])
+        st = c.call("status")["display"]
+        self.assertIsNone(st["trial"])
+        self.assertEqual(st["outputs"][0]["override"]["id"], "1280x720@60000")
+
+    def test_a_trial_goes_back_by_itself(self):
+        self.patch(display, "TRIAL_S", 0.3)
+        self.patch(service, "TRIAL_S", 0.3)
+        c = self.start()
+        c.call("set_mode", mode="1920x1080@50000")
+        back = c.state(lambda m: m["display"]["trial"] is None, timeout=3)
+        self.assertEqual(back["display"]["outputs"][0]["mode"]["id"], "1920x1080@60000")
+        self.assertEqual([r["why"] for r in self.logged("mode_reverted")], ["timeout"])
+
+    def test_a_tv_plugged_in(self):
+        c = self.start()
+        c.wait(lambda m: m.get("event") == "system")
+        self.randr.plug("lg-1080p")
+        self.randr.outs[0].current = display.Mode(1280, 720, 60000)
+        self.connector("connected", b"lg")
+        got = c.state(lambda m: m["display"]["outputs"][0]["display"].startswith("Goldstar")
+                      and m["display"]["outputs"][0]["mode"]["id"] == "1920x1080@60000", timeout=3)
+        self.assertTrue(got, self.logged("mode_set"))
+        self.assertTrue(self.logged("hotplug"))
+
+    def test_a_720p_tv_isnt_put_in_the_kernels_1080p60(self):
+        """The kernel command line's video= mode, made up for a TV without
+        it: the service reads /proc/cmdline and the EDID in sysfs itself."""
+        with open(self.cmdline_path(), "w") as f:
+            f.write(CMDLINE + "\n")
+        self.connector("connected", TV_720P)
+        self.randr = sharp_with_the_kernels_mode()
+        first = self.start().wait(lambda m: m.get("event") == "system")
+        out = first["display"]["outputs"][0]
+        self.assertEqual(out["mode"]["id"], "1280x720@60000")
+        self.assertNotIn("1920x1080@60001", [m["id"] for m in out["modes"]])
+
+    def test_settings_survive_a_restart(self):
+        c = self.start()
+        c.call("volume", set=35)
+        c.call("set_mode", mode="1280x720@50000", keep=True)
+        self.stop()
+        self.audio = FakeAudio([HDMI0, HDMI1], default=HDMI1.name)  # PipeWire restarted too
+        self.randr.outs[0].current = self.randr.outs[0].preferred
+        c = self.start()
+        first = c.wait(lambda m: m.get("event") == "system")
+        self.assertEqual(first["sound"]["volume"], 35)
+        self.assertEqual(self.audio.levels[57], [35, False])
+        self.assertEqual(first["display"]["outputs"][0]["mode"]["id"], "1280x720@50000")
+
+
+class Sound(Base):
+    def test_pipewire_restarting_is_noticed(self):
+        """pw-dump --monitor ends when PipeWire goes: the service looks
+        again, and puts the volume back on the new sink."""
+        procs = []
+
+        def monitor():
+            p = subprocess.Popen([sys.executable, "-c", "print('[]', flush=True)"], stdout=subprocess.PIPE)
+            procs.append(p)
+            return p
+        self.audio.monitor = monitor
+        self.start()
+        self.assertEqual(self.audio.levels[57], [80, False])
+        self.audio.restart()
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and (self.audio.levels[157] != [80, False] or len(procs) < 2):
+            time.sleep(0.05)
+        self.assertEqual(self.audio.levels[157], [80, False])
+        self.assertGreaterEqual(len(procs), 2, "the monitor was started again")
+        self.assertTrue(self.logged("pipewire_monitor_ended"))
+
+
+class Power(Base):
+    def test_no_game_dry_run(self):
+        self.replies["busctl"] = (0, 's "yes"\n', "")
+        c = self.start(dry_run=True)
+        self.assertTrue(c.call("power", action="reboot")["ok"])
+        done = c.state(lambda m: (m["power"] or {}).get("state") == "dry_run")
+        self.assertEqual(done["power"], {"action": "reboot", "state": "dry_run",
+                                         "detail": "logind answers yes to CanReboot"})
+        self.assertEqual(self.systemctl(), [])
+        busctl = [a for _, a in self.ran if a[0] == "busctl"]
+        self.assertEqual(busctl[0][-1], "CanReboot")
+        self.assertTrue(c.call("power", action="poweroff")["ok"], "it can be asked again")
+
+    def test_a_running_game_is_quit_and_saved_first(self):
+        c = self.start(dry_run=False, sup_state="running")
+        time.sleep(0.2)  # the status reply
+        self.assertTrue(c.call("power", action="reboot")["ok"])
+        quitting = c.wait(lambda m: m.get("event") == "system" and (m["power"] or {}).get("state") == "quitting")
+        self.assertTrue(quitting)
+        going = c.state(lambda m: (m["power"] or {}).get("state") == "going")
+        self.assertTrue(going)
+        self.assertEqual(self.sup.cmds.count("quit"), 1)
+        calls = self.systemctl()
+        self.assertEqual([a for _, a in calls], [["systemctl", "--no-ask-password", "reboot"]])
+        self.assertGreaterEqual(calls[0][0], self.sup.idle_at, "logind after the game was gone")
+        self.assertEqual(self.logged("power_go")[0]["why"], "game_quit")
+        self.assertFalse(c.call("power", action="poweroff")["ok"], "one at a time")
+
+    def test_a_game_that_wont_quit_doesnt_stop_it(self):
+        self.patch(service, "QUIT_WAIT_S", 0.4)
+        c = self.start(dry_run=False, sup_state="paused", hang=True)
+        time.sleep(0.2)
+        c.call("power", action="poweroff")
+        self.assertTrue(c.state(lambda m: (m["power"] or {}).get("state") == "going", timeout=3))
+        self.assertEqual([a for _, a in self.systemctl()], [["systemctl", "--no-ask-password", "poweroff"]])
+        self.assertEqual(self.logged("power_go")[0]["why"], "quit_timeout")
+
+    def test_a_game_is_quit_before_the_supervisors_status_is_back(self):
+        """Asked straight after this service (or the supervisor) started:
+        what's in front isn't known yet, and a download event that comes
+        first isn't an answer. The game is asked to quit anyway."""
+        c = self.start(dry_run=False, sup_state="running", status_delay=0.5)
+        self.assertTrue(c.call("power", action="reboot")["ok"])
+        self.assertTrue(c.state(lambda m: (m["power"] or {}).get("state") == "going", timeout=3))
+        self.assertEqual(self.sup.cmds, ["status", "quit"])
+        calls = self.systemctl()
+        self.assertGreaterEqual(calls[0][0], self.sup.idle_at, "logind after the game was gone")
+        self.assertEqual(self.logged("power_go")[0]["why"], "game_quit")
+
+    def test_nothing_in_front_before_the_status_is_back(self):
+        c = self.start(dry_run=False, sup_state="idle", status_delay=0.3)
+        c.call("power", action="poweroff")
+        self.assertTrue(c.state(lambda m: (m["power"] or {}).get("state") == "going", timeout=3))
+        self.assertEqual(self.sup.cmds, ["status", "quit"])
+        self.assertNotEqual(self.logged("power_go")[0]["why"], "quit_timeout", "the status said idle")
+
+    def test_logind_says_no(self):
+        self.replies["systemctl"] = (1, "", "Call to Reboot failed: Access denied\n")
+        c = self.start(dry_run=False)
+        c.call("power", action="reboot")
+        failed = c.state(lambda m: (m["power"] or {}).get("state") == "failed")
+        self.assertEqual(failed["power"]["detail"], "Call to Reboot failed: Access denied")
+
+
+if __name__ == "__main__":
+    unittest.main()

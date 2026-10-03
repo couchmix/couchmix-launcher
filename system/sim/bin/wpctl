@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+# The sim's stand-in for WirePlumber's wpctl: see ../fake_pipewire.py.
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+from fake_pipewire import wpctl  # noqa: E402
+
+sys.exit(wpctl(sys.argv[1:]))

@@ -158,6 +158,17 @@ class FakeInput:
         time.sleep(gap)
         return t
 
+    def hold(self, action, seconds, key="sim/pad0", slot=0):
+        """Down for seconds, then up: Home held opens the power menu."""
+        t = time.monotonic()
+        for c in list(self.clients):
+            self.send(c, {"event": "press", "t": t, "action": action, "slot": slot, "key": key,
+                          "repeat": False, "via": "button", "sent": None})
+        time.sleep(seconds)
+        for c in list(self.clients):
+            self.send(c, {"event": "release", "t": time.monotonic(), "action": action, "slot": slot, "key": key})
+        return t
+
 
 class Ctx:
     def __init__(self, args):
@@ -235,7 +246,8 @@ def screens(ctx):
         """The library's tiles, worked out as the launcher does."""
         games = lib.sort_games((sup.call("library") or {}).get("games") or [])
         carts = (sup.call("list") or {}).get("carts") or []
-        return [f"game:{g['id']}" for g in games] + [f"cart:{c}" for c in carts] + ["add", "controllers"]
+        return ([f"game:{g['id']}" for g in games] + [f"cart:{c}" for c in carts]
+                + ["add", "controllers", "settings"])
 
     def to(key):
         """Focus a library tile (an index, or its key) from wherever focus
@@ -259,9 +271,10 @@ def screens(ctx):
     # The fake's demo library, recently played first: 0 Probe, 1 Hello GL,
     # 2 Lantern Keep, 3 the long name; then by when added: 4 starfield-racer
     # (downloading), 5 missing (failed), 6 Neon Drift (can't be played),
-    # 7 Blocks Party, 8 Save Hog; 9-14 dev carts; 15 Add a game; 16 Controllers.
+    # 7 Blocks Party, 8 Save Hog; 9-14 dev carts; 15 Add a game; 16 Controllers;
+    # 17 Settings.
     ctx.shot("01-library")
-    to(16)
+    to(17)
     ctx.shot("02-library-bottom")
     to(0)
     pad.press("confirm", 0.3)
@@ -375,6 +388,57 @@ def screens(ctx):
     ctx.check("quit_to_library", sup.wait_state("idle", m, 8))
     ctx.check("painted_after_quit", ctx.wait_log("painted", m, timeout=3, state="idle"))
     ctx.shot("22-page-after-quit", 0.8)
+
+    # Settings and the power menu (milestone 006), with couchmix-system over
+    # a recorded 4K30 TV's wlr-randr and a stand-in PipeWire (run.sh).
+    system = Client(a.system_socket)
+
+    def system_state(pred, since, timeout=5):
+        return system.wait(lambda m: m.get("event") == "system" and pred(m), since, timeout)
+
+    def mode_of(m):
+        return ((m["display"].get("outputs") or [{}])[0].get("mode") or {}).get("id")
+
+    first = system_state(lambda m: True, 0, 10)
+    ctx.check("4k30_tv_put_in_1080p60", first and mode_of(first) == "1920x1080@60000", first and mode_of(first))
+    pad.press("back", 0.3)
+    to("settings")
+    pad.press("confirm", 0.5)
+    ctx.shot("23-settings-display")
+    pad.press("confirm", 0.4)  # Display: its modes
+    ctx.shot("24-settings-modes")
+    modes = [m["id"] for m in first["display"]["outputs"][0]["modes"]] if first else []
+    for _ in range(1 + modes.index("1280x720@60000") if "1280x720@60000" in modes else 0):
+        pad.press("down", 0.04)
+    t = pad.press("confirm", 0.1)
+    ctx.check("mode_on_trial", system_state(
+        lambda m: (m["display"].get("trial") or {}).get("mode", {}).get("id") == "1280x720@60000", t))
+    ctx.shot("25-keep-display-mode")
+    t = pad.press("back", 0.1)  # Go back
+    ctx.check("mode_went_back", system_state(lambda m: not m["display"].get("trial")
+                                             and mode_of(m) == "1920x1080@60000", t))
+    pad.press("down", 0.3)  # Sound
+    t = pad.press("right", 0.1)
+    ctx.check("volume_up", system_state(lambda m: m["sound"]["volume"] == 85, t))
+    ctx.shot("26-settings-sound")
+    pad.press("left", 0.1)
+    pad.press("down", 0.3)  # Storage
+    ctx.shot("27-settings-storage")
+    pad.press("down", 0.5)  # About
+    ctx.shot("28-settings-about")
+    pad.press("down", 0.2)  # Restart
+    pad.press("confirm", 0.4)
+    ctx.shot("29-restart-confirm")
+    t = pad.press("confirm", 0.1)
+    ctx.check("restart_is_a_dry_run_here",
+              system_state(lambda m: (m.get("power") or {}).get("state") == "dry_run", t, 10))
+    ctx.shot("30-restart-dry-run-toast", 0.6)
+    pad.press("back", 0.4)  # the library
+    t = pad.hold("home", 2.4)
+    ctx.check("home_held_opens_the_power_menu", ctx.wait_log("power_menu", t, timeout=1))
+    ctx.shot("31-power-menu")
+    pad.press("back", 0.3)
+
     ctx.check("no_hidden_frames", ctx.hidden() == 0, ctx.hidden())
     ctx.summary["frames_records_during_game"] = swaps
     ctx.summary["memory_after"] = ctx.memory(pid)
@@ -492,6 +556,18 @@ def systemd(ctx):
     ctx.summary["kill_restart"] = kills
     ctx.check("restart_under_2s", all(k["first_content_s"] and k["first_content_s"] < 2 for k in kills),
               [k["first_content_s"] for k in kills])
+    # The library's place comes back after a kill (milestone 006): two
+    # tiles right, then killed once launcher-state.json has it.
+    time.sleep(0.5)
+    m = time.monotonic()
+    wtype("Right", "Right")
+    moved = [e["to"] for e in ctx.events(m) if e["kind"] == "focus_moved" and e["screen"] == "library"]
+    time.sleep(1.0)
+    t = time.monotonic()
+    restart(ctx)
+    back = ctx.wait_log("place_restored", t, timeout=5)
+    ctx.check("place_kept_across_a_kill", moved and back and back["index"] == moved[-1],
+              {"moved_to": moved[-1] if moved else None, "restored": back and back["index"]})
     sup = Client(a.socket)
     m = time.monotonic()
     sup.call("launch", cart="probe.wasc")
@@ -525,6 +601,7 @@ def main():
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
     p.add_argument("--input-socket", default=os.path.join(rt, "couchmix-input.sock"))
     p.add_argument("--bt-socket", default=os.path.join(rt, "couchmix-bt.sock"))
+    p.add_argument("--system-socket", default=os.path.join(rt, "couchmix-system.sock"))
     p.add_argument("--results", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--cycles", type=int, default=10)

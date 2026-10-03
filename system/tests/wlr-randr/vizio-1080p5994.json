@@ -1,0 +1,79 @@
+[
+  {
+    "name": "HDMI-A-1",
+    "description": "VIZIO, Inc VIZIO (HDMI-A-1)",
+    "make": "VIZIO, Inc",
+    "model": "VIZIO",
+    "serial": null,
+    "physical_size": {
+      "width": 930,
+      "height": 520
+    },
+    "enabled": true,
+    "modes": [
+      {
+        "width": 1920,
+        "height": 1080,
+        "refresh": 59.939999,
+        "preferred": true,
+        "current": true
+      },
+      {
+        "width": 1680,
+        "height": 1050,
+        "refresh": 59.882999,
+        "preferred": false,
+        "current": false
+      },
+      {
+        "width": 1280,
+        "height": 1024,
+        "refresh": 60.020000,
+        "preferred": false,
+        "current": false
+      },
+      {
+        "width": 1440,
+        "height": 900,
+        "refresh": 59.887001,
+        "preferred": false,
+        "current": false
+      },
+      {
+        "width": 1280,
+        "height": 720,
+        "refresh": 59.939999,
+        "preferred": false,
+        "current": false
+      },
+      {
+        "width": 1024,
+        "height": 768,
+        "refresh": 60.004002,
+        "preferred": false,
+        "current": false
+      },
+      {
+        "width": 800,
+        "height": 600,
+        "refresh": 60.317001,
+        "preferred": false,
+        "current": false
+      },
+      {
+        "width": 640,
+        "height": 480,
+        "refresh": 59.939999,
+        "preferred": false,
+        "current": false
+      }
+    ],
+    "position": {
+      "x": 0,
+      "y": 0
+    },
+    "transform": "normal",
+    "scale": 1.000000,
+    "adaptive_sync": false
+  }
+]

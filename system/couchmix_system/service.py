@@ -1,0 +1,629 @@
+"""couchmix-system: the box itself (milestone 006). A small service like
+couchmix-input: it keeps the display in a good mode, the sound on HDMI at
+the player's volume, restarts and shuts down the console, and knows its
+versions and health, so the launcher only needs a socket.
+
+Events (service -> every client), one JSON object per line, on connect and
+whenever something in them changes:
+  {"event": "system", "t": T,
+   "display": {"outputs": [{"name": "HDMI-A-1", "display": EDID name, "mode": MODE,
+                            "auto": MODE, "rule": "1080p60|largest|preferred",
+                            "override": MODE | null, "preferred": MODE | null,
+                            "modes": [MODE, ...]}, ...],
+               "trial": {"output", "mode": MODE, "seconds": 15} | null,
+               "error": null | why there's no list of outputs},
+   "sound": {"volume": 80, "muted": false, "step": 5, "output": sink description | null,
+             "error": null | "No HDMI sound output." | "PipeWire isn't answering."},
+   "power": null | {"action": "reboot|poweroff",
+                    "state": "quitting|going|failed|dry_run", "detail": ...}}
+  MODE: {"id": "1920x1080@60000", "width", "height", "hz", "label"}. The
+  first output is the one the launcher shows. failed and dry_run are said
+  once; power is null again after them.
+
+Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
+  {"cmd": "status"}                     -> display, sound, power
+  {"cmd": "info"}                       -> versions {runner, launcher, spike, system,
+                                           os, kernel, labwc}, uptime_s,
+                                           temperature_c, throttled {raw, now, since_boot}
+  {"cmd": "refresh"}                    read the outputs and sinks again now
+  {"cmd": "set_mode", "mode": id | "auto", "output": name, "keep": false}
+                                        output defaults to the first; a mode is a
+                                        trial, back by itself in 15 s, unless kept
+  {"cmd": "keep_mode"}, {"cmd": "revert_mode"}
+  {"cmd": "volume", "step": 1 | -1} or {"cmd": "volume", "set": 0-100}
+  {"cmd": "mute", "on": true | false}   without "on": toggle
+  {"cmd": "power", "action": "reboot" | "poweroff"}
+      quits a game in front the way Quit does, so it saves; waits for it to
+      exit (up to 10 s); then calls logind through systemctl. With
+      --power-dry-run it asks logind whether it would (CanReboot,
+      CanPowerOff) instead, and does nothing.
+
+From the supervisor ($XDG_RUNTIME_DIR/couchmix.sock): status on connect,
+then its state events, to know whether a game is in front.
+
+The display is read at start, whenever a DRM connector's status or EDID
+changes (polled in sysfs, which costs nothing), and every 30 s. Sound is
+read at start and whenever PipeWire's objects change (pw-dump --monitor).
+Everything goes to <results>/system.jsonl, timestamped with
+CLOCK_MONOTONIC like the other services.
+"""
+
+import argparse
+import heapq
+import json
+import os
+import re
+import selectors
+import signal
+import socket
+import subprocess
+import sys
+import time
+import traceback
+
+from . import display, edid, info
+from .display import TRIAL_S, Display, Randr
+from .settings import Settings
+from .sound import STEP, Sound, Wpctl
+
+GAME_STATES = ("launching", "running", "paused")
+QUIT_WAIT_S = 10.0  # the supervisor kills a game 3 s after SIGTERM; this is margin
+SUP_RETRY_S = 1.0
+DRM_EVERY_S = 1.0
+HOTPLUG_CHECKS_S = (0.5, 2.0, 5.0)  # labwc takes a moment to bring an output up
+DISPLAY_EVERY_S = 30.0
+SOUND_EVERY_S = 60.0
+SOUND_SETTLE_S = 1.0  # PipeWire changes come in bursts
+MONITOR_RETRY_S = (5.0, 60.0)  # PipeWire away: look again after 5 s, then less often
+CLIENT_BACKLOG = 1 << 20
+
+
+def sd_notify(msg):
+    addr = os.environ.get("NOTIFY_SOCKET")
+    if not addr:
+        return
+    if addr.startswith("@"):
+        addr = "\0" + addr[1:]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.sendto(msg.encode(), addr)
+    except OSError:
+        pass
+
+
+class Conn:
+    """A non-blocking JSON-lines connection with an output buffer."""
+
+    def __init__(self, sock):
+        self.sock = sock
+        sock.setblocking(False)
+        self.inbuf = b""
+        self.out = bytearray()
+
+    def send(self, msg):
+        self.out += (json.dumps(msg) + "\n").encode()
+        return self.flush()
+
+    def flush(self):
+        """False if the connection is gone or hopelessly behind."""
+        while self.out:
+            try:
+                n = self.sock.send(self.out)
+            except (BlockingIOError, InterruptedError):
+                return len(self.out) < CLIENT_BACKLOG
+            except OSError:
+                return False
+            del self.out[:n]
+        return True
+
+    def lines(self):
+        """Whole lines that have arrived, or None once it's closed."""
+        try:
+            data = self.sock.recv(65536)
+        except (BlockingIOError, InterruptedError):
+            return []
+        except OSError:
+            return None
+        if not data:
+            return None
+        self.inbuf += data
+        out = []
+        while b"\n" in self.inbuf:
+            line, self.inbuf = self.inbuf.split(b"\n", 1)
+            try:
+                msg = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(msg, dict):
+                out.append(msg)
+        return None if len(self.inbuf) > CLIENT_BACKLOG else out
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+class Service:
+    def __init__(self, args, randr=None, audio=None, run=subprocess.run):
+        self.args = args
+        self.run = run
+        os.makedirs(args.results, exist_ok=True)
+        self.log_f = open(os.path.join(args.results, "system.jsonl"), "a", buffering=1)
+        self.settings = Settings(args.settings, self.log)
+        cmdline = edid.read_cmdline(args.kernel_cmdline)
+        self.display = Display(randr or Randr(args.wlr_randr, run), self.settings, self.log, time.monotonic,
+                               invented=lambda name: edid.invented(name, cmdline, args.drm))
+        self.audio = audio or Wpctl(run)
+        self.sound = Sound(self.audio, self.settings, self.log)
+        self.sel = selectors.DefaultSelector()
+        self.timers = []  # heap of (when, n, fn)
+        self.timer_n = 0
+        self.clients = []
+        self.listener = None
+        self.sup = None
+        self.sup_state = None  # the supervisor's, None while it isn't connected
+        self.power = None  # {"action", "state", "detail", "n"} once asked
+        self.power_n = 0
+        self.monitor = None
+        self.monitor_retry = MONITOR_RETRY_S[0]
+        self.sound_due = False
+        self.drm = None
+        self.sent = None  # the last state broadcast
+        self.versions = {}
+        self.running = True
+
+    def log(self, kind, **fields):
+        self.log_f.write(json.dumps({"t": time.monotonic(), "kind": kind, **fields}) + "\n")
+
+    def after(self, seconds, fn):
+        self.timer_n += 1
+        heapq.heappush(self.timers, (time.monotonic() + seconds, self.timer_n, fn))
+
+    # ── what goes out ──
+    def state(self):
+        p = self.power
+        return {"display": self.display.wire(), "sound": self.sound.wire(),
+                "power": {k: p[k] for k in ("action", "state", "detail")} if p else None}
+
+    def publish(self):
+        st = self.state()
+        if st == self.sent:
+            return
+        self.sent = st
+        msg = {"event": "system", "t": time.monotonic(), **st}
+        for c in list(self.clients):
+            self.send(c, msg)
+
+    def send(self, c, msg):
+        if not c.send(msg):
+            self.drop_client(c)
+        elif c.out:
+            self.sel.modify(c.sock, selectors.EVENT_READ | selectors.EVENT_WRITE, ("client", c))
+
+    # ── the display ──
+    def refresh_display(self, why):
+        first = self.display.first()
+        if self.display.refresh(why):
+            self.log("display", why=why, **self.display.wire())
+            now = self.display.first()
+            if (first and first.name) != (now and now.name):
+                self.sound_soon()  # the HDMI sink to use is the one on its port
+        self.publish()
+
+    def display_poll(self):
+        self.refresh_display("poll")
+        self.after(DISPLAY_EVERY_S, self.display_poll)
+
+    def watch_drm(self):
+        now = display.connectors(self.args.drm)
+        if self.drm is not None and now != self.drm:
+            self.log("hotplug", connectors={k: v[0] for k, v in now.items()})
+            for s in HOTPLUG_CHECKS_S:
+                self.after(s, lambda: self.refresh_display("hotplug"))
+        self.drm = now
+        if os.path.isdir(self.args.drm):
+            self.after(DRM_EVERY_S, self.watch_drm)
+
+    def trial_due(self, trial):
+        if self.display.trial is trial:
+            self.display.revert("timeout")
+            self.publish()
+
+    # ── sound ──
+    def sync_sound(self):
+        first = self.display.first()
+        if self.sound.sync(first.name if first else None):
+            self.log("sound", **self.sound.wire())
+        self.publish()
+
+    def sound_soon(self):
+        if not self.sound_due:
+            self.sound_due = True
+            self.after(SOUND_SETTLE_S, self.sound_now)
+
+    def sound_now(self):
+        self.sound_due = False
+        self.sync_sound()
+
+    def sound_poll(self):
+        self.sync_sound()
+        self.after(SOUND_EVERY_S, self.sound_poll)
+
+    def start_monitor(self):
+        if self.monitor or not hasattr(self.audio, "monitor"):
+            return
+        p = self.audio.monitor()
+        if p is None:
+            return
+        os.set_blocking(p.stdout.fileno(), False)
+        self.sel.register(p.stdout, selectors.EVENT_READ, ("monitor", p))
+        self.monitor = p
+
+    def monitor_io(self, p):
+        try:
+            data = os.read(p.stdout.fileno(), 1 << 16)
+        except BlockingIOError:
+            return
+        except OSError:
+            data = b""
+        self.sound_soon()
+        if data:
+            self.monitor_retry = MONITOR_RETRY_S[0]
+            return
+        # pw-dump quit: PipeWire stopped or restarted. Look again soon.
+        self.sel.unregister(p.stdout)
+        p.stdout.close()
+        p.wait()
+        self.monitor = None
+        self.log("pipewire_monitor_ended", rc=p.returncode, retry_s=self.monitor_retry)
+        self.after(self.monitor_retry, self.start_monitor)
+        self.monitor_retry = min(MONITOR_RETRY_S[1], self.monitor_retry * 2)
+
+    # ── power ──
+    def power_start(self, action):
+        if action not in ("reboot", "poweroff"):
+            return {"ok": False, "error": "action is reboot or poweroff"}
+        if self.power and self.power["state"] in ("quitting", "going"):
+            return {"ok": False, "error": "busy", "detail": f"already doing {self.power['action']}"}
+        self.power_n += 1
+        n = self.power_n
+        # Connected, but its status hasn't come back yet (this service just
+        # started, or the supervisor did): a game may be in front, so it's
+        # asked to quit anyway. With none, it says so and power goes on.
+        game = self.sup_state in GAME_STATES or (self.sup is not None and self.sup_state is None)
+        self.power = {"action": action, "state": "quitting", "detail": None, "n": n}
+        self.log("power", action=action, game_state=self.sup_state, dry_run=self.args.power_dry_run)
+        if game and self.to_sup(cmd="quit"):
+            self.after(QUIT_WAIT_S, lambda: self.power_go(n, "quit_timeout"))
+        else:
+            self.after(0, lambda: self.power_go(n, "no_game"))  # after the reply goes out
+        return {"ok": True}
+
+    def power_go(self, n, why):
+        p = self.power
+        if not p or p["n"] != n or p["state"] != "quitting":
+            return
+        p["state"] = "going"
+        self.log("power_go", action=p["action"], why=why)
+        self.publish()
+        self.settings.flush()
+        ok, detail = self.logind(p["action"])
+        p["state"] = "dry_run" if self.args.power_dry_run else "going" if ok else "failed"
+        p["detail"] = detail
+        self.log("power_called", action=p["action"], ok=ok, state=p["state"], detail=detail)
+        self.publish()
+        if p["state"] != "going":
+            self.power = None  # said once: not news to whoever connects next
+
+    def logind(self, action):
+        """(ok, detail). systemctl asks logind over D-Bus; polkit lets the
+        user of the active seat session reboot and power off."""
+        if self.args.power_dry_run:
+            method = "CanReboot" if action == "reboot" else "CanPowerOff"
+            out = info.run_text(self.run, ["busctl", "call", "org.freedesktop.login1", "/org/freedesktop/login1",
+                                           "org.freedesktop.login1.Manager", method])
+            m = re.search(r'"([\w-]+)"', out or "")
+            return True, f"logind answers {m[1] if m else 'nothing'} to {method}"
+        try:
+            r = self.run(["systemctl", "--no-ask-password", action], capture_output=True, text=True,
+                         timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return False, str(e)[:300]
+        return r.returncode == 0, (r.stderr or "").strip()[:300] or None
+
+    # ── the supervisor ──
+    def sup_connect(self):
+        if self.sup or not self.running:
+            return
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            s.connect(self.args.socket)
+        except OSError:
+            s.close()
+            self.after(SUP_RETRY_S, self.sup_connect)
+            return
+        self.sup = Conn(s)
+        self.sel.register(s, selectors.EVENT_READ, ("sup", None))
+        self.log("supervisor", connected=True)
+        self.to_sup(cmd="status")
+
+    def to_sup(self, **msg):
+        if not self.sup:
+            return False
+        msg.setdefault("t", time.monotonic())
+        if self.sup.send(msg):
+            if self.sup.out:
+                self.sel.modify(self.sup.sock, selectors.EVENT_READ | selectors.EVENT_WRITE, ("sup", None))
+            return True
+        self.sup_lost()
+        return False
+
+    def sup_lost(self):
+        if not self.sup:
+            return
+        try:
+            self.sel.unregister(self.sup.sock)
+        except (KeyError, ValueError):
+            pass
+        self.sup.close()
+        self.sup = None
+        self.sup_state = None
+        self.log("supervisor", connected=False)
+        if self.running and self.power and self.power["state"] == "quitting":
+            self.power_go(self.power["n"], "supervisor_gone")
+        if self.running:
+            self.after(SUP_RETRY_S, self.sup_connect)
+
+    def handle_sup(self, msg):
+        if msg.get("reply_to") == "status" and msg.get("ok"):
+            self.sup_state = msg.get("state")
+        elif msg.get("event") == "state":
+            self.sup_state = msg.get("state")
+        elif msg.get("reply_to") == "quit" and not msg.get("ok"):
+            # Nothing to quit: no game after all, or it had just ended.
+            self.log("quit_refused", error=msg.get("error"))
+            self.sup_state = None if self.sup_state in GAME_STATES else self.sup_state
+            if self.power and self.power["state"] == "quitting":
+                return self.power_go(self.power["n"], "nothing_to_quit")
+        # Only a state the supervisor has said counts: any other message can
+        # come in before its status reply.
+        if (self.power and self.power["state"] == "quitting" and self.sup_state is not None
+                and self.sup_state not in GAME_STATES):
+            self.power_go(self.power["n"], "game_quit")
+
+    def sup_io(self, mask):
+        if mask & selectors.EVENT_WRITE and self.sup:
+            if not self.sup.flush():
+                return self.sup_lost()
+            if not self.sup.out:
+                self.sel.modify(self.sup.sock, selectors.EVENT_READ, ("sup", None))
+        if mask & selectors.EVENT_READ and self.sup:
+            msgs = self.sup.lines()
+            if msgs is None:
+                return self.sup_lost()
+            for msg in msgs:
+                self.handle_sup(msg)
+
+    # ── clients ──
+    def command(self, msg):
+        cmd = msg.get("cmd")
+        if cmd == "status":
+            return {"ok": True, **self.state()}
+        if cmd == "info":
+            return {"ok": True, "versions": self.versions, **info.facts(self.run)}
+        if cmd == "refresh":
+            self.refresh_display("asked")
+            self.sync_sound()
+            return {"ok": True, **self.state()}
+        if cmd == "set_mode":
+            mode = msg.get("mode")
+            err = self.display.choose(msg.get("output"), mode if isinstance(mode, str) else None,
+                                      keep=msg.get("keep") is True)
+            if self.display.trial:
+                trial = self.display.trial
+                self.after(TRIAL_S, lambda: self.trial_due(trial))
+            return {"ok": False, "error": err} if err else {"ok": True}
+        if cmd == "keep_mode":
+            err = self.display.keep()
+            return {"ok": False, "error": err} if err else {"ok": True}
+        if cmd == "revert_mode":
+            self.display.revert()
+            return {"ok": True}
+        if cmd == "volume":
+            step, value = msg.get("step"), msg.get("set")
+            if isinstance(step, int) and not isinstance(step, bool):
+                value = self.sound.want["volume"] + step * STEP
+            if not isinstance(value, (int, float)) or isinstance(value, bool):
+                return {"ok": False, "error": "volume takes step (+1 or -1) or set (0 to 100)"}
+            self.sound.change(volume=value)
+            return {"ok": True, "volume": self.sound.want["volume"]}
+        if cmd == "mute":
+            on = msg.get("on")
+            self.sound.change(muted=(not self.sound.want["muted"]) if on is None else bool(on))
+            return {"ok": True, "muted": self.sound.want["muted"]}
+        if cmd == "power":
+            return self.power_start(msg.get("action"))
+        return {"ok": False, "error": f"unknown command {cmd!r}"}
+
+    def accept(self):
+        try:
+            s, _ = self.listener.accept()
+        except OSError:
+            return
+        c = Conn(s)
+        self.clients.append(c)
+        self.sel.register(s, selectors.EVENT_READ, ("client", c))
+        self.send(c, {"event": "system", "t": time.monotonic(), **self.state()})
+
+    def drop_client(self, c):
+        if c in self.clients:
+            self.clients.remove(c)
+            try:
+                self.sel.unregister(c.sock)
+            except (KeyError, ValueError):
+                pass
+            c.close()
+
+    def client_io(self, c, mask):
+        if mask & selectors.EVENT_WRITE:
+            if not c.flush():
+                return self.drop_client(c)
+            if not c.out:
+                self.sel.modify(c.sock, selectors.EVENT_READ, ("client", c))
+        if mask & selectors.EVENT_READ:
+            msgs = c.lines()
+            if msgs is None:
+                return self.drop_client(c)
+            for msg in msgs:
+                self.log("cmd", **{k: v for k, v in msg.items() if k != "t"})
+                try:
+                    r = self.command(msg)
+                except Exception as e:  # noqa: BLE001
+                    # A bug in one command is that command's error, not the
+                    # end of the service.
+                    self.log("command_crashed", cmd=msg.get("cmd"), error=repr(e),
+                             trace=traceback.format_exc()[-2000:])
+                    r = {"ok": False, "error": "internal_error", "detail": repr(e)[:300]}
+                r["reply_to"] = msg.get("cmd")
+                if c not in self.clients:
+                    return
+                self.send(c, r)
+                self.publish()
+
+    # ── the loop ──
+    def listen(self):
+        path = self.args.listen
+        if os.path.exists(path):
+            os.remove(path)
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.bind(path)
+        s.listen(8)
+        s.setblocking(False)
+        self.listener = s
+        self.sel.register(s, selectors.EVENT_READ, ("listen", None))
+
+    def start(self):
+        self.listen()
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self.versions = info.versions({"launcher": self.args.launcher_dir, "spike": self.args.spike_dir,
+                                       "system": here}, self.args.runner_stamp, self.run)
+        self.log("system_start", pid=os.getpid(), versions=self.versions, settings=self.settings.data,
+                 dry_run=self.args.power_dry_run)
+        # The mode first: the launcher's unit waits for READY (Before=), so
+        # its first frame is already in the right mode.
+        self.display_poll()
+        sd_notify("READY=1")
+        self.sound_poll()
+        self.start_monitor()
+        self.watch_drm()
+        self.sup_connect()
+
+    def step(self, max_wait=None):
+        now = time.monotonic()
+        wait = max(0.0, self.timers[0][0] - now) if self.timers else 1.0
+        if max_wait is not None:
+            wait = min(wait, max_wait)
+        for key, mask in self.sel.select(wait):
+            kind, obj = key.data
+            if kind == "listen":
+                self.accept()
+            elif kind == "client":
+                self.client_io(obj, mask)
+            elif kind == "sup":
+                self.sup_io(mask)
+            elif kind == "monitor":
+                self.monitor_io(obj)
+        now = time.monotonic()
+        while self.timers and self.timers[0][0] <= now:
+            _, _, fn = heapq.heappop(self.timers)
+            try:
+                fn()
+            except Exception as e:  # noqa: BLE001
+                self.log("error", error=repr(e), trace=traceback.format_exc()[-2000:])
+
+    def run_forever(self):
+        self.start()
+        try:
+            while self.running:
+                self.step()
+        finally:
+            self.close()
+
+    def close(self):
+        self.running = False
+        for c in list(self.clients):
+            self.drop_client(c)
+        self.sup_lost()
+        if self.monitor:
+            self.monitor.kill()
+            self.monitor.wait()
+        if self.listener:
+            self.listener.close()
+            try:
+                os.remove(self.args.listen)
+            except OSError:
+                pass
+        self.settings.flush()
+        self.sel.close()
+        self.log_f.close()
+
+
+def send(path, line, follow=0.0):
+    """--send: one command, printing the reply (and events for --follow s)."""
+    msg = json.loads(line)
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(path)
+    s.sendall((json.dumps(msg) + "\n").encode())
+    f = s.makefile("rb")
+    s.settimeout(10)
+    replied = False
+    deadline = None
+    while True:
+        try:
+            raw = f.readline()
+        except (socket.timeout, OSError):
+            break
+        if not raw:
+            break
+        got = json.loads(raw)
+        if got.get("reply_to") == msg.get("cmd"):
+            print(json.dumps(got, indent=2))
+            replied = True
+            if not follow:
+                break
+            deadline = time.monotonic() + follow
+            s.settimeout(follow)
+        elif replied and follow:
+            print(json.dumps(got, indent=2))
+        if deadline and time.monotonic() >= deadline:
+            break
+    return 0 if replied else 1
+
+
+def main(argv=None):
+    rt = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+    home = os.path.expanduser("~")
+    p = argparse.ArgumentParser(prog="couchmix_system", description=__doc__.split("\n")[0])
+    p.add_argument("--listen", default=os.path.join(rt, "couchmix-system.sock"))
+    p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"), help="the supervisor's")
+    p.add_argument("--results", default=os.path.join(home, "couchmix", "results"))
+    p.add_argument("--settings", default=os.path.join(home, "couchmix", "settings.json"))
+    p.add_argument("--wlr-randr", default="wlr-randr", help="the wlr-randr command")
+    p.add_argument("--drm", default="/sys/class/drm", help="where the DRM connectors are, to notice hotplugs")
+    p.add_argument("--kernel-cmdline", default="/proc/cmdline",
+                   help="its video= mode is checked against the TV's EDID (see edid.py)")
+    p.add_argument("--power-dry-run", action="store_true",
+                   help="Restart and Shut down only ask logind whether they could")
+    p.add_argument("--launcher-dir", default=os.path.join(home, "couchmix-launcher"))
+    p.add_argument("--spike-dir", default=os.path.join(home, "couchmix-spike"))
+    p.add_argument("--runner-stamp", default=os.path.join(home, "couchmix", "bin", "wasmcart-run.stamp"))
+    p.add_argument("--send", metavar="JSON", help="send one command to a running service and print the reply")
+    p.add_argument("--follow", type=float, default=0.0, help="with --send: print events for this long too")
+    args = p.parse_args(argv)
+    if args.send:
+        return send(args.listen, args.send, args.follow)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    Service(args).run_forever()
+    return 0

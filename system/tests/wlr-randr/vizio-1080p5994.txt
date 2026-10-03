@@ -1,0 +1,19 @@
+HDMI-A-1 "VIZIO, Inc VIZIO (HDMI-A-1)"
+  Make: VIZIO, Inc
+  Model: VIZIO
+  Serial: (null)
+  Physical size: 930x520 mm
+  Enabled: yes
+  Modes:
+    1920x1080 px, 59.939999 Hz (preferred, current)
+    1680x1050 px, 59.882999 Hz
+    1280x1024 px, 60.020000 Hz
+    1440x900 px, 59.887001 Hz
+    1280x720 px, 59.939999 Hz
+    1024x768 px, 60.004002 Hz
+    800x600 px, 60.317001 Hz
+    640x480 px, 59.939999 Hz
+  Position: 0,0
+  Transform: normal
+  Scale: 1.000000
+  Adaptive Sync: disabled
