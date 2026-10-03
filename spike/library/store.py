@@ -134,8 +134,16 @@ class Library:
 
     # ── records ──
     def write(self, rec):
+        """Persist a record. If the disk refuses (full, read-only), the
+        record in memory stays right and reconcile repairs the file after a
+        restart; a failed write mustn't take the supervisor down."""
         rec["updated"] = time.time()
-        write_json_atomic(self.record_path(rec["id"]), rec)
+        try:
+            write_json_atomic(self.record_path(rec["id"]), rec)
+            return True
+        except OSError as e:
+            self.sup.events.write("record_write_failed", id=rec["id"], error=str(e))
+            return False
 
     def changed(self, gid=None):
         self.sup.events.write("library_changed", id=gid)

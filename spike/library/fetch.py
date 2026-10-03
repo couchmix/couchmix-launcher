@@ -44,6 +44,7 @@ import ssl
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -395,8 +396,11 @@ class Fetch:
             except ValueError:
                 resp.close()
                 raise Restart() from None
+            # A server that ignores If-Range would splice two versions of the
+            # file together: check the validator on the 206 as well.
             if (unit != "bytes" or start != have or (sc.get("total") is not None and total != sc["total"])
-                    or (sc.get("etag") and strong and strong != sc["etag"])):
+                    or (sc.get("etag") and strong and strong != sc["etag"])
+                    or (not sc.get("etag") and last_mod and last_mod != sc.get("last_modified"))):
                 resp.close()
                 raise Restart()
             self.total = total
@@ -565,7 +569,14 @@ def main():
 
     threading.Thread(target=watchdog, daemon=True).start()
     try:
-        sys.exit(fx.run())
+        try:
+            sys.exit(fx.run())
+        except OSError as e:
+            # A full disk can turn up anywhere a file is written (the
+            # sidecar, the part, the rename); the body loop catches its own.
+            if e.errno == errno.ENOSPC:
+                raise Fail("no_space", "the disk is full") from None
+            raise
     except Cancelled:
         finish("cancelled", got=fx.got, total=fx.total)
         sys.exit(EXIT["cancelled"])
@@ -581,7 +592,6 @@ def main():
         finish(state, **msg)
         sys.exit(EXIT[state])
     except Exception as e:  # noqa: BLE001 -- a bug here still ends in a kind
-        import traceback
         traceback.print_exc()
         finish("interrupted", error=error_dict("interrupted", f"internal error: {describe(e)}"),
                got=fx.got, total=fx.total)

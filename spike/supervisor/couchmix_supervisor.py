@@ -729,7 +729,12 @@ class Supervisor:
         if cmd == "launch":
             return self.launch(msg.get("cart", ""), msg.get("args", []), msg.get("pads"), game=msg.get("game"))
         if cmd in LIBRARY_COMMANDS:
-            return getattr(self.library, "cmd_" + cmd)(msg)
+            try:
+                return getattr(self.library, "cmd_" + cmd)(msg)
+            except OSError as e:
+                # A full or failing disk is an answer, not a supervisor crash.
+                self.events.write("library_error", cmd=cmd, error=str(e))
+                return {"ok": False, "error": "disk_error", "detail": str(e)}
         if cmd == "home":
             return self.home(msg.get("t"))
         if cmd == "resume":

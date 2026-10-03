@@ -618,6 +618,33 @@ class RealRunner(Base):
         self.assertEqual(term["reason"], "force_quit")
         self.assertGreater(self.counter(self.sup.save_path(gid)), 0)
 
+    def test_dev_carts_still_work_like_milestone_001(self):
+        # The bench's checks: three traps block the cart until reset, a
+        # cart that isn't wasm is "malformed", list shows them.
+        for name in ("crash.wasc", "probe.wasc"):
+            with open(os.path.join(self.sup.dirs["carts"], name), "wb") as f:
+                f.write(spike_cart(name))
+        reasons = []
+        for _ in range(3):
+            m = self.c.mark()
+            self.assertTrue(self.c.call("launch", cart="crash.wasc")["ok"])
+            reasons.append(self.c.wait_event("terminated", m, 20)["reason"])
+            self.c.wait_event("state", m, 5, state="idle")
+        self.assertEqual(reasons, ["trap"] * 3)
+        self.assertEqual(self.c.call("launch", cart="crash.wasc")["reason"], "repeated_failures")
+        self.c.call("reset_failures", cart="crash.wasc")
+        with open(os.path.join(self.sup.dirs["carts"], "zz-malformed.wasc"), "wb") as f:
+            f.write(cart(manifest={"name": "malformed"}, wasm_bytes=b"this is not wasm"))
+        self.assertEqual(self.c.call("launch", cart="zz-malformed.wasc")["reason"], "malformed")
+        self.assertEqual(self.c.call("list")["carts"], ["crash.wasc", "probe.wasc", "zz-malformed.wasc"])
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", cart="probe.wasc")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"))
+        self.c.call("quit")
+        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "quit")
+        launch = [e for e in self.sup.events() if e["kind"] == "launch"][-1]
+        self.assertIn(os.path.join(self.sup.dirs["saves"], "default", "dev-probe.sav"), launch["cmd"])
+
     def test_v4_dev_cart_is_refused_before_running(self):
         with open(os.path.join(self.sup.dirs["carts"], "hello-v4.wasc"), "wb") as f:
             f.write(fixture("hello-v4.wasc"))
