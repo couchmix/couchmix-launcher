@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Crash injection: SIGKILL the fetch worker at random byte offsets, the
-supervisor in the middle of an install, and the runner while its save
-changes every frame, then check the invariants:
+supervisor in the middle of an install (again with its fsyncs slowed, so
+kills land with records still queued on its writer thread), and the runner
+while its save changes every frame, then check the invariants:
 
   - no cart in the library that isn't byte for byte what was served (so
     never a partial or unvalidated one), at any moment, restart or not;
@@ -178,13 +179,25 @@ class Crash(unittest.TestCase):
     @unittest.skipUnless(os.path.exists("/proc/self/stat"),
                          "the supervisor finds an orphaned worker through /proc (Linux only)")
     def test_kill_the_supervisor_mid_install(self):
+        self.kill_the_supervisor("supervisor")
+
+    @unittest.skipUnless(os.path.exists("/proc/self/stat"),
+                         "the supervisor finds an orphaned worker through /proc (Linux only)")
+    def test_kill_the_supervisor_with_writes_queued(self):
+        """The same, every fsync in the supervisor 0.1 s slower (on the
+        store's writer thread), so kills land with records still queued."""
+        self.kill_the_supervisor("supervisor, slow fsync", fsync_delay=0.1)
+
+    def kill_the_supervisor(self, label, fsync_delay=0.0):
         n = loops("CRASH_SUPERVISOR_LOOPS", 15)
-        rng = random.Random(os.environ.get("CRASH_SEED", "supervisor"))
+        rng = random.Random(os.environ.get("CRASH_SEED", label))
         rate = 8 * MiB
         self.srv.always("/crash.wasc", {"rate": rate})
-        sup = Supervisor(self.root, runner="/bin/false")
+        env = {"COUCHMIX_TEST_FSYNC_DELAY": str(fsync_delay)} if fsync_delay else None
+        sup = Supervisor(self.root, runner="/bin/false", env=env)
         lib, dl = sup.dirs["library"], sup.dirs["downloads"]
         seen = {}
+        queued = 0  # kills after the add was answered, before its record was on disk
         try:
             c = sup.start()
             for i in range(n):
@@ -195,9 +208,14 @@ class Crash(unittest.TestCase):
                 precious = os.urandom(64)
                 with open(save, "wb") as f:
                     f.write(precious)
+                m = c.mark()
                 c.sock.sendall((json.dumps({"cmd": "add", "url": url}) + "\n").encode())
-                time.sleep(rng.uniform(0, len(self.data) / rate * 1.4))
+                # A slow writer starts the worker up to ~3 syncs later: kill over that too.
+                time.sleep(rng.uniform(0, len(self.data) / rate * 1.4 + 4 * fsync_delay))
+                answered = c.wait(lambda r: r.get("reply_to") == "add", m, 0)
                 sup.kill()
+                if answered and not os.path.exists(os.path.join(lib, gid, "game.json")):
+                    queued += 1
                 bad = check_disk(lib, dl, self.data, after_restart=False)
                 self.assertEqual(bad, [], f"loop {i}, before the restart")
                 time.sleep(rng.uniform(0, 0.3))  # the orphaned worker carries on meanwhile
@@ -233,9 +251,9 @@ class Crash(unittest.TestCase):
                               if e["kind"] == "reconcile" and e["what"] == "download_interrupted")
         finally:
             sup.cleanup()
-        print(f"\n  supervisor: {n} kills; states found after restart: {seen}; reconcile adopted "
-              f"{adopted} carts the record didn't know and marked {interrupted} downloads interrupted",
-              file=sys.stderr)
+        print(f"\n  {label}: {n} kills; states found after restart: {seen}; reconcile adopted "
+              f"{adopted} carts the record didn't know and marked {interrupted} downloads interrupted; "
+              f"{queued} kills with an answered add's record still queued", file=sys.stderr)
 
     @unittest.skipUnless(RUNNER, "needs wasmcart-run (the couchmix-sim container)")
     def test_kill_the_runner_while_it_saves(self):

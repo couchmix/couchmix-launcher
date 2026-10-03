@@ -1,11 +1,14 @@
 #!/bin/sh
 # Run the library tests in the couchmix-sim container: URL identity, the
-# validator, the fetch worker against the fault server, the supervisor's
-# library protocol (with the real runner), and crash injection. From spike/:
+# validator, the fetch worker against the fault server, the store's writer
+# thread, the supervisor's library protocol (with the real runner), and
+# crash injection. From spike/:
 #
 #   tests/run-library-tests.sh                           all of them
 #   tests/run-library-tests.sh test_library_fetch.Cancel one class
 #   CRASH_LOOPS=500 tests/run-library-tests.sh test_library_crash
+#
+# The container is named m3lib-tests-<pid>, or $COUCHMIX_TEST_CONTAINER-<pid>.
 #
 # The container gets no network but loopback (so "offline" is real), a fake
 # DNS server on 127.0.0.1 (host_not_found, a lookup that hangs), and a small
@@ -15,8 +18,8 @@
 set -e
 cd "$(dirname "$0")/.."
 [ $# -eq 0 ] && set -- test_library_urls test_library_validator test_library_fetch \
-  test_library_supervisor test_library_crash
-exec docker run --rm --init --name "m3lib-tests-$$" --network none -u root \
+  test_library_store test_library_supervisor test_library_crash
+exec docker run --rm --init --name "${COUCHMIX_TEST_CONTAINER:-m3lib-tests}-$$" --network none -u root \
   --tmpfs /small:rw,size=16m,mode=1777 --memory=2g \
   -v "$PWD":/spike:ro \
   -e CRASH_LOOPS -e CRASH_WORKER_LOOPS -e CRASH_SUPERVISOR_LOOPS -e CRASH_RUNNER_LOOPS \
