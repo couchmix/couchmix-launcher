@@ -135,13 +135,92 @@ class Client:
         self.sock.close()
 
 
+class FakeService:
+    """The supervisor or couchmix-input as couchmix-bt sees them: a
+    JSON-lines socket that answers status with a state, and sends every
+    client what the test says (state changes, presses). Closing it is the
+    service going away."""
+
+    def __init__(self, path, state="idle"):
+        self.path = path
+        self.state = state
+        self.conns = []
+        self.lock = threading.Lock()
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.srv.bind(path)
+        self.srv.listen(4)
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                c, _ = self.srv.accept()
+            except OSError:
+                return
+            with self.lock:
+                self.conns.append(c)
+            threading.Thread(target=self.serve, args=(c,), daemon=True).start()
+
+    def serve(self, c):
+        try:
+            for line in c.makefile("rb"):
+                if json.loads(line).get("cmd") == "status":
+                    self.send(c, {"reply_to": "status", "ok": True, "state": self.state})
+        except (OSError, ValueError):
+            pass
+
+    def send(self, c, msg):
+        try:
+            c.sendall((json.dumps(msg) + "\n").encode())
+        except OSError:
+            pass
+
+    def broadcast(self, msg):
+        with self.lock:
+            conns = list(self.conns)
+        for c in conns:
+            self.send(c, msg)
+
+    def set_state(self, state):
+        self.state = state
+        self.broadcast({"event": "state", "state": state, "cart": None, "game": None})
+
+    def press(self, key, action="confirm"):
+        """A press as couchmix-input sends it."""
+        self.broadcast({"event": "press", "t": time.monotonic(), "action": action, "slot": 1, "key": key,
+                        "repeat": False, "via": "button"})
+
+    def wait_client(self, timeout=10.0):
+        wait_until(lambda: self.conns, timeout, f"a client on {self.path}")
+
+    def close(self):
+        self.srv.close()
+        with self.lock:
+            conns, self.conns = self.conns, []
+        for c in conns:
+            try:
+                c.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            c.close()
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+
+
 class ManagerProcess:
     def __init__(self, tmp, backend, extra):
         self.sock = os.path.join(tmp, "bt.sock")
         self.log_path = os.path.join(tmp, "manager.log")
+        # The supervisor and couchmix-input are in tmp, where a test that
+        # wants them puts a FakeService; with none, the watch never runs.
+        self.sup_sock = os.path.join(tmp, "sup.sock")
+        self.input_sock = os.path.join(tmp, "input.sock")
         cmd = [sys.executable, BT, "--backend", backend, "--socket", self.sock, "--results", tmp,
                "--prompt-timeout", "2", "--connect-delay", "0.1", "--bonded-wait", "0.5",
-               "--pair-window", "10", *extra]
+               "--pair-window", "10", "--supervisor-socket", self.sup_sock,
+               "--input-socket", self.input_sock, *extra]
         self.log = open(self.log_path, "w")
         self.proc = subprocess.Popen(cmd, stdout=self.log, stderr=subprocess.STDOUT)
 
@@ -225,6 +304,9 @@ ret = key
 AGENT_REPLY = 'ret = self.agent_replies.get(args[0], "")'
 GET_ATTR = 'ret = str(getattr(self, args[0], ""))'
 
+# Pair for a pad that takes a while to bond.
+SLOW_PAIR = "time.sleep(1.5)\n" + PAIR_OK
+
 # Adapter discovery calls that take a while to answer, as BlueZ's do while
 # the controller works. The mock blocks meanwhile, which is fine: the
 # manager is a separate process.
@@ -268,6 +350,7 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
         self.mgr = None
         self.client = None
         self.mock_proc = None
+        self.services = []
         self.start_bluez()
 
     def tearDown(self):
@@ -275,6 +358,8 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
             self.client.close()
         if self.mgr:
             self.mgr.stop()
+        for svc in self.services:
+            svc.close()
         self.stop_bluez()
         if os.environ.get("CMBT_VERBOSE"):
             for name in ("manager.log", "bluez-mock.log"):
@@ -867,6 +952,370 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
         self.assertEqual(self.calls("/org/bluez", "UnregisterAgent"), [[AGENT_PATH]])
         self.assertFalse(self.prop(ADAPTER_PATH, ADAPTER, "Discovering"))
 
+    # ── the watch: pairing on its own while the launcher is idle ──
+    # Short everything: 2 s bursts, 0.3 s between, a 2 s window to keep a
+    # pad and a 3 s cooldown after dropping one.
+    WATCH = ("--auto-burst", "2", "--auto-pause", "0.3", "--keep-window", "2", "--drop-cooldown", "3")
+    PAD = "E4:17:D8:00:00:07"
+    PAD_KEY = "e4:17:d8:00:00:07"  # its key in couchmix-input: the input node's uniq
+
+    def service(self, name, state="idle"):
+        svc = FakeService(os.path.join(self.tmp, name), state)
+        self.services.append(svc)
+        return svc
+
+    def start_watch(self, *extra, state="idle", input=True):
+        """The manager with a supervisor in state, and couchmix-input unless
+        input is False."""
+        self.sup = self.service("sup.sock", state)
+        self.inp = self.service("input.sock") if input else None
+        status = self.start_manager(*self.WATCH, *extra)
+        self.sup.wait_client()
+        if self.inp:
+            self.inp.wait_client()
+        return status
+
+    def discovering(self):
+        return bool(self.prop(ADAPTER_PATH, ADAPTER, "Discovering"))
+
+    def discovery_calls(self):
+        return [m for _, m, _ in self.mock(ADAPTER_PATH).GetCalls() if m in ("StartDiscovery", "StopDiscovery")]
+
+    def watch(self):
+        return self.client.cmd("status")["auto_pair"]
+
+    def advertise(self, pads, until, timeout=10.0, what="condition"):
+        """Pads in pairing mode answer every inquiry: while discovery runs,
+        report each one's RSSI ({path: rssi}) every 0.2 s, until until()."""
+        deadline = time.monotonic() + timeout
+        while True:
+            v = until()
+            if v:
+                return v
+            if time.monotonic() > deadline:
+                raise AssertionError(f"timed out waiting for {what}")
+            if self.discovering():
+                for path, rssi in pads.items():
+                    self.mock(path).UpdateProperties(DEVICE, {"RSSI": dbus.Int16(rssi)})
+            time.sleep(0.2)
+
+    def auto_pair_pad(self, pair=PAIR_OK):
+        """A new pad in pairing mode, found and paired by the watch."""
+        path = self.add_device(self.PAD, rssi=None, pair=pair)
+        self.advertise({path: -60}, lambda: self.client.all("auto_paired"), what="auto_paired")
+        return path, self.client.wait("auto_paired", address=self.PAD)
+
+    def event_log(self, kind):
+        with open(os.path.join(self.tmp, "bt-events.jsonl")) as f:
+            return [r for r in map(json.loads, f) if r["kind"] == kind]
+
+    def test_watch_runs_only_while_idle_and_stops_when_a_game_starts(self):
+        self.start_watch("--auto-burst", "30", state="running")
+        c = self.client
+        time.sleep(1.0)
+        self.assertEqual(self.discovery_calls(), [])
+        self.assertEqual(self.watch()["watch"], "game")
+        self.sup.set_state("idle")
+        wait_until(self.discovering, what="a burst")
+        self.assertEqual(self.calls(ADAPTER_PATH, "SetDiscoveryFilter"), [[{"Transport": "bredr"}]])
+        self.assertEqual(self.watch()["watch"], "burst")
+        t0 = time.monotonic()
+        self.sup.set_state("launching")
+        wait_until(lambda: not self.discovering(), timeout=3, what="the burst to stop")
+        self.assertLess(time.monotonic() - t0, 0.5, "a 30 s burst stops as the game starts")
+        self.assertEqual(self.discovery_calls(), ["StartDiscovery", "StopDiscovery"])
+        for state in ("running", "paused"):
+            self.sup.set_state(state)
+            time.sleep(0.6)
+            self.assertEqual(len(self.discovery_calls()), 2, f"no burst while {state}")
+        self.sup.set_state("idle")
+        wait_until(self.discovering, what="the watch to resume")
+        # The supervisor going away is as good as a game: we can't tell.
+        self.sup.close()
+        wait_until(lambda: not self.discovering(), timeout=3, what="the burst to stop")
+        self.assertEqual(self.watch()["watch"], "no_supervisor")
+        # The pairing screen's events aren't sent for the watch's bursts.
+        self.assertEqual(c.all("discovering") + c.all("found") + c.all("session_done") + c.all("failed"), [])
+
+    def test_bursts_and_pauses(self):
+        self.start_watch("--auto-burst", "0.6", "--auto-pause", "0.8")
+        # The mock's call log has whole seconds: time the flips here.
+        flips, was = [], False
+        deadline = time.monotonic() + 10
+        while len(flips) < 5 and time.monotonic() < deadline:
+            now = self.discovering()
+            if now != was:
+                flips.append(time.monotonic())
+                was = now
+            time.sleep(0.03)
+        self.assertEqual(len(flips), 5, "three bursts")
+        for i in (0, 2):
+            self.assertAlmostEqual(flips[i + 1] - flips[i], 0.6, delta=0.3)  # a burst
+        for i in (1, 3):
+            self.assertAlmostEqual(flips[i + 1] - flips[i], 0.8, delta=0.3)  # a pause
+        self.assertEqual(self.discovery_calls()[:5], ["StartDiscovery", "StopDiscovery"] * 2 + ["StartDiscovery"])
+        self.assertGreaterEqual(self.watch()["bursts"], 3)
+
+    def test_only_gamepads_above_its_floor_that_nobody_owns(self):
+        self.start_watch("--keep-window", "30")
+        c = self.client
+        phone = self.add_device("5C:F9:38:00:00:01", "Neighbour's phone", rssi=None, icon="phone",
+                                cls=0x5a020c, pair=None)
+        keyboard = self.add_device("DC:2C:26:00:00:02", "Keyboard", rssi=None, icon="input-keyboard",
+                                   cls=KEYBOARD_CLASS)
+        # Above pairing's -80 floor but below the watch's -70: nobody chose this one.
+        weak = self.add_device("E4:17:D8:00:00:03", "Next door's pad", rssi=None)
+        owned = self.add_paired_pad("E4:17:D8:00:00:04")  # in pairing mode again: a person re-pairs it
+        busy = self.add_device("E4:17:D8:00:00:05", rssi=None, Connected=dbus.Boolean(True))
+        trusted = self.add_device("E4:17:D8:00:00:06", rssi=None, Trusted=dbus.Boolean(True))
+        pad = self.add_device(self.PAD, rssi=None)
+        others = {phone: -40, keyboard: -40, weak: -75, owned: -50, busy: -50, trusted: -50}
+        self.advertise({**others, pad: -65}, lambda: c.all("auto_paired"), what="auto_paired")
+        e = c.wait("auto_paired")
+        self.assertEqual((e["address"], e["name"], e["seconds"]), (self.PAD, "Pro Controller", 30))
+        self.assertAlmostEqual(e["keep_by"] - time.monotonic(), 30, delta=3)
+        for path in others:
+            self.assertEqual(self.calls(path, "Pair"), [], path)
+        self.assertEqual(len(self.calls(pad, "Pair")), 1)
+        self.assertEqual(self.attr(pad, "discovering_at_pair"), "False")
+        self.assertTrue(self.prop(pad, DEVICE, "Trusted"))
+        self.assertEqual(len(self.calls(pad, "Connect")), 1)
+        self.assertTrue(c.all("connected", address=self.PAD))
+        w = self.watch()
+        self.assertEqual(([p["address"] for p in w["pending"]], w["watch"]), ([self.PAD], "waiting_for_keep"))
+        verdicts = {r["address"]: r["verdict"] for r in self.event_log("auto_found")}
+        self.assertEqual(verdicts, {"E4:17:D8:00:00:03": "weak_signal", "E4:17:D8:00:00:04": "known",
+                                    "E4:17:D8:00:00:05": "connected", "E4:17:D8:00:00:06": "known",
+                                    self.PAD: "candidate"})
+        self.assertEqual(c.all("found"), [])
+        self.assertEqual(self.calls(ADAPTER_PATH, "RemoveDevice"), [])
+
+    def test_kept_by_a_press_on_the_new_pad(self):
+        self.start_watch("--keep-window", "30")
+        c = self.client
+        pad, _ = self.auto_pair_pad()
+        self.inp.press(self.PAD_KEY, action="back")  # B on it isn't A
+        self.inp.press("ab:cd:ef:00:00:01")  # A on another pad isn't on it
+        time.sleep(0.4)
+        self.assertEqual(c.all("auto_pair_kept"), [])
+        self.inp.press(self.PAD_KEY)
+        self.assertEqual(c.wait("auto_pair_kept", address=self.PAD)["why"], "pressed")
+        self.assertEqual(self.watch()["pending"], [])
+        # Kept means kept: still paired, and later bursts leave it alone.
+        n = len(self.calls(ADAPTER_PATH, "StartDiscovery"))
+        self.advertise({pad: -60}, lambda: len(self.calls(ADAPTER_PATH, "StartDiscovery")) >= n + 2,
+                       what="two more bursts")
+        self.assertEqual(len(self.calls(pad, "Pair")), 1)
+        self.assertEqual(len(c.all("auto_paired")), 1)
+        self.assertEqual(self.calls(ADAPTER_PATH, "RemoveDevice"), [])
+        self.assertTrue(self.prop(pad, DEVICE, "Paired"))
+
+    def test_dropped_when_nobody_presses_a_then_left_alone(self):
+        self.start_watch()
+        c = self.client
+        pad, e = self.auto_pair_pad()
+        d = c.wait("auto_pair_dropped", address=self.PAD, timeout=6)
+        self.assertEqual((d["reason"], d["cooldown"]), ("timeout", 3))
+        self.assertGreaterEqual(time.monotonic(), e["keep_by"] - 0.1)
+        self.assertTrue(c.all("forgotten", address=self.PAD, reason="dropped"))
+        self.assertEqual(self.calls(ADAPTER_PATH, "RemoveDevice"), [[pad]])
+        self.assertEqual(self.watch()["cooldown"][0]["address"], self.PAD)
+        # The neighbour puts it in pairing mode again; BlueZ forgot it, so
+        # discovery finds it afresh. The watch leaves it alone a while...
+        pad = self.add_device(self.PAD, rssi=None)
+        t = time.monotonic()
+        self.advertise({pad: -60}, lambda: time.monotonic() - t > 1.8, what="a while")
+        self.assertEqual(self.calls(pad, "Pair"), [])
+        self.assertEqual(len(c.all("auto_paired")), 1)
+        # ...then it's fair game again.
+        self.advertise({pad: -60}, lambda: len(c.all("auto_paired")) == 2, timeout=8, what="a second auto_paired")
+
+    def test_pairing_by_hand_works_during_the_cooldown(self):
+        self.start_watch("--drop-cooldown", "600")
+        c = self.client
+        self.auto_pair_pad()
+        c.wait("auto_pair_dropped", address=self.PAD, timeout=6)
+        pad = self.add_device(self.PAD, rssi=None)
+        self.assertTrue(c.cmd("pair_start")["ok"])
+        c.wait("discovering", on=True)
+        self.mock(pad).UpdateProperties(DEVICE, {"RSSI": dbus.Int16(-60)})
+        done = c.wait("session_done")
+        self.assertEqual((done["result"], done["address"]), ("paired", self.PAD))
+        self.assertEqual(self.watch()["cooldown"], [])
+        self.assertEqual(len(c.all("auto_paired")), 1)
+
+    def test_b_on_the_pop_up_drops_it_at_once(self):
+        self.start_watch("--keep-window", "30")
+        c = self.client
+        pad, _ = self.auto_pair_pad()
+        self.assertTrue(c.cmd("auto_pair_drop", address=self.PAD_KEY)["ok"])
+        self.assertEqual(c.wait("auto_pair_dropped", address=self.PAD)["reason"], "dismissed")
+        self.assertEqual(self.calls(ADAPTER_PATH, "RemoveDevice"), [[pad]])
+        self.assertFalse(c.cmd("auto_pair_drop", address=self.PAD)["ok"])
+        self.inp.press(self.PAD_KEY)  # too late
+        time.sleep(0.3)
+        self.assertEqual(c.all("auto_pair_kept"), [])
+        self.assertEqual(self.watch()["cooldown"][0]["why"], "dismissed")
+
+    def test_forgetting_a_waiting_pad(self):
+        self.start_watch()
+        c = self.client
+        pad, _ = self.auto_pair_pad()
+        self.assertTrue(c.cmd("forget", address=self.PAD)["ok"])
+        c.wait("forgotten", address=self.PAD, reason="forget")
+        self.assertEqual(c.wait("auto_pair_dropped", address=self.PAD)["reason"], "forgotten")
+        time.sleep(2.5)  # past the window: nothing more to drop
+        self.assertEqual(len(c.all("auto_pair_dropped")), 1)
+        self.assertEqual(self.calls(ADAPTER_PATH, "RemoveDevice"), [[pad]])
+
+    def test_a_manual_session_pauses_the_watch(self):
+        self.start_watch("--auto-burst", "30")
+        c = self.client
+        wait_until(self.discovering, what="a burst")
+        self.assertTrue(c.cmd("pair_start", timeout=4)["ok"])
+        c.wait("discovering", on=True)
+        # The burst's StopDiscovery lands before the session's StartDiscovery:
+        # both are our one D-Bus client's, so the other order would stop the
+        # session's discovery.
+        self.assertEqual(self.discovery_calls(), ["StartDiscovery", "StopDiscovery", "StartDiscovery"])
+        self.assertEqual(self.watch()["watch"], "session")
+        self.add_device(self.PAD, rssi=-60)
+        done = c.wait("session_done")
+        self.assertEqual((done["result"], done["address"]), ("paired", self.PAD))
+        self.assertEqual(c.all("auto_paired"), [], "the pairing screen's pad, not the watch's")
+        self.assertEqual(self.watch()["pending"], [])
+        wait_until(lambda: len(self.discovery_calls()) >= 5, what="the watch to resume")
+
+    def test_pair_start_waits_for_a_pair_already_under_way(self):
+        self.start_watch("--keep-window", "30")
+        c = self.client
+        pad = self.add_device(self.PAD, rssi=None, pair=SLOW_PAIR)
+        self.advertise({pad: -60}, lambda: self.watch()["watch"] == "pairing", what="the watch pairing")
+        self.assertTrue(c.cmd("pair_start", timeout=3)["ok"])
+        self.assertEqual(c.cmd("status")["session"]["state"], "waiting")
+        c.wait("auto_paired", address=self.PAD)
+        c.wait("discovering", on=True)  # the session's, once the pair is done
+        self.assertEqual(self.attr(pad, "discovering_at_pair"), "False")
+        self.assertEqual(self.discovery_calls(), ["StartDiscovery", "StopDiscovery", "StartDiscovery"])
+        self.assertTrue(c.cmd("pair_cancel")["ok"])
+        self.assertEqual(c.wait("session_done")["result"], "canceled")
+
+    def test_a_game_starting_mid_pair_lets_it_finish_and_holds_the_window(self):
+        self.start_watch()
+        c = self.client
+        pad = self.add_device(self.PAD, rssi=None, pair=SLOW_PAIR)
+        self.advertise({pad: -60}, lambda: self.watch()["watch"] == "pairing", what="the watch pairing")
+        self.sup.set_state("launching")
+        self.sup.set_state("running")
+        wait_until(lambda: self.watch()["pending"], what="the pad waiting to be kept")
+        time.sleep(3.0)  # past the 2 s window: it doesn't run during the game
+        self.assertEqual(c.all("auto_paired"), [])
+        self.assertEqual(self.calls(ADAPTER_PATH, "RemoveDevice"), [])
+        self.assertEqual(len(self.calls(ADAPTER_PATH, "StartDiscovery")), 1)
+        self.sup.set_state("idle")
+        e = c.wait("auto_paired", address=self.PAD)
+        self.assertGreater(e["keep_by"], time.monotonic() + 1)
+        self.inp.press(self.PAD_KEY)
+        self.assertEqual(c.wait("auto_pair_kept", address=self.PAD)["why"], "pressed")
+        self.assertEqual(self.calls(ADAPTER_PATH, "RemoveDevice"), [])
+
+    def test_the_window_holds_while_a_game_runs_and_starts_over(self):
+        self.start_watch()
+        c = self.client
+        _, first = self.auto_pair_pad()
+        self.sup.set_state("launching")
+        self.sup.set_state("running")
+        time.sleep(2.5)
+        self.sup.set_state("paused")
+        time.sleep(0.5)
+        self.assertEqual(c.all("auto_pair_dropped"), [])
+        self.assertEqual(self.calls(ADAPTER_PATH, "RemoveDevice"), [])
+        self.sup.set_state("idle")
+        again = c.wait("auto_paired", address=self.PAD)
+        self.assertGreater(again["keep_by"], first["keep_by"] + 2.5)
+        self.assertEqual(c.wait("auto_pair_dropped", timeout=5)["reason"], "timeout")
+
+    def test_a_prompt_stops_a_burst_and_holds_the_window(self):
+        self.start_watch("--auto-burst", "30", "--prompt-timeout", "10")
+        c = self.client
+        wait_until(self.discovering, what="a burst")
+        ds4 = self.add_device("1C:A0:B8:00:00:01", "Wireless Controller", rssi=None, pair=None)
+        self.call_agent("AuthorizeService", ds4, HID_UUID)
+        p = c.wait("prompt")
+        wait_until(lambda: not self.discovering(), timeout=3, what="the burst to stop")
+        self.assertEqual(self.watch()["watch"], "prompt")
+        time.sleep(0.5)
+        self.assertEqual(len(self.calls(ADAPTER_PATH, "StartDiscovery")), 1)
+        c.cmd("answer", id=p["id"], accept=False)
+        wait_until(self.discovering, what="the watch to resume")
+
+    def test_couchmix_input_unreachable_keeps_the_pad(self):
+        self.start_watch(input=False)
+        c = self.client
+        pad, _ = self.auto_pair_pad()
+        self.assertEqual(c.wait("auto_pair_kept", address=self.PAD)["why"], "no_input")
+        time.sleep(2.5)  # past the window
+        self.assertEqual(c.all("auto_pair_dropped"), [])
+        self.assertEqual(self.calls(ADAPTER_PATH, "RemoveDevice"), [])
+        self.assertTrue(self.prop(pad, DEVICE, "Paired"))
+
+    def test_couchmix_input_going_away_keeps_the_pad(self):
+        self.start_watch("--keep-window", "30")
+        c = self.client
+        self.auto_pair_pad()
+        self.inp.close()
+        self.assertEqual(c.wait("auto_pair_kept", address=self.PAD)["why"], "no_input")
+        self.assertEqual(self.calls(ADAPTER_PATH, "RemoveDevice"), [])
+
+    def test_a_restarted_launcher_gets_the_pop_up_back(self):
+        self.start_watch("--keep-window", "30")
+        _, e = self.auto_pair_pad()
+        other = Client(self.mgr.sock)
+        try:
+            self.assertEqual(other.wait("auto_paired")["keep_by"], e["keep_by"])
+        finally:
+            other.close()
+
+    def test_a_pad_that_wont_pair_isnt_tried_every_burst(self):
+        # AlreadyExists from a pad BlueZ says isn't paired: the watch never
+        # removes a bond to pair again. That's for a person to choose.
+        self.start_watch("--auto-burst", "0.8")
+        c = self.client
+        pad = self.add_device(self.PAD, rssi=None, pair=pair_error("org.bluez.Error.AlreadyExists"))
+        self.advertise({pad: -60}, lambda: len(self.calls(ADAPTER_PATH, "StartDiscovery")) >= 4,
+                       what="three more bursts")
+        self.assertEqual(len(self.calls(pad, "Pair")), 1)
+        self.assertEqual(self.calls(ADAPTER_PATH, "RemoveDevice"), [])
+        self.assertEqual(c.all("auto_paired") + c.all("failed") + c.all("forgotten"), [])
+        self.assertEqual(self.watch()["cooldown"][0]["why"], "pair_failed")
+        self.assertEqual(self.event_log("auto_failed")[0]["error"], "org.bluez.Error.AlreadyExists")
+
+    def test_runtime_toggle(self):
+        self.start_watch("--no-auto-pair", "--auto-burst", "30")
+        c = self.client
+        self.assertEqual((self.watch()["on"], self.watch()["watch"]), (False, "off"))
+        time.sleep(0.8)
+        self.assertEqual(self.discovery_calls(), [])
+        r = c.cmd("auto_pair", on=True)
+        self.assertTrue(r["ok"] and r["auto_pair"]["on"])
+        wait_until(self.discovering, what="a burst")
+        t0 = time.monotonic()
+        self.assertTrue(c.cmd("auto_pair", on=False)["ok"])
+        wait_until(lambda: not self.discovering(), timeout=3, what="the burst to stop")
+        self.assertLess(time.monotonic() - t0, 0.5)
+        self.assertEqual(self.watch()["watch"], "off")
+        self.assertFalse(c.cmd("auto_pair", on="yes")["ok"])
+        self.assertFalse(c.cmd("auto_pair")["auto_pair"]["on"])
+
+    def test_read_only_has_no_watch(self):
+        self.sup = self.service("sup.sock")
+        self.start_manager("--read-only", *self.WATCH)
+        c = self.client
+        time.sleep(1.0)
+        self.assertEqual(self.discovery_calls(), [])
+        self.assertEqual(self.watch()["watch"], "read_only")
+        self.assertFalse(c.cmd("auto_pair", on=True)["ok"])
+
 
 class FakeBackendTest(unittest.TestCase):
     """The fake backend the launcher is built against on the Mac."""
@@ -922,6 +1371,53 @@ class FakeBackendTest(unittest.TestCase):
         failed = c.wait("failed")
         self.assertEqual((failed["reason"], failed["error"]), ("pair_failed", "org.bluez.Error.AuthenticationFailed"))
         self.assertEqual(c.wait("session_done")["result"], "pair_failed")
+
+
+class FakeWatchTest(unittest.TestCase):
+    """The watch against the fake backend, as the sim runs it: a pad
+    advertised with the fake command is paired, and A on it (a press from
+    couchmix-input) keeps it."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cmbt-")
+        self.sup = FakeService(os.path.join(self.tmp, "sup.sock"))
+        self.inp = FakeService(os.path.join(self.tmp, "input.sock"))
+        self.mgr = ManagerProcess(self.tmp, "fake", ["--connect-delay", "0.1", "--auto-burst", "1",
+                                                     "--auto-pause", "0.2", "--keep-window", "5"])
+        self.client = Client(self.mgr.sock)
+        self.inp.wait_client()
+
+    def tearDown(self):
+        self.client.close()
+        self.mgr.stop()
+        self.sup.close()
+        self.inp.close()
+        if os.environ.get("CMBT_VERBOSE"):
+            with open(self.mgr.log_path) as f:
+                print(f.read())
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_an_advertised_pad_is_paired_then_kept_or_dismissed(self):
+        c = self.client
+        wait_until(lambda: c.cmd("status")["auto_pair"]["bursts"] >= 2, what="two bursts")
+        self.assertEqual(c.all("auto_paired"), [], "a burst isn't the pairing screen: no pad of its own")
+        c.cmd("fake", op="advertise", address="E4:17:D8:00:03:01", name="Pro Controller", after=0.2)
+        self.assertEqual(c.wait("auto_paired", address="E4:17:D8:00:03:01")["seconds"], 5)
+        self.inp.press("e4:17:d8:00:03:01")
+        self.assertEqual(c.wait("auto_pair_kept", address="E4:17:D8:00:03:01")["why"], "pressed")
+        self.assertIn("E4:17:D8:00:03:01", [p["address"] for p in c.cmd("list")["pads"]])
+
+        c.cmd("fake", op="advertise", address="E4:17:D8:00:03:02", name="Neighbour's pad", after=0.2)
+        c.wait("auto_paired", address="E4:17:D8:00:03:02")
+        self.assertTrue(c.cmd("auto_pair_drop", address="E4:17:D8:00:03:02")["ok"])
+        self.assertEqual(c.wait("auto_pair_dropped", address="E4:17:D8:00:03:02")["reason"], "dismissed")
+        self.assertNotIn("E4:17:D8:00:03:02", [p["address"] for p in c.cmd("list")["pads"]])
+
+        # A pad that leaves pairing mode before a burst hears it stays unpaired.
+        c.cmd("fake", op="advertise", address="E4:17:D8:00:03:03", after=0.8)
+        self.assertEqual(c.cmd("fake", op="unadvertise", address="E4:17:D8:00:03:03")["stopped"], 1)
+        time.sleep(1.5)
+        self.assertEqual(len(c.all("auto_paired")), 2)
 
 
 if __name__ == "__main__":
