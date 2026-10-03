@@ -650,5 +650,28 @@ class UinputTest(unittest.TestCase):
         self.assertEqual(len([r for r in logged if r["kind"] == "home_press"]), 2)
 
 
+class LogFile(unittest.TestCase):
+    def test_input_jsonl_rotates_by_size(self):
+        tmp = tempfile.mkdtemp(prefix="logrot-")
+        path = os.path.join(tmp, "input.jsonl")
+        log = ci.JsonLog(path, max_bytes=600)
+        for i in range(100):
+            log.write_line(json.dumps({"t": i, "kind": "x", "pad": "p" * 20}) + "\n")
+        log.close()
+        with open(path) as f:
+            now = [json.loads(line) for line in f]
+        with open(path + ".1") as f:
+            before = [json.loads(line) for line in f]
+        self.assertLessEqual(os.path.getsize(path), 600)
+        self.assertLessEqual(os.path.getsize(path + ".1"), 600)
+        self.assertEqual(now[-1]["t"], 99)
+        self.assertEqual(before[-1]["t"] + 1, now[0]["t"], "no line lost at the rotation")
+        # Opened again, it counts what's there.
+        log = ci.JsonLog(path, max_bytes=600)
+        log.write_line(json.dumps({"t": 100, "kind": "x", "pad": "p" * 400}) + "\n")
+        log.close()
+        self.assertLessEqual(os.path.getsize(path), 600)
+
+
 if __name__ == "__main__":
     unittest.main()

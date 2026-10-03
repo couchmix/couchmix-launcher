@@ -58,7 +58,8 @@ From it: state, to know who owns input and slots, and slots, the runner's
 numbering during a game.
 
 Everything is also appended to <results>/input.jsonl with a CLOCK_MONOTONIC
-timestamp, the clock the supervisor, the launcher and the runner use.
+timestamp, the clock the supervisor, the launcher and the runner use. Past
+8 MB it becomes input.jsonl.1 and a new one starts.
 """
 
 import argparse
@@ -85,6 +86,7 @@ os.environ.setdefault("SDL_GAMECONTROLLER_USE_BUTTON_LABELS", "0")
 os.environ.setdefault("SDL_NO_SIGNAL_HANDLERS", "1")
 
 MAX_SLOTS = 4
+LOG_MAX = 8 << 20  # input.jsonl rotates to input.jsonl.1 past this
 HOME_HOLD_S = 2.0  # hold Start this long on a pad with no Home button
 REPEAT_DELAY_S = 0.4
 REPEAT_EVERY_S = 0.08
@@ -665,12 +667,43 @@ class Pad:
 
 # ── the service ──
 
+class JsonLog:
+    """JSON lines appended to path, kept bounded: once it passes max_bytes
+    it becomes path.1 (replacing the last one) and a new file starts, so it
+    never takes more than twice that, and the newest lines are always in
+    path. Every service's log follows the same rule (the supervisor's
+    JsonLog); each has its own copy, as each is deployed on its own."""
+
+    def __init__(self, path, max_bytes=LOG_MAX):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        self.path, self.max_bytes = path, max_bytes
+        self.f = open(path, "a", buffering=1)
+        self.size = os.fstat(self.f.fileno()).st_size
+
+    def write_line(self, line):
+        """One line, newline included. json.dumps writes ASCII, so its
+        length is its size."""
+        if self.size and self.size + len(line) > self.max_bytes:
+            self.f.close()
+            try:
+                os.replace(self.path, self.path + ".1")
+            except OSError:
+                pass
+            self.f = open(self.path, "a", buffering=1)
+            self.size = os.fstat(self.f.fileno()).st_size
+        self.f.write(line)
+        self.size += len(line)
+
+    def close(self):
+        self.f.close()
+
+
 class Service:
     def __init__(self, args, sdl=None):
         self.args = args
         self.sdl = sdl
         os.makedirs(args.results, exist_ok=True)
-        self.log_f = open(os.path.join(args.results, "input.jsonl"), "a", buffering=1)
+        self.log_f = JsonLog(os.path.join(args.results, "input.jsonl"))
         self.sel = selectors.DefaultSelector()
         self.pads = {}  # SDL instance id -> Pad, in connection order
         self.slots = Slots()
@@ -691,7 +724,7 @@ class Service:
         self.running = True
 
     def log(self, kind, **fields):
-        self.log_f.write(json.dumps({"t": time.monotonic(), "kind": kind, **fields}) + "\n")
+        self.log_f.write_line(json.dumps({"t": time.monotonic(), "kind": kind, **fields}) + "\n")
 
     # ── setup ──
     def listen(self):

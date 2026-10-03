@@ -45,7 +45,8 @@ The display is read at start, whenever a DRM connector's status or EDID
 changes (polled in sysfs, which costs nothing), and every 30 s. Sound is
 read at start and whenever PipeWire's objects change (pw-dump --monitor).
 Everything goes to <results>/system.jsonl, timestamped with
-CLOCK_MONOTONIC like the other services.
+CLOCK_MONOTONIC like the other services; past 8 MB it becomes
+system.jsonl.1 and a new one starts.
 """
 
 import argparse
@@ -67,6 +68,7 @@ from .settings import Settings
 from .sound import STEP, Sound, Wpctl
 
 GAME_STATES = ("launching", "running", "paused")
+LOG_MAX = 8 << 20  # system.jsonl rotates to system.jsonl.1 past this
 QUIT_WAIT_S = 10.0  # the supervisor kills a game 3 s after SIGTERM; this is margin
 SUP_RETRY_S = 1.0
 DRM_EVERY_S = 1.0
@@ -145,12 +147,43 @@ class Conn:
             pass
 
 
+class JsonLog:
+    """JSON lines appended to path, kept bounded: once it passes max_bytes
+    it becomes path.1 (replacing the last one) and a new file starts, so it
+    never takes more than twice that, and the newest lines are always in
+    path. Every service's log follows the same rule (the supervisor's
+    JsonLog); each has its own copy, as each is deployed on its own."""
+
+    def __init__(self, path, max_bytes=LOG_MAX):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        self.path, self.max_bytes = path, max_bytes
+        self.f = open(path, "a", buffering=1)
+        self.size = os.fstat(self.f.fileno()).st_size
+
+    def write_line(self, line):
+        """One line, newline included. json.dumps writes ASCII, so its
+        length is its size."""
+        if self.size and self.size + len(line) > self.max_bytes:
+            self.f.close()
+            try:
+                os.replace(self.path, self.path + ".1")
+            except OSError:
+                pass
+            self.f = open(self.path, "a", buffering=1)
+            self.size = os.fstat(self.f.fileno()).st_size
+        self.f.write(line)
+        self.size += len(line)
+
+    def close(self):
+        self.f.close()
+
+
 class Service:
     def __init__(self, args, randr=None, audio=None, run=subprocess.run):
         self.args = args
         self.run = run
         os.makedirs(args.results, exist_ok=True)
-        self.log_f = open(os.path.join(args.results, "system.jsonl"), "a", buffering=1)
+        self.log_f = JsonLog(os.path.join(args.results, "system.jsonl"))
         self.settings = Settings(args.settings, self.log)
         cmdline = edid.read_cmdline(args.kernel_cmdline)
         self.display = Display(randr or Randr(args.wlr_randr, run), self.settings, self.log, time.monotonic,
@@ -175,7 +208,7 @@ class Service:
         self.running = True
 
     def log(self, kind, **fields):
-        self.log_f.write(json.dumps({"t": time.monotonic(), "kind": kind, **fields}) + "\n")
+        self.log_f.write_line(json.dumps({"t": time.monotonic(), "kind": kind, **fields}) + "\n")
 
     def after(self, seconds, fn):
         self.timer_n += 1

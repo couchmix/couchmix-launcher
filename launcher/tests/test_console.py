@@ -9,6 +9,7 @@ import json
 import os
 import random
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -16,6 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from couchmix_launcher import library_ui as lib  # noqa: E402
 from couchmix_launcher import osk  # noqa: E402
 from couchmix_launcher.console import COLS, Console, safe  # noqa: E402
+from couchmix_launcher.log import Log  # noqa: E402
 
 NOW = 1_800_000_000.0
 
@@ -1349,6 +1351,26 @@ class Robustness(Base):
         c.on_input({"event": "press", "action": "right", "slot": 0, "repeat": False})
         self.assertEqual(self.kinds("pad_button")[-1], {"kind": "pad_button", "action": "right", "slot": 0,
                                                         "repeat": False, "focused": False})
+
+
+class LogFile(unittest.TestCase):
+    def test_launcher_jsonl_rotates_by_size(self):
+        tmp = tempfile.mkdtemp(prefix="logrot-")
+        path = os.path.join(tmp, "launcher.jsonl")
+        log = Log(tmp, max_bytes=600)
+        for i in range(100):
+            log("x", t=i, pad="p" * 20)
+        with open(path) as f:
+            now = [json.loads(line) for line in f]
+        with open(path + ".1") as f:
+            before = [json.loads(line) for line in f]
+        self.assertLessEqual(os.path.getsize(path), 600)
+        self.assertLessEqual(os.path.getsize(path + ".1"), 600)
+        self.assertEqual(now[-1]["t"], 99)
+        self.assertEqual(before[-1]["t"] + 1, now[0]["t"], "no line lost at the rotation")
+        log = Log(tmp, max_bytes=600)  # opened again, it counts what's there
+        log("x", t=100, pad="p" * 400)
+        self.assertLessEqual(os.path.getsize(path), 600)
 
 
 if __name__ == "__main__":

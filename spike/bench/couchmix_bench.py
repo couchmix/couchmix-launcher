@@ -165,18 +165,21 @@ class Pad:
 
 
 def read_jsonl(path, since=0.0):
+    """Records from since on. The logs rotate by size (path.1 holds the
+    ones before path), so both are read, oldest first."""
     out = []
-    try:
-        with open(path) as f:
-            for line in f:
-                try:
-                    r = json.loads(line)
-                except ValueError:
-                    continue
-                if r.get("t", 0) >= since:
-                    out.append(r)
-    except OSError:
-        pass
+    for p in (path + ".1", path):
+        try:
+            with open(p) as f:
+                for line in f:
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue
+                    if r.get("t", 0) >= since:
+                        out.append(r)
+        except OSError:
+            pass
     return out
 
 

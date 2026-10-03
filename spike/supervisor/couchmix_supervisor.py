@@ -78,11 +78,23 @@ grants.
 Every command and event is also appended to <results>/events.jsonl with a
 CLOCK_MONOTONIC timestamp, which is the same clock the runner's heartbeat
 uses, so latencies can be computed across processes.
+
+Logs stay bounded on the console's card (milestone 007):
+  - events.jsonl becomes events.jsonl.1 past --log-max, and a new one
+    starts (every service's log does the same);
+  - each launch writes <results>/runs/<n>-<id or cart>.log (the runner's
+    output) and .frames (a line per frame). n carries on from the highest
+    in runs/, so a restart or reboot doesn't overwrite the last session's
+    logs. A .frames past --frames-max becomes .frames.1; a .log past
+    --run-log-max is cut back to its first 64 KiB, which hold the load;
+  - only the newest --runs-keep runs are kept, and no more than
+    --runs-max-bytes of them; never the running game's.
 """
 
 import argparse
 import json
 import os
+import re
 import selectors
 import signal
 import socket
@@ -104,6 +116,9 @@ LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "un
 CLIENT_LAGGING = 64 * 1024
 CLIENT_BACKLOG = 8 * 1024 * 1024
 CLIENT_MAX_LINE = 1024 * 1024  # a command longer than this is junk
+
+RUN_FILE = re.compile(r"^(\d+)-.*\.(log|frames|frames\.1)$")
+RUN_LOG_HEAD = 64 * 1024  # what's kept of a run's .log when it's cut back
 
 
 # ─── Small helpers ────────────────────────────────────────────────────────
@@ -139,17 +154,44 @@ def sd_notify(msg):
         pass
 
 
-class EventLog:
-    def __init__(self, path):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        self.f = open(path, "a", buffering=1)
-        self.lock = threading.Lock()
+class JsonLog:
+    """JSON lines appended to path, kept bounded: once it passes max_bytes
+    it becomes path.1 (replacing the last one) and a new file starts, so it
+    never takes more than twice that, and the newest lines are always in
+    path. Every service's log follows the same rule."""
 
+    def __init__(self, path, max_bytes):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        self.path, self.max_bytes = path, max_bytes
+        self.lock = threading.Lock()
+        self.f = open(path, "a", buffering=1)
+        self.size = os.fstat(self.f.fileno()).st_size
+
+    def write_line(self, line):
+        """One line, newline included. json.dumps writes ASCII, so its
+        length is its size."""
+        with self.lock:
+            if self.size and self.size + len(line) > self.max_bytes:
+                self.f.close()
+                try:
+                    os.replace(self.path, self.path + ".1")
+                except OSError:
+                    pass
+                self.f = open(self.path, "a", buffering=1)
+                self.size = os.fstat(self.f.fileno()).st_size
+            self.f.write(line)
+            self.size += len(line)
+
+    def close(self):
+        with self.lock:
+            self.f.close()
+
+
+class EventLog(JsonLog):
     def write(self, kind, /, **fields):
         # Positional-only: a client's command can carry a field named "kind".
         rec = {"t": time.monotonic(), **fields, "kind": kind}
-        with self.lock:
-            self.f.write(json.dumps(rec) + "\n")
+        self.write_line(json.dumps(rec) + "\n")
         return rec
 
 
@@ -157,7 +199,7 @@ class EventLog:
 
 class Game:
     def __init__(self, cart, proc, hb_read_fd, unit, log_path, frames_path, game_id=None, save_path=None,
-                 spec=None):
+                 spec=None, frames_max=16 << 20):
         self.cart = cart            # dev cart file name, or the library id
         self.game_id = game_id      # library id, or None for a dev cart
         self.spec = spec or {}      # launch()'s arguments, to launch it again
@@ -170,7 +212,8 @@ class Game:
         self.hb = os.fdopen(hb_read_fd, "r", buffering=1)
         self.unit = unit
         self.log_path = log_path
-        self.frames = open(frames_path, "w", buffering=1)  # the bench reads it live
+        self.frames = JsonLog(frames_path, frames_max)  # the bench reads it live
+        self.log_checked = 0.0  # when the run's .log size was last looked at
         self.started = time.monotonic()
         self.first_frame = None
         self.last_beat = None
@@ -191,7 +234,11 @@ class Client:
 class Supervisor:
     def __init__(self, args):
         self.args = args
-        self.events = EventLog(os.path.join(args.results, "events.jsonl"))
+        self.events = EventLog(os.path.join(args.results, "events.jsonl"), parse_bytes(args.log_max))
+        self.run_dir = os.path.join(args.results, "runs")
+        self.frames_max = parse_bytes(args.frames_max)
+        self.run_log_max = parse_bytes(args.run_log_max)
+        self.prune_lock = threading.Lock()
         self.lock = threading.RLock()
         self.clients = []
         # Player slots: {"0": {"key": ..., "connected": bool}}. The launcher
@@ -200,7 +247,7 @@ class Supervisor:
         self.state = "idle"
         self.game = None
         self.failures = {}  # cart or game id -> consecutive abnormal exits
-        self.launch_seq = 0
+        self.launch_seq = self.last_run()
         self.mem_max = parse_bytes(args.memory_max)
         self.mem_budget = parse_bytes(args.memory_budget or args.memory_max)
         self.max_cart = parse_bytes(args.max_cart_bytes)
@@ -410,11 +457,10 @@ class Supervisor:
                 save_args += ["--save-every", str(self.args.save_every)]
 
             self.launch_seq += 1
-            run_dir = os.path.join(self.args.results, "runs")
-            os.makedirs(run_dir, exist_ok=True)
-            stem = f"{self.launch_seq:03d}-{label}"
-            log_path = os.path.join(run_dir, stem + ".log")
-            frames_path = os.path.join(run_dir, stem + ".frames")
+            os.makedirs(self.run_dir, exist_ok=True)
+            stem = f"{self.launch_seq:06d}-{label}"
+            log_path = os.path.join(self.run_dir, stem + ".log")
+            frames_path = os.path.join(self.run_dir, stem + ".frames")
 
             r, w = os.pipe()
             env = dict(os.environ)
@@ -458,13 +504,15 @@ class Supervisor:
                        "-p", f"TasksMax={self.args.tasks_max}",
                        "-p", f"CPUWeight={self.args.game_cpu_weight}",
                        "--"] + cmd
-            logf = open(log_path, "w")
+            # Appending, so cut_run_log can truncate it under the runner.
+            logf = open(log_path, "a")
             proc = subprocess.Popen(cmd, env=env, pass_fds=(w,), stdout=logf,
                                     stderr=subprocess.STDOUT, start_new_session=True)
             os.close(w)
             logf.close()
             self.game = Game(key, proc, r, unit, log_path, frames_path, game_id=gid, save_path=save_path,
-                             spec={"cart": cart, "extra_args": list(extra_args), "game": game})
+                             spec={"cart": cart, "extra_args": list(extra_args), "game": game},
+                             frames_max=self.frames_max)
             self.write_pidfile()
             self.events.write("launch", cart=key, game=gid, pid=proc.pid, unit=unit, cmd=cmd,
                               gl=info.get("gl"), video_driver=env.get("SDL_VIDEODRIVER"),
@@ -474,8 +522,77 @@ class Supervisor:
                 self.library.mark_played(gid)
             threading.Thread(target=self.read_heartbeat, args=(self.game,), daemon=True).start()
             threading.Thread(target=self.wait_game, args=(self.game,), daemon=True).start()
+            # Off the loop: deleting files on the card can take a while.
+            threading.Thread(target=self.prune_runs, args=(stem,), daemon=True).start()
             self.set_state("launching")
             return {"ok": True, "pid": proc.pid, "unit": unit}
+
+    # ── run logs ──
+    def last_run(self):
+        """The highest run number in runs/: numbering carries on from it,
+        so the first launch after a restart or a reboot doesn't overwrite
+        runs/001-*, the log most likely to say why the last session
+        ended."""
+        try:
+            names = os.listdir(self.run_dir)
+        except OSError:
+            return 0
+        return max((int(m.group(1)) for m in map(RUN_FILE.match, names) if m), default=0)
+
+    def prune_runs(self, current):
+        """Delete the oldest runs, by number, beyond --runs-keep or
+        --runs-max-bytes. Never the current run's files, whatever their
+        size."""
+        with self.prune_lock:
+            runs = {}  # number -> [(path, size)]
+            try:
+                names = os.listdir(self.run_dir)
+            except OSError:
+                return
+            for name in names:
+                m = RUN_FILE.match(name)
+                if not m or name.startswith(current + "."):
+                    continue
+                path = os.path.join(self.run_dir, name)
+                try:
+                    runs.setdefault(int(m.group(1)), []).append((path, os.path.getsize(path)))
+                except OSError:
+                    pass
+            kept, total, gone = 1, 0, []  # the current run counts as one kept
+            for n in sorted(runs, reverse=True):
+                size = sum(sz for _, sz in runs[n])
+                if kept < self.args.runs_keep and total + size <= parse_bytes(self.args.runs_max_bytes):
+                    kept, total = kept + 1, total + size
+                    continue
+                for path, _ in runs[n]:
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+                gone.append(n)
+            if gone:
+                self.events.write("runs_pruned", runs=len(gone), oldest=min(gone), newest=max(gone),
+                                  kept=kept, kept_bytes=total)
+
+    def cut_run_log(self, game):
+        """A cart that logs every frame would fill the card. Past
+        --run-log-max the run's log is cut back to its first RUN_LOG_HEAD
+        bytes, which hold the load (classify_exit's refusals,
+        save_locked's region line), and a note; the runner's later lines
+        go after it, since its stdout appends. Its last lines, which
+        classify_exit reads, are the newest ones either way."""
+        try:
+            if os.path.getsize(game.log_path) <= self.run_log_max:
+                return
+            with open(game.log_path, "rb") as f:
+                head = f.read(RUN_LOG_HEAD)
+            with open(game.log_path, "ab") as f:
+                f.truncate(0)
+                f.write(head + f"\ncouchmix-supervisor: log cut back to its first {len(head)} bytes "
+                               f"at {self.run_log_max} bytes\n".encode())
+            self.events.write("run_log_cut", cart=game.cart, game=game.game_id, log=game.log_path)
+        except OSError:
+            pass
 
     def read_heartbeat(self, game):
         for line in game.hb:
@@ -498,7 +615,7 @@ class Supervisor:
             now = time.monotonic()
             game.last_beat = now
             if kind == "F":
-                game.frames.write(f"{frame} {us}\n")
+                game.frames.write_line(f"{frame} {us}\n")
                 if game.first_frame is None:
                     game.first_frame = now
                     self.events.write("first_frame", cart=game.cart,
@@ -508,10 +625,13 @@ class Supervisor:
                             self.set_state("running")
                             if self.args.focus_game_on_launch:
                                 self.focus("couchmix-game")
+                if now - game.log_checked > 1.0:  # a stat a second, off the loop
+                    game.log_checked = now
+                    self.cut_run_log(game)
             elif kind in "SR":
                 self.events.write("runner_" + {"S": "suspended", "R": "resumed"}[kind],
                                   frame=frame, runner_us=us)
-        game.frames.flush()
+        game.frames.close()
 
     def save_line(self, game, parts):
         kind = parts[0]
@@ -1087,6 +1207,11 @@ def main():
                    help="seconds after the first frame during which the launch deadline still applies")
     p.add_argument("--quit-grace", type=float, default=3.0)
     p.add_argument("--max-failures", type=int, default=3)
+    p.add_argument("--log-max", default="8M", help="events.jsonl rotates to events.jsonl.1 past this")
+    p.add_argument("--runs-keep", type=int, default=40, help="the newest games' run logs kept in runs/")
+    p.add_argument("--runs-max-bytes", default="200M", help="and no more than this of them")
+    p.add_argument("--frames-max", default="16M", help="a run's .frames rotates to .frames.1 past this")
+    p.add_argument("--run-log-max", default="16M", help="a run's .log is cut back past this")
     args = p.parse_args()
     slow_fsync_for_tests()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))

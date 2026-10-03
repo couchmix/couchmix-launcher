@@ -766,6 +766,92 @@ class RestartGame(Base):
         self.assertEqual(self.c.call("status")["state"], "idle")
 
 
+class Logs(Base):
+    """Logs that survive restarts and stay bounded, with small limits."""
+    extra = ("--log-max", "40K", "--runs-keep", "5", "--runs-max-bytes", "200K", "--frames-max", "1K",
+             "--run-log-max", "100K")
+
+    def runs(self):
+        """By run number, then name: 027-old.log before 000031-x.log."""
+        names = os.listdir(os.path.join(self.sup.dirs["results"], "runs"))
+        return sorted(names, key=lambda n: (int(n.split("-")[0]) if n.split("-")[0].isdigit() else 0, n))
+
+    def test_run_numbers_carry_on_across_a_restart(self):
+        gid = self.install("/game.wasc")
+        self.launch_and_quit(gid, run_for=0.2)
+        self.sup.kill()
+        self.c = self.sup.start()
+        self.launch_and_quit(gid, run_for=0.2)
+        logs = [n for n in self.runs() if n.endswith(".log")]
+        self.assertEqual(logs, [f"000001-{gid}.log", f"000002-{gid}.log"])
+        launches = [e for e in self.sup.events() if e["kind"] == "launch"]
+        self.assertTrue(launches[-1]["log"].endswith(f"000002-{gid}.log"))
+
+    def test_the_oldest_runs_go(self):
+        d = os.path.join(self.sup.dirs["results"], "runs")
+        os.makedirs(d, exist_ok=True)
+        for n in range(1, 31):
+            for ext in (".log", ".frames"):
+                with open(os.path.join(d, f"{n:03d}-old{ext}"), "wb") as f:
+                    f.write(b"x" * 100)
+        with open(os.path.join(d, "notes.txt"), "w") as f:
+            f.write("not a run")
+        self.sup.kill()
+        self.c = self.sup.start()  # picks the numbering up from 30
+        gid = self.install("/game.wasc")
+        m = self.c.mark()
+        self.launch_and_quit(gid, run_for=0.3)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and len([n for n in self.runs() if n.endswith(".log")]) > 5:
+            time.sleep(0.05)
+        logs = [n for n in self.runs() if n.endswith(".log")]
+        self.assertEqual(logs, ["027-old.log", "028-old.log", "029-old.log", "030-old.log", f"000031-{gid}.log"])
+        self.assertIn("notes.txt", self.runs(), "only runs are pruned")
+        pruned = [e for e in self.sup.events() if e["kind"] == "runs_pruned"]
+        self.assertEqual((pruned[-1]["oldest"], pruned[-1]["newest"]), (1, 26))
+        del m
+
+    def test_and_no_more_than_runs_max_bytes(self):
+        d = os.path.join(self.sup.dirs["results"], "runs")
+        os.makedirs(d, exist_ok=True)
+        for n in range(1, 4):
+            with open(os.path.join(d, f"{n:06d}-big.frames"), "wb") as f:
+                f.write(b"x" * 90 * 1024)  # 90K each: two fit in 200K
+        self.sup.kill()
+        self.c = self.sup.start()
+        gid = self.install("/game.wasc")
+        self.launch_and_quit(gid, run_for=0.3)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and "000001-big.frames" in self.runs():
+            time.sleep(0.05)
+        self.assertEqual([n for n in self.runs() if "big" in n], ["000002-big.frames", "000003-big.frames"])
+
+    def test_frames_rotate_and_events_rotate(self):
+        gid = self.install("/game.wasc")
+        for i in range(400):
+            self.c.call("mark", name="padding", n=i, pad="p" * 100)
+        res = self.sup.dirs["results"]
+        self.assertTrue(os.path.exists(os.path.join(res, "events.jsonl.1")))
+        self.assertLessEqual(os.path.getsize(os.path.join(res, "events.jsonl")), 40 * 1024)
+        self.launch_and_quit(gid, run_for=2.5)  # about 100 frames of ~18 bytes
+        frames = [n for n in self.runs() if ".frames" in n]
+        self.assertEqual(frames, [f"000001-{gid}.frames", f"000001-{gid}.frames.1"])
+        self.assertLessEqual(os.path.getsize(os.path.join(res, "runs", frames[0])), 1024)
+
+    def test_a_chatty_runners_log_is_cut_back_to_its_start(self):
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "chatty")  # 2 KB a frame, 120 KB a second
+        self.launch_and_quit(gid, run_for=3.5)
+        path = [e for e in self.sup.events() if e["kind"] == "launch"][-1]["log"]
+        with open(path, "rb") as f:
+            log = f.read()
+        self.assertTrue(log.startswith(b"wasmcart: loading a chatty cart\n"), log[:80])
+        self.assertIn(b"couchmix-supervisor: log cut back to its first", log)
+        self.assertLess(len(log), 100 * 1024 + 130 * 1024 + 64 * 1024)
+        self.assertTrue([e for e in self.sup.events() if e["kind"] == "run_log_cut"])
+        self.assertEqual(self.game(gid)["last_run"]["reason"], "quit")
+
+
 class Network(Base):
     """A game that asks for the network runs with --no-net until the player
     says yes to it."""

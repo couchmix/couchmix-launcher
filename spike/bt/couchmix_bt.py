@@ -85,7 +85,8 @@ Every pair or scan session ends with exactly one session_done. Its result is
 canceled, pair_failed, already_exists, not_bonded, connect_failed, bluez_gone,
 error), which a failed event explains first.
 
-Everything is also appended to <results>/bt-events.jsonl with a
+Everything is also appended to <results>/bt-events.jsonl (8 MB, then it
+becomes bt-events.jsonl.1 and a new one starts) with a
 CLOCK_MONOTONIC timestamp, the clock the supervisor and launcher log in,
 including every RSSI reading discovery reports.
 
@@ -106,6 +107,7 @@ import socket
 import sys
 import time
 
+LOG_MAX = 8 << 20  # bt-events.jsonl rotates to bt-events.jsonl.1 past this
 BLUEZ = "org.bluez"
 ADAPTER = "org.bluez.Adapter1"
 DEVICE = "org.bluez.Device1"
@@ -167,14 +169,41 @@ def sd_notify(msg):
         pass
 
 
-class EventLog:
-    def __init__(self, path):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        self.f = open(path, "a", buffering=1)
+class JsonLog:
+    """JSON lines appended to path, kept bounded: once it passes max_bytes
+    it becomes path.1 (replacing the last one) and a new file starts, so it
+    never takes more than twice that, and the newest lines are always in
+    path. Every service's log follows the same rule (the supervisor's
+    JsonLog); each has its own copy, as each is deployed on its own."""
 
+    def __init__(self, path, max_bytes=LOG_MAX):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        self.path, self.max_bytes = path, max_bytes
+        self.f = open(path, "a", buffering=1)
+        self.size = os.fstat(self.f.fileno()).st_size
+
+    def write_line(self, line):
+        """One line, newline included. json.dumps writes ASCII, so its
+        length is its size."""
+        if self.size and self.size + len(line) > self.max_bytes:
+            self.f.close()
+            try:
+                os.replace(self.path, self.path + ".1")
+            except OSError:
+                pass
+            self.f = open(self.path, "a", buffering=1)
+            self.size = os.fstat(self.f.fileno()).st_size
+        self.f.write(line)
+        self.size += len(line)
+
+    def close(self):
+        self.f.close()
+
+
+class EventLog(JsonLog):
     def write(self, kind, **fields):
         rec = {"t": time.monotonic(), "kind": kind, **fields}
-        self.f.write(json.dumps(rec) + "\n")
+        self.write_line(json.dumps(rec) + "\n")
         return rec
 
 

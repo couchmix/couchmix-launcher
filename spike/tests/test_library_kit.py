@@ -479,13 +479,15 @@ class Supervisor:
                 pass
 
     def events(self):
+        """events.jsonl, with events.jsonl.1 before it once it has rotated."""
         out = []
-        try:
-            with open(os.path.join(self.dirs["results"], "events.jsonl")) as f:
-                for line in f:
-                    out.append(json.loads(line))
-        except OSError:
-            pass
+        for name in ("events.jsonl.1", "events.jsonl"):
+            try:
+                with open(os.path.join(self.dirs["results"], name)) as f:
+                    for line in f:
+                        out.append(json.loads(line))
+            except OSError:
+                pass
         return out
 
     def record(self, gid):
@@ -549,6 +551,8 @@ if mode == "stall":
         time.sleep(1)
 if mode == "slow_start":
     time.sleep(1.0)  # a long wc_init that does end
+if mode == "chatty":
+    print("wasmcart: loading a chatty cart", flush=True)
 if mode == "moved":
     print("wasmcart: save region moved during wc_init (8 bytes at 1024, then 8 at 2048): "
           "not saving, so the save on disk survives", flush=True)
@@ -588,6 +592,8 @@ while not stop:
         print("wasmcart: save region out of bounds: 64 bytes at 4294967200, memory is 65536 bytes", flush=True)
     if frame == 12 and mode == "locked":
         sys.exit(0)
+    if mode == "chatty":
+        print(f"chatty {frame} " + "x" * 2000, flush=True)
     time.sleep(1 / 60)
 sys.exit(0)
 '''
