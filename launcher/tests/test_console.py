@@ -493,11 +493,13 @@ class Controllers(Base):
 
     def test_the_list(self):
         c = self.open()
-        v = c.controllers_view()
-        self.assertEqual([i["label"] for i in v["items"]],
+        self.assertEqual([i[0] for i in c.controller_items()],
                          ["Pair a controller", "Forget DualSense (connected)",
                           "Forget Pro Controller (not connected)", "Back"])
-        self.assertEqual(v["items"][1]["battery"], "80%")
+        v = c.controllers_view()
+        self.assertEqual([(i["label"], i["detail"]) for i in v["items"]],
+                         [("Pair a controller", ""), ("Forget DualSense", "Connected  ·  80%"),
+                          ("Forget Pro Controller", "Not connected"), ("Back", "")])
         self.assertEqual(c.players_view(), [{"slot": 1, "name": "Pad", "battery": "", "silent": False}])
 
     def test_forget(self):

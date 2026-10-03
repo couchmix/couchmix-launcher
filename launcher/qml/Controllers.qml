@@ -35,27 +35,17 @@ Fader {
         x: ctl.margin
         y: 200 * ctl.u
         width: 900 * ctl.u
+        objectName: "ctlList"
         labels: ctl.items.map(function (i) { return i.label })
+        details: ctl.items.map(function (i) { return i.detail })  // connected, battery
         current: ctl.info.focus || 0
         animate: ctl.active && root.live
-    }
-    Repeater {  // battery levels, at the right end of each paired pad's row
-        model: ctl.items
-        delegate: Text {
-            required property int index
-            required property var modelData
-            visible: modelData.battery !== ""
-            anchors.right: list.right
-            anchors.rightMargin: 36 * ctl.u
-            y: list.y + index * list.step + (list.rowH - height) / 2
-            text: modelData.battery
-            color: index === list.current ? root.cBg : root.cDim
-            font.family: root.sans
-            font.pixelSize: 28 * ctl.u
-        }
+        maxHeight: ctl.height - 100 * ctl.u - y  // down to the hints
     }
 
     Column {
+        id: players
+        objectName: "ctlPlayers"
         x: list.x + list.width + 100 * ctl.u
         y: list.y
         width: parent.width - x - ctl.margin
@@ -80,15 +70,19 @@ Fader {
         Repeater {
             model: backend.players
             delegate: Row {
+                id: who
                 required property var modelData
                 spacing: 18 * ctl.u
                 Glyph {
+                    id: glyph
                     anchors.verticalCenter: parent.verticalCenter
                     label: "P" + parent.modelData.slot
                     fill: parent.modelData.silent ? root.cBad : root.cAccent
                 }
                 Column {
                     Text {
+                        width: Math.min(implicitWidth, players.width - glyph.width - who.spacing)
+                        elide: Text.ElideRight
                         text: parent.parent.modelData.name
                         color: root.cFg
                         font.family: root.sans

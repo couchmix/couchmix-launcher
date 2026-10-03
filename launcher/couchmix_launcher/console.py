@@ -1138,7 +1138,15 @@ class Console:
         rows = []
         for label, (what, address) in items:
             pad = next((p for p in self.bt_pads if p.get("address") == address), None) if address else None
-            rows.append({"label": label, "kind": what, "battery": battery_text((pad or {}).get("battery"))})
+            detail = ""
+            if pad:
+                # Whether it's connected, and its battery, at the row's right
+                # end: at the end of the label a long name would cut them off.
+                label = f"Forget {safe(pad.get('name') or address, 60)}"
+                battery = battery_text(pad.get("battery"))
+                detail = "Connected" if pad.get("connected") else "Not connected"
+                detail += f"  ·  {battery}" if battery else ""
+            rows.append({"label": label, "kind": what, "detail": detail})
         return {"items": rows, "focus": self.ctl_sel, "bt": bool(self.bt.up)}
 
     def pairing_view(self):

@@ -58,6 +58,7 @@ Item {
         Pairing { anchors.fill: parent; active: root.screen === "pairing" }
 
         Hints {
+            objectName: "hints"
             anchors.right: parent.right
             anchors.rightMargin: 120 * root.u
             y: parent.height - 76 * root.u

@@ -74,6 +74,7 @@ Fader {
 
     Column {
         id: about
+        objectName: "about"
         x: cover.x + cover.width + 80 * page.u
         y: 118 * page.u
         width: parent.width - x - page.margin
@@ -86,7 +87,7 @@ Fader {
             font.family: root.sans
             font.pixelSize: 56 * page.u
             font.bold: true
-            wrapMode: Text.WordWrap
+            wrapMode: Text.Wrap
             maximumLineCount: 2
             elide: Text.ElideRight
         }
@@ -96,7 +97,7 @@ Fader {
             color: root.tone(page.status.tone)
             font.family: root.sans
             font.pixelSize: 36 * page.u
-            wrapMode: Text.WordWrap
+            wrapMode: Text.Wrap
             maximumLineCount: 2
             elide: Text.ElideRight
         }
@@ -121,14 +122,28 @@ Fader {
                 live: page.active && root.live
             }
         }
-        Item { width: 1; height: 16 * page.u }
+    }
+
+    // The facts, then the notes, down to the hints and no further: a long
+    // address, many network domains and several notes can't all fit. A line
+    // that would cross the bottom isn't drawn, nor anything after it, as in
+    // the stand-in.
+    Column {
+        id: details
+        objectName: "details"
+        x: about.x
+        y: about.y + about.height + 26 * page.u
+        width: about.width
+        spacing: 6 * page.u
+        readonly property real room: page.height - 100 * page.u - y
 
         Repeater {
             model: page.info.facts || []
             delegate: Item {
                 required property var modelData
-                width: about.width
-                height: Math.max(label.height, value.height) + 8 * page.u
+                width: details.width
+                height: Math.max(label.height, value.height) + 6 * page.u
+                opacity: y + height <= details.room ? 1 : 0
                 Text {
                     id: label
                     width: 230 * page.u
@@ -158,12 +173,13 @@ Fader {
             model: page.info.notes || []
             delegate: Text {
                 required property string modelData
-                width: about.width
+                width: details.width
+                opacity: y + height <= details.room ? 1 : 0
                 text: modelData
                 color: root.cAccent
                 font.family: root.sans
                 font.pixelSize: 28 * page.u
-                wrapMode: Text.WordWrap
+                wrapMode: Text.Wrap
                 maximumLineCount: 2
                 elide: Text.ElideRight
             }

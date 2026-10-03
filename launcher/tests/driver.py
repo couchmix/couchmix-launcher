@@ -145,6 +145,44 @@ class Driver:
             os.makedirs(self.shots, exist_ok=True)
             img.save(os.path.join(self.shots, name + ".png"))
 
+    def item(self, name):
+        """The QML item with this objectName."""
+        from PySide6.QtQuick import QQuickItem
+        found = self.view.rootObject().findChild(QQuickItem, name)
+        self.assertIsNotNone(found, name)
+        return found
+
+    @staticmethod
+    def box(item):
+        """An item's rectangle in the window: (left, top, right, bottom)."""
+        from PySide6.QtCore import QRectF
+        r = item.mapRectToScene(QRectF(0, 0, item.width(), item.height()))
+        return r.left(), r.top(), r.right(), r.bottom()
+
+    def drawn(self, item):
+        """The boxes of what item and its descendants draw (text, rectangles:
+        not the containers that only lay them out), clipped to any ancestor
+        that clips."""
+        from PySide6.QtQuick import QQuickItem
+        out = []
+
+        def walk(it, clip):
+            if not it.isVisible() or it.opacity() == 0:
+                return
+            b = self.box(it)
+            if it.clip():
+                clip = b if clip is None else (max(clip[0], b[0]), max(clip[1], b[1]),
+                                               min(clip[2], b[2]), min(clip[3], b[3]))
+            if clip is not None:
+                b = (max(clip[0], b[0]), max(clip[1], b[1]), min(clip[2], b[2]), min(clip[3], b[3]))
+            paints = bool(it.flags() & QQuickItem.Flag.ItemHasContents)
+            if paints and b[2] > b[0] and b[3] > b[1] and it.width() > 0 and it.height() > 0:
+                out.append((it, b))
+            for child in it.childItems():
+                walk(child, clip)
+        walk(item, None)
+        return out
+
     def logged(self, kind):
         with open(os.path.join(self.tmp, "launcher.jsonl")) as f:
             return [r for r in map(json.loads, f) if r["kind"] == kind]

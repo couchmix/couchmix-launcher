@@ -53,7 +53,9 @@ Fader {
                 color: index === 0 ? root.cFg : root.cDim
                 font.family: root.sans
                 font.pixelSize: (index === 0 ? 40 : 32) * pair.u
-                wrapMode: Text.WordWrap
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
             }
         }
     }

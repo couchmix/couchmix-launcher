@@ -400,6 +400,62 @@ class Headless(Driver, unittest.TestCase):
         la.say(bad["name"] + " is ready to play.")
         self.draw()
 
+    def test_long_text_fits_at_1080p(self):
+        """Names, addresses and notes as long as the sockets allow, four
+        players, and more paired pads than the screen has rows: nothing runs
+        off the screen or under the button hints."""
+        la = self.ready()
+        long = "Super Ultra Mega Extreme Championship Edition Wireless Controller XL"
+
+        def clear_of_hints(name):
+            self.draw()
+            hints = self.box(self.item("hints"))
+            drawn = self.drawn(self.item(name))
+            self.assertTrue(drawn, name)
+            for it, (left, top, right, bottom) in drawn:
+                where = f"{name}: {it.objectName() or type(it).__name__} at {(left, top, right, bottom)}"
+                self.assertTrue(left >= 0 and top >= 0 and right <= 1920 and bottom <= 1080, where)
+                self.assertFalse(left < hints[2] and right > hints[0] and top < hints[3] and bottom > hints[1],
+                                 f"{where} is under the hints at {hints}")
+            return drawn
+
+        self.input({"event": "pads", "pads": [
+            {"key": f"k{i}", "slot": i, "name": long, "battery": "80%", "silent": i == 2} for i in range(4)]})
+        clear_of_hints("players")
+
+        la.open_game(la.games[0]["id"])
+        self.assertTrue(self.pump(lambda: "save" in la.page_rec))
+        la.page_rec = dict(
+            la.page_rec, name=long + " " + long, state="failed", version="1.0-" + "x" * 80, players=4,
+            domains=[f"api{i}.{'sub' * 12}.example" for i in range(8)],
+            url="http://x.example/" + "path/" * 60 + "game.wasc",
+            error={"kind": "publisher_unavailable", "detail": "HTTP 503 " + "y" * 200},
+            notes=[long + " " + long + " " + long, "players is 9 in the manifest"],
+            stubbed_gl=["glBlitFramebuffer", "glTexStorage3D", "glDrawBuffers", "glReadBuffer", "glFenceSync"],
+            has_save=True, save={"state": "saved", "last_saved": time.time()})
+        clear_of_hints("about")
+        details = clear_of_hints("details")
+        self.assertIn("Network", [it.property("text") for it, _ in details], "the facts are still there")
+
+        la.close_game()
+        la.open_controllers()
+        la.bt_pads = [{"address": f"AA:{i:02X}", "name": long, "connected": i % 2 == 0, "battery": 50 + i}
+                      for i in range(9)]
+        la.ctl_sel = len(la.controller_items()) - 1  # Back, the last row
+        drawn = clear_of_hints("ctlList")
+        menu = self.box(self.item("ctlList"))
+        focus = self.box(self.item("menuHighlight"))
+        self.assertTrue(menu[1] <= focus[1] and focus[3] <= menu[3], "the focused row is in view")
+        rows = {}
+        for it, b in drawn:
+            if it.objectName() in ("menuLabel", "menuDetail"):
+                rows.setdefault(it.parentItem().y(), {})[it.objectName()] = b
+        self.assertTrue(any("menuDetail" in r for r in rows.values()))
+        for r in rows.values():
+            if "menuDetail" in r:
+                self.assertLessEqual(r["menuLabel"][2], r["menuDetail"][0], "a name runs into its battery")
+        clear_of_hints("ctlPlayers")
+
     def test_a_bug_on_one_message_doesnt_stop_the_screen(self):
         """A handler or a view that raises is logged once and skipped: what
         comes after it still reaches the screen."""

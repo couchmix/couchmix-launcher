@@ -39,7 +39,7 @@ Rectangle {
         anchors.centerIn: parent
         width: Math.min(implicitWidth, 964 * toast.u)
         horizontalAlignment: Text.AlignHCenter
-        wrapMode: Text.WordWrap
+        wrapMode: Text.Wrap
         maximumLineCount: 3
         elide: Text.ElideRight
         color: "white"

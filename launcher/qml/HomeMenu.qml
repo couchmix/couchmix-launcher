@@ -88,7 +88,7 @@ Item {
             color: root.cAccent
             font.family: root.sans
             font.pixelSize: 32 * home.u
-            wrapMode: Text.WordWrap
+            wrapMode: Text.Wrap
         }
     }
 

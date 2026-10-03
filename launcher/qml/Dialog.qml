@@ -42,7 +42,7 @@ Item {
                 font.family: root.sans
                 font.pixelSize: 48 * dlg.u
                 font.bold: true
-                wrapMode: Text.WordWrap
+                wrapMode: Text.Wrap
                 maximumLineCount: 2
                 elide: Text.ElideRight
             }
@@ -54,7 +54,7 @@ Item {
                 color: root.cDim
                 font.family: root.sans
                 font.pixelSize: 32 * dlg.u
-                wrapMode: Text.WordWrap
+                wrapMode: Text.Wrap
             }
             Item { width: 1; height: 10 * dlg.u }
             Row {

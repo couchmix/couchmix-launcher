@@ -241,29 +241,39 @@ Fader {
         }
     }
 
-    // Who's playing: couchmix-input's pads, by player number.
+    // Who's playing: couchmix-input's pads, by player number. They share the
+    // room left of the hints equally, and what doesn't fit in a share is
+    // cut short (the Controllers screen has room for all of it).
     Row {
+        id: players
+        objectName: "players"
         x: lib.margin
         y: parent.height - 76 * lib.u
         height: 40 * lib.u
         spacing: 40 * lib.u
+        readonly property int n: Math.max(1, backend.players.length)
+        readonly property real share: (lib.width - 2 * lib.margin - 320 * lib.u - (n - 1) * spacing) / n
         Repeater {
             model: backend.players
             delegate: Row {
+                id: who
                 required property var modelData
                 spacing: 12 * lib.u
                 anchors.verticalCenter: parent.verticalCenter
                 Glyph {
+                    id: glyph
                     anchors.verticalCenter: parent.verticalCenter
-                    label: "P" + parent.modelData.slot
-                    fill: parent.modelData.silent ? root.cBad : root.cAccent
+                    label: "P" + who.modelData.slot
+                    fill: who.modelData.silent ? root.cBad : root.cAccent
                 }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: parent.modelData.name
-                          + (parent.modelData.battery ? "  ·  " + parent.modelData.battery : "")
-                          + (parent.modelData.silent ? "  ·  not responding" : "")
-                    color: root.cDim
+                    width: Math.min(implicitWidth, players.share - glyph.width - who.spacing)
+                    elide: Text.ElideRight
+                    text: who.modelData.name
+                          + (who.modelData.battery ? " · " + who.modelData.battery : "")
+                          + (who.modelData.silent ? " · not responding" : "")
+                    color: who.modelData.silent ? root.cBad : root.cDim
                     font.family: root.sans
                     font.pixelSize: 28 * lib.u
                 }
