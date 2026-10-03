@@ -230,10 +230,18 @@ def write_place(path, place):
     last move, which is harmless."""
     tmp = path + ".tmp"
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(tmp, "w") as f:
-        json.dump({"focus": list(place["focus"]) if place["focus"] else None, "index": place["index"],
-                   "first_row": place["first_row"]}, f)
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w") as f:
+            json.dump({"focus": list(place["focus"]) if place["focus"] else None, "index": place["index"],
+                       "first_row": place["first_row"]}, f)
+        os.replace(tmp, path)
+    except OSError:
+        # A full disk: the last place stays, and no half-written copy is left.
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 class Console:

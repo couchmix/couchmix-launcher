@@ -522,6 +522,16 @@ class Place(Base):
         self.advance(PLACE_SAVE_S)
         self.assertTrue(self.kinds("place_error"))
 
+    def test_a_failed_write_leaves_no_half_written_copy(self):
+        os.makedirs(self.path)  # a directory where the file goes: the rename fails
+        self.c = c = self.console()
+        self.connect()
+        self.press("right")
+        c.lib_first_row()
+        self.advance(PLACE_SAVE_S)
+        self.assertTrue(self.kinds("place_error"))
+        self.assertEqual(os.listdir(os.path.dirname(self.path)), ["launcher-state.json"])
+
     def test_without_a_path_nothing_is_written(self):
         c = Console(Sock(), Sock(), Sock(), self.log, self.timer, clock=Clock())
         c.on_sup({"reply_to": "library", "ok": True, "games": GAMES})
