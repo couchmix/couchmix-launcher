@@ -661,28 +661,56 @@ def sc_restart_supervisor(ctx):
                                             "launcher_active": ctx.active("couchmix-launcher")}}
 
 
-def sc_reboot_fallback(ctx):
-    """Five supervisor failures in a minute trigger the reboot unit (dry run)."""
+def reboot_fallback(ctx, unit):
+    """Kill unit six times, 1.5 s apart: its five-in-a-minute start limit
+    triggers the reboot unit (dry run) exactly once, naming the unit. Then
+    the unit is started again."""
     if not ctx.systemd():
         return {"skipped": "needs the systemd user services"}
     dry = os.path.expanduser("~/.config/couchmix/reboot-dry-run")
     if not os.path.exists(dry):
         return {"skipped": f"refusing to really reboot; create {dry}"}
     ctx.ensure_idle()
+    # Starts from earlier checks (restart_launcher) count toward the limit.
+    subprocess.run(["systemctl", "--user", "reset-failed", unit])
     log = os.path.join(ctx.res, "reboot.log")
     before = open(log).read() if os.path.exists(log) else ""
     for _ in range(6):
-        subprocess.run(["systemctl", "--user", "kill", "-s", "KILL", "couchmix-supervisor.service"])
+        subprocess.run(["systemctl", "--user", "kill", "-s", "KILL", unit])
         time.sleep(1.5)
     time.sleep(2)
     after = open(log).read() if os.path.exists(log) else ""
     fired = after[len(before):].strip()
-    subprocess.run(["systemctl", "--user", "reset-failed", "couchmix-supervisor.service"])
-    subprocess.run(["systemctl", "--user", "start", "couchmix-supervisor.service"])
-    ctx.sup = Sup(ctx.args.socket, timeout=20)
+    state = subprocess.run(["systemctl", "--user", "is-active", unit], capture_output=True,
+                           text=True).stdout.strip()
+    subprocess.run(["systemctl", "--user", "reset-failed", unit])
+    subprocess.run(["systemctl", "--user", "start", unit])
     # Exactly one reboot, for the start limit; none for the single crashes.
     would = fired.count("would reboot")
-    return {"passed": would == 1, "metrics": {"reboots": would, "reboot_log": fired}}
+    return {"passed": would == 1 and unit in fired,
+            "metrics": {"reboots": would, "names_the_unit": unit in fired, "state_after": state,
+                        "reboot_log": fired}}
+
+
+def sc_reboot_fallback(ctx):
+    """Five supervisor failures in a minute trigger the reboot unit (dry run)."""
+    r = reboot_fallback(ctx, "couchmix-supervisor.service")
+    if "skipped" not in r:
+        ctx.sup = Sup(ctx.args.socket, timeout=20)
+    return r
+
+
+def sc_reboot_fallback_launcher(ctx):
+    """The same for the launcher, then it comes back."""
+    t = time.monotonic()
+    r = reboot_fallback(ctx, "couchmix-launcher.service")
+    if "skipped" not in r:
+        started = time.monotonic()
+        back = ctx.wait_launcher("launcher_start", started, timeout=15)
+        r["metrics"]["launcher_back"] = back is not None
+        r["metrics"]["took_s"] = round(time.monotonic() - t, 1)
+        r["passed"] = r["passed"] and back is not None
+    return r
 
 
 def sc_pad_slots(ctx):
@@ -941,6 +969,7 @@ CHECKS = [
     ("restart_launcher", sc_restart_launcher),
     ("restart_supervisor", sc_restart_supervisor),
     ("reboot_fallback", sc_reboot_fallback),
+    ("reboot_fallback_launcher", sc_reboot_fallback_launcher),
     ("pad_slots", sc_pad_slots),
     ("pairing", sc_pairing),
     ("auto_pair", sc_auto_pair),

@@ -2,6 +2,13 @@
 Description=Couchmix launcher (Qt Quick)
 PartOf=couchmix.target
 After=couchmix-supervisor.service couchmix-input.service
+# Five failures in a minute means restarting isn't working: reboot, as for
+# the supervisor. Without these, systemd's default (five starts in 10 s)
+# would leave a crashing launcher stopped for good, the TV on an empty
+# screen.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+OnFailure=couchmix-reboot.service
 
 [Service]
 # Pads come from couchmix-input, which also sends Home to the supervisor;
@@ -13,6 +20,9 @@ Environment=QT_WAYLAND_DISABLE_WINDOWDECORATION=1
 ExecStart=/usr/bin/python3 -m couchmix_launcher --results %h/couchmix/results
 Restart=always
 RestartSec=0.5
+# Restart without passing through "failed", so OnFailure= (the reboot) only
+# fires once the start limit is hit, not on every crash. systemd 254+.
+RestartMode=direct
 # Ahead of a game's scope (CPUWeight=50), so Home is drawn at once.
 CPUWeight=200
 
