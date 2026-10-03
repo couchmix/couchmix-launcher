@@ -9,7 +9,10 @@ OnFailure=couchmix-reboot.service
 [Service]
 Type=notify
 NotifyAccess=main
-WatchdogSec=5
+# Long enough to ride out an fsync stuck behind a big writeback (the library
+# syncs game records on this loop; on the Pi's SD card one waited 25 s
+# behind 1.5 GB of unflushed writes), short enough to catch a real hang.
+WatchdogSec=20
 ExecStart=/usr/bin/python3 %h/couchmix-spike/supervisor/couchmix_supervisor.py \
   --carts %h/couchmix/carts --results %h/couchmix/results \
   --runner %h/couchmix/bin/wasmcart-run --runner-arg=--fullscreen

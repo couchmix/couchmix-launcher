@@ -134,6 +134,7 @@ def main():
             with z.open("assets/noise.bin", "w") as f:
                 for _ in range(400):
                     f.write(random.randbytes(1 << 20))
+        os.sync()  # don't leave 400 MB of writeback for everything else to wait on
     server = subprocess.Popen([sys.executable, os.path.join(HERE, "fault_server.py"), "serve",
                                "--dir", big_dir, "--host", "127.0.0.1", "--port", "8765"],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
