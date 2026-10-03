@@ -389,9 +389,17 @@ On the game's thread the same save would have stalled it for seconds.
 
 ### Still open
 
-- **The library's syncs are on the supervisor's loop.** Under heavy
-  writeback, Home and launches wait for them. Move them to a writer thread,
-  as the runner does.
+- ~~The library's syncs are on the supervisor's loop.~~ Fixed the same
+  night: a writer thread in the store does them, in order, with barriers
+  where another process depends on a write (the fetch worker starts only once
+  its record is on disk). Through a 10 s fsync stall, 480 commands were
+  answered (the slowest in 16 ms) and the watchdog kept being pinged. 300
+  supervisor kills with records still queued broke no invariant. The
+  trade-off: a reply can now come before its change is durable, so a power
+  cut can lose the latest record change, but never tear a record or lose a
+  save.
+- Uninstalling or removing a game during its download can still wait up to
+  5 s on the supervisor's loop for the killed worker.
 - **Partial GL checks.** `glDrawElements` with indices in a bound buffer and
   client-side vertex arrays still guesses the vertex count, and unknown pixel
   formats are sized at 16 bytes. Neither can reach outside the cart's memory
