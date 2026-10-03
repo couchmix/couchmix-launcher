@@ -1,0 +1,114 @@
+"""Couchmix launcher: the library, game pages, Add a game, controllers and
+the Home menu, in Qt Quick (QML) with Python for the sockets.
+
+  python3 -m couchmix_launcher [--results DIR] [--windowed --size 1280x720]
+
+Inputs: couchmix-input for every pad action, Home and player slots (its
+socket, couchmix-input.sock); the supervisor for games and the library
+(couchmix.sock); couchmix-bt for pairing (couchmix-bt.sock); the Pi's
+power button; a real keyboard for development. All three sockets reconnect
+on their own, so the services can start and restart in any order.
+
+The window is native Wayland with app_id couchmix-launcher, which the labwc
+rules and the supervisor's focus switching (wlrctl) match. It starts
+fullscreen, or Qt would draw a title bar first, and has an alpha channel so
+the Home menu dims the paused game under it. Until the supervisor says
+what's in front (or 1.5 s pass) the window is clear: a launcher restarted
+under a game draws nothing over it.
+
+Logs to <results>/launcher.jsonl (see render.py and console.py for the
+records); the bench reads launcher_start, first_frame, painted and frames.
+"""
+
+import argparse
+import os
+import signal
+import sys
+import time
+
+STARTED = time.monotonic()  # before Qt loads
+HERE = os.path.dirname(os.path.abspath(__file__))
+QML = os.path.join(os.path.dirname(HERE), "qml", "Main.qml")
+APP_ID = "couchmix-launcher"
+
+os.environ.setdefault("QT_QPA_PLATFORM", "wayland")
+# No client-side title bar, ever: labwc's rule turns server decorations off.
+os.environ.setdefault("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1")
+
+from PySide6.QtCore import QUrl, Qt  # noqa: E402
+from PySide6.QtGui import QColor, QGuiApplication  # noqa: E402
+from PySide6.QtQuick import QQuickView  # noqa: E402
+
+from .backend import Backend, default_socket  # noqa: E402
+from .log import Log  # noqa: E402
+from .render import Frames, Gate  # noqa: E402
+
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(prog="couchmix_launcher", description=__doc__.split("\n")[0])
+    p.add_argument("--socket", default=default_socket("couchmix.sock"))
+    p.add_argument("--input-socket", default=default_socket("couchmix-input.sock"))
+    p.add_argument("--bt-socket", default=default_socket("couchmix-bt.sock"))
+    p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))
+    p.add_argument("--windowed", action="store_true")
+    p.add_argument("--size", default="1280x720", help="window size with --windowed")
+    return p.parse_args(argv)
+
+
+def build(args, log, started=STARTED, power=True):
+    """The backend and its window, not yet shown. Needs a QGuiApplication."""
+    backend = Backend(args, log, started=started, power=power)
+    view = QQuickView()
+    fmt = view.requestedFormat()
+    fmt.setAlphaBufferSize(8)  # the Home menu dims the game under it
+    # Qt Quick draws opaque items front to back against the depth buffer;
+    # without one, things behind paint over things in front.
+    fmt.setDepthBufferSize(24)
+    fmt.setStencilBufferSize(8)
+    view.setFormat(fmt)
+    view.setColor(QColor(0, 0, 0, 0))
+    view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
+    view.setTitle("Couchmix")
+    view.setCursor(Qt.BlankCursor)
+    gate = Gate(view, backend)
+    view.installEventFilter(gate)
+    view.rootContext().setContextProperty("backend", backend)
+    view.setSource(QUrl.fromLocalFile(QML))
+    if view.status() != QQuickView.Status.Ready:
+        raise RuntimeError("\n".join(e.toString() for e in view.errors()))
+    screen = view.screen()
+    hz = screen.refreshRate() if screen and screen.refreshRate() > 1 else 60.0
+    frames = Frames(backend, log, 1.0 / hz)
+    # Direct: these run on the render thread, and are timed there.
+    view.afterSynchronizing.connect(frames.synced, Qt.DirectConnection)
+    view.frameSwapped.connect(frames.swapped, Qt.DirectConnection)
+    backend.attach(view, gate, frames)
+    return backend, view, hz
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    # SIGTERM and SIGINT just end the process: a Python handler would need
+    # the event loop to wake up for it.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    log = Log(args.results)
+    app = QGuiApplication(sys.argv[:1])
+    app.setDesktopFileName(APP_ID)  # Qt Wayland's xdg app_id
+    app.setApplicationName(APP_ID)
+    try:
+        backend, view, hz = build(args, log)
+    except RuntimeError as e:
+        print(e, file=sys.stderr)
+        return 1
+    if args.windowed:
+        w, h = (int(v) for v in args.size.split("x"))
+        view.resize(w, h)
+        view.show()
+    else:
+        view.showFullScreen()  # before the first frame: no decorated flash
+    log("launcher_start", size=[view.width(), view.height()], platform=QGuiApplication.platformName(),
+        render_loop=os.environ.get("QSG_RENDER_LOOP", "default"), refresh_hz=round(hz, 2),
+        startup_s=round(time.monotonic() - STARTED, 3), pid=os.getpid())
+    code = app.exec()
+    # Skip teardown: closing the window waits on the render thread.
+    os._exit(code)

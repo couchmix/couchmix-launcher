@@ -1,0 +1,20 @@
+[Unit]
+Description=Couchmix launcher (Qt Quick)
+PartOf=couchmix.target
+After=couchmix-supervisor.service couchmix-input.service
+
+[Service]
+# Pads come from couchmix-input, which also sends Home to the supervisor;
+# games and the library from the supervisor; pairing from couchmix-bt.
+# Every socket reconnects on its own, so start order doesn't matter.
+Environment=PYTHONPATH=%h/couchmix-launcher
+Environment=QT_QPA_PLATFORM=wayland
+Environment=QT_WAYLAND_DISABLE_WINDOWDECORATION=1
+ExecStart=/usr/bin/python3 -m couchmix_launcher --results %h/couchmix/results
+Restart=always
+RestartSec=0.5
+# Ahead of a game's scope (CPUWeight=50), so Home is drawn at once.
+CPUWeight=200
+
+[Install]
+WantedBy=couchmix.target

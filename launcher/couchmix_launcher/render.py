@@ -1,0 +1,169 @@
+"""Drawing nothing behind a game, and the frame records the bench reads.
+
+labwc never tells a covered client to stop drawing (wlroots sends no
+suspended state and no wl_surface.leave), and a launcher redrawing 1080p
+behind a game cost the game two thirds of its frame rate in milestone 001.
+So while a game is in front the Gate holds back the window's update
+requests and exposes (Qt Wayland sends an expose on every configure, e.g.
+losing focus), and QML pauses every animation on backend.frozen. Qt then
+renders nothing at all.
+
+Frames runs on the render thread. afterSynchronizing marks which frame
+carries a state change, frameSwapped logs it as "painted"; it also logs
+first_frame, first_content, hidden_frame (a frame swapped while the gate
+was closed: there should be none) and, every 3 s while anything animates,
+"frames" {n, p50_ms, p95_ms, p99_ms, max_ms, dropped, hitches, ui_*,
+anims}. Frame times are swap to swap, not presentation. No Python may
+block the GUI thread with the GIL held while these run, or both threads
+stop: that's why the gate is an event filter and replays what it held by
+posting, never sending.
+"""
+
+import threading
+import time
+
+from PySide6.QtCore import QEvent, QObject, QSize
+from PySide6.QtGui import QExposeEvent, QGuiApplication, QRegion, QResizeEvent
+
+FRAMES_EVERY_S = 3.0
+
+
+def pct(xs, p):
+    if not xs:
+        return None
+    xs = sorted(xs)
+    return xs[min(len(xs) - 1, int(round(p / 100 * (len(xs) - 1))))]
+
+
+class Gate(QObject):
+    """Closed while a game is in front: the window gets no update requests,
+    exposes or resizes. Also hands key presses and focus changes to the
+    backend."""
+
+    HELD = (QEvent.Type.UpdateRequest, QEvent.Type.Expose, QEvent.Type.Resize)
+
+    def __init__(self, view, backend):
+        super().__init__()
+        self.view, self.backend = view, backend
+        self.closed = False
+        self.held = set()
+
+    def eventFilter(self, obj, ev):
+        t = ev.type()
+        if t == QEvent.Type.KeyPress:
+            return self.backend.key(ev)
+        if t in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):
+            self.backend.focus_changed(t == QEvent.Type.FocusIn)
+        if self.closed and t in self.HELD:
+            self.held.add(t)
+            return True
+        return False
+
+    def close(self):
+        self.closed = True
+
+    def open(self):
+        """Replay what was held, posted rather than sent: a synchronous
+        expose would block this thread on the render thread with the GIL
+        held."""
+        self.closed = False
+        if QEvent.Type.Resize in self.held:
+            QGuiApplication.postEvent(self.view, QResizeEvent(self.view.size(), QSize()))
+        if QEvent.Type.Expose in self.held:
+            region = QRegion(0, 0, self.view.width(), self.view.height()) if self.view.isExposed() else QRegion()
+            QGuiApplication.postEvent(self.view, QExposeEvent(region))
+        self.held.clear()
+        self.view.update()
+
+
+class Frames:
+    """Frame bookkeeping on the render thread. synced() runs while the GUI
+    thread is blocked in the scene graph's sync, so reading the backend's
+    fields there is safe."""
+
+    def __init__(self, backend, log, period):
+        self.b, self.log = backend, log
+        self.period = period
+        self.main_ident = threading.get_ident()
+        self.first = True
+        self.content = False
+        self.count = 0  # frames swapped, ever
+        self.sync_frozen = False
+        self.sync_look = None
+        self.paint = None
+        self.restart = False  # set by the GUI thread when the gate opens
+        self.last = None
+        self.prev_anims = self.sync_anims = False
+        self.prev_ui = self.sync_ui = False
+        self.window_start = None
+        self.dts = []
+        self.ui_dts = []  # intervals while something besides the background loops moved
+        self.names = set()
+
+    def synced(self):
+        b = self.b
+        self.sync_frozen = b.gate.closed
+        self.sync_look = b.look_
+        self.sync_anims = bool(b.anims)
+        self.sync_ui = any(n not in b.LOOPS for n in b.anims)
+        self.names.update(b.anims)
+        if self.restart:
+            # The gap since the last frame was the game's time in front.
+            self.restart = False
+            self.prev_anims = self.prev_ui = False
+        if b.pending_paint is not None:
+            self.paint = b.pending_paint
+            b.pending_paint = None
+
+    def swapped(self):
+        t = time.monotonic()
+        self.count += 1
+        if self.first:
+            self.first = False
+            self.log("first_frame", t=t, since_start_s=round(t - self.b.started, 3),
+                     render_thread=threading.get_ident() != self.main_ident)
+            self.b.firstFrame.emit()
+        if not self.content and self.sync_look == "content":
+            # The first frame with the library (or a page) on it.
+            self.content = True
+            self.log("first_content", t=t, since_start_s=round(t - self.b.started, 3))
+        if self.sync_frozen:
+            self.log("hidden_frame", t=t, state=self.b.console.state, swaps=self.count)
+        if self.paint is not None:
+            self.log("painted", t=t, state=self.paint)
+            self.paint = None
+        if self.sync_look == "clear" and self.b.console.launch_cmd:
+            self.b.cleared.emit()
+        if self.last is not None and self.prev_anims and self.sync_anims:
+            self.dts.append(t - self.last)
+            if self.prev_ui and self.sync_ui:
+                self.ui_dts.append(t - self.last)
+            if self.window_start is None:
+                self.window_start = self.last
+        self.prev_anims, self.prev_ui = self.sync_anims, self.sync_ui
+        self.last = t
+        if self.window_start is not None and t - self.window_start >= FRAMES_EVERY_S:
+            self.flush(t)
+
+    def dropped(self, dts):
+        """Refreshes missed: an unbroken stretch of n frames over time T
+        should have been T / period frames. Counts a steady 20 ms cadence
+        on a 16.7 ms display too, which a per-frame threshold wouldn't."""
+        return max(0, round(sum(dts) / self.period) - len(dts))
+
+    def hitches(self, dts):
+        return sum(1 for dt in dts if dt > 1.5 * self.period)
+
+    def flush(self, t):
+        dts, self.dts = self.dts, []
+        ui, self.ui_dts = self.ui_dts, []
+        names, self.names = self.names, set()
+        self.window_start = None
+        if not dts:
+            return
+        ms = lambda v: round(v * 1000, 2) if v is not None else None  # noqa: E731
+        self.log("frames", t=t, n=len(dts), p50_ms=ms(pct(dts, 50)), p95_ms=ms(pct(dts, 95)),
+                 p99_ms=ms(pct(dts, 99)), max_ms=ms(max(dts)), dropped=self.dropped(dts),
+                 hitches=self.hitches(dts), ui_n=len(ui), ui_p95_ms=ms(pct(ui, 95)),
+                 ui_max_ms=ms(max(ui) if ui else None), ui_dropped=self.dropped(ui),
+                 period_ms=ms(self.period), anims=sorted(names))

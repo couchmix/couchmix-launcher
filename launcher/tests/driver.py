@@ -1,0 +1,191 @@
+"""The real launcher, in-process and headless, for tests: the backend and
+its QML in an offscreen window drawn by Qt Quick's software renderer, with
+Qt's event loop pumped by the test. Presses go in the way couchmix-input
+sends them, as the stand-in's tests drove it (spike/tests/test_launcher_ui.py).
+
+Every QML warning is collected: a binding that throws only warns, so tests
+assert there were none. Needs PySide6 (the m5-sim image has it); `qt` is
+None without it, and the tests that need it skip.
+"""
+
+import json
+import os
+import sys
+import time
+import types
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LAUNCHER = os.path.dirname(HERE)
+SPIKE = os.path.join(os.path.dirname(LAUNCHER), "spike")
+sys.path.insert(0, LAUNCHER)
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+os.environ["QT_QUICK_BACKEND"] = "software"
+
+try:
+    from PySide6.QtCore import QtMsgType, qInstallMessageHandler
+    from PySide6.QtGui import QGuiApplication
+except ImportError:
+    qt = None
+else:
+    qt = QGuiApplication.instance() or QGuiApplication([])
+    WARNINGS = []
+
+    def _collect(kind, ctx, text):
+        if kind != QtMsgType.QtDebugMsg:
+            WARNINGS.append(text)
+
+    qInstallMessageHandler(_collect)
+    from couchmix_launcher import osk  # noqa: E402,F401
+    from couchmix_launcher.app import build  # noqa: E402
+    from couchmix_launcher.log import Log  # noqa: E402
+
+
+class Driver:
+    """Mixed into a TestCase. Needs self.tmp (results go there) and
+    self.sock (the supervisor's socket)."""
+
+    PAD = {"key": "test-pad", "slot": 0, "name": "Xbox 360 Controller", "battery": None,
+           "has_home": True, "silent": False}
+    shots = os.environ.get("COUCHMIX_SCREENS")
+
+    def launcher(self, bt_socket=None):
+        args = types.SimpleNamespace(
+            socket=self.sock, input_socket=os.path.join(self.tmp, "no-input.sock"),
+            bt_socket=bt_socket or os.path.join(self.tmp, "no-bt.sock"), results=self.tmp)
+        del WARNINGS[:]
+        self.backend, self.view, _ = build(args, Log(self.tmp), power=False)
+        self.view.resize(1920, 1080)
+        self.view.show()
+        self.la = self.backend.console
+        self.addCleanup(self.close_launcher)
+        self.input({"event": "pads", "pads": [dict(self.PAD)]})
+        return self.la
+
+    def close_launcher(self):
+        self.backend.close()
+        self.view.close()
+        self.view.deleteLater()
+        self.backend.deleteLater()
+        self.pump(timeout=0.05)
+
+    def input(self, msg):
+        """A message from couchmix-input, through the backend as the socket would."""
+        self.backend.wrap(self.la.on_input)(msg)
+
+    def sup_msg(self, msg):
+        """A message as if from the supervisor."""
+        self.backend.wrap(self.backend.on_sup)(msg)
+
+    def pump(self, until=None, timeout=5.0):
+        # Tests call the Console directly too (open_add, type_text, ...),
+        # which the backend doesn't see: hand QML the result first.
+        self.backend.refresh()
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            qt.processEvents()
+            if until and until():
+                return True
+            time.sleep(0.005)
+        return until is None
+
+    def button(self, action, repeat=False):
+        """A press and release from couchmix-input. Home it sends to the
+        supervisor itself before the launcher hears of it, so this does too."""
+        msg = {"event": "press", "t": time.monotonic(), "action": action, "slot": 0, "key": "test-pad",
+               "repeat": repeat, "via": "button"}
+        if action == "home":
+            msg["sent"] = {"running": "home", "paused": "resume"}.get(self.la.state)
+            if msg["sent"]:
+                self.la.sup.send(cmd=msg["sent"])
+        self.input(msg)
+        if not repeat:
+            self.input({"event": "release", "t": time.monotonic(), "action": action, "slot": 0,
+                        "key": "test-pad"})
+        self.pump(timeout=0.03)
+
+    def tap(self, name, n=1):
+        """A button by name; "confirm" is A, as osk.plan() says it."""
+        action = {"a": "confirm", "b": "back"}.get(name, name)
+        for _ in range(n):
+            self.button(action)
+
+    def type_with_pad(self, url):
+        """Type url on the on-screen keyboard and submit it, with the
+        presses osk.plan() works out."""
+        self.assertEqual(self.la.screen, "add")
+        for name in osk.plan(url):
+            self.tap(name)
+
+    def tap_to(self, label):
+        """Move along the game page's buttons to label."""
+        acts = self.la.page_actions()
+        labels = [a[0] for a in acts]
+        sel = self.la.page_index(acts)
+        self.tap("down", (labels.index(label) - sel) % len(labels))
+        self.assertEqual(self.la.page_actions()[self.la.page_index()][0], label)
+
+    def key(self, key, text="", mods=None, repeat=False):
+        """A key on a real keyboard, through the window's event filter;
+        repeat is the auto-repeat of a held key."""
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+        ev = QKeyEvent(QEvent.Type.KeyPress, key, mods or Qt.KeyboardModifier.NoModifier, text, repeat)
+        QGuiApplication.sendEvent(self.view, ev)
+        self.pump(timeout=0.03)
+
+    def draw(self):
+        """Render the window as it is now; returns the image."""
+        self.pump(timeout=0.3)  # let fades finish
+        return self.view.grabWindow()
+
+    def shot(self, name):
+        img = self.draw()
+        if self.shots:
+            os.makedirs(self.shots, exist_ok=True)
+            img.save(os.path.join(self.shots, name + ".png"))
+
+    def item(self, name):
+        """The QML item with this objectName."""
+        from PySide6.QtQuick import QQuickItem
+        found = self.view.rootObject().findChild(QQuickItem, name)
+        self.assertIsNotNone(found, name)
+        return found
+
+    @staticmethod
+    def box(item):
+        """An item's rectangle in the window: (left, top, right, bottom)."""
+        from PySide6.QtCore import QRectF
+        r = item.mapRectToScene(QRectF(0, 0, item.width(), item.height()))
+        return r.left(), r.top(), r.right(), r.bottom()
+
+    def drawn(self, item):
+        """The boxes of what item and its descendants draw (text, rectangles:
+        not the containers that only lay them out), clipped to any ancestor
+        that clips."""
+        from PySide6.QtQuick import QQuickItem
+        out = []
+
+        def walk(it, clip):
+            if not it.isVisible() or it.opacity() == 0:
+                return
+            b = self.box(it)
+            if it.clip():
+                clip = b if clip is None else (max(clip[0], b[0]), max(clip[1], b[1]),
+                                               min(clip[2], b[2]), min(clip[3], b[3]))
+            if clip is not None:
+                b = (max(clip[0], b[0]), max(clip[1], b[1]), min(clip[2], b[2]), min(clip[3], b[3]))
+            paints = bool(it.flags() & QQuickItem.Flag.ItemHasContents)
+            if paints and b[2] > b[0] and b[3] > b[1] and it.width() > 0 and it.height() > 0:
+                out.append((it, b))
+            for child in it.childItems():
+                walk(child, clip)
+        walk(item, None)
+        return out
+
+    def logged(self, kind):
+        with open(os.path.join(self.tmp, "launcher.jsonl")) as f:
+            return [r for r in map(json.loads, f) if r["kind"] == kind]
+
+    def qml_warnings(self):
+        return [w for w in WARNINGS if "qml" in w.lower() or "TypeError" in w or "ReferenceError" in w]

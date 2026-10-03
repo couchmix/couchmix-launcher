@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""Tests for couchmix_launcher/library_ui.py: what the library and game
+pages say, from the supervisor's records. Standard library only.
+
+  python3 -m unittest tests.test_library_ui     (from launcher/)
+"""
+
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+from couchmix_launcher import library_ui as lib  # noqa: E402
+
+NOW = 1_800_000_000.0
+
+
+class Names(unittest.TestCase):
+    def test_name_from_record_then_manifest_then_url(self):
+        self.assertEqual(lib.display_name({"name": " Probe "}), "Probe")
+        self.assertEqual(lib.display_name({"name": "", "manifest": {"name": "Blocks"}}), "Blocks")
+        self.assertEqual(lib.display_name({"url": "https://x.example/a/My%20Game.wasc?x=1"}), "My Game")
+        self.assertEqual(lib.display_name({"url": "https://x.example/"}), "Untitled game")
+        self.assertEqual(lib.display_name({"name": 7, "url": "https://x.example/g.WASC"}), "g")
+
+
+class Sorting(unittest.TestCase):
+    def test_recently_played_first_then_newest_added(self):
+        games = [
+            {"id": "a", "name": "Old", "last_played": NOW - 9000, "added": NOW - 99999},
+            {"id": "b", "name": "New", "added": NOW - 10},
+            {"id": "c", "name": "Recent", "last_played": NOW - 10},
+            {"id": "d", "name": "alpha", "added": NOW - 500},
+            {"id": "e", "name": "Beta", "added": NOW - 500},
+            {"id": "f", "name": "Iso", "last_played": "2027-01-15T05:00:00+00:00"},  # NOW - 3 h
+        ]
+        self.assertEqual([g["id"] for g in lib.sort_games(games)], ["c", "a", "f", "b", "d", "e"])
+
+
+class States(unittest.TestCase):
+    def test_row_labels(self):
+        cases = [
+            ({"state": "installed"}, None, ("Installed", "ok")),
+            ({"state": "not_installed"}, None, ("Not installed", "dim")),
+            ({"state": "unplayable"}, None, ("Can't be played", "bad")),
+            ({"state": "failed", "error": {"kind": "not_found"}}, None, ("Download failed", "bad")),
+            ({"state": "failed", "error": {"kind": "interrupted"}}, None, ("Download interrupted", "bad")),
+            ({"state": "downloading"}, None, ("Downloading", "busy")),
+            ({"state": "downloading"}, {"state": "connecting"}, ("Connecting...", "busy")),
+            ({"state": "downloading"}, {"state": "downloading", "got": 42, "total": 100},
+             ("Downloading 42%", "busy")),
+            ({"state": "downloading"}, {"state": "downloading", "got": 5}, ("Downloading", "busy")),
+            ({"state": "downloading"}, {"state": "verifying"}, ("Checking...", "busy")),
+            # A newer event wins over the record until the record catches up.
+            ({"state": "failed"}, {"state": "connecting"}, ("Connecting...", "busy")),
+            ({"state": "downloading"}, {"state": "installed"}, ("Installed", "ok")),
+            ({"state": "downloading"}, {"state": "cancelled"}, ("Not installed", "dim")),
+            ({"state": "downloading"}, {"state": "interrupted"}, ("Download interrupted", "bad")),
+            ({}, None, ("Not installed", "dim")),
+        ]
+        for rec, dl, want in cases:
+            self.assertEqual(lib.row_status(rec, dl), want, (rec, dl))
+
+    def test_old_event_doesnt_override_a_settled_record(self):
+        self.assertEqual(lib.state_of({"state": "installed"}, {"state": "failed"}), "installed")
+
+    def test_error_from_event_or_record(self):
+        dl = {"state": "failed", "error": {"kind": "offline", "retryable": True}}
+        self.assertEqual(lib.error_of({"state": "downloading"}, dl)["kind"], "offline")
+        self.assertEqual(lib.error_of({"state": "failed", "error": {"kind": "no_space"}})["kind"], "no_space")
+        self.assertEqual(lib.error_of({"state": "unplayable", "reason": "abi_unsupported",
+                                       "detail": "ABI 4"}), {"kind": "abi_unsupported", "detail": "ABI 4"})
+        self.assertEqual(lib.error_of({"state": "downloading"}, {"state": "interrupted"})["kind"], "interrupted")
+        self.assertIsNone(lib.error_of({"state": "installed"}))
+
+    def test_a_sentence_for_every_error_kind(self):
+        kinds = ["offline", "host_not_found", "publisher_unavailable", "not_found", "access_denied",
+                 "secure_connection_failed", "too_many_redirects", "not_a_cart", "too_large",
+                 "no_space", "interrupted", "invalid_cart"]
+        self.assertEqual(sorted(lib.ERRORS), sorted(kinds))
+        self.assertEqual(lib.error_sentence("not_a_cart"), "This address is a web page, not a cartridge.")
+        self.assertEqual(lib.error_sentence("something_new"), lib.ERROR_DEFAULT)
+        for s in lib.ERRORS.values():
+            self.assertTrue(s.endswith("."), s)
+        for kind in ("abi_unsupported", "save_too_large", "save_invalid"):
+            self.assertNotEqual(lib.unplayable_sentence(kind), lib.UNPLAYABLE_DEFAULT)
+
+    def test_status_lines(self):
+        self.assertEqual(lib.status({"state": "installed"})[:2], ("ok", "Ready to play."))
+        tone, text, detail, frac = lib.status({"state": "failed", "error": {"kind": "not_found", "detail": "HTTP 404"}})
+        self.assertEqual((tone, text, detail, frac), ("bad", lib.ERRORS["not_found"], "HTTP 404", None))
+        tone, text, _, frac = lib.status({"state": "downloading"},
+                                         {"state": "downloading", "got": 1_500_000, "total": 6_000_000,
+                                          "rate": 2_000_000})
+        self.assertEqual((tone, frac), ("busy", 0.25))
+        self.assertEqual(text, "Downloading 1.5 MB of 6.0 MB  ·  2.0 MB/s")
+        self.assertEqual(lib.status({"state": "downloading"}, {"state": "connecting"})[3], -1.0)
+        self.assertIn("save data is kept", lib.status({"state": "not_installed", "has_save": True})[1])
+        self.assertEqual(lib.status({"state": "unplayable", "error": {"kind": "abi_unsupported"}})[1],
+                         lib.UNPLAYABLE["abi_unsupported"])
+
+
+class Actions(unittest.TestCase):
+    def labels(self, rec, dl=None):
+        return [a[0] for a in lib.actions(rec, dl)]
+
+    def test_by_state(self):
+        self.assertEqual(self.labels({"state": "installed"}),
+                         ["Play", "Uninstall", "Remove from library", "Back"])
+        self.assertEqual(self.labels({"state": "installed", "has_save": True}),
+                         ["Play", "Uninstall", "Remove from library", "Clear save data", "Back"])
+        self.assertEqual(self.labels({"state": "downloading"}),
+                         ["Cancel download", "Remove from library", "Back"])
+        self.assertEqual(self.labels({"state": "failed", "error": {"kind": "offline"}}),
+                         ["Retry", "Remove from library", "Back"])
+        self.assertEqual(self.labels({"state": "failed", "error": {"kind": "interrupted"}}),
+                         ["Resume download", "Remove from library", "Back"])
+        self.assertEqual(self.labels({"state": "not_installed", "save": {"state": "saved"}}),
+                         ["Download", "Remove from library", "Clear save data", "Back"])
+        self.assertEqual(self.labels({"state": "unplayable"}), ["Remove from library", "Back"])
+        self.assertEqual(self.labels({"state": "unplayable", "has_cart": True}),
+                         ["Uninstall", "Remove from library", "Back"])
+
+    def test_commands(self):
+        cmds = dict(lib.actions({"state": "installed", "has_save": True}))
+        self.assertEqual(cmds, {"Play": "play", "Uninstall": "uninstall", "Remove from library": "remove",
+                                "Clear save data": "clear_save", "Back": "back"})
+        self.assertEqual(dict(lib.actions({"state": "failed"}))["Retry"], "download")
+        for cmd in ("uninstall", "remove", "clear_save"):
+            self.assertIn(cmd, lib.CONFIRM)
+
+
+class Facts(unittest.TestCase):
+    def test_unknown_until_downloaded(self):
+        rec = {"state": "downloading", "url": "https://x.example/g.wasc"}
+        for f in (lib.version_text, lib.players_text, lib.network_text, lib.size_text):
+            self.assertEqual(f(rec), lib.NOT_KNOWN, f.__name__)
+        self.assertEqual(lib.size_text(rec, {"total": 2_500_000}), "2.5 MB")
+
+    def test_manifest_defaults(self):
+        rec = {"manifest": {}}
+        self.assertEqual(lib.version_text(rec), lib.NOT_PROVIDED)
+        self.assertEqual(lib.players_text(rec), "1 player")
+        self.assertEqual(lib.network_text(rec), "None. It plays offline.")
+
+    def test_players(self):
+        for p, want in [(1, "1 player"), (2, "Up to 2 players"), (4, "Up to 4 players"),
+                        (0, lib.NOT_PROVIDED), (5, lib.NOT_PROVIDED), (1.5, lib.NOT_PROVIDED),
+                        (True, lib.NOT_PROVIDED), ("2", lib.NOT_PROVIDED), (None, "1 player")]:
+            self.assertEqual(lib.players_text({"manifest": {"players": p}}), want, p)
+        self.assertEqual(lib.players_text({"players": 3, "manifest": {"players": 1}}), "Up to 3 players")
+
+    def test_network(self):
+        self.assertEqual(lib.network_text({"net_domains": ["a.example", "b.example"]}), "a.example, b.example")
+        self.assertEqual(lib.network_text({"manifest": {"net": {"domains": ["m.example"]}}}), "m.example")
+        self.assertEqual(lib.network_text({"manifest": {"net": {"websocket": ["w.example"]}}}), "w.example")
+
+    def test_save_text(self):
+        self.assertEqual(lib.save_text({}), "No save data")
+        self.assertEqual(lib.save_text({"has_save": True}), "Save data")
+        self.assertEqual(lib.save_text({"save": {"state": "saved", "mtime": NOW - 30}}, NOW),
+                         "Save data, last written just now")
+        self.assertEqual(lib.save_text({"save": {"state": "saved", "mtime": NOW - 300}}, NOW),
+                         "Save data, last written 5 minutes ago")
+        self.assertEqual(lib.save_text({"has_save": True, "save_mtime": NOW - 7200}, NOW),
+                         "Save data, last written 2 hours ago")
+        self.assertEqual(lib.save_text({"save": {"state": "cleared"}}), "Cleared")
+        self.assertEqual(lib.save_text({"save_cleared": True}), "Cleared")
+        self.assertEqual(lib.save_text({"save": {"state": "none"}, "has_save": True}), "No save data")
+
+    def test_notes(self):
+        stubs = ["glA", "glB", "glC", "glD", "glE", "glF"]
+        n = lib.notes({"validation": {"gl_stubbed": stubs}, "url": "http://lan:8000/g.wasc",
+                       "notes": ["From the supervisor."]})
+        self.assertEqual(n[0], "From the supervisor.")
+        self.assertIn("glA, glB, glC, glD and 2 more", n[1])
+        self.assertIn("isn't secure", n[2])
+        self.assertEqual(lib.notes({"url": "https://x.example/g.wasc"}), [])
+        self.assertEqual(len(lib.notes({"url": "https://x.example/g.wasc", "not_secure": True})), 1)
+
+    def test_formatting(self):
+        self.assertEqual([lib.fmt_size(n) for n in (0, 999, 37_412, 1_500_000, 2_500_000_000)],
+                         ["0 bytes", "999 bytes", "37 KB", "1.5 MB", "2.5 GB"])
+        self.assertIsNone(lib.fmt_size(None))
+        self.assertEqual(lib.fmt_ago(NOW - 59, NOW), "just now")
+        self.assertEqual(lib.fmt_ago(NOW - 60, NOW), "1 minute ago")
+        self.assertEqual(lib.fmt_ago(NOW - 3600, NOW), "1 hour ago")
+        self.assertEqual(lib.fmt_ago(NOW - 100_000, NOW), "yesterday")
+        self.assertEqual(lib.fmt_ago(NOW - 3 * 86400, NOW), "3 days ago")
+        self.assertTrue(lib.fmt_ago(NOW - 30 * 86400, NOW).startswith("on "))
+        self.assertEqual(lib.to_epoch("1970-01-01T00:01:00Z"), 60.0)
+        self.assertIsNone(lib.to_epoch("yesterday"))
+
+    def test_cover_is_stable_and_differs_by_id(self):
+        a = lib.cover("0123456789abcdef", "Blocks Party")
+        self.assertEqual(a, lib.cover("0123456789abcdef", "Blocks Party"))
+        self.assertEqual(a["initials"], "BP")
+        self.assertNotEqual(a["bg"], lib.cover("fedcba9876543210", "Blocks Party")["bg"])
+        self.assertEqual(lib.cover("x", "")["initials"], "?")
+        self.assertEqual(lib.cover("x", "the 3rd!")["initials"], "T3")
+
+
+def store_record(**kw):
+    """A record shaped like the supervisor's library (library/store.py
+    new_record, then what a download or a run adds)."""
+    rec = {"id": "0123456789abcdef", "url": "https://x.example/blocks.wasc",
+           "normalized_url": "https://x.example/blocks.wasc", "state": "not_installed",
+           "added": NOW - 60, "name": "blocks", "name_source": "url", "version": None, "players": None,
+           "domains": [], "notes": [], "gl": None, "stubbed_gl": [], "abi": None, "creator": None,
+           "description": None, "cover": None, "size": None, "sha256": None, "final_url": None,
+           "installed_at": None, "validation": None, "error": None, "unplayable": None,
+           "partial": None, "last_played": None, "save": {"state": "none", "last_saved": None},
+           "has_save": False, "download": None}
+    rec.update(kw)
+    return rec
+
+
+def installed(**kw):
+    meta = {"name": "Blocks", "version": "2.0", "players": 2, "domains": ["scores.example"],
+            "notes": [], "stubbed_gl": []}
+    fields = dict(state="installed", size=5_000_000, installed_at=NOW - 30,
+                  final_url="https://cdn.x.example/blocks.wasc", validation={"ok": True, "meta": meta},
+                  **{k: v for k, v in meta.items() if k != "notes"})
+    return store_record(**{**fields, **kw})
+
+
+class StoreRecords(unittest.TestCase):
+    """The supervisor's library writes its records differently from the
+    fake: flattened manifest fields that are None until a download, the
+    validator's reasons, unplayable kept apart from error."""
+
+    def test_nothing_is_known_before_the_first_download(self):
+        rec = store_record(state="failed", error={"kind": "not_found", "retryable": False,
+                                                  "detail": "HTTP 404"})
+        self.assertFalse(lib.known(rec))
+        for f in (lib.version_text, lib.players_text, lib.network_text):
+            self.assertEqual(f(rec), lib.NOT_KNOWN, f.__name__)
+
+    def test_facts_after_install(self):
+        rec = installed()
+        self.assertTrue(lib.known(rec))
+        self.assertEqual(lib.version_text(rec), "2.0")
+        self.assertEqual(lib.players_text(rec), "Up to 2 players")
+        self.assertEqual(lib.network_text(rec), "scores.example")
+        # The store's None means the manifest's players wasn't 1 to 4.
+        self.assertEqual(lib.players_text(installed(players=None)), lib.NOT_PROVIDED)
+        self.assertEqual(lib.version_text(installed(version=None)), lib.NOT_PROVIDED)
+
+    def test_save_times(self):
+        rec = installed(save={"state": "saved", "last_saved": NOW - 300, "bytes": 8}, has_save=True)
+        self.assertEqual(lib.save_text(rec, NOW), "Save data, last written 5 minutes ago")
+        summary = {"id": "g", "has_save": True, "last_saved": NOW - 7200}
+        self.assertEqual(lib.save_text(summary, NOW), "Save data, last written 2 hours ago")
+        self.assertEqual(lib.save_text(installed(save={"state": "cleared", "last_saved": None})), "Cleared")
+
+    def test_unplayable_says_why(self):
+        # Refused at validation: the store keeps the reason in unplayable,
+        # and the download's error says only invalid_cart.
+        rec = store_record(state="unplayable", unplayable={"reason": "abi_unsupported", "detail": "ABI v4",
+                                                           "source": "validation"},
+                           error={"kind": "invalid_cart", "reason": "abi_unsupported", "detail": "ABI v4"})
+        tone, text, detail, _ = lib.status(rec)
+        self.assertEqual((tone, text, detail), ("bad", lib.UNPLAYABLE["abi_unsupported"], "ABI v4"))
+        self.assertEqual([a[0] for a in lib.actions(rec)], ["Remove from library", "Back"])
+        # Refused by the runner: the cart is still there to uninstall.
+        rec = installed(state="unplayable", unplayable={"reason": "save_too_large", "detail": "8 MiB",
+                                                        "source": "runner"})
+        self.assertEqual(lib.status(rec)[1], lib.UNPLAYABLE["save_too_large"])
+        self.assertIn("Uninstall", [a[0] for a in lib.actions(rec)])
+        for reason in ("wasm_frame_yield", "zip_ambiguous", "bad_net_domains", "manifest_damaged"):
+            rec = store_record(state="unplayable", unplayable={"reason": reason, "detail": "x"})
+            self.assertNotEqual(lib.status(rec)[1], lib.UNPLAYABLE_DEFAULT, reason)
+
+    def test_a_cart_that_changed_on_disk(self):
+        rec = store_record(state="failed", error={"kind": "invalid_cart", "retryable": False,
+                                                  "reason": "cart_changed", "detail": "download it again"})
+        self.assertEqual(lib.status(rec)[1], lib.UNPLAYABLE["cart_changed"])
+        self.assertEqual(lib.actions(rec)[0], ("Retry", "download"))
+
+    def test_added_while_offline(self):
+        # The store files it under not_installed, with the error.
+        rec = store_record(error={"kind": "offline", "retryable": True, "detail": "no route"})
+        tone, text, detail, _ = lib.status(rec)
+        self.assertEqual((tone, text, detail), ("bad", lib.ERRORS["offline"], "no route"))
+        self.assertEqual(lib.actions(rec)[0], ("Retry", "download"))
+        self.assertEqual(lib.row_status(rec), ("Not installed", "dim"))
+
+    def test_a_cancelled_download_resumes(self):
+        rec = store_record(partial={"got": 1_000_000, "total": 5_000_000})
+        self.assertEqual(lib.actions(rec)[0], ("Resume download", "download"))
+        self.assertEqual(lib.actions(store_record())[0], ("Download", "download"))
+
+    def test_gl_note_once_in_the_launchers_words(self):
+        note = "uses 2 GL function(s) this console only stubs (glReadPixels, glFoo); it may not draw correctly"
+        rec = installed(stubbed_gl=["glReadPixels", "glFoo"],
+                        notes=[note, "players is 7 in the manifest; the console treats it as 1"])
+        n = lib.notes(rec)
+        self.assertEqual(n[0], "Players is 7 in the manifest; the console treats it as 1.")
+        self.assertIn("only stubs here (glReadPixels, glFoo)", n[1])
+        self.assertEqual(len(n), 2)
+
+    def test_redirected_to_plain_http(self):
+        self.assertEqual(lib.notes(installed()), [])
+        n = lib.notes(installed(final_url="http://cdn.x.example/blocks.wasc"))
+        self.assertEqual(n, ["It was downloaded over plain http, which isn't secure."])
+        n = lib.notes(installed(url="http://x.example/blocks.wasc"))
+        self.assertEqual(n, ["Its address is plain http, which isn't secure."])
+
+    def test_add_refusals(self):
+        self.assertEqual(lib.add_error({"ok": False, "error": "bad_url", "reason": "bad_scheme",
+                                        "detail": "ftp: addresses aren't supported"}),
+                         lib.ADD_ERRORS["bad_scheme"])
+        self.assertEqual(lib.add_error({"ok": False, "error": "unsupported_scheme"}),
+                         lib.ADD_ERRORS["unsupported_scheme"])
+        self.assertEqual(lib.add_error({"ok": False, "error": "bad_url", "reason": "new_rule"}), lib.ADD_DEFAULT)
+
+    def test_command_refusals(self):
+        names = {"b": "Starfield"}.get
+        self.assertEqual(lib.command_error({"error": "busy", "busy": "b"}, names),
+                         "Starfield is downloading. Wait for it to finish, or cancel it first.")
+        self.assertEqual(lib.command_error({"error": "running", "detail": "quit the game first"}),
+                         "Quit the game first.")
+        self.assertEqual(lib.command_error({"error": "odd", "detail": "the disk said no"}), "The disk said no.")
+        self.assertEqual(lib.command_error({"error": "odd"}), lib.COMMAND_DEFAULT)
+
+    def test_malformed_values_dont_raise(self):
+        rec = {"id": "g", "url": "http://[::1/broken.wasc"}
+        self.assertEqual(lib.display_name(rec), "Untitled game")
+        self.assertEqual(lib.notes(rec), [])
+        dl = {"state": "downloading", "got": 7_000, "total": 5_000}
+        self.assertEqual(lib.row_status({"state": "downloading"}, dl), ("Downloading 100%", "busy"))
+        self.assertEqual(lib.fmt_ago(-1e300, NOW), "a long time ago")
+
+
+if __name__ == "__main__":
+    unittest.main()

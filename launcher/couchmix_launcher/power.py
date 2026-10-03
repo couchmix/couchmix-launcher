@@ -1,0 +1,97 @@
+"""The Pi's power button opens controller pairing while the launcher runs.
+
+logind powers off on a press unless someone holds a handle-power-key
+inhibitor. The launcher holds one through systemd-inhibit, whose child
+(cat) lives as long as its stdin pipe: if the launcher dies, the pipe
+closes, the inhibitor goes, and the button shuts down again. A long press is
+a hardware power-off in the Pi's power chip and never reaches us.
+
+The button's evdev node is watched with a socket notifier and /dev/input
+with inotify (QFileSystemWatcher), so nothing polls: the launcher stays
+asleep until something happens. Without python3-evdev it does nothing.
+"""
+
+import os
+import subprocess
+
+from PySide6.QtCore import QFileSystemWatcher, QObject, QSocketNotifier, QTimer
+
+POWER_BUTTONS = ("pwr_button", "Couchmix Test Power Button")  # the Pi 5's, and the bench's
+INPUT_DIR = "/dev/input"
+# After /dev/input changes: a new node's permissions come a moment later
+# (udev, or the sim's stand-in for it).
+RESCAN_AFTER_MS = (200, 1000, 3000)
+
+try:
+    from evdev import InputDevice, ecodes, list_devices
+except ImportError:
+    InputDevice = None
+
+
+class PowerButton(QObject):
+    def __init__(self, on_press, parent=None):
+        super().__init__(parent)
+        self.on_press = on_press
+        self.inhibitor = None
+        self.devs = {}  # path -> (InputDevice, QSocketNotifier)
+        try:
+            self.inhibitor = subprocess.Popen(
+                ["systemd-inhibit", "--what=handle-power-key", "--who=Couchmix launcher",
+                 "--why=The power button opens controller pairing", "--mode=block", "cat"],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
+        if InputDevice is None:
+            return
+        self.watcher = QFileSystemWatcher(self)
+        if os.path.isdir(INPUT_DIR):
+            self.watcher.addPath(INPUT_DIR)
+        self.watcher.directoryChanged.connect(self.changed)
+        self.rescan()
+
+    def changed(self, _path):
+        for ms in RESCAN_AFTER_MS:
+            QTimer.singleShot(ms, self.rescan)
+
+    def rescan(self):
+        try:
+            paths = list_devices()
+        except OSError:
+            return
+        for path in paths:
+            if path in self.devs:
+                continue
+            try:
+                d = InputDevice(path)
+            except OSError:
+                continue
+            try:
+                ok = d.name in POWER_BUTTONS and ecodes.KEY_POWER in d.capabilities().get(ecodes.EV_KEY, [])
+            except OSError:
+                ok = False
+            if not ok:
+                d.close()
+                continue
+            n = QSocketNotifier(d.fd, QSocketNotifier.Type.Read, self)
+            n.activated.connect(lambda *_a, p=path: self.read(p))
+            self.devs[path] = (d, n)
+
+    def read(self, path):
+        d, n = self.devs[path]
+        hit = False
+        try:
+            while (ev := d.read_one()) is not None:
+                if ev.type == ecodes.EV_KEY and ev.code == ecodes.KEY_POWER and ev.value == 1:
+                    hit = True
+        except BlockingIOError:
+            pass
+        except OSError:  # unplugged
+            n.setEnabled(False)
+            n.deleteLater()
+            del self.devs[path]
+            try:
+                d.close()
+            except OSError:
+                pass
+        if hit:
+            self.on_press()

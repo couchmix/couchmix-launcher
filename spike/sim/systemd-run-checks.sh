@@ -2,6 +2,10 @@
 # Inside the couchmix-sim-systemd container (as root): lay out the spike the
 # way pi/setup.sh does, start headless labwc and the user units as "couch",
 # then run the checks. Usage: docker exec cm-sd /spike/sim/systemd-run-checks.sh [bench args]
+#
+# With COUCHMIX_LAUNCHER=<dir> (docker exec -e), couchmix-launcher.service is
+# the Qt launcher's unit (launcher/systemd), run from <dir>: the repo's
+# launcher/, mounted there, in the m5-sim-systemd image (launcher/sim/Dockerfile).
 set -eu
 U=couch
 H=/home/$U
@@ -12,6 +16,10 @@ ln -sfn /spike $H/couchmix-spike
 ln -sfn /usr/local/bin/wasmcart-run $H/couchmix/bin/wasmcart-run
 ln -sfn /spike/carts/out $H/couchmix/carts
 cp /spike/pi/systemd/* $H/.config/systemd/user/
+if [ -n "${COUCHMIX_LAUNCHER:-}" ]; then
+  ln -sfn "$COUCHMIX_LAUNCHER" $H/couchmix-launcher
+  cp "$COUCHMIX_LAUNCHER/systemd/couchmix-launcher.service" $H/.config/systemd/user/
+fi
 cp /spike/pi/labwc/rc.xml $H/.config/labwc/
 touch $H/.config/couchmix/reboot-dry-run
 rm -rf $H/couchmix/results/*
