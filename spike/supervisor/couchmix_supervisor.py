@@ -614,7 +614,7 @@ class Supervisor:
                                     consecutive_failures=self.failures.get(game.cart, 0))
             if game.game_id:
                 self.library.record_run(game.game_id, game.started_wall, ran_s, reason, detail, rc,
-                                        game.mem_peak)
+                                        game.mem_peak, save_locked=self.save_locked(game))
             if game.unit:
                 subprocess.run(["systemctl", "--user", "reset-failed", game.unit + ".scope"],
                                capture_output=True)
@@ -662,6 +662,22 @@ class Supervisor:
         if rc < 0:
             return "crashed", f"signal {signal.Signals(-rc).name}"
         return "crashed", f"exit code {rc}"
+
+    def save_locked(self, game):
+        """The runner's line if it played this game without saving: the
+        save region moved during wc_init, or failed its check there. The
+        save on disk is safe, but nothing from the session was kept, and
+        the game page should say so. Logged at load, so near the start."""
+        try:
+            with open(game.log_path, errors="replace") as f:
+                log = f.read(64 * 1024)
+        except OSError:
+            return None
+        failed, _ = runner_line(log, "wasmcart: failed to load")
+        at, line = runner_line(log, "wasmcart: save region")
+        if at < 0 or at < failed:
+            return None  # none, or the load refused (classify_exit's case)
+        return line
 
     def unit_result(self, unit):
         r = subprocess.run(["systemctl", "--user", "show", "-p", "Result", "--value",

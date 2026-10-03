@@ -449,7 +449,10 @@ if mode == "trap":
     hb.write(f"F 1 {us()}\n")
     print("wasmcart: cart trapped, exiting", flush=True)
     sys.exit(1)
-save = sys.argv[sys.argv.index("--save") + 1] if "--save" in sys.argv else None
+if mode == "moved":
+    print("wasmcart: save region moved during wc_init (8 bytes at 1024, then 8 at 2048): "
+          "not saving, so the save on disk survives", flush=True)
+save = sys.argv[sys.argv.index("--save") + 1] if "--save" in sys.argv and mode != "moved" else None
 stop = []
 signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
 hb.write(f"I 3 8 {us()}\n")

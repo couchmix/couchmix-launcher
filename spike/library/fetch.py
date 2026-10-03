@@ -7,7 +7,8 @@ CPU weight and a memory cap, and reads its stdout: one JSON object per line.
   {"state": "connecting"}
   {"state": "downloading", "got": N, "total": N|null, "rate": bytes/s}   <= ~4/s
   {"state": "verifying", "got": N, "total": N}
-  {"state": "installed", "size", "sha256", "etag", "last_modified", "final_url", "validation"}
+  {"state": "installed", "size", "sha256", "etag", "last_modified", "final_url", "redirects",
+   "insecure" (any hop was plain http), "validation"}
   {"state": "failed"|"interrupted", "error": {"kind", "retryable", "detail", ...}, "got", "total"}
   {"state": "cancelled", "got", "total"}
 

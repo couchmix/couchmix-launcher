@@ -541,7 +541,21 @@ class FakeRunner(Base):
         self.c.call("launch", game=gid)
         term = self.c.wait_event("terminated", m, 15)
         self.assertEqual(term["reason"], "exited")
-        self.assertEqual(self.game(gid)["state"], "installed")
+        g = self.game(gid)
+        self.assertEqual(g["state"], "installed")
+        self.assertIn("out of bounds", g["save_locked"]["detail"])
+
+    def test_a_session_played_without_saving_is_recorded(self):
+        # The runner kept the save on disk safe by not writing: the game
+        # page can say this session's progress wasn't kept. The next normal
+        # session clears it.
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "moved")
+        self.assertEqual(self.launch_and_quit(gid, 0.3)["reason"], "quit")
+        self.assertIn("moved during wc_init", self.game(gid)["save_locked"]["detail"])
+        set_fake_mode(self.root, "run")
+        self.launch_and_quit(gid, 0.3)
+        self.assertIsNone(self.game(gid)["save_locked"])
 
     def test_traps_still_count(self):
         gid = self.install("/game.wasc")
