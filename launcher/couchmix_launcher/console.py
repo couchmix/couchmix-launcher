@@ -193,6 +193,7 @@ class Console:
         self.toast = None
         self.toast_queue = []
         self.toasts_said = []  # every toast, for tests and the log
+        self.save_warnings = {}  # game or cart -> its "Couldn't save" toast, until a save works
         timer(STATE_WAIT_S, self.state_timeout)
         timer(AUTO_PAIR_AFTER_S, self.check_auto_pair)
 
@@ -822,6 +823,9 @@ class Console:
             if msg.get("detail"):
                 text += f" ({safe(msg['detail'], 120)})"
             self.say(text)
+            key = self.save_key(msg)
+            if key:
+                self.save_warnings[key] = safe(text, 300)
         elif ev == "save_set_aside":
             # The save on disk didn't fit the cart, so the runner moved it to
             # <save>.invalid-<n> and the game started fresh.
@@ -1025,9 +1029,18 @@ class Console:
                 elif st != "cancelled":
                     self.say(f"{name} didn't download.")
 
+    @staticmethod
+    def save_key(msg):
+        return string(msg.get("id")) or string(msg.get("game")) or string(msg.get("cart"))
+
     def on_saved(self, msg):
         gid = msg.get("id") or msg.get("game")
         self.log("save_seen", id=gid)
+        # A save that worked takes back a "Couldn't save" nobody has seen
+        # yet: during a game, toasts wait for the window to show.
+        warning = self.save_warnings.pop(self.save_key(msg), None)
+        if warning in self.toast_queue:
+            self.toast_queue.remove(warning)
         for rec in self.games + ([self.page_rec] if self.page_rec else []):
             if rec.get("id") == gid:
                 rec.update(has_save=True, save={"state": "saved", "mtime": time.time()})
