@@ -249,6 +249,42 @@ class Keyboard(Base):
 
 
 @need_image
+class Clipboard(Base):
+    """The Mac's clipboard into Add a game: a viewer sends its clipboard
+    as ClientCutText, wayvnc puts it on the Wayland clipboard, and Ctrl+V
+    in the launcher pastes it."""
+    name = "couchmix-dev-test-c"
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.con.up()
+        cls.vnc = cls.con.vnc()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.vnc.close()
+        super().tearDownClass()
+
+    def test_paste_a_url_into_add_a_game(self):
+        self.see(is_library, "library", timeout=30)
+        since = self.con.clock()
+        self.vnc.tap("Return")  # no games: the first tile is Add a game
+        self.assertTrue(self.wait_log("launcher.jsonl", lambda e: e.get("kind") == "add_open", since))
+        url = "https://example.com/games/from-the-mac.wasc"
+        self.vnc.cut(url)
+        time.sleep(0.3)
+        self.vnc.key("Control_L", True)
+        self.vnc.tap("v")
+        self.vnc.key("Control_L", False)
+        pasted = self.wait_log("launcher.jsonl", lambda e: e.get("kind") == "paste", since)
+        self.assertEqual(pasted[0]["chars"], len(url))
+        self.vnc.tap("Return")
+        add = self.wait_log("events.jsonl", lambda e: e.get("kind") == "cmd" and e.get("cmd") == "add", since)
+        self.assertEqual(add[0]["url"], url)
+
+
+@need_image
 class Persistence(Base):
     """savecart (the wasmcart fixture) writes a counter into its save every
     frame. The runner saves only every 10 s and on exit, so a save that's

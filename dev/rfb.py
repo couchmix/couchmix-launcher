@@ -2,12 +2,13 @@
 """A small VNC client (RFB 3.8), standard library only, for the dev
 console's tests and for a look without Screen Sharing.
 
-  python3 dev/rfb.py shot out.png [--port 5901]      one frame, as PNG
+  python3 dev/rfb.py [--port 5901] shot out.png      one frame, as PNG
   python3 dev/rfb.py keys F1 Return [--gap 0.3]      tap keys in order
   python3 dev/rfb.py rate [--seconds 5]              frames the server sends
 
 It speaks only what the tests need: no authentication (the console's
-wayvnc has none, on the Mac's loopback), raw encoding, and key events.
+wayvnc has none, on the Mac's loopback), raw encoding, key events and
+the clipboard.
 Runs on Python 3.9 or later.
 """
 
@@ -243,6 +244,13 @@ class RFB:
         self.key(name, True)
         time.sleep(hold)
         self.key(name, False)
+
+    # ── clipboard ──
+    def cut(self, text):
+        """Put text on the server's clipboard (ClientCutText), as a viewer
+        does when the Mac's clipboard changes. RFB's text is Latin-1."""
+        data = text.encode("latin-1")
+        self.sock.sendall(struct.pack(">B3xI", 6, len(data)) + data)
 
 
 def main(argv=None):

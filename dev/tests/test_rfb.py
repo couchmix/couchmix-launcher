@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """dev/rfb.py against a fake VNC server in a thread: the handshake, raw
-rectangles, a resize, PNG output and key events. No Docker.
+rectangles, a resize, PNG output, key events and the clipboard. No Docker.
 
   python3 -m unittest discover -s dev/tests -p test_rfb.py -v
 """
@@ -30,7 +30,7 @@ class FakeServer(threading.Thread):
         self.port = self.lsock.getsockname()[1]
         self.width, self.height, self.security = width, height, security
         self.updates = list(updates)
-        self.got = {"pixel_format": None, "encodings": None, "keys": [], "requests": []}
+        self.got = {"pixel_format": None, "encodings": None, "keys": [], "requests": [], "cut": []}
         self.done = threading.Event()
 
     def recv(self, n):
@@ -84,6 +84,9 @@ class FakeServer(threading.Thread):
                 self.got["keys"].append((down, key))
             elif kind == 5:
                 self.recv(5)  # a pointer event
+            elif kind == 6:
+                (n,) = struct.unpack(">3xI", self.recv(7))
+                self.got["cut"].append(self.recv(n))
             else:
                 raise AssertionError(f"client message {kind}")
 
@@ -160,6 +163,14 @@ class Client(unittest.TestCase):
         c.close()
         srv.done.wait(5)
         self.assertEqual(srv.got["keys"], [(1, 0xFFBE), (0, 0xFFBE), (1, 0xFF0D), (0, ord("z"))])
+
+    def test_the_clipboard(self):
+        srv = FakeServer()
+        c = self.connect(srv)
+        c.cut("https://example.com/caf\xe9.wasc")
+        c.close()
+        srv.done.wait(5)
+        self.assertEqual(srv.got["cut"], [b"https://example.com/caf\xe9.wasc"])
 
     def test_a_password_is_refused_clearly(self):
         srv = FakeServer(security=(2,))
