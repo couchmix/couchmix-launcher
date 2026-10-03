@@ -163,10 +163,14 @@ class Pad:
 # ─── log access ───────────────────────────────────────────────────────────
 
 
-def read_jsonl(path, since=0.0):
+def read_jsonl(path, since=0.0, start=0):
+    """Records with t >= since, from byte offset start on (from the top if
+    the file is shorter than that now: it was replaced)."""
     out = []
     try:
         with open(path) as f:
+            if start <= os.fstat(f.fileno()).st_size:
+                f.seek(start)
             for line in f:
                 try:
                     r = json.loads(line)
@@ -177,6 +181,24 @@ def read_jsonl(path, since=0.0):
     except OSError:
         pass
     return out
+
+
+class Log:
+    """A JSON-lines log the services append to, read from where it ended
+    when the bench started. Its timestamps are CLOCK_MONOTONIC, which starts
+    again at every boot: after a reboot, the earlier boots' records have
+    larger timestamps than this run's, and a "since" alone would take them
+    for this run's."""
+
+    def __init__(self, path):
+        self.path = path
+        try:
+            self.start = os.path.getsize(path)
+        except OSError:
+            self.start = 0
+
+    def read(self, since=0.0):
+        return read_jsonl(self.path, since, self.start)
 
 
 def read_frames(path):
@@ -214,6 +236,8 @@ class Ctx:
         self.res = args.results
         self.out_dir = os.path.join(self.res, "bench-" + time.strftime("%Y%m%d-%H%M%S"))
         os.makedirs(self.out_dir, exist_ok=True)
+        self.sup_log = Log(os.path.join(self.res, "events.jsonl"))
+        self.launcher_log = Log(os.path.join(self.res, "launcher.jsonl"))
         self.sup = Sup(args.socket)
         self.pad = None
         if args.pad == "uinput":
@@ -221,10 +245,10 @@ class Ctx:
         self.results = []
 
     def sup_events(self, since=0.0):
-        return read_jsonl(os.path.join(self.res, "events.jsonl"), since)
+        return self.sup_log.read(since)
 
     def launcher_events(self, since=0.0):
-        return read_jsonl(os.path.join(self.res, "launcher.jsonl"), since)
+        return self.launcher_log.read(since)
 
     def last_launch(self):
         ls = [e for e in self.sup_events() if e["kind"] == "launch"]
