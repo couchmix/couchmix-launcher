@@ -178,6 +178,14 @@ class Library(Base):
         self.press("confirm")
         self.assertEqual(c.screen, "add")
 
+    def test_a_pushed_cart_gets_a_tile_at_once(self):
+        c = self.connect(carts=["probe.wasc"])
+        self.sup.sent.clear()
+        c.on_sup({"event": "carts_changed"})
+        self.assertEqual(self.sup.cmds(), ["list"])
+        c.on_sup({"reply_to": "list", "ok": True, "carts": ["mygame.wasc", "probe.wasc"]})
+        self.assertIn(("cart", "mygame.wasc"), [k for k, _ in c.lib_items()])
+
     def test_a_supervisor_without_a_library(self):
         c = self.c
         c.on_sup_up()

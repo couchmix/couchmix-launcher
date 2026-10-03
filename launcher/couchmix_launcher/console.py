@@ -1290,6 +1290,8 @@ class Console:
             self.on_download(msg)
         elif ev == "library_changed":
             self.refresh_library()
+        elif ev == "carts_changed":
+            self.sup.send(cmd="list")  # a dev cart pushed from the Mac (couchmix-dev)
         elif ev == "saved":
             self.on_saved(msg)
         elif ev in ("save_failed", "save_error"):

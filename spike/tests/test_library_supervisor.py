@@ -291,6 +291,13 @@ class Add(Base):
             f.write(spike_cart("probe.wasc"))
         self.assertEqual(self.c.call("list")["carts"], ["probe.wasc"])
 
+    def test_carts_changed_tells_every_client(self):
+        other = self.sup.client()
+        m = other.mark()
+        self.assertTrue(self.c.call("carts_changed")["ok"])
+        self.assertIsNotNone(other.wait_event("carts_changed", m, timeout=5))
+        other.close()
+
 
 class Failures(Base):
     def test_failed_then_retry(self):
