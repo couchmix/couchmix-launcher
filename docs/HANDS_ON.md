@@ -50,7 +50,18 @@ running, the 8BitDo is paired, and background pairing is on.
    decides whether the MVP needs a phone or QR-code way to add games.
 10. **The Qt launcher:** it's now the default. Browse the library and a game
     page, play a game, open Home over it, and pair through it. Tell me what
-    feels wrong. (The old stand-in is one command away if needed.)
+    feels wrong. (The old stand-in is one command away if needed.) Then
+    milestone 007's additions:
+    - **Restart game** from the Home menu: the game should come back where
+      its last save left it, without the library flashing.
+    - **Browse library** from the Home menu: the paused game's tile is
+      first, marked Paused. Open another game and press Play: it should ask
+      before quitting the paused one.
+    - **The starting screen:** play the Kenney platformer, which takes about
+      9 s to load. Is "Starting..." clear, and does anything flash when the
+      game appears?
+    - **The network question:** play a game that asks for the network (I'll
+      put one in the library). Is "Allow" or "Not now" clear from the sofa?
 
 ## Needs more hardware
 
