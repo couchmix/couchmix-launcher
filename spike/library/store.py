@@ -198,9 +198,12 @@ class Library:
         return {"state": "none", "last_saved": None}
 
     def all_zero(self, path, st):
+        # Most saves are a few KiB: read them every time. A big one (up to
+        # the runner's 4 MiB) is remembered until it's replaced, which the
+        # runner always does by rename, so with a new inode.
         key = (st.st_size, st.st_mtime_ns, st.st_ino)
         cached = self.zero_cache.get(path)
-        if cached and cached[0] == key:
+        if cached and cached[0] == key and st.st_size > 64 * 1024:
             return cached[1]
         zero = True
         with open(path, "rb") as f:
