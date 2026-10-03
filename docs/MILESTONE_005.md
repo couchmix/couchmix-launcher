@@ -64,44 +64,55 @@ Not in this milestone:
   - under 200 MB PSS;
   - a restart under 2 s.
 
-## Results so far
+## Results
 
-Status: **built and reviewed; a first check on the Pi.** It's in `launcher/`:
-- a Qt-free Python core (`console.py`) that holds every screen's state;
+Status: **done.** The Qt launcher is the Pi's default; `spike/pi/deploy.sh`
+installs it. The stand-in is the fallback:
+`bash ~/couchmix-launcher/install-pi.sh --standin`.
+
+It's in `launcher/`:
+- a Qt-free Python core (`console.py`) holding every screen's state;
 - a thin Qt backend;
 - the QML screens;
 - slice B's hide gate and the bench logging.
 
-**Tests:** 129 unit tests, headless QML tests that fail on any QML warning,
-and the stand-in's end-to-end library test, adapted. All pass. The review
-pass fixed 10 problems, among them:
-- a Home menu that could fail to appear after a fast double Home;
-- odd socket data freezing the screen;
-- a socket that never reconnected if its service started late. Slice B's
-  copy in `spike/proto/b` still has this bug.
+**Tests:** 175, including headless QML tests that fail on any QML warning
+and the stand-in's end-to-end library test, adapted. A review pass fixed 10
+problems, among them a Home menu that could fail to appear after a fast
+double Home, and socket data that could freeze the screen.
 
-**In the sim,** every bench check passes that passes with the stand-in.
-Home to menu is 17.5 ms p50 and 30 ms p95. The library costs no CPU at rest
-or behind a game. A restart takes 0.8-1.0 s.
+**On the Pi:** the full bench gives the same result as the stand-in, check
+for check: 17 pass. stale_input_sigstop fails for both, as before; pairing
+and auto_pair skip on real BlueZ.
 
-**On the Pi** (a short run of `launcher/deploy.sh` and six bench checks),
-everything passed except one:
-- Home, cooperative pause: menu painted at 18.3 ms p95;
-- quit, hang, pad slots, launcher restart: all passed;
-- 144 MB PSS;
-- **Home under the SIGSTOP fallback failed:** 2.3 ms p50 but 450 ms p95.
-  The stand-in passes it at 40 ms, so something in the Qt launcher stalls
-  when the game is stopped rather than paused. Cooperative pause is the
-  default, so this only bites a runner that doesn't answer SIGUSR1.
+| | Criterion | Result |
+|---|---|---|
+| Dropped frames while browsing | 0 | 0 of 5,791 (5 min, 1,036 presses) |
+| CPU animating / hidden | under 10% / 0 | 3.8% / 0.00%, 0 wakeups/s |
+| Home to menu p95 | under 30 ms | 20.3 ms (cooperative), 14.7 ms (SIGSTOP) |
+| PSS | under 200 MB | 145-148 MB |
+| Restart after a kill / cold | under 2 s | 1.21 s / 1.87 s |
+| Game cost while hidden | | none measurable |
 
-`install-pi.sh --standin` exited with an error. The stand-in was put back by
-copying its unit file.
+The dim fade drops about 3 frames in 100; slice B dropped 2.5.
+
+### Findings
+
+- **The first Pi run's "SIGSTOP stall" wasn't about SIGSTOP.** The
+  launcher's power-button lookup opened every input device to read its name,
+  on the UI thread, several times after any device change. Closing an evdev
+  node on the Pi waits for an RCU grace period (8-24 ms per device), so each
+  scan blocked the UI for about 0.1 s. The bench's new uinput pad set off a
+  burst of scans just before the first Home. Names now come from sysfs;
+  a scan takes 0.35 ms.
+- **Every Resume froze the UI thread for 100 ms.** Losing focus to the game
+  caused an expose, and Qt rendered that frame waiting for a frame callback
+  the covered window never gets (Qt Wayland's 100 ms timeout). The gate now
+  holds exposes while a Resume is pending.
+- `install-pi.sh` failed under `sh` (it used bash syntax). It now re-runs
+  itself under bash.
 
 ### Still open
 
-- The SIGSTOP Home stall.
-- The `--standin` switch in `install-pi.sh`.
-- The rest of the Pi table from milestone 004 (CPU, frames, cold start).
-- The full bench on the Pi.
-- Making the Qt launcher the default in `spike/pi/setup.sh`.
 - The Mac flow.
+- Cold start, 1.87 s, is close to the 2 s line.

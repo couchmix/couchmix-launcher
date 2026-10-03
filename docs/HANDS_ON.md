@@ -4,8 +4,8 @@ Things only a person at the Pi can do, collected from milestones 002-005 and
 auto-pairing. Do them with me in a session: I start the recorders and switch
 settings, you press buttons and tell me what you see. Times are rough.
 
-The Pi is set up for all of this: the stand-in launcher is running, the
-8BitDo is paired, and background pairing is on.
+The Pi is set up for all of this: the Qt launcher (milestone 005) is
+running, the 8BitDo is paired, and background pairing is on.
 
 ## With just the 8BitDo (about 25 minutes)
 
@@ -48,12 +48,9 @@ The Pi is set up for all of this: the stand-in launcher is running, the
    `https://raw.githubusercontent.com/wasmcart/wasmcart/v0.28.0/test/fixtures/savecart.wasc`
    on the on-screen keyboard with the pad, using the shortcut keys. This
    decides whether the MVP needs a phone or QR-code way to add games.
-10. **The Qt launcher:**
-    - I switch the Pi to the new launcher.
-    - Browse the library and a game page, play a game, open Home over it,
-      and pair through it.
-    - Tell me what feels wrong. The stand-in goes back afterwards unless you
-      want to keep the new one.
+10. **The Qt launcher:** it's now the default. Browse the library and a game
+    page, play a game, open Home over it, and pair through it. Tell me what
+    feels wrong. (The old stand-in is one command away if needed.)
 
 ## Needs more hardware
 
