@@ -27,7 +27,7 @@ import time
 import unittest
 import zipfile
 
-from test_library_kit import (SPIKE, MiB, Supervisor, cart, fake_runner, fixture, set_fake_mode,
+from test_library_kit import (SPIKE, MiB, Supervisor, cart, fake_runner, fixture, peer_cart, set_fake_mode,
                               spike_cart, wasm)
 
 from fault_server import FaultServer
@@ -58,6 +58,10 @@ def big(size, seed=b"x"):
     return buf.getvalue()
 
 
+def net_cart(domains):
+    return cart(manifest={"name": "Net Game", "version": "1.0", "abi": 3, "net": {"domains": domains}})
+
+
 class Base(unittest.TestCase):
     runner = None  # fake unless a class says otherwise
 
@@ -70,6 +74,7 @@ class Base(unittest.TestCase):
         cls.srv.put("/v4.wasc", fixture("hello-v4.wasc"))
         cls.srv.put("/savecart.wasc", fixture("savecart.wasc"))
         cls.srv.put("/probe.wasc", spike_cart("probe.wasc"))
+        cls.srv.put("/net.wasc", net_cart(["scores.example.com"]))
 
     @classmethod
     def tearDownClass(cls):
@@ -609,6 +614,125 @@ class FakeRunner(Base):
         self.assertTrue(self.c.call("uninstall", id=gid)["ok"])
 
 
+class Network(Base):
+    """A game that asks for the network runs with --no-net until the player
+    says yes to it."""
+
+    def argv(self):
+        with open(os.path.join(self.root, "fake-argv.jsonl")) as f:
+            return json.loads(f.readlines()[-1])
+
+    def last_launch(self):
+        return [e for e in self.sup.events() if e["kind"] == "launch"][-1]
+
+    def test_offline_until_allowed(self):
+        gid = self.install("/net.wasc")
+        g = self.game(gid)
+        self.assertEqual((g["domains"], g["network"]), (["scores.example.com"], None))
+        row = next(r for r in self.c.call("library")["games"] if r["id"] == gid)
+        self.assertEqual((row["domains"], row["network"]), (["scores.example.com"], None))
+        self.launch_and_quit(gid, run_for=0.2)
+        self.assertIn("--no-net", self.argv())
+        self.assertEqual(self.last_launch()["network"], "deny")
+
+        m = self.c.mark()
+        r = self.c.call("set_network", id=gid, allow=True)
+        self.assertEqual((r["ok"], r["network"]), (True, "allow"))
+        self.assertIsNotNone(self.c.wait_event("library_changed", m, id=gid))
+        self.assertEqual(self.game(gid)["network"], "allow")
+        self.launch_and_quit(gid, run_for=0.2)
+        self.assertNotIn("--no-net", self.argv())
+        self.assertEqual(self.last_launch()["network"], "allow")
+
+        self.assertEqual(self.c.call("set_network", id=gid, allow=False)["network"], "deny")
+        self.launch_and_quit(gid, run_for=0.2)
+        self.assertIn("--no-net", self.argv())
+
+    def test_a_game_without_domains_is_offline_too(self):
+        gid = self.install("/game.wasc")
+        self.assertEqual(self.game(gid)["domains"], [])
+        self.launch_and_quit(gid, run_for=0.2)
+        self.assertIn("--no-net", self.argv())
+
+    def test_the_answer_is_on_disk_and_survives_a_restart(self):
+        gid = self.install("/net.wasc")
+        self.c.call("set_network", id=gid, allow=True)
+        self.c.call("sync")
+        self.assertEqual(self.sup.record(gid)["network"], "allow")
+        self.sup.kill()
+        self.c = self.sup.start()
+        self.assertEqual(self.game(gid)["network"], "allow")
+        self.launch_and_quit(gid, run_for=0.2)
+        self.assertNotIn("--no-net", self.argv())
+
+    def test_a_record_from_before_has_no_answer(self):
+        gid = self.install("/net.wasc")
+        self.c.call("sync")
+        rec = self.sup.record(gid)
+        del rec["network"]
+        self.sup.kill()
+        with open(os.path.join(self.sup.dirs["library"], gid, "game.json"), "w") as f:
+            json.dump(rec, f)
+        self.c = self.sup.start()
+        self.assertIsNone(self.game(gid)["network"])
+        self.launch_and_quit(gid, run_for=0.2)
+        self.assertIn("--no-net", self.argv())
+
+    def test_bad_requests(self):
+        gid = self.install("/net.wasc")
+        for allow in ("yes", 1, None):
+            r = self.c.call("set_network", id=gid, allow=allow)
+            self.assertEqual((r["ok"], r["error"]), (False, "bad_request"), allow)
+        r = self.c.call("set_network", id="nope", allow=True)
+        self.assertEqual((r["ok"], r["error"]), (False, "no_such_game"))
+        self.assertIsNone(self.game(gid)["network"])
+
+    def test_not_while_it_runs(self):
+        gid = self.install("/net.wasc")
+        m = self.c.mark()
+        self.c.call("launch", game=gid)
+        self.c.wait_event("state", m, 20, state="running")
+        r = self.c.call("set_network", id=gid, allow=True)
+        self.assertEqual((r["ok"], r["error"]), (False, "running"))
+        self.c.call("quit")
+        self.c.wait_event("state", m, 15, state="idle")
+        self.assertIsNone(self.game(gid)["network"])
+
+    def test_other_domains_ask_again(self):
+        gid = self.install("/net.wasc")
+        self.c.call("set_network", id=gid, allow=True)
+        self.srv.put("/net.wasc", net_cart(["scores.example.com", "chat.example.com"]))
+        try:
+            self.c.call("uninstall", id=gid)
+            m = self.c.mark()
+            self.c.call("download", id=gid)
+            self.assertEqual(self.wait_download(gid, m)["state"], "installed")
+            g = self.game(gid)
+            self.assertEqual((g["domains"], g["network"]), (["scores.example.com", "chat.example.com"], None))
+        finally:
+            self.srv.put("/net.wasc", net_cart(["scores.example.com"]))
+
+    def test_the_same_domains_keep_the_answer(self):
+        gid = self.install("/net.wasc")
+        self.c.call("set_network", id=gid, allow=False)
+        self.c.call("uninstall", id=gid)
+        m = self.c.mark()
+        self.c.call("download", id=gid)
+        self.assertEqual(self.wait_download(gid, m)["state"], "installed")
+        self.assertEqual(self.game(gid)["network"], "deny")
+
+    def test_dev_carts_get_what_their_manifest_grants(self):
+        with open(os.path.join(self.sup.dirs["carts"], "net.wasc"), "wb") as f:
+            f.write(net_cart(["scores.example.com"]))
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", cart="net.wasc")["ok"])
+        self.c.wait_event("state", m, 20, state="running")
+        self.c.call("quit")
+        self.c.wait_event("state", m, 15, state="idle")
+        self.assertNotIn("--no-net", self.argv())
+        self.assertEqual(self.last_launch()["network"], "manifest")
+
+
 class SlowDisk(Base):
     """Every fsync in the supervisor held for 10 s, as on the Pi's SD card
     behind a big writeback (COUCHMIX_TEST_FSYNC_GATE): replies and the
@@ -978,6 +1102,60 @@ class RealRunner(Base):
         self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "quit")
         launch = [e for e in self.sup.events() if e["kind"] == "launch"][-1]
         self.assertIn(os.path.join(self.sup.dirs["saves"], "default", "dev-probe.sav"), launch["cmd"])
+
+    @unittest.skipUnless(DNS, "needs the fake DNS server (run-library-tests.sh), for a name that isn't an IP")
+    def test_the_runner_refuses_the_network_until_its_allowed(self):
+        """The real runner, a cart that dials a granted host in wc_init, and
+        a server it can reach: refused while the game's network isn't
+        allowed, connected once it is. Names under .test resolve to
+        127.0.0.1 here (fault_server.FakeDNS); the validator won't take an
+        IP or localhost in a manifest."""
+        seen = []
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(4)
+        srv.settimeout(0.1)
+        stop = threading.Event()
+
+        def serve():
+            while not stop.is_set():
+                try:
+                    conn, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    return  # closed: the test is over
+                conn.settimeout(2)
+                try:
+                    seen.append(conn.recv(4096))
+                except OSError:
+                    seen.append(b"")
+                conn.close()
+        threading.Thread(target=serve, daemon=True).start()
+        self.addCleanup(srv.close)
+        self.addCleanup(stop.set)
+        port = srv.getsockname()[1]
+        self.srv.put("/dial.wasc", peer_cart(f"ws://peer.test:{port}/", ["peer.test"]))
+        gid = self.install("/dial.wasc")
+
+        def run():
+            self.launch_and_quit(gid, run_for=1.5)
+            time.sleep(0.3)  # a connection made just before the quit is read
+            with open(self.last_launch_log()) as f:
+                return f.read()
+
+        log = run()
+        self.assertIn("peer open: refused", log)
+        self.assertIn("networking is off for this cart", log)
+        self.assertEqual(seen, [])
+
+        self.assertTrue(self.c.call("set_network", id=gid, allow=True)["ok"])
+        log = run()
+        self.assertIn("peer open: ok", log)
+        self.assertTrue(any(b"upgrade: websocket" in s.lower() for s in seen), (seen, log))
+
+    def last_launch_log(self):
+        return [e for e in self.sup.events() if e["kind"] == "launch"][-1]["log"]
 
     def test_v4_dev_cart_is_refused_before_running(self):
         with open(os.path.join(self.sup.dirs["carts"], "hello-v4.wasc"), "wb") as f:

@@ -33,6 +33,10 @@ Library commands (milestone 003; see library/store.py):
   {"cmd": "uninstall", "id": ...}      removes the cart; keeps the record, saves
   {"cmd": "remove", "id": ...}         removes the record too; keeps the saves
   {"cmd": "clear_save", "id": ...}     moves the save aside, never deletes it
+  {"cmd": "set_network", "id": ..., "allow": bool}
+                                       the player's answer for a game that asks
+                                       for network domains; until it's "allow",
+                                       the game runs with --no-net
   {"cmd": "storage"}                   free space, reserve, carts and saves
   {"cmd": "sync"}                      replies once every library write
                                        before it is on disk (tests, tools)
@@ -59,6 +63,9 @@ Events (supervisor -> every client):
 "cart" in game events is the dev cart's file name, or the game's id.
 Every game runs with --save <saves>/<profile>/<id>.sav (dev carts:
 dev-<name>.sav) and --save-every, so its saves live outside the library.
+A library game also runs with --no-net unless its record's network is
+"allow". Dev carts are the developer's own and get what their manifest
+grants.
 
 Every command and event is also appended to <results>/events.jsonl with a
 CLOCK_MONOTONIC timestamp, which is the same clock the runner's heartbeat
@@ -81,7 +88,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library import store, validate  # noqa: E402
 
 LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "uninstall", "remove",
-                    "clear_save", "storage")
+                    "clear_save", "set_network", "storage")
 
 # Client output backlogs: past LAGGING, download progress is skipped for
 # that client; past BACKLOG, it isn't reading and is dropped. A game page
@@ -360,6 +367,7 @@ class Supervisor:
         with self.lock:
             if self.game:
                 return {"ok": False, "error": "a game is already running"}
+            net_args = []
             if game:
                 rec, info, problem = self.check_library_game(game)
                 if rec is None:
@@ -368,6 +376,10 @@ class Supervisor:
                 save_path = self.library.save_path(game)
                 label = game
                 problem = problem or self.precheck_limits(key, info)
+                # Fails closed: a game nobody has said yes for stays offline,
+                # whatever its manifest grants.
+                if rec.get("network") != "allow":
+                    net_args = ["--no-net"]
             else:
                 cart = os.path.basename(cart or "")
                 path = os.path.join(self.args.carts, cart)
@@ -425,7 +437,7 @@ class Supervisor:
             for kv in self.args.game_env:
                 k, _, v = kv.partition("=")
                 env[k] = v
-            cmd = [self.args.runner, path] + save_args + self.args.runner_arg + list(extra_args)
+            cmd = [self.args.runner, path] + save_args + net_args + self.args.runner_arg + list(extra_args)
             unit = None
             if self.args.scope:
                 unit = f"couchmix-game-{os.getpid()}-{self.launch_seq}"
@@ -444,7 +456,8 @@ class Supervisor:
             self.write_pidfile()
             self.events.write("launch", cart=key, game=gid, pid=proc.pid, unit=unit, cmd=cmd,
                               gl=info.get("gl"), video_driver=env.get("SDL_VIDEODRIVER"),
-                              log=log_path, frames=frames_path, save=save_path)
+                              log=log_path, frames=frames_path, save=save_path,
+                              network="deny" if net_args else "manifest" if not gid else "allow")
             if gid:
                 self.library.mark_played(gid)
             threading.Thread(target=self.read_heartbeat, args=(self.game,), daemon=True).start()

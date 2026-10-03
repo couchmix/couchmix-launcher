@@ -138,6 +138,55 @@ def cart(manifest=DEFAULT_MANIFEST, wasm_bytes=None, files=(), wasm_name="cart.w
     return buf.getvalue()
 
 
+def sleb(n):
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if (n == 0 and not b & 0x40) or (n == -1 and b & 0x40):
+            out.append(b)
+            return bytes(out)
+        out.append(b | 0x80)
+
+
+def peer_cart(addr, domains, title="Peer Cart"):
+    """A cart that runs on the real runner and, in wc_init, dials addr with
+    wc_peer_open and logs "peer open: ok" or "peer open: refused". It sets
+    WC_FLAG_NET_PEER; the manifest grants domains."""
+    INFO, ADDR, OPENED, REFUSED, FB = 1024, 2048, 2304, 2336, 4096
+    opened, refused = b"peer open: ok", b"peer open: refused"
+
+    def i32(n):
+        return b"\x41" + sleb(n)
+
+    def body(code):
+        b = b"\x00" + code + b"\x0b"
+        return leb(len(b)) + b
+
+    def vec(items):
+        return leb(len(items)) + b"".join(items)
+
+    # wc_info_t: version, width, height, fb, the audio ring (none), input,
+    # save, save size, time, host info, flags (WC_FLAG_NET_PEER).
+    info = struct.pack("<13I", 3, 8, 8, FB, 0, 0, 0, 0, 0, 0, 0, 0, 1 << 1)
+    types = vec([b"\x60\x02\x7f\x7f\x01\x7f", b"\x60\x02\x7f\x7f\x00", b"\x60\x00\x01\x7f", b"\x60\x00\x00"])
+    imports = vec([name("env") + name("wc_peer_open") + b"\x00" + leb(0),
+                   name("env") + name("wc_log") + b"\x00" + leb(1)])
+    exports = vec([name("memory") + b"\x02" + leb(0), name("wc_get_info") + b"\x00" + leb(2),
+                   name("wc_init") + b"\x00" + leb(3), name("wc_render") + b"\x00" + leb(4)])
+    init = (i32(ADDR) + i32(len(addr)) + b"\x10" + leb(0) + i32(0) + b"\x48"  # open, < 0?
+            + b"\x04\x40" + i32(REFUSED) + i32(len(refused)) + b"\x10" + leb(1)
+            + b"\x05" + i32(OPENED) + i32(len(opened)) + b"\x10" + leb(1) + b"\x0b")
+    segs = [(INFO, info), (ADDR, addr.encode()), (OPENED, opened), (REFUSED, refused)]
+    module = (b"\0asm\x01\x00\x00\x00" + section(1, types) + section(2, imports)
+              + section(3, vec([leb(2), leb(3), leb(3)])) + section(5, vec([limits(1)]))
+              + section(7, exports) + section(10, vec([body(i32(INFO)), body(init), body(b"")]))
+              + section(11, vec([b"\x00" + i32(a) + b"\x0b" + leb(len(d)) + d for a, d in segs])))
+    return cart(manifest={"name": title, "version": "1.0", "abi": 3, "net": {"domains": list(domains)}},
+                wasm_bytes=module)
+
+
+
 def write(path, data):
     with open(path, "wb") as f:
         f.write(data)
