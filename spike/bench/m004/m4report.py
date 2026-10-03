@@ -81,8 +81,10 @@ def smooth(cand, recs, windows, want):
     p95 = [x["p95"] for x in rows if x["p95"] is not None]
     p99 = [x["p99"] for x in rows if x["p99"] is not None]
     mx = [x["max"] for x in rows if x["max"] is not None]
-    return {"records": len(rows), "frames": sum(x["n"] for x in rows),
-            "dropped": sum(x["dropped"] for x in rows),
+    n = sum(x["n"] for x in rows)
+    dropped = sum(x["dropped"] for x in rows)
+    return {"records": len(rows), "frames": n, "dropped": dropped,
+            "dropped_per_100": round(100 * dropped / n, 1) if n else None,
             "records_with_drops": sum(1 for x in rows if x["dropped"]),
             "p95_median": round(statistics.median(p95), 2) if p95 else None,
             "p95_worst": max(p95) if p95 else None,
@@ -107,9 +109,9 @@ def summarize(d):
                    "from_logs": {k: v for k, v in ((res.get("home") or {}).get("from_logs") or {}).items()
                                  if k != "cycles"}}
     out["games"] = (res.get("games") or {}).get("summary")
-    focus_w = [ph.get("cpu_animating"), ph.get("browse")]
     out["smooth"] = {
-        "focus": smooth(cand, recs, focus_w, "focus"),
+        "focus (library, 0.5 s apart)": smooth(cand, recs, [ph.get("cpu_animating")], "focus"),
+        "focus (5 min browsing)": smooth(cand, recs, [ph.get("browse")], "focus"),
         "dim": smooth(cand, recs, [ph.get("home")], "dim"),
         "attract": smooth(cand, recs, [(cpu.get("library_rest") or {}).get("t")], "attract"),
     }
@@ -172,11 +174,11 @@ def markdown(s):
                      f"{f(g.get('stopped_fps_median'))} {f(g.get('stopped_fps_range'))} | {f(g.get('cost_pct'), nd=2)} | "
                      f"{f(g.get('launcher_cpu_pct_of_core_hidden_median'), nd=3)} | {f(g.get('launcher_wakeups_per_s_hidden_median'))} |")
         L.append("")
-    L += ["| Smoothness (ms) | records | frames | dropped | records w/ drops | p95 median | p95 worst | p99 worst | max |",
+    L += ["| Smoothness (ms) | records | frames | dropped (per 100) | records w/ drops | p95 median | p95 worst | p99 worst | max |",
           "|---|---|---|---|---|---|---|---|---|"]
     for k, v in s["smooth"].items():
         if v:
-            L.append(f"| {k} | {v['records']} | {v['frames']} | {v['dropped']} | {v['records_with_drops']} | "
+            L.append(f"| {k} | {v['records']} | {v['frames']} | {v['dropped']} ({v['dropped_per_100']}) | {v['records_with_drops']} | "
                      f"{f(v['p95_median'], nd=2)} | {f(v['p95_worst'], nd=2)} | {f(v['p99_worst'], nd=2)} | {f(v['max_worst'], nd=2)} |")
         else:
             L.append(f"| {k} | no records | | | | | | | |")
