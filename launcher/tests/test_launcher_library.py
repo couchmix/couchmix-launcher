@@ -26,6 +26,7 @@ import shutil
 import struct
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -40,7 +41,8 @@ from couchmix_launcher import osk  # noqa: E402
 
 try:
     from fault_server import FaultServer
-    from test_library_kit import Supervisor, cart, fake_runner, fixture, set_fake_mode
+    from test_library_kit import (Supervisor, cart, fake_runner, fixture, peer_cart, set_fake_mode, slow_cart,
+                                  spike_cart)
 except ImportError:  # the library isn't on this branch
     FaultServer = None
 
@@ -230,14 +232,14 @@ class Play(Base, unittest.TestCase):
         seen = len(self.logged("save_seen"))
         self.tap("a")
         self.assertTrue(self.pump(lambda: la.state == "running", 20), self.sup.output())
-        self.assertTrue(self.backend.frozen_, "nothing drawn while the game is in front")
+        self.assertTrue(self.pump(lambda: self.backend.frozen_), "nothing drawn while the game is in front")
         self.assertTrue(self.pump(lambda: len(self.logged("save_seen")) > seen, 10), self.sup.output())
         self.tap("home")
         self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10), self.sup.output())
         self.assertTrue(self.pump(lambda: self.logged("painted")[-1]["state"] == "paused"))
         self.shot("real-home")
-        self.tap("down")
-        self.tap("a")  # Quit to library
+        self.menu_to("Quit to library")
+        self.tap("a")
         self.assertTrue(self.pump(lambda: la.state == "idle", 15), self.sup.output())
         self.assertTrue(self.pump(lambda: lib.has_save(la.page_rec)))
         self.assertEqual(la.screen, "game")
@@ -310,6 +312,156 @@ class Play(Base, unittest.TestCase):
         saves = os.listdir(os.path.dirname(self.sup.save_path(gid)))
         self.assertTrue(any(n.startswith(gid + ".sav.cleared-") for n in saves), saves)
         self.shot("real-cleared")
+
+    def test_restart_from_the_home_menu(self):
+        """Home, Restart game: the runner saves as it quits, the same game
+        starts again from that save, and the library never shows."""
+        la = self.la
+        gid = self.add_by_pasting("/savecart.wasc")
+        self.assertEqual(self.settle()[1], "Ready to play.")
+        self.tap("a")  # Play
+        self.assertTrue(self.pump(lambda: la.state == "running", 20), self.sup.output())
+        self.pump(timeout=2.5)
+        self.tap("home")
+        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10), self.sup.output())
+        self.menu_to("Restart game")
+        states = len(self.logged("state"))
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: len([e for e in self.sup.events() if e["kind"] == "launch"]) == 2
+                                  and la.state == "running", 20), self.sup.output())
+        before = self.counter(gid)  # the save the first run left
+        self.assertGreater(before, 10)
+        self.assertNotIn("idle", [r["state"] for r in self.logged("state")[states:]])
+        self.assertTrue(self.pump(lambda: self.backend.frozen_))
+        self.pump(timeout=0.8)
+        self.tap("home")
+        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10))
+        self.menu_to("Quit to library")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.state == "idle", 15), self.sup.output())
+        self.assertGreater(self.counter(gid), before, "the second run played on from the save")
+        self.assertEqual(la.screen, "game")
+
+    def test_browse_the_library_over_the_paused_game(self):
+        """Home, Browse library: the paused game first, Resume from its page;
+        then Play on another game quits the paused one (with its save) and
+        starts the other."""
+        la = self.la
+        self.srv.put("/probe.wasc", spike_cart("probe.wasc"))
+        probe = self.add_by_pasting("/probe.wasc")
+        self.assertEqual(self.settle()[1], "Ready to play.")
+        gid = self.add_by_pasting("/savecart.wasc")
+        self.assertEqual(self.settle()[1], "Ready to play.")
+        self.tap("a")  # Play savecart
+        self.assertTrue(self.pump(lambda: la.state == "running", 20), self.sup.output())
+        self.pump(timeout=1.0)
+        self.tap("home")
+        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10))
+        self.menu_to("Browse library")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: self.backend.look_ == "content"))
+        self.assertEqual(la.lib_items()[0][0], ("game", gid))
+        self.assertEqual(self.backend.tiles_.rows[0]["status"], "Paused")
+        self.tap("a")  # its page
+        self.assertEqual(la.page_actions()[0], ("Resume", "resume"))
+        self.tap("a")  # Resume
+        self.assertTrue(self.pump(lambda: la.state == "running", 10), self.sup.output())
+        self.assertTrue(self.pump(lambda: self.backend.frozen_))
+        self.assertTrue([e for e in self.sup.events() if e["kind"] == "runner_resumed"])
+
+        self.tap("home")
+        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10))
+        self.menu_to("Browse library")
+        self.tap("a")
+        self.tap("right")  # probe, the next most recent
+        self.assertEqual(la.lib_items()[la.lib_index()][0], ("game", probe))
+        self.tap("a")
+        self.tap("a")  # Play
+        self.assertEqual(la.confirm["cmd"], "switch")
+        self.tap("a")  # Quit and play
+        self.assertTrue(self.pump(lambda: la.state == "running" and la.game == probe, 20), self.sup.output())
+        ends = [e for e in self.sup.events() if e["kind"] == "terminated"]
+        self.assertEqual((ends[-1]["game"], ends[-1]["reason"]), (gid, "quit"))
+        self.assertGreater(self.counter(gid), 10, "saved as it quit")
+        self.tap("home")
+        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10))
+        self.menu_to("Quit to library")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.state == "idle", 15), self.sup.output())
+
+    def test_a_slow_start(self):
+        """A cart whose wc_init takes about 2 s: the starting screen from a
+        second in, cleared as soon as the runner has loaded the cart (its I
+        line), with the launcher frozen on that clear frame before the game
+        is in front."""
+        la = self.la
+        self.srv.put("/slow.wasc", slow_cart(1_000_000_000, title="Slowpoke"))
+        self.add_by_pasting("/slow.wasc")
+        self.assertEqual(self.settle()[1], "Ready to play.")
+        t = time.monotonic()
+        self.tap("a")  # Play
+        self.assertTrue(self.pump(lambda: self.logged("launch_shown"), 10), self.sup.output())
+        self.assertGreater(self.logged("launch_shown")[-1]["t"] - t, 1.0)
+        self.assertEqual(self.backend.views["launch"]["title"], "Starting Slowpoke...")
+        self.shot("real-starting")
+        self.assertTrue(self.pump(lambda: la.state == "running", 20), self.sup.output())
+        self.assertTrue(self.pump(lambda: self.backend.frozen_))
+        loaded = self.logged("loaded_seen")[-1]["t"]
+        first = [e for e in self.sup.events() if e["kind"] == "first_frame"][-1]["t"]
+        frozen = self.logged("frozen")[-1]
+        self.assertLess(loaded, first, "loaded comes before the first frame")
+        self.assertGreater(frozen["t"], loaded)
+        self.assertEqual(self.logged("freeze_without_clear_frame"), [])
+        self.tap("home")
+        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10))
+        self.menu_to("Quit to library")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.state == "idle", 15), self.sup.output())
+
+    def test_the_network_question_reaches_the_runner(self):
+        """A game that dials a host its manifest grants: the first Play
+        asks, Not now runs it with the runner refusing the dial, and Allow
+        on the page lets the next run dial. The dial needs no DNS: the
+        runner's answer to wc_peer_open is all the cart logs."""
+        la = self.la
+        self.srv.put("/dial.wasc", peer_cart("ws://peer.test:9/", ["peer.test"], title="Dialer"))
+        gid = self.add_by_pasting("/dial.wasc")
+        self.assertEqual(self.settle()[1], "Ready to play.")
+        self.assertTrue(self.pump(lambda: "network" in la.page_rec))  # the full record
+        self.assertEqual(lib.network_use_text(la.page_rec), "Asks the first time you play")
+
+        def run(answer=None):
+            n = len([e for e in self.sup.events() if e["kind"] == "launch"])
+            self.tap_to("Play")
+            self.tap("a")
+            if answer:
+                self.assertEqual(self.backend.views["dialog"]["kind"], "network")
+                self.shot("real-network-question")
+                self.tap(answer)
+            self.assertTrue(self.pump(lambda: la.state == "running", 20), self.sup.output())
+            self.tap("home")
+            self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10))
+            self.menu_to("Quit to library")
+            self.tap("a")
+            self.assertTrue(self.pump(lambda: la.state == "idle", 15), self.sup.output())
+            launches = [e for e in self.sup.events() if e["kind"] == "launch"]
+            self.assertEqual(len(launches), n + 1)
+            with open(launches[-1]["log"]) as f:
+                return launches[-1], f.read()
+
+        launch, log = run("b")  # Not now
+        self.assertIn("--no-net", launch["cmd"])
+        self.assertIn("networking is off for this cart", log)
+        self.assertIn("peer open: refused", log)
+        self.assertTrue(self.pump(lambda: la.page_rec.get("network") == "deny"))
+        self.assertEqual(self.sup.record(gid)["network"], "deny")
+
+        self.tap_to("Allow network")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: self.sup.record(gid)["network"] == "allow"), self.sup.output())
+        launch, log = run()  # no question now
+        self.assertNotIn("--no-net", launch["cmd"])
+        self.assertIn("peer open: ok", log)
 
 
 if __name__ == "__main__":

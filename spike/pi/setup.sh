@@ -110,6 +110,8 @@ fi
 say "systemd user units"
 mkdir -p "$HOME/.config/systemd/user" "$HOME/.config/couchmix"
 cp "$SPIKE"/pi/systemd/* "$HOME/.config/systemd/user/"
+# Replaced by the couchmix-reboot@ template in milestone 007.
+rm -f "$HOME/.config/systemd/user/couchmix-reboot.service"
 # couchmix-system (the repo's system/, which pi/deploy.sh copies to
 # ~/couchmix-system): the display mode, HDMI sound, restart and shutdown.
 SYSTEM="$HOME/couchmix-system"

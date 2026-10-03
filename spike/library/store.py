@@ -16,6 +16,11 @@ writer never holds it while it waits for the disk.
 
 States: downloading, installed, failed, not_installed (uninstalled, or added
 while offline), unplayable (refused at validation or by the runner).
+
+network is the player's answer for a game whose manifest asks for network
+domains: "allow", "deny", or None until they're asked. Only "allow" lets the
+game dial out (the supervisor passes the runner --no-net otherwise), and a
+new list of domains asks again.
 """
 
 import collections
@@ -309,16 +314,21 @@ class Library:
                 "installed_at": None, "validation": None, "error": None,
                 "unplayable": None, "partial": None, "last_played": None, "play_count": 0,
                 "last_run": None, "memory_peak_max": None, "runner_abi": None, "save_size": None,
-                "save_cleared_at": None, "save_set_aside_at": None, "save_locked": None}
+                "save_cleared_at": None, "save_set_aside_at": None, "save_locked": None,
+                "network": None}
 
     def apply_validation(self, rec, res):
         """Copy what the game page shows from a validation result."""
         meta = res.get("meta") or {}
+        before = sorted(set(rec.get("domains") or []))
         for k in ("name", "name_source", "version", "players", "domains", "notes", "gl",
                   "stubbed_gl", "abi", "creator", "description", "cover"):
             if k in meta:
                 rec[k] = meta[k]
         rec["validation"] = res
+        if sorted(set(rec.get("domains") or [])) != before:
+            # The player said yes or no to other domains than these.
+            rec["network"] = None
 
     def set_unplayable(self, rec, reason, detail, source):
         rec["state"] = "unplayable"
@@ -367,7 +377,8 @@ class Library:
         out = {"id": gid, "name": rec["name"], "state": rec["state"], "size": rec["size"],
                "has_save": save["state"] == "saved", "last_saved": save["last_saved"],
                "last_played": rec["last_played"], "added": rec["added"],
-               "error": rec["error"], "unplayable": rec["unplayable"]}
+               "error": rec["error"], "unplayable": rec["unplayable"],
+               "domains": rec["domains"], "network": rec["network"]}
         if self.dl and self.dl.gid == gid:
             out["download"] = {"state": self.dl.state, "got": self.dl.got, "total": self.dl.total,
                                "rate": self.dl.rate}
@@ -513,6 +524,24 @@ class Library:
         self.sup.events.write("save_cleared", id=gid, moved_to=moved)
         self.changed(gid)
         return {"ok": True, "had_save": moved is not None, "moved_to": moved}
+
+    def cmd_set_network(self, msg):
+        """The player's answer: may this game use the network it asks for?
+        It applies from the next launch, so not while the game runs."""
+        gid = msg.get("id")
+        rec = self.games.get(gid)
+        if not rec:
+            return {"ok": False, "error": "no_such_game"}
+        allow = msg.get("allow")
+        if not isinstance(allow, bool):
+            return {"ok": False, "error": "bad_request", "detail": "allow must be true or false"}
+        if self.sup.running_game_id() == gid:
+            return {"ok": False, "error": "running", "detail": "quit the game first"}
+        rec["network"] = "allow" if allow else "deny"
+        self.write(rec)
+        self.sup.events.write("network_set", id=gid, network=rec["network"], domains=rec["domains"])
+        self.changed(gid)
+        return {"ok": True, "network": rec["network"]}
 
     def move_save_aside(self, path):
         """Never delete a save: rename it to <save>.cleared-<n>."""

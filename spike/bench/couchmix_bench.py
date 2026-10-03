@@ -12,6 +12,7 @@ CLOCK_MONOTONIC, shared by the supervisor, launcher, runner, and this script.
 
 import argparse
 import array
+import io
 import json
 import re
 import os
@@ -163,14 +164,10 @@ class Pad:
 # ─── log access ───────────────────────────────────────────────────────────
 
 
-def read_jsonl(path, since=0.0, start=0):
-    """Records with t >= since, from byte offset start on (from the top if
-    the file is shorter than that now: it was replaced)."""
-    out = []
+def _read_records(path, since, start, out):
     try:
         with open(path) as f:
-            if start <= os.fstat(f.fileno()).st_size:
-                f.seek(start)
+            f.seek(start)
             for line in f:
                 try:
                     r = json.loads(line)
@@ -180,6 +177,27 @@ def read_jsonl(path, since=0.0, start=0):
                     out.append(r)
     except OSError:
         pass
+
+
+def read_jsonl(path, since=0.0, start=0, inode=None):
+    """Records with t >= since that were written after byte offset start of
+    the file whose inode is given. The logs rotate by size (path.1 holds
+    the ones before path): if the file was rotated since, the rest of it is
+    in path.1, and path is read from the top."""
+    out = []
+    try:
+        cur = os.stat(path).st_ino
+    except OSError:
+        cur = None
+    if inode is None or cur == inode:
+        _read_records(path, since, start, out)
+        return out
+    try:
+        if os.stat(path + ".1").st_ino == inode:
+            _read_records(path + ".1", since, start, out)
+    except OSError:
+        pass
+    _read_records(path, since, 0, out)
     return out
 
 
@@ -193,12 +211,13 @@ class Log:
     def __init__(self, path):
         self.path = path
         try:
-            self.start = os.path.getsize(path)
+            st = os.stat(path)
+            self.start, self.inode = st.st_size, st.st_ino
         except OSError:
-            self.start = 0
+            self.start, self.inode = 0, None
 
     def read(self, since=0.0):
-        return read_jsonl(self.path, since, self.start)
+        return read_jsonl(self.path, since, self.start, self.inode)
 
 
 def read_frames(path):
@@ -264,10 +283,13 @@ class Ctx:
         return None
 
     def active(self, app_id):
+        return self.toplevel(f"app_id:{app_id}", "state:active")
+
+    def toplevel(self, *match):
+        """Is there a window that matches (wlrctl's criteria)? None without wlrctl."""
         if not shutil.which("wlrctl"):
             return None
-        r = subprocess.run(["wlrctl", "toplevel", "find", f"app_id:{app_id}", "state:active"],
-                           capture_output=True)
+        r = subprocess.run(["wlrctl", "toplevel", "find", *match], capture_output=True)
         return r.returncode == 0
 
     def screenshot(self, name):
@@ -445,6 +467,57 @@ def sc_stale_input(ctx, mode):
                                              "edges_after_resume": len(after)}}
 
 
+def sc_home_library_resume(ctx):
+    """Home, Browse library, then A on the paused cart's tile (first and
+    focused) resumes it: with the pad, through the Qt launcher. No frames
+    while the library is up; the game plays on after."""
+    if not ctx.pad:
+        return {"skipped": "needs --pad uinput"}
+    starts = [e for e in ctx.launcher_events() if e["kind"] == "launcher_start"]
+    if not starts or "platform" not in starts[-1]:
+        return {"skipped": "needs the Qt launcher (Browse library is on its Home menu)"}
+    ctx.ensure_idle()
+    ctx.sup.call("set_pause_mode", mode="coop")
+    r, ev = ctx.launch("probe.wasc")
+    if not ev:
+        return {"passed": False, "error": f"probe did not start: {r}"}
+    time.sleep(1.0)
+    frames_path = ctx.last_launch()["frames"]
+    m = ctx.sup.mark()
+    t_home = ctx.pad.tap("home")
+    if not ctx.sup.wait_state("paused", m, 3):
+        return {"passed": False, "error": "never paused"}
+    ctx.wait_launcher("painted", t_home, state="paused")
+    time.sleep(0.3)
+    ctx.pad.tap("down")  # Browse library, second on the menu
+    time.sleep(0.2)
+    ctx.pad.tap("a")
+    browsed = ctx.wait_launcher("browse_library", t_home)
+    time.sleep(0.5)
+    ctx.screenshot("library-over-paused-game")
+    m = ctx.sup.mark()
+    t_res = ctx.pad.tap("a")  # the paused cart's tile
+    resumed = ctx.sup.wait_state("running", m, 3)
+    frames = []
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline and not frames:
+        frames = [fr for fr in read_frames(frames_path) if fr[1] > t_res]
+        time.sleep(0.02)
+    evs = ctx.sup_events(t_home)
+    took = [e["runner_us"] / 1e6 for e in evs if e["kind"] == "runner_suspended"]
+    start = took[0] if took else t_home
+    while_paused = len([fr for fr in read_frames(frames_path) if start + 0.005 < fr[1] < t_res])
+    press = ctx.wait_launcher("resume_press", t_home, timeout=1)
+    m = ctx.sup.mark()
+    ctx.sup.call("quit")
+    ctx.sup.wait_state("idle", m, 10)
+    ok = browsed and resumed and frames and while_paused == 0 and press and press.get("source") == "library"
+    return {"passed": bool(ok), "metrics": {
+        "browsed": bool(browsed), "resumed_from": press and press.get("source"),
+        "resume_to_game_frame_ms": ms(frames[0][1] - t_res if frames else None),
+        "frames_while_paused": while_paused, "game_active": ctx.active("couchmix-game")}}
+
+
 def sc_background_input(ctx):
     """The launcher sees the Home button while the game has focus."""
     if not ctx.pad:
@@ -527,6 +600,111 @@ def sc_quit(ctx):
                                             "launcher_active": ctx.active("couchmix-launcher")}}
 
 
+def sc_launch_progress(ctx):
+    """The Qt launcher's starting screen. A fast cart (probe) gets none: the
+    launcher freezes behind it on the clear frame it drew before the
+    launch. A slow one (zz-slow, a billion steps in wc_init) gets it from a
+    second in, until the runner reports it loaded; the launcher then draws
+    a clear frame and freezes on it before the game is in front, so Home
+    later raises nothing stale. The stand-in has none: skipped."""
+    starts = [e for e in ctx.launcher_events() if e["kind"] == "launcher_start"]
+    if not starts or "platform" not in starts[-1]:
+        return {"skipped": "needs the Qt launcher (the stand-in has no starting screen)"}
+    ctx.ensure_idle()
+    time.sleep(1.0)  # the last check's game gone, the library drawn again
+
+    def run(cart, after=None):
+        if after is not None:  # the library on screen again first, as when someone chooses Play
+            ctx.wait_launcher("painted", after, timeout=3, state="idle")
+        m = ctx.sup.mark()
+        t = time.monotonic()
+        r = ctx.sup.call("launch", cart=cart)
+        if not r.get("ok"):
+            return {"error": f"{cart} did not start: {r}"}, False, [], None, t
+        running = ctx.sup.wait_state("running", m, 30)
+        loaded = ctx.sup.wait(lambda e: e.get("event") == "loaded", m, 1)
+        time.sleep(0.5)
+        evs = ctx.launcher_events(t)
+        kinds = lambda k: [e for e in evs if e["kind"] == k]  # noqa: E731
+        shown, frozen = kinds("launch_shown"), kinds("frozen")
+        last = frozen[-1] if frozen else None
+        out = {"launch_to_starting_screen_ms": ms(shown[0]["t"] - t if shown else None),
+               "loaded_to_frozen_ms": ms(last["t"] - loaded["t_recv"] if last and loaded else None),
+               "frozen_before_running": bool(last and running and last["t"] <= running["t_recv"]),
+               "fallback_freezes": len(kinds("freeze_without_clear_frame")),
+               "hidden_frames": len(kinds("hidden_frame")), "game_active": ctx.active("couchmix-game")}
+        ok = (running and loaded and last and not out["fallback_freezes"] and not out["hidden_frames"]
+              and out["game_active"] is not False)
+        return out, bool(ok), shown, running, t
+
+    fast, fast_ok, fast_shown, _, _ = run("probe.wasc")
+    m = ctx.sup.mark()
+    t_quit = time.monotonic()
+    ctx.sup.call("quit")
+    ctx.sup.wait_state("idle", m, 10)
+    path = os.path.join(ctx.args.carts, "zz-slow.wasc")
+    with open(path, "wb") as f:
+        f.write(slow_cart())
+    try:
+        slow, slow_ok, slow_shown, running, t = run("zz-slow.wasc", after=t_quit)
+        ctx.screenshot("slow-cart-running")
+        m = ctx.sup.mark()
+        t_home = ctx.press_home()
+        paused = ctx.sup.wait_state("paused", m, 3)
+        painted = ctx.wait_launcher("painted", t_home, state="paused")
+        slow["home_to_menu_painted_ms"] = ms(painted and painted["t"] - t_home)
+        m = ctx.sup.mark()
+        ctx.sup.call("quit")
+        ctx.sup.wait_state("idle", m, 10)
+    finally:
+        os.remove(path)
+    slow["starting_screen_up_s"] = round(running["t_recv"] - slow_shown[0]["t"], 2) if slow_shown and running \
+        else None
+    ok = (fast_ok and not fast_shown and slow_ok and slow_shown and slow_shown[0]["t"] - t >= 1.0
+          and paused and painted)
+    return {"passed": bool(ok), "metrics": {"fast": fast, "slow": slow}}
+
+
+def sc_restart_game(ctx):
+    """Restart over the paused game: it quits as Quit does, the same cart
+    starts again with the same arguments, and the state never goes idle,
+    so the launcher never shows the library in between."""
+    ctx.ensure_idle()
+    r, ev = ctx.launch("probe.wasc")
+    if not ev:
+        return {"passed": False, "error": f"probe did not start: {r}"}
+    time.sleep(0.5)
+    first = ctx.last_launch()
+    m = ctx.sup.mark()
+    ctx.press_home()
+    if not ctx.sup.wait_state("paused", m, 3):
+        return {"passed": False, "error": "never paused"}
+    time.sleep(0.3)
+    m = ctx.sup.mark()
+    t = time.monotonic()
+    r = ctx.sup.call("restart")
+    term = ctx.sup.wait_terminated(m, 10)
+    running = ctx.sup.wait_state("running", m, 20)
+    second = ctx.last_launch()
+    states = [e["state"] for e in ctx.sup.events[m:] if e.get("event") == "state"]
+    shown = [e for e in ctx.launcher_events(t) if e["kind"] == "painted" and e.get("state") == "idle"]
+    m = ctx.sup.mark()
+    ctx.sup.call("quit")
+    ctx.sup.wait_state("idle", m, 10)
+
+    def argv(launch):
+        """The runner's command line, past systemd-run's (its unit name differs)."""
+        cmd = launch["cmd"]
+        return cmd[cmd.index("--") + 1:] if "--" in cmd else cmd
+    same = second["t"] > first["t"] and argv(second) == argv(first)
+    ok = (r.get("ok") and term and term.get("reason") == "quit" and term.get("restart") is True
+          and running and "idle" not in states and same and not shown)
+    return {"passed": bool(ok), "metrics": {
+        "restart_to_running_ms": ms(running and running["t_recv"] - t), "states": states,
+        "same_launch": same, "library_painted_between": len(shown),
+        "launcher_active": ctx.active("couchmix-launcher")}}
+
+
 def sc_force_quit_paused(ctx):
     """Force quit from the Home menu while the game is paused."""
     ctx.ensure_idle()
@@ -598,6 +776,98 @@ def sc_malformed(ctx):
         os.remove(path)
     ok = not r.get("ok") and r.get("reason") == "malformed"
     return {"passed": ok, "metrics": {"reason": r.get("reason"), "detail": r.get("detail")}}
+
+
+def init_cart(name_, init, locals_=b"\x00"):
+    """A .wasc written byte by byte (no Zig needed), with init as the body
+    of its wc_init: wc_get_info returns a wc_info_t at 1024 (ABI 3, 8x8)
+    and wc_render does nothing. The same module as spike/tests'
+    test_library_kit.init_cart, which this bench mustn't depend on."""
+    def leb(n):
+        out = bytearray()
+        while True:
+            b, n = n & 0x7F, n >> 7
+            out.append(b | 0x80 if n else b)
+            if not n:
+                return bytes(out)
+
+    def vec(items):
+        return leb(len(items)) + b"".join(items)
+
+    def sec(sid, payload):
+        return bytes([sid]) + leb(len(payload)) + payload
+
+    def name(s):
+        return leb(len(s)) + s.encode()
+
+    def body(code, decl=b"\x00"):
+        return leb(len(decl) + len(code) + 1) + decl + code + b"\x0b"
+
+    info = b"".join(n.to_bytes(4, "little") for n in (3, 8, 8, 4096) + (0,) * 9)
+    module = (b"\0asm\x01\x00\x00\x00"
+              + sec(1, vec([b"\x60\x00\x01\x7f", b"\x60\x00\x00"]))
+              + sec(3, vec([b"\x00", b"\x01", b"\x01"])) + sec(5, vec([b"\x00\x01"]))
+              + sec(7, vec([name("memory") + b"\x02\x00", name("wc_get_info") + b"\x00\x00",
+                            name("wc_init") + b"\x00\x01", name("wc_render") + b"\x00\x02"]))
+              + sec(10, vec([body(b"\x41\x80\x08"), body(init, locals_), body(b"")]))
+              + sec(11, vec([b"\x00\x41\x80\x08\x0b" + leb(len(info)) + info])))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("manifest.json", json.dumps({"name": name_, "version": "1.0", "abi": 3}))
+        z.writestr("cart.wasm", module)
+    return buf.getvalue()
+
+
+def stall_cart():
+    """wc_init spins forever: it loads, but never draws a frame."""
+    return init_cart("Stall", b"\x03\x40\x0c\x00\x0b")  # loop, br 0, end
+
+
+def slow_cart():
+    """wc_init counts to a billion, then the cart runs: about 2 s in the
+    Docker sim, longer on the Pi."""
+    # loop: local.get 0, i32.const 1, i32.add, local.tee 0, i32.const 1e9, i32.lt_u, br_if 0
+    return init_cart("Slow", b"\x03\x40\x20\x00\x41\x01\x6a\x22\x00\x41\x80\x94\xeb\xdc\x03"
+                             b"\x49\x0d\x00\x0b", locals_=b"\x01\x01\x7f")
+
+
+def sc_launch_deadline(ctx):
+    """A cart stuck in wc_init is killed at the launch deadline, and the
+    launcher says it took too long to start."""
+    ctx.ensure_idle()
+    starts = [e for e in ctx.sup_events() if e["kind"] == "supervisor_start"]
+    deadline = (starts[-1].get("args") or {}).get("launch_deadline", 15.0) if starts else 15.0
+    path = os.path.join(ctx.args.carts, "zz-stall.wasc")
+    with open(path, "wb") as f:
+        f.write(stall_cart())
+    try:
+        m = ctx.sup.mark()
+        r = ctx.sup.call("launch", cart="zz-stall.wasc")
+        if not r.get("ok"):
+            return {"passed": False, "error": f"stall cart refused: {r}"}
+        launch = ctx.last_launch()
+        term = ctx.sup.wait_terminated(m, deadline + 10)
+        ctx.sup.wait_state("idle", m, 5)
+    finally:
+        os.remove(path)
+        ctx.sup.call("reset_failures", cart="zz-stall.wasc")
+    kills = [e for e in ctx.sup_events(launch["t"]) if e["kind"] == "kill"]
+    killed_after = kills[0]["t"] - launch["t"] if kills else None
+    told = None
+    for _ in range(150):
+        told = next((e["text"] for e in ctx.launcher_events(launch["t"])
+                     if e["kind"] == "toast" and "took too long to start" in e.get("text", "")), None)
+        if told:
+            break
+        time.sleep(0.02)
+    ok = (term and term.get("reason") == "launch_timeout" and killed_after is not None
+          and deadline <= killed_after < deadline + 1 and told)
+    shown = [e for e in ctx.launcher_events(launch["t"]) if e["kind"] == "launch_shown"]
+    return {"passed": bool(ok), "metrics": {
+        "reason": term and term.get("reason"), "deadline_s": deadline,
+        "killed_after_s": round(killed_after, 2) if killed_after else None,
+        "starting_screen_shown": bool(shown),
+        "toast": told, "launcher_active": ctx.active("couchmix-launcher")}}
 
 
 def sc_oom(ctx):
@@ -685,28 +955,56 @@ def sc_restart_supervisor(ctx):
                                             "launcher_active": ctx.active("couchmix-launcher")}}
 
 
-def sc_reboot_fallback(ctx):
-    """Five supervisor failures in a minute trigger the reboot unit (dry run)."""
+def reboot_fallback(ctx, unit):
+    """Kill unit six times, 1.5 s apart: its five-in-a-minute start limit
+    triggers the reboot unit (dry run) exactly once, naming the unit. Then
+    the unit is started again."""
     if not ctx.systemd():
         return {"skipped": "needs the systemd user services"}
     dry = os.path.expanduser("~/.config/couchmix/reboot-dry-run")
     if not os.path.exists(dry):
         return {"skipped": f"refusing to really reboot; create {dry}"}
     ctx.ensure_idle()
+    # Starts from earlier checks (restart_launcher) count toward the limit.
+    subprocess.run(["systemctl", "--user", "reset-failed", unit])
     log = os.path.join(ctx.res, "reboot.log")
     before = open(log).read() if os.path.exists(log) else ""
     for _ in range(6):
-        subprocess.run(["systemctl", "--user", "kill", "-s", "KILL", "couchmix-supervisor.service"])
+        subprocess.run(["systemctl", "--user", "kill", "-s", "KILL", unit])
         time.sleep(1.5)
     time.sleep(2)
     after = open(log).read() if os.path.exists(log) else ""
     fired = after[len(before):].strip()
-    subprocess.run(["systemctl", "--user", "reset-failed", "couchmix-supervisor.service"])
-    subprocess.run(["systemctl", "--user", "start", "couchmix-supervisor.service"])
-    ctx.sup = Sup(ctx.args.socket, timeout=20)
+    state = subprocess.run(["systemctl", "--user", "is-active", unit], capture_output=True,
+                           text=True).stdout.strip()
+    subprocess.run(["systemctl", "--user", "reset-failed", unit])
+    subprocess.run(["systemctl", "--user", "start", unit])
     # Exactly one reboot, for the start limit; none for the single crashes.
     would = fired.count("would reboot")
-    return {"passed": would == 1, "metrics": {"reboots": would, "reboot_log": fired}}
+    return {"passed": would == 1 and unit in fired,
+            "metrics": {"reboots": would, "names_the_unit": unit in fired, "state_after": state,
+                        "reboot_log": fired}}
+
+
+def sc_reboot_fallback(ctx):
+    """Five supervisor failures in a minute trigger the reboot unit (dry run)."""
+    r = reboot_fallback(ctx, "couchmix-supervisor.service")
+    if "skipped" not in r:
+        ctx.sup = Sup(ctx.args.socket, timeout=20)
+    return r
+
+
+def sc_reboot_fallback_launcher(ctx):
+    """The same for the launcher, then it comes back."""
+    t = time.monotonic()
+    r = reboot_fallback(ctx, "couchmix-launcher.service")
+    if "skipped" not in r:
+        started = time.monotonic()
+        back = ctx.wait_launcher("launcher_start", started, timeout=15)
+        r["metrics"]["launcher_back"] = back is not None
+        r["metrics"]["took_s"] = round(time.monotonic() - t, 1)
+        r["passed"] = r["passed"] and back is not None
+    return r
 
 
 def sc_pad_slots(ctx):
@@ -953,18 +1251,23 @@ CHECKS = [
     ("stale_input_sigstop", lambda c: sc_stale_input(c, "sigstop")),
     ("stale_input_coop", lambda c: sc_stale_input(c, "coop")),
     ("background_input", sc_background_input),
+    ("home_library_resume", sc_home_library_resume),
     ("paused_not_hung_sigstop", lambda c: sc_paused_not_hung(c, "sigstop")),
     ("paused_not_hung_coop", lambda c: sc_paused_not_hung(c, "coop")),
     ("quit", sc_quit),
+    ("launch_progress", sc_launch_progress),
+    ("restart_game", sc_restart_game),
     ("force_quit_paused", sc_force_quit_paused),
     ("hang", sc_hang),
     ("crash_repeated", sc_crash_repeated),
     ("malformed", sc_malformed),
+    ("launch_deadline", sc_launch_deadline),
     ("oom", sc_oom),
     ("gl", sc_gl),
     ("restart_launcher", sc_restart_launcher),
     ("restart_supervisor", sc_restart_supervisor),
     ("reboot_fallback", sc_reboot_fallback),
+    ("reboot_fallback_launcher", sc_reboot_fallback_launcher),
     ("pad_slots", sc_pad_slots),
     ("pairing", sc_pairing),
     ("auto_pair", sc_auto_pair),

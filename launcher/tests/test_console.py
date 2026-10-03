@@ -9,6 +9,7 @@ import json
 import os
 import random
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -16,6 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from couchmix_launcher import library_ui as lib  # noqa: E402
 from couchmix_launcher import osk  # noqa: E402
 from couchmix_launcher.console import COLS, Console, safe  # noqa: E402
+from couchmix_launcher.log import Log  # noqa: E402
 
 NOW = 1_800_000_000.0
 
@@ -296,6 +298,145 @@ class GamePage(Base):
         self.assertEqual(c.toasts_said[-1], "That game isn't in the library anymore.")
 
 
+NETTY = game("n5", "Netty", version="1.0", players=1, net_domains=["scores.example", "chat.example"],
+             network=None, last_played=NOW)
+
+
+class Network(Base):
+    """A game that asks for network domains: Allow and Deny on its page,
+    and the question before its first Play."""
+
+    def open(self, **kw):
+        rec = dict(NETTY, **kw)
+        c = self.connect(games=[rec] + GAMES)
+        c.lib_key = ("game", "n5")
+        self.press("confirm")
+        c.on_sup({"reply_to": "game", "ok": True, "game": dict(rec)})
+        return c
+
+    def labels(self):
+        return [a[0] for a in self.c.page_actions()]
+
+    def test_the_page_lists_the_domains_and_both_answers(self):
+        c = self.open()
+        facts = {f["label"]: f["value"] for f in c.page_view()["facts"]}
+        self.assertEqual(facts["Network"], "scores.example, chat.example")
+        self.assertEqual(facts["Network use"], "Asks the first time you play")
+        self.assertEqual(self.labels(), ["Play", "Allow network", "Deny network", "Uninstall",
+                                         "Remove from library", "Back"])
+
+    def test_allow_then_deny_on_the_page(self):
+        c = self.open()
+        self.press("down", "confirm")  # Allow network
+        self.assertEqual(self.sup.last("set_network"), {"cmd": "set_network", "id": "n5", "allow": True})
+        self.assertEqual(self.labels(), ["Play", "Deny network", "Uninstall", "Remove from library", "Back"])
+        self.assertEqual(self.labels()[c.page_index()], "Deny network", "the opposite takes the focus")
+        facts = {f["label"]: f["value"] for f in c.page_view()["facts"]}
+        self.assertEqual(facts["Network use"], "Allowed")
+        self.assertEqual(c.games[0]["network"], "allow", "the library's copy too")
+        c.on_sup({"reply_to": "set_network", "ok": True, "network": "allow"})
+        self.assertEqual(c.toasts_said, [])
+        self.press("confirm")  # Deny network
+        self.assertEqual(self.sup.last("set_network"), {"cmd": "set_network", "id": "n5", "allow": False})
+        self.assertEqual(self.labels(), ["Play", "Allow network", "Uninstall", "Remove from library", "Back"])
+        self.assertEqual(self.labels()[c.page_index()], "Allow network")
+        self.assertEqual({f["label"]: f["value"] for f in c.page_view()["facts"]}["Network use"],
+                         "Not allowed. It plays offline.")
+
+    def test_a_refused_answer_says_why_and_reloads(self):
+        c = self.open()
+        self.press("down", "confirm")
+        n = self.sup.cmds().count("library")
+        c.on_sup({"reply_to": "set_network", "ok": False, "error": "running", "detail": "quit the game first"})
+        self.assertEqual(c.toasts_said[-1], "Quit the game first.")
+        self.assertEqual(self.sup.cmds().count("library"), n + 1)
+        self.assertEqual(self.sup.last("game"), {"cmd": "game", "id": "n5"})
+        self.assertEqual(c.pending.get("set_network"), [])
+
+    def test_the_first_play_asks_and_allow_launches_after_the_answer(self):
+        c = self.open()
+        self.press("confirm")  # Play
+        d = c.dialog_view()
+        self.assertEqual((d["kind"], d["title"], d["yes"], d["no"]),
+                         ("network", "Let Netty use the network?", "Allow", "Not now"))
+        self.assertIn("scores.example and chat.example", d["body"])
+        self.assertIsNone(c.launch_cmd)
+        self.assertNotIn("set_network", self.sup.cmds())
+        self.assertEqual(c.look(), "content")
+        self.press("down", "left")  # the dialog has only A and B
+        self.assertTrue(c.dialog_view())
+        self.press("confirm")  # Allow
+        self.assertEqual(c.dialog_view(), {})
+        self.assertEqual(self.sup.last("set_network"), {"cmd": "set_network", "id": "n5", "allow": True})
+        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "n5"})
+        c.send_launch("frame")
+        cmds = self.sup.cmds()
+        self.assertLess(cmds.index("set_network"), cmds.index("launch"), "the answer goes first")
+        self.assertEqual(self.kinds("network_answer")[-1], {"kind": "network_answer", "id": "n5", "allow": True})
+
+    def test_not_now_plays_offline_and_isnt_asked_again(self):
+        c = self.open()
+        self.press("confirm", "back")  # Play, Not now
+        self.assertEqual(self.sup.last("set_network"), {"cmd": "set_network", "id": "n5", "allow": False})
+        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "n5"})
+        c.send_launch("frame")
+        c.on_sup({"event": "state", "state": "launching", "game": "n5"})
+        c.on_sup({"event": "state", "state": "running", "game": "n5"})
+        c.on_sup({"event": "state", "state": "idle"})
+        self.assertEqual(self.labels()[0], "Play")
+        self.press("confirm")  # Play again: no question
+        self.assertEqual(c.dialog_view(), {})
+        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "n5"})
+
+    def test_an_answered_game_isnt_asked(self):
+        for answer in ("allow", "deny"):
+            self.setUp()
+            c = self.open(network=answer)
+            self.press("confirm")
+            self.assertEqual(c.dialog_view(), {}, answer)
+            self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "n5"}, answer)
+
+    def test_no_question_without_domains_or_from_an_older_supervisor(self):
+        c = self.open(net_domains=[])
+        self.press("confirm")
+        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "n5"})
+        self.setUp()
+        rec = {k: v for k, v in NETTY.items() if k != "network"}
+        c = self.connect(games=[rec])
+        c.lib_key = ("game", "n5")
+        self.press("confirm")
+        c.on_sup({"reply_to": "game", "ok": True, "game": dict(rec)})
+        self.assertNotIn("Allow network", self.labels())
+        self.assertNotIn("Network use", [f["label"] for f in c.page_view()["facts"]])
+        self.press("confirm")
+        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "n5"})
+
+    def test_play_anyway_asks_too(self):
+        c = self.open()
+        c.on_sup({"event": "rejected", "game": "n5", "reason": "repeated_failures"})
+        self.press("confirm")  # Play anyway
+        self.assertEqual(self.sup.cmds()[-1], "reset_failures")
+        self.assertEqual(c.dialog_view()["kind"], "network")
+        self.press("confirm")
+        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "n5"})
+
+    def test_no_supervisor_when_answering(self):
+        c = self.open()
+        self.press("confirm")
+        self.sup.up = False
+        self.press("confirm")
+        self.assertEqual(c.dialog_view(), {})
+        self.assertIsNone(c.launch_cmd)
+        self.assertEqual(c.toasts_said[-1], "The console isn't answering. Try again in a moment.")
+        self.assertEqual(c.page_rec["network"], None, "nothing was kept")
+
+    def test_leaving_the_page_drops_the_question(self):
+        c = self.open()
+        self.press("confirm")
+        c.on_sup({"reply_to": "game", "ok": False, "error": "no_such_game", "id": "n5"})
+        self.assertEqual((c.screen, c.dialog_view()), ("library", {}))
+
+
 class Launching(Base):
     def test_clear_first_then_launch(self):
         c = self.connect()
@@ -309,11 +450,87 @@ class Launching(Base):
         self.assertEqual(self.kinds("launch_sent")[-1]["via"], "frame")
         self.assertEqual(c.look(), "clear")
         c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        c.on_sup({"event": "loaded", "game": "a1", "cart": "a1"})
         c.on_sup({"event": "state", "state": "running", "game": "a1"})
+        self.assertEqual((c.look(), c.launch_view()), ("clear", {}))
+        self.advance(2)
+        self.assertEqual(c.look(), "clear", "a fast start never shows the starting screen")
         self.press("confirm")  # the game owns the pad
         self.assertEqual(self.sup.cmds().count("launch"), 1)
         c.on_sup({"event": "state", "state": "idle"})
         self.assertEqual((c.look(), c.screen), ("content", "game"))
+
+    def test_a_slow_start_shows_the_starting_screen(self):
+        """From a second in until the runner has loaded the cart: then clear
+        again, before the game's window shows over ours."""
+        c = self.connect()
+        self.press("confirm", "confirm")
+        c.send_launch("frame")
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        self.advance(0.9)
+        self.assertEqual(c.look(), "clear")
+        self.advance(0.2)
+        self.assertEqual(c.look(), "launching")
+        v = c.launch_view()
+        self.assertEqual((v["title"], v["cover"]["initials"], v["note"]), ("Starting Alpha...", "A", ""))
+        self.press("down")  # nothing to choose
+        self.assertEqual(c.page_index(), 0)
+        self.advance(4)
+        self.assertEqual(c.launch_view()["note"], "Some games take a while to start.")
+        c.on_sup({"event": "loaded", "game": "a1", "cart": "a1"})
+        self.assertEqual((c.look(), c.launch_view()), ("clear", {}))
+        self.assertEqual(self.kinds("loaded_seen")[-1]["game"], "a1")
+        c.on_sup({"event": "state", "state": "running", "game": "a1"})
+        self.assertEqual(c.look(), "clear")
+
+    def test_loaded_before_the_screen_is_due(self):
+        c = self.connect()
+        self.press("confirm", "confirm")
+        c.send_launch("frame")
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        c.on_sup({"event": "loaded", "game": "a1", "cart": "a1"})
+        self.advance(1.5)  # a first frame that takes its time
+        self.assertEqual(c.look(), "clear")
+
+    def test_the_next_launch_starts_its_own_clock(self):
+        c = self.connect()
+        self.press("confirm", "confirm")
+        c.send_launch("frame")
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        self.advance(5.1)
+        self.assertEqual(c.launch_view()["note"], "Some games take a while to start.")
+        c.on_sup({"event": "terminated", "game": "a1", "reason": "crashed"})
+        c.on_sup({"event": "state", "state": "idle"})
+        self.press("confirm")  # Play again
+        c.send_launch("frame")
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        self.assertEqual(c.look(), "clear")
+        self.advance(1.1)
+        self.assertEqual((c.look(), c.launch_view()["note"]), ("launching", ""))
+
+    def test_started_from_elsewhere(self):
+        """The bench or a tool launches: the screen names what the
+        supervisor says is starting."""
+        c = self.connect(carts=["probe.wasc"])
+        c.on_sup({"event": "state", "state": "launching", "cart": "probe.wasc"})
+        self.assertEqual(c.look(), "clear", "the library goes at once")
+        self.advance(1.1)
+        self.assertEqual((c.look(), c.launch_view()["title"]), ("launching", "Starting Probe..."))
+        c.on_sup({"event": "state", "state": "running", "cart": "probe.wasc"})
+        c.on_sup({"event": "state", "state": "idle"})
+        c.on_sup({"event": "state", "state": "launching", "game": "d4", "cart": "d4"})
+        self.advance(1.1)
+        self.assertEqual(c.launch_view()["title"], "Starting Delta...")
+
+    def test_a_restarted_launcher_under_a_starting_game(self):
+        c = self.c
+        c.on_sup({"reply_to": "status", "ok": True, "state": "launching", "game": "a1"})
+        self.assertEqual(c.look(), "clear")
+        self.advance(1.1)
+        self.assertEqual(c.look(), "launching")
+        self.assertEqual(c.launch_view(), {"title": "Starting a game...", "cover": {}, "note": ""})
+        self.connect(state="launching")  # the library comes in
+        self.assertEqual(c.launch_view()["title"], "Starting Alpha...")
 
     def test_a_refused_launch_shows_the_page_again(self):
         c = self.connect()
@@ -323,6 +540,20 @@ class Launching(Base):
         c.on_sup({"reply_to": "launch", "ok": False, "reason": "not_installed"})
         self.assertEqual(c.look(), "content")
         self.assertEqual(c.toasts_said[-1], "Alpha isn't installed.")
+
+    def test_a_game_that_takes_too_long_to_start(self):
+        """The supervisor's launch deadline: killed before its first frame,
+        back on its page with why."""
+        c = self.connect()
+        self.press("confirm", "confirm")
+        c.send_launch("frame")
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        c.on_sup({"event": "terminated", "game": "a1", "reason": "launch_timeout",
+                  "detail": "no frame within 15.0s"})
+        c.on_sup({"event": "state", "state": "idle"})
+        self.assertEqual((c.look(), c.screen, c.page), ("content", "game", "a1"))
+        self.assertEqual(c.toasts_said, ["Alpha took too long to start. (no frame within 15.0s)"])
+        self.assertEqual(c.page_actions()[0], ("Play", "play"))
 
     def test_no_supervisor_no_launch(self):
         c = self.connect()
@@ -338,10 +569,77 @@ class HomeMenu(Base):
         c.on_sup({"event": "state", "state": "paused", "game": "a1"})
         return c
 
+    def choose(self, label):
+        """Down the Home menu to label, then A."""
+        for _ in range(10):
+            v = self.c.menu_view()
+            if v["items"][v["focus"]] == label:
+                return self.press("confirm")
+            self.press("down")
+        self.fail(f"{label} isn't on the Home menu")
+
+    def test_the_items(self):
+        c = self.paused()
+        self.assertEqual(c.menu_view()["items"], ["Resume", "Browse library", "Restart game", "Quit to library",
+                                                  "Force quit"])
+
     def test_quit(self):
         c = self.paused()
-        self.press("down", "confirm")
+        self.choose("Quit to library")
         self.assertEqual(self.sup.last("quit")["cmd"], "quit")
+
+    def test_restart(self):
+        """Restart game: clear at once, while we're in front, and the
+        supervisor holds launching until the new game is in front."""
+        c = self.paused()
+        self.choose("Restart game")
+        self.assertEqual(self.sup.cmds()[-1], "restart")
+        self.assertEqual(c.look(), "clear")
+        self.assertEqual(self.kinds("restart_press")[-1]["game"], "a1")
+        c.on_sup({"reply_to": "restart", "ok": True})
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        c.on_sup({"event": "terminated", "game": "a1", "reason": "quit", "restart": True})
+        self.assertEqual(c.look(), "clear")
+        self.press("confirm")  # the game owns the pad
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        self.advance(1.1)  # a slow one
+        self.assertEqual((c.look(), c.launch_view()["title"]), ("launching", "Restarting Alpha..."))
+        c.on_sup({"event": "loaded", "game": "a1", "cart": "a1"})
+        self.assertEqual(c.look(), "clear")
+        c.on_sup({"event": "state", "state": "running", "game": "a1"})
+        self.assertEqual(c.look(), "clear")
+        self.assertEqual(self.sup.cmds().count("restart"), 1)
+        self.assertNotIn("launch", self.sup.cmds())
+        self.assertEqual(c.toasts_said, [])
+        # Home over the new game: the menu, from the top.
+        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        self.assertEqual((c.look(), c.menu_view()["focus"]), ("menu", 0))
+
+    def test_a_refused_restart_brings_the_menu_back(self):
+        c = self.paused()
+        self.choose("Restart game")
+        c.on_sup({"reply_to": "restart", "ok": False, "error": "unknown command 'restart'"})
+        self.assertEqual(c.look(), "menu")
+        self.assertIsNone(c.starting)
+        self.assertEqual(c.toasts_said, ["The game couldn't be restarted."])
+
+    def test_no_supervisor_to_restart(self):
+        c = self.paused()
+        self.sup.up = False
+        self.choose("Restart game")
+        self.assertEqual(c.look(), "menu")
+        self.assertEqual(c.toasts_said, ["The console isn't answering. Try again in a moment."])
+
+    def test_a_restart_that_couldnt_start_again(self):
+        c = self.paused()
+        self.choose("Restart game")
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        c.on_sup({"event": "terminated", "game": "a1", "reason": "quit", "restart": True})
+        c.on_sup({"event": "rejected", "game": "a1", "reason": "restart_failed",
+                  "detail": "not installed (state not_installed)"})
+        c.on_sup({"event": "state", "state": "idle"})
+        self.assertEqual(c.look(), "content")
+        self.assertEqual(c.toasts_said, ["Alpha couldn't be started again. (not installed (state not_installed))"])
 
     def test_resume_clears_at_once(self):
         c = self.paused()
@@ -394,6 +692,194 @@ class HomeMenu(Base):
         self.assertEqual(c.toasts_said, [], "on the menu while it's up, not a toast that outlives it")
         c.on_sup({"event": "state", "state": "running", "game": "a1"})
         self.assertEqual(c.menu_view()["notice"], "")
+
+
+class Browse(Base):
+    """Browse library over a paused game: the paused game first, with
+    Resume on its page; another game's Play asks to quit it first."""
+    ECHO = game("e5", "Echo", last_played=NOW - 1000)
+
+    def paused(self, gid="e5", carts=(), cart=None):
+        c = self.connect(games=GAMES + [self.ECHO], carts=carts, state="running")
+        c.on_sup({"event": "state", "state": "paused", "game": gid, "cart": cart or gid})
+        self.assertEqual(c.look(), "menu")
+        HomeMenu.choose(self, "Browse library")
+        return c
+
+    def test_the_paused_game_comes_first(self):
+        c = self.paused()
+        self.assertEqual((c.look(), c.screen), ("content", "library"))
+        self.assertEqual(c.lib_items()[0][0], ("game", "e5"))
+        self.assertEqual(c.lib_index(), 0, "focused")
+        tile = c.tiles()[0]
+        self.assertEqual((tile["name"], tile["status"], tile["tone"]), ("Echo", "Paused", "accent"))
+        self.assertEqual([t["status"] for t in c.tiles()].count("Paused"), 1)
+        self.assertEqual(c.hints(), [("A", "Select"), ("B", "Home menu"), ("Home", "Resume")])
+        self.assertTrue(self.kinds("browse_library"))
+        # Not paused any more: back in its usual place.
+        c.on_sup({"event": "state", "state": "running", "game": "e5"})
+        self.assertEqual(c.lib_items()[1][0], ("game", "e5"))
+
+    def test_its_page_resumes(self):
+        c = self.paused()
+        self.press("confirm")
+        self.assertEqual((c.screen, c.page), ("game", "e5"))
+        self.assertEqual([a[0] for a in c.page_actions()], ["Resume", "Restart game", "Quit game", "Back"])
+        self.assertEqual(c.page_status_view()["status"], "Paused. Resume plays on from where you left it.")
+        self.press("confirm")
+        self.assertEqual(self.sup.cmds()[-1], "resume")
+        self.assertEqual(c.look(), "clear")
+        c.on_sup({"event": "state", "state": "running", "game": "e5"})
+        self.assertEqual(c.look(), "clear")
+        # The next Home is the menu again, not the library.
+        c.on_sup({"event": "state", "state": "paused", "game": "e5"})
+        self.assertEqual(c.look(), "menu")
+
+    def test_restart_from_its_page(self):
+        c = self.paused()
+        self.press("confirm", "down", "confirm")
+        self.assertEqual(self.sup.cmds()[-1], "restart")
+        self.assertEqual(c.look(), "clear")
+        self.advance(1.1)
+        self.assertEqual((c.look(), c.launch_view()["title"]), ("launching", "Restarting Echo..."))
+
+    def test_quit_from_its_page(self):
+        c = self.paused()
+        self.press("confirm", "down", "down", "confirm")
+        self.assertEqual(self.sup.cmds()[-1], "quit")
+        c.on_sup({"event": "terminated", "game": "e5", "reason": "quit"})
+        c.on_sup({"event": "state", "state": "idle"})
+        self.assertEqual((c.look(), c.screen, c.page), ("content", "game", "e5"))
+        self.assertEqual(c.page_actions()[c.page_index()], ("Play", "play"))
+        self.assertEqual(c.toasts_said, [])
+
+    def test_home_or_b_from_the_library(self):
+        c = self.paused()
+        self.press("back")
+        self.assertEqual(c.look(), "menu")
+        HomeMenu.choose(self, "Browse library")
+        c.on_input({"event": "press", "action": "home", "slot": 0, "key": "p0", "sent": "resume"})
+        self.assertEqual(c.look(), "clear")
+        self.assertNotIn("resume", self.sup.cmds(), "couchmix-input sent it")
+
+    def test_play_on_another_game_asks_to_quit_the_paused_one(self):
+        c = self.paused()
+        self.press("right", "confirm")  # Alpha, second now
+        self.assertEqual(c.page, "a1")
+        self.assertEqual(c.page_actions()[0], ("Play", "play"))
+        self.press("confirm")
+        self.assertEqual(c.dialog_view()["title"], "Quit Echo and play Alpha?")
+        self.assertEqual(c.dialog_view()["yes"], "Quit and play")
+        self.press("back")
+        self.assertIsNone(c.confirm)
+        self.assertNotIn("quit", self.sup.cmds())
+        self.press("confirm", "confirm")
+        self.assertEqual(self.sup.cmds()[-1], "quit")
+        self.assertEqual(c.look(), "content", "the page, while the paused game quits")
+        self.press("down")  # nothing to choose meanwhile
+        self.assertEqual(c.page_index(), 0)
+        self.assertIsNone(c.launch_cmd, "not until the paused game is gone")
+        c.on_sup({"reply_to": "quit", "ok": True})
+        c.on_sup({"event": "terminated", "game": "e5", "reason": "quit"})
+        c.on_sup({"event": "state", "state": "idle"})
+        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "a1"})
+        self.assertEqual(c.look(), "clear")
+        c.send_launch("frame")
+        self.assertEqual(self.sup.last("launch"), {"cmd": "launch", "game": "a1"})
+
+    def test_a_switch_to_a_game_that_asks_for_the_network(self):
+        net = game("n6", "Netty", domains=["scores.example.com"], network=None)
+        c = self.connect(games=GAMES + [net], state="running")
+        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        HomeMenu.choose(self, "Browse library")
+        c.open_game("n6")
+        self.press("confirm", "confirm")  # Play, then Quit and play
+        c.on_sup({"event": "terminated", "game": "a1", "reason": "quit"})
+        c.on_sup({"event": "state", "state": "idle"})
+        self.assertIsNone(c.launch_cmd)
+        self.assertEqual(c.dialog_view()["kind"], "network")
+
+    def test_home_while_the_switch_question_is_up_resumes_and_drops_it(self):
+        # Open Alpha, Play (the switch question), then Home: the game
+        # resumes and the question mustn't come back over the library when
+        # the game later ends.
+        for home in ("input", "key"):
+            with self.subTest(home=home):
+                c = self.paused()
+                c.open_game("a1")
+                self.press("confirm")  # Play -> "Quit Echo and play Alpha?"
+                self.assertEqual(c.confirm["cmd"], "switch")
+                if home == "input":
+                    c.on_input({"event": "press", "action": "home", "slot": 0,
+                                "key": "p0", "sent": "resume"})
+                else:
+                    self.press("home")
+                self.assertIsNone(c.confirm, home)
+                self.assertNotIn("quit", self.sup.cmds())
+                c.on_sup({"event": "state", "state": "running", "game": "e5"})
+                c.on_sup({"event": "state", "state": "idle"})
+                self.assertEqual(c.dialog_view(), {}, "no stale dialog once it ends")
+                self.assertIsNone(c.switch)
+
+    def test_home_during_a_committed_switch_doesnt_race_a_resume(self):
+        # Once "Quit and play" is confirmed the quit is on its way; a Home
+        # press (keyboard/power) must not send a resume against it.
+        c = self.paused()
+        c.open_game("a1")
+        self.press("confirm", "confirm")  # Play, Quit and play
+        self.assertEqual(c.switch, ("game", "a1"))
+        self.assertEqual(self.sup.cmds()[-1], "quit")
+        before = list(self.sup.cmds())
+        self.press("home")
+        self.assertEqual(self.sup.cmds(), before, "no resume while the switch quit is in flight")
+        c.on_sup({"event": "terminated", "game": "e5", "reason": "quit"})
+        c.on_sup({"event": "state", "state": "idle"})
+        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "a1"})
+
+    def test_the_paused_game_already_gone(self):
+        c = self.paused()
+        c.open_game("a1")
+        self.press("confirm", "confirm")
+        c.on_sup({"event": "state", "state": "idle"})  # it ended on its own meanwhile
+        c.on_sup({"reply_to": "quit", "ok": False, "error": "no game"})
+        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "a1"})
+
+    def test_a_paused_dev_cart(self):
+        c = self.paused(gid=None, carts=["hang.wasc", "probe.wasc"], cart="probe.wasc")
+        self.assertEqual(c.lib_items()[0][0], ("cart", "probe.wasc"))
+        self.assertEqual(c.tiles()[0]["status"], "Paused")
+        self.press("right", "right", "right", "right", "right", "right")  # to hang.wasc
+        self.assertEqual(c.lib_items()[c.lib_index()][0], ("cart", "hang.wasc"))
+        self.press("confirm")
+        self.assertEqual(c.dialog_view()["title"], "Quit Probe and play Hang?")
+        self.press("back")
+        self.press("left", "left", "left", "left", "left", "left", "confirm")
+        self.assertEqual(self.sup.cmds()[-1], "resume")
+
+    def test_the_rest_of_the_screens(self):
+        c = self.paused()
+        c.open_game("a1")
+        self.press("down", "confirm")  # Uninstall, which asks
+        self.assertEqual(c.dialog_view()["title"], "Uninstall Alpha?")
+        self.press("back", "back")
+        self.assertEqual(c.screen, "library")
+        c.open_controllers()
+        self.press("confirm")  # Pair a controller
+        self.assertEqual(c.toasts_said[-1], "Quit the game first, then pair a controller.")
+        self.assertEqual(c.screen, "controllers")
+        self.press("back")
+        c.open_add()
+        self.assertEqual(c.screen, "add")
+        self.assertTrue(c.typing())
+
+    def test_the_game_ending_while_browsing(self):
+        c = self.paused()
+        c.on_sup({"event": "terminated", "game": "e5", "reason": "hang", "detail": "no heartbeat while paused"})
+        c.on_sup({"event": "state", "state": "idle"})
+        self.assertEqual((c.look(), c.screen), ("content", "library"))
+        self.assertFalse(c.browsing)
+        self.assertNotIn("Paused", [t["status"] for t in c.tiles()])
+        self.assertEqual(c.toasts_said[-1], "Echo stopped responding. (no heartbeat while paused)")
 
 
 class AddGame(Base):
@@ -902,6 +1388,26 @@ class Robustness(Base):
         c.on_input({"event": "press", "action": "right", "slot": 0, "repeat": False})
         self.assertEqual(self.kinds("pad_button")[-1], {"kind": "pad_button", "action": "right", "slot": 0,
                                                         "repeat": False, "focused": False})
+
+
+class LogFile(unittest.TestCase):
+    def test_launcher_jsonl_rotates_by_size(self):
+        tmp = tempfile.mkdtemp(prefix="logrot-")
+        path = os.path.join(tmp, "launcher.jsonl")
+        log = Log(tmp, max_bytes=600)
+        for i in range(100):
+            log("x", t=i, pad="p" * 20)
+        with open(path) as f:
+            now = [json.loads(line) for line in f]
+        with open(path + ".1") as f:
+            before = [json.loads(line) for line in f]
+        self.assertLessEqual(os.path.getsize(path), 600)
+        self.assertLessEqual(os.path.getsize(path + ".1"), 600)
+        self.assertEqual(now[-1]["t"], 99)
+        self.assertEqual(before[-1]["t"] + 1, now[0]["t"], "no line lost at the rotation")
+        log = Log(tmp, max_bytes=600)  # opened again, it counts what's there
+        log("x", t=100, pad="p" * 400)
+        self.assertLessEqual(os.path.getsize(path), 600)
 
 
 if __name__ == "__main__":

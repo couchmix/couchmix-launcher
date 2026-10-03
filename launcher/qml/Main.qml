@@ -1,7 +1,8 @@
 // The launcher's window. backend (couchmix_launcher/backend.py) says what
 // to show and handles every press; these files only draw it and animate
 // between states. look is "content" (a screen), "menu" (Home over the
-// paused game) or "clear" (nothing: a game is starting or in front).
+// paused game), "launching" (a game that's slow to start) or "clear"
+// (nothing: a game is starting or in front).
 // frozen is true while a game is in front: every animation stops, and
 // Behaviors jump straight to their end.
 import QtQuick
@@ -19,6 +20,9 @@ Item {
     readonly property string screen: backend.screen
     // Content is on screen and may animate.
     readonly property bool live: look === "content" && !frozen
+    // Something to choose is on screen: dialogs, the power menu and toasts
+    // go only over these.
+    readonly property bool screens: look === "content" || look === "menu"
 
     readonly property color cBg: "#12141c"
     readonly property color cBgTop: "#1a1e2b"
@@ -77,19 +81,24 @@ Item {
         shown: root.look === "menu"
     }
 
+    Launching {
+        anchors.fill: parent
+        shown: root.look === "launching"
+    }
+
     Dialog {
         anchors.fill: parent
-        shown: root.look !== "clear" && backend.dialog.kind !== undefined
+        shown: root.screens && backend.dialog.kind !== undefined
     }
 
     // The power menu, and the screen while the console restarts or shuts
     // down.
     Power {
         anchors.fill: parent
-        shown: root.look !== "clear"
+        shown: root.screens
     }
 
     Toast {
-        shown: root.look !== "clear"
+        shown: root.screens
     }
 }

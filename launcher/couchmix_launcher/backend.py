@@ -21,11 +21,12 @@ from PySide6.QtCore import (QAbstractListModel, QByteArray, QModelIndex, QObject
 from PySide6.QtGui import QGuiApplication
 
 from . import osk
-from .console import GAME_FRONT, Console
+from .console import GAME_FRONT, SCREENS, Console
 from .power import PowerButton
 from .sockets import LineSocket
 
 LAUNCH_FALLBACK_MS = 150  # send launch even if the clearing frame never comes
+FREEZE_FALLBACK_MS = 300  # freeze behind a game even if the clear frame never comes
 TOAST_MS = 4500
 TOAST_GAP_MS = 350  # between one toast leaving and the next arriving
 # Keys that repeat while held, as couchmix-input repeats a pad's buttons.
@@ -81,6 +82,7 @@ class Backend(QObject):
 
     firstFrame = Signal()
     cleared = Signal()  # a frame with nothing on it was swapped (render thread)
+    clearDrawn = Signal(int)  # the same, with the look_seq it was drawn under
 
     lookChanged = Signal()
     frozenChanged = Signal()
@@ -96,6 +98,7 @@ class Backend(QObject):
     dialogChanged, dialog = view_property("dialog", "QVariantMap")
     newPadChanged, newPad = view_property("newPad", "QVariantMap")
     menuChanged, menu = view_property("menu", "QVariantMap")
+    launchChanged, launch = view_property("launch", "QVariantMap")
     hintsChanged, hints = view_property("hints", "QVariantList")
     toastChanged, toast = view_property("toast", str)
     toastQuietChanged, toastQuiet = view_property("toastQuiet", bool)
@@ -116,6 +119,7 @@ class Backend(QObject):
         "dialog": Console.dialog_view,
         "newPad": Console.new_pad_view,
         "menu": Console.menu_view,
+        "launch": Console.launch_view,
         "hints": lambda c: [list(h) for h in c.hints()],
         # Before toast: Toast.qml reads it when the text changes.
         "toastQuiet": lambda c: c.toast in c.quiet,
@@ -134,6 +138,9 @@ class Backend(QObject):
         self.frames = None
         self.views = {}
         self.look_ = "clear"
+        self.look_seq = 0  # one more every time the look changes
+        self.look_since = time.monotonic()  # when it last did
+        self.clear_drawn = False  # a clear frame is out since the look became clear
         self.frozen_ = False
         self.first_done = False
         self.refocused = False
@@ -146,6 +153,11 @@ class Backend(QObject):
         self.launch_timer.setSingleShot(True)
         self.launch_timer.timeout.connect(lambda: self.send_launch("timer"))
         self.cleared.connect(lambda: self.send_launch("frame"), Qt.QueuedConnection)
+        self.clearDrawn.connect(self.on_clear_drawn, Qt.QueuedConnection)
+        self.freeze_timer = QTimer(self)
+        self.freeze_timer.setSingleShot(True)
+        self.freeze_timer.setInterval(FREEZE_FALLBACK_MS)
+        self.freeze_timer.timeout.connect(self.freeze_anyway)
         self.firstFrame.connect(self.on_first_frame, Qt.QueuedConnection)
         self.toast_timer = QTimer(self)
         self.toast_timer.setSingleShot(True)
@@ -200,13 +212,21 @@ class Backend(QObject):
             return
         c = self.console
         look = c.look()
-        # Frozen only once the first frame is out: that frame (clear) maps
-        # the window.
-        frozen = self.first_done and c.state in GAME_FRONT
+        if look != self.look_:
+            self.look_seq += 1
+            self.look_since = time.monotonic()
+            self.clear_drawn = False
+        # Frozen while a game is in front, but only once a frame with
+        # nothing on it is out: that's the frame a later Home raises over
+        # the game (milestone 004), so it mustn't be a screen from before.
+        # The first frame is also what maps the window.
+        front = self.first_done and c.state in GAME_FRONT
+        frozen = front and look == "clear" and self.clear_drawn
         if frozen and not self.frozen_:
             self.frozen_ = True
             self.gate.close()
             self.frozenChanged.emit()
+            self.log("frozen", state=c.state, clear_ms=round((time.monotonic() - self.look_since) * 1000, 1))
         if not frozen:
             self.push()
         if look != self.look_:
@@ -217,11 +237,39 @@ class Backend(QObject):
             self.frames.restart = True
             self.gate.open()
             self.frozenChanged.emit()
-        still = c.state == "paused" and c.resume_pending
+        # From when the window went clear. With the game's window over ours
+        # (a Resume from a tool, say) Qt draws nothing more here, so the
+        # clear frame never comes.
+        if front and look == "clear" and not frozen:
+            if not self.freeze_timer.isActive():
+                self.freeze_timer.start()
+        else:
+            self.freeze_timer.stop()
+        # Still (see render.Gate): a Resume on its way, or the game running
+        # and the clear frame not out yet. The game's window is over ours,
+        # and an expose drawn under it would stall this thread. Not while a
+        # game starts: its window isn't there yet, and holding exposes
+        # could keep the starting screen from ever being drawn.
+        still = (c.state == "paused" and c.resume_pending) or (c.state == "running" and not frozen)
         if still != self.gate.still:
             self.gate.set_still(still)
         self.schedule_toast()
         self.schedule_launch()
+
+    def on_clear_drawn(self, seq):
+        if seq == self.look_seq and not self.clear_drawn:
+            self.clear_drawn = True
+            self.refresh()
+
+    def freeze_anyway(self):
+        """No clear frame came (a window that isn't exposed draws none):
+        freeze all the same, or the launcher would keep drawing behind
+        the game."""
+        c = self.console
+        if self.first_done and c.state in GAME_FRONT and c.look() == "clear" and not self.frozen_:
+            self.log("freeze_without_clear_frame", state=c.state)
+            self.clear_drawn = True
+            self.refresh()
 
     def push(self):
         """Each view on its own: one that raises keeps its last value, and
@@ -311,8 +359,9 @@ class Backend(QObject):
     # ── toasts ──
     def schedule_toast(self):
         c = self.console
-        if self.look_ == "clear":
-            # Nobody can see it: hold it until the window shows again.
+        if self.look_ not in SCREENS:
+            # Nobody can see it, or a game is about to cover it: hold it
+            # until there's a screen again.
             self.toast_timer.stop()
             return
         if c.toast is None and c.toast_queue and not self.toast_gap:

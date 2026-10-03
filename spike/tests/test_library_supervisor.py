@@ -27,8 +27,8 @@ import time
 import unittest
 import zipfile
 
-from test_library_kit import (SPIKE, MiB, Supervisor, cart, fake_runner, fixture, set_fake_mode,
-                              spike_cart, wasm)
+from test_library_kit import (SPIKE, MiB, Supervisor, cart, fake_runner, fixture, peer_cart, set_fake_mode,
+                              spike_cart, stall_cart, wasm)
 
 from fault_server import FaultServer
 from library import store, urls
@@ -58,8 +58,13 @@ def big(size, seed=b"x"):
     return buf.getvalue()
 
 
+def net_cart(domains):
+    return cart(manifest={"name": "Net Game", "version": "1.0", "abi": 3, "net": {"domains": domains}})
+
+
 class Base(unittest.TestCase):
     runner = None  # fake unless a class says otherwise
+    extra = ()  # more supervisor arguments
 
     @classmethod
     def setUpClass(cls):
@@ -70,6 +75,7 @@ class Base(unittest.TestCase):
         cls.srv.put("/v4.wasc", fixture("hello-v4.wasc"))
         cls.srv.put("/savecart.wasc", fixture("savecart.wasc"))
         cls.srv.put("/probe.wasc", spike_cart("probe.wasc"))
+        cls.srv.put("/net.wasc", net_cart(["scores.example.com"]))
 
     @classmethod
     def tearDownClass(cls):
@@ -79,7 +85,7 @@ class Base(unittest.TestCase):
         self.srv.clear()
         self.root = tempfile.mkdtemp(prefix="m3lib-sup-")
         runner = self.runner or fake_runner(self.root)
-        self.sup = Supervisor(self.root, runner=runner)
+        self.sup = Supervisor(self.root, runner=runner, extra=self.extra)
         self.c = self.sup.start()
 
     def tearDown(self):
@@ -457,6 +463,10 @@ class FakeRunner(Base):
         self.assertEqual(argv[0], self.sup.cart_path(gid))
         self.assertEqual(argv[argv.index("--save") + 1], self.sup.save_path(gid))
         self.assertEqual(argv[argv.index("--save-every") + 1], "1")
+        # Its I line: loaded, which the launcher clears its window on.
+        loaded = self.c.events("loaded", m, game=gid)
+        self.assertEqual(len(loaded), 1)
+        self.assertEqual(loaded[0]["cart"], gid)
         # The fake wrote its save at frame 5 and said W.
         self.assertEqual(self.read(self.sup.save_path(gid)), b"fakesave")
         saved = self.c.events("saved", m, game=gid)
@@ -607,6 +617,358 @@ class FakeRunner(Base):
         self.c.call("quit")
         self.c.wait_event("state", m, 15, state="idle")
         self.assertTrue(self.c.call("uninstall", id=gid)["ok"])
+
+
+class LaunchDeadline(Base):
+    """A game that never finishes starting is killed at --launch-deadline,
+    and that counts as a failure."""
+    extra = ("--launch-deadline", "1.5")
+
+    def stalled_launch(self, gid):
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertIsNotNone(term, self.sup.output())
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
+        return term
+
+    def test_no_frame_by_the_deadline(self):
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "stall")
+        term = self.stalled_launch(gid)
+        self.assertEqual((term["reason"], term["detail"]), ("launch_timeout", "no frame within 1.5s"))
+        evs = self.sup.events()
+        launch = [e for e in evs if e["kind"] == "launch"][-1]
+        kill = [e for e in evs if e["kind"] == "kill"][-1]
+        self.assertEqual((kill["reason"], kill["sig"]), ("launch_timeout", "SIGKILL"))
+        # Not before the deadline, and soon after it: the watchdog looks
+        # every 50 ms.
+        self.assertGreaterEqual(kill["t"] - launch["t"], 1.5)
+        self.assertLess(kill["t"] - launch["t"], 2.5)
+        self.assertEqual([e for e in evs if e["kind"] == "first_frame"], [])
+        self.assertEqual(self.c.events("state", 0, state="running"), [])
+        g = self.game(gid)
+        self.assertEqual(g["last_run"]["reason"], "launch_timeout")
+        self.assertEqual((g["state"], g["failures"]), ("installed", 1))
+
+    def test_three_in_a_row_block_it(self):
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "stall")
+        for _ in range(3):
+            self.assertEqual(self.stalled_launch(gid)["reason"], "launch_timeout")
+        r = self.c.call("launch", game=gid)
+        self.assertEqual((r["ok"], r["reason"]), (False, "repeated_failures"))
+
+    def test_a_slow_start_inside_the_deadline_is_fine(self):
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "slow_start")  # its first frame after 1 s
+        self.assertEqual(self.launch_and_quit(gid, run_for=2.0)["reason"], "quit")
+        first = [e for e in self.sup.events() if e["kind"] == "first_frame"][-1]
+        self.assertGreater(first["launch_s"], 1.0)
+        self.assertEqual(self.game(gid)["failures"], 0)
+
+
+class RestartGame(Base):
+    """Restart from the Home menu: quit with a save, then the same launch
+    again, with the state at launching the whole way."""
+
+    def lines(self, name):
+        with open(os.path.join(self.root, name)) as f:
+            return [json.loads(line) for line in f]
+
+    def paused(self, **launch):
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", **launch)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(0.2)
+        self.assertTrue(self.c.call("home")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="paused"))
+
+    def test_restart_over_the_paused_game(self):
+        gid = self.install("/game.wasc")
+        self.assertTrue(self.c.call("set_pads", pads={"0": "pad-a", "1": "pad-b"})["ok"])
+        self.paused(game=gid)
+        m = self.c.mark()
+        self.assertTrue(self.c.call("restart")["ok"])
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertEqual((term["reason"], term["game"], term["restart"]), ("quit", gid, True))
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        states = [e["state"] for e in self.c.events("state", m)]
+        self.assertEqual(states[0], "launching")
+        self.assertNotIn("idle", states, "the library never shows in between")
+        st = self.c.call("status")
+        self.assertEqual((st["state"], st["game"]), ("running", gid))
+        # The same launch: arguments, save and pads.
+        argv = self.lines("fake-argv.jsonl")
+        self.assertEqual(len(argv), 2)
+        self.assertEqual(argv[0], argv[1])
+        self.assertEqual(self.lines("fake-slots.jsonl"), ["0=pad-a,1=pad-b"] * 2)
+        g = self.game(gid)
+        self.assertEqual((g["play_count"], g["failures"], g["last_run"]["reason"]), (2, 0, "quit"))
+        m = self.c.mark()
+        self.c.call("quit")
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertEqual((term["reason"], term["restart"]), ("quit", False))
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
+
+    def test_a_dev_cart_keeps_its_arguments(self):
+        with open(os.path.join(self.sup.dirs["carts"], "probe.wasc"), "wb") as f:
+            f.write(spike_cart("probe.wasc"))
+        self.paused(cart="probe.wasc", args=["--uncapped"])
+        m = self.c.mark()
+        self.assertTrue(self.c.call("restart")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"))
+        argv = self.lines("fake-argv.jsonl")
+        self.assertEqual(argv[0], argv[1])
+        self.assertIn("--uncapped", argv[1])
+        self.c.call("quit")
+
+    def test_a_running_game_restarts_too(self):
+        gid = self.install("/game.wasc")
+        m = self.c.mark()
+        self.c.call("launch", game=gid)
+        self.c.wait_event("state", m, 20, state="running")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("restart")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"))
+        self.assertEqual(len(self.lines("fake-argv.jsonl")), 2)
+        self.c.call("quit")
+
+    def test_nothing_to_restart(self):
+        r = self.c.call("restart")
+        self.assertEqual((r["ok"], r["error"]), (False, "no game to restart (state idle)"))
+
+    def test_quit_during_a_restart_wins(self):
+        gid = self.install("/game.wasc")
+        self.paused(game=gid)
+        m = self.c.mark()
+        # In order on one connection: the fake takes up to 250 ms to see the
+        # SIGTERM while paused, so the force quit lands before it exits.
+        self.c.sock.sendall(b'{"cmd": "restart"}\n{"cmd": "force_quit"}\n')
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertEqual((term["reason"], term["restart"]), ("force_quit", False))
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
+        time.sleep(0.3)
+        self.assertEqual(len(self.lines("fake-argv.jsonl")), 1)
+
+    def test_a_relaunch_that_cant_start_ends_at_idle(self):
+        path = os.path.join(self.sup.dirs["carts"], "probe.wasc")
+        with open(path, "wb") as f:
+            f.write(spike_cart("probe.wasc"))
+        self.paused(cart="probe.wasc")
+        os.remove(path)
+        m = self.c.mark()
+        self.assertTrue(self.c.call("restart")["ok"])
+        rej = self.c.wait_event("rejected", m, 15)
+        self.assertEqual((rej["cart"], rej["reason"], rej["detail"]),
+                         ("probe.wasc", "restart_failed", "no such cart: probe.wasc"))
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
+        self.assertEqual(self.c.call("status")["state"], "idle")
+
+
+class Logs(Base):
+    """Logs that survive restarts and stay bounded, with small limits."""
+    extra = ("--log-max", "40K", "--runs-keep", "5", "--runs-max-bytes", "200K", "--frames-max", "1K",
+             "--run-log-max", "100K")
+
+    def runs(self):
+        """By run number, then name: 027-old.log before 000031-x.log."""
+        names = os.listdir(os.path.join(self.sup.dirs["results"], "runs"))
+        return sorted(names, key=lambda n: (int(n.split("-")[0]) if n.split("-")[0].isdigit() else 0, n))
+
+    def test_run_numbers_carry_on_across_a_restart(self):
+        gid = self.install("/game.wasc")
+        self.launch_and_quit(gid, run_for=0.2)
+        self.sup.kill()
+        self.c = self.sup.start()
+        self.launch_and_quit(gid, run_for=0.2)
+        logs = [n for n in self.runs() if n.endswith(".log")]
+        self.assertEqual(logs, [f"000001-{gid}.log", f"000002-{gid}.log"])
+        launches = [e for e in self.sup.events() if e["kind"] == "launch"]
+        self.assertTrue(launches[-1]["log"].endswith(f"000002-{gid}.log"))
+
+    def test_the_oldest_runs_go(self):
+        d = os.path.join(self.sup.dirs["results"], "runs")
+        os.makedirs(d, exist_ok=True)
+        for n in range(1, 31):
+            for ext in (".log", ".frames"):
+                with open(os.path.join(d, f"{n:03d}-old{ext}"), "wb") as f:
+                    f.write(b"x" * 100)
+        with open(os.path.join(d, "notes.txt"), "w") as f:
+            f.write("not a run")
+        self.sup.kill()
+        self.c = self.sup.start()  # picks the numbering up from 30
+        gid = self.install("/game.wasc")
+        m = self.c.mark()
+        self.launch_and_quit(gid, run_for=0.3)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and len([n for n in self.runs() if n.endswith(".log")]) > 5:
+            time.sleep(0.05)
+        logs = [n for n in self.runs() if n.endswith(".log")]
+        self.assertEqual(logs, ["027-old.log", "028-old.log", "029-old.log", "030-old.log", f"000031-{gid}.log"])
+        self.assertIn("notes.txt", self.runs(), "only runs are pruned")
+        pruned = [e for e in self.sup.events() if e["kind"] == "runs_pruned"]
+        self.assertEqual((pruned[-1]["oldest"], pruned[-1]["newest"]), (1, 26))
+        del m
+
+    def test_and_no_more_than_runs_max_bytes(self):
+        d = os.path.join(self.sup.dirs["results"], "runs")
+        os.makedirs(d, exist_ok=True)
+        for n in range(1, 4):
+            with open(os.path.join(d, f"{n:06d}-big.frames"), "wb") as f:
+                f.write(b"x" * 90 * 1024)  # 90K each: two fit in 200K
+        self.sup.kill()
+        self.c = self.sup.start()
+        gid = self.install("/game.wasc")
+        self.launch_and_quit(gid, run_for=0.3)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and "000001-big.frames" in self.runs():
+            time.sleep(0.05)
+        self.assertEqual([n for n in self.runs() if "big" in n], ["000002-big.frames", "000003-big.frames"])
+
+    def test_frames_rotate_and_events_rotate(self):
+        gid = self.install("/game.wasc")
+        for i in range(400):
+            self.c.call("mark", name="padding", n=i, pad="p" * 100)
+        res = self.sup.dirs["results"]
+        self.assertTrue(os.path.exists(os.path.join(res, "events.jsonl.1")))
+        self.assertLessEqual(os.path.getsize(os.path.join(res, "events.jsonl")), 40 * 1024)
+        self.launch_and_quit(gid, run_for=2.5)  # about 100 frames of ~18 bytes
+        frames = [n for n in self.runs() if ".frames" in n]
+        self.assertEqual(frames, [f"000001-{gid}.frames", f"000001-{gid}.frames.1"])
+        self.assertLessEqual(os.path.getsize(os.path.join(res, "runs", frames[0])), 1024)
+
+    def test_a_chatty_runners_log_is_cut_back_to_its_start(self):
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "chatty")  # 2 KB a frame, 120 KB a second
+        self.launch_and_quit(gid, run_for=3.5)
+        path = [e for e in self.sup.events() if e["kind"] == "launch"][-1]["log"]
+        with open(path, "rb") as f:
+            log = f.read()
+        self.assertTrue(log.startswith(b"wasmcart: loading a chatty cart\n"), log[:80])
+        self.assertIn(b"couchmix-supervisor: log cut back to its first", log)
+        self.assertLess(len(log), 100 * 1024 + 130 * 1024 + 64 * 1024)
+        self.assertTrue([e for e in self.sup.events() if e["kind"] == "run_log_cut"])
+        self.assertEqual(self.game(gid)["last_run"]["reason"], "quit")
+
+
+class Network(Base):
+    """A game that asks for the network runs with --no-net until the player
+    says yes to it."""
+
+    def argv(self):
+        with open(os.path.join(self.root, "fake-argv.jsonl")) as f:
+            return json.loads(f.readlines()[-1])
+
+    def last_launch(self):
+        return [e for e in self.sup.events() if e["kind"] == "launch"][-1]
+
+    def test_offline_until_allowed(self):
+        gid = self.install("/net.wasc")
+        g = self.game(gid)
+        self.assertEqual((g["domains"], g["network"]), (["scores.example.com"], None))
+        row = next(r for r in self.c.call("library")["games"] if r["id"] == gid)
+        self.assertEqual((row["domains"], row["network"]), (["scores.example.com"], None))
+        self.launch_and_quit(gid, run_for=0.2)
+        self.assertIn("--no-net", self.argv())
+        self.assertEqual(self.last_launch()["network"], "deny")
+
+        m = self.c.mark()
+        r = self.c.call("set_network", id=gid, allow=True)
+        self.assertEqual((r["ok"], r["network"]), (True, "allow"))
+        self.assertIsNotNone(self.c.wait_event("library_changed", m, id=gid))
+        self.assertEqual(self.game(gid)["network"], "allow")
+        self.launch_and_quit(gid, run_for=0.2)
+        self.assertNotIn("--no-net", self.argv())
+        self.assertEqual(self.last_launch()["network"], "allow")
+
+        self.assertEqual(self.c.call("set_network", id=gid, allow=False)["network"], "deny")
+        self.launch_and_quit(gid, run_for=0.2)
+        self.assertIn("--no-net", self.argv())
+
+    def test_a_game_without_domains_is_offline_too(self):
+        gid = self.install("/game.wasc")
+        self.assertEqual(self.game(gid)["domains"], [])
+        self.launch_and_quit(gid, run_for=0.2)
+        self.assertIn("--no-net", self.argv())
+
+    def test_the_answer_is_on_disk_and_survives_a_restart(self):
+        gid = self.install("/net.wasc")
+        self.c.call("set_network", id=gid, allow=True)
+        self.c.call("sync")
+        self.assertEqual(self.sup.record(gid)["network"], "allow")
+        self.sup.kill()
+        self.c = self.sup.start()
+        self.assertEqual(self.game(gid)["network"], "allow")
+        self.launch_and_quit(gid, run_for=0.2)
+        self.assertNotIn("--no-net", self.argv())
+
+    def test_a_record_from_before_has_no_answer(self):
+        gid = self.install("/net.wasc")
+        self.c.call("sync")
+        rec = self.sup.record(gid)
+        del rec["network"]
+        self.sup.kill()
+        with open(os.path.join(self.sup.dirs["library"], gid, "game.json"), "w") as f:
+            json.dump(rec, f)
+        self.c = self.sup.start()
+        self.assertIsNone(self.game(gid)["network"])
+        self.launch_and_quit(gid, run_for=0.2)
+        self.assertIn("--no-net", self.argv())
+
+    def test_bad_requests(self):
+        gid = self.install("/net.wasc")
+        for allow in ("yes", 1, None):
+            r = self.c.call("set_network", id=gid, allow=allow)
+            self.assertEqual((r["ok"], r["error"]), (False, "bad_request"), allow)
+        r = self.c.call("set_network", id="nope", allow=True)
+        self.assertEqual((r["ok"], r["error"]), (False, "no_such_game"))
+        self.assertIsNone(self.game(gid)["network"])
+
+    def test_not_while_it_runs(self):
+        gid = self.install("/net.wasc")
+        m = self.c.mark()
+        self.c.call("launch", game=gid)
+        self.c.wait_event("state", m, 20, state="running")
+        r = self.c.call("set_network", id=gid, allow=True)
+        self.assertEqual((r["ok"], r["error"]), (False, "running"))
+        self.c.call("quit")
+        self.c.wait_event("state", m, 15, state="idle")
+        self.assertIsNone(self.game(gid)["network"])
+
+    def test_other_domains_ask_again(self):
+        gid = self.install("/net.wasc")
+        self.c.call("set_network", id=gid, allow=True)
+        self.srv.put("/net.wasc", net_cart(["scores.example.com", "chat.example.com"]))
+        try:
+            self.c.call("uninstall", id=gid)
+            m = self.c.mark()
+            self.c.call("download", id=gid)
+            self.assertEqual(self.wait_download(gid, m)["state"], "installed")
+            g = self.game(gid)
+            self.assertEqual((g["domains"], g["network"]), (["scores.example.com", "chat.example.com"], None))
+        finally:
+            self.srv.put("/net.wasc", net_cart(["scores.example.com"]))
+
+    def test_the_same_domains_keep_the_answer(self):
+        gid = self.install("/net.wasc")
+        self.c.call("set_network", id=gid, allow=False)
+        self.c.call("uninstall", id=gid)
+        m = self.c.mark()
+        self.c.call("download", id=gid)
+        self.assertEqual(self.wait_download(gid, m)["state"], "installed")
+        self.assertEqual(self.game(gid)["network"], "deny")
+
+    def test_dev_carts_get_what_their_manifest_grants(self):
+        with open(os.path.join(self.sup.dirs["carts"], "net.wasc"), "wb") as f:
+            f.write(net_cart(["scores.example.com"]))
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", cart="net.wasc")["ok"])
+        self.c.wait_event("state", m, 20, state="running")
+        self.c.call("quit")
+        self.c.wait_event("state", m, 15, state="idle")
+        self.assertNotIn("--no-net", self.argv())
+        self.assertEqual(self.last_launch()["network"], "manifest")
 
 
 class SlowDisk(Base):
@@ -978,6 +1340,105 @@ class RealRunner(Base):
         self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "quit")
         launch = [e for e in self.sup.events() if e["kind"] == "launch"][-1]
         self.assertIn(os.path.join(self.sup.dirs["saves"], "default", "dev-probe.sav"), launch["cmd"])
+
+    @unittest.skipUnless(DNS, "needs the fake DNS server (run-library-tests.sh), for a name that isn't an IP")
+    def test_the_runner_refuses_the_network_until_its_allowed(self):
+        """The real runner, a cart that dials a granted host in wc_init, and
+        a server it can reach: refused while the game's network isn't
+        allowed, connected once it is. Names under .test resolve to
+        127.0.0.1 here (fault_server.FakeDNS); the validator won't take an
+        IP or localhost in a manifest."""
+        seen = []
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(4)
+        srv.settimeout(0.1)
+        stop = threading.Event()
+
+        def serve():
+            while not stop.is_set():
+                try:
+                    conn, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    return  # closed: the test is over
+                conn.settimeout(2)
+                try:
+                    seen.append(conn.recv(4096))
+                except OSError:
+                    seen.append(b"")
+                conn.close()
+        threading.Thread(target=serve, daemon=True).start()
+        self.addCleanup(srv.close)
+        self.addCleanup(stop.set)
+        port = srv.getsockname()[1]
+        self.srv.put("/dial.wasc", peer_cart(f"ws://peer.test:{port}/", ["peer.test"]))
+        gid = self.install("/dial.wasc")
+
+        def run():
+            self.launch_and_quit(gid, run_for=1.5)
+            time.sleep(0.3)  # a connection made just before the quit is read
+            with open(self.last_launch_log()) as f:
+                return f.read()
+
+        log = run()
+        self.assertIn("peer open: refused", log)
+        self.assertIn("networking is off for this cart", log)
+        self.assertEqual(seen, [])
+
+        self.assertTrue(self.c.call("set_network", id=gid, allow=True)["ok"])
+        log = run()
+        self.assertIn("peer open: ok", log)
+        self.assertTrue(any(b"upgrade: websocket" in s.lower() for s in seen), (seen, log))
+
+    def last_launch_log(self):
+        return [e for e in self.sup.events() if e["kind"] == "launch"][-1]["log"]
+
+    def test_restart_saves_then_plays_on_from_the_save(self):
+        """Restart over the paused game: the runner saves as it quits, and
+        the new run loads that save."""
+        gid = self.install("/savecart.wasc")
+        save = self.sup.save_path(gid)
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(2.5)
+        self.assertTrue(self.c.call("home")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="paused"))
+        m = self.c.mark()
+        self.assertTrue(self.c.call("restart")["ok"])
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertEqual((term["reason"], term["restart"]), ("quit", True), self.sup.output())
+        before = self.counter(save)  # on disk before the new run starts
+        self.assertGreater(before, 10)
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        self.assertNotIn("idle", [e["state"] for e in self.c.events("state", m)])
+        time.sleep(0.8)  # far less than the first run
+        m = self.c.mark()
+        self.c.call("quit")
+        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "quit")
+        self.assertGreater(self.counter(save), before, "the new run started from the save")
+        launches = [e for e in self.sup.events() if e["kind"] == "launch"]
+        self.assertEqual([e["save"] for e in launches], [save, save])
+
+    def test_a_cart_stuck_in_wc_init_is_killed_at_the_deadline(self):
+        self.srv.put("/stall.wasc", stall_cart())
+        gid = self.install("/stall.wasc")
+        self.sup.cleanup()  # again, with a short deadline
+        self.sup = Supervisor(self.root, runner=self.runner, extra=("--launch-deadline", "2"))
+        self.c = self.sup.start()
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        term = self.c.wait_event("terminated", m, 20)
+        self.assertEqual((term["reason"], term["detail"]), ("launch_timeout", "no frame within 2.0s"),
+                         self.sup.output())
+        evs = self.sup.events()
+        launch = [e for e in evs if e["kind"] == "launch"][-1]
+        kill = [e for e in evs if e["kind"] == "kill"][-1]
+        self.assertGreaterEqual(kill["t"] - launch["t"], 2.0)
+        self.assertEqual([e for e in evs if e["kind"] == "first_frame"], [])
+        self.assertEqual(self.game(gid)["failures"], 1)
 
     def test_v4_dev_cart_is_refused_before_running(self):
         with open(os.path.join(self.sup.dirs["carts"], "hello-v4.wasc"), "wb") as f:

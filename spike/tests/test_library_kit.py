@@ -138,6 +138,93 @@ def cart(manifest=DEFAULT_MANIFEST, wasm_bytes=None, files=(), wasm_name="cart.w
     return buf.getvalue()
 
 
+def sleb(n):
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if (n == 0 and not b & 0x40) or (n == -1 and b & 0x40):
+            out.append(b)
+            return bytes(out)
+        out.append(b | 0x80)
+
+
+def peer_cart(addr, domains, title="Peer Cart"):
+    """A cart that runs on the real runner and, in wc_init, dials addr with
+    wc_peer_open and logs "peer open: ok" or "peer open: refused". It sets
+    WC_FLAG_NET_PEER; the manifest grants domains."""
+    INFO, ADDR, OPENED, REFUSED, FB = 1024, 2048, 2304, 2336, 4096
+    opened, refused = b"peer open: ok", b"peer open: refused"
+
+    def i32(n):
+        return b"\x41" + sleb(n)
+
+    def body(code):
+        b = b"\x00" + code + b"\x0b"
+        return leb(len(b)) + b
+
+    def vec(items):
+        return leb(len(items)) + b"".join(items)
+
+    # wc_info_t: version, width, height, fb, the audio ring (none), input,
+    # save, save size, time, host info, flags (WC_FLAG_NET_PEER).
+    info = struct.pack("<13I", 3, 8, 8, FB, 0, 0, 0, 0, 0, 0, 0, 0, 1 << 1)
+    types = vec([b"\x60\x02\x7f\x7f\x01\x7f", b"\x60\x02\x7f\x7f\x00", b"\x60\x00\x01\x7f", b"\x60\x00\x00"])
+    imports = vec([name("env") + name("wc_peer_open") + b"\x00" + leb(0),
+                   name("env") + name("wc_log") + b"\x00" + leb(1)])
+    exports = vec([name("memory") + b"\x02" + leb(0), name("wc_get_info") + b"\x00" + leb(2),
+                   name("wc_init") + b"\x00" + leb(3), name("wc_render") + b"\x00" + leb(4)])
+    init = (i32(ADDR) + i32(len(addr)) + b"\x10" + leb(0) + i32(0) + b"\x48"  # open, < 0?
+            + b"\x04\x40" + i32(REFUSED) + i32(len(refused)) + b"\x10" + leb(1)
+            + b"\x05" + i32(OPENED) + i32(len(opened)) + b"\x10" + leb(1) + b"\x0b")
+    segs = [(INFO, info), (ADDR, addr.encode()), (OPENED, opened), (REFUSED, refused)]
+    module = (b"\0asm\x01\x00\x00\x00" + section(1, types) + section(2, imports)
+              + section(3, vec([leb(2), leb(3), leb(3)])) + section(5, vec([limits(1)]))
+              + section(7, exports) + section(10, vec([body(i32(INFO)), body(init), body(b"")]))
+              + section(11, vec([b"\x00" + i32(a) + b"\x0b" + leb(len(d)) + d for a, d in segs])))
+    return cart(manifest={"name": title, "version": "1.0", "abi": 3, "net": {"domains": list(domains)}},
+                wasm_bytes=module)
+
+
+
+def init_cart(title, init, locals_=b"\x00"):
+    """A cart that runs on the real runner: an 8x8 screen it never draws
+    on, and init as the body of its wc_init (locals_ declares its locals)."""
+    INFO, FB = 1024, 4096
+
+    def body(code, decl=b"\x00"):
+        b = decl + code + b"\x0b"
+        return leb(len(b)) + b
+
+    def vec(items):
+        return leb(len(items)) + b"".join(items)
+
+    info = struct.pack("<13I", 3, 8, 8, FB, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    types = vec([b"\x60\x00\x01\x7f", b"\x60\x00\x00"])
+    exports = vec([name("memory") + b"\x02" + leb(0), name("wc_get_info") + b"\x00" + leb(0),
+                   name("wc_init") + b"\x00" + leb(1), name("wc_render") + b"\x00" + leb(2)])
+    module = (b"\0asm\x01\x00\x00\x00" + section(1, types) + section(3, vec([leb(0), leb(1), leb(1)]))
+              + section(5, vec([limits(1)])) + section(7, exports)
+              + section(10, vec([body(b"\x41" + sleb(INFO)), body(init, locals_), body(b"")]))
+              + section(11, vec([b"\x00\x41" + sleb(INFO) + b"\x0b" + leb(len(info)) + info])))
+    return cart(manifest={"name": title, "version": "1.0", "abi": 3}, wasm_bytes=module)
+
+
+def stall_cart(title="Stall Cart"):
+    """Never finishes starting: wc_init spins forever, so there's never a
+    frame."""
+    return init_cart(title, b"\x03\x40\x0c\x00\x0b")  # loop, br 0, end
+
+
+def slow_cart(count, title="Slow Cart"):
+    """Slow to start: wc_init counts to count (unsigned 32-bit), then the
+    cart runs. Counting to 2e9 took about 2 s in the Docker sim."""
+    n = count - (1 << 32) if count >= 1 << 31 else count
+    # local.get 0, i32.const 1, i32.add, local.tee 0, i32.const n, i32.lt_u, br_if 0
+    step = b"\x20\x00\x41\x01\x6a\x22\x00\x41" + sleb(n) + b"\x49\x0d\x00"
+    return init_cart(title, b"\x03\x40" + step + b"\x0b", locals_=b"\x01\x01\x7f")
+
+
 def write(path, data):
     with open(path, "wb") as f:
         f.write(data)
@@ -392,13 +479,15 @@ class Supervisor:
                 pass
 
     def events(self):
+        """events.jsonl, with events.jsonl.1 before it once it has rotated."""
         out = []
-        try:
-            with open(os.path.join(self.dirs["results"], "events.jsonl")) as f:
-                for line in f:
-                    out.append(json.loads(line))
-        except OSError:
-            pass
+        for name in ("events.jsonl.1", "events.jsonl"):
+            try:
+                with open(os.path.join(self.dirs["results"], name)) as f:
+                    for line in f:
+                        out.append(json.loads(line))
+            except OSError:
+                pass
         return out
 
     def record(self, gid):
@@ -414,13 +503,17 @@ class Supervisor:
 
 FAKE_RUNNER = r'''#!/usr/bin/env python3
 # A stand-in for wasmcart-run: does what <dir>/fake-mode says, writes
-# heartbeat lines like the real one, and records how it was started.
+# heartbeat lines like the real one, pauses on SIGUSR1 and resumes on
+# SIGUSR2 as the couchmix runner does, and records how it was started (its
+# arguments, and the player slots it was given).
 import json, os, signal, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
 mpath = os.path.join(here, "fake-mode")
 mode = open(mpath).read().strip() if os.path.exists(mpath) else "run"
 with open(os.path.join(here, "fake-argv.jsonl"), "a") as f:
     f.write(json.dumps(sys.argv[1:]) + "\n")
+with open(os.path.join(here, "fake-slots.jsonl"), "a") as f:
+    f.write(json.dumps(os.environ.get("COUCHMIX_PAD_SLOTS")) + "\n")
 fd = int(os.environ.get("COUCHMIX_HEARTBEAT_FD", "-1"))
 hb = os.fdopen(fd, "w", buffering=1) if fd >= 0 else open(os.devnull, "w")
 us = lambda: int(time.monotonic() * 1e6)
@@ -450,15 +543,40 @@ if mode == "trap":
     hb.write(f"F 1 {us()}\n")
     print("wasmcart: cart trapped, exiting", flush=True)
     sys.exit(1)
+if mode == "stall":
+    # Stuck in wc_init: loaded, but never a frame.
+    print("wasmcart: loading cart", flush=True)
+    hb.write(f"I 3 8 {us()}\n")
+    while True:
+        time.sleep(1)
+if mode == "slow_start":
+    time.sleep(1.0)  # a long wc_init that does end
+if mode == "chatty":
+    print("wasmcart: loading a chatty cart", flush=True)
 if mode == "moved":
     print("wasmcart: save region moved during wc_init (8 bytes at 1024, then 8 at 2048): "
           "not saving, so the save on disk survives", flush=True)
 save = sys.argv[sys.argv.index("--save") + 1] if "--save" in sys.argv and mode != "moved" else None
 stop = []
 signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+held = []  # suspended by the supervisor
+signal.signal(signal.SIGUSR1, lambda *_: held.append(1))
+signal.signal(signal.SIGUSR2, lambda *_: held.clear())
 hb.write(f"I 3 8 {us()}\n")
 frame = 0
+suspended = False
 while not stop:
+    if held:
+        # No frames while suspended, but a heartbeat every 250 ms.
+        if not suspended:
+            suspended = True
+            hb.write(f"S {frame} {us()}\n")
+        hb.write(f"P {frame} {us()}\n")
+        time.sleep(0.25)
+        continue
+    if suspended:
+        suspended = False
+        hb.write(f"R {frame} {us()}\n")
     frame += 1
     hb.write(f"F {frame} {us()}\n")
     if frame == 5 and save:
@@ -474,6 +592,8 @@ while not stop:
         print("wasmcart: save region out of bounds: 64 bytes at 4294967200, memory is 65536 bytes", flush=True)
     if frame == 12 and mode == "locked":
         sys.exit(0)
+    if mode == "chatty":
+        print(f"chatty {frame} " + "x" * 2000, flush=True)
     time.sleep(1 / 60)
 sys.exit(0)
 '''

@@ -1,6 +1,6 @@
 // A game's page. Left: the cover and the buttons (Play, Download, Retry,
-// Cancel, Uninstall, Remove, Clear save data, Back: whichever apply, from
-// library_ui.actions). Right: the name, what state it's in (the most
+// Cancel, Allow or Deny network, Uninstall, Remove, Clear save data, Back:
+// whichever apply, from library_ui.actions). Right: the name, what state it's in (the most
 // important line), the manifest's facts with "Not provided" where it says
 // nothing, the save data, and notes.
 import QtQuick
@@ -14,8 +14,12 @@ Fader {
     readonly property var actions: info.actions || []
     readonly property real margin: 120 * u
     readonly property real side: 380 * u
-    readonly property real buttonH: 76 * u
-    readonly property real buttonStep: 90 * u
+    // Up to seven buttons (a game that asks for the network, before it's
+    // been allowed or denied, with save data): past five they close up to
+    // stay on the screen.
+    readonly property real buttonRoom: height - 40 * u - buttons.y
+    readonly property real buttonStep: Math.min(90 * u, buttonRoom / Math.max(1, actions.length))
+    readonly property real buttonH: Math.min(76 * u, buttonStep - 10 * u)
 
     Cover {
         id: cover
@@ -28,6 +32,7 @@ Fader {
 
     Item {
         id: buttons
+        objectName: "buttons"
         x: page.margin
         y: cover.y + cover.height + 36 * page.u
         width: page.side
@@ -52,6 +57,7 @@ Fader {
                 required property int index
                 required property string modelData
                 readonly property bool focused: index === page.info.focus
+                objectName: "pageButton"
                 y: index * page.buttonStep
                 width: buttons.width
                 height: page.buttonH

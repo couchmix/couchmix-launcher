@@ -2,8 +2,8 @@
 """A stand-in supervisor for the launcher's library screens.
 
 Speaks MILESTONE_003's socket protocol (add, library, game, download,
-cancel_download, uninstall, remove, clear_save, storage, and launch by game
-ID) with canned games and simulated downloads, so the launcher can be run
+cancel_download, uninstall, remove, clear_save, set_network, storage, and
+launch by game ID) with canned games and simulated downloads, so the launcher can be run
 and screenshotted in the Docker sim without the real library, fetch worker
 or runner. Nothing touches the network or the disk.
 
@@ -20,8 +20,8 @@ What a download does depends on its URL, so a test can ask for any outcome:
 
 Also like the real supervisor: list (dev carts in --carts), status,
 set_pads, mark, reset_failures, launch {cart} or {game}, home, resume, quit,
-force_quit. A
-launched game "runs" for --play-seconds, writes a save and exits. Spike
+force_quit, restart. A launched game "runs" for --play-seconds, writes a
+save and exits; a restart saves, then launches it again. Spike
 only: {"cmd": "fake", "op": "event", "event": {...}} broadcasts any event,
 and {"cmd": "fake", "op": "seed", "seed": "demo"} resets the library.
 """
@@ -136,6 +136,7 @@ def seed(kind):
     out = {}
     for g in games:
         g["id"] = game_id(g["url"])
+        g.setdefault("network", None)
         g["normalized_url"] = normalize(g["url"])
         if "version" in g:
             g["manifest"] = {"name": g.get("name"), "version": g["version"], "players": g["players"]}
@@ -154,6 +155,8 @@ class Fake:
         self.progress = {}  # id -> the last download event
         self.state = "idle"
         self.running = None  # (id or None, cart or None, deadline)
+        self.loaded = False  # said "loaded" for the game launching
+        self.launches = []  # (id or cart, the game's network answer then), for tests
         self.slots = {}
         for gid, g in self.games.items():
             if g["state"] == "downloading":
@@ -175,7 +178,8 @@ class Fake:
 
     # ── records ──
     def summary(self, g):
-        keep = ("id", "url", "name", "state", "size", "last_played", "added", "error", "unplayable")
+        keep = ("id", "url", "name", "state", "size", "last_played", "added", "error", "unplayable",
+                "net_domains", "network")
         out = {k: g[k] for k in keep if k in g}
         out["has_save"] = (g.get("save") or {}).get("state") == "saved"
         return out
@@ -297,14 +301,18 @@ class Fake:
                 if not self.running:
                     continue
                 gid, cart, deadline = self.running
-                if self.state == "launching" and time.monotonic() > deadline - self.args.play_seconds:
+                start = deadline - self.args.play_seconds
+                if self.state == "launching" and not self.loaded and time.monotonic() > start - 0.05:
+                    self.loaded = True  # the real runner's I line, just before its first frame
+                    self.broadcast({"event": "loaded", "game": gid, "cart": cart or gid})
+                if self.state == "launching" and time.monotonic() > start:
                     self.set_state("running")
                 elif self.state == "paused":
                     self.running = (gid, cart, deadline + 0.1)
                 elif self.state == "running" and time.monotonic() > deadline:
                     self.end_game("exited")
 
-    def end_game(self, reason):
+    def end_game(self, reason, restart=False):
         gid, cart, _ = self.running
         g = self.games.get(gid) if gid else None
         if g:
@@ -319,9 +327,14 @@ class Fake:
                 g["save"] = {"state": "saved", "last_saved": time.time()}
                 self.broadcast({"event": "saved", "game": gid, "id": gid, "cart": gid})
         self.broadcast({"event": "terminated", "game": gid, "cart": cart or (g and g["url"]),
-                        "reason": reason, "detail": None})
+                        "reason": reason, "detail": None, "restart": restart})
         self.running = None
-        self.set_state("idle")
+        if restart:
+            # Straight back to launching, never idle: the real supervisor's
+            # restart.
+            self.launch({"game": gid, "cart": cart})
+        else:
+            self.set_state("idle")
         self.changed()
 
     def launch(self, msg):
@@ -337,8 +350,10 @@ class Fake:
                 return {"ok": False, "reason": "not_installed", "detail": "The game isn't installed."}
         elif cart not in self.carts():
             return {"ok": False, "error": f"no such cart: {cart}"}
-        delay = 0.5 if not (gid and self.games[gid].get("_launch")) else 0.2
+        self.launches.append((gid or cart, self.games[gid].get("network") if gid else None))
+        delay = getattr(self.args, "launch_seconds", 0.5) if not (gid and self.games[gid].get("_launch")) else 0.2
         self.running = (gid, cart, time.monotonic() + delay + self.args.play_seconds)
+        self.loaded = False
         self.set_state("launching")
         return {"ok": True, "pid": 0}
 
@@ -381,13 +396,14 @@ class Fake:
                 return {"ok": True, "id": nid, "duplicate": True}
             url = msg["url"].strip()
             self.games[nid] = {"id": nid, "url": url, "normalized_url": normalize(url),
-                               "state": "downloading", "added": time.time()}
+                               "state": "downloading", "added": time.time(), "network": None}
             if nid in self.kept_saves:
                 self.games[nid]["save"] = self.kept_saves.pop(nid)
             self.start_download(nid)
             self.changed()
             return {"ok": True, "id": nid, "duplicate": False}
-        if cmd in ("game", "download", "cancel_download", "uninstall", "remove", "clear_save") and not g:
+        if cmd in ("game", "download", "cancel_download", "uninstall", "remove", "clear_save",
+                   "set_network") and not g:
             return {"ok": False, "error": "no_such_game", "detail": "That game isn't in the library."}
         busy = self.running and self.running[0] == gid
         if cmd == "game":
@@ -406,7 +422,7 @@ class Fake:
                 return {"ok": False, "error": "not_downloading", "detail": "It isn't downloading."}
             ev.set()
             return {"ok": True}
-        if cmd in ("uninstall", "clear_save", "remove") and busy:
+        if cmd in ("uninstall", "clear_save", "remove", "set_network") and busy:
             return {"ok": False, "error": "running", "detail": "Quit the game first."}
         if cmd == "uninstall":
             g.update(state="not_installed", has_cart=False)
@@ -426,6 +442,12 @@ class Fake:
             g["save"] = {"state": "cleared"}
             self.changed()
             return {"ok": True}
+        if cmd == "set_network":
+            if not isinstance(msg.get("allow"), bool):
+                return {"ok": False, "error": "bad_request", "detail": "allow must be true or false"}
+            g["network"] = "allow" if msg["allow"] else "deny"
+            self.changed()
+            return {"ok": True, "network": g["network"]}
         if cmd == "launch":
             return self.launch(msg)
         if cmd == "home":
@@ -442,6 +464,12 @@ class Fake:
             if not self.running:
                 return {"ok": False, "error": "no game"}
             self.end_game("quit" if cmd == "quit" else "force_quit")
+            return {"ok": True}
+        if cmd == "restart":
+            if not self.running or self.state not in ("running", "paused"):
+                return {"ok": False, "error": f"no game to restart (state {self.state})"}
+            self.set_state("launching")
+            self.end_game("quit", restart=True)
             return {"ok": True}
         if cmd == "fake":
             if msg.get("op") == "event":
@@ -513,6 +541,7 @@ def main():
     p.add_argument("--carts", default=None, help="dev carts to list, like the real --carts")
     p.add_argument("--seed", choices=["demo", "empty"], default="demo")
     p.add_argument("--play-seconds", type=float, default=2.0)
+    p.add_argument("--launch-seconds", type=float, default=0.5, help="from launch to the first frame")
     Fake(p.parse_args()).serve()
 
 

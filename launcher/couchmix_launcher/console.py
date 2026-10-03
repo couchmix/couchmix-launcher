@@ -12,10 +12,15 @@ timer(seconds, fn) runs fn later; every timer callback checks it still
 applies, so nothing ever needs cancelling.
 
 Screens (while no game is in front): library, game, add, controllers,
-pairing. Over them: a confirm dialog (uninstall, remove, clear save) or a
-BlueZ prompt. While a game is paused the Home menu is the screen, over the
-game. look() says which of these the window shows: "content", "menu", or
-"clear" (nothing, while a game is starting or in front).
+pairing. Over them: a confirm dialog (uninstall, remove, clear save,
+whether a game may use the network, before its first Play, or whether to
+quit the paused game to play another) or a BlueZ prompt. While a game is
+paused the Home menu is the screen, over the game, until the player
+chooses Browse library: then the screens are back, with the paused game
+first in the library, and the game stays paused until Resume (or Home).
+look() says which of these the window shows: "content", "menu",
+"launching" (a game that's slow to start: its name and a moving bar) or
+"clear" (nothing, while a game starts or is in front).
 
 A pad couchmix-bt paired by itself (it watches for pads in pairing mode
 while the library is up) gets a pop-up over the screens: press A on it to
@@ -35,7 +40,13 @@ from . import library_ui as lib
 from . import osk
 
 GAME_FRONT = ("launching", "running")
+SCREENS = ("content", "menu")  # the looks with something to choose on them
 STATE_WAIT_S = 1.5  # show the library without a supervisor after this
+# A launch shows the starting screen once it has taken LAUNCH_SHOW_S: most
+# carts are in front sooner (0.5-0.9 s on the Pi), a Godot one takes 9 s.
+# And from LAUNCH_SLOW_S, a line that some games take a while.
+LAUNCH_SHOW_S = 1.0
+LAUNCH_SLOW_S = 5.0
 AUTO_PAIR_AFTER_S = 20.0  # first boot: no controller paired or plugged in by then
 PAIR_TIMEOUT_S = 120
 ADD_TIMEOUT_S = 10.0  # no reply to "add" by then: say so
@@ -63,12 +74,20 @@ REASONS = {
     "cart_changed": "changed on disk since it was installed, so it wasn't started",
     "unplayable": "can't be played on this console",
     "disk_error": "couldn't be started: the console couldn't read its storage",
+    "restart_failed": "couldn't be started again",
 }
 
-MENU = [("Resume", "resume"), ("Quit to library", "quit"), ("Force quit", "force_quit")]
+# Restart game quits with a save and launches the same game again; the
+# supervisor holds the state at launching in between, so the library never
+# shows.
+MENU = [("Resume", "resume"), ("Browse library", "library"), ("Restart game", "restart"),
+        ("Quit to library", "quit"), ("Force quit", "force_quit")]
+# The paused game's page, while browsing the library over it.
+PAUSED_ACTIONS = [("Resume", "resume"), ("Restart game", "restart"), ("Quit game", "quit"), ("Back", "back")]
 
 HINTS = {
     "library": [("A", "Select")],
+    "library_paused": [("A", "Select"), ("B", "Home menu"), ("Home", "Resume")],
     "game": [("A", "Select"), ("B", "Back")],
     "add": [("A", "Type"), ("Y", "Shift"), ("X", "Delete"), ("LB/RB", "Move cursor"),
             ("Start", "Add"), ("B", "Cancel")],
@@ -272,7 +291,14 @@ class Console:
         # Launching: the window clears first (see backend.py), then "launch".
         self.launch_cmd = None
         self.launch_waiting = False  # sent; until the state changes or it fails
+        # What's starting, from the press until its first frame (or until
+        # it doesn't start): {"game", "cart", "restart"}, and since when.
+        self.starting = None
+        self.starting_since = None
         self.resume_pending = False  # Resume chosen: clear until the game is in front
+        self.restart_pending = False  # Restart chosen: clear until the supervisor answers
+        self.browsing = False  # the screens over the paused game, not the Home menu
+        self.switch = None  # ("game", id) or ("cart", name) to play once the paused game has quit
         self.menu_sel = 0
         self.menu_notice = None  # on the Home menu: a pad that dropped
         # couchmix-input.
@@ -297,7 +323,7 @@ class Console:
         self.page_rec = None
         self.page_sel = None  # the focused button's label
         self.page_idx = 0
-        self.confirm = None  # {"cmd", "id", "name"} while asking
+        self.confirm = None  # {"cmd", "id", "name"} while asking; "network" also has the launch
         self.ctl_sel = 0
         self.kb = None  # the on-screen keyboard, on the add screen
         self.add_draft = None  # what was typed when B left the keyboard
@@ -371,13 +397,46 @@ class Console:
                      focus=self.lib_index() if name == "library" else None)
 
     def look(self):
-        if not self.state_known or self.state in GAME_FRONT:
+        if not self.state_known or self.state == "running":
             return "clear"
+        starting = "launching" if self.starting_shown() else "clear"
+        if self.state == "launching":
+            return starting
         if self.state == "paused":
-            return "clear" if self.resume_pending else "menu"
+            if self.resume_pending:
+                return "clear"  # the game is in front again before the next frame
+            if self.restart_pending:
+                return starting
+            if self.switch:
+                return "content"  # until the paused game has quit; then the launch
+            return "content" if self.browsing else "menu"
         if self.launch_cmd or self.launch_waiting:
-            return "clear"
+            return starting
         return "content"
+
+    def starting_shown(self):
+        """The starting screen is up once a launch has taken LAUNCH_SHOW_S,
+        until the supervisor says the runner has loaded the cart. The
+        game's window shows a moment after that, over ours, and from then
+        on Qt draws nothing here: the frame we drew last is what a later
+        Home raises for a frame or two, so it has to be clear by then
+        (milestone 004). Clearing at "loaded" gives that frame a head
+        start of the game's first frame."""
+        s = self.starting
+        return s is not None and not s.get("loaded") and self.clock() - self.starting_since >= LAUNCH_SHOW_S
+
+    def at_screens(self):
+        """The screens are up: nothing running, or the library browsed over
+        the paused game."""
+        return self.state == "idle" or (self.state == "paused" and self.browsing)
+
+    def paused_key(self):
+        """The paused game's library key, ("game", id) or ("cart", name)."""
+        if self.state != "paused":
+            return None
+        if string(self.game):
+            return ("game", self.game)
+        return ("cart", self.cart) if string(self.cart) else None
 
     def state_timeout(self):
         if not self.state_known:
@@ -419,12 +478,16 @@ class Console:
             self.log("home_press", source=source, state=self.state)
             if self.state in GAME_FRONT:
                 self.sup.send(cmd="home")
-            elif self.state == "paused":
+            elif self.state == "paused" and not self.switch:
+                # Not mid-switch: that quit is already on its way, and Home
+                # must not race a resume against it. Otherwise resume, and
+                # drop any browse dialog (menu_choose does), so it can't come
+                # back stale once the game ends.
                 self.menu_choose("resume", source)
             return
-        # The game owns every other input while it is in front, and nothing
-        # is on screen while a launch is under way.
-        if self.state in GAME_FRONT or self.look() == "clear":
+        # The game owns every other input while it is in front, and there's
+        # nothing to choose while one starts.
+        if self.state in GAME_FRONT or self.look() not in SCREENS or self.switch:
             return
         if self.prompt:
             if action in ("confirm", "back"):
@@ -444,7 +507,7 @@ class Console:
                 return self.dismiss_new_pad(source)
             if key is not None and key == self.new_pad["key"]:
                 return  # the new pad's: couchmix-bt hears its A itself
-        if self.state == "paused":
+        if self.state == "paused" and not self.browsing:
             return self.press_menu(action, source)
         if self.confirm:
             return self.press_confirm(action)
@@ -472,6 +535,10 @@ class Console:
                 # would hide the next pause's menu.
                 if msg.get("sent") == "resume" and self.state == "paused":
                     self.resume_pending = True
+                    # Back to the game: a browse dialog (a switch question,
+                    # or Uninstall/Remove on another game's page) is moot and
+                    # must not reappear stale over the library when it ends.
+                    self.confirm = None
                 self.home_down(string(msg.get("key")), msg.get("via"))
             elif action:
                 self.press(action, f"pad{slot}", string(msg.get("key")))
@@ -517,23 +584,80 @@ class Console:
             self.menu_choose(MENU[self.menu_sel][1], source)
 
     def menu_choose(self, cmd, source):
+        if cmd == "library":
+            return self.browse_library(source)
         if cmd == "resume":
             self.log("resume_press", source=source)
+            # A browse dialog (a switch question, or Uninstall/Remove on
+            # another game's page) is moot once we go back to the game, and
+            # would reappear stale over the library when it ends.
+            self.confirm = None
             # Clear at once: the game is in front again before the next frame.
             self.resume_pending = True
+        elif cmd == "restart":
+            self.log("restart_press", source=source, game=self.game or self.cart)
+            # Clear at once, while we're in front: the new game's window
+            # will cover ours.
+            self.restart_pending = True
+            self.begin_launch({"game": self.game, "cart": self.cart, "restart": True})
         self.log("menu", cmd=cmd)
         if not self.sup.send(cmd=cmd, t=self.clock()):
-            self.resume_pending = False
+            self.resume_pending = self.restart_pending = False
+            self.starting = None
             self.say(NOT_ANSWERING)
+
+    def browse_library(self, source):
+        """Browse library: the screens over the paused game, the game's tile
+        first and focused. B in the library goes back to the Home menu;
+        Resume on its page, or Home, plays on."""
+        self.log("browse_library", source=source, game=self.game or self.cart)
+        self.browsing = True
+        if self.screen == "add":
+            self.close_add()
+        self.page = self.page_rec = None
+        self.confirm = None
+        self.lib_key = self.paused_key()
+        self.set_screen("library")
+
+    def start_switch(self):
+        """Yes to quitting the paused game for another: Quit (it saves), and
+        play the other once the state is idle."""
+        c, self.confirm = self.confirm, None
+        self.log("switch_press", quit=self.game or self.cart, play=list(c["play"]))
+        self.switch = c["play"]
+        if not self.sup.send(cmd="quit", t=self.clock()):
+            self.switch = None
+            self.say(NOT_ANSWERING)
+
+    def switched(self):
+        """The paused game is gone: play the one chosen, as its Play would."""
+        kind, key = self.switch
+        self.switch = None
+        if kind == "game":
+            if self.game_rec(key):
+                self.start_play(key)
+        else:
+            self.play({"cmd": "launch", "cart": key})
+
+    def ask_switch(self, play, name):
+        """Play on another game while one is paused: the supervisor runs one
+        at a time, so ask to quit the paused one first."""
+        self.confirm = {"cmd": "switch", "id": play[1], "name": name, "play": play,
+                        "paused": self.title_of({"game": self.game, "cart": self.cart})}
+        self.log("confirm_open", cmd="switch", id=play[1])
 
     # ── library ──
     def lib_items(self):
         """[(key, record or None)]: games, dev carts, Add a game, Controllers.
-        Without a library it's the milestone 001/002 list: carts, Controllers."""
+        Without a library it's the milestone 001/002 list: carts, Controllers.
+        A paused game comes first."""
         items = []
         if self.has_library:
             items += [(("game", g["id"]), g) for g in self.games]
         items += [(("cart", c), None) for c in self.carts]
+        paused = self.paused_key()
+        if paused:
+            items.sort(key=lambda item: item[0] != paused)
         if self.has_library:
             items.append((("add",), None))
         items.append((("controllers",), None))
@@ -563,10 +687,17 @@ class Console:
             j = i - COLS if i >= COLS else i
         elif action == "down":
             j = min(n - 1, i + COLS) if i // COLS < (n - 1) // COLS else i
+        elif action == "back" and self.state == "paused":
+            self.browsing = False  # back to the Home menu
+            self.log("menu_again", source="library")
         elif action == "confirm":
             key = items[i][0]
             if key[0] == "game":
                 self.open_game(key[1])
+            elif key[0] == "cart" and key == self.paused_key():
+                self.menu_choose("resume", "library")
+            elif key[0] == "cart" and self.paused_key():
+                self.ask_switch(key, pretty_cart(key[1]))
             elif key[0] == "cart":
                 self.log("launch_press", cart=key[1])
                 self.play({"cmd": "launch", "cart": key[1]})
@@ -626,6 +757,8 @@ class Console:
         self.set_screen("library")
 
     def page_actions(self):
+        if self.page and ("game", self.page) == self.paused_key():
+            return PAUSED_ACTIONS
         acts = lib.actions(self.page_rec or {}, self.downloads.get(self.page))
         if self.page in self.blocked:
             # The supervisor stopped launching it after repeated failures;
@@ -660,12 +793,22 @@ class Console:
         gid = self.page
         if cmd == "back":
             self.close_game()
+        elif cmd in ("resume", "restart", "quit") and ("game", gid) == self.paused_key():
+            if cmd == "quit":
+                self.page_sel = "Play"  # what's first once it's quit
+            self.menu_choose(cmd, "page")
+        elif cmd == "play" and self.paused_key():
+            self.ask_switch(("game", gid), self.name_of(gid))
         elif cmd == "play":
-            self.log("play_press", id=gid, anyway=gid in self.blocked)
-            if gid in self.blocked:
-                self.blocked.discard(gid)
-                self.sup.send(cmd="reset_failures", game=gid)
-            self.play({"cmd": "launch", "game": gid})
+            self.start_play(gid)
+        elif cmd in ("allow_network", "deny_network"):
+            allow = cmd == "allow_network"
+            self.log("network_press", id=gid, allow=allow)
+            if self.set_network(gid, allow):
+                # The button pressed goes, and its opposite takes the focus.
+                self.page_sel = "Deny network" if allow else "Allow network"
+            else:
+                self.say(NOT_ANSWERING)
         elif cmd == "download":
             self.log("download_press", id=gid, state=(self.page_rec or {}).get("state"))
             if self.send_game_cmd("download", gid):
@@ -680,8 +823,35 @@ class Console:
             self.confirm = {"cmd": cmd, "id": gid, "name": self.name_of(gid)}
             self.log("confirm_open", cmd=cmd, id=gid)
 
+    def start_play(self, gid):
+        """Play, as pressed on the game's page: Play anyway resets a block,
+        and a game that wants the network asks first."""
+        self.log("play_press", id=gid, anyway=gid in self.blocked)
+        if gid in self.blocked:
+            self.blocked.discard(gid)
+            self.sup.send(cmd="reset_failures", game=gid)
+        launch = {"cmd": "launch", "game": gid}
+        rec = self.game_rec(gid) or {}
+        if lib.asks_first(rec):
+            self.confirm = {"cmd": "network", "id": gid, "name": self.name_of(gid),
+                            "domains": lib.domains(rec), "launch": launch}
+            self.log("confirm_open", cmd="network", id=gid)
+        else:
+            self.play(launch)
+
     def press_confirm(self, action):
         c = self.confirm
+        if c["cmd"] == "switch":
+            if action == "confirm":
+                self.start_switch()
+            elif action == "back":
+                self.log("confirm_cancel", cmd="switch", id=c["id"])
+                self.confirm = None
+            return
+        if c["cmd"] == "network":
+            if action in ("confirm", "back"):
+                self.answer_network(action == "confirm")
+            return
         if action == "confirm":
             self.log(c["cmd"] + "_press", id=c["id"])  # uninstall_press, remove_press, ...
             if not self.send_game_cmd(c["cmd"], c["id"]):
@@ -690,6 +860,37 @@ class Console:
         elif action == "back":
             self.log("confirm_cancel", cmd=c["cmd"], id=c["id"])
             self.confirm = None
+
+    def answer_network(self, allow):
+        """Allow (A) or Not now (B), then the launch it was asked for. The
+        answer goes first: the supervisor reads the record at launch, and
+        answers one connection's commands in order."""
+        c, self.confirm = self.confirm, None
+        self.log("network_answer", id=c["id"], allow=allow)
+        if not self.set_network(c["id"], allow):
+            self.say(NOT_ANSWERING)
+            return
+        self.play(c["launch"])
+
+    def set_network(self, gid, allow):
+        if not self.sup.send(cmd="set_network", id=gid, allow=allow):
+            return False
+        self.pending.setdefault("set_network", []).append(gid)
+        # Shown now, not after the round trip: the page's buttons change
+        # under the focus. A refusal fetches the record again.
+        for rec in self.games + ([self.page_rec] if self.page_rec else []):
+            if rec.get("id") == gid:
+                rec["network"] = "allow" if allow else "deny"
+        return True
+
+    def on_network(self, msg):
+        gid = self.replied("set_network")
+        if msg.get("ok"):
+            return
+        self.say(lib.command_error(msg, self.other_game))
+        self.log("command_refused", cmd="set_network", id=gid, error=msg.get("error"),
+                 detail=msg.get("detail"))
+        self.refresh_library()  # and the page: what the supervisor kept
 
     # ── launching ──
     def play(self, cmd):
@@ -700,7 +901,20 @@ class Console:
             self.say(NOT_ANSWERING)
             return
         self.launch_cmd = cmd
+        self.begin_launch({k: cmd[k] for k in ("game", "cart") if k in cmd})
         self.log("play", **{k: v for k, v in cmd.items() if k != "cmd"})
+
+    def begin_launch(self, what):
+        """What the starting screen names. Its clock starts with the first
+        launch of an episode; a restart's second launch carries on."""
+        if self.starting is None:
+            self.starting_since = self.clock()
+            # Wake a refresh then: the starting screen comes up, and later
+            # says it's taking a while. A little after: Qt's timers can
+            # fire up to 5% early.
+            self.timer(LAUNCH_SHOW_S + 0.06, lambda: None)
+            self.timer(LAUNCH_SLOW_S + 0.06, lambda: None)
+        self.starting = {**(self.starting or {}), **{k: v for k, v in what.items() if v is not None}}
 
     def send_launch(self, via="frame"):
         cmd, self.launch_cmd = self.launch_cmd, None
@@ -715,6 +929,8 @@ class Console:
     def launch_failed(self):
         self.launch_cmd = None
         self.launch_waiting = False
+        if self.state not in GAME_FRONT:
+            self.starting = None
 
     # ── add a game ──
     def open_add(self):
@@ -856,6 +1072,8 @@ class Console:
 
     def start_pairing(self, why):
         if self.state != "idle":
+            if self.at_screens():  # Controllers, over the paused game
+                self.say("Quit the game first, then pair a controller.")
             return
         self.log("pair_open", why=why)
         self.confirm = None
@@ -997,6 +1215,7 @@ class Console:
         self.refresh_library()
 
     def on_sup_down(self):
+        self.switch = None
         if self.add_pending:
             self.add_error = "Lost touch with the console. Try again in a moment."
         self.add_pending = None
@@ -1018,7 +1237,19 @@ class Console:
         self.game = msg.get("game")
         if state != "paused" or old != "paused":
             # A Resume asked for under an earlier pause is no answer to this one.
-            self.resume_pending = False
+            self.resume_pending = self.restart_pending = False
+        if state != "paused":
+            self.browsing = False
+        if state in GAME_FRONT:
+            self.switch = None  # a game started meanwhile, from somewhere else
+        if state == "launching":
+            # Ours, or started from elsewhere (a tool, the bench): either
+            # way the starting screen names what the supervisor says.
+            mine = self.starting and (self.starting.get("game") or self.starting.get("cart")) in (
+                msg.get("game"), msg.get("cart"))
+            self.begin_launch({"game": msg.get("game"), "cart": msg.get("cart")} if not mine else {})
+        elif state == "running" or (state == "idle" and event) or (state == "paused" and old != "paused"):
+            self.starting = None
         if state != "paused":
             self.menu_notice = None
         if state in GAME_FRONT:
@@ -1032,6 +1263,8 @@ class Console:
             self.menu_sel = 0
         if event:
             self.log("state", state=state)
+        if state == "idle" and self.switch:
+            self.switched()
 
     def on_sup(self, msg):
         ev, rt = msg.get("event"), msg.get("reply_to")
@@ -1047,6 +1280,12 @@ class Console:
             self.log("pad_lost_seen", slot=slot, why=msg.get("why"))
         elif ev in ("terminated", "rejected"):
             self.on_ended(msg)
+        elif ev == "loaded":
+            # The runner has loaded the cart; its window shows with its
+            # first frame. Clear now, while we're still in front.
+            if self.starting is not None and self.state == "launching":
+                self.starting["loaded"] = True
+            self.log("loaded_seen", game=msg.get("game"), cart=msg.get("cart"))
         elif ev == "download":
             self.on_download(msg)
         elif ev == "library_changed":
@@ -1085,6 +1324,8 @@ class Console:
                 self.check_storage()
         elif rt in ("download", "cancel_download", "uninstall", "remove", "clear_save"):
             self.on_done(msg)
+        elif rt == "set_network":
+            self.on_network(msg)
         elif rt in ("home", "resume") and not msg.get("ok"):
             # A race with couchmix-input, which sends these too: nothing for
             # the player to act on. A refused Resume leaves the game paused,
@@ -1092,6 +1333,14 @@ class Console:
             self.log("command_refused", cmd=rt, error=msg.get("error"))
             if rt == "resume":
                 self.resume_pending = False
+        elif rt == "quit" and not msg.get("ok") and self.switch and self.state == "idle":
+            self.switched()  # it had already gone
+        elif rt == "restart" and not msg.get("ok"):
+            # The game ended meanwhile, or a supervisor from before restart.
+            self.restart_pending = False
+            self.starting = None
+            self.log("command_refused", cmd=rt, error=msg.get("error"))
+            self.say("The game couldn't be restarted.")
         elif rt == "launch" and not msg.get("ok"):
             self.launch_failed()
             if msg.get("reason"):
@@ -1181,8 +1430,8 @@ class Console:
             self.page_rec = rec
         for i, g in enumerate(self.games):
             if g.get("id") == gid:
-                self.games[i] = {**g, **{k: rec[k] for k in ("state", "name", "has_save", "size")
-                                          if k in rec}}
+                self.games[i] = {**g, **{k: rec[k] for k in ("state", "name", "has_save", "size",
+                                                             "network", "domains") if k in rec}}
 
     def on_add(self, msg):
         pending, self.add_pending = self.add_pending, None
@@ -1287,6 +1536,7 @@ class Console:
     # ── what the screens show (read by backend.py after every change) ──
     def tiles(self):
         out = []
+        paused = self.paused_key()
         for key, rec in self.lib_items():
             t = {"key": ":".join(key), "kind": key[0], "name": "", "status": "", "tone": "dim",
                  "progress": -2.0, "cover": {}}
@@ -1311,6 +1561,8 @@ class Console:
                 n = len(self.numbered())
                 t.update(name="Controllers", status=f"{n} connected" if n else "Pair a controller",
                          tone="ok" if n else "dim")
+            if key == paused:
+                t.update(status="Paused", tone="accent", progress=-2.0)
             out.append(t)
         return out
 
@@ -1338,6 +1590,9 @@ class Console:
         the page: they change with every download event, the rest seldom."""
         if self.screen != "game" or not self.page:
             return {}
+        if ("game", self.page) == self.paused_key():
+            return {"tone": "accent", "status": "Paused. Resume plays on from where you left it.",
+                    "detail": "", "progress": -2.0}
         tone, sentence, detail, frac = lib.status(self.page_rec or {"id": self.page}, self.downloads.get(self.page))
         return {"tone": tone, "status": safe(sentence, 300), "detail": safe(detail or "", 300),
                 "progress": -2.0 if frac is None else float(frac)}
@@ -1353,6 +1608,8 @@ class Console:
         if lib.known(rec):
             facts += [("Version", lib.version_text(rec)), ("Size", size),
                       ("Players", lib.players_text(rec)), ("Network", lib.network_text(rec))]
+            if lib.wants_network(rec):
+                facts.append(("Network use", lib.network_use_text(rec)))
         else:
             if size != lib.NOT_KNOWN:
                 facts.append(("Size", size))
@@ -1414,7 +1671,17 @@ class Console:
             return {"kind": "prompt", "title": title, "body": "", "yes": "Yes", "no": "No"}
         if self.power_ask or self.trial_shown():
             return self.system_dialog()
-        if self.confirm and self.state == "idle":
+        if self.confirm and self.at_screens() and self.confirm["cmd"] == "switch":
+            c = self.confirm
+            return {"kind": "confirm", "title": safe(f"Quit {c['paused']} and play {c['name']}?", 300),
+                    "body": safe(f"{c['paused']} is saved and closed first. One game runs at a time.", 400),
+                    "yes": "Quit and play", "no": "Cancel"}
+        if self.confirm and self.at_screens() and self.confirm["cmd"] == "network":
+            title, body = lib.NET_ASK
+            return {"kind": "network", "title": safe(title.format(name=self.confirm["name"]), 300),
+                    "body": safe(body.format(domains=lib.some_domains(self.confirm["domains"])), 600),
+                    "yes": "Allow", "no": "Not now"}
+        if self.confirm and self.at_screens():
             title, body, yes = lib.CONFIRM[self.confirm["cmd"]]
             return {"kind": "confirm", "title": safe(title.format(name=self.confirm["name"]), 300),
                     "body": body, "yes": yes, "no": "Cancel"}
@@ -1430,6 +1697,21 @@ class Console:
         return {"title": f"New controller: {p['name']}.", "body": "Press A on it to keep it.",
                 "left": left, "fraction": min(1.0, left / p["seconds"]), "no": "Not mine"}
 
+    def launch_view(self):
+        """The starting screen, for a game that's slow to start: on the Pi
+        a Godot cart took 9 s to its first frame, which was a blank screen."""
+        if self.look() != "launching" or not self.starting:
+            return {}
+        gid, cart = string(self.starting.get("game")), string(self.starting.get("cart"))
+        # A library game's name is in its record, which a launcher that has
+        # just started may not have yet.
+        name = self.name_of(gid) if gid and self.game_rec(gid) else pretty_cart(cart) if cart and not gid else None
+        verb = "Restarting" if self.starting.get("restart") else "Starting"
+        slow = self.clock() - self.starting_since >= LAUNCH_SLOW_S
+        return {"title": safe(f"{verb} {name}..." if name else f"{verb} a game...", 200),
+                "cover": cover_view(gid or cart, name) if name else {},
+                "note": "Some games take a while to start." if slow else ""}
+
     def menu_view(self):
         return {"name": safe(self.title_of({"game": self.game, "cart": self.cart}), 120),
                 "items": [m[0] for m in MENU], "focus": self.menu_sel, "notice": self.menu_notice or ""}
@@ -1437,10 +1719,12 @@ class Console:
     def hints(self):
         if not self.prompt and (more := self.system_hints()) is not None:
             return more
-        if self.prompt or (self.confirm and self.state == "idle"):
+        if self.prompt or (self.confirm and self.at_screens()):
             return HINTS["dialog"]
-        if self.state == "paused":
+        if self.state == "paused" and not self.browsing:
             return HINTS["menu"]
+        if self.screen == "library" and self.state == "paused":
+            return HINTS["library_paused"]
         if self.screen == "pairing" and not self.pairing:
             return [("B", "Back")]
         return HINTS.get(self.screen, [])
@@ -1526,7 +1810,7 @@ class Console:
             self.timer(min(1.0, self.trial_until - self.clock()), lambda: self.trial_tick(seq))
 
     def trial_shown(self):
-        return bool(self.trial_id) and self.look() != "clear"
+        return bool(self.trial_id) and self.look() in SCREENS
 
     def press_trial(self, action):
         if action in ("confirm", "back"):
@@ -1565,7 +1849,7 @@ class Console:
         self.open_power_menu("home_held")
 
     def open_power_menu(self, why):
-        if self.powering or self.prompt or self.state not in ("idle", "paused") or self.look() == "clear":
+        if self.powering or self.prompt or self.state not in ("idle", "paused") or self.look() not in SCREENS:
             return
         self.power_menu, self.power_sel = True, 0
         self.log("power_menu", why=why, state=self.state)
@@ -1661,7 +1945,7 @@ class Console:
             return HINTS["dialog"]
         if self.power_menu or self.powering:
             return []  # the power menu shows its own
-        if self.screen == "settings" and self.state == "idle":
+        if self.screen == "settings" and self.at_screens():
             if self.modes_open:
                 return SETTINGS_HINTS["modes"]
             return SETTINGS_HINTS["sound" if self.setting() == "sound" else "rows"]

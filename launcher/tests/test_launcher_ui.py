@@ -123,7 +123,8 @@ class Headless(Driver, unittest.TestCase):
 
     def start_fake(self, play_seconds=0.6):
         import fake_library_supervisor as fls
-        args = types.SimpleNamespace(socket=self.sock, carts=None, seed="demo", play_seconds=play_seconds)
+        args = types.SimpleNamespace(socket=self.sock, carts=None, seed="demo", play_seconds=play_seconds,
+                                     launch_seconds=0.5)
         self.fake = fls.Fake(args)
         threading.Thread(target=self.fake.serve, daemon=True).start()
         for _ in range(100):
@@ -320,8 +321,8 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
         self.tap("a")  # Probe's page
         self.tap("a")  # Play
-        self.assertTrue(self.pump(lambda: la.state == "running"))
-        self.assertTrue(self.backend.frozen_ and self.backend.gate.closed)
+        self.assertTrue(self.pump(lambda: la.state == "running" and self.backend.frozen_))
+        self.assertTrue(self.backend.gate.closed)
         swaps = self.backend.frames.count
         self.pump(timeout=0.5)
         self.assertEqual(self.backend.frames.count, swaps, "no frames while the game is in front")
@@ -337,10 +338,137 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.state == "running"))
         self.fake_call({"cmd": "home"})
         self.assertTrue(self.pump(lambda: la.state == "paused"))
-        self.tap("down")
-        self.tap("a")  # Quit to library
+        self.menu_to("Quit to library")
+        self.tap("a")
         self.assertTrue(self.pump(lambda: la.state == "idle" and la.look() == "content", timeout=8))
         self.assertEqual(self.logged("hidden_frame"), [])
+
+    def test_restart_from_the_home_menu(self):
+        """Restart game: the same game again, with nothing of the library
+        drawn in between, and frozen behind it after a clear frame."""
+        self.start_fake(play_seconds=30)
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
+        self.tap("a")  # Probe's page
+        self.tap("a")  # Play
+        self.assertTrue(self.pump(lambda: la.state == "running" and self.backend.frozen_))
+        self.fake_call({"cmd": "home"})
+        self.assertTrue(self.pump(lambda: la.state == "paused" and self.backend.look_ == "menu"))
+        self.menu_to("Restart game")
+        self.shot("home-menu-restart")
+        states, painted = len(self.logged("state")), len(self.logged("painted"))
+        self.tap("a")
+        self.assertEqual(self.backend.look_, "clear")
+        self.assertTrue(self.pump(lambda: len(self.fake.launches) == 2 and la.state == "running"
+                                  and self.backend.frozen_ and self.backend.gate.closed))
+        self.assertEqual(self.fake.launches[0][0], self.fake.launches[1][0])
+        self.assertNotIn("idle", [r["state"] for r in self.logged("state")[states:]])
+        self.assertEqual(self.logged("painted")[painted:], [], "nothing drawn but the clear frame")
+        self.assertEqual(self.logged("freeze_without_clear_frame"), [])
+        self.assertEqual(self.logged("hidden_frame"), [])
+        self.assertEqual(la.toasts_said, [])
+        self.fake_call({"cmd": "home"})
+        self.assertTrue(self.pump(lambda: la.state == "paused" and self.backend.look_ == "menu"))
+        self.assertEqual(la.menu_view()["focus"], 0)
+        self.fake_call({"cmd": "force_quit"})
+
+    def test_browse_the_library_over_a_paused_game(self):
+        """Browse library from the Home menu: the paused game first, its page
+        with Resume; B goes back to the menu; Play on another game quits the
+        paused one, then starts."""
+        la = self.ready()
+        hello = next(g["id"] for g in la.games if g["name"] == "Hello GL")
+        probe = next(g["id"] for g in la.games if g["name"] == "Probe")
+        self.assertNotEqual(la.lib_items()[0][0], ("game", hello))
+        self.fake.args.play_seconds = 30
+        self.fake_call({"cmd": "launch", "game": hello})
+        self.assertTrue(self.pump(lambda: la.state == "running" and self.backend.frozen_))
+        self.fake_call({"cmd": "home"})
+        self.assertTrue(self.pump(lambda: la.state == "paused" and self.backend.look_ == "menu"))
+        self.shot("home-menu-five")
+        self.menu_to("Browse library")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: self.backend.look_ == "content" and not self.backend.frozen_))
+        self.assertEqual(la.lib_items()[0][0], ("game", hello))
+        self.assertEqual(self.backend.views["libFocus"], 0)
+        tile = self.backend.tiles_.rows[0]
+        self.assertEqual((tile["name"], tile["status"]), ("Hello GL", "Paused"))
+        self.assertEqual(self.backend.views["hints"][-1], ["Home", "Resume"])
+        self.shot("library-over-paused-game")
+        self.tap("a")
+        self.assertEqual(self.backend.views["page"]["actions"], ["Resume", "Restart game", "Quit game", "Back"])
+        self.shot("page-of-the-paused-game")
+        self.tap("b")
+        self.tap("b")
+        self.assertEqual(self.backend.look_, "menu")
+        self.menu_to("Browse library")
+        self.tap("a")
+        la.open_game(probe)
+        self.tap("a")  # Play
+        self.assertEqual(self.backend.views["dialog"]["title"], "Quit Hello GL and play Probe?")
+        self.shot("quit-and-play")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.state == "running" and len(self.fake.launches) == 2))
+        self.assertEqual([x[0] for x in self.fake.launches], [hello, probe])
+        self.assertTrue(self.pump(lambda: self.backend.frozen_))
+        self.fake_call({"cmd": "force_quit"})
+
+    def test_a_slow_start_shows_the_starting_screen(self):
+        """A game that takes more than a second: its cover, "Starting
+        Probe..." and a sweeping bar, until the runner says it has loaded
+        the cart; then clear again, before the game's window shows."""
+        self.start_fake(play_seconds=30)
+        self.fake.args.launch_seconds = 1.8
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
+        self.tap("a")  # Probe's page
+        t = time.monotonic()
+        self.tap("a")  # Play
+        self.assertTrue(self.pump(lambda: la.state == "launching" and self.backend.frozen_))
+        self.assertEqual(self.logged("launch_shown"), [])
+        self.assertTrue(self.pump(lambda: self.logged("launch_shown")))
+        self.assertGreater(self.logged("launch_shown")[-1]["t"] - t, 1.0)
+        self.assertEqual(self.backend.look_, "launching")
+        self.assertFalse(self.backend.frozen_)
+        self.assertFalse(self.backend.gate.still, "exposes pass: the game's window isn't there yet")
+        self.assertEqual(self.item("launchTitle").property("text"), "Starting Probe...")
+        self.assertTrue(self.item("launchCover").isVisible())
+        self.assertIn("progress", self.backend.anims)
+        self.shot("starting")
+        # loaded, a moment before running: clear, and frozen on that.
+        self.assertTrue(self.pump(lambda: self.logged("loaded_seen")))
+        self.assertTrue(self.pump(lambda: self.backend.frozen_))
+        self.assertEqual(self.backend.look_, "clear")
+        self.assertGreater(self.logged("frozen")[-1]["t"], self.logged("loaded_seen")[-1]["t"])
+        self.assertTrue(self.pump(lambda: la.state == "running"))
+        self.assertEqual(self.logged("freeze_without_clear_frame"), [])
+        self.assertNotIn("progress", self.backend.anims)
+        swaps = self.backend.frames.count
+        self.pump(timeout=0.3)
+        self.assertEqual(self.backend.frames.count, swaps)
+        self.assertEqual(self.logged("hidden_frame"), [])
+        self.fake_call({"cmd": "home"})
+        self.assertTrue(self.pump(lambda: la.state == "paused" and self.backend.look_ == "menu"))
+        self.fake_call({"cmd": "force_quit"})
+
+    def test_a_launch_by_someone_else_freezes_after_a_clear_frame(self):
+        """A game started from outside the launcher (the bench, a tool): the
+        library was on screen, so a clear frame goes out before the gate
+        closes, or a later Home would raise the library over the game. A
+        fast start shows no starting screen."""
+        la = self.ready()
+        self.assertTrue(self.pump(lambda: self.logged("first_content")))
+        self.fake_call({"cmd": "launch", "game": la.games[0]["id"]})
+        self.assertTrue(self.pump(lambda: self.backend.frozen_ and la.state == "launching"))
+        self.assertEqual(self.backend.look_, "clear")
+        self.assertTrue(self.pump(lambda: la.state == "running"))
+        self.assertTrue(self.backend.frozen_)
+        self.assertEqual(self.logged("freeze_without_clear_frame"), [])
+        self.assertEqual(self.logged("launch_shown"), [])
+        swaps = self.backend.frames.count
+        self.pump(timeout=0.5)
+        self.assertEqual(self.backend.frames.count, swaps, "no frames once frozen")
+        self.fake_call({"cmd": "force_quit"})
 
     def test_an_expose_while_resuming_is_held(self):
         """The game is in front before the supervisor says it's running, and
@@ -405,6 +533,41 @@ class Headless(Driver, unittest.TestCase):
         # And the library scrolled to the bottom.
         la.lib_key = ("controllers",)
         self.shot("library-bottom")
+
+    def test_the_network_question_before_the_first_play(self):
+        """Blocks Party asks for a scores server: its page has Allow and
+        Deny, its first Play asks, and the answer reaches the supervisor
+        before the launch does."""
+        la = self.ready()
+        gid = next(g["id"] for g in la.games if g.get("name") == "Blocks Party")
+        la.lib_key = ("game", gid)
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: "save" in la.page_rec))
+        self.assertEqual([a[0] for a in la.page_actions()][:3], ["Play", "Allow network", "Deny network"])
+        facts = {f["label"]: f["value"] for f in self.backend.views["page"]["facts"]}
+        self.assertEqual(facts["Network use"], "Asks the first time you play")
+        self.shot("game-network")
+        self.tap("a")  # Play
+        d = self.backend.views["dialog"]
+        self.assertEqual((d["kind"], d["yes"], d["no"]), ("network", "Allow", "Not now"))
+        self.assertIn("scores.blocksparty.example", d["body"])
+        self.assertEqual(self.backend.look_, "content")
+        self.shot("network-question")
+        self.tap("b")  # Not now
+        self.assertTrue(self.pump(lambda: la.state == "running"))
+        self.assertEqual(self.fake.launches[-1], (gid, "deny"))
+        self.assertTrue(self.pump(lambda: la.state == "idle" and la.look() == "content", timeout=8))
+        self.assertTrue(self.pump(lambda: la.page_rec.get("network") == "deny"))
+        self.assertEqual([a[0] for a in la.page_actions()][:2], ["Play", "Allow network"])
+        self.tap("down")
+        self.tap("a")  # Allow network
+        self.assertTrue(self.pump(lambda: self.fake.games[gid]["network"] == "allow"))
+        self.assertEqual(la.page_actions()[la.page_index()][0], "Deny network")
+        self.tap("up")
+        self.tap("a")  # Play: no question this time
+        self.assertEqual(self.backend.views["dialog"], {})
+        self.assertTrue(self.pump(lambda: la.state == "running"))
+        self.assertEqual(self.fake.launches[-1], (gid, "allow"))
 
     def test_controllers_and_pairing(self):
         """The path the milestone 002 pairing check drives with a pad, here
@@ -498,7 +661,7 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: "save" in la.page_rec))
         la.page_rec = dict(
             la.page_rec, name=long + " " + long, state="failed", version="1.0-" + "x" * 80, players=4,
-            domains=[f"api{i}.{'sub' * 12}.example" for i in range(8)],
+            net_domains=[f"api{i}.{'sub' * 12}.example" for i in range(8)],
             url="http://x.example/" + "path/" * 60 + "game.wasc",
             error={"kind": "publisher_unavailable", "detail": "HTTP 503 " + "y" * 200},
             notes=[long + " " + long + " " + long, "players is 9 in the manifest"],
@@ -507,6 +670,20 @@ class Headless(Driver, unittest.TestCase):
         clear_of_hints("about")
         details = clear_of_hints("details")
         self.assertIn("Network", [it.property("text") for it, _ in details], "the facts are still there")
+
+        # The most buttons a page has: installed, save data, and a game that
+        # asks for the network with no answer yet (Allow and Deny both).
+        la.page_rec = dict(la.page_rec, state="installed", error=None, network=None)
+        self.assertEqual(len(la.page_actions()), 7)
+        la.page_idx, la.page_sel = 6, None
+        buttons = clear_of_hints("buttons")
+        labels = [it.property("text") for it, _ in buttons if it.property("text")]
+        self.assertEqual(labels, [a[0] for a in la.page_actions()])
+        boxes = sorted((self.box(it) for it in self.item("buttons").childItems()
+                        if it.objectName() == "pageButton"), key=lambda b: b[1])
+        self.assertEqual(len(boxes), 7)
+        self.assertTrue(all(a[3] <= b[1] for a, b in zip(boxes, boxes[1:])), f"buttons overlap: {boxes}")
+        self.shot("game-most-buttons")
 
         la.close_game()
         la.open_controllers()

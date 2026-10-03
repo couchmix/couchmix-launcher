@@ -46,7 +46,7 @@ Item {
 
         Text {
             id: title
-            y: 280 * home.u
+            y: 220 * home.u  // five items and a notice fit above the hints
             width: parent.width
             text: home.info.name || ""
             color: "white"

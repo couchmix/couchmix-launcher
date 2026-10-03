@@ -126,6 +126,12 @@ class Driver:
         self.tap("down", (labels.index(label) - sel) % len(labels))
         self.assertEqual(self.la.page_actions()[self.la.page_index()][0], label)
 
+    def menu_to(self, label):
+        """Move down the Home menu to label."""
+        items = self.la.menu_view()["items"]
+        self.tap("down", (items.index(label) - self.la.menu_view()["focus"]) % len(items))
+        self.assertEqual(items[self.la.menu_view()["focus"]], label)
+
     def key(self, key, text="", mods=None, repeat=False):
         """A key on a real keyboard, through the window's event filter;
         repeat is the auto-repeat of a held key."""
