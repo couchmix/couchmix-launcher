@@ -28,6 +28,10 @@ from .sockets import LineSocket
 
 LAUNCH_FALLBACK_MS = 150  # send launch even if the clearing frame never comes
 FREEZE_FALLBACK_MS = 300  # freeze behind a game even if the clear frame never comes
+# The same while the supervisor holds the game's window below ours: we're
+# on top, so the clear frame will come. Past its --raise-hold (0.5 s), when
+# it raises the game anyway.
+FREEZE_HELD_FALLBACK_MS = 1000
 TOAST_MS = 4500
 TOAST_GAP_MS = 350  # between one toast leaving and the next arriving
 # Keys that repeat while held, as couchmix-input repeats a pad's buttons.
@@ -153,6 +157,8 @@ class Backend(QObject):
         self.look_seq = 0  # one more every time the look changes
         self.look_since = time.monotonic()  # when it last did
         self.clear_drawn = False  # a clear frame is out since the look became clear
+        self.clear_fallback = False  # ... or, past FREEZE_FALLBACK_MS, taken as out
+        self.watching = False  # afterRendering connected: see watch_swaps()
         self.frozen_ = False
         self.first_done = False
         self.refocused = False
@@ -228,7 +234,7 @@ class Backend(QObject):
         if look != self.look_:
             self.look_seq += 1
             self.look_since = time.monotonic()
-            self.clear_drawn = False
+            self.clear_drawn = self.clear_fallback = False
         # Frozen while a game is in front, but only once a frame with
         # nothing on it is out: that's the frame a later Home raises over
         # the game (milestone 004), so it mustn't be a screen from before.
@@ -241,7 +247,7 @@ class Backend(QObject):
             self.gate.close()
             self.frozenChanged.emit()
             self.log("frozen", state=c.state, clear_ms=round((time.monotonic() - self.look_since) * 1000, 1))
-        if frozen and c.state == "running":
+        if frozen and c.state == "running" and not self.clear_fallback:
             c.raise_cleared()  # the game's window waits below ours for this
         # Frozen yet or not: pushed while the clear frame was on its way,
         # the running game's views (the library in another order) kept the
@@ -261,8 +267,9 @@ class Backend(QObject):
         # (a Resume from a tool, say) Qt draws nothing more here, so the
         # clear frame never comes.
         if front and look == "clear" and not frozen:
-            if not self.freeze_timer.isActive():
-                self.freeze_timer.start()
+            wait = FREEZE_HELD_FALLBACK_MS if c.raise_held else FREEZE_FALLBACK_MS
+            if not self.freeze_timer.isActive() or self.freeze_timer.interval() != wait:
+                self.freeze_timer.start(wait)
         else:
             self.freeze_timer.stop()
         # Still (see render.Gate): a Resume on its way, or the game running
@@ -279,6 +286,7 @@ class Backend(QObject):
                  or starting_out)
         if still != self.gate.still:
             self.gate.set_still(still)
+        self.watch_swaps(not frozen and (front or (c.state == "paused" and c.resume_pending)))
         self.schedule_toast()
         self.schedule_launch()
 
@@ -290,12 +298,27 @@ class Backend(QObject):
     def freeze_anyway(self):
         """No clear frame came (a window that isn't exposed draws none):
         freeze all the same, or the launcher would keep drawing behind
-        the game."""
+        the game. Not a clear frame, so no "cleared" for it: a game held
+        below us waits for the supervisor's own timeout."""
         c = self.console
         if self.first_done and c.state in GAME_FRONT and c.look() == "clear" and not self.frozen_:
-            self.log("freeze_without_clear_frame", state=c.state)
-            self.clear_drawn = True
+            self.log("freeze_without_clear_frame", state=c.state, held=c.raise_held)
+            self.clear_drawn = self.clear_fallback = True
             self.refresh()
+
+    def watch_swaps(self, on):
+        """Time swaps (render.Frames' slow_swap) only while a game's window
+        may cover ours with frames still to draw: while it starts or runs,
+        up to the freeze, and while a Resume is on its way. The slot takes
+        the GIL every frame, so not otherwise."""
+        if on == self.watching:
+            return
+        self.watching = on
+        self.frames.rendered = None  # a frame rendered before this isn't timed
+        if on:
+            self.view.afterRendering.connect(self.frames.rendered_now, Qt.DirectConnection)
+        else:
+            self.view.afterRendering.disconnect(self.frames.rendered_now)
 
     def push(self):
         """Each view on its own: one that raises keeps its last value, and

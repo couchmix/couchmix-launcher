@@ -524,6 +524,49 @@ class Launching(Base):
         c.on_sup({"event": "state", "state": "running", "game": "a1"})
         c.raise_cleared()
         self.assertNotIn("cleared", self.sup.cmds())
+        self.assertEqual(c.toasts_said, [], "nothing for the player to act on")
+        self.assertEqual(self.kinds("command_refused")[-1]["cmd"], "hold_raise")
+
+    def test_a_fast_start_says_cleared_at_its_first_frame(self):
+        """The usual launch: no starting screen, the window clear (and the
+        backend frozen on it) before the game's first frame, so "cleared"
+        goes as soon as the game runs."""
+        c = self.connect()
+        self.press("confirm", "confirm")
+        c.send_launch("frame")
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        c.on_sup({"reply_to": "hold_raise", "ok": True})
+        c.on_sup({"event": "loaded", "game": "a1", "cart": "a1"})
+        self.advance(0.3)
+        self.assertEqual(c.look(), "clear")
+        c.on_sup({"event": "state", "state": "running", "game": "a1"})
+        c.raise_cleared()
+        self.assertEqual(self.sup.cmds()[-1], "cleared")
+
+    def test_a_supervisor_restarted_mid_launch(self):
+        """Its status says idle: the launch is over, and the next one gets
+        its own starting screen clock, not the dead one's."""
+        c = self.connect()
+        self.press("confirm", "confirm")
+        c.send_launch("frame")
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        c.on_sup({"reply_to": "hold_raise", "ok": True})
+        self.advance(1.5)
+        self.assertEqual(c.look(), "launching")
+        c.on_sup_down()
+        self.assertFalse(c.raise_held)
+        self.advance(2)
+        self.connect()  # back, and idle
+        self.assertIsNone(c.starting)
+        self.assertEqual(c.look(), "content")
+        self.press("confirm")  # Play again, on the page still up
+        c.send_launch("frame")
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        self.assertEqual(c.look(), "clear")
+        self.advance(0.5)
+        self.assertEqual(c.look(), "clear", "a fast start shows no starting screen")
+        self.advance(0.6)
+        self.assertEqual(c.look(), "launching")
 
     def test_a_launch_that_fails_drops_the_hold(self):
         c = self.connect()

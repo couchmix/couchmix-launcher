@@ -1234,6 +1234,7 @@ class Console:
 
     def on_sup_down(self):
         self.switch = None
+        self.raise_held = False  # a supervisor that comes back holds nothing
         if self.add_pending:
             self.add_error = "Lost touch with the console. Try again in a moment."
         self.add_pending = None
@@ -1273,7 +1274,12 @@ class Console:
             mine = self.starting and (self.starting.get("game") or self.starting.get("cart")) in (
                 msg.get("game"), msg.get("cart"))
             self.begin_launch({"game": msg.get("game"), "cart": msg.get("cart")} if not mine else {})
-        elif state == "running" or (state == "idle" and event) or (state == "paused" and old != "paused"):
+        elif (state == "running" or (state == "paused" and old != "paused")
+              or (state == "idle" and (event or old != "idle"))):
+            # Idle from a status reply too, if it wasn't idle before (the
+            # supervisor restarted mid-launch): kept, the next launch's
+            # starting screen would show at once, its clock long run.
+            # Idle to idle keeps it: a Play waiting on its clear frame.
             self.starting = None
         if state != "paused":
             self.menu_notice = None

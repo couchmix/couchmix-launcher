@@ -438,17 +438,18 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.item("launchCover").isVisible())
         self.assertIn("progress", self.backend.anims)
         self.shot("starting")
-        # loaded, a moment before the first frame: held, so still up.
-        self.assertTrue(self.pump(lambda: self.logged("loaded_seen")))
-        self.pump(timeout=0.02)
-        self.assertEqual(self.backend.look_, "launching")
-        # The first frame: clear, frozen on it, then "cleared".
+        # "loaded", a moment before the first frame, leaves it up (held);
+        # the first frame clears it, it freezes on that, then "cleared".
         self.assertTrue(self.pump(lambda: self.logged("cleared_sent")))
+        loaded = self.logged("loaded_seen")[-1]
         running = next(r for r in self.logged("state") if r["state"] == "running")
-        frozen = self.logged("frozen")[-1]
-        self.assertEqual((self.backend.look_, frozen["state"]), ("clear", "running"))
-        self.assertGreater(frozen["t"], running["t"])
-        self.assertGreaterEqual(self.logged("cleared_sent")[-1]["t"], frozen["t"])
+        shown = self.logged("launch_shown")[-1]
+        frozen = [r for r in self.logged("frozen") if r["t"] > shown["t"]]
+        self.assertEqual(len(frozen), 1)
+        self.assertEqual((self.backend.look_, frozen[0]["state"]), ("clear", "running"))
+        self.assertGreater(frozen[0]["t"], running["t"])
+        self.assertGreater(running["t"], loaded["t"])
+        self.assertGreaterEqual(self.logged("cleared_sent")[-1]["t"], frozen[0]["t"])
         self.assertTrue(self.pump(lambda: self.fake.raises))
         self.assertEqual(self.fake.raises, ["cleared"])
         self.assertEqual(self.logged("freeze_without_clear_frame"), [])
@@ -459,6 +460,58 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(self.logged("hidden_frame"), [])
         self.fake_call({"cmd": "home"})
         self.assertTrue(self.pump(lambda: la.state == "paused" and self.backend.look_ == "menu"))
+        self.fake_call({"cmd": "force_quit"})
+
+    def test_a_fast_start_is_raised_when_cleared(self):
+        """The usual launch: the window clears and freezes before the game's
+        first frame, so "cleared" goes the moment the game runs, and the
+        supervisor raises it then. Swaps are timed from the launch until
+        the freeze."""
+        from couchmix_launcher.backend import FREEZE_FALLBACK_MS
+        self.start_fake(play_seconds=30)
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
+        self.assertFalse(self.backend.watching)
+        self.fake_call({"cmd": "launch", "game": la.games[0]["id"]})
+        self.assertTrue(self.pump(lambda: la.state == "launching" and la.raise_held))
+        self.assertTrue(self.backend.watching or self.backend.frozen_)
+        self.assertTrue(self.pump(lambda: self.backend.frozen_))
+        self.assertEqual(self.backend.freeze_timer.interval(), FREEZE_FALLBACK_MS)
+        self.assertFalse(self.backend.watching)
+        self.assertTrue(self.pump(lambda: self.logged("cleared_sent")))
+        running = next(r for r in self.logged("state") if r["state"] == "running")
+        self.assertGreaterEqual(self.logged("cleared_sent")[-1]["t"], running["t"])
+        self.assertLess(self.logged("frozen")[-1]["t"], running["t"])
+        self.assertTrue(self.pump(lambda: self.fake.raises))
+        self.assertEqual(self.fake.raises, ["cleared"])
+        self.assertEqual(self.logged("launch_shown"), [])
+        self.assertEqual(self.logged("slow_swap"), [])
+        self.fake_call({"cmd": "force_quit"})
+
+    def test_no_cleared_for_a_freeze_without_a_clear_frame(self):
+        """Held below us, the game waits for a clear frame: the fallback
+        waits past the supervisor's own timeout, and a freeze on it says
+        nothing, so the game isn't raised early over a stale screen."""
+        from couchmix_launcher.backend import FREEZE_HELD_FALLBACK_MS
+        self.start_fake(play_seconds=30)
+        self.fake.args.launch_seconds = 3
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
+        gid = la.games[0]["id"]
+        self.fake_call({"cmd": "launch", "game": gid})
+        self.assertTrue(self.pump(lambda: self.logged("launch_shown") and la.raise_held))
+        # The game's first frame, as the supervisor would say it, and no
+        # clear frame drawn yet.
+        self.sup_msg({"event": "state", "state": "running", "game": gid, "cart": None})
+        self.assertEqual(self.backend.look_, "clear")
+        self.assertFalse(self.backend.frozen_)
+        self.assertTrue(self.backend.freeze_timer.isActive())
+        self.assertEqual(self.backend.freeze_timer.interval(), FREEZE_HELD_FALLBACK_MS)
+        self.backend.freeze_anyway()
+        self.assertTrue(self.backend.frozen_)
+        self.assertTrue(self.logged("freeze_without_clear_frame")[-1]["held"])
+        self.pump(timeout=0.3)
+        self.assertEqual(self.logged("cleared_sent"), [])
         self.fake_call({"cmd": "force_quit"})
 
     def test_a_launch_by_someone_else_freezes_after_a_clear_frame(self):

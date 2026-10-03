@@ -15,8 +15,9 @@ first_frame, first_content, launch_shown (the starting screen is up),
 hidden_frame (a frame swapped while the gate was closed: there should be
 none), slow_swap (a swap that waited SLOW_SWAP_S or more: Qt Wayland waits
 up to 100 ms for the last frame's callback, which a covered window never
-gets, so this is a frame drawn under the game) and, every 3 s while
-anything animates,
+gets, so this is a frame drawn under the game; timed only while a game
+may be over us, see backend.watch_swaps) and, every 3 s while anything
+animates,
 "frames" {n, p50_ms, p95_ms, p99_ms, max_ms, dropped, hitches, ui_*,
 anims}. Frame times are swap to swap, not presentation. No Python may
 block the GUI thread with the GIL held while these run, or both threads
@@ -144,14 +145,15 @@ class Frames:
             self.paint = b.pending_paint
             b.pending_paint = None
 
-    def rendered_now(self):
+    def rendered_now(self):  # afterRendering, while the backend watches swaps
         self.rendered = time.monotonic()
 
     def swapped(self):
         t = time.monotonic()
         self.count += 1
-        if self.rendered is not None and t - self.rendered >= SLOW_SWAP_S:
-            self.log("slow_swap", t=t, ms=round((t - self.rendered) * 1000, 1), look=self.sync_look,
+        rendered, self.rendered = self.rendered, None
+        if rendered is not None and t - rendered >= SLOW_SWAP_S:
+            self.log("slow_swap", t=t, ms=round((t - rendered) * 1000, 1), look=self.sync_look,
                      state=self.b.console.state)
         if self.first:
             self.first = False
