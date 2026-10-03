@@ -1,0 +1,1277 @@
+#!/usr/bin/env python3
+"""Spike Bluetooth manager for Couchmix milestone 002.
+
+Pairs controllers with no keyboard, forgets them, and passes BlueZ's
+authorization requests on as yes/no prompts. Runs as the couchmix-bt user
+service and keeps a NoInputNoOutput agent registered as the default for its
+whole life, because the adapter only keeps bonds while an agent is registered
+(or Pairable is on). Talks to the launcher (through the supervisor) over a
+Unix socket using one JSON object per line, like the supervisor does.
+
+Commands (client -> manager):
+  {"cmd": "status"}
+  {"cmd": "list"}                      paired pads
+  {"cmd": "pair_start", "transport": "bredr|auto|le", "rssi_min": -80, "timeout": 60}
+                                       pair the first gamepad discovery finds
+  {"cmd": "scan", "seconds": 20, "transport": ...}
+                                       discovery only: report what's around, pair nothing
+  {"cmd": "pair_cancel"}               stop a pair or scan session
+  {"cmd": "forget", "address": "E4:17:D8:C5:97:08"}
+  {"cmd": "answer", "id": 3, "accept": true}
+                                       answer a prompt
+  {"cmd": "fake", "op": ...}           fake backend only, see FakeBackend.fake
+
+Events (manager -> every client):
+  {"event": "discovering", "session": 1, "on": true, "transport": "bredr"}
+  {"event": "found", "session": 1, "address": ..., "name": ..., "icon": ...,
+   "class": "0x002508", "rssi": -52, "paired": false,
+   "verdict": "candidate|not_gamepad|weak_signal|connected"}
+  {"event": "pairing", "session": 1, "address": ..., "name": ..., "rssi": ...}
+  {"event": "paired", "session": 1, "address": ..., "name": ..., "bonded": true}
+  {"event": "failed", "session": 1, "reason": ..., "address": ..., "error": ..., "detail": ...}
+  {"event": "session_done", "session": 1, "mode": "pair|scan", "result": ..., "address": ..., "found": [...]}
+  {"event": "connected" | "disconnected", "address": ..., "name": ..., "icon": ...}
+  {"event": "forgotten", "address": ..., "name": ..., "reason": "forget|repair|unpaired|removed"}
+  {"event": "prompt", "id": 3, "request": "authorize_service|authorization|confirmation",
+   "address": ..., "name": ..., "icon": ..., "uuid": ..., "passkey": ..., "timeout": 30}
+  {"event": "prompt_closed", "id": 3, "result": "accepted|rejected|timeout|canceled"}
+  {"event": "bluez", "up": true}
+
+Every pair or scan session ends with exactly one session_done. Its result is
+"paired" on success, "scanned" for a scan, or the failure reason (timeout,
+canceled, pair_failed, already_exists, not_bonded, connect_failed, bluez_gone,
+error), which a failed event explains first.
+
+Everything is also appended to <results>/bt-events.jsonl with a
+CLOCK_MONOTONIC timestamp, the clock the supervisor and launcher log in,
+including every RSSI reading discovery reports.
+
+--backend fake runs without BlueZ or D-Bus (the Mac, the Docker sim), and
+--read-only runs against a real adapter without pairing, trusting,
+connecting or removing anything: discovery and the agent only, and the agent
+rejects every request.
+"""
+
+import argparse
+import asyncio
+import json
+import os
+import signal
+import socket
+import sys
+import time
+
+BLUEZ = "org.bluez"
+ADAPTER = "org.bluez.Adapter1"
+DEVICE = "org.bluez.Device1"
+BATTERY = "org.bluez.Battery1"
+AGENT_MANAGER = "org.bluez.AgentManager1"
+AGENT = "org.bluez.Agent1"
+PROPS = "org.freedesktop.DBus.Properties"
+OBJECT_MANAGER = "org.freedesktop.DBus.ObjectManager"
+AGENT_PATH = "/couchmix/bt/agent"
+
+GAMEPAD_ICON = "input-gaming"
+HID_UUID = "00001124-0000-1000-8000-00805f9b34fb"
+TRANSPORTS = ("bredr", "auto", "le")
+REJECTED = "org.bluez.Error.Rejected"
+
+
+class BtError(Exception):
+    """An error reply from BlueZ, e.g. org.bluez.Error.AlreadyExists."""
+
+    def __init__(self, name, text=""):
+        super().__init__(f"{name}: {text}" if text else name)
+        self.name = name
+        self.text = text
+
+    @property
+    def short(self):
+        return self.name.rsplit(".", 1)[-1]
+
+
+class SessionFailed(Exception):
+    def __init__(self, reason, address=None, error=None, detail=None):
+        super().__init__(reason)
+        self.reason = reason
+        self.address = address
+        self.error = error
+        self.detail = detail
+
+
+def sd_notify(msg):
+    addr = os.environ.get("NOTIFY_SOCKET")
+    if not addr:
+        return
+    if addr.startswith("@"):
+        addr = "\0" + addr[1:]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.sendto(msg.encode(), addr)
+    except OSError:
+        pass
+
+
+class EventLog:
+    def __init__(self, path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        self.f = open(path, "a", buffering=1)
+
+    def write(self, kind, **fields):
+        rec = {"t": time.monotonic(), "kind": kind, **fields}
+        self.f.write(json.dumps(rec) + "\n")
+        return rec
+
+
+class Device:
+    """One org.bluez.Device1 object, as plain Python values."""
+
+    def __init__(self, path, props):
+        self.path = path
+        self.props = props
+        self.battery = None  # org.bluez.Battery1 Percentage, when BlueZ has one
+
+    address = property(lambda self: str(self.props.get("Address", "")).upper())
+    name = property(lambda self: self.props.get("Alias") or self.props.get("Name") or self.address)
+    icon = property(lambda self: self.props.get("Icon"))
+    rssi = property(lambda self: self.props.get("RSSI"))
+    paired = property(lambda self: bool(self.props.get("Paired")))
+    bonded = property(lambda self: bool(self.props.get("Bonded")))
+    trusted = property(lambda self: bool(self.props.get("Trusted")))
+    connected = property(lambda self: bool(self.props.get("Connected")))
+
+    @property
+    def cls(self):
+        c = self.props.get("Class")
+        return None if c is None else f"0x{c:06x}"
+
+    def summary(self):
+        return {"address": self.address, "name": self.name, "icon": self.icon,
+                "connected": self.connected, "paired": self.paired, "bonded": self.bonded,
+                "trusted": self.trusted, "battery": self.battery}
+
+
+def address_from_path(path):
+    """/org/bluez/hci0/dev_E4_17_D8_C5_97_08 -> E4:17:D8:C5:97:08"""
+    leaf = path.rsplit("/", 1)[-1]
+    return leaf[4:].replace("_", ":").upper() if leaf.startswith("dev_") else ""
+
+
+# ─── BlueZ backend ────────────────────────────────────────────────────────
+
+class BluezBackend:
+    """bluetoothd over the system bus, with dbus-fast's asyncio API.
+
+    Uses raw messages rather than proxy objects so nothing depends on
+    introspection (python-dbusmock's is incomplete), and a raw handler for the
+    agent so it can check that the caller is bluetoothd."""
+
+    name = "bluez"
+
+    def __init__(self, args):
+        self.args = args
+        self.core = None
+        self.bus = None
+        self.owner = None          # unique bus name of bluetoothd, None while it's down
+        self.adapter_path = None
+        self.adapter = {}
+        self.devices = {}          # address -> Device
+        self.paths = {}            # object path -> address
+        self.agent_registered = False
+        self.agent_default = False
+        self.generation = 0        # bumped on every bluetoothd (re)start
+
+    # ── plumbing ──
+    async def call(self, path, iface, member, sig="", body=(), dest=BLUEZ, timeout=None):
+        from dbus_fast import Message, MessageType
+        msg = Message(destination=dest, path=path, interface=iface, member=member,
+                      signature=sig, body=list(body))
+        reply = await asyncio.wait_for(self.bus.call(msg), timeout or self.args.dbus_timeout)
+        if reply.message_type == MessageType.ERROR:
+            raise BtError(reply.error_name, reply.body[0] if reply.body else "")
+        return reply.body
+
+    async def set_prop(self, path, iface, name, sig, value):
+        from dbus_fast import Variant
+        await self.call(path, PROPS, "Set", "ssv", [iface, name, Variant(sig, value)])
+
+    @staticmethod
+    def unwrap(props):
+        return {k: getattr(v, "value", v) for k, v in props.items()}
+
+    async def start(self, core):
+        from dbus_fast import BusType
+        from dbus_fast.aio import MessageBus
+        self.core = core
+        self.bus = await MessageBus(bus_type=BusType.SYSTEM, negotiate_unix_fd=False).connect()
+        self.bus.add_message_handler(self.on_message)
+        for rule in (
+            f"type='signal',sender='{BLUEZ}',interface='{OBJECT_MANAGER}'",
+            f"type='signal',sender='{BLUEZ}',interface='{PROPS}',member='PropertiesChanged'",
+            "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',"
+            f"member='NameOwnerChanged',arg0='{BLUEZ}'",
+        ):
+            await self.call("/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", "s", [rule],
+                            dest="org.freedesktop.DBus")
+        try:
+            (owner,) = await self.call("/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner",
+                                       "s", [BLUEZ], dest="org.freedesktop.DBus")
+        except BtError:
+            owner = None
+            core.log("bluez_wait", detail="bluetoothd isn't on the bus yet")
+        if owner:
+            self.owner = owner
+            self.core.spawn(self.bluez_up(), "bluez_up")
+
+    async def stop(self):
+        if self.owner and self.agent_registered:
+            try:
+                await self.call("/org/bluez", AGENT_MANAGER, "UnregisterAgent", "o", [AGENT_PATH], timeout=2)
+            except (BtError, asyncio.TimeoutError):
+                pass
+        if self.bus:
+            self.bus.disconnect()
+
+    async def wait_closed(self):
+        await self.bus.wait_for_disconnect()
+
+    @property
+    def info(self):
+        a = self.adapter
+        adapter = None
+        if self.adapter_path:
+            adapter = {"path": self.adapter_path, "address": a.get("Address"), "alias": a.get("Alias"),
+                       "powered": a.get("Powered"), "pairable": a.get("Pairable"),
+                       "pairable_timeout": a.get("PairableTimeout"),
+                       "discoverable": a.get("Discoverable"), "connectable": a.get("Connectable"),
+                       "discovering": a.get("Discovering")}
+        return {"bluez": self.owner is not None, "adapter": adapter,
+                "agent": {"path": AGENT_PATH, "registered": self.agent_registered,
+                          "default": self.agent_default},
+                "bus_name": self.bus.unique_name if self.bus else None}
+
+    @property
+    def ready(self):
+        return self.owner is not None and self.adapter_path is not None
+
+    # ── bluetoothd coming and going ──
+    async def bluez_up(self):
+        """bluetoothd just appeared (or was there at start). It can own its
+        name a moment before its objects answer, so keep trying until it
+        does or goes away again."""
+        self.generation += 1
+        gen = self.generation
+        delay = 0.2
+        while gen == self.generation:
+            try:
+                await self.load(gen)
+                return
+            except (BtError, asyncio.TimeoutError) as e:
+                self.core.log("bluez_not_ready", error=getattr(e, "name", "timeout"), retry_in=delay)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 5.0)
+
+    async def load(self, gen):
+        (objects,) = await self.call("/", OBJECT_MANAGER, "GetManagedObjects")
+        if gen != self.generation:
+            return
+        self.adapter_path, self.adapter = None, {}
+        self.devices, self.paths = {}, {}
+        for path in sorted(objects):
+            ifaces = objects[path]
+            if ADAPTER in ifaces and self.adapter_path is None and self.wanted_adapter(path):
+                self.adapter_path, self.adapter = path, self.unwrap(ifaces[ADAPTER])
+        for path, ifaces in objects.items():
+            if DEVICE in ifaces and self.adapter_path and path.startswith(self.adapter_path + "/"):
+                dev = Device(path, self.unwrap(ifaces[DEVICE]))
+                if BATTERY in ifaces:
+                    dev.battery = self.unwrap(ifaces[BATTERY]).get("Percentage")
+                self.devices[dev.address] = dev
+                self.paths[path] = dev.address
+        await self.register_agent()
+        if self.adapter_path:
+            await self.setup_adapter()
+        else:
+            self.core.log("no_adapter", detail="waiting for an adapter to appear")
+        self.core.on_bluez(True)
+
+    def bluez_down(self):
+        self.generation += 1
+        self.owner = None
+        self.agent_registered = self.agent_default = False
+        self.adapter_path, self.adapter = None, {}
+        self.devices, self.paths = {}, {}
+        self.core.on_bluez(False)
+
+    def wanted_adapter(self, path):
+        return not self.args.adapter or path.rsplit("/", 1)[-1] == self.args.adapter
+
+    async def register_agent(self):
+        try:
+            await self.call("/org/bluez", AGENT_MANAGER, "RegisterAgent", "os", [AGENT_PATH, "NoInputNoOutput"])
+        except BtError as e:
+            if e.short != "AlreadyExists":
+                raise
+        self.agent_registered = True
+        await self.call("/org/bluez", AGENT_MANAGER, "RequestDefaultAgent", "o", [AGENT_PATH])
+        self.agent_default = True
+        self.core.log("agent_registered", path=AGENT_PATH, default=True)
+
+    async def setup_adapter(self):
+        """Powered and Pairable on. Connectable and Discoverable stay as they
+        are (off): bonded pads still get in, because the kernel page-scans for
+        devices on its accept list."""
+        a = self.adapter
+        self.core.log("adapter", path=self.adapter_path, **{k: a.get(k) for k in (
+            "Address", "Powered", "Pairable", "PairableTimeout", "Discoverable", "Connectable")})
+        if self.args.read_only:
+            return
+        wants = [("Powered", "b", True), ("Pairable", "b", True)]
+        # A nonzero timeout turns Pairable back off by itself.
+        if a.get("PairableTimeout"):
+            wants.append(("PairableTimeout", "u", 0))
+        for name, sig, value in wants:
+            if a.get(name) != value:
+                try:
+                    await self.set_prop(self.adapter_path, ADAPTER, name, sig, value)
+                    self.core.log("adapter_set", name=name, value=value)
+                except BtError as e:
+                    self.core.log("adapter_error", name=name, error=e.name, detail=e.text)
+
+    # ── incoming messages ──
+    def on_message(self, msg):
+        from dbus_fast import Message, MessageType
+        if msg.message_type == MessageType.METHOD_CALL:
+            if msg.path != AGENT_PATH or msg.interface != AGENT:
+                return None
+            # Anyone on the bus can call an exported object; only bluetoothd's
+            # requests mean anything.
+            if not self.owner or msg.sender != self.owner:
+                return Message.new_error(msg, REJECTED, "only bluetoothd may call the agent")
+            self.core.spawn(self.agent_call(msg), "agent")
+            return True
+        if msg.message_type == MessageType.SIGNAL:
+            try:
+                self.on_signal(msg)
+            except Exception as e:  # noqa: BLE001 -- keep the bus handler alive
+                self.core.log("error", where="signal", member=msg.member, detail=repr(e))
+        return None
+
+    def on_signal(self, msg):
+        if msg.member == "NameOwnerChanged" and msg.sender == "org.freedesktop.DBus":
+            name, _, new = msg.body
+            if name != BLUEZ:
+                return
+            if self.owner:
+                self.bluez_down()
+            if new:
+                self.owner = new
+                self.core.spawn(self.bluez_up(), "bluez_up")
+            return
+        if not self.owner or msg.sender != self.owner:
+            return
+        if msg.interface == OBJECT_MANAGER and msg.member == "InterfacesAdded":
+            path, ifaces = msg.body
+            self.added(path, {k: self.unwrap(v) for k, v in ifaces.items()})
+        elif msg.interface == OBJECT_MANAGER and msg.member == "InterfacesRemoved":
+            self.removed(*msg.body)
+        elif msg.interface == PROPS and msg.member == "PropertiesChanged":
+            iface, changed, invalidated = msg.body
+            self.changed(msg.path, iface, self.unwrap(changed), invalidated)
+
+    def added(self, path, ifaces):
+        if ADAPTER in ifaces and self.adapter_path is None and self.wanted_adapter(path):
+            self.adapter_path, self.adapter = path, ifaces[ADAPTER]
+            self.core.spawn(self.setup_adapter(), "setup_adapter")
+        if DEVICE in ifaces and self.adapter_path and path.startswith(self.adapter_path + "/"):
+            props = ifaces[DEVICE]
+            address = str(props.get("Address", address_from_path(path))).upper()
+            dev = self.devices.get(address)
+            if dev is None:
+                dev = Device(path, props)
+                self.devices[address] = dev
+                self.paths[path] = address
+                self.core.on_device_added(dev)
+            else:
+                self.changed(path, DEVICE, props, [])
+        if BATTERY in ifaces and path in self.paths:
+            self.devices[self.paths[path]].battery = ifaces[BATTERY].get("Percentage")
+
+    def removed(self, path, names):
+        if DEVICE in names and path in self.paths:
+            dev = self.devices.pop(self.paths.pop(path))
+            self.core.on_device_removed(dev)
+        elif BATTERY in names and path in self.paths:
+            self.devices[self.paths[path]].battery = None
+        if ADAPTER in names and path == self.adapter_path:
+            for dev in list(self.devices.values()):
+                self.core.on_device_removed(dev)
+            self.adapter_path, self.adapter = None, {}
+            self.devices, self.paths = {}, {}
+            self.core.log("no_adapter", detail="adapter removed")
+
+    def changed(self, path, iface, changed, invalidated):
+        if iface == ADAPTER and path == self.adapter_path:
+            self.adapter.update(changed)
+            for k in invalidated:
+                self.adapter.pop(k, None)
+            if changed.get("Pairable") is False and not self.args.read_only:
+                self.core.log("adapter_pairable_off", detail="turning it back on")
+                self.core.spawn(self.setup_adapter(), "setup_adapter")
+        elif iface == DEVICE and path in self.paths:
+            dev = self.devices[self.paths[path]]
+            before = dict(dev.props)
+            dev.props.update(changed)
+            for k in invalidated:
+                dev.props.pop(k, None)
+            self.core.on_device_changed(dev, before, changed, invalidated)
+        elif iface == BATTERY and path in self.paths:
+            self.devices[self.paths[path]].battery = changed.get("Percentage")
+
+    # ── the agent ──
+    async def agent_call(self, msg):
+        from dbus_fast import Message
+        m, args = msg.member, msg.body
+        address = address_from_path(args[0]) if args and isinstance(args[0], str) else None
+        reply = Message.new_method_return(msg)
+        try:
+            if m == "Release":
+                self.agent_registered = self.agent_default = False
+                self.core.log("agent_released")
+            elif m == "Cancel":
+                self.core.agent_cancel()
+            elif m in ("DisplayPinCode", "DisplayPasskey"):
+                # NoInputNoOutput means BlueZ shouldn't ask us to show anything.
+                self.core.log("agent_display", method=m, address=address, value=args[1])
+            elif m == "AuthorizeService":
+                if not await self.core.agent_request("authorize_service", address, uuid=args[1]):
+                    reply = Message.new_error(msg, REJECTED, "not authorized")
+            elif m == "RequestAuthorization":
+                if not await self.core.agent_request("authorization", address):
+                    reply = Message.new_error(msg, REJECTED, "not authorized")
+            elif m == "RequestConfirmation":
+                if not await self.core.agent_request("confirmation", address, passkey=args[1]):
+                    reply = Message.new_error(msg, REJECTED, "not confirmed")
+            elif m == "RequestPinCode":
+                if await self.core.agent_request("pin_code", address):
+                    reply = Message.new_method_return(msg, "s", ["0000"])
+                else:
+                    reply = Message.new_error(msg, REJECTED, "no PIN")
+            elif m == "RequestPasskey":
+                if await self.core.agent_request("passkey", address):
+                    reply = Message.new_method_return(msg, "u", [0])
+                else:
+                    reply = Message.new_error(msg, REJECTED, "no passkey")
+            else:
+                reply = Message.new_error(msg, "org.freedesktop.DBus.Error.UnknownMethod", m)
+        except Exception as e:  # noqa: BLE001 -- always answer bluetoothd
+            self.core.log("error", where="agent", method=m, detail=repr(e))
+            reply = Message.new_error(msg, REJECTED, "agent error")
+        if self.bus and self.bus.connected:
+            self.bus.send(reply)
+
+    # ── operations ──
+    def dev_path(self, address):
+        dev = self.devices.get(address)
+        if dev is None:
+            raise BtError("org.bluez.Error.DoesNotExist", f"no device {address}")
+        return dev.path
+
+    async def start_discovery(self, transport):
+        await self.call(self.adapter_path, ADAPTER, "SetDiscoveryFilter", "a{sv}",
+                        [{"Transport": _variant("s", transport)}])
+        try:
+            await self.call(self.adapter_path, ADAPTER, "StartDiscovery")
+        except BtError as e:
+            if e.short != "InProgress":
+                raise
+
+    async def stop_discovery(self):
+        if not self.adapter_path:
+            return
+        try:
+            await self.call(self.adapter_path, ADAPTER, "StopDiscovery")
+        except BtError as e:
+            self.core.log("stop_discovery", error=e.name, detail=e.text)
+
+    async def pair(self, address):
+        await self.call(self.dev_path(address), DEVICE, "Pair", timeout=self.args.pair_call_timeout)
+
+    async def cancel_pairing(self, address):
+        await self.call(self.dev_path(address), DEVICE, "CancelPairing")
+
+    async def get_bonded(self, address):
+        """Fresh read of Bonded; None if this BlueZ has no such property."""
+        try:
+            (v,) = await self.call(self.dev_path(address), PROPS, "Get", "ss", [DEVICE, "Bonded"])
+            return bool(v.value)
+        except BtError:
+            return None
+
+    async def set_trusted(self, address, value):
+        await self.set_prop(self.dev_path(address), DEVICE, "Trusted", "b", value)
+
+    async def connect(self, address):
+        await self.call(self.dev_path(address), DEVICE, "Connect", timeout=self.args.pair_call_timeout)
+
+    async def remove(self, address):
+        await self.call(self.adapter_path, ADAPTER, "RemoveDevice", "o", [self.dev_path(address)])
+
+
+def _variant(sig, value):
+    from dbus_fast import Variant
+    return Variant(sig, value)
+
+
+# ─── Fake backend ─────────────────────────────────────────────────────────
+
+class FakeBackend:
+    """No radio, no D-Bus: a pretend adapter for building the launcher's
+    screens on the Mac or in the sim. It starts with one paired, connected
+    pad. Every discovery finds a neighbour's phone and, after two seconds, a
+    new gamepad in pairing mode. The fake command adds pads and makes them
+    drop, wake, unplug themselves or ask for authorization."""
+
+    name = "fake"
+
+    def __init__(self, args):
+        self.args = args
+        self.core = None
+        self.owner = "fake"
+        self.adapter_path = "/org/bluez/hci0"
+        self.adapter = {"Address": "D8:3A:DD:00:00:01", "Alias": "couchmix", "Powered": True,
+                        "Pairable": False, "PairableTimeout": 0, "Discoverable": False,
+                        "Connectable": False, "Discovering": False}
+        self.devices = {}
+        self.discovering = False
+        self.advertising = []   # pads waiting to be found by the next discovery
+        self.timers = []
+        self.seq = 0
+
+    ready = property(lambda self: True)
+
+    @property
+    def info(self):
+        a = self.adapter
+        return {"bluez": True, "adapter": {"path": self.adapter_path, "address": a["Address"],
+                                           "alias": a["Alias"], "powered": a["Powered"],
+                                           "pairable": a["Pairable"], "pairable_timeout": 0,
+                                           "discoverable": False, "connectable": False,
+                                           "discovering": self.discovering},
+                "agent": {"path": AGENT_PATH, "registered": True, "default": True},
+                "bus_name": None}
+
+    async def start(self, core):
+        self.core = core
+        if not self.args.read_only:
+            self.adapter["Pairable"] = True
+        self.add({"Address": "E4:17:D8:00:00:01", "Name": "Pro Controller", "Icon": GAMEPAD_ICON,
+                  "Class": 0x002508, "Paired": True, "Bonded": True, "Trusted": True,
+                  "Connected": True})
+        core.on_bluez(True)
+
+    async def stop(self):
+        for t in self.timers:
+            t.cancel()
+
+    async def wait_closed(self):
+        await asyncio.Event().wait()
+
+    def add(self, props):
+        props.setdefault("Paired", False)
+        props.setdefault("Bonded", False)
+        props.setdefault("Trusted", False)
+        props.setdefault("Connected", False)
+        address = props["Address"].upper()
+        dev = Device(self.adapter_path + "/dev_" + address.replace(":", "_"), props)
+        self.devices[address] = dev
+        self.core.on_device_added(dev)
+        return dev
+
+    def update(self, dev, **changed):
+        before = dict(dev.props)
+        invalidated = [k for k, v in changed.items() if v is None]
+        for k in invalidated:
+            dev.props.pop(k, None)
+            del changed[k]
+        dev.props.update(changed)
+        self.core.on_device_changed(dev, before, changed, invalidated)
+
+    def later(self, delay, fn, *args):
+        self.timers.append(asyncio.get_running_loop().call_later(delay, fn, *args))
+
+    def appear(self, pad):
+        if not self.discovering:
+            return
+        dev = self.devices.get(pad["Address"])
+        if dev:
+            self.update(dev, RSSI=pad["RSSI"])
+        else:
+            self.add({k: v for k, v in pad.items() if k[0].isupper()})
+
+    async def start_discovery(self, transport):
+        self.discovering = True
+        if not self.advertising:
+            self.seq += 1
+            self.advertising.append({"after": 2.0, "Address": f"E4:17:D8:00:01:{self.seq:02X}",
+                                     "Name": "Pro Controller", "Icon": GAMEPAD_ICON,
+                                     "Class": 0x002508, "RSSI": -55})
+        self.later(0.5, self.appear, {"Address": "5C:F9:38:00:00:01", "Name": "Neighbour's phone",
+                                      "Icon": "phone", "Class": 0x5a020c, "RSSI": -78})
+        for pad in self.advertising:
+            self.later(pad.pop("after", 1.0), self.appear, pad)
+
+    async def stop_discovery(self):
+        self.discovering = False
+        for dev in self.devices.values():
+            if dev.rssi is not None:
+                self.update(dev, RSSI=None)
+
+    async def pair(self, address):
+        dev = self.devices[address]
+        await asyncio.sleep(1.0)
+        pad = next((p for p in self.advertising if p["Address"] == address), {})
+        if pad.get("pair_error"):
+            self.advertising.remove(pad)
+            raise BtError(pad["pair_error"], "fake failure")
+        if dev.paired:
+            raise BtError("org.bluez.Error.AlreadyExists", "Already Exists")
+        if pad:
+            self.advertising.remove(pad)  # out of pairing mode once paired
+        self.update(dev, Connected=True, Paired=True, Bonded=True)
+
+    async def cancel_pairing(self, address):
+        pass
+
+    async def get_bonded(self, address):
+        return self.devices[address].bonded
+
+    async def set_trusted(self, address, value):
+        self.update(self.devices[address], Trusted=value)
+
+    async def connect(self, address):
+        await asyncio.sleep(0.3)
+        self.update(self.devices[address], Connected=True)
+
+    async def remove(self, address):
+        dev = self.devices.pop(address)
+        self.core.on_device_removed(dev)
+
+    async def fake(self, msg):
+        """Commands for driving the fake from a test or a terminal:
+          advertise  {"address", "name", "icon", "rssi", "after", "pair_error"}
+                     a pad the next discovery finds
+          disconnect {"address"}   the pad sleeps or leaves
+          connect    {"address"}   the pad wakes and reconnects
+          unplug     {"address"}   the pad drops its bond (virtual cable unplug)
+          authorize  {"address"}   a DualShock 4 plugged in by cable asks to pair
+        """
+        op = msg.get("op")
+        address = str(msg.get("address", "")).upper()
+        dev = self.devices.get(address)
+        if op == "advertise":
+            self.seq += 1
+            self.advertising.append({
+                "after": float(msg.get("after", 1.0)),
+                "Address": address or f"E4:17:D8:00:02:{self.seq:02X}",
+                "Name": msg.get("name", "Pro Controller"), "Icon": msg.get("icon", GAMEPAD_ICON),
+                "Class": int(msg.get("class", 0x002508)), "RSSI": int(msg.get("rssi", -55)),
+                "pair_error": msg.get("pair_error")})
+            return {"ok": True}
+        if op == "authorize":
+            if dev is None:
+                dev = self.add({"Address": address or "1C:A0:B8:00:00:01", "Name": "Wireless Controller",
+                                "Icon": GAMEPAD_ICON, "Class": 0x002508})
+            self.core.spawn(self.cable_pair(dev), "cable_pair")
+            return {"ok": True}
+        if dev is None:
+            return {"ok": False, "error": f"no device {address}"}
+        if op == "disconnect":
+            self.update(dev, Connected=False)
+        elif op == "connect":
+            self.update(dev, Connected=True)
+        elif op == "unplug":
+            self.update(dev, Connected=False, Paired=False, Bonded=False)
+        else:
+            return {"ok": False, "error": f"unknown fake op {op!r}"}
+        return {"ok": True}
+
+    async def cable_pair(self, dev):
+        if await self.core.agent_request("authorize_service", dev.address, uuid=HID_UUID):
+            # A real DS4 bonds when it first connects without the cable.
+            await asyncio.sleep(1.0)
+            self.update(dev, Paired=True, Bonded=True, Connected=True)
+
+
+# ─── The manager ──────────────────────────────────────────────────────────
+
+class Session:
+    """One pair_start or scan: discovery, then (for pair) one pad."""
+
+    def __init__(self, sid, mode, transport, rssi_min, window):
+        self.id = sid
+        self.mode = mode
+        self.transport = transport
+        self.rssi_min = rssi_min
+        self.window = window
+        self.deadline = time.monotonic() + window
+        self.state = "starting"
+        self.discovering = False
+        self.seen = {}           # address -> what discovery reported in this session
+        self.candidates = asyncio.Queue()
+        self.target = None       # the pad being paired
+        self.repaired = set()
+        self.task = None
+
+    def describe(self):
+        return {"id": self.id, "mode": self.mode, "state": self.state, "transport": self.transport,
+                "rssi_min": self.rssi_min, "target": self.target,
+                "remaining": max(0.0, round(self.deadline - time.monotonic(), 1))}
+
+
+class Prompt:
+    def __init__(self, pid, kind, address, fields, timeout):
+        self.id = pid
+        self.kind = kind
+        self.address = address
+        self.fields = fields
+        self.timeout = timeout
+        self.future = asyncio.get_running_loop().create_future()
+
+
+class Manager:
+    def __init__(self, args, backend):
+        self.args = args
+        self.backend = backend
+        self.events = EventLog(os.path.join(args.results, "bt-events.jsonl"))
+        self.clients = []
+        self.session = None
+        self.session_seq = 0
+        self.prompts = {}
+        self.prompt_seq = 0
+        self.announced = set()          # pads we last reported as connected
+        self.expected_removals = set()  # pads we're removing ourselves
+
+    # ── output ──
+    def spawn(self, coro, where):
+        """Run a coroutine in the background, logging what it raises."""
+        async def run():
+            try:
+                await coro
+            except asyncio.CancelledError:
+                pass
+            except Exception as e:  # noqa: BLE001
+                self.log("error", where=where, detail=repr(e))
+        return asyncio.ensure_future(run())
+
+    def log(self, kind, **fields):
+        self.events.write(kind, **fields)
+        if kind != "rssi":
+            print(f"couchmix-bt: {kind} {json.dumps(fields)}", flush=True)
+
+    def emit(self, event, **fields):
+        self.log("event", event=event, **fields)
+        line = (json.dumps({"event": event, **fields}) + "\n").encode()
+        for w in list(self.clients):
+            self.send(w, line)
+
+    def send(self, writer, line):
+        if writer.is_closing():
+            if writer in self.clients:
+                self.clients.remove(writer)
+            return
+        writer.write(line)
+
+    # ── backend callbacks ──
+    def on_bluez(self, up):
+        self.emit("bluez", up=up)
+        if up:
+            # Pads already connected at start (or after a bluetoothd restart)
+            # aren't news.
+            self.announced = {d.address for d in self.backend.devices.values() if d.paired and d.connected}
+            return
+        for address in sorted(self.announced):
+            self.emit("disconnected", address=address)
+        self.announced.clear()
+        if self.session and self.session.task:
+            self.session.task.cancel("bluez_gone")
+        self.agent_cancel()
+
+    def on_device_added(self, dev):
+        self.check_connected(dev)
+        self.observe(dev, dev.props)
+
+    def on_device_changed(self, dev, before, changed, invalidated):
+        if changed.get("Paired") is False and before.get("Paired"):
+            if dev.address not in self.expected_removals:
+                # A pad that sends a virtual cable unplug makes BlueZ drop
+                # its bond, with nobody asking.
+                self.emit("forgotten", address=dev.address, name=dev.name, reason="unpaired")
+        self.check_connected(dev)
+        self.observe(dev, changed)
+
+    def on_device_removed(self, dev):
+        if dev.address in self.announced:
+            self.announced.discard(dev.address)
+            self.emit("disconnected", address=dev.address, name=dev.name, icon=dev.icon)
+        if dev.paired and dev.address not in self.expected_removals:
+            self.emit("forgotten", address=dev.address, name=dev.name, reason="removed")
+        if self.session:
+            self.session.seen.pop(dev.address, None)
+
+    def check_connected(self, dev):
+        s = self.session
+        if s and s.target == dev.address and s.state in ("pairing", "connecting"):
+            return  # the session reports its own pad once it's done with it
+        up = dev.connected and dev.paired
+        if up and dev.address not in self.announced:
+            self.announced.add(dev.address)
+            self.emit("connected", address=dev.address, name=dev.name, icon=dev.icon)
+        elif not dev.connected and dev.address in self.announced:
+            self.announced.discard(dev.address)
+            self.emit("disconnected", address=dev.address, name=dev.name, icon=dev.icon)
+
+    # ── discovery ──
+    def verdict(self, s, dev):
+        if dev.connected:
+            return "connected"   # already in use, not in pairing mode
+        if dev.icon != GAMEPAD_ICON:
+            return "not_gamepad"
+        rssi = s.seen[dev.address]["rssi"]
+        if s.rssi_min is not None and rssi < s.rssi_min:
+            return "weak_signal"
+        return "candidate"
+
+    def observe(self, dev, changed):
+        """Look at a device discovery reported during a session. A device
+        counts as found only once it reports an RSSI during this session;
+        objects BlueZ already had, like bonded pads that are asleep, don't."""
+        s = self.session
+        if not s or not s.discovering:
+            return
+        rssi = changed.get("RSSI")
+        if rssi is not None:
+            seen = s.seen.setdefault(dev.address, {"rssi_max": rssi})
+            seen["rssi"] = rssi
+            seen["rssi_max"] = max(seen["rssi_max"], rssi)
+            self.log("rssi", session=s.id, address=dev.address, name=dev.name, icon=dev.icon,
+                     cls=dev.cls, rssi=rssi)
+        seen = s.seen.get(dev.address)
+        if seen is None:
+            return
+        verdict = self.verdict(s, dev)
+        if verdict == seen.get("verdict") and dev.name == seen.get("name"):
+            return
+        seen.update(verdict=verdict, name=dev.name, icon=dev.icon, cls=dev.cls)
+        self.emit("found", session=s.id, address=dev.address, name=dev.name, icon=dev.icon,
+                  **{"class": dev.cls}, rssi=seen["rssi"], paired=dev.paired, verdict=verdict)
+        if verdict == "candidate" and s.mode == "pair":
+            s.candidates.put_nowait(dev.address)
+
+    async def discover(self, s, on):
+        if on == s.discovering:
+            return
+        if on:
+            # Set first: results can arrive before StartDiscovery's reply.
+            # Devices already reporting RSSI from someone else's discovery are
+            # judged when their next reading arrives.
+            s.discovering = True
+            try:
+                await self.backend.start_discovery(s.transport)
+            except BaseException:
+                s.discovering = False
+                raise
+        else:
+            s.discovering = False
+            await self.backend.stop_discovery()
+        self.emit("discovering", session=s.id, on=on, **({"transport": s.transport} if on else {}))
+
+    async def next_candidate(self, s):
+        while True:
+            remaining = s.deadline - time.monotonic()
+            if remaining <= 0:
+                raise SessionFailed("timeout", detail=f"no gamepad found in {s.window:g} s")
+            try:
+                address = await asyncio.wait_for(s.candidates.get(), remaining)
+            except asyncio.TimeoutError:
+                continue
+            dev = self.backend.devices.get(address)
+            if dev and address in s.seen and self.verdict(s, dev) == "candidate":
+                return dev
+
+    # ── pairing ──
+    async def run_session(self, s):
+        result = "error"
+        try:
+            if s.mode == "scan":
+                s.state = "discovering"
+                await self.discover(s, True)
+                await asyncio.sleep(max(0.0, s.deadline - time.monotonic()))
+                result = "scanned"
+            else:
+                result = await self.pair_flow(s)
+        except SessionFailed as e:
+            result = e.reason
+            self.emit("failed", session=s.id, reason=e.reason, address=e.address, error=e.error,
+                      detail=e.detail)
+        except asyncio.CancelledError as e:
+            result = (e.args[0] if e.args else None) or "canceled"
+            self.emit("failed", session=s.id, reason=result, address=s.target)
+        except BtError as e:
+            self.emit("failed", session=s.id, reason="error", address=s.target, error=e.name, detail=e.text)
+        except Exception as e:  # noqa: BLE001 -- the session fails, the service lives
+            self.log("error", where="session", detail=repr(e))
+            self.emit("failed", session=s.id, reason="error", address=s.target, detail=repr(e))
+        finally:
+            if s.discovering and self.backend.ready:
+                try:
+                    await self.discover(s, False)
+                except (BtError, asyncio.TimeoutError):
+                    pass
+            s.discovering = False
+            s.state = "done"
+            if self.session is s:
+                self.session = None
+            dev = self.backend.devices.get(s.target) if s.target else None
+            if dev:
+                self.check_connected(dev)  # the new pad's "connected", held back until now
+            found = [{"address": a, "name": v.get("name"), "icon": v.get("icon"), "class": v.get("cls"),
+                      "rssi": v.get("rssi"), "rssi_max": v.get("rssi_max"), "verdict": v.get("verdict")}
+                     for a, v in sorted(s.seen.items(), key=lambda kv: -kv[1]["rssi_max"])]
+            self.emit("session_done", session=s.id, mode=s.mode, result=result,
+                      address=s.target if result == "paired" else None, found=found)
+
+    async def pair_flow(self, s):
+        while True:
+            s.state, s.target = "discovering", None
+            await self.discover(s, True)
+            dev = await self.next_candidate(s)
+            address = dev.address
+            s.state, s.target = "pairing", address
+            # Inquiry and paging share the radio; Batocera pauses discovery
+            # while it connects, and so do we.
+            await self.discover(s, False)
+            self.emit("pairing", session=s.id, address=address, name=dev.name, rssi=s.seen[address]["rssi"])
+            try:
+                await self.backend.pair(address)
+            except asyncio.CancelledError:
+                try:
+                    await asyncio.wait_for(self.backend.cancel_pairing(address), 2)
+                except (BtError, asyncio.TimeoutError):
+                    pass
+                raise
+            except asyncio.TimeoutError:
+                try:
+                    await asyncio.wait_for(self.backend.cancel_pairing(address), 2)
+                except (BtError, asyncio.TimeoutError):
+                    pass
+                raise SessionFailed("pair_failed", address, "timeout",
+                                    f"no answer to Pair in {self.args.pair_call_timeout:g} s")
+            except BtError as e:
+                if e.short != "AlreadyExists":
+                    raise SessionFailed("pair_failed", address, e.name, e.text)
+                if address in s.repaired:
+                    raise SessionFailed("already_exists", address, e.name,
+                                        "still bonded after removing the old bond")
+                # The Pi still holds a bond for this pad: it was reset, or
+                # paired to another host since. Drop the old bond, then pair
+                # it when discovery finds it again.
+                s.repaired.add(address)
+                await self.remove(dev, "repair")
+                s.seen.pop(address, None)
+                continue
+            bonded = await self.wait_bonded(address)
+            if bonded is False:
+                # Paired but not bonded: it works until it disconnects, then
+                # can't come back. Don't leave that half-state behind.
+                await self.remove(dev, None)
+                raise SessionFailed("not_bonded", address, None,
+                                    "Pair succeeded but BlueZ kept no bond; is the agent registered "
+                                    "and Pairable on?")
+            # Trusted before Connect, so the pad's own connection doesn't wait
+            # on an AuthorizeService round trip.
+            await self.backend.set_trusted(address, True)
+            self.emit("paired", session=s.id, address=address, name=dev.name, bonded=bonded)
+            s.state = "connecting"
+            await self.connect(address)
+            s.state = "connected"
+            return "paired"
+
+    async def wait_bonded(self, address):
+        bonded = await self.backend.get_bonded(address)
+        if bonded is None:
+            self.log("bonded_unknown", address=address, detail="this BlueZ has no Bonded property")
+            return None
+        deadline = time.monotonic() + self.args.bonded_wait
+        while not bonded and time.monotonic() < deadline:
+            await asyncio.sleep(0.1)
+            dev = self.backend.devices.get(address)
+            bonded = bool(dev and dev.bonded)
+        return bonded
+
+    async def connect(self, address):
+        last = None
+        for attempt in range(1, self.args.connect_attempts + 1):
+            if address not in self.backend.devices:
+                raise SessionFailed("connect_failed", address, None, "the device went away")
+            try:
+                await self.backend.connect(address)
+                return
+            except BtError as e:
+                if e.short == "AlreadyConnected":
+                    return
+                last = e
+            except asyncio.TimeoutError:
+                last = BtError("timeout", "no answer to Connect")
+            self.log("connect_retry", address=address, attempt=attempt, error=last.name, detail=last.text)
+            if attempt < self.args.connect_attempts:
+                await asyncio.sleep(self.args.connect_delay)
+        raise SessionFailed("connect_failed", address, last.name,
+                            "paired and trusted, but Connect kept failing; the pad may still connect itself")
+
+    async def remove(self, dev, reason):
+        address = dev.address
+        was_paired = dev.paired
+        self.expected_removals.add(address)
+        asyncio.get_running_loop().call_later(5.0, self.expected_removals.discard, address)
+        await self.backend.remove(address)
+        if reason and (was_paired or reason == "forget"):
+            self.emit("forgotten", address=address, name=dev.name, reason=reason)
+
+    # ── prompts ──
+    async def agent_request(self, kind, address, **fields):
+        """BlueZ is asking the agent something. Returns True to accept."""
+        dev = self.backend.devices.get(address)
+        self.log("agent_request", request=kind, address=address, **fields)
+        if self.args.read_only:
+            return False
+        s = self.session
+        if s and s.target == address and s.state in ("pairing", "connecting"):
+            # Our own pairing: BlueZ asks while it bonds, or when the pad opens
+            # its HID channels before Trusted is set.
+            self.log("agent_auto_accept", request=kind, address=address)
+            return True
+        if kind in ("pin_code", "passkey"):
+            return False  # nobody on the sofa can type one
+        if not self.clients:
+            self.log("agent_reject", request=kind, address=address, detail="no client to ask")
+            return False
+        self.prompt_seq += 1
+        p = Prompt(self.prompt_seq, kind, address, fields, self.args.prompt_timeout)
+        self.prompts[p.id] = p
+        self.emit("prompt", id=p.id, request=kind, address=address, name=dev.name if dev else address,
+                  icon=dev.icon if dev else None, timeout=p.timeout, **fields)
+        try:
+            accepted = await asyncio.wait_for(asyncio.shield(p.future), p.timeout)
+            result = {True: "accepted", False: "rejected", None: "canceled"}[accepted]
+        except asyncio.TimeoutError:
+            accepted, result = False, "timeout"
+        finally:
+            self.prompts.pop(p.id, None)
+        self.emit("prompt_closed", id=p.id, result=result)
+        if accepted and kind == "authorize_service" and dev and not dev.trusted:
+            # BlueZ never trusts a DualShock 4 paired by cable; without this
+            # every later connection would ask again.
+            self.spawn(self.trust(address), "trust")
+        return bool(accepted)
+
+    async def trust(self, address):
+        await asyncio.sleep(0)  # let the agent's reply go out first
+        try:
+            await self.backend.set_trusted(address, True)
+            self.log("trusted", address=address)
+        except (BtError, KeyError, asyncio.TimeoutError) as e:
+            self.log("trust_failed", address=address, detail=repr(e))
+
+    def agent_cancel(self):
+        for p in list(self.prompts.values()):
+            if not p.future.done():
+                p.future.set_result(None)
+
+    # ── commands ──
+    def start_session(self, mode, msg):
+        if self.session:
+            return {"ok": False, "error": f"a {self.session.mode} session is running",
+                    "session": self.session.describe()}
+        if not self.backend.ready:
+            return {"ok": False, "error": "no bluetooth adapter"}
+        transport = msg.get("transport", self.args.transport)
+        if transport not in TRANSPORTS:
+            return {"ok": False, "error": f"transport must be one of {', '.join(TRANSPORTS)}"}
+        if mode == "scan":
+            window = float(msg.get("seconds", self.args.scan_seconds))
+            rssi_min = None
+        else:
+            window = float(msg.get("timeout", self.args.pair_window))
+            rssi_min = msg.get("rssi_min", self.args.rssi_min)
+        self.session_seq += 1
+        s = Session(self.session_seq, mode, transport, rssi_min, window)
+        self.session = s
+        s.task = asyncio.ensure_future(self.run_session(s))
+        return {"ok": True, "session": s.describe()}
+
+    async def handle(self, msg):
+        cmd = msg.get("cmd")
+        self.log("cmd", msg=msg)
+        if cmd == "status":
+            return {"ok": True, "backend": self.backend.name, "read_only": self.args.read_only,
+                    **self.backend.info,
+                    "session": self.session.describe() if self.session else None,
+                    "prompts": [{"id": p.id, "request": p.kind, "address": p.address}
+                                for p in self.prompts.values()]}
+        if cmd == "list":
+            pads = [d.summary() for d in self.backend.devices.values() if d.paired or d.trusted]
+            return {"ok": True, "pads": sorted(pads, key=lambda p: (p["name"] or "", p["address"]))}
+        if cmd == "pair_start":
+            if self.args.read_only:
+                return {"ok": False, "error": "read-only: use scan"}
+            return self.start_session("pair", msg)
+        if cmd == "scan":
+            return self.start_session("scan", msg)
+        if cmd == "pair_cancel":
+            if not self.session:
+                return {"ok": False, "error": "no session"}
+            self.session.task.cancel()
+            return {"ok": True}
+        if cmd == "forget":
+            if self.args.read_only:
+                return {"ok": False, "error": "read-only"}
+            address = str(msg.get("address", "")).upper()
+            dev = self.backend.devices.get(address)
+            if dev is None:
+                return {"ok": False, "error": f"no device {address}"}
+            if self.session and self.session.target == address:
+                self.session.task.cancel()
+            try:
+                await self.remove(dev, "forget")
+            except BtError as e:
+                return {"ok": False, "error": e.name, "detail": e.text}
+            return {"ok": True}
+        if cmd == "answer":
+            p = self.prompts.get(msg.get("id"))
+            if p is None or p.future.done():
+                return {"ok": False, "error": "no such prompt"}
+            p.future.set_result(bool(msg.get("accept")))
+            return {"ok": True}
+        if cmd == "fake":
+            if not isinstance(self.backend, FakeBackend):
+                return {"ok": False, "error": "only the fake backend takes fake commands"}
+            return await self.backend.fake(msg)
+        return {"ok": False, "error": f"unknown command {cmd!r}"}
+
+    async def on_client(self, reader, writer):
+        self.clients.append(writer)
+        try:
+            while line := await reader.readline():
+                try:
+                    msg = json.loads(line)
+                    if not isinstance(msg, dict):
+                        raise ValueError
+                except ValueError:
+                    self.send(writer, b'{"ok": false, "error": "bad json"}\n')
+                    continue
+                try:
+                    resp = await self.handle(msg)
+                except Exception as e:  # noqa: BLE001 -- a bad command mustn't kill the client
+                    self.log("error", where="command", cmd=msg.get("cmd"), detail=repr(e))
+                    resp = {"ok": False, "error": repr(e)}
+                resp["reply_to"] = msg.get("cmd")
+                self.send(writer, (json.dumps(resp) + "\n").encode())
+        except ConnectionError:
+            pass
+        finally:
+            if writer in self.clients:
+                self.clients.remove(writer)
+            writer.close()
+
+    async def run(self):
+        path = self.args.socket
+        if os.path.exists(path):
+            os.remove(path)
+        server = await asyncio.start_unix_server(self.on_client, path=path)
+        self.log("start", pid=os.getpid(), args=vars(self.args))
+        await self.backend.start(self)
+        sd_notify("READY=1")
+        print(f"couchmix-bt: listening on {path} ({self.backend.name} backend)", flush=True)
+        stop = asyncio.get_running_loop().create_future()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            asyncio.get_running_loop().add_signal_handler(sig, lambda: stop.done() or stop.set_result(0))
+        closed = asyncio.ensure_future(self.backend.wait_closed())
+        await asyncio.wait([stop, closed], return_when=asyncio.FIRST_COMPLETED)
+        code = 0 if stop.done() else 1
+        if closed.done():
+            self.log("bus_lost", detail="the system bus connection closed")
+        if self.session and self.session.task:
+            self.session.task.cancel()
+            await asyncio.gather(self.session.task, return_exceptions=True)
+        await self.backend.stop()
+        server.close()
+        self.log("stop", code=code)
+        return code
+
+
+def send(path, line, follow):
+    """--send: one command, its reply, then events until the session it
+    started ends or --follow seconds pass. For poking at it over SSH."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.connect(path)
+        s.sendall(line.encode() + b"\n")
+        s.settimeout(1.0)
+        deadline = time.monotonic() + follow
+        buf, replied = b"", False
+        while not replied or time.monotonic() < deadline:
+            try:
+                data = s.recv(65536)
+            except socket.timeout:
+                continue
+            if not data:
+                break
+            buf += data
+            while b"\n" in buf:
+                msg, buf = buf.split(b"\n", 1)
+                print(msg.decode(), flush=True)
+                rec = json.loads(msg)
+                replied = replied or "reply_to" in rec
+                if rec.get("event") == "session_done":
+                    return 0
+    return 0
+
+
+def main():
+    rt = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--backend", choices=["bluez", "fake"], default="bluez")
+    p.add_argument("--socket", default=os.path.join(rt, "couchmix-bt.sock"))
+    p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))
+    p.add_argument("--adapter", default=None, help="adapter name, e.g. hci0 (default: the first)")
+    p.add_argument("--transport", choices=TRANSPORTS, default="bredr",
+                   help="discovery transport; bredr finds classic pads fastest, auto adds LE pads")
+    p.add_argument("--rssi-min", type=int, default=-80,
+                   help="ignore gamepads weaker than this while pairing (dBm)")
+    p.add_argument("--pair-window", type=float, default=60.0, help="seconds pair_start looks for a pad")
+    p.add_argument("--scan-seconds", type=float, default=20.0)
+    p.add_argument("--pair-call-timeout", type=float, default=40.0,
+                   help="seconds to wait for Pair or Connect to answer")
+    p.add_argument("--bonded-wait", type=float, default=2.0,
+                   help="seconds to wait for Bonded after Pair returns")
+    p.add_argument("--connect-attempts", type=int, default=5)
+    p.add_argument("--connect-delay", type=float, default=1.0)
+    p.add_argument("--prompt-timeout", type=float, default=30.0,
+                   help="seconds before an unanswered prompt is rejected (BlueZ gives up at 60)")
+    p.add_argument("--dbus-timeout", type=float, default=10.0)
+    p.add_argument("--read-only", action="store_true",
+                   help="discovery and agent registration only: never pair, trust, connect, remove "
+                        "or change the adapter, and reject every agent request")
+    p.add_argument("--send", metavar="JSON", help="send one command to a running manager and print "
+                   "what comes back, e.g. --send '{\"cmd\": \"scan\"}'")
+    p.add_argument("--follow", type=float, default=0.0,
+                   help="with --send: keep printing events for this many seconds")
+    args = p.parse_args()
+    if args.send:
+        sys.exit(send(args.socket, args.send, args.follow))
+    backend = FakeBackend(args) if args.backend == "fake" else BluezBackend(args)
+    sys.exit(asyncio.run(Manager(args, backend).run()))
+
+
+if __name__ == "__main__":
+    main()

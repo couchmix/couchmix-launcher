@@ -11,6 +11,7 @@ What survives is the measurements, the decisions, the carts, and the Pi config.
 | (runner) | Not in this tree: the `couchmix` branch of [criccomini/wasmcart-native](https://github.com/criccomini/wasmcart-native/tree/couchmix), pinned in `pi/setup.sh` and `sim/Dockerfile`. It is upstream plus our open PRs (EGL crash, lifecycle, native Wayland GL, KMSDRM GL) plus Couchmix's hooks: heartbeat fd, SIGUSR1/SIGUSR2 suspend, resume input guard, audio fades. It stays on the pre-ABI-v4 base until v4 carts exist. |
 | `supervisor/couchmix_supervisor.py` | Launches games in systemd scopes, runs the heartbeat watchdog, pauses (SIGSTOP or cooperative), switches focus with `wlrctl`, rejects bad carts, logs everything to `events.jsonl`. |
 | `launcher/couchmix_launcher.py` | pygame launcher: cart list, Home menu, catches Home while the game has focus. |
+| `bt/couchmix_bt.py` | Milestone 002's Bluetooth manager (`couchmix-bt` user service): pairs the first gamepad discovery finds, forgets pads, and passes BlueZ's authorization requests on as prompts. Own socket, same JSON-lines style as the supervisor. |
 | `bench/couchmix_bench.py` | Runs the milestone checks, perf, and audio tests against a live supervisor, with an optional uinput virtual gamepad. |
 | `carts/` | Test carts in Zig (`probe`, `hang`, `crash`, `memhog`); packed carts in `carts/out/`. |
 | `pi/` | Pi setup, deploy, labwc config, systemd user units, the full run script, and the bare-KMS baseline. |
@@ -65,6 +66,39 @@ docker exec cm-sd /spike/sim/systemd-run-checks.sh
 ```
 
 The sim checks behavior, not performance: it renders in software.
+
+## Bluetooth manager
+
+`bt/couchmix_bt.py` keeps a NoInputNoOutput agent registered as BlueZ's
+default and the adapter pairable, and takes commands on
+`$XDG_RUNTIME_DIR/couchmix-bt.sock`: `list`, `pair_start`, `scan`,
+`pair_cancel`, `forget` and `answer` (for prompts). Its docstring has the
+full protocol. Everything it sees, including every RSSI reading during
+discovery, goes to `bt-events.jsonl` in the results directory.
+
+On the Pi it needs `python3-dbus-fast` and runs as `couchmix-bt.service`, part
+of `couchmix.target`. To look around without changing anything (no pairing,
+trusting, connecting or removing; the agent rejects every request):
+
+```sh
+bt=couchmix-spike/bt/couchmix_bt.py
+python3 $bt --read-only --results /tmp/bt &
+python3 $bt --send '{"cmd": "status"}'
+python3 $bt --send '{"cmd": "scan", "seconds": 20}' --follow 25
+kill %1
+```
+
+On the Mac, `--backend fake` needs only Python: a pretend adapter with one
+paired pad, where every discovery finds a new gamepad after 2 s, and a `fake`
+command makes pads drop, wake, unplug themselves or ask for authorization.
+
+The tests run it against python-dbusmock's `bluez5` template on a private
+system bus in Docker, extending the template at runtime with gamepads that
+turn up during discovery, `Bonded`, Pair errors and calls into the agent:
+
+```sh
+bt/run-tests.sh
+```
 
 ## Rebuilding the carts
 
