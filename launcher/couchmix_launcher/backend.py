@@ -113,7 +113,7 @@ class Backend(QObject):
 
     def __init__(self, args, log, started=None, power=True):
         super().__init__()
-        self.args, self.log = args, log
+        self.log = log
         self.started = time.monotonic() if started is None else started
         self.view = None
         self.gate = None
