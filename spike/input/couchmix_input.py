@@ -1,0 +1,1222 @@
+#!/usr/bin/env python3
+"""couchmix-input: every gamepad, for whichever UI is in front (milestone 004).
+
+The pad handling that used to live in the stand-in launcher, as a service
+with no window, so any UI only needs sockets. It reads every pad through
+SDL2's joystick and game controller subsystems (nothing else is
+initialized: no video, no audio), with the same hints and mapping file the
+runner uses, and:
+
+  - keys each pad the way the runner does (the input node's uniq, else its
+    phys) and numbers players in connection order;
+  - hands the numbering to the supervisor, takes the game's numbering back
+    when the game ends, and lights each pad's player LEDs;
+  - reads Home from the raw joystick button, not SDL's controller Guide
+    (SDL holds Guide's release for 250 ms and drops a second press inside
+    it), with Start held for 2 s as Home on a pad that has none;
+  - sends Home to the supervisor itself (pause while a game runs, resume
+    while it's paused), so a UI that's hidden or stalled can't delay it;
+  - notices a streaming pad going silent and tells the supervisor.
+
+It sleeps until a pad's event node has input, /dev/input changes, or a timer
+is due (key repeat, the Start hold, the silence watchdog), so it costs
+nothing while nobody touches a pad.
+
+Events (service -> every client), one JSON object per line:
+  {"event": "pads", "t": T, "pads": [{"key": ..., "slot": 0, "name": ...,
+      "battery": "80%" | null, "has_home": true, "silent": false}, ...]}
+      on connect and whenever a pad, its slot, battery or silence changes;
+      ordered by slot. slot is the library's numbering, or the game's while
+      one runs (null for a pad the game hasn't numbered).
+  {"event": "press", "t": T, "action": A, "slot": 0, "key": ..., "repeat": false,
+      "via": "button|stick|hold"}
+  {"event": "release", "t": T, "action": A, "slot": 0, "key": ...}
+      A is positional: up down left right confirm back x y lb rb start
+      select home. confirm is the bottom face button, whatever its label.
+      Held directions, x, lb and rb repeat (repeat: true, no release
+      between). The left stick is a d-pad (via "stick"). Start on a pad
+      without Home presses on release, unless it was held into Home (via
+      "hold"). While a game is launching or running, only home goes out.
+      A home press also has "sent": "home" | "resume" | null, what this
+      service asked the supervisor for; a UI must not send it again.
+
+Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
+  {"cmd": "pads"}                        -> "pads": [...]
+  {"cmd": "status"}                      -> "state", "supervisor", "slots", "pads"
+  {"cmd": "set_slots", "slots": {"0": key, ...}}
+                                         renumber the library's players;
+                                         refused while a game owns them
+  {"cmd": "set_leds", "key": key, "slot": n}
+                                         show slot n on that pad's LEDs
+  {"cmd": "rumble", "key": key, "strength": 0.5, "ms": 250}
+                                         buzz one pad, e.g. to say which is which
+
+To the supervisor ($XDG_RUNTIME_DIR/couchmix.sock): status on connect,
+set_pads whenever the library's numbering changes, home and resume, and
+pad_lost (why: silent or removed) for a pad that drops while a game runs.
+From it: state, to know who owns input and slots, and slots, the runner's
+numbering during a game.
+
+Everything is also appended to <results>/input.jsonl with a CLOCK_MONOTONIC
+timestamp, the clock the supervisor, the launcher and the runner use.
+"""
+
+import argparse
+import ctypes
+import ctypes.util
+import glob
+import json
+import os
+import selectors
+import signal
+import socket
+import struct
+import sys
+import time
+
+# Before SDL starts. With no window SDL doesn't drop pad input anyway; the
+# hint is for parity with the runner. HIDAPI off: evdev and the kernel
+# drivers only, or SDL would send pads its own init, LED and rumble
+# commands. Button labels off: the bottom face button is A (confirm) on
+# every pad, as in the runner. No signal handlers: SIGTERM stops us.
+os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")
+os.environ.setdefault("SDL_JOYSTICK_HIDAPI", "0")
+os.environ.setdefault("SDL_GAMECONTROLLER_USE_BUTTON_LABELS", "0")
+os.environ.setdefault("SDL_NO_SIGNAL_HANDLERS", "1")
+
+MAX_SLOTS = 4
+HOME_HOLD_S = 2.0  # hold Start this long on a pad with no Home button
+REPEAT_DELAY_S = 0.4
+REPEAT_EVERY_S = 0.08
+REPEATS = ("up", "down", "left", "right", "x", "lb", "rb")
+STICK_ON, STICK_OFF = 20000, 12000  # left stick as a d-pad, with hysteresis
+LOST_AFTER_S = 0.5  # a pad that streams and goes this quiet has dropped
+WATCH_EVERY_S = 0.05  # how often the silence watchdog reads motion sensors
+BATTERY_EVERY_S = 10.0
+HOTPLUG_PUMPS = (0.05, 0.2, 0.5, 1.0, 2.0)  # after /dev/input changes, for udev
+BACKSTOP_S = 5.0  # pump SDL at least this often, whatever happens
+SUP_RETRY_S = 0.5
+CLIENT_BACKLOG = 1 << 20  # a client this far behind isn't reading: drop it
+GAME_OWNS_INPUT = ("launching", "running")
+GAME_OWNS_SLOTS = ("launching", "running", "paused")
+MAPPING_FILES = ("~/couchmix/src/wasmcart-native/deps/gamecontrollerdb.txt",
+                 "/build/wasmcart-native/deps/gamecontrollerdb.txt")
+
+# SDL_GameControllerButton -> action. GUIDE is missing on purpose: Home
+# comes from the raw joystick button (see Pad.guide).
+BUTTONS = {0: "confirm", 1: "back", 2: "x", 3: "y", 4: "select", 6: "start",
+           9: "lb", 10: "rb", 11: "up", 12: "down", 13: "left", 14: "right"}
+GUIDE = 5
+AXIS_LEFTX, AXIS_LEFTY = 0, 1
+
+
+# ── pure logic: keys, slots, buttons ──
+
+def clean_key(key):
+    """Match pad_key_clean() in the runner (src/pad_slots.h)."""
+    out = []
+    for ch in key:
+        if ch <= " " or ch in ",=" or ch == "\x7f":
+            out.append("_")
+        else:
+            out.append(ch.lower())
+    return "".join(out)[:63]
+
+
+class Slots:
+    """The library's player numbering: {slot: key}, in connection order.
+    A pad keeps its slot while it's connected; a new one takes the lowest
+    free slot."""
+
+    def __init__(self, max_slots=MAX_SLOTS):
+        self.max = max_slots
+        self.by_slot = {}
+
+    def of(self, key):
+        return next((s for s, k in self.by_slot.items() if k == key), None)
+
+    def assign(self, key):
+        """The key's slot, giving it one if it has none. None when full."""
+        slot = self.of(key)
+        if slot is not None:
+            return slot
+        for slot in range(self.max):
+            if slot not in self.by_slot:
+                self.by_slot[slot] = key
+                return slot
+        return None
+
+    def release(self, key):
+        slot = self.of(key)
+        if slot is None:
+            return False
+        del self.by_slot[slot]
+        return True
+
+    def adopt(self, theirs, here):
+        """Take another numbering ({slot: key}, the game's or a restarted
+        supervisor's) for the pads still here, then number the rest in
+        connection order (here is the connected keys, in that order)."""
+        self.by_slot = {int(s): k for s, k in theirs.items()
+                        if k in here and 0 <= int(s) < self.max}
+        for key in here:
+            self.assign(key)
+
+    def wire(self):
+        return {str(s): k for s, k in sorted(self.by_slot.items())}
+
+
+class Actions:
+    """Turns pads' buttons and sticks into positional presses and releases:
+    repeats for held directions, the left stick as a d-pad, and Start held
+    as Home on a pad that has no Home button.
+
+    Everything returns [(pad id, "press"|"release", action, via, repeat)].
+    """
+
+    def __init__(self, delay=REPEAT_DELAY_S, every=REPEAT_EVERY_S, hold=HOME_HOLD_S):
+        self.delay, self.every, self.hold = delay, every, hold
+        self.held = {}  # (pad, source) -> [action, via, next repeat or None]
+        self.sticks = {}  # (pad, axis) -> direction
+        self.starts = {}  # pad -> [when Start went down, held into Home]
+
+    def _down(self, pad, src, action, via, now):
+        self.held[(pad, src)] = [action, via, now + self.delay if action in REPEATS else None]
+        return [(pad, "press", action, via, False)]
+
+    def _up(self, pad, src):
+        h = self.held.pop((pad, src), None)
+        return [(pad, "release", h[0], h[1], False)] if h else []
+
+    def button(self, pad, action, down, now, has_home=True):
+        """A button by action name (home, start, confirm, ...)."""
+        if action == "start" and not has_home:
+            if down:
+                self.starts[pad] = [now, False]
+                return []
+            st = self.starts.pop(pad, None)
+            if st is None or st[1]:
+                return []  # it was Home
+            return [(pad, "press", "start", "button", False), (pad, "release", "start", "button", False)]
+        if down:
+            return self._down(pad, ("button", action), action, "button", now)
+        return self._up(pad, ("button", action))
+
+    def axis(self, pad, axis, value, now):
+        if axis not in (AXIS_LEFTX, AXIS_LEFTY):
+            return []
+        neg, pos = ("left", "right") if axis == AXIS_LEFTX else ("up", "down")
+        cur = self.sticks.get((pad, axis))
+        if value <= -STICK_ON:
+            want = neg
+        elif value >= STICK_ON:
+            want = pos
+        else:
+            want = cur if abs(value) > STICK_OFF else None
+        if want == cur:
+            return []  # stick noise
+        self.sticks[(pad, axis)] = want
+        out = self._up(pad, ("stick", axis))
+        if want:
+            out += self._down(pad, ("stick", axis), want, "stick", now)
+        return out
+
+    def due(self, now):
+        out = []
+        for (pad, _), h in self.held.items():
+            if h[2] is not None and h[2] <= now:
+                out.append((pad, "press", h[0], h[1], True))
+                h[2] = now + self.every  # at most one per call: no burst after a stall
+        for pad, st in self.starts.items():
+            if not st[1] and now - st[0] >= self.hold:
+                st[1] = True
+                out += [(pad, "press", "home", "hold", False), (pad, "release", "home", "hold", False)]
+        return out
+
+    def next_due(self):
+        times = [h[2] for h in self.held.values() if h[2] is not None]
+        times += [st[0] + self.hold for st in self.starts.values() if not st[1]]
+        return min(times) if times else None
+
+    def stop_repeats(self):
+        """The screen behind the pads changed (a game started, Home opened):
+        what's held stops repeating, but still gets its release."""
+        for h in self.held.values():
+            h[2] = None
+
+    def forget(self, pad):
+        for k in [k for k in self.held if k[0] == pad]:
+            del self.held[k]
+        for k in [k for k in self.sticks if k[0] == pad]:
+            del self.sticks[k]
+        self.starts.pop(pad, None)
+
+
+# ── sysfs: identity, battery, LEDs ──
+
+def read_sys(path):
+    try:
+        with open(path) as f:
+            return f.readline().strip()
+    except OSError:
+        return ""
+
+
+def write_sys(path, value):
+    try:
+        with open(path, "w") as f:
+            f.write(str(value))
+        return True
+    except OSError:
+        return False
+
+
+def node_key(node):
+    k = read_sys(f"/sys/class/input/{node}/device/uniq") or read_sys(f"/sys/class/input/{node}/device/phys")
+    return clean_key(k) if k else ""
+
+
+def battery(node):
+    """The pad's battery from sysfs, or None. SDL's evdev backend has none.
+
+    The power supply hangs off the HID device, two levels up from the input
+    node. hid-playstation gives a percentage; hid-nintendo only a level.
+    """
+    if not node:
+        return None
+    base = f"/sys/class/input/{node}/device/device/power_supply"
+    try:
+        supply = sorted(os.listdir(base))[0]
+    except (OSError, IndexError):
+        return None
+    cap = read_sys(f"{base}/{supply}/capacity")
+    level = read_sys(f"{base}/{supply}/capacity_level")
+    status = read_sys(f"{base}/{supply}/status")
+    text = f"{cap}%" if cap else (level.lower() if level and level != "Unknown" else "")
+    if status == "Charging":
+        text += " charging"
+    return text or None
+
+
+# Player LEDs, the way each console family numbers players. A pad's LED class
+# devices hang off its HID device and are renamed on every reconnect, so they
+# are found from the pad's current input node each time.
+PLAYER_LEDS = {
+    4: [{1}, {2}, {3}, {4}],                    # Switch: one LED per player
+    5: [{3}, {2, 4}, {1, 3, 5}, {1, 2, 4, 5}],  # DualSense, as on a PS5
+}
+LIGHTBAR = [(0, 0, 64), (64, 0, 0), (0, 64, 0), (32, 0, 32)]  # DualShock 4, as on a PS4
+
+
+def set_pad_leds(node, slot):
+    """Show the pad's player number on its LEDs. Needs the udev rule in
+    spike/pi/setup.sh; without it the kernel's own numbering stays."""
+    if not node:
+        return False
+    base = f"/sys/class/input/{node}/device/device/leds"
+    try:
+        leds = os.listdir(base)
+    except OSError:
+        return False
+    players = sorted((l for l in leds if ":player-" in l), key=lambda l: int(l.rsplit("-", 1)[1]))
+    ok = False
+    if players and len(players) in PLAYER_LEDS and slot < len(PLAYER_LEDS[len(players)]):
+        lit = PLAYER_LEDS[len(players)][slot]
+        for i, led in enumerate(players, 1):
+            ok = write_sys(f"{base}/{led}/brightness", 1 if i in lit else 0) or ok
+    colors = {l.rsplit(":", 1)[-1]: l for l in leds if l.rsplit(":", 1)[-1] in ("red", "green", "blue")}
+    if len(colors) == 3 and slot < len(LIGHTBAR):
+        for name, v in zip(("red", "green", "blue"), LIGHTBAR[slot]):
+            ok = write_sys(f"{base}/{colors[name]}/brightness", v) or ok
+    return ok
+
+
+class PadWatch:
+    """Notices a pad that stopped talking before the kernel does.
+
+    A Bluetooth pad that goes out of range or loses power stays "connected"
+    until the link supervision timeout, 20 s by the spec, and the game holds
+    its last input all that time. Switch and PlayStation pads send reports
+    continuously even when untouched (through their motion-sensor node), so
+    silence from one of them means it's gone. Pads that only report on
+    change (Xbox, uinput) never stream, and only the kernel can call them.
+
+    poll() runs every `every` seconds while any pad has a sensor node, and
+    drains what's waiting rather than waking on every report.
+    """
+
+    def __init__(self, every=WATCH_EVERY_S):
+        self.every = every
+        self.polls = max(2, int(round(0.5 / every)))  # data in this many polls within 1 s: it streams
+        self.nodes = {}  # key -> [InputDevice]
+        self.last = {}  # key -> monotonic of the last report
+        self.streaming = {}  # key -> recent poll times that had data
+        self.lost = set()
+
+    def watch(self, key, node, devs=None):
+        """Start watching a pad's motion-sensor node, if it has one. Again
+        for a pad with none yet: the sensor node can turn up after the pad's."""
+        if self.nodes.get(key):
+            return
+        if devs is None:
+            devs = self.sensor_nodes(key) if node else []
+        self.nodes[key] = devs
+        self.last.setdefault(key, time.monotonic())
+        self.streaming.setdefault(key, [])
+
+    @staticmethod
+    def sensor_nodes(key):
+        try:
+            from evdev import InputDevice, ecodes
+        except ImportError:
+            return []
+        devs = []
+        for n in sorted(os.listdir("/sys/class/input")):
+            # Only the motion-sensor node, which shares the pad's key: that's
+            # the one that streams while nobody touches the pad.
+            if not n.startswith("event") or node_key(n) != key:
+                continue
+            try:
+                d = InputDevice(f"/dev/input/{n}")
+            except OSError:
+                continue
+            if ecodes.INPUT_PROP_ACCELEROMETER in d.input_props():
+                devs.append(d)
+            else:
+                d.close()
+        return devs
+
+    def forget(self, key):
+        for d in self.nodes.pop(key, []):
+            try:
+                d.close()
+            except OSError:
+                pass
+        self.last.pop(key, None)
+        self.streaming.pop(key, None)
+        self.lost.discard(key)
+
+    def active(self):
+        return any(self.nodes.values())
+
+    def poll(self, now):
+        """Read what's waiting. Returns ([newly lost keys], [keys back])."""
+        lost, back = [], []
+        for key, devs in self.nodes.items():
+            got = False
+            for d in devs:
+                try:
+                    while d.read_one() is not None:
+                        got = True
+                except (BlockingIOError, OSError):
+                    pass
+            if got:
+                self.last[key] = now
+                times = self.streaming[key]
+                times.append(now)
+                del times[:-self.polls]
+                if key in self.lost:
+                    self.lost.discard(key)
+                    back.append(key)
+            elif key not in self.lost and self.streams(key) and now - self.last[key] > LOST_AFTER_S:
+                self.lost.add(key)
+                lost.append(key)
+        return lost, back
+
+    def streams(self, key):
+        times = self.streaming.get(key) or []
+        return len(times) >= self.polls and times[-1] - times[0] < 1.0
+
+
+# ── SDL through ctypes ──
+
+class SDL:
+    """The few SDL2 calls this needs, through ctypes: pygame's event API
+    won't run without the video subsystem, and there's no window here.
+    Loads the same libSDL2 pygame and the runner use."""
+
+    JOYBUTTONDOWN, JOYBUTTONUP, JOYDEVICEADDED, JOYDEVICEREMOVED = 0x603, 0x604, 0x605, 0x606
+    CAXIS, CBUTTONDOWN, CBUTTONUP, CADDED, CREMOVED, CREMAPPED = 0x650, 0x651, 0x652, 0x653, 0x654, 0x655
+    INIT_GAMECONTROLLER = 0x2000  # brings in the joystick and events subsystems
+
+    class Bind(ctypes.Structure):
+        _fields_ = [("type", ctypes.c_int), ("a", ctypes.c_int), ("b", ctypes.c_int)]
+
+    def __init__(self):
+        self.lib = self.load()
+        L = self.lib
+        vp, cp, i = ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int
+        sigs = {
+            "SDL_Init": (i, [ctypes.c_uint32]),
+            "SDL_GetError": (cp, []),
+            "SDL_GetPlatform": (cp, []),
+            "SDL_PollEvent": (i, [vp]),
+            "SDL_NumJoysticks": (i, []),
+            "SDL_IsGameController": (i, [i]),
+            "SDL_JoystickGetDeviceInstanceID": (i, [i]),
+            "SDL_JoystickPathForIndex": (cp, [i]),
+            "SDL_GameControllerOpen": (vp, [i]),
+            "SDL_GameControllerClose": (None, [vp]),
+            "SDL_GameControllerName": (cp, [vp]),
+            "SDL_GameControllerAddMapping": (i, [cp]),
+            "SDL_GameControllerGetBindForButton": (self.Bind, [vp, i]),
+            "SDL_GameControllerRumble": (i, [vp, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint32]),
+        }
+        for name, (res, args) in sigs.items():
+            f = getattr(L, name)
+            f.restype, f.argtypes = res, args
+        self.buf = ctypes.create_string_buffer(56)  # sizeof(SDL_Event)
+
+    @staticmethod
+    def load():
+        names = ["libSDL2-2.0.so.0", "libSDL2.so", ctypes.util.find_library("SDL2")]
+        try:  # the Mac: the dylib pygame bundles
+            import importlib.util
+            spec = importlib.util.find_spec("pygame")
+            if spec and spec.origin:
+                names += glob.glob(os.path.join(os.path.dirname(spec.origin), ".dylibs", "libSDL2*.dylib"))
+        except ImportError:
+            pass
+        for name in filter(None, names):
+            try:
+                return ctypes.CDLL(name)
+            except OSError:
+                pass
+        raise OSError("libSDL2 not found")
+
+    def error(self):
+        return (self.lib.SDL_GetError() or b"").decode(errors="replace")
+
+    def init(self):
+        if self.lib.SDL_Init(self.INIT_GAMECONTROLLER) < 0:
+            raise OSError(f"SDL_Init: {self.error()}")
+
+    def add_mappings(self, path):
+        """The runner's mapping file, loaded the way the runner loads it:
+        this platform's lines only (SDL_GameControllerAddMapping ignores the
+        platform field, and another platform's line for the same GUID can
+        replace the right one)."""
+        platform = (self.lib.SDL_GetPlatform() or b"").decode()
+        n = 0
+        with open(path, errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if "platform:" in line and line.split("platform:", 1)[1].split(",", 1)[0] != platform:
+                    continue
+                if self.lib.SDL_GameControllerAddMapping(line.encode()) >= 0:
+                    n += 1
+        return n
+
+    def events(self):
+        """Pump SDL and yield (type, which, a, b): a/b are the button and
+        state, or the axis and value."""
+        while self.lib.SDL_PollEvent(self.buf):
+            raw = self.buf.raw
+            typ, _, which = struct.unpack_from("<IIi", raw)
+            if typ == self.CAXIS:
+                axis, value = struct.unpack_from("<B3xh", raw, 12)
+                yield typ, which, axis, value
+            elif typ in (self.CBUTTONDOWN, self.CBUTTONUP, self.JOYBUTTONDOWN, self.JOYBUTTONUP):
+                button, state = struct.unpack_from("<BB", raw, 12)
+                yield typ, which, button, state
+            elif typ in (self.JOYDEVICEADDED, self.JOYDEVICEREMOVED, self.CADDED, self.CREMOVED,
+                         self.CREMAPPED):
+                yield typ, which, None, None
+
+    def controllers(self):
+        """(device index, instance id) of every joystick SDL maps."""
+        out = []
+        for i in range(self.lib.SDL_NumJoysticks()):
+            if self.lib.SDL_IsGameController(i):
+                out.append((i, self.lib.SDL_JoystickGetDeviceInstanceID(i)))
+        return out
+
+    def open(self, index):
+        """(controller, name, event node, raw Home button or None, has Home)."""
+        gc = self.lib.SDL_GameControllerOpen(index)
+        if not gc:
+            return None
+        path = self.lib.SDL_JoystickPathForIndex(index) or b""
+        node = None
+        if path.startswith(b"/dev/input/") and b"/" not in path[11:]:
+            node = path[11:].decode()
+        name = (self.lib.SDL_GameControllerName(gc) or b"").decode(errors="replace")
+        bind = self.lib.SDL_GameControllerGetBindForButton(gc, GUIDE)
+        # SDL_CONTROLLER_BINDTYPE_BUTTON: the raw button Home is mapped from.
+        guide = bind.a if bind.type == 1 else None
+        return gc, name, node, guide, bind.type != 0
+
+    def remapped(self, gc):
+        bind = self.lib.SDL_GameControllerGetBindForButton(gc, GUIDE)
+        return (bind.a if bind.type == 1 else None), bind.type != 0
+
+    def close(self, gc):
+        self.lib.SDL_GameControllerClose(gc)
+
+    def rumble(self, gc, strength, ms):
+        v = max(0, min(0xFFFF, int(strength * 0xFFFF)))
+        return self.lib.SDL_GameControllerRumble(gc, v, v, int(ms)) == 0
+
+
+IN_ATTRIB, IN_MOVED_TO, IN_CREATE, IN_DELETE = 0x004, 0x080, 0x100, 0x200
+
+
+def inotify_dev_input():
+    """A non-blocking inotify fd on /dev/input, or None. It wakes the loop
+    when a pad comes or goes; SDL notices it on the next pump."""
+    try:
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+        fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        if fd < 0:
+            return None
+        if libc.inotify_add_watch(fd, b"/dev/input", IN_ATTRIB | IN_CREATE | IN_DELETE | IN_MOVED_TO) < 0:
+            os.close(fd)
+            return None
+        return fd
+    except (OSError, AttributeError):
+        return None
+
+
+def inotify_changes(fd):
+    """Drain the fd. Returns the OR of the masks of events on event nodes."""
+    mask = 0
+    try:
+        while data := os.read(fd, 4096):
+            off = 0
+            while off + 16 <= len(data):
+                _, m, _, n = struct.unpack_from("iIII", data, off)
+                if data[off + 16:off + 16 + n].startswith(b"event"):
+                    mask |= m
+                off += 16 + n
+    except OSError:
+        pass
+    return mask
+
+
+# ── sockets ──
+
+class Conn:
+    """A non-blocking JSON-lines connection with an output buffer."""
+
+    def __init__(self, sock):
+        self.sock = sock
+        sock.setblocking(False)
+        self.inbuf = b""
+        self.out = bytearray()
+
+    def send(self, msg):
+        self.out += (json.dumps(msg) + "\n").encode()
+        return self.flush()
+
+    def flush(self):
+        """False if the connection is gone or hopelessly behind."""
+        while self.out:
+            try:
+                n = self.sock.send(self.out)
+            except (BlockingIOError, InterruptedError):
+                return len(self.out) < CLIENT_BACKLOG
+            except OSError:
+                return False
+            del self.out[:n]
+        return True
+
+    def lines(self):
+        """Whole lines that have arrived, or None once it's closed."""
+        try:
+            data = self.sock.recv(65536)
+        except (BlockingIOError, InterruptedError):
+            return []
+        except OSError:
+            return None
+        if not data:
+            return None
+        self.inbuf += data
+        out = []
+        while b"\n" in self.inbuf:
+            line, self.inbuf = self.inbuf.split(b"\n", 1)
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(msg, dict):
+                out.append(msg)
+        if len(self.inbuf) > CLIENT_BACKLOG:
+            return None
+        return out
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+class Pad:
+    def __init__(self, iid, gc, key, node, name, guide, has_home):
+        self.iid, self.gc, self.key, self.node, self.name = iid, gc, key, node, name
+        self.guide = guide  # the raw joystick button Home is mapped from, or None
+        self.has_home = has_home
+        self.fd = None  # our own read-only handle on its event node, to wake on
+        self.shown = None  # the slot its LEDs show
+        self.battery = None
+
+
+# ── the service ──
+
+class Service:
+    def __init__(self, args, sdl=None):
+        self.args = args
+        self.sdl = sdl
+        os.makedirs(args.results, exist_ok=True)
+        self.log_f = open(os.path.join(args.results, "input.jsonl"), "a", buffering=1)
+        self.sel = selectors.DefaultSelector()
+        self.pads = {}  # SDL instance id -> Pad, in connection order
+        self.slots = Slots()
+        self.game_slots = {}  # slot -> {"key", "connected"}: the runner's, while a game runs
+        self.state = None  # the supervisor's, None while it isn't connected
+        self.sup = None  # Conn to the supervisor
+        self.synced = False  # its status reply is in: slots can go out
+        self.sup_tried = 0.0
+        self.clients = []
+        self.actions = Actions()
+        self.watch = PadWatch()
+        self.watched = 0.0
+        self.batteries_read = 0.0
+        self.pumped = 0.0
+        self.pump_at = []  # extra SDL pumps booked after a hotplug
+        self.inotify = None
+        self.listener = None
+        self.running = True
+
+    def log(self, kind, **fields):
+        self.log_f.write(json.dumps({"t": time.monotonic(), "kind": kind, **fields}) + "\n")
+
+    # ── setup ──
+    def listen(self):
+        path = self.args.listen
+        if os.path.exists(path):
+            os.remove(path)
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.bind(path)
+        s.listen(8)
+        s.setblocking(False)
+        self.listener = s
+        self.sel.register(s, selectors.EVENT_READ, ("listen", None))
+
+    def start_sdl(self):
+        self.sdl.init()
+        path = self.args.mappings
+        if path is None:
+            path = next((p for p in map(os.path.expanduser, MAPPING_FILES) if os.path.exists(p)), "")
+        if path:
+            try:
+                self.log("mappings", path=path, loaded=self.sdl.add_mappings(path))
+            except OSError as e:
+                self.log("mappings", path=path, error=str(e))
+        self.inotify = inotify_dev_input()
+        if self.inotify is not None:
+            self.sel.register(self.inotify, selectors.EVENT_READ, ("inotify", None))
+        self.pump(time.monotonic())
+
+    # ── what goes out ──
+    def slot_of(self, key):
+        if self.state in GAME_OWNS_SLOTS:
+            return next((s for s, v in self.game_slots.items() if v["key"] == key and v["connected"]), None)
+        return self.slots.of(key)
+
+    def pad_list(self):
+        pads = [{"key": p.key, "slot": self.slot_of(p.key), "name": p.name, "battery": p.battery,
+                 "has_home": p.has_home, "silent": p.key in self.watch.lost} for p in self.pads.values()]
+        return sorted(pads, key=lambda p: (p["slot"] is None, p["slot"] or 0))
+
+    def publish(self, msg):
+        msg.setdefault("t", time.monotonic())
+        for c in list(self.clients):
+            if not c.send(msg):
+                self.drop_client(c)
+            elif c.out:
+                self.sel.modify(c.sock, selectors.EVENT_READ | selectors.EVENT_WRITE, ("client", c))
+
+    def publish_pads(self):
+        self.publish({"event": "pads", "pads": self.pad_list()})
+
+    def to_sup(self, **msg):
+        if not self.sup:
+            return False
+        msg.setdefault("t", time.monotonic())
+        if self.sup.send(msg):
+            if self.sup.out:
+                self.sel.modify(self.sup.sock, selectors.EVENT_READ | selectors.EVENT_WRITE, ("sup", None))
+            return True
+        self.sup_lost()
+        return False
+
+    def push_slots(self):
+        """The library's numbering to the supervisor (which hands it to the
+        next game) and onto the LEDs."""
+        if self.synced:
+            self.to_sup(cmd="set_pads", pads=self.slots.wire())
+        self.log("slots", slots=self.slots.wire())
+        self.show_leds()
+
+    def show_leds(self):
+        """Light each connected pad's LEDs for its current slot."""
+        for p in self.pads.values():
+            slot = self.slot_of(p.key)
+            if slot is not None and p.shown != slot and set_pad_leds(p.node, slot):
+                p.shown = slot
+                self.log("pad_leds", key=p.key, slot=slot)
+
+    # ── pads ──
+    def pump(self, now):
+        """Read everything SDL has, adding and removing pads as it says."""
+        self.pumped = now
+        rescan = False
+        if self.sdl is None:
+            return
+        S = SDL
+        for typ, which, a, b in self.sdl.events():
+            if typ in (S.JOYDEVICEADDED, S.CADDED):
+                rescan = True
+            elif typ in (S.CREMOVED, S.JOYDEVICEREMOVED):
+                if which in self.pads:
+                    self.pad_removed(which)
+            elif typ == S.CREMAPPED and which in self.pads:
+                p = self.pads[which]
+                p.guide, p.has_home = self.sdl.remapped(p.gc)
+            elif typ in (S.CBUTTONDOWN, S.CBUTTONUP):
+                p = self.pads.get(which)
+                if not p:
+                    continue
+                if a == GUIDE:
+                    if p.guide is None:  # Home isn't a plain button on this pad: take SDL's
+                        self.emit(self.actions.button(which, "home", b == 1, time.monotonic()))
+                elif a in BUTTONS:
+                    self.emit(self.actions.button(which, BUTTONS[a], b == 1, time.monotonic(),
+                                                  p.has_home))
+            elif typ in (S.JOYBUTTONDOWN, S.JOYBUTTONUP):
+                p = self.pads.get(which)
+                if p and p.guide is not None and a == p.guide:
+                    self.emit(self.actions.button(which, "home", b == 1, time.monotonic()))
+            elif typ == S.CAXIS:
+                if which in self.pads:
+                    self.emit(self.actions.axis(which, a, b, time.monotonic()))
+        if rescan:
+            self.rescan()
+
+    def rescan(self):
+        for index, iid in self.sdl.controllers():
+            if iid in self.pads:
+                continue
+            opened = self.sdl.open(index)
+            if not opened:
+                continue
+            gc, name, node, guide, has_home = opened
+            key = (node_key(node) if node else "") or f"sdl-{iid}"
+            self.pad_added(Pad(iid, gc, key, node, name, guide, has_home))
+
+    def pad_added(self, p):
+        self.pads[p.iid] = p
+        if p.node:
+            try:
+                p.fd = os.open(f"/dev/input/{p.node}", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+                self.sel.register(p.fd, selectors.EVENT_READ, ("pad", p))
+            except OSError:
+                p.fd = None
+        p.battery = battery(p.node)
+        self.watch.watch(p.key, p.node)
+        slot = None
+        if self.state not in GAME_OWNS_SLOTS:  # the game numbers pads while it runs
+            known = self.slots.of(p.key)
+            slot = self.slots.assign(p.key)
+            if slot != known:
+                self.push_slots()
+        self.show_leds()
+        self.log("pad_added", name=p.name, key=p.key, node=p.node, slot=slot, has_home=p.has_home,
+                 guide=p.guide)
+        self.publish_pads()
+
+    def pad_removed(self, iid):
+        p = self.pads.pop(iid)
+        if p.fd is not None:
+            try:
+                self.sel.unregister(p.fd)
+            except (KeyError, ValueError):
+                pass
+            os.close(p.fd)
+        if self.sdl and p.gc:
+            self.sdl.close(p.gc)
+        held = [e for e in self.actions.held if e[0] == iid]
+        self.emit([(iid, "release", self.actions.held[e][0], self.actions.held[e][1], False) for e in held],
+                  key=p.key, slot=self.slot_of(p.key))
+        self.actions.forget(iid)
+        if not any(q.key == p.key for q in self.pads.values()):
+            self.watch.forget(p.key)
+            if self.state == "running":
+                self.to_sup(cmd="pad_lost", key=p.key, why="removed")
+            if self.state not in GAME_OWNS_SLOTS and self.slots.release(p.key):
+                self.push_slots()
+        self.log("pad_removed", name=p.name, key=p.key)
+        self.publish_pads()
+
+    def drain(self, p):
+        """Empty our handle on the pad's node: it only wakes the loop."""
+        try:
+            while os.read(p.fd, 64 * 24):
+                pass
+        except BlockingIOError:
+            pass
+        except OSError:  # gone (ENODEV): SDL says so on the pump
+            self.sel.unregister(p.fd)
+            os.close(p.fd)
+            p.fd = None
+            self.book_pumps(time.monotonic())
+
+    def book_pumps(self, now):
+        self.pump_at = sorted(set(self.pump_at + [now + d for d in HOTPLUG_PUMPS]))
+
+    # ── presses ──
+    def emit(self, out, key=None, slot=None):
+        for iid, kind, action, via, repeat in out:
+            p = self.pads.get(iid)
+            k = p.key if p else key
+            s = self.slot_of(k) if p else slot
+            if action == "home":
+                if kind == "press":
+                    self.home(k, s, via)
+                else:
+                    self.publish({"event": "release", "action": "home", "slot": s, "key": k})
+                continue
+            if self.state in GAME_OWNS_INPUT:
+                continue  # the game has the pads
+            if kind == "press":
+                if not repeat:
+                    self.log("press", action=action, key=k, slot=s, via=via)
+                self.publish({"event": "press", "action": action, "slot": s, "key": k,
+                              "repeat": repeat, "via": via})
+            else:
+                self.publish({"event": "release", "action": action, "slot": s, "key": k})
+
+    def home(self, key, slot, via):
+        """Home goes straight to the supervisor: pause the game in front, or
+        resume the paused one. A UI only hears about it."""
+        t = time.monotonic()
+        sent = {"running": "home", "paused": "resume"}.get(self.state)
+        if sent and not self.to_sup(cmd=sent, t=t):
+            sent = None
+        self.log("home_press", key=key, slot=slot, via=via, state=self.state, sent=sent,
+                 took=time.monotonic() - t)
+        self.publish({"event": "press", "action": "home", "slot": slot, "key": key, "repeat": False,
+                      "via": via, "sent": sent, "t": t})
+
+    # ── the supervisor ──
+    def sup_connect(self, now):
+        self.sup_tried = now
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            s.connect(self.args.socket)
+        except OSError:
+            s.close()
+            return
+        self.sup = Conn(s)
+        self.synced = False
+        self.sel.register(s, selectors.EVENT_READ, ("sup", None))
+        self.log("supervisor", connected=True)
+        self.to_sup(cmd="status")
+
+    def sup_lost(self):
+        if not self.sup:
+            return
+        try:
+            self.sel.unregister(self.sup.sock)
+        except (KeyError, ValueError):
+            pass
+        self.sup.close()
+        self.sup = None
+        self.synced = False
+        self.sup_tried = time.monotonic()
+        if self.state is not None:
+            self.state = None
+            self.game_slots = {}
+            self.publish_pads()
+        self.log("supervisor", connected=False)
+
+    def handle_sup(self, msg):
+        ev = msg.get("event")
+        if msg.get("reply_to") == "status" and msg.get("ok"):
+            self.state = msg.get("state")
+            theirs = {s: v.get("key") if isinstance(v, dict) else v for s, v in (msg.get("slots") or {}).items()}
+            self.synced = True
+            if self.state in GAME_OWNS_SLOTS:
+                self.game_slots = {int(s): v for s, v in (msg.get("slots") or {}).items()
+                                   if isinstance(v, dict)}
+            else:
+                # A restarted service picks the numbering up from the
+                # supervisor, which kept it; a restarted supervisor gets ours.
+                if theirs:
+                    self.slots.adopt(theirs, self.connected_keys())
+                for key in self.connected_keys():
+                    self.slots.assign(key)
+                self.push_slots()
+            self.show_leds()
+            self.publish_pads()
+        elif msg.get("reply_to") and not msg.get("ok"):
+            self.log("supervisor_refused", cmd=msg.get("reply_to"), error=msg.get("error"))
+        elif ev == "state":
+            prev, self.state = self.state, msg.get("state")
+            if prev != self.state:
+                self.actions.stop_repeats()
+            if self.state == "idle" and prev in GAME_OWNS_SLOTS:
+                # Back in the library: keep the game's numbering for the pads
+                # still here, and number any it didn't.
+                if self.game_slots:
+                    self.slots.adopt({s: v["key"] for s, v in self.game_slots.items()},
+                                     self.connected_keys())
+                else:
+                    for key in self.connected_keys():
+                        self.slots.assign(key)
+                self.game_slots = {}
+                self.push_slots()
+            elif self.state in GAME_OWNS_SLOTS and prev not in GAME_OWNS_SLOTS:
+                # The runner starts from the library's numbering, and says
+                # when it changes.
+                self.game_slots = {s: {"key": k, "connected": True} for s, k in self.slots.by_slot.items()}
+            self.publish_pads()
+        elif ev == "slots":
+            self.game_slots = {int(s): v for s, v in (msg.get("slots") or {}).items() if isinstance(v, dict)}
+            self.show_leds()
+            self.publish_pads()
+
+    def connected_keys(self):
+        keys = []
+        for p in self.pads.values():
+            if p.key not in keys:
+                keys.append(p.key)
+        return keys
+
+    # ── clients ──
+    def accept(self):
+        try:
+            s, _ = self.listener.accept()
+        except OSError:
+            return
+        c = Conn(s)
+        self.clients.append(c)
+        self.sel.register(s, selectors.EVENT_READ, ("client", c))
+        c.send({"event": "pads", "t": time.monotonic(), "pads": self.pad_list()})
+
+    def drop_client(self, c):
+        if c in self.clients:
+            self.clients.remove(c)
+            try:
+                self.sel.unregister(c.sock)
+            except (KeyError, ValueError):
+                pass
+            c.close()
+
+    def command(self, msg):
+        cmd = msg.get("cmd")
+        if cmd == "pads":
+            return {"ok": True, "pads": self.pad_list()}
+        if cmd == "status":
+            return {"ok": True, "state": self.state, "supervisor": self.sup is not None,
+                    "slots": self.slots.wire(), "pads": self.pad_list()}
+        if cmd == "set_slots":
+            if self.state in GAME_OWNS_SLOTS:
+                return {"ok": False, "error": "the game owns the slots while it runs"}
+            slots = msg.get("slots")
+            if not isinstance(slots, dict):
+                return {"ok": False, "error": "slots must be {slot: key}"}
+            try:
+                new = {int(s): str(k) for s, k in slots.items() if k}
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "slots must be {slot: key}"}
+            if any(not 0 <= s < MAX_SLOTS for s in new) or len(set(new.values())) != len(new):
+                return {"ok": False, "error": f"slots are 0 to {MAX_SLOTS - 1}, one key each"}
+            self.slots.by_slot = new
+            self.push_slots()
+            self.publish_pads()
+            return {"ok": True, "slots": self.slots.wire()}
+        if cmd in ("set_leds", "rumble"):
+            p = next((p for p in self.pads.values() if p.key == msg.get("key")), None)
+            if not p:
+                return {"ok": False, "error": "no such pad"}
+            if cmd == "set_leds":
+                slot = msg.get("slot")
+                if not isinstance(slot, int) or not 0 <= slot < MAX_SLOTS:
+                    return {"ok": False, "error": f"slot is 0 to {MAX_SLOTS - 1}"}
+                if not set_pad_leds(p.node, slot):
+                    return {"ok": False, "error": "no LEDs it can write"}
+                p.shown = slot
+                return {"ok": True}
+            strength = msg.get("strength", 0.5)
+            ms = msg.get("ms", 250)
+            if not isinstance(strength, (int, float)) or not isinstance(ms, (int, float)):
+                return {"ok": False, "error": "strength and ms are numbers"}
+            if not self.sdl or not self.sdl.rumble(p.gc, strength, min(ms, 2000)):
+                return {"ok": False, "error": "this pad can't rumble"}
+            return {"ok": True}
+        return {"ok": False, "error": f"unknown command {cmd!r}"}
+
+    # ── the loop ──
+    def pump_every(self):
+        if any(p.fd is None for p in self.pads.values()):
+            return 1 / 60  # a pad with no node to wake on (not Linux): poll
+        return BACKSTOP_S
+
+    def timers(self, now):
+        due = [self.pumped + self.pump_every()]
+        if self.pump_at:
+            due.append(self.pump_at[0])
+        if (d := self.actions.next_due()) is not None:
+            due.append(d)
+        if self.watch.active():
+            due.append(self.watched + self.watch.every)
+        if self.pads:
+            due.append(self.batteries_read + BATTERY_EVERY_S)
+        if not self.sup:
+            due.append(self.sup_tried + SUP_RETRY_S)
+        return min(due)
+
+    def step(self, max_wait=None):
+        """One pass: wait for something, handle it."""
+        now = time.monotonic()
+        wait = max(0.0, self.timers(now) - now)
+        if max_wait is not None:
+            wait = min(wait, max_wait)
+        woke_pad = False
+        for key, mask in self.sel.select(wait):
+            kind, obj = key.data
+            if kind == "pad":
+                if obj.fd is not None:
+                    self.drain(obj)
+                woke_pad = True
+            elif kind == "inotify":
+                changes = inotify_changes(self.inotify)
+                if changes & (IN_CREATE | IN_DELETE | IN_MOVED_TO):
+                    self.book_pumps(time.monotonic())  # and again while udev catches up
+                woke_pad = woke_pad or bool(changes)
+            elif kind == "listen":
+                self.accept()
+            elif kind == "client":
+                self.client_io(obj, mask)
+            elif kind == "sup":
+                self.sup_io(mask)
+        now = time.monotonic()
+        if self.pump_at and self.pump_at[0] <= now:
+            self.pump_at = [t for t in self.pump_at if t > now]
+            woke_pad = True
+            for p in self.pads.values():  # a sensor node can come after the pad's
+                self.watch.watch(p.key, p.node)
+        if woke_pad or now - self.pumped >= self.pump_every():
+            self.pump(now)
+        self.emit(self.actions.due(now))
+        if self.watch.active() and now - self.watched >= self.watch.every:
+            self.watched = now
+            self.check_silence(now)
+        if self.pads and now - self.batteries_read >= BATTERY_EVERY_S:
+            self.batteries_read = now
+            changed = False
+            for p in self.pads.values():
+                b = battery(p.node)
+                changed = changed or b != p.battery
+                p.battery = b
+            if changed:
+                self.publish_pads()
+        if not self.sup and now - self.sup_tried >= SUP_RETRY_S:
+            self.sup_connect(now)
+
+    def check_silence(self, now):
+        lost, back = self.watch.poll(now)
+        for key in lost:
+            self.log("pad_silent", key=key, state=self.state)
+            if self.state == "running":
+                self.to_sup(cmd="pad_lost", key=key, why="silent", t=now)
+        for key in back:
+            self.log("pad_back", key=key)
+        if lost or back:
+            self.publish_pads()
+
+    def client_io(self, c, mask):
+        if mask & selectors.EVENT_WRITE:
+            if not c.flush():
+                return self.drop_client(c)
+            if not c.out:
+                self.sel.modify(c.sock, selectors.EVENT_READ, ("client", c))
+        if mask & selectors.EVENT_READ:
+            msgs = c.lines()
+            if msgs is None:
+                return self.drop_client(c)
+            for msg in msgs:
+                r = self.command(msg)
+                r["reply_to"] = msg.get("cmd")
+                if not c.send(r):
+                    return self.drop_client(c)
+                if c.out:
+                    self.sel.modify(c.sock, selectors.EVENT_READ | selectors.EVENT_WRITE, ("client", c))
+
+    def sup_io(self, mask):
+        if mask & selectors.EVENT_WRITE and self.sup:
+            if not self.sup.flush():
+                return self.sup_lost()
+            if not self.sup.out:
+                self.sel.modify(self.sup.sock, selectors.EVENT_READ, ("sup", None))
+        if mask & selectors.EVENT_READ and self.sup:
+            msgs = self.sup.lines()
+            if msgs is None:
+                return self.sup_lost()
+            for msg in msgs:
+                self.handle_sup(msg)
+
+    def run(self):
+        self.listen()
+        if self.sdl:
+            self.start_sdl()
+        self.log("input_start", pads=len(self.pads), pid=os.getpid())
+        try:
+            while self.running:
+                self.step()
+        finally:
+            self.close()
+
+    def close(self):
+        for c in list(self.clients):
+            self.drop_client(c)
+        self.sup_lost()
+        if self.listener:
+            self.listener.close()
+            try:
+                os.remove(self.args.listen)
+            except OSError:
+                pass
+        for fd in [p.fd for p in self.pads.values() if p.fd is not None] + [self.inotify]:
+            if fd is not None:
+                os.close(fd)
+        self.sel.close()
+        self.log_f.close()
+
+
+def main():
+    rt = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--listen", default=os.path.join(rt, "couchmix-input.sock"))
+    p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"), help="the supervisor's")
+    p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))
+    p.add_argument("--mappings", default=None,
+                   help="SDL mapping file, the runner's (default: its gamecontrollerdb.txt if found; "
+                        "'' for SDL's built-in mappings only)")
+    args = p.parse_args()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    try:
+        sdl = SDL()
+    except OSError as e:
+        print(f"couchmix-input: {e}", file=sys.stderr)
+        return 1
+    Service(args, sdl).run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

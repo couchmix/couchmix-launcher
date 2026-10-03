@@ -1,0 +1,18 @@
+[Unit]
+Description=Couchmix input: every gamepad, for whichever UI is in front (spike)
+PartOf=couchmix.target
+After=couchmix-supervisor.service
+
+[Service]
+# No window: SDL's joystick and game controller subsystems only. Loads the
+# runner's mapping file from ~/couchmix/src/wasmcart-native when it's there.
+# It reconnects to the supervisor by itself, and the launcher to it.
+ExecStart=/usr/bin/python3 %h/couchmix-spike/input/couchmix_input.py \
+  --results %h/couchmix/results
+Restart=always
+RestartSec=0.5
+# Home goes through here: keep it ahead of the game's scope (CPUWeight=50).
+CPUWeight=200
+
+[Install]
+WantedBy=couchmix.target
