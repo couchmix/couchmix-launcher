@@ -386,13 +386,13 @@ def page_meta(manifest, url):
     m = manifest or {}
     notes = []
     name, source = m.get("name"), "manifest"
-    if not isinstance(name, str) or not name.strip():
+    name = urls.display_text(name) if isinstance(name, str) else ""
+    if not name:
         name, source = (urls.file_stem(url) if url else ""), "url"
         if not name:
             name, source = "Untitled game", "default"
-    name = " ".join(name.split())[:100]
     version = m.get("version")
-    version = version.strip()[:40] if isinstance(version, str) and version.strip() else None
+    version = (urls.display_text(version, 40) or None) if isinstance(version, str) else None
     players = m.get("players", 1)
     if isinstance(players, bool) or not isinstance(players, int) or not 1 <= players <= 4:
         if "players" in m:

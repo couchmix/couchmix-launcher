@@ -351,7 +351,8 @@ class Library:
         if self.sup.running_game_id() == gid:
             return {"ok": False, "error": "running", "detail": "quit the game first"}
         moved = self.move_save_aside(self.save_path(gid))
-        rec["save_cleared_at"] = time.time()
+        if moved:  # nothing to clear isn't "cleared"
+            rec["save_cleared_at"] = time.time()
         self.write(rec)
         self.sup.events.write("save_cleared", id=gid, moved_to=moved)
         self.changed(gid)

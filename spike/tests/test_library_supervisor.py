@@ -413,6 +413,11 @@ class KeepsSaves(Base):
         self.assertEqual(self.c.call("clear_save", id=gid)["moved_to"], save + ".cleared-2")
         self.assertEqual(self.c.call("clear_save", id=gid)["had_save"], False)
 
+    def test_clearing_no_save_isnt_cleared(self):
+        gid = self.install("/game.wasc")
+        self.assertFalse(self.c.call("clear_save", id=gid)["had_save"])
+        self.assertEqual(self.game(gid)["save"]["state"], "none")
+
     def test_a_save_the_game_zeroed_is_cleared(self):
         # The runner never writes an all-zero save where there was none, so
         # one on disk is a game that had progress and cleared it itself.

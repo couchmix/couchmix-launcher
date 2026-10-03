@@ -157,4 +157,11 @@ def file_stem(normalized):
     seg = path.rstrip("/").rsplit("/", 1)[-1]
     if "." in seg:
         seg = seg.rsplit(".", 1)[0]
-    return unquote(seg).strip()
+    return display_text(unquote(seg))
+
+
+def display_text(s, limit=100):
+    """s as one line for the TV: no control characters (a %0A in a URL,
+    a NUL in a manifest), runs of space collapsed, at most limit chars."""
+    s = "".join(ch if ch.isprintable() else " " for ch in s)
+    return " ".join(s.split())[:limit]

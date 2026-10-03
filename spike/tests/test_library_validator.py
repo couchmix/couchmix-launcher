@@ -229,6 +229,12 @@ class ManifestRules(Base):
         self.assertEqual(r["meta"]["name"], "Untitled game")
         self.assertEqual(len(self.accepted(cart(manifest={"name": "x" * 500}))["meta"]["name"]), 100)
 
+    def test_name_and_version_are_one_line_of_text(self):
+        m = self.accepted(cart(manifest={"name": "Moon\nLander\x00\x1b[2J", "version": "1.0\r\n\t"}))["meta"]
+        self.assertEqual((m["name"], m["version"]), ("Moon Lander [2J", "1.0"))
+        m = self.accepted(cart(manifest={"name": "\x00\n", "version": "\x07"}))["meta"]
+        self.assertEqual((m["name"], m["name_source"], m["version"]), ("space-race", "url", None))
+
     def test_version(self):
         self.assertEqual(self.accepted(cart(manifest={"version": "0.9 beta"}))["meta"]["version"], "0.9 beta")
         self.assertIsNone(self.accepted(cart(manifest={"version": 2}))["meta"]["version"])
