@@ -260,3 +260,169 @@ or by the runner, with the reason).
 - Decisions: the layout, caps and reserve; the periodic save interval; trap
   and wrong-size save policy; whether downloads run during play; v4 policy;
   whether the on-screen keyboard is good enough for the MVP.
+
+## Results
+
+Status: **done**, overnight on 2026-10-03, with nobody at the Pi: in the
+Docker sim, then on the Pi. Nothing here needed hands. The one hands-on item
+left is to time typing a URL with a real pad.
+
+### What changed
+
+**The runner** is now the fork's couchmix branch at `440d811`. Every fix is
+its own branch on the fork. Fork CI passes on all five targets.
+
+| Branch | What |
+|---|---|
+| `atomic-save` | temp, fsync, rename, fsync the directory; `--save PATH`; `--save-every N`; no file for a cart that never saved; no rewrite when unchanged; periodic and suspend saves on a writer thread |
+| `abi-gate` | refuses ABI versions outside 1-3 (upstream's v4 check, v3 range) |
+| `save-region-checks` | save region bounds and a 4 MiB cap; a wrong-size save is kept as `.invalid-<n>`; no save after a trap, or from a region moved in `wc_init`; the final save before teardown |
+| `peer-host-check` | the network allowlist checks the host a WebSocket really connects to |
+| `info-bounds` | every `wc_info_t` region is checked before each access |
+| `import-bounds` | every host import with a cart pointer, GL included, checks its range and traps the cart if it's outside memory |
+| couchmix commits | `W`, `E` and `I` heartbeat lines; the guard after a set-aside save; never reading an oversized save |
+
+The host fixes matter because a game can now come from any URL. Before them:
+- `ws://allowed.com:1@evil.com/` passed the allowlist and connected to
+  evil.com;
+- a cart could crash the player with a bad pointer in `wc_info_t` (4 of 6
+  test carts) or in an import argument (32 of 32).
+
+**The spike:**
+- `library/`: URL identity, the install-time validator, the fetch worker,
+  and the store inside the supervisor.
+- **The supervisor** answers the library commands, launches by ID with
+  `--save saves/<profile>/<id>.sav --save-every 10`, and turns the runner's
+  lines into save status and "unplayable" reasons.
+- **The launcher** has:
+  - the library;
+  - game pages with every field the manifest allows ("Not provided" for the
+    rest);
+  - Add a game with the on-screen keyboard;
+  - download progress, and a sentence for each error;
+  - Play anyway, Uninstall, Remove, and Clear save.
+- **Tests:** the fault server and 178 backend tests, 95 launcher tests, an
+  end-to-end launcher test against the real supervisor and runner, and a Pi
+  test.
+
+### Checks
+
+| Check | Result |
+|---|---|
+| Fault server: every error kind, each retryable kind succeeding on retry | Pass (52 fetch tests, with a test that every kind is covered) |
+| Validator: one test per rule, including zip bombs, case-colliding names, v4, `wc_frame_yield`, imported memory | Pass (51 tests) |
+| Crash injection | No broken invariant in about 1,000 worker kills (at random byte offsets), about 700 supervisor kills (mid-install) and 100 runner kills |
+| Runner killed with a save changing every frame | The save was always whole, and at most 0.96 s old with `--save-every 1` |
+| End to end, launcher against the real stack: type a URL, download, play, Home, quit, uninstall, reinstall, play on from the save, remove, add again, clear save | Pass |
+| Milestone 001 and 002 suites, sim and Pi | Pass, except stale input under SIGSTOP, as before |
+| On the Pi: a real cart from GitHub, played, quit | Installed; the save landed in `saves/`, outside the library |
+
+### Measurements on the Pi
+
+**A save write** (64 KiB, temp file, fsync, rename, directory fsync):
+
+| Condition | Median | Worst |
+|---|---|---|
+| Idle | 17 ms | 24 ms |
+| While another process writes 1.5 GB with no syncs | 19 ms | **25.8 s** (p99 11.8 s) |
+| While a download syncs every 4 MiB | 92 ms | 0.4 s |
+| While it syncs every 16 MiB | 0.7 s | 1.1 s |
+
+**Game frames with the writer thread** (savecart, a save every second):
+- idle disk: p50 16.7 ms, worst 18.8 ms;
+- during a 1.5 GB write: p50 16.7 ms, worst 19.7 ms, none over 50 ms.
+
+On the game's thread the same save would have stalled it for seconds.
+
+**Other numbers:**
+- **Godot cart:** 27.0 fps alone, 26.8 fps during a 200 MB download at
+  20 MB/s, a 0.7% cost.
+- **Validating the 58 MB Godot cart** as an install does, inflating every
+  entry for its CRC: 0.29 s.
+- **The runner kills during the crash runs:** the save was never more than
+  one interval old.
+
+### Findings
+
+- **On an SD card, an fsync waits for everyone else's writes.** In ext4's
+  ordered mode a save's sync waited 26 s behind someone else's unflushed
+  download. Two rules follow:
+  - nothing that must stay responsive syncs on its own thread;
+  - big writers (the fetch worker) sync as they go, every 4 MiB, which cost
+    the download little.
+- **The supervisor itself tripped on this.** The library syncs game records
+  on the supervisor's loop. With 400 MB of test data waiting to be flushed,
+  one sync outlasted the 5 s systemd watchdog, which killed the supervisor
+  and the game with it. The watchdog is now 20 s. The real fix is moving
+  those writes off the loop (below).
+- **The runner trusted carts more than a URL-installed console can:**
+  - the save region;
+  - every other `wc_info_t` region;
+  - every import pointer;
+  - the network allowlist's host parsing.
+
+  Most of it crashed rather than corrupted, thanks to V8's guard pages; the
+  allowlist bypass was a real escape. The reference JS host parses with
+  `new URL` and wasn't affected.
+- **The runner and Python disagree about archives:** names, manifest keys
+  and duplicates are case-insensitive and first-wins in the runner,
+  case-sensitive and last-wins in Python. The validator now reads them the
+  runner's way and refuses anything ambiguous, so a game page shows the
+  network grants the runner will use.
+- **Validation that stops at the code section is cheap but misses damage
+  further in.** The install inflates every entry once (0.29 s for the
+  biggest cart); launches don't repeat it.
+- **Save status can't be read off the bytes.** Carts write defaults in
+  `wc_init`, so a save file appears on the first run. Pages say "save data"
+  or "no save data", and "cleared" only for an all-zero file.
+
+### Success criteria
+
+| Criterion | Result |
+|---|---|
+| Every fault ends in the right kind; retryable ones succeed on retry | Met |
+| 500 random kills leave no broken invariant | Met: about 1,800 |
+| A save is never lost: whole, at most 10 s old | Met: whole every time, at most one interval old |
+| Uninstall, reinstall and remove keep saves | Met |
+| A download costs the Godot cart under 5% | Met: 0.7% |
+| A 60 MB cart validates in under 2 s on the Pi | Met: 0.29 s |
+
+### Still open
+
+- **The library's syncs are on the supervisor's loop.** Under heavy
+  writeback, Home and launches wait for them. Move them to a writer thread,
+  as the runner does.
+- **Partial GL checks.** `glDrawElements` with indices in a bound buffer and
+  client-side vertex arrays still guesses the vertex count, and unknown pixel
+  formats are sized at 16 bytes. Neither can reach outside the cart's memory
+  now, but the first can draw garbage.
+- **A runner that stops saving** because the cart moved its save region only
+  logs it. There's no event and nothing on the game page.
+- **The time it takes to type a URL** on the on-screen keyboard with a real
+  pad, which is what decides whether a phone or QR code is needed for the MVP.
+- The Mac flow.
+
+### Decisions
+
+- **Layout:**
+  - `library/<id>/game.json` and `cart.wasc`;
+  - `downloads/<id>.part`;
+  - `saves/<profile>/<id>.sav`, outside the library.
+- **Identity:** the ID is the first 16 hex digits of the SHA-256 of the
+  normalized URL.
+- **Caps:**
+  - `.wasc` 256 MiB;
+  - `cart.wasm` 128 MiB;
+  - one entry 256 MiB, total 1 GiB;
+  - 100,000 entries;
+  - save region 4 MiB;
+  - a 256 MiB free-space reserve.
+- **Saves:** written every 10 s if changed, on a writer thread, and on
+  suspend and exit. None after a trap. A save of the wrong size is kept
+  aside; the cart starts fresh and the player is told.
+- **Downloads:** one at a time, in a worker at CPU weight 20 that syncs every
+  4 MiB, and allowed while a game plays (0.7% cost).
+- **v4 carts:** refused, from the manifest before download when it says so,
+  and by the runner otherwise.
+- **The on-screen keyboard:** good enough to ship in the MVP, with paste from
+  a keyboard. Whether a phone flow is needed waits on timing it with a pad.
