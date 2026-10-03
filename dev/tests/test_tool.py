@@ -480,5 +480,116 @@ class Sim(unittest.TestCase):
         self.assertEqual(carts, ["probe.wasc", "scratch.wasc"], "hang.wasc was taken away again")
 
 
+FAKEPI_IMAGE = os.environ.get("COUCHMIX_DEV_FAKEPI_IMAGE", "couchmix-dev-fakepi")
+
+
+@need_console
+class FakePi(unittest.TestCase):
+    """--target pi against a container that plays the Pi over ssh
+    (fakepi/Dockerfile): push --launch with the probe, run --watch, logs,
+    stats and check, all through ssh. The ssh client gets its own config,
+    key and known_hosts through COUCHMIX_DEV_SSH; ~/.ssh isn't touched."""
+    name = "couchmix-dev-tooltest-pi"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cleanup()
+        cls.tmp = tempfile.mkdtemp(prefix="couchmix-dev-fakepi-")
+        key = os.path.join(cls.tmp, "key")
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "couchmix-dev-test", "-f", key],
+                       check=True)
+        cls.ssh_port, cls.port = free_port(), free_port()
+        cfg = os.path.join(cls.tmp, "ssh_config")
+        with open(cfg, "w") as f:
+            f.write(f"Host fakepi\n  HostName 127.0.0.1\n  Port {cls.ssh_port}\n  User couch\n"
+                    f"  IdentityFile {key}\n  IdentitiesOnly yes\n  UserKnownHostsFile {cls.tmp}/known_hosts\n"
+                    "  GlobalKnownHostsFile /dev/null\n  StrictHostKeyChecking no\n  LogLevel ERROR\n")
+        cls.env = dict(os.environ, COUCHMIX_DEV_SSH=f"-F {cfg}")
+        if not have_image(IMAGE):
+            cmdev.build_images(cmdev.Sim(image=IMAGE))
+        docker("build", "-q", "-t", FAKEPI_IMAGE, "--build-arg", f"BASE={IMAGE}",
+               os.path.join(REPO, "dev", "tests", "fakepi"), timeout=900)
+        with open(key + ".pub") as f:
+            pub = f.read().strip()
+        docker("run", "-d", "--rm", "--name", cls.name, "-p", f"127.0.0.1:{cls.ssh_port}:22",
+               "-p", f"127.0.0.1:{cls.port}:5900", "-e", f"FAKEPI_KEY={pub}",
+               "-v", f"{cls.name}-state:/home/couch/couchmix", FAKEPI_IMAGE)
+        deadline = time.monotonic() + 60
+        while subprocess.run(["ssh", "-F", cfg, "fakepi", "test -S /run/user/$(id -u)/couchmix.sock"],
+                             capture_output=True, stdin=subprocess.DEVNULL).returncode != 0:
+            assert time.monotonic() < deadline, docker("logs", cls.name, check=False).stdout
+            time.sleep(0.3)
+        cls.vnc = rfb.RFB(port=cls.port)
+        cls.dir = os.path.join(cls.tmp, "game")
+        scratch.make(cls.dir, "3050c0")
+        r = cls.run_tool(["init", "--name", "scratch", "--build", scratch.build_command(IMAGE),
+                          "--cart", "out/scratch.wasc", "--watch", "src/**/*", "--target", "pi", "--pi", "fakepi"])
+        assert r.returncode == 0, r.stderr
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.vnc.close()
+        cls.cleanup()
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    @classmethod
+    def cleanup(cls):
+        docker("rm", "-f", cls.name, check=False)
+        docker("volume", "rm", "-f", cls.name + "-state", check=False)
+
+    @classmethod
+    def run_tool(cls, args, timeout=120):
+        return subprocess.run([sys.executable, TOOL, *args], cwd=getattr(cls, "dir", None), env=cls.env,
+                              capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+
+    tool, bg, scratch_on_screen, counter_now = Sim.tool, Sim.bg, Sim.scratch_on_screen, Sim.counter_now
+
+    def test_1_up_and_down(self):
+        self.assertRegex(self.tool("up"), r"the Pi \(fakepi\) is up: idle")
+        r = self.run_tool(["down"])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("the Pi's console isn't stopped from here", r.stderr)
+
+    def test_2_push_launch_the_probe(self):
+        out = self.tool("push", os.path.join(REPO, "spike", "carts", "out", "probe.wasc"), "--launch")
+        self.assertIn("pushed probe.wasc (17540 bytes) to the Pi (fakepi)", out)
+        self.assertRegex(out, r"probe\.wasc launched: first frame")
+        self.assertIsNotNone(self.vnc.wait(is_probe, timeout=10))
+
+    def test_3_run_watch(self):
+        w = self.bg("run", "--watch")
+        w.wait_for(r"scratch\.wasc launched on the Pi \(fakepi\)")
+        w.wait_for(r"watching src/\*\*/\* \(1 files\)")
+        self.scratch_on_screen("3050c0")
+        time.sleep(1.0)
+        before = self.counter_now()
+        m = w.mark()
+        t0 = time.monotonic()
+        scratch.set_color(self.dir, "c05030")
+        f = self.scratch_on_screen("c05030")
+        seen = time.monotonic() - t0
+        built = float(w.wait_for(r"restarted: built in ([\d.]+) s", m).group(1))
+        self.assertGreaterEqual(scratch.counter(f), before, "the save didn't carry over")
+        self.assertLess(seen - built, 5.0)
+        sys.stderr.write(f"\n  over ssh, edit to screen: {seen:.2f} s (build {built:.2f}) ")
+        self.assertEqual(w.interrupt(), 130)
+
+    def test_4_logs(self):
+        out = self.tool("logs", "--no-follow", "-n", "20")
+        self.assertIn("scratch: color c05030", out)
+
+    def test_5_stats(self):
+        s = json.loads(self.tool("stats", "--once", "--json"))
+        self.assertEqual((s["state"], s["cart"]), ("running", "scratch.wasc"))
+        self.assertGreater(s["fps"], 20)
+        self.assertGreater(s["memory"]["current"], 10 << 20)
+
+    def test_6_check(self):
+        r = self.run_tool(["check"], timeout=300)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for name in ("malformed", "hang", "home_resume_coop"):
+            self.assertRegex(r.stdout, rf"\| {name} \| PASS \|")
+
+
 if __name__ == "__main__":
     unittest.main()
