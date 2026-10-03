@@ -256,6 +256,16 @@ class Basics(Base):
         self.assertEqual(set(r["versions"]), {"runner", "launcher", "spike", "system", "os", "kernel", "labwc"})
         self.assertEqual(set(r) - {"ok", "reply_to", "versions"}, {"uptime_s", "temperature_c", "throttled"})
 
+    def test_send_from_the_command_line(self):
+        import contextlib
+        import io
+        self.start()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = service.send(self.svc.args.listen, '{"cmd": "volume", "step": -1}')
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out.getvalue())["volume"], 75)
+
     def test_odd_input_is_answered_and_survived(self):
         c = self.start()
         c.sock.sendall(b"not json\n[1, 2]\n")
