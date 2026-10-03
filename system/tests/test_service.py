@@ -92,8 +92,9 @@ class FakeSupervisor:
     """status, and quit: the game "saves" and exits after a moment (unless
     hang), then it's idle."""
 
-    def __init__(self, path, state="idle", hang=False):
+    def __init__(self, path, state="idle", hang=False, status_delay=0.0):
         self.state, self.hang = state, hang
+        self.status_delay = status_delay  # a slow status reply, with a download event before it
         self.cmds = []
         self.conns = []
         self.idle_at = None
@@ -124,6 +125,9 @@ class FakeSupervisor:
             msg = json.loads(line)
             self.cmds.append(msg["cmd"])
             if msg["cmd"] == "status":
+                if self.status_delay:
+                    self.say({"event": "download", "id": "g2", "state": "downloading"})
+                    time.sleep(self.status_delay)
                 reply = {"ok": True, "state": self.state}
             elif msg["cmd"] == "quit" and self.state != "idle":
                 reply = {"ok": True}
@@ -189,9 +193,9 @@ class Base(unittest.TestCase):
             drm=self.drm, power_dry_run=dry_run, launcher_dir=os.path.join(self.tmp, "launcher"),
             spike_dir=os.path.join(self.tmp, "spike"), runner_stamp=os.path.join(self.tmp, "stamp"))
 
-    def start(self, dry_run=True, sup_state=None, hang=False):
+    def start(self, dry_run=True, sup_state=None, hang=False, status_delay=0.0):
         if sup_state and not self.sup:
-            self.sup = FakeSupervisor(os.path.join(self.tmp, "sup.sock"), sup_state, hang)
+            self.sup = FakeSupervisor(os.path.join(self.tmp, "sup.sock"), sup_state, hang, status_delay)
             self.addCleanup(self.sup.close)
         self.svc = Service(self.args(dry_run), randr=self.randr, audio=self.audio, run=self.run_cmd)
         self.svc.start()
@@ -379,6 +383,25 @@ class Power(Base):
         self.assertTrue(c.state(lambda m: (m["power"] or {}).get("state") == "going", timeout=3))
         self.assertEqual([a for _, a in self.systemctl()], [["systemctl", "--no-ask-password", "poweroff"]])
         self.assertEqual(self.logged("power_go")[0]["why"], "quit_timeout")
+
+    def test_a_game_is_quit_before_the_supervisors_status_is_back(self):
+        """Asked straight after this service (or the supervisor) started:
+        what's in front isn't known yet, and a download event that comes
+        first isn't an answer. The game is asked to quit anyway."""
+        c = self.start(dry_run=False, sup_state="running", status_delay=0.5)
+        self.assertTrue(c.call("power", action="reboot")["ok"])
+        self.assertTrue(c.state(lambda m: (m["power"] or {}).get("state") == "going", timeout=3))
+        self.assertEqual(self.sup.cmds, ["status", "quit"])
+        calls = self.systemctl()
+        self.assertGreaterEqual(calls[0][0], self.sup.idle_at, "logind after the game was gone")
+        self.assertEqual(self.logged("power_go")[0]["why"], "game_quit")
+
+    def test_nothing_in_front_before_the_status_is_back(self):
+        c = self.start(dry_run=False, sup_state="idle", status_delay=0.3)
+        c.call("power", action="poweroff")
+        self.assertTrue(c.state(lambda m: (m["power"] or {}).get("state") == "going", timeout=3))
+        self.assertEqual(self.sup.cmds, ["status", "quit"])
+        self.assertNotEqual(self.logged("power_go")[0]["why"], "quit_timeout", "the status said idle")
 
     def test_logind_says_no(self):
         self.replies["systemctl"] = (1, "", "Call to Reboot failed: Access denied\n")

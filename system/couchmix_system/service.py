@@ -287,7 +287,10 @@ class Service:
             return {"ok": False, "error": "busy", "detail": f"already doing {self.power['action']}"}
         self.power_n += 1
         n = self.power_n
-        game = self.sup_state in GAME_STATES
+        # Connected, but its status hasn't come back yet (this service just
+        # started, or the supervisor did): a game may be in front, so it's
+        # asked to quit anyway. With none, it says so and power goes on.
+        game = self.sup_state in GAME_STATES or (self.sup is not None and self.sup_state is None)
         self.power = {"action": action, "state": "quitting", "detail": None, "n": n}
         self.log("power", action=action, game_state=self.sup_state, dry_run=self.args.power_dry_run)
         if game and self.to_sup(cmd="quit"):
@@ -377,9 +380,15 @@ class Service:
         elif msg.get("event") == "state":
             self.sup_state = msg.get("state")
         elif msg.get("reply_to") == "quit" and not msg.get("ok"):
+            # Nothing to quit: no game after all, or it had just ended.
             self.log("quit_refused", error=msg.get("error"))
             self.sup_state = None if self.sup_state in GAME_STATES else self.sup_state
-        if self.power and self.power["state"] == "quitting" and self.sup_state not in GAME_STATES:
+            if self.power and self.power["state"] == "quitting":
+                return self.power_go(self.power["n"], "nothing_to_quit")
+        # Only a state the supervisor has said counts: any other message can
+        # come in before its status reply.
+        if (self.power and self.power["state"] == "quitting" and self.sup_state is not None
+                and self.sup_state not in GAME_STATES):
             self.power_go(self.power["n"], "game_quit")
 
     def sup_io(self, mask):
