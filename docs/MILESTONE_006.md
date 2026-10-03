@@ -106,3 +106,61 @@ They are toasts, never covering a game: they wait for the launcher.
 - CEC TV control. The remote showed up as a keyboard in milestone 002, but
   driving the TV is a later milestone.
 - Profiles.
+
+## Results
+
+Status: **done**, built in the sim and checked on the Pi.
+- **couchmix-system** (`system/`) owns display, sound, power and info.
+- **The Qt launcher** has a Settings screen (Display, Sound, Storage, About,
+  Restart, Shut down), a power menu on a 2 s Home hold, and notifications.
+  It restores its place after a restart.
+- **Tests:** 78 for the service and 185 for the launcher, plus headless QML
+  and sim checks, including a real PipeWire check in Docker. A review pass
+  fixed 13 problems.
+
+**On the Pi:**
+
+| Check | Result |
+|---|---|
+| A 4K30-preferring TV gets 1080p60 by itself | Yes. At boot labwc came up at 4K30; couchmix-system set 1080p60 16.8 s after boot, before the launcher's first frame. Forcing 4K30 by hand was undone in 5.4 s. |
+| 720p60 chosen and kept | Kept as an override for this TV; the launcher re-laid out; the probe game ran at 720p, 60.0 fps. Back to auto gave 1080p60. A trial without keeping reverted after 15 s. |
+| Volume and mute | 80 vs 40 is 8x (18.1 dB), wpctl's cubic scale; muted is silence. They survive restarts of the service and of PipeWire, and a reboot. Changes made behind its back are put back within 1 s. |
+| About and Storage | Versions, temperature, throttling and storage all match the Pi's own commands and `df`. |
+| Restart from the menu, with a game running | The game quit and saved 20 ms after the press. The launcher's first frame came 33.0 s after the press, 18.4 s after the kernel started. The save's counter carried on, and the launcher restored its place. |
+| Shut down | logind's dry run says yes. Not done for real: nobody could switch the Pi back on. |
+| Full bench after the reboot | 17 pass, stale_input_sigstop fails (known), pairing and auto_pair skip (real BlueZ) |
+
+### Findings
+
+- **The kernel invents a 1080p60 mode.** `setup.sh`'s `video=` setting
+  makes the kernel add a 1080p60 to any TV whose EDID lacks one, and
+  wlroots lists it like a real mode. A 720p TV would have been driven at a
+  mode it can't show. couchmix-system reads the EDID and drops that mode
+  unless the TV really lists it. It was checked against `edid-decode` on 126
+  real EDIDs.
+- **PipeWire's sink monitor ignores the volume by default,** so milestone
+  001's recording method couldn't hear a volume change.
+  `system/pi/check_sound.py` turns that on while it records.
+- **A runner regression from milestone 003, found here:** the wc_info_t
+  bounds check silenced every SDK-built cart after its first ring of audio,
+  because wasmcart's SDKs let the write cursor run free. Fixed on the fork's
+  `info-bounds` branch, with a test that plays a tone through SDL's disk
+  driver. On the Pi the probe plays again (couchmix `894ba13`).
+- **The bench read old boots' records after a reboot,** because its clock
+  restarts from zero. It now reads each log only from where it ended when
+  the run started.
+- **About 5 s of the restart may be getty waiting for network addresses for
+  its login banner.** Untested: it needs another real restart.
+
+### Decisions
+
+- **Mode:**
+  - 1080p at 60 Hz, or 59.94 if that's all the TV offers;
+  - else the largest mode at or below 1080p at 50 Hz or more, of the
+    preferred mode's shape;
+  - else the preferred mode.
+  - A player's choice is kept per TV.
+- **Sound:** the HDMI sink of the port the TV is on, 80% by default, in 5%
+  steps.
+- **Power:** quit the game (it saves) and then reboot or power off. Restart
+  takes about 33 s.
