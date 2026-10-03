@@ -149,6 +149,8 @@ class Sound:
         self.audio, self.settings, self.log = audio, settings, log
         self.sink = None
         self.error = None
+        self.failure = None  # PipeWire's last complaint, logged once
+        self.connector = None  # the display's, from the last sync
 
     @property
     def want(self):
@@ -158,6 +160,7 @@ class Sound:
         """Find the sink and put the settings on it. True if what the
         launcher shows changed."""
         before = self.wire()
+        self.connector = connector
         try:
             sinks, default = self.audio.state()
             sink = pick_sink(sinks, connector, default)
@@ -168,11 +171,11 @@ class Sound:
                 self.audio.set_default(sink.id)
                 self.log("sink_default", sink=sink.name, was=default)
             self.put(sink)
-            self.sink, self.error = sink, None
+            self.sink, self.error, self.failure = sink, None, None
         except AudioError as e:
-            if self.error != str(e):
+            if self.failure != str(e):
                 self.log("audio_error", error=str(e))
-            self.sink, self.error = None, "PipeWire isn't answering."
+            self.sink, self.error, self.failure = None, "PipeWire isn't answering.", str(e)
         return self.wire() != before
 
     def put(self, sink):
@@ -196,7 +199,7 @@ class Sound:
             try:
                 self.put(self.sink)
             except AudioError:
-                self.sync()  # it moved or went: find it again
+                self.sync(self.connector)  # it moved or went: find it again
 
     def wire(self):
         return {"volume": self.want["volume"], "muted": self.want["muted"], "step": STEP,
