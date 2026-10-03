@@ -28,6 +28,8 @@ from .sockets import LineSocket
 LAUNCH_FALLBACK_MS = 150  # send launch even if the clearing frame never comes
 TOAST_MS = 4500
 TOAST_GAP_MS = 350  # between one toast leaving and the next arriving
+# Keys that repeat while held, as couchmix-input repeats a pad's buttons.
+REPEATS = ("up", "down", "left", "right", "x", "lb", "rb", "delete")
 GAME_APP_ID = "couchmix-game"
 
 
@@ -324,7 +326,9 @@ class Backend(QObject):
         """A key on a real keyboard (for development, and the Mac later):
         arrows, Enter, Escape, Backspace (X), Page Up/Down (LB/RB), F1 or
         Home (Home), F2 (Y), F3 (Start). On Add a game, typing and Ctrl+V go
-        into the field and Home/End move the caret. Qt repeats held keys."""
+        into the field and Home/End move the caret. Held keys repeat only
+        where a pad's would: a held Enter would choose again on the next
+        screen, e.g. Remove in the confirm its first press opened."""
         c = self.console
         k, mods = ev.key(), ev.modifiers()
         if c.screen == "add" and c.kb is not None and c.look() == "content":
@@ -341,7 +345,7 @@ class Backend(QObject):
                 self.refresh()
                 return True
         action = self.KEYS.get(k)
-        if action:
+        if action and (action in REPEATS or not ev.isAutoRepeat()):
             c.press(action, "keyboard")
             self.refresh()
         return True

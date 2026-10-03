@@ -125,11 +125,12 @@ class Driver:
         self.tap("down", (labels.index(label) - sel) % len(labels))
         self.assertEqual(self.la.page_actions()[self.la.page_index()][0], label)
 
-    def key(self, key, text="", mods=None):
-        """A key on a real keyboard, through the window's event filter."""
+    def key(self, key, text="", mods=None, repeat=False):
+        """A key on a real keyboard, through the window's event filter;
+        repeat is the auto-repeat of a held key."""
         from PySide6.QtCore import QEvent, Qt
         from PySide6.QtGui import QKeyEvent
-        ev = QKeyEvent(QEvent.Type.KeyPress, key, mods or Qt.KeyboardModifier.NoModifier, text)
+        ev = QKeyEvent(QEvent.Type.KeyPress, key, mods or Qt.KeyboardModifier.NoModifier, text, repeat)
         QGuiApplication.sendEvent(self.view, ev)
         self.pump(timeout=0.03)
 

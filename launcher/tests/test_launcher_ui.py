@@ -226,6 +226,27 @@ class Headless(Driver, unittest.TestCase):
         self.key(Qt.Key_Home)
         self.assertEqual(la.kb.cursor, 0)
 
+    def test_a_held_key_repeats_only_where_a_pad_would(self):
+        """Holding Enter opens a game's page, and must not then press Remove
+        in the confirm the next press opens. Held arrows still move."""
+        la = self.ready()
+        self.key(Qt.Key_Return)
+        self.assertEqual(la.screen, "game")
+        self.key(Qt.Key_Return, repeat=True)
+        self.assertEqual(self.logged("play_press"), [], "the held Enter didn't press Play")
+        self.key(Qt.Key_Down)
+        self.key(Qt.Key_Down, repeat=True)
+        self.assertEqual(la.page_index(), 2)
+        la.page_sel = "Remove from library"
+        self.key(Qt.Key_Return)
+        self.assertEqual(la.confirm["cmd"], "remove")
+        for _ in range(5):
+            self.key(Qt.Key_Return, repeat=True)
+        self.assertIsNotNone(la.confirm, "the held Enter didn't answer the question")
+        self.assertEqual(self.logged("remove_press"), [])
+        self.key(Qt.Key_Escape)
+        self.assertIsNone(la.confirm)
+
     def test_duplicate_opens_the_existing_game(self):
         la = self.ready()
         probe = next(g for g in la.games if g["name"] == "Probe")
