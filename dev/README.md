@@ -13,8 +13,11 @@ couchmix-dev up
 `up` starts the console and opens it in Screen Sharing. The first time it
 builds the images, which takes a while: the runner is compiled from
 source. After that, `up` takes a couple of seconds, and it rebuilds the
-console from your checkout each time, so it never runs older code. Click
-into the Screen Sharing window to type:
+console from your checkout each time, so its code is never older than
+your checkout. The runner is built only that first time; when the
+checkout pins a newer one, `up` says how to rebuild it. The images are
+arm64, as the Pi is: an Apple silicon Mac. Click into the Screen Sharing
+window to type:
 
 | Key | Launcher | Game |
 |---|---|---|
@@ -53,9 +56,10 @@ launcher in between. On every save of a watched file it builds again and
 restarts the game, which writes its save first, so you carry on where you
 were. In the dev console the new build is on screen within about a second
 of the build finishing. A failed build prints its errors and leaves the
-game running; so does a game that crashes, which also says why.
-`--reset-save` starts from no save (the old one is kept as
-`dev-<name>.sav.reset` on the console).
+game running. If the game crashes, the watch says why and carries on,
+and your next save starts it again. `--reset-save` starts from no save,
+once a build works (the old one is kept as `dev-<name>.sav.reset` on the
+console, in place of any kept before).
 
 The cart is `<name>.wasc` on the console and has a tile in the library,
 so you can also start it from there.
@@ -79,8 +83,10 @@ so you can also start it from there.
 
 Every command takes `--target pi` (or put `"target": "pi"` in
 `couchmix-dev.json`), and `--pi user@host` if it isn't
-`couchmix@couchmix.local`. It uses ssh, so set up a key first; the
-console must be deployed (`spike/pi/deploy.sh`). `COUCHMIX_DEV_SSH`
+`couchmix@couchmix.local`. The user is the one the console runs as: the
+supervisor's socket is in that user's runtime directory. It uses ssh, so
+set up a key first; the console must be deployed (`spike/pi/deploy.sh`,
+which also builds the runner the checkout pins). `COUCHMIX_DEV_SSH`
 passes ssh options, such as `-F` and a config file. `up` and `down` don't
 apply: the Pi's console starts at boot.
 
