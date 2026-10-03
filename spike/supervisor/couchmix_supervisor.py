@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Spike supervisor for Couchmix milestone 001.
+"""Spike supervisor for Couchmix milestones 001 and 002.
 
 Owns the game process. Talks to the launcher (and test harness) over a Unix
 socket using one JSON object per line.
@@ -7,6 +7,9 @@ socket using one JSON object per line.
 Commands (client -> supervisor):
   {"cmd": "list"}                      carts available to launch
   {"cmd": "launch", "cart": "x.wasc"}  start a game
+  {"cmd": "set_pads", "pads": {"0": key, ...}}  the launcher's player slots;
+                                       handed to the next game, and back to
+                                       a restarted launcher in "status"
   {"cmd": "home", "t": <monotonic>}    pause the game and raise the launcher
   {"cmd": "resume", "t": <monotonic>}  raise the game and continue it
   {"cmd": "quit"}                      SIGTERM the game (it saves), then SIGKILL
@@ -20,6 +23,8 @@ Events (supervisor -> every client):
   {"event": "state", "state": "idle|launching|running|paused", "cart": ...}
   {"event": "terminated", "cart": ..., "reason": ..., "detail": ...}
   {"event": "rejected", "cart": ..., "reason": ..., "detail": ...}
+  {"event": "slots", "slots": {"0": {"key": ..., "connected": true}, ...}}
+      while a game runs, every time the runner reports a slot change
 
 Every command and event is also appended to <results>/events.jsonl with a
 CLOCK_MONOTONIC timestamp, which is the same clock the runner's heartbeat
@@ -195,6 +200,9 @@ class Supervisor:
         self.events = EventLog(os.path.join(args.results, "events.jsonl"))
         self.lock = threading.RLock()
         self.clients = []
+        # Player slots: {"0": {"key": ..., "connected": bool}}. The launcher
+        # owns them in the library; the runner owns them during a game.
+        self.slots = {}
         self.state = "idle"
         self.game = None
         self.failures = {}  # cart -> consecutive abnormal exits
@@ -266,7 +274,7 @@ class Supervisor:
                           f"failed {self.failures[cart]} times in a row; reset to try again")
         return info, None
 
-    def launch(self, cart, extra_args=()):
+    def launch(self, cart, extra_args=(), pads=None):
         with self.lock:
             if self.game:
                 return {"ok": False, "error": "a game is already running"}
@@ -295,6 +303,20 @@ class Supervisor:
             # SDL drops gamepad input for a window without keyboard focus, and
             # a seat with only gamepads attached has no keyboard to focus.
             env["SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"] = "1"
+            # Read pads through evdev and the kernel drivers only. With
+            # hidraw access SDL would switch to its HIDAPI drivers, and the
+            # launcher and the game would each send the pad their own init,
+            # LED and rumble commands.
+            env["SDL_JOYSTICK_HIDAPI"] = "0"
+            # The bottom face button is A, whatever is printed on it, as the
+            # cart ABI says. The launcher does the same.
+            env["SDL_GAMECONTROLLER_USE_BUTTON_LABELS"] = "0"
+            # Sticky player slots, seeded with the launcher's numbering.
+            pads = self.slots if pads is None else pads
+            env["COUCHMIX_PAD_SLOTS"] = ",".join(
+                f"{slot}={v['key'] if isinstance(v, dict) else v}" for slot, v in sorted(pads.items())
+                if (v['key'] if isinstance(v, dict) else v))
+            env["COUCHMIX_KEYBOARD_PAD"] = "1" if self.args.keyboard_pad else "0"
             # Explicit, because SDL2 prefers X11 whenever DISPLAY is set and
             # labwc exports one for Xwayland: left alone, every game would run
             # through Xwayland.
@@ -333,6 +355,9 @@ class Supervisor:
     def read_heartbeat(self, game):
         for line in game.hb:
             parts = line.split()
+            if len(parts) == 5 and parts[0] == "L":
+                self.slot_changed(game, int(parts[1]), parts[3] == "1", parts[4], int(parts[2]))
+                continue
             if len(parts) != 3:
                 continue
             kind, frame, us = parts[0], int(parts[1]), int(parts[2])
@@ -353,6 +378,38 @@ class Supervisor:
                 self.events.write("runner_" + {"S": "suspended", "R": "resumed"}[kind],
                                   frame=frame, runner_us=us)
         game.frames.flush()
+
+    def slot_changed(self, game, slot, connected, key, us):
+        """The runner gave a pad a slot, or saw the pad in a slot leave."""
+        game.last_beat = time.monotonic()
+        with self.lock:
+            self.slots[str(slot)] = {"key": key, "connected": connected}
+            self.events.write("slot", cart=game.cart, slot=slot, key=key,
+                              connected=connected, runner_us=us)
+            self.broadcast({"event": "slots", "slots": self.slots})
+
+    def mute_rumble(self, mute):
+        """Silence every pad's force feedback, or bring it back.
+
+        A runner stopped with SIGSTOP can't stop a rumble it started. FF_GAIN
+        scales every effect on the device, from every process, and any
+        process allowed to open the node can set it.
+        """
+        try:
+            from evdev import InputDevice, ecodes, list_devices
+        except ImportError:
+            return 0
+        n = 0
+        for path in list_devices():
+            try:
+                dev = InputDevice(path)
+                if ecodes.FF_GAIN in dev.capabilities().get(ecodes.EV_FF, []):
+                    dev.write(ecodes.EV_FF, ecodes.FF_GAIN, 0 if mute else 0xFFFF)
+                    n += 1
+                dev.close()
+            except OSError:
+                pass
+        return n
 
     def cgroup_of(self, pid):
         try:
@@ -390,6 +447,8 @@ class Supervisor:
                 subprocess.run(["systemctl", "--user", "reset-failed", game.unit + ".scope"],
                                capture_output=True)
             self.game = None
+            if game.paused and self.args.pause == "sigstop":
+                self.mute_rumble(False)
             self.write_pidfile()
             self.broadcast({"event": "terminated", "cart": rec["cart"], "reason": reason,
                             "detail": detail})
@@ -443,7 +502,8 @@ class Supervisor:
             t0 = time.monotonic()
             os.kill(game.pid, signal.SIGSTOP if self.args.pause == "sigstop" else signal.SIGUSR1)
             game.paused = True
-            self.events.write("pause", mode=self.args.pause, t_press=t_press)
+            muted = self.mute_rumble(True) if self.args.pause == "sigstop" else None
+            self.events.write("pause", mode=self.args.pause, t_press=t_press, rumble_muted=muted)
             self.set_state("paused")
             self.focus("couchmix-launcher")
             self.events.write("home_done", t_press=t_press, took=time.monotonic() - t0)
@@ -456,6 +516,8 @@ class Supervisor:
                 return {"ok": False, "error": f"no paused game (state {self.state})"}
             self.focus("couchmix-game")
             os.kill(game.pid, signal.SIGCONT if self.args.pause == "sigstop" else signal.SIGUSR2)
+            if self.args.pause == "sigstop":
+                self.mute_rumble(False)
             game.paused = False
             game.last_beat = time.monotonic()  # the watchdog restarts from now
             self.events.write("resume", mode=self.args.pause, t_press=t_press)
@@ -559,7 +621,7 @@ class Supervisor:
             carts = sorted(c for c in os.listdir(self.args.carts) if c.endswith((".wasc", ".wasm")))
             return {"ok": True, "carts": carts, "failures": self.failures}
         if cmd == "launch":
-            return self.launch(msg.get("cart", ""), msg.get("args", []))
+            return self.launch(msg.get("cart", ""), msg.get("args", []), msg.get("pads"))
         if cmd == "home":
             return self.home(msg.get("t"))
         if cmd == "resume":
@@ -571,7 +633,15 @@ class Supervisor:
         if cmd == "status":
             g = self.game
             return {"ok": True, "state": self.state, "cart": g.cart if g else None,
-                    "pid": g.pid if g else None, "pause_mode": self.args.pause}
+                    "pid": g.pid if g else None, "pause_mode": self.args.pause,
+                    "slots": self.slots}
+        if cmd == "set_pads":
+            if self.game:
+                return {"ok": False, "error": "the game owns the slots while it runs"}
+            pads = msg.get("pads") or {}
+            self.slots = {str(k): (v if isinstance(v, dict) else {"key": v, "connected": True})
+                          for k, v in pads.items()}
+            return {"ok": True}
         if cmd == "reset_failures":
             self.failures.pop(msg.get("cart"), None)
             return {"ok": True}
@@ -652,6 +722,9 @@ def main():
                    help="SDL video driver for GL carts ('' to leave unchanged; x11 sends "
                         "them through Xwayland, which runners before wasmcart-native#3 needed)")
     p.add_argument("--pause", choices=["sigstop", "coop"], default="coop")
+    p.add_argument("--keyboard-pad", action=argparse.BooleanOptionalAction, default=False,
+                   help="let the keyboard drive pad 0 (off by default: on the Pi the only "
+                        "keyboard is usually the TV remote over HDMI-CEC)")
     p.add_argument("--focus", choices=["wlrctl", "none"], default="wlrctl")
     p.add_argument("--focus-game-on-launch", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--scope", action=argparse.BooleanOptionalAction, default=True,

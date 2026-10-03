@@ -73,4 +73,5 @@ Needs Zig 0.16:
 ```sh
 cd carts && zig build --release
 npx wasmcart pack --wasm zig-out/bin/probe.wasm --name probe --version 0.1.0 --output out/probe.wasc
+npx wasmcart pack --wasm zig-out/bin/probe.wasm --name probe4 --version 0.1.0 --players 4 --output out/probe4.wasc
 ```

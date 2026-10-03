@@ -13,6 +13,7 @@ CLOCK_MONOTONIC, shared by the supervisor, launcher, runner, and this script.
 import argparse
 import array
 import json
+import re
 import os
 import shutil
 import socket
@@ -114,8 +115,9 @@ class Sup:
 class Pad:
     """A uinput clone of a wired Xbox 360 pad (xpad layout), which SDL maps."""
 
-    def __init__(self):
+    def __init__(self, phys="couchmix-bench/pad0", settle=1.5):
         from evdev import AbsInfo, UInput, ecodes as e
+        self.key = phys  # the runner and launcher key a uinput pad by phys
         self.e = e
         stick = AbsInfo(0, -32768, 32767, 16, 128, 0)
         trig = AbsInfo(0, 0, 255, 0, 0, 0)
@@ -127,10 +129,13 @@ class Pad:
                        (e.ABS_RY, stick), (e.ABS_RZ, trig), (e.ABS_HAT0X, hat), (e.ABS_HAT0Y, hat)],
         }
         self.ui = UInput(caps, name="Microsoft X-Box 360 pad", vendor=0x045E, product=0x028E,
-                         version=0x110, bustype=e.BUS_USB)
+                         version=0x110, bustype=e.BUS_USB, phys=phys)
         self.keys = {"a": e.BTN_A, "b": e.BTN_B, "x": e.BTN_X, "y": e.BTN_Y, "home": e.BTN_MODE,
                      "start": e.BTN_START, "select": e.BTN_SELECT}
-        time.sleep(1.5)  # let SDL in both processes notice the new device
+        time.sleep(settle)  # let SDL in both processes notice the new device
+
+    def close(self):
+        self.ui.close()
 
     def set(self, name, value):
         e = self.e
@@ -680,6 +685,82 @@ def sc_reboot_fallback(ctx):
     return {"passed": would == 1, "metrics": {"reboots": would, "reboot_log": fired}}
 
 
+def sc_pad_slots(ctx):
+    """Player slots through launcher, supervisor and runner (milestone 002).
+
+    The launcher numbers pads in connection order and hands the table over at
+    launch; the runner keeps a pad's slot across a disconnect; a new pad skips
+    the held slot; back in the library the numbering carries on.
+    """
+    if not ctx.pad:
+        return {"skipped": "needs --pad uinput"}
+    ctx.ensure_idle()
+    a = ctx.pad
+    b = Pad("couchmix-bench/pad1")
+    out = {}
+    c = None
+    try:
+        st = ctx.sup.call("status")
+        lib = {v["key"]: int(k) for k, v in (st.get("slots") or {}).items()}
+        out["library"] = lib
+        if lib.get(a.key) is None or lib.get(b.key) is None:
+            return {"passed": False, "error": "launcher did not number both pads", **out}
+
+        t_launch = time.monotonic()
+        r, ev = ctx.launch("probe4.wasc")
+        if not ev:
+            return {"passed": False, "error": f"probe4 did not start: {r}", **out}
+        time.sleep(1.0)
+
+        def slot_events(since):
+            return [(e["slot"], e["connected"], e["key"]) for e in ctx.sup_events(since)
+                    if e["kind"] == "slot"]
+
+        game = {k: s for s, conn, k in slot_events(t_launch) if conn}
+        out["game"] = game
+        same = game.get(a.key) == lib[a.key] and game.get(b.key) == lib[b.key]
+
+        log_path = ctx.last_launch()["log"]
+        before = len(open(log_path, errors="replace").read())
+        b.tap("a")
+        a.tap("a")
+        time.sleep(0.5)
+        edges = [int(x) for x in re.findall(r"probe: edge pad=(\d+) .*buttons=0x0*[1-9a-f]",
+                                           open(log_path, errors="replace").read()[before:])]
+        out["press_slots"] = edges
+        pressed_ok = edges == [lib[b.key], lib[a.key]]
+
+        t_move = time.monotonic()
+        b.close()
+        time.sleep(1.5)
+        c = Pad("couchmix-bench/pad2")
+        b = Pad("couchmix-bench/pad1")
+        time.sleep(0.5)
+        moves = slot_events(t_move)
+        out["moves"] = moves
+        held = (lib[b.key], False, b.key) in moves
+        c_slot = next((s for s, conn, k in moves if k == c.key and conn), None)
+        b_back = (lib[b.key], True, b.key) in moves
+        skipped = c_slot is not None and c_slot not in (lib[a.key], lib[b.key])
+
+        m = ctx.sup.mark()
+        ctx.sup.call("quit")
+        ctx.sup.wait_state("idle", m, 10)
+        time.sleep(1.0)
+        after = {v["key"]: int(k) for k, v in (ctx.sup.call("status").get("slots") or {}).items()}
+        out["library_after"] = after
+        carried = after.get(a.key) == lib[a.key] and after.get(b.key) == lib[b.key] \
+            and after.get(c.key) == c_slot
+        out.update(same_in_game=same, presses_in_own_slot=pressed_ok, slot_held=held,
+                   new_pad_skips_held=skipped, came_back=b_back, carried_to_library=carried)
+        out["passed"] = all([same, pressed_ok, held, skipped, b_back, carried])
+        return out
+    finally:
+        b.close()
+        if c:
+            c.close()
+
+
 CHECKS = [
     ("home_resume_sigstop", lambda c: sc_home_resume(c, "sigstop")),
     ("home_resume_coop", lambda c: sc_home_resume(c, "coop")),
@@ -698,6 +779,7 @@ CHECKS = [
     ("restart_launcher", sc_restart_launcher),
     ("restart_supervisor", sc_restart_supervisor),
     ("reboot_fallback", sc_reboot_fallback),
+    ("pad_slots", sc_pad_slots),
 ]
 
 

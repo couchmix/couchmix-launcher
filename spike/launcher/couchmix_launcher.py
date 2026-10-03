@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stand-in launcher for Couchmix milestone 001.
+"""Stand-in launcher for Couchmix milestones 001 and 002.
 
 A fullscreen pygame window with a cart list and a Home menu. It reads every
 gamepad even while the game has focus (SDL ignores unfocused gamepad input
@@ -7,10 +7,16 @@ unless SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1), so it can catch the Home
 button. Everything else goes through the supervisor socket.
 
 Controls: d-pad or arrows to move, A or Enter to choose, B or Escape to go
-back, Home (Guide) or F1 to open the Home menu.
+back, Home (Guide) or F1 to open the Home menu. A pad without a Home button
+opens it by holding Start for 2 s.
+
+Player slots: pads are numbered in connection order, keyed by the same
+identity the runner uses (the input node's uniq, else its phys), and the
+table goes to the supervisor, which hands it to the next game.
 """
 
 import argparse
+import ctypes
 import json
 import os
 import queue
@@ -23,6 +29,11 @@ os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")
 os.environ.setdefault("SDL_VIDEO_WAYLAND_WMCLASS", "couchmix-launcher")
 os.environ.setdefault("SDL_VIDEO_X11_WMCLASS", "couchmix-launcher")
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+# The same input setup the supervisor gives games: evdev only, and the bottom
+# face button is A whatever its label, so confirm is the same button here as
+# in a game.
+os.environ.setdefault("SDL_JOYSTICK_HIDAPI", "0")
+os.environ.setdefault("SDL_GAMECONTROLLER_USE_BUTTON_LABELS", "0")
 
 import pygame  # noqa: E402
 from pygame._sdl2 import controller  # noqa: E402
@@ -32,6 +43,81 @@ FG = (235, 235, 240)
 DIM = (130, 135, 150)
 ACCENT = (255, 196, 64)
 WARN = (255, 110, 90)
+
+MAX_SLOTS = 4
+HOME_HOLD_S = 2.0  # hold Start this long on a pad with no Home button
+
+
+def _sdl():
+    """The SDL pygame already loaded, for the calls pygame doesn't wrap."""
+    for name in ("libSDL2-2.0.so.0", "libSDL2.so"):
+        try:
+            lib = ctypes.CDLL(name)
+            lib.SDL_JoystickPathForIndex.restype = ctypes.c_char_p
+            lib.SDL_JoystickPathForIndex.argtypes = [ctypes.c_int]
+            return lib
+        except (OSError, AttributeError):
+            pass
+    return None
+
+
+SDL = _sdl()
+
+
+def clean_key(key):
+    """Match pad_key_clean() in the runner (src/pad_slots.h)."""
+    out = []
+    for ch in key:
+        if ch <= " " or ch in ",=" or ch == "\x7f":
+            out.append("_")
+        else:
+            out.append(ch.lower())
+    return "".join(out)[:63]
+
+
+def read_sys(path):
+    try:
+        with open(path) as f:
+            return f.readline().strip()
+    except OSError:
+        return ""
+
+
+def pad_identity(device_index, instance_id):
+    """(key, event node) for a pad: the same key the runner computes."""
+    node = None
+    if SDL:
+        path = SDL.SDL_JoystickPathForIndex(device_index)
+        if path and path.startswith(b"/dev/input/") and b"/" not in path[11:]:
+            node = path[11:].decode()
+    key = ""
+    if node:
+        key = read_sys(f"/sys/class/input/{node}/device/uniq") or \
+            read_sys(f"/sys/class/input/{node}/device/phys")
+    return clean_key(key) if key else f"sdl-{instance_id}", node
+
+
+def battery(node):
+    """The pad's battery from sysfs, or None. SDL's evdev backend has none.
+
+    The power supply hangs off the HID device, two levels up from the input
+    node. hid-playstation gives a percentage; hid-nintendo only a level.
+    """
+    if not node:
+        return None
+    base = f"/sys/class/input/{node}/device/device/power_supply"
+    try:
+        supply = sorted(os.listdir(base))[0]
+    except (OSError, IndexError):
+        return None
+    cap = read_sys(f"{base}/{supply}/capacity")
+    level = read_sys(f"{base}/{supply}/capacity_level")
+    status = read_sys(f"{base}/{supply}/status")
+    text = f"{cap}%" if cap else (level.lower() if level and level != "Unknown" else "")
+    if status == "Charging":
+        text += " charging"
+    return text or None
+
 
 REASONS = {
     "hang": "stopped responding",
@@ -116,8 +202,10 @@ class Launcher:
         self.cart = None
         self.menu_sel = 0
         self.message = None
-        self.pads = {}
+        self.pads = {}  # SDL instance id -> {"c": Controller, "key": ..., "node": ..., "start": t}
+        self.slots = {}  # slot -> key; in the library the launcher numbers players
         self.pending_paint = None  # log the first paint after this state change
+        self.game_slots = {}  # the runner's slots while a game runs
 
     def log(self, kind, **fields):
         self.log_f.write(json.dumps({"t": time.monotonic(), "kind": kind, **fields}) + "\n")
@@ -159,7 +247,55 @@ class Launcher:
         elif action == "confirm":
             self.message = None
             self.log("launch_press", cart=self.carts[self.sel])
-            self.client.send(cmd="launch", cart=self.carts[self.sel])
+            self.client.send(cmd="launch", cart=self.carts[self.sel],
+                             pads={str(s): k for s, k in self.slots.items()})
+
+    # ── player slots ──
+    def connected_keys(self):
+        return {p["key"] for p in self.pads.values()}
+
+    def assign_slot(self, key):
+        """Connection order: a known key keeps its slot, else the lowest free."""
+        if self.state in ("running", "launching", "paused"):
+            return None  # the game numbers pads while it runs
+        for slot, k in self.slots.items():
+            if k == key:
+                return slot
+        for slot in range(MAX_SLOTS):
+            if slot not in self.slots:
+                self.slots[slot] = key
+                self.push_slots()
+                return slot
+        return None
+
+    def release_slot(self, key):
+        if self.state in ("running", "launching", "paused"):
+            return
+        for slot, k in list(self.slots.items()):
+            if k == key:
+                del self.slots[slot]
+                self.push_slots()
+
+    def adopt_game_slots(self, slots):
+        """Back in the library: keep the game's numbering for pads still here."""
+        here = self.connected_keys()
+        self.slots = {int(s): v["key"] for s, v in slots.items() if v["key"] in here}
+        for key in sorted(here - set(self.slots.values())):
+            self.assign_slot(key)
+        self.push_slots()
+
+    def push_slots(self):
+        self.client.send(cmd="set_pads", pads={str(s): k for s, k in self.slots.items()})
+
+    def check_home_hold(self):
+        """Home for pads without one: Start held for HOME_HOLD_S."""
+        now = time.monotonic()
+        for iid, pad in self.pads.items():
+            if pad["start"] is not None and now - pad["start"] >= HOME_HOLD_S:
+                pad["start"] = None  # once per hold
+                self.press("home", f"pad{iid}-start-hold")
+                return True
+        return False
 
     def menu_items(self):
         return [("Resume", "resume"), ("Quit to library", "quit"), ("Force quit", "force_quit")]
@@ -174,11 +310,22 @@ class Launcher:
                 self.press(keymap[ev.key], "keyboard")
         elif ev.type == pygame.CONTROLLERDEVICEADDED:
             c = controller.Controller(ev.device_index)
-            self.pads[c.as_joystick().get_instance_id()] = c
-            self.log("pad_added", name=c.name)
+            iid = c.as_joystick().get_instance_id()
+            key, node = pad_identity(ev.device_index, iid)
+            try:
+                has_home = "guide" in c.get_mapping()
+            except Exception:
+                has_home = True
+            self.pads[iid] = {"c": c, "key": key, "node": node, "start": None,
+                              "has_home": has_home}
+            slot = self.assign_slot(key)
+            self.log("pad_added", name=c.name, key=key, node=node, slot=slot)
         elif ev.type == pygame.CONTROLLERDEVICEREMOVED:
-            c = self.pads.pop(ev.instance_id, None)
-            self.log("pad_removed", name=c.name if c else None)
+            pad = self.pads.pop(ev.instance_id, None)
+            if pad:
+                self.release_slot(pad["key"])
+            self.log("pad_removed", name=pad["c"].name if pad else None,
+                     key=pad["key"] if pad else None)
         elif ev.type == pygame.CONTROLLERBUTTONDOWN:
             btnmap = {pygame.CONTROLLER_BUTTON_DPAD_UP: "up",
                       pygame.CONTROLLER_BUTTON_DPAD_DOWN: "down",
@@ -186,8 +333,15 @@ class Launcher:
                       pygame.CONTROLLER_BUTTON_B: "back",
                       pygame.CONTROLLER_BUTTON_GUIDE: "home"}
             self.log("pad_button", button=ev.button, focused=pygame.key.get_focused())
+            pad = self.pads.get(ev.instance_id)
+            if pad and ev.button == pygame.CONTROLLER_BUTTON_START and not pad["has_home"]:
+                pad["start"] = time.monotonic()
             if ev.button in btnmap:
                 self.press(btnmap[ev.button], f"pad{ev.instance_id}")
+        elif ev.type == pygame.CONTROLLERBUTTONUP:
+            pad = self.pads.get(ev.instance_id)
+            if pad and ev.button == pygame.CONTROLLER_BUTTON_START:
+                pad["start"] = None
         elif ev.type == pygame.WINDOWFOCUSGAINED:
             self.log("focus_gained", state=self.state)
         elif ev.type == pygame.WINDOWFOCUSLOST:
@@ -202,7 +356,13 @@ class Launcher:
             self.client.send(cmd="status")
         elif ev == "disconnected":
             self.connected = False
+        elif ev == "slots":
+            self.game_slots = msg.get("slots", {})
         elif ev == "state":
+            if msg["state"] == "idle" and self.state != "idle" and self.game_slots:
+                self.state = "idle"
+                self.adopt_game_slots(self.game_slots)
+                self.game_slots = {}
             self.state = msg["state"]
             self.cart = msg.get("cart")
             self.menu_sel = 0
@@ -222,6 +382,12 @@ class Launcher:
         elif msg.get("reply_to") == "status" and msg.get("ok"):
             self.state = msg["state"]
             self.cart = msg.get("cart")
+            # A restarted launcher picks the numbering back up from the
+            # supervisor, which kept it.
+            if self.state == "idle":
+                self.adopt_game_slots(msg.get("slots") or {})
+            else:
+                self.game_slots = msg.get("slots") or {}
         elif msg.get("reply_to") and not msg.get("ok"):
             self.message = msg.get("detail") or msg.get("error")
 
@@ -253,6 +419,19 @@ class Launcher:
                 prefix = "> " if i == self.sel else "  "
                 screen.blit(mid.render(prefix + cart, True, color), (x, y))
                 y += int(mid.get_height() * 1.3)
+            # Controllers, by player slot.
+            y += int(small.get_height())
+            by_key = {p["key"]: p for p in self.pads.values()}
+            for slot in sorted(self.slots):
+                pad = by_key.get(self.slots[slot])
+                if not pad:
+                    continue
+                text = f"P{slot + 1}  {pad['c'].name}"
+                bat = battery(pad["node"])
+                if bat:
+                    text += f"  ·  battery {bat}"
+                screen.blit(small.render(text, True, DIM), (x, y))
+                y += int(small.get_height() * 1.2)
         if self.message:
             screen.blit(small.render(self.message, True, WARN), (x, h - int(h * 0.1)))
 
@@ -273,6 +452,8 @@ class Launcher:
         while running:
             for ev in pygame.event.get():
                 running = self.handle_pygame(ev) and running
+                dirty = True
+            if self.check_home_hold():
                 dirty = True
             while True:
                 try:
