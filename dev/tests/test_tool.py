@@ -39,8 +39,10 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -284,13 +286,32 @@ class Bg:
         return rc
 
 
+class ToolCase(unittest.TestCase):
+    """Runs couchmix-dev in cls.dir (a project) with cls.env."""
+
+    @classmethod
+    def run_tool(cls, args, timeout=120):
+        return subprocess.run([sys.executable, TOOL, *args], cwd=getattr(cls, "dir", None), env=cls.env,
+                              capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+
+    def tool(self, *args, timeout=120):
+        r = self.run_tool(list(args), timeout)
+        self.assertEqual(r.returncode, 0, f"couchmix-dev {' '.join(args)}:\n{r.stdout}{r.stderr}")
+        return r.stdout
+
+    def bg(self, *args):
+        b = Bg(list(args), self.dir, self.env)
+        self.addCleanup(lambda: b.p.poll() is None and b.interrupt())
+        return b
+
+
 def need_console(cls):
     ok = have_image("couchmix-dev-base")
     return unittest.skipUnless(ok, "needs Docker and the couchmix-dev-base image (see dev/Dockerfile)")(cls)
 
 
 @need_console
-class Sim(unittest.TestCase):
+class Sim(ToolCase):
     """One console and one project for the whole flow, in order."""
     name = "couchmix-dev-tooltest"
     COLORS = ["c05030", "30a050", "a030b0"]  # the edits; none black or white
@@ -322,21 +343,6 @@ class Sim(unittest.TestCase):
     def cleanup(cls):
         docker("rm", "-f", cls.name, check=False)
         docker("volume", "rm", "-f", cls.name + "-state", check=False)
-
-    @classmethod
-    def run_tool(cls, args, timeout=120):
-        return subprocess.run([sys.executable, TOOL, *args], cwd=cls.dir, env=cls.env, capture_output=True,
-                              text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-
-    def tool(self, *args, timeout=120):
-        r = self.run_tool(list(args), timeout)
-        self.assertEqual(r.returncode, 0, f"couchmix-dev {' '.join(args)}:\n{r.stdout}{r.stderr}")
-        return r.stdout
-
-    def bg(self, *args):
-        b = Bg(list(args), self.dir, self.env)
-        self.addCleanup(lambda: b.p.poll() is None and b.interrupt())
-        return b
 
     def sup(self, cmd, **kw):
         out = docker("exec", "-e", "XDG_RUNTIME_DIR=/tmp/xdg", self.name, "python3", "-c",
@@ -521,7 +527,7 @@ FAKEPI_IMAGE = os.environ.get("COUCHMIX_DEV_FAKEPI_IMAGE", "couchmix-dev-fakepi"
 
 
 @need_console
-class FakePi(unittest.TestCase):
+class FakePi(ToolCase):
     """--target pi against a container that plays the Pi over ssh
     (fakepi/Dockerfile): push --launch with the probe, run --watch, logs,
     stats and check, all through ssh. The ssh client gets its own config,
@@ -574,12 +580,7 @@ class FakePi(unittest.TestCase):
         docker("rm", "-f", cls.name, check=False)
         docker("volume", "rm", "-f", cls.name + "-state", check=False)
 
-    @classmethod
-    def run_tool(cls, args, timeout=120):
-        return subprocess.run([sys.executable, TOOL, *args], cwd=getattr(cls, "dir", None), env=cls.env,
-                              capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-
-    tool, bg, scratch_on_screen, counter_now = Sim.tool, Sim.bg, Sim.scratch_on_screen, Sim.counter_now
+    scratch_on_screen, counter_now = Sim.scratch_on_screen, Sim.counter_now
 
     def test_1_up_and_down(self):
         self.assertRegex(self.tool("up"), r"the Pi \(fakepi\) is up: idle")
@@ -626,6 +627,102 @@ class FakePi(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         for name in ("malformed", "hang", "home_resume_coop"):
             self.assertRegex(r.stdout, rf"\| {name} \| PASS \|")
+
+
+PI = os.environ.get("COUCHMIX_DEV_PI")
+
+
+@unittest.skipUnless(PI, "COUCHMIX_DEV_PI=user@host checks couchmix-dev against a Pi")
+class OnThePi(ToolCase):
+    """Milestone 008's task 4, against a real Pi with the console deployed
+    (spike/pi/deploy.sh), from a Mac with Docker (the scratch project
+    builds in it). Nothing to see here, so the save's counter is read off
+    the Pi instead of the screen. From the repo root:
+
+      COUCHMIX_DEV_PI=couchmix@couchmix.local \\
+        python3 -m unittest discover -s dev/tests -p test_tool.py -k OnThePi -v
+
+    It plays the probe, then the scratch game, quits it, and takes its
+    cart and saves away again. COUCHMIX_DEV_SSH passes ssh options;
+    COUCHMIX_DEV_PI_NO_SCOPE=1 is for a Pi stand-in without systemd."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="couchmix-dev-pi-")
+        cls.dir = os.path.join(cls.tmp, "game")
+        scratch.make(cls.dir, "3050c0")
+        if not have_image(IMAGE):
+            cmdev.build_images(cmdev.Sim(image=IMAGE))
+        cls.env = dict(os.environ)
+        r = cls.run_tool(["init", "--name", "scratch", "--build", scratch.build_command(IMAGE),
+                          "--cart", "out/scratch.wasc", "--watch", "src/**/*", "--target", "pi", "--pi", PI])
+        assert r.returncode == 0, r.stderr
+
+    @classmethod
+    def tearDownClass(cls):
+        agent = cmdev.Agent(cmdev.Pi(PI))
+        try:
+            if agent.sup("status").get("state") != "idle":
+                cmdev.stop_game(agent)
+            for path in ("carts/scratch.wasc", "saves/default/dev-scratch.sav",
+                         "saves/default/dev-scratch.sav.reset"):
+                agent.op("rm", path=path)
+            agent.sup("carts_changed")
+        finally:
+            agent.close()
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def counter(self):
+        """The scratch game's counter in its save on the Pi."""
+        r = subprocess.run(["ssh", "-T", *shlex.split(os.environ.get("COUCHMIX_DEV_SSH", "")), PI,
+                            "cat couchmix/saves/default/dev-scratch.sav"], capture_output=True, timeout=30)
+        self.assertEqual(len(r.stdout), 8, r.stderr)
+        magic, n = struct.unpack("<II", r.stdout)
+        self.assertEqual(magic, 0x5C7A7C40)
+        return n
+
+    def test_1_push_launch_and_stats(self):
+        out = self.tool("push", os.path.join(REPO, "spike", "carts", "out", "probe.wasc"), "--launch")
+        self.assertRegex(out, r"probe\.wasc (launched|restarted): first frame")
+        time.sleep(4.0)
+        s = json.loads(self.tool("stats", "--once", "--json"))
+        sys.stderr.write(f"\n  probe on the Pi: {s} ")
+        self.assertEqual((s["state"], s["cart"]), ("running", "probe.wasc"))
+        self.assertGreater(s["fps"], 20)
+        self.assertEqual(s["memory"]["source"], "rss" if os.environ.get("COUCHMIX_DEV_PI_NO_SCOPE") else "scope")
+
+    def test_2_run_watch_keeps_the_save(self):
+        w = self.bg("run", "--watch", "--reset-save")
+        w.wait_for(r"scratch\.wasc launched on the Pi")
+        w.wait_for(r"watching")
+        time.sleep(3.0)
+        m = w.mark()
+        scratch.set_color(self.dir, "c05030")
+        line = w.wait_for(r"restarted on the Pi .*: built in ([\d.]+) s, first frame ([\d.]+) s later, "
+                          r"([\d.]+) s after the change", m)
+        built, after = float(line.group(1)), float(line.group(3))
+        sys.stderr.write(f"\n  on the Pi, edit to first frame: {after:.2f} s (build {built:.2f}) ")
+        self.assertLess(after - built, 5.0)
+        written = self.counter()  # by the restart, as the old build quit
+        self.assertGreater(written, 60, "three seconds of frames")
+        time.sleep(3.0)
+        self.assertEqual(w.interrupt(), 130)
+        agent = cmdev.Agent(cmdev.Pi(PI))
+        try:
+            cmdev.stop_game(agent)  # it saves
+        finally:
+            agent.close()
+        # Carried over: the new build counted on from where the old one
+        # stopped, not from zero.
+        self.assertGreater(self.counter(), written + 60)
+
+    def test_3_logs(self):
+        self.assertIn("scratch: color c05030", self.tool("logs", "--no-follow", "-n", "30"))
+
+    def test_4_check(self):
+        r = self.run_tool(["check"], timeout=300)
+        sys.stderr.write("\n" + r.stdout)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
 if __name__ == "__main__":
