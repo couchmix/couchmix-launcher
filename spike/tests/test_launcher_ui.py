@@ -597,7 +597,7 @@ class Headless(Driver, unittest.TestCase):
         self.tap("start")
         self.assertTrue(self.pump(lambda: la.add_error))
         self.assertEqual(la.screen, "add")
-        self.assertEqual(la.add_error, lib.ADD_ERRORS["unsupported_scheme"])
+        self.assertEqual(la.add_error, lib.ADD_ERRORS["bad_scheme"])
         self.shot("add-refused")
         la.kb = cl.osk.Keyboard()
         self.tap("start")  # nothing typed yet

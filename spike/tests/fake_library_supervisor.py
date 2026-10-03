@@ -70,11 +70,11 @@ def normalize(url):
         u = urllib.parse.urlsplit(url.strip())
         u.port  # raises on a port that isn't a number
     except ValueError as e:
-        raise FakeError("invalid_url", f"can't read the address: {e}")
+        raise FakeError("bad_host", f"can't read the address: {e}")
     if u.scheme.lower() not in ("http", "https"):
-        raise FakeError("unsupported_scheme", f"{u.scheme or 'no'} scheme")
+        raise FakeError("bad_scheme", f"{u.scheme or 'no'} scheme")
     if not u.hostname or u.username or u.password:
-        raise FakeError("invalid_url", "no host, or a user name in it")
+        raise FakeError("bad_host", "no host, or a user name in it")
     return urllib.parse.urlunsplit((u.scheme.lower(), u.netloc.lower(), u.path or "/", u.query, ""))
 
 
@@ -97,7 +97,7 @@ def seed(kind):
         dict(url="https://github.com/example/probe/releases/download/v0.1.0/probe.wasc",
              name="Probe", version="0.1.0", size=37_412, players=1, net_domains=[],
              state="installed", has_cart=True, added=now - 3 * 86400, last_played=now - 3600,
-             save={"state": "saved", "mtime": now - 1200}),
+             save={"state": "saved", "last_saved": now - 1200}),
         dict(url="https://github.com/example/blocks/releases/download/v2.4.1/blocks-party.wasc",
              name="Blocks Party", version="2.4.1", size=18_900_000, players=4,
              net_domains=["scores.blocksparty.example"], state="installed", has_cart=True,
@@ -114,12 +114,14 @@ def seed(kind):
         dict(url="https://lantern.example/keep/lantern-keep.wasc", name="Lantern Keep",
              version="1.0.2", size=5_100_000, players=2, net_domains=[], state="not_installed",
              has_cart=False, added=now - 9 * 86400, last_played=now - 3 * 86400,
-             save={"state": "saved", "mtime": now - 3 * 86400}),
+             save={"state": "saved", "last_saved": now - 3 * 86400}),
         dict(url="https://github.com/example/neon/releases/download/v2.0.0/neon-drift.wasc",
              name="Neon Drift", version="2.0.0", size=9_800_000, players=2, net_domains=[],
              state="unplayable", has_cart=False, added=now - 86400,
-             error={"kind": "abi_unsupported", "retryable": False,
-                    "detail": "The cartridge says ABI 4; this console runs 1 to 3."}),
+             error={"kind": "invalid_cart", "retryable": False, "reason": "abi_unsupported",
+                    "detail": "made for a newer wasmcart (ABI v4); this console runs v1-v3"},
+             unplayable={"reason": "abi_unsupported", "source": "validation",
+                         "detail": "made for a newer wasmcart (ABI v4); this console runs v1-v3"}),
         dict(url="http://192.168.1.20:8000/knights.wasc",
              name="The Extraordinarily Long-Named Adventure of the Couch Potato Knights",
              version="0.9.0-beta.3+build.2026.10.02", size=61_200_000, players=2,
@@ -173,7 +175,7 @@ class Fake:
 
     # ── records ──
     def summary(self, g):
-        keep = ("id", "url", "name", "state", "size", "last_played", "added", "error")
+        keep = ("id", "url", "name", "state", "size", "last_played", "added", "error", "unplayable")
         out = {k: g[k] for k in keep if k in g}
         out["has_save"] = (g.get("save") or {}).get("state") == "saved"
         return out
@@ -216,6 +218,7 @@ class Fake:
         self.cancels[gid] = cancel
         self.games[gid]["state"] = "downloading"
         self.games[gid].pop("error", None)
+        self.games[gid].pop("unplayable", None)
         threading.Thread(target=self.download, args=(gid, cancel), daemon=True).start()
 
     def download(self, gid, cancel):
@@ -249,8 +252,13 @@ class Fake:
             g.update(state="unplayable", size=got, has_cart=False,
                      manifest={"name": g.get("name") or pretty(g["url"]), "abi": 4})
             g["name"] = g["manifest"]["name"]
-            g["error"] = {"kind": "abi_unsupported", "retryable": False, "detail": DETAILS["invalid_cart"]}
-            return self.finish(gid, "failed", "invalid_cart", keep_state=True)
+            # As the store files a validation refusal: the download's error
+            # says invalid_cart, unplayable says why.
+            g["error"] = {"kind": "invalid_cart", "retryable": False, "reason": "abi_unsupported",
+                          "detail": DETAILS["invalid_cart"]}
+            g["unplayable"] = {"reason": "abi_unsupported", "detail": DETAILS["invalid_cart"],
+                               "source": "validation"}
+            return self.finish(gid, "failed", keep_state=True, error=g["error"])
         g.update(state="installed", size=got, has_cart=True)
         g.setdefault("name", pretty(g["url"]))
         g.setdefault("version", "1.0.0")
@@ -260,10 +268,11 @@ class Fake:
         g.pop("_got", None)
         self.finish(gid, "installed", total=got)
 
-    def finish(self, gid, state, kind=None, keep_state=False, total=None):
+    def finish(self, gid, state, kind=None, keep_state=False, total=None, error=None):
         g = self.games.get(gid)
         self.cancels.pop(gid, None)
-        error = {"kind": kind, "retryable": kind in RETRYABLE, "detail": DETAILS.get(kind)} if kind else None
+        if kind and not error:
+            error = {"kind": kind, "retryable": kind in RETRYABLE, "detail": DETAILS.get(kind)}
         if g and not keep_state:
             if state in ("failed", "interrupted"):
                 g["state"] = "failed"
@@ -303,11 +312,12 @@ class Fake:
             refusal = g.get("_launch")
             if refusal:
                 reason = refusal
-                g.update(state="unplayable", error={"kind": refusal, "retryable": False,
-                                                    "detail": "the save region is 6 MiB; the cap is 4 MiB"})
+                g.update(state="unplayable", unplayable={
+                    "reason": refusal, "source": "runner",
+                    "detail": "the save region is 6 MiB; the cap is 4 MiB"})
             else:
-                g["save"] = {"state": "saved", "mtime": time.time()}
-                self.broadcast({"event": "saved", "id": gid})
+                g["save"] = {"state": "saved", "last_saved": time.time()}
+                self.broadcast({"event": "saved", "game": gid, "id": gid, "cart": gid})
         self.broadcast({"event": "terminated", "game": gid, "cart": cart or (g and g["url"]),
                         "reason": reason, "detail": None})
         self.running = None
@@ -364,7 +374,7 @@ class Fake:
             try:
                 nid = game_id(msg.get("url") or "")
             except FakeError as e:
-                return {"ok": False, "error": e.args[0], "detail": None}
+                return {"ok": False, "error": "bad_url", "reason": e.args[0], "detail": e.args[1]}
             if nid in self.games:
                 return {"ok": True, "id": nid, "duplicate": True}
             url = msg["url"].strip()
@@ -384,7 +394,7 @@ class Fake:
             if gid in self.cancels:
                 return {"ok": True, "already": True}
             if g["state"] == "installed":
-                return {"ok": False, "error": "installed", "detail": "It's already installed."}
+                return {"ok": False, "error": "already_installed"}
             self.start_download(gid)
             self.changed()
             return {"ok": True}
@@ -399,6 +409,7 @@ class Fake:
         if cmd == "uninstall":
             g.update(state="not_installed", has_cart=False)
             g.pop("error", None)
+            g.pop("unplayable", None)
             self.changed()
             return {"ok": True}
         if cmd == "remove":

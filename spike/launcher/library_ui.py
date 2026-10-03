@@ -73,8 +73,8 @@ UNPLAYABLE = {
 }
 UNPLAYABLE_DEFAULT = "This game can't run on this console."
 
-# What "add" can be refused for: the store's reasons (error "bad_url",
-# reason ...), and the plain error codes the fake supervisor uses.
+# What "add" can be refused for: the store answers error "bad_url" with one
+# of these reasons. invalid_url and unsupported_scheme are older spellings.
 ADD_ERRORS = {
     "invalid_url": "That isn't a web address. It should start with https://.",
     "unsupported_scheme": "Only http and https addresses work.",
