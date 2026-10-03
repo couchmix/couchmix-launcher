@@ -332,7 +332,11 @@ class Supervisor:
             if self.proc.poll() is not None or time.monotonic() > deadline:
                 raise RuntimeError("supervisor didn't start:\n" + self.output())
             time.sleep(0.05)
-        return self.client()
+        # The socket is bound before the reap and reconcile; the first reply
+        # comes after them.
+        c = self.client()
+        c.call("status", timeout=30)
+        return c
 
     def client(self):
         c = Client(self.sock)
