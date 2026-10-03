@@ -406,3 +406,180 @@ say so in the results.
   - Evdev or HIDAPI, and button labels or positions.
   - Whether to recommend Ethernet or 5 GHz Wi-Fi.
   - How to handle a pad lost mid-game: pause, release input, or both.
+
+## Results
+
+Status: **the automated half is done; the hands-on half is waiting for a
+person with controllers.** Everything below ran overnight on 2026-10-02/03
+with nobody at the Pi, in the Docker sim and on the Pi itself. Real
+Bluetooth pads were stood in for by uhid devices (`spike/bench/fake_pads.py`,
+built on hid-tools) that the real `hid-playstation` driver binds to: they
+come up with the pad's MAC as `uniq`, player LEDs, a battery and force
+feedback, and can go silent the way a pad out of range does. Nothing was
+paired: the 8BitDo was asleep the whole time and is still bonded.
+
+### What changed
+
+The runner is now the couchmix branch at `d05c8f1`. Each fix is its own
+branch on the fork, based on the same pre-v4 upstream as the rest, and fork
+CI passes on all five targets:
+
+| Branch | What |
+|---|---|
+| `v3-pad-struct` | `wc_pad_t` is 16 bytes, with a static assert and a field-offset test |
+| `open-pads-once` | a pad present at launch takes one slot, not two; `test/pad_hotplug_test.py` |
+| `sdl-rumble` | the player has a rumble backend at all; `test/rumble_sdl_test.py` |
+| `controller-db-platform` | only this platform's 695 mappings load, not all 2182 |
+| couchmix commit | sticky player slots (`src/pad_slots.h`), slot reports on the heartbeat fd, one-player carts hear every pad, a switch to keep the keyboard off pad 0, rumble stops on suspend |
+
+In the spike:
+
+- **Supervisor:** gives games `COUCHMIX_PAD_SLOTS`, `SDL_JOYSTICK_HIDAPI=0`
+  and `SDL_GAMECONTROLLER_USE_BUTTON_LABELS=0`. It keeps the slot table and
+  broadcasts it, mutes force feedback under a SIGSTOP pause, and pauses the
+  game when a pad in a slot drops.
+- **Launcher:**
+  - keys pads the way the runner does and numbers them in connection order;
+  - lists controllers with battery and lights pad LEDs by slot;
+  - watches streaming pads for silence;
+  - opens Home from a 2 s Start hold on pads without a Home button;
+  - has a Controllers screen for pairing, forgetting and BlueZ prompts;
+  - opens pairing from the power button, or by itself on a first boot with
+    no controller.
+- **couchmix-bt** (`spike/bt/`): the Bluetooth manager from the design. It
+  has 40 tests against python-dbusmock, a fake backend for the sim and the
+  Mac, and a review pass that fixed eight bugs, mostly around cancelling.
+- **Bench and tests:**
+  - `pad_slots` and `pairing` checks;
+  - `pad_reports.py` for report cadence;
+  - `fake_pads.py`;
+  - Pi tests for rumble, pad loss and the harder slot cases.
+- **setup.sh:** `python3-dbus-fast`, hid-tools in a venv, and udev rules for
+  uhid, pad LEDs, and pad touchpads (below).
+
+### Checks
+
+| Check | Where | Result |
+|---|---|---|
+| Milestone 001 suite, new runner | sim and Pi | Pass, except stale input under SIGSTOP, as before. Home p95 39 ms in both pause modes on the Pi. |
+| `pad_slots`: launcher numbering into the game, a pad leaving keeps its slot, a new pad skips it, the old one returns, numbering carries back to the library | sim and Pi | Pass |
+| `pairing`: power button opens pairing, a pad is paired, a DualShock 4 cable prompt answered with A, a pad forgotten from the menu | sim (fake backend) | Pass |
+| Pairing on the real adapter: power button, BR/EDR discovery, the only device found (a neighbour's, not a gamepad) ignored, B cancels | Pi | Pass. Discovery started 10 ms after the press; the 8BitDo stayed bonded. |
+| Runner: struct layout, one slot per pad, hotplug, mappings, rumble reaches a pad | Docker | Pass |
+| Seeded and sticky slots, one-player merge, L lines (`tests/pad_slots_test.py`) | Docker | Pass |
+| Launcher killed mid-game keeps the numbering; a pad joining during the Godot cart's 9 s load gets its own slot; Start held 2 s opens Home on a pad without one, a tap doesn't | Pi, fake pads | Pass |
+
+**Rumble** through `hid-playstation`, from A pressed or released (or the
+event) to the motors' output report:
+
+| Case | Start | Stop |
+|---|---|---|
+| A released | 8 ms | 7 ms |
+| Home, cooperative pause | 12 ms | 61 ms |
+| Home, SIGSTOP (supervisor sets `FF_GAIN` to 0) | 17 ms | 43 ms |
+| Quit | 13 ms | 12 ms |
+| SIGKILL | 5 ms | 5 ms |
+
+**A pad lost mid-game:** a fake pad that stops reporting while holding a
+button pauses the game in 516 ms; a removed pad in 89 ms. Ten seconds of
+untouched play with two streaming pads gave no false alarm.
+
+### Findings
+
+- **The runner had four bugs that made multiplayer impossible.** These were
+  the 14-byte pad struct, the double open, no rumble, and every platform's
+  mappings. Only pad 0 ever worked, and a second pad fell off the end. Since
+  milestone 001 never had a second pad, nothing showed it.
+- **SDL picks a PlayStation pad's mapping by its HID version.**
+  `hid-playstation` reports version `| 0x8000`; a real pad over Bluetooth
+  is `0x0100`, and SDL maps `0x8100` with A on the bottom button. The fakes
+  first came up at version 0, which SDL maps with an older layout where the
+  bottom button is X. That was the fake's fault (fixed in `fake_pads.py`),
+  but it's a reminder that one wrong digit in a GUID swaps buttons.
+- **labwc turns PlayStation touchpads into a mouse.** `hid-playstation` gives
+  each touchpad its own input device, and labwc opened both fakes'
+  touchpads as pointers, which would put a cursor over the game and send it
+  clicks. A udev rule (`LIBINPUT_IGNORE_DEVICE`) fixes it.
+- **Pad LEDs are root-only and renamed on every reconnect.** A udev rule
+  opens them to the input group, and the launcher finds them through the
+  pad's current input node. LEDs now follow Couchmix's slots:
+  - DualSense: the PS5 patterns;
+  - DualShock 4: the PS4 lightbar colours;
+  - Switch pads: one LED per player.
+- **Silence is a much faster out-of-range signal than the kernel.** Switch
+  and PlayStation pads stream from their motion sensor even when untouched,
+  so 0.5 s without a report means the pad is gone. That's 40 times sooner
+  than a 20 s supervision timeout, with no root and no radio settings. Pads
+  that only report on change (Xbox) still wait for the kernel.
+- **Scanning input devices costs about 80 ms on the Pi.** The first rumble
+  mute under SIGSTOP ran before the Home menu and put Home at 96 ms. It now
+  runs after.
+- **The power-key inhibitor works from a user service** with no polkit
+  prompt, and lives exactly as long as the launcher.
+- **In Docker, SDL never hears about new pads**: it enumerates through
+  libudev, but no udevd is running. The tests set
+  `SDL_JOYSTICK_DISABLE_UDEV=1` there.
+- **An open BlueZ prompt holds up every other pad's connection**, since
+  BlueZ authorizes one at a time. couchmix-bt answers within 15 s.
+
+### Tasks
+
+| Task | Status |
+|---|---|
+| 1. Runner pad bugs, two-pad check | Done |
+| 2. Pair from the launcher | Built and checked against the fake backend and the real adapter's discovery; pairing a real pad needs hands |
+| 3. Forget, re-pair, `JustWorksRepairing` | Built (re-pair after `AlreadyExists` is in couchmix-bt, tested against dbusmock); real pads need hands |
+| 4. Reconnects | Silence pause done; wake timing, `FastConnectable`, idle sleep, supervision timeout need hands |
+| 5. Player slots | Done for every case that doesn't need a cable in a real 8BitDo |
+| 6. Rumble | Done for `hid-playstation`; the 8BitDo (`hid-nintendo`, rate-limited output) needs hands |
+| 7. Face buttons | PlayStation pads agree in launcher and game. For the 8BitDo both now use positional mappings (the DB line and SDL's built-in with labels off are both `a:b0`), not yet pressed by hand. |
+| 8. Latency | Tools ready (`pad_reports.py`, the probe, the PWR LED); needs hands |
+| 9. Four pads | Needs hands and pads |
+| 10. Per model | Touchpads fixed, battery shown for PlayStation pads; real models need hands |
+
+### Still to do by hand
+
+On the Pi, with the services running and Ethernet plugged in:
+
+1. Wake the 8BitDo (Home), then check the face buttons on the probe.
+   **A** should be the bottom button in the library and in the game.
+2. Library → **Controllers** → **Forget** the 8BitDo, then **Pair a
+   controller** and hold its pairing button. Time it. Then reboot, let it
+   sleep, wake it, and check it reconnects.
+3. Unplug every controller, reboot, wait 20 s: pairing should open by
+   itself. Press the power button once: pairing should open, and the Pi
+   should stay on.
+4. Hold A in the probe (it rumbles), then press Home. Note how long the
+   8BitDo keeps buzzing.
+5. Take the 8BitDo out of range mid-game: the game should pause within a
+   second.
+6. With a DualSense or DualShock 4: repeat 1, 2 and 4, plug the DS4 in by
+   cable (a prompt should appear), and check its touchpad doesn't move a
+   pointer.
+7. Latency and four-pad runs (tasks 8 and 9) when there are pads to spare.
+
+### Decisions so far
+
+- **Input:** evdev and the kernel drivers, HIDAPI off, button positions not
+  labels. The bottom face button is A everywhere.
+- **Player slots:**
+  - In the library the launcher numbers pads in connection order and the
+    supervisor keeps the table.
+  - The runner owns the slots during a game, sticky and seeded from that
+    table, and reports every change.
+  - Holds on pads that left are dropped back in the library.
+  - A one-player cart (including one that declares nothing) hears every pad
+    on slot 0.
+- **LEDs:** show the slot, the way the pad's own console would.
+- **A pad lost mid-game:** pause, like a console. Silence catches streaming
+  pads in half a second; removal catches the rest.
+- **Bluetooth:** couchmix-bt as specified, talking to the launcher directly
+  rather than through the supervisor, which has no part in pairing. Pairable
+  stays on, Connectable and Discoverable stay off, BR/EDR discovery by
+  default.
+- **The first controller:** the power button opens pairing while the launcher
+  runs, and a first boot with nothing paired opens it by itself. A wired pad
+  works without either.
+- **The keyboard:** kept off pad 0 on the Pi (`--keyboard-pad` to allow it),
+  since the only keyboard there is the TV remote.
+- **PlayStation touchpads:** ignored by libinput.
