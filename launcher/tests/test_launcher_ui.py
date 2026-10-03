@@ -500,6 +500,51 @@ class Headless(Driver, unittest.TestCase):
         self.assertFalse(gate.still)
         self.assertEqual(gate.held, set())
 
+    def test_home_and_resume_rebuild_nothing(self):
+        """Home and Resume over a game that isn't first in the library: its
+        tile moves to the front once, and the grid is never rebuilt.
+        Nothing is handed to QML while the game is in front, even with
+        "running" in before the clear frame. Rebuilt there and again at
+        Home, the grid kept the UI thread from the menu for 100 ms on the
+        Pi."""
+        la = self.ready()
+        b = self.backend
+        game = la.games[-1]["id"]
+        self.assertNotEqual(b.tiles_.rows[0]["key"], f"game:{game}")
+        self.fake.args.play_seconds = 30
+        self.fake_call({"cmd": "launch", "game": game})
+        self.assertTrue(self.pump(lambda: la.state == "running" and b.frozen_))
+        resets, moves, handed = [], [], []
+        b.tiles_.modelReset.connect(lambda: resets.append(la.state))
+        b.tiles_.rowsMoved.connect(lambda *a: moves.append(la.state))
+        for name in b.VIEWS:
+            getattr(b, name + "Changed").connect(lambda n=name: handed.append((n, la.state)))
+        moved = []
+        for _ in range(2):
+            self.fake_call({"cmd": "home"})
+            self.assertTrue(self.pump(lambda: la.state == "paused" and b.look_ == "menu" and not b.frozen_))
+            self.assertEqual((b.tiles_.rows[0]["key"], b.tiles_.rows[0]["status"]), (f"game:{game}", "Paused"))
+            moved.append(len(moves))
+            # Resume, and the supervisor's "running" in before a frame is drawn.
+            send = la.sup.send
+            la.sup.send = lambda **m: True
+            self.input({"event": "press", "action": "confirm", "slot": 0, "key": "test-pad"})
+            self.assertEqual(b.look_, "clear")
+            self.sup_msg({"event": "state", "state": "running", "game": game, "cart": None})
+            self.assertFalse(b.frozen_, "no clear frame yet")
+            la.sup.send = send
+            self.fake_call({"cmd": "resume"})
+            self.assertTrue(self.pump(lambda: b.frozen_))
+        self.assertEqual(self.logged("freeze_without_clear_frame"), [])
+        self.assertEqual(resets, [])
+        self.assertEqual([h for h in handed if h[1] != "paused"], [])
+        self.assertGreater(moved[0], 0)
+        self.assertEqual(moved[1], moved[0], "in place since the first Home")
+        self.assertEqual(set(moves), {"paused"})
+        self.fake_call({"cmd": "force_quit"})
+        self.assertTrue(self.pump(lambda: la.state == "idle" and b.look_ == "content"))
+        self.assertEqual(resets, [])
+
     def test_toasts_come_and_go(self):
         la = self.ready()
         self.fake_call({"cmd": "fake", "op": "event", "event": {"event": "download", "id": "nope",
