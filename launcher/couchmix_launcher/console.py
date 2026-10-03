@@ -1446,8 +1446,10 @@ class Console:
         """A message from couchmix-system."""
         ev, rt = msg.get("event"), msg.get("reply_to")
         if ev == "system":
-            self.sys = {"display": self.clean_display(msg.get("display")), "sound": self.clean_sound(msg.get("sound")),
-                        "power": msg.get("power") if isinstance(msg.get("power"), dict) else None}
+            power = msg.get("power")
+            self.sys = {"display": self.clean_display(msg.get("display")),
+                        "sound": self.clean_sound(msg.get("sound")),
+                        "power": power if isinstance(power, dict) else None}
             self.trial_changed()
             self.power_changed()
         elif rt == "info" and msg.get("ok"):
@@ -1474,7 +1476,8 @@ class Console:
                              "preferred": mode_of(o.get("preferred")),
                              "modes": [m for m in map(mode_of, dicts(o.get("modes"))[:200]) if m]})
         t = d.get("trial") if isinstance(d.get("trial"), dict) else {}
-        trial = {"mode": mode_of(t.get("mode")), "seconds": number(t.get("seconds")) or 0} if mode_of(t.get("mode")) else None
+        mode = mode_of(t.get("mode"))
+        trial = {"mode": mode, "seconds": number(t.get("seconds")) or 0} if mode else None
         return {"outputs": outs, "trial": trial, "error": string(d.get("error"))}
 
     @staticmethod
@@ -1703,7 +1706,8 @@ class Console:
         auto = f"Automatic: {o['auto']['short']}" if o["auto"] else "Automatic"
         items = [("auto", auto, "" if o["override"] else "On")]
         for m in o["modes"]:
-            items.append((m["id"], m["label"], "In use" if m["id"] == cur else "TV's choice" if m["id"] == pref else ""))
+            detail = "In use" if m["id"] == cur else "TV's choice" if m["id"] == pref else ""
+            items.append((m["id"], m["label"], detail))
         return items
 
     def open_modes(self):
@@ -1765,8 +1769,8 @@ class Console:
         """What the right of Settings shows: a title, label and value lines
         ("Not known" for a value that's missing), a bar from 0 to 1 (-2:
         none) and a note."""
-        return {"title": title, "note": safe(note, 400), "tone": tone, "bar": bar, "barTone": bar_tone,
-                "lines": [{"label": k, "value": safe(v, 200) if v else "Not known", "dim": not v} for k, v in lines]}
+        rows = [{"label": k, "value": safe(v, 200) if v else "Not known", "dim": not v} for k, v in lines]
+        return {"title": title, "note": safe(note, 400), "tone": tone, "bar": bar, "barTone": bar_tone, "lines": rows}
 
     def setting_panel(self, what):
         if what == "storage":
@@ -1801,7 +1805,8 @@ class Console:
             temp = number(i.get("temperature_c"))
             return self.panel("About", [
                 ("Runner", v.get("runner")), ("Launcher", v.get("launcher")), ("System", v.get("system")),
-                ("Spike", v.get("spike")), ("OS", v.get("os")), ("Kernel", v.get("kernel")), ("labwc", v.get("labwc")),
+                ("Spike", v.get("spike")), ("OS", v.get("os")), ("Kernel", v.get("kernel")),
+                ("labwc", v.get("labwc")),
                 ("Uptime", fmt_uptime(i.get("uptime_s"))),
                 ("Temperature", None if temp is None else f"{temp:.0f} °C"),
                 ("Throttled", self.throttle_text(i.get("throttled")))])

@@ -183,7 +183,8 @@ class DisplayModes(SystemBase):
             self.press("down")
         self.assertIn("goes back by itself in 15 seconds", c.settings_view()["panel"]["note"])
         self.press("confirm")
-        self.assertEqual(self.system.last("set_mode"), {"cmd": "set_mode", "mode": "1280x720@60000", "output": "HDMI-A-1"})
+        self.assertEqual(self.system.last("set_mode"),
+                         {"cmd": "set_mode", "mode": "1280x720@60000", "output": "HDMI-A-1"})
         self.assertFalse(c.modes_open)
         c.on_system(system_state(trial="1280x720@60000"))
         d = c.dialog_view()
