@@ -1,0 +1,16 @@
+# The context is the repo root: send only what dev/Dockerfile copies.
+*
+!spike/supervisor
+!spike/library
+!spike/input
+!spike/bench
+!spike/carts/out
+!spike/pi/labwc/environment
+!launcher/couchmix_launcher
+!launcher/qml
+!system/couchmix_system
+!system/sim/bin/wpctl
+!system/sim/bin/pw-dump
+!system/sim/fake_pipewire.py
+!dev/console
+**/__pycache__

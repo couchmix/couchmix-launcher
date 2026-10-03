@@ -1,0 +1,50 @@
+<?xml version="1.0"?>
+<!-- labwc config for the dev console: the Pi's (spike/pi/labwc/rc.xml) plus
+     the keys a keyboard over VNC needs, since there's no pad to press Home on.
+
+     F1 and Escape send Home to the supervisor, whichever window has focus,
+     which over a game is the game: the runner would otherwise quit on
+     Escape. The launcher's window turns keybinds off for itself
+     (ToggleKeybinds, below), so while it has focus it gets F1 and Escape
+     as it always has: F1 is Home there too (resume, or pause a game still
+     in front), and Escape is back, which in the Home menu resumes. -->
+<labwc_config>
+  <core>
+    <decoration>server</decoration>
+    <gap>0</gap>
+  </core>
+  <focus>
+    <followMouse>no</followMouse>
+    <raiseOnFocus>yes</raiseOnFocus>
+  </focus>
+  <windowRules>
+    <windowRule identifier="couchmix-*" serverDecoration="no" skipWindowSwitcher="yes" />
+    <!-- Run once when the launcher's window maps: from then on labwc's
+         keybinds skip it, and its keys reach it. -->
+    <windowRule identifier="couchmix-launcher">
+      <action name="ToggleKeybinds" />
+    </windowRule>
+    <!-- wayvnc's virtual pointer gives the seat a cursor, which labwc draws
+         into the picture over a game (the launcher hides its own). Out of
+         the way in the corner until someone moves it. -->
+    <windowRule identifier="couchmix-game">
+      <action name="WarpCursor" to="output" x="-1" y="-1" />
+    </windowRule>
+  </windowRules>
+  <keyboard>
+    <!-- These replace labwc's defaults (Alt-Tab, Alt-F4 and the rest),
+         which load when there are no keybinds, or when there's a <default>
+         element, whatever it says: <default>no</default> loads them. -->
+    <keybind key="F1"><action name="Execute" command="/home/couch/couchmix-dev/couchmix-home" /></keybind>
+    <keybind key="Escape"><action name="Execute" command="/home/couch/couchmix-dev/couchmix-home" /></keybind>
+    <keybind key="C-A-BackSpace"><action name="Exit" /></keybind>
+  </keyboard>
+  <mouse>
+    <!-- Screen Sharing's pointer is for nothing here. One no-op binding,
+         because with none labwc loads its default mouse bindings (every
+         window is fullscreen, so they'd do little anyway). -->
+    <context name="Root">
+      <mousebind button="Middle" action="Press"><action name="None" /></mousebind>
+    </context>
+  </mouse>
+</labwc_config>

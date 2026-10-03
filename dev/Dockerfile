@@ -1,0 +1,65 @@
+# The dev console (milestone 008): the whole console as the Pi runs it
+# (labwc, the supervisor, couchmix-input, couchmix-system, the Qt launcher
+# and the runner) in one container, headless, with wayvnc so macOS Screen
+# Sharing shows it and the keyboard plays it. See console/start.
+#
+# Built on the launcher's sim image, which is built on the spike's. From
+# the repo root:
+#
+#   docker build -t couchmix-sim -f spike/sim/Dockerfile spike/sim
+#   docker build -t couchmix-dev-base -f launcher/sim/Dockerfile launcher
+#   docker build -t couchmix-dev -f dev/Dockerfile \
+#     --build-arg COUCHMIX_REVISION="$(git describe --always --dirty --abbrev=12)" .
+#
+# The context is the repo root; Dockerfile.dockerignore keeps it to the
+# console's own files. Run it (the state volume keeps carts, the library,
+# saves and logs across runs; -p publishes VNC on the Mac's loopback only):
+#
+#   docker run -d --rm --name couchmix-dev -p 127.0.0.1:5901:5900 \
+#     -v couchmix-dev-state:/home/couch/couchmix couchmix-dev
+#   open vnc://localhost:5901
+#   docker stop couchmix-dev          # quits the game first, so it saves
+#
+# A cart into the console: docker cp x.wasc couchmix-dev:/home/couch/couchmix/carts/
+# (the launcher lists carts when it connects and after each game). Other
+# output sizes: -e COUCHMIX_DEV_MODE=1280x720.
+
+ARG BASE=couchmix-dev-base
+FROM ${BASE}
+
+USER root
+# tini as PID 1: it reaps whatever a restarted service leaves behind and
+# hands docker stop's SIGTERM to console/start.
+RUN apt-get update && apt-get install -y --no-install-recommends wayvnc tini \
+    && rm -rf /var/lib/apt/lists/*
+USER couch
+WORKDIR /home/couch
+
+# The Pi's layout (spike/pi/deploy.sh): the code beside ~/couchmix, so
+# every service's defaults point where they should.
+COPY --chown=couch:couch spike/supervisor couchmix-spike/supervisor
+COPY --chown=couch:couch spike/library couchmix-spike/library
+COPY --chown=couch:couch spike/input couchmix-spike/input
+COPY --chown=couch:couch spike/bench couchmix-spike/bench
+COPY --chown=couch:couch spike/carts/out couchmix-spike/carts/out
+COPY --chown=couch:couch launcher/couchmix_launcher couchmix-launcher/couchmix_launcher
+COPY --chown=couch:couch launcher/qml couchmix-launcher/qml
+COPY --chown=couch:couch system/couchmix_system couchmix-system/couchmix_system
+# PipeWire's stand-ins only: the real wlr-randr reads labwc's output.
+COPY --chown=couch:couch system/sim/bin/wpctl system/sim/bin/pw-dump couchmix-system/sim/bin/
+COPY --chown=couch:couch system/sim/fake_pipewire.py couchmix-system/sim/
+COPY --chown=couch:couch spike/pi/labwc/environment .config/labwc/environment
+COPY --chown=couch:couch dev/console/rc.xml .config/labwc/rc.xml
+COPY --chown=couch:couch dev/console couchmix-dev
+
+# The volume's mount point, made here so a new volume starts out couch's.
+RUN mkdir -p couchmix/carts couchmix/results \
+    && cp /build/wasmcart-native/.git/HEAD couchmix-runner.stamp
+
+# Settings > About reads these, as on the Pi (deploy.sh writes them).
+ARG COUCHMIX_REVISION=unknown
+RUN for d in couchmix-spike couchmix-launcher couchmix-system; do echo "$COUCHMIX_REVISION" > $d/REVISION; done
+
+VOLUME /home/couch/couchmix
+EXPOSE 5900
+ENTRYPOINT ["/usr/bin/tini", "--", "/home/couch/couchmix-dev/start"]
