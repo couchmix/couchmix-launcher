@@ -6,6 +6,10 @@
 //!   time. After a resume, any edge logged before the first new press is
 //!   stale input that leaked through the pause.
 //! - Logs a line every 60 frames so the log shows when frames stop and start.
+//! - Logs each pad slot connecting and disconnecting.
+//! - Rumbles a pad, both motors full, for as long as its A is held, re-armed
+//!   every frame, so a rumble test can see it start, stop, and outlive a
+//!   pause or not.
 //! - Draws the pressed buttons as lit cells and a bar that moves every frame,
 //!   so a frozen picture is obvious on the TV.
 
@@ -26,6 +30,8 @@ const cart = wc.Cart(.{
 });
 
 var prev_buttons: [wc.MAX_PADS]u16 = @splat(0);
+var prev_connected: [wc.MAX_PADS]u8 = @splat(0);
+var rumbling: [wc.MAX_PADS]bool = @splat(false);
 var phase: f32 = 0;
 var samples_written: u64 = 0;
 
@@ -67,6 +73,23 @@ export fn wc_render() void {
                 i, frame, cart.time.time_ms, now, prev_buttons[i],
             });
             prev_buttons[i] = now;
+        }
+        if (pad.connected != prev_connected[i]) {
+            log("probe: slot pad={d} connected={d} frame={d}", .{ i, pad.connected, frame });
+            prev_connected[i] = pad.connected;
+        }
+        const id: u32 = @intCast(i);
+        const want = (now & wc.BTN_A) != 0;
+        if (want) {
+            wc.wc_pad_rumble(id, 1.0, 1.0, 100);
+        } else if (rumbling[i]) {
+            wc.wc_pad_rumble_stop(id);
+        }
+        if (want != rumbling[i]) {
+            log("probe: rumble pad={d} on={d} frame={d} has={d}", .{
+                i, @intFromBool(want), frame, wc.wc_pad_has_rumble(id),
+            });
+            rumbling[i] = want;
         }
     }
 

@@ -25,7 +25,8 @@ sudo apt-get install -y -qq --no-install-recommends \
   labwc xwayland wlrctl wlr-randr grim wtype wayland-utils \
   python3 python3-pygame python3-evdev fonts-dejavu-core \
   pipewire pipewire-pulse wireplumber pipewire-bin \
-  bluez evtest mesa-utils-bin
+  bluez evtest mesa-utils-bin \
+  python3-venv iperf3
 
 say "memory cgroup"
 if grep -qw memory /sys/fs/cgroup/cgroup.controllers; then
@@ -123,6 +124,27 @@ if ! id -nG | grep -qw input; then
   sudo usermod -aG input "$USER"
   need_reboot=1
 fi
+
+say "pad touchpads are not a mouse"
+# hid-playstation gives each DualShock 4 and DualSense touchpad its own input
+# device, and libinput (labwc) would turn it into a pointer over the game,
+# with clicks going to whatever window is under it.
+echo 'SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="*Controller Touchpad", ENV{LIBINPUT_IGNORE_DEVICE}="1"' \
+  | sudo tee /etc/udev/rules.d/61-couchmix-pad-touchpad.rules > /dev/null
+sudo udevadm control --reload
+
+say "uhid and hid-tools for the bench's fake Bluetooth pads"
+# fake_pads.py makes DualShock 4 and DualSense pads out of uhid, which the
+# real hid-playstation driver binds to. /dev/uhid is root-only by default.
+echo 'KERNEL=="uhid", GROUP="input", MODE="0660"' \
+  | sudo tee /etc/udev/rules.d/60-couchmix-uhid.rules > /dev/null
+sudo udevadm control --reload
+sudo udevadm trigger /dev/uhid 2>/dev/null || true
+# hid-tools is only on PyPI. The venv sees the system packages (evdev).
+if [ ! -x "$CM/venv/bin/python" ]; then
+  python3 -m venv --system-site-packages "$CM/venv"
+fi
+"$CM/venv/bin/pip" install -q hid-tools==0.12 pyudev
 
 say "hardware watchdog (reboots if the whole system locks up, e.g. a GPU hang)"
 sudo mkdir -p /etc/systemd/system.conf.d
