@@ -19,7 +19,7 @@ sudo apt-get install -y -qq --no-install-recommends \
   libsdl2-dev libegl-dev libgles-dev libasound2-dev libpulse-dev libsamplerate0-dev \
   libx11-dev libxext-dev libxcursor-dev libxi-dev libxfixes-dev libxrandr-dev libxss-dev \
   libwayland-dev libxkbcommon-dev libdecor-0-dev libdrm-dev libgbm-dev \
-  labwc xwayland wlrctl grim wtype wayland-utils \
+  labwc xwayland wlrctl wlr-randr grim wtype wayland-utils \
   python3 python3-pygame python3-evdev fonts-dejavu-core \
   pipewire pipewire-pulse wireplumber pipewire-bin \
   bluez evtest mesa-utils-bin
@@ -33,6 +33,16 @@ else
     sudo sed -i '1 s/$/ cgroup_enable=memory/' "$CMDLINE"
     echo "added cgroup_enable=memory to $CMDLINE"
   fi
+  need_reboot=1
+fi
+
+say "console mode"
+# The same mode labwc sets (pi/labwc/environment), for the bare-KMS baseline
+# and the boot console.
+CMDLINE=/boot/firmware/cmdline.txt
+if ! grep -q 'video=HDMI-A-1:' "$CMDLINE"; then
+  sudo sed -i '1 s/$/ video=HDMI-A-1:1920x1080@60/' "$CMDLINE"
+  echo "added video=HDMI-A-1:1920x1080@60 to $CMDLINE"
   need_reboot=1
 fi
 
@@ -91,6 +101,9 @@ mkdir -p "$HOME/.config/systemd/user" "$HOME/.config/couchmix"
 cp "$SPIKE"/pi/systemd/* "$HOME/.config/systemd/user/"
 # The reboot fallback only logs until this file is removed.
 touch "$HOME/.config/couchmix/reboot-dry-run"
+# Keep the user manager up when the console session stops (the KMS baseline
+# does that), so runs started with systemd-run --user survive it.
+sudo loginctl enable-linger "$USER"
 systemctl --user daemon-reload
 uid=$(id -u)
 ctl=/sys/fs/cgroup/user.slice/user-$uid.slice/user@$uid.service/cgroup.controllers

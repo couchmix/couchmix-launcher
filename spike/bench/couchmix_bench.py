@@ -327,8 +327,15 @@ def sc_home_resume(ctx, mode):
             time.sleep(0.02)
         if frames:
             resume_frame.append(frames[0][1] - t_res)
+        # Count from when the pause took effect: the runner's own "suspended"
+        # report (cooperative) or the supervisor's SIGSTOP. A frame already
+        # in flight may finish after the Home press; that one is fair.
+        evs = ctx.sup_events(t_home)
+        took = [e["runner_us"] / 1e6 for e in evs if e["kind"] == "runner_suspended"] or \
+               [e["t"] for e in evs if e["kind"] == "pause"]
+        start = took[0] if took else t_home
         frames_while_paused += len([fr for fr in read_frames(frames_path)
-                                    if t_home + 0.1 < fr[1] < t_pause_end])
+                                    if start + 0.005 < fr[1] < t_pause_end])
         if ctx.active("couchmix-game") is False:
             active_ok = False
         if i == 0:

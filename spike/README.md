@@ -18,9 +18,17 @@ What survives is the measurements, the decisions, the carts, and the Pi config.
 
 ## On a Pi 5
 
-1. Flash 64-bit Raspberry Pi OS Lite with Raspberry Pi Imager. Set the user,
-   Wi-Fi, and SSH key in Imager's settings.
-2. Boot it on the TV with a controller attached.
+1. Flash 64-bit Raspberry Pi OS Lite with Raspberry Pi Imager (under
+   "Raspberry Pi OS (other)"). Set the hostname, user, Wi-Fi, and SSH key in
+   Imager's settings. Ethernet is better than Wi-Fi for measurements.
+2. Boot it on the TV with a controller attached. On Trixie, Imager doesn't
+   give the user passwordless sudo, which setup and the KMS baseline need;
+   for a dedicated test Pi:
+
+   ```sh
+   ssh -t pi@couchmix.local 'echo "$USER ALL=(ALL) NOPASSWD: ALL" | sudo tee /etc/sudoers.d/010-$USER-nopasswd'
+   ```
+
 3. From the Mac, in `spike/`:
 
    ```sh
@@ -29,12 +37,17 @@ What survives is the measurements, the decisions, the carts, and the Pi config.
 
    Reboot if setup says so. The Pi boots straight into labwc and the launcher.
 4. Pair a Bluetooth controller (`bluetoothctl`, then press the pad's pair button).
-5. Run everything (about 15 minutes; the console blanks for the KMS baseline):
+5. Run everything (about 15 minutes; the console blanks for the KMS baseline).
+   Run it detached so a dropped SSH connection doesn't kill it:
 
    ```sh
-   ssh pi@couchmix.local bash couchmix-spike/pi/run-milestone.sh
-   pi/collect.sh pi@couchmix.local
+   ssh pi@couchmix.local 'systemd-run --user --unit=couchmix-milestone --collect \
+     -p StandardOutput=file:$HOME/couchmix/results/milestone.log bash couchmix-spike/pi/run-milestone.sh'
+   pi/collect.sh pi@couchmix.local    # once milestone.log ends with "done"
    ```
+
+   The labwc session sets 1080p60 (`COUCHMIX_OUTPUT_MODE` in
+   `pi/labwc/environment`); TVs often prefer 4K at 30 Hz.
 
 The reboot fallback only logs while `~/.config/couchmix/reboot-dry-run` exists.
 

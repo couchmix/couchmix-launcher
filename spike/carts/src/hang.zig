@@ -1,5 +1,6 @@
-//! hang: renders normally for 5 seconds (or 300 frames, whichever comes
-//! first, so headless runs hang too), then spins forever inside
+//! hang: renders normally for 15 seconds (or 900 frames, whichever comes
+//! first, so headless runs hang too), past the supervisor's 10s warm-up
+//! grace after the first frame, then spins forever inside
 //! wc_render(). The runner's main loop never gets control back, so the
 //! heartbeat stops while the process keeps burning a core.
 
@@ -9,8 +10,8 @@ pub const panic = wc.panic;
 
 const W = 320;
 const H = 180;
-const HANG_AFTER_MS = 5000.0;
-const HANG_AFTER_FRAMES = 300;
+const HANG_AFTER_MS = 15000.0;
+const HANG_AFTER_FRAMES = 900;
 
 const cart = wc.Cart(.{ .width = W, .height = H });
 
@@ -21,7 +22,7 @@ export fn wc_get_info() *wc.WcInfo {
 }
 
 export fn wc_init() void {
-    wc.logStr("hang: init, will hang after 5s");
+    wc.logStr("hang: init, will hang after 15s");
 }
 
 export fn wc_render() void {

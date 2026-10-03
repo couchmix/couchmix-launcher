@@ -495,11 +495,21 @@ class Supervisor:
                 now = time.monotonic()
                 if self.state == "launching" and now - game.started > a.launch_deadline:
                     self.kill_game("launch_timeout", f"no frame within {a.launch_deadline}s")
-                elif self.state == "running" and game.last_beat and now - game.last_beat > a.heartbeat_deadline:
+                elif self.state == "running" and game.last_beat and now - game.last_beat > self.deadline(game, now):
                     self.kill_game("hang", f"no frame for {now - game.last_beat:.1f}s")
                 elif (self.state == "paused" and a.pause == "coop" and game.last_beat
                       and now - game.last_beat > a.heartbeat_deadline):
                     self.kill_game("hang", f"no heartbeat while paused for {now - game.last_beat:.1f}s")
+
+    def deadline(self, game, now):
+        """Heartbeat deadline for a running game. Engines compile shaders and
+        stream assets during their first frames (a Godot cart on the Pi 5 went
+        2s+ between its first and second frame), so the launch deadline still
+        applies for --warmup seconds after the first frame."""
+        a = self.args
+        if game.first_frame and now - game.first_frame < a.warmup:
+            return max(a.heartbeat_deadline, a.launch_deadline)
+        return a.heartbeat_deadline
 
     # ── stale games from a previous supervisor ──
     def pidfile(self):
@@ -650,6 +660,8 @@ def main():
     p.add_argument("--game-cpu-weight", type=int, default=50)
     p.add_argument("--heartbeat-deadline", type=float, default=2.0)
     p.add_argument("--launch-deadline", type=float, default=15.0)
+    p.add_argument("--warmup", type=float, default=10.0,
+                   help="seconds after the first frame during which the launch deadline still applies")
     p.add_argument("--quit-grace", type=float, default=3.0)
     p.add_argument("--max-failures", type=int, default=3)
     args = p.parse_args()
