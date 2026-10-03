@@ -1659,7 +1659,9 @@ class Console:
             quitting = (self.sys.get("power") or {}).get("state") == "quitting"
             return {"going": True, "title": POWER_WORDS[self.powering][1],
                     "detail": "Saving and closing the game first." if quitting else ""}
-        if self.power_menu:
+        # A pairing prompt takes the keys over the menu (press), so it's on
+        # screen instead; the menu comes back once it's answered.
+        if self.power_menu and not self.prompt:
             return {"menu": True, "title": "Power", "items": [m[0] for m in POWER_MENU], "focus": self.power_sel,
                     "hints": [list(h) for h in SETTINGS_HINTS["power"]]}
         return {}

@@ -249,6 +249,19 @@ class PowerMenu(SystemBase):
         self.assertEqual((c.dialog_view(), c.power_ask), ({}, None))
         self.assertNotIn("power", self.system.cmds())
 
+    def test_a_pairing_prompt_shows_over_it(self):
+        """A prompt takes A and B while it's up, so it's the prompt that's
+        drawn, not the menu A would seem to choose from."""
+        c = self.connect()
+        self.hold_home(HOME_HOLD_S)
+        c.on_bt({"event": "prompt", "id": 3, "request": "authorize_service", "address": "1C:00"})
+        self.assertEqual(c.power_view(), {})
+        self.assertEqual(c.dialog_view()["kind"], "prompt")
+        self.press("back")
+        self.assertEqual(self.bt.sent[-1], {"cmd": "answer", "id": 3, "accept": False})
+        self.assertTrue(c.power_view()["menu"], "back once it's answered")
+        self.assertNotIn("power", self.system.cmds())
+
     def test_cancel(self):
         c = self.connect()
         self.hold_home(HOME_HOLD_S)
