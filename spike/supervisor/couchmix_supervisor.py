@@ -502,11 +502,14 @@ class Supervisor:
             t0 = time.monotonic()
             os.kill(game.pid, signal.SIGSTOP if self.args.pause == "sigstop" else signal.SIGUSR1)
             game.paused = True
-            muted = self.mute_rumble(True) if self.args.pause == "sigstop" else None
-            self.events.write("pause", mode=self.args.pause, t_press=t_press, rumble_muted=muted)
+            self.events.write("pause", mode=self.args.pause, t_press=t_press)
             self.set_state("paused")
             self.focus("couchmix-launcher")
             self.events.write("home_done", t_press=t_press, took=time.monotonic() - t0)
+            # After the menu is up: scanning the input devices takes ~80 ms
+            # on the Pi, and the menu matters more than a short buzz.
+            if self.args.pause == "sigstop":
+                self.events.write("rumble_muted", pads=self.mute_rumble(True))
             return {"ok": True}
 
     def resume(self, t_press=None):
@@ -516,12 +519,12 @@ class Supervisor:
                 return {"ok": False, "error": f"no paused game (state {self.state})"}
             self.focus("couchmix-game")
             os.kill(game.pid, signal.SIGCONT if self.args.pause == "sigstop" else signal.SIGUSR2)
-            if self.args.pause == "sigstop":
-                self.mute_rumble(False)
             game.paused = False
             game.last_beat = time.monotonic()  # the watchdog restarts from now
             self.events.write("resume", mode=self.args.pause, t_press=t_press)
             self.set_state("running")
+            if self.args.pause == "sigstop":
+                self.mute_rumble(False)
             return {"ok": True}
 
     def quit(self, force=False):
