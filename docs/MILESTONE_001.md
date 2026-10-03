@@ -151,7 +151,9 @@ console and the KMS baseline). Raw results are in `spike/results/pi/` and
 | Launcher / supervisor killed | Pass | back in 0.96 s / 1.5 s; orphaned game stopped |
 | Reboot fallback | Pass | fires once at the start limit (dry run) |
 
-**Frame rate, 1080p60** (20 s runs, fps; frame time p95 in ms):
+**Frame rate, 1080p60, first run** (20 s runs, fps; frame time p95 in ms).
+Superseded by the follow-up below: in this run every game went through
+Xwayland and the launcher kept redrawing behind it.
 
 | Cart | Bare KMS, vsync | labwc, vsync | Bare KMS, uncapped | labwc, uncapped |
 |---|---|---|---|---|
@@ -163,10 +165,10 @@ console and the KMS baseline). Raw results are in `spike/results/pi/` and
 The runner can't do GL on bare KMS (draft PR wasmcart/wasmcart-native#4), so
 GL carts have no baseline.
 
-**Godot.** The 3D platformer runs at 9.8 fps rendering at 1280x720 and only
-16 fps at 640x360, with the runner at 115-125% CPU and the clock at 2.4 GHz:
-it is mostly CPU-bound, V8 running the Godot engine as wasm on one core. Its
-first frame took 9.6 s, and its second more than 2 s.
+**Godot.** In the first run the 3D platformer managed 9.8 fps at 1280x720
+and 16 fps at 640x360, with the runner at 115-125% CPU. Its first frame took
+9.6 s, and its second more than 2 s. With the busy launcher out of the way
+it runs at 27 fps (follow-up below).
 
 **Hands-on** with an 8BitDo Ultimate 2C (Bluetooth, Switch mode; Linux sees
 a Nintendo Switch Pro Controller through `hid-nintendo`), cooperative pause:
@@ -181,6 +183,56 @@ cleanly; the Godot cart's 8.8 s first frame no longer trips the watchdog.
 an audible discontinuity at every pause and every resume in both modes (12
 pops with SIGSTOP, 17 cooperative), and the cooperative run also had a burst
 of underruns after one resume.
+
+### Follow-up on the couchmix runner (2026-10-02)
+
+The runner is now the `couchmix` branch of
+[criccomini/wasmcart-native](https://github.com/criccomini/wasmcart-native/tree/couchmix):
+upstream plus the four open PRs (#1 EGL crash, #2 lifecycle, #3 native
+Wayland GL, #4 KMSDRM GL) plus Couchmix's own commits (heartbeat fd,
+SIGUSR1/SIGUSR2 suspend through the lifecycle API, resume input guard, audio
+fades). It stays on the pre-ABI-v4 base: upstream moved to ABI v4 on
+2026-10-02 and now refuses every v3 cart, and no v4 carts exist yet (the Zig
+bindings, the Godot examples and blocks4-wat are all still v3). #2 was
+rebased onto v4 to stay mergeable.
+
+Two things were wrong with the first Pi frame-rate numbers:
+
+- **Every game ran through Xwayland.** The supervisor left
+  `SDL_VIDEODRIVER` unset, and SDL2 prefers X11 whenever `DISPLAY` is set,
+  which labwc exports. It now sets `wayland`.
+- **The launcher redrew 1080p at 60 fps behind the game.** That cost games
+  two thirds of their frame rate: with the launcher stopped, the Godot cart
+  went from 9 to 27 fps. The launcher now draws only when something changes,
+  and never while a game is in front.
+
+**Frame rate, 1080p60, corrected** (fps; p95 frame time in ms):
+
+| Cart | Bare KMS, vsync | labwc, vsync | Bare KMS, uncapped | labwc, uncapped |
+|---|---|---|---|---|
+| probe (2D) | 60.0 (16.7) | 60.0 (16.7) | 488 | 493 |
+| blocks4-wat (2D) | 60.0 (16.7) | 60.0 (16.7) | 287 | 173 |
+| hello_gl (GL) | 60.0 (16.7) | 60.0 (16.7) | 172 | 173 |
+| kenney_platformer (Godot 3D) | 27.2 | 27.1 | 27.8 | 26.9 |
+
+Under labwc, no vsync'd run had a frame over 20 ms. GL carts on bare KMS
+run through #4's SDL-owned context (V3D, OpenGL ES 3.1); that is the first
+run of #4 on hardware.
+
+**Direct scanout.** With labwc's debug log on, wlroots reports "Direct
+scan-out enabled" for a fullscreen game, natively and through Xwayland,
+after a frame or two of dmabuf feedback. It only tries when exactly one
+surface is visible. Forcing it off (`WLR_SCENE_DISABLE_DIRECT_SCANOUT=1`)
+costs 4-15% of uncapped throughput (probe 439 vs 502, blocks4 150 vs 179,
+Godot 26.0 vs 27.1), so it helps, but it was never the 3x gap.
+
+**Audio, with the fades:** cooperative pause went from 17 pops to 1 over five
+pauses, and that one comes when the cart quits at the end of the recording,
+not at a pause or resume. SIGSTOP pause is unchanged at 17; a stopped
+process can't fade.
+
+**Checks, rerun** on the couchmix runner: all pass except stale input under
+SIGSTOP, as before. Home to menu p95 38 ms; GL carts run on native Wayland.
 
 ### Checks (sim with systemd, 2026-10-02)
 
@@ -252,22 +304,26 @@ From the Pi:
   30 Hz; at that mode nothing can reach 60 fps and labwc's compositing at 4K
   costs the rest. The console has to choose its mode (1080p60 here) rather
   than take the preferred one.
-- **labwc costs headroom, not the vsync'd frame rate, for simple carts.** At
-  1080p60 the probe cart holds 60 fps under labwc as on bare KMS, but
-  uncapped throughput drops by about 3x (503 to 157 fps), and the heavier 2D
-  cart lands at 56 fps instead of 60. That points to the compositor
-  compositing the game rather than scanning it out directly; it wasn't
-  confirmed from the compositor itself.
+- **labwc costs next to nothing once the launcher gets out of the way.** The
+  first run's 3x uncapped gap was the launcher redrawing behind the game
+  and every game running through Xwayland, not compositing: wlroots scans
+  the game out directly. Corrected, every cart holds 60 fps under labwc, and
+  uncapped throughput matches bare KMS within a few percent except
+  blocks4-wat (173 vs 287, unexplained).
+- **A hidden launcher must go idle.** Whatever the real launcher is built
+  with, it can't render while a game is in front.
+- **Pin the game's video driver.** SDL2 picks X11 whenever `DISPLAY` is set.
 - **Heavy engine carts are CPU-bound on the Pi 5.** A Godot 3D cart runs at
-  about 10 fps and is only 1.6x faster at a quarter of the pixels. 2D carts
-  and light GL carts are fine. Couchmix needs a performance budget for carts,
-  and "Measured Pi performance" on game pages matters.
+  27 fps, the same on bare KMS, with the runner on one core. 2D carts and
+  light GL carts hold 60. Couchmix needs a performance budget for carts, and
+  "Measured Pi performance" on game pages matters.
 - **The 2 s heartbeat deadline killed a healthy Godot cart** between its
   first and second frame (shader compilation). The supervisor now keeps the
   15 s launch deadline for 10 s after the first frame.
-- **Pausing pops.** The runner cuts audio off at a pause and restarts it at a
-  resume with no fade, in both modes. Cooperative suspend can fade out and
-  in; SIGSTOP can't.
+- **Pausing popped.** The runner cut audio off at a pause and restarted it at
+  a resume with no fade. The couchmix runner now owns its samples and fades
+  over 10 ms (and decays on underruns); cooperative pause is clean. SIGSTOP
+  can't fade.
 - **Focus events do work on this Pi**: the TV's HDMI-CEC input gives the seat
   a keyboard. That can't be relied on (it depends on the TV), so the
   background-events hint stays.
@@ -280,9 +336,9 @@ From the Pi:
 
 | Criterion | Result |
 |---|---|
-| Frame rate under labwc within 5% of bare KMS | Met for the probe cart at vsync (60 vs 60); missed for blocks4-wat (56 vs 60) and for uncapped headroom (about 3x lower). GL carts have no KMS baseline. |
+| Frame rate under labwc within 5% of bare KMS | Met at vsync for every cart, 2D and GL (60 vs 60; Godot 27.1 vs 27.2). Uncapped also within 5% except blocks4-wat (173 vs 287). |
 | Home and Resume each under 200 ms | Met: p95 under 40 ms for both, in both modes. |
-| No audible glitch beyond silence while paused | **Not met:** a pop at every pause and resume. |
+| No audible glitch beyond silence while paused | Met with cooperative pause and the fades (1 pop in five pauses, at quit); SIGSTOP still pops. |
 | The game ignores input made while paused | Met with cooperative suspend; SIGSTOP leaks the held button. |
 | Hang, memory, launcher and supervisor failures end at the launcher | Met. The reboot fallback works as a dry run. |
 
@@ -290,19 +346,20 @@ From the Pi:
 
 - Controller reconnects (sleep and wake, out of range), not tried.
 - Whether a GPU hang is caught by the hardware watchdog (none happened).
-- Confirming direct scanout, or its absence, from labwc itself.
+- blocks4-wat's lower uncapped throughput under labwc (173 vs 287 fps).
+- Moving the couchmix runner to ABI v4 once v4 carts exist.
+- Quitting a cart still cuts its audio without a fade.
 
 ### Decisions so far
 
-- **Display model:** labwc at 1080p60, set explicitly. It holds 60 fps for
-  simple carts at a ~3x cost in headroom; look at direct scanout before
-  ruling on heavier carts. GL carts go through Xwayland until the runner
-  can use SDL's Wayland connection (wasmcart/wasmcart-native#3).
-- **Runner protocol:** a heartbeat on an inherited fd, cooperative suspend
-  with the input guard and an audio fade, and SIGSTOP only as the fallback
-  for a runner that doesn't acknowledge. Upstream PRs are open for the EGL
-  crash (#1), lifecycle (#2), native Wayland GL (#3) and KMSDRM GL (#4); the
-  heartbeat and the suspend trigger stay Couchmix-side.
+- **Display model:** labwc at 1080p60, set explicitly, with games on native
+  Wayland (GL included) and scanned out directly. It costs nothing visible.
+  The launcher goes idle while a game is in front.
+- **Runner:** the `couchmix` branch of the wasmcart-native fork, pinned:
+  upstream plus our open PRs (#1-#4) plus Couchmix's hooks. The protocol is
+  a heartbeat on an inherited fd, cooperative suspend on SIGUSR1/SIGUSR2
+  with the input guard and audio fades, and SIGSTOP only as the fallback for
+  a runner that doesn't acknowledge.
 - **Limits:** heartbeat deadline 2 s, launch deadline 15 s, still applied for
   10 s after the first frame, `MemoryMax=1G`, `MemorySwapMax=0`,
   `TasksMax=256`, game `CPUWeight=50` against 200 for the launcher and
