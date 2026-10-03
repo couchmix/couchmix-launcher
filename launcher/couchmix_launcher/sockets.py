@@ -66,7 +66,7 @@ class LineSocket(QObject):
             line, self.buf = self.buf.split(b"\n", 1)
             try:
                 msg = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):  # not JSON, or nested past Python's stack
                 continue
             if isinstance(msg, dict):
                 self.on_message(msg)

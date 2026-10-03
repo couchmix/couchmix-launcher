@@ -5,7 +5,9 @@ fake sockets and timers. Standard library only, so they run anywhere:
   python3 -m unittest tests.test_console      (from launcher/)
 """
 
+import json
 import os
+import random
 import sys
 import unittest
 
@@ -629,6 +631,84 @@ class Robustness(Base):
         c.on_sup({"reply_to": "download", "ok": False, "error": "already_installed"})
         self.assertEqual(self.kinds("command_refused")[-1]["id"], "a1")
         self.assertEqual(c.toasts_said[-1], "It's already installed.")
+
+    def test_a_dev_cart_whose_name_isnt_utf8(self):
+        """os.listdir hands the supervisor a name that isn't UTF-8 as lone
+        surrogates, and JSON carries them to us: the cover's hash must cope,
+        or every refresh raises and the screen never changes again."""
+        c = self.connect(carts=["caf\udce9.wasc"])
+        tile = next(t for t in c.tiles() if t["kind"] == "cart")
+        self.assertEqual(tile["name"], "Caf")
+        self.assertEqual(tile["cover"]["initials"], "C")
+
+    def test_odd_values_from_the_sockets(self):
+        """Wrong types, NaNs, huge numbers, NULs and missing fields in
+        anything the sockets say: no handler or view raises."""
+        rnd = random.Random(5)
+        odd = [None, 0, -1, 1.5, 10**30, float("nan"), float("inf"), True, "", "x", "\x00", "\ud800",
+               "a" * 3000, [], [1], {}, {"a": 1}]
+        states = ["idle", "running", "paused", "launching", "installed", "downloading", "failed",
+                  "unplayable", "not_installed"]
+        fields = ["id", "name", "state", "url", "size", "has_save", "last_played", "added", "version",
+                  "players", "notes", "error", "download", "save", "manifest", "unplayable", "partial",
+                  "domains", "validation", "stubbed_gl", "has_cart", "reason", "detail"]
+
+        def any_():
+            r = rnd.random()
+            if r < 0.6:
+                return rnd.choice(odd)
+            if r < 0.8:
+                return rnd.choice(states)
+            return {"state": rnd.choice(states), "got": rnd.choice(odd), "total": rnd.choice(odd),
+                    "kind": rnd.choice(odd), "reason": rnd.choice(odd)}
+
+        def rec():
+            r = {k: any_() for k in rnd.sample(fields, rnd.randint(0, len(fields)))}
+            r["id"] = rnd.choice(["a1", "b2", any_()])
+            return r
+
+        def sup_msg():
+            m = rnd.choice([{"event": rnd.choice(["state", "pad_lost", "terminated", "rejected", "download",
+                                                  "library_changed", "saved", "save_failed", "save_set_aside"])},
+                            {"reply_to": rnd.choice(["list", "status", "library", "game", "add", "storage",
+                                                     "download", "remove", "clear_save", "resume", "launch",
+                                                     "quit"]), "ok": rnd.choice([True, False, any_()])}])
+            for k in rnd.sample(["state", "game", "cart", "id", "reason", "detail", "error", "carts", "free",
+                                 "got", "total", "slot", "duplicate", "started", "busy"], rnd.randint(0, 6)):
+                m[k] = any_()
+            if rnd.random() < 0.3:
+                m["games"] = [rec() for _ in range(3)]
+            if rnd.random() < 0.2:
+                m["game"] = rec()
+            return m
+
+        for _ in range(300):
+            self.setUp()
+            c = self.c
+            c.state_known = True
+            for _ in range(30):
+                r = rnd.random()
+                if r < 0.5:
+                    c.on_sup(sup_msg())
+                elif r < 0.6:
+                    c.on_input({"event": rnd.choice(["pads", "press"]), "action": rnd.choice(
+                        ["up", "confirm", "back", "home", None, 5]), "sent": rnd.choice(["resume", any_()]),
+                        "slot": any_(), "pads": rnd.choice([any_(), [{"key": rnd.choice(["k", any_()]),
+                                                                      "slot": any_(), "name": any_(),
+                                                                      "battery": any_()}]])})
+                elif r < 0.7:
+                    c.on_bt({"event": rnd.choice(["found", "paired", "failed", "session_done", "prompt"]),
+                             "reply_to": rnd.choice([None, "list", "pair_start"]), "ok": any_(),
+                             "verdict": "candidate", "pads": rnd.choice([any_(), [{"address": any_(),
+                                                                                   "name": any_(),
+                                                                                   "battery": any_()}]]),
+                             "name": any_(), "address": any_(), "reason": any_(), "error": any_()})
+                else:
+                    c.press(rnd.choice(["up", "down", "left", "right", "confirm", "back", "x", "start"]), "pad0")
+                for view in (c.tiles, c.header_view, c.players_view, c.page_status_view, c.page_view,
+                             c.kb_view, c.controllers_view, c.pairing_view, c.dialog_view, c.menu_view,
+                             c.hints):
+                    json.dumps(view())
 
     def test_presses_are_logged_with_window_focus(self):
         c = self.connect()

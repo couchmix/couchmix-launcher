@@ -126,7 +126,7 @@ def to_epoch(v):
 
 
 def fmt_size(n):
-    if not isinstance(n, (int, float)) or n < 0:
+    if isinstance(n, bool) or not isinstance(n, (int, float)) or not 0 <= n < float("inf"):
         return None
     if n < 1000:
         return f"{int(n)} bytes"
@@ -315,7 +315,7 @@ def notes(rec):
     and replaces the supervisor's version of it."""
     stubs = stubbed_gl(rec)
     out = []
-    for n in rec.get("notes") or []:
+    for n in rec.get("notes") if isinstance(rec.get("notes"), list) else []:
         n = str(n) if n else ""
         if n and not any(name in n for name in stubs):
             out.append(_sentence(n))
@@ -408,7 +408,7 @@ def command_error(msg, name_of=lambda gid: "Another game"):
     """The sentence for a refused game page command. name_of turns the
     busy game's id into its name."""
     err = msg.get("error")
-    if err in COMMAND_ERRORS:
+    if isinstance(err, str) and err in COMMAND_ERRORS:
         return COMMAND_ERRORS[err].format(busy=name_of(msg.get("busy")))
     detail = msg.get("detail")
     return _sentence(detail) if isinstance(detail, str) and detail.strip() else COMMAND_DEFAULT
@@ -434,7 +434,7 @@ def progress(dl):
         rate = (dl or {}).get("rate")
         tail = f"  ·  {fmt_size(rate)}/s" if fmt_size(rate) and rate else ""
         if total:
-            return min(1.0, got / total), f"Downloading {fmt_size(got)} of {fmt_size(total)}{tail}"
+            return max(0.0, min(1.0, got / total)), f"Downloading {fmt_size(got)} of {fmt_size(total)}{tail}"
         return None, f"Downloading {fmt_size(got)}{tail}"
     return None, "Starting the download..."
 
@@ -536,7 +536,9 @@ def sort_games(games):
 def cover(gid, name):
     """A tile drawn from the game's ID, since no manifest has a cover: a
     background, stripes and the name's initials, the same every time."""
-    h = hashlib.sha256(str(gid).encode()).digest()
+    # surrogatepass: a dev cart's file name that isn't UTF-8 reaches us as
+    # lone surrogates (os.listdir, then JSON), which plain encode() refuses.
+    h = hashlib.sha256(str(gid).encode("utf-8", "surrogatepass")).digest()
     hue = h[0] / 256
 
     def rgb(s, v):

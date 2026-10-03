@@ -83,7 +83,7 @@ def hex_color(rgb):
 
 def battery_text(b):
     """couchmix-bt says a percentage, couchmix-input a level ("80%", "low")."""
-    if isinstance(b, (int, float)) and not isinstance(b, bool):
+    if number(b) is not None:
         return f"{int(b)}%"
     return safe(b, 20) if isinstance(b, str) else ""
 
@@ -91,6 +91,41 @@ def battery_text(b):
 def pretty_cart(name):
     stem = name[:-5] if name.endswith(".wasc") else name
     return " ".join(w.capitalize() for w in stem.replace("-", "_").split("_") if w) or name
+
+
+# What comes off the sockets is checked here, where it comes in, so the rest
+# can trust its types: a list that's a number, an id that's a dict or a NaN
+# would otherwise raise in a view, and every refresh after it would too.
+
+def string(v):
+    """v if it's a non-empty string, else None."""
+    return v if isinstance(v, str) and v else None
+
+
+def number(v):
+    """v if it's a finite number (not a bool), else None."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    return v if v == v and abs(v) != float("inf") else None
+
+
+def slot_of(v):
+    """A player slot: a small non-negative int, else None."""
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 64 else None
+
+
+def dicts(v):
+    """The dicts in v, if v is a list."""
+    return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
+
+
+def clean_download(d, gid):
+    """A download event, or a record's download, with every field the views
+    read of the type they expect."""
+    err = d.get("error")
+    return {**d, "id": gid, "state": string(d.get("state")), "got": number(d.get("got")),
+            "total": number(d.get("total")), "rate": number(d.get("rate")),
+            "error": err if isinstance(err, dict) else None}
 
 
 def cover_view(key, name):
@@ -215,12 +250,12 @@ class Console:
         gid = msg.get("game") or msg.get("id")
         if gid and self.game_rec(gid):
             return self.name_of(gid)
-        cart = msg.get("cart")
+        cart = string(msg.get("cart"))
         return pretty_cart(cart) if cart else "The game"
 
     def numbered(self):
         """The pads that have a player number, by number."""
-        return sorted((p for p in self.pads if isinstance(p.get("slot"), int)), key=lambda p: p["slot"])
+        return sorted((p for p in self.pads if slot_of(p.get("slot")) is not None), key=lambda p: p["slot"])
 
     # ── presses ──
     def press(self, action, source):
@@ -255,7 +290,7 @@ class Console:
         """A message from couchmix-input."""
         ev = msg.get("event")
         if ev == "pads":
-            self.pads_changed(msg.get("pads") or [])
+            self.pads_changed(msg.get("pads"))
         elif ev == "press":
             action, slot = msg.get("action"), msg.get("slot")
             self.log("pad_button", action=action, slot=slot, repeat=msg.get("repeat"),
@@ -281,7 +316,7 @@ class Console:
         (re)connect isn't news."""
         before = {p.get("key"): p for p in self.pads}
         first, self.pads_seen = not self.pads_seen, True
-        self.pads = [p for p in pads if isinstance(p, dict)]
+        self.pads = [p for p in dicts(pads) if string(p.get("key"))]
         if first:
             return
         now = {p.get("key"): p for p in self.pads}
@@ -296,7 +331,7 @@ class Console:
     def pad_name(p):
         name = safe(p.get("name") or "A controller", 60)
         slot = p.get("slot")
-        return f"{name} (player {slot + 1})" if isinstance(slot, int) else name
+        return f"{name} (player {slot + 1})" if slot_of(slot) is not None else name
 
     # ── the Home menu ──
     def press_menu(self, action, source):
@@ -689,7 +724,7 @@ class Console:
         ev = msg.get("event")
         name = safe(msg.get("name") or msg.get("address") or "the controller", 60)
         if msg.get("reply_to") == "list" and msg.get("ok"):
-            self.bt_pads = [p for p in msg.get("pads") or [] if isinstance(p, dict)]
+            self.bt_pads = [p for p in dicts(msg.get("pads")) if string(p.get("address"))]
             self.ctl_sel = min(self.ctl_sel, len(self.controller_items()) - 1)
         elif msg.get("reply_to") == "pair_start" and not msg.get("ok"):
             self.pair_lines = [f"Can't pair right now: {safe(msg.get('error'), 120)}"]
@@ -739,6 +774,8 @@ class Console:
 
     def set_state(self, msg, event):
         state = msg.get("state") or "idle"
+        if not isinstance(state, str):
+            return
         old = self.state
         self.state = state
         self.state_known = True
@@ -768,7 +805,7 @@ class Console:
             # for as long as it's up: a toast would expire before the pad is
             # back, or outlive the pause.
             slot = msg.get("slot")
-            who = f"Player {slot + 1}'s controller" if isinstance(slot, int) else "A controller"
+            who = f"Player {slot + 1}'s controller" if slot_of(slot) is not None else "A controller"
             self.menu_notice = f"{who} disconnected. Reconnect it, then Resume."
             self.log("pad_lost_seen", slot=slot, why=msg.get("why"))
         elif ev in ("terminated", "rejected"):
@@ -792,7 +829,8 @@ class Console:
             self.say(f"{self.title_of(msg)}'s save data didn't match the game, so it was "
                      "set aside and the game started fresh.")
         elif rt == "list" and msg.get("ok"):
-            self.carts = [c for c in msg.get("carts") or [] if isinstance(c, str)]
+            carts = msg.get("carts")
+            self.carts = [c for c in carts if string(c)] if isinstance(carts, list) else []
         elif rt == "status" and msg.get("ok"):
             self.set_state(msg, False)
         elif rt == "library":
@@ -823,13 +861,13 @@ class Console:
                 self.say(safe(msg.get("detail") or msg.get("error") or "That game didn't start.", 200))
         elif rt and not msg.get("ok") and rt not in ("library", "set_pads", "set_pause_mode", "mark",
                                                      "reset_failures"):
-            reason = msg.get("reason")
+            reason = string(msg.get("reason"))
             self.say(safe(msg.get("detail") or msg.get("error") or REASONS.get(reason, reason)
                           or "That didn't work.", 200))
 
     def on_ended(self, msg):
-        reason = msg.get("reason")
-        if reason == "repeated_failures" and msg.get("game"):
+        reason = string(msg.get("reason"))
+        if reason == "repeated_failures" and string(msg.get("game")):
             self.blocked.add(msg["game"])
             self.say(f"{self.title_of(msg)} keeps failing, so it wasn't started. "
                      "Choose Play anyway to try again.")
@@ -862,8 +900,8 @@ class Console:
             self.refresh_details()
         games = msg.get("games")
         if games is None:
-            games = msg.get("library") or []
-        self.games = lib.sort_games([g for g in games if isinstance(g, dict) and g.get("id")])
+            games = msg.get("library")
+        self.games = lib.sort_games([g for g in dicts(games) if string(g.get("id"))])
         for g in self.games:
             self.sync_download(g)
 
@@ -878,7 +916,7 @@ class Console:
         cur = self.downloads.get(gid)
         if isinstance(dl, dict) and dl.get("state") in lib.ACTIVE:
             if not cur or cur.get("state") not in lib.ACTIVE:
-                self.downloads[gid] = {"id": gid, **dl}
+                self.downloads[gid] = clean_download(dl, gid)
         elif rec.get("state") not in (None, "downloading") and cur and cur.get("state") in lib.ACTIVE:
             del self.downloads[gid]
 
@@ -891,8 +929,10 @@ class Console:
                 self.close_game()
                 self.say("That game isn't in the library anymore.")
             return
-        gid = rec.get("id") or asked
-        rec.setdefault("id", gid)
+        gid = string(rec.get("id")) or asked
+        if not gid:
+            return
+        rec["id"] = gid
         self.sync_download(rec)
         if gid and gid == self.page:
             self.page_rec = rec
@@ -907,7 +947,7 @@ class Console:
             self.log("add_refused", error=msg.get("error"), reason=msg.get("reason"), detail=msg.get("detail"))
             self.add_error = lib.add_error(msg)
             return
-        gid = msg.get("id")
+        gid = string(msg.get("id"))
         self.log("add_reply", id=gid, duplicate=bool(msg.get("duplicate")),
                  started=msg.get("started"), not_started=msg.get("not_started"),
                  took_s=round(self.clock() - pending, 3) if pending else None)
@@ -962,12 +1002,16 @@ class Console:
         self.refresh_library()
 
     def on_download(self, msg):
-        gid, st = msg.get("id"), msg.get("state")
+        gid = string(msg.get("id"))
+        if not gid:
+            return
+        msg = clean_download(msg, gid)
+        st = msg["state"]
         prev = self.downloads.get(gid)
         self.downloads[gid] = msg
         if prev and prev.get("state") == st:
             return
-        err = msg.get("error") or {}
+        err = msg["error"] or {}
         self.log("download_seen", id=gid, state=st, got=msg.get("got"), total=msg.get("total"),
                  error=err.get("kind"))
         if st in ("failed", "interrupted") and self.page == gid and self.screen == "game":

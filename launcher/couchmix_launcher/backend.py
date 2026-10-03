@@ -14,6 +14,7 @@ keyboard and clipboard, and handing focus back to a game after a restart.
 
 import os
 import time
+import traceback
 
 from PySide6.QtCore import (QAbstractListModel, QByteArray, QModelIndex, QObject, QProcess, QTimer,
                             Qt, Property, Signal, Slot)
@@ -125,6 +126,7 @@ class Backend(QObject):
         self.refocused = False
         self.pending_paint = None  # the state whose first frame to log as painted
         self.anims = {}
+        self.errors_logged = set()
         self.tiles_ = Tiles(self)
         self.launch_armed = None
         self.launch_timer = QTimer(self)
@@ -150,10 +152,21 @@ class Backend(QObject):
 
     # ── plumbing ──
     def wrap(self, fn):
+        """fn, then refresh. A bug that raises on some message is logged and
+        goes no further: the screen still follows everything after it."""
         def run(*a):
-            fn(*a)
+            try:
+                fn(*a)
+            except Exception as e:  # noqa: BLE001
+                self.error("handler", e)
             self.refresh()
         return run
+
+    def error(self, where, e):
+        key = (where, type(e).__name__, str(e)[:200])
+        if key not in self.errors_logged:  # once each: a view raising would repeat on every refresh
+            self.errors_logged.add(key)
+            self.log("error", where=where, error=repr(e)[:500], trace=traceback.format_exc()[-2000:])
 
     def timer(self, seconds, fn):
         QTimer.singleShot(int(seconds * 1000), self, self.wrap(fn))
@@ -189,10 +202,19 @@ class Backend(QObject):
         self.schedule_launch()
 
     def push(self):
+        """Each view on its own: one that raises keeps its last value, and
+        the rest still update."""
         c = self.console
-        self.tiles_.set_rows(c.tiles())
+        try:
+            self.tiles_.set_rows(c.tiles())
+        except Exception as e:  # noqa: BLE001
+            self.error("tiles", e)
         for name, fn in self.VIEWS.items():
-            v = fn(c)
+            try:
+                v = fn(c)
+            except Exception as e:  # noqa: BLE001
+                self.error(name, e)
+                continue
             if name not in self.views or self.views[name] != v:
                 self.views[name] = v
                 getattr(self, name + "Changed").emit()

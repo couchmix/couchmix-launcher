@@ -379,6 +379,28 @@ class Headless(Driver, unittest.TestCase):
         la.say(bad["name"] + " is ready to play.")
         self.draw()
 
+    def test_a_bug_on_one_message_doesnt_stop_the_screen(self):
+        """A handler or a view that raises is logged once and skipped: what
+        comes after it still reaches the screen."""
+        la = self.ready()
+        real = la.on_download
+
+        def boom(msg):
+            if msg.get("id") == "boom":
+                raise KeyError("boom")
+            real(msg)
+        la.on_download = boom
+        self.sup_msg({"event": "download", "id": "boom", "state": "installed"})
+        self.sup_msg({"event": "download", "id": "nope", "state": "installed"})
+        self.assertTrue(self.pump(lambda: self.backend.views.get("toast") == "The game is ready to play."))
+        self.assertEqual([e["where"] for e in self.logged("error")], ["handler"])
+        la.hints = lambda: 1 / 0
+        self.tap("right")
+        self.assertEqual(self.backend.views["libFocus"], 1)
+        self.tap("right")
+        self.assertEqual(self.backend.views["libFocus"], 2)
+        self.assertEqual([e["where"] for e in self.logged("error")], ["handler", "hints"])
+
     def test_starts_clear_under_a_running_game(self):
         """A launcher restarted while a game is in front draws nothing over
         it: its first frame is clear, then it freezes."""
