@@ -1008,6 +1008,8 @@ class Console:
             self.resume_pending = False
         if state != "paused":
             self.menu_notice = None
+        if state in GAME_FRONT:
+            self.power_menu, self.power_ask = False, None  # the game took the screen back
         if state != "idle":
             self.launch_cmd = None
             self.launch_waiting = False

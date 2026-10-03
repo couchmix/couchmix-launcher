@@ -284,6 +284,19 @@ class PowerMenu(SystemBase):
         self.assertEqual(self.system.last("power"), {"cmd": "power", "action": "reboot"})
         self.assertEqual(c.power_view()["title"], "Restarting...")
 
+    def test_gone_when_the_game_resumes(self):
+        c = self.connect(state="paused")
+        self.hold_home(HOME_HOLD_S)
+        self.assertFalse(c.power_menu, "that Home resumed the game")
+        c.on_sup({"event": "state", "state": "running", "game": "a1"})
+        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        c.open_power_menu("test")
+        self.press("confirm")
+        self.assertEqual(c.power_ask, "reboot")
+        c.on_sup({"event": "state", "state": "running", "game": "a1"})  # resumed from elsewhere
+        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        self.assertEqual((c.power_menu, c.power_ask, c.dialog_view()), (False, None, {}))
+
     def test_not_while_a_game_runs(self):
         c = self.connect(state="running")
         self.hold_home(HOME_HOLD_S)  # couchmix-input's Home resumed nothing: still running
