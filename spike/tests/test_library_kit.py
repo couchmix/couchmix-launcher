@@ -423,17 +423,27 @@ with open(os.path.join(here, "fake-argv.jsonl"), "a") as f:
 fd = int(os.environ.get("COUCHMIX_HEARTBEAT_FD", "-1"))
 hb = os.fdopen(fd, "w", buffering=1) if fd >= 0 else open(os.devnull, "w")
 us = lambda: int(time.monotonic() * 1e6)
+# The real runner's lines (wasmcart-native couchmix branch): a refusal fails
+# the load, and main() then says "failed to load".
 if mode == "abi":
     print("wasmcart: loading cart", flush=True)
-    print("wasmcart: ABI version mismatch: cart is v4, this runner supports 1-3", flush=True)
-    print("wasmcart: failed to load cart", flush=True)
+    print("wasmcart: ABI version mismatch: cart=4, host supports 1-3. "
+          "Rebuild the cart against the current wasmcart.h.", flush=True)
+    print(f"wasmcart: failed to load {sys.argv[1]}", flush=True)
     sys.exit(1)
 if mode == "save_too_large":
-    print("wasmcart: save region of 8388608 bytes is too large (limit 4194304)", flush=True)
-    print("wasmcart: failed to load cart", flush=True)
+    print("wasmcart: save region too large: 8388608 bytes, this host keeps at most 4194304", flush=True)
+    print(f"wasmcart: failed to load {sys.argv[1]}", flush=True)
     sys.exit(1)
 if mode == "save_oob":
-    print("wasmcart: save region 0xfffffff0+64 is out of bounds (memory is 65536 bytes)", flush=True)
+    print("wasmcart: save region out of bounds: 64 bytes at 4294967200, memory is 65536 bytes", flush=True)
+    print(f"wasmcart: failed to load {sys.argv[1]}", flush=True)
+    sys.exit(1)
+if mode == "locked_then_crash":
+    # The check after wc_init: logged, the save locked, the load goes on;
+    # then the cart dies before its first frame for its own reasons.
+    print("wasmcart: save region out of bounds: 64 bytes at 4294967200, memory is 65536 bytes", flush=True)
+    print("wasmcart: loaded Test Cart (320x240, 2D, ABI v3)", flush=True)
     sys.exit(1)
 if mode == "trap":
     hb.write(f"F 1 {us()}\n")

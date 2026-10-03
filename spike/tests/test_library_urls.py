@@ -79,6 +79,13 @@ BAD = [
     ("https://example.com:65536/", "bad_port"),
     ("https://example.com/\x00", "bad_chars"),
     ("https://exam\tple.com/", "bad_chars"),
+    # Digits that aren't ASCII: "²".isdigit() is true and int() refuses it.
+    ("https://example.com:²/", "bad_port"),
+    ("https://example.com:١٢/", "bad_port"),
+    # A lone surrogate, which JSON can carry and UTF-8 can't encode.
+    ("https://example.com/\ud800", "bad_chars"),
+    ("https://example.com/?q=\udcff", "bad_chars"),
+    ("http://[fe80::1%25eth0]/x", "bad_host"),
 ]
 
 

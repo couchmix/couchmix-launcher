@@ -70,6 +70,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library import store, validate  # noqa: E402
@@ -77,16 +78,24 @@ from library import store, validate  # noqa: E402
 LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "uninstall", "remove",
                     "clear_save", "storage")
 
+# Client output backlogs: past LAGGING, download progress is skipped for
+# that client; past BACKLOG, it isn't reading and is dropped. A game page
+# reply can carry a manifest of up to 1 MiB.
+CLIENT_LAGGING = 64 * 1024
+CLIENT_BACKLOG = 8 * 1024 * 1024
+CLIENT_MAX_LINE = 1024 * 1024  # a command longer than this is junk
+
 
 # ─── Small helpers ────────────────────────────────────────────────────────
 
 def runner_line(log, prefix):
-    """The last log line starting with prefix, without "wasmcart: "."""
-    found = None
-    for line in log.splitlines():
+    """(line number, text without "wasmcart: ") of the last log line that
+    starts with prefix, or (-1, None)."""
+    found, at = None, -1
+    for i, line in enumerate(log.splitlines()):
         if line.startswith(prefix):
-            found = line
-    return found.split("wasmcart: ", 1)[-1].strip() if found else None
+            found, at = line, i
+    return at, (found.split("wasmcart: ", 1)[-1].strip() if found else None)
 
 
 def parse_bytes(s):
@@ -116,8 +125,9 @@ class EventLog:
         self.f = open(path, "a", buffering=1)
         self.lock = threading.Lock()
 
-    def write(self, kind, **fields):
-        rec = {"t": time.monotonic(), "kind": kind, **fields}
+    def write(self, kind, /, **fields):
+        # Positional-only: a client's command can carry a field named "kind".
+        rec = {"t": time.monotonic(), **fields, "kind": kind}
         with self.lock:
             self.f.write(json.dumps(rec) + "\n")
         return rec
@@ -148,6 +158,13 @@ class Game:
         self.oom_kills = 0
 
 
+class Client:
+    def __init__(self, sock):
+        self.sock = sock
+        self.out = bytearray()  # lines not yet taken by the socket
+        self.inbuf = b""        # a command not yet ended by a newline
+
+
 class Supervisor:
     def __init__(self, args):
         self.args = args
@@ -167,6 +184,10 @@ class Supervisor:
         args.download_reserve = parse_bytes(args.download_reserve)
         self.library = store.Library(self)
         self.dev_checks = {}  # dev cart path -> ((size, mtime_ns), validation)
+        # Wakes the serve loop when a client has output waiting.
+        self.wake_r, self.wake_w = os.pipe()
+        os.set_blocking(self.wake_r, False)
+        os.set_blocking(self.wake_w, False)
 
     def running_game_id(self):
         return self.game.game_id if self.game else None
@@ -177,27 +198,69 @@ class Supervisor:
         sd_notify("WATCHDOG=1")
 
     # ── client I/O ──
-    def broadcast(self, msg):
-        line = (json.dumps(msg) + "\n").encode()
-        for c in list(self.clients):
+    #
+    # Nothing here ever waits on a client. Sends happen under the lock, and
+    # a client that stopped reading (a stuck tool, a hung launcher) would
+    # otherwise fill its socket buffer within minutes of download progress
+    # and block the supervisor there until the systemd watchdog killed it,
+    # game and all. So each client has an output buffer: a line goes out as
+    # far as the socket takes it now, and the serve loop sends the rest when
+    # the socket is writable. Progress is skipped for a client that's
+    # behind, and one that's far behind is dropped (the launcher reconnects).
+    # Every send is under the lock, so lines never interleave.
+
+    def send_line(self, c, line, droppable=False):
+        if c not in self.clients:
+            return
+        if droppable and len(c.out) > CLIENT_LAGGING:
+            return
+        c.out += line
+        self.flush_client(c)
+        if c.out:
+            if len(c.out) > CLIENT_BACKLOG:
+                self.events.write("client_dropped", why="not reading", backlog=len(c.out))
+                self.drop_client(c)
+            else:
+                self.wake_serve()
+
+    def flush_client(self, c):
+        while c.out:
             try:
-                c.sendall(line)
+                n = c.sock.send(c.out)
+            except (BlockingIOError, InterruptedError):
+                return
             except OSError:
                 self.drop_client(c)
+                return
+            del c.out[:n]
+
+    def broadcast(self, msg, droppable=False):
+        line = (json.dumps(msg) + "\n").encode()
+        with self.lock:
+            for c in list(self.clients):
+                self.send_line(c, line, droppable)
 
     def reply(self, conn, msg):
-        try:
-            conn.sendall((json.dumps(msg) + "\n").encode())
-        except OSError:
-            self.drop_client(conn)
+        with self.lock:
+            self.send_line(conn, (json.dumps(msg) + "\n").encode())
 
     def drop_client(self, c):
+        """Stop sending to a client. The serve loop owns the socket: shutting
+        it down makes it read as closed there, and the loop unregisters and
+        closes it, so no closed fd is left in the selector to be reused."""
         if c in self.clients:
             self.clients.remove(c)
+        c.out.clear()
         try:
-            c.close()
+            c.sock.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
+
+    def wake_serve(self):
+        try:
+            os.write(self.wake_w, b"x")
+        except OSError:
+            pass  # full: it's awake already
 
     def set_state(self, state):
         self.state = state
@@ -575,16 +638,20 @@ class Supervisor:
                 return "oom", f"killed at MemoryMax={self.mem_max >> 20} MiB"
             return "oom", "killed by the kernel OOM killer"
         # The runner's load-time refusals (wasmcart-native couchmix branch):
-        # these carts can never run here. Only before the first frame: the
-        # runner checks the save region again after wc_init, logs the same
-        # line, and then plays on without saving, which isn't a refusal.
+        # these carts can never run here. A refusal fails the load, and the
+        # runner then says "failed to load". The same save-region line also
+        # comes after wc_init, when the runner locks the save and plays on;
+        # a cart that then dies before its first frame (a trap in its first
+        # render, no GL) isn't refused, and mustn't be marked unplayable.
         if game.first_frame is None:
-            if "wasmcart: ABI version mismatch" in log:
-                return "abi_unsupported", runner_line(log, "wasmcart: ABI version mismatch")
-            line = runner_line(log, "wasmcart: save region")
-            if line and "too large" in line:
+            failed, _ = runner_line(log, "wasmcart: failed to load")
+            at, line = runner_line(log, "wasmcart: ABI version mismatch")
+            if 0 <= at < failed:
+                return "abi_unsupported", line
+            at, line = runner_line(log, "wasmcart: save region")
+            if 0 <= at < failed and "too large" in line:
                 return "save_too_large", line
-            if line and "out of bounds" in line:
+            if 0 <= at < failed and "out of bounds" in line:
                 return "save_invalid", line
         if "cart trapped" in log:
             return "trap", "the cart hit a WebAssembly trap"
@@ -799,8 +866,8 @@ class Supervisor:
         srv.bind(path)
         srv.listen(8)
         sel = selectors.DefaultSelector()
-        sel.register(srv, selectors.EVENT_READ)
-        bufs = {}
+        sel.register(srv, selectors.EVENT_READ, "listen")
+        sel.register(self.wake_r, selectors.EVENT_READ, "wake")
         self.reap_stale()
         with self.lock:
             self.library.reap_stale_worker()
@@ -810,37 +877,69 @@ class Supervisor:
         sd_notify("READY=1")
         print(f"couchmix-supervisor: listening on {path}", flush=True)
         while True:
-            for key, _ in sel.select(timeout=1.0):
-                if key.fileobj is srv:
-                    conn, _ = srv.accept()
-                    sel.register(conn, selectors.EVENT_READ)
-                    bufs[conn] = b""
+            # Ask for writability only where output is waiting.
+            with self.lock:
+                for key in list(sel.get_map().values()):
+                    c = key.data
+                    if isinstance(c, Client):
+                        want = selectors.EVENT_READ | (selectors.EVENT_WRITE if c.out else 0)
+                        if key.events != want:
+                            sel.modify(c.sock, want, c)
+            for key, events in sel.select(timeout=1.0):
+                if key.data == "listen":
+                    sock, _ = srv.accept()
+                    sock.setblocking(False)
+                    c = Client(sock)
+                    sel.register(sock, selectors.EVENT_READ, c)
                     with self.lock:
-                        self.clients.append(conn)
+                        self.clients.append(c)
                     continue
-                conn = key.fileobj
+                if key.data == "wake":
+                    try:
+                        while os.read(self.wake_r, 4096):
+                            pass
+                    except BlockingIOError:
+                        pass
+                    continue
+                c = key.data
+                if events & selectors.EVENT_WRITE:
+                    with self.lock:
+                        self.flush_client(c)
+                if not events & selectors.EVENT_READ:
+                    continue
                 try:
-                    data = conn.recv(65536)
+                    data = c.sock.recv(65536)
+                except (BlockingIOError, InterruptedError):
+                    continue
                 except OSError:
                     data = b""
-                if not data:
-                    sel.unregister(conn)
-                    bufs.pop(conn, None)
+                c.inbuf += data
+                if not data or len(c.inbuf) > CLIENT_MAX_LINE and b"\n" not in c.inbuf:
+                    sel.unregister(c.sock)
                     with self.lock:
-                        self.drop_client(conn)
+                        self.drop_client(c)
+                    c.sock.close()
                     continue
-                bufs[conn] += data
-                while b"\n" in bufs[conn]:
-                    line, bufs[conn] = bufs[conn].split(b"\n", 1)
+                while b"\n" in c.inbuf:
+                    line, c.inbuf = c.inbuf.split(b"\n", 1)
                     try:
                         msg = json.loads(line)
+                        if not isinstance(msg, dict):
+                            raise ValueError("not an object")
                     except ValueError:
-                        self.reply(conn, {"ok": False, "error": "bad json"})
+                        self.reply(c, {"ok": False, "error": "bad json"})
                         continue
                     with self.lock:
-                        resp = self.handle(conn, msg)
-                    resp["reply_to"] = msg.get("cmd")
-                    self.reply(conn, resp)
+                        try:
+                            resp = self.handle(c, msg)
+                        except Exception as e:  # noqa: BLE001
+                            # A bug in one command is that command's error,
+                            # not the end of every game and download.
+                            self.events.write("command_crashed", cmd=msg.get("cmd"), error=repr(e),
+                                              trace=traceback.format_exc())
+                            resp = {"ok": False, "error": "internal_error", "detail": repr(e)}
+                        resp["reply_to"] = msg.get("cmd")
+                        self.reply(c, resp)
 
 
 def main():

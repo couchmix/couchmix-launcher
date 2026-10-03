@@ -59,6 +59,8 @@ def _host(raw):
             ip = ipaddress.IPv6Address(raw[1:-1])
         except ValueError:
             raise BadURL("bad_host", f"{raw!r} is not an IPv6 address") from None
+        if ip.scope_id is not None:
+            raise BadURL("bad_host", "IPv6 zone IDs aren't supported")
         return f"[{ip.compressed}]", True
     host = raw.lower()
     if not host:
@@ -83,6 +85,10 @@ def normalize(raw):
         raise BadURL("empty", "no address given")
     if any(ord(c) < 0x20 or ord(c) == 0x7F for c in url):
         raise BadURL("bad_chars", "the address contains control characters")
+    try:
+        url.encode("utf-8")  # a lone surrogate (JSON allows "\ud800") can't be
+    except UnicodeEncodeError:
+        raise BadURL("bad_chars", "the address contains characters that aren't text") from None
 
     # Split by hand rather than with urlsplit, which drops an empty "?" and
     # quietly accepts things like "http:/x".
@@ -123,7 +129,8 @@ def normalize(raw):
     else:
         hostpart, _, portpart = authority.partition(":")
     if portpart:
-        if not portpart.isdigit() or not 0 < int(portpart) < 65536:
+        # isascii too: "²".isdigit() is true, and int() can't read it.
+        if not (portpart.isascii() and portpart.isdigit()) or not 0 < int(portpart) < 65536:
             raise BadURL("bad_port", f"{portpart!r} is not a port number")
         port = int(portpart)
     host, _ = _host(hostpart)

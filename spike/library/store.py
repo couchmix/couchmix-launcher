@@ -424,7 +424,9 @@ class Library:
         dl.last_event = time.monotonic()
         msg = {"event": "download", "id": dl.gid, "state": state, "got": dl.got, "total": dl.total,
                "rate": dl.rate, "error": error}
-        self.sup.broadcast(msg)
+        # Progress can be skipped for a client that's behind; the next one
+        # says the same and more. State changes can't.
+        self.sup.broadcast(msg, droppable=state == "downloading")
         if state != "downloading":
             self.sup.events.write("download", **{k: v for k, v in msg.items() if k != "event"})
 

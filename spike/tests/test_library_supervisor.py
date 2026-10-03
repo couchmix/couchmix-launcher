@@ -17,6 +17,7 @@ import json
 import os
 import shutil
 import signal
+import socket
 import struct
 import tempfile
 import time
@@ -176,10 +177,48 @@ class Add(Base):
 
     def test_bad_url(self):
         for url, reason in (("github.com/x/y.wasc", "bad_scheme"), ("ftp://x/y", "bad_scheme"),
-                            ("https://u:p@x.com/", "userinfo"), ("", "empty")):
+                            ("https://u:p@x.com/", "userinfo"), ("", "empty"),
+                            # These two used to raise past BadURL and take the supervisor down.
+                            ("https://x.com:²/", "bad_port"), ("https://x.com/\ud800", "bad_chars")):
             r = self.c.call("add", url=url)
             self.assertEqual((r["ok"], r["error"], r["reason"]), (False, "bad_url", reason))
         self.assertEqual(self.c.call("library")["games"], [])
+        self.assertIsNone(self.sup.proc.poll())
+
+    def test_odd_commands_dont_take_it_down(self):
+        # A field named like the event log's own, a reply that isn't an
+        # object, a command that raises: each is an answer, not a crash.
+        raw = self.sup.client()
+        for line in ('{"cmd": "status", "kind": "x"}', "[1, 2]", '"status"', '{"cmd": "set_pads", "pads": 5}'):
+            m = raw.mark()
+            raw.sock.sendall(line.encode() + b"\n")
+            self.assertIsNotNone(raw.wait(lambda r: "ok" in r, m, 5), line)
+        self.assertTrue(self.c.call("status")["ok"])
+        self.assertIsNone(self.sup.proc.poll())
+
+    def test_a_client_that_stops_reading_doesnt_stall_the_rest(self):
+        # A game whose page is about 1 MiB (the manifest cap), asked for by
+        # a client that never reads: once its socket buffer is full, a
+        # blocking send would hang the supervisor (and the systemd watchdog
+        # would kill it). Its replies queue instead, and past the backlog
+        # cap it's dropped.
+        pad = "x" * (1000 * 1024 - 200)
+        self.srv.put("/fat.wasc", cart(manifest={"name": "Fat", "abi": 3, "pad": pad}))
+        gid = self.install("/fat.wasc")
+        stuck = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        stuck.connect(self.sup.sock)
+        try:
+            stuck.sendall(b"".join(json.dumps({"cmd": "game", "id": gid}).encode() + b"\n" for _ in range(12)))
+            time.sleep(1.0)
+            t = time.monotonic()
+            self.assertTrue(self.c.call("status", timeout=5)["ok"])
+            self.assertTrue(self.c.call("game", id=gid, timeout=5)["ok"])
+            self.assertLess(time.monotonic() - t, 2.0)
+            dropped = [e for e in self.sup.events() if e["kind"] == "client_dropped"]
+            self.assertTrue(dropped, "the stuck client should have been dropped")
+        finally:
+            stuck.close()
+        self.assertIsNone(self.sup.proc.poll())
 
     def test_name_before_download_comes_from_the_url(self):
         self.srv.always("/space-race.wasc", {"kind": "status", "code": 404})
@@ -452,6 +491,18 @@ class FakeRunner(Base):
         ev = self.c.events("save_set_aside", m, game=gid)
         self.assertEqual(len(ev), 1)
         self.assertTrue(self.game(gid)["save_set_aside_at"])
+
+    def test_save_region_line_then_a_crash_is_not_a_refusal(self):
+        # The after-wc_init line, then a death before the first frame for
+        # some other reason: a crash that counts, not "unplayable" forever.
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "locked_then_crash")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertEqual(term["reason"], "crashed")
+        g = self.game(gid)
+        self.assertEqual((g["state"], g["failures"]), ("installed", 1))
 
     def test_save_region_line_mid_game_is_not_a_refusal(self):
         # The runner checks the region again after wc_init and, if it's
