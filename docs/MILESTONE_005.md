@@ -63,3 +63,45 @@ Not in this milestone:
   - Home under 30 ms p95;
   - under 200 MB PSS;
   - a restart under 2 s.
+
+## Results so far
+
+Status: **built and reviewed; a first check on the Pi.** It's in `launcher/`:
+- a Qt-free Python core (`console.py`) that holds every screen's state;
+- a thin Qt backend;
+- the QML screens;
+- slice B's hide gate and the bench logging.
+
+**Tests:** 129 unit tests, headless QML tests that fail on any QML warning,
+and the stand-in's end-to-end library test, adapted. All pass. The review
+pass fixed 10 problems, among them:
+- a Home menu that could fail to appear after a fast double Home;
+- odd socket data freezing the screen;
+- a socket that never reconnected if its service started late. Slice B's
+  copy in `spike/proto/b` still has this bug.
+
+**In the sim,** every bench check passes that passes with the stand-in.
+Home to menu is 17.5 ms p50 and 30 ms p95. The library costs no CPU at rest
+or behind a game. A restart takes 0.8-1.0 s.
+
+**On the Pi** (a short run of `launcher/deploy.sh` and six bench checks),
+everything passed except one:
+- Home, cooperative pause: menu painted at 18.3 ms p95;
+- quit, hang, pad slots, launcher restart: all passed;
+- 144 MB PSS;
+- **Home under the SIGSTOP fallback failed:** 2.3 ms p50 but 450 ms p95.
+  The stand-in passes it at 40 ms, so something in the Qt launcher stalls
+  when the game is stopped rather than paused. Cooperative pause is the
+  default, so this only bites a runner that doesn't answer SIGUSR1.
+
+`install-pi.sh --standin` exited with an error. The stand-in was put back by
+copying its unit file.
+
+### Still open
+
+- The SIGSTOP Home stall.
+- The `--standin` switch in `install-pi.sh`.
+- The rest of the Pi table from milestone 004 (CPU, frames, cold start).
+- The full bench on the Pi.
+- Making the Qt launcher the default in `spike/pi/setup.sh`.
+- The Mac flow.
