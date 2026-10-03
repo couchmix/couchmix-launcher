@@ -75,18 +75,60 @@ Status: **done**, built in the sim and checked on the Pi.
   - The review found one bug: a stale "Quit X and play Y?" that came back
     after Home. It's fixed.
 
-**On the Pi**, the full bench (`8a6438d`): every check passes except
-`stale_input_sigstop` (known). Pairing and auto-pairing skip on real BlueZ.
-The new checks:
+**On the Pi**, the full bench on the final code (`907bd6b`): every check
+passes except `stale_input_sigstop` (known). Pairing and auto-pairing skip
+on real BlueZ. The new checks:
 
 | Check | Result |
 |---|---|
-| Restart game | 385 ms from the command to running, the library never painted |
-| A launch stuck in `wc_init` | killed at 15.05 s, after the starting screen, with "took too long to start" |
-| Browse library, Resume from the paused game's tile | 18.6 ms to the game's next frame, no frames while paused |
-| A slow cart's starting screen | up at 1.19 s, frozen 37 ms after the cart loaded, before the first frame |
-| The launcher killed six times | one "would reboot", naming couchmix-launcher; back in 11.5 s |
-| Launcher restart after a kill / supervisor restart | 1.02 s / 1.51 s |
+| Restart game | 379 ms from the command to running, the library never painted |
+| A launch stuck in `wc_init` | killed at 15.03 s, after the starting screen, with "took too long to start" |
+| Browse library, Resume from the paused game's tile | 18 ms to the game's next frame, no frames while paused |
+| A slow cart's starting screen | up at 1.08-1.22 s; the game raised 42-105 ms after its first frame, once the launcher had cleared on top |
+| The Godot platformer | the starting screen from 1 s to its first frame (about 5 s), where it used to show black |
+| Home to the launcher's focus, p95 | 3.3-6.0 ms in runs of 20 (11.6-21.2 ms in the full bench); the menu painted at 19-21 ms |
+| The launcher killed six times | one "would reboot", naming couchmix-launcher |
+| Launcher restart after a kill / supervisor restart | 1.09 s / 1.31 s |
 
 ### Findings
 
+- **Milestone 007 made Home 7x slower, and the sim's review missed it.**
+  On the Pi, Home to focus went from 3-18 ms to 155 ms at p95. The review
+  saw 196 ms in the sim and put it down to load. The cause:
+  - the paused game's tile now comes first, so the library's order changed
+    at every pause and resume;
+  - the launcher rebuilt the whole grid on each change, behind the game.
+
+  The grid now moves tiles instead of rebuilding, nothing is pushed while
+  the launcher is hidden, and the bench fails Home over 100 ms at p95 (it
+  allowed 200).
+- **The launcher's clear frame raced the game's first frame.** labwc
+  raised a new game window as soon as it mapped. Whenever that came before
+  the launcher's clear frame, the clear frame waited out Qt Wayland's 100 ms
+  frame-callback timeout under the game. On the Pi the margin was about
+  3 ms, and the race was lost every time after the Home fix.
+  - Now games map below the launcher (a labwc rule).
+  - The supervisor raises the game once the launcher, frozen on a clear
+    frame drawn on top, says "cleared" (`hold_raise`), or after 0.5 s.
+  - It costs a fast cart 3-7 ms. In return, the starting screen can stay up
+    until the first frame, which is what slow carts like Godot needed.
+- **The starting screen first ended too early for Godot.** Godot carts
+  report loaded after 0.4-0.7 s, then take seconds to their first frame,
+  and the screen went black in between.
+- **Merging two bench fixes broke the log reader on ext4.** The Pi's ext4
+  and the sim's overlayfs give a freed inode to the next new file straight
+  away, so a replaced log looked unchanged. Caught in the sim; a test now
+  covers it.
+- **`setup.sh` copied labwc's config without reloading it,** so a deploy
+  left the old rules running until a reboot. It now sends labwc SIGHUP.
+- **The runner pin:** the network switch went in at fork `couchmix`
+  `0a834ce`, and the audio fix from milestone 006 (`894ba13`) sits on top.
+  The pin is `894ba13`.
+
+### Still open
+
+- The network question with a real game that asks for the network: none of
+  ours does. HANDS_ON 10.
+- `stale_input_sigstop` still fails. SIGSTOP pausing isn't the default.
+- Shut down for real, and the reboot fallback outside dry run: the user's
+  call.
