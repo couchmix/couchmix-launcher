@@ -331,6 +331,22 @@ class Persistence(Base):
             time.sleep(0.1)
         self.assertGreater(self.counter(), first + 30)
 
+    def test_down_saves_a_game_paused_with_sigstop(self):
+        # The bench's sigstop checks leave the supervisor in that mode, and
+        # a stopped runner holds its SIGTERM until something continues it.
+        con = self.con
+        con.kill()
+        con.drop_volume()
+        con.up()
+        con.copy_in(os.path.join(REPO, "spike/tests/fixtures/savecart.wasc"), "/home/couch/couchmix/carts/")
+        self.assertTrue(con.sup("set_pause_mode", mode="sigstop")["ok"])
+        self.play(1.5)
+        self.assertTrue(con.sup("home")["ok"])
+        took = con.down()
+        con.up()
+        self.assertGreater(self.counter(), 30, "the stop continued the paused game, and it saved")
+        self.assertLess(took, 5, "the game ended at once")
+
 
 if __name__ == "__main__":
     unittest.main()

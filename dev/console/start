@@ -43,8 +43,11 @@ stop() {
   stopping=1
   touch "$XDG_RUNTIME_DIR/stopping"  # the restart loops stop restarting
   # The game first, while the supervisor still runs: SIGTERM is what Quit
-  # sends, and the runner writes the save on it.
+  # sends, and the runner writes the save on it. CONT as the supervisor's
+  # Quit does too: a game paused with SIGSTOP (the bench's sigstop checks
+  # set that mode) would hold the TERM until docker kills it unsaved.
   if pkill -TERM -x wasmcart-run; then
+    pkill -CONT -x wasmcart-run
     for _ in $(seq 50); do
       pgrep -x wasmcart-run > /dev/null || break
       sleep 0.1
