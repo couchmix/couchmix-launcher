@@ -14,7 +14,7 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 | `couchmix_system/settings.py` | `~/couchmix/settings.json`, written atomically on a thread of its own. |
 | `couchmix_system/info.py` | Versions, uptime, temperature, throttling. |
 | `systemd/couchmix-system.service` | The user unit, in `couchmix.target`, ordered before the launcher. |
-| `sim/` | Stand-ins for wlr-randr (a recorded TV) and PipeWire (`pw-dump`, `wpctl`) for the Docker sims. |
+| `sim/` | Stand-ins for wlr-randr (a recorded TV) and PipeWire (`pw-dump`, `wpctl`) for the Docker sims; `sim/pipewire/`, a check against the real PipeWire. |
 | `tests/` | Unit tests, and `wlr-randr/`: what wlr-randr prints for four kinds of TV and the sim's headless output. |
 
 ## Defaults
@@ -36,6 +36,14 @@ Standard library only:
 
 ```sh
 cd system && python3 -m unittest discover -s tests
+```
+
+Sound against real PipeWire and WirePlumber (trixie's, in Docker, with null
+sinks named like the Pi's HDMI ones), from the repo root:
+
+```sh
+docker build -t m6-pw system/sim/pipewire
+docker run --rm -v "$PWD/system":/system:ro m6-pw sh /system/sim/pipewire/check.sh
 ```
 
 ## Running it
