@@ -82,7 +82,11 @@ def standard(b1, b2, revision):
         return None
     w = (b1 + 31) * 8
     aspect = b2 >> 6
-    h = (w if revision < 3 else w * 10 // 16) if aspect == 0 else w * (3, 4, 9)[aspect - 1] // (4, 5, 16)[aspect - 1]
+    if aspect == 0:
+        h = w if revision < 3 else w * 10 // 16  # 1:1 before EDID 1.3, then 16:10
+    else:
+        num, den = ((3, 4), (4, 5), (9, 16))[aspect - 1]  # 4:3, 5:4, 16:9
+        h = w * num // den
     return w, h, (b2 & 0x3F) + 60
 
 
