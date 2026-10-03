@@ -587,6 +587,8 @@ class Headless(Driver, unittest.TestCase):
         bt_call(bt_sock, cmd="fake", op="advertise", address="E4:17:D8:00:00:08", name="Neighbour's pad",
                 after=0.2)
         self.assertTrue(self.pump(card.isVisible, timeout=10))
+        self.draw()
+        self.assertFalse(self.item("newPadTitle").property("truncated"), "a usual name fits whole")
         self.tap("b")
         self.assertFalse(card.isVisible())
         self.assertEqual(la.screen, "library")

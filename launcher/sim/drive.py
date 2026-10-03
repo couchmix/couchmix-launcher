@@ -147,12 +147,14 @@ class FakeInput:
         for c in list(self.clients):
             self.send(c, {"event": "pads", "t": time.monotonic(), "pads": pads})
 
-    def press(self, action, gap=0.12):
+    def press(self, action, gap=0.12, key="sim/pad0", slot=0):
+        """To every client: the launcher, and couchmix-bt, which listens
+        for A on a pad it paired by itself."""
         t = time.monotonic()
         for c in list(self.clients):
-            self.send(c, {"event": "press", "t": t, "action": action, "slot": 0, "key": "sim/pad0",
+            self.send(c, {"event": "press", "t": t, "action": action, "slot": slot, "key": key,
                           "repeat": False, "via": "button"})
-            self.send(c, {"event": "release", "t": t, "action": action, "slot": 0, "key": "sim/pad0"})
+            self.send(c, {"event": "release", "t": t, "action": action, "slot": slot, "key": key})
         time.sleep(gap)
         return t
 
@@ -317,6 +319,22 @@ def screens(ctx):
     t = pad.press("confirm", 0.3)
     ctx.check("prompt_answered", ctx.wait_log("prompt_answer", t, timeout=3, accept=True))
     pad.press("back", 0.3)
+
+    # A pad put in pairing mode in the library: couchmix-bt's watch (it
+    # follows the fake supervisor, and hears presses from the fake
+    # couchmix-input here) pairs it, and A on it keeps it. Its bursts are
+    # 5 s every 15 s, so it can take that long.
+    to(0)
+    t = time.monotonic()
+    bt.call("fake", op="advertise", address="E4:17:D8:00:04:01", name="Pro Controller", after=0.3)
+    ctx.check("new_pad_pops_up", ctx.wait_log("new_pad_shown", t, timeout=30, address="E4:17:D8:00:04:01"))
+    ctx.shot("17b-new-pad", 1.2)
+    pad.press("confirm", 0.3, key="e4:17:d8:00:04:01", slot=1)
+    ctx.check("new_pad_kept_by_a", ctx.wait_log("new_pad_kept", t, timeout=5, address="E4:17:D8:00:04:01"))
+    ctx.check("new_pads_a_isnt_the_librarys", not ctx.wait_log("screen", t, timeout=0.3, screen="game"))
+    ctx.shot("17c-new-pad-kept", 0.5)
+    bt.call("forget", address="E4:17:D8:00:04:01")
+    time.sleep(4.5)  # the toasts go
 
     # Toasts: a pad connecting, a download done.
     pad.set_pads([dict(FakeInput.PAD), dict(FakeInput.PAD, key="sim/pad1", slot=1, name="DualSense",

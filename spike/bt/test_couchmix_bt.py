@@ -1200,6 +1200,21 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
         self.assertTrue(c.cmd("pair_cancel")["ok"])
         self.assertEqual(c.wait("session_done")["result"], "canceled")
 
+    def test_pair_start_doesnt_wait_out_connect_retries(self):
+        # The pad is bonded and trusted by then: it can connect itself, and
+        # the guard still decides whether it stays.
+        self.start_watch("--keep-window", "30", "--connect-delay", "2")
+        c = self.client
+        pad = self.add_device(self.PAD, rssi=None, connect=connect_flaky(99))
+        self.advertise({pad: -60}, lambda: self.watch()["watch"] == "connecting", what="the watch connecting")
+        t0 = time.monotonic()
+        self.assertTrue(c.cmd("pair_start", timeout=3)["ok"])
+        c.wait("discovering", on=True, timeout=3)
+        self.assertLess(time.monotonic() - t0, 1.5)
+        wait_until(lambda: c.all("auto_paired", address=self.PAD), what="the pop-up")
+        self.assertLess(len(self.calls(pad, "Connect")), 3)
+        self.assertTrue(self.prop(pad, DEVICE, "Trusted"))
+
     def test_a_game_starting_mid_pair_lets_it_finish_and_holds_the_window(self):
         self.start_watch()
         c = self.client

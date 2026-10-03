@@ -14,7 +14,7 @@ Rectangle {
 
     visible: shown && info.title !== undefined
     anchors.horizontalCenter: parent.horizontalCenter
-    width: 1240 * u
+    width: 1480 * u  // room for "New controller: Pro Controller." beside the countdown
     height: 184 * u
     y: parent.height - 76 * u - 36 * u - height  // clear of the hints row
     radius: 24 * u
@@ -28,7 +28,7 @@ Rectangle {
         x: card.pad
         anchors.verticalCenter: parent.verticalCenter
         anchors.verticalCenterOffset: -6 * card.u
-        width: 150 * card.u
+        width: 130 * card.u
         color: root.cAccent
     }
 

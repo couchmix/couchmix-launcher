@@ -63,7 +63,7 @@ Events (manager -> every client):
       the watch paired a pad; press A on it by keep_by to keep it. Sent
       again, with a new keep_by, whenever the window starts over.
   {"event": "auto_pair_kept", "address": ..., "name": ...,
-   "why": "pressed|no_input|manual|drop_failed"}
+   "why": "pressed|no_input|manual|drop_failed|error"}
   {"event": "auto_pair_dropped", "address": ..., "name": ...,
    "reason": "timeout|dismissed|forgotten|removed|unpaired", "cooldown": 600}
       every auto_pair_kept or auto_pair_dropped follows an auto_paired
@@ -1372,12 +1372,16 @@ class Manager:
 
     def watch_kick(self):
         """Something the watch depends on changed. A burst that may no
-        longer run stops now, mid-burst. One already pairing a pad finishes:
-        a cancelled Pair can still complete and leave a bonded pad nobody
-        guards, and the pad is far more likely the player's than not."""
+        longer run stops now, mid-burst. One already pairing a pad finishes
+        its Pair: a cancelled Pair can still complete and leave a bonded pad
+        nobody guards, and the pad is far more likely the player's than
+        not. Its Connect retries go on through a game, so the pad works
+        when the launcher is back, but not when a pair or scan session is
+        waiting on them: the pad is bonded and trusted by then, can connect
+        itself, and the guard still decides whether it stays."""
         why = self.watch_blocked()
         b = self.burst
-        if why and b and b.state in ("starting", "discovering"):
+        if why and b and (b.state in ("starting", "discovering") or why == "session" and b.state == "connecting"):
             b.cancel(why)
         self.watch_wake.set()
         for g in self.guards.values():
@@ -1385,26 +1389,35 @@ class Manager:
 
     async def watch_loop(self):
         while True:
-            self.watch_wake.clear()
-            why = self.watch_blocked()
-            wait = self.watch_next - time.monotonic()
-            if why or wait > 0:
-                try:
-                    await asyncio.wait_for(self.watch_wake.wait(), BLOCKED_RECHECK_S if why else wait)
-                except asyncio.TimeoutError:
-                    pass
-                continue
-            self.session_seq += 1
-            s = Session(self.session_seq, "auto", self.args.transport, self.args.auto_rssi_min,
-                        self.args.auto_burst)
-            self.burst = s
-            self.bursts += 1
-            s.task = asyncio.ensure_future(self.run_burst(s))
-            await asyncio.wait([s.task])
-            # One that was cut short (a game, a session, a prompt) goes again
-            # as soon as it may; one that ran its course rests first.
-            if s.result not in self.INTERRUPTIONS:
+            try:
+                await self.watch_step()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001 -- the watch must outlive a bug in one burst
+                self.log("error", where="watch", detail=repr(e))
                 self.watch_next = time.monotonic() + self.args.auto_pause
+
+    async def watch_step(self):
+        self.watch_wake.clear()
+        why = self.watch_blocked()
+        wait = self.watch_next - time.monotonic()
+        if why or wait > 0:
+            try:
+                await asyncio.wait_for(self.watch_wake.wait(), BLOCKED_RECHECK_S if why else wait)
+            except asyncio.TimeoutError:
+                pass
+            return
+        self.session_seq += 1
+        s = Session(self.session_seq, "auto", self.args.transport, self.args.auto_rssi_min,
+                    self.args.auto_burst)
+        self.burst = s
+        self.bursts += 1
+        s.task = asyncio.ensure_future(self.run_burst(s))
+        await asyncio.wait([s.task])
+        # One that was cut short (a game, a session, a prompt) goes again
+        # as soon as it may; one that ran its course rests first.
+        if s.result not in self.INTERRUPTIONS:
+            self.watch_next = time.monotonic() + self.args.auto_pause
 
     INTERRUPTIONS = ("off", "no_adapter", "no_supervisor", "game", "session", "prompt", "bluez_gone")
 
@@ -1437,6 +1450,7 @@ class Manager:
             self.guards[address] = guard
             await self.backend.set_trusted(address, True)
             s.state = "connecting"
+            self.watch_kick()  # a session that came during the Pair doesn't wait out the retries
             try:
                 await self.connect(address)
             except SessionFailed as e:
@@ -1510,6 +1524,19 @@ class Manager:
         return self.sup_state == "idle" and not (self.prompts or self.asking) and self.backend.ready
 
     async def guard_run(self, g):
+        try:
+            await self.guard_wait(g)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            # A guard stuck pending would block the watch for good, and a
+            # broken guard is one that couldn't run: keep the pad.
+            self.log("error", where="guard", address=g.address, detail=repr(e))
+            if g.outcome in (None, "dropping"):
+                g.outcome = None
+                self.guard_keep(g, "error")
+
+    async def guard_wait(self, g):
         while not g.outcome:
             g.wake.clear()
             if not self.guard_counts():
@@ -1578,7 +1605,7 @@ class Manager:
             try:
                 await self.remove(dev, "dropped")
                 break
-            except (BtError, asyncio.TimeoutError) as e:
+            except Exception as e:  # noqa: BLE001 -- anything but a clean removal is a try that failed
                 if isinstance(e, BtError) and e.short == "DoesNotExist":
                     break
                 self.log("drop_failed", address=g.address, attempt=attempt, detail=repr(e))
