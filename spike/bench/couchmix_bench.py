@@ -407,7 +407,7 @@ def sc_home_resume(ctx, mode):
     m = ctx.sup.mark()
     ctx.sup.call("quit")
     ctx.sup.wait_state("idle", m, 10)
-    limit = a.latency_limit
+    limit, home_limit = a.latency_limit, a.home_limit
     metrics = {
         "cycles": a.cycles,
         "home_to_supervisor_ms_p50": ms(pct(home_sup, 50)),
@@ -420,9 +420,11 @@ def sc_home_resume(ctx, mode):
         "focus_followed": active_ok,
     }
     # Focus events need a keyboard in the seat, which a couch setup may not
-    # have; the paused menu being painted is the dependable signal.
+    # have; the paused menu being painted is the dependable signal. Held to
+    # milestone 004's 100 ms: milestone 007's gate went to 146 ms on the Pi
+    # and still passed the 200 ms limit.
     worst_home = pct(home_painted, 95)
-    passed = (worst_home is not None and worst_home < limit
+    passed = (worst_home is not None and worst_home < home_limit
               and pct(resume_frame, 95) is not None and pct(resume_frame, 95) < limit
               and frames_while_paused == 0 and active_ok is not False)
     return {"passed": passed, "metrics": metrics}
@@ -1420,6 +1422,7 @@ def main():
     p.add_argument("--only", default="", help="comma-separated check names")
     p.add_argument("--cycles", type=int, default=10)
     p.add_argument("--latency-limit", type=float, default=0.200)
+    p.add_argument("--home-limit", type=float, default=0.100, help="Home to menu painted, p95 (s)")
     p.add_argument("--heartbeat-deadline", type=float, default=2.0)
     p.add_argument("--screenshots", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--cart", action="append", default=[], help="perf: cart to measure")

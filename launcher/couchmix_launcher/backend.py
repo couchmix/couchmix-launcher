@@ -2,10 +2,11 @@
 
 Every socket message, press, key and timer goes to the Console, and then
 refresh() works out what changed: each view (tiles, the game page, the
-keyboard, ...) is recomputed and handed to QML only if it differs. While a
-game is in front nothing is handed over at all: QML wouldn't draw it, and
-re-evaluating bindings behind a game is wasted CPU. The views catch up the
-moment the game leaves the front, before the first frame.
+keyboard, ...) is recomputed and handed to QML only if it differs. While
+the window is clear for a game (starting or in front) nothing is handed
+over at all: QML wouldn't draw it, and re-evaluating bindings behind a game
+is wasted CPU. The views catch up the moment the game leaves the front,
+before the first frame.
 
 The backend also owns what needs Qt: the render gate and frame records
 (render.py), clearing the window before a launch, toasts' timing, the
@@ -36,7 +37,10 @@ GAME_APP_ID = "couchmix-game"
 
 class Tiles(QAbstractListModel):
     """The library grid, for QML's Repeater. Reset only when the set of
-    tiles changes, so focus and animations survive status updates."""
+    tiles changes, so focus and animations survive status updates. The
+    same tiles in another order (the paused game comes first) are moved:
+    a reset recreates every tile, about 25 ms in the sim and over 100 ms on
+    the Pi, and the order changes on every Home and Resume."""
 
     ROLES = ("key", "kind", "name", "status", "tone", "progress", "cover")
 
@@ -58,11 +62,18 @@ class Tiles(QAbstractListModel):
         return self.rows[index.row()].get(self.ROLES[i]) if 0 <= i < len(self.ROLES) else None
 
     def set_rows(self, rows):
-        if [r["key"] for r in rows] != [r["key"] for r in self.rows]:
+        keys = [r["key"] for r in rows]
+        if sorted(keys) != sorted(r["key"] for r in self.rows):
             self.beginResetModel()
             self.rows = rows
             self.endResetModel()
             return
+        for i, key in enumerate(keys):
+            if self.rows[i]["key"] != key:
+                j = next(j for j in range(i + 1, len(self.rows)) if self.rows[j]["key"] == key)
+                self.beginMoveRows(QModelIndex(), j, j, QModelIndex(), i)
+                self.rows.insert(i, self.rows.pop(j))
+                self.endMoveRows()
         for i, (old, new) in enumerate(zip(self.rows, rows)):
             if old != new:
                 self.rows[i] = new
@@ -221,13 +232,18 @@ class Backend(QObject):
         # the game (milestone 004), so it mustn't be a screen from before.
         # The first frame is also what maps the window.
         front = self.first_done and c.state in GAME_FRONT
-        frozen = front and look == "clear" and self.clear_drawn
+        hidden = front and look == "clear"
+        frozen = hidden and self.clear_drawn
         if frozen and not self.frozen_:
             self.frozen_ = True
             self.gate.close()
             self.frozenChanged.emit()
             self.log("frozen", state=c.state, clear_ms=round((time.monotonic() - self.look_since) * 1000, 1))
-        if not frozen:
+        # Frozen yet or not: pushed while the clear frame was on its way,
+        # the running game's views (the library in another order) kept the
+        # UI thread busy past it, 100 ms on the Pi, and the next Home had to
+        # undo them before the menu.
+        if not hidden:
             self.push()
         if look != self.look_:
             self.look_ = look
