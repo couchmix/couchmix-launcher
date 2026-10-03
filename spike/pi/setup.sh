@@ -95,6 +95,12 @@ ls -l "$CM/carts"
 say "labwc session"
 mkdir -p "$HOME/.config/labwc"
 cp "$SPIKE"/pi/labwc/{rc.xml,autostart,environment} "$HOME/.config/labwc/"
+# A running labwc reads rc.xml again on SIGHUP (its window rules among it).
+# labwc --reconfigure does the same, but needs LABWC_PID, which an ssh
+# session doesn't have.
+if pkill -HUP -x -u "$(id -u)" labwc; then
+  echo "labwc reloaded its config"
+fi
 # Console autologin on tty1, which then execs labwc.
 sudo raspi-config nonint do_boot_behaviour B2
 if ! grep -q couchmix-labwc "$HOME/.bash_profile" 2>/dev/null; then
