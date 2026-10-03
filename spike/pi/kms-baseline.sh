@@ -1,9 +1,7 @@
 #!/bin/bash
-# Frame rate of 2D carts with no compositor: the runner drives KMS directly.
-# Stops the console session (and labwc) first and brings it back after.
-#
-# GL carts can't run here: wasmcart-native only creates EGL window surfaces
-# for X11, Wayland, and Cocoa windows, not SDL's KMSDRM backend.
+# Frame rate with no compositor: the runner drives KMS directly (GL carts
+# through SDL's KMSDRM GL context, wasmcart-native#4). Stops the console
+# session (and labwc) first and brings it back after.
 set -uo pipefail
 
 CM="$HOME/couchmix"
@@ -15,7 +13,7 @@ sudo systemctl stop getty@tty1
 sleep 3
 pgrep -x labwc && { echo "labwc still running"; sudo systemctl start getty@tty1; exit 1; }
 
-for cart in blocks4-wat probe; do
+for cart in blocks4-wat probe hello_gl kenney_platformer; do
   for mode in vsync uncapped; do
     extra=()
     [ "$mode" = uncapped ] && extra=(--uncapped)

@@ -269,19 +269,31 @@ class Launcher:
         self.log("launcher_start", size=screen.get_size(), driver=pygame.display.get_driver())
         clock = pygame.time.Clock()
         running = True
+        dirty = True
         while running:
             for ev in pygame.event.get():
                 running = self.handle_pygame(ev) and running
+                dirty = True
             while True:
                 try:
                     self.handle_msg(self.inbox.get_nowait())
+                    dirty = True
                 except queue.Empty:
                     break
-            self.draw(screen, fonts)
-            pygame.display.flip()
-            if self.pending_paint:
-                self.log("painted", state=self.pending_paint)
+            # Draw only when something changed, and never while a game is in
+            # front: a hidden launcher redrawing 1080p at 60fps cost games on
+            # the Pi 5 two thirds of their frame rate (a Godot cart went from
+            # 27 fps to 9). Input is still polled at 60Hz, so Home stays quick.
+            if self.state in ("running", "launching"):
                 self.pending_paint = None
+                dirty = False
+            elif dirty:
+                self.draw(screen, fonts)
+                pygame.display.flip()
+                if self.pending_paint:
+                    self.log("painted", state=self.pending_paint)
+                    self.pending_paint = None
+                dirty = False
             clock.tick(60)
 
 

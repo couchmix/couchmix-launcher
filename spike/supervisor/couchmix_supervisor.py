@@ -295,9 +295,12 @@ class Supervisor:
             # SDL drops gamepad input for a window without keyboard focus, and
             # a seat with only gamepads attached has no keyboard to focus.
             env["SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"] = "1"
+            # Explicit, because SDL2 prefers X11 whenever DISPLAY is set and
+            # labwc exports one for Xwayland: left alone, every game would run
+            # through Xwayland.
+            if self.args.video_driver:
+                env["SDL_VIDEODRIVER"] = self.args.video_driver
             if info.get("gl") and self.args.gl_video_driver:
-                # The runner's EGL setup only works through X11 (Xwayland)
-                # under labwc; see the milestone results.
                 env["SDL_VIDEODRIVER"] = self.args.gl_video_driver
             for kv in self.args.game_env:
                 k, _, v = kv.partition("=")
@@ -643,9 +646,12 @@ def main():
     p.add_argument("--runner-arg", action="append", default=[],
                    help="extra runner argument (repeatable), e.g. --runner-arg=--fullscreen")
     p.add_argument("--game-env", action="append", default=[], help="KEY=VALUE for the game")
-    p.add_argument("--gl-video-driver", default="x11",
-                   help="SDL video driver for GL carts ('' to leave unchanged)")
-    p.add_argument("--pause", choices=["sigstop", "coop"], default="sigstop")
+    p.add_argument("--video-driver", default="wayland" if os.environ.get("WAYLAND_DISPLAY") else "",
+                   help="SDL video driver for games (default: wayland when WAYLAND_DISPLAY is set)")
+    p.add_argument("--gl-video-driver", default="",
+                   help="SDL video driver for GL carts ('' to leave unchanged; x11 sends "
+                        "them through Xwayland, which runners before wasmcart-native#3 needed)")
+    p.add_argument("--pause", choices=["sigstop", "coop"], default="coop")
     p.add_argument("--focus", choices=["wlrctl", "none"], default="wlrctl")
     p.add_argument("--focus-game-on-launch", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--scope", action=argparse.BooleanOptionalAction, default=True,

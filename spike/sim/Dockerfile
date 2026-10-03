@@ -8,7 +8,10 @@
 FROM debian:trixie
 
 ARG LIBNODE_VERSION=v26.3.0-jsg9
-ARG WASMCART_NATIVE_REV=6f0581ecb92841573cc0ca8569f2754d51548532
+# The runner: the couchmix branch of the wasmcart-native fork (upstream plus
+# our open PRs plus Couchmix's hooks), pinned.
+ARG WASMCART_NATIVE_REPO=https://github.com/criccomini/wasmcart-native.git
+ARG WASMCART_NATIVE_REV=a1c1e4272da27f13a234b1f159dce3d9d67e1548
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl git cmake g++ make pkg-config \
@@ -23,11 +26,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
-COPY runner/couchmix-runner.patch /build/
-RUN git clone https://github.com/wasmcart/wasmcart-native.git \
+RUN git clone ${WASMCART_NATIVE_REPO} wasmcart-native \
     && cd wasmcart-native \
     && git checkout ${WASMCART_NATIVE_REV} \
-    && git apply /build/couchmix-runner.patch \
     && mkdir -p deps/libnode \
     && curl -sL https://github.com/wasmcart/build-libnode/releases/download/${LIBNODE_VERSION}/libnode-linux-aarch64.tar.gz \
        | tar xz -C deps/libnode \
@@ -35,8 +36,7 @@ RUN git clone https://github.com/wasmcart/wasmcart-native.git \
     && cp wasmcart-run /usr/local/bin/ \
     && cd /build && rm -rf wasmcart-native/deps/libnode wasmcart-native/build
 
-# Xwayland for GL carts: the runner's EGL setup does not work on native
-# Wayland (see MILESTONE_001 results).
+# Xwayland, to compare GL carts on X11 with native Wayland.
 RUN apt-get update && apt-get install -y --no-install-recommends xwayland mesa-utils-bin \
     && rm -rf /var/lib/apt/lists/*
 

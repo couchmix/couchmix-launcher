@@ -8,7 +8,7 @@ What survives is the measurements, the decisions, the carts, and the Pi config.
 
 | Path | What |
 |---|---|
-| `runner/couchmix-runner.patch` | wasmcart-native patch: heartbeat fd, SIGUSR1/SIGUSR2 suspend and resume, input guard, and a fix for a crash when EGL fails to initialize. Applies to wasmcart-native `6f0581e`. |
+| (runner) | Not in this tree: the `couchmix` branch of [criccomini/wasmcart-native](https://github.com/criccomini/wasmcart-native/tree/couchmix), pinned in `pi/setup.sh` and `sim/Dockerfile`. It is upstream plus our open PRs (EGL crash, lifecycle, native Wayland GL, KMSDRM GL) plus Couchmix's hooks: heartbeat fd, SIGUSR1/SIGUSR2 suspend, resume input guard, audio fades. It stays on the pre-ABI-v4 base until v4 carts exist. |
 | `supervisor/couchmix_supervisor.py` | Launches games in systemd scopes, runs the heartbeat watchdog, pauses (SIGSTOP or cooperative), switches focus with `wlrctl`, rejects bad carts, logs everything to `events.jsonl`. |
 | `launcher/couchmix_launcher.py` | pygame launcher: cart list, Home menu, catches Home while the game has focus. |
 | `bench/couchmix_bench.py` | Runs the milestone checks, perf, and audio tests against a live supervisor, with an optional uinput virtual gamepad. |

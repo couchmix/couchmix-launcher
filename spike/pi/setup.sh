@@ -7,7 +7,10 @@ set -euo pipefail
 SPIKE="$HOME/couchmix-spike"
 CM="$HOME/couchmix"
 LIBNODE_VERSION=v26.3.0-jsg9
-WASMCART_NATIVE_REV=6f0581ecb92841573cc0ca8569f2754d51548532
+# The runner: the couchmix branch of the wasmcart-native fork (upstream plus
+# our open PRs plus Couchmix's hooks), pinned.
+WASMCART_NATIVE_REPO=https://github.com/criccomini/wasmcart-native.git
+WASMCART_NATIVE_REV=a1c1e4272da27f13a234b1f159dce3d9d67e1548
 need_reboot=0
 
 say() { printf '\n== %s\n' "$*"; }
@@ -46,15 +49,14 @@ if ! grep -q 'video=HDMI-A-1:' "$CMDLINE"; then
   need_reboot=1
 fi
 
-say "runner (wasmcart-native + couchmix patch)"
+say "runner (wasmcart-native, couchmix branch)"
 mkdir -p "$CM/bin" "$CM/carts" "$CM/results" "$CM/src"
-stamp="$WASMCART_NATIVE_REV-$(sha256sum "$SPIKE/runner/couchmix-runner.patch" | cut -c1-16)"
+stamp="$WASMCART_NATIVE_REV"
 if [ "$(cat "$CM/bin/wasmcart-run.stamp" 2>/dev/null)" != "$stamp" ]; then
   rm -rf "$CM/src/wasmcart-native"
-  git clone -q https://github.com/wasmcart/wasmcart-native.git "$CM/src/wasmcart-native"
+  git clone -q "$WASMCART_NATIVE_REPO" "$CM/src/wasmcart-native"
   cd "$CM/src/wasmcart-native"
   git checkout -q "$WASMCART_NATIVE_REV"
-  git apply "$SPIKE/runner/couchmix-runner.patch"
   mkdir -p deps/libnode
   curl -sSL "https://github.com/wasmcart/build-libnode/releases/download/$LIBNODE_VERSION/libnode-linux-aarch64.tar.gz" \
     | tar xz -C deps/libnode
