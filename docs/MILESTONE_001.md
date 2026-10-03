@@ -112,8 +112,8 @@ what it needs.
 
 ## Results
 
-Status: **run on a Raspberry Pi 5; only the hands-on session with a real
-Bluetooth controller is left.** The spike was first built and checked in two
+Status: **done.** Run on a Raspberry Pi 5, including a hands-on session with
+a real Bluetooth controller. The spike was first built and checked in two
 Docker stand-ins on Debian trixie arm64 (labwc on the headless backend with
 software GL, with and without systemd as PID 1), then run on the Pi with
 `spike/pi/run-milestone.sh`. The Pi results come first.
@@ -167,6 +167,14 @@ GL carts have no baseline.
 16 fps at 640x360, with the runner at 115-125% CPU and the clock at 2.4 GHz:
 it is mostly CPU-bound, V8 running the Godot engine as wasm on one core. Its
 first frame took 9.6 s, and its second more than 2 s.
+
+**Hands-on** with an 8BitDo Ultimate 2C (Bluetooth, Switch mode; Linux sees
+a Nintendo Switch Pro Controller through `hid-nintendo`), cooperative pause:
+14 of 14 Home presses handled, 11 of them while the game had focus; Home to
+the menu on screen p50 25 ms (max 32); Resume to the next game frame p50
+15 ms (max 33); no button press leaked into the game across 5 resumes. The
+probe, blocks4-wat and the Godot cart launched, paused, resumed and quit
+cleanly; the Godot cart's 8.8 s first frame no longer trips the watchdog.
 
 **Audio** (a steady 440 Hz tone recorded from PipeWire's HDMI sink across five
 1 s pauses): each pause shows up as the expected ~1 s of silence, but there is
@@ -280,8 +288,7 @@ From the Pi:
 
 ### Still open
 
-- The hands-on session: a real Bluetooth controller (Home from the
-  background, reconnects) and listening for pops on the TV.
+- Controller reconnects (sleep and wake, out of range), not tried.
 - Whether a GPU hang is caught by the hardware watchdog (none happened).
 - Confirming direct scanout, or its absence, from labwc itself.
 
