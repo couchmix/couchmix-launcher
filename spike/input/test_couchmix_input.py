@@ -69,6 +69,57 @@ class Layouts(unittest.TestCase):
         self.assertEqual(ci.syn_reports(ev(0, 0, 0, 2, 0)), 0, "SYN_MT_REPORT isn't a report")
 
 
+class Leds(unittest.TestCase):
+    """Player LEDs in a pretend sysfs, named as the drivers name them."""
+
+    def pad(self, names, lit=()):
+        root = tempfile.mkdtemp()
+        base = os.path.join(root, "event5", "device", "device", "leds")
+        for name in names:
+            os.makedirs(os.path.join(base, name))
+            with open(os.path.join(base, name, "brightness"), "w") as f:
+                f.write("1\n" if name in lit else "0\n")
+        return root, base
+
+    def lit(self, base):
+        out = []
+        for name in sorted(os.listdir(base)):
+            with open(os.path.join(base, name, "brightness")) as f:
+                if f.read().strip() != "0":
+                    out.append(name.split(":", 3)[-1])
+        return out
+
+    def test_a_pro_controllers_home_led_isnt_a_player_led(self):
+        # hid-nintendo: four green player LEDs, and Home as blue:player-5.
+        dev = "0005:057E:2009.0003"
+        names = [f"{dev}:green:player-{i}" for i in range(1, 5)] + [f"{dev}:blue:player-5"]
+        root, base = self.pad(names, lit=[f"{dev}:green:player-1"])
+        for slot, want in [(0, ["green:player-1"]), (2, ["green:player-3"]), (3, ["green:player-4"])]:
+            self.assertTrue(ci.set_pad_leds("event5", slot, root=root))
+            self.assertEqual(self.lit(base), want, slot)
+
+    def test_a_dualsense_shows_players_as_a_ps5_does(self):
+        dev = "0005:054C:0CE6.0004"
+        root, base = self.pad([f"{dev}:white:player-{i}" for i in range(1, 6)])
+        self.assertTrue(ci.set_pad_leds("event5", 1, root=root))
+        self.assertEqual(self.lit(base), ["white:player-2", "white:player-4"])
+
+    def test_only_a_change_is_written(self):
+        dev = "0005:057E:2009.0003"
+        root, base = self.pad([f"{dev}:green:player-{i}" for i in range(1, 5)], lit=[f"{dev}:green:player-1"])
+        writes = []
+        real = ci.write_sys
+        ci.write_sys = lambda path, value: writes.append((os.path.basename(os.path.dirname(path)), value)) \
+            or real(path, value)
+        try:
+            self.assertTrue(ci.set_pad_leds("event5", 0, root=root))
+            self.assertEqual(writes, [], "player 1's LED is lit already")
+            self.assertTrue(ci.set_pad_leds("event5", 1, root=root))
+            self.assertEqual(writes, [(f"{dev}:green:player-1", 0), (f"{dev}:green:player-2", 1)])
+        finally:
+            ci.write_sys = real
+
+
 class Inotify(unittest.TestCase):
     def test_only_event_nodes_count(self):
         r, w = os.pipe()

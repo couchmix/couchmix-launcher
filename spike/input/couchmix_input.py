@@ -371,26 +371,54 @@ PLAYER_LEDS = {
 LIGHTBAR = [(0, 0, 64), (64, 0, 0), (0, 64, 0), (32, 0, 32)]  # DualShock 4, as on a PS4
 
 
-def set_pad_leds(node, slot):
+def player_leds(leds):
+    """A pad's player LEDs, in order. hid-nintendo names its Home LED
+    <dev>:blue:player-5, next to four green player LEDs, so only the colour
+    most of them share counts (DualSense: five white ones)."""
+    players = [l for l in leds if ":player-" in l and l.rsplit("-", 1)[1].isdigit()]
+
+    def colour(led):
+        parts = led.split(":")
+        return parts[-2] if len(parts) >= 3 else ""
+
+    if players:
+        counts = {}
+        for led in players:
+            counts[colour(led)] = counts.get(colour(led), 0) + 1
+        top = max(sorted(counts), key=counts.get)
+        players = [l for l in players if colour(l) == top]
+    return sorted(players, key=lambda l: int(l.rsplit("-", 1)[1]))
+
+
+def write_led(path, value):
+    """Each LED write is a command to the pad, and hid-nintendo holds
+    every command (rumble too) until the link is quiet: write only one that
+    changes something."""
+    if read_sys(path) == str(value):
+        return True
+    return write_sys(path, value)
+
+
+def set_pad_leds(node, slot, root="/sys/class/input"):
     """Show the pad's player number on its LEDs. Needs the udev rule in
     spike/pi/setup.sh; without it the kernel's own numbering stays."""
     if not node:
         return False
-    base = f"/sys/class/input/{node}/device/device/leds"
+    base = f"{root}/{node}/device/device/leds"
     try:
         leds = os.listdir(base)
     except OSError:
         return False
-    players = sorted((l for l in leds if ":player-" in l), key=lambda l: int(l.rsplit("-", 1)[1]))
+    players = player_leds(leds)
     ok = False
     if players and len(players) in PLAYER_LEDS and slot < len(PLAYER_LEDS[len(players)]):
         lit = PLAYER_LEDS[len(players)][slot]
         for i, led in enumerate(players, 1):
-            ok = write_sys(f"{base}/{led}/brightness", 1 if i in lit else 0) or ok
+            ok = write_led(f"{base}/{led}/brightness", 1 if i in lit else 0) or ok
     colors = {l.rsplit(":", 1)[-1]: l for l in leds if l.rsplit(":", 1)[-1] in ("red", "green", "blue")}
     if len(colors) == 3 and slot < len(LIGHTBAR):
         for name, v in zip(("red", "green", "blue"), LIGHTBAR[slot]):
-            ok = write_sys(f"{base}/{colors[name]}/brightness", v) or ok
+            ok = write_led(f"{base}/{colors[name]}/brightness", v) or ok
     return ok
 
 
