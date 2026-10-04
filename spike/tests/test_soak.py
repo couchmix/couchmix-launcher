@@ -844,6 +844,33 @@ time.sleep(30)
             soak.Soak.kill(fake, "couchmix-launcher.service")
         self.assertEqual(fake.kills, {"couchmix-launcher.service": 1})
 
+    def kill_supervisor(self, launcher_back):
+        waited = []
+
+        def wait_rec(log, kind, since, until, **match):
+            waited.append((log, kind, match))
+            return {"t": since + 0.3, "kind": kind, **match} if launcher_back else None
+        pids = iter([10, 11])
+        con = types.SimpleNamespace(close=lambda: None, connect=lambda timeout: None,
+                                    call=lambda cmd, **kw: {"ok": True, "state": "idle"})
+        fake = types.SimpleNamespace(game=None, state="idle", con=con, kill=lambda unit: None,
+                                     sleep=lambda s: None, wait_rec=wait_rec)
+        show = lambda units: {"couchmix-supervisor.service": {"main_pid": next(pids)}}  # noqa: E731
+        with mock.patch.object(soak, "unit_show", show):
+            return soak.Soak.do_kill_supervisor(fake, time.monotonic() + 5, "library"), waited
+
+    def test_a_supervisor_kill_waits_for_the_launcher(self):
+        # A launch from the soak's socket before the launcher had
+        # reconnected covered a launcher still showing the library, which
+        # couldn't clear or freeze: a freeze_without_clear_frame after every
+        # supervisor kill in the library (milestone 010's trials).
+        out, waited = self.kill_supervisor(launcher_back=True)
+        self.assertEqual(waited, [("events", "cmd", {"cmd": "list"})])
+        self.assertTrue(out.get("ok", True), out)
+        self.assertGreater(out["launcher_back_ms"], 0)
+        out, _ = self.kill_supervisor(launcher_back=False)
+        self.assertEqual((out["ok"], out["reason"]), (False, "the launcher didn't reconnect"))
+
     def test_the_planted_leak_ends_with_the_soak(self):
         script = os.path.join(os.path.dirname(os.path.abspath(soak.__file__)), "soak.py")
         parent = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
