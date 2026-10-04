@@ -91,18 +91,30 @@ A library game also runs with --no-net unless its record's network is
 "allow". Dev carts are the developer's own and get what their manifest
 grants.
 
+TasksMax (milestone 011): each game's scope has --tasks-max, and the
+watchdog reads the scope's pids.events. Once the kernel has refused the
+game a thread, it ends the game (SIGTERM, then SIGKILL after --quit-grace)
+with reason tasks_max: the runner hangs when it's refused most of its
+threads, and plays on without others. A runner that died of a refusal
+before the watchdog looked is still counted, in the scope's parent cgroup
+(where the count takes in its scopes', on kernels with pids.events.local),
+and its crash, hang or exit becomes tasks_max with what happened in the
+detail. terminated carries tasks_peak (the scope's pids.peak) and
+tasks_refused; a game's record keeps tasks_peak_max.
+
 Repeated failures: --max-failures abnormal exits in a row (a crash, trap,
-hang, OOM kill, launch timeout or force quit; not the runner's refusals,
-which make a game unplayable) and the game or dev cart is refused until
-reset_failures, the launcher's Play anyway. A launch that works clears the
-count: one that has run --launched-after seconds past its first frame, or
-that quit or exited cleanly after one. The count is on disk (milestone
-011), through the store's writer: a game's in its record, a dev cart's in
-<results>/dev-failures.json. So is a launch under way, until it works or
-ends, and a supervisor that finds one at start counts it as a failure: the
-last supervisor, or the whole console, went down while that game started.
-A dev cart's count is its build's: a new file under its name (another size
-or mtime) starts from 0, and the count of one that's gone is dropped.
+hang, OOM kill, tasks_max, launch timeout or force quit; not the runner's
+refusals, which make a game unplayable) and the game or dev cart is
+refused until reset_failures, the launcher's Play anyway. A launch that
+works clears the count: one that has run --launched-after seconds past its
+first frame, or that quit or exited cleanly after one. The count is on
+disk (milestone 011), through the store's writer: a game's in its record,
+a dev cart's in <results>/dev-failures.json. So is a launch under way,
+until it works or ends, and a supervisor that finds one at start counts it
+as a failure: the last supervisor, or the whole console, went down while
+that game started. A dev cart's count is its build's: a new file under its
+name (another size or mtime) starts from 0, and the count of one that's
+gone is dropped.
 
 Every command and event is also appended to <results>/events.jsonl with a
 CLOCK_MONOTONIC timestamp, which is the same clock the runner's heartbeat
@@ -191,6 +203,61 @@ def oom_kills_in(cgroup):
     return 0
 
 
+def tasks_refused_in(cgroup):
+    """How many times a new task (a thread or a process) was refused for a
+    pids.max: pids.events' max, 0 when it can't be read. On kernels with
+    pids.events.local (the Pi's 6.18, the Docker VM's 6.12) it takes in the
+    cgroup's children: see pids_hierarchical."""
+    try:
+        with open(os.path.join(cgroup, "pids.events")) as f:
+            for line in f:
+                k, v = line.split()
+                if k == "max":
+                    return int(v)
+    except (OSError, ValueError, TypeError):
+        pass
+    return 0
+
+
+_LOCAL_EVENTS = []
+
+
+def pids_hierarchical(cgroup):
+    """Whether cgroup's pids.events counts its children's refusals too: a
+    kernel with pids.events.local, unless cgroup2 is mounted with
+    pids_localevents for the old, local counts."""
+    if not os.path.exists(os.path.join(cgroup, "pids.events.local")):
+        return False
+    if not _LOCAL_EVENTS:
+        try:
+            with open("/proc/self/mounts") as f:
+                _LOCAL_EVENTS.append(any(len(line.split()) > 3 and line.split()[2] == "cgroup2"
+                                         and "pids_localevents" in line.split()[3].split(",") for line in f))
+        except OSError:
+            _LOCAL_EVENTS.append(True)
+    return not _LOCAL_EVENTS[0]
+
+
+def read_number(path):
+    try:
+        with open(path) as f:
+            return int(f.read().split()[0])
+    except (OSError, ValueError, IndexError, TypeError):
+        return None
+
+
+def thread_count(pid):
+    """/proc/<pid>/status Threads, or None once it's gone."""
+    try:
+        with open(f"/proc/{pid}/status") as f:
+            for line in f:
+                if line.startswith("Threads:"):
+                    return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
 def threads_of(pid, limit=64):
     """What each thread of a game is doing, for a kill that would destroy the
     evidence: the main thread's state, wait channel and CPU time, every
@@ -240,6 +307,17 @@ def parse_bytes(s):
     if s and s[-1] in mult:
         return int(float(s[:-1]) * mult[s[-1]])
     return int(s)
+
+
+def later(seconds, fn, *args):
+    """fn(*args) after a while, on a thread that doesn't hold up the exit.
+    threading.Timer's own is joined at exit: stopped within 3 s of a Quit,
+    the supervisor waited out the quit grace, and so did every restart and
+    shutdown with a game running (milestone 011)."""
+    t = threading.Timer(seconds, fn, args=args)
+    t.daemon = True
+    t.start()
+    return t
 
 
 def sd_notify(msg):
@@ -300,7 +378,7 @@ class EventLog(JsonLog):
 
 class Game:
     def __init__(self, cart, proc, hb_read_fd, unit, log_path, frames_path, game_id=None, save_path=None,
-                 spec=None, frames_max=16 << 20, oom_base=0):
+                 spec=None, frames_max=16 << 20, oom_base=0, tasks_where=None, tasks_base=0):
         self.cart = cart            # dev cart file name, or the library id
         self.game_id = game_id      # library id, or None for a dev cart
         self.spec = spec or {}      # launch()'s arguments, to launch it again
@@ -322,9 +400,18 @@ class Game:
         self.raise_pending = False  # first frame out, held below the launcher
         self.kill_reason = None  # set when the supervisor decides to kill
         self.kill_detail = None
+        self.kill_by = None  # SIGTERMed for tasks_max: SIGKILL after this
         self.cgroup = None
         self.oom_kills = 0
         self.oom_base = oom_base  # its cgroup's OOM kills before it started
+        # Tasks refused at TasksMax (read_tasks): counted in its scope while
+        # it runs, and in tasks_where (a cgroup that outlives the scope)
+        # from tasks_base, for a runner that died before the scope was read.
+        self.tasks_refused = 0
+        self.tasks_where = tasks_where
+        self.tasks_base = tasks_base
+        self.tasks_rebased = False  # tasks_where moved to its scope's parent
+        self.tasks_peak = None  # the scope's pids.peak, or the most threads seen
         self.cart_abi = None  # the ABI the runner refused the cart for, from its line
         # A launch under way, until it has launched (Supervisor.launched) or
         # ended; on disk meanwhile, so a supervisor that dies first counts it.
@@ -507,7 +594,7 @@ class Supervisor:
         the window maps below the launcher's, so unraised it would stay
         there."""
         if not self.focus("couchmix-game"):
-            threading.Timer(RAISE_RETRY_S, self.raise_again, args=(game,)).start()
+            later(RAISE_RETRY_S, self.raise_again, game)
 
     def raise_again(self, game):
         with self.lock:
@@ -683,7 +770,10 @@ class Supervisor:
                        "--"] + cmd
             # Without a scope the game shares our cgroup, whose OOM count
             # has every earlier game's kills in it: count from here.
-            oom_base = 0 if unit else oom_kills_in(self.cgroup_of(os.getpid()))
+            ours = self.cgroup_of(os.getpid())
+            oom_base = 0 if unit else oom_kills_in(ours)
+            tasks_where = self.tasks_fallback(unit, ours)
+            tasks_base = tasks_refused_in(tasks_where) if tasks_where else 0
             # Appending, so cut_run_log can truncate it under the runner.
             logf = open(log_path, "a")
             proc = subprocess.Popen(cmd, env=env, pass_fds=(w,), stdout=logf,
@@ -692,7 +782,8 @@ class Supervisor:
             logf.close()
             self.game = Game(key, proc, r, unit, log_path, frames_path, game_id=gid, save_path=save_path,
                              spec={"cart": cart, "extra_args": list(extra_args), "game": game},
-                             frames_max=self.frames_max, oom_base=oom_base)
+                             frames_max=self.frames_max, oom_base=oom_base, tasks_where=tasks_where,
+                             tasks_base=tasks_base)
             self.write_pidfile()
             self.save_failures(key)  # the launch is pending
             self.events.write("launch", cart=key, game=gid, pid=proc.pid, unit=unit, cmd=cmd,
@@ -808,8 +899,7 @@ class Supervisor:
                             hold = game.raise_pending = self.raise_hold
                             self.set_state("running")
                             if hold:
-                                threading.Timer(self.args.raise_hold, self.raise_game,
-                                                args=(game, "timeout")).start()
+                                later(self.args.raise_hold, self.raise_game, game, "timeout")
                             else:
                                 self.raise_window(game)
                 if now - game.log_checked > 1.0:  # a stat a second, off the loop
@@ -940,14 +1030,76 @@ class Supervisor:
         if game.cgroup:
             game.oom_kills = max(game.oom_kills, oom_kills_in(game.cgroup) - game.oom_base)
 
+    # ── TasksMax (milestone 011) ──
+    def tasks_fallback(self, unit, ours):
+        """Where to count a game's refused tasks if it dies before the
+        watchdog has read its scope (a runner that aborts the moment a
+        thread is refused can be gone within milliseconds, scope and all):
+        a cgroup that outlives the game and whose count takes in the
+        scope's. With a scope, our parent until the scope is found (on the
+        Pi it's the scope's too, app.slice), then the scope's parent; only
+        where the count takes in the children's (pids_hierarchical).
+        Without one, our own cgroup, which the game shares."""
+        if not ours:
+            return None
+        if not unit:
+            return ours
+        parent = os.path.dirname(ours)
+        return parent if pids_hierarchical(parent) else None
+
+    def read_tasks(self, game, ended=False):
+        """Tasks the game was refused at TasksMax since it started, and the
+        most it had: its scope's pids.peak, or without a scope (or a kernel
+        without pids.peak) the most threads seen. Once it has ended, its
+        scope is gone and the count comes from tasks_where."""
+        if game.cgroup and not ended:
+            n = tasks_refused_in(game.cgroup)
+            if not game.unit:
+                n -= game.tasks_base  # our cgroup: count from the launch
+            elif not game.tasks_rebased:
+                # The scope's parent counts its refusals from here on:
+                # whatever it counted before, less the scope's own so far,
+                # was someone else's.
+                game.tasks_rebased = True
+                parent = os.path.dirname(game.cgroup)
+                game.tasks_where = parent if pids_hierarchical(parent) else None
+                if game.tasks_where:
+                    game.tasks_base = tasks_refused_in(parent) - n
+            game.tasks_refused = max(game.tasks_refused, n)
+            peak = read_number(os.path.join(game.cgroup, "pids.peak")) if game.unit else None
+            peak = peak or thread_count(game.pid)
+            if peak:
+                game.tasks_peak = max(game.tasks_peak or 0, peak)
+        if ended and game.tasks_where:
+            game.tasks_refused = max(game.tasks_refused,
+                                     tasks_refused_in(game.tasks_where) - game.tasks_base)
+
+    def tasks_reason(self, game, reason, detail):
+        """A thread refused, then whatever the runner made of it (an abort,
+        a hang, an exit) before the watchdog could end it: the refusal is
+        why, and what came after is in the detail. Not over an OOM kill,
+        the player's quit, or the runner's refusal of the cart. -> (reason,
+        detail, what it would have been)."""
+        if (not game.tasks_refused or reason in ("tasks_max", "oom", "quit", "force_quit")
+                or reason in store.UNPLAYABLE_REASONS):
+            return reason, detail, None
+        return ("tasks_max", f"{self.tasks_detail(game)}; then {reason}" + (f" ({detail})" if detail else ""),
+                reason)
+
+    def tasks_detail(self, game):
+        limit = self.args.tasks_max if game.unit else read_number(os.path.join(game.cgroup or "", "pids.max"))
+        return f"a new thread was refused at TasksMax={limit or 'max'}"
+
     def wait_game(self, game):
         rc = game.proc.wait()
         self.read_oom_kills(game)
         self.read_mem_peak(game)
+        self.read_tasks(game, ended=True)
         with self.lock:
             reason, detail = game.kill_reason, game.kill_detail
             if not reason:
                 reason, detail = self.classify_exit(game, rc)
+            reason, detail, after = self.tasks_reason(game, reason, detail)
             normal = reason in ("exited", "quit")
             # A cart the runner refuses outright will never run here, so it
             # isn't a failure to count: it's unplayable, with the reason.
@@ -963,11 +1115,13 @@ class Supervisor:
             ran_s = time.monotonic() - game.started
             rec = self.events.write("terminated", cart=game.cart, game=game.game_id, rc=rc, reason=reason,
                                     detail=detail, ran_s=ran_s, memory_peak=game.mem_peak,
+                                    tasks_peak=game.tasks_peak, tasks_refused=game.tasks_refused,
+                                    **({"after": after} if after else {}),
                                     consecutive_failures=self.failures.get(game.cart, 0))
             if game.game_id:
                 self.library.record_run(game.game_id, game.started_wall, ran_s, reason, detail, rc,
                                         game.mem_peak, save_locked=self.save_locked(game),
-                                        cart_abi=game.cart_abi)
+                                        cart_abi=game.cart_abi, tasks_peak=game.tasks_peak)
             if game.unit:
                 subprocess.run(["systemctl", "--user", "reset-failed", game.unit + ".scope"],
                                capture_output=True)
@@ -1171,7 +1325,7 @@ class Supervisor:
             return
         game.kill_reason, game.kill_detail = reason, detail
         extra = {}
-        if reason in ("quit_timeout", "hang", "launch_timeout"):
+        if reason in ("quit_timeout", "hang", "launch_timeout", "tasks_max"):
             # Where it was stuck, before the kill takes that away (see
             # threads_of).
             extra["threads"] = threads_of(game.pid)
@@ -1221,12 +1375,19 @@ class Supervisor:
             if not self.game:
                 return {"ok": False, "error": "no game"}
             self.game.restart = False  # quit wins over a restart under way
+            if self.game.kill_reason == "tasks_max":
+                # Already on its way out, and that's why it ended: Force
+                # quit only hurries it.
+                if force:
+                    self.game.kill_by = None
+                    self.kill_game("tasks_max", self.game.kill_detail)
+                return {"ok": True}
             if force:
                 self.kill_game("force_quit", "force quit from the Home menu")
             else:
                 self.kill_game("quit", None, signal.SIGTERM)
                 game = self.game
-                threading.Timer(self.args.quit_grace, self._quit_timeout, args=(game,)).start()
+                later(self.args.quit_grace, self._quit_timeout, game)
             return {"ok": True}
 
     def restart(self):
@@ -1242,7 +1403,7 @@ class Supervisor:
             game.restart = True
             self.events.write("restart", cart=game.cart, game=game.game_id, state=self.state)
             self.kill_game("quit", None, signal.SIGTERM)
-            threading.Timer(self.args.quit_grace, self._quit_timeout, args=(game,)).start()
+            later(self.args.quit_grace, self._quit_timeout, game)
             self.set_state("launching")
             return {"ok": True}
 
@@ -1250,6 +1411,19 @@ class Supervisor:
         with self.lock:
             if self.game is game:
                 self.kill_game("quit_timeout", f"did not exit within {self.args.quit_grace}s of SIGTERM")
+
+    def tasks_max_hit(self, game, now):
+        """The runner was refused a thread. On the Pi it then waits forever
+        for node's platform workers, Mesa's disk cache, the save writer or
+        PulseAudio's threads, or plays on without SDL's audio thread
+        (milestone 011); and the limit has room for several times what any
+        game uses, so it's in trouble. End it now, with the reason, not at
+        the launch deadline or the heartbeat's as a hang. SIGTERM first, so
+        it saves if it can, as Quit does; the watchdog sends SIGKILL after
+        --quit-grace, keeping the reason. No timer thread: without a scope
+        the game's cgroup is ours, and it may have no room for one."""
+        self.kill_game("tasks_max", self.tasks_detail(game), signal.SIGTERM)
+        game.kill_by = now + self.args.quit_grace
 
     # ── watchdog ──
     def watchdog(self):
@@ -1262,13 +1436,21 @@ class Supervisor:
                 last_ping = time.monotonic()
             with self.lock:
                 game = self.game
+                if game and game.kill_by and time.monotonic() > game.kill_by:
+                    game.kill_by = None
+                    self.kill_game("tasks_max", f"{game.kill_detail}; still running "
+                                                f"{a.quit_grace}s after SIGTERM")
                 if not game or game.kill_reason:
                     continue
                 if game.cgroup is None:
                     game.cgroup = self.game_cgroup(game)
                 self.read_oom_kills(game)
                 self.read_mem_peak(game)
+                self.read_tasks(game)
                 now = time.monotonic()
+                if game.tasks_refused:
+                    self.tasks_max_hit(game, now)
+                    continue
                 if game.pending and game.first_frame and now - game.first_frame >= a.launched_after:
                     self.launched(game, now)
                 if self.state == "launching" and now - game.started > a.launch_deadline:
@@ -1535,7 +1717,9 @@ def main():
     p.add_argument("--reject-declared-max", action=argparse.BooleanOptionalAction, default=False,
                    help="also reject carts whose declared (or absent) memory maximum is over budget")
     p.add_argument("--max-cart-bytes", default="256M")
-    p.add_argument("--tasks-max", type=int, default=256)
+    p.add_argument("--tasks-max", type=int, default=64,
+                   help="each game scope's TasksMax: every v4 cart peaked at 11 tasks on the Pi, and "
+                        "a network lookup adds libuv's 4 workers (milestone 011)")
     p.add_argument("--game-cpu-weight", type=int, default=50)
     p.add_argument("--heartbeat-deadline", type=float, default=2.0)
     p.add_argument("--launch-deadline", type=float, default=15.0)

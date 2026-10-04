@@ -325,15 +325,14 @@ a dev image built from this branch.
 
 ### Still open
 
-- **The pin:** the fork's `couchmix` is at `2cc06cd`, a fast-forward from
-  `7c41c71` that only merges `v4-quit-fade`'s two new commits; this branch
-  pins `7c41c71`. Bump `spike/sim/Dockerfile` and `spike/pi/setup.sh` and
-  rebuild the images before the Pi's second run.
+- **The pin:** bumped to `2cc06cd` on `main` (`7b27551`), after the review.
 - **Planetoid:** a release of the fixed cart on the examples fork and a
-  `carts.json` bump. The Pi's 8-hour run uses v0.5.0's and will probably
-  hang in it.
+  `carts.json` bump. The Pi's run (below) used v0.5.0's and hung in it
+  eight times.
 - **On the Pi:** none of these fixes has run there; the 150 ms nudge comes
-  from sim timings. The second, 2-hour run needs the new pin deployed.
+  from sim timings. The second, 2-hour run needs them deployed. It can't
+  judge the launcher's memory, though: that takes a life well past its
+  first two hours of play, as in an 8-hour run with `--kill-until 0.25`.
 - **Smaller:** `soak.md` doesn't show the kill record's threads. The bug
   is in upstream's `wasmcart-defold-examples` and probably the original
   Planetoid; nothing is filed, nor the node and V8 bugs behind the slow
@@ -346,3 +345,173 @@ a dev image built from this branch.
   running, since disabling a Behavior doesn't stop an animation already
   under way; it would take a pad kept and a game launched within that
   second.
+
+## The run on the Pi
+
+`soak-20261004-013445`: `soak.py run --hours 8 --seed 1 --kill-until 0.5`
+with the uinput pad, from 01:34, stopped after 6:38:48. It ran `main` as it
+was when the soak was merged (`ec3d977`): the runner at `d127dc9` and
+Planetoid v0.5.0, so none of the fixes above. 4,179 actions: 311 launches
+of 12 carts and 6 hours of play, 1,252 Homes, 801 Resumes, 103 Browse
+library, 46 Restarts, 218 Quits and 84 Force quits, 38 pad replugs, 19
+rounds of add, uninstall and add again, and 7 launcher and 2 supervisor
+kills, all before 4:30. 400 samples, a minute apart.
+
+- **Trends:** one flag, the launcher's PSS at 3.38 MB/h (below). Every
+  other service was flat: the supervisor 0.12 MB/h over three lives,
+  couchmix-input, couchmix-system, couchmix-bt, labwc and PipeWire 0.00.
+  Open files, threads and processes didn't move anywhere.
+- **Failures:** 8, every one Planetoid v0.5.0's hang (above): 7 games
+  ended by the supervisor with no frame for 2 s, and a Resume at 3:55:12
+  with no frame after it. That game had hung too: the soak's recovery
+  quit it, and it was killed 3 s after SIGTERM (`quit_timeout`, the run's
+  only one). A cart spinning in Lua never gets back to its SIGTERM
+  handler, so that's the hang, not node's slow teardown. Planetoid ran 28
+  times for 28 minutes, and hung in 8 of them.
+- **The launcher's freezes:** 3 `freeze_without_clear_frame`, the cases
+  `m10-launcher-freeze` is for: one 2.2 s after a launcher kill (the
+  refocus race), and two on a Resume from the game's page after Browse
+  library, a frame in flight as the game covered the window. None made an
+  action fail. Also 8 `slow_swap`, a frame drawn under the game on a
+  Resume.
+- **Saves:** 20 written, none failed, none missing or the wrong size.
+- **Logs and disk:** the services' logs and `runs/` 17.8 MB at the end,
+  0.35 MB/h (the bound is 230 MB); `runs/` held its 40; free disk fell
+  0.8 MB/h. 48-53 °C, never throttled. No OOM kill, and no restart but the
+  soak's own kills.
+- **Latencies didn't move:** first hour and last, p50: launch 401 and 411
+  ms, Home 15.6 and 16.3, Resume 3.6 and 3.3, Quit 111 and 114, Restart
+  509 and 495. Home's p95 was 26.9-28.6 ms in every hour, under the 30 ms
+  limit (one Home of 353 ms in the second hour). The launcher dropped 23.5
+  frames per 1000 in the first hour and 9.6 in the last. Every game's
+  median p99 frame time was 16.8 ms, in the first hour and the last.
+
+### The launcher's memory
+
+Settling, not a leak. The launcher's anonymous memory grows by 4-11 MB
+over its first hour or two of play and then stays put.
+
+**The Pi's samples.** The kills left the launcher eight lives. The first
+seven (24-35 min) each started at 117-120 MB anonymous and grew 4-8 MB.
+The last ran from 3:41 to the end, 2:58 and 1,993 actions without a kill:
+
+| | Anonymous MB | |
+|---|---|---|
+| 3:41, its start | 117.7 | |
+| 4:12 | 121.3 | steps of 1.7, 1.2 and 0.9 MB, each in a minute with a Browse library |
+| 5:09 | 126.5 | a step of 3.6 MB: add, uninstall and add again (every tile rebuilt), and a launch |
+| 5:35 | 129.0 | a step of 1.6 MB, with a Browse library |
+| 6:38, the end | 128.7 | flat for the last 63 minutes |
+
+Those last 63 minutes held 752 actions: 228 Homes, 21 Browse library, 53
+launches, 3 add-and-uninstall rounds and 6 pad replugs. The Theil-Sen
+slope over them is -0.30 MB/h anonymous and -0.37 MB/h PSS. File-backed
+memory stayed at 117.3-117.4 MB throughout. Between the steps it grew
+0-200 kB a minute, and not at all after 5:35.
+
+The flag reads more into it than that. Its "184.7 to 199.1 MB" compares a
+sample taken with a game running to one without: with no game, the
+launcher's PSS is 5-8 MB higher, since a game shares its libraries
+(4:27 and 6:39 are the life's only samples without one, at 194.0 and 199.1).
+The slope compares like with like, but the judged window (4:11 on, after
+the life's first 30 minutes) holds two steps and only an hour of plateau,
+and the median slope of every pair in it is 3.38 MB/h.
+
+The same samples, put through the soak's trend as they were, give 3.39
+MB/h. Started at 2:00 instead, the 6-hour life `--kill-until 0.25` leaves
+in an 8-hour run, and flat after their last, they give 0.00 MB/h.
+Milestone 011's review read these again from the run's `samples.jsonl`:
+the last 63 minutes' slopes, the two samples without a game and the last
+life's 117.7 to 128.7 MB are as above.
+
+**In the sim, with the launcher as it was on `main`.** Two ways, each
+well past the Pi's last life:
+
+- The systemd sim with the uinput pad and every service, the Qt launcher
+  on labwc (Qt's GL on llvmpipe), `soak.py run --play 3,8 --scale 6
+  --skip kill_launcher,kill_supervisor`, the launcher sampled every 30 s
+  (`smaps_rollup`, `mallinfo2`, Python's objects). 2:01 and 5,024
+  actions, none failed: 1,496 Homes, 119 Browse library, 365 launches,
+  34 add-and-uninstall rounds and 69 pad replugs, 2.5 times the Homes of
+  the Pi's last life and 3.8 times its rebuilt libraries. Its anonymous
+  memory was 232-235 MB from the fifth minute on (it has 31 threads to
+  the Pi's 9, most of them llvmpipe's, and each fills a malloc arena of
+  its own in the first minutes), took one more step of 2.7 MB in malloc's
+  arenas between 50 and 70 minutes, and was flat for the last 40 (-0.19
+  MB/h), 234.7 MB at the end. The run's own summary flagged its PSS (5.87
+  MB/h) and its dropped frames, both from the other containers on the
+  Docker VM: PSS jumped 52 MB in one sample at 98 minutes, RSS unchanged,
+  when two other sims running the same Qt libraries were removed (PSS
+  splits a shared page between every process mapping it, across
+  containers), and every game's p99 frame time rose with the launcher's
+  drops in the last third.
+- Headless, in `m5-sim` (the UI tests' driver: offscreen, Qt Quick's
+  software renderer, the fake supervisor): 2,400 cycles of a launch, Home
+  and Resume twice, Home, Browse library and Resume from the game's page,
+  Restart every fourth, Quit or Force quit, a pad replug every fifth and
+  a game removed and added back every seventh (every tile rebuilt, twice).
+  That's 10,200 Homes, 2,400 Browse library and about 690 rebuilds:
+  17 times the Homes of the Pi's last life, 45 times its Browse library.
+  QML's GC was forced at each sample, after reading it.
+
+| Cycle | Anonymous MB | brk heap | malloc in use, after GC | malloc free in the heap | JS heap |
+|---|---|---|---|---|---|
+| 0 | 64.7 | 30.4 | 25.8 | 7.5 | 1.6 |
+| 100 | 73.8 | 38.0 | 28.1 | 14.3 | 2.0 |
+| 200 | 74.9 | 38.2 | 23.4 | 18.7 | 2.8 |
+| 800 | 75.0 | 38.7 | 28.6 | 14.5 | 2.2 |
+| 1,600 | 76.4 | 39.1 | 23.7 | 19.1 | 2.8 |
+| 2,400 | 76.6 | 39.2 | 28.7 | 14.0 | 2.8 |
+
+**What it is.** Memory malloc keeps after a peak, not objects kept alive.
+In the headless run the brk heap grew 7.6 MB in the first 100 cycles
+while malloc's live memory grew 2.3 MB; from there to 2,400 cycles live
+memory stayed at 23-29 MB (it swings a few MB from sample to sample),
+Python's objects at 33,249-33,283, the JS heap at 2-3 MB, and
+forcing QML's GC never freed more than 1.8 MB. What's left, 1.7 MB over
+2,200 cycles and slowing (0.2 MB in the last 800), is the heap's free
+space moving about: on this branch the same run read 74.5 MB at cycle 200
+and 73.7 MB at 2,000, between 72.6 and 76.1, its brk heap 36-39 MB. On the
+Pi, the steps came with a Browse library or a rebuilt library: the
+screens that build the most at once (a tile per game, each with its
+cover drawn into a layer, the game page's lists). The memory they free
+goes back into the heap, not to the system, and the next peak reuses it.
+Once the biggest peaks have been seen, nothing more is needed.
+
+tracemalloc on the launcher, in a pad-less soak in the sim (55 minutes)
+and under labwc against the fake supervisor (900 games in front in 11
+minutes), found three things of Python's that grew: `toasts_said`
+(below); what PySide keeps from `watch_swaps`'s `afterRendering.connect`,
+568 blocks and 33 kB after those 900, slowing (0.2 a connect at the end),
+and the same whether it connects a new bound method each time or one kept;
+and the nudge's posted `QEvent`, about 25 bytes a nudge. The last two are
+PySide's, tens of kB, and left as they are.
+
+**Not capped.** `malloc_trim(0)` after 300 headless cycles gave back 4 of
+the 11 MB, in 0.4 ms. In the GL sim (the pad-less soak) it gave back 60
+MB, llvmpipe's threads' arenas, and 38 MB of it was back within 10
+minutes. 11 MB is
+0.3% of the Pi's 4 GB, and handing it back would turn the next peak into
+page faults, during Home's 30 ms. Not worth it.
+
+**Fixed on the way:**
+- `Console.toasts_said` kept every toast the launcher ever showed, for the
+  tests. Each pad unplugged, game force quit or game that crashes is one:
+  96 in the Pi's last life, about 10 kB, but the list never shrank. It now
+  keeps the latest 100 (`TOASTS_KEPT`).
+  `test_console.test_the_toasts_kept_are_bounded`.
+- The headless tests never ran `deleteLater`: `driver.py`'s pump called
+  `processEvents()` outside any event loop, which leaves deferred deletes
+  queued, so every delegate a Repeater dropped stayed alive, about 0.4 MB
+  a cycle. The launcher itself runs `app.exec()`, where they run. The pump
+  now sends them, and `close_launcher` closes each launcher once (a test
+  that closed one itself left its cleanup a deleted object).
+- `test_launcher_ui.test_hours_of_play_level_off` (new): 20 cycles of what
+  the soak does to settle, then 30 more must grow the process's anonymous
+  memory by under 3 MB and Python's objects by under 300. It measures
+  0.4-0.8 MB and 85-94 objects (the fake supervisor's), and fails at 12.0
+  MB with `deleteLater` never run, as a delegate kept alive would. It
+  takes 24 s.
+
+Suites on `m11-launcher-mem`: launcher logic 233 on the Mac; the headless
+UI, Settings and power 50 and end to end 12 in `m5-sim`.

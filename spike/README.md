@@ -14,6 +14,8 @@ What survives is the measurements, the decisions, the carts, and the Pi config.
 | `bt/couchmix_bt.py` | Milestone 002's Bluetooth manager (`couchmix-bt` user service): pairs the first gamepad discovery finds, forgets pads, and passes BlueZ's authorization requests on as prompts. Own socket, same JSON-lines style as the supervisor. |
 | `bench/couchmix_bench.py` | Runs the milestone checks, perf, and audio tests against a live supervisor, with an optional uinput virtual gamepad. |
 | `bench/soak.py` | Milestone 010's soak: hours of play and kills against the live console, sampled every minute, and its summary (below). |
+| `bench/task_count.py` | Milestone 011's TasksMax check: `measure` plays each v4 cart through launch, play, Home, Restart and Quit and samples the runner's threads and its scope's `pids.peak` every 5 ms; `limit --tasks-max N` launches one cart through a second supervisor at a low limit and says how it ended. |
+| `bench/boot_time.py` | Milestone 011's boot profile: `profile`, run on the Pi after a boot, lists when each stage was reached (systemd's units, the autologin, labwc, each couchmix service, the launcher's first frame), from the kernel's start, and the time before it when the restart was pressed with `system/pi/check_restart.py press`. |
 | `carts/` | Test carts in Zig (`probe`, `hang`, `crash`, `memhog`); packed carts in `carts/out/`. |
 | `pi/` | Pi setup, deploy, labwc config, systemd user units, the full run script, and the bare-KMS baseline. |
 | `sim/` | Docker images that stand in for the Pi: headless labwc, software GL, and optionally systemd. |
@@ -57,6 +59,16 @@ What survives is the measurements, the decisions, the carts, and the Pi config.
 
 The reboot fallback only logs while `~/.config/couchmix/reboot-dry-run` exists.
 
+Setup also trims the boot for a console (milestone 011): cloud-init off
+after the Imager's first boot, the autologin no longer waits for idle jobs
+or for NetworkManager, and `quiet` on the kernel command line. The
+launcher's first frame comes about 8 s after the kernel starts. To see
+where a boot's time went:
+
+```sh
+ssh pi@couchmix.local python3 couchmix-spike/bench/boot_time.py profile
+```
+
 ## In Docker (no Pi)
 
 ```sh
@@ -69,6 +81,11 @@ docker run -d --name cm-sd --privileged --cgroupns=private -v /dev:/dev \
   -v "$PWD":/spike couchmix-sim-systemd
 docker exec cm-sd /spike/sim/systemd-run-checks.sh
 ```
+
+The supervisor tests that need real scopes (TasksMax, milestone 011) run
+in the systemd image with `tests/run-scope-tests.sh`, and so do
+`test_boot`'s, which run setup.sh's boot changes on a fake root and try
+getty's restarts.
 
 The sim checks behavior, not performance: it renders in software.
 
@@ -169,14 +186,17 @@ games, `--plant-leak 1` also runs a process that grows 1 MB a minute, which
 the summary must flag. A service's trend compares samples of one process
 only, from halfway through its life (5 to 30 minutes in), so the kills
 don't hide a leak. The Qt launcher takes about 20 minutes to settle after
-a start, so in the half-hour lives the kills give it, settling and a leak
-look the same: with more than one life, a service is judged on its lives
-of 45 minutes or more, and one with none says so under "Not judged".
-`--kill-until 0.5` stops the kills halfway, leaving the launcher and the
-supervisor one long life each for the trends (`--scale 12` leaves no life
-long enough). In the systemd sim, with
-`/dev` for the pad; one such container at a time, since every privileged
-container on the Docker VM sees the pad's input device and its presses:
+a start in the sim, so in the half-hour lives the kills give it, settling
+and a leak look the same: with more than one life, a service is judged on
+its lives of 45 minutes or more, and one with none says so under "Not
+judged". `--kill-until 0.5` stops the kills halfway, leaving the launcher
+and the supervisor one long life each for the trends (`--scale 12` leaves
+no life long enough). On the Pi the launcher settled over two hours of
+play, in steps, so a 3-hour life still flagged it (MILESTONE_010, the run
+on the Pi); `--kill-until 0.25` leaves it a longer one. In the systemd
+sim, with `/dev` for the pad; one such container at a time, since every
+privileged container on the Docker VM sees the pad's input device and its
+presses:
 
 ```sh
 docker run -d --name cm-sd --privileged --cgroupns=private -v /dev:/dev \
