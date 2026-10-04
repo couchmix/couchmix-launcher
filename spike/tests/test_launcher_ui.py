@@ -412,6 +412,7 @@ class Driver:
     def launcher(self):
         args = types.SimpleNamespace(socket=self.sock, bt_socket=os.path.join(self.tmp, "none.sock"),
                                      input_socket=os.path.join(self.tmp, "no-input.sock"),
+                                     system_socket=os.path.join(self.tmp, "no-system.sock"),
                                      results=self.tmp, windowed=True, size="1920x1080")
         la = cl.Launcher(args)
         la.setup()
@@ -663,48 +664,6 @@ class Headless(Driver, unittest.TestCase):
         la.handle_input({"event": "disconnected", "socket": True})
         self.assertEqual(la.pads, [])
 
-    def test_a_pad_the_manager_paired_by_itself(self):
-        """The pop-up for a pad couchmix-bt paired by itself: other pads
-        still drive the library, the new pad's A isn't the library's, B on
-        any pad dismisses it and drops the pad, and the toasts after."""
-        self.start_fake()
-        la = self.launcher()
-        self.assertTrue(self.pump(lambda: la.has_library and la.games))
-        sent = []
-        la.bt.send = lambda **msg: sent.append(msg) or True
-        new = {"event": "auto_paired", "address": "E4:17:D8:00:00:07", "name": "Pro Controller",
-               "keep_by": time.monotonic() + 30, "seconds": 30}
-        la.handle_bt(new)
-        self.assertTrue(la.new_pad_shown())
-        self.shot("new-pad")
-        self.tap("down")  # another pad
-        self.assertEqual(la.lib_idx, 1)
-        la.handle_input({"event": "press", "action": "confirm", "slot": 1, "key": "e4:17:d8:00:00:07",
-                         "repeat": False, "via": "button"})
-        self.assertEqual(la.screen, "library", "the new pad's A isn't the library's")
-        self.tap("b")
-        self.assertEqual(sent[-1], {"cmd": "auto_pair_drop", "address": "E4:17:D8:00:00:07"})
-        self.assertFalse(la.new_pad_shown())
-        la.handle_bt({"event": "auto_pair_dropped", "address": "E4:17:D8:00:00:07", "name": "Pro Controller",
-                      "reason": "dismissed"})
-        self.assertEqual(la.toast[0::2], ("Pro Controller wasn't kept.", True))
-        self.shot("new-pad-not-kept")
-
-        la.handle_bt(dict(new, address="E4:17:D8:00:00:08", name="Wireless\x00 Controller " * 6))
-        self.assertTrue(la.new_pad_shown())
-        la.draw(la.surface)  # a long name with a NUL in it draws
-        la.handle_bt({"event": "auto_pair_kept", "address": "E4:17:D8:00:00:08", "name": "DualSense",
-                      "why": "pressed"})
-        self.assertFalse(la.new_pad_shown())
-        self.assertEqual(la.toast[0::2], ("DualSense is ready.", False))
-        # Gone with its time, and B is the library's again.
-        la.handle_bt(dict(new, keep_by=time.monotonic() + 0.2))
-        time.sleep(0.3)
-        self.assertFalse(la.new_pad_shown())
-        n = len(sent)
-        self.tap("b")
-        self.assertEqual(len([m for m in sent[n:] if m["cmd"] == "auto_pair_drop"]), 0)
-
     def test_every_game_page_renders(self):
         self.start_fake()
         la = self.launcher()
@@ -719,9 +678,9 @@ class Headless(Driver, unittest.TestCase):
         self.shot("library-bottom")
 
     def test_controllers_and_pairing_still_work(self):
-        """The path the milestone 002 pairing check drives with a pad, here
-        against couchmix_bt's fake backend (one paired pad, and discovery
-        that finds a new one after 2 s)."""
+        """Against couchmix_bt's fake backend (one paired pad, and discovery
+        that finds a new one after 2 s): the pairing screen pairs it, B
+        closes it and its session, and a pad is forgotten from Controllers."""
         import subprocess
         bt_sock = os.path.join(self.tmp, "bt.sock")
         bt = subprocess.Popen([sys.executable, os.path.join(HERE, "..", "bt", "couchmix_bt.py"),
@@ -735,12 +694,14 @@ class Headless(Driver, unittest.TestCase):
             self.tap("up")  # wraps to Controllers
             self.tap("a")
             self.assertEqual(la.screen, "controllers")
-            self.tap("a")  # Pair a controller
+            self.tap("a")  # Pair controllers
             self.assertEqual(la.screen, "pairing")
-            self.assertTrue(self.pump(lambda: self.logged("pair_done"), timeout=15))
+            self.assertTrue(self.pump(lambda: [r for r in self.logged("pair_pad") if r["state"] == "connecting"],
+                                      timeout=15))
             self.shot("pairing")
             self.tap("b")
             self.assertEqual(la.screen, "controllers")
+            self.assertTrue(self.logged("pair_cancel_sent") or self.logged("pair_done"))
             first = la.controller_items()[1][1][1]
             self.tap("down")
             self.tap("a")  # Forget the first pad
@@ -751,6 +712,130 @@ class Headless(Driver, unittest.TestCase):
         finally:
             bt.terminate()
             bt.wait()
+
+    def fake_bt(self, la):
+        import fake_bt
+        bt = fake_bt.FakeBt(os.path.join(self.tmp, "fbt.sock"))
+        self.addCleanup(bt.close)
+        la.bt = cl.Client(bt.path, la.bt_inbox)
+        self.assertTrue(self.pump(lambda: la.bt_up))
+        return bt
+
+    def test_two_pads_pair_in_one_visit(self):
+        self.start_fake()
+        la = self.launcher()
+        bt = self.fake_bt(la)
+        self.assertTrue(self.pump(lambda: la.has_library))
+        la.open_controllers()
+        self.tap("a")  # Pair controllers
+        self.assertEqual(la.screen, "pairing")
+        self.assertTrue(self.pump(lambda: bt.session and la.pair_session and la.pair_session["id"]))
+        self.assertEqual({k: v for k, v in bt.sent("pair_start")[0].items() if k != "t"},
+                         {"cmd": "pair_start", "multi": True, "rssi_min": -85})
+        pads = [dict(self.PAD)]
+        for i, (address, name) in enumerate([("E4:17:D8:00:00:01", "Pro Controller"),
+                                             ("1C:A0:B8:00:00:02", "Wireless Controller")]):
+            bt.advertise(address, name)
+            self.assertTrue(self.pump(lambda: bt.paired.get(address) and address in la.pair_pads))
+            pads.append({"key": address.lower(), "slot": i + 1, "name": name})
+            la.handle_input({"event": "pads", "pads": list(pads)})
+        self.assertEqual([r[:3] for r in la.pair_rows()],
+                         [("P1", "Xbox 360 Controller", "connected"), ("P2", "Pro Controller", "paired"),
+                          ("P3", "Wireless Controller", "paired")])
+        self.shot("pairing-two")
+        self.assertEqual(len(bt.sessions), 1)
+        self.tap("up")
+        self.assertEqual(la.screen, "pairing", "only B or Done closes it")
+        self.tap("b")
+        self.assertEqual(la.screen, "controllers")
+        self.assertTrue(self.pump(lambda: bt.session is None))
+        self.assertEqual(len(bt.sessions), 1)
+
+    def test_opens_by_itself_with_no_pad_and_stays(self):
+        self.start_fake()
+        la = self.launcher()
+        bt = self.fake_bt(la)
+        la.handle_input({"event": "pads", "pads": []})
+        t0 = time.monotonic()
+        self.assertTrue(self.pump(lambda: la.screen == "pairing", timeout=6))
+        self.assertGreater(time.monotonic() - t0, 2.5, "after the grace")
+        self.assertEqual(self.logged("pair_open")[-1]["why"], "no_controller")
+        self.assertEqual(la.pair_line()[0], cl.NO_PAD_LINE)
+        self.assertTrue(self.pump(lambda: bt.session is not None))
+        self.shot("pairing-no-controller")
+        la.handle_input({"event": "pads", "pads": [dict(self.PAD)]})
+        self.pump(timeout=0.5)
+        self.assertEqual(la.screen, "pairing")
+        self.tap("a")  # Done
+        self.assertEqual(la.screen, "library")
+        self.assertTrue(self.pump(lambda: bt.session is None))
+
+    def test_a_brief_drop_shows_nothing(self):
+        self.start_fake()
+        la = self.launcher()
+        self.fake_bt(la)
+        la.handle_input({"event": "pads", "pads": []})
+        self.pump(timeout=1.5)
+        la.handle_input({"event": "pads", "pads": [dict(self.PAD)]})
+        self.pump(timeout=2.5)
+        self.assertEqual(la.screen, "library")
+
+    def test_over_a_game_whose_last_pad_dropped(self):
+        self.start_fake(play_seconds=60)
+        la = self.launcher()
+        bt = self.fake_bt(la)
+        self.assertTrue(self.pump(lambda: la.has_library and la.games))
+        la.client.send(cmd="launch", game=la.games[0]["id"])
+        self.assertTrue(self.pump(lambda: la.state == "running"))
+        la.handle_input({"event": "pads", "pads": []})
+        la.client.send(cmd="pad_lost", key="test-pad", why="removed")
+        self.assertTrue(self.pump(lambda: la.state == "paused"))
+        self.assertTrue(self.pump(lambda: la.screen == "pairing", timeout=6))
+        self.assertTrue(self.pump(lambda: bt.session is not None))
+        self.shot("pairing-over-paused-game")
+        la.handle_input({"event": "pads", "pads": [dict(self.PAD)]})
+        self.tap("b")
+        self.assertEqual((la.state, la.screen), ("paused", "library"))
+        self.assertTrue(self.pump(lambda: bt.session is None))
+        self.tap("a")  # Resume, the Home menu's first item
+        self.assertTrue(self.pump(lambda: la.state == "running"))
+        la.client.send(cmd="force_quit")
+
+    def test_the_power_button_opens_the_power_menu(self):
+        self.start_fake(play_seconds=60)
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games))
+        la.power_pressed()
+        self.assertEqual((la.power_menu, la.power_sel, la.screen), (True, 2, "library"))
+        self.shot("power-menu")
+        self.tap("a")  # Cancel
+        self.assertFalse(la.power_menu)
+        la.power_pressed()
+        self.tap("up")
+        self.tap("a")  # Shut down: its confirm
+        self.assertEqual(la.power_ask, "poweroff")
+        self.shot("power-confirm")
+        la.handle_input({"event": "pads", "pads": []})  # the pad that chose it went
+        self.assertIsNone(la.power_ask)
+        la.handle_input({"event": "pads", "pads": [dict(self.PAD)]})
+        # Over a game: paused first, then the menu.
+        la.client.send(cmd="launch", game=la.games[0]["id"])
+        self.assertTrue(self.pump(lambda: la.state == "running"))
+        la.power_pressed()
+        self.assertTrue(self.pump(lambda: la.state == "paused" and la.power_menu))
+        self.tap("b")
+        self.assertFalse(la.power_menu)
+        la.client.send(cmd="force_quit")
+
+    def test_hints_name_the_pads_buttons(self):
+        self.start_fake()
+        la = self.launcher()
+        la.handle_input({"event": "pads", "pads": [dict(self.PAD, layout="playstation")]})
+        self.tap("right")
+        self.assertEqual(la.hint_text([("A", "select"), ("B", "back")]), "×: select    ○: back")
+        la.handle_input({"event": "pads", "pads": [dict(self.PAD, layout="nintendo")]})
+        self.assertEqual(la.hint_text([("A", "select"), ("LB/RB", "move")]), "A: select    L/R: move")
+        la.draw(la.surface)
 
     def test_falls_back_without_a_library(self):
         StubLegacy(self.sock)
