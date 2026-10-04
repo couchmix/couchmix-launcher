@@ -140,9 +140,12 @@ class ManagerProcess:
     def __init__(self, tmp, backend, extra):
         self.sock = os.path.join(tmp, "bt.sock")
         self.log_path = os.path.join(tmp, "manager.log")
+        # The input check is off unless a test turns it on: the container's
+        # /sys/class/input has none of the mock's pads.
         cmd = [sys.executable, BT, "--backend", backend, "--socket", self.sock, "--results", tmp,
                "--prompt-timeout", "2", "--connect-delay", "0.1", "--bonded-wait", "0.5",
-               "--pair-window", "10", *extra]
+               "--pair-window", "10", "--input-wait", "0", "--sys-input", os.path.join(tmp, "sys-input"),
+               *extra]
         self.log = open(self.log_path, "w")
         self.proc = subprocess.Popen(cmd, stdout=self.log, stderr=subprocess.STDOUT)
 
@@ -258,6 +261,10 @@ self.RemoveObject(args[0])
 objects["/"].EmitSignal("org.freedesktop.DBus.ObjectManager", "InterfacesRemoved", "oas",
                         [dbus.ObjectPath(args[0]), ["org.bluez.Device1"]])
 """
+
+# Disconnect as BlueZ does it: Connected goes false. (The template's only
+# signals it, and leaves the property as it was.)
+DISCONNECT = 'self.UpdateProperties("org.bluez.Device1", {"Connected": dbus.Boolean(False)})'
 
 # BlueZ with AlwaysPairable=false: the adapter stops being bondable when the
 # last agent goes away.
@@ -1159,6 +1166,261 @@ raise dbus.exceptions.DBusException("Already Exists", name="org.bluez.Error.Alre
         time.sleep(1.0)
         self.assertEqual(len(self.discovery_calls()), n)
         self.assertFalse(self.discovering())
+
+    # ── the pairing screen's bursts ──
+    def test_multi_discovers_in_bursts(self):
+        # The Pi's Wi-Fi shares the radio: discovery on for burst_on, off
+        # for burst_off, again and again, for as long as the screen is open.
+        sid = self.start_multi("--burst-on", "0.8", "--burst-off", "1.2")
+        c = self.client
+        self.assertEqual(self.session()["burst"], {"on": 0.8, "off": 1.2})
+        for _ in range(2):
+            c.wait("discovering", on=False, session=sid, timeout=3)
+            t = time.monotonic()
+            self.assertEqual(self.session()["state"], "resting")
+            self.assertFalse(self.discovering())
+            c.wait("discovering", on=True, session=sid, timeout=3)
+            self.assertGreater(time.monotonic() - t, 0.9, "rested for burst_off")
+            self.assertTrue(self.discovering())
+            self.assertEqual(self.session()["state"], "discovering")
+        self.assertEqual(self.discovery_calls(), ["StartDiscovery", "StopDiscovery"] * 2 + ["StartDiscovery"])
+        self.assertEqual(c.all("session_done") + c.all("failed"), [])
+        c.cmd("pair_cancel")
+        self.assertEqual(c.wait("session_done", session=sid)["result"], "canceled")
+        self.assertFalse(self.discovering())
+        # Only the first burst and the end go to the journal; every one is
+        # in bt-events.jsonl.
+        with open(self.mgr.log_path) as f:
+            journal = [line for line in f if '"discovering"' in line]
+        self.assertEqual(len(journal), 2, journal)
+        with open(os.path.join(self.tmp, "bt-events.jsonl")) as f:
+            logged = [json.loads(line) for line in f if '"discovering"' in line]
+        self.assertGreaterEqual(len(logged), 6)
+
+    def test_multi_pad_found_in_the_next_burst(self):
+        # A pad put in pairing mode while discovery rests keeps answering
+        # inquiries, so the next burst finds it. Then a fresh burst for the
+        # next pad, and closing the screen mid-rest has nothing to stop.
+        sid = self.start_multi("--burst-on", "0.6", "--burst-off", "1.5")
+        c = self.client
+        c.wait("discovering", on=False, session=sid, timeout=3)
+        a = self.add_device(self.PAD_A, rssi=None)
+        t = time.monotonic()
+        self.advertise({a: -60}, lambda: c.all("connected", address=self.PAD_A), what="A connected")
+        self.assertGreater(time.monotonic() - t, 1.0, "found once the rest was over")
+        self.assertEqual(self.attr(a, "discovering_at_pair"), "False")
+        wait_until(lambda: self.session()["state"] == "resting", what="the rest after the next burst")
+        n = len(self.calls(ADAPTER_PATH, "StopDiscovery"))
+        c.cmd("pair_cancel")
+        done = c.wait("session_done", session=sid)
+        self.assertEqual((done["result"], done["paired"]), ("canceled", [self.PAD_A]))
+        self.assertEqual(len(self.calls(ADAPTER_PATH, "StopDiscovery")), n, "already stopped")
+        self.assertFalse(self.discovering())
+
+    def test_multi_burst_off_zero_is_nonstop(self):
+        self.start_manager()
+        c = self.client
+        for bad in ({"burst_on": 0}, {"burst_off": -1}, {"burst_on": "5"}, {"burst_off": True}):
+            r = c.cmd("pair_start", multi=True, **bad)
+            self.assertFalse(r["ok"], bad)
+        self.assertIsNone(self.session())
+        r = c.cmd("pair_start", multi=True, burst_on=0.3, burst_off=0)
+        self.assertEqual(r["session"]["burst"], {"on": 0.3, "off": 0.0})
+        c.wait("discovering", on=True)
+        time.sleep(1.5)
+        self.assertEqual(self.discovery_calls(), ["StartDiscovery"])
+        self.assertEqual(self.session()["state"], "discovering")
+        # A single pair_start doesn't take bursts.
+        c.cmd("pair_cancel")
+        c.wait("session_done")
+        self.assertTrue(c.cmd("pair_start", burst_on=0, timeout=0.5)["ok"])
+        self.assertEqual(c.wait("session_done")["result"], "timeout")
+
+    # ── a connected pad with no input device ──
+    PAD = "E4:17:D8:C5:97:08"
+
+    def input_node(self, name, uniq="", hid_uniq=None):
+        """A node in the manager's /sys/class/input, as the kernel makes for
+        a pad its driver took: hid-nintendo sets uniq to the pad's MAC in
+        capitals, and the HID device under it has bluetoothd's HID_UNIQ."""
+        node = os.path.join(self.tmp, "sys-input", name)
+        os.makedirs(os.path.join(node, "device"), exist_ok=True)
+        with open(os.path.join(node, "uniq"), "w") as f:
+            f.write(uniq + "\n")
+        if hid_uniq is not None:
+            with open(os.path.join(node, "device", "uevent"), "w") as f:
+                f.write(f"DRIVER=nintendo\nHID_ID=0005:0000057E:00002009\nHID_NAME=Pro Controller\n"
+                        f"HID_UNIQ={hid_uniq}\nMODALIAS=hid:b0005g0000v0000057Ep00002009\n")
+
+    def pad_with_no_input(self, address=PAD, **kw):
+        """A bonded pad, asleep, whose Disconnect works like BlueZ's; the
+        Pi's own input nodes are there, none of them its."""
+        self.input_node("input0")  # pwr_button
+        self.input_node("input1")  # vc4-hdmi-0
+        path = self.add_paired_pad(address, **kw)
+        self.mock(path).AddMethod(DEVICE, "Disconnect", "", "", DISCONNECT)
+        return path
+
+    def test_no_input_device_disconnects_it_once(self):
+        # hid-nintendo's probe timed out: BlueZ keeps the pad connected, and
+        # nothing reads it. Disconnected once, so it probes again when it
+        # reconnects; if it comes back no better, left alone for a while.
+        path = self.pad_with_no_input()
+        self.start_manager("--input-wait", "0.5", "--input-backoff", "2")
+        c = self.client
+        self.bluez.ConnectDevice("hci0", self.PAD)
+        c.wait("connected", address=self.PAD)
+        ev = c.wait("no_input", address=self.PAD, timeout=3)
+        self.assertEqual((ev["action"], ev["nudges"], ev["name"]), ("disconnect", 1, "Pro Controller"))
+        self.assertGreaterEqual(ev["after_s"], 0.5)
+        c.wait("disconnected", address=self.PAD)
+        self.assertEqual(len(self.calls(path, "Disconnect")), 1)
+        # It reconnects, and its probe fails again: not straight away.
+        self.bluez.ConnectDevice("hci0", self.PAD)
+        c.wait("connected", address=self.PAD)
+        ev = c.wait("no_input", address=self.PAD, timeout=3)
+        self.assertEqual((ev["action"], ev["nudges"]), ("backoff", 1))
+        self.assertLessEqual(ev["next_in"], 2)
+        time.sleep(1.0)
+        self.assertEqual(len(self.calls(path, "Disconnect")), 1, "no loop")
+        self.assertEqual(len(c.all("no_input")), 2, "each connection looked at once")
+        # Past the backoff, a connection with no input is disconnected
+        # again, and the next backoff is twice as long.
+        self.bluez.DisconnectDevice("hci0", self.PAD)
+        c.wait("disconnected", address=self.PAD)
+        time.sleep(1.5)
+        self.bluez.ConnectDevice("hci0", self.PAD)
+        ev = c.wait("no_input", address=self.PAD, timeout=3)
+        self.assertEqual((ev["action"], ev["nudges"]), ("disconnect", 2))
+        c.wait("disconnected", address=self.PAD)
+        self.bluez.ConnectDevice("hci0", self.PAD)
+        ev = c.wait("no_input", address=self.PAD, timeout=3)
+        self.assertEqual(ev["action"], "backoff")
+        self.assertGreater(ev["next_in"], 2.5)
+        self.assertEqual(len(self.calls(path, "Disconnect")), 2)
+        # This time the driver takes it: that starts the count over.
+        self.bluez.DisconnectDevice("hci0", self.PAD)
+        c.wait("disconnected", address=self.PAD)
+        self.input_node("input29", uniq=self.PAD, hid_uniq=self.PAD.lower())
+        self.bluez.ConnectDevice("hci0", self.PAD)
+        time.sleep(1.2)
+        self.assertEqual(len(c.all("no_input")), 4)
+        self.bluez.DisconnectDevice("hci0", self.PAD)
+        c.wait("disconnected", address=self.PAD)
+        shutil.rmtree(os.path.join(self.tmp, "sys-input", "input29"))
+        self.bluez.ConnectDevice("hci0", self.PAD)
+        ev = c.wait("no_input", address=self.PAD, timeout=3)
+        self.assertEqual((ev["action"], ev["nudges"]), ("disconnect", 1))
+
+    def test_pads_with_an_input_device_are_left_alone(self):
+        # Found by uniq (hid-nintendo's, in capitals) or by the HID device's
+        # HID_UNIQ (bluetoothd's) when the driver sets some other uniq.
+        a = self.pad_with_no_input("E4:17:D8:00:00:0A")
+        b = self.pad_with_no_input("1C:A0:B8:00:00:0B", name="Wireless Controller")
+        self.input_node("input7", uniq="E4:17:D8:00:00:0A")
+        self.input_node("input8", uniq="", hid_uniq="1c:a0:b8:00:00:0b")
+        # Not a gamepad: not looked at.
+        kb = self.add_paired_pad("DC:2C:26:00:00:02", icon="input-keyboard", cls=KEYBOARD_CLASS)
+        self.mock(kb).AddMethod(DEVICE, "Disconnect", "", "", DISCONNECT)
+        self.start_manager("--input-wait", "0.3")
+        c = self.client
+        for address in ("E4:17:D8:00:00:0A", "1C:A0:B8:00:00:0B", "DC:2C:26:00:00:02"):
+            self.bluez.ConnectDevice("hci0", address)
+            c.wait("connected", address=address)
+        time.sleep(1.0)
+        self.assertEqual(c.all("no_input"), [])
+        for path in (a, b, kb):
+            self.assertEqual(self.calls(path, "Disconnect"), [], path)
+
+    def test_no_input_device_at_startup(self):
+        # Connected with no input device before the manager started (it was
+        # restarted, or deployed), as the 8BitDo was at 15:41.
+        path = self.pad_with_no_input(connected=True)
+        self.start_manager("--input-wait", "0.3")
+        c = self.client
+        self.assertEqual(c.wait("no_input", address=self.PAD, timeout=3)["action"], "disconnect")
+        c.wait("disconnected", address=self.PAD)
+        self.assertEqual(len(self.calls(path, "Disconnect")), 1)
+
+    def test_no_input_check_waits(self):
+        # Gone before its time is up: nothing. Back again: its own full wait.
+        path = self.pad_with_no_input()
+        self.start_manager("--input-wait", "1.0")
+        c = self.client
+        self.bluez.ConnectDevice("hci0", self.PAD)
+        c.wait("connected", address=self.PAD)
+        time.sleep(0.6)
+        self.bluez.DisconnectDevice("hci0", self.PAD)
+        c.wait("disconnected", address=self.PAD)
+        self.bluez.ConnectDevice("hci0", self.PAD)
+        t = time.monotonic()
+        c.wait("connected", address=self.PAD)
+        ev = c.wait("no_input", address=self.PAD, timeout=3)
+        self.assertGreater(time.monotonic() - t, 0.9)
+        self.assertGreaterEqual(ev["after_s"], 1.0)
+        self.assertEqual(len(c.all("no_input")), 1)
+        self.assertEqual(len(self.calls(path, "Disconnect")), 1)
+
+    def test_no_input_check_waits_for_a_prompt(self):
+        # A DualShock 4 paired by cable asks to connect: until it's answered
+        # it has no input device, and that's no reason to drop it.
+        path = self.pad_with_no_input(name="Wireless Controller")
+        self.start_manager("--input-wait", "0.5")
+        c = self.client
+        self.bluez.ConnectDevice("hci0", self.PAD)
+        c.wait("connected", address=self.PAD)
+        key = self.call_agent("AuthorizeService", path, HID_UUID)
+        p = c.wait("prompt", address=self.PAD)
+        time.sleep(1.2)
+        self.assertEqual(c.all("no_input"), [])
+        # Answered, its driver takes it.
+        self.input_node("input9", uniq="", hid_uniq=self.PAD.lower())
+        c.cmd("answer", id=p["id"], accept=True)
+        self.assertEqual(self.agent_reply(key), "ok")
+        time.sleep(1.0)
+        self.assertEqual(c.all("no_input"), [])
+        self.assertEqual(self.calls(path, "Disconnect"), [])
+
+    def test_read_only_never_disconnects(self):
+        path = self.pad_with_no_input(connected=True)
+        self.start_manager("--read-only", "--input-wait", "0.3")
+        time.sleep(1.0)
+        self.assertEqual(self.client.all("no_input"), [])
+        self.assertEqual(self.calls(path, "Disconnect"), [])
+
+
+class InputDeviceOf(unittest.TestCase):
+    """Which input node is a Bluetooth pad's, read from sysfs."""
+
+    def setUp(self):
+        sys.path.insert(0, HERE)
+        import couchmix_bt
+        self.of = couchmix_bt.input_device_of
+        self.root = tempfile.mkdtemp(prefix="sysinput-")
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def node(self, name, uniq, uevent=None):
+        os.makedirs(os.path.join(self.root, name, "device"))
+        with open(os.path.join(self.root, name, "uniq"), "w") as f:
+            f.write(uniq + "\n")
+        if uevent is not None:
+            with open(os.path.join(self.root, name, "device", "uevent"), "w") as f:
+                f.write(uevent)
+
+    def test_matches_uniq_or_hid_uniq_whatever_the_case(self):
+        self.node("input0", "")
+        self.node("input29", "E4:17:D8:C5:97:08", "HID_UNIQ=e4:17:d8:c5:97:08\n")
+        self.node("input31", "", "HID_ID=0005:0000054C:000005C4\nHID_UNIQ=1c:a0:b8:00:00:01\n")
+        self.node("mice", "")
+        self.assertEqual(self.of("e4:17:d8:c5:97:08", self.root), "input29")
+        self.assertEqual(self.of("1C:A0:B8:00:00:01", self.root), "input31")
+        self.assertIsNone(self.of("E4:17:D8:00:00:01", self.root))
+
+    def test_no_sysfs_is_an_error_not_none(self):
+        with self.assertRaises(OSError):
+            self.of("E4:17:D8:C5:97:08", os.path.join(self.root, "missing"))
 
 
 class FakeBackendTest(unittest.TestCase):

@@ -10,10 +10,15 @@ object per line, like the supervisor does.
 
 Pads pair only when someone asks: there's no discovery outside a pair or
 scan session. The launcher's pairing screen, like the Switch's, runs a multi
-session for as long as it's open (milestone 012). Discovery stays on, and
-every gamepad in pairing mode it hears at --multi-rssi-min (-85 dBm) or
+session for as long as it's open (milestone 012). Its discovery runs in
+bursts, --burst-on seconds (5) on and --burst-off (10) off, for as long as
+the screen is open: the Pi 5's Wi-Fi shares the chip and antenna, and
+inquiry back to back took the Wi-Fi down. A pad in pairing mode keeps
+answering inquiries, so it's found in the next burst. Every gamepad in
+pairing mode it hears at --multi-rssi-min (-85 dBm) or
 stronger is paired, trusted and connected in turn, one at a time, with
-discovery paused meanwhile. A pad that fails doesn't end the session: it's
+discovery paused meanwhile, and a fresh burst starts after each. A pad that
+fails doesn't end the session: it's
 left alone for a few seconds and tried again once it's heard again, three
 times at most. A pad already paired that reconnects is just reported
 connected. The session has no timeout: it runs until pair_cancel, or until
@@ -24,11 +29,15 @@ and waits out bluetoothd or the adapter going away. A pair_start without
 Commands (client -> manager):
   {"cmd": "status"}
   {"cmd": "list"}                      paired pads
-  {"cmd": "pair_start", "multi": true, "transport": ..., "rssi_min": -85}
+  {"cmd": "pair_start", "multi": true, "transport": ..., "rssi_min": -85,
+   "burst_on": 5, "burst_off": 10}
                                        the pairing screen: pair every gamepad
                                        in pairing mode until pair_cancel. Sent
                                        while one runs, the sender takes it
-                                       over ("joined": true in the reply)
+                                       over ("joined": true in the reply).
+                                       burst_on and burst_off default to
+                                       --burst-on and --burst-off; burst_off
+                                       0 discovers nonstop
   {"cmd": "pair_start", "transport": "bredr|auto|le", "rssi_min": -80, "timeout": 60}
                                        pair the first gamepad discovery finds
   {"cmd": "scan", "seconds": 20, "transport": ...}
@@ -59,6 +68,9 @@ Events (manager -> every client):
    "address": ..., "name": ..., "icon": ..., "uuid": ..., "passkey": ..., "timeout": 30}
   {"event": "prompt_closed", "id": 3, "result": "accepted|rejected|timeout|canceled"}
   {"event": "bluez", "up": true}
+  {"event": "no_input", "address": ..., "name": ..., "action": "disconnect|backoff",
+   "nudges": 1, "after_s": 12.0}
+      a connected gamepad with no input device (below)
 
 In a multi session each pad gets pairing, then paired and connected, or a
 failed with its address (pair_failed, already_exists, not_bonded,
@@ -66,6 +78,19 @@ connect_failed, error, or canceled when the session ends mid-pair). A failed
 without an address is the session's own: discovery_failed (the adapter won't
 discover; it's tried again every few seconds). It ends with one session_done,
 result "canceled" (pair_cancel) or "client_gone", with no failed before it.
+Its bursts show as discovering on and off (status says "resting" between
+them); only the first goes to the journal.
+
+A gamepad that's connected but has no input device --input-wait seconds
+(12) after it connected is disconnected once, so that it reconnects and its
+driver probes it again. On the Pi, hid-nintendo's probe of a pad that
+connected while the radio was choked timed out, and BlueZ kept the pad
+connected with nothing reading it until it was turned off and on (milestone
+012). An input device is a node in /sys/class/input whose uniq is the pad's
+address, or whose HID device's HID_UNIQ is. A pad disconnected for this
+isn't disconnected for it again for a minute (--input-backoff), then two,
+four, up to 16; once it has an input device that starts over. Each
+connection is looked at once, and only with the bluez backend.
 
 A client that connects while a prompt is open gets that prompt event too,
 with the time left as its timeout, so a restarted supervisor can answer it.
@@ -118,6 +143,14 @@ STOP_TRIES = 30  # StopDiscovery, 0.1 s apart, while BlueZ says a start is in pr
 MULTI_TRIES = 3  # a pad that failed this often is given up on for the session
 MULTI_STALE_S = 15.0  # a candidate last heard longer ago than this waits to be heard again
 DISCOVERY_RETRY_S = 2.0  # StartDiscovery failed: try again after this
+BURST_ON_S = 5.0  # the pairing screen's discovery: on this long,
+BURST_OFF_S = 10.0  # then off this long, for the Wi-Fi's sake
+REST = "rest"  # take(): the burst is over
+# A connected gamepad with no input device:
+INPUT_WAIT_S = 12.0  # looked for this long after it connected; a failing probe took 9.2 s on the Pi
+INPUT_BACKOFF_S = 60.0  # disconnected again no sooner than this, doubling,
+INPUT_BACKOFF_MAX_S = 960.0  # up to this
+SYS_INPUT = "/sys/class/input"
 # Every RSSI reading goes to the event log, not journald.
 QUIET = ("rssi",)
 
@@ -229,6 +262,33 @@ def address_from_path(path):
     return leaf[4:].replace("_", ":").upper() if leaf.startswith("dev_") else ""
 
 
+def _read(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def input_device_of(address, root=SYS_INPUT):
+    """The name of an input node the kernel made for this Bluetooth device
+    ("input29"), or None. Matched by its uniq, which hid-nintendo sets to
+    the MAC the pad reports, in capitals, or by its HID device's HID_UNIQ,
+    which bluetoothd sets to the address for every HID pad. Raises OSError
+    if root can't be listed: not knowing isn't the same as none."""
+    want = address.lower()
+    for name in sorted(os.listdir(root)):
+        if not name.startswith("input"):
+            continue
+        node = os.path.join(root, name)
+        if _read(os.path.join(node, "uniq")).lower() == want:
+            return name
+        for line in _read(os.path.join(node, "device", "uevent")).splitlines():
+            if line.startswith("HID_UNIQ=") and line[len("HID_UNIQ="):].strip().lower() == want:
+                return name
+    return None
+
+
 # ─── BlueZ backend ────────────────────────────────────────────────────────
 
 class BluezBackend:
@@ -239,6 +299,7 @@ class BluezBackend:
     agent so it can check that the caller is bluetoothd."""
 
     name = "bluez"
+    checks_input = True  # its pads have input devices in sysfs
 
     def __init__(self, args):
         self.args = args
@@ -637,6 +698,9 @@ class BluezBackend:
     async def remove(self, address):
         await self.call(self.adapter_path, ADAPTER, "RemoveDevice", "o", [self.dev_path(address)])
 
+    async def disconnect(self, address):
+        await self.call(self.dev_path(address), DEVICE, "Disconnect")
+
 
 def _variant(sig, value):
     from dbus_fast import Variant
@@ -656,6 +720,7 @@ class FakeBackend:
     makes pads drop, wake, unplug themselves or ask for authorization."""
 
     name = "fake"
+    checks_input = False  # its pads have no input devices
 
     def __init__(self, args):
         self.args = args
@@ -848,7 +913,8 @@ class Session:
     A multi session (the pairing screen) pairs pad after pad until it's
     canceled."""
 
-    def __init__(self, sid, mode, transport, rssi_min, window, multi=False, owner=None):
+    def __init__(self, sid, mode, transport, rssi_min, window, multi=False, owner=None,
+                 burst=(BURST_ON_S, BURST_OFF_S)):
         self.id = sid
         self.mode = mode
         self.multi = multi
@@ -856,6 +922,8 @@ class Session:
         self.transport = transport
         self.rssi_min = rssi_min
         self.window = window     # None: no timeout (a multi session)
+        self.burst_on, self.burst_off = burst  # a multi session's; burst_off 0: nonstop
+        self.burst_end = None    # this burst's discovery stops then
         self.deadline = None if window is None else time.monotonic() + window
         self.state = "starting"
         self.discovering = False
@@ -895,6 +963,7 @@ class Session:
              "remaining": remaining}
         if self.multi:
             d["paired"] = list(self.paired)
+            d["burst"] = {"on": self.burst_on, "off": self.burst_off}
         return d
 
 
@@ -923,6 +992,9 @@ class Manager:
         self.announced = set()          # pads we last reported as connected
         self.removing = {}              # address -> our RemoveDevice calls in flight
         self.removed_at = {}            # address -> when our last RemoveDevice returned
+        self.input_watch = {}           # address -> (connection number, when) awaiting its input check
+        self.input_seq = 0
+        self.nudges = {}                # address -> (disconnects for no input, when the last was)
         self.tasks = set()
 
     # ── output ──
@@ -941,13 +1013,14 @@ class Manager:
         task.add_done_callback(self.tasks.discard)
         return task
 
-    def log(self, kind, **fields):
+    def log(self, kind, quiet=False, **fields):
+        """To the event log, and the journal unless it's quiet."""
         self.events.write(kind, **fields)
-        if kind not in QUIET:
+        if kind not in QUIET and not quiet:
             print(f"couchmix-bt: {kind} {json.dumps(fields)}", flush=True)
 
-    def emit(self, event, **fields):
-        self.log("event", event=event, **fields)
+    def emit(self, event, quiet=False, **fields):
+        self.log("event", quiet=quiet, event=event, **fields)
         line = (json.dumps({"event": event, **fields}) + "\n").encode()
         for w in list(self.clients):
             self.send(w, line)
@@ -966,7 +1039,10 @@ class Manager:
             # Pads already connected at start (or after a bluetoothd restart)
             # aren't news.
             self.announced = {d.address for d in self.backend.devices.values() if d.paired and d.connected}
+            for address in sorted(self.announced):
+                self.watch_input(self.backend.devices[address])
         else:
+            self.input_watch.clear()
             for address in sorted(self.announced):
                 self.emit("disconnected", address=address)
             self.announced.clear()
@@ -1012,6 +1088,7 @@ class Manager:
         self.observe(dev, changed)
 
     def on_device_removed(self, dev):
+        self.input_watch.pop(dev.address, None)
         if dev.address in self.announced:
             self.announced.discard(dev.address)
             self.emit("disconnected", address=dev.address, name=dev.name, icon=dev.icon)
@@ -1028,9 +1105,65 @@ class Manager:
         if up and dev.address not in self.announced:
             self.announced.add(dev.address)
             self.emit("connected", address=dev.address, name=dev.name, icon=dev.icon)
+            self.watch_input(dev)
         elif not dev.connected and dev.address in self.announced:
             self.announced.discard(dev.address)
+            self.input_watch.pop(dev.address, None)
             self.emit("disconnected", address=dev.address, name=dev.name, icon=dev.icon)
+
+    # ── a connected gamepad with no input device ──
+    def watch_input(self, dev):
+        """It just connected: look for its input device in a while."""
+        if (self.args.input_wait <= 0 or self.args.read_only or not self.backend.checks_input
+                or dev.icon != GAMEPAD_ICON):
+            return
+        self.input_seq += 1
+        self.input_watch[dev.address] = (self.input_seq, time.monotonic())
+        self.spawn(self.check_input(dev.address, self.input_seq), "check_input")
+
+    async def check_input(self, address, n):
+        """Disconnect a gamepad that's been connected --input-wait seconds
+        with no input device, once, so its driver probes it again when it
+        reconnects. Not while it's asking something, or being paired."""
+        await asyncio.sleep(self.args.input_wait)
+        while True:
+            watch = self.input_watch.get(address)
+            if not watch or watch[0] != n:
+                return  # it disconnected, or reconnected and has a newer check
+            dev = self.backend.devices.get(address)
+            if not dev or not (dev.connected and dev.paired):
+                return
+            s = self.session
+            if not ((s and s.target == address) or any(p.address == address for p in self.prompts.values())):
+                break
+            await asyncio.sleep(self.args.input_wait)
+        del self.input_watch[address]
+        try:
+            node = input_device_of(address, self.args.sys_input)
+        except OSError as e:
+            self.log("input_check_failed", address=address, detail=repr(e))
+            return
+        if node:
+            self.nudges.pop(address, None)
+            return
+        now = time.monotonic()
+        nudges, last = self.nudges.get(address, (0, None))
+        fields = dict(address=address, name=dev.name, after_s=round(now - watch[1], 1))
+        if nudges:
+            wait = min(self.args.input_backoff * 2 ** (nudges - 1), INPUT_BACKOFF_MAX_S)
+            if now - last < wait:
+                # It came back no better: not again so soon. Turning it off
+                # and on still makes the driver probe it again.
+                self.emit("no_input", **fields, action="backoff", nudges=nudges,
+                          next_in=round(wait - (now - last), 1))
+                return
+        self.nudges[address] = (nudges + 1, now)
+        self.emit("no_input", **fields, action="disconnect", nudges=nudges + 1)
+        try:
+            await self.backend.disconnect(address)
+        except (BtError, asyncio.TimeoutError) as e:
+            self.log("no_input_disconnect_failed", address=address, error=getattr(e, "name", "timeout"),
+                     detail=getattr(e, "text", ""))
 
     # ── discovery ──
     def verdict(self, s, dev):
@@ -1086,7 +1219,7 @@ class Manager:
         elif news:
             s.candidates.put_nowait(dev.address)
 
-    async def discover(self, s, on):
+    async def discover(self, s, on, quiet=False):
         if on == s.discovering:
             return
         # Flip the flag before the call. Results can arrive before
@@ -1110,7 +1243,8 @@ class Manager:
                 raise
         else:
             await self.backend.stop_discovery()
-        self.emit("discovering", session=s.id, on=on, **({"transport": s.transport} if on else {}))
+        self.emit("discovering", quiet=quiet, session=s.id, on=on,
+                  **({"transport": s.transport} if on else {}))
 
     async def next_candidate(self, s):
         while True:
@@ -1125,10 +1259,20 @@ class Manager:
             if dev and address in s.seen and self.verdict(s, dev) == "candidate":
                 return dev
 
-    async def take(self, s):
+    async def take(self, s, until=None):
         """A multi session's next candidate, still one when it's taken, or
-        None (woken for something else, or it's no longer one)."""
-        address = await s.candidates.get()
+        None (woken for something else, or it's no longer one), or REST
+        once the monotonic time until has come with nothing queued."""
+        if until is not None and s.candidates.empty():
+            left = until - time.monotonic()
+            if left <= 0:
+                return REST
+            try:
+                address = await asyncio.wait_for(s.candidates.get(), left)
+            except asyncio.TimeoutError:
+                return REST
+        else:
+            address = await s.candidates.get()
         if address is None:
             return None
         s.queued.discard(address)
@@ -1223,10 +1367,11 @@ class Manager:
                 return "paired"
 
     async def multi_flow(self, s):
-        """The pairing screen's session: discovery on, and each candidate
-        paired in turn, until it's canceled. Nothing that goes wrong with
-        one pad, or with discovery, ends it."""
+        """The pairing screen's session: discovery in bursts, and each
+        candidate paired in turn, until it's canceled. Nothing that goes
+        wrong with one pad, or with discovery, ends it."""
         failing = False  # StartDiscovery failed last time
+        bursts = 0
         while True:
             s.target = None
             if not self.backend.ready:
@@ -1234,25 +1379,22 @@ class Manager:
                 await self.take(s)  # adapter_changed wakes it
                 continue
             s.state = "discovering"
-            try:
-                await self.discover(s, True)
-            except Exception as e:  # noqa: BLE001 -- an error reply, a timeout, the adapter gone mid-call
-                name = getattr(e, "name", "timeout" if isinstance(e, asyncio.TimeoutError) else repr(e))
-                text = getattr(e, "text", "")
-                self.log("discovery_failed", session=s.id, error=name, detail=text)
-                if not failing:  # once, not every few seconds
+            if s.discovering:
+                pass  # woken mid-burst
+            else:
+                try:
+                    await self.discover(s, True, quiet=bursts > 0)
+                except Exception as e:  # noqa: BLE001 -- an error reply, a timeout, the adapter gone mid-call
+                    await self.discovery_failed(s, e, failing)
                     failing = True
-                    self.emit("failed", session=s.id, reason="discovery_failed", address=None,
-                              error=name, detail=text)
-                if s.discovering:  # a timeout: it may have started anyway
-                    try:
-                        await self.discover(s, False)
-                    except (BtError, asyncio.TimeoutError):
-                        s.discovering = False
-                await asyncio.sleep(DISCOVERY_RETRY_S)
+                    continue
+                failing = False
+                bursts += 1
+                s.burst_end = time.monotonic() + s.burst_on if s.burst_off > 0 else None
+            dev = await self.take(s, s.burst_end)
+            if dev is REST:
+                await self.rest(s)
                 continue
-            failing = False
-            dev = await self.take(s)
             if dev is None:
                 continue
             address = dev.address
@@ -1268,10 +1410,38 @@ class Manager:
             except Exception as e:  # noqa: BLE001 -- one pad's bug mustn't close the screen's session
                 self.log("error", where="multi", address=address, detail=repr(e))
                 self.pad_failed(s, address, "error", None, repr(e))
+            # The next burst starts now, for the player's next pad.
             s.state, s.target = "discovering", None
             dev = self.backend.devices.get(address)
             if dev:
                 self.check_connected(dev)  # its "connected", held back while it paired
+
+    async def rest(self, s):
+        """Between bursts: discovery off for burst_off seconds, the Wi-Fi's
+        turn. Nothing's found meanwhile."""
+        s.state = "resting"
+        try:
+            await self.discover(s, False, quiet=True)
+        except (BtError, asyncio.TimeoutError) as e:
+            self.log("stop_discovery", session=s.id, error=getattr(e, "name", "timeout"))
+        await asyncio.sleep(s.burst_off)
+
+    async def discovery_failed(self, s, e, failing):
+        """StartDiscovery failed (an error reply, a timeout, the adapter
+        gone mid-call): said once, not every few seconds, and tried again
+        in a moment."""
+        name = getattr(e, "name", "timeout" if isinstance(e, asyncio.TimeoutError) else repr(e))
+        text = getattr(e, "text", "")
+        self.log("discovery_failed", session=s.id, error=name, detail=text)
+        if not failing:
+            self.emit("failed", session=s.id, reason="discovery_failed", address=None,
+                      error=name, detail=text)
+        if s.discovering:  # a timeout: it may have started anyway
+            try:
+                await self.discover(s, False)
+            except (BtError, asyncio.TimeoutError):
+                s.discovering = False
+        await asyncio.sleep(DISCOVERY_RETRY_S)
 
     def pad_failed(self, s, address, reason, error, detail):
         s.tries[address] = s.tries.get(address, 0) + 1
@@ -1476,8 +1646,13 @@ class Manager:
             # every reading, and the session would just never find anything.
             if rssi_min is not None and (isinstance(rssi_min, bool) or not isinstance(rssi_min, (int, float))):
                 return {"ok": False, "error": "rssi_min must be a number or null"}
+        burst = (msg.get("burst_on", self.args.burst_on), msg.get("burst_off", self.args.burst_off))
+        if multi and (any(isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0 for v in burst)
+                      or not burst[0]):
+            return {"ok": False, "error": "burst_on must be a number above 0, burst_off 0 or more"}
         self.session_seq += 1
-        s = Session(self.session_seq, mode, transport, rssi_min, window, multi, client if multi else None)
+        s = Session(self.session_seq, mode, transport, rssi_min, window, multi, client if multi else None,
+                    (float(burst[0]), float(burst[1])))
         self.session = s
         s.task = asyncio.ensure_future(self.run_session(s))
         return {"ok": True, "session": s.describe()}
@@ -1660,6 +1835,18 @@ def main():
     p.add_argument("--retry-after", type=float, default=5.0,
                    help="seconds a pad that failed in the pairing screen's session waits before it's "
                         "tried again (three tries at most)")
+    p.add_argument("--burst-on", type=float, default=BURST_ON_S,
+                   help="the pairing screen's discovery runs in bursts this many seconds long")
+    p.add_argument("--burst-off", type=float, default=BURST_OFF_S,
+                   help="with this many seconds between them, for the Wi-Fi, which shares the radio; "
+                        "0 discovers nonstop")
+    p.add_argument("--input-wait", type=float, default=INPUT_WAIT_S,
+                   help="seconds after a gamepad connects to look for its input device; one with none "
+                        "is disconnected, so its driver probes it again when it reconnects (0: never)")
+    p.add_argument("--input-backoff", type=float, default=INPUT_BACKOFF_S,
+                   help="seconds before a pad disconnected for having no input device is disconnected "
+                        "for it again, doubling each time")
+    p.add_argument("--sys-input", default=SYS_INPUT, help=argparse.SUPPRESS)
     # The background watch's, removed in milestone 012. Still taken (and
     # ignored) so a unit or test that passes them starts.
     for flag in ("--supervisor-socket", "--input-socket", "--auto-burst", "--auto-pause",
