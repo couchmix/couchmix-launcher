@@ -56,7 +56,7 @@ def big(size):
         blob += h * 32
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
-        z.writestr("manifest.json", json.dumps({"name": "Crash Test", "abi": 3}))
+        z.writestr("manifest.json", json.dumps({"name": "Crash Test", "abi": 4}))
         z.writestr("cart.wasm", wasm())
         z.writestr("assets/blob.bin", bytes(blob[:size]))
     return buf.getvalue()
@@ -259,7 +259,8 @@ class Crash(unittest.TestCase):
     def test_kill_the_runner_while_it_saves(self):
         """savecart bumps the counter in its save every frame. With
         --save-every 1, after any SIGKILL the save is whole (8 bytes, the
-        magic) and at most about a second of frames behind."""
+        magic) and at most about a second of frames behind. Needs
+        m009-carts' v4 savecart.wasc and a v4 runner."""
         n = loops("CRASH_RUNNER_LOOPS", 5)
         rng = random.Random(os.environ.get("CRASH_SEED", "runner"))
         sup = Supervisor(self.root, runner=RUNNER, save_every=1)
