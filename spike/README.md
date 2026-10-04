@@ -116,10 +116,15 @@ bt/run-tests.sh
 
 ## Rebuilding the carts
 
-Needs Zig 0.16:
+Needs Zig 0.16, and wasmcart 0.31 or later to pack (it writes `"abi": 4`):
 
 ```sh
 cd carts && zig build --release
 npx wasmcart pack --wasm zig-out/bin/probe.wasm --name probe --version 0.1.0 --output out/probe.wasc
 npx wasmcart pack --wasm zig-out/bin/probe.wasm --name probe4 --version 0.1.0 --players 4 --output out/probe4.wasc
 ```
+
+`hang`, `crash` and `memhog` pack like `probe`. `src/wasmcart.zig` and
+`src/wasmcart_gl.zig` are [wasmcart-zig](https://github.com/wasmcart/wasmcart-zig)'s
+ABI v4 bindings (`999e45d`), and `out/hello_gl.wasc` is that commit's
+`examples/hello_gl`, packed the same way.

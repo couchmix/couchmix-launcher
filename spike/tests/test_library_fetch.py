@@ -79,7 +79,7 @@ def big_cart(size, seed=b"a"):
         blob += rnd * 64
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
-        z.writestr("manifest.json", json.dumps({"name": f"Big {seed.decode()}", "abi": 3}))
+        z.writestr("manifest.json", json.dumps({"name": f"Big {seed.decode()}", "abi": 4}))
         z.writestr("cart.wasm", wasm())
         z.writestr("assets/blob.bin", bytes(blob[:size]))
     return buf.getvalue()

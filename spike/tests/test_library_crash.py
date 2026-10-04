@@ -56,7 +56,7 @@ def big(size):
         blob += h * 32
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
-        z.writestr("manifest.json", json.dumps({"name": "Crash Test", "abi": 3}))
+        z.writestr("manifest.json", json.dumps({"name": "Crash Test", "abi": 4}))
         z.writestr("cart.wasm", wasm())
         z.writestr("assets/blob.bin", bytes(blob[:size]))
     return buf.getvalue()

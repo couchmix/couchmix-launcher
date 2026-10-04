@@ -51,7 +51,7 @@ def big(size, seed=b"x"):
     blob = hashlib.sha256(seed).digest() * (size // 32 + 1)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
-        z.writestr("manifest.json", json.dumps({"name": "Big Game", "version": "2.0", "players": 2, "abi": 3,
+        z.writestr("manifest.json", json.dumps({"name": "Big Game", "version": "2.0", "players": 2, "abi": 4,
                                                 "net": {"domains": ["scores.example.com"]}}))
         z.writestr("cart.wasm", wasm())
         z.writestr("assets/blob.bin", blob[:size])
@@ -59,7 +59,7 @@ def big(size, seed=b"x"):
 
 
 def net_cart(domains):
-    return cart(manifest={"name": "Net Game", "version": "1.0", "abi": 3, "net": {"domains": domains}})
+    return cart(manifest={"name": "Net Game", "version": "1.0", "abi": 4, "net": {"domains": domains}})
 
 
 class Base(unittest.TestCase):
@@ -227,7 +227,7 @@ class Add(Base):
         # would kill it). Its replies queue instead, and past the backlog
         # cap it's dropped.
         pad = "x" * (1000 * 1024 - 200)
-        self.srv.put("/fat.wasc", cart(manifest={"name": "Fat", "abi": 3, "pad": pad}))
+        self.srv.put("/fat.wasc", cart(manifest={"name": "Fat", "abi": 4, "pad": pad}))
         gid = self.install("/fat.wasc")
         stuck = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         stuck.connect(self.sup.sock)
@@ -483,7 +483,7 @@ class FakeRunner(Base):
         self.assertEqual(failed[0]["reason"], "write_failed")
         self.assertEqual(self.c.events("save_set_aside", m), [])
         g = self.game(gid)
-        self.assertEqual((g["runner_abi"], g["save_size"]), (3, 8))
+        self.assertEqual((g["runner_abi"], g["save_size"]), (4, 8))
         self.assertEqual(g["save"]["state"], "saved")
         self.assertTrue(g["last_played"])
         self.assertEqual(g["play_count"], 1)
@@ -1315,7 +1315,7 @@ class Restart(Base):
         # An installed cart isn't revalidated and adopted with a new hash
         # when it changes on disk, valid or not: the same verdict as the
         # hash check at launch, and downloading it again is the fix.
-        for replacement in (cart(wasm_bytes=b"garbage"), cart(manifest={"name": "Other", "abi": 3})):
+        for replacement in (cart(wasm_bytes=b"garbage"), cart(manifest={"name": "Other", "abi": 4})):
             gid = self.install("/game.wasc")
             path = self.sup.cart_path(gid)
             os.chmod(path, 0o644)
@@ -1409,7 +1409,7 @@ class RealRunner(Base):
         # so at least two), I with the ABI and save size after load.
         self.assertGreaterEqual(len(self.c.events("saved", m, game=gid)), 2)
         g = self.game(gid)
-        self.assertEqual((g["runner_abi"], g["save_size"]), (3, 8))
+        self.assertEqual((g["runner_abi"], g["save_size"]), (4, 8))
         lib_dir = os.path.join(self.sup.dirs["library"], gid)
         self.c.call("sync")  # else the record's temp file may be there
         self.assertEqual(sorted(os.listdir(lib_dir)), ["cart.wasc", "game.json"])

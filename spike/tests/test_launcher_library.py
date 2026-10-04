@@ -58,7 +58,7 @@ class Base(Driver):
         cls.srv.put("/v4.wasc", fixture("hello-v4.wasc"))
         cls.srv.put("/yield.wasc", fixture("yieldcart.wasc"))
         cls.srv.put("/game.wasc", cart())
-        cls.srv.put("/evil.wasc", cart(manifest={"name": "Evil\u0000Game\ud800", "abi": 3}))
+        cls.srv.put("/evil.wasc", cart(manifest={"name": "Evil\u0000Game\ud800", "abi": 4}))
         cls.srv.put("/big.wasc", cart(files=[("blob.bin", os.urandom(2 << 20))]))
 
     @classmethod

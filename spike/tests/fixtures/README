@@ -1,9 +1,18 @@
-Carts from the wasmcart repo's test/fixtures (MIT, see wasmcart.LICENSE),
-copied so the library tests don't depend on a checkout:
+Carts from the wasmcart repo's test/fixtures at v0.31.0, the first ABI v4
+release (MIT, see wasmcart.LICENSE), copied so the library tests don't
+depend on a checkout:
 
-  savecart.wasc   ABI v3; writes a counter into its 8-byte save region every
+  savecart.wasc   ABI v4; writes a counter into its 8-byte save region every
                   frame (magic 0x5A5EDA7A, then the counter)
-  yieldcart.wasc  ABI v3; imports wc_frame_yield, which the runner can't run
-  hello-v4.wasc   ABI v4 (the current upstream); manifest says "abi": 4
-  sjlj.wasc       ABI v3; wasm exceptions and a shared memory it defines
-                  itself, which the runner loads fine
+  yieldcart.wasc  ABI v4; imports wc_frame_yield, which the runner can't run
+  hello-v4.wasc   ABI v4; the same file as v0.31.0's hello.wasc
+  sjlj.wasc       ABI v4; wasm exceptions and a shared memory it defines
+                  itself, which the runner loads fine. Built from v0.31.0's
+                  sjlj.c with wasi-sdk 33, as that file says to. The
+                  sjlj.wasc upstream ships was built another way: it imports
+                  invoke_vii and has neither.
+
+And one of ours:
+
+  probe-v3.wasc   ABI v3: spike/carts' probe before the move to v4, for
+                  checking that a v1-v3 cart is refused

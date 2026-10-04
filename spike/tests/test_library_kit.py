@@ -546,7 +546,7 @@ if mode == "trap":
 if mode == "stall":
     # Stuck in wc_init: loaded, but never a frame.
     print("wasmcart: loading cart", flush=True)
-    hb.write(f"I 3 8 {us()}\n")
+    hb.write(f"I 4 8 {us()}\n")
     while True:
         time.sleep(1)
 if mode == "slow_start":
@@ -562,7 +562,7 @@ signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
 held = []  # suspended by the supervisor
 signal.signal(signal.SIGUSR1, lambda *_: held.append(1))
 signal.signal(signal.SIGUSR2, lambda *_: held.clear())
-hb.write(f"I 3 8 {us()}\n")
+hb.write(f"I 4 8 {us()}\n")
 frame = 0
 suspended = False
 while not stop:
