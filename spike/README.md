@@ -159,9 +159,10 @@ milestone 007's 230 MB, which the summary checks. `--scale 12` makes the
 periodic actions twelve times as frequent, `--play 10,40` shortens the
 games, `--plant-leak 1` also runs a process that grows 1 MB a minute, which
 the summary must flag. A service's trend compares samples of one process
-only, from 5 minutes after it started, so the kills don't hide a leak
-(nor, at `--scale 12`, leave enough of the launcher's or supervisor's
-lives to measure). In the systemd sim, with `/dev` for the pad; one such
+only, from halfway through its life (and at least 5 minutes in), so the
+kills don't hide a leak and a restarted launcher settling in its first
+minutes doesn't look like one (nor, at `--scale 12`, leave enough of the
+launcher's or supervisor's lives to measure). In the systemd sim, with `/dev` for the pad; one such
 container at a time, since every privileged container on the Docker VM
 sees the pad's input device and its presses:
 

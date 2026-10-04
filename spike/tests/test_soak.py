@@ -10,6 +10,7 @@ The sampler tests need /proc: in the sim,
 
 import hashlib
 import json
+import math
 import os
 import random
 import socket
@@ -151,6 +152,33 @@ class Trend(unittest.TestCase):
         tr = self.flag(self.restarted(0.0))
         self.assertFalse(tr["flag"], tr)
         self.assertLess(abs(tr["slope_h"]), 0.5)
+
+    def lives(self, fn, minutes=8 * 60, every=30, seed=6):
+        """fn(age in minutes, rng) for a service the soak kills every
+        `every` minutes, sampled each minute, after the warm-up."""
+        rng = random.Random(seed)
+        pts = [(m * MIN, fn(m % every, rng), ("idle", 1000 + m // every)) for m in range(minutes + 1)]
+        return soak.after_warmup(pts)
+
+    def test_first_use_in_every_life_isnt_a_leak(self):
+        # Qt opens a file or two the first time a screen is shown (Browse
+        # library, a toast), at some point in each life: two steps.
+        steps = {}
+
+        def fds(age, rng):
+            if age == 0:
+                steps["at"] = sorted(rng.uniform(3, 14) for _ in range(2))
+            return 23 + sum(1 for a in steps["at"] if age >= a)
+        self.assertFalse(self.flag(self.lives(fds))["flag"])
+
+    def test_settling_in_every_life_isnt_a_leak(self):
+        # 10 MB more over a life's first minutes, most of it in the first 3.
+        tr = self.flag(self.lives(lambda age, rng: 250 - 10 * math.exp(-age / 3) + rng.uniform(-0.3, 0.3)))
+        self.assertFalse(tr["flag"], tr)
+
+    def test_an_fd_a_game_is_a_leak_in_every_life_too(self):
+        tr = self.flag(self.lives(lambda age, rng: 23 + age // 3), limit=1.0, least=2.0)
+        self.assertTrue(tr["flag"], tr)
 
     def test_warmup_is_left_out_of_new_lives_only(self):
         pts = [(t * MIN, 0.0, ("idle", 1 if t < 10 else 2)) for t in range(20)]
@@ -669,6 +697,15 @@ time.sleep(30)
                                      ensure_idle=lambda: True, sleep=lambda s: None)
         soak.Soak.recover(fake)
         self.assertEqual((fake.game, fake.state), (None, "idle"))
+
+    def test_a_broken_stdout_doesnt_end_the_run(self):
+        # systemd-run --pipe in the sim: the reader of our stdout can die.
+        path = os.path.join(self.tmp.name, "soak.log")
+        with open(path, "a", buffering=1) as logf:
+            fake = types.SimpleNamespace(t0=time.monotonic(), logf=logf)
+            with mock.patch("builtins.print", raises(BrokenPipeError(32, "Broken pipe"))):
+                soak.Soak.log(fake, "still here")
+        self.assertIn("still here", read(path).decode())
 
     def test_a_kill_counts_only_when_systemctl_did_it(self):
         fake = types.SimpleNamespace(kills=soak.Counter())

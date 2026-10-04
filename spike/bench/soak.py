@@ -1016,8 +1016,14 @@ class Soak:
     # ── bookkeeping ──
     def log(self, msg):
         line = f"[{(now() - self.t0) / 60:7.2f} min] {msg}"
-        print(line, flush=True)
-        self.logf.write(line + "\n")
+        try:
+            print(line, flush=True)
+        except (OSError, ValueError):
+            pass  # stdout gone (a pipe whose reader died): soak.log has it
+        try:
+            self.logf.write(line + "\n")
+        except (OSError, ValueError):
+            pass
 
     def write(self, name, rec):
         with self.wlock:
@@ -1886,17 +1892,23 @@ def theil_sen(points, strata=True):
 
 def after_warmup(points, warm=None):
     """points are (t, y, (stratum, life)), life being the process's pid:
-    leaves out the first warm seconds of each life that began during the
-    run (a restarted service loads and caches as it starts). A life there
-    from the first point on is kept whole."""
+    leaves out the first half of each life that began during the run, and
+    at least its first warm seconds. A restarted service loads and caches
+    as it starts, and some of it waits for its first use (the first Browse
+    library, the first pad unplugged): with the soak killing it every half
+    hour, every life would show that as growth. A leak shows in a life's
+    second half as much as in its first. A life there from the first point
+    on is kept whole."""
     warm = WARMUP_S if warm is None else warm
     if not points:
         return []
-    first = {}
+    first, last = {}, {}
     for p in points:
         first.setdefault(p[2][1], p[0])
+        last[p[2][1]] = p[0]
     t_first = points[0][0]
-    return [p for p in points if first[p[2][1]] == t_first or p[0] >= first[p[2][1]] + warm]
+    return [p for p in points if first[p[2][1]] == t_first
+            or p[0] >= first[p[2][1]] + max(warm, (last[p[2][1]] - first[p[2][1]]) / 2)]
 
 
 def trend(points, t0, t_end, limit, least, per=3600.0):
@@ -2309,7 +2321,8 @@ def summarize(d):
         L += ["", "Skipped for the run: " + "; ".join(f"{a['kind']} ({a['skipped']})" for a in skipped) + "."]
     L += ["", "## Trends", "",
           "Theil-Sen slope over the run's last 2/3, per hour, between samples taken alike: of the same process "
-          f"(a restart starts a new life; its first {WARMUP_S // 60} min are left out) and both with a game "
+          f"(a restart starts a new life; its first half, and at least its first {WARMUP_S // 60} min, are left "
+          "out) and both with a game "
           "running or both without. Growth is that slope over the window. Flagged when the slope is over the "
           "limit and the growth at least the second number. Memory is PSS in MB, summed over a unit's "
           "processes.", "",
