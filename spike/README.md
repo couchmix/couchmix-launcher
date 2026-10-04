@@ -133,7 +133,7 @@ Then start it:
 
 ```sh
 ssh couchmix@couchmix.local 'systemd-run --user --unit=soak --collect -p TimeoutStopSec=300 \
-  python3 couchmix-spike/bench/soak.py run --hours 8 --seed 1'
+  python3 couchmix-spike/bench/soak.py run --hours 8 --seed 1 --kill-until 0.5'
 ssh couchmix@couchmix.local 'tail -f couchmix/results/soak-*/soak.log'
 ```
 
@@ -167,10 +167,14 @@ milestone 007's 230 MB, which the summary checks. `--scale 12` makes the
 periodic actions twelve times as frequent, `--play 10,40` shortens the
 games, `--plant-leak 1` also runs a process that grows 1 MB a minute, which
 the summary must flag. A service's trend compares samples of one process
-only, from halfway through its life (and at least 5 minutes in), so the
-kills don't hide a leak and a restarted launcher settling in its first
-minutes doesn't look like one (nor, at `--scale 12`, leave enough of the
-launcher's or supervisor's lives to measure). In the systemd sim, with
+only, from halfway through its life (5 to 30 minutes in), so the kills
+don't hide a leak. The Qt launcher takes about 20 minutes to settle after
+a start, so in the half-hour lives the kills give it, settling and a leak
+look the same: with more than one life, a service is judged on its lives
+of 45 minutes or more, and one with none says so under "Not judged".
+`--kill-until 0.5` stops the kills halfway, leaving the launcher and the
+supervisor one long life each for the trends (`--scale 12` leaves no life
+long enough). In the systemd sim, with
 `/dev` for the pad; one such container at a time, since every privileged
 container on the Docker VM sees the pad's input device and its presses:
 

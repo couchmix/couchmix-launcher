@@ -27,7 +27,9 @@ On its own clock (--every, --scale), between games or in the middle of one:
     library in turn;
   - every ~30 min: SIGKILL the launcher; every ~90 min: the supervisor.
     Both need the systemd units, which restart them; never more often than
-    every 30 s, so they can't reach the units' start limit (KILL_MIN_S).
+    every 30 s, so they can't reach the units' start limit (KILL_MIN_S);
+    none after --kill-until of the run, which leaves each a long life for
+    its trend (see LONG_LIFE_S).
 Every action has a deadline (--deadline-scale stretches them). A missed
 one is a failure: written with a snapshot of every service and its recent
 log lines, then the console is brought back to the library and the run
@@ -128,6 +130,12 @@ LOGS = {"events": "events.jsonl", "launcher": "launcher.jsonl", "input": "input.
 # so a short run's noise isn't called a leak.
 TRENDS = {"pss_mb": (1.0, 2.0), "fds": (1.0, 2.0), "threads": (0.5, 2.0), "procs": (0.5, 2.0)}
 WARMUP_S = 300  # a restarted service's first minutes, left out of its trend
+WARMUP_MAX_S = 30 * 60  # or its first half, up to this
+# A service with more than one life is judged on the lives this long only.
+# The Qt launcher takes about 20 minutes to settle after it starts (in the
+# sim: 294 MB at 5 min, 299 at 20, flat after): in the half-hour lives the
+# soak's kills give it, settling and a leak look the same.
+LONG_LIFE_S = 45 * 60
 DISK_TRENDS = {"library_mb": (1.0, 2.0), "downloads_mb": (1.0, 2.0), "saves_mb": (1.0, 2.0)}
 # Milestone 007's bounds: five services' logs at 2 x 8 MiB, 100 MB of old
 # runs and 48 MB for the running game's: about 230 MB.
@@ -1469,6 +1477,8 @@ class Soak:
                 skip = "needs the systemd units, which restart it"
             elif kind in self.a.skip:
                 skip = "--skip"
+            elif kind.startswith("kill_") and now() >= self.t0 + self.a.kill_until * self.a.hours * 3600:
+                skip = f"--kill-until {self.a.kill_until:g}: none in the rest of the run"
             if skip:
                 self.next_due[kind] = float("inf")
                 self.write("actions", {"t": now(), "elapsed": round(now() - self.t0, 1), "kind": kind,
@@ -1893,23 +1903,43 @@ def theil_sen(points, strata=True):
 
 def after_warmup(points, warm=None):
     """points are (t, y, (stratum, life)), life being the process's pid:
-    leaves out the first half of each life that began during the run, and
-    at least its first warm seconds. A restarted service loads and caches
-    as it starts, and some of it waits for its first use (the first Browse
-    library, the first pad unplugged): with the soak killing it every half
-    hour, every life would show that as growth. A leak shows in a life's
-    second half as much as in its first. A life there from the first point
-    on is kept whole."""
+    leaves out the start of each life that began during the run: its first
+    half, but at least warm seconds (WARMUP_S) and at most WARMUP_MAX_S. A
+    restarted service loads and caches as it starts, and some of it waits
+    for its first use (the first Browse library, the first pad unplugged);
+    the Qt launcher takes about 20 minutes to settle. A leak shows in a
+    life's later part as much as in its start. A life there from the first
+    point on is kept whole."""
     warm = WARMUP_S if warm is None else warm
     if not points:
         return []
+    spans = life_spans(points)
+    first = {}
+    for p in points:
+        first.setdefault(p[2][1], p[0])
+    t_first = points[0][0]
+    return [p for p in points if first[p[2][1]] == t_first
+            or p[0] >= first[p[2][1]] + max(warm, min(spans[p[2][1]] / 2, WARMUP_MAX_S))]
+
+
+def life_spans(points):
+    """{life: seconds from its first point to its last} for points as
+    after_warmup takes them."""
     first, last = {}, {}
     for p in points:
         first.setdefault(p[2][1], p[0])
         last[p[2][1]] = p[0]
-    t_first = points[0][0]
-    return [p for p in points if first[p[2][1]] == t_first
-            or p[0] >= first[p[2][1]] + max(warm, (last[p[2][1]] - first[p[2][1]]) / 2)]
+    return {life: last[life] - first[life] for life in first}
+
+
+def judged(points, spans, long_s=None):
+    """With more than one life (spans), only the points of the lives that
+    lasted long_s or more: a short one may not have settled yet. A single
+    life is judged whatever its length."""
+    long_s = LONG_LIFE_S if long_s is None else long_s
+    if len(spans) < 2:
+        return points
+    return [p for p in points if spans[p[2][1]] >= long_s]
 
 
 def trend(points, t0, t_end, limit, least, per=3600.0):
@@ -2017,6 +2047,7 @@ def summarize(d):
     t_end = run.get("t_end") or (max(ts) if ts else t0)
     dur = max(1.0, t_end - t0)
     flags = []
+    unjudged = []  # growth that can't be told from settling: worth a look, not a flag
     L = []  # noqa: N806
     summary = {"dir": d, "duration_s": dur, "samples": len(samples), "actions": len(actions),
                "failures": len(failures)}
@@ -2032,7 +2063,22 @@ def summarize(d):
     def series(present, n, src, div):
         pts = [(s["t"], s["services"][n][src] / div, stratum(s, n)) for s in present
                if s["services"][n].get(src) is not None]
-        return after_warmup(pts)
+        return after_warmup(pts), life_spans(pts)
+
+    def judge(present, n, src, div, limit, least):
+        """The trend over the lives long enough to judge, or, with none,
+        over them all for the numbers, unflagged, and a note saying why."""
+        pts, spans = series(present, n, src, div)
+        kept = judged(pts, spans)
+        if kept or not pts:
+            return trend(kept, t0, t_end, limit, least)
+        tr = trend(pts, t0, t_end, limit, least)
+        short = statistics.median(spans.values()) / 60
+        would = tr["slope_h"] is not None and tr["slope_h"] > limit and tr["growth"] >= least
+        tr.update(flag=False, unjudged=would,
+                  note=f"lives of ~{short:.0f} min, too short to tell settling from a leak "
+                       f"(judged on lives of {LONG_LIFE_S // 60} min or more)")
+        return tr
 
     names = []
     for s in samples:
@@ -2049,22 +2095,25 @@ def summarize(d):
             src = "pss_kb" if field == "pss_mb" else field
             div = 1024 if field == "pss_mb" else 1
             limit, least = TRENDS[field]
-            tr = trend(series(present, n, src, div), t0, t_end, limit, least)
+            tr = judge(present, n, src, div, limit, least)
             tr["lives"] = lives
             trends[f"{n}.{field}"] = tr
             mark = ""
             if n == "soak":
-                tr["flag"], mark = False, " (the soak itself; not flagged)"
+                tr["flag"], tr["unjudged"], mark = False, False, " (the soak itself; not flagged)"
             elif n == "planted-leak":
                 mark = " (planted)"
             if tr["flag"]:
                 flags.append(f"{n} {field} grows {tr['slope_h']:.2f}/h")
+            if tr.get("unjudged"):
+                unjudged.append(f"{n} {field} grows {tr['slope_h']:.2f}/h within lives too short to see it "
+                                f"level off")
             rows.append(f"| {n}{mark} | {field} | {lives} | {tr['n']} | {fmt(tr['first'])} | {fmt(tr['last'])} | "
                         f"{fmt(tr['max'])} | {fmt(tr['slope_h'], 2)} | {fmt(tr['growth'], 2)} | "
                         f"{limit}/h, {least} | {'**FLAG**' if tr['flag'] else tr.get('note', '')} |")
         info = []
         for field, src in (("rss_mb", "rss_kb"), ("anon_mb", "anon_kb"), ("uss_mb", "uss_kb")):
-            tr = trend(series(present, n, src, 1024), t0, t_end, float("inf"), 0)
+            tr = judge(present, n, src, 1024, float("inf"), 0)
             info.append(f"{fmt(tr['last'])}" + (f" ({tr['slope_h']:.2f}/h)" if tr["slope_h"] is not None else ""))
         mem_rows.append(f"| {n} | " + " | ".join(info) + " |")
     disk_rows = []
@@ -2303,12 +2352,15 @@ def summarize(d):
 
     # ── write ──
     summary["flags"] = flags
+    summary["unjudged"] = unjudged
     started = time.strftime("%Y-%m-%d %H:%M", time.localtime(run["wall0"])) if run.get("wall0") else "?"
     L += [f"# Soak {os.path.basename(os.path.normpath(d))}", "",
           f"{hms(dur)} on {run.get('host', '?')} ({run.get('model') or run.get('machine', '?')}), from "
           f"{started}, seed {run.get('seed')}, pad {args.get('pad')}, scale {args.get('scale')}, "
           f"samples every {args.get('sample_every')} s; periodic actions every "
-          f"{', '.join(f'{k} {v:.0f} s' for k, v in (run.get('every_s') or {}).items())}. "
+          f"{', '.join(f'{k} {v:.0f} s' for k, v in (run.get('every_s') or {}).items())}"
+          + (f", no kills after {hms(args['kill_until'] * args.get('hours', 0) * 3600)}"
+             if args.get("kill_until", 1) < 1 else "") + ". "
           f"systemd: {run.get('systemd')}; Qt launcher: {run.get('qt_launcher')}; pause mode at the start: "
           f"{run.get('pause_mode')}. {len(actions)} actions, {len(failures)} failed, {len(samples)} samples.",
           ""]
@@ -2316,17 +2368,20 @@ def summarize(d):
         L += [f"**{len(flags)} flagged:**", ""] + [f"- {x}" for x in flags] + [""]
     else:
         L += ["**Nothing flagged.**", ""]
+    if unjudged:
+        L += ["**Not judged** (the soak's kills keep these lives short; `--kill-until` leaves a long one):", ""]
+        L += [f"- {x}" for x in unjudged] + [""]
     counts = Counter(a["kind"] for a in actions)
     L += ["## What it did", "", ", ".join(f"{k} {v}" for k, v in counts.items()) + "."]
     if skipped:
         L += ["", "Skipped for the run: " + "; ".join(f"{a['kind']} ({a['skipped']})" for a in skipped) + "."]
     L += ["", "## Trends", "",
           "Theil-Sen slope over the run's last 2/3, per hour, between samples taken alike: of the same process "
-          f"(a restart starts a new life; its first half, and at least its first {WARMUP_S // 60} min, are left "
-          "out) and both with a game "
-          "running or both without. Growth is that slope over the window. Flagged when the slope is over the "
-          "limit and the growth at least the second number. Memory is PSS in MB, summed over a unit's "
-          "processes.", "",
+          f"(a restart starts a new life; its first half, {WARMUP_S // 60} to {WARMUP_MAX_S // 60} min of it, is "
+          f"left out, and with more than one life only those of {LONG_LIFE_S // 60} min or more are judged) and "
+          "both with a game running or both without. Growth is that slope over the window. Flagged when the "
+          "slope is over the limit and the growth at least the second number. Memory is PSS in MB, summed over "
+          "a unit's processes.", "",
           "| Service | Series | Lives | n | First | Last | Max | Slope/h | Growth | Limit | |",
           "|---|---|---|---|---|---|---|---|---|---|---|"]
     L += rows
@@ -2465,6 +2520,9 @@ def main(argv=None):
     r.add_argument("--every", action="append", default=[], metavar="KIND=SECONDS",
                    help="a periodic action's interval: " + ", ".join(EVERY))
     r.add_argument("--skip", default="", help="periodic actions not to do, comma-separated")
+    r.add_argument("--kill-until", type=float, default=1.0, metavar="FRACTION",
+                   help="no kills after this fraction of the run (0.5, say), so the launcher and the "
+                        "supervisor each have one long life to judge their trends on")
     r.add_argument("--play", default="20,120", help="seconds of play per game, MIN,MAX")
     r.add_argument("--carts", dest="carts_list", default=",".join(DEFAULT_CARTS))
     r.add_argument("--list", default=os.path.join(HERE, "carts.json"))

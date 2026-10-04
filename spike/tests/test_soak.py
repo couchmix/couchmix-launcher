@@ -553,6 +553,82 @@ class Summary(unittest.TestCase):
         flags = " / ".join(soak.summarize(self.d)["flags"])
         self.assertIn("events.jsonl reached 28.0 MB, past its 8 MB rotation", flags)
 
+    # The Qt launcher's PSS (MB) by minutes since it started, in the sim
+    # (run with no launcher kills, a game running): it settles for about
+    # 20 minutes, then holds.
+    SETTLING = [(0, 238.4), (1.7, 286.4), (3.3, 292.0), (5, 294.4), (6.7, 294.4), (8.3, 294.9), (10, 296.4),
+                (11.7, 297.0), (13.3, 296.2), (15, 297.5), (16.7, 297.2), (18.3, 297.6), (20, 299.3), (45, 299.0)]
+
+    def settling(self, age):
+        for (a0, y0), (a1, y1) in zip(self.SETTLING, self.SETTLING[1:]):
+            if age <= a1:
+                return y0 + (y1 - y0) * (age - a0) / (a1 - a0)
+        return self.SETTLING[-1][1]
+
+    def launcher_lives(self, fn, every, hours=8):
+        """A run whose launcher the soak kills every `every` minutes
+        (jittered as the soak does), fn(age in minutes) its PSS."""
+        rng = random.Random(9)
+        samples, m, life = [], 0, 0
+        while m <= hours * 60:
+            n = int(every * rng.uniform(0.8, 1.2))
+            for age in range(n):
+                if m > hours * 60:
+                    break
+                s = sample(m * MIN, {"input": 20 + rng.uniform(-0.2, 0.2),
+                                     "launcher": fn(age) + rng.uniform(-0.3, 0.3)}, game=True)
+                s["services"]["launcher"]["main"] = 5000 + life
+                samples.append(s)
+                m += 1
+            life += 1
+        self.write("samples.jsonl", samples)
+        self.write("actions.jsonl", [])
+        self.write("failures.jsonl", [])
+        with open(os.path.join(self.d, "run.json"), "w") as f:
+            json.dump({"t0": 0.0, "t_end": hours * HOUR, "args": {}, "kills": {"couchmix-launcher.service": life}}, f)
+        return soak.summarize(self.d)
+
+    def test_a_launcher_settling_in_half_hour_lives_isnt_called_a_leak(self):
+        res = self.launcher_lives(self.settling, 30)
+        tr = res["trends"]["launcher.pss_mb"]
+        self.assertFalse(tr["flag"], tr)
+        self.assertEqual([f for f in res["flags"] if "grows" in f], [])
+        # It isn't called fine either: the numbers are there, and why.
+        self.assertTrue(tr["unjudged"], tr)
+        self.assertIn("too short to tell settling from a leak", tr["note"])
+        self.assertIn("launcher pss_mb grows", " ".join(res["unjudged"]))
+        self.assertIn("**Not judged**", read(os.path.join(self.d, "soak.md")).decode())
+
+    def test_lives_long_enough_are_judged(self):
+        tr = self.launcher_lives(self.settling, 60)["trends"]["launcher.pss_mb"]
+        self.assertFalse(tr["flag"] or tr.get("unjudged"), tr)
+        self.assertLess(abs(tr["slope_h"]), 1.0)
+        tr = self.launcher_lives(lambda age: self.settling(age) + 3 * age / 60, 60)["trends"]["launcher.pss_mb"]
+        self.assertTrue(tr["flag"], tr)
+        self.assertAlmostEqual(tr["slope_h"], 3.0, delta=0.7)
+
+    def test_one_long_life_after_the_kills_stop_is_judged(self):
+        # --kill-until 0.5: killed every half hour for 4 h, then one life.
+        def run_of(fn):
+            rng = random.Random(2)
+            samples, m, life, age = [], 0, 0, 0
+            while m <= 8 * 60:
+                if m < 4 * 60 and age >= int(30 * rng.uniform(0.8, 1.2)):
+                    life, age = life + 1, 0
+                s = sample(m * MIN, {"launcher": fn(age) + rng.uniform(-0.3, 0.3)}, game=True)
+                s["services"]["launcher"]["main"] = 5000 + life
+                samples.append(s)
+                m, age = m + 1, age + 1
+            self.write("samples.jsonl", samples)
+            with open(os.path.join(self.d, "run.json"), "w") as f:
+                json.dump({"t0": 0.0, "t_end": 8 * HOUR, "args": {}}, f)
+            return soak.summarize(self.d)["trends"]["launcher.pss_mb"]
+        self.write("actions.jsonl", [])
+        self.write("failures.jsonl", [])
+        tr = run_of(self.settling)
+        self.assertFalse(tr["flag"] or tr.get("unjudged"), tr)
+        self.assertTrue(run_of(lambda age: self.settling(age) + 2 * age / 60)["flag"])
+
     def test_under_voltage_from_before_the_run_isnt_flagged(self):
         # get_throttled's bits 16-19 stick from boot: 0x50000 is an
         # under-voltage and a throttle some time before the soak started.
@@ -733,6 +809,29 @@ time.sleep(30)
             with mock.patch("builtins.print", raises(BrokenPipeError(32, "Broken pipe"))):
                 soak.Soak.log(fake, "still here")
         self.assertIn("still here", read(path).decode())
+
+    def test_no_kills_after_kill_until(self):
+        done, written = [], []
+        t0 = time.monotonic() - 3 * HOUR  # 3 h into an 8 h run
+        fake = types.SimpleNamespace(
+            t0=t0, end=t0 + 8 * HOUR, stop=threading.Event(), game=None, state="idle", systemd=True,
+            hands=object(), a=types.SimpleNamespace(hours=8, kill_until=0.5, skip=set(), scale=1.0),
+            next_due={k: 0.0 for k in soak.EVERY}, turn=soak.Counter(), every=soak.intervals(1),
+            time_rng=random.Random(1), log=self.logged.append, write=lambda name, rec: written.append(rec),
+            churn=lambda: done.append("churn"), write_run=lambda **kw: None,
+            act=lambda kind, fn, **kw: done.append(kind))
+        for k in ("do_pad_replug", "do_kill_launcher", "do_kill_supervisor"):
+            setattr(fake, k, None)
+        fake.turn.update({"pad_replug": 1, "kill_launcher": 1})  # the library's turn for each
+        soak.Soak.periodic(fake, "library")
+        self.assertEqual(done, ["churn", "pad_replug", "kill_launcher", "kill_supervisor"])
+        fake.t0 = time.monotonic() - 5 * HOUR  # past half the run
+        fake.next_due = {k: 0.0 for k in soak.EVERY}
+        fake.turn = soak.Counter({"pad_replug": 1, "kill_launcher": 1})
+        done.clear()
+        soak.Soak.periodic(fake, "library")
+        self.assertEqual(done, ["churn", "pad_replug"])
+        self.assertEqual(sorted(r["kind"] for r in written if "skipped" in r), ["kill_launcher", "kill_supervisor"])
 
     def test_a_kill_counts_only_when_systemctl_did_it(self):
         fake = types.SimpleNamespace(kills=soak.Counter())
