@@ -98,6 +98,59 @@ yet). `--only a,b` sweeps some of the list; `--source file` pushes the
 carts as dev carts instead of adding them by URL. The table is in
 `<results>/sweep-<time>/summary.md`, with a screenshot of each cart.
 
+## The soak
+
+`bench/soak.py` plays the console for hours and watches what time does to
+it (milestone 010): a game after another with a uinput pad, Home, Browse
+library, Restart, Quit and Force quit, and on their own clocks a cart added
+by URL, uninstalled and added again (~20 min), the pad unplugged and
+plugged back (~10 min), the launcher SIGKILLed (~30 min) and the
+supervisor (~90 min). Every 60 s it samples each service's memory, open
+files and threads, the logs' size, free disk, temperature, frame drops,
+saves, unit restarts and OOM kills. Its docstring has the details.
+
+The carts come from a server the soak runs on `127.0.0.1:8710`, out of
+`~/couchmix/soak-cache`; fill that once, while the Pi has the network
+(about 40 MB):
+
+```sh
+python3 couchmix-spike/bench/soak.py fetch
+```
+
+Start it detached, so it outlives the ssh session, as a user service: it
+needs the user manager's environment, and the kills need the units. The
+pad needs `/dev/uinput`, which `pi/setup.sh` gives the `input` group (log
+in again after setup adds you to it).
+
+```sh
+ssh couchmix@couchmix.local 'systemd-run --user --unit=soak --collect \
+  python3 couchmix-spike/bench/soak.py run --hours 7 --seed 1'
+ssh couchmix@couchmix.local 'tail -f couchmix/results/soak-*/soak.log'
+```
+
+`systemctl --user stop soak` ends it early: it quits the game, takes a
+last sample and writes the summary, `~/couchmix/results/soak-<time>/soak.md`
+(also `samples.jsonl`, `actions.jsonl`, `failures.jsonl` with a snapshot
+of every service per failure, and `run.json`). To write the summary again,
+or from a run that died:
+
+```sh
+python3 couchmix-spike/bench/soak.py summarize ~/couchmix/results/soak-<time>
+```
+
+A run dir takes about 1 MB an hour; the installed carts about 40 MB in
+`~/couchmix/library`. `--scale 10` makes the periodic actions ten times as
+frequent, `--play 10,40` shortens the games, `--plant-leak 1` also runs a
+process that grows 1 MB a minute, which the summary must flag. In the
+systemd sim, with `/dev` for the pad:
+
+```sh
+docker run -d --name cm-sd --privileged --cgroupns=private -v /dev:/dev \
+  -v "$PWD":/spike -v "$PWD/../launcher":/launcher -v "$PWD/../system":/system m5-sim-systemd
+docker exec -e COUCHMIX_LAUNCHER=/launcher -e COUCHMIX_SYSTEM=/system cm-sd \
+  sh /spike/sim/systemd-run-checks.sh soak --hours 0.34 --scale 12 --play 10,40 --plant-leak 1
+```
+
 ## Bluetooth manager
 
 `bt/couchmix_bt.py` keeps a NoInputNoOutput agent registered as BlueZ's

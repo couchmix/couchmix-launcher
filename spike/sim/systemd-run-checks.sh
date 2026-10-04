@@ -6,7 +6,16 @@
 # With COUCHMIX_LAUNCHER=<dir> (docker exec -e), couchmix-launcher.service is
 # the Qt launcher's unit (launcher/systemd), run from <dir>: the repo's
 # launcher/, mounted there, in the m5-sim-systemd image (launcher/sim/Dockerfile).
+#
+# "soak [args]" runs bench/soak.py instead, started the way spike/README.md
+# starts it on the Pi (systemd-run --user --unit=soak), its output piped
+# back here. For it, couchmix-bt runs its fake backend (there's no BlueZ
+# here, and a unit failing over and over would be the soak's to report),
+# the couch user gets /dev/uinput for the soak's pad (put back after: /dev
+# is the Docker VM's), and the carts are cached in /spike/results/soak-cache.
 set -eu
+MODE=checks
+[ "${1:-}" = soak ] && MODE=soak
 U=couch
 H=/home/$U
 UID_=$(id -u $U)
@@ -36,6 +45,13 @@ if [ -n "${COUCHMIX_SYSTEM:-}" ]; then
     "$FAKES" > $H/.config/systemd/user/couchmix-system.service.d/sim.conf
   chown -R $U:$U $H/.local
 fi
+if [ $MODE = soak ]; then
+  mkdir -p $H/.config/systemd/user/couchmix-bt.service.d
+  printf '[Service]\nExecStart=\nExecStart=/usr/bin/python3 %%h/couchmix-spike/bt/couchmix_bt.py --backend fake --results %%h/couchmix/results\n' \
+    > $H/.config/systemd/user/couchmix-bt.service.d/sim.conf
+else
+  rm -f $H/.config/systemd/user/couchmix-bt.service.d/sim.conf
+fi
 cp /spike/pi/labwc/rc.xml $H/.config/labwc/
 touch $H/.config/couchmix/reboot-dry-run
 rm -rf $H/couchmix/results/*
@@ -57,23 +73,46 @@ as_user systemctl --user start sim-labwc.service
 for _ in $(seq 1 50); do [ -S /run/user/$UID_/wayland-0 ] && break; sleep 0.1; done
 as_user systemctl --user set-environment WAYLAND_DISPLAY=wayland-0 DISPLAY=:0 \
   SDL_AUDIODRIVER=dummy SDL_JOYSTICK_DISABLE_UDEV=1 LIBGL_ALWAYS_SOFTWARE=1
-as_user systemctl --user start couchmix.target
+# Restart, not start: on a second run in the same container the services
+# would otherwise go on writing to the logs just deleted above.
+as_user systemctl --user restart couchmix.target
 sleep 2
 as_user systemctl --user --no-pager status couchmix-supervisor.service couchmix-launcher.service | grep -E 'Active|Main PID' || true
 echo "user manager controllers: $(cat /sys/fs/cgroup/user.slice/user-$UID_.slice/user@$UID_.service/cgroup.controllers 2>/dev/null)"
 
 # Stand-in for udev, which can't see device events in the container: give
 # new input nodes to the input group so the couch user's processes can read them.
-( while sleep 0.2; do chgrp input /dev/input/event* 2>/dev/null; chmod g+rw /dev/input/event* 2>/dev/null; done ) &
+# Without set -e: while no pad is plugged in, the glob matches nothing and
+# chgrp fails, which would end the loop for good.
+( set +e; while sleep 0.2; do chgrp input /dev/input/event* 2>/dev/null; chmod g+rw /dev/input/event* 2>/dev/null; done ) &
 fixer=$!
 
 [ $# -eq 0 ] && set -- checks --pad uinput
 status=0
-as_user env WAYLAND_DISPLAY=wayland-0 python3 /spike/bench/couchmix_bench.py "$@" \
-  --carts $H/couchmix/carts --results $H/couchmix/results || status=$?
+OUT=latest
+if [ $MODE = soak ]; then
+  shift
+  OUT=soak-latest
+  uinput_was=
+  if [ -e /dev/uinput ]; then
+    uinput_was=$(stat -c '%g %a' /dev/uinput)
+    chgrp input /dev/uinput && chmod g+rw /dev/uinput
+  fi
+  as_user systemctl --user reset-failed soak.service 2>/dev/null || true
+  as_user systemd-run --user --unit=soak --collect --quiet --pipe \
+    python3 /spike/bench/soak.py run --results $H/couchmix/results \
+    --cache /spike/results/soak-cache "$@" || status=$?
+  if [ -n "$uinput_was" ]; then
+    chgrp "${uinput_was% *}" /dev/uinput
+    chmod "${uinput_was#* }" /dev/uinput
+  fi
+else
+  as_user env WAYLAND_DISPLAY=wayland-0 python3 /spike/bench/couchmix_bench.py "$@" \
+    --carts $H/couchmix/carts --results $H/couchmix/results || status=$?
+fi
 
 kill $fixer 2>/dev/null || true
 mkdir -p /spike/results/sim-systemd
-rm -rf /spike/results/sim-systemd/latest
-cp -r $H/couchmix/results /spike/results/sim-systemd/latest
+rm -rf /spike/results/sim-systemd/$OUT
+cp -r $H/couchmix/results /spike/results/sim-systemd/$OUT
 exit $status
