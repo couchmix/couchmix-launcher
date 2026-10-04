@@ -1,4 +1,5 @@
-"""The Pi's power button opens controller pairing while the launcher runs.
+"""The Pi's power button opens the power menu while the launcher runs
+(Restart, Shut down, Cancel; milestone 012: it opened pairing before).
 
 logind powers off on a press unless someone holds a handle-power-key
 inhibitor. The launcher holds one through systemd-inhibit, whose child
@@ -65,7 +66,7 @@ class PowerButton(QObject):
         try:
             self.inhibitor = subprocess.Popen(
                 ["systemd-inhibit", "--what=handle-power-key", "--who=Couchmix launcher",
-                 "--why=The power button opens controller pairing", "--mode=block", "cat"],
+                 "--why=The power button opens the console's power menu", "--mode=block", "cat"],
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             pass

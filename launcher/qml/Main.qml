@@ -72,8 +72,6 @@ Item {
             visible: backend.dialog.kind === undefined  // a dialog has its own A and B
             hints: backend.hints
         }
-
-        NewPad { shown: root.look === "content" }
     }
 
     HomeMenu {

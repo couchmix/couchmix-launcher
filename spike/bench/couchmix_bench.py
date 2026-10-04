@@ -1196,12 +1196,14 @@ def sc_pad_slots(ctx):
 
 
 def sc_pairing(ctx):
-    """Pairing driven from the launcher with the Bluetooth manager's fake backend.
+    """The pairing screen (milestone 012), with the Bluetooth manager's fake
+    backend, as a player gets to it.
 
-    A (uinput) power button opens pairing; a fake pad turns up in pairing
-    mode and is paired; a DualShock 4 on a cable asks to pair and the
-    launcher's prompt is answered with A; a pad is forgotten from the
-    Controllers screen.
+    A (uinput) power button opens the power menu and never pairing. With
+    the bench's pad gone, the pairing screen opens by itself and pairs every
+    pad put in pairing mode, in one session. With the pad back, a DualShock
+    4 on a cable asks to pair and A on the pad answers; B closes the screen,
+    and its session with it.
     """
     if not ctx.pad:
         return {"skipped": "needs --pad uinput"}
@@ -1215,147 +1217,70 @@ def sc_pairing(ctx):
     from evdev import UInput, ecodes as e
     ctx.ensure_idle()
     out = {}
+    mine = ("E4:17:D8:00:02:AA", "E4:17:D8:00:02:AB")
 
     def bt_event(kind, since, timeout=8.0, **match):
         return bt.wait(lambda m: m.get("event") == kind and
                        all(m.get(k) == v for k, v in match.items()), since, timeout)
 
-    # The pairing screen by itself: the watch (auto_pair) would pair the
-    # fake's other pad in pairing mode as soon as the session ended, and
-    # its pop-up would take the B this check presses.
-    watch_was = (status.get("auto_pair") or {}).get("on")
-    if watch_was:
-        bt.call("auto_pair", on=False)
+    if (status.get("auto_pair") or {}).get("on"):
+        bt.call("auto_pair", on=False)  # a manager from before milestone 012 pairs by itself too
     power = UInput({e.EV_KEY: [e.KEY_POWER]}, name="Couchmix Test Power Button")
+    pad_gone = False
     try:
         time.sleep(4.0)  # the launcher rescans for power buttons every few seconds
-        m = bt.mark()
-        t0 = time.monotonic()
+        m, t0 = bt.mark(), time.monotonic()
         power.write(e.EV_KEY, e.KEY_POWER, 1); power.syn()
         power.write(e.EV_KEY, e.KEY_POWER, 0); power.syn()
-        opened = ctx.wait_launcher("pair_open", t0, timeout=3.0, why="power_button")
-        discovering = bt_event("discovering", m, on=True)
-        out["power_opens_pairing"] = bool(opened and discovering)
+        out["power_opens_the_power_menu"] = bool(ctx.wait_launcher("power_menu", t0, timeout=3.0,
+                                                                   why="power_button"))
+        time.sleep(0.3)
+        ctx.pad.tap("b")  # Cancel
+        out["power_never_pairs"] = not bt_event("discovering", m, timeout=1.0, on=True)
 
-        # The fake backend has a pad of its own in pairing mode too; whichever
-        # it finds first gets paired.
-        bt.call("fake", op="advertise", address="E4:17:D8:00:02:AA", name="Pro Controller", after=0.5)
-        done = bt_event("session_done", m, timeout=15.0)
-        out["paired"] = bool(done and done.get("result") == "paired")
+        # The last pad goes: the pairing screen by itself, after its grace.
+        m, t1 = bt.mark(), time.monotonic()
+        ctx.pad.close()
+        pad_gone = True
+        opened = ctx.wait_launcher("pair_open", t1, timeout=10, why="no_controller")
+        out["no_pad_opens_pairing"] = bool(opened)
+        out["opened_after_s"] = round(opened["t"] - t1, 1) if opened else None
+        out["discovering"] = bool(bt_event("discovering", m, on=True))
+        for i, address in enumerate(mine):
+            bt.call("fake", op="advertise", address=address, name="Pro Controller", after=0.5)
+            out[f"pad_{i + 1}_paired"] = bool(bt_event("paired", m, timeout=15, address=address))
+        out["one_session"] = len([x for x in ctx.launcher_events(t1) if x["kind"] == "pair_start_sent"]) == 1
         listed = [p["address"] for p in bt.call("list").get("pads", [])]
-        out["listed"] = bool(done) and done.get("address") in listed
+        out["listed"] = all(a in listed for a in mine)
 
-        m = bt.mark()
+        # The pad's back; the screen stays until it's closed.
+        ctx.pad = Pad()
+        pad_gone = False
+        m, t2 = bt.mark(), time.monotonic()
         cable = "1C:A0:B8:00:00:01"
         bt.call("fake", op="authorize", address=cable)
-        asked = ctx.wait_launcher("prompt", t0, timeout=5.0)
+        asked = ctx.wait_launcher("prompt", t2, timeout=5.0)
         time.sleep(0.3)
         ctx.pad.tap("a")
         closed = bt_event("prompt_closed", m, timeout=5.0)
         trusted = [p for p in bt.call("list").get("pads", []) if p["address"] == cable]
         out["cable_prompt_answered"] = bool(asked and closed and closed.get("result") == "accepted"
                                             and trusted and trusted[0].get("trusted"))
-
-        # From the pairing screen: B to the Controllers screen, down to the
-        # first pad ("Forget ..."), A.
-        m = bt.mark()
-        first = sorted(bt.call("list").get("pads", []), key=lambda p: (p["name"] or "", p["address"]))[0]
+        out["still_open"] = not ctx.wait_launcher("pair_close", t1, timeout=0.3)
+        m, t3 = bt.mark(), time.monotonic()
         ctx.pad.tap("b")
-        time.sleep(0.3)
-        ctx.pad.tap("down")
-        time.sleep(0.3)
-        ctx.pad.tap("a")
-        gone = bt_event("forgotten", m, timeout=5.0, address=first["address"])
-        out["forgot_from_menu"] = bool(gone)
-        ctx.pad.tap("b")  # back to the library
-        time.sleep(0.3)
+        out["b_closes_it"] = bool(ctx.wait_launcher("pair_close", t3, timeout=3.0, why="back"))
+        out["nothing_scans_after"] = bool(bt_event("session_done", m, timeout=5.0)) and \
+            not bt.call("status").get("session")
     finally:
         power.close()
-        bt.call("fake", op="unadvertise")  # whichever pad wasn't paired leaves pairing mode
-        if watch_was:
-            bt.call("auto_pair", on=True)
-    out["passed"] = all(v for k, v in out.items() if k != "passed")
-    return out
-
-
-def sc_auto_pair(ctx):
-    """Pairing by itself, with the Bluetooth manager's fake backend.
-
-    A pad put in pairing mode while the library is up is paired by
-    couchmix-bt's watch and the launcher pops up; A on the new pad keeps
-    it (a uinput pad whose phys is the address: couchmix-input keys a pad
-    by uniq, else phys, and a real Bluetooth pad's uniq is its address);
-    B on the bench's pad drops the next one; a game stops the watch.
-    """
-    if not ctx.pad:
-        return {"skipped": "needs --pad uinput"}
-    path = os.path.join(os.path.dirname(ctx.args.socket), "couchmix-bt.sock")
-    if not os.path.exists(path):
-        return {"skipped": "no couchmix-bt"}
-    bt = Sup(path, timeout=5)
-    status = bt.call("status")
-    if status.get("backend") != "fake":
-        return {"skipped": "needs couchmix-bt --backend fake"}
-    if "auto_pair" not in status:
-        return {"skipped": "couchmix-bt has no watch"}
-    ctx.ensure_idle()
-    watch_was = status["auto_pair"]["on"]
-    bt.call("auto_pair", on=True)
-    out, new = {}, None
-    mine, theirs = "E4:17:D8:00:03:01", "E4:17:D8:00:03:02"
-
-    def bt_event(kind, since, timeout=8.0, **match):
-        return bt.wait(lambda m: m.get("event") == kind and
-                       all(m.get(k) == v for k, v in match.items()), since, timeout)
-
-    def paired_pads():
-        return [p["address"] for p in bt.call("list").get("pads", [])]
-
-    try:
-        # Bursts are 5 s every 15 s by default: a pad can wait that long.
-        m, t0 = bt.mark(), time.monotonic()
-        bt.call("fake", op="advertise", address=mine, name="Pro Controller", after=0.3)
-        paired = bt_event("auto_paired", m, timeout=30, address=mine)
-        out["found_after_s"] = round(time.monotonic() - t0, 1) if paired else None
-        out["paired_and_shown"] = bool(paired and ctx.wait_launcher("new_pad_shown", t0, address=mine))
-        ctx.screenshot("auto_pair_popup")
-        new = Pad(phys=mine.lower())  # its input node turns up
-        new.tap("a")
-        kept = bt_event("auto_pair_kept", m, timeout=5, address=mine)
-        out["kept_by_a_on_it"] = bool(kept and kept.get("why") == "pressed")
-        out["ready_toast"] = bool(ctx.wait_launcher("toast", t0, text="Pro Controller is ready."))
-        out["still_paired"] = mine in paired_pads()
-
-        m, t1 = bt.mark(), time.monotonic()
-        bt.call("fake", op="advertise", address=theirs, name="Neighbour's pad", after=0.3)
-        paired = bt_event("auto_paired", m, timeout=30, address=theirs)
-        shown = ctx.wait_launcher("new_pad_shown", t1, address=theirs)
-        time.sleep(0.3)
-        ctx.pad.tap("b")  # another pad's B
-        dropped = bt_event("auto_pair_dropped", m, timeout=5, address=theirs)
-        out["b_on_another_pad_drops_it"] = bool(paired and shown and dropped
-                                                 and dropped.get("reason") == "dismissed")
-        out["quiet_toast"] = bool(ctx.wait_launcher("toast", t1, text="Neighbour's pad wasn't kept.",
-                                                    quiet=True))
-        out["gone"] = theirs not in paired_pads()
-
-        r, ev = ctx.launch("probe.wasc")
-        w = bt.call("status")["auto_pair"]
-        out["no_burst_during_a_game"] = bool(ev) and w["watch"] == "game" and not w["burst"]
-        m = ctx.sup.mark()
-        ctx.sup.call("quit")
-        ctx.sup.wait_state("idle", m, 10)
-    finally:
-        if new:
-            new.close()
+        if pad_gone:
+            ctx.pad = Pad()
         bt.call("fake", op="unadvertise")
-        if mine in paired_pads():
-            bt.call("forget", address=mine)
-        bt.call("auto_pair", on=watch_was)
-        ctx.ensure_idle()
-    out["passed"] = all(v for k, v in out.items() if k not in ("passed", "found_after_s"))
+        for address in mine:
+            bt.call("forget", address=address)
+    out["passed"] = all(v for k, v in out.items() if k not in ("passed", "opened_after_s"))
     return out
-
 
 CHECKS = [
     ("home_resume_sigstop", lambda c: sc_home_resume(c, "sigstop")),
@@ -1383,7 +1308,6 @@ CHECKS = [
     ("reboot_fallback_launcher", sc_reboot_fallback_launcher),
     ("pad_slots", sc_pad_slots),
     ("pairing", sc_pairing),
-    ("auto_pair", sc_auto_pair),
 ]
 
 

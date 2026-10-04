@@ -14,6 +14,10 @@ runner uses, and:
   - reads Home from the raw joystick button, not SDL's controller Guide
     (SDL holds Guide's release for 250 ms and drops a second press inside
     it), with Start held for 2 s as Home on a pad that has none;
+  - follows each pad's labels for confirm and back: on a Nintendo-layout
+    pad A (the right button) confirms and B (the bottom one) goes back;
+  - logs each new pad's report count over its first 30 s, so a pad that
+    connects and then sends nothing shows (milestone 012);
   - sends Home to the supervisor itself (pause while a game runs, resume
     while it's paused), so a UI that's hidden or stalled can't delay it;
   - notices a streaming pad going silent and tells the supervisor.
@@ -24,15 +28,23 @@ nothing while nobody touches a pad.
 
 Events (service -> every client), one JSON object per line:
   {"event": "pads", "t": T, "pads": [{"key": ..., "slot": 0, "name": ...,
-      "battery": "80%" | null, "has_home": true, "silent": false}, ...]}
+      "battery": "80%" | null, "has_home": true, "silent": false,
+      "layout": "nintendo|playstation|xbox|generic"}, ...]}
       on connect and whenever a pad, its slot, battery or silence changes;
       ordered by slot. slot is the library's numbering, or the game's while
-      one runs (null for a pad the game hasn't numbered).
+      one runs (null for a pad the game hasn't numbered). layout is what
+      its buttons say, for a UI's hints: SDL's controller type, else the
+      vendor (057E Nintendo, 054C Sony, 045E Microsoft).
   {"event": "press", "t": T, "action": A, "slot": 0, "key": ..., "repeat": false,
       "via": "button|stick|hold"}
   {"event": "release", "t": T, "action": A, "slot": 0, "key": ...}
-      A is positional: up down left right confirm back x y lb rb start
-      select home. confirm is the bottom face button, whatever its label.
+      A is one of up down left right confirm back x y lb rb start select
+      home. The face buttons follow the labels on a Nintendo-layout pad:
+      A (right) is confirm, B (bottom) back, X (top) x and Y (left) y. On
+      every other pad they're positions, which on Xbox and PlayStation pads
+      are the same thing: the bottom button confirms, the right one goes
+      back, the left one is x and the top one y. A game sees positions
+      whatever the pad: the runner reads its own SDL.
       Held directions, x, lb and rb repeat (repeat: true, no release
       between). The left stick is a d-pad (via "stick"). Start on a pad
       without Home presses on release, unless it was held into Home (via
@@ -59,7 +71,11 @@ numbering during a game.
 
 Everything is also appended to <results>/input.jsonl with a CLOCK_MONOTONIC
 timestamp, the clock the supervisor, the launcher and the runner use. Past
-8 MB it becomes input.jsonl.1 and a new one starts.
+8 MB it becomes input.jsonl.1 and a new one starts. That includes a
+pad_reports record for each pad 5, 10 and 30 s after it was added: the
+input reports its node has sent so far (frames with a change in them, so a
+pad nobody touches sends few), its motion sensor's (which stream the whole
+time it's connected, on pads that have one) and its presses.
 """
 
 import argparse
@@ -78,8 +94,10 @@ import time
 # Before SDL starts. With no window SDL doesn't drop pad input anyway; the
 # hint is for parity with the runner. HIDAPI off: evdev and the kernel
 # drivers only, or SDL would send pads its own init, LED and rumble
-# commands. Button labels off: the bottom face button is A (confirm) on
-# every pad, as in the runner. No signal handlers: SIGTERM stops us.
+# commands. Button labels off: SDL's buttons are positions on every pad,
+# as in the runner, and the Nintendo swap is ours (LAYOUT_BUTTONS), so it
+# doesn't depend on which mapping file is loaded. No signal handlers:
+# SIGTERM stops us.
 os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")
 os.environ.setdefault("SDL_JOYSTICK_HIDAPI", "0")
 os.environ.setdefault("SDL_GAMECONTROLLER_USE_BUTTON_LABELS", "0")
@@ -105,14 +123,57 @@ MAPPING_FILES = ("~/couchmix/src/wasmcart-native/deps/gamecontrollerdb.txt",
                  "/build/wasmcart-native/deps/gamecontrollerdb.txt")
 
 # SDL_GameControllerButton -> action. GUIDE is missing on purpose: Home
-# comes from the raw joystick button (see Pad.guide).
+# comes from the raw joystick button (see Pad.guide). SDL's buttons are
+# positions: A the bottom face button, B the right, X the left, Y the top.
 BUTTONS = {0: "confirm", 1: "back", 2: "x", 3: "y", 4: "select", 6: "start",
            9: "lb", 10: "rb", 11: "up", 12: "down", 13: "left", 14: "right"}
+# A Nintendo-layout pad's labels are the other way round: A is the right
+# button and B the bottom one, X the top and Y the left. The launcher's
+# confirm and back follow the labels (milestone 012: on the 8BitDo, the
+# player pressed A, its right button, to confirm), and so do x and y, so
+# a hint that says X names the button marked X.
+LAYOUT_BUTTONS = {"nintendo": {**BUTTONS, 0: "back", 1: "confirm", 2: "y", 3: "x"}}
 GUIDE = 5
 AXIS_LEFTX, AXIS_LEFTY = 0, 1
 
+# SDL_GameControllerType, as SDL_GameControllerGetType says it (SDL 2.0.12;
+# the Joy-Cons' own types from 2.24).
+NINTENDO_TYPES = (5, 11, 12, 13)  # Switch Pro, Joy-Con left, right, pair
+PLAYSTATION_TYPES = (3, 4, 7)  # PS3, PS4, PS5
+XBOX_TYPES = (1, 2)  # Xbox 360, Xbox One
+VENDORS = {0x057E: "nintendo", 0x054C: "playstation", 0x045E: "xbox"}
+
+# A new pad's report counts go to the log this long after it was added.
+REPORT_CHECKS = (5.0, 10.0, 30.0)
+EVENT = struct.Struct("llHHi")  # struct input_event: a timeval, type, code, value
+EV_SYN = SYN_REPORT = 0
+
 
 # ── pure logic: keys, slots, buttons ──
+
+def layout_of(ctype, vendor):
+    """What a pad's face buttons say: "nintendo", "playstation", "xbox" or
+    "generic". SDL's controller type first, then the USB vendor: a
+    third-party pad in Switch mode (the 8BitDo) says it's a Switch Pro
+    Controller, with Nintendo's vendor ID."""
+    if ctype in NINTENDO_TYPES:
+        return "nintendo"
+    if ctype in PLAYSTATION_TYPES:
+        return "playstation"
+    if ctype in XBOX_TYPES:
+        return "xbox"
+    return VENDORS.get(vendor, "generic")
+
+
+def syn_reports(data):
+    """How many input reports (SYN_REPORT events) are in what was read from
+    an event node."""
+    n = 0
+    for _, _, typ, code, _ in EVENT.iter_unpack(data[:len(data) - len(data) % EVENT.size]):
+        if typ == EV_SYN and code == SYN_REPORT:
+            n += 1
+    return n
+
 
 def clean_key(key):
     """Match pad_key_clean() in the runner (src/pad_slots.h)."""
@@ -354,6 +415,7 @@ class PadWatch:
         self.last = {}  # key -> monotonic of the last report
         self.streaming = {}  # key -> recent poll times that had data
         self.lost = set()
+        self.reports = {}  # key -> input reports read from its sensor nodes
 
     def watch(self, key, node, devs=None):
         """Start watching a pad's motion-sensor node, if it has one. Again
@@ -397,6 +459,7 @@ class PadWatch:
         self.last.pop(key, None)
         self.streaming.pop(key, None)
         self.lost.discard(key)
+        self.reports.pop(key, None)
 
     def active(self):
         return any(self.nodes.values())
@@ -406,12 +469,17 @@ class PadWatch:
         lost, back = [], []
         for key, devs in self.nodes.items():
             got = False
+            n = 0
             for d in devs:
                 try:
-                    while d.read_one() is not None:
+                    while (ev := d.read_one()) is not None:
                         got = True
+                        if getattr(ev, "type", None) == EV_SYN and getattr(ev, "code", None) == SYN_REPORT:
+                            n += 1
                 except (BlockingIOError, OSError):
                     pass
+            if n:
+                self.reports[key] = self.reports.get(key, 0) + n
             if got:
                 self.last[key] = now
                 times = self.streaming[key]
@@ -467,6 +535,15 @@ class SDL:
         for name, (res, args) in sigs.items():
             f = getattr(L, name)
             f.restype, f.argtypes = res, args
+        # What the pad is, for its layout: GetType is SDL 2.0.12's, the
+        # vendor 2.0.6's. Either may be missing from an older SDL.
+        self.optional = {}
+        for name, res in (("SDL_GameControllerGetType", i), ("SDL_GameControllerGetVendor", ctypes.c_uint16),
+                          ("SDL_GameControllerGetProduct", ctypes.c_uint16)):
+            f = getattr(L, name, None)
+            if f is not None:
+                f.restype, f.argtypes = res, [vp]
+                self.optional[name] = f
         self.buf = ctypes.create_string_buffer(56)  # sizeof(SDL_Event)
 
     @staticmethod
@@ -553,6 +630,15 @@ class SDL:
     def remapped(self, gc):
         bind = self.lib.SDL_GameControllerGetBindForButton(gc, GUIDE)
         return (bind.a if bind.type == 1 else None), bind.type != 0
+
+    def identity(self, gc):
+        """(SDL's controller type, vendor, product): 0 for what this SDL
+        can't say."""
+        def ask(name):
+            f = self.optional.get(name)
+            return int(f(gc)) if f else 0
+        return (ask("SDL_GameControllerGetType"), ask("SDL_GameControllerGetVendor"),
+                ask("SDL_GameControllerGetProduct"))
 
     def close(self, gc):
         self.lib.SDL_GameControllerClose(gc)
@@ -656,13 +742,22 @@ class Conn:
 
 
 class Pad:
-    def __init__(self, iid, gc, key, node, name, guide, has_home):
+    def __init__(self, iid, gc, key, node, name, guide, has_home, layout="generic"):
         self.iid, self.gc, self.key, self.node, self.name = iid, gc, key, node, name
         self.guide = guide  # the raw joystick button Home is mapped from, or None
         self.has_home = has_home
+        self.layout = layout
+        self.buttons = LAYOUT_BUTTONS.get(layout, BUTTONS)  # SDL button -> action
+        self.identity = {}  # SDL's type, vendor and product, for the log
         self.fd = None  # our own read-only handle on its event node, to wake on
         self.shown = None  # the slot its LEDs show
         self.battery = None
+        # Its first 30 s: input reports read from its node, and presses,
+        # logged at REPORT_CHECKS (Service.check_reports).
+        self.added = time.monotonic()
+        self.checks = list(REPORT_CHECKS)
+        self.reports = 0
+        self.presses = 0
 
 
 # ── the service ──
@@ -761,7 +856,8 @@ class Service:
 
     def pad_list(self):
         pads = [{"key": p.key, "slot": self.slot_of(p.key), "name": p.name, "battery": p.battery,
-                 "has_home": p.has_home, "silent": p.key in self.watch.lost} for p in self.pads.values()]
+                 "has_home": p.has_home, "silent": p.key in self.watch.lost, "layout": p.layout}
+                for p in self.pads.values()]
         return sorted(pads, key=lambda p: (p["slot"] is None, p["slot"] or 0))
 
     def publish(self, msg):
@@ -826,8 +922,8 @@ class Service:
                 if a == GUIDE:
                     if p.guide is None:  # Home isn't a plain button on this pad: take SDL's
                         self.emit(self.actions.button(which, "home", b == 1, time.monotonic()))
-                elif a in BUTTONS:
-                    self.emit(self.actions.button(which, BUTTONS[a], b == 1, time.monotonic(),
+                elif a in p.buttons:
+                    self.emit(self.actions.button(which, p.buttons[a], b == 1, time.monotonic(),
                                                   p.has_home))
             elif typ in (S.JOYBUTTONDOWN, S.JOYBUTTONUP):
                 p = self.pads.get(which)
@@ -848,7 +944,10 @@ class Service:
                 continue
             gc, name, node, guide, has_home = opened
             key = (node_key(node) if node else "") or f"sdl-{iid}"
-            self.pad_added(Pad(iid, gc, key, node, name, guide, has_home))
+            ctype, vendor, product = self.sdl.identity(gc)
+            p = Pad(iid, gc, key, node, name, guide, has_home, layout_of(ctype, vendor))
+            p.identity = {"type": ctype, "vendor": f"{vendor:04x}", "product": f"{product:04x}"}
+            self.pad_added(p)
 
     def pad_added(self, p):
         self.pads[p.iid] = p
@@ -868,7 +967,7 @@ class Service:
                 self.push_slots()
         self.show_leds()
         self.log("pad_added", name=p.name, key=p.key, node=p.node, slot=slot, has_home=p.has_home,
-                 guide=p.guide)
+                 guide=p.guide, layout=p.layout, **p.identity)
         self.publish_pads()
 
     def pad_removed(self, iid):
@@ -891,14 +990,19 @@ class Service:
                 self.to_sup(cmd="pad_lost", key=p.key, why="removed")
             if self.state not in GAME_OWNS_SLOTS and self.slots.release(p.key):
                 self.push_slots()
-        self.log("pad_removed", name=p.name, key=p.key)
+        # Inside its first 30 s: what it sent before it went.
+        early = {"after_s": round(time.monotonic() - p.added, 1), "reports": p.reports,
+                 "presses": p.presses} if p.checks else {}
+        self.log("pad_removed", name=p.name, key=p.key, **early)
         self.publish_pads()
 
     def drain(self, p):
-        """Empty our handle on the pad's node: it only wakes the loop."""
+        """Empty our handle on the pad's node: it wakes the loop, and over
+        the pad's first 30 s its reports are counted."""
         try:
-            while os.read(p.fd, 64 * 24):
-                pass
+            while data := os.read(p.fd, 64 * EVENT.size):
+                if p.checks:
+                    p.reports += syn_reports(data)
         except BlockingIOError:
             pass
         except OSError:  # gone (ENODEV): SDL says so on the pump
@@ -916,6 +1020,8 @@ class Service:
             p = self.pads.get(iid)
             k = p.key if p else key
             s = self.slot_of(k) if p else slot
+            if p and kind == "press" and not repeat:
+                p.presses += 1
             if action == "home":
                 if kind == "press":
                     self.home(k, s, via)
@@ -1109,9 +1215,20 @@ class Service:
             due.append(self.watched + self.watch.every)
         if self.pads:
             due.append(self.batteries_read + BATTERY_EVERY_S)
+        due += [p.added + p.checks[0] for p in self.pads.values() if p.checks]
         if not self.sup:
             due.append(self.sup_tried + SUP_RETRY_S)
         return min(due)
+
+    def check_reports(self, now):
+        """A new pad's input so far, at 5, 10 and 30 s: one that connected
+        and then sent nothing (milestone 012, finding 7) shows here."""
+        for p in self.pads.values():
+            while p.checks and now - p.added >= p.checks[0]:
+                after = p.checks.pop(0)
+                self.log("pad_reports", key=p.key, name=p.name, after_s=after, reports=p.reports,
+                         sensor_reports=self.watch.reports.get(p.key) if self.watch.nodes.get(p.key) else None,
+                         presses=p.presses, silent=p.key in self.watch.lost)
 
     def step(self, max_wait=None):
         """One pass: wait for something, handle it."""
@@ -1149,6 +1266,8 @@ class Service:
         if self.watch.active() and now - self.watched >= self.watch.every:
             self.watched = now
             self.check_silence(now)
+        if any(p.checks and now - p.added >= p.checks[0] for p in self.pads.values()):
+            self.check_reports(now)
         if self.pads and now - self.batteries_read >= BATTERY_EVERY_S:
             self.batteries_read = now
             changed = False
