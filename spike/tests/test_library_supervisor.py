@@ -932,6 +932,34 @@ class FailureCount(Base):
         self.assertEqual(self.game(gid)["failures"], 1)
 
 
+class QuitTimeout(Base):
+    """A game that doesn't exit after Quit's SIGTERM is killed at
+    --quit-grace, and the kill event says what each of its threads was
+    waiting in."""
+    extra = ("--quit-grace", "1")
+
+    def test_stuck_exit_is_killed_with_its_threads(self):
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "stuck_exit")
+        term = self.launch_and_quit(gid, run_for=0.3)
+        self.assertIsNotNone(term, self.sup.output())
+        self.assertEqual(term["reason"], "quit_timeout")
+        kill = [e for e in self.sup.events() if e["kind"] == "kill"][-1]
+        self.assertEqual((kill["reason"], kill["sig"]), ("quit_timeout", "SIGKILL"))
+        # The fake runner's one thread, asleep: "python3 S <wchan>".
+        self.assertEqual(len(kill.get("threads", [])), 1, kill)
+        name, state, wchan = kill["threads"][0].split(" ", 2)
+        self.assertEqual(state, "S", kill["threads"])
+        self.assertTrue(name and wchan, kill["threads"])
+
+    def test_a_quit_that_exits_records_no_threads(self):
+        gid = self.install("/game.wasc")
+        self.assertEqual(self.launch_and_quit(gid, run_for=0.3)["reason"], "quit")
+        kill = [e for e in self.sup.events() if e["kind"] == "kill"][-1]
+        self.assertEqual((kill["reason"], kill["sig"]), ("quit", "SIGTERM"))
+        self.assertNotIn("threads", kill)
+
+
 class RaiseHold(Base):
     """hold_raise: the launcher's starting screen is over the game's window,
     which maps below it, so the game is raised only once the launcher says

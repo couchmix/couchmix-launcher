@@ -609,6 +609,12 @@ while not stop:
     if mode == "chatty":
         print(f"chatty {frame} " + "x" * 2000, flush=True)
     time.sleep(1 / 60)
+if mode == "stuck_exit":
+    # Saved, then stuck on the way out, as the real one was in node's
+    # platform teardown.
+    print("wasmcart: shutting down", flush=True)
+    while True:
+        time.sleep(1)
 sys.exit(0)
 '''
 
