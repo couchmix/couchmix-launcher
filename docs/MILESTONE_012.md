@@ -133,3 +133,149 @@ Worked as intended:
 - Rumble lasts as long as the game asks.
 - Nothing scans while the pairing screen is closed.
 - Everything that passed before still passes.
+
+## Results
+
+Branch `m12-fixes`: `m12-ui` (labels, the power menu, the pairing screen
+in both launchers) and `m12-bt` (multi-pad sessions in couchmix-bt, the
+watch removed) merged, and the runner at the fork's `couchmix` `d3707c5`.
+Everything below ran on that code. Not done yet: task 5, the second
+hands-on session.
+
+### Integration
+
+- **The bench's `pairing` check** was rewritten on both branches, against
+  each other's half. Merged into one, for both launchers: the power
+  button opens the power menu and starts no session; with the bench's pad
+  gone the pairing screen opens by itself (3.1 s) and the fake's own pad
+  and two more pair in one session (one `pair_start`); the screen stays
+  when the pad comes back; A answers a DualShock 4's cable prompt; B
+  closes it with one `session_done`, and nothing scans after. `m12-bt`'s
+  `multi_pair` (two pads one at a time, a failing third doesn't end it)
+  and `no_discovery` (no session or discovery in the library or a game)
+  pass with both launchers too, and so does `drive.py screens`'
+  `one_session_for_both`, against the real couchmix-bt's fake.
+- **Closing the screen and opening it again at once:** couchmix-bt holds
+  the new `pair_start` until the old session is done, so the old one's
+  `session_done` comes before the new one's reply. Both launchers took it
+  for the new session and sent another `pair_start`. It healed (a second
+  multi start joins the running session), but each launcher now ignores
+  events from a session it cancelled
+  (`Pairing.test_closed_and_opened_again_at_once`, which fails without).
+- **A Pro Controller's player LEDs:** hid-nintendo names the Home LED
+  `<dev>:blue:player-5`, next to four green player LEDs, so couchmix-input
+  counted five and used the DualSense pattern: player 1 lit the third LED.
+  Only the colour most of them share counts now, and an LED is written only
+  when its brightness changes (each write is a command that waits in
+  hid-nintendo's rate limiter, ahead of rumble). `Leds` tests. Not seen on
+  the 8BitDo yet: it was asleep.
+- **This doc:** the last edit before the branches dropped the pairing
+  screen's bullets on opening by itself, staying until closed, the power
+  button and the pop-up's removal, along with the idle timeout it meant to
+  drop. They're back, without the timeout.
+
+### The runner
+
+The fork's `couchmix` is now `d3707c5`: `2cc06cd` plus `v4-hide-cursor`
+(`4a88959`) and `v4-rumble-rate` (`45f5401`), pushed as a fast-forward and
+pinned in `spike/sim/Dockerfile` and `spike/pi/setup.sh`.
+`v4-rumble-rate` sits on `v4-sdl-rumble` as rebased (`905b1e9`), which
+`couchmix` already had as `365b7bd`; the merge kept `couchmix`'s backend
+and took only the rate change. The runner's tests on the merge's build,
+in `couchmix-sim`: 33 without `/dev`, `cursor_test` among them, and 4
+with uinput (`pad_hotplug`, `rumble_sdl`, `pad_input`, `rumble_rate`), all
+passing.
+
+What the rumble branch found, in short: the runner never re-sent rumble
+every frame (SDL drops a repeat at the same strength); what reached the
+pad was the start, SDL's own refresh every 2 s and the stop, and
+hid-nintendo keeps a pad buzzing only about 0.4 s after each effect. The
+"exceeded max attempts" warnings about every 5 s are hid-nintendo's rate
+limiter giving up on a link whose reports were unevenly spaced, likely
+because background pairing was scanning during that test. Nothing in
+couchmix sends on a timer.
+
+### Suites
+
+All in the sim, on images rebuilt at `d3707c5` (`couchmix-sim`,
+`couchmix-sim-systemd`, `m5-sim`, `m5-sim-systemd`, `couchmix-dev-base`,
+`couchmix-dev`). All passed but `stale_input_sigstop`, as before.
+
+| Suite | Where | Result |
+|---|---|---|
+| Launcher logic; couchmix-system; couchmix-input | the Mac's Python | 250; 98 (1 skipped); 40 (3 skipped) |
+| The soak's, the sweep's and the log reader's tests | the Mac's Python | 85 (2 skipped) |
+| Library (`run-library-tests.sh`); the scope and boot tests | `couchmix-sim`, no network; the systemd sim | 278 (8 skipped); 21 |
+| Launcher headless UI, Settings and power; end to end | `m5-sim` | 57; 12 |
+| couchmix-system; couchmix-input | `m5-sim` | 98; 40 (3 skipped) |
+| couchmix-input with uinput (an Xbox 360 pad, a Switch Pro Controller) | `couchmix-sim`, `/dev` | 40 |
+| The stand-in's UI, `test_osk`, library | `couchmix-sim` | 55, 46, 8 |
+| couchmix-bt against python-dbusmock | `m12-cmbt-test` | 55 |
+| `launcher/sim/run.sh screens`, `real` | `m5-sim` | pass |
+| The runner's tests | `couchmix-sim`, the merge's build, `/dev` | 37 |
+| The bench without a pad | `m5-sim` | 14 pass, 13 skipped |
+| The systemd bench; `drive.py systemd` | `m5-sim-systemd` | 19 pass, 8 skipped; pass |
+| The uinput bench (Qt launcher) | `m5-sim`, `/dev` | 21 pass, `stale_input_sigstop` fails, 5 skipped (systemd) |
+| The bench's `pairing`, `multi_pair`, `no_discovery`, `pad_slots` with the stand-in | `couchmix-sim`, `/dev` | pass |
+| `couchmix-dev` (`dev/tests`) | the Mac, the dev image | 63 (4 skipped: they need a Pi) |
+
+### On the Pi
+
+Deployed (`setup.sh` rebuilt the runner at `d3707c5`), all five services
+restarted. No hands: the 8BitDo was asleep the whole time, and nothing was
+paired or forgotten. A uinput Xbox 360 pad stood in for a player, and a
+uinput device named like the bench's power button for the Pi's (the
+launcher's logind inhibitor on the power key was checked first). The
+script is `~/couchmix/results/m12_pi.py` on the Pi, its output
+`m12-pi-*` beside it.
+
+- **The pairing screen by itself:** after the restart, with no pad,
+  `pair_open` (`no_controller`) came 3.0 s after the launcher's
+  `no_pad`, and couchmix-bt ran a multi session at −85 dBm, discovering.
+  A pad connecting left it open; B closed it, couchmix-bt sent one
+  `session_done` (`canceled`, `multi`) and stopped discovering.
+- **Home held 3 s** in the library: no power menu, only `home_press`.
+- **The power button:** the power menu, on Cancel; B cancelled it,
+  nothing was asked or confirmed, and no session started.
+- **No discovery while the screen is closed:** 3 minutes in the library,
+  polled every 2 s: never a session or discovery, no `discovering`
+  events, and `bluetoothctl show` said `Discovering: no`. The bench's
+  `no_discovery` passed on the real adapter too.
+- **The only pad dropping mid-game:** the probe paused 0.08 s after the
+  uinput pad went, and the pairing screen came over it 3.1 s after, with
+  a session. With a pad back the screen stayed; B closed it to the Home
+  menu, the game still paused and scanning stopped; A resumed it, with
+  nothing scanning in the game.
+- **The cursor:** `vc4-hdmi-0` and `-1` (CEC) report relative motion, so
+  labwc has a pointer. With the pointer moved (`wlrctl`) to the middle and
+  to the top left of the probe, launched through the supervisor, `grim -c`
+  shows no cursor (0 cursor pixels within 60 px). The control, the
+  runner from before `v4-hide-cursor` run the same way: a cursor (50
+  pixels) at both places; the deployed one: none.
+- **The bench** (`checks --pad uinput`): 25 pass, `stale_input_sigstop`
+  fails as before, `pairing` and `multi_pair` skip (they need the fake
+  backend). Home to menu painted p95 11.6 ms (SIGSTOP) and 19.7 ms
+  (cooperative); restart_launcher 1.07 s.
+- **The cart sweep** (`--pad uinput --sound pipewire`, by URL): every v4
+  cart plays at 59.4-60 fps, first frame 0.30-0.49 s, Home and Resume
+  19.8-23.9 ms; both ABI 3 carts refused with the sentence. The PipeWire
+  recording works on the Pi: 13 of the 17 carts made sound.
+- **couchmix-dev's `OnThePi`:** 4 pass (on the Pi, edit to first frame
+  1.21 s). A first run failed: ssh to the Pi timed out for about four
+  minutes. Suspecting the pairing screen's discovery and Wi-Fi sharing
+  the radio, I measured both ways: pinging the router from the Pi and the
+  Pi from the Mac, a minute each with the screen scanning and closed,
+  twice; no difference (11-18 ms average, nothing over 100 ms either
+  way). The outage stays unexplained.
+- Left running: all five services active, the pairing screen open by
+  itself (no pad), scanning, as designed.
+
+### Left
+
+- **The second hands-on session** (HANDS_ON.md): A and B on the 8BitDo,
+  no power menu on a held Home, rumble for the whole hold (with a count of
+  the kernel's rate-limiter warnings while the pairing screen is closed),
+  the pairing screen opening by itself when the 8BitDo is off or forgotten
+  and mid-game, pairing it from the sofa, a second pad from Controllers,
+  the power button, waking, typing a URL, and items 5, 8, 9 and 11-15.
+- The 8BitDo's player LEDs after the LED fix.
