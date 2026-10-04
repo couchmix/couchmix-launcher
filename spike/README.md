@@ -83,7 +83,9 @@ docker exec cm-sd /spike/sim/systemd-run-checks.sh
 ```
 
 The supervisor tests that need real scopes (TasksMax, milestone 011) run
-in the systemd image with `tests/run-scope-tests.sh`.
+in the systemd image with `tests/run-scope-tests.sh`, and so do
+`test_boot`'s, which run setup.sh's boot changes on a fake root and try
+getty's restarts.
 
 The sim checks behavior, not performance: it renders in software.
 

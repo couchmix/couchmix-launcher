@@ -268,13 +268,25 @@ milestone 011 now.
   and its Home and A presses reached this container's couchmix-input
   (the runner logged that pad as its controller 0). With a tmpfs over the
   container's `/dev/input`, no game saw it and the bench passed.
+- **Review:** no change. Every launch goes through `Supervisor.launch`
+  and its scope: library games, dev carts (`couchmix-dev push --launch`
+  too) and Restart's second launch; the dev console runs `--no-scope`, so
+  no limit there, as before. The Pi's measurement files agree with the
+  table above. During the grace after a refusal, Restart is refused (the
+  game has a kill reason), Quit and Force quit keep `tasks_max`, a Home
+  pauses it and the SIGKILL still comes at the grace. Suites on `m11-boot`
+  all pass (below).
 - **Left:** a networked cart with sound (15, by the sum) isn't measured.
   A runner that dies of a refusal before the watchdog has found its scope
   is counted only through a parent: not on a kernel without
   `pids.events.local`, nor when the supervisor's parent isn't one of the
   scope's (on the Pi both are in `app.slice`). Its crash or hang is then
   said as before, though the real runner hangs rather than dies, and a
-  hang is caught.
+  hang is caught. The parent's count takes in every unit under
+  `app.slice`, so a refusal in another one while a game runs (the second
+  supervisor `task_count.py limit` starts, say) turns that game's crash,
+  hang or own exit into `tasks_max` when it ends. None of the console's
+  units comes near its limit; don't run `limit` during play.
 
 ### 4. Boot time
 
@@ -440,3 +452,49 @@ Before the kernel: the press to the shutdown's end went from 4.31 s to
   `tryboot.txt` and `cmdline-tryboot.txt` for R3. Results are in
   `~/couchmix/results/boot-*` and `~/couchmix/results/m11-boot/` (the
   helper scripts, labwc's debug logs and the five shutdowns' journals).
+- **Review** (branch `m11-review`, deployed; no reboot, so neither fix has
+  booted on the Pi yet):
+  - **labwc can now lose a race with the display's driver.** In R5's
+    kernel log v3d (render only) registers at 2.87 s and vc4, the display,
+    at 3.18 s; labwc's process started at 3.96 s (4.00-4.92 s in R2-R4),
+    against 13.6 s before the change. wlroots 0.20 waits for a DRM device only when there is
+    none at all, and skips one that can't drive a display, so a labwc
+    started between the two finds no GPU and exits at once. getty@'s own
+    settings start the autologin again at once and stop after five starts
+    in 10 s: a blank TV until a reboot, ssh unaffected. None of the five
+    boots hit it. The drop-in (now `spike/pi/boot/getty-tty1.conf`, still
+    `Type=simple`) waits 1 s between tries and allows 30 a minute, about
+    40 s for vc4. `test_boot.GettyRetries`: a stand-in for getty@ whose
+    "labwc" fails until "vc4" appears 2-2.5 s in; with the first drop-in
+    it has given up for good by then, with this one it runs after 3
+    starts. Waiting for vc4 before `exec labwc` would save that second,
+    but it's a step in every boot that only a reboot can test.
+  - **The copied systemd-user-sessions unit** hides the packaged one. Were
+    it to name a program that's gone, it would fail, `/run/nologin` would
+    stay, and every login but root's would be refused, ssh's too. setup.sh
+    now checks that the program is there, and when the packaged unit isn't
+    what it expects it removes its copy, so the packaged unit (3 s slower)
+    comes back, rather than leaving the old copy in place. A systemd
+    upgrade that changes the unit is followed at the next setup.sh.
+    `test_boot.SetupBoot` (5) runs setup.sh's "boot time" section on a
+    fake root: a first run, then one with nothing to do and no reboot; the
+    first drop-in replaced; a changed unit followed; one that can't start
+    dropped; someone else's copy left alone. Four fail on `m11-boot`.
+  - **Shutdown order:** NetworkManager and wpa_supplicant now stop
+    alongside the user manager rather than after the sessions (R5: all
+    three began at 125.49 s; the user manager was done 0.15 s later,
+    NetworkManager 0.64 s). Nothing of the console's needs the network to
+    stop.
+  - **Checked, no change:** with no network or a slow DHCP nothing waits:
+    `network-online.target` isn't in the boot any more, and ssh is
+    `After=network.target` as before. With the TV off, vc4 and its
+    connectors are there anyway. Bluetooth: hci0's patch was done at
+    4.15 s and couchmix-bt started at 6.52 s; it waits for an adapter if
+    there isn't one. Sound: vc4's HDMI audio devices come with it, before
+    the user manager (3.58 s), and couchmix-system follows PipeWire. No
+    pads: nothing at boot waits for one. labwc updates D-Bus's activation
+    environment itself (`DBUS_SESSION_BUS_ADDRESS` is in its environment).
+    The power button powers off until the launcher holds its inhibitor,
+    now from its first frame (7.99 s) rather than its start (15.70 s
+    before). The temporary changes are gone: no tryboot files,
+    `auto_initramfs=1`, the journal volatile, `.bash_profile` as it was.

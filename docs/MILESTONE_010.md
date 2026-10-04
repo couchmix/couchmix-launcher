@@ -420,6 +420,9 @@ and the median slope of every pair in it is 3.38 MB/h.
 The same samples, put through the soak's trend as they were, give 3.39
 MB/h. Started at 2:00 instead, the 6-hour life `--kill-until 0.25` leaves
 in an 8-hour run, and flat after their last, they give 0.00 MB/h.
+Milestone 011's review read these again from the run's `samples.jsonl`:
+the last 63 minutes' slopes, the two samples without a game and the last
+life's 117.7 to 128.7 MB are as above.
 
 **In the sim, with the launcher as it was on `main`.** Two ways, each
 well past the Pi's last life:
