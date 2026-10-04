@@ -7,6 +7,7 @@ thread. Needs PySide6: in the sim, from the repo root,
 
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import types
@@ -95,6 +96,19 @@ class PowerScanTest(unittest.TestCase):
         pb = power.PowerButton(lambda: None)
         self.assertEqual(self.opened, [])
         self.assertEqual(pb.devs, {})
+
+
+@unittest.skipIf(QCoreApplication is None, "needs PySide6")
+class ImportTest(unittest.TestCase):
+    def test_the_launcher_starts_without_evdev(self):
+        """python3-evdev imports asyncio: with it, 0.13 s of the launcher's
+        cold start at boot, before its first frame. It's imported once the
+        first frame is up, when the button is watched (milestone 011)."""
+        code = "import sys, couchmix_launcher.app; print(sorted({'evdev', 'asyncio'} & set(sys.modules)))"
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
+                             cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.strip(), "[]")
 
 
 if __name__ == "__main__":

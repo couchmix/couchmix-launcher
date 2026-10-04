@@ -29,10 +29,21 @@ SYS_INPUT = "/sys/class/input"
 # (udev, or the sim's stand-in for it).
 RESCAN_AFTER_MS = (200, 1000, 3000)
 
-try:
-    from evdev import InputDevice, ecodes, list_devices
-except ImportError:
-    InputDevice = None
+# python3-evdev, imported when the button is first watched (load_evdev):
+# it imports asyncio, 0.13 s of the launcher's cold start at boot. The
+# launcher watches the button once its first frame is up.
+InputDevice = ecodes = list_devices = None
+
+
+def load_evdev():
+    """True once python3-evdev is here (the tests put stand-ins in its place)."""
+    global InputDevice, ecodes, list_devices
+    if InputDevice is None:
+        try:
+            from evdev import InputDevice, ecodes, list_devices  # noqa: F811
+        except ImportError:
+            return False
+    return True
 
 
 def sys_name(path):
@@ -58,7 +69,7 @@ class PowerButton(QObject):
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             pass
-        if InputDevice is None:
+        if not load_evdev():
             return
         self.watcher = QFileSystemWatcher(self)
         if os.path.isdir(INPUT_DIR):

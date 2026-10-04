@@ -214,7 +214,11 @@ class Backend(QObject):
                                  self.wrap(lambda: self.console.on_system_down()), parent=self)
         self.console = Console(self.sup, self.inp, self.bt, log, self.timer, system=self.system,
                                place_path=getattr(args, "state", None))
-        self.power = PowerButton(self.wrap(lambda: self.console.power_pressed()), self) if power else None
+        # The power button is watched from the first frame on (on_first_frame):
+        # its scan, systemd-inhibit and python3-evdev's import are 0.15 s of a
+        # cold start at boot, and nothing can show a press before then anyway.
+        self.power = None
+        self.power_wanted = power
         self.push()  # QML reads every view as it loads
 
     # ── plumbing ──
@@ -417,6 +421,12 @@ class Backend(QObject):
         self.first_done = True
         self.refresh()
         self.refocus()
+        if self.power_wanted:
+            self.power_wanted = False
+            QTimer.singleShot(0, self, self.watch_power)
+
+    def watch_power(self):
+        self.power = PowerButton(self.wrap(lambda: self.console.power_pressed()), self)
 
     def refocus(self):
         """Started (or restarted) with a game in front: labwc gives a new

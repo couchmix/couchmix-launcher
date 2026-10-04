@@ -915,6 +915,30 @@ class Headless(Driver, unittest.TestCase):
         self.shot("new-pad-not-kept")
         self.assertNotIn("E4:17:D8:00:00:08", [p["address"] for p in bt_call(bt_sock, cmd="list")["pads"]])
 
+    def test_the_power_button_is_watched_from_the_first_frame(self):
+        """Its scan, systemd-inhibit and python3-evdev's import (which pulls
+        in asyncio) were 0.15 s of the launcher's cold start at boot, before
+        its first frame (milestone 011). Now they come right after it."""
+        from unittest import mock
+        from couchmix_launcher import backend as be
+        made = []
+
+        class Button:
+            def __init__(self, on_press, parent=None):
+                made.append(time.monotonic())
+                self.on_press = on_press
+
+        with mock.patch.object(be, "PowerButton", Button):
+            self.start_fake()
+            self.launcher(power=True, before_show=lambda b: self.assertIsNone(b.power))
+            self.assertTrue(self.pump(lambda: made and self.logged("first_frame")))
+            self.pump(timeout=0.2)
+        self.assertEqual(len(made), 1)
+        self.assertIsInstance(self.backend.power, Button)
+        self.assertGreaterEqual(made[0], self.logged("first_frame")[0]["t"])
+        self.backend.power.on_press()  # pairing, as before
+        self.assertTrue(self.pump(lambda: self.logged("power_press")))
+
     def test_starts_clear_under_a_running_game(self):
         """A launcher restarted while a game is in front draws nothing over
         it: its first frame is clear, then it freezes."""
