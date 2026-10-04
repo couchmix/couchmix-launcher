@@ -882,8 +882,9 @@ class FakePi(ToolCase):
         self.assertIn("the Pi's console isn't stopped from here", r.stderr)
 
     def test_2_push_launch_the_probe(self):
-        out = self.tool("push", os.path.join(REPO, "spike", "carts", "out", "probe.wasc"), "--launch")
-        self.assertIn("pushed probe.wasc (17540 bytes) to the Pi (fakepi)", out)
+        probe = os.path.join(REPO, "spike", "carts", "out", "probe.wasc")
+        out = self.tool("push", probe, "--launch")
+        self.assertIn(f"pushed probe.wasc ({os.path.getsize(probe)} bytes) to the Pi (fakepi)", out)
         self.assertRegex(out, r"probe\.wasc launched: first frame")
         self.assertIsNotNone(self.vnc.wait(is_probe, timeout=10))
 
