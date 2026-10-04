@@ -1320,7 +1320,8 @@ class Soak:
             self.plant_leak()
         self.write_run()
         self.log(f"ready: {len(self.games)} carts, systemd {self.systemd}, Qt launcher {self.qt}, "
-                 f"pad {a.pad}, every {json.dumps({k: round(v) for k, v in self.every.items()})}")
+                 f"pad {a.pad}, pause mode {self.pause_mode}, reboot dry run {self.reboot_dry_run}, "
+                 f"every {json.dumps({k: round(v) for k, v in self.every.items()})}")
 
     def plant_leak(self):
         """A process that grows by --plant-leak MB a minute, watched like
