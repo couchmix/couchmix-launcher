@@ -261,14 +261,44 @@ script is `~/couchmix/results/m12_pi.py` on the Pi, its output
   19.8-23.9 ms; both ABI 3 carts refused with the sentence. The PipeWire
   recording works on the Pi: 13 of the 17 carts made sound.
 - **couchmix-dev's `OnThePi`:** 4 pass (on the Pi, edit to first frame
-  1.21 s). A first run failed: ssh to the Pi timed out for about four
-  minutes. Suspecting the pairing screen's discovery and Wi-Fi sharing
-  the radio, I measured both ways: pinging the router from the Pi and the
-  Pi from the Mac, a minute each with the screen scanning and closed,
-  twice; no difference (11-18 ms average, nothing over 100 ms either
-  way). The outage stays unexplained.
-- Left running: all five services active, the pairing screen open by
-  itself (no pad), scanning, as designed.
+  1.21 s), on the second try; the first couldn't reach the Pi (below).
+- **The pairing screen's discovery and the Pi's Wi-Fi** (new, and
+  serious): twice, with no pad connected and the screen open by itself,
+  the Pi all but dropped off the network, and both times it came back the
+  second discovery stopped.
+  - About 14:31-14:39 (the screen had opened by itself at 14:28, when
+    the sweep's pad went): ssh timed out or closed during key exchange,
+    pings spiked to 2 s. Closed with Escape over ssh at 14:39: ssh
+    connected in 0.23 s three times, pings 7-123 ms.
+  - About 14:58-15:41, after I opened it again: rsync and ssh failed,
+    pings of 300 bytes or more were 80-100% lost (the router's 0%), small
+    ones 0.5-2.5 s. An ssh got through at 15:41 and closed the screen:
+    1200-byte pings 0% lost at once, 14 ms average.
+  - In between, 14:40-14:58, scanning most of that time, no trouble:
+    small pings from the Mac, and to the router from the Pi, a minute each
+    way, no worse than without it, and the `OnThePi` run. So it isn't
+    constant, but when it bites it takes the Wi-Fi with it. The Pi 5's
+    Wi-Fi and Bluetooth share one chip and antenna (CYW43455), and the
+    screen's discovery is BR/EDR inquiry, back to back.
+  - At 15:41:26, as discovery stopped, someone woke the 8BitDo (it only
+    reconnects when pressed). It connected over Bluetooth, but
+    hid-nintendo's probe timed out (SPI flash and IMU reads, -110) and
+    gave up, so it has no input device and couchmix-input never saw it.
+    It needs turning off and on.
+  - Not changed: the decision is the user's (the screen scans for as long
+    as it's open, and opens by itself with no pad). An idle console with
+    its pad asleep now scans for good, and when that bites, `couchmix-dev
+    --target pi`, deploys, ssh, and a download left running all stall.
+    Options: scan in bursts once nothing new has turned up for a minute
+    or two (a pad held in pairing mode is found within a burst or two),
+    or open the screen by itself only at boot and after the last pad is
+    forgotten, not when it sleeps.
+- Left running: all five services active, at `5a002e4` (the head's code;
+  only docs came after). The pairing screen is closed (my Escape at 15:41,
+  to get back in); with no pad connected it opens by itself again once a
+  pad comes and goes. The 8BitDo is connected over Bluetooth with no
+  input device (above). Not redeployed after that: someone was at the
+  console.
 
 ### Left
 
@@ -279,3 +309,4 @@ script is `~/couchmix/results/m12_pi.py` on the Pi, its output
   and mid-game, pairing it from the sofa, a second pad from Controllers,
   the power button, waking, typing a URL, and items 5, 8, 9 and 11-15.
 - The 8BitDo's player LEDs after the LED fix.
+- The pairing screen's discovery and the Wi-Fi (above): the user's call.
