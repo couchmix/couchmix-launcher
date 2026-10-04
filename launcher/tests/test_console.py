@@ -1305,6 +1305,32 @@ class Pairing(Base):
         self.ev("pairing", "E4:17:D8:00:00:01", "Pro Controller", session=8)
         self.assertEqual(len(self.rows()), 2)
 
+    def test_closed_and_opened_again_at_once(self):
+        """couchmix-bt holds the new start until the old session is done,
+        so the old one's session_done comes before the new one's reply:
+        it isn't the new session's, and starts no third."""
+        c = self.open()
+        self.press("back", "confirm")
+        self.assertEqual(self.bt.cmds()[-3:], ["pair_cancel", "list", "pair_start"])
+        c.on_bt({"reply_to": "pair_cancel", "ok": True})
+        c.on_bt({"event": "session_done", "session": 7, "result": "canceled", "multi": True})
+        self.reply(8)
+        self.assertEqual(self.bt.cmds().count("pair_start"), 2)
+        self.ev("pairing", "E4:17:D8:00:00:01", "Pro Controller", session=8)
+        self.assertEqual(len(self.rows()), 2)
+        self.assertTrue(c.pairing_view()["active"])
+        # Likewise closed and opened twice before couchmix-bt answers.
+        self.press("back", "confirm", "back", "confirm")
+        self.assertEqual(self.bt.cmds().count("pair_start"), 4)
+        c.on_bt({"event": "session_done", "session": 8, "result": "canceled", "multi": True})
+        self.reply(9)  # the start the second close stopped
+        c.on_bt({"event": "session_done", "session": 9, "result": "canceled", "multi": True})
+        self.reply(10)
+        self.assertEqual(self.bt.cmds().count("pair_start"), 4)
+        self.ev("pairing", "E4:17:D8:00:00:02", "Pro Controller", session=10)
+        self.assertEqual(len(self.rows()), 2)
+        self.assertTrue(c.pairing_view()["active"])
+
     def test_from_controllers_over_a_paused_game(self):
         c = self.connect()
         c.on_bt_up()

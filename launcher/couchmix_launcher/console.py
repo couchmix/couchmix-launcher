@@ -362,6 +362,10 @@ class Console:
         self.pair_starts = []
         self.pair_retry_at = None  # refused or ended: asked for again from then
         self.pair_stale = False  # waiting for a session we didn't start (a last launcher's) to end
+        # Ids of our sessions we cancelled. Closing and opening the screen at
+        # once, the old one's session_done comes before the new one's reply,
+        # and isn't the new one's.
+        self.pair_cancelled = []
         # Screens.
         self.screen = "library"
         self.lib_key = None  # the focused tile, kept across re-sorts
@@ -1213,6 +1217,7 @@ class Console:
         elif not want and self.pair_session is not None:
             self.log("pair_cancel_sent", session=self.pair_session["id"])
             self.bt.send(cmd="pair_cancel")
+            self.cancelled(self.pair_session["id"])
             self.pair_session = None
         if not want:
             self.pair_retry_at = None
@@ -1226,19 +1231,28 @@ class Console:
         at = self.pair_retry_at = self.clock() + PAIR_RETRY_S
         self.timer(PAIR_RETRY_S + 0.06, lambda: self.pair_retry(at))
 
+    def cancelled(self, sid):
+        if isinstance(sid, int) and not isinstance(sid, bool):
+            self.pair_cancelled = (self.pair_cancelled + [sid])[-8:]
+
     def ours(self, msg):
         """A session event from our session (couchmix-bt's events carry
         its id; one from before ids, or before the reply, is taken as
-        ours)."""
+        ours, unless it's from one we cancelled)."""
         s, sid = self.pair_session, msg.get("session")
-        return s is not None and (sid is None or s["id"] is None or s["id"] == sid)
+        if s is None or (sid is not None and sid in self.pair_cancelled):
+            return False
+        return sid is None or s["id"] is None or s["id"] == sid
 
     def on_pair_start(self, msg):
         n = self.pair_starts.pop(0) if self.pair_starts else None
         s = self.pair_session
-        if s is None or s["n"] != n:
-            return  # cancelled meanwhile: the pair_cancel after it stops it
         session = msg.get("session") if isinstance(msg.get("session"), dict) else {}
+        if s is None or s["n"] != n:
+            # Cancelled meanwhile: the pair_cancel after it stops it.
+            if msg.get("ok"):
+                self.cancelled(session.get("id"))
+            return
         if msg.get("ok"):
             sid = session.get("id")
             s["id"] = sid if isinstance(sid, int) and not isinstance(sid, bool) else None
