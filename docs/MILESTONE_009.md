@@ -73,7 +73,9 @@ Move Couchmix to wasmcart ABI v4 and drop v3. The user decided this on
 
 ## Results
 
-Status: **done in the sim.** The Pi (task 4) hasn't run. Branch `m009-v4`
+Status: **done**, in the sim and on the Pi (below). The fork's `couchmix`
+branch was fast-forwarded to `couchmix-v4` (`d127dc9`) once the Pi passed.
+Branch `m009-v4`
 is `m009-carts` and `m009-app` merged, plus the sweep and a runner fix the
 sweep found. Branch `m009-review` is the review of it (Review, below):
 four fixes in Couchmix, a test fix in the runner, and every suite and
@@ -84,7 +86,7 @@ sweep run again.
   Couchmix's hooks on v4's pads, the clock fix below, and the review's
   `peer_test` fix. The pin moved from `550cc08` to `3540195` for the clock
   fix, then to `d127dc9` (the same runner binary; only a test changed).
-  `couchmix` is still `894ba13`, to be fast-forwarded once the Pi passes.
+  `couchmix` was `894ba13` until the Pi passed, then fast-forwarded.
   Each fix is also a topic branch off upstream `main` (17 `v4-*` branches,
   `v4-peer-test-wait` the newest). No PRs.
 - **Couchmix plays ABI 4 only.** A manifest naming ABI 1-3 is refused at
@@ -112,6 +114,57 @@ sweep run again.
   carts as dev carts instead.
   `spike/sim/run-checks.sh sweep` runs it in the sim; `spike/README.md`
   has the Pi's command.
+
+### On the Pi
+
+`setup.sh` built the runner at `d127dc9` (the clone and build took about 15
+minutes). Everything else ran at Couchmix `4451059`:
+- **The full bench:** every check passes except `stale_input_sigstop`,
+  known since milestone 005. Home to focus is 2.7 ms at p50 and 17 ms at
+  p95. Restart game takes 372 ms. A stuck launch is killed at 15.02 s.
+- **The sweep:** every cart added by URL from GitHub, with sound recorded
+  from the HDMI sink's monitor (`--sound pipewire`, its first run).
+
+| Cart | First frame | fps | Memory | Sound (HDMI) | Input | Save |
+|---|---|---|---|---|---|---|
+| apitest | 0.44 s | 60.0 | | yes | none (reads no pad) | while playing |
+| breakout | 0.38 s | 60.0 | 84 MB | yes | Start | while playing |
+| buffertest | 0.41 s | 60.0 | | none (has none) | none | none |
+| exolon | 0.40 s | 60.0 | | yes | Start | none |
+| hello_defold | 0.36 s | 60.0 | | yes | Start, in its log | none |
+| inputtest | 0.38 s | 60.0 | | none (has none) | Start | none |
+| mansion | 0.39 s | 60.0 | 103 MB | yes | A | none |
+| particles | 0.41 s | 60.0 | 112 MB | none (has none) | none | none |
+| pathfinder | 0.44 s | 60.0 | 144 MB | yes | Start | while playing |
+| pixelcrypt | 0.38 s | 60.0 | | yes | A | none |
+| planetoid | 0.41 s | 60.0 | | yes | Start | while playing |
+| proxytest | 0.38 s | 60.0 | | none (has none) | none | none |
+| snowline | 0.39 s | 60.0 | | yes | left stick | none |
+| substrike | 0.40 s | 60.0 | 108 MB | yes | none (keys only) | none |
+| unit4 | 0.46 s | 60.0 | 116 MB | yes | none (keys only) | none |
+| blocks4-wat | 0.32 s | 60.0 | 74 MB | yes | Start | none |
+| columns-wat | 0.31 s | 60.0 | | yes | Start | none |
+| hello, wasmcart-zig (v3) | refused at install with the sentence | | | | | |
+| Chromium B.S.U. (v3) | refused on Play with the sentence | | | | | |
+
+Every cart runs at 60.0 fps, and Home and Resume take about 20 ms. One
+exception: pixelcrypt's Resume took 107 ms once.
+
+The blank memory cells are the next finding: those first readings were
+wrong.
+
+- **The supervisor recorded its own memory peak as the game's.** For most
+  carts the sweep said 19-20 MB. systemd-run starts in the supervisor's
+  cgroup and moves itself into the game's scope before it execs the runner,
+  and the supervisor looked the cgroup up from the pid once, sometimes too
+  early. Fixed (`be7c3ae`, with a test): with a scope, only the scope will
+  do. A second sweep of four carts read 84-116 MB.
+- **couchmix-dev's Pi checks:** all 4 pass. An edit was on screen 0.58 s
+  after saving (0.21 s of it the build). The probe ran at 60.1 fps.
+- **`slots_more_pi_test`, with fake Bluetooth pads:**
+  - a launcher restart keeps each pad's number;
+  - a pad joining during a load gets its own slot;
+  - holding Start for 2 s opens Home on a pad without a Home button.
 
 ### Suites
 
@@ -320,10 +373,6 @@ it.
 
 ### Still open
 
-- Task 4, the Pi: `setup.sh` with the new pin, the full bench, the sweep
-  (`--sound pipewire` is untried), couchmix-dev's Pi checks, and the
-  `slots_more_pi_test` change.
-- Fast-forward the fork's `couchmix` to `couchmix-v4` once the Pi passes.
 - Upstream PRs for the `v4-*` branches: the user's call.
 - Sub Strike and Unit 4 need a gamepad binding upstream.
 - The runner never writes a cart's key state, so a keys-only cart can't be
