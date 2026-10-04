@@ -784,9 +784,12 @@ def sc_hang(ctx):
     kills = [e for e in ctx.sup_events(launch["t"]) if e["kind"] == "kill"]
     shown = ctx.wait_launcher("painted", kills[0]["t"] if kills else 0, timeout=3, state="idle")
     last = frames[-1][1] if frames else None
-    ok = term and term.get("reason") == "hang"
+    # The kill says whose hang it was: this cart spins on the main thread.
+    main = ((kills[0].get("threads") or {}).get("main") or {}) if kills else {}
+    ok = term and term.get("reason") == "hang" and main.get("state") == "R"
     return {"passed": bool(ok), "metrics": {
         "reason": term and term.get("reason"), "detail": term and term.get("detail"),
+        "main_thread": main or None,
         "detect_s": round(kills[0]["t"] - last, 2) if kills and last else None,
         "last_frame_to_library_painted_s": round(shown["t"] - last, 2) if shown and last else None,
         "launcher_active": ctx.active("couchmix-launcher")}}

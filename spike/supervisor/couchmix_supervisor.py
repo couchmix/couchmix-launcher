@@ -189,31 +189,47 @@ def oom_kills_in(cgroup):
     return 0
 
 
-def thread_states(pid, limit=64):
-    """What each of a process's threads is doing, as "name state wchan" (the
-    kernel function it sleeps in), for a game killed for not answering: the
-    kill destroys the evidence. [] when the process is gone."""
-    out = []
+def threads_of(pid, limit=64):
+    """What each thread of a game is doing, for a kill that would destroy the
+    evidence: the main thread's state, wait channel and CPU time, every
+    thread's state and wait channel counted, and each thread (up to limit)
+    as "name state wchan". A main thread running (R, no wait channel) is a
+    cart spinning in wc_render (Planetoid's chase after hyperspace,
+    milestone 010); one asleep (S or D, in futex_wait or a poll) is the
+    runner or a library waiting on something, as in the slow quit (main in
+    a join, node's delayed-task thread in epoll). None once the process is
+    gone."""
+    tick = os.sysconf("SC_CLK_TCK")
+    states, waits, running, each, main = {}, {}, [], [], None
     try:
         tids = sorted(os.listdir(f"/proc/{pid}/task"), key=int)
     except (OSError, ValueError):
-        return out
-    for tid in tids[:limit]:
-        base = f"/proc/{pid}/task/{tid}"
+        return None
+    for tid in tids:
+        d = f"/proc/{pid}/task/{tid}"
         try:
-            with open(base + "/comm") as f:
-                name = f.read().strip()
-            with open(base + "/stat") as f:
-                state = f.read().rsplit(")", 1)[1].split()[0]
-        except (OSError, IndexError):
+            with open(f"{d}/stat") as f:
+                stat = f.read()
+            comm = stat[stat.index("(") + 1:stat.rindex(")")]
+            fields = stat[stat.rindex(")") + 2:].split()
+            state, cpu = fields[0], (int(fields[11]) + int(fields[12])) / tick
+        except (OSError, ValueError, IndexError):
             continue
         try:
-            with open(base + "/wchan") as f:
+            with open(f"{d}/wchan") as f:
                 wchan = f.read().strip() or "0"
         except OSError:
             wchan = "?"
-        out.append(f"{name} {state} {wchan}")
-    return out
+        states[state] = states.get(state, 0) + 1
+        if wchan != "0":
+            waits[wchan] = waits.get(wchan, 0) + 1
+        if state == "R":
+            running.append(comm)
+        if len(each) < limit:
+            each.append(f"{comm} {state} {wchan}")
+        if int(tid) == pid:
+            main = {"state": state, "wchan": wchan, "cpu_s": round(cpu, 2)}
+    return {"main": main, "states": states, "waits": waits, "running": running, "each": each}
 
 
 def parse_bytes(s):
@@ -1114,9 +1130,9 @@ class Supervisor:
         game.kill_reason, game.kill_detail = reason, detail
         extra = {}
         if reason in ("quit_timeout", "hang", "launch_timeout"):
-            # Where it was stuck, before the kill takes that away (milestone
-            # 010's slow quit: main in a join, the other thread in epoll).
-            extra["threads"] = thread_states(game.pid)
+            # Where it was stuck, before the kill takes that away (see
+            # threads_of).
+            extra["threads"] = threads_of(game.pid)
         self.events.write("kill", cart=game.cart, reason=reason, detail=detail, sig=sig.name, **extra)
         try:
             os.kill(game.pid, sig)
