@@ -107,6 +107,23 @@ measurements there.
   the save on disk within 50 ms of SIGTERM. It fails on the old runner
   (step 0.219). `test/audio_fade_test.c` covers the stop step. Both pass
   in the merged runner's 35 tests.
+- **Review:** `quit_fade_test` failed one run in four to seven in an idle
+  sim container ("full level to silence in 17.5 ms (want 30+)"). Its cart
+  wrote 900 frames a render, enough at 60 fps, but the container ran it at
+  50 fps, so the ring ran dry over and over and a quit could find only
+  12-22 ms queued: the fade ran out of audio part-way down, and the last
+  sample fell to zero in the dry ring's 5 ms. A real cart leaves about the
+  same at a quit (one that writes what each frame needs keeps about the
+  50 ms prime queued, less just after the device takes a buffer), so the
+  stop now fits its fade to what's queued, never quicker than the pause's
+  10 ms, and reaches zero with the last sample (`9d73594`). The test cart
+  writes by the clock, 150 ms ahead (`29c8dbf`). `audio_fade_test`'s new
+  cases (30, 20 and 4 ms queued) fail on `3f5f808` (0.0112 and 0.0168
+  still playing once the ring ran out). Both are on `v4-quit-fade`, merged
+  into `couchmix` at `2cc06cd`: the runner's 35 tests pass, and
+  `quit_fade_test` passed 15 of 15 alone and 12 of 12 four at a time. Not
+  pinned yet: `spike/sim/Dockerfile` and `spike/pi/setup.sh` still pin
+  `7c41c71`.
 - **Left for the Pi:** the bench's `audio` check ends by quitting a
   playing game, so its HDMI recording after the pin bump should show no
   step. Whether the TV pops when PipeWire suspends the idle HDMI sink a
@@ -139,6 +156,18 @@ measurements there.
   the reset; `unfinished_launch_counted: 1`. The bench's `Ctx.launch`
   resets a cart's count first, so `hang` and `oom` don't block their carts
   after three runs.
+- **Review:** the launcher has Play anyway for library games only, and a
+  dev cart's count on disk outlived its file: a fixed build pushed under
+  the same name stayed blocked until `couchmix-dev`'s own play reset it,
+  and a renamed or deleted cart's count waited in `dev-failures.json` for
+  whatever took the name next. A dev cart's entry now carries its file's
+  size and mtime (`build`). A launch of another build starts from 0
+  (`failures_reset`, `new_build`), and at start a count whose file is
+  gone or changed is dropped. `FailureCount.test_a_new_build_of_a_dev_cart_starts_from_zero`
+  and `test_a_dev_carts_count_goes_with_its_file` fail on `m10-fixes`;
+  `test_a_corrupt_count_blocks_nothing` (a cut-off `dev-failures.json`, a
+  record's `failures` of `"9"`) passes on both. A library game removed and
+  added again starts from 0: `cmd_remove` drops its count with the record.
 - **Left:** run both checks on the Pi, and one real reboot. A game that
   crashes the console within moments of starting may beat its pending
   mark to the disk. A supervisor stopped in a game's first 10 s counts

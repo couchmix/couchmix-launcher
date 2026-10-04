@@ -133,15 +133,16 @@ and `RaiseHold.test_refocus_leaves_a_held_game_below`, and a `drive.py
 systemd` check that presses Home the moment a restarted launcher draws,
 then Resumes.
 
-**Not fixed: freezes after a supervisor kill** (all five in trials A and
-B; 8 of 8 fall back on both base and fix in a focused test). The soak
+**Freezes after a supervisor kill, the soak's own** (all five in trials A
+and B; 8 of 8 fall back on both base and fix in a focused test). The soak
 launches a game from its own socket before the launcher has reconnected
 to the new supervisor. The game covers a launcher still showing the
 library, Qt marks the window unexposed, and nothing can draw until the
 next Home, which may show the stale library for a frame. A player can't
-launch while the launcher is disconnected, so this is the soak's doing:
-it should wait for the launcher to reconnect after `kill_supervisor`
-before it launches.
+launch while the launcher is disconnected, so the launcher isn't changed
+for it: since the review (below), `kill_supervisor` waits for the
+launcher's first command to the new supervisor (`list`) before the soak
+goes on.
 
 ### Planetoid's hang
 
@@ -275,12 +276,59 @@ and `couchmix-dev` rebuilt at `7c41c71`.
 | The uinput bench | `m5-sim` with `/dev` | 20 pass; `stale_input_sigstop` fails, as before |
 | `couchmix-dev` (`dev/tests`) | the Mac, the dev image | 63, 4 skipped (they need a Pi) |
 
+### The review of `m10-fixes`
+
+On `m10-fixes-review`. Checked first: each fix's new tests fail on the
+code before it (the supervisor's `FailureCount`, `HangThreads`,
+`QuitTimeout`, `Refocus`; the three new `test_launcher_ui` cases; the
+runner's `quit_fade_test` and `exit_test` on `d127dc9`; Planetoid's chase
+test on `e7753c6`, 12 failed), and the fork's `couchmix` at `7c41c71` is
+`d127dc9` plus exactly `v4-quit-fade` and `v4-exit-no-teardown` (patch-ids
+match). The fade starts after the loop and before the save, so the save
+doesn't wait for it, and only a quit fades: Home's pause was silent
+already, and Force quit is SIGKILL. The launcher's nudge and refocus keep
+the gate's rules (the trials logged no `hidden_frame` and no `slow_swap`).
+Three fixes:
+
+- **The soak's supervisor kill** (above): `do_kill_supervisor` now waits
+  for the launcher's `list` in the new supervisor's `events.jsonl`, and
+  fails the action if the launcher doesn't come back.
+  `test_soak.EndingWell.test_a_supervisor_kill_waits_for_the_launcher`
+  fails on `m10-fixes`.
+- **A dev cart's failure count:** tied to its build (MILESTONE_011, item
+  2).
+- **The quit fade short of audio:** `quit_fade_test` was flaky, and the
+  fade did run dry with too little queued (MILESTONE_011, item 1). The
+  runner fix is on the fork's `couchmix` at `2cc06cd`. The pin is not
+  bumped: this branch still pins `7c41c71`.
+
+A trial with the supervisor killed every 45 s: the systemd sim with a
+uinput pad, `--hours 0.25 --scale 12 --play 10,30 --every
+kill_supervisor=45 --seed 2`, the runner from `2cc06cd` copied into the
+sim image. 15 minutes, 381 actions, none failed; 16 supervisor kills, 4
+of them in the library, each done once the launcher was back (1.44-1.60 s
+after the kill); 6 launcher kills. No `freeze_without_clear_frame`, no
+nudge, no `hidden_frame`, `slow_swap`, `quit_timeout` or hang. Quit p95
+176 ms. One flag: Home p95 45.5 ms in the first 3:47, from three Homes of
+37-58 ms just after kills; over the whole run Home p95 was 28.9 ms, and
+the trial on `m10-fixes` had Homes up to 64 ms after kills too.
+
+Suites on `m10-fixes-review`: the runner's 35 tests on `2cc06cd`'s build
+(32, then the 3 uinput ones with `/dev`); library 262; `test_soak` 63 on
+the Mac (2 skipped) and in `couchmix-sim`; launcher logic 232,
+couchmix-system 98 (1 skipped), sweep and bench log reader 22, on the Mac; launcher
+UI, Settings and power 49 and end to end 12 in `m5-sim`; the systemd
+bench 19 pass, 7 skipped (`crash_repeated_restart` `[1, 2, 3]`, refused,
+0; `restart_supervisor` counted 1) and `drive.py systemd`, all ok, in the
+sim image with `2cc06cd`'s runner; `couchmix-dev` 63 (4 skipped) against
+a dev image built from this branch.
+
 ### Still open
 
-- **The soak's supervisor kill:** it should wait for the launcher to
-  reconnect before launching (the launcher's `list` reaches the new
-  supervisor's `events.jsonl` as a `cmd`). Until then, the second Pi run
-  can flag a freeze after each supervisor kill in the library.
+- **The pin:** the fork's `couchmix` is at `2cc06cd`, a fast-forward from
+  `7c41c71` that only merges `v4-quit-fade`'s two new commits; this branch
+  pins `7c41c71`. Bump `spike/sim/Dockerfile` and `spike/pi/setup.sh` and
+  rebuild the images before the Pi's second run.
 - **Planetoid:** a release of the fixed cart on the examples fork and a
   `carts.json` bump. The Pi's 8-hour run uses v0.5.0's and will probably
   hang in it.
@@ -293,4 +341,8 @@ and `couchmix-dev` rebuilt at `7c41c71`.
   half the Planetoid runs on the first virtual key
   (`keyboard_handle_enter`); not looked at on the Pi. `drive.py`'s
   `place_kept_across_a_kill` fails when run twice in one container, base
-  too.
+  too. Not tested: the new-pad card closing (its bar sweeping to full) less
+  than a second before a launch may still leave the bar's animation
+  running, since disabling a Behavior doesn't stop an animation already
+  under way; it would take a pad kept and a game launched within that
+  second.
