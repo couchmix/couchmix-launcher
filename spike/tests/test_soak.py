@@ -279,6 +279,33 @@ class Tails(unittest.TestCase):
         self.assertEqual(ft.read(), [])
 
 
+class Disk(unittest.TestCase):
+    def test_results_split_and_the_library_downloads_and_saves(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+
+        def put(rel, size):
+            path = os.path.join(tmp.name, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(b"x" * size)
+        put("results/events.jsonl", 100)
+        put("results/reboot.log", 10)
+        put("results/runs/000001-abc.log", 1000)
+        put("results/runs/000001-abc.frames", 500)
+        put("results/runs/000002-abc.log", 7)
+        put("results/soak-1/samples.jsonl", 3000)
+        put("library/abc/cart.wasc", 4000)
+        put("saves/default/abc.sav", 64)
+        d = soak.disk_sample(*(os.path.join(tmp.name, x) for x in ("results", "library", "downloads", "saves")))
+        self.assertEqual(d["files"], {"events.jsonl": 100, "reboot.log": 10})
+        self.assertEqual((d["runs"], d["runs_bytes"]), (2, 1507))
+        self.assertEqual(d["logs_bytes"], 110 + 1507)
+        self.assertEqual(d["reports_bytes"], 3000)
+        self.assertEqual((d["library_bytes"], d["downloads_bytes"], d["saves_bytes"]), (4000, 0, 64))
+        self.assertGreater(d["free_bytes"], 0)
+
+
 class Plan(unittest.TestCase):
     NAMES = ["probe", "breakout", "exolon"]
 
