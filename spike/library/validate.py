@@ -21,8 +21,11 @@ What's checked, and why (see docs/MILESTONE_003.md):
   a JSON object is a damaged cart. The runner (cJSON) reads keys ignoring
   case and takes the first of two the same, Python's json the reverse, so
   keys that collide are refused and the rest are read case-insensitively.
-  An `abi` above 3 is a cart made for a newer wasmcart: the runner would
-  load it and read garbage input.
+  The runner plays ABI 4 only, so a manifest naming any other `abi` is
+  refused: v1-v3 carts read v4's pads at the wrong offsets, and newer ones
+  are unknown. A manifest that doesn't say, or no manifest (the spec makes
+  it optional), is the runner's to judge: it checks the version the cart
+  reports in wc_info_t and refuses a wrong one at load.
 
   The wasm. It must export wc_get_info, wc_render and memory; import only
   from modules the runner provides; not import wc_frame_yield while built
@@ -70,7 +73,9 @@ CAPS = {
     "manifest_bytes": 1 * MiB,
 }
 DEFAULT_MEMORY_BUDGET = 1024 * MiB
-MAX_ABI = 3
+# The one cart ABI the runner plays (wasmcart-native's couchmix-v4:
+# WC_MIN_ABI_VERSION and WC_ABI_VERSION are both 4).
+ABI = 4
 MAX_DOMAINS = 8
 MAX_ENTRY_NAME = 255  # the runner copies manifest.entry into a char[256]
 PAGE = 64 * 1024
@@ -407,7 +412,8 @@ def page_meta(manifest, url):
                          ("the console treats it as 1" if as_one else "it isn't a number of players the console can use"))
         players = None
     return {"name": name, "name_source": source, "version": version, "players": players,
-            # Not in the ABI v3 manifest; the game page says "Not provided".
+            # Not in the manifest (ABI 4, wasmcart 0.31.0's SPEC.md); the
+            # game page says "Not provided".
             "creator": None, "description": None, "cover": None, "notes": notes}
 
 
@@ -421,6 +427,22 @@ def manifest_abi(manifest):
         return int(abi)
     except (OverflowError, ValueError):
         return None
+
+
+def abi_refusal(abi):
+    """(reason, detail) when a cart built for this ABI can't run here, else
+    None. None for abi too: the manifest doesn't say, and the runner checks
+    what the cart reports. The supervisor words the runner's own refusal
+    with this as well. abi_unsupported is an older cart (or one whose
+    version isn't one, as a cart that never sets it reports 0),
+    abi_too_new a newer one."""
+    if abi is None or abi == ABI:
+        return None
+    if abi > ABI:
+        return "abi_too_new", f"built for wasmcart ABI {abi}; this console plays ABI {ABI}"
+    if abi < 1:
+        return "abi_unsupported", f"the cart gives ABI {abi}, which isn't a wasmcart version; this console plays ABI {ABI}"
+    return "abi_unsupported", f"built for wasmcart ABI {abi}; this console plays ABI {ABI}"
 
 
 # ─── the whole cart ───────────────────────────────────────────────────────
@@ -603,9 +625,9 @@ def validate(path, url=None, memory_budget=DEFAULT_MEMORY_BUDGET, caps=None, ful
         res["meta"] = meta
         abi = manifest_abi(manifest)
         meta["abi"] = abi
-        if abi is not None and abi > MAX_ABI:
-            raise Refused("abi_unsupported",
-                          f"made for a newer wasmcart (ABI v{abi}); this console runs v1-v{MAX_ABI}")
+        refusal = abi_refusal(abi)
+        if refusal:
+            raise Refused(*refusal)
 
         doms = net_domains(manifest)
         meta["domains"] = [d for d in (doms or []) if isinstance(d, str)]
@@ -676,9 +698,10 @@ def sha256_file(path, tick=None):
     return h.hexdigest()
 
 
-# GL functions the runner implements: gl_table in src/gl_imports.cpp on the
-# couchmix branch of wasmcart-native (171370a). Any other GL import is
-# stubbed and returns 0. Update this when the runner's table grows.
+# GL functions the runner implements: gl_table in src/gl_imports.cpp on
+# wasmcart-native's couchmix-v4 branch (550cc08; the same 212 as 171370a).
+# Any other GL import is stubbed and returns 0. Update this when the
+# runner's table grows.
 RUNNER_GL = frozenset("""
 glActiveTexture glAttachShader glBeginTransformFeedback glBindAttribLocation glBindBuffer
 glBindBufferBase glBindBufferRange glBindFragDataLocation glBindFragDataLocationIndexed

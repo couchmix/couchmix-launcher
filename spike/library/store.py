@@ -885,7 +885,8 @@ class Library:
         a downloading record whose worker is gone becomes interrupted,
         stale temp files go, a cart the record doesn't know is revalidated
         (and removed if it isn't valid), a record whose cart is missing is
-        no longer installed."""
+        no longer installed. Carts installed or refused for their ABI by a
+        console that played another one are judged by today's rule."""
         for d in (self.root, self.downloads, self.saves):
             os.makedirs(d, exist_ok=True)
         notes = []
@@ -954,9 +955,13 @@ class Library:
                 size = os.path.getsize(cart)
             except OSError:
                 size = None
-            if rec["state"] == "installed" and size == rec.get("size"):
+            # Installed for an ABI this console no longer plays (a v1-v3
+            # cart from before milestone 009): checked again below, and
+            # refused, so its page says why before anyone presses Play.
+            old_abi = rec["state"] == "installed" and validate.abi_refusal(rec.get("abi"))
+            if rec["state"] == "installed" and size == rec.get("size") and not old_abi:
                 return
-            if rec["state"] == "installed":
+            if rec["state"] == "installed" and size != rec.get("size"):
                 # Installed, and not the size it was installed at: changed
                 # on disk, not a cart the record doesn't know. The same
                 # verdict as the hash check at launch.
@@ -995,12 +1000,28 @@ class Library:
                 rec["installed_at"] = None
                 notes.append(("invalid_cart_removed", f"{gid}: {res['reason']}"))
             return
-        if rec["state"] == "installed" or (rec["state"] == "unplayable"
-                                           and (rec.get("unplayable") or {}).get("source") == "runner"):
+        u = rec.get("unplayable") or {}
+        if rec["state"] == "unplayable" and u.get("source") == "validation" and u.get("reason") in ABI_REASONS:
+            # Refused for its ABI, perhaps by a console that played another
+            # one (v1-v3, before milestone 009): judged again by today's.
+            refusal = validate.abi_refusal(rec.get("abi"))
+            if refusal is None:
+                rec.update(state="not_installed", error=None, unplayable=None, partial=None)
+                notes.append(("abi_now_playable", gid))
+            elif (u["reason"], u.get("detail")) != refusal:
+                self.set_unplayable(rec, *refusal, "validation")
+                if isinstance(rec.get("error"), dict):
+                    rec["error"] = {**rec["error"], "reason": refusal[0], "detail": refusal[1]}
+            return
+        if rec["state"] == "installed" or (rec["state"] == "unplayable" and u.get("source") == "runner"):
             rec.update(state="not_installed", installed_at=None, unplayable=None)
             notes.append(("cart_missing", gid))
 
 
-UNPLAYABLE_REASONS = ("abi_unsupported", "save_too_large", "save_invalid")
+# The refusals for a cart's ABI (validate.abi_refusal): an older cart, or a
+# newer one.
+ABI_REASONS = ("abi_unsupported", "abi_too_new")
+# The runner's refusals: the cart can never run here.
+UNPLAYABLE_REASONS = ABI_REASONS + ("save_too_large", "save_invalid")
 CART_CHANGED = "the installed cartridge changed on disk; download it again"
 

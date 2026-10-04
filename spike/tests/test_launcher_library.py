@@ -6,12 +6,13 @@ Pad presses type a cart's URL on the on-screen keyboard (the presses
 osk.plan() works out), the cart downloads from the fault server, plays in
 the real runner, is uninstalled and downloaded again, and plays on from its
 save; then it's removed and added again, and the save is back. Also: what
-the game page says for a 404, an ABI v4 cart, a cart the runner can't run,
+the game page says for a 404, an ABI 3 cart, a cart the runner can't run,
 an address that doesn't resolve, and a second download while one is going.
 
 Needs the library side of milestone 003 (spike/library, tests/fault_server.py
 and tests/test_library_kit.py) and pygame, and wasmcart-run for the play
-parts; it skips what it can't run. In the sim, from spike/:
+parts; it skips what it can't run. Everything is ABI 4: the play parts need
+m009-carts' v4 savecart fixture and a v4 runner. In the sim, from spike/:
 
   docker run --rm --network none -v "$PWD":/spike -w /spike couchmix-sim \\
     python3 tests/test_launcher_library.py
@@ -56,6 +57,7 @@ class Base(Driver):
         cls.srv = FaultServer().start()
         cls.srv.put("/savecart.wasc", fixture("savecart.wasc"))
         cls.srv.put("/v4.wasc", fixture("hello-v4.wasc"))
+        cls.srv.put("/v3.wasc", cart(manifest={"name": "Old Game", "abi": 3}))
         cls.srv.put("/yield.wasc", fixture("yieldcart.wasc"))
         cls.srv.put("/game.wasc", cart())
         cls.srv.put("/evil.wasc", cart(manifest={"name": "Evil\u0000Game\ud800", "abi": 4}))
@@ -120,14 +122,18 @@ class Errors(Base, unittest.TestCase):
         self.tap("a")
         self.assertEqual(self.settle()[1], "Ready to play.")
 
-    def test_v4_and_yield_carts_say_why(self):
-        self.add_by_pasting("/v4.wasc")
+    def test_v3_and_yield_carts_say_why(self):
+        self.add_by_pasting("/v3.wasc")
         self.assertEqual(self.settle()[:2], ("bad", lib.UNPLAYABLE["abi_unsupported"]))
         self.assertNotIn("Play", [a[0] for a in self.la.page_actions()])
-        self.shot("real-v4")
+        self.shot("real-v3")
         self.la.close_game()
+        # Needs m009-carts' v4 yieldcart.wasc: the v3 one is refused for its ABI first.
         self.add_by_pasting("/yield.wasc")
         self.assertEqual(self.settle()[1], lib.UNPLAYABLE["wasm_frame_yield"])
+        self.la.close_game()
+        self.add_by_pasting("/v4.wasc")
+        self.assertEqual(self.settle()[1], "Ready to play.")
 
     def test_an_address_that_doesnt_resolve(self):
         """Offline, or a name that doesn't exist: either way a sentence

@@ -50,7 +50,8 @@ ERROR_DEFAULT = "The download didn't work."
 _DAMAGED = "This cartridge is damaged or incomplete."
 _UNSUPPORTED = "This game needs something this console's wasmcart doesn't support."
 UNPLAYABLE = {
-    "abi_unsupported": "This game was made for a newer version of wasmcart than this console runs.",
+    "abi_unsupported": "This game was made for an older version of wasmcart, which this console doesn't play.",
+    "abi_too_new": "This game was made for a newer version of wasmcart than this console plays.",
     "save_too_large": "This game wants more save space than this console allows.",
     "save_invalid": "This game describes its save data wrongly, so it can't run safely.",
     "invalid_cart": ERRORS["invalid_cart"],

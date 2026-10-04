@@ -45,7 +45,7 @@ running, the 8BitDo is paired, and background pairing is on.
    - About 20 s after the launcher appears, pairing should open by itself.
    - Pair the 8BitDo from there.
 9. **Typing a URL:** time how long it takes to type
-   `https://raw.githubusercontent.com/wasmcart/wasmcart/v0.28.0/test/fixtures/savecart.wasc`
+   `https://raw.githubusercontent.com/wasmcart/wasmcart/v0.31.0/test/fixtures/savecart.wasc`
    on the on-screen keyboard with the pad, using the shortcut keys. This
    decides whether the MVP needs a phone or QR-code way to add games.
 10. **The Qt launcher:** it's now the default. Browse the library and a game

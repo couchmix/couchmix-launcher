@@ -13,7 +13,7 @@ What a download does depends on its URL, so a test can ask for any outcome:
   .../fail-<kind>/...  fails with that error kind (not_found, offline, ...);
                        no_space and interrupted fail partway through
   ...slow...           a tenth of the speed
-  ...v4...             downloads, then is refused: made for a newer wasmcart
+  ...v3...             downloads, then is refused: made for an older wasmcart
   ...nosize...         no Content-Length, so progress has no total
   not ending in .wasc  not_a_cart
   anything else        installs
@@ -56,7 +56,7 @@ DETAILS = {
     "too_large": "312 MB is over the 256 MB cap",
     "no_space": "needs 48 MB plus the 256 MB reserve",
     "interrupted": "the connection closed early",
-    "invalid_cart": "made for a newer wasmcart (ABI 4)",
+    "invalid_cart": "built for wasmcart ABI 3; this console plays ABI 4",
 }
 SPEED = 2_000_000  # bytes a second
 
@@ -121,9 +121,9 @@ def seed(kind):
              name="Neon Drift", version="2.0.0", size=9_800_000, players=2, net_domains=[],
              state="unplayable", has_cart=False, added=now - 86400,
              error={"kind": "invalid_cart", "retryable": False, "reason": "abi_unsupported",
-                    "detail": "made for a newer wasmcart (ABI v4); this console runs v1-v3"},
+                    "detail": "built for wasmcart ABI 3; this console plays ABI 4"},
              unplayable={"reason": "abi_unsupported", "source": "validation",
-                         "detail": "made for a newer wasmcart (ABI v4); this console runs v1-v3"}),
+                         "detail": "built for wasmcart ABI 3; this console plays ABI 4"}),
         dict(url="http://192.168.1.20:8000/knights.wasc",
              name="The Extraordinarily Long-Named Adventure of the Couch Potato Knights",
              version="0.9.0-beta.3+build.2026.10.02", size=61_200_000, players=2,
@@ -257,9 +257,9 @@ class Fake:
         self.emit(gid, "verifying", got, total)
         if cancel.wait(0.8):
             return self.finish(gid, "cancelled")
-        if "v4" in g["url"] or fail == "invalid_cart":
+        if "v3" in g["url"] or fail == "invalid_cart":
             g.update(state="unplayable", size=got, has_cart=False,
-                     manifest={"name": g.get("name") or pretty(g["url"]), "abi": 4})
+                     manifest={"name": g.get("name") or pretty(g["url"]), "abi": 3})
             g["name"] = g["manifest"]["name"]
             # As the store files a validation refusal: the download's error
             # says invalid_cart, unplayable says why.

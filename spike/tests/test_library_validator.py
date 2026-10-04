@@ -200,24 +200,51 @@ class ManifestRules(Base):
         big = {"name": "x", "pad": "y" * (validate.CAPS["manifest_bytes"] + 1)}
         self.refused(cart(manifest=big), "manifest_damaged")
 
-    def test_abi_above_3_is_refused(self):
-        for abi in (4, 4.0, 99):
-            r = self.refused(cart(manifest={**DEFAULT_MANIFEST, "abi": abi}), "abi_unsupported")
-            self.assertIn("newer wasmcart", r["detail"])
-            self.assertEqual(r["meta"]["abi"], int(abi))
+    def test_abi_4_is_accepted(self):
+        for abi in (4, 4.0):
+            self.assertEqual(self.accepted(cart(manifest={**DEFAULT_MANIFEST, "abi": abi}))["meta"]["abi"], 4)
 
-    def test_abi_1_to_3_and_odd_values_are_accepted(self):
-        for abi in (1, 2, 3, "4", None, True, [4]):
-            m = dict(DEFAULT_MANIFEST, abi=abi)
-            r = self.accepted(cart(manifest=m))
-            self.assertEqual(r["meta"]["abi"], abi if isinstance(abi, int) and not isinstance(abi, bool) else None)
+    def test_abi_1_to_3_is_refused_as_older(self):
+        for abi in (1, 2, 3, 3.0):
+            r = self.refused(cart(manifest={**DEFAULT_MANIFEST, "abi": abi}), "abi_unsupported")
+            self.assertEqual(r["detail"], f"built for wasmcart ABI {int(abi)}; this console plays ABI 4")
+            self.assertEqual(r["meta"]["abi"], int(abi))
+            # What the game page shows comes from the manifest all the same.
+            self.assertEqual(r["meta"]["name"], "Test Cart")
+
+    def test_abi_above_4_is_refused_as_newer(self):
+        for abi in (5, 99):
+            r = self.refused(cart(manifest={**DEFAULT_MANIFEST, "abi": abi}), "abi_too_new")
+            self.assertEqual(r["detail"], f"built for wasmcart ABI {abi}; this console plays ABI 4")
+
+    def test_abi_that_isnt_a_version(self):
+        for abi in (0, -1):
+            r = self.refused(cart(manifest={**DEFAULT_MANIFEST, "abi": abi}), "abi_unsupported")
+            self.assertIn("isn't a wasmcart version", r["detail"])
+
+    def test_no_abi_is_the_runners_to_judge(self):
+        # The manifest is optional, and so is its abi (wasmcart 0.31.0's
+        # SPEC.md): the runner checks the version the cart reports, and
+        # refuses a wrong one (test_library_supervisor's old carts). An abi
+        # that isn't a number is no abi, as cJSON reads it.
+        for abi in ("3", "4", None, True, [3]):
+            r = self.accepted(cart(manifest=dict(DEFAULT_MANIFEST, abi=abi)))
+            self.assertIsNone(r["meta"]["abi"])
         m = dict(DEFAULT_MANIFEST)
         del m["abi"]
-        self.accepted(cart(manifest=m))
+        self.assertIsNone(self.accepted(cart(manifest=m))["meta"]["abi"])
+        self.assertIsNone(self.accepted(cart(manifest=None))["meta"]["abi"])
+
+    def test_abi_refusal(self):
+        self.assertIsNone(validate.abi_refusal(None))
+        self.assertIsNone(validate.abi_refusal(validate.ABI))
+        self.assertEqual(validate.abi_refusal(3)[0], "abi_unsupported")
+        self.assertEqual(validate.abi_refusal(5)[0], "abi_too_new")
 
     def test_v4_fixture(self):
-        r = self.refused(fixture("hello-v4.wasc"), "abi_unsupported")
-        self.assertEqual(r["meta"]["name"], "hello")
+        # Upstream's hello.wasc at v0.31.0, the first ABI 4 release.
+        r = self.accepted(fixture("hello-v4.wasc"))
+        self.assertEqual((r["meta"]["name"], r["meta"]["abi"]), ("hello", 4))
 
     def test_name_fallbacks(self):
         self.assertEqual(self.accepted(cart(manifest={"name": "  Moon   Lander "}))["meta"]["name"], "Moon Lander")
@@ -284,7 +311,7 @@ class ManifestRules(Base):
         r = self.accepted(cart(manifest={"Name": "Shouty", "PLAYERS": 2, "Net": {"Domains": ["a.example.com"]}}))
         self.assertEqual((r["meta"]["name"], r["meta"]["players"], r["meta"]["domains"]),
                          ("Shouty", 2, ["a.example.com"]))
-        self.refused(cart(manifest={"ABI": 4}), "abi_unsupported")
+        self.refused(cart(manifest={"ABI": 3}), "abi_unsupported")
         # Two keys the same but for case: cJSON takes the first, json the
         # last, so the domains checked here wouldn't be the ones it uses.
         raw = '{"NET": {"domains": ["127.0.0.1"]}, "net": {"domains": ["ok.example.com"]}}'
@@ -374,6 +401,7 @@ class WasmRules(Base):
         for asyncify in ("wc_yield_buffer", "asyncify_start_unwind"):
             w = wasm(imports=yielding, exports=[(asyncify, 0, 1)])
             self.refused(cart(wasm_bytes=w), "wasm_frame_yield")
+        # Needs m009-carts' v4 yieldcart.wasc: the v3 one is refused for its ABI first.
         self.refused(fixture("yieldcart.wasc"), "wasm_frame_yield")
         # Without it, the stub is a no-op and the cart runs.
         self.accepted(cart(wasm_bytes=wasm(imports=yielding)))
@@ -389,7 +417,8 @@ class WasmRules(Base):
         self.assertIn("64-bit", r["detail"])
 
     def test_sjlj_fixture(self):
-        # A real v3 cart with a shared memory of its own and wasm exceptions.
+        # A real cart with a shared memory of its own and wasm exceptions.
+        # Needs m009-carts' v4 sjlj.wasc: the v3 one is refused for its ABI.
         self.accepted(fixture("sjlj.wasc"))
 
     def test_invoke_imports(self):
@@ -483,6 +512,8 @@ class WasmRules(Base):
 
 
 class RealCarts(Base):
+    # These need m009-carts' v4 builds of the spike carts and the savecart
+    # fixture: the v3 ones are refused for their ABI.
     def test_spike_carts(self):
         for name, gl in (("probe.wasc", False), ("crash.wasc", False), ("hang.wasc", False),
                          ("memhog.wasc", False), ("hello_gl.wasc", True)):
@@ -491,7 +522,13 @@ class RealCarts(Base):
 
     def test_savecart(self):
         r = self.accepted(fixture("savecart.wasc"))
-        self.assertEqual((r["meta"]["name"], r["meta"]["version"], r["meta"]["abi"]), ("savecart", "1.0.0", 3))
+        self.assertEqual((r["meta"]["name"], r["meta"]["version"], r["meta"]["abi"]), ("savecart", "1.0.0", 4))
+
+    def test_a_real_v3_cart(self):
+        # m009-carts' probe-v3.wasc: the spike's probe from before v4.
+        r = self.refused(fixture("probe-v3.wasc"), "abi_unsupported")
+        self.assertEqual((r["meta"]["name"], r["meta"]["abi"]), ("probe", 3))
+        self.assertEqual(r["detail"], "built for wasmcart ABI 3; this console plays ABI 4")
 
     def test_result_is_json(self):
         r = self.accepted(spike_cart("probe.wasc"))

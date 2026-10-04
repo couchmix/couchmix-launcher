@@ -29,7 +29,7 @@ import time
 import unittest
 import zipfile
 
-from test_library_kit import SPIKE, MiB, bomb_cart, cart, fixture, spike_cart, wasm
+from test_library_kit import DEFAULT_MANIFEST, SPIKE, MiB, bomb_cart, cart, fixture, wasm
 
 from fault_server import FaultServer
 from library import fetch, urls
@@ -116,7 +116,7 @@ class FetchBase(unittest.TestCase):
         cls.srv.put("/bare.wasm", wasm())
         cls.srv.put("/random.bin", os.urandom(5000))
         cls.srv.put("/tiny.bin", b"PK")
-        cls.srv.put("/probe.wasc", spike_cart("probe.wasc"))
+        cls.srv.put("/v3.wasc", cart(manifest={**DEFAULT_MANIFEST, "abi": 3}))
 
     @classmethod
     def tearDownClass(cls):
@@ -214,6 +214,11 @@ class Success(FetchBase):
         req = self.srv.requests("/game.wasc")[0]
         self.assertIsNone(req["range"])
 
+    def test_v4_cart(self):
+        r = self.run_worker(self.srv.url("/v4.wasc"))
+        self.assertInstalled(r, fixture("hello-v4.wasc"))
+        self.assertEqual(r.last["validation"]["meta"]["abi"], 4)
+
     def test_progress_is_throttled(self):
         self.srv.always("/big.wasc", {"rate": 2 * MiB})
         r = self.run_worker(self.srv.url("/big.wasc"))
@@ -241,17 +246,17 @@ class Success(FetchBase):
 
     def test_redirect_to_another_host_keeps_identity(self):
         # 127.0.0.1 -> localhost: the game is still the URL that was typed.
-        self.srv.script("/game.wasc", {"kind": "redirect", "to": self.srv.url("/probe.wasc", host="localhost")})
+        self.srv.script("/game.wasc", {"kind": "redirect", "to": self.srv.url("/v4.wasc", host="localhost")})
         r = self.run_worker(self.srv.url("/game.wasc"))
-        self.assertInstalled(r, spike_cart("probe.wasc"))
+        self.assertInstalled(r, fixture("hello-v4.wasc"))
         self.assertIn("localhost", r.last["final_url"])
 
     def test_redirect_with_an_endless_body(self):
         # urllib reads a redirect's body to its end before following it;
         # this one has none, so that would never finish (or fill memory).
-        self.srv.script("/game.wasc", {"kind": "redirect_body", "to": "/probe.wasc"})
+        self.srv.script("/game.wasc", {"kind": "redirect_body", "to": "/v4.wasc"})
         r = self.run_worker(self.srv.url("/game.wasc"), stall=3)
-        self.assertInstalled(r, spike_cart("probe.wasc"))
+        self.assertInstalled(r, fixture("hello-v4.wasc"))
         self.assertLess(r.took, 3)
 
     def test_insecure_when_any_hop_is_http(self):
@@ -393,10 +398,11 @@ class NotACart(FetchBase):
 
 
 class Invalid(FetchBase):
-    def test_v4_cart(self):
-        r = self.run_worker(self.srv.url("/v4.wasc"))
+    def test_v3_cart(self):
+        r = self.run_worker(self.srv.url("/v3.wasc"))
         self.assertFailed(r, "invalid_cart")
         self.assertEqual(r.error["reason"], "abi_unsupported")
+        self.assertEqual(r.error["detail"], "built for wasmcart ABI 3; this console plays ABI 4")
         self.assertFalse(r.last["validation"]["ok"])
         self.assertFalse(os.path.exists(self.part()))
         self.assertFalse(os.path.exists(self.sidecar()))

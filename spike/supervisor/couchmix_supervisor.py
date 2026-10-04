@@ -149,6 +149,18 @@ def runner_line(log, prefix):
     return at, (found.split("wasmcart: ", 1)[-1].strip() if found else None)
 
 
+ABI_MISMATCH = re.compile(r"cart=(\d+), host supports")
+
+
+def abi_mismatch(line):
+    """The runner's "ABI version mismatch: cart=3, host supports 4-4. ..."
+    as (reason, detail), in the validator's words; its own line when the
+    cart's version can't be read from it."""
+    m = ABI_MISMATCH.search(line or "")
+    refusal = validate.abi_refusal(int(m.group(1))) if m else None
+    return refusal or ("abi_unsupported", line)
+
+
 def parse_bytes(s):
     s = str(s).strip().upper()
     mult = {"K": 1 << 10, "M": 1 << 20, "G": 1 << 30}
@@ -438,8 +450,8 @@ class Supervisor:
                 "validation": {"reason": res["reason"], "took_s": res["took_s"]}}
         if not res["ok"]:
             # The reasons the milestone 001/002 bench knows, kept.
-            reason = {"memory_over_budget": "memory_over_budget",
-                      "abi_unsupported": "abi_unsupported"}.get(res["reason"], "malformed")
+            reason = {"memory_over_budget": "memory_over_budget", "abi_unsupported": "abi_unsupported",
+                      "abi_too_new": "abi_too_new"}.get(res["reason"], "malformed")
             if res["size"] and res["size"] > self.max_cart:
                 reason = "cart_too_large"
             return info, (reason, res["detail"])
@@ -884,11 +896,13 @@ class Supervisor:
         # comes after wc_init, when the runner locks the save and plays on;
         # a cart that then dies before its first frame (a trap in its first
         # render, no GL) isn't refused, and mustn't be marked unplayable.
+        # The ABI check is the runner's v4 gate: any version but 4, before
+        # the cart's wc_init when its wc_info_t has one already, else after.
         if game.first_frame is None:
             failed, _ = runner_line(log, "wasmcart: failed to load")
             at, line = runner_line(log, "wasmcart: ABI version mismatch")
             if 0 <= at < failed:
-                return "abi_unsupported", line
+                return abi_mismatch(line)
             at, line = runner_line(log, "wasmcart: save region")
             if 0 <= at < failed and "too large" in line:
                 return "save_too_large", line
