@@ -1756,6 +1756,7 @@ class Soak:
             if not back:
                 return {**out, "ok": False, "reason": "the pad didn't get its slot back"}
             out.update(slot=back.get("slot"), back_ms=ms(back["t"] - t2))
+            out["pairing_screen"] = self.close_pairing_screen(t, until)
             ft = FramesTail(self.game["launch"].get("frames"))
             m = self.con.mark()
             t3 = self.hands.tap("a")
@@ -1775,7 +1776,21 @@ class Soak:
         added = self.wait_rec("input", "pad_added", t2, until, key=PAD_KEY)
         if not added:
             return {"ok": False, "reason": "couchmix-input didn't see the pad come back"}
-        return {"latency_ms": ms(gone["t"] - t), "back_ms": ms(added["t"] - t2), "slot": added.get("slot")}
+        return {"latency_ms": ms(gone["t"] - t), "back_ms": ms(added["t"] - t2), "slot": added.get("slot"),
+                "pairing_screen": self.close_pairing_screen(t, until)}
+
+    def close_pairing_screen(self, t, until):
+        """The pad was gone long enough for the launcher's pairing screen to
+        come up by itself (milestone 012: no controller for 3 s), which
+        stays until it's closed: B, as a player would. Over a paused game
+        that's the Home menu again. Whether it came up."""
+        self.sleep(0.5)  # it can come up just as the pad comes back
+        if not self.wait_rec("launcher", "pair_open", t, now(), why="no_controller"):
+            return False
+        t2 = self.hands.tap("b")
+        self.wait_rec("launcher", "pair_close", t2, min(until, now() + 3))
+        self.sleep(0.3)
+        return True
 
     def kill(self, unit):
         """SIGKILL a unit's processes; counted only when systemctl did it,
