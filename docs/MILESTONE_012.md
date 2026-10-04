@@ -77,33 +77,12 @@ Worked as intended:
   - While it's open, couchmix-bt pairs and connects every pad in pairing
     mode within range, not just one. Each shows up on the screen with its
     player number.
-  - Its pairing session runs while it's open. With no pad connected it
-    never stops: there's no one else on the radio, and no one to press
-    anything, so a player whose only pad was forgotten can always pair it
-    again. With a pad connected, two minutes with nothing new stops
-    discovery (it costs that pad's input, finding 5), but not the screen:
-    a press restarts it, and so does the last pad dropping.
-  - It opens by itself whenever no controller is connected, after a ~3 s
-    grace so a brief reconnect doesn't flash it: in the library, at boot,
-    after the last pad sleeps or is forgotten, and over a game whose last
-    pad dropped. The game is paused first, as now, and stays paused under
-    the screen. Like the Switch's controller screen, it says "Press a
-    button on a paired controller, or hold the pairing button on a new
-    one." Without this, a player whose only pad dropped mid-game would be
-    stuck.
-  - It stays open until the player closes it (B, or a Done button),
-    however it opened. Closing it over a paused game returns to the Home
-    menu, where Resume carries on.
-  - The player never needs the Pi's power button to pair (the user's
-    call).
-  - The background watch and its "press A to keep it" pop-up are removed.
-    So are findings 5-7's causes: no scanning while someone plays, no
-    keep window.
-  - Protocol: `pair_start` takes `"multi": true` and `"idle_timeout"`. A
-    multi session sends a `paired` and a `connected` event per pad, and
-    ends with one `session_done` (on `pair_cancel`, or the idle timeout).
-    The idle timeout counts only while a pad is connected; with none, the
-    session runs until cancelled.
+  - It scans the whole time it's open, and stops when it closes. The
+    stutter scanning causes in a connected pad (finding 5) only matters
+    in a game, and nobody plays on this screen.
+  - Protocol: `pair_start` takes `"multi": true`. A multi session sends
+    a `paired` and a `connected` event per pad, and runs until
+    `pair_cancel`, then sends one `session_done`.
   - Signal cutoff on the screen: −85 dBm, a guard against a pad across
     the street, not across the room.
   - couchmix-input logs each new pad's report count for its first 30 s,
