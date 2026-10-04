@@ -47,7 +47,8 @@ milestone fixes what it found. Items 5, 8, 9 and 11-15 are still to do.
    console until it's turned off and on again.
 
 Worked as intended:
-- the power button opens pairing, and the Pi stays on (item 7);
+- the power button opened pairing, and the Pi stayed on (item 7); it
+  opens the power menu now;
 - a manual pairing completes in 1.3 s;
 - Home stops rumble at once;
 - Restart game, Browse library, the paused tile, the "quit X and play Y?"
@@ -64,7 +65,11 @@ Worked as intended:
   Games stay positional: wasmcart's buttons are positions, and a cart
   sees the same button whatever the pad's labels.
 - **The power menu leaves Home.** Holding Home no longer opens it.
-  - Restart and Shut down stay in Settings, each with its confirm step.
+  - A short press of the Pi's power button opens it instead (Restart,
+    Shut down, Cancel). The button no longer opens pairing. Its logind
+    inhibitor stays, so the press never powers off by itself.
+  - Restart and Shut down stay in Settings too, each with its confirm
+    step.
   - A confirm step that a pad opened closes if that pad disconnects.
   - Its default focus is Cancel.
 - **A pairing screen, like the Switch's, is the only place pads pair.**
@@ -74,9 +79,13 @@ Worked as intended:
     player number.
   - It stays open for more until B on any connected pad, or 2 minutes
     with nothing new.
-  - It opens from Controllers, by the Pi's power button, and by itself
-    when no pad is paired or connected: the first boot, or after
-    forgetting the last pad.
+  - It opens by itself whenever no controller is connected (in the
+    library, at boot, after the last one sleeps or is forgotten), like the
+    Switch's controller screen: "Press a button on a paired controller, or
+    hold the pairing button on a new one." It closes when a pad connects,
+    unless the player opened it from Controllers to add another.
+  - The player never needs the Pi's power button to pair (the user's
+    call).
   - The background watch and its "press A to keep it" pop-up are removed.
     So are findings 5-7's causes: no scanning while someone plays, no
     keep window.
@@ -87,8 +96,6 @@ Worked as intended:
     the street, not across the room.
   - couchmix-input logs each new pad's report count for its first 30 s,
     so a pad that pairs and then sends nothing (finding 7) is visible.
-- **Forgetting the last pad opens pairing** at once, with the same timeout
-  as the first boot's.
 - **Rumble:** the runner sends a rumble only when its strength changes, or
   to refresh it before it would run out, at most every 500 ms. It no
   longer re-sends every frame. Also find out what sends a command every
