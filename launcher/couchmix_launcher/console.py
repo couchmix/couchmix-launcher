@@ -58,6 +58,7 @@ REASONS = {
     "hang": "stopped responding",
     "launch_timeout": "took too long to start",
     "oom": "ran out of memory",
+    "tasks_max": "tried to run more threads than this console allows",
     "trap": "crashed",
     "crashed": "crashed",
     "load_failed": "could not be loaded",

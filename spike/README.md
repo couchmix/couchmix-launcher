@@ -14,6 +14,7 @@ What survives is the measurements, the decisions, the carts, and the Pi config.
 | `bt/couchmix_bt.py` | Milestone 002's Bluetooth manager (`couchmix-bt` user service): pairs the first gamepad discovery finds, forgets pads, and passes BlueZ's authorization requests on as prompts. Own socket, same JSON-lines style as the supervisor. |
 | `bench/couchmix_bench.py` | Runs the milestone checks, perf, and audio tests against a live supervisor, with an optional uinput virtual gamepad. |
 | `bench/soak.py` | Milestone 010's soak: hours of play and kills against the live console, sampled every minute, and its summary (below). |
+| `bench/task_count.py` | Milestone 011's TasksMax check: `measure` plays each v4 cart through launch, play, Home, Restart and Quit and samples the runner's threads and its scope's `pids.peak` every 5 ms; `limit --tasks-max N` launches one cart through a second supervisor at a low limit and says how it ended. |
 | `carts/` | Test carts in Zig (`probe`, `hang`, `crash`, `memhog`); packed carts in `carts/out/`. |
 | `pi/` | Pi setup, deploy, labwc config, systemd user units, the full run script, and the bare-KMS baseline. |
 | `sim/` | Docker images that stand in for the Pi: headless labwc, software GL, and optionally systemd. |
@@ -69,6 +70,9 @@ docker run -d --name cm-sd --privileged --cgroupns=private -v /dev:/dev \
   -v "$PWD":/spike couchmix-sim-systemd
 docker exec cm-sd /spike/sim/systemd-run-checks.sh
 ```
+
+The supervisor tests that need real scopes (TasksMax, milestone 011) run
+in the systemd image with `tests/run-scope-tests.sh`.
 
 The sim checks behavior, not performance: it renders in software.
 

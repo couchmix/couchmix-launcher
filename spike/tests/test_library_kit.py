@@ -414,9 +414,11 @@ class Client:
 
 
 class Supervisor:
-    """The real supervisor in a subprocess, --no-scope, everything under root."""
+    """The real supervisor in a subprocess, --no-scope, everything under root.
+    scope=True runs each game in a systemd user scope, as on the Pi: that
+    needs a user manager (the systemd sim, run-scope-tests.sh)."""
 
-    def __init__(self, root, runner="wasmcart-run", extra=(), save_every=1, env=None):
+    def __init__(self, root, runner="wasmcart-run", extra=(), save_every=1, env=None, scope=False):
         self.root = root
         self.env = {**os.environ, **(env or {})}
         self.dirs = {k: os.path.join(root, k) for k in
@@ -424,7 +426,7 @@ class Supervisor:
         for d in self.dirs.values():
             os.makedirs(d, exist_ok=True)
         self.sock = os.path.join(self.dirs["run"], "s.sock")
-        self.cmd = [sys.executable, "-B", SUPERVISOR, "--no-scope", "--focus", "none",
+        self.cmd = [sys.executable, "-B", SUPERVISOR, "--scope" if scope else "--no-scope", "--focus", "none",
                     "--socket", self.sock, "--runtime-dir", self.dirs["run"],
                     "--carts", self.dirs["carts"], "--results", self.dirs["results"],
                     "--library", self.dirs["library"], "--downloads", self.dirs["downloads"],
@@ -557,6 +559,28 @@ if mode == "trap":
     hb.write(f"F 1 {us()}\n")
     print("wasmcart: cart trapped, exiting", flush=True)
     sys.exit(1)
+def spawn_until_refused(limit=512):
+    """Threads that wait forever, until the kernel refuses one (a scope's
+    TasksMax): how many it started. Bounded, for a run without a limit."""
+    import threading
+    gate = threading.Event()
+    n = 0
+    while n < limit:
+        try:
+            threading.Thread(target=gate.wait, daemon=True).start()
+        except RuntimeError:
+            print(f"fake: thread {n + 1} refused", flush=True)
+            return n
+        n += 1
+    print(f"fake: {n} threads and none refused", flush=True)
+    return n
+if mode == "threads_at_start":
+    # Refused a thread as it starts, and gone at once, scope and all: the
+    # case the watchdog can miss. (The real runner waits for node's
+    # workers instead, and that hang is caught.)
+    print("wasmcart: loading cart", flush=True)
+    spawn_until_refused()
+    os.abort()
 if mode == "stall":
     # Stuck in wc_init: loaded, but never a frame.
     print("wasmcart: loading cart", flush=True)
@@ -612,6 +636,15 @@ while not stop:
         # A cart that loops forever inside wc_render, on the main thread.
         while True:
             pass
+    if frame == 30 and mode.startswith("threads_"):
+        # A thread leak mid-game, until one is refused; then it aborts, or
+        # hangs as the real runner does (waiting for a thread that never
+        # started), or plays on as it does without SDL's audio thread.
+        spawn_until_refused()
+        if mode == "threads_abort":
+            os.abort()
+        while mode == "threads_hang":
+            time.sleep(1)
     time.sleep(1 / 60)
 if mode == "stuck_exit":
     # Saved, then stuck on the way out, as the real one was in node's

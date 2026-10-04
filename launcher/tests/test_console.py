@@ -1368,6 +1368,15 @@ class Toasts(Base):
         c.on_sup({"event": "terminated", "game": "a1", "reason": "quit"})
         self.assertEqual(len(c.toasts_said), 1)
 
+    def test_too_many_threads(self):
+        """The supervisor's tasks_max (milestone 011): a sentence, not the code."""
+        c = self.connect(state="running")
+        c.on_sup({"event": "terminated", "game": "a1", "cart": "a1", "reason": "tasks_max",
+                  "detail": "a new thread was refused at TasksMax=64"})
+        c.on_sup({"event": "state", "state": "idle"})
+        self.assertEqual(c.toasts_said[-1], "Alpha tried to run more threads than this console allows. "
+                                            "(a new thread was refused at TasksMax=64)")
+
     def test_one_at_a_time_in_order(self):
         c = self.connect()
         for text in ("one", "two", "two", "three"):

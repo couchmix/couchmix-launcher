@@ -317,8 +317,8 @@ class Library:
                 "final_url": None, "redirects": [], "insecure": url.startswith("http:"),
                 "installed_at": None, "validation": None, "error": None,
                 "unplayable": None, "partial": None, "last_played": None, "play_count": 0,
-                "last_run": None, "memory_peak_max": None, "runner_abi": None, "save_size": None,
-                "save_cleared_at": None, "save_set_aside_at": None, "save_locked": None,
+                "last_run": None, "memory_peak_max": None, "tasks_peak_max": None, "runner_abi": None,
+                "save_size": None, "save_cleared_at": None, "save_set_aside_at": None, "save_locked": None,
                 "network": None, "failures": 0, "launch_pending": False}
 
     def apply_validation(self, rec, res):
@@ -774,17 +774,19 @@ class Library:
 
     # ── after a game runs ──
     def record_run(self, gid, started_wall, ran_s, reason, detail, rc, memory_peak, save_locked=None,
-                   cart_abi=None):
+                   cart_abi=None, tasks_peak=None):
         rec = self.games.get(gid)
         if not rec:
             return
         rec["last_run"] = {"started": started_wall, "ran_s": round(ran_s, 2), "reason": reason,
-                           "detail": detail, "rc": rc, "memory_peak": memory_peak}
+                           "detail": detail, "rc": rc, "memory_peak": memory_peak, "tasks_peak": tasks_peak}
         # The runner played the last session without saving (see
         # Supervisor.save_locked): the game page can say progress isn't kept.
         rec["save_locked"] = {"detail": save_locked, "at": time.time()} if save_locked else None
         if memory_peak:
             rec["memory_peak_max"] = max(rec.get("memory_peak_max") or 0, memory_peak)
+        if tasks_peak:  # the most tasks it has had at once, for TasksMax (milestone 011)
+            rec["tasks_peak_max"] = max(rec.get("tasks_peak_max") or 0, tasks_peak)
         if reason in UNPLAYABLE_REASONS:
             self.set_unplayable(rec, reason, detail, "runner")
             if reason in ABI_REASONS and cart_abi is not None:

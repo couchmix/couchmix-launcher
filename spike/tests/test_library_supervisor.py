@@ -71,6 +71,7 @@ def net_cart(domains):
 class Base(unittest.TestCase):
     runner = None  # fake unless a class says otherwise
     extra = ()  # more supervisor arguments
+    scope = False  # games in systemd user scopes (needs a user manager)
 
     @classmethod
     def setUpClass(cls):
@@ -92,7 +93,7 @@ class Base(unittest.TestCase):
         self.srv.clear()
         self.root = tempfile.mkdtemp(prefix="m3lib-sup-")
         runner = self.runner or fake_runner(self.root)
-        self.sup = Supervisor(self.root, runner=runner, extra=self.extra)
+        self.sup = Supervisor(self.root, runner=runner, extra=self.extra, scope=self.scope)
         self.c = self.sup.start()
 
     def tearDown(self):
@@ -538,6 +539,280 @@ class GameCgroup(unittest.TestCase):
         game = types.SimpleNamespace(pid=42, unit=None)
         at["path"] = ours
         self.assertEqual(sup.Supervisor.game_cgroup(fake, game), ours)
+
+
+def load_supervisor():
+    spec = importlib.util.spec_from_file_location("couchmix_supervisor", SUPERVISOR)
+    sup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sup)
+    return sup
+
+
+class TasksCount(unittest.TestCase):
+    """What the supervisor reads for TasksMax (milestone 011), on a fake
+    cgroup tree: refusals from pids.events' max, the peak from pids.peak,
+    and where a refusal is still counted once the scope is gone."""
+
+    def setUp(self):
+        self.sup = load_supervisor()
+        self.d = tempfile.mkdtemp(prefix="m11-tasks-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.parent = os.path.join(self.d, "app.slice")
+        self.ours = os.path.join(self.parent, "couchmix-supervisor.service")
+        self.scope = os.path.join(self.parent, "couchmix-game-12-3.scope")
+        for p in (self.ours, self.scope):
+            os.makedirs(p)
+
+    def put(self, cgroup, refused=None, peak=None, local=False):
+        if refused is not None:
+            with open(os.path.join(cgroup, "pids.events"), "w") as f:
+                f.write(f"max {refused}\n")
+        if peak is not None:
+            with open(os.path.join(cgroup, "pids.peak"), "w") as f:
+                f.write(f"{peak}\n")
+        if local:
+            with open(os.path.join(cgroup, "pids.events.local"), "w") as f:
+                f.write("max 0\n")
+
+    def game(self, **kw):
+        g = dict(pid=os.getpid(), unit="couchmix-game-12-3", cgroup=self.scope, tasks_refused=0,
+                 tasks_where=None, tasks_base=0, tasks_peak=None, tasks_rebased=False)
+        g.update(kw)
+        return types.SimpleNamespace(**g)
+
+    def test_the_count(self):
+        self.assertEqual(self.sup.tasks_refused_in(self.scope), 0)  # no file
+        self.put(self.scope, refused=3)
+        self.assertEqual(self.sup.tasks_refused_in(self.scope), 3)
+        with open(os.path.join(self.scope, "pids.events"), "w") as f:
+            f.write("max x\n")
+        self.assertEqual(self.sup.tasks_refused_in(self.scope), 0)
+        self.assertEqual(self.sup.tasks_refused_in(None), 0)
+
+    def test_the_scopes_refusals_and_peak(self):
+        g = self.game()
+        self.put(self.scope, refused=0, peak=11)
+        self.sup.Supervisor.read_tasks(None, g)
+        self.assertEqual((g.tasks_refused, g.tasks_peak), (0, 11))
+        self.put(self.scope, refused=2, peak=64)
+        self.sup.Supervisor.read_tasks(None, g)
+        self.assertEqual((g.tasks_refused, g.tasks_peak), (2, 64))
+        shutil.rmtree(self.scope)  # gone with the game: what was read stays
+        self.sup.Supervisor.read_tasks(None, g)
+        self.assertEqual((g.tasks_refused, g.tasks_peak), (2, 64))
+
+    def test_without_a_scope_counted_from_the_launch(self):
+        self.put(self.ours, refused=5)  # an earlier game's, in our cgroup
+        g = self.game(unit=None, cgroup=self.ours, tasks_where=self.ours, tasks_base=5)
+        self.sup.Supervisor.read_tasks(None, g)
+        self.assertEqual(g.tasks_refused, 0)
+        # Our cgroup's peak would be ours: the game's threads instead.
+        if os.path.exists("/proc/self/status"):
+            self.assertGreaterEqual(g.tasks_peak, 1)
+        self.put(self.ours, refused=6)
+        self.sup.Supervisor.read_tasks(None, g)
+        self.assertEqual(g.tasks_refused, 1)
+
+    def test_a_game_gone_before_its_scope_was_read(self):
+        # Our parent's count takes in its children's (pids.events.local):
+        # from the launch, its new refusals are this game's.
+        if not os.path.exists("/proc/self/mounts"):
+            self.skipTest("no /proc/self/mounts")
+        self.put(self.parent, refused=4, local=True)
+        where = self.sup.Supervisor.tasks_fallback(None, "couchmix-game-12-3", self.ours)
+        self.assertEqual(where, self.parent)
+        g = self.game(cgroup=None, tasks_where=where, tasks_base=self.sup.tasks_refused_in(where))
+        self.put(self.parent, refused=5)
+        self.sup.Supervisor.read_tasks(None, g, ended=True)
+        self.assertEqual(g.tasks_refused, 1)
+
+    def test_the_fallback_follows_the_scope(self):
+        if not os.path.exists("/proc/self/mounts"):
+            self.skipTest("no /proc/self/mounts")
+        S = self.sup.Supervisor
+        self.assertEqual(S.tasks_fallback(None, None, self.ours), self.ours)  # no scope: ours
+        self.assertIsNone(S.tasks_fallback(None, "u", None))
+        # A parent whose count is its own (an older kernel) can't say.
+        self.assertIsNone(S.tasks_fallback(None, "couchmix-game-12-3", self.ours))
+        # The scope found under another parent (a supervisor that isn't a
+        # unit beside its scopes): counted there, less what that parent had
+        # counted before, but the scope's own refusals so far.
+        other = os.path.join(self.d, "user.slice", "app.slice")
+        scope = os.path.join(other, "couchmix-game-12-3.scope")
+        os.makedirs(scope)
+        self.put(other, refused=7, local=True)
+        self.put(scope, refused=1, peak=12)
+        g = self.game(cgroup=scope, tasks_where=None)
+        S.read_tasks(None, g)
+        self.assertEqual((g.tasks_where, g.tasks_base, g.tasks_refused), (other, 6, 1))
+        self.put(other, refused=9)  # two more, and the scope gone before they were read
+        shutil.rmtree(scope)
+        S.read_tasks(None, g, ended=True)
+        self.assertEqual(g.tasks_refused, 3)
+        # Under a parent that counts only its own: no fallback.
+        os.remove(os.path.join(other, "pids.events.local"))
+        os.makedirs(scope)
+        g = self.game(cgroup=scope, tasks_where=self.parent)
+        S.read_tasks(None, g)
+        self.assertIsNone(g.tasks_where)
+
+    def test_the_reason(self):
+        fake = types.SimpleNamespace(args=types.SimpleNamespace(tasks_max=64))
+        fake.tasks_detail = lambda game: self.sup.Supervisor.tasks_detail(fake, game)
+        g = self.game(tasks_refused=1)
+        why = self.sup.Supervisor.tasks_reason
+        self.assertEqual(why(fake, g, "crashed", "signal SIGABRT"),
+                         ("tasks_max", "a new thread was refused at TasksMax=64; then crashed (signal SIGABRT)",
+                          "crashed"))
+        self.assertEqual(why(fake, g, "launch_timeout", "no frame within 15.0s")[0], "tasks_max")
+        self.assertEqual(why(fake, g, "exited", None)[1], "a new thread was refused at TasksMax=64; then exited")
+        for kept in ("oom", "quit", "force_quit", "abi_unsupported", "save_too_large"):
+            self.assertEqual(why(fake, g, kept, "d"), (kept, "d", None))
+        g.tasks_refused = 0
+        self.assertEqual(why(fake, g, "crashed", "signal SIGABRT"), ("crashed", "signal SIGABRT", None))
+
+
+SCOPES = os.environ.get("COUCHMIX_TEST_SCOPE") == "1"
+
+
+@unittest.skipUnless(SCOPES, "needs a systemd user manager for scopes (tests/run-scope-tests.sh)")
+class TasksMax(Base):
+    """A game's scope at its TasksMax (milestone 011): the fake runner starts
+    threads until the kernel refuses one, then aborts, hangs or plays on
+    (the real one hangs or plays on: TasksMaxRunner). Each ends promptly as
+    tasks_max, never as a hang or a plain crash. Real scopes, so only in
+    the systemd sim (run-scope-tests.sh)."""
+    scope = True
+    extra = ("--tasks-max", "12", "--quit-grace", "1.5", "--heartbeat-deadline", "2", "--warmup", "0",
+             "--launch-deadline", "10")
+
+    def ended(self, mode, gid=None):
+        gid = gid or self.install("/game.wasc")
+        set_fake_mode(self.root, mode)
+        m = self.c.mark()
+        r = self.c.call("launch", game=gid)
+        self.assertTrue(r.get("ok"), r)
+        self.assertTrue(r.get("unit"), r)  # in a scope
+        term = self.c.wait_event("terminated", m, 20)
+        self.assertIsNotNone(term, self.sup.output())
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
+        evs = self.sup.events()
+        launch = [e for e in evs if e["kind"] == "launch"][-1]
+        tterm = [e for e in evs if e["kind"] == "terminated"][-1]
+        kills = [e for e in evs if e["kind"] == "kill" and e["t"] >= launch["t"]]
+        return gid, term, tterm, kills, launch
+
+    def assert_tasks_max(self, gid, term, tterm, kills):
+        self.assertEqual(term["reason"], "tasks_max", (term, kills, self.sup.output()))
+        self.assertTrue(term["detail"].startswith("a new thread was refused at TasksMax=12"), term)
+        self.assertGreaterEqual(tterm["tasks_refused"], 1, tterm)
+        self.assertNotIn("hang", [k["reason"] for k in kills])
+        g = self.game(gid)
+        self.assertEqual((g["last_run"]["reason"], g["failures"]), ("tasks_max", 1))
+
+    def test_under_the_limit_nothing_happens(self):
+        gid = self.install("/game.wasc")
+        term = self.launch_and_quit(gid, run_for=0.5)
+        self.assertEqual(term["reason"], "quit")
+        tterm = [e for e in self.sup.events() if e["kind"] == "terminated"][-1]
+        self.assertEqual(tterm["tasks_refused"], 0)
+        self.assertGreaterEqual(tterm["tasks_peak"], 1)
+        self.assertLessEqual(tterm["tasks_peak"], 12)
+        self.assertEqual(self.game(gid)["tasks_peak_max"], tterm["tasks_peak"])
+
+    def test_one_that_plays_on_is_ended_with_the_reason(self):
+        gid, term, tterm, kills, launch = self.ended("threads_play")
+        self.assert_tasks_max(gid, term, tterm, kills)
+        self.assertEqual(term["detail"], "a new thread was refused at TasksMax=12")
+        self.assertEqual(tterm["tasks_peak"], 12)
+        # SIGTERM, so it saved and went, as Quit does; with what its threads
+        # were doing.
+        self.assertEqual([(k["reason"], k["sig"]) for k in kills], [("tasks_max", "SIGTERM")])
+        self.assertEqual(len(kills[0]["threads"]["each"]), 12, kills[0])
+        first = [e for e in self.sup.events() if e["kind"] == "first_frame"][-1]
+        self.assertLess(kills[0]["t"] - first["t"], 2.0)  # frame 30, then within a tick
+        self.assertEqual(tterm["rc"], 0)
+
+    def test_one_that_hangs_after_is_killed_with_the_reason(self):
+        gid, term, tterm, kills, launch = self.ended("threads_hang")
+        self.assert_tasks_max(gid, term, tterm, kills)
+        # It ignores SIGTERM in its loop: SIGKILL at --quit-grace, the
+        # reason kept; before the heartbeat deadline would have called it a
+        # hang, had the watchdog waited for that.
+        self.assertEqual([(k["reason"], k["sig"]) for k in kills], [("tasks_max", "SIGTERM"),
+                                                                    ("tasks_max", "SIGKILL")])
+        self.assertIn("still running 1.5s after SIGTERM", term["detail"])
+        self.assertAlmostEqual(kills[1]["t"] - kills[0]["t"], 1.5, delta=0.3)
+
+    def test_one_that_aborts_at_once(self):
+        gid, term, tterm, kills, launch = self.ended("threads_abort")
+        self.assert_tasks_max(gid, term, tterm, kills)
+
+    def test_refused_before_its_first_frame(self):
+        # Gone within milliseconds of the refusal, often before the
+        # watchdog has read the scope: the scope's parent still counts it.
+        gid, term, tterm, kills, launch = self.ended("threads_at_start")
+        self.assert_tasks_max(gid, term, tterm, kills)
+        self.assertEqual([e for e in self.sup.events() if e["kind"] == "first_frame" and e["t"] > launch["t"]], [])
+
+    def test_a_force_quit_meanwhile_keeps_the_reason(self):
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "threads_hang")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if [e for e in self.sup.events() if e["kind"] == "kill"]:
+                break
+            time.sleep(0.02)
+        self.assertTrue(self.c.call("quit")["ok"])
+        self.assertTrue(self.c.call("force_quit")["ok"])
+        term = self.c.wait_event("terminated", m, 10)
+        self.assertEqual(term["reason"], "tasks_max", term)
+        kills = [e for e in self.sup.events() if e["kind"] == "kill"]
+        self.assertEqual([(k["reason"], k["sig"]) for k in kills], [("tasks_max", "SIGTERM"),
+                                                                    ("tasks_max", "SIGKILL")])
+        self.assertLess(kills[1]["t"] - kills[0]["t"], 1.0)  # the force quit, not the grace
+
+
+@unittest.skipUnless(SCOPES and RUNNER, "needs a user manager for scopes, and wasmcart-run")
+class TasksMaxRunner(Base):
+    """The real runner at a TasksMax too low for it. It doesn't abort: it
+    hangs, its main thread asleep in a futex, and once its own handler is
+    in, it ignores SIGTERM. At 4 node waits for platform workers that never
+    started; at 8 it gets past node and loads the cart, and llvmpipe (the
+    sim's GL) is refused its threads. The old supervisor called that a
+    launch_timeout, 15 s on; this one ends it as tasks_max at once, with
+    SIGKILL after --quit-grace if SIGTERM doesn't do it."""
+    runner = RUNNER
+    scope = True
+    limit = "8"
+
+    def setUp(self):
+        self.extra = ("--tasks-max", self.limit, "--quit-grace", "1.5")
+        super().setUp()
+
+    def test_ended_as_tasks_max(self):
+        gid = self.install("/savecart.wasc")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        term = self.c.wait_event("terminated", m, 20)
+        self.assertIsNotNone(term, self.sup.output())
+        self.assertEqual(term["reason"], "tasks_max", term)
+        self.assertTrue(term["detail"].startswith(f"a new thread was refused at TasksMax={self.limit}"), term)
+        evs = self.sup.events()
+        launch = [e for e in evs if e["kind"] == "launch"][-1]
+        kills = [e for e in evs if e["kind"] == "kill"]
+        tterm = [e for e in evs if e["kind"] == "terminated"][-1]
+        self.assertEqual({k["reason"] for k in kills}, {"tasks_max"}, kills)
+        self.assertLess(kills[0]["t"] - launch["t"], 2.0)
+        self.assertLess(tterm["t"] - kills[0]["t"], 1.5 + 0.5)
+        self.assertEqual(tterm["tasks_peak"], int(self.limit))
+        self.assertEqual(self.game(gid)["failures"], 1)
+
+
+class TasksMaxRunnerNode(TasksMaxRunner):
+    limit = "4"
 
 
 class FakeRunner(Base):
