@@ -11,7 +11,7 @@ ARG LIBNODE_VERSION=v26.3.0-jsg9
 # The runner: the couchmix branch of the wasmcart-native fork (upstream's
 # ABI v4 plus our fixes plus Couchmix's hooks), pinned. It runs v4 carts only.
 ARG WASMCART_NATIVE_REPO=https://github.com/criccomini/wasmcart-native.git
-ARG WASMCART_NATIVE_REV=d127dc921cb29d7c3d0aa79eae6458f42d591806
+ARG WASMCART_NATIVE_REV=7c41c716fa773c99b42310be780a87326c69c03b
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl git cmake g++ make pkg-config \
