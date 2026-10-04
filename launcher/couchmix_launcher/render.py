@@ -89,6 +89,13 @@ class Gate(QObject):
         self.closed = False
         self.replay()
 
+    def nudge(self):
+        """An update request posted to the window, so Qt Wayland's hold on
+        them (a frame callback that never comes) doesn't apply: see
+        backend.CLEAR_NUDGE_MS. Not while closed, which would hold it."""
+        if not self.closed:
+            QGuiApplication.postEvent(self.view, QEvent(QEvent.Type.UpdateRequest))
+
     def replay(self):
         """Replay what was held, posted rather than sent: a synchronous
         expose would block this thread on the render thread with the GIL

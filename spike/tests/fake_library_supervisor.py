@@ -21,7 +21,9 @@ What a download does depends on its URL, so a test can ask for any outcome:
 Also like the real supervisor: list (dev carts in --carts), status,
 set_pads, mark, reset_failures, launch {cart} or {game}, home, resume, quit,
 force_quit, restart, hold_raise and cleared (how each game was raised goes
-in raises: "first_frame", or "cleared" after a hold). A launched game
+in raises: "first_frame", or "cleared" after a hold), and refocus (the
+state each came in goes in refocused; with no_refocus set, it's refused,
+as a supervisor from before it would). A launched game
 "runs" for --play-seconds, writes a save and exits; a restart saves, then
 launches it again. Spike
 only: {"cmd": "fake", "op": "event", "event": {...}} broadcasts any event,
@@ -163,6 +165,8 @@ class Fake:
         self.raise_hold = False  # hold_raise for the game launching
         self.raise_pending = False  # first frame out, waiting for "cleared"
         self.raises = []  # how each game was raised: "first_frame" or "cleared"
+        self.refocused = []  # the state at each "refocus"
+        self.no_refocus = False  # refuse it, as a supervisor from before it
         for gid, g in self.games.items():
             if g["state"] == "downloading":
                 self.start_download(gid)
@@ -470,6 +474,9 @@ class Fake:
                 self.raise_pending = False
                 self.raises.append("cleared")
             return {"ok": True}
+        if cmd == "refocus" and not self.no_refocus:
+            self.refocused.append(self.state)
+            return {"ok": True, "focused": self.state == "running" and not self.raise_pending}
         if cmd == "home":
             if self.state != "running":
                 return {"ok": False, "error": f"no running game (state {self.state})"}

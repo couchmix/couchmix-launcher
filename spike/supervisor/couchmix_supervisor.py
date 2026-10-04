@@ -33,6 +33,10 @@ Commands (client -> supervisor):
                                        window maps below it (the labwc rule)
   {"cmd": "cleared"}                   the launcher's window is clear: raise
                                        the game now
+  {"cmd": "refocus"}                   a launcher (re)started under a running
+                                       game took the focus as its window
+                                       mapped: give the game the focus back,
+                                       if it's still in front -> {focused}
   {"cmd": "status"}
   {"cmd": "reset_failures", "cart": "x.wasc"} or {"game": id}
   {"cmd": "mark", "name": "...", ...}  write a marker into the event log
@@ -418,6 +422,20 @@ class Supervisor:
             # Home may have come first: the launcher is up, and stays.
             if self.state == "running":
                 self.raise_window(game)
+
+    def refocus(self):
+        """A launcher that started with a game in front: labwc focused its
+        new window and raised it as it mapped. The game gets both back here
+        rather than from the launcher's own wlrctl, which landed up to
+        240 ms later in the soak, after a Home pressed meanwhile had raised
+        the menu, and put the game over it. Under the lock, so Home and this
+        can't cross. Not while the raise is held (the hold raises it), nor
+        once the game isn't in front."""
+        with self.lock:
+            game = self.game
+            if not game or self.state != "running" or game.raise_pending:
+                return {"ok": True, "focused": False}
+            return {"ok": True, "focused": self.focus("couchmix-game")}
 
     def raise_window(self, game):
         """Activate the game's window, which labwc also raises. Once more
@@ -1158,6 +1176,8 @@ class Supervisor:
             return self.hold_raise()
         if cmd == "cleared":
             return self.cleared()
+        if cmd == "refocus":
+            return self.refocus()
         if cmd == "status":
             g = self.game
             return {"ok": True, "state": self.state, "cart": g.cart if g else None,
