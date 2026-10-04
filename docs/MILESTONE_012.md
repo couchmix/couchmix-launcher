@@ -80,6 +80,20 @@ Worked as intended:
   - It scans the whole time it's open, and stops when it closes. The
     stutter scanning causes in a connected pad (finding 5) only matters
     in a game, and nobody plays on this screen.
+  - It opens by itself whenever no controller is connected, after a ~3 s
+    grace so a brief reconnect doesn't flash it: in the library, at boot,
+    after the last pad sleeps or is forgotten, and over a game whose last
+    pad dropped. The game is paused first, as now, and stays paused under
+    the screen. Without this, a player whose only pad dropped mid-game
+    would be stuck.
+  - It stays open until the player closes it (B, or a Done button),
+    however it opened. Closing it over a paused game returns to the Home
+    menu, where Resume carries on.
+  - The player never needs the Pi's power button to pair (the user's
+    call).
+  - The background watch and its "press A to keep it" pop-up are removed.
+    So are findings 5-7's causes: no scanning while someone plays, no
+    keep window.
   - Protocol: `pair_start` takes `"multi": true`. A multi session sends
     a `paired` and a `connected` event per pad, and runs until
     `pair_cancel`, then sends one `session_done`.
