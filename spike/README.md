@@ -129,6 +129,8 @@ ssh couchmix@couchmix.local 'systemd-run --user --wait --pipe --quiet \
   python3 -c "import evdev; evdev.UInput().close()"'
 ```
 
+Then start it:
+
 ```sh
 ssh couchmix@couchmix.local 'systemd-run --user --unit=soak --collect -p TimeoutStopSec=300 \
   python3 couchmix-spike/bench/soak.py run --hours 8 --seed 1'
@@ -152,7 +154,7 @@ The soak's games stay in the library, under `127.0.0.1:8710` URLs, so a
 later run reuses them; `soak.py clean` removes them (their saves stay).
 
 The kills can't trip the reboot fallback: the units allow five starts a
-minute, and the soak refuses to kill either more often than every 30 s.
+minute, and the soak won't kill either more often than every 30 s.
 Anything `couchmix-reboot@` writes to `results/reboot.log` during the run
 is flagged all the same, as is a unit that hits its start limit.
 `~/.config/couchmix/reboot-dry-run` keeps a real reboot from ending the
@@ -168,9 +170,9 @@ the summary must flag. A service's trend compares samples of one process
 only, from halfway through its life (and at least 5 minutes in), so the
 kills don't hide a leak and a restarted launcher settling in its first
 minutes doesn't look like one (nor, at `--scale 12`, leave enough of the
-launcher's or supervisor's lives to measure). In the systemd sim, with `/dev` for the pad; one such
-container at a time, since every privileged container on the Docker VM
-sees the pad's input device and its presses:
+launcher's or supervisor's lives to measure). In the systemd sim, with
+`/dev` for the pad; one such container at a time, since every privileged
+container on the Docker VM sees the pad's input device and its presses:
 
 ```sh
 docker run -d --name cm-sd --privileged --cgroupns=private -v /dev:/dev \
