@@ -498,3 +498,11 @@ Before the kernel: the press to the shutdown's end went from 4.31 s to
     now from its first frame (7.99 s) rather than its start (15.70 s
     before). The temporary changes are gone: no tryboot files,
     `auto_initramfs=1`, the journal volatile, `.bash_profile` as it was.
+
+### After the review
+
+One more real restart on the Pi, at `5ee1a3b` with the review's getty
+drop-in: 7.97 s from the kernel to the launcher's first frame, getty's
+`NRestarts` 0, all five services up, the 8BitDo still bonded, HDMI sound
+at its volume.
+
