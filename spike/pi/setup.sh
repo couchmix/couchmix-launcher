@@ -7,10 +7,10 @@ set -euo pipefail
 SPIKE="$HOME/couchmix-spike"
 CM="$HOME/couchmix"
 LIBNODE_VERSION=v26.3.0-jsg9
-# The runner: the couchmix branch of the wasmcart-native fork (upstream plus
-# our open PRs plus Couchmix's hooks), pinned.
+# The runner: the couchmix-v4 branch of the wasmcart-native fork (upstream's
+# ABI v4 plus our fixes plus Couchmix's hooks), pinned. It runs v4 carts only.
 WASMCART_NATIVE_REPO=https://github.com/criccomini/wasmcart-native.git
-WASMCART_NATIVE_REV=894ba13f18d2b30d21612b76ba07fdf09e3350f7
+WASMCART_NATIVE_REV=550cc08c4e4924e09de81df76c1dff094ca039b2
 need_reboot=0
 
 say() { printf '\n== %s\n' "$*"; }
@@ -52,7 +52,7 @@ if ! grep -q 'video=HDMI-A-1:' "$CMDLINE"; then
   need_reboot=1
 fi
 
-say "runner (wasmcart-native, couchmix branch)"
+say "runner (wasmcart-native, couchmix-v4 branch)"
 mkdir -p "$CM/bin" "$CM/carts" "$CM/results" "$CM/src"
 stamp="$WASMCART_NATIVE_REV"
 if [ "$(cat "$CM/bin/wasmcart-run.stamp" 2>/dev/null)" != "$stamp" ]; then
