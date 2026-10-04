@@ -500,12 +500,19 @@ class Backend(QObject):
     def key(self, ev):
         """A key on a real keyboard (for development, and the Mac later):
         arrows, Enter, Escape, Backspace (X), Page Up/Down (LB/RB), F1 or
-        Home (Home), F2 (Y), F3 (Start). On Add a game, typing and Ctrl+V go
+        Home (Home), F2 (Y), F3 (Start), the power key (the power menu). On
+        Add a game, typing and Ctrl+V go
         into the field and Home/End move the caret. Held keys repeat only
         where a pad's would: a held Enter would choose again on the next
         screen, e.g. Remove in the confirm its first press opened."""
         c = self.console
         k, mods = ev.key(), ev.modifiers()
+        if k in (Qt.Key_PowerOff, Qt.Key_PowerDown):
+            # A keyboard's power key: the power menu, as the Pi's button
+            # opens it (power.py watches that one itself).
+            if not ev.isAutoRepeat():
+                self.wrap(c.power_pressed)()
+            return True
         if c.typing():
             if k == Qt.Key_V and mods & (Qt.ControlModifier | Qt.MetaModifier):
                 self.wrap(c.type_text)(QGuiApplication.clipboard().text(), True)

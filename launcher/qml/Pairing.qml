@@ -100,15 +100,20 @@ Fader {
                 objectName: "pairRow"
                 required property var modelData
                 spacing: 18 * pair.u
-                Glyph {
-                    id: glyph
+                Item {  // the player number, in a column of its own
+                    id: badge
+                    width: 64 * pair.u
+                    height: 40 * pair.u
                     anchors.verticalCenter: parent.verticalCenter
-                    // A pad still pairing has no number yet: an empty badge.
-                    label: row.modelData.player
-                    fill: row.modelData.player ? root.cAccent : root.cPanelHi
+                    Glyph {
+                        anchors.centerIn: parent
+                        visible: row.modelData.player !== ""  // still pairing: no number yet
+                        label: row.modelData.player
+                        fill: root.cAccent
+                    }
                 }
                 Column {
-                    width: rows.width - glyph.width - row.spacing
+                    width: rows.width - badge.width - row.spacing
                     Text {
                         width: parent.width
                         elide: Text.ElideRight

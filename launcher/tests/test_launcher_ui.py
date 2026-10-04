@@ -828,6 +828,10 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(bt.sessions, [])
         self.tap("a")  # Cancel
         self.assertFalse(self.item("powerMenu").isVisible())
+        self.key(Qt.Key_PowerOff)  # a keyboard's power key
+        self.assertTrue(self.item("powerMenu").isVisible())
+        self.tap("b")
+        self.assertFalse(self.item("powerMenu").isVisible())
 
     def test_a_playstation_pads_buttons_in_the_hints(self):
         la = self.ready()
@@ -942,6 +946,15 @@ class Headless(Driver, unittest.TestCase):
             if "menuDetail" in r:
                 self.assertLessEqual(r["menuLabel"][2], r["menuDetail"][0], "a name runs into its battery")
         clear_of_hints("ctlPlayers")
+
+        # The pairing screen at its fullest: four players and four more
+        # pairing, every name as long as can be.
+        self.assertTrue(la.open_pairing("menu"))
+        for i in range(4):
+            la.pair_pads[f"AA:00:00:00:00:{i:02X}"] = {"n": i, "name": long, "state": "failed", "reason": ""}
+        drawn = clear_of_hints("pairRows")
+        self.assertEqual(len([it for it in self.item("pairRows").childItems() if it.objectName() == "pairRow"]), 8)
+        self.shot("pairing-full")
 
     def test_a_cover_with_wide_stripes_still_shows_them(self):
         """zz022's cover has the widest stripes for its gap (28/256 and

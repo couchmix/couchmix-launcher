@@ -1285,6 +1285,8 @@ class Console:
                 return
             self.pair_seen += 1
             p = self.pair_pads[address] = {"n": self.pair_seen}
+        if p.get("state") != state:
+            self.log("pair_pad", address=address, state=state, reason=msg.get("reason"))
         p.update(name=safe(msg.get("name") or p.get("name") or address, 60), state=state,
                  reason=safe(msg.get("reason") or "", 40))
 
