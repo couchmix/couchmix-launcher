@@ -1195,38 +1195,103 @@ def sc_pad_slots(ctx):
             c.close()
 
 
+def bt_client(ctx, fake=True):
+    """couchmix-bt's socket: (client, None), or (None, why the check skips)."""
+    path = os.path.join(os.path.dirname(ctx.args.socket), "couchmix-bt.sock")
+    if not os.path.exists(path):
+        return None, "no couchmix-bt"
+    bt = Sup(path, timeout=5)
+    if fake and bt.call("status").get("backend") != "fake":
+        return None, "needs couchmix-bt --backend fake"
+    return bt, None
+
+
+def bt_event(bt, kind, since, timeout=8.0, **match):
+    return bt.wait(lambda m: m.get("event") == kind and all(m.get(k) == v for k, v in match.items()),
+                   since, timeout)
+
+
+def bt_events(bt, since):
+    with bt.cv:
+        return list(bt.events[since:])
+
+
+def pairing_session(bt):
+    """The pairing screen's session in couchmix-bt, while it's open."""
+    s = bt.call("status").get("session")
+    return s if s and s.get("multi") else None
+
+
+def open_pairing_by_itself(ctx, bt):
+    """The launcher opens its pairing screen by itself once no controller is
+    connected (milestone 012). Take the bench's pad away and wait for the
+    session the screen starts, then plug the pad back in, to close the
+    screen with: it stays until closed. Returns the session, or None."""
+    session = pairing_session(bt)
+    if session:
+        return session  # open already
+    ctx.pad.close()
+    try:
+        deadline = time.monotonic() + 15  # the launcher waits ~3 s for a pad to come back
+        while not session and time.monotonic() < deadline:
+            time.sleep(0.2)
+            session = pairing_session(bt)
+    finally:
+        ctx.pad = Pad()
+    return session
+
+
+def close_pairing(ctx, bt, session):
+    """B on the pad closes the pairing screen, which ends its session.
+    Returns session_done, or None."""
+    m = bt.mark()
+    ctx.pad.tap("b")
+    done = bt_event(bt, "session_done", m, timeout=5.0, session=session["id"])
+    time.sleep(0.3)
+    ctx.pad.tap("b")  # out of Controllers, if it went back there; nothing in the library
+    time.sleep(0.3)
+    return done
+
+
+def nothing_scans(bt, seconds):
+    """No session and the adapter not discovering, every half second for
+    this long."""
+    end = time.monotonic() + seconds
+    while True:
+        st = bt.call("status")
+        if st.get("session") or (st.get("adapter") or {}).get("discovering"):
+            return False
+        if time.monotonic() >= end:
+            return True
+        time.sleep(0.5)
+
+
 def sc_pairing(ctx):
     """The pairing screen (milestone 012), with the Bluetooth manager's fake
     backend, as a player gets to it.
 
-    A (uinput) power button opens the power menu and never pairing. With
-    the bench's pad gone, the pairing screen opens by itself and pairs every
-    pad put in pairing mode, in one session. With the pad back, a DualShock
-    4 on a cable asks to pair and A on the pad answers; B closes the screen,
-    and its session with it.
+    A (uinput) power button opens the power menu and never pairs. With the
+    bench's pad gone, the launcher opens its pairing screen by itself after
+    its grace, and couchmix-bt runs one multi session for it: the fake's own
+    pad and two more put in pairing mode all pair in it. With the pad back
+    the screen stays; a DualShock 4 on a cable asks to pair and A on the pad
+    answers. B closes the screen, which ends the session with one
+    session_done, and nothing scans after.
     """
     if not ctx.pad:
         return {"skipped": "needs --pad uinput"}
-    path = os.path.join(os.path.dirname(ctx.args.socket), "couchmix-bt.sock")
-    if not os.path.exists(path):
-        return {"skipped": "no couchmix-bt"}
-    bt = Sup(path, timeout=5)
-    status = bt.call("status")
-    if status.get("backend") != "fake":
-        return {"skipped": "needs couchmix-bt --backend fake"}
+    bt, why = bt_client(ctx)
+    if why:
+        return {"skipped": why}
     from evdev import UInput, ecodes as e
     ctx.ensure_idle()
-    out = {}
+    session = pairing_session(bt)
+    if session:  # open since before the bench's pad came: close it
+        close_pairing(ctx, bt, session)
+    bt.call("fake", op="unadvertise")  # so the fake offers its own pad when the screen opens
+    out, forget = {}, []
     mine = ("E4:17:D8:00:02:AA", "E4:17:D8:00:02:AB")
-
-    def bt_event(kind, since, timeout=8.0, **match):
-        return bt.wait(lambda m: m.get("event") == kind and
-                       all(m.get(k) == v for k, v in match.items()), since, timeout)
-
-    if (status.get("auto_pair") or {}).get("on"):
-        bt.call("auto_pair", on=False)  # a manager from before milestone 012 pairs by itself too
     power = UInput({e.EV_KEY: [e.KEY_POWER]}, name="Couchmix Test Power Button")
-    pad_gone = False
     try:
         time.sleep(4.0)  # the launcher rescans for power buttons every few seconds
         m, t0 = bt.mark(), time.monotonic()
@@ -1236,20 +1301,48 @@ def sc_pairing(ctx):
                                                                    why="power_button"))
         time.sleep(0.3)
         ctx.pad.tap("b")  # Cancel
-        out["power_never_pairs"] = not bt_event("discovering", m, timeout=1.0, on=True)
+        time.sleep(1.5)
+        out["power_never_pairs"] = not bt_event(bt, "discovering", m, timeout=0, on=True) \
+            and pairing_session(bt) is None
+    finally:
+        power.close()
 
-        # The last pad goes: the pairing screen by itself, after its grace.
-        m, t1 = bt.mark(), time.monotonic()
-        ctx.pad.close()
-        pad_gone = True
-        opened = ctx.wait_launcher("pair_open", t1, timeout=10, why="no_controller")
+    # The last pad goes: the pairing screen by itself, after its grace.
+    m, t1 = bt.mark(), time.monotonic()
+    ctx.pad.close()
+    pad_gone = True
+    try:
+        opened = ctx.wait_launcher("pair_open", t1, timeout=15, why="no_controller")
         out["no_pad_opens_pairing"] = bool(opened)
         out["opened_after_s"] = round(opened["t"] - t1, 1) if opened else None
-        out["discovering"] = bool(bt_event("discovering", m, on=True))
+        session = None
+        deadline = time.monotonic() + 5
+        while not session and time.monotonic() < deadline:
+            time.sleep(0.2)
+            session = pairing_session(bt)
+        out["multi_session"] = bool(session)
+        if not session:
+            out["passed"] = False
+            out["error"] = "no pairing session with no controller connected (is another one connected?)"
+            return out
+        sid = session["id"]
+        # The fake puts a pad of its own in pairing mode as the session
+        # starts; two more follow it.
+        own = bt_event(bt, "paired", m, timeout=10.0, session=sid)
+        if own:
+            forget.append(own["address"])
+        out["fake_pad_paired"] = bool(own and bt_event(bt, "connected", m, timeout=5.0,
+                                                       address=own["address"]))
         for i, address in enumerate(mine):
+            forget.append(address)
             bt.call("fake", op="advertise", address=address, name="Pro Controller", after=0.5)
-            out[f"pad_{i + 1}_paired"] = bool(bt_event("paired", m, timeout=15, address=address))
-        out["one_session"] = len([x for x in ctx.launcher_events(t1) if x["kind"] == "pair_start_sent"]) == 1
+            out[f"pad_{i + 1}_paired"] = bool(bt_event(bt, "paired", m, timeout=15, session=sid,
+                                                       address=address)
+                                              and bt_event(bt, "connected", m, timeout=5.0,
+                                                           address=address))
+        out["one_session"] = len([x for x in ctx.launcher_events(t1)
+                                  if x["kind"] == "pair_start_sent"]) == 1 \
+            and (pairing_session(bt) or {}).get("id") == sid
         listed = [p["address"] for p in bt.call("list").get("pads", [])]
         out["listed"] = all(a in listed for a in mine)
 
@@ -1258,29 +1351,127 @@ def sc_pairing(ctx):
         pad_gone = False
         m, t2 = bt.mark(), time.monotonic()
         cable = "1C:A0:B8:00:00:01"
+        forget.append(cable)
         bt.call("fake", op="authorize", address=cable)
         asked = ctx.wait_launcher("prompt", t2, timeout=5.0)
         time.sleep(0.3)
         ctx.pad.tap("a")
-        closed = bt_event("prompt_closed", m, timeout=5.0)
+        closed = bt_event(bt, "prompt_closed", m, timeout=5.0)
         trusted = [p for p in bt.call("list").get("pads", []) if p["address"] == cable]
         out["cable_prompt_answered"] = bool(asked and closed and closed.get("result") == "accepted"
                                             and trusted and trusted[0].get("trusted"))
-        out["still_open"] = not ctx.wait_launcher("pair_close", t1, timeout=0.3)
+        out["still_open"] = not ctx.wait_launcher("pair_close", t1, timeout=0.3) \
+            and (pairing_session(bt) or {}).get("id") == sid
+        ctx.screenshot("pairing_screen")
+
         m, t3 = bt.mark(), time.monotonic()
-        ctx.pad.tap("b")
+        done = close_pairing(ctx, bt, session)
         out["b_closes_it"] = bool(ctx.wait_launcher("pair_close", t3, timeout=3.0, why="back"))
-        out["nothing_scans_after"] = bool(bt_event("session_done", m, timeout=5.0)) and \
-            not bt.call("status").get("session")
+        out["one_session_done"] = bool(done and done.get("result") == "canceled") \
+            and len([x for x in bt_events(bt, m) if x.get("event") == "session_done"]) == 1
+        out["nothing_scans_after"] = nothing_scans(bt, 2.0)
     finally:
-        power.close()
         if pad_gone:
             ctx.pad = Pad()
         bt.call("fake", op="unadvertise")
-        for address in mine:
+        if pairing_session(bt):
+            bt.call("pair_cancel")
+        for address in forget:
             bt.call("forget", address=address)
     out["passed"] = all(v for k, v in out.items() if k not in ("passed", "opened_after_s"))
     return out
+
+
+def sc_multi_pair(ctx):
+    """Two pads put in pairing mode on the pairing screen both pair, one
+    after the other, without leaving it (milestone 012), with the Bluetooth
+    manager's fake backend. One between them that fails to pair doesn't end
+    the session; B on the screen does, with one session_done."""
+    if not ctx.pad:
+        return {"skipped": "needs --pad uinput"}
+    bt, why = bt_client(ctx)
+    if why:
+        return {"skipped": why}
+    ctx.ensure_idle()
+    bt.call("fake", op="unadvertise")
+    out, done = {}, None
+    pads = ["E4:17:D8:00:03:01", "E4:17:D8:00:03:02"]
+    bad = "E4:17:D8:00:03:03"
+    m = bt.mark()
+    session = open_pairing_by_itself(ctx, bt)
+    if not session:
+        return {"passed": False, "error": "no pairing session with no controller connected "
+                                          "(is another one connected?)"}
+    sid = session["id"]
+    try:
+        bt.call("fake", op="advertise", address=pads[0], name="Pro Controller", after=0.3)
+        bt.call("fake", op="advertise", address=bad, name="Neighbour's pad", after=0.5,
+                pair_error="org.bluez.Error.AuthenticationFailed")
+        bt.call("fake", op="advertise", address=pads[1], name="Pro Controller", after=0.7)
+        t0 = time.monotonic()
+        connected = [bt_event(bt, "connected", m, timeout=20.0, address=a) for a in pads]
+        out["took_s"] = round(time.monotonic() - t0, 1)
+        out["both_paired"] = all(connected) and all(
+            bt_event(bt, "paired", m, timeout=0, session=sid, address=a) for a in pads)
+        out["failure_reported"] = bool(bt_event(bt, "failed", m, timeout=5.0, session=sid, address=bad))
+        # Each pad's pairing starts once the one before it is done with.
+        current, overlap = None, False
+        for ev in bt_events(bt, m):
+            kind = ev.get("event")
+            if kind == "pairing" and ev.get("session") == sid:
+                overlap = overlap or current is not None
+                current = ev.get("address")
+            elif kind in ("connected", "failed") and ev.get("address") == current:
+                current = None
+        out["one_at_a_time"] = not overlap
+        time.sleep(1.0)
+        st = pairing_session(bt)
+        out["still_open"] = bool(st and st["id"] == sid and set(pads) <= set(st.get("paired", [])))
+        out["no_session_done_yet"] = not bt_event(bt, "session_done", m, timeout=0)
+        ctx.screenshot("pairing_screen_two_pads")
+
+        done = close_pairing(ctx, bt, session)
+        out["b_ends_it_once"] = bool(done and set(pads) <= set(done.get("paired", []))) \
+            and len([e for e in bt_events(bt, m) if e.get("event") == "session_done"]) == 1
+        out["nothing_scans_after"] = nothing_scans(bt, 2.0)
+    finally:
+        bt.call("fake", op="unadvertise")
+        left = pairing_session(bt)
+        if left:
+            bt.call("pair_cancel")
+        # Leave the fake as it was: forget every pad this session paired,
+        # the fake's own one included.
+        for address in set((done or left or {}).get("paired") or []) | set(pads):
+            bt.call("forget", address=address)
+    out["passed"] = all(v for k, v in out.items() if k not in ("passed", "took_s"))
+    return out
+
+
+def sc_no_discovery(ctx):
+    """Nothing scans while the pairing screen is closed (milestone 012):
+    couchmix-bt has no session and the adapter isn't discovering, with the
+    library up and with a game running. Any backend, the Pi's too."""
+    if not ctx.pad:
+        return {"skipped": "needs --pad uinput: with no controller the pairing screen opens by itself"}
+    bt, why = bt_client(ctx, fake=False)
+    if why:
+        return {"skipped": why}
+    ctx.ensure_idle()
+    out = {}
+    session = pairing_session(bt)
+    if session:  # open since before the bench's pad came: close it
+        out["closed_first"] = bool(close_pairing(ctx, bt, session))
+    out["library"] = nothing_scans(bt, 5.0)
+    r, ev = ctx.launch("probe.wasc")
+    if not ev:
+        return {"passed": False, "error": f"probe did not start: {r}", **out}
+    out["game"] = nothing_scans(bt, 5.0)
+    m = ctx.sup.mark()
+    ctx.sup.call("quit")
+    ctx.sup.wait_state("idle", m, 10)
+    out["passed"] = all(out.values())
+    return out
+
 
 CHECKS = [
     ("home_resume_sigstop", lambda c: sc_home_resume(c, "sigstop")),
@@ -1308,6 +1499,8 @@ CHECKS = [
     ("reboot_fallback_launcher", sc_reboot_fallback_launcher),
     ("pad_slots", sc_pad_slots),
     ("pairing", sc_pairing),
+    ("multi_pair", sc_multi_pair),
+    ("no_discovery", sc_no_discovery),
 ]
 
 
