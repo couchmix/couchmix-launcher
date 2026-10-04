@@ -1439,6 +1439,59 @@ class Restart(Base):
         self.assertEqual((g["error"]["kind"], g["error"]["reason"], g["error"]["detail"]),
                          ("invalid_cart", "abi_too_new", now))
 
+    def test_the_runners_abi_refusal_survives_a_restart(self):
+        # A v3 cart whose manifest doesn't say (Chromium B.S.U.): the
+        # runner refused it on Play. After a restart it's still refused,
+        # with the same sentence, not installed again until the next Play.
+        gid = self.install("/game.wasc")
+        self.write_save(gid)
+        set_fake_mode(self.root, "abi")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "abi_unsupported")
+        self.c.wait_event("state", m, 5, state="idle")
+        self.assertTrue(self.c.call("sync")["ok"])
+        self.restart()
+        g = self.game(gid)
+        self.assertEqual((g["state"], g["unplayable"]["reason"], g["unplayable"]["source"],
+                          g["unplayable"]["detail"]),
+                         ("unplayable", "abi_unsupported", "runner",
+                          "built for wasmcart ABI 3; this console plays ABI 4"))
+        r = self.c.call("launch", game=gid)
+        self.assertEqual((r["ok"], r["reason"]), (False, "unplayable"))
+        self.assertEqual(self.read(self.sup.save_path(gid)), b"precious progress")
+        self.assertNotIn("cart_adopted", [e["what"] for e in self.sup.events() if e["kind"] == "reconcile"])
+
+    def test_an_older_runners_abi_refusal_is_judged_again(self):
+        # The ABI 3 console's runner refused a v4 cart whose manifest
+        # doesn't say, and kept no version (before milestone 009), or a
+        # runner kept one this console plays: installed again at start.
+        then = "ABI version mismatch: cart=4, host supports 1-3. Rebuild the cart against the current wasmcart.h."
+        gids = []
+        for path, extra in (("/game.wasc", {}), ("/v4.wasc", {"abi": 4})):
+            gid = self.install(path)
+            self.rewrite(gid, state="unplayable", unplayable={
+                "reason": "abi_unsupported", "detail": then, "source": "runner", "at": 1, **extra})
+            gids.append(gid)
+        self.restart()
+        for gid in gids:
+            g = self.game(gid)
+            self.assertEqual((g["state"], g["unplayable"]), ("installed", None))
+
+    def test_the_runners_save_refusal_survives_a_restart(self):
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "save_too_large")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "save_too_large")
+        self.c.wait_event("state", m, 5, state="idle")
+        self.assertTrue(self.c.call("sync")["ok"])
+        self.restart()
+        g = self.game(gid)
+        self.assertEqual((g["state"], g["unplayable"]["reason"], g["unplayable"]["source"]),
+                         ("unplayable", "save_too_large", "runner"))
+        self.assertTrue(os.path.exists(self.sup.cart_path(gid)))
+
     def test_worker_killed_after_its_rename_is_adopted(self):
         # The worker put the cart in place and died before its last line
         # (the SIGKILL after a cancel's grace, the OOM killer). The game

@@ -769,7 +769,8 @@ class Library:
         return {"got": got, "total": total}
 
     # ── after a game runs ──
-    def record_run(self, gid, started_wall, ran_s, reason, detail, rc, memory_peak, save_locked=None):
+    def record_run(self, gid, started_wall, ran_s, reason, detail, rc, memory_peak, save_locked=None,
+                   cart_abi=None):
         rec = self.games.get(gid)
         if not rec:
             return
@@ -782,6 +783,10 @@ class Library:
             rec["memory_peak_max"] = max(rec.get("memory_peak_max") or 0, memory_peak)
         if reason in UNPLAYABLE_REASONS:
             self.set_unplayable(rec, reason, detail, "runner")
+            if reason in ABI_REASONS and cart_abi is not None:
+                # The version the cart gave the runner, which reconcile
+                # judges again after a restart.
+                rec["unplayable"]["abi"] = cart_abi
         self.write(rec)
         self.changed(gid)
 
@@ -968,6 +973,21 @@ class Library:
                 self.discard_changed_cart(rec)
                 notes.append(("changed_cart_removed", gid))
                 return
+            u = rec.get("unplayable") or {}
+            if rec["state"] == "unplayable" and u.get("source") == "runner" and size == rec.get("size"):
+                # The runner refused this very cart, so the record knows it:
+                # it stays refused, its page saying why. Except a refusal
+                # for its ABI when this console plays that ABI (refused by
+                # a runner before milestone 009, which also didn't keep the
+                # version): adopted below, and the runner judges it on Play.
+                if u.get("reason") not in ABI_REASONS:
+                    return
+                refusal = validate.abi_refusal(u.get("abi"))
+                if refusal:
+                    if (u["reason"], u.get("detail")) != refusal:
+                        self.set_unplayable(rec, *refusal, "runner")
+                        rec["unplayable"]["abi"] = u["abi"]
+                    return
             # A cart the record doesn't know: the worker installed it and
             # the supervisor died before writing the record, or the record
             # is out of date. Revalidate rather than trust either. Only the

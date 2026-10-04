@@ -251,6 +251,7 @@ class Game:
         self.kill_detail = None
         self.cgroup = None
         self.oom_kills = 0
+        self.cart_abi = None  # the ABI the runner refused the cart for, from its line
 
 
 class Client:
@@ -852,7 +853,8 @@ class Supervisor:
                                     consecutive_failures=self.failures.get(game.cart, 0))
             if game.game_id:
                 self.library.record_run(game.game_id, game.started_wall, ran_s, reason, detail, rc,
-                                        game.mem_peak, save_locked=self.save_locked(game))
+                                        game.mem_peak, save_locked=self.save_locked(game),
+                                        cart_abi=game.cart_abi)
             if game.unit:
                 subprocess.run(["systemctl", "--user", "reset-failed", game.unit + ".scope"],
                                capture_output=True)
@@ -902,6 +904,8 @@ class Supervisor:
             failed, _ = runner_line(log, "wasmcart: failed to load")
             at, line = runner_line(log, "wasmcart: ABI version mismatch")
             if 0 <= at < failed:
+                m = ABI_MISMATCH.search(line or "")
+                game.cart_abi = int(m.group(1)) if m else None
                 return abi_mismatch(line)
             at, line = runner_line(log, "wasmcart: save region")
             if 0 <= at < failed and "too large" in line:
