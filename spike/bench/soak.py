@@ -4,6 +4,7 @@
   soak.py run [--hours 7] [--seed 1] [--pad uinput|none] [--scale 1] [...]
   soak.py summarize <run dir>        (re)writes <run dir>/soak.md
   soak.py fetch [--cache DIR]        downloads the carts once, before a run
+  soak.py clean [--port 8710]        removes the soak's games from the library after
   soak.py leak --mb-per-min 1        a process that only grows, to try the sampler on
 
 It talks to the running services as the bench does (the supervisor's
@@ -25,21 +26,26 @@ On its own clock (--every, --scale), between games or in the middle of one:
   - every ~10 min: unplug the pad and plug it back, mid-game and in the
     library in turn;
   - every ~30 min: SIGKILL the launcher; every ~90 min: the supervisor.
-    Both need the systemd units, which restart them.
+    Both need the systemd units, which restart them; never more often than
+    every 30 s, so they can't reach the units' start limit (KILL_MIN_S).
 Every action has a deadline (--deadline-scale stretches them). A missed
 one is a failure: written with a snapshot of every service and its recent
 log lines, then the console is brought back to the library and the run
 goes on. A watchdog thread ends the run (stacks dumped, exit 3) if the
-driver or the sampler stalls for --stall seconds.
+driver or the sampler stalls for --stall seconds; it quits the game and
+writes the summary first. At its end, stopped or stalled, the run leaves
+no game running and no pad plugged in (a SIGKILL can leave the game); the
+planted leak ends with it however it ends.
 
 The sampler (its own thread, every --sample-every s) reads /proc, the
 units, the logs since the last sample, and the disk: per service (the
 supervisor, launcher, couchmix-input, couchmix-system, couchmix-bt, labwc,
 PipeWire and the game) PSS, RSS, anonymous memory, open files and
-threads; results/ and runs/, the library and free disk; temperature and
-throttling; the launcher's dropped frames and the game's frame times;
-saves written and failed; unit restarts; OOM kills (the user manager's
-memory.events and the supervisor's terminated reasons).
+threads; results/ and runs/, the library, saves and free disk;
+temperature and throttling; the launcher's dropped frames and the game's
+frame times; saves written and failed; unit restarts; OOM kills (the user
+manager's memory.events and the supervisor's terminated reasons); and any
+line couchmix-reboot@ adds to results/reboot.log.
 
 A run writes <results>/soak-<time>/: run.json, samples.jsonl,
 actions.jsonl, failures.jsonl, soak.log, and soak.md at the end (see
@@ -90,6 +96,12 @@ EVERY = {"churn": 20 * 60, "pad_replug": 10 * 60, "kill_launcher": 30 * 60, "kil
 WHERE = {"churn": ("library",), "pad_replug": ("game", "library"), "kill_launcher": ("game", "library"),
          "kill_supervisor": ("library", "game")}
 OVERDUE_S = 180  # then it runs wherever the console is
+# The supervisor's and launcher's units allow five starts in 60 s
+# (StartLimitBurst=5, StartLimitIntervalSec=60). A kill every 30 s, 24 with
+# the jitter, is three starts in any minute at most, and the recovery's
+# restart of couchmix.target comes after a reset-failed, which empties the
+# count.
+KILL_MIN_S = 30
 
 DEADLINES = {"launch": 30, "home": 3, "resume": 3, "browse": 6, "restart": 30, "quit": 15, "force_quit": 10,
              "pad_replug": 30, "kill_launcher": 30, "kill_supervisor": 40, "add": 90, "uninstall": 10,
@@ -116,7 +128,7 @@ LOGS = {"events": "events.jsonl", "launcher": "launcher.jsonl", "input": "input.
 # so a short run's noise isn't called a leak.
 TRENDS = {"pss_mb": (1.0, 2.0), "fds": (1.0, 2.0), "threads": (0.5, 2.0), "procs": (0.5, 2.0)}
 WARMUP_S = 300  # a restarted service's first minutes, left out of its trend
-DISK_TRENDS = {"library_mb": (1.0, 2.0), "downloads_mb": (1.0, 2.0)}
+DISK_TRENDS = {"library_mb": (1.0, 2.0), "downloads_mb": (1.0, 2.0), "saves_mb": (1.0, 2.0)}
 # Milestone 007's bounds: five services' logs at 2 x 8 MiB, 100 MB of old
 # runs and 48 MB for the running game's: about 230 MB.
 LOG_MAX = 8 << 20
@@ -159,14 +171,28 @@ def _stat(path):
         return None
 
 
+def json_record(line):
+    try:
+        r = json.loads(line)
+    except ValueError:
+        return None
+    return r if isinstance(r, dict) else None
+
+
+def text_line(line):
+    return line.decode("utf-8", "replace").strip() or None
+
+
 class Tail:
     """The records a service appends to its JSON-lines log, from where the
     log ended when the tail was made (or its top). The services rotate a
     log by renaming it to path.1: a changed inode means the rest of ours
-    is there. A line not yet ended is left for the next read."""
+    is there. A line not yet ended is left for the next read. parse turns
+    a line into a record (None skips it): text_line for a plain log."""
 
-    def __init__(self, path, from_start=False):
+    def __init__(self, path, from_start=False, parse=json_record):
         self.path = path
+        self.parse = parse
         st = _stat(path)
         self.ino = st.st_ino if st else None
         self.off = st.st_size if st and not from_start else 0
@@ -188,8 +214,7 @@ class Tail:
         recs, self.off = self._records(self.path, self.off)
         return out + recs
 
-    @staticmethod
-    def _records(path, off, whole=False):
+    def _records(self, path, off, whole=False):
         try:
             with open(path, "rb") as f:
                 f.seek(off)
@@ -197,14 +222,7 @@ class Tail:
         except OSError:
             return [], off
         end = len(data) if whole else data.rfind(b"\n") + 1
-        recs = []
-        for line in data[:end].splitlines():
-            try:
-                r = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(r, dict):
-                recs.append(r)
+        recs = [r for r in map(self.parse, data[:end].splitlines()) if r is not None]
         return recs, off + end
 
 
@@ -450,9 +468,10 @@ def dir_bytes(path):
 RUN_FILE = re.compile(r"^(\d+)-")
 
 
-def disk_sample(results, library, downloads):
+def disk_sample(results, library, downloads, saves=None):
     """results/ split into the services' logs (its top-level files), runs/,
-    and reports (bench-*, sweep-*, soak-*); the library; free space."""
+    and reports (bench-*, sweep-*, soak-*); the library, downloads and
+    saves; free space."""
     out = {"files": {}, "logs_bytes": 0, "runs_bytes": 0, "runs": 0, "reports_bytes": 0}
     try:
         entries = list(os.scandir(results))
@@ -475,6 +494,8 @@ def disk_sample(results, library, downloads):
     out["logs_bytes"] += out["runs_bytes"]
     out["library_bytes"] = dir_bytes(library)
     out["downloads_bytes"] = dir_bytes(downloads)
+    if saves:
+        out["saves_bytes"] = dir_bytes(saves)
     try:
         st = os.statvfs(results)
         out["free_bytes"] = st.f_bavail * st.f_frsize
@@ -522,12 +543,17 @@ class Sampler(threading.Thread):
         self.every = a.sample_every
         self.out = open(os.path.join(soak.dir, "samples.jsonl"), "a", buffering=1)
         self.tails = {name: Tail(os.path.join(a.results, f)) for name, f in LOGS.items()}
+        # couchmix-reboot@'s log: a line is the reboot fallback firing (or,
+        # in dry run, saying it would have).
+        self.reboots = Tail(os.path.join(a.results, "reboot.log"), parse=text_line)
         self.frames = {}  # frames path -> [FramesTail, cart, ended]
         self.oom_path = oom_events_path()
         self.heat = {}
         self.done = threading.Event()
         self.beat = now()
         self.lock = threading.Lock()  # one sample at a time (the last one is the main thread's)
+        self.wlock = threading.Lock()
+        self.errors = 0
 
     def run(self):
         next_t = now()
@@ -543,10 +569,18 @@ class Sampler(threading.Thread):
         self.done.set()
         self.join(timeout=30)
         self.write(self.sample())
-        self.out.close()
+        with self.wlock:
+            self.out.close()
 
     def write(self, rec):
-        self.out.write(json.dumps(rec) + "\n")
+        """A sample to samples.jsonl. A failed write (a full disk) is
+        counted, not raised: the sampler goes on, and the watchdog still
+        sees it beat."""
+        try:
+            with self.wlock:
+                self.out.write(json.dumps(rec, default=str) + "\n")
+        except (OSError, ValueError):
+            self.errors += 1
 
     def sample(self):
         with self.lock:
@@ -582,9 +616,12 @@ class Sampler(threading.Thread):
         rec["game"] = group_stats(game_pids) if game_pids else None
         if rec["game"]:
             rec["game"]["cart"] = s.game and s.game.get("cart")
-        rec["disk"] = disk_sample(a.results, a.library, a.downloads)
+        rec["disk"] = disk_sample(a.results, a.library, a.downloads, getattr(a, "saves", None))
         rec["thermal"] = thermal_sample(self.heat)
         rec["oom_kill"] = read_oom(self.oom_path)
+        reboots = self.reboots.read()
+        if reboots:
+            rec["reboot_log"] = reboots[:20]
         self.read_logs(rec)
         return rec
 
@@ -707,6 +744,20 @@ class CartServer:
 # ─── the console, from outside ────────────────────────────────────────────
 
 
+def close_sup(sup):
+    """Shut down, then close: a close alone doesn't wake the Sup's reader
+    thread in its recv, which would keep the connection (and the
+    supervisor's end of it) open until the next event."""
+    try:
+        sup.sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    try:
+        sup.sock.close()
+    except OSError:
+        pass
+
+
 class Console:
     """The supervisor's socket. Reconnects when it's gone (a killed
     supervisor), and starts a fresh connection when the event list gets
@@ -722,11 +773,7 @@ class Console:
 
     def close(self):
         if self.sup:
-            try:
-                self.sup.sock.shutdown(socket.SHUT_RDWR)
-                self.sup.sock.close()
-            except OSError:
-                pass
+            close_sup(self.sup)
         self.sup = None
 
     def alive(self):
@@ -850,13 +897,19 @@ def is_state(e, state):
 
 def intervals(scale, overrides=()):
     """Seconds between each periodic action: EVERY / scale, then any
-    KIND=SECONDS in overrides."""
+    KIND=SECONDS in overrides. A kill can't come more often than KILL_MIN_S:
+    the units' start limit is five starts in 60 s, past which systemd stops
+    restarting them and starts couchmix-reboot@ (a reboot, out of dry run)."""
     every = {k: v / scale for k, v in EVERY.items()}
     for kv in overrides:
         k, _, v = kv.partition("=")
         if k not in EVERY:
             raise SystemExit(f"--every: no periodic action {k!r} (they are {', '.join(EVERY)})")
         every[k] = float(v)
+    for k in ("kill_launcher", "kill_supervisor"):
+        if every[k] < KILL_MIN_S:
+            raise SystemExit(f"{k} every {every[k]:.0f} s: under {KILL_MIN_S} s, the kills could reach the "
+                             f"units' start limit (5 in 60 s) and trip couchmix-reboot@")
     return every
 
 
@@ -901,15 +954,23 @@ class Watchdog(threading.Thread):
 
     def bail(self, stalled):
         path = os.path.join(self.s.dir, f"stall-{time.strftime('%H%M%S')}.txt")
-        names = {t.ident: t.name for t in threading.enumerate()}
-        with open(path, "w") as f:
-            f.write(f"stalled: {', '.join(stalled)}\n\n")
-            for ident, frame in sys._current_frames().items():
-                f.write(f"--- {names.get(ident, ident)}\n{''.join(traceback.format_stack(frame))}\n")
-        self.s.write("failures", {"t": now(), "wall": time.time(), "elapsed": round(now() - self.s.t0, 1),
-                                  "kind": "stall", "reason": f"no progress for {self.limit:.0f} s: "
-                                  f"{', '.join(stalled)}", "stacks": path})
-        self.s.log(f"STALLED ({', '.join(stalled)}): stacks in {path}; exiting")
+        try:
+            names = {t.ident: t.name for t in threading.enumerate()}
+            with open(path, "w") as f:
+                f.write(f"stalled: {', '.join(stalled)}\n\n")
+                for ident, frame in sys._current_frames().items():
+                    f.write(f"--- {names.get(ident, ident)}\n{''.join(traceback.format_stack(frame))}\n")
+            self.s.write("failures", {"t": now(), "wall": time.time(), "elapsed": round(now() - self.s.t0, 1),
+                                      "kind": "stall", "reason": f"no progress for {self.limit:.0f} s: "
+                                      f"{', '.join(stalled)}", "stacks": path})
+            self.s.log(f"STALLED ({', '.join(stalled)}): stacks in {path}; exiting")
+        except Exception:  # noqa: BLE001 -- a full disk, say: exit all the same
+            pass
+        # What teardown would do, on a thread of its own and with a time
+        # limit: the stuck thread may hold what these need.
+        t = threading.Thread(target=self.s.last_rites, name="last-rites", daemon=True)
+        t.start()
+        t.join(60)
         os._exit(3)
 
 
@@ -996,6 +1057,8 @@ class Soak:
                 "kernel": platform.release(), "python": platform.python_version(),
                 "model": self.model(), "systemd": self.systemd, "qt_launcher": self.qt, "every_s": self.every,
                 "units": self.units, "games": getattr(self, "games", {}), "kills": dict(self.kills),
+                "pause_mode": getattr(self, "pause_mode", None),
+                "reboot_dry_run": getattr(self, "reboot_dry_run", None),
                 "counts": dict(self.counts), "limits": {"logs_bound": a.logs_bound, "log_max": LOG_MAX,
                                                         "runs_keep": RUNS_KEEP, "runs_max": RUNS_MAX,
                                                         "home_ms": a.home_limit_ms}, **extra}
@@ -1087,7 +1150,8 @@ class Soak:
                "deadline_s": dl, **kw, **res}
         self.write("actions", rec)
         brief = f"{rec.get('latency_ms')} ms" if rec.get("latency_ms") is not None else f"{took:.1f} s"
-        self.log(f"{kind}{' ' + str(kw.get('cart') or kw.get('where') or '') if kw else ''}: "
+        label = kw.get("cart") or kw.get("where")
+        self.log(f"{kind}{' ' + str(label) if label else ''}: "
                  f"{'ok' if res['ok'] else 'FAILED: ' + str(res.get('reason'))} ({brief})")
         if not res["ok"]:
             self.fail(kind, rec)
@@ -1131,7 +1195,7 @@ class Soak:
                 try:
                     snap[name + "_status"] = c.call("status", 3)
                 finally:
-                    c.sock.close()
+                    close_sup(c)
             except (OSError, TimeoutError) as e:
                 snap[name + "_status"] = {"error": repr(e)}
         snap["logs"] = {name: tail_lines(os.path.join(self.a.results, f)) for name, f in LOGS.items()}
@@ -1182,13 +1246,15 @@ class Soak:
             self.sleep(5)
         self.state = "idle"
         try:
-            if self.hands and self.con.call("status").get("state") == "idle":
+            if self.hands and self.hands.pad and self.con.call("status").get("state") == "idle":
                 self.sleep(1)
                 self.hands.tap("b")  # close a page or dialog left open
                 self.sleep(0.5)
                 self.hands.tap("b")
-        except (OSError, TimeoutError):
-            pass
+        except Stop:
+            raise
+        except Exception as e:  # noqa: BLE001 -- the next action fails and recovers again
+            self.log(f"recovery: {type(e).__name__}: {e}")
         self.sleep(2)
 
     # ── setup ──
@@ -1222,6 +1288,17 @@ class Soak:
         self.server = CartServer(a.cache, a.port)
         self.con.connect(30)
         self.ensure_idle()
+        # Coop pause, as the supervisor's unit starts it: a bench run can
+        # leave it in sigstop (set_pause_mode), which the first supervisor
+        # kill would undo halfway through the run.
+        self.pause_mode = self.con.call("status").get("pause_mode")
+        if self.pause_mode not in (None, "coop"):
+            r = self.con.call("set_pause_mode", mode="coop")
+            self.log(f"the supervisor was in {self.pause_mode} pause mode: set to coop ({r.get('ok')})")
+        self.reboot_dry_run = os.path.exists(os.path.expanduser("~/.config/couchmix/reboot-dry-run"))
+        if self.systemd and not self.reboot_dry_run:
+            self.log("the reboot fallback isn't in dry run (~/.config/couchmix/reboot-dry-run): a unit "
+                     "hitting its start limit would reboot the console and end the run")
         if self.hands:
             self.hands.plug()
         self.games = {}
@@ -1242,12 +1319,17 @@ class Soak:
     def plant_leak(self):
         """A process that grows by --plant-leak MB a minute, watched like
         the services: the summary must flag it."""
-        cmd = [sys.executable, os.path.abspath(__file__), "leak", "--mb-per-min", str(self.a.plant_leak)]
+        # It ends with the soak however the soak ends (SIGKILL, the
+        # watchdog): it watches our pid, and its unit has a time limit.
+        cmd = [sys.executable, os.path.abspath(__file__), "leak", "--mb-per-min", str(self.a.plant_leak),
+               "--until-pid", str(os.getpid())]
         if self.systemd:
             systemctl("stop", "soak-leak.service")
             systemctl("reset-failed", "soak-leak.service")
-            r = subprocess.run(["systemd-run", "--user", "--unit=soak-leak", "--collect", "--quiet", *cmd],
-                               capture_output=True, text=True)
+            limit = int(self.a.hours * 3600 + 1800)
+            r = subprocess.run(["systemd-run", "--user", "--unit=soak-leak", "--collect", "--quiet",
+                                f"--property=RuntimeMaxSec={limit}", *cmd],
+                               capture_output=True, text=True, timeout=30)
             if r.returncode != 0:
                 raise RuntimeError(f"systemd-run for the leak: {r.stderr.strip()}")
             self.units.append("soak-leak.service")
@@ -1289,8 +1371,14 @@ class Soak:
                 except Stop:
                     break
                 except Exception as e:  # noqa: BLE001 -- never let one bad session end the run
-                    self.fail("session", {"reason": f"{type(e).__name__}: {e}",
-                                          "trace": traceback.format_exc()[-3000:]})
+                    try:
+                        self.fail("session", {"reason": f"{type(e).__name__}: {e}",
+                                              "trace": traceback.format_exc()[-3000:]})
+                    except Stop:
+                        break
+                    except Exception as e2:  # noqa: BLE001
+                        self.log(f"recovery failed: {type(e2).__name__}: {e2}")
+                        self.sleep(10)  # not a tight loop of failures
         except Stop:
             pass
         except Exception as e:  # noqa: BLE001
@@ -1308,24 +1396,51 @@ class Soak:
         # second SIGTERM still cuts them).
         self.stop = threading.Event()
         self.end = now()
-        try:
+
+        def idle():
             if self.con.sup:
                 self.ensure_idle()
-        except Exception as e:  # noqa: BLE001
-            self.log(f"teardown: {type(e).__name__}: {e}")
-        if self.hands:
-            self.hands.unplug()
-        if self.sampler:
-            self.sampler.finish()
-        self.stop_leak()
-        if self.server:
-            self.server.close()
-        self.write_run(t_end=now(), wall_end=time.time())
+        steps = [("idle", idle), ("pad", self.hands.unplug if self.hands else None),
+                 ("sampler", self.sampler.finish if self.sampler else None), ("leak", self.stop_leak),
+                 ("server", self.server.close if self.server else None),
+                 ("run.json", lambda: self.write_run(t_end=now(), wall_end=time.time()))]
+        # Each on its own: the console left idle, the pad unplugged, the
+        # leak stopped and the port freed even when one of them fails.
+        for name, step in steps:
+            if step is None:
+                continue
+            try:
+                step()
+            except Stop:
+                self.log(f"teardown: {name} cut short by a second stop")
+            except Exception as e:  # noqa: BLE001
+                self.log(f"teardown: {name}: {type(e).__name__}: {e}")
         try:
             summarize(self.dir)
             self.log(f"summary: {os.path.join(self.dir, 'soak.md')}")
         except Exception as e:  # noqa: BLE001
             self.log(f"summary failed: {type(e).__name__}: {e}\n{traceback.format_exc()}")
+
+    def last_rites(self):
+        """The watchdog's teardown, with the driver stuck: quit the game on
+        a connection of our own (the pad goes when the process does), stop
+        the planted leak, and write run.json and the summary. Each step on
+        its own: one failing doesn't stop the rest."""
+        def quit_game():
+            c = Sup(self.a.socket, timeout=3)
+            try:
+                if c.call("status", 3).get("state") != "idle":
+                    c.call("quit", 3)
+            finally:
+                close_sup(c)
+        steps = [quit_game, self.stop_leak,
+                 lambda: self.write_run(t_end=now(), wall_end=time.time(), stalled=True),
+                 lambda: summarize(self.dir)]
+        for step in steps:
+            try:
+                step()
+            except Exception as e:  # noqa: BLE001
+                self.log(f"after the stall: {type(e).__name__}: {e}")
 
     def periodic(self, where):
         """The periodic actions that are due and belong here (a game or the
@@ -1359,6 +1474,11 @@ class Soak:
                 self.churn()
             else:
                 self.act(kind, getattr(self, "do_" + kind), where=where)
+                if kind.startswith("kill_"):
+                    try:
+                        self.write_run()  # the kills so far, should the run die before its end
+                    except OSError:
+                        pass
             if where == "game" and (self.game is None or self.state != "running"):
                 return
 
@@ -1554,7 +1674,8 @@ class Soak:
         return {"latency_ms": ms(e["t_recv"] - t)}
 
     def do_quit(self, until, cart, force):
-        """Quit to library (third on the Home menu) or Force quit (fifth)."""
+        """Quit to library (fourth on the Home menu, after Resume, Browse
+        library and Restart game) or Force quit (fifth)."""
         self.human(0.4, 1.0)
         m = self.con.mark()
         if self.hands:
@@ -1639,10 +1760,17 @@ class Soak:
             return {"ok": False, "reason": "couchmix-input didn't see the pad come back"}
         return {"latency_ms": ms(gone["t"] - t), "back_ms": ms(added["t"] - t2), "slot": added.get("slot")}
 
+    def kill(self, unit):
+        """SIGKILL a unit's processes; counted only when systemctl did it,
+        so the summary expects exactly the restarts the soak caused."""
+        r = systemctl("kill", "-s", "KILL", unit)
+        if not r or r.returncode != 0:
+            raise RuntimeError(f"systemctl kill {unit}: {r and r.stderr.strip()}")
+        self.kills[unit] += 1
+
     def do_kill_launcher(self, until, where):
         t = now()
-        systemctl("kill", "-s", "KILL", "couchmix-launcher.service")
-        self.kills["couchmix-launcher.service"] += 1
+        self.kill("couchmix-launcher.service")
         start = self.wait_rec("launcher", "launcher_start", t, until)
         if not start:
             return {"ok": False, "reason": "the launcher didn't start again"}
@@ -1656,8 +1784,7 @@ class Soak:
         game = self.game
         old = (unit_show(["couchmix-supervisor.service"]).get("couchmix-supervisor.service") or {}).get("main_pid")
         t = now()
-        systemctl("kill", "-s", "KILL", "couchmix-supervisor.service")
-        self.kills["couchmix-supervisor.service"] += 1
+        self.kill("couchmix-supervisor.service")
         self.con.close()
         self.game, self.state = None, "idle"
         # Wait for systemd to start a new one: until the old one is reaped
@@ -1793,6 +1920,29 @@ def trend(points, t0, t_end, limit, least, per=3600.0):
     return out
 
 
+def slowed(first, last):
+    """Whether an action got slower between two windows: its p95 half as
+    much again and more than 20 ms (500 ms for one that takes seconds).
+    The p95 of a handful is its slowest, so under 10 a window compares
+    medians (3 at least), and says which: (slowed, percentile)."""
+    n = min(len(first), len(last))
+    if n < 3:
+        return False, 95
+    p = 95 if n >= 10 else 50
+    a, b = pct(first, p), pct(last, p)
+    return b > 1.5 * a and b - a > (20 if a < 1000 else 500), p
+
+
+def restarts_seen(counts):
+    """Automatic restarts over a unit's NRestarts, one per sample. systemd
+    puts the count back to 0 on a manual start or reset-failed: a drop
+    means it counted again from 0."""
+    n = 0
+    for a, b in zip(counts, counts[1:]):
+        n += b - a if b >= a else b
+    return n
+
+
 def read_records(path):
     out = []
     try:
@@ -1905,8 +2055,11 @@ def summarize(d):
             info.append(f"{fmt(tr['last'])}" + (f" ({tr['slope_h']:.2f}/h)" if tr["slope_h"] is not None else ""))
         mem_rows.append(f"| {n} | " + " | ".join(info) + " |")
     disk_rows = []
-    for field, src in (("library_mb", "library_bytes"), ("downloads_mb", "downloads_bytes")):
+    for field, src in (("library_mb", "library_bytes"), ("downloads_mb", "downloads_bytes"),
+                       ("saves_mb", "saves_bytes")):
         pts = [(s["t"], s["disk"][src] / 2**20) for s in samples if (s.get("disk") or {}).get(src) is not None]
+        if not pts:
+            continue
         limit, least = DISK_TRENDS[field]
         tr = trend(pts, t0, t_end, limit, least)
         trends[field] = tr
@@ -1926,8 +2079,19 @@ def summarize(d):
     disk_lines = []
     if disks:
         mb = 2**20
-        logs = [x["logs_bytes"] for x in disks]
-        pts = [(s["t"], s["disk"]["logs_bytes"] / mb) for s in samples if s.get("disk")]
+        # Files in results/ the run never changed (left by older bench runs
+        # or milestones): no service wrote them, so they don't count against
+        # the bound or the rotation.
+        sizes = {}
+        for x in disks:
+            for name, size in (x.get("files") or {}).items():
+                sizes.setdefault(name, set()).add(size)
+        first_files = disks[0].get("files") or {}
+        static = {n: first_files[n] for n, v in sizes.items() if n in first_files and len(v) == 1
+                  and all(n in (x.get("files") or {}) for x in disks)}
+        static_bytes = sum(static.values())
+        logs = [x["logs_bytes"] - static_bytes for x in disks]
+        pts = [(s["t"], (s["disk"]["logs_bytes"] - static_bytes) / mb) for s in samples if s.get("disk")]
         tr = trend(pts, t0, t_end, float("inf"), 0)
         disk_lines.append(f"- The services' logs and runs/: {max(logs) / mb:.1f} MB at most, {logs[-1] / mb:.1f} MB at "
                           f"the end, growing {fmt(tr['slope_h'], 2)} MB/h over the last 2/3; the bound is "
@@ -1937,10 +2101,14 @@ def summarize(d):
         biggest = {}
         for x in disks:
             for name, size in (x.get("files") or {}).items():
-                biggest[name] = max(biggest.get(name, 0), size)
+                if name not in static:
+                    biggest[name] = max(biggest.get(name, 0), size)
         over = {n: v for n, v in biggest.items() if re.search(r"\.jsonl(\.1)?$", n) and v > log_max + 65536}
         top = sorted(biggest.items(), key=lambda kv: -kv[1])[:6]
         disk_lines.append("- Largest logs: " + ", ".join(f"{n} {v / mb:.2f} MB" for n, v in top) + ".")
+        if static:
+            disk_lines.append(f"- Not written during the run, so left out: {len(static)} files, "
+                              f"{static_bytes / mb:.1f} MB.")
         for n, v in over.items():
             flags.append(f"{n} reached {v / mb:.1f} MB, past its {log_max / mb:.0f} MB rotation")
         runs = max(x.get("runs", 0) for x in disks)
@@ -1966,15 +2134,18 @@ def summarize(d):
     # ── heat ──
     heat = [s["thermal"] for s in samples if s.get("thermal")]
     temps = [h["temp_c"] for h in heat if h.get("temp_c") is not None]
-    throttled = 0
-    for h in heat:
-        throttled |= h.get("throttled") or 0
+    bits = [h["throttled"] for h in heat if h.get("throttled") is not None]
+    throttled = functools.reduce(lambda a, b: a | b, bits, 0)
+    # get_throttled's low bits are now (under-voltage, capped, throttled,
+    # soft limit); bits 16-19 are the same since boot, so an under-voltage
+    # before the run shows in every sample: only new ones count.
+    new = (throttled & 0xF) | (throttled & 0xF0000 & ~(bits[0] if bits else 0))
     heat_line = "No temperature readings (no vcgencmd or thermal zones here)."
     if temps:
         heat_line = (f"{min(temps):.1f} to {max(temps):.1f} °C, median {statistics.median(temps):.1f}; "
-                     f"throttled bits seen: 0x{throttled:x}.")
-        if throttled:
-            flags.append(f"the Pi reported throttling or under-voltage (0x{throttled:x})")
+                     f"throttled bits seen: 0x{throttled:x} (0x{bits[0] if bits else 0:x} at the start).")
+        if new:
+            flags.append(f"the Pi reported throttling or under-voltage during the run (0x{new:x})")
 
     # ── failures ──
     fail_kinds = Counter(f.get("kind") for f in failures)
@@ -1999,6 +2170,8 @@ def summarize(d):
     kills = Counter(run.get("kills") or {})
     if not kills:  # run.json from a run that died: count them from the actions
         for a in actions:
+            if str(a.get("reason", "")).startswith("RuntimeError: systemctl kill"):
+                continue  # systemctl didn't kill it
             if a["kind"] == "kill_launcher":
                 kills["couchmix-launcher.service"] += 1
             elif a["kind"] == "kill_supervisor":
@@ -2011,19 +2184,25 @@ def summarize(d):
                 unit_names.append(u)
     for u in unit_names:
         seen = [s["units"][u] for s in samples if u in (s.get("units") or {})]
-        delta = seen[-1]["nrestarts"] - seen[0]["nrestarts"]
+        delta = restarts_seen([x.get("nrestarts") or 0 for x in seen])
         failed = sum(1 for x in seen if x.get("active") == "failed")
+        limit_hit = sum(1 for x in seen if x.get("result") == "start-limit-hit")
         unexpected = delta - kills.get(u, 0)
-        restart_rows.append(f"| {u} | {seen[0]['nrestarts']} | {seen[-1]['nrestarts']} | {kills.get(u, 0)} | "
-                            f"{unexpected} | {failed} | {seen[-1].get('active')} |")
+        restart_rows.append(f"| {u} | {seen[0]['nrestarts']} | {seen[-1]['nrestarts']} | {delta} | "
+                            f"{kills.get(u, 0)} | {unexpected} | {failed} | {seen[-1].get('active')} |")
         if unexpected > 0:
             flags.append(f"{u} restarted {unexpected} times the soak didn't cause")
         if failed:
             flags.append(f"{u} was failed in {failed} samples")
+        if limit_hit:
+            flags.append(f"{u} hit its start limit ({limit_hit} samples)")
     ooms = [s.get("oom_kill") for s in samples if s.get("oom_kill") is not None]
     oom_delta = (ooms[-1] - ooms[0]) if ooms else None
     if oom_delta:
         flags.append(f"{oom_delta} OOM kills")
+    reboot_lines = [line for s in samples for line in s.get("reboot_log") or []]
+    if reboot_lines:
+        flags.append(f"the reboot fallback fired {len(reboot_lines)} times: {reboot_lines[0][:160]}")
 
     # ── log anomalies ──
     kinds_by_log = {}
@@ -2052,10 +2231,9 @@ def summarize(d):
         first = [a["latency_ms"] for a in acts if a.get("latency_ms") is not None and f0 <= a["t"] < f1]
         last = [a["latency_ms"] for a in acts if a.get("latency_ms") is not None and l0 <= a["t"] <= l1]
         allv = [a["latency_ms"] for a in acts if a.get("latency_ms") is not None]
-        slow = (len(first) >= 3 and len(last) >= 3 and pct(last, 95) > 1.5 * pct(first, 95)
-                and pct(last, 95) - pct(first, 95) > (20 if pct(first, 95) < 1000 else 500))
+        slow, p = slowed(first, last)
         if slow:
-            flags.append(f"{k} slowed: p95 {pct(first, 95)} ms in the first {wname}, {pct(last, 95)} ms in the last")
+            flags.append(f"{k} slowed: p{p} {pct(first, p)} ms in the first {wname}, {pct(last, p)} ms in the last")
         lat_rows.append(f"| {k} | {len(acts)} | {bad} | {fmt(pct(allv, 50))} | {fmt(pct(allv, 95))} | "
                         f"{len(first)} | {fmt(pct(first, 50))} | {fmt(pct(first, 95))} | {len(last)} | "
                         f"{fmt(pct(last, 50))} | {fmt(pct(last, 95))} | {'**slower**' if slow else ''} |")
@@ -2118,8 +2296,8 @@ def summarize(d):
           f"{started}, seed {run.get('seed')}, pad {args.get('pad')}, scale {args.get('scale')}, "
           f"samples every {args.get('sample_every')} s; periodic actions every "
           f"{', '.join(f'{k} {v:.0f} s' for k, v in (run.get('every_s') or {}).items())}. "
-          f"systemd: {run.get('systemd')}; Qt launcher: "
-          f"{run.get('qt_launcher')}. {len(actions)} actions, {len(failures)} failed, {len(samples)} samples.",
+          f"systemd: {run.get('systemd')}; Qt launcher: {run.get('qt_launcher')}; pause mode at the start: "
+          f"{run.get('pause_mode')}. {len(actions)} actions, {len(failures)} failed, {len(samples)} samples.",
           ""]
     if flags:
         L += [f"**{len(flags)} flagged:**", ""] + [f"- {x}" for x in flags] + [""]
@@ -2143,6 +2321,7 @@ def summarize(d):
     L += ["", "Other memory, at the end (slope/h over the last 2/3, not flagged):", "",
           "| Service | RSS MB | Anonymous MB | USS MB |", "|---|---|---|---|"] + mem_rows
     L += ["", "## Logs and disk", ""] + disk_lines
+    L += ["", "## Heat", "", heat_line]
     L += ["", "## Failed actions", ""]
     if failures:
         L += [", ".join(f"{k}: {v}" for k, v in fail_kinds.items()) + ".", "",
@@ -2167,10 +2346,19 @@ def summarize(d):
           f"Press to the menu painted; the limit is {home_limit} ms.", "",
           "| When | n | p50 | p95 | Max | |", "|---|---|---|---|---|---|"] + home_rows
     L += ["", "## Restarts and OOM kills", "",
-          "| Unit | NRestarts first | last | The soak's kills | Others | Failed samples | At the end |",
-          "|---|---|---|---|---|---|---|"] + restart_rows
+          "Restarts are systemd's automatic ones (NRestarts), summed between samples: a manual start or "
+          "reset-failed (the soak's recovery restarts couchmix.target) puts the count back to 0.", "",
+          "| Unit | NRestarts first | last | Restarts | The soak's kills | Others | Failed samples | At the end |",
+          "|---|---|---|---|---|---|---|---|"] + restart_rows
+    target_restarts = (run.get("counts") or {}).get("target_restarts")
+    if target_restarts:
+        L += ["", f"The soak restarted couchmix.target {target_restarts} times to recover."]
     L += ["", f"OOM kills under the user manager: {oom_delta if oom_delta is not None else 'not readable'}; "
               f"games ended as oom: {ends.get('oom', 0)}."]
+    dry = run.get("reboot_dry_run")
+    L += ["", f"Reboot fallback (couchmix-reboot@, results/reboot.log): {len(reboot_lines)} lines during the run"
+              + (f"; dry run {'on' if dry else 'OFF'}" if dry is not None else "") + "."]
+    L += [f"- {line[:200]}" for line in reboot_lines[:10]]
     L += ["", "## Frames", "",
           f"Launcher (while animating): {lf_all[0]} frames, {lf_all[1]} dropped ({lf_all[2]} per 1000); first "
           f"{wname} {lf_first[2]} per 1000, last {lf_last[2]}. Its records: "
@@ -2195,16 +2383,55 @@ def summarize(d):
 # ─── the leak, for trying the sampler ─────────────────────────────────────
 
 
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def leak_main(a):
     """Grow by --mb-per-min, in steps every --every s, written to so the
-    pages are resident."""
+    pages are resident; up to --max-mb, and only while --until-pid lives."""
     chunks = []
     step = int(a.mb_per_min * (1 << 20) / 60 * a.every)
+    cap = a.max_mb * (1 << 20)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    while True:
-        if step:
+    while a.until_pid is None or pid_alive(a.until_pid):
+        if step and len(chunks) * step + step <= cap:
             chunks.append(b"\x5a" * step)
         time.sleep(a.every)
+
+
+def soak_games(con, port):
+    """The library's games the soak added: their URL is its server's."""
+    base = f"http://127.0.0.1:{port}/"
+    out = []
+    for g in con.call("library", timeout=10).get("games", []):
+        rec = con.call("game", id=g["id"]).get("game") or {}
+        if str(rec.get("normalized_url") or rec.get("url") or "").startswith(base):
+            out.append((g["id"], rec.get("name")))
+    return out
+
+
+def clean_main(a):
+    """Remove the soak's games from the library (their saves stay), so the
+    launcher shows only the player's own. A later run adds them again."""
+    con = Console(a.socket)
+    con.connect(10)
+    try:
+        games = soak_games(con, a.port)
+        for gid, name in games:
+            r = con.call("remove", id=gid)
+            print(f"{gid} {name}: {'removed' if r.get('ok') else r}")
+        if not games:
+            print(f"no games from http://127.0.0.1:{a.port}/ in the library")
+    finally:
+        con.close()
+    return 0
 
 
 # ─── main ─────────────────────────────────────────────────────────────────
@@ -2235,6 +2462,7 @@ def main(argv=None):
                    help="dev carts, where probe can come from")
     r.add_argument("--library", default=os.path.join(home, "library"))
     r.add_argument("--downloads", default=os.path.join(home, "downloads"))
+    r.add_argument("--saves", default=os.path.join(home, "saves"))
     r.add_argument("--sample-every", type=float, default=60.0)
     r.add_argument("--stall", type=float, default=300.0, help="the watchdog's limit, s")
     r.add_argument("--deadline-scale", type=float, default=1.0)
@@ -2251,9 +2479,14 @@ def main(argv=None):
     f.add_argument("--carts", dest="carts_list", default=",".join(DEFAULT_CARTS))
     f.add_argument("--list", default=os.path.join(HERE, "carts.json"))
     f.add_argument("--carts-dir", dest="carts", default=os.path.join(home, "carts"))
+    c = sub.add_parser("clean", help="remove the soak's games from the library (saves stay)")
+    c.add_argument("--port", type=int, default=DEFAULT_PORT)
+    c.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
     k = sub.add_parser("leak", help="a process that only grows")
     k.add_argument("--mb-per-min", type=float, default=1.0)
     k.add_argument("--every", type=float, default=1.0)
+    k.add_argument("--max-mb", type=float, default=1024.0, help="stop growing here")
+    k.add_argument("--until-pid", type=int, help="exit once this process is gone")
     a = p.parse_args(argv)
 
     if a.cmd == "summarize":
@@ -2268,6 +2501,8 @@ def main(argv=None):
     if a.cmd == "leak":
         leak_main(a)
         return 0
+    if a.cmd == "clean":
+        return clean_main(a)
     lo, _, hi = a.play.partition(",")
     a.play_range = (float(lo), float(hi or lo))
     a.skip = set(filter(None, a.skip.split(",")))

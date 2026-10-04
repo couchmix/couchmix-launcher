@@ -12,14 +12,17 @@ import hashlib
 import json
 import os
 import random
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bench"))
 
@@ -209,6 +212,16 @@ class Tails(unittest.TestCase):
             f.write(json.dumps({"t": 99, "kind": "fresh"}) + "\n")
         self.assertEqual([r["kind"] for r in tail.read()], ["fresh"])
 
+    def test_a_plain_text_log_by_lines(self):
+        # reboot.log: couchmix-reboot@ appends a line each time it fires.
+        path = os.path.join(self.tmp.name, "reboot.log")
+        tail = soak.Tail(path, parse=soak.text_line)  # not there yet: all of it is new
+        with open(path, "a") as f:
+            f.write("2026-10-04T07:00:00+00:00 would reboot: couchmix-launcher.service failed repeatedly\n\n")
+        self.assertEqual(tail.read(), ["2026-10-04T07:00:00+00:00 would reboot: "
+                                       "couchmix-launcher.service failed repeatedly"])
+        self.assertEqual(tail.read(), [])
+
     def test_recent_finds_by_kind_time_and_fields(self):
         rec = soak.Recent(self.path)
         self.append({"t": 1, "kind": "slot", "key": "a", "connected": True},
@@ -272,6 +285,19 @@ class Plan(unittest.TestCase):
         self.assertEqual(e["pad_replug"], 60.0)
         with self.assertRaises(SystemExit):
             soak.intervals(1, ["nap=5"])
+
+    def test_kills_stay_clear_of_the_start_limit(self):
+        # Five starts in 60 s and systemd gives up on a unit and starts
+        # couchmix-reboot@. A kill every 30 s, 24 s with the jitter, is
+        # three in any minute at most.
+        self.assertEqual(soak.intervals(60)["kill_launcher"], 30.0)
+        for bad in (["kill_launcher=10"], ["kill_supervisor=29"]):
+            with self.assertRaises(SystemExit):
+                soak.intervals(1, bad)
+        with self.assertRaises(SystemExit):
+            soak.intervals(61)
+        every = soak.KILL_MIN_S * 0.8  # the shortest gap the jitter allows
+        self.assertLessEqual(int(60 // every) + 1, 3)
 
 
 class Carts(unittest.TestCase):
@@ -414,6 +440,80 @@ class Summary(unittest.TestCase):
         flags = " / ".join(soak.summarize(self.d)["flags"])
         self.assertNotIn("restarted", flags)
 
+    def rewrite_samples(self, fn):
+        with open(os.path.join(self.d, "samples.jsonl")) as f:
+            samples = [json.loads(line) for line in f]
+        for i, s in enumerate(samples):
+            fn(i, s)
+        self.write("samples.jsonl", samples)
+
+    def test_restarts_counted_across_a_reset_to_zero(self):
+        # The soak kills the launcher 4 times; its recovery restarts
+        # couchmix.target after a reset-failed, which zeroes NRestarts.
+        self.run_dir(kills=4)
+        counts = [0] * 5 + [1] * 5 + [2] * 5 + [0] * 3 + [1] * 2 + [2]
+        self.rewrite_samples(lambda i, s: s["units"]["couchmix-launcher.service"].update(nrestarts=counts[i]))
+        self.assertEqual(soak.restarts_seen(counts), 4)
+        flags = " / ".join(soak.summarize(self.d)["flags"])
+        self.assertNotIn("restarted", flags)
+        # One more, which the soak didn't cause, hidden by the reset in a
+        # plain last-minus-first.
+        counts[-1] = 3
+        self.rewrite_samples(lambda i, s: s["units"]["couchmix-launcher.service"].update(nrestarts=counts[i]))
+        flags = " / ".join(soak.summarize(self.d)["flags"])
+        self.assertIn("couchmix-launcher.service restarted 1 times the soak didn't cause", flags)
+
+    def test_the_reboot_fallback_and_the_start_limit_are_flagged(self):
+        self.run_dir()
+        line = "2026-10-04T07:00:00+00:00 would reboot: couchmix-supervisor.service failed repeatedly"
+
+        def fired(i, s):
+            if i == 12:
+                s["reboot_log"] = [line]
+                s["units"]["couchmix-supervisor.service"].update(active="failed", result="start-limit-hit")
+        self.rewrite_samples(fired)
+        res = soak.summarize(self.d)
+        flags = " / ".join(res["flags"])
+        self.assertIn("the reboot fallback fired 1 times: " + line, flags)
+        self.assertIn("couchmix-supervisor.service hit its start limit", flags)
+        self.assertIn(line, read(os.path.join(self.d, "soak.md")).decode())
+
+    def test_files_the_run_never_wrote_dont_count_against_the_bounds(self):
+        # An old 300 MB log from before milestone 007's rotation, untouched.
+        self.run_dir()
+
+        def old(i, s):
+            s["disk"]["files"]["audio-old.jsonl"] = 300 << 20
+            s["disk"]["files"]["events.jsonl"] = (1 << 20) + i * 1000
+            s["disk"]["logs_bytes"] += 300 << 20
+        self.rewrite_samples(old)
+        res = soak.summarize(self.d)
+        self.assertEqual([f for f in res["flags"] if "bound" in f or "rotation" in f], [], res["flags"])
+        self.assertIn("Not written during the run, so left out: 1 files, 300.0 MB",
+                      read(os.path.join(self.d, "soak.md")).decode())
+
+        def growing(i, s):  # one that is written past its rotation is flagged
+            s["disk"]["files"]["events.jsonl"] = (8 << 20) + i * (1 << 20)
+        self.rewrite_samples(growing)
+        flags = " / ".join(soak.summarize(self.d)["flags"])
+        self.assertIn("events.jsonl reached 28.0 MB, past its 8 MB rotation", flags)
+
+    def test_under_voltage_from_before_the_run_isnt_flagged(self):
+        # get_throttled's bits 16-19 stick from boot: 0x50000 is an
+        # under-voltage and a throttle some time before the soak started.
+        self.run_dir()
+        self.rewrite_samples(lambda i, s: s.update(thermal={"temp_c": 60.0 + i / 10, "throttled": 0x50000}))
+        res = soak.summarize(self.d)
+        self.assertEqual([f for f in res["flags"] if "throttl" in f], [])
+        md = read(os.path.join(self.d, "soak.md")).decode()
+        self.assertIn("## Heat", md)
+        self.assertIn("60.0 to 62.0 °C", md)
+        # One during the run: now (bit 0) and since boot (bit 16) at once.
+        self.rewrite_samples(lambda i, s: s.update(thermal={"temp_c": 60.0, "throttled": 0x10001 if i == 9 else
+                                                            0x10000 if i > 9 else 0}))
+        flags = " / ".join(soak.summarize(self.d)["flags"])
+        self.assertIn("under-voltage during the run (0x10001)", flags)
+
     def test_home_over_its_limit(self):
         self.run_dir()
         with open(os.path.join(self.d, "actions.jsonl"), "a") as f:
@@ -429,6 +529,172 @@ class Summary(unittest.TestCase):
             f.write('{"t": 99999, "serv')  # the last line, half written
         res = soak.summarize(self.d)
         self.assertEqual(res["samples"], 21)
+
+
+class Slowed(unittest.TestCase):
+    def test_one_slow_add_in_a_handful_isnt_a_slowdown(self):
+        # Three adds an hour: the p95 of three is the slowest of them.
+        self.assertEqual(soak.slowed([250, 255, 260], [252, 258, 2400]), (False, 50))
+
+    def test_a_handful_that_all_got_slower_is(self):
+        self.assertEqual(soak.slowed([250, 255, 260, 250], [600, 610, 620, 605]), (True, 50))
+
+    def test_many_compare_their_p95(self):
+        self.assertEqual(soak.slowed([10.0] * 30, [10.0] * 25 + [50.0] * 5), (True, 95))
+        self.assertEqual(soak.slowed([10.0] * 30, [10.0] * 29 + [500.0]), (False, 95))
+        self.assertFalse(soak.slowed([10.0] * 2, [900.0] * 2)[0])
+
+
+class FakeSupervisor:
+    """The supervisor's socket, enough for status, quit and the library."""
+
+    def __init__(self, path, state="running", games=None):
+        self.state, self.got = state, []
+        self.games = dict(games or {})  # id -> normalized url
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.srv.bind(path)
+        self.srv.listen(4)
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            try:
+                c, _ = self.srv.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.client, args=(c,), daemon=True).start()
+
+    def client(self, c):
+        with c, c.makefile("rb") as f:
+            for line in f:
+                msg = json.loads(line)
+                self.got.append(msg["cmd"])
+                reply = {"reply_to": msg["cmd"], "ok": True}
+                if msg["cmd"] == "status":
+                    reply["state"] = self.state
+                elif msg["cmd"] == "library":
+                    reply["games"] = [{"id": gid} for gid in self.games]
+                elif msg["cmd"] == "game":
+                    reply["game"] = {"id": msg["id"], "name": msg["id"], "normalized_url": self.games[msg["id"]]}
+                elif msg["cmd"] == "remove":
+                    del self.games[msg["id"]]
+                c.sendall((json.dumps(reply) + "\n").encode())
+
+    def close(self):
+        self.srv.close()
+
+
+def raises(exc):
+    def fn(*args, **kw):
+        raise exc
+    return fn
+
+
+class EndingWell(unittest.TestCase):
+    """However the run ends, it leaves the console as it found it: no game
+    running, no pad plugged, no leak growing, the port free."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.logged = []
+
+    def test_teardown_does_every_step_when_one_fails(self):
+        calls = []
+        fake = types.SimpleNamespace(
+            stop=None, end=0, dir=self.tmp.name, log=self.logged.append, con=types.SimpleNamespace(sup=object()),
+            ensure_idle=lambda: calls.append("idle"), hands=types.SimpleNamespace(unplug=raises(OSError("gone"))),
+            sampler=types.SimpleNamespace(finish=lambda: calls.append("sampler")),
+            stop_leak=lambda: calls.append("leak"), server=types.SimpleNamespace(close=lambda: calls.append("server")),
+            write_run=lambda **kw: calls.append("run.json"))
+        soak.Soak.teardown(fake)
+        self.assertEqual(calls, ["idle", "sampler", "leak", "server", "run.json"])
+        self.assertTrue(any("pad: OSError: gone" in m for m in self.logged), self.logged)
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "soak.md")))
+
+    def test_after_a_stall_the_game_is_quit_and_the_summary_written(self):
+        path = os.path.join(self.tmp.name, "s.sock")
+        sup = FakeSupervisor(path)
+        self.addCleanup(sup.close)
+        fake = types.SimpleNamespace(a=types.SimpleNamespace(socket=path, plant_leak=0), dir=self.tmp.name,
+                                     log=self.logged.append, systemd=False, leak=None,
+                                     write_run=raises(OSError("No space left on device")))
+        fake.stop_leak = lambda: soak.Soak.stop_leak(fake)
+        soak.Soak.last_rites(fake)
+        self.assertEqual(sup.got, ["status", "quit"])
+        self.assertTrue(any("No space left" in m for m in self.logged), self.logged)
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "soak.md")))
+
+    def test_the_watchdog_quits_the_game_and_writes_the_summary_before_it_exits(self):
+        path = os.path.join(self.tmp.name, "s.sock")
+        sup = FakeSupervisor(path)
+        self.addCleanup(sup.close)
+        code = f"""
+import sys, time, types
+sys.path.insert(0, {os.path.dirname(os.path.abspath(soak.__file__))!r})
+import soak
+d = {self.tmp.name!r}
+fake = types.SimpleNamespace(a=types.SimpleNamespace(socket={path!r}, plant_leak=0), dir=d, t0=time.monotonic(),
+                             beat_t=time.monotonic() - 100, sampler=None, systemd=False, leak=None,
+                             log=lambda m: None, write_run=lambda **kw: None)
+fake.write = lambda name, rec: open(d + "/" + name + ".jsonl", "a").write(soak.json.dumps(rec) + "\\n")
+fake.stop_leak = lambda: soak.Soak.stop_leak(fake)
+fake.last_rites = lambda: soak.Soak.last_rites(fake)
+soak.Watchdog(fake, 1.0).start()
+time.sleep(30)
+"""
+        r = subprocess.run([sys.executable, "-c", code], timeout=30)
+        self.assertEqual(r.returncode, 3)
+        self.assertEqual(sup.got, ["status", "quit"])
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "soak.md")))
+        with open(os.path.join(self.tmp.name, "failures.jsonl")) as f:
+            self.assertEqual(json.loads(f.readline())["kind"], "stall")
+
+    def test_clean_removes_the_soaks_games_only(self):
+        path = os.path.join(self.tmp.name, "s.sock")
+        sup = FakeSupervisor(path, state="idle", games={
+            "a": "http://127.0.0.1:8710/probe.wasc", "b": "http://127.0.0.1:8710/churn/columns-wat.wasc",
+            "c": "https://github.com/x/y/releases/download/v1/probe.wasc", "d": "http://127.0.0.1:9000/z.wasc"})
+        self.addCleanup(sup.close)
+        with mock.patch("builtins.print"):
+            soak.main(["clean", "--socket", path])
+        self.assertEqual(sorted(sup.games), ["c", "d"])
+
+    def test_recovery_without_a_pad_doesnt_end_the_run(self):
+        hands = soak.Hands(random.Random(1))
+        hands.plug = raises(OSError("no /dev/uinput"))
+        fake = types.SimpleNamespace(game={"cart": "probe"}, state="running", systemd=False, units=[],
+                                     counts=soak.Counter(), log=self.logged.append, hands=hands,
+                                     con=types.SimpleNamespace(alive=lambda: True, call=lambda *a, **k: {"state": "idle"}),
+                                     ensure_idle=lambda: True, sleep=lambda s: None)
+        soak.Soak.recover(fake)
+        self.assertEqual((fake.game, fake.state), (None, "idle"))
+
+    def test_a_kill_counts_only_when_systemctl_did_it(self):
+        fake = types.SimpleNamespace(kills=soak.Counter())
+        no = types.SimpleNamespace(returncode=1, stderr="Failed to kill unit couchmix-launcher.service")
+        with mock.patch.object(soak, "systemctl", lambda *a, **k: no):
+            with self.assertRaises(RuntimeError):
+                soak.Soak.kill(fake, "couchmix-launcher.service")
+        self.assertEqual(fake.kills, {})
+        with mock.patch.object(soak, "systemctl", lambda *a, **k: types.SimpleNamespace(returncode=0, stderr="")):
+            soak.Soak.kill(fake, "couchmix-launcher.service")
+        self.assertEqual(fake.kills, {"couchmix-launcher.service": 1})
+
+    def test_the_planted_leak_ends_with_the_soak(self):
+        script = os.path.join(os.path.dirname(os.path.abspath(soak.__file__)), "soak.py")
+        parent = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(parent.wait)
+        self.addCleanup(parent.kill)
+        leak = subprocess.Popen([sys.executable, script, "leak", "--mb-per-min", "60", "--every", "0.05",
+                                 "--until-pid", str(parent.pid)])
+        self.addCleanup(leak.wait)
+        self.addCleanup(leak.kill)
+        time.sleep(1.0)
+        self.assertIsNone(leak.poll())
+        parent.kill()
+        parent.wait()
+        self.assertEqual(leak.wait(timeout=10), 0)
 
 
 @unittest.skipUnless(os.path.exists("/proc/self/smaps_rollup"), "needs Linux's /proc")
