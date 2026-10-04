@@ -47,6 +47,10 @@ screen, which opens by itself whenever no controller is connected.
      screen opens by itself. From the sofa, hold the 8BitDo's pairing
      button: it should pair, connect and show as player 1 within about
      15 s. Tell me how long it took. The screen stays until you close it.
+   - While it's up I watch the Pi's Wi-Fi: twice in milestone 012 its
+     discovery took the Wi-Fi down (MILESTONE_012, Results). Waking a
+     paired 8BitDo while it scans is worth a few tries too: once, it
+     connected but its driver timed out setting it up.
 2. **A second pad from Controllers:** Controllers > **Pair controllers**,
    then put a second pad in pairing mode (if there is one; otherwise the
    8BitDo again after forgetting it). Both should be listed with their
