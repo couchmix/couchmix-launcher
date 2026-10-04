@@ -179,7 +179,10 @@ periodic one, 10 s in. Review, below.)
 
 `--source file` (dev carts) gave the same for the four it ran:
 hello_defold and blocks4-wat played, and both v3 carts were refused, hello
-at launch by the validator.
+at launch by the validator. A last sweep on the review's final code, after
+its launcher and OOM-count fixes, gave the same verdicts but one: Snowline's
+stick showed in the first round and not the second. By hand, the stick
+starts it and steers (Review).
 
 ### Findings
 
