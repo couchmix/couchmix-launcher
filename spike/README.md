@@ -120,8 +120,14 @@ python3 couchmix-spike/bench/soak.py fetch
 
 Start it detached, so it outlives the ssh session, as a user service: it
 needs the user manager's environment, and the kills need the units. The
-pad needs `/dev/uinput`, which `pi/setup.sh` gives the `input` group (log
-in again after setup adds you to it).
+pad needs `/dev/uinput`, which `pi/setup.sh` gives the `input` group. A
+user service has the groups the user manager started with, not the ssh
+login's, so check from there first (it prints nothing when the pad works):
+
+```sh
+ssh couchmix@couchmix.local 'systemd-run --user --wait --pipe --quiet \
+  python3 -c "import evdev; evdev.UInput().close()"'
+```
 
 ```sh
 ssh couchmix@couchmix.local 'systemd-run --user --unit=soak --collect -p TimeoutStopSec=300 \
