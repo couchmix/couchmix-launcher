@@ -99,7 +99,7 @@ if [ $MODE = soak ]; then
     chgrp input /dev/uinput && chmod g+rw /dev/uinput
   fi
   as_user systemctl --user reset-failed soak.service 2>/dev/null || true
-  as_user systemd-run --user --unit=soak --collect --quiet --pipe \
+  as_user systemd-run --user --unit=soak --collect --quiet --pipe -p TimeoutStopSec=300 \
     python3 /spike/bench/soak.py run --results $H/couchmix/results \
     --cache /spike/results/soak-cache "$@" || status=$?
   if [ -n "$uinput_was" ]; then
