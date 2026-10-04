@@ -124,6 +124,36 @@ class Trend(unittest.TestCase):
         tr = self.flag(series(lambda m: 11 + m // 3, 2 * 60), limit=1.0, least=2.0)
         self.assertTrue(tr["flag"])
 
+    def restarted(self, rate_mb_h, minutes=8 * 60, every=30):
+        """A service killed every `every` minutes (the soak's launcher):
+        each life starts at 100 MB, takes 5 MB more in its first two
+        minutes (loading), then grows at rate_mb_h."""
+        rng = random.Random(5)
+        pts = []
+        for m in range(minutes + 1):
+            life, age = m // every, m % every
+            y = 100 + (5 if age >= 2 else 2.5 * age) + rate_mb_h * age / 60 + rng.uniform(-0.3, 0.3)
+            pts.append((m * MIN, y, ("idle", 1000 + life)))
+        return soak.after_warmup(pts)
+
+    def test_a_leak_reset_by_restarts_is_still_flagged(self):
+        pts = self.restarted(3.0)
+        plain = soak.theil_sen([(t, y) for t, y, _ in pts]) * HOUR
+        self.assertLess(plain, 1.0, "across lives the restarts hide it")
+        tr = self.flag(pts)
+        self.assertTrue(tr["flag"], tr)
+        self.assertAlmostEqual(tr["slope_h"], 3.0, delta=0.5)
+
+    def test_restarts_that_only_load_again_are_not(self):
+        tr = self.flag(self.restarted(0.0))
+        self.assertFalse(tr["flag"], tr)
+        self.assertLess(abs(tr["slope_h"]), 0.5)
+
+    def test_warmup_is_left_out_of_new_lives_only(self):
+        pts = [(t * MIN, 0.0, ("idle", 1 if t < 10 else 2)) for t in range(20)]
+        kept = [p[0] / MIN for p in soak.after_warmup(pts)]
+        self.assertEqual(kept, list(range(10)) + list(range(15, 20)))
+
     def test_too_few_samples(self):
         tr = self.flag(series(lambda m: m, 4))
         self.assertFalse(tr["flag"])

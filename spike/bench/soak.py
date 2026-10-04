@@ -17,8 +17,8 @@ happens:
     that URL once, so a run never depends on GitHub (fetch fills the cache);
   - 20-120 s of play (--play), a pad pressing buttons, the d-pad and the
     sticks a few times a second;
-  - Home 1-5 times per game: Resume, or Browse library and Resume from the
-    paused game's tile, or Restart game;
+  - Home 1-5 times per game: Resume, or Browse library, the paused game's
+    tile and Resume on its page, or Restart game;
   - Quit or Force quit, from the Home menu; then the save is checked.
 On its own clock (--every, --scale), between games or in the middle of one:
   - every ~20 min: add a cart by URL, uninstall it, add it again;
@@ -115,6 +115,7 @@ LOGS = {"events": "events.jsonl", "launcher": "launcher.jsonl", "input": "input.
 # run's last 2/3 is over the limit and it grew by at least "least" there,
 # so a short run's noise isn't called a leak.
 TRENDS = {"pss_mb": (1.0, 2.0), "fds": (1.0, 2.0), "threads": (0.5, 2.0), "procs": (0.5, 2.0)}
+WARMUP_S = 300  # a restarted service's first minutes, left out of its trend
 DISK_TRENDS = {"library_mb": (1.0, 2.0), "downloads_mb": (1.0, 2.0)}
 # Milestone 007's bounds: five services' logs at 2 x 8 MiB, 100 MB of old
 # runs and 48 MB for the running game's: about 230 MB.
@@ -211,7 +212,7 @@ class Recent:
     """A log's records since the soak started, the last few thousand of
     them, for the driver to look things up in."""
 
-    def __init__(self, path, keep=4000):
+    def __init__(self, path, keep=2000):
         self.tail = Tail(path)
         self.recs = deque(maxlen=keep)
 
@@ -572,6 +573,9 @@ class Sampler(threading.Thread):
                 pids = match_pids(procs, how, exclude=(os.getpid(),))
             st = group_stats(pids) if pids else None
             if st:
+                # Which process this is: a restart starts a new life.
+                main = (units.get(unit) or {}).get("main_pid") if unit else None
+                st["main"] = main if main in st["pids"] else st["pids"][0]
                 services[name] = st
         rec["services"] = services
         game_pids = [p for p, (comm, _) in procs.items() if comm == GAME_COMM]
@@ -744,7 +748,7 @@ class Console:
         return self.sup.mark()
 
     def refresh(self):
-        if self.sup and len(self.sup.events) + len(self.sup.replies) > 20000:
+        if self.sup and len(self.sup.events) + len(self.sup.replies) > 5000:
             self.connect()
 
 
@@ -1753,8 +1757,25 @@ def theil_sen(points, strata=True):
     return statistics.median(slopes) if slopes else None
 
 
+def after_warmup(points, warm=None):
+    """points are (t, y, (stratum, life)), life being the process's pid:
+    leaves out the first warm seconds of each life that began during the
+    run (a restarted service loads and caches as it starts). A life there
+    from the first point on is kept whole."""
+    warm = WARMUP_S if warm is None else warm
+    if not points:
+        return []
+    first = {}
+    for p in points:
+        first.setdefault(p[2][1], p[0])
+    t_first = points[0][0]
+    return [p for p in points if first[p[2][1]] == t_first or p[0] >= first[p[2][1]] + warm]
+
+
 def trend(points, t0, t_end, limit, least, per=3600.0):
-    """The slope per hour over the run's last 2/3, and whether it flags."""
+    """The slope per hour over the run's last 2/3, and whether it flags.
+    The growth is that slope over the window's length: what a process
+    restarted in the meantime would have grown by, had it lived."""
     w = [p for p in points if p[0] >= t0 + (t_end - t0) / 3]
     out = {"n": len(w), "first": points[0][1] if points else None, "last": points[-1][1] if points else None,
            "max": max((p[1] for p in points), default=None), "slope_h": None, "growth": None, "flag": False}
@@ -1808,7 +1829,14 @@ def windows(t0, t_end):
 
 
 def summarize(d):
-    """soak.md (and summary.json) from a run's files."""
+    """soak.md (and summary.json) from a run's files: what's flagged first,
+    then each service's trend (TRENDS, over the last 2/3 of the run, one
+    process's life at a time), the logs against milestone 007's bounds and
+    free disk, every failed action, saves, how games ended, each action's
+    latency in the first and last hour (third, for a run under 3 h), Home's
+    p95 per hour against the limit, restarts the soak didn't cause, OOM
+    kills, frame drops and the log records worth a look. Works on a run
+    that died too."""
     run = {}
     try:
         with open(os.path.join(d, "run.json")) as f:
@@ -1831,8 +1859,17 @@ def summarize(d):
                "failures": len(failures)}
 
     # ── trends ──
-    def stratum(s):
-        return "game" if s.get("game") else "idle"
+    def stratum(s, n):
+        """A game running or not, and the service's process: the soak
+        restarts the launcher and the supervisor, which resets them, so
+        only samples of one process are compared."""
+        svc = s["services"][n]
+        return ("game" if s.get("game") else "idle", svc.get("main") or (svc.get("pids") or [None])[0])
+
+    def series(present, n, src, div):
+        pts = [(s["t"], s["services"][n][src] / div, stratum(s, n)) for s in present
+               if s["services"][n].get(src) is not None]
+        return after_warmup(pts)
 
     names = []
     for s in samples:
@@ -1844,13 +1881,13 @@ def summarize(d):
         present = [s for s in samples if n in s["services"]]
         if len(present) < max(3, len(samples) // 2):
             continue
+        lives = len({stratum(s, n)[1] for s in present})
         for field in ("pss_mb", "fds", "threads", "procs"):
             src = "pss_kb" if field == "pss_mb" else field
             div = 1024 if field == "pss_mb" else 1
-            pts = [(s["t"], s["services"][n][src] / div, stratum(s)) for s in present
-                   if s["services"][n].get(src) is not None]
             limit, least = TRENDS[field]
-            tr = trend(pts, t0, t_end, limit, least)
+            tr = trend(series(present, n, src, div), t0, t_end, limit, least)
+            tr["lives"] = lives
             trends[f"{n}.{field}"] = tr
             mark = ""
             if n == "soak":
@@ -1859,15 +1896,13 @@ def summarize(d):
                 mark = " (planted)"
             if tr["flag"]:
                 flags.append(f"{n} {field} grows {tr['slope_h']:.2f}/h")
-            rows.append(f"| {n}{mark} | {field} | {tr['n']} | {fmt(tr['first'])} | {fmt(tr['last'])} | "
+            rows.append(f"| {n}{mark} | {field} | {lives} | {tr['n']} | {fmt(tr['first'])} | {fmt(tr['last'])} | "
                         f"{fmt(tr['max'])} | {fmt(tr['slope_h'], 2)} | {fmt(tr['growth'], 2)} | "
                         f"{limit}/h, {least} | {'**FLAG**' if tr['flag'] else tr.get('note', '')} |")
         info = []
         for field, src in (("rss_mb", "rss_kb"), ("anon_mb", "anon_kb"), ("uss_mb", "uss_kb")):
-            pts = [(s["t"], s["services"][n][src] / 1024, stratum(s)) for s in present
-                   if s["services"][n].get(src) is not None]
-            tr = trend(pts, t0, t_end, float("inf"), 0)
-            info.append(f"{fmt(tr['last'])} ({fmt(tr['slope_h'], 2)}/h)")
+            tr = trend(series(present, n, src, 1024), t0, t_end, float("inf"), 0)
+            info.append(f"{fmt(tr['last'])}" + (f" ({tr['slope_h']:.2f}/h)" if tr["slope_h"] is not None else ""))
         mem_rows.append(f"| {n} | " + " | ".join(info) + " |")
     disk_rows = []
     for field, src in (("library_mb", "library_bytes"), ("downloads_mb", "downloads_bytes")):
@@ -2095,10 +2130,13 @@ def summarize(d):
     if skipped:
         L += ["", "Skipped for the run: " + "; ".join(f"{a['kind']} ({a['skipped']})" for a in skipped) + "."]
     L += ["", "## Trends", "",
-          "Theil-Sen slope over the run's last 2/3, per hour, between samples taken alike (both with a game "
-          "running, or both without). Flagged when it's over the limit and the series grew by at least the "
-          "second number in that window. Memory is PSS in MB, summed over a unit's processes.", "",
-          "| Service | Series | n | First | Last | Max | Slope/h | Growth | Limit | |", "|---|---|---|---|---|---|---|---|---|---|"]
+          "Theil-Sen slope over the run's last 2/3, per hour, between samples taken alike: of the same process "
+          f"(a restart starts a new life; its first {WARMUP_S // 60} min are left out) and both with a game "
+          "running or both without. Growth is that slope over the window. Flagged when the slope is over the "
+          "limit and the growth at least the second number. Memory is PSS in MB, summed over a unit's "
+          "processes.", "",
+          "| Service | Series | Lives | n | First | Last | Max | Slope/h | Growth | Limit | |",
+          "|---|---|---|---|---|---|---|---|---|---|---|"]
     L += rows
     L += ["", "| Disk | n | First | Last | Max | Slope/h | Growth | Limit | |", "|---|---|---|---|---|---|---|---|---|"]
     L += disk_rows

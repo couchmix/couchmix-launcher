@@ -13,6 +13,7 @@ What survives is the measurements, the decisions, the carts, and the Pi config.
 | `launcher/couchmix_launcher.py` | The pygame stand-in launcher, now the fallback for the Qt one in the repo's `launcher/`. |
 | `bt/couchmix_bt.py` | Milestone 002's Bluetooth manager (`couchmix-bt` user service): pairs the first gamepad discovery finds, forgets pads, and passes BlueZ's authorization requests on as prompts. Own socket, same JSON-lines style as the supervisor. |
 | `bench/couchmix_bench.py` | Runs the milestone checks, perf, and audio tests against a live supervisor, with an optional uinput virtual gamepad. |
+| `bench/soak.py` | Milestone 010's soak: hours of play and kills against the live console, sampled every minute, and its summary (below). |
 | `carts/` | Test carts in Zig (`probe`, `hang`, `crash`, `memhog`); packed carts in `carts/out/`. |
 | `pi/` | Pi setup, deploy, labwc config, systemd user units, the full run script, and the bare-KMS baseline. |
 | `sim/` | Docker images that stand in for the Pi: headless labwc, software GL, and optionally systemd. |
@@ -138,11 +139,16 @@ or from a run that died:
 python3 couchmix-spike/bench/soak.py summarize ~/couchmix/results/soak-<time>
 ```
 
-A run dir takes about 1 MB an hour; the installed carts about 40 MB in
-`~/couchmix/library`. `--scale 10` makes the periodic actions ten times as
-frequent, `--play 10,40` shortens the games, `--plant-leak 1` also runs a
-process that grows 1 MB a minute, which the summary must flag. In the
-systemd sim, with `/dev` for the pad:
+A run's directory grows by about 0.5 MB an hour, plus up to 60 KB for each
+failure's snapshot (the first 100); the installed carts take about 35 MB in
+`~/couchmix/library`, besides the cache. The services' own logs stay inside
+milestone 007's 230 MB, which the summary checks. `--scale 12` makes the
+periodic actions twelve times as frequent, `--play 10,40` shortens the
+games, `--plant-leak 1` also runs a process that grows 1 MB a minute, which
+the summary must flag. A service's trend compares samples of one process
+only, from 5 minutes after it started, so the kills don't hide a leak
+(nor, at `--scale 12`, leave enough of the launcher's or supervisor's
+lives to measure). In the systemd sim, with `/dev` for the pad:
 
 ```sh
 docker run -d --name cm-sd --privileged --cgroupns=private -v /dev:/dev \
