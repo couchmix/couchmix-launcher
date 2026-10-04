@@ -101,6 +101,8 @@ that quit or exited cleanly after one. The count is on disk (milestone
 <results>/dev-failures.json. So is a launch under way, until it works or
 ends, and a supervisor that finds one at start counts it as a failure: the
 last supervisor, or the whole console, went down while that game started.
+A dev cart's count is its build's: a new file under its name (another size
+or mtime) starts from 0, and the count of one that's gone is dropped.
 
 Every command and event is also appended to <results>/events.jsonl with a
 CLOCK_MONOTONIC timestamp, which is the same clock the runner's heartbeat
@@ -357,6 +359,7 @@ class Supervisor:
         self.failures = {}
         self.dev_failures_path = os.path.join(args.results, "dev-failures.json")
         self.dev_failures_data = None  # what was last read or queued for it
+        self.dev_builds = {}  # dev cart -> [size, mtime_ns] of the file last launched (dev_build)
         self.launch_seq = self.last_run()
         self.mem_max = parse_bytes(args.memory_max)
         self.mem_budget = parse_bytes(args.memory_budget or args.memory_max)
@@ -619,6 +622,7 @@ class Supervisor:
                 key, gid = cart, None
                 label = os.path.splitext(cart)[0]
                 save_path = os.path.join(self.library.saves, f"dev-{label}.sav")
+                self.dev_build(cart)
                 info, problem = self.check_dev_cart(cart, path)
                 problem = problem or self.precheck_limits(key, info)
             self.events.write("precheck", cart=key, game=gid, info=info, problem=problem)
@@ -1016,6 +1020,9 @@ class Supervisor:
                  if k not in self.library.games}
         if g and g.pending and g.game_id is None:
             carts[g.cart] = {"failures": self.failures.get(g.cart, 0), "launch_pending": True}
+        for k, v in carts.items():
+            if self.dev_builds.get(k):
+                v["build"] = self.dev_builds[k]
         data = (json.dumps(carts, indent=1, sort_keys=True) + "\n").encode()
         if data != self.dev_failures_data:
             self.dev_failures_data = data
@@ -1046,8 +1053,16 @@ class Supervisor:
         except (OSError, ValueError) as e:
             self.events.write("failures_unreadable", path=self.dev_failures_path, error=str(e))
         for cart, v in (dev.items() if isinstance(dev, dict) else ()):
-            if isinstance(v, dict) and cart not in found:
-                found[cart] = (count(v.get("failures")), v.get("launch_pending") is True)
+            if not isinstance(v, dict) or cart in found:
+                continue
+            # A count is the build's that failed (dev_build): one whose file
+            # is gone, renamed or rebuilt since goes too.
+            now = self.dev_build_of(cart)
+            build = v.get("build")
+            if now is None or (self.is_build(build) and build != now):
+                continue
+            found[cart] = (count(v.get("failures")), v.get("launch_pending") is True)
+            self.dev_builds[cart] = now
         unfinished = []
         for key, (n, pending) in found.items():
             if pending:
@@ -1060,6 +1075,33 @@ class Supervisor:
         self.save_failures(None)  # the dev carts'
         if self.failures or unfinished:
             self.events.write("failures_loaded", failures=self.failures, unfinished=unfinished)
+
+    def dev_build_of(self, cart):
+        """[size, mtime_ns] of the dev cart's file, or None without one."""
+        if not isinstance(cart, str) or not cart or os.path.basename(cart) != cart:
+            return None
+        try:
+            st = os.stat(os.path.join(self.args.carts, cart))
+        except OSError:
+            return None
+        return [st.st_size, st.st_mtime_ns]
+
+    @staticmethod
+    def is_build(v):
+        return isinstance(v, list) and len(v) == 2 and all(type(x) is int for x in v)
+
+    def dev_build(self, cart):
+        """A dev cart's count is for the build that failed. Another file
+        under its name (a new build from couchmix-dev or by hand, another
+        cart renamed to it) starts from 0, as Play anyway would, which the
+        launcher has only for library games."""
+        now = self.dev_build_of(cart)
+        if now is None:
+            return
+        before, self.dev_builds[cart] = self.dev_builds.get(cart), now
+        if before is not None and before != now and cart in self.failures:
+            self.events.write("failures_reset", cart=cart, failures=self.failures.pop(cart), why="new_build")
+            self.save_failures(cart)
 
     def classify_exit(self, game, rc):
         log = ""

@@ -796,12 +796,14 @@ class FailureCount(Base):
     of counts."""
     extra = ("--launch-deadline", "1.5", "--launched-after", "1.0")
 
-    def restart(self):
+    def restart(self, meanwhile=None):
         # What the loop has queued is on disk first, as it is moments after
         # any failure: the count goes through the store's writer like every
         # record. Then SIGKILL, and a new supervisor.
         self.assertTrue(self.c.call("sync")["ok"])
         self.sup.kill()
+        if meanwhile:
+            meanwhile()
         self.c = self.sup.start()
 
     def failed_launch(self, **launch):
@@ -843,9 +845,85 @@ class FailureCount(Base):
             self.assertEqual(self.failed_launch(cart=cart)["reason"], "trap")
             self.restart()
             self.assertEqual(self.c.call("list")["failures"], {cart: n})
-        self.assertEqual(self.dev_state(), {cart: {"failures": 3, "launch_pending": False}})
+        self.assertEqual(self.dev_state(), {cart: {"failures": 3, "launch_pending": False,
+                                                   "build": self.build(cart)}})
         r = self.c.call("launch", cart=cart)
         self.assertEqual((r["ok"], r.get("reason")), (False, "repeated_failures"))
+
+    def build(self, cart):
+        st = os.stat(os.path.join(self.sup.dirs["carts"], cart))
+        return [st.st_size, st.st_mtime_ns]
+
+    def rebuild(self, cart):
+        """The same name, another build: what couchmix-dev's push leaves."""
+        path = os.path.join(self.sup.dirs["carts"], cart)
+        st = os.stat(path)
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+
+    def test_a_new_build_of_a_dev_cart_starts_from_zero(self):
+        # The launcher has Play anyway for library games only, and a dev
+        # cart's count is on disk now: blocked, a fixed build pushed under
+        # the same name stayed blocked until couchmix-dev's own play.
+        cart = self.dev_cart()
+        set_fake_mode(self.root, "trap")
+        for _ in range(3):
+            self.failed_launch(cart=cart)
+        self.assertEqual(self.c.call("launch", cart=cart).get("reason"), "repeated_failures")
+        self.rebuild(cart)
+        self.assertEqual(self.failed_launch(cart=cart)["reason"], "trap")  # launched, and counted afresh
+        self.assertEqual(self.c.call("list")["failures"], {cart: 1})
+        reset = [e for e in self.sup.events() if e["kind"] == "failures_reset"]
+        self.assertEqual([(e["cart"], e["failures"], e["why"]) for e in reset], [(cart, 3, "new_build")])
+        # Pushed while the console was off: dropped as the count is read.
+        self.failed_launch(cart=cart)
+        self.restart(meanwhile=lambda: self.rebuild(cart))
+        self.assertEqual(self.c.call("list")["failures"], {})
+        self.assertEqual(self.dev_state(), {})
+
+    def test_a_dev_carts_count_goes_with_its_file(self):
+        # Renamed or deleted: the count isn't left behind for whatever
+        # takes the name later.
+        cart = self.dev_cart()
+        set_fake_mode(self.root, "trap")
+        for _ in range(3):
+            self.failed_launch(cart=cart)
+        carts = self.sup.dirs["carts"]
+        self.restart(meanwhile=lambda: os.rename(os.path.join(carts, cart), os.path.join(carts, "renamed.wasc")))
+        self.assertEqual(self.c.call("list")["failures"], {})
+        self.assertEqual(self.dev_state(), {})
+        set_fake_mode(self.root, "run")
+        self.dev_cart(cart)  # another cart by the old name
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", cart=cart)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        self.c.call("quit")
+        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "quit")
+
+    def test_a_corrupt_count_blocks_nothing(self):
+        gid = self.install("/game.wasc")
+        cart = self.dev_cart()
+        rec_path = os.path.join(self.sup.dirs["library"], gid, "game.json")
+
+        def corrupt():
+            with open(os.path.join(self.sup.dirs["results"], "dev-failures.json"), "w") as f:
+                f.write('{"probe.wasc": {"failures": 9, "launch_pe')
+            rec = self.sup.record(gid)
+            rec.update(failures="9", launch_pending="yes")
+            with open(rec_path, "w") as f:
+                json.dump(rec, f)
+        self.restart(meanwhile=corrupt)
+        self.assertEqual(self.c.call("list")["failures"], {})
+        self.assertTrue([e for e in self.sup.events() if e["kind"] == "failures_unreadable"])
+        self.assertTrue(self.c.call("sync")["ok"])
+        self.assertEqual(self.dev_state(), {})  # rewritten whole
+        self.assertEqual((self.sup.record(gid)["failures"], self.sup.record(gid)["launch_pending"]), (0, False))
+        set_fake_mode(self.root, "run")
+        self.assertEqual(self.launch_and_quit(gid, run_for=0.2)["reason"], "quit")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", cart=cart)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        self.c.call("quit")
+        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "quit")
 
     def test_a_clean_quit_after_a_first_frame_clears_it(self):
         gid = self.install("/game.wasc")
@@ -915,7 +993,8 @@ class FailureCount(Base):
             loaded = [e for e in self.sup.events() if e["kind"] == "failures_loaded"][-1]
             self.assertEqual(sorted(loaded["unfinished"]), [cart])  # the last restart's
         self.assertEqual(self.sup.record(gid)["launch_pending"], False)
-        self.assertEqual(self.dev_state(), {cart: {"failures": 3, "launch_pending": False}})
+        self.assertEqual(self.dev_state(), {cart: {"failures": 3, "launch_pending": False,
+                                                   "build": self.build(cart)}})
         for launch in ({"game": gid}, {"cart": cart}):
             self.assertEqual(self.c.call("launch", **launch).get("reason"), "repeated_failures", launch)
 
