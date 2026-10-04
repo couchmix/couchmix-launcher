@@ -699,7 +699,7 @@ def sha256_file(path, tick=None):
 
 
 # GL functions the runner implements: gl_table in src/gl_imports.cpp on
-# wasmcart-native's couchmix-v4 branch (3540195; the same 212 as 171370a).
+# wasmcart-native's couchmix-v4 branch (d127dc9; the same 212 as 171370a).
 # Any other GL import is stubbed and returns 0. Update this when the
 # runner's table grows.
 RUNNER_GL = frozenset("""
