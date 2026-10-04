@@ -68,8 +68,8 @@ after the kernel starts (milestone 006).
 Items 1 and 2 are done in the sim, on branch `m10-fixes` with milestone
 010's fixes (`m11-fade` needed no Couchmix change; `m11-failures` is
 merged). Neither has run on the Pi yet: the Pi was busy with milestone
-010's long soak. Items 3 and 4 wait for the Pi, since both are
-measurements there.
+010's long soak. Item 3 is done, on the Pi and in the systemd sim, on
+branch `m11-tasksmax`. Item 4 waits for the Pi.
 
 ### 1. Sound fades on quit
 
@@ -173,7 +173,107 @@ measurements there.
   one failure. The launcher shows Play anyway only after a refused Play;
   it could read `failures` from the record.
 
-### 3 and 4
+### 3. TasksMax that something exercises
 
-Not started: both are measurements on the Pi (the runner's threads under
-the heaviest cart, two real restarts).
+- **Measured** on the Pi with `spike/bench/task_count.py measure`: every
+  v4 cart in `carts.json` that plays (17), from the library, through
+  launch, 15 s of play with a uinput pad pressing buttons, Home, Resume,
+  Restart from the Home menu, more play, and Quit. Every 5 ms it read the
+  runner's `Threads` and the scope's `pids.current`, `pids.peak` and
+  `cgroup.procs`. Twice, the same both times:
+
+| | Launch | Play | Paused | Resumed | Restart | Replay | Quit | `pids.peak` |
+|---|---|---|---|---|---|---|---|---|
+| Each of the 17 carts | 11 | 11 | 11 | 11 | 11 | 11 | 10-11 | 11 |
+| A dev cart that dials the network | 14 | 14 | 14 | 14 | 14 | 14 | 14 | 14 |
+
+- **The 11:** the main thread, node's 4 platform workers and its
+  delayed-task thread, the save writer, Mesa's disk cache, SDL's audio
+  thread, and the PulseAudio client's main loop and hotplug threads. The
+  same in a 2D WAT cart and a Defold one. `pids.peak` never passed what
+  the 5 ms samples saw, so nothing comes and goes between them. The scope
+  only ever held one process: systemd-run execs the runner. Four pads,
+  and one unplugged and back mid-game (Exolon, Unit 4): 11. The soak's
+  400 samples over 6.6 hours had 11 for every cart.
+- **The heaviest case:** network. The test kit's peer cart, pushed as a
+  dev cart granted `couchmix.local`, looks the name up in `wc_init`,
+  which starts libuv's pool of 4 workers for good: 14, with no sound, so
+  15 for a cart with both. None of the 17 uses the network. Off the Pi,
+  Mesa's llvmpipe adds a thread per CPU: 32 tasks in the sim, whose
+  Docker VM has 12.
+- **Set:** `--tasks-max` 64, from 256. Four times the heaviest case on
+  the Pi, room for llvmpipe if V3D ever failed there (4 more) and for the
+  systemd sim's 32. A leak stops at 64 rather than 256, and the kill
+  record, which lists up to 64 threads, has all of them.
+- **What the runner does at its limit** (hello_defold on the Pi, in a
+  scope at TasksMax 4-12, without the supervisor): it never aborts. At 4
+  or 5, node can't start its workers and the main thread waits for them
+  in a futex for good, before its first log line. At 6-8 it loads the
+  cart, is refused Mesa's disk cache, the save writer or PulseAudio's
+  threads, and hangs the same way. At 9 or 10 (PulseAudio's hotplug or
+  SDL's audio thread refused) it plays on, and quits cleanly on SIGTERM.
+  At 11 it's fine. In the sim it hangs at every limit from 2 to 16, and
+  from 6 on, once it has loaded, it ignores SIGTERM; at 24 it plays on.
+  So under the old supervisor a game at its limit was a `launch_timeout`
+  15 s later, a `hang`, or a game that went on with part of itself
+  missing.
+- **The fix** (`couchmix_supervisor.py`): the watchdog reads the scope's
+  `pids.events` every 50 ms, beside the OOM count. On the first refusal it
+  ends the game as `tasks_max`: SIGTERM, so it saves as Quit does, and
+  SIGKILL at `--quit-grace` (3 s) if it's still there, the reason kept.
+  The kill record lists its threads. A runner gone before the watchdog
+  looked still gets the reason: on kernels with `pids.events.local` (the
+  Pi's 6.18, Docker's 6.12) a cgroup's count takes in its children's, so
+  the supervisor counts in the scope's parent (`app.slice`) too, from the
+  launch; a crash, hang or exit after a refusal becomes `tasks_max`, with
+  what happened in the detail. Force quit meanwhile keeps the reason.
+  `terminated` carries `tasks_peak` (`pids.peak`) and `tasks_refused`,
+  and a game's record keeps `tasks_peak_max`. It counts towards the three
+  failures in a row. Both launchers say "<game> tried to run more threads
+  than this console allows.", with the detail, as for an OOM kill.
+- **Tests:** `test_library_supervisor.TasksMax` (6) runs games in real
+  scopes, in the systemd sim (`spike/tests/run-scope-tests.sh`). The fake
+  runner starts threads until one is refused at TasksMax=12, then plays
+  on, hangs ignoring SIGTERM, or aborts, or does it before its first
+  frame and aborts at once. Each ends as `tasks_max`, within a watchdog
+  tick or (the hang) at the grace; Force quit during the grace keeps the
+  reason; a game under the limit is left alone and its peak recorded. On
+  `main` all six fail: both aborts are `crashed`, the hang is `hang`, the
+  one that plays on never ends, and there's no peak. `TasksMaxRunner` and
+  `TasksMaxRunnerNode`, the real runner at 8 and 4: `tasks_max`; on
+  `main`, `hang`, and a launch with no end in 20 s. `TasksCount` (6, on a
+  fake cgroup tree, anywhere): the counts, the parent's fallback and the
+  reason. The launcher's `test_console.Toasts.test_too_many_threads`. Five
+  runs of `TasksMax` in a row passed.
+- **On the Pi,** with the real scopes: `task_count.py limit` runs a second
+  supervisor as a user unit (its own socket and directories) at a low
+  `--tasks-max` and launches hello_defold through it. At 4 it ended as
+  `tasks_max` 0.05 s after the launch (before node had its workers), at 8
+  0.25 s after (hung after loading), at 10 0.25 s after (playing; it quit
+  on SIGTERM, rc 0). Then the console's own supervisor, for one launch
+  with `--tasks-max 8` and the Qt launcher connected: the peer cart ended
+  in 0.22 s and the TV showed "M11 Peer tried to run more threads than
+  this console allows. (a new thread was refused at TasksMax=8)". The
+  supervisor went back to its unit (64) after. Normal play since:
+  `tasks_peak` 11 in `terminated` and in the game's record.
+- **Suites on `m11-tasksmax`:** library 276 (8 skipped: the scope tests)
+  in `couchmix-sim`; the scope tests 14 in the systemd sim (`couchmix-sim`
+  at `2cc06cd` plus systemd); the systemd bench with the Qt launcher, 19
+  pass and 7 skipped, as on `m10-fixes`; launcher logic 236 (3 skipped),
+  and `test_soak`, the sweep's and the log reader's 85 (2 skipped), on the
+  Mac. Two earlier systemd bench runs failed `home_resume` and `hang`:
+  another container's soak had its uinput pad plugged into the Docker VM,
+  and its Home and A presses reached this container's couchmix-input
+  (the runner logged that pad as its controller 0). With a tmpfs over the
+  container's `/dev/input`, no game saw it and the bench passed.
+- **Left:** a networked cart with sound (15, by the sum) isn't measured.
+  A runner that dies of a refusal before the watchdog has found its scope
+  is counted only through a parent: not on a kernel without
+  `pids.events.local`, nor when the supervisor's parent isn't one of the
+  scope's (on the Pi both are in `app.slice`). Its crash or hang is then
+  said as before, though the real runner hangs rather than dies, and a
+  hang is caught.
+
+### 4. Boot time
+
+Not started: two real restarts on the Pi.
