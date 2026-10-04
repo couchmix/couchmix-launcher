@@ -309,6 +309,17 @@ def parse_bytes(s):
     return int(s)
 
 
+def later(seconds, fn, *args):
+    """fn(*args) after a while, on a thread that doesn't hold up the exit.
+    threading.Timer's own is joined at exit: stopped within 3 s of a Quit,
+    the supervisor waited out the quit grace, and so did every restart and
+    shutdown with a game running (milestone 011)."""
+    t = threading.Timer(seconds, fn, args=args)
+    t.daemon = True
+    t.start()
+    return t
+
+
 def sd_notify(msg):
     addr = os.environ.get("NOTIFY_SOCKET")
     if not addr:
@@ -583,7 +594,7 @@ class Supervisor:
         the window maps below the launcher's, so unraised it would stay
         there."""
         if not self.focus("couchmix-game"):
-            threading.Timer(RAISE_RETRY_S, self.raise_again, args=(game,)).start()
+            later(RAISE_RETRY_S, self.raise_again, game)
 
     def raise_again(self, game):
         with self.lock:
@@ -888,8 +899,7 @@ class Supervisor:
                             hold = game.raise_pending = self.raise_hold
                             self.set_state("running")
                             if hold:
-                                threading.Timer(self.args.raise_hold, self.raise_game,
-                                                args=(game, "timeout")).start()
+                                later(self.args.raise_hold, self.raise_game, game, "timeout")
                             else:
                                 self.raise_window(game)
                 if now - game.log_checked > 1.0:  # a stat a second, off the loop
@@ -1377,7 +1387,7 @@ class Supervisor:
             else:
                 self.kill_game("quit", None, signal.SIGTERM)
                 game = self.game
-                threading.Timer(self.args.quit_grace, self._quit_timeout, args=(game,)).start()
+                later(self.args.quit_grace, self._quit_timeout, game)
             return {"ok": True}
 
     def restart(self):
@@ -1393,7 +1403,7 @@ class Supervisor:
             game.restart = True
             self.events.write("restart", cart=game.cart, game=game.game_id, state=self.state)
             self.kill_game("quit", None, signal.SIGTERM)
-            threading.Timer(self.args.quit_grace, self._quit_timeout, args=(game,)).start()
+            later(self.args.quit_grace, self._quit_timeout, game)
             self.set_state("launching")
             return {"ok": True}
 

@@ -1321,6 +1321,35 @@ class QuitTimeout(Base):
         self.assertNotIn("threads", kill)
 
 
+class StopAfterQuit(Base):
+    """Stopped right after a Quit or a Restart, the supervisor goes at once.
+    Quit's --quit-grace timer was a thread the interpreter joined at exit:
+    on the Pi the supervisor's stop took 2.4 s of a restart with a game
+    running, the console's Restart among them (milestone 011)."""
+    extra = ("--quit-grace", "5")
+
+    def stop_takes(self):
+        t = time.monotonic()
+        self.sup.proc.send_signal(signal.SIGTERM)
+        self.assertEqual(self.sup.proc.wait(timeout=15), 0)
+        return time.monotonic() - t
+
+    def test_after_a_quit(self):
+        gid = self.install("/game.wasc")
+        self.assertEqual(self.launch_and_quit(gid, run_for=0.3)["reason"], "quit")
+        self.assertLess(self.stop_takes(), 2.0)
+
+    def test_after_a_restart(self):
+        gid = self.install("/game.wasc")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid).get("ok"))
+        self.assertIsNotNone(self.c.wait_event("state", m, timeout=20, state="running"), self.sup.output())
+        m = self.c.mark()
+        self.assertTrue(self.c.call("restart").get("ok"))
+        self.assertIsNotNone(self.c.wait_event("state", m, timeout=20, state="running"), self.sup.output())
+        self.assertLess(self.stop_takes(), 2.0)
+
+
 class HangThreads(Base):
     """A hang's kill record says whose hang it was. Planetoid (milestone 010)
     stopped drawing in the soak with nothing logged; only a stack from gdb
