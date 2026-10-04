@@ -1,0 +1,109 @@
+# Milestone 012: What the first hands-on session found
+
+The first session at the Pi with the user, 2026-10-04, with the real
+8BitDo, covered HANDS_ON items 1, 2, 3, 6, 7 and 10, and part of 4. This
+milestone fixes what it found. Items 5, 8, 9 and 11-15 are still to do.
+
+## Findings
+
+1. **A and B are swapped on a Nintendo-style pad.** The launcher confirms
+   with the bottom button, as on an Xbox pad. The 8BitDo in Switch mode
+   labels that button B and the right one A, and the user expects A to
+   confirm. Because of this, "press A to keep it" dismissed the new pad
+   and dropped it.
+2. **Holding Home for 2 s opens the power menu.** Turning the 8BitDo off
+   is holding Home for 3 s. So turning a pad off opens the power menu, and
+   a press or two after that restarted the Pi by accident.
+3. **A cursor shows over games, in the top left.** The TV's HDMI-CEC
+   inputs (`vc4-hdmi-0`, `vc4-hdmi-1`) report X/Y motion, so libinput
+   treats them as a pointer and labwc draws one. The launcher hides it;
+   the runner doesn't.
+4. **Rumble stops after a moment, while the game still asks for it.** The
+   probe re-arms 100 ms of full rumble every frame. The pad buzzed briefly
+   and then stopped for the rest of a 5.6 s hold. The kernel logged
+   `joycon_enforce_subcmd_rate: exceeded max attempts` about every 5 s.
+   Home did stop the rumble at once.
+5. **Background pairing disturbs a connected pad.** With the 8BitDo
+   connected and still, over 2 minutes each:
+
+   | | Pairing on | Pairing off |
+   |---|---|---|
+   | Reports | 7,093 | 9,201 |
+   | Gaps over 50 ms | 520 | 0 |
+   | p99 gap | 74 ms | 35 ms |
+   | Longest gap | 149 ms | 42.5 ms |
+
+6. **Background pairing's signal cutoff is too strict.** It's −70 dBm. The
+   8BitDo read −74 to −79 on the table near the sofa, and −62 to −73 while
+   connected. It was only picked up when held next to the Pi (−59).
+7. **The first auto-paired pad sent no presses for its whole 30 s
+   window.** The driver set it up normally, couchmix-input added it, and
+   then nothing arrived. From 24 s in, the kernel logged "timeout waiting
+   for input report". The retry delivered presses, as did both manual
+   pairings. It read −84 dBm right after, so the likeliest cause is a weak
+   link once the player sat back down, but that's unproven.
+8. **Forgetting your only pad is awkward.** Forget needs a pad to work the
+   screen. Put the only pad in pairing mode, and nothing can drive the
+   console until it's turned off and on again.
+
+Worked as intended:
+- the power button opens pairing, and the Pi stays on (item 7);
+- a manual pairing completes in 1.3 s;
+- Home stops rumble at once;
+- Restart game, Browse library, the paused tile, the "quit X and play Y?"
+  question, and Resume from the tile (item 10).
+
+## Decisions
+
+- **Labels:** the launcher's confirm and back follow the pad's labels:
+  - on a Nintendo-layout pad, A (right) confirms and B (bottom) goes back;
+  - on Xbox, PlayStation and generic pads, the bottom button confirms, as
+    now;
+  - the button hints on screen say so;
+  - "press A to keep it" means the button labelled A.
+
+  Games stay positional: wasmcart's buttons are positions, and a cart
+  sees the same button whatever the pad's labels.
+- **The power menu leaves Home.** Holding Home no longer opens it.
+  - Restart and Shut down stay in Settings, each with its confirm step.
+  - A confirm step that a pad opened closes if that pad disconnects.
+  - Its default focus is Cancel.
+- **Background pairing** runs only while no pad is connected, or while the
+  Controllers screen is up. The Controllers screen and the power button
+  pair any further pad.
+- **The cutoff** moves to −85 dBm. The keep-by-A guard is what protects
+  against a neighbour's pad.
+- **A new pad that sends nothing** gets its keep window held open, not
+  counted down, until its first report arrives, up to 60 s. couchmix-input
+  logs each new pad's report count, so a repeat shows what happened.
+- **Forgetting the last pad opens pairing** at once, with the same timeout
+  as the first boot's.
+- **Rumble:** the runner sends a rumble only when its strength changes, or
+  to refresh it before it would run out, at most every 500 ms. It no
+  longer re-sends every frame. Also find out what sends a command every
+  5 s.
+- **The cursor:** the runner hides the pointer.
+
+## Tasks
+
+1. Items 1, 2 and 8: couchmix-input and the launcher, with tests. Fake
+   Nintendo and Xbox pads check the labels.
+2. Items 5, 6 and 7: couchmix-bt and couchmix-input, with tests against
+   python-dbusmock.
+3. Items 3 and 4: runner topic branches off upstream `main`, merged into
+   the fork's `couchmix`, with tests.
+4. **On the Pi**, without hands:
+   - a screenshot of a game with no cursor;
+   - the bench, the sweep and couchmix-dev's checks;
+   - the background watch idle while a uinput pad is connected.
+5. **A second hands-on session** (HANDS_ON.md): the label swap, the keep
+   by A, rumble, pairing from the sofa, waking, and typing a URL.
+
+## Success criteria
+
+- On the 8BitDo, A confirms and keeps a new pad, and B goes back.
+- No power menu from holding Home.
+- No cursor over a game.
+- Rumble lasts as long as the game asks.
+- With a pad connected, its report gaps are as with pairing off.
+- Everything that passed before still passes.
