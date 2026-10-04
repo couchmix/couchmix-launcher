@@ -77,13 +77,19 @@ Worked as intended:
   - While it's open, couchmix-bt pairs and connects every pad in pairing
     mode within range, not just one. Each shows up on the screen with its
     player number.
-  - It stays open for more until B on any connected pad, or 2 minutes
-    with nothing new.
-  - It opens by itself whenever no controller is connected (in the
-    library, at boot, after the last one sleeps or is forgotten), like the
-    Switch's controller screen: "Press a button on a paired controller, or
-    hold the pairing button on a new one." It closes when a pad connects,
-    unless the player opened it from Controllers to add another.
+  - Its pairing session runs while it's open. Two minutes with nothing
+    new stops discovery, but not the screen: a press restarts it.
+  - It opens by itself whenever no controller is connected, after a ~3 s
+    grace so a brief reconnect doesn't flash it: in the library, at boot,
+    after the last pad sleeps or is forgotten, and over a game whose last
+    pad dropped. The game is paused first, as now, and stays paused under
+    the screen. Like the Switch's controller screen, it says "Press a
+    button on a paired controller, or hold the pairing button on a new
+    one." Without this, a player whose only pad dropped mid-game would be
+    stuck.
+  - It stays open until the player closes it (B, or a Done button),
+    however it opened. Closing it over a paused game returns to the Home
+    menu, where Resume carries on.
   - The player never needs the Pi's power button to pair (the user's
     call).
   - The background watch and its "press A to keep it" pop-up are removed.
