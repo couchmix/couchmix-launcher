@@ -51,6 +51,7 @@ AUTO_PAIR_AFTER_S = 20.0  # first boot: no controller paired or plugged in by th
 PAIR_TIMEOUT_S = 120
 ADD_TIMEOUT_S = 10.0  # no reply to "add" by then: say so
 TOAST_QUEUE = 4  # toasts waiting beyond this drop the oldest
+TOASTS_KEPT = 100  # toasts_said keeps the latest: the launcher runs for weeks
 COLS = 5  # the library grid's columns (qml/Library.qml lays out the same)
 NOT_ANSWERING = "The console isn't answering. Try again in a moment."
 
@@ -341,7 +342,7 @@ class Console:
         # Toasts: one on screen at a time, the rest wait their turn.
         self.toast = None
         self.toast_queue = []
-        self.toasts_said = []  # every toast, for tests and the log
+        self.toasts_said = []  # the latest toasts (TOASTS_KEPT), for tests
         self.quiet = set()  # toasts drawn quietly: news, but nothing to act on
         self.save_warnings = {}  # game or cart -> its "Couldn't save" toast, until a save works
         # couchmix-system: Settings, the power menu (milestone 006).
@@ -379,6 +380,7 @@ class Console:
     def say(self, text, quiet=False):
         text = safe(text, 300)
         self.toasts_said.append(text)
+        del self.toasts_said[:-TOASTS_KEPT]
         self.log("toast", text=text, **({"quiet": True} if quiet else {}))
         if quiet:
             self.quiet.add(text)

@@ -173,14 +173,17 @@ games, `--plant-leak 1` also runs a process that grows 1 MB a minute, which
 the summary must flag. A service's trend compares samples of one process
 only, from halfway through its life (5 to 30 minutes in), so the kills
 don't hide a leak. The Qt launcher takes about 20 minutes to settle after
-a start, so in the half-hour lives the kills give it, settling and a leak
-look the same: with more than one life, a service is judged on its lives
-of 45 minutes or more, and one with none says so under "Not judged".
-`--kill-until 0.5` stops the kills halfway, leaving the launcher and the
-supervisor one long life each for the trends (`--scale 12` leaves no life
-long enough). In the systemd sim, with
-`/dev` for the pad; one such container at a time, since every privileged
-container on the Docker VM sees the pad's input device and its presses:
+a start in the sim, so in the half-hour lives the kills give it, settling
+and a leak look the same: with more than one life, a service is judged on
+its lives of 45 minutes or more, and one with none says so under "Not
+judged". `--kill-until 0.5` stops the kills halfway, leaving the launcher
+and the supervisor one long life each for the trends (`--scale 12` leaves
+no life long enough). On the Pi the launcher settled over two hours of
+play, in steps, so a 3-hour life still flagged it (MILESTONE_010, the run
+on the Pi); `--kill-until 0.25` leaves it a longer one. In the systemd
+sim, with `/dev` for the pad; one such container at a time, since every
+privileged container on the Docker VM sees the pad's input device and its
+presses:
 
 ```sh
 docker run -d --name cm-sd --privileged --cgroupns=private -v /dev:/dev \

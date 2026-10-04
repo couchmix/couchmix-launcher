@@ -23,7 +23,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 os.environ["QT_QUICK_BACKEND"] = "software"
 
 try:
-    from PySide6.QtCore import QtMsgType, qInstallMessageHandler
+    from PySide6.QtCore import QCoreApplication, QEvent, QtMsgType, qInstallMessageHandler
     from PySide6.QtGui import QGuiApplication
 except ImportError:
     qt = None
@@ -63,16 +63,26 @@ class Driver:
             before_show(self.backend)
         self.view.show()
         self.la = self.backend.console
-        self.addCleanup(self.close_launcher)
+        self.addCleanup(self.close_launcher, self.backend, self.view)
         self.input({"event": "pads", "pads": [dict(self.PAD)]})
         return self.la
 
-    def close_launcher(self):
-        self.backend.close()
-        self.view.close()
-        self.view.deleteLater()
-        self.backend.deleteLater()
-        self.pump(timeout=0.05)
+    def close_launcher(self, backend=None, view=None):
+        """A launcher (the latest by default), once: one a test closed
+        itself is gone by its cleanup."""
+        backend, view = backend or self.backend, view or self.view
+        if getattr(backend, "closed_by_test", False):
+            return
+        backend.closed_by_test = True
+        backend.close()
+        view.close()
+        view.deleteLater()
+        backend.deleteLater()
+        deadline = time.monotonic() + 0.05
+        while time.monotonic() < deadline:  # not pump(): no refresh of a launcher on its way out
+            qt.processEvents()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            time.sleep(0.005)
 
     def input(self, msg):
         """A message from couchmix-input, through the backend as the socket would."""
@@ -89,6 +99,10 @@ class Driver:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             qt.processEvents()
+            # deleteLater too, as app.exec() would: processEvents() outside
+            # any event loop leaves it queued, so every delegate a Repeater
+            # let go of stayed alive, about 0.4 MB a Home-to-Quit cycle.
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
             if until and until():
                 return True
             time.sleep(0.005)
