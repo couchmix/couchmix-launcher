@@ -177,7 +177,7 @@ the audit, before the gaps were built: 65 done, 5 partial, 14 missing.
 | Item | Status | Evidence |
 |---|---|---|
 | Wired controllers and hot plugging | done | couchmix-input hotplug (`HOTPLUG_PUMPS`), the runner's `pad_hotplug_test.py` (M002); bench `pad_slots` with uinput pads. A real USB pad: HANDS_ON 12. |
-| Discover, pair, reconnect and forget Bluetooth pads | needs hands | HANDS_ON 1, 2, 4, 5, 7, 8 and 11. couchmix-bt: 65 tests against dbusmock; bench `pairing` and `auto_pair` pass with the fake backend; on the Pi, discovery from the power button (M002). |
+| Discover, pair, reconnect and forget Bluetooth pads | needs hands | Pads pair only on the launcher's pairing screen: while it's open, couchmix-bt runs a multi session that pairs every gamepad in pairing mode at -85 dBm or stronger, one at a time, until the screen closes (M012). The background watch and its keep-by-A pop-up are gone. couchmix-bt: 55 tests against dbusmock, among them two pads in one session, no timeout, a pad that fails three times while another pairs, the -85 dBm cutoff, a paired pad reconnecting without a new pairing, bluetoothd restarting mid-session, the screen's launcher going away, and no discovery without a session. Bench `pairing`, `multi_pair` and `no_discovery` pass against the fake backend with a stub launcher; not yet run with the real one. On the Pi, the 8BitDo paired by hand in 1.3 s (M012). Left for hands (M012 task 5): the pairing screen from the sofa, waking, out of range, a DualSense. |
 | Player slots in connection order | done | `test_connection_order_and_lowest_free`; bench `pad_slots` (M002, sim and Pi). |
 
 ## I Display, sound and living room settings

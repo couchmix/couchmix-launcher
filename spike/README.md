@@ -11,7 +11,7 @@ What survives is the measurements, the decisions, the carts, and the Pi config.
 | (runner) | Not in this tree: the `couchmix` branch of [criccomini/wasmcart-native](https://github.com/criccomini/wasmcart-native/tree/couchmix), pinned in `pi/setup.sh` and `sim/Dockerfile` (fast-forwarded to `couchmix-v4`, ABI v4, in milestone 009). It is upstream plus our open PRs (EGL crash, lifecycle, native Wayland GL, KMSDRM GL) plus Couchmix's hooks: heartbeat fd, SIGUSR1/SIGUSR2 suspend, resume input guard, audio fades, Home kept from the cart. It plays ABI 4 carts only, and refuses v1-v3 at load. |
 | `supervisor/couchmix_supervisor.py` | Launches games in systemd scopes, runs the heartbeat watchdog, pauses (SIGSTOP or cooperative), switches focus with `wlrctl`, rejects bad carts, logs everything to `events.jsonl`. |
 | `launcher/couchmix_launcher.py` | The pygame stand-in launcher, now the fallback for the Qt one in the repo's `launcher/`. |
-| `bt/couchmix_bt.py` | Milestone 002's Bluetooth manager (`couchmix-bt` user service): pairs the first gamepad discovery finds, forgets pads, and passes BlueZ's authorization requests on as prompts. Own socket, same JSON-lines style as the supervisor. |
+| `bt/couchmix_bt.py` | Milestone 002's Bluetooth manager (`couchmix-bt` user service): pairs every gamepad in pairing mode while the launcher's pairing screen is open (milestone 012), forgets pads, and passes BlueZ's authorization requests on as prompts. Own socket, same JSON-lines style as the supervisor. |
 | `bench/couchmix_bench.py` | Runs the milestone checks, perf, and audio tests against a live supervisor, with an optional uinput virtual gamepad. |
 | `bench/soak.py` | Milestone 010's soak: hours of play and kills against the live console, sampled every minute, and its summary (below). |
 | `bench/task_count.py` | Milestone 011's TasksMax check: `measure` plays each v4 cart through launch, play, Home, Restart and Quit and samples the runner's threads and its scope's `pids.peak` every 5 ms; `limit --tasks-max N` launches one cart through a second supervisor at a low limit and says how it ended. |
@@ -210,18 +210,20 @@ docker exec -e COUCHMIX_LAUNCHER=/launcher -e COUCHMIX_SYSTEM=/system cm-sd \
 `bt/couchmix_bt.py` keeps a NoInputNoOutput agent registered as BlueZ's
 default and the adapter pairable, and takes commands on
 `$XDG_RUNTIME_DIR/couchmix-bt.sock`: `list`, `pair_start`, `scan`,
-`pair_cancel`, `forget`, `answer` (for prompts), `auto_pair` and
-`auto_pair_drop`. Its docstring has the full protocol. Everything it sees,
-including every RSSI reading during a pairing or scan session, goes to
-`bt-events.jsonl` in the results directory.
+`pair_cancel`, `forget` and `answer` (for prompts). Its docstring has the
+full protocol. Everything it sees, including every RSSI reading during a
+pairing or scan session, goes to `bt-events.jsonl` in the results directory.
 
-It also pairs a pad in pairing mode by itself, the way a Switch does. While
-the supervisor is idle it runs discovery in bursts (5 s, then 10 s off),
-pairs a gamepad nobody has paired that's at -70 dBm or stronger, and keeps
-it only if A is pressed on it within 30 s (it hears presses from
-couchmix-input); otherwise it removes it and leaves it alone for 10
-minutes. `--no-auto-pair` starts with that off, and
-`--send '{"cmd": "auto_pair", "on": true}'` turns it on or off while it runs.
+Nothing scans unless someone asks. The launcher's pairing screen sends
+`{"cmd": "pair_start", "multi": true}` when it opens: couchmix-bt keeps
+discovery on and pairs, trusts and connects every gamepad in pairing mode
+at -85 dBm or stronger, one at a time, until the screen sends `pair_cancel`
+(or its connection drops). A pad that fails is tried again a few seconds
+later, three times at most, and doesn't end the session. A `pair_start`
+without `multi` pairs the first gamepad and ends, for tools and tests.
+Milestone 005's background watch, which paired pads by itself and kept
+one only if A was pressed on it, is gone (milestone 012): it disturbed
+connected pads, and the pairing screen replaced it.
 
 On the Pi it needs `python3-dbus-fast` and runs as `couchmix-bt.service`, part
 of `couchmix.target`. To look around without changing anything (no pairing,
@@ -235,10 +237,15 @@ python3 $bt --send '{"cmd": "scan", "seconds": 20}' --follow 25
 kill %1
 ```
 
+A multi session lasts as long as the connection that started it, so from a
+shell it runs for `--follow`'s seconds:
+`python3 $bt --send '{"cmd": "pair_start", "multi": true}' --follow 60`.
+
 On the Mac, `--backend fake` needs only Python: a pretend adapter with one
 paired pad, where every pair or scan session finds a new gamepad after 2 s, and a
-`fake` command puts pads in pairing mode (which the watch then finds) and
-makes them drop, wake, unplug themselves or ask for authorization.
+`fake` command puts pads in pairing mode (an open pairing screen finds them
+at once) and makes them drop, wake, unplug themselves or ask for
+authorization.
 
 The tests run it against python-dbusmock's `bluez5` template on a private
 system bus in Docker, extending the template at runtime with gamepads that
