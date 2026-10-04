@@ -41,7 +41,9 @@ each cart in the list (bench/carts.json):
                frame after the resume.
   save         Quit: terminated as a quit, and the save on disk. The runner
                writes a save only when its region isn't all zeros and has
-               changed, and writes one on Home too.
+               changed: every 10 s while playing (the supervisor's
+               --save-every), on Home, and on Quit. Each write is reported
+               with which of those it came in.
 
 A cart the list expects to be refused must be refused for the reason the
 list names, with a sentence, and the console must be idle after.
@@ -197,6 +199,18 @@ def analyze_wav(path):
 
 
 # ─── the console ──────────────────────────────────────────────────────────
+
+
+SAVE_WHEN = ("while playing", "on Home", "on Quit")
+
+
+def save_when(t, t_home, t_quit):
+    """Which part of the visit a save written at t came in."""
+    if t >= t_quit:
+        return "on Quit"
+    if t_home is not None and t >= t_home:
+        return "on Home"
+    return "while playing"
 
 
 def mem_peak(pid):
@@ -453,7 +467,8 @@ class Sweep:
             res["memory"] = {"peak_mb": round(term["memory_peak"] / 2**20), "from": "scope memory.peak"}
         elif peak:
             res["memory"] = {"peak_mb": round(peak / 2**20), "from": "runner VmHWM"}
-        res["save"] = self.save_check(res.get("save_size"), save_path, t0, t_quit)
+        res["save"] = self.save_check(res.get("save_size"), save_path, t0, t_quit,
+                                      (res.get("home") or {}).get("t_home"))
         if res["ended"].get("reason") != "quit":
             res["log_tail"] = self.log_tail()
 
@@ -591,7 +606,7 @@ class Sweep:
         t_home = now()
         r = self.sup.call("home", t=t_home)
         if not r.get("ok") or not self.sup.wait_state("paused", m, 5):
-            return {"result": "no", "detail": f"never paused: {r}"}
+            return {"result": "no", "detail": f"never paused: {r}", "t_home": t_home}
         time.sleep(1.0)
         sus = self.wait_ev("runner_suspended", t_home, 1.0)
         start = sus["runner_us"] / 1e6 if sus else t_home
@@ -610,14 +625,19 @@ class Sweep:
         ok = first is not None and not while_paused
         return {"result": "yes" if ok else "no", "suspended": bool(sus),
                 "frames_while_paused": len(while_paused),
-                "resume_to_frame_ms": ms(first)}
+                "resume_to_frame_ms": ms(first), "t_home": t_home}
 
-    def save_check(self, save_size, path, t0, t_quit):
+    def save_check(self, save_size, path, t0, t_quit, t_home=None):
+        """Whether the save reached the disk, and when each write came:
+        while playing (the supervisor runs games with --save-every, 10 s by
+        default), on Home (from Home to Quit: suspending writes one), or on
+        Quit."""
         if not save_size:
             return {"result": "none", "detail": "no save region"}
         saved = self.ev("saved", t0)
-        on_quit = [e for e in saved if e["t"] >= t_quit]
-        out = {"save_size": save_size, "writes": len(saved), "on_quit": bool(on_quit)}
+        whens = [save_when(e["t"], t_home, t_quit) for e in saved]
+        out = {"save_size": save_size, "writes": len(saved), "on_quit": "on Quit" in whens,
+               "when": [w for w in SAVE_WHEN if w in whens]}
         try:
             out["file_bytes"] = os.path.getsize(path)
         except (OSError, TypeError):
@@ -717,7 +737,7 @@ def cell(r, key):
         return res or ""
     if key == "save":
         if res == "yes":
-            return f"yes ({d['save_size']} B{', on Quit' if d.get('on_quit') else ', on Home'})"
+            return f"yes ({d['save_size']} B, {', '.join(d.get('when') or ['when unknown'])})"
         return res or ""
     if key == "home":
         if res == "yes":

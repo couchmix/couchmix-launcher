@@ -127,6 +127,34 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(r["problems"], ["wasn't refused"])
 
 
+class Saves(unittest.TestCase):
+    """A save is put down to when it came. The sweep's first run called
+    every save before Quit "on Home", but those were --save-every's, ten
+    seconds in, and Home had nothing new to write."""
+
+    def check(self, times, t_home=40.0, t_quit=42.0):
+        s = cs.Sweep.__new__(cs.Sweep)
+        s.ev = lambda kind, since: [{"t": t} for t in times]
+        with tempfile.NamedTemporaryFile() as f:
+            f.write(b"\1" * 8)
+            f.flush()
+            return s.save_check(8, f.name, 0.0, t_quit, t_home)
+
+    def test_a_periodic_save_is_while_playing(self):
+        r = self.check([10.0])
+        self.assertEqual((r["result"], r["when"], r["on_quit"]), ("yes", ["while playing"], False))
+        self.assertEqual(cs.cell({"save": r}, "save"), "yes (8 B, while playing)")
+
+    def test_home_and_quit(self):
+        r = self.check([10.0, 40.3, 42.1])
+        self.assertEqual(r["when"], ["while playing", "on Home", "on Quit"])
+        self.assertTrue(r["on_quit"])
+        self.assertEqual(self.check([41.9])["when"], ["on Home"])
+
+    def test_no_home(self):
+        self.assertEqual(self.check([30.0], t_home=None)["when"], ["while playing"])
+
+
 class TheList(unittest.TestCase):
     def test_every_cart_says_what_to_expect(self):
         with open(LIST) as f:
