@@ -1389,7 +1389,7 @@ class Console:
             else:
                 self.say(safe(msg.get("detail") or msg.get("error") or "That game didn't start.", 200))
         elif rt and not msg.get("ok") and rt not in ("library", "set_pads", "set_pause_mode", "mark",
-                                                     "reset_failures"):
+                                                     "reset_failures", "refocus"):
             reason = string(msg.get("reason"))
             self.say(safe(msg.get("detail") or msg.get("error") or REASONS.get(reason, reason)
                           or "That didn't work.", 200))

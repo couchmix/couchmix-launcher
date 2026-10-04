@@ -951,6 +951,110 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(la.state, "running")
         self.fake_call({"cmd": "force_quit"})
 
+    def detached(self):
+        """Stands in for QProcess.startDetached in the backend: the commands
+        it would have run."""
+        from couchmix_launcher import backend
+        ran = []
+        real = backend.QProcess
+
+        class Fake:
+            @staticmethod
+            def startDetached(prog, args):
+                ran.append([prog] + list(args))
+                return True
+        backend.QProcess = Fake
+        self.addCleanup(setattr, backend, "QProcess", real)
+        return ran
+
+    def test_a_restart_under_a_game_asks_the_supervisor_for_the_focus(self):
+        """Restarted under a running game, the launcher hands the focus back
+        through the supervisor, which owns it and gives it to the game only
+        while the game is still in front. Its own wlrctl, a process of its
+        own, landed up to 240 ms later in the soak: after a Home pressed
+        meanwhile had raised the menu, which it then covered, so the menu
+        was gone and the Resume after it froze without a clear frame."""
+        ran = self.detached()
+        self.start_fake(play_seconds=30)
+        self.fake_call({"cmd": "launch", "game": next(iter(self.fake.games))})
+        time.sleep(0.8)
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: self.backend.frozen_ and self.fake.refocused))
+        self.assertEqual(self.fake.refocused, ["running"])
+        self.assertTrue(self.logged("refocus_game"))
+        self.pump(timeout=0.2)
+        self.assertEqual(ran, [])
+        self.assertEqual(la.toasts_said, [])
+        self.fake_call({"cmd": "force_quit"})
+
+    def test_a_supervisor_without_refocus_gets_wlrctl(self):
+        """A supervisor from before "refocus": wlrctl, as before, and no
+        toast for the refusal."""
+        ran = self.detached()
+        self.start_fake(play_seconds=30)
+        self.fake.no_refocus = True
+        self.fake_call({"cmd": "launch", "game": next(iter(self.fake.games))})
+        time.sleep(0.8)
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: self.backend.frozen_ and ran))
+        self.assertEqual(ran, [["wlrctl", "toplevel", "focus", "app_id:couchmix-game"]])
+        self.assertEqual(la.toasts_said, [])
+        self.fake_call({"cmd": "force_quit"})
+
+    def test_a_resume_under_a_frame_in_flight_freezes_on_a_clear_frame(self):
+        """Resume with a frame of ours in flight: the game's window covers
+        ours before that frame's callback, which wlroots never sends a
+        covered surface, and Qt Wayland holds the window's update requests
+        until it comes. The clear frame never came, and the launcher froze
+        on its fallback over a stale menu: every Resume inside the menu's
+        fade-in in the sim, and in milestone 010's soak after a launcher
+        restart. Here the update requests are held the same way, all but
+        the one the backend posts itself once the clear frame is late: it
+        has to draw the clear frame and freeze on it all the same."""
+        from PySide6.QtCore import QEvent, QObject
+        self.start_fake(play_seconds=30)
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
+        self.fake_call({"cmd": "launch", "game": la.games[0]["id"]})
+        self.assertTrue(self.pump(lambda: la.state == "running" and self.backend.frozen_))
+        self.fake_call({"cmd": "home"})
+        self.assertTrue(self.pump(lambda: la.state == "paused" and self.backend.look_ == "menu"))
+        test = self
+
+        class Covered(QObject):
+            def eventFilter(self, obj, ev):
+                return ev.type() == QEvent.Type.UpdateRequest and not test.logged("clear_nudged")
+        covered = Covered()
+        self.view.installEventFilter(covered)  # after the gate, so it sees each event first
+        self.addCleanup(self.view.removeEventFilter, covered)
+        swaps = self.backend.frames.count
+        self.tap("a")  # Resume
+        self.assertTrue(self.pump(lambda: la.state == "running" and self.backend.frozen_, timeout=2))
+        self.assertEqual(self.logged("freeze_without_clear_frame"), [])
+        self.assertGreater(self.backend.frames.count, swaps, "a clear frame was drawn")
+        self.assertTrue(self.backend.clear_drawn)
+        self.assertFalse(self.backend.clear_fallback)
+        self.view.removeEventFilter(covered)
+        self.fake_call({"cmd": "home"})
+        self.assertTrue(self.pump(lambda: la.state == "paused" and self.backend.look_ == "menu"))
+        self.fake_call({"cmd": "force_quit"})
+
+    def test_the_new_pad_bar_never_animates_unseen(self):
+        """The new pad card's countdown bar animates its width. With no card
+        up, a change of size (the window's first configure: 1280x720 in the
+        sim, a TV's own mode on the Pi) animated it all the same, for a
+        second. A launch inside that second stopped it mid-way, and the Home
+        menu took it up again, a frame every refresh under the menu, so a
+        Resume found a frame in flight (see above)."""
+        la = self.ready()
+        self.pump(timeout=0.2)
+        self.view.resize(1280, 720)
+        self.pump(timeout=0.1)
+        self.assertNotIn("newpad", self.backend.anims)
+        self.view.resize(1920, 1080)
+        self.pump(timeout=0.1)
+        self.assertNotIn("newpad", self.backend.anims)
+
 
 if __name__ == "__main__":
     unittest.main()

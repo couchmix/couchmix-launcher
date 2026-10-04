@@ -850,6 +850,54 @@ class RaiseHold(Base):
         self.assertEqual((r["ok"], r["error"]), (False, "no game launching (state idle)"))
         self.assertTrue(self.c.call("cleared")["ok"])
 
+    def test_refocus_leaves_a_held_game_below(self):
+        """A launcher restarted while the game waits below it for "cleared":
+        the raise is still to come, from the hold."""
+        gid = self.install("/game.wasc")
+        self.held_launch(gid)
+        r = self.c.call("refocus")
+        self.assertEqual((r["ok"], r["focused"]), (True, False))
+        self.assertEqual(self.raised(), ([], []))
+        self.c.call("quit")
+
+
+class Refocus(Base):
+    """A launcher (re)started with a game in front: labwc focused its new
+    window and raised it as it mapped, so it asks for "refocus". The game
+    gets the focus back only while it's still in front, decided under the
+    same lock as Home, so a Home that came first keeps the menu up."""
+
+    def focused(self, since):
+        return [e["app_id"] for e in self.sup.events() if e["kind"] == "focus" and e["t"] >= since]
+
+    def running(self):
+        gid = self.install("/game.wasc")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(0.1)
+
+    def test_the_game_gets_it_back(self):
+        self.running()
+        t = time.monotonic()
+        r = self.c.call("refocus")
+        self.assertEqual((r["ok"], r["focused"]), (True, True))
+        self.assertEqual(self.focused(t), ["couchmix-game"])
+        self.c.call("quit")
+
+    def test_not_after_home(self):
+        self.running()
+        self.assertTrue(self.c.call("home")["ok"])
+        t = time.monotonic()
+        r = self.c.call("refocus")
+        self.assertEqual((r["ok"], r["focused"]), (True, False))
+        self.assertEqual(self.focused(t), [], "the menu stays up")
+        self.c.call("quit")
+
+    def test_nothing_without_a_game(self):
+        r = self.c.call("refocus")
+        self.assertEqual((r["ok"], r["focused"]), (True, False))
+
 
 # A wlrctl that fails <bin>/fails times for the game's window, then works.
 FAKE_WLRCTL = """#!/bin/sh
