@@ -5,10 +5,12 @@ Runs against the live supervisor (and launcher) on the Pi:
 
   1. Add a real cart from a real host (GitHub), download it, play it, quit,
      and find its save under saves/, outside the library.
-  2. Validate the 60 MB Godot cart the way an install does (every entry
-     inflated once for its CRC) and time it.
-  3. Play the Godot cart while a 200 MB download (the cart cap is 256 MiB) runs at the worker's low
+  2. Validate a GL cart (apitest, a 4 MB Defold example) the way an install
+     does (every entry inflated once for its CRC) and time it.
+  3. Play it while a 200 MB download (the cart cap is 256 MiB) runs at the worker's low
      CPU weight, and compare its frame rate with the same cart alone.
+
+Before ABI v4 the GL cart was the 16 MB Godot platformer, which is v3.
 
   python3 tests/library_pi_test.py
 """
@@ -26,7 +28,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SPIKE = os.path.dirname(HERE)
 CM = os.path.expanduser("~/couchmix")
 RT = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
-REAL_URL = "https://raw.githubusercontent.com/wasmcart/wasmcart/v0.28.0/test/fixtures/savecart.wasc"
+REAL_URL = "https://raw.githubusercontent.com/wasmcart/wasmcart/v0.31.0/test/fixtures/savecart.wasc"
+GL_CART = "apitest.wasc"
 
 
 class Sup:
@@ -114,14 +117,14 @@ def main():
                        "has_save": rec.get("has_save"), "save_state": rec.get("save_state"),
                        "outside_library": not os.path.exists(os.path.join(CM, "library", gid, gid + ".sav"))}
 
-    # 2. Validate the Godot cart as an install would.
+    # 2. Validate the GL cart as an install would.
     t = time.monotonic()
     p = subprocess.run([sys.executable, os.path.join(SPIKE, "library", "validate.py"),
-                        os.path.join(CM, "carts", "kenney_platformer.wasc")], capture_output=True, text=True)
-    out["validate_godot"] = {"s": round(time.monotonic() - t, 2), "ok": p.returncode == 0,
-                             "tail": p.stdout.strip().splitlines()[-1:] if p.stdout else p.stderr[-200:]}
+                        os.path.join(CM, "carts", GL_CART)], capture_output=True, text=True)
+    out["validate_gl_cart"] = {"s": round(time.monotonic() - t, 2), "ok": p.returncode == 0,
+                               "tail": p.stdout.strip().splitlines()[-1:] if p.stdout else p.stderr[-200:]}
 
-    # 3. The Godot cart's frame rate with a big download running.
+    # 3. The GL cart's frame rate with a big download running.
     big_dir = os.path.join(CM, "bigcart")
     os.makedirs(big_dir, exist_ok=True)
     big = os.path.join(big_dir, "big200.wasc")
@@ -139,8 +142,8 @@ def main():
                                "--dir", big_dir, "--host", "127.0.0.1", "--port", "8765"],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        sup.call("reset_failures", cart="kenney_platformer.wasc")
-        sup.call("launch", cart="kenney_platformer.wasc")
+        sup.call("reset_failures", cart=GL_CART)
+        sup.call("launch", cart=GL_CART)
         sup.wait_state("running", 60)
         time.sleep(12)  # past the first frames and shader compiles
         frames = last_frames()
@@ -157,10 +160,10 @@ def main():
         during = fps(frames, dl_from)
         sup.call("quit")
         sup.wait_state("idle", 15)
-        out["godot_with_download"] = {"fps_alone": round(alone, 1), "fps_during_download": round(during, 1),
-                                      "download_state": done and done.get("state"), "download_error": done and done.get("error"),
-                                      "download_s": round(took, 1),
-                                      "MB_per_s": round(200 / took, 1) if took else None}
+        out["gl_cart_with_download"] = {"fps_alone": round(alone, 1), "fps_during_download": round(during, 1),
+                                        "download_state": done and done.get("state"), "download_error": done and done.get("error"),
+                                        "download_s": round(took, 1),
+                                        "MB_per_s": round(200 / took, 1) if took else None}
         if big_id:
             sup.call("remove", id=big_id)
     finally:

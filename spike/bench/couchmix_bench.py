@@ -859,12 +859,19 @@ def stall_cart():
     return init_cart("Stall", b"\x03\x40\x0c\x00\x0b")  # loop, br 0, end
 
 
-def slow_cart():
-    """wc_init counts to a billion, then the cart runs: about 2 s in the
-    Docker sim, longer on the Pi."""
-    # loop: local.get 0, i32.const 1, i32.add, local.tee 0, i32.const 1e9, i32.lt_u, br_if 0
-    return init_cart("Slow", b"\x03\x40\x20\x00\x41\x01\x6a\x22\x00\x41\x80\x94\xeb\xdc\x03"
-                             b"\x49\x0d\x00\x0b", locals_=b"\x01\x01\x7f")
+def slow_cart(count=10**9):
+    """wc_init counts to count (under 2**31), then the cart runs: a billion
+    took 2.2 s in the Docker sim, longer on the Pi."""
+    imm, n = bytearray(), count  # count as a signed LEB128
+    while True:
+        b, n = n & 0x7F, n >> 7
+        if n == 0 and not b & 0x40:
+            imm.append(b)
+            break
+        imm.append(b | 0x80)
+    # loop: local.get 0, i32.const 1, i32.add, local.tee 0, i32.const count, i32.lt_u, br_if 0
+    return init_cart("Slow", b"\x03\x40\x20\x00\x41\x01\x6a\x22\x00\x41" + bytes(imm)
+                     + b"\x49\x0d\x00\x0b", locals_=b"\x01\x01\x7f")
 
 
 def sc_launch_deadline(ctx):

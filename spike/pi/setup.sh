@@ -81,15 +81,23 @@ fi
 
 say "carts"
 cp "$SPIKE"/carts/out/*.wasc "$CM/carts/"
-# Third-party carts for the perf runs, fetched rather than committed.
-if [ ! -e "$CM/carts/kenney_platformer.wasc" ]; then
-  curl -sSL -o "$CM/carts/kenney_platformer.wasc" \
-    https://github.com/wasmcart/wasmcart-godot-examples/releases/download/v0.1.0/kenney_platformer.wasc
-fi
-if [ ! -e "$CM/carts/blocks4-wat.wasc" ]; then
-  curl -sSL -o "$CM/carts/blocks4-wat.wasc" \
-    https://github.com/wasmcart/blocks4-wat/raw/main/blocks4-wat.wasc
-fi
+# Third-party carts for the perf runs, fetched rather than committed, and
+# fetched again when what's there isn't the pinned file (the ABI v3 builds
+# from before milestone 009 are refused now).
+fetch() {  # fetch NAME URL SHA256
+  if [ "$(sha256sum "$CM/carts/$1" 2>/dev/null | cut -d' ' -f1)" != "$3" ]; then
+    curl -sSL -o "$CM/carts/$1.part" "$2" && mv "$CM/carts/$1.part" "$CM/carts/$1"
+  fi
+}
+fetch blocks4-wat.wasc \
+  https://github.com/wasmcart/blocks4-wat/raw/b04ce19349ccdbbb7e0741fd1fc6e27a78d97850/blocks4-wat.wasc \
+  096459e474b21c9e1a4935c5864ebb753b0623dd72d2edde257b7479008398fd
+fetch apitest.wasc \
+  https://github.com/wasmcart/wasmcart-defold-examples/releases/download/v0.5.0/apitest.wasc \
+  764dc54822ec9d49612834f452b07814d8879c70b0795b80d1abcf7eb173e2fb
+# The Godot platformer was the slow GL cart until ABI v4. It's v3, so the
+# runner refuses it; apitest took its place.
+rm -f "$CM/carts/kenney_platformer.wasc"
 ls -l "$CM/carts"
 
 say "labwc session"

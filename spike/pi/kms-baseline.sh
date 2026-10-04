@@ -13,7 +13,7 @@ sudo systemctl stop getty@tty1
 sleep 3
 pgrep -x labwc && { echo "labwc still running"; sudo systemctl start getty@tty1; exit 1; }
 
-for cart in blocks4-wat probe hello_gl kenney_platformer; do
+for cart in blocks4-wat probe hello_gl apitest; do
   for mode in vsync uncapped; do
     extra=()
     [ "$mode" = uncapped ] && extra=(--uncapped)

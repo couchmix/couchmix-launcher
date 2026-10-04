@@ -128,3 +128,6 @@ npx wasmcart pack --wasm zig-out/bin/probe.wasm --name probe4 --version 0.1.0 --
 `src/wasmcart_gl.zig` are [wasmcart-zig](https://github.com/wasmcart/wasmcart-zig)'s
 ABI v4 bindings (`999e45d`), and `out/hello_gl.wasc` is that commit's
 `examples/hello_gl`, packed the same way.
+
+`carts/thirdparty/` isn't committed: put `blocks4-wat.wasc` and `apitest.wasc`
+there for the sim (`pi/setup.sh` has where it fetches them from on the Pi).

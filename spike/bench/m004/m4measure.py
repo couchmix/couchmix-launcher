@@ -20,7 +20,7 @@ phases in order (all by default), writing <out>/result.json after each:
   browse    5 minutes of scripted browsing with the uinput pad, then memory
   hidden    30 s of CPU behind the probe cart
   home      the bench's home_resume_coop check (its own uinput pad)
-  games     uncapped probe, blocks4-wat and kenney_platformer, 15 s each,
+  games     uncapped probe, blocks4-wat and apitest, 15 s each,
             with the launcher hidden and with its unit stopped, 3 rounds
 
 "First frame with the library on it" is each slice's own record: first_frame
@@ -60,7 +60,7 @@ CANDIDATES = {
 START_KINDS = ("launcher_start", "first_frame", "first_content", "first_paint", "painted", "window_shown",
                "ready_to_show")
 PHASES = ("switch", "start", "mem_rest", "cpu", "shots", "browse", "hidden", "home", "games")
-CARTS = ("probe.wasc", "blocks4-wat.wasc", "kenney_platformer.wasc")
+CARTS = ("probe.wasc", "blocks4-wat.wasc", "apitest.wasc")
 
 
 def say(*a):

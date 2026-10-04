@@ -36,7 +36,7 @@ say "checks"
 
 say "perf under labwc"
 "${BENCH[@]}" perf --seconds 20 \
-  --cart blocks4-wat.wasc --cart probe.wasc --cart hello_gl.wasc --cart kenney_platformer.wasc
+  --cart blocks4-wat.wasc --cart probe.wasc --cart hello_gl.wasc --cart apitest.wasc
 
 say "audio"
 "${BENCH[@]}" audio --pause-mode sigstop

@@ -57,9 +57,11 @@ running, the 8BitDo is paired, and background pairing is on.
     - **Browse library** from the Home menu: the paused game's tile is
       first, marked Paused. Open another game and press Play: it should ask
       before quitting the paused one.
-    - **The starting screen:** play the Kenney platformer, which takes about
-      9 s to load. Is "Starting..." clear, and does anything flash when the
-      game appears?
+    - **The starting screen:** play apitest, the slowest of the v4 games to
+      start. It still starts in under a second in the sim (the Godot
+      platformer this used to be took 9 s on the Pi, but it's ABI v3), so
+      "Starting..." may barely show. Is it clear if it does, and does
+      anything flash when the game appears?
     - **The network question:** play a game that asks for the network (I'll
       put one in the library). Is "Allow" or "Not now" clear from the sofa?
 
