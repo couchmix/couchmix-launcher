@@ -8,7 +8,7 @@
 FROM debian:trixie
 
 ARG LIBNODE_VERSION=v26.3.0-jsg9
-# The runner: the couchmix-v4 branch of the wasmcart-native fork (upstream's
+# The runner: the couchmix branch of the wasmcart-native fork (upstream's
 # ABI v4 plus our fixes plus Couchmix's hooks), pinned. It runs v4 carts only.
 ARG WASMCART_NATIVE_REPO=https://github.com/criccomini/wasmcart-native.git
 ARG WASMCART_NATIVE_REV=d127dc921cb29d7c3d0aa79eae6458f42d591806
