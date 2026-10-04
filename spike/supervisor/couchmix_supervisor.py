@@ -174,6 +174,44 @@ def oom_kills_in(cgroup):
     return 0
 
 
+def threads_of(pid):
+    """What each thread of a process is doing, for a hang: the main thread's
+    state, wait channel and CPU time, and every thread's state and wait
+    channel counted. A main thread running (R, no wait channel) is a cart
+    spinning in wc_render (Planetoid's chase after hyperspace, milestone
+    010); one asleep (S or D, in futex_wait or a poll) is the runner or a
+    library waiting on something. None once the process is gone."""
+    tick = os.sysconf("SC_CLK_TCK")
+    states, waits, running, main = {}, {}, [], None
+    try:
+        tids = sorted(os.listdir(f"/proc/{pid}/task"), key=int)
+    except (OSError, ValueError):
+        return None
+    for tid in tids:
+        d = f"/proc/{pid}/task/{tid}"
+        try:
+            with open(f"{d}/stat") as f:
+                stat = f.read()
+            comm = stat[stat.index("(") + 1:stat.rindex(")")]
+            fields = stat[stat.rindex(")") + 2:].split()
+            state, cpu = fields[0], (int(fields[11]) + int(fields[12])) / tick
+        except (OSError, ValueError, IndexError):
+            continue
+        try:
+            with open(f"{d}/wchan") as f:
+                wchan = f.read().strip() or "0"
+        except OSError:
+            wchan = "?"
+        states[state] = states.get(state, 0) + 1
+        if wchan != "0":
+            waits[wchan] = waits.get(wchan, 0) + 1
+        if state == "R":
+            running.append(comm)
+        if int(tid) == pid:
+            main = {"state": state, "wchan": wchan, "cpu_s": round(cpu, 2)}
+    return {"main": main, "states": states, "waits": waits, "running": running}
+
+
 def parse_bytes(s):
     s = str(s).strip().upper()
     mult = {"K": 1 << 10, "M": 1 << 20, "G": 1 << 30}
@@ -974,7 +1012,9 @@ class Supervisor:
         if not game:
             return
         game.kill_reason, game.kill_detail = reason, detail
-        self.events.write("kill", cart=game.cart, reason=reason, detail=detail, sig=sig.name)
+        # Whose hang it is, from the threads as they stand (see threads_of).
+        extra = {"threads": threads_of(game.pid)} if reason in ("hang", "launch_timeout") else {}
+        self.events.write("kill", cart=game.cart, reason=reason, detail=detail, sig=sig.name, **extra)
         try:
             os.kill(game.pid, sig)
             if game.paused and sig != signal.SIGKILL:

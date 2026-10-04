@@ -608,6 +608,10 @@ while not stop:
         sys.exit(0)
     if mode == "chatty":
         print(f"chatty {frame} " + "x" * 2000, flush=True)
+    if frame == 30 and mode == "spin":
+        # A cart that loops forever inside wc_render, on the main thread.
+        while True:
+            pass
     time.sleep(1 / 60)
 sys.exit(0)
 '''

@@ -756,6 +756,11 @@ class LaunchDeadline(Base):
         launch = [e for e in evs if e["kind"] == "launch"][-1]
         kill = [e for e in evs if e["kind"] == "kill"][-1]
         self.assertEqual((kill["reason"], kill["sig"]), ("launch_timeout", "SIGKILL"))
+        # It was waiting, not spinning: asleep on the main thread.
+        main = kill["threads"]["main"]
+        self.assertEqual(main["state"], "S", kill)
+        self.assertNotEqual(main["wchan"], "0", kill)
+        self.assertEqual(kill["threads"]["running"], [], kill)
         # Not before the deadline, and soon after it: the watchdog looks
         # every 50 ms.
         self.assertGreaterEqual(kill["t"] - launch["t"], 1.5)
@@ -781,6 +786,38 @@ class LaunchDeadline(Base):
         first = [e for e in self.sup.events() if e["kind"] == "first_frame"][-1]
         self.assertGreater(first["launch_s"], 1.0)
         self.assertEqual(self.game(gid)["failures"], 0)
+
+
+class HangThreads(Base):
+    """A hang's kill record says whose hang it was. Planetoid (milestone 010)
+    stopped drawing in the soak with nothing logged; only a stack from gdb
+    showed its main thread spinning in the cart, every other thread asleep."""
+    extra = ("--heartbeat-deadline", "1.0", "--warmup", "0")
+
+    def test_a_cart_spinning_on_the_main_thread(self):
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "spin")  # 30 frames, then a loop that never ends
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertIsNotNone(term, self.sup.output())
+        self.assertEqual(term["reason"], "hang")
+        kill = [e for e in self.sup.events() if e["kind"] == "kill"][-1]
+        main = kill["threads"]["main"]
+        self.assertEqual((main["state"], main["wchan"]), ("R", "0"), kill)
+        self.assertGreater(main["cpu_s"], 0.5, kill)  # a second of spinning, at least
+        self.assertEqual(kill["threads"]["states"], {"R": 1}, kill)
+        self.assertEqual(len(kill["threads"]["running"]), 1, kill)
+
+
+class ThreadsOf(unittest.TestCase):
+    def test_gone_already(self):
+        spec = importlib.util.spec_from_file_location("couchmix_supervisor", SUPERVISOR)
+        sup = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sup)
+        p = subprocess.Popen(["true"])
+        p.wait()
+        self.assertIsNone(sup.threads_of(p.pid))
 
 
 class RaiseHold(Base):
