@@ -174,6 +174,33 @@ def oom_kills_in(cgroup):
     return 0
 
 
+def thread_states(pid, limit=64):
+    """What each of a process's threads is doing, as "name state wchan" (the
+    kernel function it sleeps in), for a game killed for not answering: the
+    kill destroys the evidence. [] when the process is gone."""
+    out = []
+    try:
+        tids = sorted(os.listdir(f"/proc/{pid}/task"), key=int)
+    except (OSError, ValueError):
+        return out
+    for tid in tids[:limit]:
+        base = f"/proc/{pid}/task/{tid}"
+        try:
+            with open(base + "/comm") as f:
+                name = f.read().strip()
+            with open(base + "/stat") as f:
+                state = f.read().rsplit(")", 1)[1].split()[0]
+        except (OSError, IndexError):
+            continue
+        try:
+            with open(base + "/wchan") as f:
+                wchan = f.read().strip() or "0"
+        except OSError:
+            wchan = "?"
+        out.append(f"{name} {state} {wchan}")
+    return out
+
+
 def parse_bytes(s):
     s = str(s).strip().upper()
     mult = {"K": 1 << 10, "M": 1 << 20, "G": 1 << 30}
@@ -974,7 +1001,12 @@ class Supervisor:
         if not game:
             return
         game.kill_reason, game.kill_detail = reason, detail
-        self.events.write("kill", cart=game.cart, reason=reason, detail=detail, sig=sig.name)
+        extra = {}
+        if reason in ("quit_timeout", "hang", "launch_timeout"):
+            # Where it was stuck, before the kill takes that away (milestone
+            # 010's slow quit: main in a join, the other thread in epoll).
+            extra["threads"] = thread_states(game.pid)
+        self.events.write("kill", cart=game.cart, reason=reason, detail=detail, sig=sig.name, **extra)
         try:
             os.kill(game.pid, sig)
             if game.paused and sig != signal.SIGKILL:
