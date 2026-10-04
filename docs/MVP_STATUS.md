@@ -118,10 +118,10 @@ the audit, before the gaps were built: 65 done, 5 partial, 14 missing.
 
 | Item | Status | Evidence |
 |---|---|---|
-| Show what the manifest provides | done | `Console.page_view`: name, version, size, players, network. The v3 manifest has no creator, description or cover (wasmcart v0.28.0 SPEC.md, Manifest; `validate.page_meta`), so those say "Not provided" and the cover is drawn from the ID (`library_ui.cover`). `test_the_page_says_what_the_record_says`, `test_every_game_page_renders`. |
+| Show what the manifest provides | done | `Console.page_view`: name, version, size, players, network. The manifest has no creator, description or cover, at ABI 4 as at ABI 3 (wasmcart v0.31.0 SPEC.md, Manifest; `validate.page_meta`), so those say "Not provided" and the cover is drawn from the ID (`library_ui.cover`). `test_the_page_says_what_the_record_says`, `test_every_game_page_renders`. |
 | "Not provided" for missing metadata | done | `library_ui.NOT_PROVIDED`; `Facts.test_unknown_until_downloaded`, `test_manifest_defaults`, validator `test_not_provided_fields`. |
 | Download and remove | done | `library_ui.actions`; `test_add_play_uninstall_reinstall_remove_readd` (end to end). |
-| A clear explanation when a game can't run | done | `library_ui.UNPLAYABLE`; `test_unplayable_says_why`, `test_v4_and_yield_carts_say_why`. |
+| A clear explanation when a game can't run | done | `library_ui.UNPLAYABLE`; `test_unplayable_says_why`, `test_v3_and_yield_carts_say_why`. |
 
 ## F Adding and downloading games
 
@@ -131,7 +131,7 @@ the audit, before the gaps were built: 65 done, 5 partial, 14 missing.
 | Download progress | done | `library_ui.progress`; `test_progress`, `test_progress_is_throttled`. |
 | Cancel and retry downloads | done | `test_cancel_then_resume`, `test_failed_then_retry`, `test_failed_download_explains_and_retries`. |
 | Validate the cart before it's playable | done | `validate.validate` at install; `test_invalid_cart_is_unplayable`; 51 validator tests. |
-| Detect unsupported ABI versions or imports | done | `test_abi_above_3_is_refused`, `test_import_modules`, `test_frame_yield`, fetch `test_v4_cart`; the runner's `abi-gate` (`test_abi_mismatch_is_unplayable_not_a_failure`). |
+| Detect unsupported ABI versions or imports | done | ABI 4 only since milestone 009. A manifest naming another `abi` is refused at install, an older one with "made for an older version of wasmcart" (`validate.abi_refusal`; `test_abi_1_to_3_is_refused_as_older`, `test_abi_above_4_is_refused_as_newer`, `test_a_real_v3_cart`, fetch `test_v3_cart`). A manifest that doesn't say is the runner's: its v4 gate (upstream `2adcb95`, and our `ea43360` before `wc_init`) refuses the cart on Play, in the same words (`test_abi_mismatch_is_unplayable_not_a_failure`, `test_the_runner_refuses_a_cart_whose_manifest_doesnt_say`). Carts installed or refused before v4 are judged again at start (`test_a_v3_cart_installed_before_v4_is_refused_at_start`, `test_a_v4_cart_refused_before_v4_can_be_downloaded_now`). Imports: `test_import_modules`, `test_frame_yield`. |
 | Redirects, missing files, unavailable publishers | done | `Redirects.*`, `HttpErrors.test_not_found`, `test_server_errors`, `test_redirect_to_a_dead_host`; `ZzCoverage` checks every error kind is produced. |
 | Downloaded games stay available offline | done | Launches read only `library/<id>/cart.wasc` (`Supervisor.check_library_game`); the supervisor and end-to-end suites run with no network. |
 
