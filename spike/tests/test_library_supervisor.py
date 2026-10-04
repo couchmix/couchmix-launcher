@@ -783,6 +783,155 @@ class LaunchDeadline(Base):
         self.assertEqual(self.game(gid)["failures"], 0)
 
 
+class FailureCount(Base):
+    """The repeated-failure count is on disk (milestone 011): a library
+    game's in its record, a dev cart's in <results>/dev-failures.json. A
+    restart between failures keeps the block, a launch that works clears
+    it as Play anyway does, and a launch the supervisor didn't see the end
+    of counts."""
+    extra = ("--launch-deadline", "1.5", "--launched-after", "1.0")
+
+    def restart(self):
+        # What the loop has queued is on disk first, as it is moments after
+        # any failure: the count goes through the store's writer like every
+        # record. Then SIGKILL, and a new supervisor.
+        self.assertTrue(self.c.call("sync")["ok"])
+        self.sup.kill()
+        self.c = self.sup.start()
+
+    def failed_launch(self, **launch):
+        m = self.c.mark()
+        r = self.c.call("launch", **launch)
+        self.assertTrue(r["ok"], r)
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertIsNotNone(term, self.sup.output())
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
+        return term
+
+    def dev_cart(self, name="probe.wasc"):
+        with open(os.path.join(self.sup.dirs["carts"], name), "wb") as f:
+            f.write(spike_cart(name))
+        return name
+
+    def dev_state(self):
+        try:
+            with open(os.path.join(self.sup.dirs["results"], "dev-failures.json")) as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return {}
+
+    def test_a_restart_between_failures_keeps_the_block(self):
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "trap")
+        for n in (1, 2, 3):
+            self.assertEqual(self.failed_launch(game=gid)["reason"], "trap")
+            self.restart()
+            self.assertEqual(self.game(gid)["failures"], n)
+            self.assertEqual(self.sup.record(gid)["failures"], n)
+        r = self.c.call("launch", game=gid)
+        self.assertEqual((r["ok"], r.get("reason")), (False, "repeated_failures"))
+
+    def test_a_dev_carts_count_survives_a_restart_too(self):
+        cart = self.dev_cart()
+        set_fake_mode(self.root, "trap")
+        for n in (1, 2, 3):
+            self.assertEqual(self.failed_launch(cart=cart)["reason"], "trap")
+            self.restart()
+            self.assertEqual(self.c.call("list")["failures"], {cart: n})
+        self.assertEqual(self.dev_state(), {cart: {"failures": 3, "launch_pending": False}})
+        r = self.c.call("launch", cart=cart)
+        self.assertEqual((r["ok"], r.get("reason")), (False, "repeated_failures"))
+
+    def test_a_clean_quit_after_a_first_frame_clears_it(self):
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "trap")
+        self.failed_launch(game=gid)
+        self.failed_launch(game=gid)
+        self.restart()
+        self.assertEqual(self.game(gid)["failures"], 2)
+        set_fake_mode(self.root, "run")
+        self.assertEqual(self.launch_and_quit(gid, run_for=0.2)["reason"], "quit")
+        self.assertEqual(self.game(gid)["failures"], 0)
+        self.restart()
+        self.assertEqual((self.game(gid)["failures"], self.sup.record(gid)["failures"]), (0, 0))
+
+    def test_running_past_launched_after_clears_it(self):
+        # A first frame and --launched-after more (1 s here, 10 s on the
+        # console) is a launch that worked: cleared while the game runs, so
+        # a supervisor that dies after that leaves it cleared.
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "trap")
+        self.failed_launch(game=gid)
+        self.failed_launch(game=gid)
+        set_fake_mode(self.root, "run")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"))
+        self.assertEqual(self.game(gid)["failures"], 2)  # not yet
+        time.sleep(1.5)
+        self.assertEqual(self.game(gid)["failures"], 0)
+        self.restart()  # the game still running: reaped, and not counted
+        self.assertEqual((self.game(gid)["failures"], self.sup.record(gid)["failures"]), (0, 0))
+
+    def test_play_anyway_clears_it_for_good(self):
+        gid = self.install("/game.wasc")
+        cart = self.dev_cart()
+        set_fake_mode(self.root, "trap")
+        for _ in range(3):
+            self.failed_launch(game=gid)
+            self.failed_launch(cart=cart)
+        self.restart()
+        for launch in ({"game": gid}, {"cart": cart}):
+            self.assertEqual(self.c.call("launch", **launch).get("reason"), "repeated_failures", launch)
+        self.assertTrue(self.c.call("reset_failures", game=gid)["ok"])  # the launcher's Play anyway
+        self.assertTrue(self.c.call("reset_failures", cart=cart)["ok"])
+        self.restart()
+        self.assertEqual(self.c.call("list")["failures"], {})
+        self.assertEqual(self.sup.record(gid)["failures"], 0)
+        self.assertEqual(self.dev_state(), {})
+        set_fake_mode(self.root, "run")
+        self.assertEqual(self.launch_and_quit(gid, 0.2)["reason"], "quit")
+
+    def test_a_launch_the_supervisor_didnt_see_the_end_of_counts(self):
+        # A game that takes the supervisor, or the whole console, down with
+        # it never reaches wait_game. Its launch is on disk as pending, and
+        # the next supervisor counts it, or such a game could loop.
+        gid = self.install("/game.wasc")
+        cart = self.dev_cart()
+        set_fake_mode(self.root, "stall")  # no first frame; killed at 1.5 s otherwise
+        for n in (1, 2, 3):
+            for launch in ({"game": gid}, {"cart": cart}):
+                m = self.c.mark()
+                self.assertTrue(self.c.call("launch", **launch)["ok"])
+                self.assertIsNotNone(self.c.wait_event("state", m, 5, state="launching"))
+                self.restart()
+            self.assertEqual(self.game(gid)["failures"], n)
+            self.assertEqual(self.c.call("list")["failures"], {gid: n, cart: n})
+            loaded = [e for e in self.sup.events() if e["kind"] == "failures_loaded"][-1]
+            self.assertEqual(sorted(loaded["unfinished"]), [cart])  # the last restart's
+        self.assertEqual(self.sup.record(gid)["launch_pending"], False)
+        self.assertEqual(self.dev_state(), {cart: {"failures": 3, "launch_pending": False}})
+        for launch in ({"game": gid}, {"cart": cart}):
+            self.assertEqual(self.c.call("launch", **launch).get("reason"), "repeated_failures", launch)
+
+    def test_a_quit_before_the_first_frame_changes_nothing(self):
+        # Neither a failure nor a launch that worked: the player gave up
+        # waiting.
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "trap")
+        self.failed_launch(game=gid)
+        set_fake_mode(self.root, "stall")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        time.sleep(0.3)
+        self.assertTrue(self.c.call("quit")["ok"])
+        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "quit")
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
+        self.assertEqual(self.game(gid)["failures"], 1)
+        self.restart()
+        self.assertEqual(self.game(gid)["failures"], 1)
+
+
 class RaiseHold(Base):
     """hold_raise: the launcher's starting screen is over the game's window,
     which maps below it, so the game is raised only once the launcher says
