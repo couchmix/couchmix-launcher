@@ -1,9 +1,9 @@
 #!/bin/sh
 # Run the supervisor tests that need real systemd scopes (TasksMax, milestone
 # 011) in the systemd sim: systemd as PID 1 and the couch user's manager, as
-# on the Pi. From spike/:
+# on the Pi; and test_boot, setup.sh's boot changes. From spike/:
 #
-#   tests/run-scope-tests.sh                                 the TasksMax classes
+#   tests/run-scope-tests.sh                                 the TasksMax classes and test_boot
 #   tests/run-scope-tests.sh test_library_supervisor.TasksMax.test_one_that_aborts_at_once
 #
 # The image is $COUCHMIX_SD_IMAGE (couchmix-sim-systemd by default); the
@@ -11,7 +11,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 [ $# -eq 0 ] && set -- test_library_supervisor.TasksCount test_library_supervisor.TasksMax \
-  test_library_supervisor.TasksMaxRunner test_library_supervisor.TasksMaxRunnerNode
+  test_library_supervisor.TasksMaxRunner test_library_supervisor.TasksMaxRunnerNode test_boot
 NAME="${COUCHMIX_TEST_CONTAINER:-m11-scope-tests}-$$"
 docker run -d --name "$NAME" --privileged --cgroupns=private --memory=2g \
   -v "$PWD":/spike:ro "${COUCHMIX_SD_IMAGE:-couchmix-sim-systemd}" > /dev/null

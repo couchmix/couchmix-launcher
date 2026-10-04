@@ -72,12 +72,12 @@ fi
 # getty@tty1 is Type=idle: agetty, and so the autologin, waits until the
 # boot's queued jobs are done or 5 s pass. With network-online.target in
 # the boot that was always the full 5 s. The autologin has nothing to keep
-# tidy on the console.
+# tidy on the console. The drop-in also lets getty retry labwc for longer:
+# it can now start before the display's DRM device is there (see the file).
 dropin=/etc/systemd/system/getty@tty1.service.d/couchmix-boot.conf
-if [ "$(cat "$dropin" 2>/dev/null)" != "$(printf '[Service]\nType=simple')" ]; then
-  sudo mkdir -p "$(dirname "$dropin")"
-  printf '[Service]\nType=simple\n' | sudo tee "$dropin" > /dev/null
-  echo "getty@tty1: Type=simple"
+if ! cmp -s "$SPIKE/pi/boot/getty-tty1.conf" "$dropin"; then
+  sudo install -D -m 644 "$SPIKE/pi/boot/getty-tty1.conf" "$dropin"
+  echo "getty@tty1: Type=simple, and labwc retried for 40 s"
   need_reboot=1
 fi
 # Every login session, the autologin's too, and the user manager wait for
@@ -87,25 +87,35 @@ fi
 # console's session needs the network to start, and ssh doesn't wait on
 # this unit. A drop-in can't remove an ordering, so this is the packaged
 # unit with network.target taken out of After=, made again on every run.
+# It hides the packaged one, so a systemd upgrade that changes the unit
+# isn't followed until setup.sh runs again; one setup.sh doesn't expect
+# goes back to the packaged unit. (Were this unit to fail, /run/nologin
+# would stay and refuse every login but root's, ssh's too.)
 vendor=/usr/lib/systemd/system/systemd-user-sessions.service
 ours=/etc/systemd/system/systemd-user-sessions.service
+made="# Made by couchmix-spike/pi/setup.sh"
+tmp=$(mktemp)
 if [ -f "$vendor" ]; then
-  tmp=$(mktemp)
-  { echo "# Made by couchmix-spike/pi/setup.sh from $vendor: the same, without After=network.target."
+  { echo "$made from $vendor: the same, without After=network.target."
     sed -E '/^After=/ s/ ?\bnetwork\.target\b//' "$vendor"; } > "$tmp"
-  # Only the After= line may differ, and it must still start the same way.
-  if diff <(grep -v '^After=' "$vendor") <(grep -v -e '^After=' -e '^# Made by' "$tmp") > /dev/null \
-      && grep -q '^ExecStart=' "$tmp" && ! grep '^After=' "$tmp" | grep -qw 'network\.target'; then
-    if ! cmp -s "$tmp" "$ours"; then
-      sudo install -m 644 "$tmp" "$ours"
-      echo "systemd-user-sessions: no longer after network.target"
-      need_reboot=1
-    fi
-  else
-    echo "WARNING: $vendor isn't what setup.sh expects: left alone"
-  fi
-  rm -f "$tmp"
 fi
+# Only the After= line may differ, and it must still start the same way.
+if [ -s "$tmp" ] && diff <(grep -v '^After=' "$vendor") <(grep -v -e '^After=' -e "^$made" "$tmp") > /dev/null \
+    && grep -q '^ExecStart=/' "$tmp" && [ -x "$(sed -n 's/^ExecStart=\([^ ]*\).*/\1/p' "$tmp" | head -n 1)" ] \
+    && ! grep '^After=' "$tmp" | grep -qw 'network\.target'; then
+  if ! cmp -s "$tmp" "$ours"; then
+    sudo install -m 644 "$tmp" "$ours"
+    echo "systemd-user-sessions: no longer after network.target"
+    need_reboot=1
+  fi
+elif head -n 1 "$ours" 2>/dev/null | grep -q "^$made"; then
+  sudo rm -f "$ours"
+  echo "WARNING: $vendor isn't what setup.sh expects: the packaged unit is back"
+  need_reboot=1
+else
+  echo "WARNING: $vendor isn't what setup.sh expects: left alone"
+fi
+rm -f "$tmp"
 # No kernel or systemd boot messages on the TV: they scrolled past on the
 # console (and its serial port) until labwc took over.
 if ! grep -qw quiet "$CMDLINE"; then
