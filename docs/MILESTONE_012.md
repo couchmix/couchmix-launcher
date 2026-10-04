@@ -77,8 +77,12 @@ Worked as intended:
   - While it's open, couchmix-bt pairs and connects every pad in pairing
     mode within range, not just one. Each shows up on the screen with its
     player number.
-  - Its pairing session runs while it's open. Two minutes with nothing
-    new stops discovery, but not the screen: a press restarts it.
+  - Its pairing session runs while it's open. With no pad connected it
+    never stops: there's no one else on the radio, and no one to press
+    anything, so a player whose only pad was forgotten can always pair it
+    again. With a pad connected, two minutes with nothing new stops
+    discovery (it costs that pad's input, finding 5), but not the screen:
+    a press restarts it, and so does the last pad dropping.
   - It opens by itself whenever no controller is connected, after a ~3 s
     grace so a brief reconnect doesn't flash it: in the library, at boot,
     after the last pad sleeps or is forgotten, and over a game whose last
@@ -98,6 +102,8 @@ Worked as intended:
   - Protocol: `pair_start` takes `"multi": true` and `"idle_timeout"`. A
     multi session sends a `paired` and a `connected` event per pad, and
     ends with one `session_done` (on `pair_cancel`, or the idle timeout).
+    The idle timeout counts only while a pad is connected; with none, the
+    session runs until cancelled.
   - Signal cutoff on the screen: −85 dBm, a guard against a pad across
     the street, not across the room.
   - couchmix-input logs each new pad's report count for its first 30 s,
