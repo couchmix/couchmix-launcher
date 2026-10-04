@@ -121,9 +121,8 @@ measurements there.
   cases (30, 20 and 4 ms queued) fail on `3f5f808` (0.0112 and 0.0168
   still playing once the ring ran out). Both are on `v4-quit-fade`, merged
   into `couchmix` at `2cc06cd`: the runner's 35 tests pass, and
-  `quit_fade_test` passed 15 of 15 alone and 12 of 12 four at a time. Not
-  pinned yet: `spike/sim/Dockerfile` and `spike/pi/setup.sh` still pin
-  `7c41c71`.
+  `quit_fade_test` passed 15 of 15 alone and 12 of 12 four at a time. Pinned
+  at `2cc06cd`.
 - **Left for the Pi:** the bench's `audio` check ends by quitting a
   playing game, so its HDMI recording after the pin bump should show no
   step. Whether the TV pops when PipeWire suspends the idle HDMI sink a
