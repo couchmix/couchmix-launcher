@@ -1,28 +1,56 @@
 # Hands-on checks at the Pi
 
-Things only a person at the Pi can do, collected from milestones 002-005 and
-auto-pairing. Do them with me in a session: I start the recorders and switch
-settings, you press buttons and tell me what you see. Times are rough.
+Things only a person at the Pi can do, collected from milestones 002-005,
+auto-pairing and milestone 012. Do them with me in a session: I start the
+recorders and switch settings, you press buttons and tell me what you see.
+Times are rough.
 
-The Pi is set up for all of this: the Qt launcher (milestone 005) is
-running, the 8BitDo is paired, and background pairing is on.
+The first session (2026-10-04) did items 1, 2, 3, 6, 7 and 10, and part
+of 4; milestone 012 fixed what it found. The second session redoes 3, 6 and
+7 on the fixes, tries the new pairing screen (2 and 8), and picks up 4, 5
+and 9. Items 11-15 need more hardware.
 
-## With just the 8BitDo (about 25 minutes)
+The Pi is set up for all of this: the Qt launcher, couchmix-bt with the
+pairing screen (milestone 012), and the 8BitDo paired, in Switch mode.
+There's no background pairing any more: pads pair only on the pairing
+screen, which opens by itself whenever no controller is connected.
 
-1. **Does background pairing disturb a connected pad?** Wake the 8BitDo with
-   Home and leave it on the table, untouched, for 2 minutes. I record its
-   report timing with scanning on, then off. Scanning shares the radio with
-   connected pads, and this decides whether it can stay on in the library.
-2. **Does the console notice a pad in pairing mode?**
-   - Controllers > **Forget Pro Controller**, then hold the 8BitDo's pairing
-     button.
-   - A pop-up should say "New controller: Pro Controller. Press A on it to
-     keep it" within about 15 s. Tell me how long it took, then press A on
-     the 8BitDo.
-   - Second round: forget it again and pair it, but don't press A. It should
-     be dropped after 30 s and not pop up again for 10 minutes.
-3. **Face buttons:** in the library and in the probe game, A should be the
-   bottom button.
+## Second session, with just the 8BitDo (about 30 minutes)
+
+3. **A and B:** in the library, on a game page and in a dialog, A (the
+   right button) confirms and B (the bottom one) backs out. The hints at
+   the bottom of the screen should name A and B the same way. In the probe
+   game, buttons are still by position: the bottom button is the cart's A.
+   While you're there: the 8BitDo's player LEDs should show player 1 (the
+   first LED), not the third.
+7. **Home and the power button:**
+   - Hold Home for 3 s (how the 8BitDo turns off): it turns off, and no
+     power menu opens. Wake it again with Home.
+   - One short press of the Pi's power button: a menu with Restart, Shut
+     down and Cancel, on Cancel. Cancel it. The Pi stays on.
+   - Over a game: the power button pauses the game first, then the menu.
+6. **Rumble:** in the probe game, hold A for 10 s: the pad should rumble
+   the whole time, not buzz once and stop. Then hold it again and press
+   Home: tell me how long it keeps buzzing. I count the kernel's
+   `joycon_enforce_subcmd_rate` warnings while you hold (with the pairing
+   screen closed, so nothing scans).
+8. **No controller: the pairing screen opens by itself.** About 3 s after
+   the last pad goes, it says "Press a button on a paired controller, or
+   hold the pairing button on a new one."
+   - In the library: turn the 8BitDo off (hold Home). The screen opens.
+     Press Home to wake it: it connects, shows as player 1, and the screen
+     stays until you press B (or Done).
+   - Mid-game: start the probe, turn the 8BitDo off. The game pauses and
+     the screen comes over it. Wake the pad, press B: the Home menu, where
+     Resume carries on.
+   - Forgotten: Controllers > **Forget Pro Controller**. With no pad, the
+     screen opens by itself. From the sofa, hold the 8BitDo's pairing
+     button: it should pair, connect and show as player 1 within about
+     15 s. Tell me how long it took. The screen stays until you close it.
+2. **A second pad from Controllers:** Controllers > **Pair controllers**,
+   then put a second pad in pairing mode (if there is one; otherwise the
+   8BitDo again after forgetting it). Both should be listed with their
+   player numbers, without leaving the screen. Close it with B.
 4. **Waking:** let the pad sleep (or turn it off), then press Home, in the
    library and during a game. Tell me roughly when you pressed, and I time
    the reconnect from the logs. I'll run it twice, once with faster
@@ -31,45 +59,32 @@ running, the 8BitDo is paired, and background pairing is on.
    - Start the probe game.
    - Hold a direction, put the pad in a metal tin (or a switched-off
      microwave), and close it.
-   - The game should pause within about a second. Take the pad out; it
-     should come back in its slot.
-6. **Rumble:**
-   - In the probe game, hold A: the pad rumbles.
-   - Press Home while holding it. Tell me how long it keeps buzzing.
-   - The 8BitDo's driver delays rumble packets, so this one is a real
-     question.
-7. **Power button:** one short press in the library should open pairing, and
-   the Pi should stay on.
-8. **First boot with no controller:**
-   - Forget the 8BitDo, unplug everything, and reboot.
-   - About 20 s after the launcher appears, pairing should open by itself.
-   - Pair the 8BitDo from there.
+   - The game should pause within about a second, and the pairing screen
+     come over it about 3 s later. Take the pad out; it should come back in
+     its slot.
 9. **Typing a URL:** time how long it takes to type
    `https://raw.githubusercontent.com/wasmcart/wasmcart/v0.31.0/test/fixtures/savecart.wasc`
    on the on-screen keyboard with the pad, using the shortcut keys. This
    decides whether the MVP needs a phone or QR-code way to add games.
-10. **The Qt launcher:** it's now the default. Browse the library and a game
-    page, play a game, open Home over it, and pair through it. Tell me what
-    feels wrong. (The old stand-in is one command away if needed.) Then
-    milestone 007's additions:
-    - **Restart game** from the Home menu: the game should come back where
-      its last save left it, without the library flashing.
-    - **Browse library** from the Home menu: the paused game's tile is
-      first, marked Paused. Open another game and press Play: it should ask
-      before quitting the paused one.
-    - **The starting screen:** play apitest, the slowest of the v4 games to
-      start. It still starts in under a second in the sim (the Godot
-      platformer this used to be took 9 s on the Pi, but it's ABI v3), so
-      "Starting..." may barely show. Is it clear if it does, and does
-      anything flash when the game appears?
-    - **The network question:** play a game that asks for the network (I'll
-      put one in the library). Is "Allow" or "Not now" clear from the sofa?
+
+If there's time, item 8 at boot: forget the 8BitDo, unplug everything,
+reboot. The pairing screen should be up once the launcher appears; pair the
+8BitDo from it.
+
+## Done in the first session
+
+1. **Scanning disturbs a connected pad:** it does (MILESTONE_012, finding
+   5), so nothing scans outside the pairing screen now.
+2. **Background pairing** (the "press A to keep it" pop-up): replaced by
+   the pairing screen; see 2 and 8 above.
+10. **The Qt launcher, Restart game, Browse library, the starting screen,
+    the network question:** worked as intended (MILESTONE_012).
 
 ## Needs more hardware
 
 11. **A DualSense or DualShock 4:**
-    - pair it (automatically and from the menu);
-    - check A is the bottom button;
+    - pair it on the pairing screen;
+    - check the bottom button (×) confirms and the hints say × and ○;
     - check rumble;
     - check its touchpad doesn't move a mouse pointer;
     - for a DualShock 4, plug it in by cable: a "Let it connect?" prompt
@@ -83,8 +98,9 @@ running, the 8BitDo is paired, and background pairing is on.
       cable.
     - Press A about 30 times each, with the screen and the pad in frame (the
       probe flashes on a press).
-14. **Four pads at once** (borrowed is fine). I record each pad's report
-    rate, with all of them connected.
+14. **Four pads at once** (borrowed is fine), all paired in one visit to
+    the pairing screen. I record each pad's report rate, with all of them
+    connected.
 15. **Wi-Fi vs Ethernet:**
     - With an Ethernet cable plugged in, I repeat item 1's recording with
       Wi-Fi off, then on 5 GHz, then on 2.4 GHz.
