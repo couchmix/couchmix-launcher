@@ -13,6 +13,7 @@ What survives is the measurements, the decisions, the carts, and the Pi config.
 | `launcher/couchmix_launcher.py` | The pygame stand-in launcher, now the fallback for the Qt one in the repo's `launcher/`. |
 | `bt/couchmix_bt.py` | Milestone 002's Bluetooth manager (`couchmix-bt` user service): pairs the first gamepad discovery finds, forgets pads, and passes BlueZ's authorization requests on as prompts. Own socket, same JSON-lines style as the supervisor. |
 | `bench/couchmix_bench.py` | Runs the milestone checks, perf, and audio tests against a live supervisor, with an optional uinput virtual gamepad. |
+| `bench/soak.py` | Milestone 010's soak: hours of play and kills against the live console, sampled every minute, and its summary (below). |
 | `carts/` | Test carts in Zig (`probe`, `hang`, `crash`, `memhog`); packed carts in `carts/out/`. |
 | `pi/` | Pi setup, deploy, labwc config, systemd user units, the full run script, and the bare-KMS baseline. |
 | `sim/` | Docker images that stand in for the Pi: headless labwc, software GL, and optionally systemd. |
@@ -97,6 +98,92 @@ python3 couchmix-spike/bench/cart_sweep.py --pad uinput --sound pipewire
 yet). `--only a,b` sweeps some of the list; `--source file` pushes the
 carts as dev carts instead of adding them by URL. The table is in
 `<results>/sweep-<time>/summary.md`, with a screenshot of each cart.
+
+## The soak
+
+`bench/soak.py` plays the console for hours and watches what time does to
+it (milestone 010): a game after another with a uinput pad, Home, Browse
+library, Restart, Quit and Force quit, and on their own clocks a cart added
+by URL, uninstalled and added again (~20 min), the pad unplugged and
+plugged back (~10 min), the launcher SIGKILLed (~30 min) and the
+supervisor (~90 min). Every 60 s it samples each service's memory, open
+files and threads, the logs' size, free disk, temperature, frame drops,
+saves, unit restarts and OOM kills. Its docstring has the details.
+
+The carts come from a server the soak runs on `127.0.0.1:8710`, out of
+`~/couchmix/soak-cache`; fill that once, while the Pi has the network
+(about 40 MB):
+
+```sh
+python3 couchmix-spike/bench/soak.py fetch
+```
+
+Start it detached, so it outlives the ssh session, as a user service: it
+needs the user manager's environment, and the kills need the units. The
+pad needs `/dev/uinput`, which `pi/setup.sh` gives the `input` group. A
+user service has the groups the user manager started with, not the ssh
+login's, so check from there first (it prints nothing when the pad works):
+
+```sh
+ssh couchmix@couchmix.local 'systemd-run --user --wait --pipe --quiet \
+  python3 -c "import evdev; evdev.UInput().close()"'
+```
+
+Then start it:
+
+```sh
+ssh couchmix@couchmix.local 'systemd-run --user --unit=soak --collect -p TimeoutStopSec=300 \
+  python3 couchmix-spike/bench/soak.py run --hours 8 --seed 1 --kill-until 0.5'
+ssh couchmix@couchmix.local 'tail -f couchmix/results/soak-*/soak.log'
+```
+
+`systemctl --user stop soak` ends it early: it quits the game, unplugs
+its pad, takes a last sample and writes the summary,
+`~/couchmix/results/soak-<time>/soak.md` (also `samples.jsonl`,
+`actions.jsonl`, `failures.jsonl` with a snapshot of every service per
+failure, and `run.json`); `TimeoutStopSec` gives it the time, where
+systemd's default 90 s could SIGKILL it halfway. If the soak itself
+stalls for 5 minutes, it does the same and exits 3. To write the summary
+again, or from a run that died:
+
+```sh
+python3 couchmix-spike/bench/soak.py summarize ~/couchmix/results/soak-<time>
+```
+
+The soak's games stay in the library, under `127.0.0.1:8710` URLs, so a
+later run reuses them; `soak.py clean` removes them (their saves stay).
+
+The kills can't trip the reboot fallback: the units allow five starts a
+minute, and the soak won't kill either more often than every 30 s.
+Anything `couchmix-reboot@` writes to `results/reboot.log` during the run
+is flagged all the same, as is a unit that hits its start limit.
+`~/.config/couchmix/reboot-dry-run` keeps a real reboot from ending the
+run; the soak says so at the start when it's missing.
+
+A run's directory grows by about 0.5 MB an hour, plus up to 60 KB for each
+failure's snapshot (the first 100); the installed carts take about 35 MB in
+`~/couchmix/library`, besides the cache. The services' own logs stay inside
+milestone 007's 230 MB, which the summary checks. `--scale 12` makes the
+periodic actions twelve times as frequent, `--play 10,40` shortens the
+games, `--plant-leak 1` also runs a process that grows 1 MB a minute, which
+the summary must flag. A service's trend compares samples of one process
+only, from halfway through its life (5 to 30 minutes in), so the kills
+don't hide a leak. The Qt launcher takes about 20 minutes to settle after
+a start, so in the half-hour lives the kills give it, settling and a leak
+look the same: with more than one life, a service is judged on its lives
+of 45 minutes or more, and one with none says so under "Not judged".
+`--kill-until 0.5` stops the kills halfway, leaving the launcher and the
+supervisor one long life each for the trends (`--scale 12` leaves no life
+long enough). In the systemd sim, with
+`/dev` for the pad; one such container at a time, since every privileged
+container on the Docker VM sees the pad's input device and its presses:
+
+```sh
+docker run -d --name cm-sd --privileged --cgroupns=private -v /dev:/dev \
+  -v "$PWD":/spike -v "$PWD/../launcher":/launcher -v "$PWD/../system":/system m5-sim-systemd
+docker exec -e COUCHMIX_LAUNCHER=/launcher -e COUCHMIX_SYSTEM=/system cm-sd \
+  sh /spike/sim/systemd-run-checks.sh soak --hours 0.34 --scale 12 --play 10,40 --plant-leak 1
+```
 
 ## Bluetooth manager
 
