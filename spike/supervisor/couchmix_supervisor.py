@@ -91,6 +91,17 @@ A library game also runs with --no-net unless its record's network is
 "allow". Dev carts are the developer's own and get what their manifest
 grants.
 
+Repeated failures: --max-failures abnormal exits in a row (a crash, trap,
+hang, OOM kill, launch timeout or force quit; not the runner's refusals,
+which make a game unplayable) and the game or dev cart is refused until
+reset_failures, the launcher's Play anyway. A launch that works clears the
+count: one that has run --launched-after seconds past its first frame, or
+that quit or exited cleanly after one. The count is on disk (milestone
+011), through the store's writer: a game's in its record, a dev cart's in
+<results>/dev-failures.json. So is a launch under way, until it works or
+ends, and a supervisor that finds one at start counts it as a failure: the
+last supervisor, or the whole console, went down while that game started.
+
 Every command and event is also appended to <results>/events.jsonl with a
 CLOCK_MONOTONIC timestamp, which is the same clock the runner's heartbeat
 uses, so latencies can be computed across processes.
@@ -270,6 +281,9 @@ class Game:
         self.oom_kills = 0
         self.oom_base = oom_base  # its cgroup's OOM kills before it started
         self.cart_abi = None  # the ABI the runner refused the cart for, from its line
+        # A launch under way, until it has launched (Supervisor.launched) or
+        # ended; on disk meanwhile, so a supervisor that dies first counts it.
+        self.pending = True
 
 
 class Client:
@@ -295,7 +309,11 @@ class Supervisor:
         self.state = "idle"
         self.game = None
         self.raise_hold = False  # the launcher asked: see hold_raise()
-        self.failures = {}  # cart or game id -> consecutive abnormal exits
+        # Cart or game id -> consecutive abnormal exits, never 0. On disk
+        # (save_failures), and read back at start (load_failures).
+        self.failures = {}
+        self.dev_failures_path = os.path.join(args.results, "dev-failures.json")
+        self.dev_failures_data = None  # what was last read or queued for it
         self.launch_seq = self.last_run()
         self.mem_max = parse_bytes(args.memory_max)
         self.mem_budget = parse_bytes(args.memory_budget or args.memory_max)
@@ -629,6 +647,7 @@ class Supervisor:
                              spec={"cart": cart, "extra_args": list(extra_args), "game": game},
                              frames_max=self.frames_max, oom_base=oom_base)
             self.write_pidfile()
+            self.save_failures(key)  # the launch is pending
             self.events.write("launch", cart=key, game=gid, pid=proc.pid, unit=unit, cmd=cmd,
                               gl=info.get("gl"), video_driver=env.get("SDL_VIDEODRIVER"),
                               log=log_path, frames=frames_path, save=save_path,
@@ -886,10 +905,14 @@ class Supervisor:
             # A cart the runner refuses outright will never run here, so it
             # isn't a failure to count: it's unplayable, with the reason.
             unplayable = reason in store.UNPLAYABLE_REASONS
-            if normal:
-                self.failures[game.cart] = 0
-            elif not unplayable:
+            if normal and game.first_frame is not None:
+                self.failures.pop(game.cart, None)  # a launch that worked
+            elif not normal and not unplayable:
                 self.failures[game.cart] = self.failures.get(game.cart, 0) + 1
+            # A quit before the first frame is neither: the player gave up
+            # waiting, and the count stays where it was.
+            game.pending = False
+            self.save_failures(game.cart)
             ran_s = time.monotonic() - game.started
             rec = self.events.write("terminated", cart=game.cart, game=game.game_id, rc=rc, reason=reason,
                                     detail=detail, ran_s=ran_s, memory_peak=game.mem_peak,
@@ -924,6 +947,76 @@ class Supervisor:
             self.broadcast({"event": "rejected", "cart": game.cart, "game": game.game_id,
                             "reason": "restart_failed", "detail": r.get("error")})
         return False
+
+    # ── the failure count ──
+    def launched(self, game, now):
+        """It has run --launched-after seconds past its first frame: the
+        launch worked, and the count starts again. A later crash counts
+        from 0."""
+        game.pending = False
+        before = self.failures.pop(game.cart, 0)
+        self.events.write("launched", cart=game.cart, game=game.game_id, ran_s=now - game.started,
+                          failures_before=before)
+        self.save_failures(game.cart)
+
+    def save_failures(self, key):
+        """key's count, and whether its launch is under way, onto the disk
+        through the store's writer, so nothing here waits for it: a library
+        game's in its record, a dev cart's in dev-failures.json with every
+        other dev cart's. Only what changed is written."""
+        g = self.game
+        if key in self.library.games:
+            self.library.set_failures(key, self.failures.get(key, 0),
+                                      bool(g and g.cart == key and g.pending))
+            return
+        carts = {k: {"failures": n, "launch_pending": False} for k, n in self.failures.items()
+                 if k not in self.library.games}
+        if g and g.pending and g.game_id is None:
+            carts[g.cart] = {"failures": self.failures.get(g.cart, 0), "launch_pending": True}
+        data = (json.dumps(carts, indent=1, sort_keys=True) + "\n").encode()
+        if data != self.dev_failures_data:
+            self.dev_failures_data = data
+            self.library.writer.write(self.dev_failures_path, data)
+
+    def load_failures(self):
+        """At start, after reconcile: every game's count from its record,
+        and the dev carts'. A launch still pending is one the last
+        supervisor didn't see the end of: it, or the console, went down
+        while the game was starting. That counts as a failure, or a game
+        that takes the console down with it could loop."""
+        def count(v):
+            return v if type(v) is int and v > 0 else 0
+
+        found = {gid: (count(rec.get("failures")), rec.get("launch_pending") is True)
+                 for gid, rec in self.library.games.items()}
+        d, base = os.path.split(self.dev_failures_path)
+        for name in os.listdir(d) if os.path.isdir(d) else ():
+            if name.startswith(base + ".tmp-"):
+                store.unlink(os.path.join(d, name))  # a write cut off; the file is whole
+        dev = {}
+        try:
+            with open(self.dev_failures_path, "rb") as f:
+                self.dev_failures_data = f.read()
+            dev = json.loads(self.dev_failures_data)
+        except FileNotFoundError:
+            self.dev_failures_data = b"{}\n"
+        except (OSError, ValueError) as e:
+            self.events.write("failures_unreadable", path=self.dev_failures_path, error=str(e))
+        for cart, v in (dev.items() if isinstance(dev, dict) else ()):
+            if isinstance(v, dict) and cart not in found:
+                found[cart] = (count(v.get("failures")), v.get("launch_pending") is True)
+        unfinished = []
+        for key, (n, pending) in found.items():
+            if pending:
+                n += 1
+                unfinished.append(key)
+            if n:
+                self.failures[key] = n
+        for key in self.library.games:
+            self.save_failures(key)
+        self.save_failures(None)  # the dev carts'
+        if self.failures or unfinished:
+            self.events.write("failures_loaded", failures=self.failures, unfinished=unfinished)
 
     def classify_exit(self, game, rc):
         log = ""
@@ -1086,6 +1179,8 @@ class Supervisor:
                 self.read_oom_kills(game)
                 self.read_mem_peak(game)
                 now = time.monotonic()
+                if game.pending and game.first_frame and now - game.first_frame >= a.launched_after:
+                    self.launched(game, now)
                 if self.state == "launching" and now - game.started > a.launch_deadline:
                     self.kill_game("launch_timeout", f"no frame within {a.launch_deadline}s")
                 elif self.state == "running" and game.last_beat and now - game.last_beat > self.deadline(game, now):
@@ -1194,7 +1289,10 @@ class Supervisor:
                           for k, v in pads.items()}
             return {"ok": True}
         if cmd == "reset_failures":
-            self.failures.pop(msg.get("game") or msg.get("cart"), None)
+            key = msg.get("game") or msg.get("cart")
+            if isinstance(key, str):
+                self.failures.pop(key, None)
+                self.save_failures(key)
             return {"ok": True}
         if cmd == "mark":
             return {"ok": True}
@@ -1225,7 +1323,9 @@ class Supervisor:
         with self.lock:
             self.library.reap_stale_worker()
             self.library.reconcile()
-        # What reconcile repaired is on disk before anyone is answered.
+            self.load_failures()
+        # What reconcile repaired, and the launches load_failures counted,
+        # are on disk before anyone is answered.
         self.library.writer.flush()
         threading.Thread(target=self.watchdog, daemon=True).start()
         self.events.write("supervisor_start", pid=os.getpid(), args=vars(self.args))
@@ -1352,7 +1452,10 @@ def main():
     p.add_argument("--warmup", type=float, default=10.0,
                    help="seconds after the first frame during which the launch deadline still applies")
     p.add_argument("--quit-grace", type=float, default=3.0)
-    p.add_argument("--max-failures", type=int, default=3)
+    p.add_argument("--max-failures", type=int, default=3,
+                   help="abnormal exits in a row before a game is refused until reset_failures")
+    p.add_argument("--launched-after", type=float, default=10.0,
+                   help="seconds after its first frame at which a launch has worked: the count is cleared")
     p.add_argument("--log-max", default="8M", help="events.jsonl rotates to events.jsonl.1 past this")
     p.add_argument("--runs-keep", type=int, default=40, help="the newest games' run logs kept in runs/")
     p.add_argument("--runs-max-bytes", default="100M", help="and no more than this of them")
