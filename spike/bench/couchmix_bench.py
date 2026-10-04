@@ -142,6 +142,12 @@ class Pad:
         e = self.e
         if name in ("up", "down"):
             self.ui.write(e.EV_ABS, e.ABS_HAT0Y, (-1 if name == "up" else 1) if value else 0)
+        elif name in ("left", "right"):
+            self.ui.write(e.EV_ABS, e.ABS_HAT0X, (-1 if name == "left" else 1) if value else 0)
+        elif name in ("lstick_left", "lstick_right", "lstick_up", "lstick_down"):
+            axis = e.ABS_X if name in ("lstick_left", "lstick_right") else e.ABS_Y
+            full = -32767 if name in ("lstick_left", "lstick_up") else 32767
+            self.ui.write(e.EV_ABS, axis, full if value else 0)
         else:
             self.ui.write(e.EV_KEY, self.keys[name], 1 if value else 0)
         self.ui.syn()

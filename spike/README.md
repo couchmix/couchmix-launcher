@@ -71,6 +71,33 @@ docker exec cm-sd /spike/sim/systemd-run-checks.sh
 
 The sim checks behavior, not performance: it renders in software.
 
+## Sweeping carts
+
+`bench/cart_sweep.py` puts each cart in `bench/carts.json` through the
+console as a player would: added to the library by its URL (so the download
+and the validator run), launched, then its first frame, fps, memory, sound,
+a pad press showing on screen, Home and Resume, and the save on Quit. Carts
+the list expects refused must be refused with a sentence. In the sim, with
+the network for the downloads and `/dev` for the pad:
+
+```sh
+docker run --rm -u root --privileged -v /dev:/dev --memory=2g --memory-swap=2g \
+  -v "$PWD":/spike -v "$PWD/../launcher":/launcher -e COUCHMIX_LAUNCHER=/launcher \
+  m5-sim sh /spike/sim/run-checks.sh sweep --pad uinput
+```
+
+`run-checks.sh sweep` sends the games' sound to a file through SDL's disk
+driver, which the sweep reads. On the Pi, with the console up:
+
+```sh
+python3 couchmix-spike/bench/cart_sweep.py --pad uinput --sound pipewire
+```
+
+`--sound pipewire` records the HDMI sink's monitor (not tried on the Pi
+yet). `--only a,b` sweeps some of the list; `--source file` pushes the
+carts as dev carts instead of adding them by URL. The table is in
+`<results>/sweep-<time>/summary.md`, with a screenshot of each cart.
+
 ## Bluetooth manager
 
 `bt/couchmix_bt.py` keeps a NoInputNoOutput agent registered as BlueZ's
