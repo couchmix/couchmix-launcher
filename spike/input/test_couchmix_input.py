@@ -42,6 +42,33 @@ class Keys(unittest.TestCase):
         self.assertEqual(len(ci.clean_key("x" * 100)), 63)
 
 
+class Layouts(unittest.TestCase):
+    def test_from_sdls_type_then_the_vendor(self):
+        cases = [((5, 0), "nintendo"), ((13, 0), "nintendo"), ((0, 0x057E), "nintendo"),
+                 ((4, 0), "playstation"), ((7, 0x054C), "playstation"), ((0, 0x054C), "playstation"),
+                 ((1, 0x045E), "xbox"), ((2, 0), "xbox"), ((0, 0x2DC8), "generic"), ((0, 0), "generic"),
+                 # The type wins: a Switch Pro Controller made by someone else.
+                 ((5, 0x2DC8), "nintendo")]
+        for (ctype, vendor), want in cases:
+            self.assertEqual(ci.layout_of(ctype, vendor), want, (ctype, vendor))
+
+    def test_a_nintendo_pads_face_buttons_follow_its_labels(self):
+        nin = ci.Pad(1, None, "k", None, "Pro Controller", 5, True, "nintendo").buttons
+        self.assertEqual([nin[b] for b in range(4)], ["back", "confirm", "y", "x"],
+                         "SDL's A, B, X, Y are the bottom, right, left and top buttons")
+        for layout in ("xbox", "playstation", "generic"):
+            pos = ci.Pad(1, None, "k", None, "Pad", 5, True, layout).buttons
+            self.assertEqual([pos[b] for b in range(4)], ["confirm", "back", "x", "y"], layout)
+        self.assertEqual({b: a for b, a in nin.items() if b > 3}, {b: a for b, a in ci.BUTTONS.items() if b > 3})
+
+    def test_reports_in_what_was_read(self):
+        ev = ci.EVENT.pack
+        data = ev(0, 0, 1, 304, 1) + ev(0, 0, 0, 0, 0) + ev(0, 0, 3, 0, 900) + ev(0, 0, 0, 0, 0)
+        self.assertEqual(ci.syn_reports(data), 2)
+        self.assertEqual(ci.syn_reports(data[:-3]), 1, "a part event isn't one")
+        self.assertEqual(ci.syn_reports(ev(0, 0, 0, 2, 0)), 0, "SYN_MT_REPORT isn't a report")
+
+
 class Inotify(unittest.TestCase):
     def test_only_event_nodes_count(self):
         r, w = os.pipe()
@@ -165,13 +192,19 @@ class ActionsTest(unittest.TestCase):
 
 
 class FakeSensor:
+    """Each report is two events, an axis and its SYN_REPORT."""
+
     def __init__(self):
         self.queued = 0
+        self.half = False
 
     def read_one(self):
         if self.queued:
+            self.half = not self.half
+            if self.half:
+                return types.SimpleNamespace(type=3, code=0)
             self.queued -= 1
-            return object()
+            return types.SimpleNamespace(type=0, code=0)
         return None
 
     def close(self):
@@ -197,6 +230,9 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(w.poll(t + 0.05), ([], []), "once")
         sensor.queued = 1
         self.assertEqual(w.poll(t + 0.1), ([], ["p"]))
+        self.assertEqual(w.reports["p"], 61, "its reports are counted")
+        w.forget("p")
+        self.assertNotIn("p", w.reports)
 
     def test_a_pad_that_doesnt_stream_is_never_lost(self):
         w = ci.PadWatch(every=0.05)
@@ -215,6 +251,42 @@ class WatchTest(unittest.TestCase):
         self.assertFalse(w.active())
         w.forget("p")
         self.assertEqual(w.nodes, {})
+
+
+class FakeSDL:
+    """What the service asks of SDL, for pads plugged in by hand: no
+    nodes, Home on raw button 8."""
+
+    def __init__(self):
+        self.queue = []
+        self.devices = {}  # device index -> (instance id, name, (type, vendor, product))
+
+    def plug(self, index, iid, name, ctype=0, vendor=0, product=0):
+        self.devices[index] = (iid, name, (ctype, vendor, product))
+        self.queue.append((ci.SDL.CADDED, index, None, None))
+
+    def tap(self, iid, button):
+        self.queue += [(ci.SDL.CBUTTONDOWN, iid, button, 1), (ci.SDL.CBUTTONUP, iid, button, 0)]
+
+    def events(self):
+        q, self.queue = self.queue, []
+        yield from q
+
+    def controllers(self):
+        return [(i, d[0]) for i, d in sorted(self.devices.items())]
+
+    def open(self, index):
+        iid, name, _ = self.devices[index]
+        return f"gc{iid}", name, None, 8, True
+
+    def identity(self, gc):
+        return next(d[2] for d in self.devices.values() if f"gc{d[0]}" == gc)
+
+    def remapped(self, gc):
+        return 8, True
+
+    def close(self, gc):
+        pass
 
 
 # ── the service, against a pretend supervisor ──
@@ -387,7 +459,7 @@ class ServiceTest(unittest.TestCase):
         pads = self.ui.events("pads")[-1]["pads"]
         self.assertEqual([(p["key"], p["slot"], p["has_home"], p["silent"]) for p in pads],
                          [("pad-a", 0, True, False), ("pad-b", 1, True, False)])
-        self.assertEqual(set(pads[0]), {"key", "slot", "name", "battery", "has_home", "silent"})
+        self.assertEqual(set(pads[0]), {"key", "slot", "name", "battery", "has_home", "silent", "layout"})
         self.until(lambda: self.sup.slots.get("1", {}).get("key") == "pad-b")
         self.svc.pad_removed(10)
         self.until(lambda: "0" not in self.sup.slots)
@@ -540,6 +612,68 @@ class ServiceTest(unittest.TestCase):
         self.until(lambda: self.svc.synced and self.sup.sent("set_pads"))
         self.assertEqual(self.sup.sent("set_pads")[-1]["pads"], {"0": "pad-a"})
 
+    def test_confirm_and_back_follow_a_nintendo_pads_labels(self):
+        """SDL says what each pad is; a Switch Pro Controller (an 8BitDo in
+        Switch mode is one, to SDL) confirms with its right button."""
+        sdl = self.svc.sdl = FakeSDL()
+        self.start()
+        sdl.plug(0, 10, "Pro Controller", ctype=5, vendor=0x057E, product=0x2009)
+        sdl.plug(1, 11, "Xbox 360 Controller", ctype=1, vendor=0x045E, product=0x028E)
+        sdl.plug(2, 12, "8BitDo SN30 Pro", ctype=0, vendor=0x057E, product=0x2009)  # an older SDL
+        self.svc.pump(time.monotonic())  # as /dev/input changing would
+        self.until(lambda: len(self.ui.events("pads")[-1]["pads"]) == 3)
+        layouts = {p["key"]: p["layout"] for p in self.ui.events("pads")[-1]["pads"]}
+        self.assertEqual(layouts, {"sdl-10": "nintendo", "sdl-11": "xbox", "sdl-12": "nintendo"})
+        for iid in (10, 11, 12):
+            for button in (0, 1, 2, 3):  # SDL's A, B, X, Y: bottom, right, left, top
+                sdl.tap(iid, button)
+        self.until(lambda: len(self.ui.events("press")) == 12)
+        got = [(p["key"], p["action"]) for p in self.ui.events("press")]
+        self.assertEqual(got[:4], [("sdl-10", "back"), ("sdl-10", "confirm"), ("sdl-10", "y"), ("sdl-10", "x")])
+        self.assertEqual(got[4:8], [("sdl-11", "confirm"), ("sdl-11", "back"), ("sdl-11", "x"), ("sdl-11", "y")])
+        self.assertEqual([a for _, a in got[8:]], ["back", "confirm", "y", "x"])
+        added = [r for r in self.logged() if r["kind"] == "pad_added"]
+        self.assertEqual((added[0]["layout"], added[0]["type"], added[0]["vendor"], added[0]["product"]),
+                         ("nintendo", 5, "057e", "2009"))
+
+    def test_a_new_pads_reports_over_its_first_30_s(self):
+        self.start()
+        self.add_pad(10, "pad-a")
+        p = self.svc.pads[10]
+        r, w = os.pipe()
+        os.set_blocking(r, False)
+        self.addCleanup(os.close, w)
+        p.fd = r  # its node, as far as drain() knows
+        ev = ci.EVENT.pack
+        os.write(w, (ev(0, 0, 3, 0, 900) + ev(0, 0, 0, 0, 0)) * 7)
+        self.svc.drain(p)
+        self.tap(10, "confirm")
+        self.assertEqual((p.reports, p.presses), (7, 1))
+        p.added -= 5.01
+        self.settle(0.05)
+        os.write(w, ev(0, 0, 0, 0, 0) * 3)
+        self.svc.drain(p)
+        p.added -= 5.0
+        self.settle(0.05)
+        p.added -= 20.0
+        self.settle(0.05)
+        os.write(w, ev(0, 0, 0, 0, 0) * 3)
+        self.svc.drain(p)
+        self.assertEqual(p.reports, 10, "not counted after 30 s")
+        recs = [r for r in self.logged() if r["kind"] == "pad_reports"]
+        self.assertEqual([(r["after_s"], r["reports"], r["presses"], r["sensor_reports"]) for r in recs],
+                         [(5.0, 7, 1, None), (10.0, 10, 1, None), (30.0, 10, 1, None)])
+        self.assertEqual(recs[0]["key"], "pad-a")
+        # One that goes inside its first 30 s says what it sent.
+        self.add_pad(11, "pad-b")
+        self.svc.pad_removed(11)
+        gone = [r for r in self.logged() if r["kind"] == "pad_removed"][-1]
+        self.assertEqual((gone["key"], gone["reports"], gone["presses"]), ("pad-b", 0, 0))
+
+    def logged(self):
+        with open(os.path.join(self.tmp, "input.jsonl")) as f:
+            return [json.loads(line) for line in f]
+
     def test_a_ui_that_goes_away_is_dropped(self):
         self.start()
         self.ui.sock.close()
@@ -626,6 +760,49 @@ class UinputTest(unittest.TestCase):
         got = [(p["action"], p["via"], p["slot"]) for p in self.ui.events("press")]
         self.assertEqual(got, [("confirm", "button", 0), ("back", "button", 0), ("select", "button", 0),
                                ("up", "button", 0), ("down", "stick", 0)])
+
+    def nintendo_pad(self):
+        """A uinput copy of a Switch Pro Controller as hid-nintendo makes it
+        over Bluetooth (the 8BitDo in Switch mode): its buttons, Nintendo's
+        IDs and the driver's version, so SDL types it and the runner's
+        mapping file maps it, by position, as it does the real one."""
+        from evdev import AbsInfo, UInput, ecodes as e
+        stick = AbsInfo(0, -32767, 32767, 16, 128, 0)
+        hat = AbsInfo(0, -1, 1, 0, 0, 0)
+        caps = {e.EV_KEY: [e.BTN_SOUTH, e.BTN_EAST, e.BTN_NORTH, e.BTN_WEST, e.BTN_Z, e.BTN_TL, e.BTN_TR,
+                           e.BTN_TL2, e.BTN_TR2, e.BTN_SELECT, e.BTN_START, e.BTN_MODE, e.BTN_THUMBL,
+                           e.BTN_THUMBR],
+                e.EV_ABS: [(e.ABS_X, stick), (e.ABS_Y, stick), (e.ABS_RX, stick), (e.ABS_RY, stick),
+                           (e.ABS_HAT0X, hat), (e.ABS_HAT0Y, hat)]}
+        return UInput(caps, name="Pro Controller", vendor=0x057E, product=0x2009, version=0x8001,
+                      bustype=e.BUS_BLUETOOTH, phys="m4in-test/pad1")
+
+    def test_a_nintendo_pad_confirms_with_a_and_an_xbox_pad_with_its_bottom_button(self):
+        e = self.e
+        self.sup.set_state("idle")
+        nin = self.nintendo_pad()
+        self.addCleanup(nin.close)
+        self.wait(lambda: any(p["key"] == "m4in-test/pad1" for p in self.ui.events("pads")[-1]["pads"]))
+        layouts = {p["key"]: p["layout"] for p in self.ui.events("pads")[-1]["pads"]}
+        self.assertEqual(layouts, {"m4in-test/pad0": "xbox", "m4in-test/pad1": "nintendo"})
+        time.sleep(0.2)
+        # The bottom, right, left and top buttons, in each driver's codes:
+        # xpad sends the left one as BTN_X (which is also BTN_NORTH), and
+        # hid-nintendo sends them by position.
+        presses = [(self.pad, [e.BTN_A, e.BTN_B, e.BTN_X, e.BTN_Y]),
+                   (nin, [e.BTN_SOUTH, e.BTN_EAST, e.BTN_WEST, e.BTN_NORTH])]
+        for dev, codes in presses:
+            for code in codes:
+                dev.write(e.EV_KEY, code, 1)
+                dev.syn()
+                dev.write(e.EV_KEY, code, 0)
+                dev.syn()
+        self.wait(lambda: len(self.ui.events("press")) >= 8)
+        got = {}
+        for p in self.ui.events("press"):  # SDL may read the two pads in either order
+            got.setdefault(p["key"][-4:], []).append(p["action"])
+        self.assertEqual(got, {"pad0": ["confirm", "back", "x", "y"], "pad1": ["back", "confirm", "y", "x"]},
+                         "an Xbox pad by position; a Nintendo one by its labels, B A Y X")
 
     def test_home_twice_inside_250_ms(self):
         """SDL's controller layer would drop the second press: it holds
