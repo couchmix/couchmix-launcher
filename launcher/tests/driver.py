@@ -49,7 +49,9 @@ class Driver:
            "has_home": True, "silent": False}
     shots = os.environ.get("COUCHMIX_SCREENS")
 
-    def launcher(self, bt_socket=None, system_socket=None, state=None):
+    def launcher(self, bt_socket=None, system_socket=None, state=None, before_show=None):
+        """before_show: called with the backend once it's built, before
+        the window is shown (so before its first expose)."""
         args = types.SimpleNamespace(
             socket=self.sock, input_socket=os.path.join(self.tmp, "no-input.sock"),
             bt_socket=bt_socket or os.path.join(self.tmp, "no-bt.sock"), results=self.tmp,
@@ -57,6 +59,8 @@ class Driver:
         del WARNINGS[:]
         self.backend, self.view, _ = build(args, Log(self.tmp), power=False)
         self.view.resize(1920, 1080)
+        if before_show:
+            before_show(self.backend)
         self.view.show()
         self.la = self.backend.console
         self.addCleanup(self.close_launcher)

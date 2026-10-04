@@ -925,6 +925,32 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.logged("refocus_game"))
         self.fake_call({"cmd": "force_quit"})
 
+    def test_starts_clear_when_it_hears_running_before_its_first_expose(self):
+        """The same, when the supervisor's "running" arrives before the
+        window's first expose. The gate, still while a game runs, held that
+        expose: the window never mapped until Home, nothing handed the focus
+        back, and the next Home waited for a first frame (launcher/sim/
+        drive.py systemd failed about one run in two)."""
+        self.start_fake(play_seconds=30)
+        self.fake_call({"cmd": "launch", "game": next(iter(self.fake.games))})
+        time.sleep(0.8)
+        running = {"reply_to": "status", "ok": True, "state": "running", "game": None, "cart": None,
+                   "pid": None, "pause_mode": "coop", "slots": {}}
+        held = []
+
+        def hear_running_first(backend):
+            self.sup_msg(running)
+            held.append(backend.gate.still)
+        la = self.launcher(before_show=hear_running_first)
+        # Offscreen, Qt draws a first frame without the expose, so ask the
+        # gate: it mustn't be holding exposes yet.
+        self.assertEqual(held, [False], "the first expose would be held")
+        self.assertTrue(self.pump(lambda: self.logged("first_frame") and self.backend.frozen_))
+        self.assertEqual(self.logged("first_content"), [])
+        self.assertTrue(self.logged("refocus_game"))
+        self.assertEqual(la.state, "running")
+        self.fake_call({"cmd": "force_quit"})
+
 
 if __name__ == "__main__":
     unittest.main()
