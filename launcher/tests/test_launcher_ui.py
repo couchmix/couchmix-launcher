@@ -13,6 +13,7 @@ Needs PySide6: in the sim, from the repo root,
 With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 """
 
+import gc
 import json
 import os
 import socket
@@ -34,6 +35,7 @@ sys.path.insert(0, os.path.join(SPIKE, "tests"))
 if qt:
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QGuiApplication
+    from couchmix_launcher import console
     from couchmix_launcher import library_ui as lib
 
 
@@ -1054,6 +1056,79 @@ class Headless(Driver, unittest.TestCase):
         self.view.resize(1920, 1080)
         self.pump(timeout=0.1)
         self.assertNotIn("newpad", self.backend.anims)
+
+    def test_hours_of_play_level_off(self):
+        """What the soak does for hours, in cycles: a launch, Home and
+        Resume, Home and Browse library and Resume from the game's page,
+        Quit or Force quit, now and then a pad unplugged and plugged back
+        and the library's set of games changing (every tile rebuilt).
+        Once settled, more cycles add next to nothing: a delegate kept
+        alive, a JS object kept per Home or a list that only grows would
+        show here. The Pi's soak saw the launcher grow 11 MB in its first
+        two hours, then level off (milestone 010)."""
+        la = self.ready()
+        b = self.backend
+        self.fake.args.play_seconds = 3600
+        self.fake.args.launch_seconds = 0.05
+        hello = next(g["id"] for g in la.games if g["name"] == "Hello GL")
+        games = [g["id"] for g in la.games if g.get("state") == "installed" and g["name"] != "Save Hog"]
+
+        def wait(cond, what):
+            self.assertTrue(self.pump(cond, timeout=8), what)
+
+        def home():
+            self.fake_call({"cmd": "home"})
+            wait(lambda: la.state == "paused" and b.look_ == "menu" and not b.frozen_, "the Home menu")
+
+        def in_front():
+            wait(lambda: la.state == "running" and b.frozen_, "the game in front")
+
+        def cycle(i):
+            self.fake_call({"cmd": "launch", "game": games[i % len(games)]})
+            in_front()
+            home()
+            self.tap("a")  # Resume
+            in_front()
+            home()
+            self.menu_to("Browse library")
+            self.tap("a")
+            wait(lambda: b.look_ == "content" and la.screen == "library", "the library")
+            self.tap("a")  # the paused game's page
+            self.tap("a")  # Resume
+            in_front()
+            home()
+            self.menu_to("Force quit" if i % 2 else "Quit to library")
+            self.tap("a")
+            wait(lambda: la.state == "idle" and la.look() == "content", "back in the library")
+            if i % 3 == 0:
+                self.input({"event": "pads", "pads": []})
+                self.input({"event": "pads", "pads": [dict(self.PAD)]})
+            if i % 4 == 1:
+                self.fake_call({"cmd": "remove", "id": hello})
+                wait(lambda: hello not in [g["id"] for g in la.games], "Hello GL removed")
+                self.fake_call({"cmd": "fake", "op": "seed", "seed": "demo"})
+                wait(lambda: hello in [g["id"] for g in la.games], "Hello GL back")
+
+        def measure():
+            self.pump(timeout=0.2)
+            gc.collect()
+            with open("/proc/self/status") as f:
+                anon = next(int(line.split()[1]) for line in f if line.startswith("RssAnon:"))
+            return anon / 1024, len(gc.get_objects())
+
+        for i in range(20):  # settling: caches, the JS heap, malloc's high-water
+            cycle(i)
+        anon0, objects0 = measure()
+        for i in range(20, 50):
+            cycle(i)
+        anon1, objects1 = measure()
+        # Settled, 30 cycles grew 0.4-0.8 MB in m5-sim, and 85-94 objects,
+        # the fake's own (a download thread per reseed, its launches list).
+        # With deleteLater never run, every dropped delegate kept: 12 MB.
+        self.assertLess(anon1 - anon0, 3.0, f"{anon0:.1f} MB to {anon1:.1f} MB")
+        self.assertLess(objects1 - objects0, 300, f"{objects0} to {objects1} Python objects")
+        self.assertLessEqual(len(la.toasts_said), console.TOASTS_KEPT)
+        self.assertEqual(self.logged("freeze_without_clear_frame"), [])
 
 
 if __name__ == "__main__":

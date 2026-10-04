@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from couchmix_launcher import library_ui as lib  # noqa: E402
 from couchmix_launcher import osk  # noqa: E402
-from couchmix_launcher.console import COLS, Console, safe  # noqa: E402
+from couchmix_launcher.console import COLS, TOASTS_KEPT, Console, safe  # noqa: E402
 from couchmix_launcher.log import Log  # noqa: E402
 
 NOW = 1_800_000_000.0
@@ -1382,6 +1382,15 @@ class Toasts(Base):
         for i in range(10):
             c.say(f"t{i}")
         self.assertEqual(c.toast_queue, ["t6", "t7", "t8", "t9"])
+
+    def test_the_toasts_kept_are_bounded(self):
+        """A pad unplugged twice an hour is a toast each time, for as long
+        as the launcher runs: only the latest are kept."""
+        c = self.connect()
+        for i in range(TOASTS_KEPT + 50):
+            c.say(f"t{i}")
+        self.assertEqual(len(c.toasts_said), TOASTS_KEPT)
+        self.assertEqual(c.toasts_said[-1], f"t{TOASTS_KEPT + 49}")
 
 
 class Robustness(Base):
