@@ -22,10 +22,11 @@ each cart in the list (bench/carts.json):
   input        a second after the first frame, a uinput pad's press shows
                as a changed frame: grim shots before and after each press
                (Start, A, the d-pad, X, Y, B, the left stick, until one
-               shows), leaving out the pixels that change on their own; or,
-               for a cart whose list entry names an input_log line, that
-               line in the run's log. The runner's L line, which gives the
-               pad a slot, is reported too.
+               shows), leaving out the pixels that change on their own. It
+               has to show twice, in two rounds: once could be the cart's
+               own timed event. Or, for a cart whose list entry names an
+               input_log line, that line in the run's log. The runner's L
+               line, which gives the pad a slot, is reported too.
   fps          frames over --seconds after the input check (the run's
                .frames), and the worst frame time.
   memory       the runner's peak resident set (VmHWM), read before Quit; the
@@ -71,6 +72,7 @@ sys.path.insert(0, HERE)
 from couchmix_bench import Log, Pad, Sup, ms, pct, read_frames  # noqa: E402
 
 PAD_KEY = "couchmix-sweep/pad0"
+MASK_PAIRS, NOISE_PAIRS = 6, 3  # input: shot pairs that learn the picture, then measure it
 SILENCE_RMS = 1e-3  # -60 dBFS: below it a 100 ms block is silence
 # Snowline reads only the left stick.
 PRESSES = ["start", "a", "right", "down", "left", "up", "x", "y", "b", "lstick_left", "lstick_right"]
@@ -516,26 +518,54 @@ class Sweep:
         rate = (fps or {}).get("fps") or 30
         hold = min(0.6, max(0.1, 2.5 / max(rate, 1)))
         gap = max(0.4, hold + 3.0 / max(rate, 1))
-        # Where the picture changes on its own (an animation, a moving
-        # ball): four pairs of shots, a gap apart, mark those pixels. A
-        # fifth pair, with them left out, is the noise: what changes
-        # elsewhere by chance. A press counts if it changes three times
-        # that many pixels outside the marked ones, and at least four: a
-        # ball leaving a paddle is a few samples on a still screen.
+        buttons = cart.get("press") or PRESSES
+        if cart.get("input_log"):
+            # A cart that answers input in its log rather than on screen
+            # (hello_defold) names the line in the list.
+            for button in buttons:
+                self.pad.tap(button, hold=hold)
+                time.sleep(gap)
+                if self.log_has(log_path, cart["input_log"]):
+                    out.update(result="yes", button=button, seen="log", line=cart["input_log"])
+                    break
+            else:
+                out["result"] = "no visible change"
+        else:
+            # Twice: a cart's own one-off event (apitest putting up its
+            # results) can land in a press's window once, but not twice.
+            out.update(self.press_round(cart, buttons, tmp, hold, gap, 1))
+            if out["result"] == "yes":
+                time.sleep(1.0)
+                out["then"] = self.press_round(cart, buttons, tmp, hold, gap, 2)
+                if out["then"]["result"] != "yes":
+                    out["result"] = "once"
+        if out["slot"] is None:  # the L line may come after the first look
+            slots = [e for e in self.ev("slot", t0) if e.get("key") == PAD_KEY and e.get("connected")]
+            out["slot"] = slots[-1]["slot"] if slots else None
+        return out
+
+    def press_round(self, cart, buttons, tmp, hold, gap, n):
+        """Press each button until one changes the picture. First, where the
+        picture changes on its own (an animation, a moving ball): six pairs
+        of shots, a gap apart, mark those pixels. Three more pairs, with
+        them left out, are the noise: what changes elsewhere by chance
+        (apitest's falling boxes keep finding new places). A press counts
+        if it changes three times that many pixels outside the marked ones,
+        and at least four: a ball leaving a paddle is a few samples on a
+        still screen."""
         shots = [grab(tmp)]
         moving, noise = set(), []
-        for k in range(5):
+        for k in range(MASK_PAIRS + NOISE_PAIRS):
             time.sleep(gap)
             shots.append(grab(tmp))
             c = changed(shots[-2], shots[-1])
-            if k == 4:
+            if k >= MASK_PAIRS:
                 noise.append(len(c - moving))
             moving |= c
         total = len(shots[-1][0])
-        out["lit"] = lit_share(shots[-1])
-        out["moving_pct"] = round(100.0 * len(moving) / total, 1)
+        out = {"lit": lit_share(shots[-1]), "moving_pct": round(100.0 * len(moving) / total, 1)}
         tried = []
-        for button in cart.get("press") or PRESSES:
+        for button in buttons:
             before = grab(tmp)
             self.pad.tap(button, hold=hold)
             time.sleep(gap)
@@ -543,26 +573,17 @@ class Sweep:
             c = changed(before, after)
             new, need = len(c - moving), max(4, 3 * max(noise))
             tried.append({"button": button, "pixels": new, "needed": need})
-            # A cart that answers input in its log rather than on screen
-            # (hello_defold) names the line in the list.
-            if cart.get("input_log") and self.log_has(log_path, cart["input_log"]):
-                out.update(result="yes", button=button, seen="log", line=cart["input_log"])
-                break
             if new >= need:
                 out.update(result="yes", button=button, pixels=new, needed=need,
                            changed_pct=round(100.0 * len(c) / total, 2))
-                png(os.path.join(self.out, f"{cart['name']}-input-{button}.png"))
-                break
+                png(os.path.join(self.out, f"{cart['name']}-input{n}-{button}.png"))
+                return out
             moving |= c
             time.sleep(gap)
             c = changed(after, grab(tmp))
             noise.append(len(c - moving))
             moving |= c
-        else:
-            out.update(result="no visible change", tried=tried)
-        if out["slot"] is None:  # the L line may come after the first look
-            slots = [e for e in self.ev("slot", t0) if e.get("key") == PAD_KEY and e.get("connected")]
-            out["slot"] = slots[-1]["slot"] if slots else None
+        out.update(result="no visible change", tried=tried)
         return out
 
     def home_resume(self, frames_path):
@@ -685,8 +706,12 @@ def cell(r, key):
             return f"yes ({d['sound_s']} s, peak {d['peak_dbfs']} dBFS)"
         return res or ""
     if key == "input":
+        if res == "yes" and d.get("seen") == "log":
+            return f"yes ({d['button']}, in its log)"
         if res == "yes":
-            return f"yes ({d['button']}{', in its log' if d.get('seen') == 'log' else ''})"
+            return f"yes ({d['button']}, then {(d.get('then') or {}).get('button')})"
+        if res == "once":
+            return f"once ({d['button']}), not again"
         if res and d.get("slot") is not None:
             return f"{res}; pad in slot {d['slot']}"
         return res or ""
