@@ -110,7 +110,7 @@ the audit, before the gaps were built: 65 done, 5 partial, 14 missing.
 
 | Item | Status | Evidence |
 |---|---|---|
-| Startup directly into the launcher | done | `spike/pi/setup.sh` (tty1 autologin execs labwc), `pi/labwc/autostart` starts `couchmix.target`. M005 on the Pi: cold start 1.87 s; bench `restart_launcher` 1.21 s. |
+| Startup directly into the launcher | done | `spike/pi/setup.sh` (tty1 autologin execs labwc), `pi/labwc/autostart` starts `couchmix.target`. M005 on the Pi: cold start 1.87 s; bench `restart_launcher` 1.21 s. Milestone 011 trimmed the boot (cloud-init off, the autologin waiting for neither idle jobs nor NetworkManager, `quiet`): on the Pi the launcher's first frame comes 8.0-9.0 s after the kernel starts, from 17.2 s (`bench/boot_time.py profile`, three restarts). |
 | Create the default local profile | done | Supervisor `--profile default`; `store.Library` puts saves in `saves/<profile>/`, made at the first launch (`Supervisor.launch`). `test_launch_by_id_writes_the_save_under_saves`. |
 | Recover into the launcher after an interrupted session or failed launch | done | `Supervisor.reap_stale`, `Library.reconcile`; `Restart.*` tests in `test_library_supervisor`; bench `restart_supervisor` (M001 Pi: back in 1.5 s, orphan stopped); `test_a_refused_launch_shows_the_page_again`. |
 | Remember the selected game and library position | done | `Console.restore_place` / `save_place` (`launcher-state.json`); `Place.test_kept_across_a_restart`, `test_settings_ui.test_the_place_survives_a_restart`. |
@@ -229,7 +229,7 @@ the audit, before the gaps were built: 65 done, 5 partial, 14 missing.
 | Uninstall while keeping saves | done | `Library.cmd_uninstall`; `test_uninstall_keeps_the_record_and_the_save`. |
 | Warn when space is insufficient | done | Fetch refuses below the 256 MiB reserve (`test_reserve_checked_before_download`, `test_disk_fills_up`); a toast and a Settings warning under 1 GiB (`LowStorage.test_a_toast_once_and_a_warning`). |
 | Show installed component versions | done | `info.py`, Settings > About; `test_versions`, `test_about`. |
-| Restart and safely shut down | done | `Service.power_start` quits the game, then calls logind; `test_the_save_is_on_disk_before_logind` (real runner), `test_restart_over_a_paused_game_quits_it_first`. No Pi run on record. |
+| Restart and safely shut down | done | `Service.power_start` quits the game, then calls logind; `test_the_save_is_on_disk_before_logind` (real runner), `test_restart_over_a_paused_game_quits_it_first`. On the Pi (milestones 006 and 011), Restart over a running game: the game quit 0.13-0.15 s after the press, and the launcher was back with its place and settings 20.1-20.9 s after it (31.4 s before milestone 011, whose supervisor no longer waits out Quit's 3 s grace when stopped: `StopAfterQuit`). Shut down: logind's dry run only. |
 
 ## Q Safety, permissions and privacy
 

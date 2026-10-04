@@ -15,6 +15,7 @@ What survives is the measurements, the decisions, the carts, and the Pi config.
 | `bench/couchmix_bench.py` | Runs the milestone checks, perf, and audio tests against a live supervisor, with an optional uinput virtual gamepad. |
 | `bench/soak.py` | Milestone 010's soak: hours of play and kills against the live console, sampled every minute, and its summary (below). |
 | `bench/task_count.py` | Milestone 011's TasksMax check: `measure` plays each v4 cart through launch, play, Home, Restart and Quit and samples the runner's threads and its scope's `pids.peak` every 5 ms; `limit --tasks-max N` launches one cart through a second supervisor at a low limit and says how it ended. |
+| `bench/boot_time.py` | Milestone 011's boot profile: `profile`, run on the Pi after a boot, lists when each stage was reached (systemd's units, the autologin, labwc, each couchmix service, the launcher's first frame), from the kernel's start, and the time before it when the restart was pressed with `system/pi/check_restart.py press`. |
 | `carts/` | Test carts in Zig (`probe`, `hang`, `crash`, `memhog`); packed carts in `carts/out/`. |
 | `pi/` | Pi setup, deploy, labwc config, systemd user units, the full run script, and the bare-KMS baseline. |
 | `sim/` | Docker images that stand in for the Pi: headless labwc, software GL, and optionally systemd. |
@@ -57,6 +58,16 @@ What survives is the measurements, the decisions, the carts, and the Pi config.
    often prefer 4K at 30 Hz.
 
 The reboot fallback only logs while `~/.config/couchmix/reboot-dry-run` exists.
+
+Setup also trims the boot for a console (milestone 011): cloud-init off
+after the Imager's first boot, the autologin no longer waits for idle jobs
+or for NetworkManager, and `quiet` on the kernel command line. The
+launcher's first frame comes about 8 s after the kernel starts. To see
+where a boot's time went:
+
+```sh
+ssh pi@couchmix.local python3 couchmix-spike/bench/boot_time.py profile
+```
 
 ## In Docker (no Pi)
 
