@@ -1,71 +1,72 @@
-# Milestone 009: Real games
+# Milestone 009: ABI v4
 
-The MVP is built (see [MVP_STATUS.md](MVP_STATUS.md)), but the console has
-only played our own probe carts, the Godot platformer and blocks4-wat. This
-milestone plays every published wasmcart cart on the Pi, fixes what breaks,
-and decides what to do about ABI v4.
+Move Couchmix to wasmcart ABI v4 and drop v3. The user decided this on
+2026-10-03: v3 games don't need to keep working.
 
 ## Known going in
 
-The wasmcart org publishes 53 carts as release assets across 9 repos. Their
-manifests, read on 2026-10-03:
-
-| Repo | Carts | ABI | Size |
-|---|---|---|---|
-| wasmcart-godot-examples | 5 (hello, kenney_platformer, roboblast, shiny_orbits, warring_lords) | 3 | 9.5-80 MB |
-| wasmcart-pygame | 8 (3d_engine, bench, boom_py, spaceshooter, threepy, hellos) | 3 | 7-12.6 MB |
-| wasmcart-lua | 8 (breakout, cavern, platformer, shmup, ...) | 3 | 1.5-5.7 MB |
-| wasmcart-jsgame | 8 (adventure-ai, space, space3d, threejs, hellos) | 3 | 2.5-35 MB |
-| wasmcart-mruby | 4 (blocks, flappy-wyvern, showcase) | 3 | 1.2-1.7 MB |
-| wasmcart-zig | 3 | 3 | tiny |
-| opentyrian | 1 | 3 | 6.4 MB |
-| chromium-bsu | 1 | none: an older manifest (`gpu_api`, no `abi`) | 1.3 MB |
-| wasmcart-defold-examples | 15 (breakout, exolon, mansion, planetoid, ...) | **4** | 2.9-9.6 MB |
-
-- **37 carts are ABI v3,** which our runner plays.
-- **The Defold carts are ABI v4,** released today. Our runner refuses them
-  by design: the fork's `couchmix` branch is based on upstream from before
-  v4, and upstream v4 refuses v1-v3. New SDK releases will likely move to
-  v4 too.
-- roboblast (80 MB) is under the 256 MiB size cap, but it's the biggest
-  cart and the likeliest to find memory limits.
+- **Our runner is v3.** The fork's `couchmix` branch is upstream from
+  before v4 (`6f0581e`) plus our fixes and Couchmix's hooks. Upstream's
+  `main` is v4 and refuses v1-v3.
+- **The released carts, read on 2026-10-03:** 15 are v4, all of them Defold
+  examples. 37 are v3: the Godot, pygame, Lua, mruby, JS and Zig SDKs'
+  examples, and OpenTyrian. Chromium B.S.U.'s manifest has no `abi` at all.
+  blocks4-wat and columns-wat have v4 builds on their `main` branches.
+- **What v4 changes for us:**
+  - pads are 20 bytes, with u32 buttons and int16 triggers (v3: 16);
+  - a version gate that actually runs (upstream `2adcb95`).
+- **A trial merge of upstream `main` into `couchmix`:**
+  - 10 of our topic branches apply cleanly: open-pads-once,
+    controller-db-platform, atomic-save, peer-host-check, no-net, both
+    Wayland/KMS EGL branches, and others.
+  - These conflict: v3-pad-struct, abi-gate, save-region-checks,
+    info-bounds and import-bounds, all in `cart_host.cpp` or the host
+    header; plus the EGL fix, the v3 lifecycle and rumble (a README
+    conflict).
+- **Our own carts are all v3:**
+  - the bench's probe, crash, hang, memhog, hello_gl and probe4, built from
+    `spike/carts/src` with v3 Zig bindings;
+  - the bench's generated carts (stall, malformed);
+  - the test fixtures, and couchmix-dev's scratch project;
+  - the Godot platformer we use as a slow-loading cart.
 
 ## Tasks
 
-1. **Every v3 cart on the Pi,** added through the library from its release
-   URL, so downloading is exercised too. For each:
-   - validates, loads, and reaches its first frame (time);
-   - frame rate and frame time over 30 s of its attract mode or menu;
-   - memory peak against the 1 GiB limit;
-   - sound: the HDMI recording method from milestone 006;
-   - input from the uinput pad;
-   - a save that survives Quit, if the cart saves;
-   - Home and Resume.
-2. **Fix what breaks.**
-   - Runner bugs go on fork topic branches, merged into `couchmix`.
-   - SDK bugs go on forks in the criccomini org, with the same strategy.
-   - Cart bugs are written down, not fixed.
-3. **Chromium B.S.U.:** what the validator and runner say about a manifest
-   with no `abi`. Then decide whether it's v1/v2 (unplayable, with a
-   sentence saying why) or something to accept.
-4. **ABI v4: a decision, with evidence.**
-   - Diff upstream's SPEC.md and wasmcart-native between the v3 base
-     (`6f0581e`) and v4.
-   - List what changed, and what our fork branches would need to rebase.
-   - Then choose: move the console to v4; play both v3 and v4 (two runners,
-     or one runner with both ABIs); or stay on v3 for now.
-   - Prototype the choice on a branch if it's cheap.
-5. **A compatibility table** in this doc, and the cart list as a bench
-   fixture, so later milestones can rerun it.
+1. **The runner on v4.**
+   - Merge upstream `main` into the fork's `couchmix` branch, keeping every
+     fix upstream doesn't have.
+   - Port Couchmix's hooks to v4's pads: sticky slots, the keyboard pad,
+     rumble, the stale-input mask, the heartbeat and the silence watchdog.
+   - Pass upstream's tests and ours (saves, pad slots, hotplug, audio flow,
+     no-net).
+   - Push it as fork branch `couchmix-v4`. `couchmix` is fast-forwarded to
+     it once Couchmix passes on it, so no history is rewritten.
+   - Where it's cheap, also redo each fix upstream lacks as a topic branch
+     off `main` (`v4-<name>`), for a later PR.
+2. **Couchmix on v4.**
+   - The pin moves, and the sim image is rebuilt.
+   - The validator and library accept v4 only. A v1-v3 cart gets a sentence
+     saying it was built for an older wasmcart.
+   - Every cart of ours is rebuilt for v4: the bench carts, the generated
+     ones, the fixtures and couchmix-dev's scratch project.
+   - A Defold cart replaces the Godot platformer as the slow-loading cart.
+3. **Every suite and bench** in the sim, and the v4 carts swept: each one
+   loads, reaches its first frame, makes sound, takes input, and saves on
+   Quit. The sweep is a reusable tool, with the cart list as a fixture.
+4. **The Pi:**
+   - `setup.sh` builds the new runner;
+   - the full bench;
+   - the v4 carts swept on the Pi;
+   - couchmix-dev's Pi checks.
 
 ## Success criteria
 
-- Every v3 cart is in the table, playable or with a reason.
-- Every runner bug found is fixed on the fork, or written down with a
-  reason it isn't.
-- The v4 decision is made and written down.
+- Every bench check that passed on v3 passes on v4, in the sim and on the
+  Pi.
+- The v4 Defold carts play on the Pi, or each has a written reason.
+- A v3 cart is refused with a clear sentence, never a crash.
 
 ## Out of scope
 
-- Fixing games themselves.
-- A store or catalog in the launcher: adding by URL stays the way in.
+- v3 carts.
+- Porting SDKs or games to v4.
