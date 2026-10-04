@@ -29,7 +29,7 @@ const cart = wc.Cart(.{
     .audio_sample_rate = RATE,
 });
 
-var prev_buttons: [wc.MAX_PADS]u16 = @splat(0);
+var prev_buttons: [wc.MAX_PADS]u32 = @splat(0);
 var prev_connected: [wc.MAX_PADS]u8 = @splat(0);
 var rumbling: [wc.MAX_PADS]bool = @splat(false);
 var phase: f32 = 0;
@@ -107,7 +107,7 @@ export fn wc_render() void {
         const base = if (pad.connected != 0) cart.rgb(60, 60, 80) else cart.rgb(30, 30, 40);
         var b: u5 = 0;
         while (b < 14) : (b += 1) {
-            const lit = (pad.buttons & (@as(u16, 1) << @intCast(b))) != 0;
+            const lit = (pad.buttons & (@as(u32, 1) << b)) != 0;
             cart.rect(16 + @as(i32, b) * 20, y, 16, 20, if (lit) cart.rgb(255, 200, 40) else base);
         }
     }

@@ -9,9 +9,14 @@ The supervisor runs for real, --no-scope. Most cases use a fake runner (a
 script that writes the runner's heartbeat and log lines); the ones marked
 RealRunner need wasmcart-run on the PATH and run the savecart fixture
 offscreen (the couchmix-sim container has it).
+
+Everything here is ABI 4 (milestone 009). The cases that use the spike's
+carts (probe, crash) or the savecart fixture need m009-carts' v4 builds of
+them, and RealRunner a v4 runner: a v3 cart is refused for its ABI.
 """
 
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -24,11 +29,12 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import zipfile
 
-from test_library_kit import (SPIKE, MiB, Supervisor, cart, fake_runner, fixture, peer_cart, set_fake_mode,
-                              spike_cart, stall_cart, wasm)
+from test_library_kit import (DEFAULT_MANIFEST, SPIKE, SUPERVISOR, MiB, Supervisor, cart, fake_runner, fixture,
+                              old_cart, peer_cart, set_fake_mode, spike_cart, stall_cart, wasm)
 
 from fault_server import FaultServer
 from library import store, urls
@@ -51,7 +57,7 @@ def big(size, seed=b"x"):
     blob = hashlib.sha256(seed).digest() * (size // 32 + 1)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
-        z.writestr("manifest.json", json.dumps({"name": "Big Game", "version": "2.0", "players": 2, "abi": 3,
+        z.writestr("manifest.json", json.dumps({"name": "Big Game", "version": "2.0", "players": 2, "abi": 4,
                                                 "net": {"domains": ["scores.example.com"]}}))
         z.writestr("cart.wasm", wasm())
         z.writestr("assets/blob.bin", blob[:size])
@@ -59,7 +65,7 @@ def big(size, seed=b"x"):
 
 
 def net_cart(domains):
-    return cart(manifest={"name": "Net Game", "version": "1.0", "abi": 3, "net": {"domains": domains}})
+    return cart(manifest={"name": "Net Game", "version": "1.0", "abi": 4, "net": {"domains": domains}})
 
 
 class Base(unittest.TestCase):
@@ -73,6 +79,7 @@ class Base(unittest.TestCase):
         cls.srv.put("/big.wasc", cls.big)
         cls.srv.put("/game.wasc", cart())
         cls.srv.put("/v4.wasc", fixture("hello-v4.wasc"))
+        cls.srv.put("/v3.wasc", cart(manifest={**DEFAULT_MANIFEST, "abi": 3}))
         cls.srv.put("/savecart.wasc", fixture("savecart.wasc"))
         cls.srv.put("/probe.wasc", spike_cart("probe.wasc"))
         cls.srv.put("/net.wasc", net_cart(["scores.example.com"]))
@@ -227,7 +234,7 @@ class Add(Base):
         # would kill it). Its replies queue instead, and past the backlog
         # cap it's dropped.
         pad = "x" * (1000 * 1024 - 200)
-        self.srv.put("/fat.wasc", cart(manifest={"name": "Fat", "abi": 3, "pad": pad}))
+        self.srv.put("/fat.wasc", cart(manifest={"name": "Fat", "abi": 4, "pad": pad}))
         gid = self.install("/fat.wasc")
         stuck = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         stuck.connect(self.sup.sock)
@@ -317,18 +324,23 @@ class Failures(Base):
 
     def test_invalid_cart_is_unplayable(self):
         m = self.c.mark()
-        gid = self.add("/v4.wasc")["id"]
+        gid = self.add("/v3.wasc")["id"]
         ev = self.wait_download(gid, m)
         self.assertEqual((ev["state"], ev["error"]["kind"], ev["error"]["reason"]),
                          ("failed", "invalid_cart", "abi_unsupported"))
         g = self.game(gid)
         self.assertEqual(g["state"], "unplayable")
         self.assertEqual((g["unplayable"]["reason"], g["unplayable"]["source"]), ("abi_unsupported", "validation"))
-        self.assertIn("newer wasmcart", g["unplayable"]["detail"])
-        self.assertEqual(g["name"], "hello")  # from the manifest, though refused
+        self.assertEqual(g["unplayable"]["detail"], "built for wasmcart ABI 3; this console plays ABI 4")
+        self.assertEqual((g["name"], g["abi"]), ("Test Cart", 3))  # from the manifest, though refused
         self.assertFalse(os.path.exists(self.sup.cart_path(gid)))
         r = self.c.call("launch", game=gid)
         self.assertFalse(r["ok"])
+
+    def test_a_v4_cart_installs(self):
+        gid = self.install("/v4.wasc")
+        g = self.game(gid)
+        self.assertEqual((g["state"], g["name"], g["abi"]), ("installed", "hello", 4))
 
     def test_interrupted_then_resume(self):
         self.srv.script("/big.wasc", {"kind": "short", "after": 1_000_000})
@@ -456,6 +468,53 @@ class KeepsSaves(Base):
         self.assertEqual(self.c.call("library")["games"], [])
 
 
+class AbiMismatch(unittest.TestCase):
+    """The runner's ABI refusal, in the validator's words."""
+
+    def test_wording(self):
+        spec = importlib.util.spec_from_file_location("couchmix_supervisor", SUPERVISOR)
+        sup = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sup)
+        line = "ABI version mismatch: cart={}, host supports 4-4. Rebuild the cart against the current wasmcart.h."
+        self.assertEqual(sup.abi_mismatch(line.format(2)),
+                         ("abi_unsupported", "built for wasmcart ABI 2; this console plays ABI 4"))
+        reason, detail = sup.abi_mismatch(line.format(0))  # a cart that never set its version
+        self.assertEqual(reason, "abi_unsupported")
+        self.assertIn("isn't a wasmcart version", detail)
+        self.assertEqual(sup.abi_mismatch(line.format(7))[0], "abi_too_new")
+        # A line it can't read is said as the runner said it, and so is one
+        # that blames a version this console plays.
+        self.assertEqual(sup.abi_mismatch("ABI version mismatch"), ("abi_unsupported", "ABI version mismatch"))
+        self.assertEqual(sup.abi_mismatch(line.format(4)), ("abi_unsupported", line.format(4)))
+
+
+class OomCount(unittest.TestCase):
+    """Without a scope (--no-scope: the sim, the dev console) a game shares
+    the supervisor's cgroup, whose OOM count has every earlier game's kills
+    in it. The bench's hello_gl, failing to load right after its memhog was
+    killed, was said to have run out of memory itself."""
+
+    def test_counted_from_the_launch(self):
+        spec = importlib.util.spec_from_file_location("couchmix_supervisor", SUPERVISOR)
+        sup = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sup)
+        d = tempfile.mkdtemp(prefix="m9-oom-")
+        self.addCleanup(shutil.rmtree, d, True)
+
+        def kills(n):
+            with open(os.path.join(d, "memory.events"), "w") as f:
+                f.write(f"low 0\nhigh 0\nmax 3\noom 2\noom_kill {n}\noom_group_kill 0\n")
+        kills(1)  # an earlier game's
+        game = types.SimpleNamespace(cgroup=d, oom_kills=0, oom_base=sup.oom_kills_in(d))
+        sup.Supervisor.read_oom_kills(None, game)
+        self.assertEqual(game.oom_kills, 0)
+        kills(2)  # this one's
+        sup.Supervisor.read_oom_kills(None, game)
+        self.assertEqual(game.oom_kills, 1)
+        self.assertEqual(sup.oom_kills_in(os.path.join(d, "gone")), 0)
+        self.assertEqual(sup.oom_kills_in(None), 0)
+
+
 class FakeRunner(Base):
     """The runner's lines and exit logs, without the runner."""
 
@@ -483,7 +542,7 @@ class FakeRunner(Base):
         self.assertEqual(failed[0]["reason"], "write_failed")
         self.assertEqual(self.c.events("save_set_aside", m), [])
         g = self.game(gid)
-        self.assertEqual((g["runner_abi"], g["save_size"]), (3, 8))
+        self.assertEqual((g["runner_abi"], g["save_size"]), (4, 8))
         self.assertEqual(g["save"]["state"], "saved")
         self.assertTrue(g["last_played"])
         self.assertEqual(g["play_count"], 1)
@@ -509,16 +568,19 @@ class FakeRunner(Base):
         self.assertEqual(self.read(os.path.join(self.sup.dirs["saves"], "default", "dev-probe.sav")), b"fakesave")
 
     def test_abi_mismatch_is_unplayable_not_a_failure(self):
+        # A v3 cart whose manifest doesn't say so: the runner's v4 gate
+        # refuses it, in the validator's words.
         gid = self.install("/game.wasc")
         set_fake_mode(self.root, "abi")
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
         term = self.c.wait_event("terminated", m, 15)
-        self.assertEqual(term["reason"], "abi_unsupported")
-        self.assertIn("ABI version mismatch", term["detail"])
+        self.assertEqual((term["reason"], term["detail"]),
+                         ("abi_unsupported", "built for wasmcart ABI 3; this console plays ABI 4"))
         g = self.game(gid)
         self.assertEqual((g["state"], g["unplayable"]["reason"], g["unplayable"]["source"]),
                          ("unplayable", "abi_unsupported", "runner"))
+        self.assertEqual(g["unplayable"]["detail"], term["detail"])
         self.assertEqual(g["failures"], 0)
         self.c.wait_event("state", m, 5, state="idle")
         r = self.c.call("launch", game=gid)
@@ -526,6 +588,27 @@ class FakeRunner(Base):
         # Uninstalling clears it: a new download may bring a different cart.
         self.c.call("uninstall", id=gid)
         self.assertEqual(self.game(gid)["unplayable"], None)
+
+    def test_a_newer_cart_is_unplayable_too(self):
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "abi_new")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertEqual((term["reason"], term["detail"]),
+                         ("abi_too_new", "built for wasmcart ABI 5; this console plays ABI 4"))
+        g = self.game(gid)
+        self.assertEqual((g["state"], g["unplayable"]["reason"], g["failures"]), ("unplayable", "abi_too_new", 0))
+
+    def test_a_v3_dev_cart_is_refused_before_running(self):
+        for abi, reason in ((3, "abi_unsupported"), (5, "abi_too_new")):
+            name = f"old-v{abi}.wasc"
+            with open(os.path.join(self.sup.dirs["carts"], name), "wb") as f:
+                f.write(cart(manifest={**DEFAULT_MANIFEST, "abi": abi}))
+            r = self.c.call("launch", cart=name)
+            self.assertEqual((r["ok"], r["reason"], r["detail"]),
+                             (False, reason, f"built for wasmcart ABI {abi}; this console plays ABI 4"))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "fake-argv.jsonl")))  # never started
 
     def test_save_region_refusals(self):
         for mode, reason in (("save_too_large", "save_too_large"), ("save_oob", "save_invalid")):
@@ -1315,7 +1398,7 @@ class Restart(Base):
         # An installed cart isn't revalidated and adopted with a new hash
         # when it changes on disk, valid or not: the same verdict as the
         # hash check at launch, and downloading it again is the fix.
-        for replacement in (cart(wasm_bytes=b"garbage"), cart(manifest={"name": "Other", "abi": 3})):
+        for replacement in (cart(wasm_bytes=b"garbage"), cart(manifest={"name": "Other", "abi": 4})):
             gid = self.install("/game.wasc")
             path = self.sup.cart_path(gid)
             os.chmod(path, 0o644)
@@ -1326,6 +1409,116 @@ class Restart(Base):
             self.assertFalse(os.path.exists(path))
             self.assertEqual((g["state"], g["error"]["reason"]), ("failed", "cart_changed"))
             self.assertTrue(self.c.call("remove", id=gid)["ok"])
+
+    def rewrite(self, gid, **fields):
+        rec = {**self.sup.record(gid), **fields}
+        with open(os.path.join(self.sup.dirs["library"], gid, "game.json"), "w") as f:
+            json.dump(rec, f)
+
+    def test_a_v3_cart_installed_before_v4_is_refused_at_start(self):
+        # Installed by a console that played ABI 3: out at the first start
+        # on ABI 4, with the reason, before anyone presses Play. Its save
+        # stays.
+        gid = self.install("/game.wasc")
+        old = cart(manifest={**DEFAULT_MANIFEST, "abi": 3})
+        path = self.sup.cart_path(gid)
+        os.chmod(path, 0o644)
+        with open(path, "wb") as f:
+            f.write(old)
+        self.rewrite(gid, abi=3, size=len(old), sha256=hashlib.sha256(old).hexdigest())
+        self.write_save(gid)
+        self.restart()
+        g = self.game(gid)
+        self.assertFalse(os.path.exists(path))
+        self.assertEqual((g["state"], g["unplayable"]["reason"], g["unplayable"]["source"]),
+                         ("unplayable", "abi_unsupported", "validation"))
+        self.assertEqual(g["unplayable"]["detail"], "built for wasmcart ABI 3; this console plays ABI 4")
+        self.assertEqual(self.read(self.sup.save_path(gid)), b"precious progress")
+        self.assertIn(("invalid_cart_removed", f"{gid}: abi_unsupported"),
+                      [(e["what"], e["detail"]) for e in self.sup.events() if e["kind"] == "reconcile"])
+
+    def test_a_v4_cart_refused_before_v4_can_be_downloaded_now(self):
+        # The ABI 3 console refused it as too new and kept no cart.
+        gid = self.install("/v4.wasc")
+        os.remove(self.sup.cart_path(gid))
+        then = "made for a newer wasmcart (ABI v4); this console runs v1-v3"
+        self.rewrite(gid, state="unplayable", installed_at=None, size=None, sha256=None,
+                     unplayable={"reason": "abi_unsupported", "detail": then, "source": "validation", "at": 1},
+                     error={"kind": "invalid_cart", "retryable": False, "reason": "abi_unsupported", "detail": then})
+        self.restart()
+        g = self.game(gid)
+        self.assertEqual((g["state"], g["unplayable"], g["error"]), ("not_installed", None, None))
+        m = self.c.mark()
+        self.assertTrue(self.c.call("download", id=gid)["ok"])
+        self.assertEqual(self.wait_download(gid, m)["state"], "installed")
+
+    def test_an_abi_refusal_is_worded_again(self):
+        gid = self.install("/v4.wasc")
+        os.remove(self.sup.cart_path(gid))
+        then = "made for a newer wasmcart (ABI v5); this console runs v1-v3"
+        self.rewrite(gid, state="unplayable", installed_at=None, abi=5,
+                     unplayable={"reason": "abi_unsupported", "detail": then, "source": "validation", "at": 1},
+                     error={"kind": "invalid_cart", "retryable": False, "reason": "abi_unsupported", "detail": then})
+        self.restart()
+        g = self.game(gid)
+        now = "built for wasmcart ABI 5; this console plays ABI 4"
+        self.assertEqual((g["state"], g["unplayable"]["reason"], g["unplayable"]["detail"]),
+                         ("unplayable", "abi_too_new", now))
+        self.assertEqual((g["error"]["kind"], g["error"]["reason"], g["error"]["detail"]),
+                         ("invalid_cart", "abi_too_new", now))
+
+    def test_the_runners_abi_refusal_survives_a_restart(self):
+        # A v3 cart whose manifest doesn't say (Chromium B.S.U.): the
+        # runner refused it on Play. After a restart it's still refused,
+        # with the same sentence, not installed again until the next Play.
+        gid = self.install("/game.wasc")
+        self.write_save(gid)
+        set_fake_mode(self.root, "abi")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "abi_unsupported")
+        self.c.wait_event("state", m, 5, state="idle")
+        self.assertTrue(self.c.call("sync")["ok"])
+        self.restart()
+        g = self.game(gid)
+        self.assertEqual((g["state"], g["unplayable"]["reason"], g["unplayable"]["source"],
+                          g["unplayable"]["detail"]),
+                         ("unplayable", "abi_unsupported", "runner",
+                          "built for wasmcart ABI 3; this console plays ABI 4"))
+        r = self.c.call("launch", game=gid)
+        self.assertEqual((r["ok"], r["reason"]), (False, "unplayable"))
+        self.assertEqual(self.read(self.sup.save_path(gid)), b"precious progress")
+        self.assertNotIn("cart_adopted", [e["what"] for e in self.sup.events() if e["kind"] == "reconcile"])
+
+    def test_an_older_runners_abi_refusal_is_judged_again(self):
+        # The ABI 3 console's runner refused a v4 cart whose manifest
+        # doesn't say, and kept no version (before milestone 009), or a
+        # runner kept one this console plays: installed again at start.
+        then = "ABI version mismatch: cart=4, host supports 1-3. Rebuild the cart against the current wasmcart.h."
+        gids = []
+        for path, extra in (("/game.wasc", {}), ("/v4.wasc", {"abi": 4})):
+            gid = self.install(path)
+            self.rewrite(gid, state="unplayable", unplayable={
+                "reason": "abi_unsupported", "detail": then, "source": "runner", "at": 1, **extra})
+            gids.append(gid)
+        self.restart()
+        for gid in gids:
+            g = self.game(gid)
+            self.assertEqual((g["state"], g["unplayable"]), ("installed", None))
+
+    def test_the_runners_save_refusal_survives_a_restart(self):
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "save_too_large")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "save_too_large")
+        self.c.wait_event("state", m, 5, state="idle")
+        self.assertTrue(self.c.call("sync")["ok"])
+        self.restart()
+        g = self.game(gid)
+        self.assertEqual((g["state"], g["unplayable"]["reason"], g["unplayable"]["source"]),
+                         ("unplayable", "save_too_large", "runner"))
+        self.assertTrue(os.path.exists(self.sup.cart_path(gid)))
 
     def test_worker_killed_after_its_rename_is_adopted(self):
         # The worker put the cart in place and died before its last line
@@ -1409,7 +1602,7 @@ class RealRunner(Base):
         # so at least two), I with the ABI and save size after load.
         self.assertGreaterEqual(len(self.c.events("saved", m, game=gid)), 2)
         g = self.game(gid)
-        self.assertEqual((g["runner_abi"], g["save_size"]), (3, 8))
+        self.assertEqual((g["runner_abi"], g["save_size"]), (4, 8))
         lib_dir = os.path.join(self.sup.dirs["library"], gid)
         self.c.call("sync")  # else the record's temp file may be there
         self.assertEqual(sorted(os.listdir(lib_dir)), ["cart.wasc", "game.json"])
@@ -1568,11 +1761,55 @@ class RealRunner(Base):
         self.assertEqual([e for e in evs if e["kind"] == "first_frame"], [])
         self.assertEqual(self.game(gid)["failures"], 1)
 
-    def test_v4_dev_cart_is_refused_before_running(self):
+    def test_a_v4_dev_cart_runs(self):
         with open(os.path.join(self.sup.dirs["carts"], "hello-v4.wasc"), "wb") as f:
             f.write(fixture("hello-v4.wasc"))
-        r = self.c.call("launch", cart="hello-v4.wasc")
-        self.assertEqual((r["ok"], r["reason"]), (False, "abi_unsupported"))
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", cart="hello-v4.wasc")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        self.c.call("quit")
+        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "quit")
+        self.assertEqual(self.c.events("loaded", m)[0]["cart"], "hello-v4.wasc")
+
+    def test_the_runner_refuses_a_cart_whose_manifest_doesnt_say(self):
+        """Chromium B.S.U.'s case: no abi in the manifest, so it installs,
+        and the runner's v4 gate refuses it on Play, leaving its save be.
+        Then it's unplayable, not a failure."""
+        cases = (("/old-v3.wasc", 3, "abi_unsupported", "built for wasmcart ABI 3; this console plays ABI 4"),
+                 ("/old-v5.wasc", 5, "abi_too_new", "built for wasmcart ABI 5; this console plays ABI 4"),
+                 # Never set: the runner looks again after wc_init.
+                 ("/old-v0.wasc", 0, "abi_unsupported",
+                  "the cart gives ABI 0, which isn't a wasmcart version; this console plays ABI 4"))
+        for path, version, reason, detail in cases:
+            self.srv.put(path, old_cart(version=version))
+            gid = self.install(path)
+            self.assertIsNone(self.game(gid)["abi"])
+            self.write_save(gid)
+            m = self.c.mark()
+            self.assertTrue(self.c.call("launch", game=gid)["ok"])
+            term = self.c.wait_event("terminated", m, 20)
+            self.assertEqual((term["reason"], term["detail"]), (reason, detail), self.sup.output())
+            g = self.game(gid)
+            self.assertEqual((g["state"], g["unplayable"]["reason"], g["unplayable"]["source"], g["failures"]),
+                             ("unplayable", reason, "runner", 0))
+            self.assertEqual(self.read(self.sup.save_path(gid)), b"precious progress")
+            self.assertEqual(self.c.events("loaded", m), [])  # no I line
+            self.c.wait_event("state", m, 5, state="idle")
+
+    def test_the_runner_refuses_a_real_v3_cart(self):
+        # m009-carts' probe-v3.wasc, its manifest's abi taken out so the
+        # validator lets it through.
+        src = zipfile.ZipFile(io.BytesIO(fixture("probe-v3.wasc")))
+        manifest = json.loads(src.read("manifest.json"))
+        del manifest["abi"]
+        self.srv.put("/probe-v3.wasc", cart(manifest=manifest, wasm_bytes=src.read("cart.wasm")))
+        gid = self.install("/probe-v3.wasc")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        term = self.c.wait_event("terminated", m, 20)
+        self.assertEqual((term["reason"], term["detail"]),
+                         ("abi_unsupported", "built for wasmcart ABI 3; this console plays ABI 4"), self.sup.output())
+        self.assertEqual(self.game(gid)["state"], "unplayable")
 
 
 if __name__ == "__main__":

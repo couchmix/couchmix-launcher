@@ -8,7 +8,7 @@ What survives is the measurements, the decisions, the carts, and the Pi config.
 
 | Path | What |
 |---|---|
-| (runner) | Not in this tree: the `couchmix` branch of [criccomini/wasmcart-native](https://github.com/criccomini/wasmcart-native/tree/couchmix), pinned in `pi/setup.sh` and `sim/Dockerfile`. It is upstream plus our open PRs (EGL crash, lifecycle, native Wayland GL, KMSDRM GL) plus Couchmix's hooks: heartbeat fd, SIGUSR1/SIGUSR2 suspend, resume input guard, audio fades. It stays on the pre-ABI-v4 base until v4 carts exist. |
+| (runner) | Not in this tree: the `couchmix` branch of [criccomini/wasmcart-native](https://github.com/criccomini/wasmcart-native/tree/couchmix), pinned in `pi/setup.sh` and `sim/Dockerfile` (milestone 009 pins `couchmix-v4`, which `couchmix` is fast-forwarded to once Couchmix passes on it). It is upstream plus our open PRs (EGL crash, lifecycle, native Wayland GL, KMSDRM GL) plus Couchmix's hooks: heartbeat fd, SIGUSR1/SIGUSR2 suspend, resume input guard, audio fades, Home kept from the cart. It plays ABI 4 carts only, and refuses v1-v3 at load. |
 | `supervisor/couchmix_supervisor.py` | Launches games in systemd scopes, runs the heartbeat watchdog, pauses (SIGSTOP or cooperative), switches focus with `wlrctl`, rejects bad carts, logs everything to `events.jsonl`. |
 | `launcher/couchmix_launcher.py` | The pygame stand-in launcher, now the fallback for the Qt one in the repo's `launcher/`. |
 | `bt/couchmix_bt.py` | Milestone 002's Bluetooth manager (`couchmix-bt` user service): pairs the first gamepad discovery finds, forgets pads, and passes BlueZ's authorization requests on as prompts. Own socket, same JSON-lines style as the supervisor. |
@@ -71,6 +71,33 @@ docker exec cm-sd /spike/sim/systemd-run-checks.sh
 
 The sim checks behavior, not performance: it renders in software.
 
+## Sweeping carts
+
+`bench/cart_sweep.py` puts each cart in `bench/carts.json` through the
+console as a player would: added to the library by its URL (so the download
+and the validator run), launched, then its first frame, fps, memory, sound,
+a pad press showing on screen, Home and Resume, and the save on Quit. Carts
+the list expects refused must be refused with a sentence. In the sim, with
+the network for the downloads and `/dev` for the pad:
+
+```sh
+docker run --rm -u root --privileged -v /dev:/dev --memory=2g --memory-swap=2g \
+  -v "$PWD":/spike -v "$PWD/../launcher":/launcher -e COUCHMIX_LAUNCHER=/launcher \
+  m5-sim sh /spike/sim/run-checks.sh sweep --pad uinput
+```
+
+`run-checks.sh sweep` sends the games' sound to a file through SDL's disk
+driver, which the sweep reads. On the Pi, with the console up:
+
+```sh
+python3 couchmix-spike/bench/cart_sweep.py --pad uinput --sound pipewire
+```
+
+`--sound pipewire` records the HDMI sink's monitor (not tried on the Pi
+yet). `--only a,b` sweeps some of the list; `--source file` pushes the
+carts as dev carts instead of adding them by URL. The table is in
+`<results>/sweep-<time>/summary.md`, with a screenshot of each cart.
+
 ## Bluetooth manager
 
 `bt/couchmix_bt.py` keeps a NoInputNoOutput agent registered as BlueZ's
@@ -116,10 +143,18 @@ bt/run-tests.sh
 
 ## Rebuilding the carts
 
-Needs Zig 0.16:
+Needs Zig 0.16, and wasmcart 0.31 or later to pack (it writes `"abi": 4`):
 
 ```sh
 cd carts && zig build --release
 npx wasmcart pack --wasm zig-out/bin/probe.wasm --name probe --version 0.1.0 --output out/probe.wasc
 npx wasmcart pack --wasm zig-out/bin/probe.wasm --name probe4 --version 0.1.0 --players 4 --output out/probe4.wasc
 ```
+
+`hang`, `crash` and `memhog` pack like `probe`. `src/wasmcart.zig` and
+`src/wasmcart_gl.zig` are [wasmcart-zig](https://github.com/wasmcart/wasmcart-zig)'s
+ABI v4 bindings (`999e45d`), and `out/hello_gl.wasc` is that commit's
+`examples/hello_gl`, packed the same way.
+
+`carts/thirdparty/` isn't committed: put `blocks4-wat.wasc` and `apitest.wasc`
+there for the sim (`pi/setup.sh` has where it fetches them from on the Pi).

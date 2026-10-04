@@ -117,7 +117,8 @@ def wasm(imports=(), funcs=("wc_get_info", "wc_render", "wc_init"), memory=(1, N
 
 # ─── carts ────────────────────────────────────────────────────────────────
 
-DEFAULT_MANIFEST = {"name": "Test Cart", "version": "1.2.3", "abi": 3, "entry": "cart.wasm"}
+ABI = 4  # what the carts built here are for, and the runner plays
+DEFAULT_MANIFEST = {"name": "Test Cart", "version": "1.2.3", "abi": ABI, "entry": "cart.wasm"}
 
 
 def cart(manifest=DEFAULT_MANIFEST, wasm_bytes=None, files=(), wasm_name="cart.wasm",
@@ -168,7 +169,7 @@ def peer_cart(addr, domains, title="Peer Cart"):
 
     # wc_info_t: version, width, height, fb, the audio ring (none), input,
     # save, save size, time, host info, flags (WC_FLAG_NET_PEER).
-    info = struct.pack("<13I", 3, 8, 8, FB, 0, 0, 0, 0, 0, 0, 0, 0, 1 << 1)
+    info = struct.pack("<13I", ABI, 8, 8, FB, 0, 0, 0, 0, 0, 0, 0, 0, 1 << 1)
     types = vec([b"\x60\x02\x7f\x7f\x01\x7f", b"\x60\x02\x7f\x7f\x00", b"\x60\x00\x01\x7f", b"\x60\x00\x00"])
     imports = vec([name("env") + name("wc_peer_open") + b"\x00" + leb(0),
                    name("env") + name("wc_log") + b"\x00" + leb(1)])
@@ -182,14 +183,16 @@ def peer_cart(addr, domains, title="Peer Cart"):
               + section(3, vec([leb(2), leb(3), leb(3)])) + section(5, vec([limits(1)]))
               + section(7, exports) + section(10, vec([body(i32(INFO)), body(init), body(b"")]))
               + section(11, vec([b"\x00" + i32(a) + b"\x0b" + leb(len(d)) + d for a, d in segs])))
-    return cart(manifest={"name": title, "version": "1.0", "abi": 3, "net": {"domains": list(domains)}},
+    return cart(manifest={"name": title, "version": "1.0", "abi": ABI, "net": {"domains": list(domains)}},
                 wasm_bytes=module)
 
 
 
-def init_cart(title, init, locals_=b"\x00"):
+def init_cart(title, init, locals_=b"\x00", version=ABI, manifest_abi=ABI):
     """A cart that runs on the real runner: an 8x8 screen it never draws
-    on, and init as the body of its wc_init (locals_ declares its locals)."""
+    on, and init as the body of its wc_init (locals_ declares its locals).
+    version is what its wc_info_t says from the start; manifest_abi None
+    leaves abi out of the manifest."""
     INFO, FB = 1024, 4096
 
     def body(code, decl=b"\x00"):
@@ -199,7 +202,7 @@ def init_cart(title, init, locals_=b"\x00"):
     def vec(items):
         return leb(len(items)) + b"".join(items)
 
-    info = struct.pack("<13I", 3, 8, 8, FB, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    info = struct.pack("<13I", version, 8, 8, FB, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     types = vec([b"\x60\x00\x01\x7f", b"\x60\x00\x00"])
     exports = vec([name("memory") + b"\x02" + leb(0), name("wc_get_info") + b"\x00" + leb(0),
                    name("wc_init") + b"\x00" + leb(1), name("wc_render") + b"\x00" + leb(2)])
@@ -207,7 +210,17 @@ def init_cart(title, init, locals_=b"\x00"):
               + section(5, vec([limits(1)])) + section(7, exports)
               + section(10, vec([body(b"\x41" + sleb(INFO)), body(init, locals_), body(b"")]))
               + section(11, vec([b"\x00\x41" + sleb(INFO) + b"\x0b" + leb(len(info)) + info])))
-    return cart(manifest={"name": title, "version": "1.0", "abi": 3}, wasm_bytes=module)
+    manifest = {"name": title, "version": "1.0"}
+    if manifest_abi is not None:
+        manifest["abi"] = manifest_abi
+    return cart(manifest=manifest, wasm_bytes=module)
+
+
+def old_cart(title="Old Cart", version=3):
+    """A cart built for another ABI whose manifest doesn't say so, like
+    Chromium B.S.U.: the validator lets it through, and the runner refuses
+    it when it reads version from its wc_info_t."""
+    return init_cart(title, b"", version=version, manifest_abi=None)
 
 
 def stall_cart(title="Stall Cart"):
@@ -518,10 +531,11 @@ fd = int(os.environ.get("COUCHMIX_HEARTBEAT_FD", "-1"))
 hb = os.fdopen(fd, "w", buffering=1) if fd >= 0 else open(os.devnull, "w")
 us = lambda: int(time.monotonic() * 1e6)
 # The real runner's lines (wasmcart-native couchmix branch): a refusal fails
-# the load, and main() then says "failed to load".
-if mode == "abi":
+# the load, and main() then says "failed to load". abi is a v3 cart, abi_new
+# one from a wasmcart newer than the runner.
+if mode in ("abi", "abi_new"):
     print("wasmcart: loading cart", flush=True)
-    print("wasmcart: ABI version mismatch: cart=4, host supports 1-3. "
+    print(f"wasmcart: ABI version mismatch: cart={3 if mode == 'abi' else 5}, host supports 4-4. "
           "Rebuild the cart against the current wasmcart.h.", flush=True)
     print(f"wasmcart: failed to load {sys.argv[1]}", flush=True)
     sys.exit(1)
@@ -537,7 +551,7 @@ if mode == "locked_then_crash":
     # The check after wc_init: logged, the save locked, the load goes on;
     # then the cart dies before its first frame for its own reasons.
     print("wasmcart: save region out of bounds: 64 bytes at 4294967200, memory is 65536 bytes", flush=True)
-    print("wasmcart: loaded Test Cart (320x240, 2D, ABI v3)", flush=True)
+    print("wasmcart: loaded Test Cart (320x240, 2D, ABI v4)", flush=True)
     sys.exit(1)
 if mode == "trap":
     hb.write(f"F 1 {us()}\n")
@@ -546,7 +560,7 @@ if mode == "trap":
 if mode == "stall":
     # Stuck in wc_init: loaded, but never a frame.
     print("wasmcart: loading cart", flush=True)
-    hb.write(f"I 3 8 {us()}\n")
+    hb.write(f"I 4 8 {us()}\n")
     while True:
         time.sleep(1)
 if mode == "slow_start":
@@ -562,7 +576,7 @@ signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
 held = []  # suspended by the supervisor
 signal.signal(signal.SIGUSR1, lambda *_: held.append(1))
 signal.signal(signal.SIGUSR2, lambda *_: held.clear())
-hb.write(f"I 3 8 {us()}\n")
+hb.write(f"I 4 8 {us()}\n")
 frame = 0
 suspended = False
 while not stop:

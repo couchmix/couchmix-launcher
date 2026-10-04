@@ -138,7 +138,8 @@ REASONS = {
     "memory_over_budget": "needs more memory than this console allows",
     "repeated_failures": "keeps failing, so it was blocked",
     # Milestone 003: the runner's refusals, and the library's launch checks.
-    "abi_unsupported": "was made for a newer version of wasmcart than this console runs",
+    "abi_unsupported": "was made for an older version of wasmcart, which this console doesn't play",
+    "abi_too_new": "was made for a newer version of wasmcart than this console plays",
     "save_too_large": "wants more save space than this console allows",
     "save_invalid": "describes its save data wrongly, so it can't run safely",
     "not_installed": "isn't installed",

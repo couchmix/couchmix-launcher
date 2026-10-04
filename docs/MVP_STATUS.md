@@ -6,8 +6,11 @@ it: networking per game, the launcher's reboot fallback, the launch
 deadline's tests, Restart game, Browse library over a paused game, the
 starting screen, and bounded logs. The Mac flow (T, and B's and Q's Mac
 items) was updated in milestone 008, for the dev console and
-`couchmix-dev` (branch `m008-tool`, reviewed on `m008-review`). A status
-is one of:
+`couchmix-dev` (branch `m008-tool`, reviewed on `m008-review`). Milestone
+009 moved the console to wasmcart ABI 4 and dropped ABI 3 (branch
+`m009-v4`, reviewed on `m009-review`, the runner at fork `couchmix-v4`
+`d127dc9`): the rows the cart ABI touches say so, and every suite below
+ran again on it in the sim. A status is one of:
 
 - **done:** code, plus a test, bench check or measurement that shows it;
 - **partial:** what's missing is said;
@@ -20,7 +23,26 @@ check that produced them.
 
 ## What ran
 
-All passed, on the code with the gaps built (branch `m007-gaps`).
+On ABI 4 (milestone 009, branch `m009-review`), all in the sim, on images
+rebuilt at the `d127dc9` pin. All passed but `stale_input_sigstop`, as
+before. The details are in [MILESTONE_009.md](MILESTONE_009.md), Results.
+
+| Suite | Where | Result |
+|---|---|---|
+| Launcher logic; couchmix-system | the Mac's Python | 232; 98 (1 skipped) |
+| Library (`run-library-tests.sh`) | `couchmix-sim`, no network | 243 |
+| Launcher headless UI and power; end to end against the real supervisor and runner | `m5-sim` | 45; 12 |
+| couchmix-system against the real runner (`test_power_real` and two more) | `m5-sim` | 31 |
+| couchmix-input; with uinput | `m5-sim`; `couchmix-sim` with `/dev` | 31 (2 skipped); 2 |
+| couchmix-bt | `cmbt-test` | 66 |
+| `launcher/sim/run.sh screens`, `real` | `m5-sim` | pass |
+| The runner's own tests | `couchmix-sim` | 33 |
+| The bench: no pad; systemd (and `drive.py systemd`); uinput | `m5-sim`, `m5-sim-systemd` | 14; 18; 20, `stale_input_sigstop` fails |
+| `couchmix-dev` (`dev/tests`) | the Mac, the dev image | 59 (4 skipped: they need a Pi) |
+| The cart sweep (`spike/bench/cart_sweep.py`): 15 Defold carts, blocks4-wat, columns-wat, two ABI 3 carts | `m5-sim`, the network, `/dev` | every v4 cart plays; both v3 carts refused |
+
+Before ABI 4, on the code with the gaps built (branch `m007-gaps`), all
+passed:
 
 | Suite | Where | Result |
 |---|---|---|
@@ -118,10 +140,10 @@ the audit, before the gaps were built: 65 done, 5 partial, 14 missing.
 
 | Item | Status | Evidence |
 |---|---|---|
-| Show what the manifest provides | done | `Console.page_view`: name, version, size, players, network. The v3 manifest has no creator, description or cover (wasmcart v0.28.0 SPEC.md, Manifest; `validate.page_meta`), so those say "Not provided" and the cover is drawn from the ID (`library_ui.cover`). `test_the_page_says_what_the_record_says`, `test_every_game_page_renders`. |
+| Show what the manifest provides | done | `Console.page_view`: name, version, size, players, network. The manifest has no creator, description or cover, at ABI 4 as at ABI 3 (wasmcart v0.31.0 SPEC.md, Manifest; `validate.page_meta`), so those say "Not provided" and the cover is drawn from the ID (`library_ui.cover`). `test_the_page_says_what_the_record_says`, `test_every_game_page_renders`. |
 | "Not provided" for missing metadata | done | `library_ui.NOT_PROVIDED`; `Facts.test_unknown_until_downloaded`, `test_manifest_defaults`, validator `test_not_provided_fields`. |
 | Download and remove | done | `library_ui.actions`; `test_add_play_uninstall_reinstall_remove_readd` (end to end). |
-| A clear explanation when a game can't run | done | `library_ui.UNPLAYABLE`; `test_unplayable_says_why`, `test_v4_and_yield_carts_say_why`. |
+| A clear explanation when a game can't run | done | `library_ui.UNPLAYABLE`; `test_unplayable_says_why`, `test_v3_and_yield_carts_say_why`. |
 
 ## F Adding and downloading games
 
@@ -131,7 +153,7 @@ the audit, before the gaps were built: 65 done, 5 partial, 14 missing.
 | Download progress | done | `library_ui.progress`; `test_progress`, `test_progress_is_throttled`. |
 | Cancel and retry downloads | done | `test_cancel_then_resume`, `test_failed_then_retry`, `test_failed_download_explains_and_retries`. |
 | Validate the cart before it's playable | done | `validate.validate` at install; `test_invalid_cart_is_unplayable`; 51 validator tests. |
-| Detect unsupported ABI versions or imports | done | `test_abi_above_3_is_refused`, `test_import_modules`, `test_frame_yield`, fetch `test_v4_cart`; the runner's `abi-gate` (`test_abi_mismatch_is_unplayable_not_a_failure`). |
+| Detect unsupported ABI versions or imports | done | ABI 4 only since milestone 009. A manifest naming another `abi` is refused at install, an older one with "made for an older version of wasmcart" (`validate.abi_refusal`; `test_abi_1_to_3_is_refused_as_older`, `test_abi_above_4_is_refused_as_newer`, `test_a_real_v3_cart`, fetch `test_v3_cart`). A manifest that doesn't say is the runner's: its v4 gate (upstream `2adcb95`, and our `ea43360` before `wc_init`) refuses the cart on Play, in the same words (`test_abi_mismatch_is_unplayable_not_a_failure`, `test_the_runner_refuses_a_cart_whose_manifest_doesnt_say`). Carts installed or refused before v4 are judged again at start (`test_a_v3_cart_installed_before_v4_is_refused_at_start`, `test_a_v4_cart_refused_before_v4_can_be_downloaded_now`), and the runner's refusal stays across a restart (`test_the_runners_abi_refusal_survives_a_restart`, milestone 009's review). `couchmix-dev push --launch` says why (`Sim.test_7b_push_an_abi_3_cart`). The cart sweep's two ABI 3 carts, added by URL: wasmcart-zig's hello refused at install, Chromium B.S.U. (no `abi`) on Play, both with the sentence (milestone 009, sim). Imports: `test_import_modules`, `test_frame_yield`. |
 | Redirects, missing files, unavailable publishers | done | `Redirects.*`, `HttpErrors.test_not_found`, `test_server_errors`, `test_redirect_to_a_dead_host`; `ZzCoverage` checks every error kind is produced. |
 | Downloaded games stay available offline | done | Launches read only `library/<id>/cart.wasc` (`Supervisor.check_library_game`); the supervisor and end-to-end suites run with no network. |
 
@@ -146,7 +168,7 @@ the audit, before the gaps were built: 65 done, 5 partial, 14 missing.
 | Resume, restart, return to the library, force quit | done | `MENU` is Resume, Browse library, Restart game, Quit to library, Force quit. The supervisor's `restart` quits the game as Quit does (SIGTERM: the runner saves), then launches the same game or dev cart with the same arguments and pads; the state stays launching from the command to the new game's first frame, so the library never shows (`Supervisor.restart`, `relaunch`). `test_library_supervisor.RestartGame` (6), `RealRunner.test_restart_saves_then_plays_on_from_the_save`, `test_console.HomeMenu`, `test_launcher_ui.test_restart_from_the_home_menu`, end to end `test_restart_from_the_home_menu`. Bench `restart_game` (sim: 210-530 ms from the command to running, never idle), `quit` (M001 Pi 213 ms), `force_quit_paused` (37 ms). |
 | Pause when opening Home | done | SIGUSR1 cooperative pause (`Supervisor.home`); bench `paused_not_hung_coop`, "no frames while paused" (M001 sim and Pi). |
 | Restore the launcher after a crash | done | `Supervisor.wait_game` focuses the launcher and says why; bench `hang` (library painted 2.1 s after the last frame), `crash_repeated`; `Toasts.test_a_crash`. |
-| Restart a crashed launcher | done | `Restart=always` in `launcher/systemd/couchmix-launcher.service`; bench `restart_launcher` (M005 Pi 1.21 s). |
+| Restart a crashed launcher | done | `Restart=always` in `launcher/systemd/couchmix-launcher.service`; bench `restart_launcher` (M005 Pi 1.21 s). Under a running game it maps clear and hands the focus back (`drive.py systemd`, `test_starts_clear_when_it_hears_running_before_its_first_expose`; it could stay unmapped until Home before milestone 009's review). |
 | Release stuck inputs between game and launcher | done | The runner masks buttons held at resume; bench `stale_input_coop` passes (cooperative is the default; `stale_input_sigstop` fails, M005). couchmix-input: `test_held_direction_stops_repeating_when_home_opens`, `test_the_game_has_the_pads_while_it_runs`. |
 | Clean up audio, rumble and resources after exit | done | Each game is its own scope, reset after exit (`Supervisor.wait_game`); rumble stops in 12 ms on quit, 5 ms on SIGKILL (M002, `rumble_pi_test.py`). Quitting still cuts audio without a fade (M001, still open). |
 
@@ -179,7 +201,7 @@ the audit, before the gaps were built: 65 done, 5 partial, 14 missing.
 |---|---|---|
 | A single local profile, always active | done | No profile UI; `--profile default` everywhere. |
 | The active profile anchors saves and play history | done | Saves in `saves/<profile>/<id>.sav` (`Library.save_path`); play history (`last_played`, `play_count`, `last_run`) is in the game's record, which is the same thing while there's one profile. |
-| Multiple local players joining a session | done | Sticky runner slots (`pad_slots.h`, `pad_slots_test.py`); a pad joining during the Godot cart's 9 s load gets its own slot (M002 Pi, fake pads). Four real pads: HANDS_ON 14. |
+| Multiple local players joining a session | done | Sticky runner slots (`pad_slots.h`, `pad_slots_test.py`); a pad joining during a slow load gets its own slot (M002 Pi, fake pads, during the Godot cart's 9 s load). That cart is ABI 3, so `slots_more_pi_test` now loads the bench's slow cart, which hasn't run on the Pi. Four real pads: HANDS_ON 14. |
 
 ## L Saves and progress
 
@@ -196,7 +218,7 @@ the audit, before the gaps were built: 65 done, 5 partial, 14 missing.
 
 | Item | Status | Evidence |
 |---|---|---|
-| Use wasmcart's player metadata and inputs | done | `players` from the manifest (`validate.page_meta`); one-player carts hear every pad (`pad_slots_test.py`); `probe4.wasc`. |
+| Use wasmcart's player metadata and inputs | done | `players` from the manifest (`validate.page_meta`); one-player carts hear every pad (`pad_slots_test.py`); `probe4.wasc`. ABI 4's 20-byte pads land where a cart reads them, Home kept from the cart (the runner's `pad_input_test.py`); a uinput pad's press shows on screen in 10 of the 17 v4 carts swept, and in hello_defold's log; the other six read no pad (four test carts) or only the keyboard (Sub Strike, Unit 4) (milestone 009, sim). |
 | Show the declared player count | done | `library_ui.players_text`; `Facts.test_players`. |
 | Show controller-to-player assignments | done | The library's players line (`Console.players_view`, `test_repeats_and_the_players_line`); pad LEDs follow slots (M002). |
 
@@ -213,11 +235,11 @@ the audit, before the gaps were built: 65 done, 5 partial, 14 missing.
 
 | Item | Status | Evidence |
 |---|---|---|
-| A systemd scope per game with `MemoryMax` and `TasksMax` | done | `systemd-run --scope -p MemoryMax -p MemorySwapMax=0 -p TasksMax` in `Supervisor.launch`; bench `oom` (M001 Pi: killed at 1 GiB). Nothing exercises `TasksMax`. |
+| A systemd scope per game with `MemoryMax` and `TasksMax` | done | `systemd-run --scope -p MemoryMax -p MemorySwapMax=0 -p TasksMax` in `Supervisor.launch`; bench `oom` (M001 Pi: killed at 1 GiB). Nothing exercises `TasksMax`. Without a scope (the sim, the dev console) a game's OOM kills count from its launch (`OomCount`, milestone 009's review). |
 | Launcher and supervisor above the game's `CPUWeight` | done | `CPUWeight=200` in the supervisor, launcher and input units; games 50 (`--game-cpu-weight`). |
 | Kill a game that misses its heartbeat | done | `Supervisor.watchdog`; bench `hang` (M001 Pi: killed 2.0 s after the last frame). |
 | Size, memory and save-region caps | done | `test_wasc_size_cap`, `test_memory_budget`, `Supervisor.precheck_limits`, `test_save_region_refusals`. |
-| Reject malformed or unsupported carts with a reason | done | Bench `malformed`; `library_ui.UNPLAYABLE`. |
+| Reject malformed or unsupported carts with a reason | done | Bench `malformed`; `library_ui.UNPLAYABLE`; ABI 3 carts with "made for an older version of wasmcart" (the cart sweep, milestone 009). |
 | Record why a game was terminated and show it | done | `terminated` events and `last_run` (`Library.record_run`); `REASONS` toasts (`test_a_crash`). |
 | Recover to the launcher after a forced kill | done | Bench `hang`, `oom`, `force_quit_paused`. |
 | Stop retrying after repeated launch failures | done | `Supervisor.failures`, 3 in a row; bench `crash_repeated`; `test_play_anyway_after_repeated_failures`. The count is in memory, so a supervisor restart clears it. |

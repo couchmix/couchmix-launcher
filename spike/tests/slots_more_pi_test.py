@@ -6,9 +6,11 @@ Runs on the Pi against the live services with fake Bluetooth pads
 
   - the launcher is killed mid-game and restarted: it takes the slots back
     from the supervisor, and the library keeps the game's numbering
-  - a pad connects while the Godot cart is still loading (the table has
+  - a pad connects while a slow cart is still loading (the table has
     already gone to the runner): the runner gives it a slot the launcher's
-    table didn't use
+    table didn't use. No v4 game loads slowly enough (the slowest Defold
+    example has its first frame in under a second in the sim), so this is
+    the bench's slow cart, which counts in wc_init.
   - a pad with no Home button opens the Home menu with Start held 2 s, and a
     short Start press doesn't
 
@@ -23,10 +25,13 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bench"))
 import fake_pads  # noqa: E402
+from couchmix_bench import slow_cart  # noqa: E402
 from pad_lost_pi_test import events_since  # noqa: E402
 from rumble_pi_test import Sup  # noqa: E402
 
 RT = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+CARTS = os.path.expanduser("~/couchmix/carts")
+SLOW = "zz-slow.wasc"  # 1.5e9 in wc_init: 3 s in the Docker sim, longer on the Pi
 
 
 def generic_pad():
@@ -88,9 +93,11 @@ def main():
           before=lib, after=after, state_after_restart=st["state"])
 
     # ── a pad joins while a slow cart loads ──
-    sup.call("reset_failures", cart="kenney_platformer.wasc")
+    with open(os.path.join(CARTS, SLOW), "wb") as f:
+        f.write(slow_cart(1_500_000_000))
+    sup.call("reset_failures", cart=SLOW)
     t0 = time.monotonic()
-    sup.call("launch", cart="kenney_platformer.wasc")
+    sup.call("launch", cart=SLOW)
     time.sleep(2.0)  # loading: no first frame yet
     loading = sup.call("status")["state"]
     pads.call("add", id="s3", kind="ds5", mac="aa:bb:cc:00:06:03")
@@ -104,6 +111,7 @@ def main():
           state_when_added=loading, game=game)
     sup.call("quit")
     sup.wait_state("idle", timeout=15)
+    os.remove(os.path.join(CARTS, SLOW))
     time.sleep(1.0)
 
     # ── Home on a pad with no Home button ──

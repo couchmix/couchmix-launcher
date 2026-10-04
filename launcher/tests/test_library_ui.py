@@ -70,7 +70,7 @@ class States(unittest.TestCase):
         self.assertEqual(lib.error_of({"state": "downloading"}, dl)["kind"], "offline")
         self.assertEqual(lib.error_of({"state": "failed", "error": {"kind": "no_space"}})["kind"], "no_space")
         self.assertEqual(lib.error_of({"state": "unplayable", "reason": "abi_unsupported",
-                                       "detail": "ABI 4"}), {"kind": "abi_unsupported", "detail": "ABI 4"})
+                                       "detail": "ABI 3"}), {"kind": "abi_unsupported", "detail": "ABI 3"})
         self.assertEqual(lib.error_of({"state": "downloading"}, {"state": "interrupted"})["kind"], "interrupted")
         self.assertIsNone(lib.error_of({"state": "installed"}))
 
@@ -83,8 +83,11 @@ class States(unittest.TestCase):
         self.assertEqual(lib.error_sentence("something_new"), lib.ERROR_DEFAULT)
         for s in lib.ERRORS.values():
             self.assertTrue(s.endswith("."), s)
-        for kind in ("abi_unsupported", "save_too_large", "save_invalid"):
+        for kind in ("abi_unsupported", "abi_too_new", "save_too_large", "save_invalid"):
             self.assertNotEqual(lib.unplayable_sentence(kind), lib.UNPLAYABLE_DEFAULT)
+        # Older and newer carts are told apart.
+        self.assertIn("older version of wasmcart", lib.unplayable_sentence("abi_unsupported"))
+        self.assertIn("newer version of wasmcart", lib.unplayable_sentence("abi_too_new"))
 
     def test_status_lines(self):
         self.assertEqual(lib.status({"state": "installed"})[:2], ("ok", "Ready to play."))
@@ -304,11 +307,12 @@ class StoreRecords(unittest.TestCase):
     def test_unplayable_says_why(self):
         # Refused at validation: the store keeps the reason in unplayable,
         # and the download's error says only invalid_cart.
-        rec = store_record(state="unplayable", unplayable={"reason": "abi_unsupported", "detail": "ABI v4",
+        old = "built for wasmcart ABI 3; this console plays ABI 4"
+        rec = store_record(state="unplayable", unplayable={"reason": "abi_unsupported", "detail": old,
                                                            "source": "validation"},
-                           error={"kind": "invalid_cart", "reason": "abi_unsupported", "detail": "ABI v4"})
+                           error={"kind": "invalid_cart", "reason": "abi_unsupported", "detail": old})
         tone, text, detail, _ = lib.status(rec)
-        self.assertEqual((tone, text, detail), ("bad", lib.UNPLAYABLE["abi_unsupported"], "ABI v4"))
+        self.assertEqual((tone, text, detail), ("bad", lib.UNPLAYABLE["abi_unsupported"], old))
         self.assertEqual([a[0] for a in lib.actions(rec)], ["Remove from library", "Back"])
         # Refused by the runner: the cart is still there to uninstall.
         rec = installed(state="unplayable", unplayable={"reason": "save_too_large", "detail": "8 MiB",

@@ -112,9 +112,9 @@ render = (
     + END)
 init = i32(TEXT) + i32(len(text)) + b"\x10\x00"  # wc_log(text)
 
-# wc_info_t (ABI 3): version, width, height, fb, then audio (none), input
+# wc_info_t (ABI 4): version, width, height, fb, then audio (none), input
 # (none), the save region and its size, and nothing else.
-info = b"".join(n.to_bytes(4, "little") for n in (3, W, H, FB, 0, 0, 0, 0, SAVE, 8) + (0,) * 7)
+info = b"".join(n.to_bytes(4, "little") for n in (4, W, H, FB, 0, 0, 0, 0, SAVE, 8) + (0,) * 7)
 module = (b"\0asm\x01\x00\x00\x00"
           + sec(1, vec([b"\x60\x00\x01\x7f", b"\x60\x00\x00", b"\x60\x02\x7f\x7f\x00"]))
           + sec(2, vec([name("env") + name("wc_log") + b"\x00\x02"]))
@@ -129,7 +129,7 @@ module = (b"\0asm\x01\x00\x00\x00"
 os.makedirs("out", exist_ok=True)
 with zipfile.ZipFile("out/scratch.wasc.tmp", "w") as z:
     # Fixed times: the same source makes the same cart.
-    for name_, data in (("manifest.json", json.dumps({"name": "Scratch", "version": "1.0", "abi": 3})),
+    for name_, data in (("manifest.json", json.dumps({"name": "Scratch", "version": "1.0", "abi": 4})),
                         ("cart.wasm", module)):
         z.writestr(zipfile.ZipInfo(name_, date_time=(2026, 1, 1, 0, 0, 0)), data)
 os.replace("out/scratch.wasc.tmp", "out/scratch.wasc")

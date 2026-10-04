@@ -142,6 +142,12 @@ class Pad:
         e = self.e
         if name in ("up", "down"):
             self.ui.write(e.EV_ABS, e.ABS_HAT0Y, (-1 if name == "up" else 1) if value else 0)
+        elif name in ("left", "right"):
+            self.ui.write(e.EV_ABS, e.ABS_HAT0X, (-1 if name == "left" else 1) if value else 0)
+        elif name in ("lstick_left", "lstick_right", "lstick_up", "lstick_down"):
+            axis = e.ABS_X if name in ("lstick_left", "lstick_right") else e.ABS_Y
+            full = -32767 if name in ("lstick_left", "lstick_up") else 32767
+            self.ui.write(e.EV_ABS, axis, full if value else 0)
         else:
             self.ui.write(e.EV_KEY, self.keys[name], 1 if value else 0)
         self.ui.syn()
@@ -804,7 +810,7 @@ def sc_malformed(ctx):
     ctx.ensure_idle()
     path = os.path.join(ctx.args.carts, "zz-malformed.wasc")
     with zipfile.ZipFile(path, "w") as z:
-        z.writestr("manifest.json", json.dumps({"name": "malformed"}))
+        z.writestr("manifest.json", json.dumps({"name": "malformed", "abi": 4}))
         z.writestr("cart.wasm", b"this is not wasm")
     try:
         r = ctx.sup.call("launch", cart="zz-malformed.wasc")
@@ -816,7 +822,7 @@ def sc_malformed(ctx):
 
 def init_cart(name_, init, locals_=b"\x00"):
     """A .wasc written byte by byte (no Zig needed), with init as the body
-    of its wc_init: wc_get_info returns a wc_info_t at 1024 (ABI 3, 8x8)
+    of its wc_init: wc_get_info returns a wc_info_t at 1024 (ABI 4, 8x8)
     and wc_render does nothing. The same module as spike/tests'
     test_library_kit.init_cart, which this bench mustn't depend on."""
     def leb(n):
@@ -839,7 +845,7 @@ def init_cart(name_, init, locals_=b"\x00"):
     def body(code, decl=b"\x00"):
         return leb(len(decl) + len(code) + 1) + decl + code + b"\x0b"
 
-    info = b"".join(n.to_bytes(4, "little") for n in (3, 8, 8, 4096) + (0,) * 9)
+    info = b"".join(n.to_bytes(4, "little") for n in (4, 8, 8, 4096) + (0,) * 9)
     module = (b"\0asm\x01\x00\x00\x00"
               + sec(1, vec([b"\x60\x00\x01\x7f", b"\x60\x00\x00"]))
               + sec(3, vec([b"\x00", b"\x01", b"\x01"])) + sec(5, vec([b"\x00\x01"]))
@@ -849,7 +855,7 @@ def init_cart(name_, init, locals_=b"\x00"):
               + sec(11, vec([b"\x00\x41\x80\x08\x0b" + leb(len(info)) + info])))
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("manifest.json", json.dumps({"name": name_, "version": "1.0", "abi": 3}))
+        z.writestr("manifest.json", json.dumps({"name": name_, "version": "1.0", "abi": 4}))
         z.writestr("cart.wasm", module)
     return buf.getvalue()
 
@@ -859,12 +865,19 @@ def stall_cart():
     return init_cart("Stall", b"\x03\x40\x0c\x00\x0b")  # loop, br 0, end
 
 
-def slow_cart():
-    """wc_init counts to a billion, then the cart runs: about 2 s in the
-    Docker sim, longer on the Pi."""
-    # loop: local.get 0, i32.const 1, i32.add, local.tee 0, i32.const 1e9, i32.lt_u, br_if 0
-    return init_cart("Slow", b"\x03\x40\x20\x00\x41\x01\x6a\x22\x00\x41\x80\x94\xeb\xdc\x03"
-                             b"\x49\x0d\x00\x0b", locals_=b"\x01\x01\x7f")
+def slow_cart(count=10**9):
+    """wc_init counts to count (under 2**31), then the cart runs: a billion
+    took 2.2 s in the Docker sim, longer on the Pi."""
+    imm, n = bytearray(), count  # count as a signed LEB128
+    while True:
+        b, n = n & 0x7F, n >> 7
+        if n == 0 and not b & 0x40:
+            imm.append(b)
+            break
+        imm.append(b | 0x80)
+    # loop: local.get 0, i32.const 1, i32.add, local.tee 0, i32.const count, i32.lt_u, br_if 0
+    return init_cart("Slow", b"\x03\x40\x20\x00\x41\x01\x6a\x22\x00\x41" + bytes(imm)
+                     + b"\x49\x0d\x00\x0b", locals_=b"\x01\x01\x7f")
 
 
 def sc_launch_deadline(ctx):

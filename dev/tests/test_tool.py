@@ -53,6 +53,7 @@ import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from unittest import mock
 
 import scratch
@@ -782,6 +783,36 @@ class Sim(ToolCase):
         self.assertRegex(out, r"probe\.wasc launched: first frame")
         self.assertIsNotNone(self.vnc.wait(is_probe, timeout=10))
 
+    def test_7b_push_an_abi_3_cart(self):
+        # Milestone 009: the console plays ABI 4 only. The v3 probe whose
+        # manifest says so is refused before it runs; a copy whose manifest
+        # doesn't say, by the runner. Either way push says why, and nothing
+        # is left running.
+        v3 = os.path.join(REPO, "spike", "tests", "fixtures", "probe-v3.wasc")
+        d = tempfile.mkdtemp(prefix="couchmix-dev-v3-")
+        self.addCleanup(shutil.rmtree, d, True)
+        quiet = os.path.join(d, "probe-v3-noabi.wasc")
+        with zipfile.ZipFile(v3) as src, zipfile.ZipFile(quiet, "w") as out:
+            for item in src.infolist():
+                data = src.read(item)
+                if item.filename == "manifest.json":
+                    manifest = json.loads(data)
+                    del manifest["abi"]
+                    data = json.dumps(manifest)
+                out.writestr(item.filename, data)
+        why = "abi_unsupported (built for wasmcart ABI 3; this console plays ABI 4)"
+        try:
+            for path, said in ((v3, "was refused"), (quiet, "ended before its first frame")):
+                r = self.run_tool(["push", path, "--launch"])
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn(f"{os.path.basename(path)} {said}: {why}", r.stderr)
+                self.assertEqual(self.sup("status")["state"], "idle")
+        finally:
+            docker("exec", self.name, "rm", "-f", "/home/couch/couchmix/carts/probe-v3.wasc",
+                   "/home/couch/couchmix/carts/probe-v3-noabi.wasc", check=False)
+            # test_8 expects the probe running
+            self.tool("push", os.path.join(REPO, "spike", "carts", "out", "probe.wasc"), "--launch")
+
     def test_8_check(self):
         r = self.run_tool(["check"], timeout=300)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -882,8 +913,9 @@ class FakePi(ToolCase):
         self.assertIn("the Pi's console isn't stopped from here", r.stderr)
 
     def test_2_push_launch_the_probe(self):
-        out = self.tool("push", os.path.join(REPO, "spike", "carts", "out", "probe.wasc"), "--launch")
-        self.assertIn("pushed probe.wasc (17540 bytes) to the Pi (fakepi)", out)
+        probe = os.path.join(REPO, "spike", "carts", "out", "probe.wasc")
+        out = self.tool("push", probe, "--launch")
+        self.assertIn(f"pushed probe.wasc ({os.path.getsize(probe)} bytes) to the Pi (fakepi)", out)
         self.assertRegex(out, r"probe\.wasc launched: first frame")
         self.assertIsNotNone(self.vnc.wait(is_probe, timeout=10))
 

@@ -6,6 +6,12 @@
 #     -v "$PWD":/spike couchmix-sim sh /spike/sim/run-checks.sh [bench command and args]
 #
 # With no arguments it runs "checks --pad uinput".
+#
+# "sweep [args]" runs bench/cart_sweep.py over bench/carts.json instead,
+# with the games' sound going to a file through SDL's disk driver, which
+# the sweep reads. Adding carts by URL needs the network, so leave out
+# --network none; --pad uinput needs /dev as above.
+#
 # --privileged and the /dev bind mount let the bench create a uinput gamepad;
 # root because without udev the new event node is root-only.
 # The container memory limit stands in for the per-game cgroup, since there
@@ -37,8 +43,15 @@ rm -rf "$CARTS" && mkdir -p "$CARTS"
 cp "$SPIKE"/carts/out/*.wasc "$CARTS"/
 cp "$SPIKE"/carts/thirdparty/*.wasc "$CARTS"/ 2>/dev/null || true
 
+# The sweep hears the games through SDL's disk driver (no sound server here).
+GAME_AUDIO=$RESULTS/game-audio.raw
+SUP_AUDIO=""
+if [ "${1:-}" = sweep ]; then
+  SUP_AUDIO="--game-env SDL_AUDIODRIVER=disk --game-env SDL_DISKAUDIOFILE=$GAME_AUDIO"
+fi
+# shellcheck disable=SC2086 # SUP_AUDIO is words, and its path has no spaces
 python3 "$SPIKE/supervisor/couchmix_supervisor.py" --no-scope \
-  --carts "$CARTS" --results "$RESULTS" --runner-arg=--fullscreen \
+  --carts "$CARTS" --results "$RESULTS" --runner-arg=--fullscreen $SUP_AUDIO \
   > "$RESULTS/supervisor.out" 2>&1 &
 python3 "$SPIKE/bt/couchmix_bt.py" --backend fake --results "$RESULTS" \
   > "$RESULTS/bt.out" 2>&1 &
@@ -64,8 +77,14 @@ fi
 
 [ $# -eq 0 ] && set -- checks --pad uinput
 status=0
-python3 "$SPIKE/bench/couchmix_bench.py" "$@" \
-  --carts "$CARTS" --results "$RESULTS" || status=$?
+if [ "$1" = sweep ]; then
+  shift
+  python3 "$SPIKE/bench/cart_sweep.py" --sound "disk:$GAME_AUDIO" "$@" \
+    --carts "$CARTS" --results "$RESULTS" || status=$?
+else
+  python3 "$SPIKE/bench/couchmix_bench.py" "$@" \
+    --carts "$CARTS" --results "$RESULTS" || status=$?
+fi
 
 mkdir -p "$SPIKE/results/sim"
 rm -rf "$SPIKE/results/sim/latest"

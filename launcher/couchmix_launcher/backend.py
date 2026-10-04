@@ -280,10 +280,13 @@ class Backend(QObject):
         # the starting screen animating, held this thread for 40-70 ms in
         # the sim, past the "running" that clears it. Not before it's out:
         # the gate opening for it replays what it held, and an expose held
-        # again then could keep it from ever being drawn.
+        # again then could keep it from ever being drawn. Nor before our
+        # first frame, which is what maps the window: a launcher restarted
+        # under a running game that heard "running" before its first expose
+        # held that expose, and stayed unmapped until Home.
         starting_out = look == "launching" and self.frames is not None and self.frames.launch_seq == self.look_seq
-        still = ((c.state == "paused" and c.resume_pending) or (c.state == "running" and not frozen)
-                 or starting_out)
+        still = ((c.state == "paused" and c.resume_pending)
+                 or (c.state == "running" and not frozen and self.first_done) or starting_out)
         if still != self.gate.still:
             self.gate.set_still(still)
         self.watch_swaps(not frozen and (front or (c.state == "paused" and c.resume_pending)))

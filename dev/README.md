@@ -45,7 +45,15 @@ couchmix-dev init --build "zig build -Doptimize=ReleaseSmall" \
 
 That writes `couchmix-dev.json`. The build runs on your Mac, with your
 toolchain; leave `--build` out if something else builds the cart, and
-the cart itself is watched. Then:
+the cart itself is watched.
+
+The console plays wasmcart ABI 4 carts only: build against the
+`wasmcart.h` of wasmcart 0.31.0 or later (or bindings made from it), and
+let the manifest say `"abi": 4`, as `wasmcart-pack` from 0.31.0 writes it.
+An older cart doesn't start, and `run` says why: `mygame.wasc was
+refused: abi_unsupported (built for wasmcart ABI 3; this console plays ABI
+4)`, or, when the manifest doesn't give its ABI, the same reason from the
+runner. Then:
 
 ```
 couchmix-dev run --watch
