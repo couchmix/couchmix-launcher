@@ -515,6 +515,31 @@ class OomCount(unittest.TestCase):
         self.assertEqual(sup.oom_kills_in(None), 0)
 
 
+class GameCgroup(unittest.TestCase):
+    """A game's cgroup is looked up from its pid, and systemd-run is in the
+    supervisor's cgroup until it has moved into the scope. On the Pi, most
+    games' memory peaks were the supervisor's own."""
+
+    def test_only_the_scope_will_do(self):
+        spec = importlib.util.spec_from_file_location("couchmix_supervisor", SUPERVISOR)
+        sup = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sup)
+        ours = "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/couchmix-supervisor.service"
+        scope = "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/couchmix-game-12-3.scope"
+        at = {"path": ours}
+        fake = types.SimpleNamespace(cgroup_of=lambda pid: at["path"])
+        game = types.SimpleNamespace(pid=42, unit="couchmix-game-12-3")
+        self.assertIsNone(sup.Supervisor.game_cgroup(fake, game))
+        at["path"] = None  # gone, or not readable
+        self.assertIsNone(sup.Supervisor.game_cgroup(fake, game))
+        at["path"] = scope
+        self.assertEqual(sup.Supervisor.game_cgroup(fake, game), scope)
+        # No scope (--no-scope): the game shares our cgroup, which is right.
+        game = types.SimpleNamespace(pid=42, unit=None)
+        at["path"] = ours
+        self.assertEqual(sup.Supervisor.game_cgroup(fake, game), ours)
+
+
 class FakeRunner(Base):
     """The runner's lines and exit logs, without the runner."""
 

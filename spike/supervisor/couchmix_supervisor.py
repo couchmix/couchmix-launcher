@@ -826,6 +826,17 @@ class Supervisor:
             pass
         return None
 
+    def game_cgroup(self, game):
+        """The game's cgroup, once it's in it. systemd-run starts in our
+        cgroup and moves itself into the scope before it execs the runner,
+        so a look too early finds ours: then the game's memory peak was the
+        supervisor's (19-20 MB on the Pi, milestone 009), and its OOM count
+        ours. With a scope, only the scope will do; None means look again."""
+        path = self.cgroup_of(game.pid)
+        if game.unit and (not path or os.path.basename(path) not in (game.unit, game.unit + ".scope")):
+            return None
+        return path
+
     def read_mem_peak(self, game):
         """The game scope's memory high-water mark, to calibrate the memory
         caps. Only with a scope: without one the cgroup is the supervisor's."""
@@ -1053,7 +1064,7 @@ class Supervisor:
                 if not game or game.kill_reason:
                     continue
                 if game.cgroup is None:
-                    game.cgroup = self.cgroup_of(game.pid)
+                    game.cgroup = self.game_cgroup(game)
                 self.read_oom_kills(game)
                 self.read_mem_peak(game)
                 now = time.monotonic()
