@@ -29,6 +29,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import zipfile
 
@@ -485,6 +486,33 @@ class AbiMismatch(unittest.TestCase):
         # that blames a version this console plays.
         self.assertEqual(sup.abi_mismatch("ABI version mismatch"), ("abi_unsupported", "ABI version mismatch"))
         self.assertEqual(sup.abi_mismatch(line.format(4)), ("abi_unsupported", line.format(4)))
+
+
+class OomCount(unittest.TestCase):
+    """Without a scope (--no-scope: the sim, the dev console) a game shares
+    the supervisor's cgroup, whose OOM count has every earlier game's kills
+    in it. The bench's hello_gl, failing to load right after its memhog was
+    killed, was said to have run out of memory itself."""
+
+    def test_counted_from_the_launch(self):
+        spec = importlib.util.spec_from_file_location("couchmix_supervisor", SUPERVISOR)
+        sup = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sup)
+        d = tempfile.mkdtemp(prefix="m9-oom-")
+        self.addCleanup(shutil.rmtree, d, True)
+
+        def kills(n):
+            with open(os.path.join(d, "memory.events"), "w") as f:
+                f.write(f"low 0\nhigh 0\nmax 3\noom 2\noom_kill {n}\noom_group_kill 0\n")
+        kills(1)  # an earlier game's
+        game = types.SimpleNamespace(cgroup=d, oom_kills=0, oom_base=sup.oom_kills_in(d))
+        sup.Supervisor.read_oom_kills(None, game)
+        self.assertEqual(game.oom_kills, 0)
+        kills(2)  # this one's
+        sup.Supervisor.read_oom_kills(None, game)
+        self.assertEqual(game.oom_kills, 1)
+        self.assertEqual(sup.oom_kills_in(os.path.join(d, "gone")), 0)
+        self.assertEqual(sup.oom_kills_in(None), 0)
 
 
 class FakeRunner(Base):

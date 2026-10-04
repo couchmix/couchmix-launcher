@@ -161,6 +161,19 @@ def abi_mismatch(line):
     return refusal or ("abi_unsupported", line)
 
 
+def oom_kills_in(cgroup):
+    """The cgroup's count of OOM kills (memory.events), 0 when it can't be read."""
+    try:
+        with open(os.path.join(cgroup, "memory.events")) as f:
+            for line in f:
+                k, v = line.split()
+                if k == "oom_kill":
+                    return int(v)
+    except (OSError, ValueError, TypeError):
+        pass
+    return 0
+
+
 def parse_bytes(s):
     s = str(s).strip().upper()
     mult = {"K": 1 << 10, "M": 1 << 20, "G": 1 << 30}
@@ -227,7 +240,7 @@ class EventLog(JsonLog):
 
 class Game:
     def __init__(self, cart, proc, hb_read_fd, unit, log_path, frames_path, game_id=None, save_path=None,
-                 spec=None, frames_max=16 << 20):
+                 spec=None, frames_max=16 << 20, oom_base=0):
         self.cart = cart            # dev cart file name, or the library id
         self.game_id = game_id      # library id, or None for a dev cart
         self.spec = spec or {}      # launch()'s arguments, to launch it again
@@ -251,6 +264,7 @@ class Game:
         self.kill_detail = None
         self.cgroup = None
         self.oom_kills = 0
+        self.oom_base = oom_base  # its cgroup's OOM kills before it started
         self.cart_abi = None  # the ABI the runner refused the cart for, from its line
 
 
@@ -584,6 +598,9 @@ class Supervisor:
                        "-p", f"TasksMax={self.args.tasks_max}",
                        "-p", f"CPUWeight={self.args.game_cpu_weight}",
                        "--"] + cmd
+            # Without a scope the game shares our cgroup, whose OOM count
+            # has every earlier game's kills in it: count from here.
+            oom_base = 0 if unit else oom_kills_in(self.cgroup_of(os.getpid()))
             # Appending, so cut_run_log can truncate it under the runner.
             logf = open(log_path, "a")
             proc = subprocess.Popen(cmd, env=env, pass_fds=(w,), stdout=logf,
@@ -592,7 +609,7 @@ class Supervisor:
             logf.close()
             self.game = Game(key, proc, r, unit, log_path, frames_path, game_id=gid, save_path=save_path,
                              spec={"cart": cart, "extra_args": list(extra_args), "game": game},
-                             frames_max=self.frames_max)
+                             frames_max=self.frames_max, oom_base=oom_base)
             self.write_pidfile()
             self.events.write("launch", cart=key, game=gid, pid=proc.pid, unit=unit, cmd=cmd,
                               gl=info.get("gl"), video_driver=env.get("SDL_VIDEODRIVER"),
@@ -821,15 +838,12 @@ class Supervisor:
             pass
 
     def read_oom_kills(self, game):
-        if not game.cgroup:
-            return
-        try:
-            for line in open(os.path.join(game.cgroup, "memory.events")):
-                k, v = line.split()
-                if k == "oom_kill":
-                    game.oom_kills = max(game.oom_kills, int(v))
-        except OSError:
-            pass
+        """OOM kills in the game's cgroup since it was launched. A scope's
+        count starts at 0. Without one (--no-scope: the sim, the dev
+        console) it's our cgroup, and a game that failed after an earlier
+        game's OOM kill was said to have run out of memory itself."""
+        if game.cgroup:
+            game.oom_kills = max(game.oom_kills, oom_kills_in(game.cgroup) - game.oom_base)
 
     def wait_game(self, game):
         rc = game.proc.wait()
