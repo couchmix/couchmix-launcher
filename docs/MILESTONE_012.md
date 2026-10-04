@@ -60,7 +60,6 @@ Worked as intended:
   - on Xbox, PlayStation and generic pads, the bottom button confirms, as
     now;
   - the button hints on screen say so;
-  - "press A to keep it" means the button labelled A.
 
   Games stay positional: wasmcart's buttons are positions, and a cart
   sees the same button whatever the pad's labels.
@@ -68,14 +67,26 @@ Worked as intended:
   - Restart and Shut down stay in Settings, each with its confirm step.
   - A confirm step that a pad opened closes if that pad disconnects.
   - Its default focus is Cancel.
-- **Background pairing** runs only while no pad is connected, or while the
-  Controllers screen is up. The Controllers screen and the power button
-  pair any further pad.
-- **The cutoff** moves to −85 dBm. The keep-by-A guard is what protects
-  against a neighbour's pad.
-- **A new pad that sends nothing** gets its keep window held open, not
-  counted down, until its first report arrives, up to 60 s. couchmix-input
-  logs each new pad's report count, so a repeat shows what happened.
+- **A pairing screen, like the Switch's, is the only place pads pair.**
+  The user's call, after this session.
+  - While it's open, couchmix-bt pairs and connects every pad in pairing
+    mode within range, not just one. Each shows up on the screen with its
+    player number.
+  - It stays open for more until B on any connected pad, or 2 minutes
+    with nothing new.
+  - It opens from Controllers, by the Pi's power button, and by itself
+    when no pad is paired or connected: the first boot, or after
+    forgetting the last pad.
+  - The background watch and its "press A to keep it" pop-up are removed.
+    So are findings 5-7's causes: no scanning while someone plays, no
+    keep window.
+  - Protocol: `pair_start` takes `"multi": true` and `"idle_timeout"`. A
+    multi session sends a `paired` and a `connected` event per pad, and
+    ends with one `session_done` (on `pair_cancel`, or the idle timeout).
+  - Signal cutoff on the screen: −85 dBm, a guard against a pad across
+    the street, not across the room.
+  - couchmix-input logs each new pad's report count for its first 30 s,
+    so a pad that pairs and then sends nothing (finding 7) is visible.
 - **Forgetting the last pad opens pairing** at once, with the same timeout
   as the first boot's.
 - **Rumble:** the runner sends a rumble only when its strength changes, or
@@ -88,22 +99,25 @@ Worked as intended:
 
 1. Items 1, 2 and 8: couchmix-input and the launcher, with tests. Fake
    Nintendo and Xbox pads check the labels.
-2. Items 5, 6 and 7: couchmix-bt and couchmix-input, with tests against
-   python-dbusmock.
+2. The pairing screen: multi-pad sessions in couchmix-bt, with the
+   background watch and the keep pop-up removed (tests against
+   python-dbusmock). The screen in both launchers.
 3. Items 3 and 4: runner topic branches off upstream `main`, merged into
    the fork's `couchmix`, with tests.
 4. **On the Pi**, without hands:
    - a screenshot of a game with no cursor;
    - the bench, the sweep and couchmix-dev's checks;
-   - the background watch idle while a uinput pad is connected.
-5. **A second hands-on session** (HANDS_ON.md): the label swap, the keep
-   by A, rumble, pairing from the sofa, waking, and typing a URL.
+   - no discovery while the pairing screen is closed.
+5. **A second hands-on session** (HANDS_ON.md): the labels, rumble, the
+   pairing screen from the sofa, waking, and typing a URL.
 
 ## Success criteria
 
-- On the 8BitDo, A confirms and keeps a new pad, and B goes back.
+- On the 8BitDo, A confirms and B goes back.
+- Two pads put in pairing mode on the pairing screen both pair, one after
+  the other, without leaving it.
 - No power menu from holding Home.
 - No cursor over a game.
 - Rumble lasts as long as the game asks.
-- With a pad connected, its report gaps are as with pairing off.
+- Nothing scans while the pairing screen is closed.
 - Everything that passed before still passes.
