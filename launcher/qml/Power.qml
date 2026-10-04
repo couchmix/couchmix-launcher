@@ -1,7 +1,7 @@
-// The power menu: Home held for 2 s, in the library or over the game that
-// press paused. Restart, Shut down or Cancel, with a confirm (Dialog.qml)
-// after the first two. Then, while the console restarts or shuts down, a
-// screen over everything that says so.
+// The power menu: the Pi's power button, in the library or over the game
+// it paused. Restart, Shut down or Cancel (where focus starts), with a
+// confirm (Dialog.qml) after the first two. Then, while the console
+// restarts or shuts down, a screen over everything that says so.
 import QtQuick
 
 Item {

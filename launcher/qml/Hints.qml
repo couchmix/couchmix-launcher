@@ -1,5 +1,6 @@
 // The buttons that do something here, as [button, what] pairs: A Select,
-// B Back. Positional, like every press: A is the bottom face button.
+// B Back. The backend names them as on the pad in use: A is the button
+// that confirms (the right one on a Nintendo pad), × on a PlayStation pad.
 import QtQuick
 
 Row {

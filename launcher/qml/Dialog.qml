@@ -1,6 +1,6 @@
 // A yes/no question over everything: "Uninstall X?" before a page command
 // that loses something, or a controller asking BlueZ to connect. A says
-// yes, B says no, and the buttons say so.
+// yes, B says no, and the buttons say so, named as on the pad in use.
 import QtQuick
 
 Item {
@@ -71,7 +71,7 @@ Item {
                         spacing: 14 * dlg.u
                         Glyph {
                             anchors.verticalCenter: parent.verticalCenter
-                            label: "A"
+                            label: backend.buttons.A || "A"
                             fill: root.cBg
                             ink: dlg.warn ? root.cBad : root.cAccent
                         }
@@ -94,7 +94,7 @@ Item {
                         id: no
                         anchors.centerIn: parent
                         spacing: 14 * dlg.u
-                        Glyph { anchors.verticalCenter: parent.verticalCenter; label: "B" }
+                        Glyph { anchors.verticalCenter: parent.verticalCenter; label: backend.buttons.B || "B" }
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             text: dlg.info.no || "No"

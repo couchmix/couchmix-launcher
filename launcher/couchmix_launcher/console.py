@@ -12,22 +12,24 @@ timer(seconds, fn) runs fn later; every timer callback checks it still
 applies, so nothing ever needs cancelling.
 
 Screens (while no game is in front): library, game, add, controllers,
-pairing. Over them: a confirm dialog (uninstall, remove, clear save,
-whether a game may use the network, before its first Play, or whether to
-quit the paused game to play another) or a BlueZ prompt. While a game is
-paused the Home menu is the screen, over the game, until the player
-chooses Browse library: then the screens are back, with the paused game
-first in the library, and the game stays paused until Resume (or Home).
-look() says which of these the window shows: "content", "menu",
-"launching" (a game that's slow to start: its name and a moving bar) or
-"clear" (nothing, while a game starts or is in front).
+pairing, settings. Over them: a confirm dialog (uninstall, remove, clear
+save, whether a game may use the network, before its first Play, or
+whether to quit the paused game to play another), a BlueZ prompt, or the
+power menu (the Pi's power button). While a game is paused the Home menu
+is the screen, over the game, until the player chooses Browse library:
+then the screens are back, with the paused game first in the library, and
+the game stays paused until Resume (or Home). look() says which of these
+the window shows: "content", "menu", "launching" (a game that's slow to
+start: its name and a moving bar) or "clear" (nothing, while a game starts
+or is in front).
 
-A pad couchmix-bt paired by itself (it watches for pads in pairing mode
-while the library is up) gets a pop-up over the screens: press A on it to
-keep it. The pop-up isn't a dialog. Every other pad still drives the
-screen, except that B on any pad dismisses it, and the new pad's own
-presses go to it alone: its A is couchmix-bt's to hear, through
-couchmix-input, and mustn't also choose whatever has focus.
+Pads pair on the pairing screen and nowhere else (milestone 012), as on a
+Switch: while it's up couchmix-bt pairs every pad put in pairing mode, and
+each shows up with its player number. It stays until the player closes it
+(B, or Done). It opens by itself when no controller has been connected for
+NO_PAD_GRACE_S: at start, when the last pad sleeps or is forgotten, and
+over a game whose last pad dropped (the supervisor has paused it; closing
+the screen goes back to the Home menu).
 """
 
 import functools
@@ -47,8 +49,13 @@ STATE_WAIT_S = 1.5  # show the library without a supervisor after this
 # And from LAUNCH_SLOW_S, a line that some games take a while.
 LAUNCH_SHOW_S = 1.0
 LAUNCH_SLOW_S = 5.0
-AUTO_PAIR_AFTER_S = 20.0  # first boot: no controller paired or plugged in by then
-PAIR_TIMEOUT_S = 120
+# No controller connected for this long opens the pairing screen: long
+# enough that a pad reconnecting after a launcher restart or a brief drop
+# doesn't flash it up.
+NO_PAD_GRACE_S = 3.0
+PAIR_RSSI_MIN = -85  # the pairing screen's cutoff: a pad across the street, not across the room
+PAIR_RETRY_S = 5.0  # a session couchmix-bt refused or ended is asked for again this often
+POWER_PAUSE_S = 3.0  # the power button over a game: the pause it asks for has this long to come
 ADD_TIMEOUT_S = 10.0  # no reply to "add" by then: say so
 TOAST_QUEUE = 4  # toasts waiting beyond this drop the oldest
 TOASTS_KEPT = 100  # toasts_said keeps the latest: the launcher runs for weeks
@@ -95,14 +102,25 @@ HINTS = {
     "add": [("A", "Type"), ("Y", "Shift"), ("X", "Delete"), ("LB/RB", "Move cursor"),
             ("Start", "Add"), ("B", "Cancel")],
     "controllers": [("A", "Select"), ("B", "Back")],
-    "pairing": [("B", "Stop")],
+    "pairing": [("B", "Done")],
     "menu": [("A", "Select"), ("B", "Resume")],
     "dialog": [("A", "Yes"), ("B", "No")],
 }
+# The hints name buttons as an Xbox pad does. couchmix-input follows a
+# Nintendo pad's labels for the face buttons (A confirms on both), so only
+# the shoulders and Start differ there; a PlayStation pad's are symbols.
+# The names follow the pad pressed last.
+GLYPHS = {"playstation": {"A": "×", "B": "○", "X": "□", "Y": "△", "LB/RB": "L1/R1", "Start": "Options",
+                          "Home": "PS"},
+          "nintendo": {"LB/RB": "L/R", "Start": "+"}}
+
+PAIR_TITLE = "Pair controllers"
+PAIR_LINE = "Hold the pairing button on a controller. Paired controllers appear here."
+NO_PAD_LINE = "Press a button on a paired controller, or hold the pairing button on a new one."
+PAIR_ROWS = 8  # pads listed on the pairing screen
 
 # Milestone 006: Settings, the power menu and the library's place, with
 # couchmix-system (system/ at the repo root) behind the first two.
-HOME_HOLD_S = 2.0  # Home held this long in the library, or into the Home menu: the power menu
 LOW_STORAGE = 1 << 30  # under this free: a warning in Settings, and a toast once
 PLACE_SAVE_S = 0.3  # the library's place is written this long after it last moved
 POWER_GIVE_UP_S = 60.0  # "Restarting..." and still here: it isn't happening
@@ -114,6 +132,7 @@ NO_SYSTEM = "The console's system service isn't running, so this isn't available
 SETTINGS_ROWS = [("display", "Display"), ("sound", "Sound"), ("storage", "Storage"), ("about", "About"),
                  ("reboot", "Restart"), ("poweroff", "Shut down"), ("back", "Back")]
 POWER_MENU = [("Restart", "reboot"), ("Shut down", "poweroff"), ("Cancel", "cancel")]
+POWER_CANCEL = 2  # the menu opens on Cancel
 POWER_WORDS = {"reboot": ("Restart", "Restarting..."), "poweroff": ("Shut down", "Shutting down...")}
 SETTINGS_HINTS = {"rows": [("A", "Select"), ("B", "Back")],
                   "sound": [("←→", "Volume"), ("A", "Mute"), ("B", "Back")],
@@ -312,16 +331,37 @@ class Console:
         self.pads = []
         self.pads_seen = False  # the first list after a (re)connect isn't news
         self.window_focused = None
+        self.last_pad = None  # the key of the pad pressed last: the hints name its buttons
+        self.press_key = None  # the pad whose press is being handled, None for the keyboard
+        # No controller connected: since when (None while there is one),
+        # and whether that should still open the pairing screen. It's
+        # armed when the last pad goes (or the first list is empty), and
+        # spent when the screen opens; a player who closes the screen with
+        # no pad (from the keyboard) isn't asked again until a pad comes
+        # and goes.
+        self.no_pad_since = None
+        self.no_pad_armed = False
+        self.game_pad_lost = False  # the last pad dropped while a game was in front or paused
+        self.pad_pause_sent = False
         # couchmix-bt.
         self.bt_pads = []
-        self.pairing = False
-        self.pair_lines = []
         self.prompt = None
-        self.auto_pair_done = False
-        # A pad couchmix-bt paired by itself, waiting for A on it:
-        # {"address", "key", "name", "keep_by", "seconds"}.
-        self.new_pad = None
-        self.new_pad_seq = 0  # one countdown tick chain per pop-up
+        # The pairing screen: why it opened, where B goes, and the pads
+        # pairing on it ({address: {"name", "state", "reason", "n"}}).
+        self.pair_why = None
+        self.pair_return = "library"
+        self.pair_pads = {}
+        self.pair_seen = 0
+        self.pair_error = None
+        # Our session with couchmix-bt, while one runs: {"n", "id"}. The
+        # replies to pair_start come in order, so each is matched to the
+        # start it answers (pair_starts) and one for a session cancelled
+        # meanwhile is ignored.
+        self.pair_session = None
+        self.pair_n = 0
+        self.pair_starts = []
+        self.pair_retry_at = None  # refused or ended: asked for again from then
+        self.pair_stale = False  # waiting for a session we didn't start (a last launcher's) to end
         # Screens.
         self.screen = "library"
         self.lib_key = None  # the focused tile, kept across re-sorts
@@ -358,13 +398,15 @@ class Console:
         self.trial_seq = 0
         self.trial_since = None  # when this trial's dialog came up
         self.power_menu = False
-        self.power_sel = 0
+        self.power_sel = POWER_CANCEL
         self.power_ask = None  # "reboot" or "poweroff" while its confirm is up
+        self.power_ask_key = None  # the pad that opened the confirm: it goes if the pad does
         self.powering = None  # the action under way, from the press until the console goes down
         self.power_seen = False  # couchmix-system has said it's under way
         self.power_n = 0
-        self.home_held = None  # (pad key, n) while a pad's Home is down
-        self.home_n = 0
+        # The power button over a game: the menu waits for the pause it
+        # asked for, until then (a launch's, until the game runs).
+        self.power_wait_until = None
         self.low_storage = False  # said, until there's room again
         # The library's place, kept in launcher-state.json across restarts.
         self.place_path = place_path
@@ -374,7 +416,6 @@ class Console:
         self.place_pending = None  # restored, until the library is in
         self.restore_place()
         timer(STATE_WAIT_S, self.state_timeout)
-        timer(AUTO_PAIR_AFTER_S, self.check_auto_pair)
 
     # ── small helpers ──
     def say(self, text, quiet=False):
@@ -456,6 +497,7 @@ class Console:
         if not self.state_known:
             self.state_known = True
             self.log("state_unknown", waited_ms=int(STATE_WAIT_S * 1000))
+            self.check_no_pad()
 
     def game_rec(self, gid):
         if self.page_rec and self.page_rec.get("id") == gid:
@@ -484,8 +526,9 @@ class Console:
 
     # ── presses ──
     def press(self, action, source, key=None):
-        """A positional action from a pad (couchmix-input, which says which
-        pad as key) or the keyboard."""
+        """An action from a pad (couchmix-input, which says which pad as
+        key) or the keyboard."""
+        self.press_key = key
         if self.powering:
             return  # restarting or shutting down: nothing to choose now
         if action == "home":  # from the keyboard or the power button
@@ -516,11 +559,6 @@ class Console:
             return self.press_power_ask(action)
         if self.trial_shown():
             return self.press_trial(action)
-        if self.new_pad_shown():
-            if action == "back":
-                return self.dismiss_new_pad(source)
-            if key is not None and key == self.new_pad["key"]:
-                return  # the new pad's: couchmix-bt hears its A itself
         if self.state == "paused" and not self.browsing:
             return self.press_menu(action, source)
         if self.confirm:
@@ -540,6 +578,8 @@ class Console:
             action, slot = msg.get("action"), msg.get("slot")
             self.log("pad_button", action=action, slot=slot, repeat=msg.get("repeat"),
                      focused=self.window_focused)
+            if string(msg.get("key")):
+                self.last_pad = msg["key"]
             if action == "home":
                 # couchmix-input has already paused or resumed the game.
                 self.log("home_press", source=f"pad{slot}", state=self.state, sent=msg.get("sent"))
@@ -553,23 +593,33 @@ class Console:
                     # or Uninstall/Remove on another game's page) is moot and
                     # must not reappear stale over the library when it ends.
                     self.confirm = None
-                self.home_down(string(msg.get("key")), msg.get("via"))
             elif action:
                 self.press(action, f"pad{slot}", string(msg.get("key")))
-        elif ev == "release" and msg.get("action") == "home":
-            self.home_up(string(msg.get("key")))
 
     def on_input_down(self):
         self.pads = []
         self.pads_seen = False
-        self.home_held = None
+        self.no_pad_since = None  # not known: no pad is gone
+
+    def connected(self):
+        """The pads that count as connected: couchmix-input's, but not one
+        that has stopped sending (silent), which is gone in all but name."""
+        return [p for p in self.pads if not p.get("silent")]
 
     def pads_changed(self, pads):
-        """Toasts for pads coming and going. The first list after a
-        (re)connect isn't news."""
+        """Toasts for pads coming and going (the first list after a
+        (re)connect isn't news), the pairing screen when the last one goes,
+        and a power confirm whose pad went."""
         before = {p.get("key"): p for p in self.pads}
+        had = bool(self.connected())
         first, self.pads_seen = not self.pads_seen, True
         self.pads = [p for p in dicts(pads) if string(p.get("key"))]
+        if self.power_ask and self.power_ask_key and self.power_ask_key not in {p["key"] for p in self.pads}:
+            # Its pad went: turning a pad off is holding Home, and the
+            # presses on the way could be what answered it (milestone 012).
+            self.log("power_ask_dropped", action=self.power_ask, key=self.power_ask_key)
+            self.power_ask = self.power_ask_key = None
+        self.note_no_pad(had)
         if first:
             return
         now = {p.get("key"): p for p in self.pads}
@@ -1050,7 +1100,7 @@ class Console:
 
     # ── controllers and pairing ──
     def controller_items(self):
-        items = [("Pair a controller", ("pair", None))]
+        items = [(PAIR_TITLE, ("pair", None))]
         for pad in self.bt_pads:
             state = "connected" if pad.get("connected") else "not connected"
             items.append((f"Forget {safe(pad.get('name') or pad.get('address'), 60)} ({state})",
@@ -1076,137 +1126,212 @@ class Console:
         elif action == "confirm":
             what, address = items[self.ctl_sel][1]
             if what == "pair":
-                self.start_pairing("menu")
+                self.open_pairing("menu")
             elif what == "forget":
                 self.log("forget_press", address=address)
                 self.bt.send(cmd="forget", address=address)
             else:
                 self.set_screen("library")
 
-    def press_pairing(self, action):
-        if action == "back":
-            if self.pairing:
-                self.bt.send(cmd="pair_cancel")
-            self.ctl_sel = 0
-            self.lib_key = ("controllers",)
-            self.set_screen("controllers")
-            self.bt.send(cmd="list")
-
-    def start_pairing(self, why):
-        if self.state != "idle":
-            if self.at_screens():  # Controllers, over the paused game
-                self.say("Quit the game first, then pair a controller.")
-            return
-        self.log("pair_open", why=why)
-        self.confirm = None
+    # The pairing screen.
+    def open_pairing(self, why):
+        """Up until the player closes it, whatever opened it: "menu"
+        (Controllers' Pair controllers) or "no_controller" (nothing
+        connected, after the grace). Over a paused game it's one of the
+        screens browsed over it; opened by itself there, B goes back to the
+        Home menu."""
+        if self.state in GAME_FRONT or self.powering or not self.state_known:
+            return False
+        if self.screen == "pairing" and self.at_screens():
+            return True
+        if why == "no_controller" and self.state == "paused":
+            self.pair_return = "menu"
+        elif self.screen == "controllers" and self.at_screens():
+            self.pair_return = "controllers"
+        else:
+            self.pair_return = "library"
+        self.log("pair_open", why=why, state=self.state, pads=len(self.connected()))
+        self.confirm = None  # a question about what was under it has no answer now
         if self.screen == "add":
             self.close_add()
         self.page = self.page_rec = None
+        self.modes_open = False
+        if self.state == "paused":
+            self.browsing = True
+        self.pair_why = why
+        self.pair_pads = {}
+        self.pair_error = None
+        self.no_pad_armed = False
         self.set_screen("pairing")
-        self.pair_lines = ["Put your controller in pairing mode.",
-                           "Hold its pairing or sync button until the lights flash."]
-        if not self.bt.up:
-            self.pair_lines = ["Bluetooth isn't running."]
-            self.pairing = False
-            return
-        self.pairing = True
-        self.bt.send(cmd="pair_start", timeout=PAIR_TIMEOUT_S)
+        self.sync_pairing()
+        return True
 
-    def power_pressed(self):
-        """The Pi's power button (power.py): pairing, or out of the game first."""
-        self.log("power_press", state=self.state)
-        if self.state in ("running", "launching", "paused"):
-            self.say("Quit the game first, then press the power button to pair.")
-            if self.state == "running":
-                self.press("home", "power")
+    def close_pairing(self, why):
+        """B, or Done: back where it came from. A game taking the screen
+        closes it too (why "game")."""
+        if self.screen != "pairing":
+            return
+        new = [a for a, p in self.pair_pads.items() if p["state"] != "failed"]
+        self.log("pair_close", why=why, state=self.state, paired=len(new), pads=len(self.connected()))
+        back = self.pair_return
+        self.pair_pads = {}
+        self.pair_error = None
+        if back == "controllers" and why != "game":
+            self.ctl_sel = 0
+            self.lib_key = ("controllers",)
+            self.set_screen("controllers")
         else:
-            self.start_pairing("power_button")
+            self.set_screen("library")
+            if back == "menu" and self.state == "paused":
+                self.browsing = False  # the Home menu, where Resume carries on
+        self.sync_pairing()  # the scanning stops first
+        if self.screen == "controllers":
+            self.bt.send(cmd="list")
 
-    def check_auto_pair(self):
-        """First boot: nothing paired, nothing plugged in. Open pairing."""
-        if self.auto_pair_done:
+    def press_pairing(self, action):
+        """B closes it, and so does A (Done, the screen's one button);
+        nothing else does: it stays however many pads pair."""
+        if action in ("back", "confirm"):
+            self.close_pairing("done" if action == "confirm" else "back")
+
+    def pair_wanted(self):
+        """A session runs while the pairing screen is up, and only then:
+        scanning disturbs a connected pad (milestone 012, finding 5)."""
+        return (self.screen == "pairing" and self.at_screens() and bool(self.bt.up) and not self.powering)
+
+    def sync_pairing(self):
+        """Start or stop our session to match the screen."""
+        want = self.pair_wanted()
+        if want and self.pair_session is None and not self.pair_stale and (
+                self.pair_retry_at is None or self.clock() >= self.pair_retry_at):
+            self.pair_retry_at = None
+            self.pair_n += 1
+            if self.bt.send(cmd="pair_start", multi=True, rssi_min=PAIR_RSSI_MIN):
+                self.pair_starts.append(self.pair_n)
+                self.pair_session = {"n": self.pair_n, "id": None}
+                self.log("pair_start_sent", n=self.pair_n)
+        elif not want and self.pair_session is not None:
+            self.log("pair_cancel_sent", session=self.pair_session["id"])
+            self.bt.send(cmd="pair_cancel")
+            self.pair_session = None
+        if not want:
+            self.pair_retry_at = None
+
+    def pair_retry(self, at):
+        if self.pair_retry_at == at:
+            self.pair_retry_at = None
+            self.sync_pairing()
+
+    def retry_later(self):
+        at = self.pair_retry_at = self.clock() + PAIR_RETRY_S
+        self.timer(PAIR_RETRY_S + 0.06, lambda: self.pair_retry(at))
+
+    def ours(self, msg):
+        """A session event from our session (couchmix-bt's events carry
+        its id; one from before ids, or before the reply, is taken as
+        ours)."""
+        s, sid = self.pair_session, msg.get("session")
+        return s is not None and (sid is None or s["id"] is None or s["id"] == sid)
+
+    def on_pair_start(self, msg):
+        n = self.pair_starts.pop(0) if self.pair_starts else None
+        s = self.pair_session
+        if s is None or s["n"] != n:
+            return  # cancelled meanwhile: the pair_cancel after it stops it
+        session = msg.get("session") if isinstance(msg.get("session"), dict) else {}
+        if msg.get("ok"):
+            sid = session.get("id")
+            s["id"] = sid if isinstance(sid, int) and not isinstance(sid, bool) else None
+            self.pair_error = None
             return
-        self.auto_pair_done = True
-        if self.pads or self.bt_pads or self.state != "idle" or not self.bt.up:
+        self.pair_session = None
+        self.log("pair_refused", error=msg.get("error"), session=session or None)
+        if session:
+            # Someone else's session: one a launcher before this one left
+            # running, or a tool's. The screen's comes first.
+            self.pair_stale = True
+            self.bt.send(cmd="pair_cancel")
+        else:
+            self.pair_error = f"Can't pair right now: {safe(msg.get('error') or 'Bluetooth said no', 120)}."
+            self.retry_later()
+
+    def on_pair_done(self, msg):
+        result = string(msg.get("result"))
+        if self.ours(msg):
+            self.pair_session = None
+            self.log("pair_done", result=result, session=msg.get("session"))
+            if self.pair_wanted():
+                # It ended without our pair_cancel: start another. One that
+                # paired a pad and stopped (couchmix-bt before multi-pad
+                # sessions) or was cancelled from elsewhere goes again now;
+                # a failure, after a while.
+                if result in ("paired", "timeout", "canceled", None):
+                    self.sync_pairing()
+                else:
+                    self.pair_error = f"Pairing stopped ({safe(result, 40)}). Trying again..."
+                    self.retry_later()
+        elif self.pair_stale:
+            self.pair_stale = False
+            self.sync_pairing()
+
+    def pair_pad(self, msg, state):
+        """A pad on the pairing screen, as couchmix-bt goes through it."""
+        address = string(msg.get("address"))
+        if not address or self.screen != "pairing" or not self.ours(msg):
             return
-        self.start_pairing("no_controller")
+        p = self.pair_pads.get(address)
+        if p is None:
+            if len(self.pair_pads) >= 32:
+                return
+            self.pair_seen += 1
+            p = self.pair_pads[address] = {"n": self.pair_seen}
+        p.update(name=safe(msg.get("name") or p.get("name") or address, 60), state=state,
+                 reason=safe(msg.get("reason") or "", 40))
 
     def on_bt_up(self):
         self.bt.send(cmd="list")
+        self.bt.send(cmd="status")
+        self.sync_pairing()
+        self.check_no_pad()
 
     def on_bt_down(self):
-        self.pairing = False
+        self.pair_session = None
+        self.pair_starts = []
+        self.pair_stale = False
         self.prompt = None
-        self.new_pad = None  # couchmix-bt sends it again if it's still waiting
-        if self.screen == "pairing":
-            self.pair_lines = ["Bluetooth stopped. Press B to go back."]
-
-    # ── a pad couchmix-bt paired by itself ──
-    def new_pad_shown(self):
-        """Not under a dialog: B there is the dialog's No."""
-        p = self.new_pad
-        return (bool(p) and self.state == "idle" and self.look() == "content" and not self.prompt
-                and not self.confirm and self.clock() < p["keep_by"])
-
-    def on_new_pad(self, msg):
-        address = string(msg.get("address"))
-        if not address:
-            return
-        seconds = number(msg.get("seconds"))
-        seconds = seconds if seconds and seconds > 0 else 30.0
-        keep_by = number(msg.get("keep_by"))
-        left = None if keep_by is None else keep_by - self.clock()
-        if left is None or not -2 < left <= seconds + 2:
-            keep_by = self.clock() + seconds  # not our clock: count from now
-        self.new_pad = {"address": address, "key": address.lower(),
-                        "name": safe(msg.get("name") or address, 60), "keep_by": keep_by, "seconds": seconds}
-        self.log("new_pad_shown", address=address, left=round(keep_by - self.clock(), 1))
-        self.new_pad_seq += 1
-        self.new_pad_tick(self.new_pad_seq)
-
-    def new_pad_tick(self, seq):
-        """Once a second while the pop-up counts down, so the view (and the
-        time it shows) is worked out again."""
-        p = self.new_pad
-        if seq == self.new_pad_seq and p and self.clock() < p["keep_by"]:
-            self.timer(min(1.0, p["keep_by"] - self.clock()), lambda: self.new_pad_tick(seq))
-
-    def new_pad_done(self, msg):
-        address = string(msg.get("address"))
-        if self.new_pad and self.new_pad["address"] == address:
-            self.new_pad = None
-
-    def dismiss_new_pad(self, source):
-        p, self.new_pad = self.new_pad, None
-        self.log("new_pad_dismissed", address=p["address"], source=source)
-        if not self.bt.send(cmd="auto_pair_drop", address=p["address"]):
-            self.say(NOT_ANSWERING)
 
     def on_bt(self, msg):
-        ev = msg.get("event")
-        name = safe(msg.get("name") or msg.get("address") or "the controller", 60)
-        if msg.get("reply_to") == "list" and msg.get("ok"):
+        ev, rt = msg.get("event"), msg.get("reply_to")
+        if rt == "list" and msg.get("ok"):
             self.bt_pads = [p for p in dicts(msg.get("pads")) if string(p.get("address"))]
             self.ctl_sel = min(self.ctl_sel, len(self.controller_items()) - 1)
-        elif msg.get("reply_to") == "pair_start" and not msg.get("ok"):
-            self.pair_lines = [f"Can't pair right now: {safe(msg.get('error'), 120)}"]
-            self.pairing = False
-        elif ev == "found" and msg.get("verdict") == "candidate":
-            self.pair_lines = [f"Found {name}."]
+        elif rt == "status" and msg.get("ok"):
+            # A session the last launcher left running (couchmix-bt keeps a
+            # session going until it's cancelled): not ours to leave on.
+            s = msg.get("session")
+            if isinstance(s, dict) and s.get("multi") is True and self.pair_session is None \
+                    and not self.pair_wanted():
+                self.log("pair_cancel_sent", session=s.get("id"), why="left_running")
+                self.bt.send(cmd="pair_cancel")
+        elif rt == "pair_start":
+            self.on_pair_start(msg)
+        elif rt == "pair_cancel":
+            if not msg.get("ok") and self.pair_stale:
+                self.pair_stale = False  # it had ended already
+                self.sync_pairing()
         elif ev == "pairing":
-            self.pair_lines = [f"Pairing {name}..."]
+            self.pair_pad(msg, "pairing")
         elif ev == "paired":
-            self.pair_lines = [f"Paired {name}. Press any button on it."]
+            self.pair_pad(msg, "connecting")
         elif ev == "failed":
-            self.pair_lines = [f"Pairing didn't work ({safe(msg.get('reason'), 60)}).",
-                               "Press B to go back, or put the controller in pairing mode again."]
+            self.pair_pad(msg, "failed")
         elif ev == "session_done":
-            self.pairing = False
-            self.log("pair_done", result=msg.get("result"), address=msg.get("address"))
-            if msg.get("result") == "timeout":
-                self.pair_lines = ["No controller in pairing mode turned up.", "Press B to go back."]
+            self.on_pair_done(msg)
             self.bt.send(cmd="list")
         elif ev in ("forgotten", "connected", "disconnected"):
+            address = string(msg.get("address"))
+            if ev == "connected" and address in self.pair_pads:
+                self.pair_pads[address]["state"] = "connected"
             self.bt.send(cmd="list")
         elif ev == "prompt":
             self.prompt = msg
@@ -1214,19 +1339,54 @@ class Console:
         elif ev == "prompt_closed":
             if self.prompt and self.prompt.get("id") == msg.get("id"):
                 self.prompt = None
-        elif ev == "auto_paired":
-            self.on_new_pad(msg)
-            self.bt.send(cmd="list")
-        elif ev == "auto_pair_kept":
-            self.new_pad_done(msg)
-            self.log("new_pad_kept", address=msg.get("address"), why=msg.get("why"))
-            self.say(f"{name} is ready.")
-            self.bt.send(cmd="list")
-        elif ev == "auto_pair_dropped":
-            self.new_pad_done(msg)
-            self.log("new_pad_dropped", address=msg.get("address"), reason=msg.get("reason"))
-            self.say(f"{name} wasn't kept.", quiet=True)
-            self.bt.send(cmd="list")
+
+    # No controller connected.
+    def note_no_pad(self, had):
+        """After a pads list: the last pad went (or there was none to start
+        with), so the pairing screen is due once the grace is over."""
+        if self.connected():
+            self.no_pad_since = None
+            return
+        if had or self.no_pad_since is None:
+            self.no_pad_since = self.clock()
+            self.no_pad_armed = True
+            if had and self.state in ("launching", "running", "paused"):
+                self.game_pad_lost = True
+            self.log("no_pad", state=self.state, had=had)
+            self.timer(NO_PAD_GRACE_S + 0.06, self.no_pad_due)
+
+    def no_pad_due(self):
+        """The grace is over, or nearly: Qt's timers this long may fire up
+        to 5% early, and then it looks again when it really is."""
+        if self.no_pad_since is not None:
+            left = NO_PAD_GRACE_S - (self.clock() - self.no_pad_since)
+            if left > 0:
+                self.timer(left + 0.06, self.no_pad_due)
+                return
+        self.check_no_pad()
+
+    def check_no_pad(self):
+        """The pairing screen, if no controller has been connected for
+        NO_PAD_GRACE_S and nothing's in the way. In a game it waits for the
+        pause: the supervisor pauses a game whose pad dropped, and if it
+        didn't (the pad went while the game started), we ask."""
+        if (not self.no_pad_armed or self.no_pad_since is None or self.connected() or not self.pads_seen
+                or self.clock() - self.no_pad_since < NO_PAD_GRACE_S or not self.bt.up
+                or not self.state_known or self.powering):
+            return
+        if self.screen == "pairing" and self.at_screens():
+            self.no_pad_armed = False  # it's up already
+            return
+        if self.state == "running" and self.game_pad_lost and not self.pad_pause_sent:
+            self.pad_pause_sent = True
+            self.log("no_pad_pause", state=self.state)
+            self.sup.send(cmd="home", t=self.clock())
+            return
+        if self.state == "paused" and not self.game_pad_lost or self.state != "paused" and self.state != "idle":
+            return
+        if self.switch or self.launch_cmd or self.launch_waiting or self.resume_pending or self.restart_pending:
+            return  # something's on its way; the state it brings looks again
+        self.open_pairing("no_controller")
 
     # ── the supervisor ──
     def on_sup_up(self):
@@ -1289,6 +1449,16 @@ class Console:
             self.menu_notice = None
         if state in GAME_FRONT:
             self.power_menu, self.power_ask = False, None  # the game took the screen back
+            if self.screen == "pairing":
+                # Resumed with Home, or a game started from elsewhere: the
+                # screen goes (nothing pairs during a game). If no pad is
+                # here, it's due again once the game's over.
+                self.close_pairing("game")
+                self.no_pad_armed = self.no_pad_armed or (self.pads_seen and not self.connected())
+        if state != old:
+            self.pad_pause_sent = False
+        if state == "idle":
+            self.game_pad_lost = False
         if state != "idle":
             self.launch_cmd = None
             self.launch_waiting = False
@@ -1298,8 +1468,11 @@ class Console:
             self.menu_sel = 0
         if event:
             self.log("state", state=state)
+        self.power_wait(old)
         if state == "idle" and self.switch:
             self.switched()
+        self.sync_pairing()
+        self.check_no_pad()
 
     def on_sup(self, msg):
         ev, rt = msg.get("event"), msg.get("reply_to")
@@ -1601,7 +1774,7 @@ class Console:
                 t.update(name="Settings", status="Low on storage" if low else "", tone="bad" if low else "dim")
             else:
                 n = len(self.numbered())
-                t.update(name="Controllers", status=f"{n} connected" if n else "Pair a controller",
+                t.update(name="Controllers", status=f"{n} connected" if n else PAIR_TITLE,
                          tone="ok" if n else "dim")
             if key == paused:
                 t.update(status="Paused", tone="accent", progress=-2.0)
@@ -1704,7 +1877,43 @@ class Console:
         return {"items": rows, "focus": self.ctl_sel, "bt": bool(self.bt.up)}
 
     def pairing_view(self):
-        return {"lines": list(self.pair_lines), "active": self.pairing}
+        """The pairing screen: a line saying what to do (or what's wrong),
+        and every pad, by player number: those connected, then those
+        couchmix-bt is pairing that couchmix-input hasn't listed yet."""
+        if self.screen != "pairing":
+            return {}
+        rows, listed = [], set()
+        for p in sorted(self.pads, key=lambda p: (slot_of(p.get("slot")) is None, p.get("slot") or 0)):
+            key = p["key"]
+            listed.add(key)
+            slot = slot_of(p.get("slot"))
+            if p.get("silent"):
+                status, tone = "Not responding", "bad"
+            elif key.upper() in self.pair_pads or key in self.pair_pads:
+                status, tone = "Paired", "ok"
+            else:
+                status, tone = "Connected", "ok"
+            battery = battery_text(p.get("battery"))
+            rows.append({"player": f"P{slot + 1}" if slot is not None else "", "name": safe(p.get("name") or
+                         "Controller", 60), "status": status + (f"  ·  battery {battery}" if battery else ""),
+                         "tone": tone})
+        for address, p in sorted(self.pair_pads.items(), key=lambda kv: kv[1]["n"]):
+            if address.lower() in listed or address in listed:
+                continue
+            status, tone = {"pairing": ("Pairing...", "busy"), "connecting": ("Connecting...", "busy"),
+                            "connected": ("Connecting...", "busy"),
+                            "failed": ("Didn't pair. Hold its pairing button to try again.", "bad")}[p["state"]]
+            rows.append({"player": "", "name": p["name"], "status": status, "tone": tone})
+        if not self.bt.up:
+            line, tone = "Bluetooth isn't running, so nothing can pair. It starts again by itself.", "bad"
+        elif self.pair_error:
+            line, tone = self.pair_error, "bad"
+        elif not self.connected():
+            line, tone = NO_PAD_LINE, "fg"
+        else:
+            line, tone = PAIR_LINE, "fg"
+        return {"title": PAIR_TITLE, "line": line, "tone": tone, "active": self.pair_session is not None,
+                "pads": rows[:PAIR_ROWS], "done": "Done"}
 
     def dialog_view(self):
         if self.prompt:
@@ -1729,15 +1938,20 @@ class Console:
                     "body": body, "yes": yes, "no": "Cancel"}
         return {}
 
-    def new_pad_view(self):
-        """The pop-up for a pad couchmix-bt paired by itself. left is whole
-        seconds, so the view changes once a second, not on every refresh."""
-        if not self.new_pad_shown():
-            return {}
-        p = self.new_pad
-        left = max(1, math.ceil(p["keep_by"] - self.clock()))
-        return {"title": f"New controller: {p['name']}.", "body": "Press A on it to keep it.",
-                "left": left, "fraction": min(1.0, left / p["seconds"]), "no": "Not mine"}
+    def pad_layout(self):
+        """What the buttons of the pad in use say (couchmix-input's
+        layout): the pad pressed last, else player 1's."""
+        pads = [p for p in self.pads if p.get("key") == self.last_pad] or self.numbered() or self.pads
+        layout = pads[0].get("layout") if pads else None
+        return layout if isinstance(layout, str) else "xbox"
+
+    def glyph(self, label):
+        return GLYPHS.get(self.pad_layout(), {}).get(label, label)
+
+    def buttons_view(self):
+        """The names of A and B on the pad in use, for the dialogs' and the
+        pairing screen's buttons."""
+        return {"A": self.glyph("A"), "B": self.glyph("B")}
 
     def launch_view(self):
         """The starting screen, for a game that's slow to start: on the Pi
@@ -1759,6 +1973,10 @@ class Console:
                 "items": [m[0] for m in MENU], "focus": self.menu_sel, "notice": self.menu_notice or ""}
 
     def hints(self):
+        """The buttons that do something here, named as on the pad in use."""
+        return [(self.glyph(b), what) for b, what in self.hints_for()]
+
+    def hints_for(self):
         if not self.prompt and (more := self.system_hints()) is not None:
             return more
         if self.prompt or (self.confirm and self.at_screens()):
@@ -1767,8 +1985,6 @@ class Console:
             return HINTS["menu"]
         if self.screen == "library" and self.state == "paused":
             return HINTS["library_paused"]
-        if self.screen == "pairing" and not self.pairing:
-            return [("B", "Back")]
         return HINTS.get(self.screen, [])
 
     # ── couchmix-system: Settings and the power menu (milestone 006) ──
@@ -1866,34 +2082,41 @@ class Console:
             self.send_system("keep_mode" if keep else "revert_mode")
 
     # The power menu, its confirm, and the screen while it happens.
-    def home_down(self, key, via):
-        """A pad's Home went down. Held for HOME_HOLD_S, it opens the power
-        menu: in the library, or over the game this press paused. Start
-        held into Home ("hold") is released at once, so it never is."""
-        if key is None or via == "hold":
+    def power_pressed(self):
+        """The Pi's power button (power.py): the power menu. Over a game it
+        pauses the game first, as Home does, and the menu comes up over
+        the Home menu once it has. It no longer opens pairing (milestone
+        012): the pairing screen comes up by itself when no pad is here."""
+        self.log("power_button", state=self.state)
+        if self.powering:
             return
-        self.home_n += 1
-        n = self.home_n
-        self.home_held = (key, n)
-        self.timer(HOME_HOLD_S, lambda: self.home_hold_due(n))
+        if self.state in GAME_FRONT:
+            self.power_wait_until = self.clock() + POWER_PAUSE_S
+            if self.state == "running":
+                self.sup.send(cmd="home", t=self.clock())
+            return  # a launch: paused once it runs (power_wait)
+        self.open_power_menu("power_button")
 
-    def home_up(self, key):
-        if self.home_held and self.home_held[0] == key:
-            self.home_held = None
-
-    def home_hold_due(self, n):
-        if not self.home_held or self.home_held[1] != n:
+    def power_wait(self, old):
+        """The state changed while the power button waits for its pause."""
+        if self.power_wait_until is None:
             return
-        key, _ = self.home_held
-        self.home_held = None
-        if key not in {p.get("key") for p in self.pads}:
-            return  # the pad dropped while held: no release was coming
-        self.open_power_menu("home_held")
+        if self.state == "running" and old == "launching":
+            self.power_wait_until = self.clock() + POWER_PAUSE_S
+            self.sup.send(cmd="home", t=self.clock())
+        elif self.state == "paused" and old != "paused" and self.clock() <= self.power_wait_until:
+            self.power_wait_until = None
+            self.open_power_menu("power_button")
+        elif self.state not in GAME_FRONT or self.clock() > self.power_wait_until:
+            self.power_wait_until = None
 
     def open_power_menu(self, why):
-        if self.powering or self.prompt or self.state not in ("idle", "paused") or self.look() not in SCREENS:
+        """It stays until it's answered or cancelled, from any pad or the
+        keyboard. A BlueZ prompt shows over it (power_view)."""
+        if self.powering or self.state not in ("idle", "paused") or self.look() not in SCREENS:
             return
-        self.power_menu, self.power_sel = True, 0
+        if not self.power_menu:
+            self.power_menu, self.power_sel = True, POWER_CANCEL
         self.log("power_menu", why=why, state=self.state)
 
     def press_power_menu(self, action):
@@ -1911,8 +2134,11 @@ class Console:
                 self.ask_power(what)
 
     def ask_power(self, action):
+        """The confirm. If the pad that opened it disconnects, it goes
+        (pads_changed): turning a pad off takes presses."""
         self.power_ask = action
-        self.log("power_ask", action=action, state=self.state)
+        self.power_ask_key = self.press_key
+        self.log("power_ask", action=action, state=self.state, key=self.press_key)
 
     def press_power_ask(self, action):
         if action == "confirm":
@@ -1934,6 +2160,7 @@ class Console:
         self.power_n += 1
         n = self.power_n
         self.timer(POWER_GIVE_UP_S, lambda: self.power_done(None, "", n))
+        self.sync_pairing()  # going down: nothing more to pair
 
     def power_changed(self):
         """couchmix-system says how a restart or shutdown is going: under
@@ -1954,6 +2181,7 @@ class Console:
         verb = POWER_WORDS[self.powering][0].lower()
         self.powering = None
         self.log("power_stopped", state=state, detail=detail)
+        self.sync_pairing()
         if state == "dry_run":
             self.say(f"Dry run, so no {verb}: {detail}.", quiet=True)
         elif detail:
@@ -2002,7 +2230,7 @@ class Console:
         # screen instead; the menu comes back once it's answered.
         if self.power_menu and not self.prompt:
             return {"menu": True, "title": "Power", "items": [m[0] for m in POWER_MENU], "focus": self.power_sel,
-                    "hints": [list(h) for h in SETTINGS_HINTS["power"]]}
+                    "hints": [[self.glyph(b), what] for b, what in SETTINGS_HINTS["power"]]}
         return {}
 
     # Settings: Display, Sound, Storage, About, Restart, Shut down.

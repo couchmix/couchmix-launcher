@@ -19,7 +19,8 @@ What a download does depends on its URL, so a test can ask for any outcome:
   anything else        installs
 
 Also like the real supervisor: list (dev carts in --carts), status,
-set_pads, mark, reset_failures, launch {cart} or {game}, home, resume, quit,
+set_pads, mark, reset_failures, launch {cart} or {game}, home, resume,
+pad_lost (pauses a running game and says so, as couchmix-input's does), quit,
 force_quit, restart, hold_raise and cleared (how each game was raised goes
 in raises: "first_frame", or "cleared" after a hold), and refocus (the
 state each came in goes in refocused; with no_refocus set, it's refused,
@@ -487,6 +488,14 @@ class Fake:
                 return {"ok": False, "error": f"no paused game (state {self.state})"}
             self.set_state("running")
             return {"ok": True}
+        if cmd == "pad_lost":
+            # couchmix-input's: a pad playing the game dropped, so it pauses.
+            slot = next((int(s) for s, v in self.slots.items() if v.get("key") == msg.get("key")), None)
+            if self.state != "running":
+                return {"ok": True, "paused": False}
+            self.set_state("paused")
+            self.broadcast({"event": "pad_lost", "key": msg.get("key"), "slot": slot, "why": msg.get("why")})
+            return {"ok": True, "paused": True}
         if cmd in ("quit", "force_quit"):
             if not self.running:
                 return {"ok": False, "error": "no game"}
