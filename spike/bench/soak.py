@@ -1834,6 +1834,16 @@ class Soak:
             out["reaped"] = bool(reaped)
             if not reaped or left:
                 return {**out, "ok": False, "reason": f"the old game wasn't reaped ({left or 'no reap_stale'})"}
+        # The launcher reconnects by itself, and its first command to the
+        # new supervisor is "list" (the soak never sends one). A launch from
+        # here before that covered a launcher still showing the library,
+        # which couldn't clear or freeze (milestone 010's freezes after a
+        # supervisor kill). A player can't launch while it's disconnected,
+        # so the soak doesn't either.
+        back = self.wait_rec("events", "cmd", t, until, cmd="list")
+        if not back:
+            return {**out, "ok": False, "reason": "the launcher didn't reconnect"}
+        out["launcher_back_ms"] = ms(back["t"] - t)
         return out
 
     def churn(self):

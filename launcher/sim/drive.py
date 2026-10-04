@@ -12,7 +12,8 @@ checks it. Screenshots are grim's, of the whole 1920x1080 output.
            while the game is in front.
   systemd  under the user manager, with the unit from launcher/systemd
            (after spike/sim/systemd-run-checks.sh; see init.sh): kill and
-           restart, and a restart while a game is in front.
+           restart, a restart while a game is in front, and Home the
+           moment one has drawn its first frame.
 
 Writes the screenshots and summary.json to --out; exits non-zero if a
 check fails.
@@ -600,6 +601,45 @@ def systemd(ctx):
     sup.call("force_quit")
     ctx.check("back_to_the_library", sup.wait_state("idle", m, 10)
               and ctx.wait_log("painted", m, timeout=3, state="idle"))
+    quick_home_after_restart(ctx, sup)
+
+
+def quick_home_after_restart(ctx, sup):
+    """Home the moment a launcher restarted under the game draws its first
+    frame. The launcher handed the focus back to the game with its own
+    wlrctl, which could land after the Home had raised the menu and put
+    the game over it, so the menu was gone and the next Resume froze
+    without a clear frame (milestone 010's soak). The supervisor does it
+    now, and not once the game is paused."""
+    sup.call("reset_failures", cart="probe.wasc")  # the force quits before count as failures
+    m = time.monotonic()
+    sup.call("launch", cart="probe.wasc")
+    if not sup.wait_state("running", m, 20):
+        return ctx.check("menu_kept_after_a_quick_home", False, "probe didn't run")
+    time.sleep(1)
+    subprocess.run(["systemctl", "--user", "reset-failed", "couchmix-launcher.service"])
+    t = time.monotonic()
+    subprocess.run(["systemctl", "--user", "kill", "-s", "KILL", "couchmix-launcher.service"])
+    first, deadline = None, t + 15
+    while first is None and time.monotonic() < deadline:
+        first = next((e for e in ctx.events(t) if e["kind"] == "first_frame"), None)
+        time.sleep(0.002)
+    h = time.monotonic()
+    sup.call("home", t=h)
+    painted = ctx.wait_log("painted", h, timeout=3, state="paused")
+    time.sleep(0.6)  # past any refocus still on its way
+    r = subprocess.run(["wlrctl", "toplevel", "find", "app_id:couchmix-launcher", "state:active"])
+    ctx.check("menu_kept_after_a_quick_home", first and painted and r.returncode == 0,
+              {"home_after_first_frame_ms": round((h - first["t"]) * 1000, 1) if first else None,
+               "launcher_active": r.returncode == 0})
+    ctx.shot("s3-quick-home-after-restart", 0)
+    m = time.monotonic()
+    sup.call("resume", t=m)
+    frozen = ctx.wait_log("frozen", m, timeout=2)
+    ctx.check("resume_after_it_freezes_on_a_clear_frame",
+              frozen and not [e for e in ctx.events(m) if e["kind"] == "freeze_without_clear_frame"],
+              frozen and frozen.get("clear_ms"))
+    sup.call("force_quit")
 
 
 def main():

@@ -10,7 +10,8 @@ before the first frame.
 
 The backend also owns what needs Qt: the render gate and frame records
 (render.py), clearing the window before a launch, toasts' timing, the
-keyboard and clipboard, and handing focus back to a game after a restart.
+keyboard and clipboard, and asking the supervisor to hand the focus back
+to a game after a restart.
 """
 
 import os
@@ -27,7 +28,18 @@ from .power import PowerButton
 from .sockets import LineSocket
 
 LAUNCH_FALLBACK_MS = 150  # send launch even if the clearing frame never comes
-FREEZE_FALLBACK_MS = 300  # freeze behind a game even if the clear frame never comes
+# A clear frame that hasn't come this long after the game went in front:
+# ask for it around Qt Wayland, which holds a window's update requests
+# until its last frame's callback, and wlroots sends none to a covered
+# surface. So a frame of ours in flight as the game's window covered
+# ours (a Resume while the Home menu fades in) kept the clear frame from
+# ever coming. Asked, Qt draws it, waits its 100 ms for that callback and
+# swaps it anyway. Not sooner: the frame in flight may still be in that
+# wait, and the GUI thread would wait on it to sync.
+CLEAR_NUDGE_MS = 150
+# Freeze behind a game even if the clear frame never comes. Past the nudge
+# and its 100 ms.
+FREEZE_FALLBACK_MS = 450
 # The same while the supervisor holds the game's window below ours: we're
 # on top, so the clear frame will come. Past its --raise-hold (0.5 s), when
 # it raises the game anyway.
@@ -177,6 +189,11 @@ class Backend(QObject):
         self.freeze_timer.setSingleShot(True)
         self.freeze_timer.setInterval(FREEZE_FALLBACK_MS)
         self.freeze_timer.timeout.connect(self.freeze_anyway)
+        self.nudge_timer = QTimer(self)
+        self.nudge_timer.setSingleShot(True)
+        self.nudge_timer.setInterval(CLEAR_NUDGE_MS)
+        self.nudge_timer.timeout.connect(self.nudge_clear)
+        self.nudge_seq = None  # the look_seq the nudge timer last started for: once each
         self.firstFrame.connect(self.on_first_frame, Qt.QueuedConnection)
         self.toast_timer = QTimer(self)
         self.toast_timer.setSingleShot(True)
@@ -263,15 +280,20 @@ class Backend(QObject):
             self.frames.restart = True
             self.gate.open()
             self.frozenChanged.emit()
-        # From when the window went clear. With the game's window over ours
-        # (a Resume from a tool, say) Qt draws nothing more here, so the
-        # clear frame never comes.
+        # From when the game went in front. With its window over ours and a
+        # frame of ours in flight, Qt draws nothing more here until asked
+        # around its hold (CLEAR_NUDGE_MS); unexposed, not even then. Held
+        # below us, the game waits for the clear frame, which will come.
         if front and look == "clear" and not frozen:
             wait = FREEZE_HELD_FALLBACK_MS if c.raise_held else FREEZE_FALLBACK_MS
             if not self.freeze_timer.isActive() or self.freeze_timer.interval() != wait:
                 self.freeze_timer.start(wait)
+            if not c.raise_held and self.nudge_seq != self.look_seq:
+                self.nudge_seq = self.look_seq
+                self.nudge_timer.start()
         else:
             self.freeze_timer.stop()
+            self.nudge_timer.stop()
         # Still (see render.Gate): a Resume on its way, or the game running
         # and the clear frame not out yet. The game's window is over ours,
         # or about to be, and an expose drawn under it would stall this
@@ -298,11 +320,21 @@ class Backend(QObject):
             self.clear_drawn = True
             self.refresh()
 
+    def nudge_clear(self):
+        """No clear frame yet, CLEAR_NUDGE_MS after the game went in front:
+        ask for it with an update request posted to the window, which Qt
+        Wayland's hold never sees."""
+        c = self.console
+        if (self.first_done and c.state in GAME_FRONT and c.look() == "clear" and not self.frozen_
+                and not self.clear_drawn and not c.raise_held):
+            self.log("clear_nudged", state=c.state, ms=round((time.monotonic() - self.look_since) * 1000, 1))
+            self.gate.nudge()
+
     def freeze_anyway(self):
-        """No clear frame came (a window that isn't exposed draws none):
-        freeze all the same, or the launcher would keep drawing behind
-        the game. Not a clear frame, so no "cleared" for it: a game held
-        below us waits for the supervisor's own timeout."""
+        """No clear frame came, even nudged (a window that isn't exposed
+        draws none): freeze all the same, or the launcher would keep
+        drawing behind the game. Not a clear frame, so no "cleared" for it:
+        a game held below us waits for the supervisor's own timeout."""
         c = self.console
         if self.first_done and c.state in GAME_FRONT and c.look() == "clear" and not self.frozen_:
             self.log("freeze_without_clear_frame", state=c.state, held=c.raise_held)
@@ -378,6 +410,8 @@ class Backend(QObject):
         c.on_sup(msg)
         if msg.get("reply_to") == "status":
             self.refocus()
+        elif msg.get("reply_to") == "refocus" and not msg.get("ok"):
+            self.refocus_refused(msg)
 
     def on_first_frame(self):
         self.first_done = True
@@ -386,13 +420,23 @@ class Backend(QObject):
 
     def refocus(self):
         """Started (or restarted) with a game in front: labwc gives a new
-        window focus and puts it on top, so hand both back to the game, as
-        the supervisor would. Once, after the first frame has mapped us."""
+        window focus and puts it on top, so the supervisor hands both back
+        to the game. Once, after the first frame has mapped us. Not wlrctl
+        from here: the supervisor's state can have moved on by the time it
+        lands (Home, a moment after our first frame), and it would put the
+        game over the menu. The supervisor decides under the same lock as
+        Home."""
         if self.refocused or not self.first_done or self.console.state not in GAME_FRONT:
             return
         self.refocused = True
         self.log("refocus_game", state=self.console.state)
-        QProcess.startDetached("wlrctl", ["toplevel", "focus", f"app_id:{GAME_APP_ID}"])
+        self.sup.send(cmd="refocus")
+
+    def refocus_refused(self, msg):
+        """A supervisor from before "refocus": wlrctl, as before it."""
+        self.log("refocus_refused", error=msg.get("error"))
+        if self.console.state in GAME_FRONT:
+            QProcess.startDetached("wlrctl", ["toplevel", "focus", f"app_id:{GAME_APP_ID}"])
 
     # ── launching ──
     def schedule_launch(self):

@@ -21,6 +21,10 @@ network is the player's answer for a game whose manifest asks for network
 domains: "allow", "deny", or None until they're asked. Only "allow" lets the
 game dial out (the supervisor passes the runner --no-net otherwise), and a
 new list of domains asks again.
+
+failures and launch_pending are the supervisor's repeated-failure count for
+the game and whether a launch of it is under way (Supervisor.failures), kept
+here so a restart or a reboot doesn't clear them (milestone 011).
 """
 
 import collections
@@ -315,7 +319,7 @@ class Library:
                 "unplayable": None, "partial": None, "last_played": None, "play_count": 0,
                 "last_run": None, "memory_peak_max": None, "runner_abi": None, "save_size": None,
                 "save_cleared_at": None, "save_set_aside_at": None, "save_locked": None,
-                "network": None}
+                "network": None, "failures": 0, "launch_pending": False}
 
     def apply_validation(self, rec, res):
         """Copy what the game page shows from a validation result."""
@@ -802,6 +806,14 @@ class Library:
             rec["save_set_aside_at"] = time.time()
             self.write(rec)
             self.changed(gid)
+
+    def set_failures(self, gid, count, pending):
+        """The supervisor's failure count for the game, and whether a launch
+        of it is under way. Written only when they change."""
+        rec = self.games.get(gid)
+        if rec is not None and (rec.get("failures"), rec.get("launch_pending")) != (count, pending):
+            rec["failures"], rec["launch_pending"] = count, pending
+            self.write(rec)
 
     def mark_played(self, gid):
         rec = self.games[gid]

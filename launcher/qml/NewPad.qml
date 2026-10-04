@@ -95,8 +95,12 @@ Rectangle {
         radius: height / 2
         width: (parent.width - 2 * card.radius) * fraction
         color: root.cAccent
+        // Only while the card is up: hidden, a change of size (the window's
+        // first configure, a TV's mode) still animated it, for a second,
+        // and a launch inside that second left it running on under the
+        // Home menu, a frame every refresh.
         Behavior on width {
-            enabled: root.live
+            enabled: root.live && card.visible
             NumberAnimation {
                 duration: 1000
                 onRunningChanged: backend.anim("newpad", running)

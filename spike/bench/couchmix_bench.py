@@ -323,6 +323,10 @@ class Ctx:
 
     # ── common actions ──
     def launch(self, cart, args=(), want="running", timeout=20):
+        # The failure count is on disk (milestone 011): hang and oom fail on
+        # purpose every run, and three runs would block their carts. The
+        # checks of the count itself launch with the bare command.
+        self.sup.call("reset_failures", cart=cart)
         m = self.sup.mark()
         r = self.sup.call("launch", cart=cart, args=list(args))
         if not r.get("ok"):
@@ -780,9 +784,12 @@ def sc_hang(ctx):
     kills = [e for e in ctx.sup_events(launch["t"]) if e["kind"] == "kill"]
     shown = ctx.wait_launcher("painted", kills[0]["t"] if kills else 0, timeout=3, state="idle")
     last = frames[-1][1] if frames else None
-    ok = term and term.get("reason") == "hang"
+    # The kill says whose hang it was: this cart spins on the main thread.
+    main = ((kills[0].get("threads") or {}).get("main") or {}) if kills else {}
+    ok = term and term.get("reason") == "hang" and main.get("state") == "R"
     return {"passed": bool(ok), "metrics": {
         "reason": term and term.get("reason"), "detail": term and term.get("detail"),
+        "main_thread": main or None,
         "detect_s": round(kills[0]["t"] - last, 2) if kills and last else None,
         "last_frame_to_library_painted_s": round(shown["t"] - last, 2) if shown and last else None,
         "launcher_active": ctx.active("couchmix-launcher")}}
@@ -803,6 +810,55 @@ def sc_crash_repeated(ctx):
     ctx.sup.call("reset_failures", cart="crash.wasc")
     ok = reasons == ["trap"] * 3 and not fourth.get("ok") and fourth.get("reason") == "repeated_failures"
     return {"passed": ok, "metrics": {"reasons": reasons, "fourth_launch": fourth.get("reason")}}
+
+
+def kill_supervisor(ctx):
+    """SIGKILL the supervisor and connect to the one systemd starts. What
+    its writer has queued is on disk first: the failure count goes there a
+    moment after each failure, through the same writer as every record.
+    The unit's start limit (5 in 60 s, then the reboot unit) is reset
+    first, so a check's kills never add up to a reboot."""
+    ctx.sup.call("sync", timeout=60)
+    subprocess.run(["systemctl", "--user", "reset-failed", "couchmix-supervisor.service"])
+    t = time.monotonic()
+    subprocess.run(["systemctl", "--user", "kill", "-s", "KILL", "couchmix-supervisor.service"])
+    time.sleep(0.5)
+    ctx.sup = Sup(ctx.args.socket, timeout=20)
+    ctx.sup.call("status", timeout=30)  # answered after the reap and reconcile
+    return time.monotonic() - t
+
+
+def failures(ctx, cart):
+    return (ctx.sup.call("list").get("failures") or {}).get(cart, 0)
+
+
+def sc_crash_repeated_restart(ctx):
+    """crash_repeated with the supervisor killed after each trap: the count
+    is on disk (milestone 011), so it's 1, 2, 3 after the restarts and the
+    fourth launch is refused. Play anyway's reset outlives a restart too."""
+    if not ctx.systemd():
+        return {"skipped": "needs the systemd user services"}
+    ctx.ensure_idle()
+    ctx.sup.call("reset_failures", cart="crash.wasc")
+    reasons, counts, back = [], [], []
+    for _ in range(3):
+        m = ctx.sup.mark()
+        ctx.sup.call("launch", cart="crash.wasc")
+        term = ctx.sup.wait_terminated(m, 20)
+        reasons.append(term and term.get("reason"))
+        ctx.sup.wait_state("idle", m, 5)
+        back.append(round(kill_supervisor(ctx), 2))
+        counts.append(failures(ctx, "crash.wasc"))
+    fourth = ctx.sup.call("launch", cart="crash.wasc")
+    ctx.sup.call("reset_failures", cart="crash.wasc")
+    back.append(round(kill_supervisor(ctx), 2))
+    after_reset = failures(ctx, "crash.wasc")
+    ok = (reasons == ["trap"] * 3 and counts == [1, 2, 3] and not fourth.get("ok")
+          and fourth.get("reason") == "repeated_failures" and after_reset == 0)
+    return {"passed": ok, "metrics": {
+        "reasons": reasons, "count_after_each_restart": counts, "fourth_launch": fourth.get("reason"),
+        "count_after_reset_and_restart": after_reset, "supervisor_back_s": back,
+        "launcher_active": ctx.active("couchmix-launcher")}}
 
 
 def sc_malformed(ctx):
@@ -988,6 +1044,7 @@ def sc_restart_supervisor(ctx):
     ctx.launch("probe.wasc")
     time.sleep(0.5)
     game = ctx.last_launch()
+    ctx.sup.call("sync", timeout=60)  # the launch, pending, is on disk
     t = time.monotonic()
     subprocess.run(["systemctl", "--user", "kill", "-s", "KILL", "couchmix-supervisor.service"])
     time.sleep(0.5)
@@ -998,9 +1055,15 @@ def sc_restart_supervisor(ctx):
     r = subprocess.run(["systemctl", "--user", "is-active", (game.get("unit") or "x") + ".scope"],
                        capture_output=True, text=True)
     reaped = [e for e in ctx.sup_events(t) if e["kind"] == "reap_stale"]
-    ok = st.get("state") == "idle" and r.stdout.strip() != "active" and reaped
+    # Killed inside its first --launched-after (10 s): a launch the
+    # supervisor didn't see the end of, which the next one counts.
+    launched = any(e["kind"] == "launched" and e.get("cart") == "probe.wasc" for e in ctx.sup_events(game["t"]))
+    counted = failures(ctx, "probe.wasc")
+    ctx.sup.call("reset_failures", cart="probe.wasc")
+    ok = st.get("state") == "idle" and r.stdout.strip() != "active" and reaped and counted == (0 if launched else 1)
     return {"passed": bool(ok), "metrics": {"supervisor_back_s": round(back - t, 2),
                                             "state": st.get("state"), "stale_game_reaped": bool(reaped),
+                                            "unfinished_launch_counted": counted,
                                             "launcher_active": ctx.active("couchmix-launcher")}}
 
 
@@ -1309,6 +1372,7 @@ CHECKS = [
     ("force_quit_paused", sc_force_quit_paused),
     ("hang", sc_hang),
     ("crash_repeated", sc_crash_repeated),
+    ("crash_repeated_restart", sc_crash_repeated_restart),
     ("malformed", sc_malformed),
     ("launch_deadline", sc_launch_deadline),
     ("oom", sc_oom),
