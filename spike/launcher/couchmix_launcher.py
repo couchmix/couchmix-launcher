@@ -1013,17 +1013,20 @@ class Launcher:
 
     def handle_bt(self, msg):
         ev, rt = msg.get("event"), msg.get("reply_to")
-        if ev == "connected" and msg.get("socket"):
-            self.bt_up = True
-            self.bt.send(cmd="list")
-            self.bt.send(cmd="status")
-            self.sync_pairing()
-        elif ev == "disconnected" and msg.get("socket"):
-            self.bt_up = False
+        if ev in ("connected", "disconnected") and msg.get("socket"):
+            # Either way, a session we had went with the last connection
+            # (the manager ends the screen's when its launcher hangs up).
+            self.bt_up = ev == "connected"
             self.pair_session = None
             self.pair_starts = []
             self.pair_stale = False
+            self.pair_retry_at = None
+            self.pair_error = None
             self.prompt = None
+            if self.bt_up:
+                self.bt.send(cmd="list")
+                self.bt.send(cmd="status")
+                self.sync_pairing()
         elif rt == "list" and msg.get("ok"):
             self.bt_pads = [p for p in (msg.get("pads") or []) if isinstance(p, dict) and p.get("address")]
             self.ctl_sel = min(self.ctl_sel, len(self.controller_items()) - 1)

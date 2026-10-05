@@ -50,6 +50,16 @@ class LineSocket(QObject):
         if state != QLocalSocket.LocalSocketState.UnconnectedState or self.closed:
             return
         was, self.up = self.up, False
+        # on_down from the event loop, not from here: this runs inside
+        # send() when the write finds the other end gone, and the owner's
+        # on_down would land in the middle of whatever it was sending. On
+        # the Pi, couchmix-bt restarting that way left the pairing screen
+        # sure of a session nobody had, and nothing scanned (milestone 012).
+        QTimer.singleShot(0, self, lambda: self._down(was))
+
+    def _down(self, was):
+        if self.closed:
+            return
         if was and self.on_down:
             self.on_down()
         self.retry.start()
@@ -72,9 +82,11 @@ class LineSocket(QObject):
                 self.on_message(msg)
 
     def send(self, **msg):
+        """True if it went, as far as we can tell: False if we're not
+        connected, or the write found the other end gone."""
         if not self.up:
             return False
         msg.setdefault("t", time.monotonic())
         self.sock.write((json.dumps(msg) + "\n").encode())
         self.sock.flush()
-        return True
+        return self.up

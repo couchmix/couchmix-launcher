@@ -1067,6 +1067,7 @@ class Manager:
         self.input_seq = 0
         self.nudges = {}                # address -> (disconnects for no input, when the last was)
         self.tasks = set()
+        self.stopping = False           # on the way out: no new sessions
 
     # ── output ──
     def spawn(self, coro, where):
@@ -1724,6 +1725,10 @@ class Manager:
         multi = msg.get("multi", False) if mode == "pair" else False
         if not isinstance(multi, bool):
             return {"ok": False, "error": "multi must be true or false"}
+        if self.stopping:
+            # The launcher asks again when its session ends, and ours just
+            # did: started now, a session would only die with the process.
+            return {"ok": False, "error": "couchmix-bt is stopping"}
         s = self.session
         if s and s.task and (s.canceling or s.state in ("stopping", "done")):
             # One on its way out, as when the pairing screen closes and opens
@@ -1759,6 +1764,8 @@ class Manager:
                       or not burst[0] or not burst[2]):
             return {"ok": False, "error": "burst_on and idle_on must be numbers above 0; burst_off, "
                                           "idle_off and fast_for 0 or more"}
+        if self.stopping:
+            return {"ok": False, "error": "couchmix-bt is stopping"}
         self.session_seq += 1
         s = Session(self.session_seq, mode, transport, rssi_min, window, multi, client if multi else None,
                     tuple(float(v) for v in burst))
@@ -1875,6 +1882,7 @@ class Manager:
         code = 0 if stop.done() else 1
         if closed.done():
             self.log("bus_lost", detail="the system bus connection closed")
+        self.stopping = True
         s = self.session
         if s and s.task:
             s.cancel()

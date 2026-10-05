@@ -887,6 +887,26 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
         self.assertEqual(self.calls("/org/bluez", "UnregisterAgent"), [[AGENT_PATH]])
         self.assertFalse(self.prop(ADAPTER_PATH, ADAPTER, "Discovering"))
 
+    def test_no_new_session_while_stopping(self):
+        # Stopping ends the pairing screen's session, and the launcher asks
+        # again at once, on the same connection: on the Pi that started a
+        # session in the dying process, whose cleanup then failed on the
+        # closed bus. Refused now, and the next couchmix-bt gets the ask.
+        self.mock(ADAPTER_PATH).AddMethod(ADAPTER, "StopDiscovery", "", "", SLOW_STOP_DISCOVERY)
+        self.start_manager()
+        c = self.client
+        sid = c.cmd("pair_start", multi=True)["session"]["id"]
+        c.wait("discovering", on=True)
+        self.mgr.proc.terminate()
+        time.sleep(0.3)  # the session's cleanup is under way (StopDiscovery takes 1 s)
+        r = c.cmd("pair_start", multi=True)
+        self.assertEqual((r["ok"], r["error"]), (False, "couchmix-bt is stopping"))
+        self.assertEqual(c.wait("session_done")["session"], sid)
+        self.assertEqual(self.mgr.stop(), 0)
+        self.assertEqual(len(c.all("session_done")), 1)
+        with open(self.mgr.log_path) as f:
+            self.assertNotIn("Traceback", f.read())
+
     # ── the pairing screen: a multi session ──
     PAD_A = "E4:17:D8:00:00:0A"
     PAD_B = "E4:17:D8:00:00:0B"

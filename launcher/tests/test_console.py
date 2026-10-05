@@ -1352,6 +1352,45 @@ class Pairing(Base):
         self.advance(5.1)
         self.assertEqual(self.bt.cmds().count("pair_start"), 3, "asked for again")
 
+    def test_couchmix_bt_stopping_mid_session(self):
+        """On the Pi: couchmix-bt, stopping, ended the screen's session; the
+        launcher asked again on the dying connection, and the write that
+        found it gone took it down in the middle of the asking. The session
+        it then thought it had was nobody's, and nothing scanned after
+        couchmix-bt came back. A new connection starts afresh."""
+        c = self.open(session=2)
+        bt = self.bt
+        orig = bt.send
+
+        def send_and_die(**msg):
+            ok = orig(**msg)
+            if msg.get("cmd") == "pair_start":
+                bt.send = orig
+                bt.up = False
+                c.on_bt_down()  # from inside the send, as the socket did
+            return ok
+        bt.send = send_and_die
+        c.on_bt({"event": "session_done", "session": 2, "result": "canceled", "multi": True})
+        n = bt.cmds().count("pair_start")
+        bt.up = True
+        c.on_bt_up()
+        self.assertEqual(bt.cmds().count("pair_start"), n + 1, "asked again on the new connection")
+        self.reply(1)
+        self.ev("pairing", "E4:17:D8:00:00:01", "Pro Controller", session=1)
+        self.assertEqual(self.rows()[1], ("", "Pro Controller", "Pairing..."))
+
+    def test_a_refusal_before_couchmix_bt_restarts_isnt_waited_out(self):
+        c = self.open()
+        c.on_bt({"event": "session_done", "session": 7, "result": "error", "multi": True})
+        self.assertIn("Trying again", c.pairing_view()["line"])
+        n = self.bt.cmds().count("pair_start")
+        self.bt.up = False
+        c.on_bt_down()
+        self.bt.up = True
+        c.on_bt_up()
+        self.assertEqual(self.bt.cmds().count("pair_start"), n + 1)
+        self.assertEqual(c.pairing_view()["line"], PAIR_LINE)
+
     def test_from_controllers_over_a_paused_game(self):
         c = self.connect()
         c.on_bt_up()

@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""LineSocket (couchmix_launcher/sockets.py) against a real Unix socket, on
+Qt's event loop. Needs PySide6, so it runs in the sim image:
+
+  python3 -m unittest tests.test_sockets      (from launcher/)
+"""
+
+import os
+import shutil
+import socket
+import sys
+import tempfile
+import time
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+try:
+    from PySide6.QtCore import QCoreApplication
+
+    from couchmix_launcher.sockets import LineSocket
+except ImportError:
+    LineSocket = None
+
+
+@unittest.skipIf(LineSocket is None, "needs PySide6 (run it in the sim image)")
+class LineSocketTest(unittest.TestCase):
+    def setUp(self):
+        self.app = QCoreApplication.instance() or QCoreApplication([])
+        self.tmp = tempfile.mkdtemp(prefix="linesock-")
+        self.path = os.path.join(self.tmp, "s.sock")
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.srv.bind(self.path)
+        self.srv.listen(4)
+        self.calls = []
+        self.sending = False
+        self.ls = LineSocket(self.path, lambda m: self.calls.append(("msg", m.get("event"))),
+                             lambda: self.calls.append(("up", self.sending)),
+                             lambda: self.calls.append(("down", self.sending)))
+
+    def tearDown(self):
+        self.ls.close()
+        self.srv.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def pump(self, until, timeout=3.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.app.processEvents()
+            if until():
+                return True
+            time.sleep(0.01)
+        return False
+
+    def kinds(self, kind):
+        return [c for c in self.calls if c[0] == kind]
+
+    def test_on_down_never_runs_inside_send(self):
+        """A write that finds the other end gone took the socket down from
+        inside send(), and the owner's on_down ran in the middle of what it
+        was sending: on the Pi the launcher then recorded a pairing session
+        on a connection that had gone, and asked for none on the next."""
+        self.assertTrue(self.pump(lambda: self.kinds("up")))
+        conn, _ = self.srv.accept()
+        conn.sendall(b'{"event": "hello"}\n')
+        self.assertTrue(self.pump(lambda: self.kinds("msg")))
+        conn.close()
+        time.sleep(0.2)  # gone, and Qt hasn't looked yet
+        self.sending = True
+        sent = [self.ls.send(cmd="pair_start"), self.ls.send(cmd="list")]
+        self.sending = False
+        self.assertEqual(self.kinds("down"), [], "not from inside send()")
+        self.assertFalse(sent[-1], "a send after it went says so")
+        self.assertTrue(self.pump(lambda: self.kinds("down")))
+        self.assertEqual(self.kinds("down"), [("down", False)])
+        self.assertFalse(self.ls.up)
+        # And it connects again.
+        self.assertTrue(self.pump(lambda: len(self.kinds("up")) == 2))
+        self.assertEqual(self.kinds("up"), [("up", False), ("up", False)])
+        self.srv.accept()[0].close()
+
+    def test_closed_for_good_says_nothing_more(self):
+        self.assertTrue(self.pump(lambda: self.kinds("up")))
+        self.ls.close()
+        self.pump(lambda: False, timeout=0.3)
+        self.assertEqual(self.kinds("down"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

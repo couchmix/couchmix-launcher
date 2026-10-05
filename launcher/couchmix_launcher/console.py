@@ -1309,6 +1309,11 @@ class Console:
                  reason=safe(msg.get("reason") or "", 40))
 
     def on_bt_up(self):
+        # A new connection: whatever session we had went with the last one
+        # (couchmix-bt ends a pairing screen's session when its launcher
+        # hangs up, and a restarted one has none), even if on_bt_down came
+        # in a muddled order.
+        self.on_bt_down()
         self.bt.send(cmd="list")
         self.bt.send(cmd="status")
         self.sync_pairing()
@@ -1318,6 +1323,8 @@ class Console:
         self.pair_session = None
         self.pair_starts = []
         self.pair_stale = False
+        self.pair_retry_at = None  # a new couchmix-bt is asked at once
+        self.pair_error = None
         self.prompt = None
 
     def on_bt(self, msg):
