@@ -179,6 +179,22 @@ self.UpdateProperties("org.bluez.Device1", {"Paired": dbus.Boolean(True), "Bonde
 PAIR_OK = PAIR.replace("BONDED", "True")
 PAIR_NOT_BONDED = PAIR.replace("BONDED", "False")
 
+# Pair as BlueZ does it for a pad that isn't connected: the link comes up
+# first (Connected, from the kernel's Device Connected), then the bond
+# (Paired), in two PropertiesChanged.
+PAIR_CONNECTS_FIRST = """
+self.UpdateProperties("org.bluez.Device1", {"Connected": dbus.Boolean(True)})
+time.sleep(0.3)
+""" + PAIR_OK
+
+# The link comes up, and then the pad refuses to bond. The test drops the
+# link itself a moment later, as the kernel does once nobody holds it.
+PAIR_CONNECTS_THEN_FAILS = """
+self.UpdateProperties("org.bluez.Device1", {"Connected": dbus.Boolean(True)})
+time.sleep(0.3)
+raise dbus.exceptions.DBusException("Authentication Failed", name="org.bluez.Error.AuthenticationFailed")
+"""
+
 
 def pair_error(name):
     return f'raise dbus.exceptions.DBusException("pairing failed", name="{name}")'
@@ -1761,6 +1777,107 @@ raise dbus.exceptions.DBusException("Already Exists", name="org.bluez.Error.Alre
         self.assertEqual([(h["reason"], h["address"]) for h in held], [("connected", self.PAD_A)])
         self.assertFalse(self.logged("hold", address=self.PAD_A)[-1]["discovering"], "no session yet")
         self.assertIsNone(c.cmd("status")["hold"])
+        c.cmd("pair_cancel")
+        c.wait("session_done", session=sid)
+
+    def test_paired_after_connected_keeps_the_hold_for_its_setup(self):
+        # When the Pi pairs a pad, BlueZ says Connected (the link) before
+        # Paired (the bond). The bond's hold mustn't cut short the one for
+        # its driver's setup: no burst until it has its input devices.
+        self.input_node("input0")  # pwr_button
+        path = self.add_device(self.PAD, rssi=None, pair=PAIR_CONNECTS_FIRST)
+        self.mock(path).AddMethod(DEVICE, "Disconnect", "", "", DISCONNECT)
+        sid = self.start_multi("--input-wait", "4", "--silent-wait", "0.3", "--settle", "0.6",
+                               "--burst-on", "0.6", "--burst-off", "0.3")
+        c = self.client
+        self.advertise({path: -60}, lambda: c.all("connected", address=self.PAD), what="connected")
+        holds = self.logged("hold", address=self.PAD)
+        self.assertEqual([h["reason"] for h in holds], ["connected", "paired"])
+        self.assertGreater(holds[1]["seconds"], 3.0, "Paired kept the setup's hold")
+        time.sleep(1.5)  # well past --settle after Paired, with no input device yet
+        self.assertFalse(self.discovering())
+        self.assertEqual(self.session()["state"], "settling")
+        self.pad_nodes()
+        self.send_events("event5")
+        t = time.monotonic()
+        c.wait("discovering", on=True, session=sid, timeout=3)
+        self.assertGreater(time.monotonic() - t, 0.4, "--settle after it was set up")
+        self.assertEqual([h["reason"] for h in self.logged("hold", address=self.PAD)][-1], "set_up")
+        self.assertEqual(self.calls(path, "Disconnect"), [])
+        c.cmd("pair_cancel")
+        c.wait("session_done", session=sid)
+
+    def test_a_pad_that_disconnects_holds_nothing(self):
+        # A pairing that fails once the link is up: the burst after it
+        # waits only while the link lasts, not the setup's hold.
+        path = self.add_device(self.PAD, rssi=None, pair=PAIR_CONNECTS_THEN_FAILS)
+        sid = self.start_multi("--input-wait", "4", "--settle", "4", "--retry-after", "30",
+                               "--burst-on", "0.6", "--burst-off", "0.3")
+        c = self.client
+        self.advertise({path: -60}, lambda: c.all("failed", address=self.PAD), what="failed")
+        self.assertEqual(self.logged("hold", address=self.PAD)[-1]["reason"], "connected")
+        time.sleep(0.3)
+        self.assertFalse(self.discovering(), "not while the link is up")
+        t = time.monotonic()
+        self.mock(path).UpdateProperties(DEVICE, {"Connected": dbus.Boolean(False)})
+        c.wait("discovering", on=True, session=sid, timeout=2)
+        self.assertLess(time.monotonic() - t, 1.0)
+        self.assertTrue(self.logged("unhold", address=self.PAD))
+        self.assertIsNone(c.cmd("status")["hold"])
+        # A pad turned off after it was set up: the same.
+        a = self.add_paired_pad(self.PAD_A)
+        self.input_node("input40", uniq=self.PAD_A, event="event9")
+        self.bluez.ConnectDevice("hci0", self.PAD_A)
+        c.wait("connected", address=self.PAD_A)
+        self.send_events("event9")
+        wait_until(lambda: self.logged("hold", address=self.PAD_A, reason="set_up"), timeout=3, what="set up")
+        self.assertFalse(self.discovering())
+        self.mock(a).UpdateProperties(DEVICE, {"Connected": dbus.Boolean(False)})
+        c.wait("disconnected", address=self.PAD_A)
+        wait_until(self.discovering, timeout=1.5, what="discovery back on")
+        c.cmd("pair_cancel")
+        c.wait("session_done", session=sid)
+
+    def test_the_screen_closing_during_a_hold(self):
+        # The screen closes while a pad's connection holds its burst back
+        # (the launcher closes it once a pad is here): the session ends at
+        # once with nothing scanning, and the next one waits out the hold.
+        self.add_paired_pad(self.PAD_A)
+        sid = self.start_multi("--settle", "1.5", "--burst-on", "5", "--burst-off", "0.3")
+        c = self.client
+        self.bluez.ConnectDevice("hci0", self.PAD_A)
+        c.wait("connected", address=self.PAD_A)
+        wait_until(lambda: self.session()["state"] == "settling", timeout=2, what="settling")
+        t = time.monotonic()
+        c.cmd("pair_cancel")
+        done = c.wait("session_done", session=sid, timeout=2)
+        self.assertLess(time.monotonic() - t, 0.5)
+        self.assertEqual(done["result"], "canceled")
+        self.assertEqual(c.all("failed"), [])
+        self.assertFalse(self.discovering())
+        self.assertIsNone(self.session())
+        sid2 = c.cmd("pair_start", multi=True)["session"]["id"]
+        wait_until(lambda: self.session()["state"] == "settling", timeout=1, what="settling again")
+        c.wait("discovering", on=True, session=sid2, timeout=3)
+        self.assertGreater(time.monotonic() - t, 0.9)
+        c.cmd("pair_cancel")
+        c.wait("session_done", session=sid2)
+        self.assertFalse(self.discovering())
+
+    def test_pads_connected_at_start_hold_nothing(self):
+        # couchmix-bt restarted (a deploy) with the pairing screen open and
+        # a pad connected long ago: its check runs, but it holds nothing.
+        self.pad_with_no_input(connected=True)
+        self.pad_nodes()
+        self.start_manager("--input-wait", "3", "--silent-wait", "1.0", "--settle", "5")
+        c = self.client
+        t = time.monotonic()
+        sid = c.cmd("pair_start", multi=True)["session"]["id"]
+        self.send_events("event5")
+        c.wait("discovering", on=True, session=sid, timeout=2)
+        self.assertLess(time.monotonic() - t, 1.0)
+        wait_until(self.talking, timeout=3, what="it talking")
+        self.assertEqual(self.logged("hold") + self.logged("bursts_held"), [])
         c.cmd("pair_cancel")
         c.wait("session_done", session=sid)
 

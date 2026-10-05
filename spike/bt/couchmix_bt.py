@@ -32,9 +32,12 @@ changing holds the bursts: BlueZ saying it's Connected, or Paired, ends a
 burst under way at once and the next waits. The hold lasts while its driver
 sets it up (connected with no input device yet, up to --input-wait) and
 --settle seconds (15) after its input device appears; without the input
-check, --settle after the change. A pad this service disconnected to make
-it reconnect (below) holds it too, so it pages back in with the radio quiet.
-Each hold is logged ("hold", with "discovering": whether a burst was on),
+check, --settle after the change. Paired coming after Connected, as it does
+when the Pi pairs a pad, doesn't cut that short. A pad this service
+disconnected to make it reconnect (below) holds it too, so it pages back in
+with the radio quiet; any other pad's hold ends when it disconnects (a
+pairing that failed, a pad turned off), so the next burst needn't wait for
+a pad that's gone. Each hold is logged ("hold", with "discovering": whether a burst was on),
 and so is a burst that's due but waits ("bursts_held", with the reason and
 the pad). BlueZ only says Connected once the pad has paged in, so a pad
 that pages in during a burst still finds inquiry on; StopDiscovery returns
@@ -1185,10 +1188,10 @@ class Manager:
         self.emit("bluez", up=up)
         if up:
             # Pads already connected at start (or after a bluetoothd restart)
-            # aren't news.
+            # aren't news, and hold no discovery: they were set up long ago.
             self.announced = {d.address for d in self.backend.devices.values() if d.paired and d.connected}
             for address in sorted(self.announced):
-                self.watch_input(self.backend.devices[address])
+                self.watch_input(self.backend.devices[address], fresh=False)
         else:
             self.input_watch.clear()
             for address in sorted(self.announced):
@@ -1254,23 +1257,43 @@ class Manager:
                 # with the radio quiet.
                 self.expect_back.discard(dev.address)
                 self.hold(dev, "reconnecting")
+            else:
+                # It's gone (a pairing that failed, a pad turned off or out
+                # of range): nothing of it to keep the radio quiet for.
+                self.unhold(dev.address)
         elif changed.get("Paired") and not before.get("Paired"):
             self.hold(dev, "paired")
 
     def hold(self, dev, reason, seconds=None):
-        """No discovery for seconds (--settle) from now, for this pad. A
-        newer hold for the same pad replaces its last; a burst under way
-        ends at once."""
+        """No discovery for seconds (--settle) from now, for this pad, or
+        longer if it's held longer already: Paired comes after Connected
+        when the Pi pairs a pad, and mustn't cut short the hold for its
+        driver's setup. Only set_up, its driver done, ends a hold sooner. A
+        burst under way ends at once."""
         seconds = self.args.settle if seconds is None else seconds
         if self.args.settle <= 0:
             return
-        self.holds[dev.address] = (time.monotonic() + seconds, reason)
+        now = time.monotonic()
+        until = now + seconds
+        last = self.holds.get(dev.address)
+        if last and last[0] > until and reason != "set_up":
+            until = last[0]
+        self.holds[dev.address] = (until, reason)
         s = self.session
         cut = bool(s and s.multi and s.discovering)
-        self.log("hold", address=dev.address, name=dev.name, reason=reason, seconds=round(seconds, 1),
+        self.log("hold", address=dev.address, name=dev.name, reason=reason, seconds=round(until - now, 1),
                  discovering=cut, **({"session": s.id} if s else {}))
         if s and s.multi:
             s.interrupt()
+
+    def unhold(self, address):
+        """This pad's hold is over: it disconnected, or is gone."""
+        if self.holds.pop(address, None) is None:
+            return
+        self.log("unhold", address=address)
+        s = self.session
+        if s and s.multi:
+            s.wake.set()  # a burst held back for it looks again (hush)
 
     def held(self):
         """(until, reason, address) of the hold that lasts longest, or None."""
@@ -1285,6 +1308,8 @@ class Manager:
 
     def on_device_removed(self, dev):
         self.input_watch.pop(dev.address, None)
+        self.expect_back.discard(dev.address)
+        self.unhold(dev.address)
         if dev.address in self.announced:
             self.announced.discard(dev.address)
             self.emit("disconnected", address=dev.address, name=dev.name, icon=dev.icon)
@@ -1310,13 +1335,14 @@ class Manager:
             self.emit("disconnected", address=dev.address, name=dev.name, icon=dev.icon)
 
     # ── a connected gamepad with no input device, or one that says nothing ──
-    def watch_input(self, dev):
-        """It just connected: check its driver sets it up, and that it talks."""
+    def watch_input(self, dev, fresh=True):
+        """It just connected (fresh), or was connected when this service
+        started: check its driver sets it up, and that it talks."""
         if not self.checks_pads() or dev.icon != GAMEPAD_ICON:
             return
         self.input_seq += 1
         self.input_watch[dev.address] = (self.input_seq, time.monotonic())
-        self.spawn(self.check_pad(dev.address, self.input_seq), "check_pad")
+        self.spawn(self.check_pad(dev.address, self.input_seq, fresh), "check_pad")
 
     def watching(self, address, n):
         """Whether the check numbered n is still this pad's: it's still
@@ -1331,7 +1357,7 @@ class Manager:
         s = self.session
         return bool((s and s.target == address) or any(p.address == address for p in self.prompts.values()))
 
-    async def check_pad(self, address, n):
+    async def check_pad(self, address, n, fresh=True):
         """A gamepad that just connected. With no input device --input-wait
         seconds on, it's disconnected once so that its driver probes it
         again when it reconnects. Once it has one, a pad with a motion
@@ -1361,7 +1387,8 @@ class Manager:
             await asyncio.sleep(max(0.01, min(INPUT_POLL_S, deadline - now)))
         set_up = time.monotonic()
         dev = self.backend.devices[address]
-        self.hold(dev, "set_up")  # its driver's done: --settle from now
+        if fresh:
+            self.hold(dev, "set_up")  # its driver's done: --settle from now
         heard = await self.listen(address, n, set_up) if self.args.silent_wait > 0 else None
         if not self.watching(address, n):
             return
