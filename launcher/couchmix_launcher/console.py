@@ -12,10 +12,9 @@ timer(seconds, fn) runs fn later; every timer callback checks it still
 applies, so nothing ever needs cancelling.
 
 Screens (while no game is in front, or one is suspended): home, all
-(All games), game (Game info), add, controllers, pairing, settings
-(milestone 014). Home is one row: the suspended game first, then the
-library's games, recently played first, and dev carts, up to HOME_MAX;
-then All games. Up from the row is the top bar, the profile's avatar and
+(All games), game (Game info), add, pairing, settings (milestone 014).
+Home is one row: the suspended game first, then the library's games,
+recently played first, and dev carts, up to HOME_MAX; then All games. Up from the row is the top bar, the profile's avatar and
 the Settings gear. A on a game plays it (or resumes it, or downloads it,
 or opens Game info when it can't be played); Options (Start on the pad:
 +, Menu, Options) opens a menu beside it. Over the screens: that menu, a
@@ -115,7 +114,6 @@ HINTS = {
     "game_none": [("B", "Back")],
     "add": [("B", "Cancel"), ("LB/RB", "Move cursor"), ("X", "Delete"), ("Y", "Shift"), ("Start", "Add"),
             ("A", "Type")],
-    "controllers": [("B", "Back"), ("A", "Select")],
     "pairing": [("B", "Done")],
     "options": [("B", "Back"), ("A", "Select")],
     "dialog": [("B", "No"), ("A", "Yes")],
@@ -130,10 +128,11 @@ GLYPHS = {"playstation": {"A": "×", "B": "○", "X": "□", "Y": "△", "LB/RB"
           "xbox": {"Start": "≡"},
           "nintendo": {"LB/RB": "L/R", "Start": "+"}}
 
-PAIR_TITLE = "Pair controllers"
-PAIR_LINE = "Hold the pairing button on a controller. Paired controllers appear here."
-NO_PAD_LINE = "Press a button on a paired controller, or hold the pairing button on a new one."
-PAIR_ROWS = 8  # pads listed on the pairing screen
+PAIR_TITLE = "Connect a controller"
+PAIR_LINE = "Press a button on a paired controller, or hold the pairing button on a new one."
+# Pads listed on the pairing screen: as many as fit at 1080p under its
+# line and above its Done (qml/Pairing.qml).
+PAIR_ROWS = 5
 
 # Milestone 006: Settings, the power menu and the library's place, with
 # couchmix-system (system/ at the repo root) behind the first two.
@@ -145,26 +144,24 @@ POWER_GIVE_UP_S = 60.0  # "Restarting..." and still here: it isn't happening
 # only from this long after the dialog came up (Go back always does).
 KEEP_AFTER_S = 2.0
 NO_SYSTEM = "The console's system service isn't running, so this isn't available right now."
-# Appearance and Controllers joined in milestone 014; the screen itself is
-# restyled into the mockup's sections later in the milestone.
-SETTINGS_ROWS = [("display", "Display"), ("appearance", "Appearance"), ("sound", "Sound"),
-                 ("controllers", "Controllers"), ("storage", "Storage"), ("about", "About"),
-                 ("reboot", "Restart"), ("poweroff", "Shut down"), ("back", "Back")]
+# Settings, as the milestone 014 mockup draws it: these sections at the
+# left, the focused one's settings at the right.
+SECTIONS = [("display", "Display"), ("sound", "Sound"), ("controllers", "Controllers"), ("storage", "Storage"),
+            ("about", "About"), ("power", "Power")]
+# Rows in view at once, where a list can run long: it scrolls past them.
+MODES_SHOWN = 4  # the TV's modes, above Appearance
+PADS_SHOWN = 5  # the pads in Controllers
 POWER_MENU = [("Restart", "reboot"), ("Shut down", "poweroff"), ("Cancel", "cancel")]
 POWER_CANCEL = 2  # the menu opens on Cancel
 # The confirm after Restart or Shut down opens on Cancel too: A presses the
 # button with the focus, and the focus has to be moved to Restart first.
-POWER_ASK_HINTS = [("B", "Cancel"), ("A", "Select")]
+# The menu and its confirm have the same hints.
+POWER_HINTS = [("B", "Cancel"), ("A", "Select")]
 POWER_WORDS = {"reboot": ("Restart", "Restarting..."), "poweroff": ("Shut down", "Shutting down...")}
-SETTINGS_HINTS = {"rows": [("B", "Back"), ("A", "Select")],
-                  "sound": [("B", "Back"), ("←→", "Volume"), ("A", "Mute")],
-                  "appearance": [("B", "Back"), ("A", "Switch")],
-                  "modes": [("B", "Back"), ("A", "Use")], "power": [("B", "Cancel"), ("A", "Select")]}
-RULES = {"1080p60": "Chosen automatically: 1080p at 60 Hz, the best this console does.",
-         "largest": "Chosen automatically: the largest mode up to 1080p that this TV offers at 50 Hz or more.",
-         "preferred": "Chosen automatically: the TV's own choice, as it offers nothing up to 1080p "
-                      "at 50 Hz or more."}
-SIZES = {(3840, 2160): "4K", (2560, 1440): "1440p", (1920, 1080): "1080p", (1280, 720): "720p"}
+# The hints on a Settings row whose A isn't Select, by what the row does.
+SETTING_HINTS = {"volume": [("B", "Back"), ("←→", "Volume")], "forget": [("B", "Back"), ("A", "Forget")],
+                 "pad": [("B", "Back")]}
+NO_BT = "Bluetooth isn't running, so pairing and forgetting don't work right now."
 
 
 def safe(text, limit=400):
@@ -239,15 +236,15 @@ class NoSocket:
 
 
 def mode_of(v):
-    """A display mode from couchmix-system, checked: {id, label, short},
-    or None."""
+    """A display mode from couchmix-system, checked: {id, name}, the name
+    as Settings says it ("1920 × 1080 at 60 Hz"), or None."""
     if not isinstance(v, dict) or not string(v.get("id")):
         return None
     w, h, hz = pixels(v.get("width")), pixels(v.get("height")), number(v.get("hz"))
-    short = SIZES.get((w, h)) or (f"{w}x{h}" if w and h else "")
-    if hz:
-        short += ", " + f"{hz:.2f}".rstrip("0").rstrip(".") + " Hz"
-    return {"id": safe(v["id"], 40), "label": safe(v.get("label") or v["id"], 80), "short": safe(short, 40)}
+    name = f"{w} × {h}" if w and h else safe(v.get("label") or v["id"], 80)
+    if w and h and hz:
+        name += " at " + f"{hz:.2f}".rstrip("0").rstrip(".") + " Hz"
+    return {"id": safe(v["id"], 40), "name": safe(name, 80)}
 
 
 def pixels(v):
@@ -395,7 +392,6 @@ class Console:
         self.page_from = "home"  # where B on Game info goes
         self.appearance = APPEARANCES[0]  # light, unless launcher-state.json says dark
         self.confirm = None  # {"cmd", "id", "name"} while asking; "network" also has the launch
-        self.ctl_sel = 0
         self.kb = None  # the on-screen keyboard, on the add screen
         self.add_draft = None  # what was typed when B left the keyboard
         self.add_restored = False
@@ -413,9 +409,14 @@ class Console:
         self.system = system or NoSocket()
         self.sys = {}  # its latest state: display, sound, power
         self.sys_info = None  # its answer to "info": versions and facts
-        self.set_sel = 0  # the focused Settings row
-        self.modes_open = False  # Settings' list of display modes
-        self.mode_sel = 0
+        # Settings: the focused section; whether its rows have the focus
+        # (pane), and which (what it does, else its place); a long list's
+        # first row in view (the TV's modes, the pads).
+        self.set_sel = 0
+        self.pane = False
+        self.pane_key = None
+        self.pane_idx = 0
+        self.rows_first = 0
         self.trial_until = None  # a display mode on trial goes back by itself then
         self.trial_id = None
         self.trial_answered = None  # answered here: hidden until the service agrees
@@ -589,8 +590,8 @@ class Console:
             return self.press_options(action)
         if self.screen == "settings":
             return self.press_settings(action)
-        handler = {"controllers": self.press_controllers, "pairing": self.press_pairing, "game": self.press_game,
-                   "add": self.press_add, "all": self.press_all}.get(self.screen, self.press_home)
+        handler = {"pairing": self.press_pairing, "game": self.press_game, "add": self.press_add,
+                   "all": self.press_all}.get(self.screen, self.press_home)
         handler(action)
 
     def on_input(self, msg):
@@ -731,7 +732,6 @@ class Console:
         elif self.screen == "add":
             self.close_add()
         self.page = self.page_rec = None
-        self.modes_open = False
         self.bar = None
         self.set_screen("home")
 
@@ -1123,6 +1123,8 @@ class Console:
             if action in ("confirm", "back"):
                 self.answer_network(action == "confirm")
             return
+        if c["cmd"] == "forget":
+            return self.press_forget(action)
         if action == "confirm":
             self.log(c["cmd"] + "_press", id=c["id"])  # uninstall_press, remove_press, ...
             if not self.send_game_cmd(c["cmd"], c["id"]):
@@ -1306,53 +1308,18 @@ class Console:
             self.add_pending = None
             self.add_error = "The console didn't answer. Try again."
 
-    # ── controllers and pairing ──
-    def controller_items(self):
-        items = [(PAIR_TITLE, ("pair", None))]
-        for pad in self.bt_pads:
-            state = "connected" if pad.get("connected") else "not connected"
-            items.append((f"Forget {safe(pad.get('name') or pad.get('address'), 60)} ({state})",
-                          ("forget", pad.get("address"))))
-        items.append(("Back", ("back", None)))
-        return items
-
-    def open_controllers(self):
-        """Settings' Controllers: the paired pads, Pair controllers, Forget."""
-        self.ctl_sel = 0
-        self.set_screen("controllers")
-        self.bt.send(cmd="list")
-
-    def press_controllers(self, action):
-        items = self.controller_items()
-        self.ctl_sel = min(self.ctl_sel, len(items) - 1)
-        if action in ("up", "down", "left", "right"):
-            i = self.ctl_sel
-            self.ctl_sel = (i + (1 if action in ("down", "right") else -1)) % len(items)
-            self.log("focus_moved", screen="controllers", **{"from": i, "to": self.ctl_sel})
-        elif action == "back":
-            self.set_screen("settings")
-        elif action == "confirm":
-            what, address = items[self.ctl_sel][1]
-            if what == "pair":
-                self.open_pairing("menu")
-            elif what == "forget":
-                self.log("forget_press", address=address)
-                self.bt.send(cmd="forget", address=address)
-            else:
-                self.set_screen("settings")
-
-    # The pairing screen.
+    # ── pairing ──
     def open_pairing(self, why):
         """Up until the player closes it, whatever opened it: "menu"
-        (Controllers' Pair controllers) or "no_controller" (nothing
-        connected, after the grace). Closed, it goes back to Controllers,
-        or else home (with the game suspended, if one is)."""
+        (Settings' Pair a controller) or "no_controller" (nothing
+        connected, after the grace). Closed, it goes back to Settings'
+        Controllers, or else home (with the game suspended, if one is)."""
         if self.state in GAME_FRONT or self.powering or not self.state_known:
             return False
         if self.screen == "pairing" and self.at_screens():
             return True
-        if self.screen == "controllers" and self.at_screens():
-            self.pair_return = "controllers"
+        if self.screen == "settings" and self.section() == "controllers" and self.at_screens():
+            self.pair_return = "settings"
         else:
             self.pair_return = "home"
         self.log("pair_open", why=why, state=self.state, pads=len(self.connected()))
@@ -1361,7 +1328,6 @@ class Console:
         if self.screen == "add":
             self.close_add()
         self.page = self.page_rec = None
-        self.modes_open = False
         self.pair_why = why
         self.pair_pads = {}
         self.pair_error = None
@@ -1380,13 +1346,12 @@ class Console:
         back = self.pair_return
         self.pair_pads = {}
         self.pair_error = None
-        if back == "controllers" and why not in ("game", "home"):
-            self.ctl_sel = 0
-            self.set_screen("controllers")
+        if back == "settings" and why not in ("game", "home"):
+            self.set_screen("settings")  # on Controllers, where it was
         else:
             self.set_screen("home")
         self.sync_pairing()  # the scanning stops first
-        if self.screen == "controllers":
+        if self.screen == "settings":
             self.bt.send(cmd="list")
 
     def press_pairing(self, action):
@@ -1522,7 +1487,6 @@ class Console:
         ev, rt = msg.get("event"), msg.get("reply_to")
         if rt == "list" and msg.get("ok"):
             self.bt_pads = [p for p in dicts(msg.get("pads")) if string(p.get("address"))]
-            self.ctl_sel = min(self.ctl_sel, len(self.controller_items()) - 1)
         elif rt == "status" and msg.get("ok"):
             # A session the last launcher left running (couchmix-bt keeps a
             # session going until it's cancelled): not ours to leave on.
@@ -2052,14 +2016,6 @@ class Console:
         """The top bar's: the profile's initial."""
         return {"initial": PROFILE_INITIAL}
 
-    def players_view(self):
-        """couchmix-input's pads, by player number."""
-        out = []
-        for p in self.numbered():
-            out.append({"slot": p["slot"] + 1, "name": safe(p.get("name") or "Controller", 60),
-                        "battery": battery_text(p.get("battery")), "silent": bool(p.get("silent"))})
-        return out
-
     def page_status_view(self):
         """Game info's state line and progress, apart from the rest of
         the page: they change with every download event, the rest seldom."""
@@ -2123,61 +2079,41 @@ class Console:
                 "row": -1 if k is None else kb.row, "col": 0 if k is None else k.col,
                 "span": osk.COLS if k is None else k.span, "note": note, "tone": tone}
 
-    def controllers_view(self):
-        items = self.controller_items()
-        self.ctl_sel = min(self.ctl_sel, len(items) - 1)
-        rows = []
-        for label, (what, address) in items:
-            pad = next((p for p in self.bt_pads if p.get("address") == address), None) if address else None
-            detail = ""
-            if pad:
-                # Whether it's connected, and its battery, at the row's right
-                # end: at the end of the label a long name would cut them off.
-                label = f"Forget {safe(pad.get('name') or address, 60)}"
-                battery = battery_text(pad.get("battery"))
-                detail = "Connected" if pad.get("connected") else "Not connected"
-                detail += f"  ·  {battery}" if battery else ""
-            rows.append({"label": label, "kind": what, "detail": detail})
-        return {"items": rows, "focus": self.ctl_sel, "bt": bool(self.bt.up)}
+    @staticmethod
+    def player(slot):
+        """A pad's player, as Settings and the pairing screen say it after
+        its name ("Pro Controller · Player 1"), so a long name is cut short
+        before it, not the number: "" before it has one."""
+        return f"Player {slot + 1}" if slot is not None else ""
 
     def pairing_view(self):
-        """The pairing screen: a line saying what to do (or what's wrong),
-        and every pad, by player number: those connected, then those
-        couchmix-bt is pairing that couchmix-input hasn't listed yet."""
+        """The pairing screen (milestone 014's G-Pairing): what to do, and
+        every pad, by player number: those connected (ticked), then those
+        couchmix-bt is pairing that couchmix-input hasn't listed yet. Under
+        them, a last line that says it's looking, or what's wrong."""
         if self.screen != "pairing":
             return {}
         rows, listed = [], set()
         for p in sorted(self.pads, key=lambda p: (slot_of(p.get("slot")) is None, p.get("slot") or 0)):
-            key = p["key"]
-            listed.add(key)
-            slot = slot_of(p.get("slot"))
-            if p.get("silent"):
-                status, tone = "Not responding", "bad"
-            elif key.upper() in self.pair_pads or key in self.pair_pads:
-                status, tone = "Paired", "ok"
-            else:
-                status, tone = "Connected", "ok"
-            battery = battery_text(p.get("battery"))
-            rows.append({"player": f"P{slot + 1}" if slot is not None else "", "name": safe(p.get("name") or
-                         "Controller", 60), "status": status + (f"  ·  battery {battery}" if battery else ""),
-                         "tone": tone})
+            listed.add(p["key"].lower())
+            silent = bool(p.get("silent"))
+            rows.append({"label": safe(p.get("name") or "Controller", 60), "player": self.player(slot_of(p.get("slot"))),
+                         "status": "Not responding" if silent else "", "tone": "bad" if silent else "ok"})
         for address, p in sorted(self.pair_pads.items(), key=lambda kv: kv[1]["n"]):
-            if address.lower() in listed or address in listed:
+            if address.lower() in listed:
                 continue
             status, tone = {"pairing": ("Pairing...", "busy"), "connecting": ("Connecting...", "busy"),
                             "connected": ("Connecting...", "busy"),
-                            "failed": ("Didn't pair. Hold its pairing button to try again.", "bad")}[p["state"]]
-            rows.append({"player": "", "name": p["name"], "status": status, "tone": tone})
+                            "failed": ("Didn't pair: hold its pairing button again", "bad")}[p["state"]]
+            rows.append({"label": p["name"], "player": "", "status": status, "tone": tone})
         if not self.bt.up:
-            line, tone = "Bluetooth isn't running, so nothing can pair. It starts again by itself.", "bad"
+            status, tone = "Bluetooth isn't running, so nothing can pair. It starts again by itself.", "bad"
         elif self.pair_error:
-            line, tone = self.pair_error, "bad"
-        elif not self.connected():
-            line, tone = NO_PAD_LINE, "fg"
+            status, tone = self.pair_error, "bad"
         else:
-            line, tone = PAIR_LINE, "fg"
-        return {"title": PAIR_TITLE, "line": line, "tone": tone, "active": self.pair_session is not None,
-                "pads": rows[:PAIR_ROWS], "done": "Done"}
+            status, tone = "Looking for controllers", "busy"
+        return {"title": PAIR_TITLE, "line": PAIR_LINE, "pads": rows[:PAIR_ROWS], "status": status, "tone": tone,
+                "active": self.pair_session is not None, "done": "Done"}
 
     def dialog_view(self):
         if self.prompt:
@@ -2196,6 +2132,9 @@ class Console:
             return {"kind": "network", "title": safe(title.format(name=self.confirm["name"]), 300),
                     "body": safe(body.format(domains=lib.some_domains(self.confirm["domains"])), 600),
                     "yes": "Allow", "no": "Not now"}
+        if self.confirm and self.at_screens() and self.confirm["cmd"] == "forget":
+            return {"kind": "confirm", "title": safe(f"Forget {self.confirm['name']}?", 300),
+                    "body": "To play with it again, pair it again.", "yes": "Forget", "no": "Cancel"}
         if self.confirm and self.at_screens():
             title, body, yes = lib.CONFIRM[self.confirm["cmd"]]
             return {"kind": "confirm", "title": safe(title.format(name=self.confirm["name"]), 300),
@@ -2494,21 +2433,19 @@ class Console:
         mode = self.sys["display"]["trial"]["mode"]
         left = max(0, math.ceil(self.trial_until - self.clock())) if self.trial_until else 0
         return {"kind": "keep", "title": "Keep this display mode?",
-                "body": f"{mode['label']}. If you don't answer, it goes back in {left} s.",
+                "body": f"{mode['name']}. If you don't answer, it goes back in {left} s.",
                 "yes": "Keep", "no": "Go back"}
 
     def system_hints(self):
         """The hints for what's here, or None to leave it to hints()."""
         if self.power_ask:
-            return POWER_ASK_HINTS
+            return POWER_HINTS
         if self.trial_shown():
             return HINTS["dialog"]
         if self.power_menu or self.powering:
             return []  # the power menu shows its own
-        if self.screen == "settings" and self.at_screens():
-            if self.modes_open:
-                return SETTINGS_HINTS["modes"]
-            return SETTINGS_HINTS.get(self.setting(), SETTINGS_HINTS["rows"])
+        if self.screen == "settings" and self.at_screens() and not self.confirm:
+            return self.settings_hints()
         return None
 
     def power_view(self):
@@ -2520,21 +2457,38 @@ class Console:
         # screen instead; the menu comes back once it's answered.
         if self.power_menu and not self.prompt:
             return {"menu": True, "title": "Power", "items": [m[0] for m in POWER_MENU], "focus": self.power_sel,
-                    "hints": [[self.glyph(b), what] for b, what in SETTINGS_HINTS["power"]]}
+                    "hints": [[self.glyph(b), what] for b, what in POWER_HINTS]}
         return {}
 
-    # Settings: Display, Appearance, Sound, Controllers, Storage, About,
-    # Restart, Shut down. From the top bar's gear; B goes back to it.
-    def open_settings(self):
-        self.set_sel = 0
-        self.modes_open = False
+    # Settings (milestone 014's G-Settings), from the top bar's gear: the
+    # sections at the left (Display, Sound, Controllers, Storage, About,
+    # Power), the focused one's settings at the right. A or right goes in
+    # among them, B or left comes back out, and B from the sections goes
+    # back to the gear.
+    def open_settings(self, section="display"):
+        self.set_sel = [s for s, _ in SECTIONS].index(section)
+        self.pane = False
+        self.pane_key, self.pane_idx = None, 0
+        self.rows_first = 0
         self.set_screen("settings")
         self.system.send(cmd="info")
         if self.has_library:
-            self.sup.send(cmd="storage")
+            self.sup.send(cmd="storage")  # what's free is on Storage's row
+        if section == "controllers":
+            self.bt.send(cmd="list")
 
-    def setting(self):
-        return SETTINGS_ROWS[self.set_sel][0]
+    def section(self):
+        return SECTIONS[self.set_sel][0]
+
+    def section_shown(self):
+        """A section came into view: ask again for what it shows."""
+        what = self.section()
+        if what == "about":
+            self.system.send(cmd="info")  # uptime and temperature, as they are now
+        elif what == "controllers":
+            self.bt.send(cmd="list")
+        elif what == "storage" and self.has_library:
+            self.sup.send(cmd="storage")
 
     def send_system(self, cmd, **kw):
         self.log("system_cmd", cmd=cmd, **kw)
@@ -2544,30 +2498,78 @@ class Console:
         return True
 
     def press_settings(self, action):
-        if self.modes_open:
-            return self.press_modes(action)
-        what = self.setting()
+        acts = self.setting_acts()
+        if self.pane and acts:
+            return self.press_pane(action, acts)
+        self.pane = False
+        i = self.set_sel
         if action in ("up", "down"):
-            i = self.set_sel
-            self.set_sel = (i + (1 if action == "down" else -1)) % len(SETTINGS_ROWS)
-            self.log("focus_moved", screen="settings", **{"from": i, "to": self.set_sel})
-            if self.setting() == "about":
-                self.system.send(cmd="info")  # uptime and temperature, as they are now
-        elif action in ("left", "right") and what == "sound":
-            self.send_system("volume", step=1 if action == "right" else -1)
-        elif action == "back" or action == "confirm" and what == "back":
+            j = max(0, min(len(SECTIONS) - 1, i + (1 if action == "down" else -1)))
+            if j != i:
+                self.set_sel = j
+                self.pane_key, self.pane_idx, self.rows_first = None, 0, 0
+                self.log("focus_moved", screen="settings", **{"from": i, "to": j})
+                self.section_shown()
+        elif action in ("confirm", "right") and acts:
+            self.pane = True
+            if self.pane_key not in acts:
+                # Display's on the mode in use, the rest on their first row.
+                checked = [r["act"] for g in self.setting_groups() for r in g["rows"] if r["act"] and r["check"]]
+                self.pane_key = checked[0] if checked else acts[0]
+            self.log("focus_moved", screen="settings", **{"from": i, "to": list(self.pane_key)})
+        elif action == "back":
             self.set_screen("home")
+
+    def press_pane(self, action, acts):
+        """Among a section's settings: up and down move, left and right
+        change the volume on its row, A does what the row says."""
+        i = self.setting_index(acts)
+        act = acts[i]
+        if action in ("up", "down"):
+            j = max(0, min(len(acts) - 1, i + (1 if action == "down" else -1)))
+            if j != i:
+                self.pane_key, self.pane_idx = acts[j], j
+                self.log("focus_moved", screen="settings", **{"from": list(act), "to": list(acts[j])})
+        elif action in ("left", "right") and act[0] == "volume":
+            self.send_system("volume", step=1 if action == "right" else -1)
+        elif action in ("back", "left"):
+            self.pane = False
+            self.log("focus_moved", screen="settings", **{"from": list(act), "to": self.set_sel})
         elif action == "confirm":
-            if what == "display":
-                self.open_modes()
-            elif what == "appearance":
-                self.set_appearance(APPEARANCES[1 - APPEARANCES.index(self.appearance)])
-            elif what == "sound":
-                self.send_system("mute")
-            elif what == "controllers":
-                self.open_controllers()
-            elif what in POWER_WORDS:
-                self.ask_power(what)
+            self.setting_do(act)
+
+    def setting_do(self, act):
+        what = act[0]
+        if what == "mode":
+            self.send_system("set_mode", mode=act[1], output=self.output()["name"])
+        elif what == "look":
+            self.set_appearance(act[1])
+        elif what == "mute":
+            self.send_system("mute")
+        elif what == "pair":
+            self.open_pairing("menu")
+        elif what == "forget":
+            self.confirm = {"cmd": "forget", "id": act[1], "name": self.bt_name(act[1])}
+            self.log("confirm_open", cmd="forget", id=act[1])
+        elif what == "power":
+            self.ask_power(act[1])
+
+    def bt_name(self, address):
+        pad = next((p for p in self.bt_pads if p["address"] == address), {})
+        return safe(pad.get("name") or address, 60)
+
+    def press_forget(self, action):
+        """Forget, on a paired pad in Settings: couchmix-bt removes it from
+        BlueZ, and it has to pair again."""
+        c = self.confirm
+        if action == "confirm":
+            self.confirm = None
+            self.log("forget_press", address=c["id"])
+            if not self.bt.send(cmd="forget", address=c["id"]):
+                self.say(NO_BT)
+        elif action == "back":
+            self.confirm = None
+            self.log("confirm_cancel", cmd="forget", id=c["id"])
 
     def set_appearance(self, look):
         """Light or dark: the theme changes at once, and is kept across
@@ -2577,132 +2579,190 @@ class Console:
             self.log("appearance", appearance=look)
             self.keep_place()
 
-    def mode_items(self):
-        """[(mode id or "auto", label, detail)] for the display's list."""
-        o = self.output()
-        if not o:
-            return []
-        cur = (o["mode"] or {}).get("id")
-        pref = (o["preferred"] or {}).get("id")
-        auto = f"Automatic: {o['auto']['short']}" if o["auto"] else "Automatic"
-        items = [("auto", auto, "" if o["override"] else "On")]
-        for m in o["modes"]:
-            detail = "In use" if m["id"] == cur else "TV's choice" if m["id"] == pref else ""
-            items.append((m["id"], m["label"], detail))
-        return items
-
-    def open_modes(self):
-        o = self.output()
-        if not o or not o["modes"]:
-            self.say(NO_SYSTEM if not self.system.up else "This display has no modes to choose from.")
-            return
-        ids = [i[0] for i in self.mode_items()]
-        mine = (o["override"] or {}).get("id")
-        self.mode_sel = ids.index(mine) if mine in ids else 0
-        self.modes_open = True
-        self.log("modes_open", output=o["name"], modes=len(o["modes"]))
-
-    def press_modes(self, action):
-        items = self.mode_items()
-        if not items:
-            self.modes_open = False
-            return
-        i = self.mode_sel = min(self.mode_sel, len(items) - 1)
-        if action in ("up", "down"):
-            self.mode_sel = (i + (1 if action == "down" else -1)) % len(items)
-            self.log("focus_moved", screen="modes", **{"from": i, "to": self.mode_sel})
-        elif action == "back":
-            self.modes_open = False
-        elif action == "confirm":
-            self.modes_open = False
-            self.send_system("set_mode", mode=items[i][0], output=self.output()["name"])
-
-    def settings_view(self):
-        if self.screen != "settings":
-            return {}
-        up = bool(self.system.up)
-        if self.modes_open:
-            items = self.mode_items()
-            self.mode_sel = min(self.mode_sel, max(0, len(items) - 1))
-            return {"title": "Display mode", "items": [{"label": label, "detail": d} for _, label, d in items],
-                    "focus": self.mode_sel, "panel": self.mode_panel(items[self.mode_sel] if items else None),
-                    "system": up}
-        return {"title": "Settings", "items": [{"label": label, "detail": self.setting_detail(what)}
-                                               for what, label in SETTINGS_ROWS],
-                "focus": self.set_sel, "panel": self.setting_panel(self.setting()), "system": up}
-
-    def setting_detail(self, what):
-        if what == "display":
-            o = self.output()
-            return o["mode"]["short"] if o and o["mode"] else ""
-        if what == "sound":
-            s = self.sys.get("sound")
-            if not s or s["volume"] is None:
-                return ""
-            return "Muted" if s["muted"] else f"{s['volume']}%"
-        if what == "storage":
-            free = lib.fmt_size((self.storage or {}).get("free"))
-            return f"{free} free" if free else ""
-        if what == "appearance":
-            return self.appearance.capitalize()
-        return ""
+    # A section's settings: groups of rows, each group under a label, as
+    # the mockup's TV mode and Appearance. A row's act is what A (or left
+    # and right) does on it: a tuple, also how its focus is kept while the
+    # rows change under it; None on a row that's only to read.
+    @staticmethod
+    def setting_row(kind, label, detail="", act=None, check=False, tone="", icon="", level=-1.0, player=""):
+        """kind: "choice" (a tick when it's the one chosen), "action",
+        "pad" (with its player after its name), "volume" (a bar at level,
+        0 to 1), "bar" (the same, under the words) or "info" (a label and
+        its value, detail)."""
+        return {"kind": kind, "label": safe(label, 120), "player": player, "detail": safe(detail, 200), "act": act,
+                "check": check, "tone": tone, "icon": icon, "level": float(level)}
 
     @staticmethod
-    def panel(title, lines=(), note="", tone="dim", bar=-2.0, bar_tone="accent"):
-        """What the right of Settings shows: a title, label and value lines
-        ("Not known" for a value that's missing), a bar from 0 to 1 (-2:
-        none) and a note."""
-        rows = [{"label": k, "value": safe(v, 200) if v else "Not known", "dim": not v} for k, v in lines]
-        return {"title": title, "note": safe(note, 400), "tone": tone, "bar": bar, "barTone": bar_tone, "lines": rows}
+    def setting_group(label="", rows=(), note="", tone="muted", window=0):
+        """window: rows in view at once, scrolled to the focus (0: all)."""
+        return {"label": label, "rows": list(rows), "note": safe(note, 400), "tone": tone, "window": window}
 
-    def setting_panel(self, what):
-        if what == "storage":
-            return self.storage_panel()
-        if what == "back":
-            return {}
-        if what == "appearance":
-            return self.panel("Appearance", [("Now", self.appearance.capitalize())],
-                              "Light or dark. A switches between them, and the console keeps the choice.")
-        if what == "controllers":
-            n = len(self.numbered())
-            return self.panel("Controllers", [("Connected", str(n) if n else "None")],
-                              "The paired controllers, Pair controllers and Forget. Press A to open.")
+    def setting_groups(self, what=None):
+        what = what or self.section()
+        return {"display": self.display_groups, "sound": self.sound_groups, "controllers": self.controller_groups,
+                "storage": self.storage_groups, "about": self.about_groups,
+                "power": self.power_groups}[what]()
+
+    def setting_acts(self):
+        return [r["act"] for g in self.setting_groups() for r in g["rows"] if r["act"]]
+
+    def setting_index(self, acts):
+        """The focused row among acts: the same setting while it's there,
+        else the same place."""
+        if self.pane_key in acts:
+            self.pane_idx = acts.index(self.pane_key)
+        else:
+            self.pane_idx = max(0, min(self.pane_idx, len(acts) - 1))
+            self.pane_key = acts[self.pane_idx]
+        return self.pane_idx
+
+    def display_groups(self):
+        """The TV's modes, Automatic first (it says what it would pick,
+        and isn't listed again), the one in use ticked; then Appearance."""
+        R, G = self.setting_row, self.setting_group
+        o = self.output()
         if not self.system.up:
-            return self.panel(dict(SETTINGS_ROWS)[what], note=NO_SYSTEM, tone="bad")
-        if what == "display":
-            o = self.output()
-            if not o:
-                err = (self.sys.get("display") or {}).get("error")
-                return self.panel("Display", note=f"No display information: {err}" if err else
-                                  "No display information yet.")
-            if o["override"]:
-                how = "Chosen by you." + (f" Automatic would be {o['auto']['label']}." if o["auto"] else "")
-            else:
-                how = RULES.get(o["rule"], "The console leaves this display's mode as it is.")
-            return self.panel("Display", [("TV", o["display"]), ("Mode", (o["mode"] or {}).get("label")),
-                                          ("TV's choice", (o["preferred"] or {}).get("label"))],
-                              how + " Press A to choose another mode.")
-        if what == "sound":
-            s = self.sys.get("sound") or {}
-            vol = s.get("volume")
-            level = None if vol is None else f"{vol}%" + (", muted" if s.get("muted") else "")
-            return self.panel("Sound", [("Volume", level), ("Output", s.get("output") or s.get("error"))],
-                              "Left and right change the volume. A mutes and unmutes.",
-                              bar=(vol or 0) / 100, bar_tone="dim" if s.get("muted") else "accent")
-        if what == "about":
-            i = self.sys_info or {}
-            v = i.get("versions") if isinstance(i.get("versions"), dict) else {}
-            temp = number(i.get("temperature_c"))
-            return self.panel("About", [
-                ("Runner", v.get("runner")), ("Launcher", v.get("launcher")), ("System", v.get("system")),
-                ("Spike", v.get("spike")), ("OS", v.get("os")), ("Kernel", v.get("kernel")),
-                ("labwc", v.get("labwc")),
-                ("Uptime", fmt_uptime(i.get("uptime_s"))),
-                ("Temperature", None if temp is None else f"{temp:.0f} °C"),
-                ("Throttled", self.throttle_text(i.get("throttled")))])
-        if what == "reboot":
-            return self.panel("Restart", note="Restarts the console. It comes back on by itself.")
-        return self.panel("Shut down", note="Turns the console off. To turn it on again, press its power button.")
+            modes = G("TV mode", note=NO_SYSTEM, tone="bad")
+        elif not o or not o["modes"]:
+            err = (self.sys.get("display") or {}).get("error")
+            modes = G("TV mode", note=f"No display information: {err}" if err else "No display information yet.")
+        else:
+            mine, auto = (o["override"] or {}).get("id"), o["auto"]
+            rows = [R("choice", "Automatic", auto["name"] if auto else "", ("mode", "auto"), mine is None)]
+            rows += [R("choice", m["name"], "", ("mode", m["id"]), m["id"] == mine) for m in o["modes"]
+                     if not (auto and m["id"] == auto["id"] and m["id"] != mine)]
+            modes = G("TV mode", rows, window=MODES_SHOWN)
+        looks = [R("choice", a.capitalize(), "", ("look", a), a == self.appearance) for a in APPEARANCES]
+        return [modes, G("Appearance", looks)]
+
+    def sound_groups(self):
+        R, G = self.setting_row, self.setting_group
+        if not self.system.up:
+            return [G(note=NO_SYSTEM, tone="bad")]
+        s = self.sys.get("sound") or {}
+        vol = s.get("volume")
+        if vol is None:
+            err = s.get("error")
+            return [G(note=f"No sound information: {err}" if err else "No sound information yet.")]
+        muted = s.get("muted") is True
+        out = [G(rows=[R("volume", "Volume", "Muted" if muted else f"{vol}%", ("volume",), level=vol / 100,
+                         tone="muted" if muted else ""),
+                       R("choice", "Mute", "", ("mute",), muted)])]
+        if s.get("output"):
+            out.append(G("Output", [R("info", s["output"])]))
+        return out
+
+    def controller_groups(self):
+        """Pair a controller, then the pads: those playing by player
+        number, then the rest paired over Bluetooth. A forgets a paired
+        one; one by cable has nothing to forget."""
+        R, G = self.setting_row, self.setting_group
+        connected = {p["key"].lower(): p for p in self.pads}
+        out = [G(note=NO_BT, tone="bad")] if not self.bt.up else []
+        out.append(G(rows=[R("action", "Pair a controller", act=("pair",), icon="add")]))
+        pads = []  # (slot or None, row)
+        for pad in self.bt_pads:
+            address = pad["address"]
+            p = connected.pop(address.lower(), None)
+            name = safe(pad.get("name") or (p or {}).get("name") or address, 60)
+            slot = slot_of((p or {}).get("slot"))
+            detail, tone = self.pad_state(p, pad.get("connected") is True, pad.get("battery"), "Connected")
+            pads.append((slot, R("pad", name, detail, ("forget", address), tone=tone, icon="pad",
+                                 player=self.player(slot))))
+        for key, p in connected.items():
+            slot = slot_of(p.get("slot"))
+            detail, tone = self.pad_state(p, True, None, "Wired")
+            pads.append((slot, R("pad", safe(p.get("name") or "Controller", 60), detail, ("pad", key), tone=tone,
+                                 icon="pad", player=self.player(slot))))
+        rows = [row for _, row in sorted(pads, key=lambda s: (s[0] is None, s[0] or 0))]
+        out.append(G(rows=rows or [R("info", "No controllers yet")], window=PADS_SHOWN))
+        return out
+
+    @staticmethod
+    def pad_state(p, connected, battery, plain):
+        """What a pad's row says at its right end, from couchmix-input's p
+        if it lists the pad, else from couchmix-bt; plain when there's
+        nothing more to say of a connected pad."""
+        if p and p.get("silent"):
+            return "Not responding", "coral"
+        b = battery_text((p or {}).get("battery") or battery)
+        if p or connected:
+            return (f"Battery {b}" if b else plain), "muted"
+        return "Not connected", "muted"
+
+    def storage_groups(self):
+        R, G = self.setting_row, self.setting_group
+        st = self.storage or {}
+        free, total = number(st.get("free")), number(st.get("total"))
+        if free is None:
+            return [G(note="The console hasn't said yet." if self.sup.up else "Waiting for the console...")]
+        low = self.storage_low()
+        size = lib.fmt_size
+        reserve = size(st.get("reserve"))
+        rows = [R("bar", f"{size(free)} free", f"of {size(total)}" if total else "",
+                  level=1 - free / total if total else -1.0, tone="coral" if low else "")]
+        rows += [R("info", k, v or "Not known", tone="" if v else "muted") for k, v in (
+            ("Games", size(st.get("carts_bytes"))), ("Saves", size(st.get("saves_bytes"))),
+            ("Kept free", f"{reserve}, for saves and logs" if reserve else None))]
+        return [G(rows=rows, note="Storage is almost full. Uninstall a game to make room." if low else "",
+                  tone="bad")]
+
+    def about_groups(self):
+        R, G = self.setting_row, self.setting_group
+        if not self.system.up:
+            return [G(note=NO_SYSTEM, tone="bad")]
+        i = self.sys_info or {}
+        v = i.get("versions") if isinstance(i.get("versions"), dict) else {}
+        temp = number(i.get("temperature_c"))
+        facts = [("Launcher", v.get("launcher")), ("System", v.get("system")), ("Runner", v.get("runner")),
+                 ("Spike", v.get("spike")), ("OS", v.get("os")), ("Kernel", v.get("kernel")),
+                 ("labwc", v.get("labwc")), ("Uptime", fmt_uptime(i.get("uptime_s"))),
+                 ("Temperature", None if temp is None else f"{temp:.0f} °C"),
+                 ("Throttled", self.throttle_text(i.get("throttled")))]
+        return [G(rows=[R("info", k, safe(val, 200) if isinstance(val, str) and val else "Not known",
+                          tone="" if isinstance(val, str) and val else "muted") for k, val in facts])]
+
+    def power_groups(self):
+        R, G = self.setting_row, self.setting_group
+        return [G(rows=[R("action", POWER_WORDS[a][0], act=("power", a)) for a in ("reboot", "poweroff")])]
+
+    def settings_view(self):
+        """Settings: the sections, the focused one, and its settings, the
+        focused row marked (when the focus is among them), long lists cut
+        to their window."""
+        if self.screen != "settings":
+            return {}
+        groups = self.setting_groups()
+        acts = [r["act"] for g in groups for r in g["rows"] if r["act"]]
+        pane = self.pane and bool(acts)
+        key = acts[self.setting_index(acts)] if pane else None
+        for g in groups:
+            for r in g["rows"]:
+                r["focused"] = r.pop("act") == key and key is not None
+            n, w = len(g["rows"]), g.pop("window")
+            g["more"] = ""
+            if w and n > w:
+                # The focused row in view; with the focus back on the
+                # sections, the one ticked.
+                at = next((k for k, r in enumerate(g["rows"]) if r["focused"]), None)
+                if at is None and not pane:
+                    at = next((k for k, r in enumerate(g["rows"]) if r["check"]), 0)
+                first = max(0, min(self.rows_first, n - w))
+                if at is not None:
+                    first = at if at < first else at - w + 1 if at >= first + w else first
+                self.rows_first = first
+                g["rows"] = g["rows"][first:first + w]
+                g["more"] = f"{first + 1}–{first + w} of {n}"
+        free = lib.fmt_size((self.storage or {}).get("free"))
+        return {"title": "Settings", "focus": self.set_sel, "pane": pane, "groups": groups,
+                "sections": [{"label": label, "detail": f"{free} free" if s == "storage" and free else ""}
+                             for s, label in SECTIONS]}
+
+    def settings_hints(self):
+        acts = self.setting_acts()
+        if not (self.pane and acts):
+            return [("B", "Back"), ("A", "Select")] if acts else [("B", "Back")]
+        return SETTING_HINTS.get(acts[self.setting_index(acts)][0], [("B", "Back"), ("A", "Select")])
 
     @staticmethod
     def throttle_text(t):
@@ -2715,31 +2775,6 @@ class Console:
         if before:
             return "Not now. Since it started: " + ", ".join(before)
         return "No"
-
-    def storage_panel(self):
-        st = self.storage or {}
-        free, total = number(st.get("free")), number(st.get("total"))
-        if free is None:
-            return self.panel("Storage", note="The console hasn't said yet." if self.sup.up else
-                              "Waiting for the console...")
-        low = self.storage_low()
-        reserve = lib.fmt_size(st.get("reserve"))
-        return self.panel("Storage", [
-            ("Free", lib.fmt_size(free)), ("Games", lib.fmt_size(st.get("carts_bytes"))),
-            ("Saves", lib.fmt_size(st.get("saves_bytes"))),
-            ("Kept free", f"{reserve}, for saves and logs" if reserve else None), ("Total", lib.fmt_size(total))],
-            "Storage is almost full. Uninstall a game to make room." if low else "", "bad" if low else "dim",
-            bar=1 - free / total if total else -2.0, bar_tone="bad" if low else "busy")
-
-    def mode_panel(self, item):
-        if not item:
-            return {}
-        mid, label, _ = item
-        if mid == "auto":
-            rule = RULES.get(self.output()["rule"], "The console leaves this display's mode as it is.")
-            return self.panel("Automatic", note=rule + " It picks again for another TV.")
-        return self.panel(label, note="You'll be asked to keep it. If the TV shows nothing, wait: it goes back "
-                                      "by itself in 15 seconds.")
 
     # Storage running low.
     def storage_low(self):

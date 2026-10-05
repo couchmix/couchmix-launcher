@@ -122,11 +122,9 @@ class Backend(QObject):
     allGamesChanged, allGames = view_property("allGames", "QVariantMap")
     optionsChanged, options = view_property("options", "QVariantMap")
     headerChanged, header = view_property("header", "QVariantMap")
-    playersChanged, players = view_property("players", "QVariantList")
     pageChanged, page = view_property("page", "QVariantMap")
     pageStatusChanged, pageStatus = view_property("pageStatus", "QVariantMap")
     kbChanged, kb = view_property("kb", "QVariantMap")
-    controllersChanged, controllers = view_property("controllers", "QVariantMap")
     pairingChanged, pairing = view_property("pairing", "QVariantMap")
     dialogChanged, dialog = view_property("dialog", "QVariantMap")
     buttonsChanged, buttons = view_property("buttons", "QVariantMap")
@@ -145,11 +143,9 @@ class Backend(QObject):
         "allGames": Console.all_view,
         "options": Console.options_view,
         "header": Console.header_view,
-        "players": Console.players_view,
         "page": Console.page_view,
         "pageStatus": Console.page_status_view,
         "kb": Console.kb_view,
-        "controllers": Console.controllers_view,
         "pairing": Console.pairing_view,
         "dialog": Console.dialog_view,
         "buttons": Console.buttons_view,

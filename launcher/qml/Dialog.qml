@@ -1,9 +1,15 @@
-// A yes/no question over everything: "Uninstall X?" before a page command
-// that loses something, or a controller asking BlueZ to connect. A says
-// yes, B says no, and the buttons say so, named as on the pad in use.
-// Restart and Shut down's confirm is the exception: it has a focus, on
-// Cancel when it opens (info.focus "no"), A presses the focused button and
-// the hints say so (milestone 012).
+// A question over everything, in the milestone 014 design: the screen
+// under the ground's scrim, as behind the Options menu, and a raised panel
+// in the middle with the question, a muted line on what it means, and its
+// two buttons, the answer that goes ahead at the right. "Uninstall X?",
+// "Close X and start Y?", whether a game may use the network, a
+// controller asking BlueZ to connect, keeping a display mode.
+//
+// Most are A for yes and B for no, and each button carries its button's
+// name, as on the pad in use. Restart and Shut down's confirm is the
+// exception (milestone 012): it has a focus, on Cancel when it opens
+// (info.focus "no"), the focused button has the ring, A presses it, and
+// the hints say so where they always are.
 import QtQuick
 
 Item {
@@ -11,7 +17,6 @@ Item {
     property bool shown
     readonly property real u: root.u
     readonly property var info: backend.dialog
-    readonly property bool warn: info.kind === "confirm"
     readonly property string focusOn: info.focus || ""  // "yes", "no", or "" (A yes, B no)
     readonly property bool focusing: focusOn !== ""
 
@@ -19,113 +24,115 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        color: "#a0000000"
+        color: Theme.scrim
     }
 
     Rectangle {
         id: box
+        objectName: "dialogBox"
         anchors.centerIn: parent
-        width: 1180 * dlg.u
-        height: col.height + 100 * dlg.u
-        radius: 24 * dlg.u
-        color: root.cPanel
-        border.color: dlg.warn ? root.cBad : root.cAccent
-        border.width: 4 * dlg.u
+        width: 1040 * dlg.u
+        height: col.height + 112 * dlg.u
+        radius: 30 * dlg.u
+        color: Theme.raised
 
         Column {
             id: col
-            anchors.horizontalCenter: parent.horizontalCenter
-            y: 50 * dlg.u
-            width: parent.width - 120 * dlg.u
-            spacing: 22 * dlg.u
+            x: 56 * dlg.u
+            y: 56 * dlg.u
+            width: parent.width - 112 * dlg.u
 
             Text {
+                objectName: "dialogTitle"
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 text: dlg.info.title || ""
-                color: root.cFg
-                font.family: root.sans
+                color: Theme.text
+                font.family: Theme.sans
+                font.weight: Font.Bold
                 font.pixelSize: 48 * dlg.u
-                font.bold: true
+                font.letterSpacing: -0.48 * dlg.u
+                lineHeightMode: Text.FixedHeight
+                lineHeight: 52.8 * dlg.u
                 wrapMode: Text.Wrap
                 maximumLineCount: 2
                 elide: Text.ElideRight
             }
+            Item { width: 1; height: 20 * dlg.u; visible: body.visible }
             Text {
+                id: body
+                objectName: "dialogBody"
                 width: parent.width
                 visible: text !== ""
                 horizontalAlignment: Text.AlignHCenter
                 text: dlg.info.body || ""
-                color: root.cDim
-                font.family: root.sans
-                font.pixelSize: 32 * dlg.u
+                color: Theme.muted
+                font.family: Theme.sans
+                font.weight: Font.Medium
+                font.pixelSize: 30 * dlg.u
+                lineHeightMode: Text.FixedHeight
+                lineHeight: 42 * dlg.u
                 wrapMode: Text.Wrap
+                maximumLineCount: 6
+                elide: Text.ElideRight
             }
-            Item { width: 1; height: 10 * dlg.u }
+            Item { width: 1; height: 48 * dlg.u }
             Row {
-                anchors.horizontalCenter: parent.horizontalCenter
-                spacing: 40 * dlg.u
-                Rectangle {
-                    objectName: "dialogYes"
-                    readonly property bool lit: !dlg.focusing || dlg.focusOn === "yes"
-                    width: yes.implicitWidth + 70 * dlg.u
-                    height: 84 * dlg.u
-                    radius: 16 * dlg.u
-                    color: !lit ? root.cPanelHi : dlg.warn ? root.cBad : root.cAccent
-                    Row {
-                        id: yes
-                        anchors.centerIn: parent
-                        spacing: 14 * dlg.u
-                        Glyph {
-                            anchors.verticalCenter: parent.verticalCenter
-                            visible: !dlg.focusing
-                            label: backend.buttons.A || "A"
-                            fill: root.cBg
-                            ink: dlg.warn ? root.cBad : root.cAccent
-                        }
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: dlg.info.yes || "Yes"
-                            color: parent.parent.lit ? root.cBg : root.cFg
-                            font.family: root.sans
-                            font.pixelSize: 34 * dlg.u
-                            font.bold: true
-                        }
-                    }
-                }
-                Rectangle {
+                spacing: 24 * dlg.u
+                Answer {
                     objectName: "dialogNo"
-                    readonly property bool lit: dlg.focusOn === "no"
-                    width: no.implicitWidth + 70 * dlg.u
-                    height: 84 * dlg.u
-                    radius: 16 * dlg.u
-                    color: lit ? root.cAccent : root.cPanelHi
-                    Row {
-                        id: no
-                        anchors.centerIn: parent
-                        spacing: 14 * dlg.u
-                        Glyph {
-                            anchors.verticalCenter: parent.verticalCenter
-                            visible: !dlg.focusing
-                            label: backend.buttons.B || "B"
-                        }
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: dlg.info.no || "No"
-                            color: parent.parent.lit ? root.cBg : root.cFg
-                            font.family: root.sans
-                            font.pixelSize: 34 * dlg.u
-                            font.bold: true
-                        }
-                    }
+                    which: "no"
+                    button: backend.buttons.B || "B"
+                    text: dlg.info.no || "No"
+                }
+                Answer {
+                    objectName: "dialogYes"
+                    which: "yes"
+                    button: backend.buttons.A || "A"
+                    text: dlg.info.yes || "Yes"
                 }
             }
-            // With a focus, A presses the focused button: say so.
-            Hints {
-                objectName: "dialogHints"
-                anchors.horizontalCenter: parent.horizontalCenter
-                visible: dlg.focusing
-                hints: dlg.focusing ? backend.hints : []
+        }
+    }
+
+    // With a focus, A presses the focused button: the hints say so, where
+    // every screen has them (Main.qml's are hidden under a dialog).
+    Hints {
+        objectName: "dialogHints"
+        visible: dlg.focusing
+        anchors.right: parent.right
+        anchors.rightMargin: 120 * dlg.u
+        y: parent.height - (48 + 56) * dlg.u
+        hints: dlg.focusing ? backend.hints : []
+    }
+
+    component Answer: Ringed {
+        id: a
+        property string which
+        property string button
+        property string text
+        width: (col.width - 24 * dlg.u) / 2
+        height: 84 * dlg.u
+        focused: dlg.focusOn === which
+        fill: Theme.raised2
+
+        Row {
+            anchors.centerIn: parent
+            spacing: 14 * dlg.u
+            Glyph {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: !dlg.focusing
+                label: a.button
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, a.width - 120 * dlg.u)
+                elide: Text.ElideRight
+                text: a.text
+                color: Theme.text
+                font.family: Theme.sans
+                font.weight: Font.DemiBold
+                font.pixelSize: 30 * dlg.u
             }
         }
     }

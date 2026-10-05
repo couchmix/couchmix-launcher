@@ -65,6 +65,7 @@ Item {
         TopBar {
             objectName: "topBar"
             visible: root.screen === "home" || root.screen === "all"
+                     || root.screen === "pairing" || root.screen === "settings"
             focused: root.screen === "home" ? (backend.home.bar || "") : ""
         }
 
@@ -72,7 +73,6 @@ Item {
         AllGames { anchors.fill: parent; active: root.screen === "all" }
         GamePage { anchors.fill: parent; active: root.screen === "game" }
         AddGame { anchors.fill: parent; active: root.screen === "add" }
-        Controllers { anchors.fill: parent; active: root.screen === "controllers" }
         Pairing { anchors.fill: parent; active: root.screen === "pairing" }
         Settings { anchors.fill: parent; active: root.screen === "settings" }
 
