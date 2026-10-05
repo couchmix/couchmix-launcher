@@ -1381,6 +1381,13 @@ class Console:
                 return
         self.check_no_pad()
 
+    @staticmethod
+    def slots_named(slots):
+        """Whether the supervisor's slots ({"0": {"key", "connected"}, ...})
+        name a pad."""
+        return isinstance(slots, dict) and any(
+            string(v.get("key") if isinstance(v, dict) else v) for v in slots.values())
+
     def check_no_pad(self):
         """The pairing screen, if no controller has been connected for
         NO_PAD_GRACE_S and nothing's in the way. In a game it waits for the
@@ -1475,6 +1482,13 @@ class Console:
             self.pad_pause_sent = False
         if state == "idle":
             self.game_pad_lost = False
+        elif not event and self.slots_named(msg.get("slots")):
+            # A status reply (we've just started, or the supervisor came
+            # back): the game's slots say it had a pad, and if none is
+            # connected it's gone, though we never saw it go. Otherwise a
+            # launcher that restarted with the pairing screen up over the
+            # paused game would leave it closed, and nothing scanning.
+            self.game_pad_lost = True
         if state != "idle":
             self.launch_cmd = None
             self.launch_waiting = False

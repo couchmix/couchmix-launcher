@@ -1274,6 +1274,13 @@ class Launcher:
             old, self.state = self.state, msg["state"]
             self.cart = msg.get("cart")
             self.game = msg.get("game")
+            slots = msg.get("slots")
+            if self.state != "idle" and isinstance(slots, dict) and any(
+                    (v.get("key") if isinstance(v, dict) else v) for v in slots.values()):
+                # The game had a pad: if none is connected it's gone, though
+                # we (just started) never saw it go, and the pairing screen
+                # comes up over the game again.
+                self.game_pad_lost = True
             self.state_changed(old)
         elif rt == "library":
             self.on_library(msg)

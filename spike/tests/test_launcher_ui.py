@@ -836,6 +836,32 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.state == "running"))
         la.client.send(cmd="force_quit")
 
+    def test_restarted_over_a_game_whose_last_pad_dropped(self):
+        """The launcher restarts with the pairing screen up over the game:
+        the new one never saw the pad go, but the game's slots name it, so
+        the screen comes back (and with it, scanning)."""
+        self.start_fake(play_seconds=60)
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games))
+        la.client.send(cmd="set_pads", pads={"0": "test-pad"})
+        la.client.send(cmd="launch", game=la.games[0]["id"])
+        self.assertTrue(self.pump(lambda: la.state == "running"))
+        la.client.send(cmd="pad_lost", key="test-pad", why="removed")
+        self.assertTrue(self.pump(lambda: la.state == "paused"))
+        # A new launcher, whose first pads list is empty.
+        la2 = cl.Launcher(types.SimpleNamespace(socket=self.sock, bt_socket=os.path.join(self.tmp, "none.sock"),
+                                                input_socket=os.path.join(self.tmp, "no-input.sock"),
+                                                system_socket=os.path.join(self.tmp, "no-system.sock"),
+                                                results=self.tmp, windowed=True, size="1920x1080"))
+        la2.setup()
+        self.la = la2
+        bt = self.fake_bt(la2)
+        la2.handle_input({"event": "pads", "pads": []})
+        self.assertTrue(self.pump(lambda: la2.state == "paused"))
+        self.assertTrue(self.pump(lambda: la2.screen == "pairing", timeout=6))
+        self.assertTrue(self.pump(lambda: bt.session is not None))
+        la2.client.send(cmd="force_quit")
+
     def test_the_power_button_opens_the_power_menu(self):
         self.start_fake(play_seconds=60)
         la = self.launcher()

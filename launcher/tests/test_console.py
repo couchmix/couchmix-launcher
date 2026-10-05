@@ -1546,6 +1546,38 @@ class NoPad(Base):
         self.press("confirm")  # Resume
         self.assertEqual(self.sup.cmds()[-1], "resume")
 
+    def test_a_launcher_restarted_over_a_game_whose_pad_dropped(self):
+        """The screen was up over the paused game when the launcher
+        restarted: the new one can't have seen the pad go, but the game's
+        slots say it had one, so the screen comes back, and scanning with
+        it. Either order of the first status and the first pads list."""
+        for pads_first in (True, False):
+            self.setUp()
+            c = self.c
+            c.on_sup_up()
+            c.on_bt_up()
+            status = {"reply_to": "status", "ok": True, "state": "paused", "game": "a1",
+                      "slots": {"0": {"key": "p0", "connected": False}}}
+            if pads_first:
+                c.on_input({"event": "pads", "pads": []})
+                c.on_sup(status)
+            else:
+                c.on_sup(status)
+                c.on_input({"event": "pads", "pads": []})
+            c.on_sup({"reply_to": "library", "ok": True, "games": [dict(g) for g in GAMES]})
+            self.advance(3.1)
+            self.assertEqual((c.screen, c.look(), c.state), ("pairing", "content", "paused"))
+            self.assertEqual(self.bt.last("pair_start"), Pairing.START)
+            c.press("back", "keyboard")
+            self.assertEqual(c.look(), "menu")
+
+    def test_a_launcher_restarted_over_a_game_with_no_pad_ever(self):
+        """The bench's: no slots, no screen."""
+        c = self.start(state="paused")
+        c.on_sup({"reply_to": "status", "ok": True, "state": "paused", "game": "a1", "slots": {}})
+        self.advance(5)
+        self.assertEqual(c.look(), "menu")
+
     def test_while_browsing_over_the_game_too(self):
         c = self.start(pads=[{"key": "p0", "slot": 0, "name": "Pad"}], state="paused")
         self.press("down", "confirm")  # Browse library
