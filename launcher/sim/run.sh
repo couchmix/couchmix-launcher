@@ -5,9 +5,13 @@
 #
 #   docker run --rm -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh screens
 #   docker run --rm -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh real
+#   docker run --rm -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh design
 #
 # screens: the fake library supervisor, couchmix-bt's fake backend and a
 # fake couchmix-input socket; every screen, screenshotted with grim.
+# design: the same with the fake's design seed (the milestone 014 mockups'
+# library): home, a suspended game and its Options menu in light and dark,
+# each beside its mockup (docs/design/shots).
 # real: the real supervisor, couchmix-input (no pads: nothing from /dev)
 # and the runner; probe.wasc launched from the launcher, Home and Resume
 # timed, then the bench's home_resume checks with Home through the socket.
@@ -32,6 +36,9 @@ python3 "$SPIKE/bt/couchmix_bt.py" --backend fake --results "$RESULTS" > "$RESUL
 if [ "$MODE" = screens ]; then
   python3 "$SPIKE/tests/fake_library_supervisor.py" --carts "$CARTS" --play-seconds 120 \
     > "$RESULTS/supervisor.out" 2>&1 &
+elif [ "$MODE" = design ]; then
+  python3 "$SPIKE/tests/fake_library_supervisor.py" --seed design --play-seconds 600 \
+    > "$RESULTS/supervisor.out" 2>&1 &
 else
   python3 "$SPIKE/supervisor/couchmix_supervisor.py" --no-scope \
     --carts "$CARTS" --results "$RESULTS" --runner-arg=--fullscreen \
@@ -45,7 +52,7 @@ fi
 FAKES=/tmp/couchmix-fakes-bin
 rm -rf "$FAKES" && mkdir -p "$FAKES"
 ln -s "$REPO/system/sim/bin/wpctl" "$REPO/system/sim/bin/pw-dump" "$FAKES/"
-if [ "$MODE" = screens ]; then
+if [ "$MODE" = screens ] || [ "$MODE" = design ]; then
   ln -s "$REPO/system/sim/bin/wlr-randr" "$FAKES/"
 fi
 PATH="$FAKES:$PATH" PYTHONPATH="$REPO/system" python3 -m couchmix_system --results "$RESULTS" \

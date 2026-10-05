@@ -672,10 +672,110 @@ def quick_home_after_restart(ctx, sup):
     sup.call("force_quit")
 
 
+MOCKS = os.path.join(os.path.dirname(os.path.dirname(HERE)), "docs", "design", "shots")
+CLOCK = (1480, 60, 1650, 116)  # the top bar's time: the mockups say 7:42 PM
+
+
+def differs(shot, mock, stride=2, by=40):
+    """The share of pixels (every stride-th each way) that differ by more
+    than by in a channel, the clock left out, and a side-by-side of the two
+    at half size with the difference, next to the shot."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter
+    QGuiApplication.instance() or QGuiApplication([])
+    a = QImage(shot).convertToFormat(QImage.Format.Format_RGB32)
+    b = QImage(mock).convertToFormat(QImage.Format.Format_RGB32)
+    if a.size() != b.size():
+        return 1.0
+    w, h, line = a.width(), a.height(), a.bytesPerLine()
+    pa, pb = bytes(a.constBits()), bytes(b.constBits())
+    diff = QImage(w, h, QImage.Format.Format_RGB32)
+    diff.fill(QColor("black"))
+    bad = n = 0
+    for y in range(0, h, stride):
+        for x in range(0, w, stride):
+            if CLOCK[0] <= x < CLOCK[2] and CLOCK[1] <= y < CLOCK[3]:
+                continue
+            i = y * line + 4 * x
+            d = max(abs(pa[i] - pb[i]), abs(pa[i + 1] - pb[i + 1]), abs(pa[i + 2] - pb[i + 2]))
+            n += 1
+            bad += d > by
+            v = min(255, 3 * d)
+            diff.setPixel(x, y, 0xff000000 | v << 16 | v << 8 | v)
+    side = QImage(w * 3 // 2, h // 2, QImage.Format.Format_RGB32)
+    p = QPainter(side)
+    for k, img in enumerate((b, a, diff)):
+        p.drawImage(QRect(k * w // 2, 0, w // 2, h // 2), img)
+    p.end()
+    side.save(shot[:-4] + "-vs-mockup.png")
+    return bad / n
+
+
+def design(ctx):
+    """Home, a suspended game and its Options menu, in light and dark,
+    against the fake's design seed (the mockups' own library), on a
+    Nintendo pad as the mockups draw its +: each shot beside its mockup
+    (docs/design/shots), and how much of it differs."""
+    a = ctx.args
+    pad = FakeInput(a.input_socket)
+    pad.set_pads([dict(FakeInput.PAD, name="Pro Controller", layout="nintendo")])
+    sup = Client(a.socket)
+    if not ctx.wait_log("first_content", 0, timeout=30):
+        sys.exit("no first frame with content")
+    time.sleep(1.5)  # Snowline says it's at 35%
+
+    def shot(name, mock):
+        ctx.shot(name, 0.8)
+        share = differs(os.path.join(a.out, name + ".png"), os.path.join(MOCKS, mock + ".png"))
+        ctx.summary.setdefault("differs", {})[name] = round(share, 4)
+        ctx.check(f"{name}_matches_{mock}", share < 0.01, f"{share:.2%}")
+
+    def appearance(mode):
+        """Settings, from the gear (up goes where the bar was left: the
+        avatar the first time); Appearance, the second row, switches; back
+        to the row."""
+        t = pad.press("up", 0.2)
+        e = ctx.wait_log("focus_moved", t, timeout=1, screen="home")
+        if e and e.get("to") == "avatar":
+            pad.press("right", 0.2)
+        pad.press("confirm", 0.4)
+        pad.press("down", 0.15)
+        t = pad.press("confirm", 0.3)
+        ctx.check(f"appearance_{mode}", ctx.wait_log("appearance", t, timeout=2, appearance=mode))
+        pad.press("back", 0.3)
+        pad.press("down", 0.3)
+
+    shot("d-home-light", "G-Home-light")
+    appearance("dark")
+    shot("d-home-dark", "G-Home-dark")
+    pad.press("right", 0.3)
+    m = time.monotonic()
+    pad.press("confirm", 0.1)  # Planetoid starts
+    ctx.check("a_starts", sup.wait_state("running", m, 5))
+    time.sleep(0.5)
+    m = time.monotonic()
+    sup.call("home", t=m)
+    p = ctx.wait_log("painted", m, timeout=3, state="paused")
+    ctx.check("home_suspends", p, round((p["t"] - m) * 1000, 1) if p else None)
+    shot("d-suspended-dark", "G-Suspended-dark")
+    pad.press("start", 0.3)
+    shot("d-options-dark", "G-Options-dark")
+    pad.press("back", 0.3)
+    appearance("light")
+    shot("d-suspended-light", "G-Suspended-light")
+    pad.press("start", 0.3)
+    shot("d-options-light", "G-Options-light")
+    m = time.monotonic()
+    pad.press("confirm", 0.1)  # Close game
+    ctx.check("close_game_quits", sup.wait_state("idle", m, 8))
+    ctx.check("no_hidden_frames", ctx.hidden() == 0, ctx.hidden())
+
+
 def main():
     rt = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
     p = argparse.ArgumentParser()
-    p.add_argument("mode", choices=["screens", "real", "systemd"])
+    p.add_argument("mode", choices=["screens", "real", "systemd", "design"])
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
     p.add_argument("--input-socket", default=os.path.join(rt, "couchmix-input.sock"))
     p.add_argument("--bt-socket", default=os.path.join(rt, "couchmix-bt.sock"))
@@ -685,7 +785,7 @@ def main():
     p.add_argument("--cycles", type=int, default=10)
     a = p.parse_args()
     ctx = Ctx(a)
-    {"screens": screens, "real": real, "systemd": systemd}[a.mode](ctx)
+    {"screens": screens, "real": real, "systemd": systemd, "design": design}[a.mode](ctx)
     sys.exit(ctx.save())
 
 
