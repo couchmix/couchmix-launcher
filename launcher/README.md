@@ -53,7 +53,14 @@ docker run --rm --network none -v "$PWD":/repo -w /repo/launcher m5-sim \
 ```sh
 docker run --rm -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh screens   # every screen
 docker run --rm -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh real      # a real game
+docker run --rm -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh design    # against the mockups
 ```
+
+`design` shoots home, a suspended game and its Options menu in light and
+dark, each beside its mockup with the difference (`*-vs-mockup.png`), and
+says in `summary.json` how much of each differs. `screens` and `real`
+still drive the milestone 007 model (the library grid, the Home menu);
+they move over with the bench in milestone 014's task 4.
 
 Screenshots (grim, 1920x1080) and logs land in `launcher/results/`. The
 bench runs against this launcher when `COUCHMIX_LAUNCHER` is set; see

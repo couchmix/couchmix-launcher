@@ -12,9 +12,10 @@ their clip; a square turned by 90 degrees about its middle covers itself,
 so every clip stays upright. Coordinates are in the mockups' 400 by 400
 cover; Cover.qml scales them to the tile.
 
-cover(id) -> {"bg", "title", "glow", "shapes": [{x, y, w, h: the clip;
-rx, ry, rw, rh, radius, rot, border, color, fill: the Rectangle, inside
-the clip}]}. Cached: the views ask on every refresh.
+cover(id) -> {"bg", "title", "glow", "shapes": [{x, y, w, h, clip: the
+clip (clip false: none needed); rx, ry, rw, rh, radius, rot, border,
+color, fill: the Rectangle, inside it; box: the mockups' [x, y, side,
+turn] it came from}]}. Cached: the views ask on every refresh.
 """
 
 import functools

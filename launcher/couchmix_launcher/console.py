@@ -880,18 +880,18 @@ class Console:
         """[(label, command)] for a tile's Options menu: Close game on the
         suspended game; Game info; Uninstall, or Download when it isn't
         installed (Cancel download while it downloads); Remove from
-        library. A dev cart has only Close game, when it's suspended."""
+        library. A dev cart has only Close game, when it's suspended. Which
+        apply is library_ui.actions' say (the old game page's buttons)."""
         items = [("Close game", "close")] if key == self.paused_key() else []
         if key[0] == "game":
             gid = key[1]
-            rec = self.game_rec(gid) or {"id": gid}
-            st = lib.state_of(rec, self.downloads.get(gid))
+            cmds = [c for _, c in lib.actions(self.game_rec(gid) or {"id": gid}, self.downloads.get(gid))]
             items.append(("Game info", "info"))
-            if st == "downloading":
+            if "cancel_download" in cmds:
                 items.append(("Cancel download", "cancel_download"))
-            elif st in ("not_installed", "failed"):
-                items.append(("Download", "download"))
-            elif st == "installed" or (st == "unplayable" and lib.has_cart(rec)):
+            elif "download" in cmds:
+                items.append(("Download", "download"))  # Retry and Resume download too
+            if "uninstall" in cmds:
                 items.append(("Uninstall", "uninstall"))
             items.append(("Remove from library", "remove"))
         return items
@@ -1045,20 +1045,11 @@ class Console:
         """Game info's buttons. Playing, downloading, uninstalling and
         removing are A and Options on its tile; here are Play anyway (once
         the supervisor has blocked it for failing again and again), the
-        network permission and Clear save data."""
-        rec = self.page_rec or {}
-        acts = []
-        if self.page in self.blocked and lib.state_of(rec, self.downloads.get(self.page)) == "installed":
-            acts.append(("Play anyway", "play"))
-        if lib.wants_network(rec):
-            # The one that changes the answer; both until there is one.
-            if lib.network_choice(rec) != "allow":
-                acts.append(("Allow network", "allow_network"))
-            if lib.network_choice(rec) != "deny":
-                acts.append(("Deny network", "deny_network"))
-        if lib.has_save(rec):
-            acts.append(("Clear save data", "clear_save"))
-        return acts
+        network permission (the one that changes the answer; both until
+        there is one) and Clear save data."""
+        acts = lib.actions(self.page_rec or {}, self.downloads.get(self.page))
+        out = [("Play anyway", "play")] if self.page in self.blocked and ("Play", "play") in acts else []
+        return out + [a for a in acts if a[1] in ("allow_network", "deny_network", "clear_save")]
 
     def page_index(self, acts=None):
         """The focused button. When it goes away (Clear save data, once
@@ -1824,7 +1815,7 @@ class Console:
                 self.has_library = False
                 self.place_arrived()
                 # The supervisor was swapped for one without a library: the
-                # game page and the keyboard have nothing behind them now.
+                # Game info and the keyboard have nothing behind them now.
                 if self.screen == "game":
                     self.close_game()
                 elif self.screen == "add":
@@ -2070,7 +2061,7 @@ class Console:
         return out
 
     def page_status_view(self):
-        """The game page's state line and progress, apart from the rest of
+        """Game info's state line and progress, apart from the rest of
         the page: they change with every download event, the rest seldom."""
         if self.screen != "game" or not self.page:
             return {}

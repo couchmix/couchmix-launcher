@@ -1,4 +1,4 @@
-"""What the library and game pages say, worked out from the supervisor's
+"""What home, All games and Game info say, worked out from the supervisor's
 records. Pure logic, no Qt, so it can be tested anywhere.
 
 A record is what the supervisor's "library" (one per game) or "game" (the
@@ -87,7 +87,7 @@ ADD_ERRORS = {
 }
 ADD_DEFAULT = "That address didn't work. Check it and try again."
 
-# Why a command from the game page was refused. {busy} is the name of the
+# Why a command on a game was refused. {busy} is the name of the
 # game that's downloading.
 COMMAND_ERRORS = {
     "busy": "{busy} is downloading. Wait for it to finish, or cancel it first.",
@@ -104,7 +104,7 @@ COMMAND_DEFAULT = "That didn't work. Try again."
 # B is Not now: either way the game starts, and Not now keeps it offline.
 NET_ASK = ("Let {name} use the network?",
            "It wants to connect to {domains}. Not now plays it offline. "
-           "You can change this on its page.")
+           "You can change this in its Game info.")
 
 CONFIRM = {
     "clear_save": ("Clear the save data for {name}?",
@@ -261,7 +261,7 @@ def network_text(rec):
 
 
 def some_domains(d, most=3):
-    """The first few, for a sentence; the game page lists them all."""
+    """The first few, for a sentence; Game info lists them all."""
     if len(d) <= most:
         return " and ".join([", ".join(d[:-1]), d[-1]] if len(d) > 1 else d)
     return f"{', '.join(d[:most])} and {len(d) - most} more"
@@ -440,7 +440,7 @@ def add_error(msg):
 
 
 def command_error(msg, name_of=lambda gid: "Another game"):
-    """The sentence for a refused game page command. name_of turns the
+    """The sentence for a refused command on a game. name_of turns the
     busy game's id into its name."""
     err = msg.get("error")
     if isinstance(err, str) and err in COMMAND_ERRORS:
@@ -498,7 +498,7 @@ def row_status(rec, dl=None):
 
 
 def status(rec, dl=None, now=None):
-    """The game page's state: (tone, sentence, detail or None, progress).
+    """Game info's state: (tone, sentence, detail or None, progress).
     Progress is None unless downloading, then a fraction, or -1 when the
     size isn't known yet."""
     st = state_of(rec, dl)
@@ -532,7 +532,9 @@ def resumable(rec):
 
 
 def actions(rec, dl=None):
-    """The game page's buttons, in order: [(label, command)]."""
+    """The old game page's buttons, in order: [(label, command)]. Since
+    milestone 014 they're spread over A on a tile, its Options menu and Game
+    info (console.py's option_items and page_actions)."""
     st = state_of(rec, dl)
     out = []
     if st == "installed":
