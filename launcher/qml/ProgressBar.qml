@@ -1,5 +1,6 @@
-// A download's progress: value 0 to 1, or -1 while the size isn't known
-// yet, when a block sweeps across (and counts as a running animation).
+// A download's progress, as a tile's bar but on a panel's colour: value 0
+// to 1, or -1 while the size isn't known yet, when a block sweeps across
+// (and counts as a running animation).
 import QtQuick
 
 Rectangle {
@@ -9,7 +10,7 @@ Rectangle {
     readonly property bool unknown: value < 0
 
     radius: height / 2
-    color: root.cPanel
+    color: Theme.raised
     clip: true
 
     Rectangle {
@@ -17,7 +18,7 @@ Rectangle {
         height: parent.height
         width: Math.max(parent.height, parent.width * Math.min(1, bar.value))
         radius: parent.radius
-        color: root.cBusy
+        color: Theme.text
     }
 
     Rectangle {
@@ -26,7 +27,7 @@ Rectangle {
         height: parent.height
         width: parent.width / 5
         radius: parent.radius
-        color: root.cBusy
+        color: Theme.text
         property real phase: 0
         x: (parent.width - width) * phase
 

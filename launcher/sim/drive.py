@@ -712,9 +712,35 @@ def differs(shot, mock, stride=2, by=40):
     return bad / n
 
 
+def all_games(ctx, pad, shot, appearance):
+    """All games in dark, then light, before anything is played (its order
+    is the mockup's): from the row's last tile and back to it, then back in
+    dark on the row's first game, Breakout, where design() goes on."""
+    row = len(DESIGN_GAMES)  # the games, then All games
+    for _ in range(row):
+        pad.press("right", 0.1)
+    t = pad.press("confirm", 0.3)
+    ctx.check("all_games_opens", ctx.wait_log("screen", t, timeout=2, screen="all"))
+    shot("d-all-dark", "G-AllGames-dark")
+    pad.press("back", 0.3)
+    appearance("light")
+    pad.press("confirm", 0.3)
+    shot("d-all-light", "G-AllGames-light")
+    pad.press("back", 0.3)
+    appearance("dark")
+    for _ in range(row):
+        pad.press("left", 0.1)
+    time.sleep(0.3)
+
+
+# The fake's design seed, recently played first (spike/tests/fake_library_supervisor.py).
+DESIGN_GAMES = ["Breakout", "Planetoid", "Snowline", "Mansion", "Pathfinder", "Exolon", "Pixelcrypt", "Sub Strike",
+                "Unit 4", "Blocks4", "Columns"]
+
+
 def design(ctx):
-    """Home, a suspended game and its Options menu, in light and dark,
-    against the fake's design seed (the mockups' own library), on a
+    """Home, All games, a suspended game and its Options menu, in light
+    and dark, against the fake's design seed (the mockups' own library), on a
     Nintendo pad as the mockups draw its +: each shot beside its mockup
     (docs/design/shots), and how much of it differs."""
     a = ctx.args
@@ -749,6 +775,7 @@ def design(ctx):
     shot("d-home-light", "G-Home-light")
     appearance("dark")
     shot("d-home-dark", "G-Home-dark")
+    all_games(ctx, pad, shot, appearance)
     pad.press("right", 0.3)
     m = time.monotonic()
     pad.press("confirm", 0.1)  # Planetoid starts

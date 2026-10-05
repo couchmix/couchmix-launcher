@@ -33,7 +33,9 @@ the power menu, home's place) use the real couchmix-system from
 mockups' own (`tests/design_reference.json`, made from `docs/design` by
 `tests/design_reference.js` with node), and `test_launcher_ui`'s `Design`
 compares home, a suspended game and its Options menu with the mockups'
-screenshots, in light and dark.
+screenshots, in light and dark. `test_library_screens` does the same for
+All games, and draws Game info and Add a game (no mockups of their own)
+in both, checking what they show and that nothing runs under the hints.
 
 The rest need PySide6, so they run in the sim image. From the repo root,
 after building `couchmix-sim` (`spike/README.md`):
@@ -56,8 +58,8 @@ docker run --rm -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh real      # 
 docker run --rm -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh design    # against the mockups
 ```
 
-`design` shoots home, a suspended game and its Options menu in light and
-dark, each beside its mockup with the difference (`*-vs-mockup.png`), and
+`design` shoots home, All games, a suspended game and its Options menu in
+light and dark, each beside its mockup with the difference (`*-vs-mockup.png`), and
 says in `summary.json` how much of each differs. `screens` and `real`
 still drive the milestone 007 model (the library grid, the Home menu);
 they move over with the bench in milestone 014's task 4.
@@ -106,6 +108,12 @@ game suspends it and shows home, the game first; A on it, or Home again,
 resumes. Up from the row is the top bar's avatar and Settings gear.
 Settings' Appearance switches light and dark, kept in
 `launcher-state.json` with home's place.
+
+All games is the whole library, six across, then Add a game; the row
+under the two in view peeks in. Game info, laid out as Settings, has the
+game's buttons down the left (what A on its tile does: Resume, Play,
+Download or Cancel download; then the network permission, Uninstall,
+Remove from library, Clear save data) and only the facts its record has.
 
 ## Pads
 

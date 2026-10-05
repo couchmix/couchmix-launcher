@@ -138,11 +138,12 @@ class Driver:
             self.tap(name)
 
     def tap_to(self, label):
-        """Move along Game info's buttons to label."""
+        """Move along Game info's buttons to label (up or down: they don't
+        wrap)."""
         acts = self.la.page_actions()
         labels = [a[0] for a in acts]
-        sel = self.la.page_index(acts)
-        self.tap("down", (labels.index(label) - sel) % len(labels))
+        d = labels.index(label) - self.la.page_index(acts)
+        self.tap("down" if d > 0 else "up", abs(d))
         self.assertEqual(self.la.page_actions()[self.la.page_index()][0], label)
 
     def differs(self, img, path, skip=(), stride=2, by=40):

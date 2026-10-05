@@ -641,11 +641,12 @@ class Headless(Driver, unittest.TestCase):
         self.tap("start")
         self.tap("a")  # Game info
         self.assertTrue(self.pump(lambda: "save" in la.page_rec and la.page_rec.get("network") == "deny"))
-        self.assertEqual([a[0] for a in la.page_actions()][:1], ["Allow network"])
+        self.assertEqual([a[0] for a in la.page_actions()][:2], ["Play", "Allow network"])
         facts = {f["label"]: f["value"] for f in self.backend.views["page"]["facts"]}
         self.assertEqual(facts["Network use"], "Not allowed. It plays offline.")
         self.shot("game-network")
-        self.tap("a")  # Allow network
+        self.tap_to("Allow network")
+        self.tap("a")
         self.assertTrue(self.pump(lambda: self.fake.games[gid]["network"] == "allow"))
         self.assertEqual(la.page_actions()[la.page_index()][0], "Deny network")
         self.tap("b")
@@ -927,18 +928,18 @@ class Headless(Driver, unittest.TestCase):
         self.assertIn("Network", [it.property("text") for it, _ in details], "the facts are still there")
 
         # The most buttons Game info has: Play anyway (blocked), Allow and
-        # Deny (a game that asks for the network, with no answer yet) and
-        # Clear save data.
+        # Deny (a game that asks for the network, with no answer yet),
+        # Uninstall, Remove from library and Clear save data.
         la.page_rec = dict(la.page_rec, state="installed", error=None, network=None)
         la.blocked.add(la.page)
-        self.assertEqual(len(la.page_actions()), 4)
-        la.page_idx, la.page_sel = 3, None
+        self.assertEqual(len(la.page_actions()), 6)
+        la.page_idx, la.page_sel = 5, None
         buttons = clear_of_hints("buttons")
         labels = [it.property("text") for it, _ in buttons if it.property("text")]
         self.assertEqual(labels, [a[0] for a in la.page_actions()])
         boxes = sorted((self.box(it) for it in self.item("buttons").childItems()
                         if it.objectName() == "pageButton"), key=lambda b: b[1])
-        self.assertEqual(len(boxes), 4)
+        self.assertEqual(len(boxes), 6)
         self.assertTrue(all(a[3] <= b[1] for a, b in zip(boxes, boxes[1:])), f"buttons overlap: {boxes}")
         self.shot("game-most-buttons")
 
