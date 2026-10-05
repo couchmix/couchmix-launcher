@@ -1,72 +1,61 @@
 # Hands-on checks at the Pi
 
 Things only a person at the Pi can do, collected from milestones 002-005,
-auto-pairing and milestone 012. Do them with me in a session: I start the
-recorders and switch settings, you press buttons and tell me what you see.
-Times are rough.
+auto-pairing and milestones 012 and 013. Do them with me in a session: I
+start the recorders and switch settings, you press buttons and tell me what
+you see. Times are rough.
 
-The first session (2026-10-04) did items 1, 2, 3, 6, 7 and 10, and part
-of 4; milestone 012 fixed what it found. The second session redoes 3, 6 and
-7 on the fixes, tries the new pairing screen (2 and 8), and picks up 4, 5
-and 9. Items 11-15 need more hardware.
+The first session (2026-10-04, afternoon) did items 1, 2 and 10, and the
+first tries at 3, 6 and 7; milestone 012 fixed what it found. The second
+(that evening) checked those fixes: 3 and 7 work, and the pairing screen
+(8) opened by itself and paired the 8BitDo from the sofa. It found three
+problems, which milestone 013 took on: the 8BitDo came up silent after a
+pairing, rumble only pulsed (6), and one press of the power button was
+logged twice. The third session feels the new rumble, pairs the 8BitDo a
+few times, then picks up what's left of 8, and 4, 5 and 9. Items 11-15
+need more hardware.
 
 The Pi is set up for all of this: the Qt launcher, couchmix-bt with the
-pairing screen (milestone 012), and the 8BitDo paired, in Switch mode.
-There's no background pairing any more: pads pair only on the pairing
-screen, which opens by itself whenever no controller is connected.
+pairing screen, and the 8BitDo paired, in Switch mode. Pads pair only on
+the pairing screen, which opens by itself whenever no controller is
+connected.
 
-## Second session, with just the 8BitDo (about 30 minutes)
+## Third session, with just the 8BitDo (about 30 minutes)
 
-3. **A and B:** in the library, on a game page and in a dialog, A (the
-   right button) confirms and B (the bottom one) backs out. The hints at
-   the bottom of the screen should name A and B the same way. In the probe
-   game, buttons are still by position: the bottom button is the cart's A.
-   While you're there: the 8BitDo's player LEDs should show player 1 (the
-   first LED), not the third.
-7. **Home and the power button:**
-   - Hold Home for 3 s (how the 8BitDo turns off): it turns off, and no
-     power menu opens. Wake it again with Home.
-   - One short press of the Pi's power button: a menu with Restart, Shut
-     down and Cancel, on Cancel. Cancel it. The Pi stays on.
-   - Over a game: the power button pauses the game first, then the menu.
-   - Settings > Restart: its confirm opens on Cancel, so A there cancels.
-     Right moves to Restart; don't press A on it.
-6. **Rumble:** in the probe game, hold A for 10 s: the pad should rumble
-   the whole time, not buzz once and stop. Then hold it again and press
-   Home: tell me how long it keeps buzzing. I count the kernel's
-   `joycon_enforce_subcmd_rate` warnings while you hold (with the pairing
-   screen closed, so nothing scans).
-8. **No controller: the pairing screen opens by itself.** About 3 s after
-   the last pad goes, it says "Press a button on a paired controller, or
-   hold the pairing button on a new one."
-   - In the library: turn the 8BitDo off (hold Home). The screen opens.
-     Press Home to wake it: it connects, shows as player 1, and the screen
-     stays until you press B (or Done).
-   - Mid-game: start the probe, turn the 8BitDo off. The game pauses and
-     the screen comes over it. Wake the pad, press B: the Home menu, where
-     Resume carries on.
-   - Forgotten: Controllers > **Forget Pro Controller**. With no pad, the
-     screen opens by itself. From the sofa, hold the 8BitDo's pairing
-     button: it should pair, connect and show as player 1 within about
-     15 s. Tell me how long it took. The screen stays until you close it.
-   - The screen now discovers in bursts, because nonstop discovery took
-     the Wi-Fi down (MILESTONE_012, Results): 5 s every 15 s for 2
-     minutes after it opens or a pad connects, then 1.5 s once a minute.
-     So pair the 8BitDo once within 2 minutes of the screen opening, and
-     once after it's been open a while with no pad: I want both times. I
-     watch the Wi-Fi meanwhile.
-   - Waking a paired 8BitDo while the screen is up is worth a few tries:
-     once, it connected but its driver timed out setting it up. Discovery
-     now stops when a pad connects and stays off for 5 s while it's set
-     up. If it still happens, couchmix-bt disconnects it after 12 s. Tell
-     me whether it then reconnects by itself, or turns off.
-   - Leave the 8BitDo on and still in the library for a few minutes. On
-     2026-10-04 its reports stalled for up to 3.5 s with nothing scanning,
-     and the pairing screen came up over it; now it shouldn't.
-2. **A second pad from Controllers:** Controllers > **Pair controllers**,
-   then put a second pad in pairing mode (if there is one; otherwise the
-   8BitDo again after forgetting it). Both should be listed with their
-   player numbers, without leaving the screen. Close it with B.
+6. **Rumble** (first, while the pad is fresh: the runner's new rumble has
+   never run on the real pad). Close the pairing screen, so nothing scans.
+   - Put the pad down still on a table. I run
+     `tests/switch_rumble_pi_test.py --real`: it should shake for about
+     3 s with no still stretch (I read its accelerometer).
+   - In the probe game, hold A for 10 s. It should buzz steadily at full
+     strength the whole time, and stop within about 0.2 s of letting go.
+   - Hold A again and press Home: it should stop at once.
+   - I check that the game's log says `rumbles through /dev/hidrawN`,
+     that the kernel logged no new "exceeded max attempts", and that the
+     pad stays connected through a long rumble and after it.
+8. **Pairing and waking with the screen scanning fast** (about 10
+   minutes). I start a Bluetooth capture (btmon) first.
+   - Controllers > **Forget Pro Controller**. The pairing screen opens by
+     itself. Hold the 8BitDo's pairing button. Once it shows as
+     connected, press a button: tell me whether the screen reacts. Do this
+     3 or 4 times (forget, pair, press).
+   - Then turn it off (hold Home) and wake it (Home) 3 or 4 times, each
+     within 2 minutes of the last connect, so the screen is in its fast
+     bursts. Press a button after each connect.
+   - Each time, it should answer within a few seconds of showing as
+     connected. If it comes up silent, the Pi now disconnects it about
+     5 s after its setup: tell me whether it then comes back by itself, or
+     needs a tap of Home, or turns off.
+   - I read bt-events afterwards: whether discovery was off at each
+     connect, which connections came up silent, and whether the backstop
+     had to act. For a silent one, the capture should show who opened the
+     pad's HID channels, what it answered when told to stream full
+     reports, and what a press sends.
+   - Then leave it on and still in the library for 5 minutes: nothing
+     should happen (no pairing screen, no disconnect).
+8. **The pad dropping mid-game:** start the probe, turn the 8BitDo off.
+   The game pauses and the pairing screen comes over it. Wake the pad,
+   press B: the Home menu, where Resume carries on.
 4. **Waking:** let the pad sleep (or turn it off), then press Home, in the
    library and during a game. Tell me roughly when you pressed, and I time
    the reconnect from the logs. I'll run it twice, once with faster
@@ -83,18 +72,36 @@ screen, which opens by itself whenever no controller is connected.
    on the on-screen keyboard with the pad, using the shortcut keys. This
    decides whether the MVP needs a phone or QR-code way to add games.
 
-If there's time, item 8 at boot: forget the 8BitDo, unplug everything,
-reboot. The pairing screen should be up once the launcher appears; pair the
-8BitDo from it.
+If there's time:
+- **2. A second pad from Controllers:** Controllers > **Pair
+  controllers**, then put a second pad in pairing mode, if there is one.
+  Both should be listed with their player numbers, without leaving the
+  screen. Close it with B.
+- **8 at boot:** forget the 8BitDo, unplug everything, reboot. The pairing
+  screen should be up once the launcher appears; pair the 8BitDo from it.
+- **8 after a while:** pair the 8BitDo once the screen has been open more
+  than 2 minutes with no pad (the slow bursts, 1.5 s once a minute), and
+  tell me how long it took.
 
-## Done in the first session
+## Done already
 
-1. **Scanning disturbs a connected pad:** it does (MILESTONE_012, finding
-   5), so nothing scans outside the pairing screen now.
+1. **Scanning disturbs a connected pad** (first session): it does
+   (MILESTONE_012, finding 5), so nothing scans outside the pairing
+   screen.
 2. **Background pairing** (the "press A to keep it" pop-up): replaced by
-   the pairing screen; see 2 and 8 above.
+   the pairing screen.
+3. **A and B** (second session): on the 8BitDo, A and B follow the labels,
+   and its LEDs show player 1.
+7. **Home and the power button** (second session): holding Home turns the
+   8BitDo off with no power menu, and the power button opens the power
+   menu on Cancel. Its press was logged twice; milestone 013 drops the
+   second.
+8. **The pairing screen** (second session): it opens by itself, stays
+   until closed, and paired the 8BitDo from the sofa 16 s after it
+   opened.
 10. **The Qt launcher, Restart game, Browse library, the starting screen,
-    the network question:** worked as intended (MILESTONE_012).
+    the network question** (first session): worked as intended
+    (MILESTONE_012).
 
 ## Needs more hardware
 
