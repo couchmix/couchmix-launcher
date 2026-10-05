@@ -19,10 +19,7 @@ game that asks for network domains: "allow", "deny", or None until asked;
 a supervisor without the key can't keep a game offline.
 """
 
-import colorsys
 import datetime
-import hashlib
-import re
 import time
 import urllib.parse
 
@@ -573,27 +570,3 @@ def sort_games(games):
     return sorted(games, key=lambda g: (-(to_epoch(g.get("last_played")) or 0),
                                         -(to_epoch(g.get("added")) or 0),
                                         display_name(g).lower()))
-
-
-# ── the placeholder cover ──
-
-def cover(gid, name):
-    """A tile drawn from the game's ID, since no manifest has a cover: a
-    background, stripes and the name's initials, the same every time."""
-    # surrogatepass: a dev cart's file name that isn't UTF-8 reaches us as
-    # lone surrogates (os.listdir, then JSON), which plain encode() refuses.
-    h = hashlib.sha256(str(gid).encode("utf-8", "surrogatepass")).digest()
-    hue = h[0] / 256
-
-    def rgb(s, v):
-        return tuple(int(255 * c) for c in colorsys.hsv_to_rgb(hue, s, v))
-
-    words = re.findall(r"[A-Za-z0-9]+", name or "")
-    return {
-        "bg": rgb(0.55, 0.38),
-        "stripe": rgb(0.5, 0.48),
-        "stripe_w": 10 + h[1] % 24,  # in 1/256ths of the tile's side
-        "gap": 12 + h[2] % 40,
-        "slant": 1 if h[3] & 1 else -1,
-        "initials": "".join(w[0] for w in words[:2]).upper() or "?",
-    }

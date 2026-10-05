@@ -110,8 +110,11 @@ class Headless(Driver, unittest.TestCase):
         return la
 
     def open_settings(self):
+        """From the top bar's gear, up from home's row."""
         la = self.la
-        la.lib_key = ("settings",)
+        self.tap("up")
+        self.tap("right")
+        self.assertEqual(la.bar, "gear")
         self.tap("a")
         self.assertEqual(la.screen, "settings")
         self.assertTrue(self.pump(lambda: la.storage and la.storage.get("total")))
@@ -136,16 +139,19 @@ class Headless(Driver, unittest.TestCase):
 
     def test_every_settings_screen(self):
         la = self.ready()
-        self.assertEqual(la.tiles()[-1]["name"], "Settings")
-        la.lib_key = ("settings",)
-        self.shot("library-settings-tile")
+        self.tap("up")
+        self.tap("right")
+        self.shot("home-gear")
+        self.tap("down")
         self.open_settings()
         self.assertEqual(la.settings_view()["items"][0]["detail"], "1080p, 60 Hz",
                          "couchmix-system put the 4K30 TV in 1080p60")
         self.shot("settings-display")
         self.clear_of_hints("setPanel")
-        for row, name in (("Sound", "settings-sound"), ("Storage", "settings-storage"), ("About", "settings-about"),
-                          ("Restart", "settings-restart"), ("Shut down", "settings-shutdown")):
+        for row, name in (("Appearance", "settings-appearance"), ("Sound", "settings-sound"),
+                          ("Controllers", "settings-controllers"), ("Storage", "settings-storage"),
+                          ("About", "settings-about"), ("Restart", "settings-restart"),
+                          ("Shut down", "settings-shutdown")):
             self.to_row(row)
             self.pump(timeout=0.1)
             self.shot(name)
@@ -166,10 +172,32 @@ class Headless(Driver, unittest.TestCase):
         self.tap("a")
         self.assertTrue(self.pump(lambda: la.sys["sound"]["muted"]))
         self.assertEqual(self.sys.audio.levels[57], [90, True])
-        self.assertEqual(la.settings_view()["items"][1]["detail"], "Muted")
+        self.assertEqual(la.settings_view()["items"][2]["detail"], "Muted")
         self.shot("settings-sound-muted")
         self.tap("left")
         self.assertTrue(self.pump(lambda: la.sys["sound"]["volume"] == 85 and not la.sys["sound"]["muted"]))
+
+
+    def test_appearance_switches_the_theme_at_once(self):
+        """Light by default; A on Appearance switches to dark and every
+        colour follows, no restart; kept in launcher-state.json."""
+        state = os.path.join(self.tmp, "launcher-state.json")
+        la = self.ready(state=state, system=False)
+        theme = self.view.rootObject().property("cBg").name()
+        self.assertEqual(theme, "#f4f4f1")
+        self.open_settings()
+        self.to_row("Appearance")
+        self.tap("a")
+        self.assertEqual(self.backend.views["theme"]["ground"], "#121316")
+        self.pump(timeout=0.1)
+        self.assertEqual(self.view.rootObject().property("cBg").name(), "#121316")
+        self.shot("settings-appearance-dark")
+        self.assertTrue(self.pump(lambda: (read_place(state) or {}).get("appearance") == "dark", timeout=2))
+        self.tap("b")
+        self.shot("home-dark")
+        self.close_launcher()
+        la = self.launcher(state=state)
+        self.assertEqual(self.view.rootObject().property("cBg").name(), "#121316", "dark from the first frame")
 
     def test_a_display_mode_tried_kept_and_undone(self):
         la = self.ready()
@@ -237,7 +265,7 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.item("powerGoing").isVisible())
         self.shot("power-restarting")
         self.tap("right")
-        self.assertEqual(la.lib_index(), 0, "nothing to choose while it goes")
+        self.assertEqual(la.row_index(), 0, "nothing to choose while it goes")
 
     def test_power_menu_from_the_power_button(self):
         la = self.ready()
@@ -258,15 +286,17 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(self.backend.views["dialog"], {})
 
     def test_restart_over_a_paused_game_quits_it_first(self):
-        """The power button during a game: it pauses the game (as Home
-        does), the power menu comes up over the Home menu, and Restart has
+        """The power button during a game: it suspends the game (as Home
+        does), the power menu comes up over home, and Restart has
         couchmix-system quit the game before it would call logind."""
         la = self.ready(play_seconds=30)
-        self.tap("a")  # Probe's page
-        self.tap("a")  # Play
+        # The fake's starfield-racer has said it's downloading (from 0.8 s in).
+        self.assertTrue(self.pump(lambda: any(d.get("state") == "downloading" for d in la.downloads.values())))
+        self.tap("a")  # Probe starts
         self.assertTrue(self.pump(lambda: la.state == "running"))
         self.backend.wrap(la.power_pressed)()
-        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu" and la.power_menu))
+        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "content" and la.power_menu))
+        self.assertEqual(la.screen, "home")
         self.shot("power-menu-over-game")
         self.tap("up", 2)
         self.tap("a")  # Restart
@@ -284,8 +314,7 @@ class Headless(Driver, unittest.TestCase):
 
     def test_toasts_wait_for_the_game_to_leave_the_front(self):
         la = self.ready(play_seconds=1.5, system=False)
-        self.tap("a")
-        self.tap("a")
+        self.tap("a")  # Probe starts
         self.assertTrue(self.pump(lambda: la.state == "running" and self.backend.frozen_))
         self.input({"event": "pads", "pads": [dict(self.PAD), dict(self.PAD, key="p2", slot=1, name="DualSense")]})
         self.pump(timeout=0.3)
@@ -300,8 +329,9 @@ class Headless(Driver, unittest.TestCase):
         self.sup_msg({"reply_to": "storage", "ok": True, "free": 700_000_000, "total": 30_000_000_000,
                       "reserve": 256 << 20, "carts_bytes": 28_000_000_000, "saves_bytes": 40_000_000})
         self.assertTrue(self.pump(lambda: (self.backend.views.get("toast") or "").startswith("Storage is almost")))
-        la.lib_key = ("settings",)
-        self.shot("library-low-storage")
+        self.shot("home-low-storage")
+        self.tap("up")
+        self.tap("right")
         self.tap("a")
         self.to_row("Storage")
         # Settings asked the (fake) supervisor again, and it has room: low again.
@@ -313,8 +343,8 @@ class Headless(Driver, unittest.TestCase):
 
     def test_without_couchmix_system(self):
         la = self.ready(system=False)
-        la.lib_key = ("settings",)
-        self.tap("a")
+        la.open_settings()
+        self.pump(timeout=0.1)
         self.shot("settings-no-system")
         self.tap("a")  # Display
         self.assertFalse(la.modes_open)
@@ -322,16 +352,15 @@ class Headless(Driver, unittest.TestCase):
     def test_the_place_survives_a_restart(self):
         state = os.path.join(self.tmp, "launcher-state.json")
         la = self.ready(state=state, system=False)
-        self.tap("down", 3)  # down to the last row: the grid scrolls
-        self.tap("left")
-        index, row = la.lib_index(), self.backend.views["libRow"]
-        self.assertGreater(row, 0)
+        self.tap("right", 3)
+        index = la.row_index()
+        self.assertEqual(self.backend.views["home"]["focus"], 3)
         self.assertTrue(self.pump(lambda: (read_place(state) or {}).get("index") == index, timeout=2))
         self.shot("place-before-restart")
         self.close_launcher()
         la = self.launcher(state=state)
         self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
-        self.assertEqual((la.lib_index(), self.backend.views["libRow"]), (index, row))
+        self.assertEqual((la.row_index(), self.backend.views["home"]["focus"]), (index, index))
         self.shot("place-after-restart")
 
     def test_other_screen_sizes(self):
@@ -340,14 +369,13 @@ class Headless(Driver, unittest.TestCase):
         la = self.ready()
         for w, h in ((1280, 720), (1024, 768)):
             self.view.resize(w, h)
-            la.lib_key = ("settings",)
-            la.set_screen("library")
+            la.set_screen("home")
             self.pump(timeout=0.2)
-            self.shot(f"library-{w}x{h}")
-            for name in ("hints", "players"):
+            self.shot(f"home-{w}x{h}")
+            for name in ("hints", "topBar"):
                 left, top, right, bottom = self.box(self.item(name))
                 self.assertTrue(left >= 0 and right <= w and bottom <= h, (w, h, name))
-            self.tap("a")
+            la.open_settings()
             self.pump(timeout=0.2)
             self.shot(f"settings-{w}x{h}")
             self.clear_of_hints("setPanel")

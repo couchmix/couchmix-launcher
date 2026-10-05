@@ -242,14 +242,6 @@ class Facts(unittest.TestCase):
         self.assertEqual(lib.to_epoch("1970-01-01T00:01:00Z"), 60.0)
         self.assertIsNone(lib.to_epoch("yesterday"))
 
-    def test_cover_is_stable_and_differs_by_id(self):
-        a = lib.cover("0123456789abcdef", "Blocks Party")
-        self.assertEqual(a, lib.cover("0123456789abcdef", "Blocks Party"))
-        self.assertEqual(a["initials"], "BP")
-        self.assertNotEqual(a["bg"], lib.cover("fedcba9876543210", "Blocks Party")["bg"])
-        self.assertEqual(lib.cover("x", "")["initials"], "?")
-        self.assertEqual(lib.cover("x", "the 3rd!")["initials"], "T3")
-
 
 def store_record(**kw):
     """A record shaped like the supervisor's library (library/store.py

@@ -7,7 +7,9 @@ launch by game ID) with canned games and simulated downloads, so the launcher ca
 and screenshotted in the Docker sim without the real library, fetch worker
 or runner. Nothing touches the network or the disk.
 
-  python3 tests/fake_library_supervisor.py [--socket PATH] [--carts DIR] [--seed demo|empty]
+  python3 tests/fake_library_supervisor.py [--socket PATH] [--carts DIR] [--seed demo|empty|design]
+
+The design seed is the library the milestone 014 mockups draw.
 
 What a download does depends on its URL, so a test can ask for any outcome:
   .../fail-<kind>/...  fails with that error kind (not_found, offline, ...);
@@ -94,8 +96,35 @@ def pretty(url):
     return " ".join(w.capitalize() for w in re.split(r"[-_.]+", stem) if w) or "Untitled"
 
 
+# The games the milestone 014 mockups draw (docs/design/), recently played
+# first, with the mockups' ids (the name, lowercased and dashed), so their
+# covers come out the same: for comparing the launcher with them.
+DESIGN = ["Breakout", "Planetoid", "Snowline", "Mansion", "Pathfinder", "Exolon", "Pixelcrypt", "Sub Strike",
+          "Unit 4", "Blocks4", "Columns"]
+
+
+def design_seed(now):
+    """The mockups' library: every game installed but Snowline, which
+    stays at 35% downloaded."""
+    out = {}
+    for i, name in enumerate(DESIGN):
+        gid = re.sub(r"\s+", "-", name.lower())
+        url = f"https://design.example/{gid}.wasc"
+        g = dict(id=gid, url=url, normalized_url=normalize(url), name=name, version="1.0", size=4_000_000,
+                 players=1, net_domains=[], network=None, state="installed", has_cart=True,
+                 added=now - 30 * 86400, last_played=now - 60 * (i + 1))
+        g["manifest"] = {"name": name, "version": "1.0", "players": 1}
+        if name == "Snowline":
+            g.update(state="downloading", has_cart=False,
+                     _plan={"speed": 0, "total": 20_000_000, "got": 7_000_000})
+        out[gid] = g
+    return out
+
+
 def seed(kind):
     now = time.time()
+    if kind == "design":
+        return design_seed(now)
     if kind != "demo":
         return {}
     games = [
@@ -206,7 +235,8 @@ class Fake:
     def plan(self, g):
         url = g["url"]
         # 2 to 12 MB, the same for the same URL: a few seconds at SPEED.
-        p = {"speed": SPEED, "total": 2_000_000 + int(g["id"][:2], 16) * 40_000, "got": 0, "fail": None}
+        n = int(g["id"][:2], 16) if re.fullmatch(r"[0-9a-f]{2}", g["id"][:2]) else 0  # the design seed's aren't hex
+        p = {"speed": SPEED, "total": 2_000_000 + n * 40_000, "got": 0, "fail": None}
         p.update(g.get("_plan") or {})
         m = re.search(r"fail-([a-z_]+)", url)
         if m and m.group(1) in KINDS:
@@ -575,7 +605,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
     p.add_argument("--carts", default=None, help="dev carts to list, like the real --carts")
-    p.add_argument("--seed", choices=["demo", "empty"], default="demo")
+    p.add_argument("--seed", choices=["demo", "empty", "design"], default="demo")
     p.add_argument("--play-seconds", type=float, default=2.0)
     p.add_argument("--launch-seconds", type=float, default=0.5, help="from launch to the first frame")
     Fake(p.parse_args()).serve()

@@ -11,7 +11,10 @@ in `spike/launcher/`, which stays as the fallback.
 | `couchmix_launcher/render.py` | Draws nothing while a game is in front (the gate), and the `painted`, `first_frame` and `frames` records the bench reads. |
 | `couchmix_launcher/app.py` | The window: native Wayland, app_id `couchmix-launcher`, fullscreen from the first frame. |
 | `couchmix_launcher/osk.py`, `library_ui.py` | The URL keyboard and every sentence the UI says, moved over from the spike. |
-| `qml/` | The screens: library, game page, Add a game, controllers, pairing, Settings, the Home menu, the power menu, dialogs and toasts. |
+| `couchmix_launcher/theme.py`, `covers.py` | The colours, light and dark, and each game's cover: the milestone 014 mockups' `theme()` and `cover()` ([docs/design](../docs/design)), ported. |
+| `couchmix_launcher/brand.py` | The wordmark (`assets/`, the user's SVGs), drawn at the size it's shown. |
+| `qml/` | The screens: home, All games, Game info, Add a game, Settings, controllers, pairing, the Options menu, the power menu, dialogs and toasts. `Theme.qml` has the colours and type. |
+| `fonts/` | Figtree 500, 600 and 700, and its licence (OFL): loaded at start, so nothing depends on the system's fonts. |
 | `systemd/couchmix-launcher.service` | The user unit, under the stand-in's name, so `couchmix.target` and the bench use it. |
 | `sim/` | The Docker image (`m5-sim`) and a headless run under labwc that screenshots every screen. |
 | `tests/` | Unit tests for the Console, the keyboard and the sentences; the launcher headless against the fake supervisor; the end-to-end library flow against the real one. |
@@ -25,8 +28,12 @@ cd launcher && python3 -m unittest tests.test_console tests.test_console_setting
 ```
 
 `test_console_settings` and `test_settings_ui` (milestone 006: Settings,
-the power menu, the library's place) use the real couchmix-system from
-`../system`.
+the power menu, home's place) use the real couchmix-system from
+`../system`. `test_theme` checks the colours and covers against the
+mockups' own (`tests/design_reference.json`, made from `docs/design` by
+`tests/design_reference.js` with node), and `test_launcher_ui`'s `Design`
+compares home, a suspended game and its Options menu with the mockups'
+screenshots, in light and dark.
 
 The rest need PySide6, so they run in the sim image. From the repo root,
 after building `couchmix-sim` (`spike/README.md`):
@@ -76,9 +83,22 @@ Either restarts the launcher if the console is up.
 ## A keyboard
 
 For development: arrows, Enter (A), Escape (B), Backspace (X), Page Up and
-Down (LB, RB), F1 or Home (Home), F2 (Y), F3 (Start), and the power key
-(the power menu, as the Pi's power button). On Add a game, typing and
+Down (LB, RB), F1 or Home (Home), F2 (Y), F3 or the Menu key (Start, the
+Options button), and the power key (the power menu, as the Pi's power
+button). On Add a game, typing and
 Ctrl+V go into the field and Home and End move the caret.
+
+## Home and the buttons
+
+Home is one row: the suspended game, then recently played games, then All
+games. A on a game starts it (or downloads it, or opens Game info when it
+can't be played). Options (+ on a Nintendo pad, Menu on Xbox, Options on
+PlayStation, Start on any other) opens its menu: Close game on a suspended
+game, Game info, Uninstall or Download, Remove from library. Home during a
+game suspends it and shows home, the game first; A on it, or Home again,
+resumes. Up from the row is the top bar's avatar and Settings gear.
+Settings' Appearance switches light and dark, kept in
+`launcher-state.json` with home's place.
 
 ## Pads
 
@@ -88,7 +108,7 @@ button, on Xbox and PlayStation pads the bottom one (couchmix-input maps
 them). The hints and dialogs name the buttons of the pad pressed last, so a
 PlayStation pad's say × and ○.
 
-Pads pair on the pairing screen (Controllers > Pair controllers), which
+Pads pair on the pairing screen (Settings > Controllers > Pair controllers), which
 pairs every pad put in pairing mode while it's up and lists each with its
 player number. It opens by itself when no controller has been connected for
 3 s, over a game whose last pad dropped too, and stays until B or Done. A

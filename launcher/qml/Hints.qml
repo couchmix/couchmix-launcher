@@ -1,17 +1,22 @@
-// The buttons that do something here, as [button, what] pairs: A Select,
-// B Back. The backend names them as on the pad in use: A is the button
-// that confirms (the right one on a Nintendo pad), × on a PlayStation pad.
+// The buttons that do something here, as [button, what] pairs, A
+// rightmost as on the pad: + Options, B Back, A Start. The backend names
+// them as on the pad in use (console.py's hints). Placed by its parent,
+// right-aligned, 56 px tall.
 import QtQuick
 
 Row {
+    id: hints
     property var hints: []
-    spacing: 36 * root.u
+    readonly property real u: root.u
+    spacing: 44 * u
+    height: 56 * u
 
     Repeater {
-        model: parent.hints
+        model: hints.hints
         delegate: Row {
             required property var modelData
-            spacing: 12 * root.u
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 14 * hints.u
             Glyph {
                 anchors.verticalCenter: parent.verticalCenter
                 label: parent.modelData[0]
@@ -19,9 +24,10 @@ Row {
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 text: parent.modelData[1]
-                color: root.cDim
-                font.family: root.sans
-                font.pixelSize: 28 * root.u
+                color: Theme.text
+                font.family: Theme.sans
+                font.weight: Font.DemiBold
+                font.pixelSize: 28 * hints.u
             }
         }
     }

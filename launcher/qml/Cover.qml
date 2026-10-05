@@ -1,53 +1,47 @@
-// A game's placeholder cover, since no manifest has one yet: its colour,
-// diagonal stripes and its initials, the same every time for the same game
-// (library_ui.cover). Drawn once into a texture (layer), so focus moves
-// scale one image rather than dozens of stripes.
+// A game's generated cover, without its name: its family's colour, one big
+// shape and a scatter of small ones, the same every time for the same id
+// (couchmix_launcher/covers.py, the mockups' cover()). The shapes come in
+// the mockups' 400 by 400 units, each a disc or a turned square seen
+// through an upright clip, and are scaled to the item. Drawn once into a
+// texture (layer): a tile that grows or moves scales one image, and an
+// idle screen costs nothing.
 import QtQuick
 
-Rectangle {
+Item {
     id: c
     property var spec: ({})
-    readonly property real side: width
-    readonly property real step: Math.max(4, ((spec.stripeW || 0.1) + (spec.gap || 0.1)) * side)
+    readonly property real k: width / 400
 
-    color: spec.bg || root.cPanel
-    clip: true
     layer.enabled: true
     layer.smooth: true
 
-    Repeater {
-        model: Math.ceil(2 * c.side / c.step) + 1
-        delegate: Rectangle {
-            required property int index
-            // stripeW and gap are measured across the tile, as the stand-in
-            // drew them; at 45 degrees a stripe that wide is narrower by
-            // sqrt(2). Unscaled, the widest stripes with the smallest gaps
-            // closed up into a plain tile.
-            width: (c.spec.stripeW || 0.1) * c.side * Math.SQRT1_2
-            height: c.side * 1.5
-            x: -c.side / 2 + index * c.step - width / 2
-            y: (c.side - height) / 2
-            rotation: 45 * (c.spec.slant || 1)
-            antialiasing: true
-            color: c.spec.stripe || root.cPanelHi
-        }
-    }
-
-    Text {
-        anchors.centerIn: parent
-        text: c.spec.initials || ""
-        color: root.cFg
-        style: Text.Raised
-        styleColor: "#40000000"
-        font.family: root.sans
-        font.pixelSize: c.side * 0.34
-        font.bold: true
-    }
-
     Rectangle {
         anchors.fill: parent
-        color: "transparent"
-        border.color: "#30ffffff"
-        border.width: Math.max(1, 2 * root.u)
+        color: c.spec.bg || Theme.raised
+    }
+
+    Repeater {
+        model: c.spec.shapes || []
+        delegate: Item {
+            required property var modelData
+            x: modelData.x * c.k
+            y: modelData.y * c.k
+            width: modelData.w * c.k
+            height: modelData.h * c.k
+            clip: modelData.clip
+
+            Rectangle {
+                x: parent.modelData.rx * c.k
+                y: parent.modelData.ry * c.k
+                width: parent.modelData.rw * c.k
+                height: parent.modelData.rh * c.k
+                radius: parent.modelData.radius * c.k
+                rotation: parent.modelData.rot
+                antialiasing: true
+                color: parent.modelData.fill ? parent.modelData.color : "transparent"
+                border.width: parent.modelData.border * c.k
+                border.color: parent.modelData.color
+            }
+        }
     }
 }

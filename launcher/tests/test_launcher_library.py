@@ -8,7 +8,7 @@ Pad presses type a cart's URL on the on-screen keyboard (the presses
 osk.plan() works out), the cart downloads from the fault server, plays in
 the real runner, is uninstalled and downloaded again, and plays on from its
 save; then it's removed and added again, and the save is back. Also: what
-the game page says for a 404, an ABI 3 cart, a cart the runner can't run,
+Game info says for a 404, an ABI 3 cart, a cart the runner can't run,
 an address that doesn't resolve, and a second download while one is going.
 
 Needs the spike's library side (spike/library, tests/fault_server.py,
@@ -88,14 +88,35 @@ class Base(Driver):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def add_by_pasting(self, path):
-        """Add a game the quick way (pad typing is tested once)."""
+        """Add a game the quick way (pad typing is tested once): from All
+        games, and it opens in Game info."""
         la = self.la
+        la.open_all()
         la.open_add()
         la.kb = osk.Keyboard("")
         la.type_text(self.srv.url(path), paste=True)
         self.tap("start")
         self.assertTrue(self.pump(lambda: la.screen == "game"), la.add_error)
         return la.page
+
+
+    def on_tile(self, gid):
+        """All games, focused on the game's tile."""
+        self.la.open_all()
+        self.la.all_key = ("game", gid)
+        self.pump(timeout=0.05)
+
+
+    def close_game(self):
+        """Home over the game, then its Options' Close game."""
+        la = self.la
+        self.tap("home")
+        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "content", 10), self.sup.output())
+        self.assertEqual(la.screen, "home")
+        self.tap("start")
+        self.assertEqual(self.backend.views["options"]["items"][0], "Close game")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.state == "idle", 15), self.sup.output())
 
     def settle(self, timeout=20):
         """Until the open game's download has ended and the page has the
@@ -116,7 +137,7 @@ class Base(Driver):
 class Errors(Base, unittest.TestCase):
     def test_not_found(self):
         self.srv.always("/missing.wasc", {"kind": "status", "code": 404})
-        self.add_by_pasting("/missing.wasc")
+        gid = self.add_by_pasting("/missing.wasc")
         tone, text, detail, _ = self.settle()
         self.assertEqual((tone, text), ("bad", lib.ERRORS["not_found"]))
         self.assertIn("404", detail)
@@ -124,19 +145,21 @@ class Errors(Base, unittest.TestCase):
         # Never downloaded, so nothing from the manifest is known.
         self.assertEqual(lib.players_text(rec), lib.NOT_KNOWN)
         self.assertEqual(lib.network_text(rec), lib.NOT_KNOWN)
-        self.assertEqual(self.la.page_actions()[0], ("Retry", "download"))
         self.assertEqual(self.backend.views["pageStatus"]["status"], lib.ERRORS["not_found"])
         self.shot("real-not-found")
-        # The fault goes away; Retry installs it.
+        # The fault goes away; A on its tile downloads it again.
         self.srv.clear()
         self.srv.put("/missing.wasc", cart())
+        self.tap("b")
+        self.assertEqual(self.la.a_does(("game", gid)), "Download")
         self.tap("a")
+        self.la.open_game(gid)
         self.assertEqual(self.settle()[1], "Ready to play.")
 
     def test_v3_and_yield_carts_say_why(self):
-        self.add_by_pasting("/v3.wasc")
+        gid = self.add_by_pasting("/v3.wasc")
         self.assertEqual(self.settle()[:2], ("bad", lib.UNPLAYABLE["abi_unsupported"]))
-        self.assertNotIn("Play", [a[0] for a in self.la.page_actions()])
+        self.assertEqual(self.la.a_does(("game", gid)), "Game info", "A on it says why, it doesn't start")
         self.shot("real-v3")
         self.la.close_game()
         # Needs m009-carts' v4 yieldcart.wasc: the v3 one is refused for its ABI first.
@@ -147,9 +170,11 @@ class Errors(Base, unittest.TestCase):
         self.assertEqual(self.settle()[1], "Ready to play.")
 
     def test_an_address_that_doesnt_resolve(self):
-        """Offline, or a name that doesn't exist: either way a sentence
-        and Retry, whether the store files it as failed or not_installed."""
+        """Offline, or a name that doesn't exist: either way a sentence,
+        and A on its tile downloads again, whether the store files it as
+        failed or not_installed."""
         la = self.la
+        la.open_all()
         la.open_add()
         la.type_text("nowhere.invalid/game.wasc")
         self.tap("start")
@@ -157,7 +182,7 @@ class Errors(Base, unittest.TestCase):
         tone, text, _, _ = self.settle(timeout=40)
         self.assertEqual(tone, "bad")
         self.assertIn(text, lib.ERRORS.values())
-        self.assertEqual(la.page_actions()[0], ("Retry", "download"))
+        self.assertEqual(la.a_does(("game", la.page)), "Download")
 
     def test_a_refused_address_stays_on_the_keyboard(self):
         la = self.la
@@ -180,21 +205,21 @@ class Errors(Base, unittest.TestCase):
         la = self.la
         gid = self.add_by_pasting("/game.wasc")
         self.assertEqual(self.settle()[1], "Ready to play.")
+        self.tap("b")  # All games, on it
         set_fake_mode(self.tmp, "trap")
         for i in range(3):  # the supervisor's --max-failures
             n = len(self.logged("state"))
-            self.tap_to("Play")
             self.tap("a")
             self.assertTrue(self.pump(lambda: len(self.logged("state")) > n and la.state == "idle"
                                       and sum("crashed" in t for t in la.toasts_said) > i, 15),
                             self.sup.output())
-        self.tap_to("Play")
         self.tap("a")
-        self.assertTrue(self.pump(lambda: la.page_actions()[0] == ("Play anyway", "play")), la.toasts_said)
+        self.assertTrue(self.pump(lambda: gid in la.blocked), la.toasts_said)
         self.assertTrue(self.said("keeps failing"))
+        self.tap("a")  # Game info, which says so
+        self.assertEqual((la.screen, la.page_actions()[0]), ("game", ("Play anyway", "play")))
         set_fake_mode(self.tmp, "run")
-        self.tap_to("Play anyway")
-        self.tap("a")
+        self.tap("a")  # Play anyway
         self.assertTrue(self.pump(lambda: la.state == "running", 15), self.sup.output())
         self.assertEqual(la.game, gid)
 
@@ -207,17 +232,19 @@ class Errors(Base, unittest.TestCase):
         self.add_by_pasting("/game.wasc")
         self.assertTrue(self.said("is downloading; download this one when it's done"))
         self.assertEqual(lib.status(la.page_rec)[1], "Not installed. Download it to play.")
-        self.tap_to("Download")
-        self.tap("a")
+        self.tap("b")
+        self.tap("a")  # A on it: Download
         self.assertTrue(self.said("is downloading. Wait for it to finish, or cancel it first."))
-        # Cancel the big one from its page: it keeps the part to resume.
-        la.open_game(big)
-        self.assertTrue(self.pump(lambda: la.page_rec.get("state") == "downloading"))
-        self.tap_to("Cancel download")
+        # Cancel the big one from its Options: it keeps the part to resume.
+        self.on_tile(big)
+        self.tap("start")
+        self.assertEqual(self.backend.views["options"]["items"][1], "Cancel download")
+        self.tap("down")
         self.tap("a")
+        la.open_game(big)
         self.assertTrue(self.pump(lambda: la.page_rec.get("state") == "not_installed", 10))
         self.pump(timeout=0.3)
-        self.assertEqual(la.page_actions()[0], ("Resume download", "download"))
+        self.assertTrue(lib.resumable(la.page_rec))
 
 
 @unittest.skipIf(RUNNER is None, "needs wasmcart-run (the couchmix-sim image has it)")
@@ -232,32 +259,37 @@ class Play(Base, unittest.TestCase):
         self.assertEqual(magic, SAVECART_MAGIC)
         return n
 
-    def play_and_quit(self):
-        """Play from the game page, then Home, Quit to library."""
+    def play_and_quit(self, gid):
+        """A on its tile in All games, then Home and Close game."""
         la = self.la
-        self.assertEqual(la.page_actions()[la.page_index()][0], "Play")
+        self.assertEqual(la.all_items()[la.all_index()][0], ("game", gid))
         seen = len(self.logged("save_seen"))
         self.tap("a")
         self.assertTrue(self.pump(lambda: la.state == "running", 20), self.sup.output())
         self.assertTrue(self.pump(lambda: self.backend.frozen_), "nothing drawn while the game is in front")
         self.assertTrue(self.pump(lambda: len(self.logged("save_seen")) > seen, 10), self.sup.output())
         self.tap("home")
-        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10), self.sup.output())
+        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "content", 10), self.sup.output())
         self.assertTrue(self.pump(lambda: self.logged("painted")[-1]["state"] == "paused"))
+        self.assertEqual(self.backend.views["home"]["focus"], 0)
+        self.assertEqual(self.backend.row_.rows[0]["badge"], "Suspended")
         self.shot("real-home")
-        self.menu_to("Quit to library")
-        self.tap("a")
+        self.tap("start")
+        self.tap("a")  # Close game
         self.assertTrue(self.pump(lambda: la.state == "idle", 15), self.sup.output())
-        self.assertTrue(self.pump(lambda: lib.has_save(la.page_rec)))
-        self.assertEqual(la.screen, "game")
+        self.assertTrue(self.pump(lambda: lib.has_save(la.game_rec(gid) or {})))
+        self.assertEqual(la.screen, "home")
+        self.on_tile(gid)
 
     def test_add_play_uninstall_reinstall_remove_readd(self):
         la = self.la
         url = self.srv.url("/savecart.wasc")
 
-        # Add a game: the first tile in an empty library. Type the URL with
-        # the pad, and Start adds it.
-        self.assertEqual(la.lib_items()[la.lib_index()][0], ("add",))
+        # An empty library: home has All games, and All games has Add a
+        # game. Type the URL with the pad, and Start adds it.
+        self.assertEqual([k for k, _ in la.row_items()], [("all",)])
+        self.tap("a")
+        self.assertEqual([k for k, _ in la.all_items()], [("add",)])
         self.tap("a")
         self.type_with_pad(url)
         self.assertTrue(self.pump(lambda: la.screen == "game"), la.add_error)
@@ -271,38 +303,42 @@ class Play(Base, unittest.TestCase):
         self.shot("real-installed")
 
         # Play, and come back with a save.
-        self.play_and_quit()
+        self.tap("b")
+        self.play_and_quit(gid)
         first = self.counter(gid)
         self.assertGreater(first, 10)
-        self.assertTrue(lib.save_text(la.page_rec).startswith("Save data, last written"))
+        self.assertTrue(lib.save_text(la.game_rec(gid)).startswith("Save data, last written"))
 
-        # Uninstall (it asks first): the save stays.
-        self.tap_to("Uninstall")
+        # Uninstall, from its Options (it asks first): the save stays.
+        self.tap("start")
+        self.assertEqual(self.backend.views["options"]["items"], ["Game info", "Uninstall", "Remove from library"])
+        self.tap("down")
         self.tap("a")
         self.assertEqual(la.confirm["cmd"], "uninstall")
         self.tap("a")
-        self.assertTrue(self.pump(lambda: la.page_rec.get("state") == "not_installed"))
+        self.assertTrue(self.pump(lambda: la.game_rec(gid).get("state") == "not_installed"))
         self.assertTrue(self.said("Its save data is kept"))
-        self.assertTrue(lib.has_save(la.page_rec))
+        self.assertTrue(lib.has_save(la.game_rec(gid)))
         self.assertEqual(self.counter(gid), first)
         self.assertFalse(os.path.exists(self.sup.cart_path(gid)))
 
-        # Download it again, and it plays on from the save.
-        self.tap_to("Download")
+        # A downloads it again, and it plays on from the save.
         self.tap("a")
+        la.open_game(gid)
         self.assertEqual(self.settle()[1], "Ready to play.")
-        self.tap_to("Play")
-        self.play_and_quit()
+        self.tap("b")
+        self.play_and_quit(gid)
         second = self.counter(gid)
         self.assertGreater(second, first)
 
         # Remove it from the library: the save stays, and adding the same
         # address again finds it.
         n = len(la.toasts_said)
-        self.tap_to("Remove from library")
+        self.tap("start")
+        self.tap("down", 2)
         self.tap("a")
         self.tap("a")
-        self.assertTrue(self.pump(lambda: la.screen == "library" and gid not in [g["id"] for g in la.games]))
+        self.assertTrue(self.pump(lambda: la.screen == "all" and gid not in [g["id"] for g in la.games]))
         self.assertTrue(self.pump(lambda: any("Its save data is kept" in t for t in la.toasts_said[n:])))
         self.assertEqual(self.counter(gid), second)
         self.add_by_pasting("/savecart.wasc")
@@ -310,7 +346,8 @@ class Play(Base, unittest.TestCase):
         self.assertEqual(self.settle()[1], "Ready to play.")
         self.assertTrue(lib.has_save(la.page_rec))
 
-        # Clear save data (it asks first) moves it aside; the page says so.
+        # Clear save data, in Game info (it asks first), moves it aside; the
+        # page says so.
         self.tap_to("Clear save data")
         self.tap("a")
         self.tap("a")
@@ -320,20 +357,21 @@ class Play(Base, unittest.TestCase):
         self.assertTrue(any(n.startswith(gid + ".sav.cleared-") for n in saves), saves)
         self.shot("real-cleared")
 
-    def test_restart_from_the_home_menu(self):
-        """Home, Restart game: the runner saves as it quits, the same game
-        starts again from that save, and the library never shows."""
+    def test_a_restart_from_elsewhere(self):
+        """The supervisor's restart, from a tool (the launcher has no Restart
+        game since milestone 014): the runner saves as it quits, the same
+        game starts again from that save, and home never shows."""
         la = self.la
         gid = self.add_by_pasting("/savecart.wasc")
         self.assertEqual(self.settle()[1], "Ready to play.")
-        self.tap("a")  # Play
+        self.tap("b")
+        self.tap("a")  # A on it
         self.assertTrue(self.pump(lambda: la.state == "running", 20), self.sup.output())
         self.pump(timeout=2.5)
         self.tap("home")
-        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10), self.sup.output())
-        self.menu_to("Restart game")
+        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "content", 10), self.sup.output())
         states = len(self.logged("state"))
-        self.tap("a")
+        self.assertTrue(self.sup.client().call("restart").get("ok"), self.sup.output())
         self.assertTrue(self.pump(lambda: len([e for e in self.sup.events() if e["kind"] == "launch"]) == 2
                                   and la.state == "running", 20), self.sup.output())
         before = self.counter(gid)  # the save the first run left
@@ -341,60 +379,45 @@ class Play(Base, unittest.TestCase):
         self.assertNotIn("idle", [r["state"] for r in self.logged("state")[states:]])
         self.assertTrue(self.pump(lambda: self.backend.frozen_))
         self.pump(timeout=0.8)
-        self.tap("home")
-        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10))
-        self.menu_to("Quit to library")
-        self.tap("a")
-        self.assertTrue(self.pump(lambda: la.state == "idle", 15), self.sup.output())
+        self.close_game()
         self.assertGreater(self.counter(gid), before, "the second run played on from the save")
-        self.assertEqual(la.screen, "game")
+        self.assertEqual(la.screen, "home")
 
-    def test_browse_the_library_over_the_paused_game(self):
-        """Home, Browse library: the paused game first, Resume from its page;
-        then Play on another game quits the paused one (with its save) and
-        starts the other."""
+    def test_home_suspends_and_another_game_closes_it(self):
+        """Home: home, the suspended game first; A on it resumes. A on
+        another game asks to close the suspended one, which quits with its
+        save, and starts the other."""
         la = self.la
         self.srv.put("/probe.wasc", spike_cart("probe.wasc"))
         probe = self.add_by_pasting("/probe.wasc")
         self.assertEqual(self.settle()[1], "Ready to play.")
         gid = self.add_by_pasting("/savecart.wasc")
         self.assertEqual(self.settle()[1], "Ready to play.")
-        self.tap("a")  # Play savecart
+        self.tap("b")
+        self.tap("a")  # savecart starts
         self.assertTrue(self.pump(lambda: la.state == "running", 20), self.sup.output())
         self.pump(timeout=1.0)
         self.tap("home")
-        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10))
-        self.menu_to("Browse library")
-        self.tap("a")
-        self.assertTrue(self.pump(lambda: self.backend.look_ == "content"))
-        self.assertEqual(la.lib_items()[0][0], ("game", gid))
-        self.assertEqual(self.backend.tiles_.rows[0]["status"], "Paused")
-        self.tap("a")  # its page
-        self.assertEqual(la.page_actions()[0], ("Resume", "resume"))
+        self.assertTrue(self.pump(lambda: la.state == "paused" and self.backend.look_ == "content", 10))
+        self.assertEqual((la.screen, la.row_items()[0][0]), ("home", ("game", gid)))
+        self.assertEqual(self.backend.row_.rows[0]["badge"], "Suspended")
         self.tap("a")  # Resume
         self.assertTrue(self.pump(lambda: la.state == "running", 10), self.sup.output())
         self.assertTrue(self.pump(lambda: self.backend.frozen_))
         self.assertTrue([e for e in self.sup.events() if e["kind"] == "runner_resumed"])
 
         self.tap("home")
-        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10))
-        self.menu_to("Browse library")
-        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.state == "paused" and self.backend.look_ == "content", 10))
         self.tap("right")  # probe, the next most recent
-        self.assertEqual(la.lib_items()[la.lib_index()][0], ("game", probe))
+        self.assertEqual(la.row_items()[la.row_index()][0], ("game", probe))
         self.tap("a")
-        self.tap("a")  # Play
         self.assertEqual(la.confirm["cmd"], "switch")
-        self.tap("a")  # Quit and play
+        self.tap("a")  # Close and start
         self.assertTrue(self.pump(lambda: la.state == "running" and la.game == probe, 20), self.sup.output())
         ends = [e for e in self.sup.events() if e["kind"] == "terminated"]
         self.assertEqual((ends[-1]["game"], ends[-1]["reason"]), (gid, "quit"))
         self.assertGreater(self.counter(gid), 10, "saved as it quit")
-        self.tap("home")
-        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10))
-        self.menu_to("Quit to library")
-        self.tap("a")
-        self.assertTrue(self.pump(lambda: la.state == "idle", 15), self.sup.output())
+        self.close_game()
 
     def test_a_slow_start(self):
         """A cart whose wc_init takes about 2 s: the starting screen from a
@@ -405,8 +428,9 @@ class Play(Base, unittest.TestCase):
         self.srv.put("/slow.wasc", slow_cart(1_000_000_000, title="Slowpoke"))
         self.add_by_pasting("/slow.wasc")
         self.assertEqual(self.settle()[1], "Ready to play.")
+        self.tap("b")
         t = time.monotonic()
-        self.tap("a")  # Play
+        self.tap("a")  # A on it
         self.assertTrue(self.pump(lambda: self.logged("launch_shown"), 10), self.sup.output())
         self.assertGreater(self.logged("launch_shown")[-1]["t"] - t, 1.0)
         self.assertEqual(self.backend.views["launch"]["title"], "Starting Slowpoke...")
@@ -419,16 +443,12 @@ class Play(Base, unittest.TestCase):
         self.assertLess(loaded, first, "loaded comes before the first frame")
         self.assertGreater(frozen["t"], loaded)
         self.assertEqual(self.logged("freeze_without_clear_frame"), [])
-        self.tap("home")
-        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10))
-        self.menu_to("Quit to library")
-        self.tap("a")
-        self.assertTrue(self.pump(lambda: la.state == "idle", 15), self.sup.output())
+        self.close_game()
 
     def test_the_network_question_reaches_the_runner(self):
-        """A game that dials a host its manifest grants: the first Play
+        """A game that dials a host its manifest grants: its first start
         asks, Not now runs it with the runner refusing the dial, and Allow
-        on the page lets the next run dial. The dial needs no DNS: the
+        in Game info lets the next run dial. The dial needs no DNS: the
         runner's answer to wc_peer_open is all the cart logs."""
         la = self.la
         self.srv.put("/dial.wasc", peer_cart("ws://peer.test:9/", ["peer.test"], title="Dialer"))
@@ -439,18 +459,14 @@ class Play(Base, unittest.TestCase):
 
         def run(answer=None):
             n = len([e for e in self.sup.events() if e["kind"] == "launch"])
-            self.tap_to("Play")
+            self.on_tile(gid)
             self.tap("a")
             if answer:
                 self.assertEqual(self.backend.views["dialog"]["kind"], "network")
                 self.shot("real-network-question")
                 self.tap(answer)
             self.assertTrue(self.pump(lambda: la.state == "running", 20), self.sup.output())
-            self.tap("home")
-            self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu", 10))
-            self.menu_to("Quit to library")
-            self.tap("a")
-            self.assertTrue(self.pump(lambda: la.state == "idle", 15), self.sup.output())
+            self.close_game()
             launches = [e for e in self.sup.events() if e["kind"] == "launch"]
             self.assertEqual(len(launches), n + 1)
             with open(launches[-1]["log"]) as f:
@@ -460,12 +476,15 @@ class Play(Base, unittest.TestCase):
         self.assertIn("--no-net", launch["cmd"])
         self.assertIn("networking is off for this cart", log)
         self.assertIn("peer open: refused", log)
-        self.assertTrue(self.pump(lambda: la.page_rec.get("network") == "deny"))
+        self.assertTrue(self.pump(lambda: (la.game_rec(gid) or {}).get("network") == "deny"))
         self.assertEqual(self.sup.record(gid)["network"], "deny")
 
+        la.open_game(gid)
+        self.assertTrue(self.pump(lambda: "save" in la.page_rec or "network" in la.page_rec))
         self.tap_to("Allow network")
         self.tap("a")
         self.assertTrue(self.pump(lambda: self.sup.record(gid)["network"] == "allow"), self.sup.output())
+        la.close_game()
         launch, log = run()  # no question now
         self.assertNotIn("--no-net", launch["cmd"])
         self.assertIn("peer open: ok", log)

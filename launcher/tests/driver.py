@@ -138,18 +138,33 @@ class Driver:
             self.tap(name)
 
     def tap_to(self, label):
-        """Move along the game page's buttons to label."""
+        """Move along Game info's buttons to label."""
         acts = self.la.page_actions()
         labels = [a[0] for a in acts]
         sel = self.la.page_index(acts)
         self.tap("down", (labels.index(label) - sel) % len(labels))
         self.assertEqual(self.la.page_actions()[self.la.page_index()][0], label)
 
-    def menu_to(self, label):
-        """Move down the Home menu to label."""
-        items = self.la.menu_view()["items"]
-        self.tap("down", (items.index(label) - self.la.menu_view()["focus"]) % len(items))
-        self.assertEqual(items[self.la.menu_view()["focus"]], label)
+    def differs(self, img, path, skip=(), stride=2, by=40):
+        """The share of pixels (every stride-th each way) of img that differ
+        from the image at path by more than by in a channel, leaving out the
+        (left, top, right, bottom) boxes in skip."""
+        from PySide6.QtGui import QImage
+        a = img.convertToFormat(QImage.Format.Format_RGB32)
+        b = QImage(path).convertToFormat(QImage.Format.Format_RGB32)
+        self.assertEqual((a.width(), a.height()), (b.width(), b.height()), path)
+        pa, pb = bytes(a.constBits()), bytes(b.constBits())
+        line = a.bytesPerLine()
+        bad = n = 0
+        for y in range(0, a.height(), stride):
+            for x in range(0, a.width(), stride):
+                if any(l <= x < r and t <= y < bo for l, t, r, bo in skip):
+                    continue
+                i = y * line + 4 * x
+                n += 1
+                if max(abs(pa[i] - pb[i]), abs(pa[i + 1] - pb[i + 1]), abs(pa[i + 2] - pb[i + 2])) > by:
+                    bad += 1
+        return bad / n
 
     def key(self, key, text="", mods=None, repeat=False):
         """A key on a real keyboard, through the window's event filter;

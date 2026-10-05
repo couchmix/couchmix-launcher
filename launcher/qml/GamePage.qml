@@ -1,8 +1,9 @@
-// A game's page. Left: the cover and the buttons (Play, Download, Retry,
-// Cancel, Allow or Deny network, Uninstall, Remove, Clear save data, Back:
-// whichever apply, from library_ui.actions). Right: the name, what state it's in (the most
-// important line), the manifest's facts with "Not provided" where it says
-// nothing, the save data, and notes.
+// Game info (milestone 014: the old game page, its layout not yet
+// restyled). Left: the cover and the buttons (Play anyway, Allow or Deny
+// network, Clear save data: whichever apply, from console.page_actions).
+// Right: the name, what state it's in (the most important line), the
+// manifest's facts with "Not provided" where it says nothing, the save
+// data, and notes.
 import QtQuick
 
 Fader {
