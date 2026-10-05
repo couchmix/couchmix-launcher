@@ -311,7 +311,7 @@ pad played the player, and a uinput power button the Pi's.
   Close game only) and the switch question. Every dialog cancelled. 34
   shots, in `docs/design/pi/` light beside dark at half size, and full
   size on the Pi in `~/couchmix/results/m14/shots/`.
-- Left running: `e522a80` (the head's code; only this line came after),
+- Left running: `e522a80` (the head's code; only docs came after),
   all five services active, home in light, no game. The pairing screen,
   open by itself with no pad, closed with Escape (`wtype`), so it stays
   closed until a pad comes and goes. The bench's library games are
