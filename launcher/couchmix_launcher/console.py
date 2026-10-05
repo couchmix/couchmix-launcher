@@ -340,6 +340,7 @@ class Console:
         self.raise_held = False
         self.resume_pending = False  # Resume chosen: clear until the game is in front
         self.switch = None  # ("game", id) or ("cart", name) to play once the suspended game has quit
+        self.closing = False  # Close game sent: the suspended game is on its way out
         # couchmix-input.
         self.pads = []
         self.pads_seen = False  # the first list after a (re)connect isn't news
@@ -515,6 +516,13 @@ class Console:
             return ("game", self.game)
         return ("cart", self.cart) if string(self.cart) else None
 
+    def quitting(self):
+        """The suspended game is closing (Close game, or Yes to closing it
+        for another): it saves and exits, which can take up to the
+        supervisor's --quit-grace. Until it's gone there's nothing to
+        choose, and nothing resumes it: the supervisor refuses that too."""
+        return bool(self.switch or self.closing)
+
     def state_timeout(self):
         if not self.state_known:
             self.state_known = True
@@ -558,18 +566,18 @@ class Console:
             self.log("home_press", source=source, state=self.state)
             if self.state in GAME_FRONT:
                 self.sup.send(cmd="home")
-            elif self.state == "paused" and not self.switch:
-                # Not mid-switch: that quit is already on its way, and Home
-                # must not race a resume against it. Otherwise resume, and
-                # drop any dialog (resume does), so it can't come back
-                # stale once the game ends.
+            elif self.state == "paused" and not self.quitting():
+                # Not while it closes (Close game, or a switch): that quit
+                # is already on its way, and Home must not race a resume
+                # against it. Otherwise resume, and drop any dialog (resume
+                # does), so it can't come back stale once the game ends.
                 self.resume(source)
             elif self.state == "idle":
                 self.go_home(source)
             return
         # The game owns every other input while it is in front, and there's
         # nothing to choose while one starts.
-        if self.state in GAME_FRONT or self.look() not in SCREENS or self.switch:
+        if self.state in GAME_FRONT or self.look() not in SCREENS:
             return
         if self.prompt:
             if action in ("confirm", "back"):
@@ -578,6 +586,9 @@ class Console:
                 self.bt.send(cmd="answer", id=self.prompt.get("id"), accept=accept)
                 self.prompt = None
             return
+        if self.quitting():
+            return  # nor while the suspended game closes
+        self.drop_stale_options()
         if self.power_menu:
             return self.press_power_menu(action)
         if self.power_ask:
@@ -611,8 +622,9 @@ class Console:
                 # Only for the pause on screen: couchmix-input can see "paused"
                 # a moment longer than we do, and a second Home in that moment
                 # sends a resume the supervisor refuses. Taken as pending, it
-                # would hide the next pause's home screen.
-                if msg.get("sent") == "resume" and self.state == "paused":
+                # would hide the next pause's home screen. Nor while the game
+                # closes: the supervisor refuses that resume too.
+                if msg.get("sent") == "resume" and self.state == "paused" and not self.quitting():
                     self.resume_pending = True
                     # Back to the game: a dialog (a switch question, or
                     # Uninstall/Remove on another game) or the Options menu
@@ -828,9 +840,12 @@ class Console:
 
     def close_suspended(self, source):
         """Close game: Quit, which saves, and the supervisor stops it by
-        force if it doesn't go in time."""
+        force if it doesn't go in time. Until it's gone its tile says
+        Closing, and nothing resumes it."""
         self.log("close_press", source=source, game=self.game or self.cart)
-        if not self.sup.send(cmd="quit", t=self.clock()):
+        if self.sup.send(cmd="quit", t=self.clock()):
+            self.closing = True
+        else:
             self.say(NOT_ANSWERING)
 
     def suspended(self):
@@ -881,8 +896,17 @@ class Console:
         suspended game; Game info; Uninstall, or Download when it isn't
         installed (Cancel download while it downloads); Remove from
         library. A dev cart has only Close game, when it's suspended. Which
-        apply is library_ui.actions' say (the old game page's buttons)."""
-        items = [("Close game", "close")] if key == self.paused_key() else []
+        apply is library_ui.actions' say (the old game page's buttons).
+
+        The suspended game has only Close game and Game info: the
+        supervisor refuses anything else on the game that's running
+        (store.py), so nothing else is offered until it's closed. While it
+        closes, nothing at all."""
+        if key == self.paused_key():
+            if self.quitting():
+                return []
+            return [("Close game", "close")] + ([("Game info", "info")] if key[0] == "game" else [])
+        items = []
         if key[0] == "game":
             gid = key[1]
             cmds = [c for _, c in lib.actions(self.game_rec(gid) or {"id": gid}, self.downloads.get(gid))]
@@ -901,6 +925,16 @@ class Console:
             return
         self.opts = {"key": key, "on": on, "idx": 0}
         self.log("options_open", key=list(key), on=on)
+
+    def drop_stale_options(self):
+        """The Options menu goes when there's nothing left to show: its tile
+        left the list some other way than its own Remove (another client
+        removed the game, a suspended dev cart ended), or it has nothing to
+        offer. Kept, it would be drawn nowhere and still take the presses.
+        After every supervisor message and before every press."""
+        if self.opts and not self.options_view():
+            self.log("options_close", key=list(self.opts["key"]), why="gone")
+            self.opts = None
 
     def options_index(self, items):
         self.opts["idx"] = max(0, min(self.opts["idx"], len(items) - 1))
@@ -1047,11 +1081,15 @@ class Console:
         once the supervisor has blocked it for failing again and again;
         Download, Retry or Resume download; Cancel download); then the
         network permission (the answer that changes it, both until there
-        is one), Uninstall, Remove from library and Clear save data."""
+        is one), Uninstall, Remove from library and Clear save data.
+
+        The suspended game's is Resume alone: the supervisor refuses the
+        rest while the game runs (store.py), and Close game is in its
+        Options menu. While it closes, nothing."""
         gid = self.page
-        acts = [a for a in lib.actions(self.page_rec or {}, self.downloads.get(gid)) if a[1] != "back"]
         if ("game", gid) == self.paused_key():
-            return [("Resume", "resume")] + [a for a in acts if a[1] != "play"]
+            return [] if self.quitting() else [("Resume", "resume")]
+        acts = [a for a in lib.actions(self.page_rec or {}, self.downloads.get(gid)) if a[1] != "back"]
         if gid in self.blocked:
             return [("Play anyway", "play") if a[1] == "play" else a for a in acts]
         return acts
@@ -1602,6 +1640,7 @@ class Console:
 
     def on_sup_down(self):
         self.switch = None
+        self.closing = False
         self.raise_held = False  # a supervisor that comes back holds nothing
         if self.add_pending:
             self.add_error = "Lost touch with the console. Try again in a moment."
@@ -1632,6 +1671,8 @@ class Console:
         if state != "paused" or old != "paused":
             # A Resume asked for under an earlier pause is no answer to this one.
             self.resume_pending = False
+        if state != "paused":
+            self.closing = False  # gone (or, from elsewhere, resumed or restarted)
         if state in GAME_FRONT:
             self.switch = None  # a game started meanwhile, from somewhere else
             self.opts = None
@@ -1722,8 +1763,9 @@ class Console:
             # The save on disk didn't fit the cart, so the runner moved it to
             # <save>.invalid-<n> and the game started fresh.
             self.log("save_set_aside_seen", id=msg.get("id") or msg.get("game"))
-            self.say(f"{self.title_of(msg)}'s save data didn't match the game, so it was "
-                     "set aside and the game started fresh.")
+            # One line on the toast, for most names.
+            self.say(f"{self.title_of(msg)} started fresh: its save didn't match the game, "
+                     "and was set aside.")
         elif rt == "list" and msg.get("ok"):
             carts = msg.get("carts")
             self.carts = [c for c in carts if string(c)] if isinstance(carts, list) else []
@@ -1756,6 +1798,11 @@ class Console:
                 self.resume_pending = False
         elif rt == "quit" and not msg.get("ok") and self.switch and self.state == "idle":
             self.switched()  # it had already gone
+        elif rt == "quit" and not msg.get("ok") and (self.closing or self.state == "idle"):
+            # Close game with nothing to close: it had already gone, and
+            # its idle is here or on the way. Not news.
+            self.closing = False
+            self.log("command_refused", cmd=rt, error=msg.get("error"))
         elif rt == "launch" and not msg.get("ok"):
             self.launch_failed()
             if msg.get("reason"):
@@ -1769,13 +1816,13 @@ class Console:
             reason = string(msg.get("reason"))
             self.say(safe(msg.get("detail") or msg.get("error") or REASONS.get(reason, reason)
                           or "That didn't work.", 200))
+        self.drop_stale_options()
 
     def on_ended(self, msg):
         reason = string(msg.get("reason"))
         if reason == "repeated_failures" and string(msg.get("game")):
             self.blocked.add(msg["game"])
-            self.say(f"{self.title_of(msg)} keeps failing, so it wasn't started. "
-                     "Choose Play anyway to try again.")
+            self.say(f"{self.title_of(msg)} keeps failing. Choose Play anyway to try again.")
         elif reason not in ("quit", "exited"):
             text = f"{self.title_of(msg)} {REASONS.get(reason, reason or 'stopped')}."
             if msg.get("detail"):
@@ -1990,7 +2037,10 @@ class Console:
         else:
             t.update(name="Add a game")
         if key == self.paused_key():
-            t.update(badge="Suspended", brief="Suspended", tone="text", icon="pause", progress=-2.0)
+            # Closing once Close game (or a switch) has sent its quit, until
+            # the game's gone.
+            words = "Closing..." if self.quitting() else "Suspended"
+            t.update(badge=words, brief=words, tone="text", icon="pause", progress=-2.0)
         return t
 
     def row_tiles(self):
@@ -2199,6 +2249,8 @@ class Console:
             return more
         if self.prompt or (self.confirm and self.at_screens()):
             return HINTS["dialog"]
+        if self.state == "paused" and self.quitting():
+            return []  # nothing to press until the suspended game has gone
         if self.opts:
             return HINTS["options"]
         if self.screen == "home":

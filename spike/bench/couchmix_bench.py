@@ -583,7 +583,11 @@ def sc_home_library_resume(ctx):
 def sc_options_close(ctx):
     """Close game (milestone 014): Home suspends the game; Options (Start)
     on its tile opens its menu, Close game first; A on it quits the game
-    (the supervisor's Quit, which saves) and home shows again, idle."""
+    (the supervisor's Quit, which saves) and home shows again, idle. A Home
+    at once after it, which couchmix-input sends as a resume while the game
+    is still paused, doesn't bring the closing game back in front (the
+    supervisor refuses it: milestone 014's review); if the game has gone
+    by then, Home is nothing."""
     if not ctx.pad:
         return {"skipped": "needs --pad uinput"}
     if not ctx.qt_launcher():
@@ -605,14 +609,18 @@ def sc_options_close(ctx):
     ctx.screenshot("options-on-suspended-game")
     m = ctx.sup.mark()
     t_close = ctx.pad.tap("a")  # Close game, first on the suspended game's menu
+    ctx.pad.tap("home")
     chose = ctx.wait_launcher("options_choose", t_close, timeout=2)
     term = ctx.sup.wait_terminated(m, 15)
     idle = ctx.sup.wait_state("idle", m, 5)
     painted = ctx.wait_launcher("painted", t_close, timeout=3, state="idle")
+    with ctx.sup.cv:
+        states = [e.get("state") for e in ctx.sup.events[m:] if e.get("event") == "state"]
     ok = (opened and chose and chose.get("cmd") == "close" and term and term.get("reason") == "quit"
-          and idle and painted)
+          and idle and painted and "running" not in states)
     return {"passed": bool(ok), "metrics": {
         "options": bool(opened), "chose": chose and chose.get("cmd"), "reason": term and term.get("reason"),
+        "states_after_close": states,
         "close_to_idle_ms": ms(idle and idle["t_recv"] - t_close),
         "home_painted_after_ms": ms(painted and painted["t"] - t_close),
         "launcher_active": ctx.active("couchmix-launcher")}}

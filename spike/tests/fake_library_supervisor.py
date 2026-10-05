@@ -32,7 +32,9 @@ launches it again. Spike
 only: {"cmd": "fake", "op": "event", "event": {...}} broadcasts any event,
 {"cmd": "fake", "op": "seed", "seed": "demo"} resets the library, and
 {"cmd": "fake", "op": "launch_seconds", "seconds": 3} sets --launch-seconds
-(a slow start shows the launcher's starting screen).
+(a slow start shows the launcher's starting screen), and
+{"cmd": "fake", "op": "quit_seconds", "seconds": 2} makes a quit take that
+long, the game refusing a resume meanwhile, as the real one does.
 """
 
 import argparse
@@ -198,6 +200,8 @@ class Fake:
         self.raise_pending = False  # first frame out, waiting for "cleared"
         self.raises = []  # how each game was raised: "first_frame" or "cleared"
         self.refocused = []  # the state at each "refocus"
+        self.quit_seconds = 0.0  # how long a quit takes to end the game (the fake op)
+        self.quit_at = None  # when the quit under way ends it
         self.no_refocus = False  # refuse it, as a supervisor from before it
         for gid, g in self.games.items():
             if g["state"] == "downloading":
@@ -346,6 +350,10 @@ class Fake:
                     continue
                 gid, cart, deadline = self.running
                 start = deadline - self.args.play_seconds
+                if self.quit_at is not None:
+                    if time.monotonic() > self.quit_at:
+                        self.end_game("quit")
+                    continue
                 if self.state == "launching" and not self.loaded and time.monotonic() > start - 0.05:
                     self.loaded = True  # the real runner's I line, just before its first frame
                     self.broadcast({"event": "loaded", "game": gid, "cart": cart or gid})
@@ -376,6 +384,7 @@ class Fake:
         self.broadcast({"event": "terminated", "game": gid, "cart": cart or (g and g["url"]),
                         "reason": reason, "detail": None, "restart": restart})
         self.running = None
+        self.quit_at = None
         if restart:
             # Straight back to launching, never idle: the real supervisor's
             # restart.
@@ -518,6 +527,8 @@ class Fake:
         if cmd == "resume":
             if self.state != "paused":
                 return {"ok": False, "error": f"no paused game (state {self.state})"}
+            if self.quit_at is not None:
+                return {"ok": False, "error": "the game is closing (quit)"}  # as the real one
             self.set_state("running")
             return {"ok": True}
         if cmd == "pad_lost":
@@ -531,6 +542,11 @@ class Fake:
         if cmd in ("quit", "force_quit"):
             if not self.running:
                 return {"ok": False, "error": "no game"}
+            if cmd == "quit" and self.quit_seconds > 0:
+                # The game saves on its way out, for a while (the fake op).
+                if self.quit_at is None:
+                    self.quit_at = time.monotonic() + self.quit_seconds
+                return {"ok": True}
             self.end_game("quit" if cmd == "quit" else "force_quit")
             return {"ok": True}
         if cmd == "restart":
@@ -552,6 +568,8 @@ class Fake:
                 self.changed()
             elif msg.get("op") == "launch_seconds":
                 self.args.launch_seconds = float(msg.get("seconds") or 0.5)
+            elif msg.get("op") == "quit_seconds":
+                self.quit_seconds = float(msg.get("seconds") or 0)
             return {"ok": True}
         return {"ok": False, "error": f"unknown command {cmd!r}"}
 

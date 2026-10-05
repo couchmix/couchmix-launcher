@@ -1313,6 +1313,29 @@ class QuitTimeout(Base):
         self.assertTrue(name and wchan, each)
         self.assertEqual(kill["threads"]["main"]["state"], "S", kill)
 
+    def test_a_paused_game_on_its_way_out_isnt_resumed(self):
+        """Close game on the suspended game, then Home before it has gone
+        (couchmix-input sends resume for any paused state): refused, so
+        the closing game never comes back in front, and it goes from
+        paused to idle (milestone 014's review)."""
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "stuck_exit")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(0.2)
+        self.assertTrue(self.c.call("home")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="paused"))
+        m = self.c.mark()
+        self.assertTrue(self.c.call("quit")["ok"])
+        r = self.c.call("resume")
+        self.assertEqual((r["ok"], r["error"]), (False, "the game is closing (quit)"))
+        self.assertEqual(self.c.call("status")["state"], "paused")
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertEqual(term["reason"], "quit_timeout")
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
+        self.assertEqual([e["state"] for e in self.c.events("state", m)], ["idle"])
+
     def test_a_quit_that_exits_records_no_threads(self):
         gid = self.install("/game.wasc")
         self.assertEqual(self.launch_and_quit(gid, run_for=0.3)["reason"], "quit")

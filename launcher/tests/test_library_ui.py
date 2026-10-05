@@ -373,7 +373,7 @@ class StoreRecords(unittest.TestCase):
         self.assertEqual(lib.command_error({"error": "busy", "busy": "b"}, names),
                          "Starfield is downloading. Wait for it to finish, or cancel it first.")
         self.assertEqual(lib.command_error({"error": "running", "detail": "quit the game first"}),
-                         "Quit the game first.")
+                         "Close the game first.")
         self.assertEqual(lib.command_error({"error": "odd", "detail": "the disk said no"}), "The disk said no.")
         self.assertEqual(lib.command_error({"error": "odd"}), lib.COMMAND_DEFAULT)
 

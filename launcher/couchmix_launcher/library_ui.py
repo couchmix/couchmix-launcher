@@ -91,7 +91,7 @@ ADD_DEFAULT = "That address didn't work. Check it and try again."
 # game that's downloading.
 COMMAND_ERRORS = {
     "busy": "{busy} is downloading. Wait for it to finish, or cancel it first.",
-    "running": "Quit the game first.",
+    "running": "Close the game first.",
     "already_installed": "It's already installed.",
     "installed": "It's already installed.",
     "not_downloading": "It isn't downloading anymore.",

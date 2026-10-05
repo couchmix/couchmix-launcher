@@ -310,7 +310,7 @@ class APlays(Base):
         has Play anyway, which resets the count."""
         c = self.at("a1")
         c.on_sup({"event": "rejected", "game": "a1", "reason": "repeated_failures"})
-        self.assertIn("Choose Play anyway", c.toasts_said[-1])
+        self.assertEqual(c.toasts_said[-1], "Alpha keeps failing. Choose Play anyway to try again.")
         self.assertEqual(c.hints()[-1], ("A", "Game info"))
         self.press("confirm")
         self.assertEqual((c.screen, c.page_view()["actions"][0]), ("game", "Play anyway"))
@@ -429,6 +429,33 @@ class Options(Base):
         c.pending.setdefault("remove", []).append("a1")
         c.on_sup({"reply_to": "remove", "ok": True})
         self.assertEqual((c.opts, c.options_view()), (None, {}))
+
+    def test_a_game_removed_elsewhere_takes_its_menu(self):
+        """Removed by another client or a tool while its menu is open: the
+        menu goes with it, not left unseen to take the next presses."""
+        c = self.open("a1")
+        c.on_sup({"event": "library_changed"})
+        c.on_sup({"reply_to": "library", "ok": True, "games": [dict(g) for g in GAMES[1:]]})
+        self.assertEqual((c.opts, c.options_view(), c.home_view()["ring"]), (None, {}, True))
+        self.assertEqual(c.hints_for(), c.tile_hints(c.row_items()[0][0], []), "the tile's, not the menu's")
+        self.press("right")
+        self.assertEqual(c.row_index(), 1)
+        self.assertNotIn("game", self.sup.cmds())
+        self.assertEqual(self.kinds("options_close")[-1]["why"], "gone")
+
+    def test_a_suspended_dev_cart_that_ends_takes_its_menu(self):
+        c = self.connect(carts=["probe.wasc"], state="running")
+        c.on_sup({"event": "state", "state": "running", "cart": "probe.wasc"})
+        c.on_sup({"event": "state", "state": "paused", "cart": "probe.wasc"})
+        self.press("start")
+        self.assertEqual(c.options_view()["items"], ["Close game"])
+        c.on_sup({"event": "terminated", "cart": "probe.wasc", "reason": "hang"})
+        c.on_sup({"event": "state", "state": "idle"})
+        self.assertIsNone(c.opts)
+        self.assertEqual(c.hints(), [("A", "Start")])
+        i = c.row_index()
+        self.press("right")
+        self.assertEqual(c.row_index(), i + 1, "the press moves along the row")
 
 
 class AllGames(Base):
@@ -633,7 +660,7 @@ class GameInfo(Base):
         c.open_game("a1")
         st = c.page_status_view()
         self.assertEqual((st["status"], st["icon"]), ("Suspended.", "pause"))
-        self.assertEqual(self.labels(), ["Resume", "Uninstall", "Remove from library"])
+        self.assertEqual(self.labels(), ["Resume"], "the rest is refused while it runs")
         self.press("confirm")
         self.assertEqual(self.sup.last("resume")["cmd"], "resume")
         self.assertEqual(self.kinds("resume_press")[-1]["source"], "game_info")
@@ -708,7 +735,7 @@ class Network(Base):
         self.press("down", "confirm")
         n = self.sup.cmds().count("library")
         c.on_sup({"reply_to": "set_network", "ok": False, "error": "running", "detail": "quit the game first"})
-        self.assertEqual(c.toasts_said[-1], "Quit the game first.")
+        self.assertEqual(c.toasts_said[-1], "Close the game first.")
         self.assertEqual(self.sup.cmds().count("library"), n + 1)
         self.assertEqual(self.sup.last("game"), {"cmd": "game", "id": "n5"})
         self.assertEqual(c.pending.get("set_network"), [])
@@ -1086,17 +1113,80 @@ class Suspend(Base):
         by force if it won't go."""
         c = self.suspended()
         self.press("start")
-        self.assertEqual(c.options_view()["items"], ["Close game", "Game info", "Uninstall", "Remove from library"])
+        self.assertEqual(c.options_view()["items"], ["Close game", "Game info"])
         self.press("confirm")
         self.assertEqual(self.sup.last("quit")["cmd"], "quit")
         self.assertEqual(self.kinds("close_press")[-1]["game"], "e5")
         self.assertIsNone(c.opts)
+        self.assertEqual((c.row_tiles()[0]["badge"], c.hints()), ("Closing...", []))
         c.on_sup({"event": "terminated", "game": "e5", "reason": "quit"})
         c.on_sup({"event": "state", "state": "idle"})
         self.assertEqual((c.look(), c.screen), ("content", "home"))
         self.assertEqual(c.row_items()[c.row_index()][0], ("game", "e5"), "still on its tile")
+        self.assertEqual(c.row_tiles()[c.row_index()]["badge"], "")
         self.assertEqual(c.hints()[-1], ("A", "Start"))
         self.assertEqual(c.toasts_said, [])
+
+    def test_only_what_works_on_a_running_game(self):
+        """The supervisor refuses Uninstall, Remove, Clear save data and the
+        network answer on the game that's running (store.py), so the
+        suspended game's menu and Game info don't offer them."""
+        c = self.suspended()
+        self.press("start", "down", "confirm")  # Game info
+        self.assertEqual((c.screen, c.page), ("game", "e5"))
+        self.assertEqual([label for label, _ in c.page_actions()], ["Resume"])
+        self.assertEqual(c.page_status_view()["status"], "Suspended.")
+        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
+        self.press("down", "confirm")
+        self.assertEqual(self.sup.cmds()[-1], "resume")
+        for cmd in ("uninstall", "remove", "clear_save", "set_network"):
+            self.assertNotIn(cmd, self.sup.cmds())
+        # Its own refusal, should one come, says Close.
+        self.assertEqual(lib.command_error({"error": "running", "detail": "quit the game first"}),
+                         "Close the game first.")
+
+    def test_nothing_resumes_a_game_that_is_closing(self):
+        """Close game sent: until the game's gone, A, Home and Options on it
+        do nothing (the supervisor refuses a resume now too), and a pad's
+        Home, which couchmix-input sent as a resume, doesn't clear the
+        screen."""
+        c = self.suspended()
+        self.press("start", "confirm")  # Close game
+        n = len(self.sup.sent)
+        self.press("confirm", "home", "start", "right")
+        self.assertEqual(len(self.sup.sent), n, "nothing sent")
+        self.assertEqual((c.opts, c.row_index(), c.look()), (None, 0, "content"))
+        c.on_input({"event": "press", "action": "home", "slot": 0, "key": "p0", "sent": "resume"})
+        c.on_sup({"reply_to": "resume", "ok": False, "error": "the game is closing (quit)"})
+        self.assertEqual((c.look(), c.resume_pending, c.screen), ("content", False, "home"))
+        self.assertEqual(c.row_tiles()[0]["badge"], "Closing...")
+        c.on_sup({"event": "terminated", "game": "e5", "reason": "quit"})
+        c.on_sup({"event": "state", "state": "idle"})
+        self.assertFalse(c.closing)
+        i = c.row_index()
+        self.press("right")
+        self.assertEqual(c.row_index(), i + 1, "presses work again")
+
+    def test_close_game_with_nothing_left_to_close(self):
+        c = self.suspended()
+        self.press("start", "confirm")
+        c.on_sup({"event": "state", "state": "idle"})  # it ended on its own meanwhile
+        c.on_sup({"reply_to": "quit", "ok": False, "error": "no game"})
+        self.assertEqual((c.closing, c.toasts_said), (False, []))
+
+    def test_a_pad_s_home_during_a_switch_leaves_it_to_finish(self):
+        """Close and start confirmed, then a pad's Home: couchmix-input sent
+        a resume, which the supervisor refuses. The screen stays, and the
+        chosen game starts once the other has gone."""
+        c = self.suspended()
+        self.press("right", "confirm", "confirm")
+        self.assertEqual(c.switch, ("game", "a1"))
+        self.assertEqual((c.row_tiles()[0]["badge"], c.hints()), ("Closing...", []))
+        c.on_input({"event": "press", "action": "home", "slot": 0, "key": "p0", "sent": "resume"})
+        self.assertEqual((c.look(), c.switch), ("content", ("game", "a1")))
+        c.on_sup({"event": "terminated", "game": "e5", "reason": "quit"})
+        c.on_sup({"event": "state", "state": "idle"})
+        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "a1"})
 
     def test_close_game_that_had_to_be_stopped(self):
         c = self.suspended()
@@ -2169,8 +2259,7 @@ class Toasts(Base):
         self.assertEqual(c.toast_queue, ["Couldn't save Probe. Any earlier save is kept."])
         c.on_sup({"event": "save_set_aside", "game": "a1", "cart": "a1"})
         c.on_sup({"event": "saved", "game": None, "cart": "probe.wasc"})
-        self.assertEqual(c.toast_queue, ["Alpha's save data didn't match the game, so it was set aside "
-                                         "and the game started fresh."])
+        self.assertEqual(c.toast_queue, ["Alpha started fresh: its save didn't match the game, and was set aside."])
 
     def test_a_crash(self):
         c = self.connect()

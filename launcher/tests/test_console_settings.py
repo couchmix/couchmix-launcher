@@ -767,6 +767,30 @@ class Place(Base):
         self.c = c = self.console()
         self.assertEqual(c.theme_view()["light"], False, "dark from the first frame, before the library")
 
+    def test_a_restart_under_a_suspended_game(self):
+        """Killed with a game suspended, the launcher comes back to home
+        with that game first and focused, over the place it kept, in the
+        appearance it kept; A on it resumes (milestone 014's review)."""
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(self.path, "w") as f:
+            json.dump({"focus": ["all"], "index": 11, "appearance": "dark"}, f)
+        self.c = c = self.console()
+        self.assertEqual(c.theme_view()["ground"], "#121316", "dark from the first frame")
+        c.on_sup_up()
+        c.on_sup({"reply_to": "list", "ok": True, "carts": []})
+        c.on_sup({"reply_to": "status", "ok": True, "state": "paused", "game": "g07",
+                  "slots": {"0": {"key": "p0"}}})
+        c.on_sup({"reply_to": "library", "ok": True, "games": self.many()})
+        c.on_input({"event": "pads", "pads": [{"key": "p0", "slot": 0, "name": "Pad"}]})
+        self.assertEqual((c.look(), c.screen, c.appearance), ("content", "home", "dark"))
+        self.assertEqual((c.row_items()[0][0], c.row_index(), c.bar), (("game", "g07"), 0, None))
+        self.assertEqual(c.row_tiles()[0]["badge"], "Suspended")
+        self.assertEqual(c.hints()[-1], ("A", "Resume"))
+        self.assertEqual(c.pairing_view(), {}, "its pad is here: no pairing screen")
+        self.press("confirm")
+        self.assertEqual(self.sup.last("resume")["cmd"], "resume")
+        self.assertEqual(c.look(), "clear")
+
     def test_game_info_keeps_its_game_s_place(self):
         c = self.connect(games=self.many())
         self.press("right", "start", "confirm")  # Game info
