@@ -4,7 +4,10 @@
   m4measure.py CANDIDATE [--phases switch,start,...] [--out DIR]
 
 CANDIDATE is a, a2, b or c (proto/<x>'s user units), or q: the Qt launcher
-in the repo's launcher/ (milestone 005), as couchmix-launcher.service.
+in the repo's launcher/ (milestone 005), as couchmix-launcher.service, in
+milestone 014's model: its "library" is home (the row, then All games),
+its game page Game info (from a tile's Options: A on a game starts it),
+and its keyboard Add a game (All games' last tile).
 Run it on the Pi as
 the console user with couchmix.target up; run-pi.sh starts it detached.
 It stops every other launcher unit, starts the candidate's, and runs the
@@ -167,33 +170,47 @@ class Run:
         return t
 
     def to_library(self):
+        home = ("home", None) if self.name == "q" else ("library", None)
         for _ in range(4):
-            if self.screen_now() in ("library", None):
-                return True
+            if self.screen_now() in home:
+                break
             self.tap("back", 0.45)
-        return self.screen_now() in ("library", None)
+        if self.name == "q":
+            self.tap("down", 0.3)  # off the top bar, if it was there; nothing on the row
+        return self.screen_now() in home
 
     def to_top_tile(self):
+        if self.name == "q":  # home's row (up is the top bar), the most recently played game first
+            self.tap("down", 0.25)
+            for _ in range(13):
+                self.tap("left", 0.12)
+            return
         for _ in range(3):
             self.tap("up", 0.25)
-        if self.name == "q":  # a grid, the most recently played game first
-            for _ in range(5):
-                self.tap("left", 0.15)
-        elif self.name != "b":  # A and C: up from the top row is the Add header
+        if self.name != "b":  # A and C: up from the top row is the Add header
             self.tap("down", 0.3)
 
     def open_page(self):
         self.to_top_tile()
+        if self.name == "q":  # A starts it: Game info is first on its Options
+            if not self.sup.call("library").get("games"):
+                raise RuntimeError("no library game to open Game info on (the row's first tile is a dev cart)")
+            self.tap("start", 0.4)
         t = self.tap("confirm", 0.3)
         return self.wait_screen((self.c["page"],), t) is not None
 
     def open_keyboard(self):
-        if self.name == "q":  # Add a game is the next to last tile, Controllers the last
-            for _ in range(4):
-                self.tap("down", 0.15)
-            for _ in range(5):
+        if self.name == "q":  # All games, home's last tile; Add a game, its last
+            self.tap("down", 0.25)
+            for _ in range(14):
                 self.tap("right", 0.12)
-            self.tap("left", 0.2)
+            t = self.tap("confirm", 0.4)
+            if not self.wait_screen(("all",), t):
+                return False
+            for _ in range(8):
+                self.tap("down", 0.15)
+            for _ in range(6):
+                self.tap("right", 0.12)
         elif self.name == "b":  # B's Add is the grid's last tile
             for _ in range(4):
                 self.tap("down", 0.15)
@@ -223,6 +240,9 @@ class Run:
         kills = []
         for i in range(5):
             pid0 = m4lib.unit_prop(self.unit, "MainPID")
+            # Five starts in a minute is the unit's start limit, and then
+            # the reboot unit (milestone 007): these kills are on purpose.
+            subprocess.run(["systemctl", "--user", "reset-failed", self.unit])
             tk = time.monotonic()
             subprocess.run(["systemctl", "--user", "kill", "-s", "KILL", self.unit])
             f = self.wait_first(tk)
@@ -242,6 +262,7 @@ class Run:
         colds = []
         for i in range(3):
             subprocess.run(["systemctl", "--user", "stop", self.unit])
+            subprocess.run(["systemctl", "--user", "reset-failed", self.unit])
             time.sleep(1)
             subprocess.run(["sh", "-c", "sync; echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null"])
             time.sleep(2)

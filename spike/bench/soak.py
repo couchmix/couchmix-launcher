@@ -18,9 +18,11 @@ happens:
     that URL once, so a run never depends on GitHub (fetch fills the cache);
   - 20-120 s of play (--play), a pad pressing buttons, the d-pad and the
     sticks a few times a second;
-  - Home 1-5 times per game: Resume, or Browse library, the paused game's
-    tile and Resume on its page, or Restart game;
-  - Quit or Force quit, from the Home menu; then the save is checked.
+  - Home 1-5 times per game: Resume (A on the suspended game, first on
+    home), or browse along home's row and back first, or the supervisor's
+    restart (the launcher has no Restart game since milestone 014);
+  - Close game (Options, then A: the supervisor's Quit), or the
+    supervisor's force quit; then the save is checked.
 On its own clock (--every, --scale), between games or in the middle of one:
   - every ~20 min: add a cart by URL, uninstall it, add it again;
   - every ~10 min: unplug the pad and plug it back, mid-game and in the
@@ -1054,7 +1056,7 @@ class Soak:
     def qt_launcher(self):
         """Whether the launcher is the Qt one (python3 -m couchmix_launcher),
         not the pygame stand-in (couchmix_launcher.py): only the Qt one has
-        Browse library and logs "painted". By its process, or, if it isn't
+        milestone 014's home and logs "painted". By its process, or, if it isn't
         running, its last start in the log (which may have rotated away
         on a console that has been up for days)."""
         cmds = [cmd for _, cmd in scan_procs().values() if "couchmix_launcher" in cmd]
@@ -1526,7 +1528,7 @@ class Soak:
                 return
             step = after[i]
             if step == "browse" and not (self.hands and self.qt):
-                step = "resume"  # Browse library is the Qt launcher's, with a pad
+                step = "resume"  # browsing home is the Qt launcher's, with a pad
             if not self.act(step, getattr(self, "do_" + step), cart=cart)["ok"]:
                 return
         if self.act("home", self.do_home, cart=cart)["ok"]:
@@ -1610,7 +1612,7 @@ class Soak:
         if self.qt:
             p = self.wait_rec("launcher", "painted", t, until, state="paused")
             if not p:
-                return {**out, "ok": False, "reason": "the Home menu was never painted"}
+                return {**out, "ok": False, "reason": "home was never painted over the game"}
             out["latency_ms"] = ms(p["t"] - t)
         else:
             out["latency_ms"] = out["paused_ms"]
@@ -1630,50 +1632,43 @@ class Soak:
         ft = FramesTail(self.game["launch"].get("frames"))
         m = self.con.mark()
         if self.hands:
-            t = self.hands.tap("a")  # Resume is first on the menu
+            t = self.hands.tap("a")  # the suspended game, first and focused on home (Resume on the stand-in's menu)
         else:
             t = now()
             self.con.call("resume", t=t)
         return self.resumed(until, m, t, ft)
 
     def do_browse(self, until, cart):
-        """Home menu, Browse library, then A on the paused game's tile
-        (first, with the focus), which opens its page, and A on the page's
-        Resume (first too)."""
+        """Along home's row and back (milestone 014: Home shows home, the
+        suspended game first and focused), then A on the game's tile, which
+        resumes it."""
         self.human(0.4, 1.0)
         t = now()
-        self.hands.tap("down")
-        self.sleep(0.25)
-        self.hands.tap("a")
-        if not self.wait_rec("launcher", "browse_library", t, until):
-            return {"ok": False, "reason": "Browse library didn't open"}
+        n = self.input_rng.randint(1, 4)
+        for b in ["right"] * n + ["left"] * n:
+            self.hands.tap(b)
+            self.sleep(0.25)
+        moved = self.wait_rec("launcher", "focus_moved", t, min(until, now() + 1.0), screen="home")
+        if not moved:
+            return {"ok": False, "reason": "home's focus didn't move"}
         self.human(0.5, 2.0)
-        t_tile = self.hands.tap("a")
-        page = self.wait_rec("launcher", "game_open", t_tile, until, id=self.game["gid"])
-        if not page:
-            return {"ok": False, "reason": "the paused game's tile didn't open its page"}
-        self.human(0.4, 1.2)
         ft = FramesTail(self.game["launch"].get("frames"))
         m = self.con.mark()
         t_res = self.hands.tap("a")
         out = self.resumed(until, m, t_res, ft)
         press = self.wait_rec("launcher", "resume_press", t, min(until, now() + 1.0))
         out["source"] = press and press.get("source")
-        if out.get("ok", True) and out["source"] != "page":
-            out.update(ok=False, reason=f"resumed from {out['source']!r}, not the game's page")
+        if out.get("ok", True) and out["source"] != "tile":
+            out.update(ok=False, reason=f"resumed from {out['source']!r}, not the game's tile")
         return out
 
     def do_restart(self, until, cart):
+        """The supervisor's restart, as a tool sends it: the launcher's
+        Restart game went with its Home menu in milestone 014."""
         self.human(0.4, 1.0)
         m = self.con.mark()
-        if self.hands:
-            for _ in range(2):
-                self.hands.tap("down")
-                self.sleep(0.25)
-            t = self.hands.tap("a")
-        else:
-            t = now()
-            self.con.call("restart")
+        t = now()
+        self.con.call("restart")
         self.state = "launching"
         term = self.wait_ev(lambda e: e.get("event") in ("terminated", "disconnected"), m, until)
         if not term or term.get("reason") != "quit" or not term.get("restart"):
@@ -1691,14 +1686,15 @@ class Soak:
         return {"latency_ms": ms(e["t_recv"] - t)}
 
     def do_quit(self, until, cart, force):
-        """Quit to library (fourth on the Home menu, after Resume, Browse
-        library and Restart game) or Force quit (fifth)."""
+        """Close game: Options (Start) on the suspended game, then A on
+        Close game, first on its menu (the supervisor's Quit). Force quit
+        is the supervisor's: the launcher's went with its Home menu in
+        milestone 014 (Close game falls back to it when a game won't go)."""
         self.human(0.4, 1.0)
         m = self.con.mark()
-        if self.hands:
-            for _ in range(4 if force else 3):
-                self.hands.tap("down")
-                self.sleep(0.25)
+        if self.hands and not force:
+            self.hands.tap("start")
+            self.sleep(0.4)
             t = self.hands.tap("a")
         else:
             t = now()
@@ -1783,7 +1779,7 @@ class Soak:
         """The pad was gone long enough for the launcher's pairing screen to
         come up by itself (milestone 012: no controller for 3 s), which
         stays until it's closed: B, as a player would. Over a paused game
-        that's the Home menu again. Whether it came up."""
+        that's home again, the game suspended. Whether it came up."""
         self.sleep(0.5)  # it can come up just as the pad comes back
         if not self.wait_rec("launcher", "pair_open", t, now(), why="no_controller"):
             return False
@@ -1931,7 +1927,7 @@ def after_warmup(points, warm=None):
     leaves out the start of each life that began during the run: its first
     half, but at least warm seconds (WARMUP_S) and at most WARMUP_MAX_S. A
     restarted service loads and caches as it starts, and some of it waits
-    for its first use (the first Browse library, the first pad unplugged);
+    for its first use (the first Home, the first pad unplugged);
     the Qt launcher takes about 20 minutes to settle. A leak shows in a
     life's later part as much as in its start. A life there from the first
     point on is kept whole."""
@@ -2430,14 +2426,14 @@ def summarize(d):
           f"{saves.get('save_set_aside', 0)} set aside; {len(missing)} missing or the wrong size after a quit."]
     L += ["", "## Games' ends", "", ", ".join(f"{k}: {v}" for k, v in ends.most_common()) or "None seen."]
     L += ["", f"## Latency, first {wname} and last", "",
-          "ms. launch, resume, browse (the tile's A), restart: to the running state; home: to the menu painted; "
+          "ms. launch, resume, browse (the tile's A), restart: to the running state; home: to home painted; "
           "quit and force_quit: to idle; pad_replug: unplugged to paused (a game) or to couchmix-input seeing "
           "it go; kill_launcher: to its first frame; kill_supervisor: to its answer; add, readd: to installed.",
           "",
           f"| Action | n | Failed | p50 | p95 | First {wname} n | p50 | p95 | Last {wname} n | p50 | p95 | |",
           "|---|---|---|---|---|---|---|---|---|---|---|---|"] + lat_rows
     L += ["", f"## Home, p95 per {'hour' if bin_s == 3600 else f'{bin_s / 60:.0f} min'}", "",
-          f"Press to the menu painted; the limit is {home_limit} ms.", "",
+          f"Press to home painted over the game; the limit is {home_limit} ms.", "",
           "| When | n | p50 | p95 | Max | |", "|---|---|---|---|---|---|"] + home_rows
     L += ["", "## Restarts and OOM kills", "",
           "Restarts are systemd's automatic ones (NRestarts), summed between samples: a manual start or "
