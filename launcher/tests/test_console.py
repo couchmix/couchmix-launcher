@@ -1456,12 +1456,40 @@ class NoPad(Base):
         self.press("back")
         self.assertEqual(c.screen, "library")
 
-    def test_a_silent_pad_isnt_connected(self):
-        c = self.start(pads=[{"key": "p0", "slot": 0, "name": "Pad"}])
-        c.on_input({"event": "pads", "pads": [{"key": "p0", "slot": 0, "name": "Pad", "silent": True}]})
+    def test_a_silent_pad_is_still_connected(self):
+        """On the Pi the 8BitDo's reports stalled for up to 3.5 s while it
+        sat connected in the library with nothing scanning, and the screen
+        came up over it. A pad that's really gone, the kernel removes."""
+        pad = {"key": "p0", "slot": 0, "name": "Pad"}
+        c = self.start(pads=[pad])
+        for _ in range(3):
+            c.on_input({"event": "pads", "pads": [dict(pad, silent=True)]})
+            self.advance(3.5)
+            c.on_input({"event": "pads", "pads": [pad]})
+            self.advance(1)
+        c.on_input({"event": "pads", "pads": [dict(pad, silent=True)]})
+        self.advance(30)
+        self.assertEqual(c.screen, "library")
+        self.assertEqual(self.kinds("pair_open"), [])
+        self.assertNotIn("pair_start", self.bt.cmds())
+        # It shows on the pairing screen as not responding.
+        c.open_controllers()
+        self.press("confirm")
+        self.assertEqual(self.rows_status(), ["Not responding"])
+        self.press("back")
+        # Gone: the screen, after the grace.
+        self.pads()
         self.advance(3.1)
         self.assertEqual(c.screen, "pairing")
-        self.assertEqual(self.rows_status(), ["Not responding"])
+        self.assertEqual(self.kinds("pair_open")[-1]["why"], "no_controller")
+
+    def test_the_last_pad_going_while_another_is_silent(self):
+        c = self.start(pads=[{"key": "p0", "slot": 0, "name": "Pad"}, {"key": "p1", "slot": 1, "name": "Pad"}])
+        c.on_input({"event": "pads", "pads": [{"key": "p0", "slot": 0, "name": "Pad", "silent": True},
+                                              {"key": "p1", "slot": 1, "name": "Pad"}]})
+        c.on_input({"event": "pads", "pads": [{"key": "p0", "slot": 0, "name": "Pad", "silent": True}]})
+        self.advance(10)
+        self.assertEqual(c.screen, "library", "p0 is still connected")
 
     def rows_status(self):
         return [r["status"] for r in self.c.pairing_view()["pads"]]

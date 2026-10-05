@@ -803,6 +803,18 @@ class Headless(Driver, unittest.TestCase):
         self.pump(timeout=2.5)
         self.assertEqual(la.screen, "library")
 
+    def test_a_silent_pad_is_still_connected(self):
+        """The 8BitDo's reports stalled for seconds at a time on the Pi while
+        it sat connected: that's no reason for the pairing screen."""
+        self.start_fake()
+        la = self.launcher()
+        self.fake_bt(la)
+        la.handle_input({"event": "pads", "pads": [dict(self.PAD, silent=True)]})
+        self.pump(timeout=4)
+        self.assertEqual(la.screen, "library")
+        la.handle_input({"event": "pads", "pads": []})
+        self.assertTrue(self.pump(lambda: la.screen == "pairing", timeout=6))
+
     def test_over_a_game_whose_last_pad_dropped(self):
         self.start_fake(play_seconds=60)
         la = self.launcher()

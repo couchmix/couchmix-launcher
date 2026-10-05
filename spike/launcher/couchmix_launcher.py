@@ -500,8 +500,11 @@ class Launcher:
                 self.press(action, source, msg.get("key"))
 
     def pads_connected(self):
-        """couchmix-input's pads, less one that has gone silent."""
-        return [p for p in self.pads if not p.get("silent")]
+        """couchmix-input's pads, a silent one too: on the Pi the 8BitDo's
+        reports stalled for seconds at a time while it sat connected, and
+        the pairing screen came up over it. One that's really gone the
+        kernel drops within its link supervision timeout (20 s)."""
+        return self.pads
 
     def pads_changed(self, pads):
         had = bool(self.pads_connected())

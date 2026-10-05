@@ -602,9 +602,15 @@ class Console:
         self.no_pad_since = None  # not known: no pad is gone
 
     def connected(self):
-        """The pads that count as connected: couchmix-input's, but not one
-        that has stopped sending (silent), which is gone in all but name."""
-        return [p for p in self.pads if not p.get("silent")]
+        """The pads that count as connected, for the pairing screen: every
+        one couchmix-input lists, a silent one too. On the Pi the 8BitDo's
+        reports stalled for up to 3.5 s at a time while it sat connected in
+        the library with nothing scanning, and the screen came up over it
+        (milestone 012's review). A pad that's really gone the kernel drops
+        within its link supervision timeout (20 s), and the screen follows.
+        A silent pad shows as not responding, and a game it was playing is
+        paused at once (couchmix-input tells the supervisor)."""
+        return self.pads
 
     def pads_changed(self, pads):
         """Toasts for pads coming and going (the first list after a
