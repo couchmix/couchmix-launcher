@@ -1,8 +1,11 @@
-// A game's page. Left: the cover and the buttons (Play, Download, Retry,
-// Cancel, Allow or Deny network, Uninstall, Remove, Clear save data, Back:
-// whichever apply, from library_ui.actions). Right: the name, what state it's in (the most
-// important line), the manifest's facts with "Not provided" where it says
-// nothing, the save data, and notes.
+// Game info: the old game page in milestone 014's design, laid out as
+// Settings is. At the top, the game's cover (its tile, without the name),
+// its name, and the state it's in with the icon its tile's badge has.
+// Under that, at left, its buttons as Settings' rows, 480 px wide: what A
+// on its tile does first (Resume, Play, Play anyway, Download, Cancel
+// download), then the network permission, Uninstall, Remove from library
+// and Clear save data (console.page_actions). At right, from 720 px, the
+// facts the record has (none it doesn't), then any notes.
 import QtQuick
 
 Fader {
@@ -12,160 +15,220 @@ Fader {
     readonly property var info: backend.page
     readonly property var status: backend.pageStatus
     readonly property var actions: info.actions || []
-    readonly property real margin: 120 * u
-    readonly property real side: 380 * u
-    // Up to seven buttons (a game that asks for the network, before it's
-    // been allowed or denied, with save data): past five they close up to
-    // stay on the screen.
-    readonly property real buttonRoom: height - 40 * u - buttons.y
-    readonly property real buttonStep: Math.min(90 * u, buttonRoom / Math.max(1, actions.length))
-    readonly property real buttonH: Math.min(76 * u, buttonStep - 10 * u)
+    readonly property int sel: info.focus || 0
+    readonly property real edge: 120 * u
+    readonly property real headY: 160 * u
+    readonly property real side: 200 * u  // the cover
+    readonly property real below: 400 * u  // the buttons and the facts start here
+    readonly property real rowH: 84 * u
+    readonly property real step: 92 * u  // a row and the 8 px between rows
+    // Nothing goes lower: the hints are under it.
+    readonly property real floor: 940 * u
 
-    Cover {
-        id: cover
-        x: page.margin
-        y: 128 * page.u
-        width: page.side
-        height: page.side
-        spec: page.info.cover || ({})
+    function toneColor(t) {
+        return t === "busy" ? Theme.sky : t === "bad" ? Theme.coral : t === "dim" ? Theme.muted : Theme.text
     }
 
-    Item {
-        id: buttons
-        objectName: "buttons"
-        x: page.margin
-        y: cover.y + cover.height + 36 * page.u
-        width: page.side
-
-        Rectangle {
-            id: highlight
-            visible: page.actions.length > 0
-            width: buttons.width
-            height: page.buttonH
-            radius: 14 * page.u
-            color: root.cAccent
-            y: (page.info.focus || 0) * page.buttonStep
-            Behavior on y {
-                enabled: page.active && root.live
-                NumberAnimation { duration: root.quick; easing.type: Easing.OutCubic; onRunningChanged: backend.anim("focus", running) }
-            }
-        }
-
-        Repeater {
-            model: page.actions
-            delegate: Rectangle {
-                required property int index
-                required property string modelData
-                readonly property bool focused: index === page.info.focus
-                objectName: "pageButton"
-                y: index * page.buttonStep
-                width: buttons.width
-                height: page.buttonH
-                radius: 14 * page.u
-                color: focused ? "transparent" : root.cPanel
-                Text {
-                    anchors.centerIn: parent
-                    width: parent.width - 24 * page.u
-                    horizontalAlignment: Text.AlignHCenter
-                    elide: Text.ElideRight
-                    text: parent.modelData
-                    color: parent.focused ? root.cBg : root.cFg
-                    font.family: root.sans
-                    font.pixelSize: 30 * page.u
-                    font.bold: true
-                }
-            }
-        }
+    Tile {
+        objectName: "pageCover"
+        x: page.edge
+        y: page.headY
+        kind: "game"
+        target: page.side
+        cover: page.info.cover || ({})
     }
 
+    // The name, as the other screens' headings; the state under it.
     Column {
         id: about
         objectName: "about"
-        x: cover.x + cover.width + 80 * page.u
-        y: 118 * page.u
-        width: parent.width - x - page.margin
+        x: page.edge + page.side + 40 * page.u
+        y: page.headY
+        width: page.width - x - page.edge
         spacing: 10 * page.u
 
         Text {
+            objectName: "pageName"
             width: parent.width
             text: page.info.name || ""
-            color: root.cFg
-            font.family: root.sans
-            font.pixelSize: 56 * page.u
-            font.bold: true
-            wrapMode: Text.Wrap
-            maximumLineCount: 2
+            color: Theme.text
+            font.family: Theme.sans
+            font.weight: Theme.bold
+            font.pixelSize: 48 * page.u
+            font.letterSpacing: -0.48 * page.u
             elide: Text.ElideRight
+            maximumLineCount: 1
         }
-        Text {
+
+        Item {
+            id: stateLine
+            readonly property bool marked: (page.status.icon || "") !== ""
             width: parent.width
-            text: page.status.status || ""
-            color: root.tone(page.status.tone)
-            font.family: root.sans
-            font.pixelSize: 36 * page.u
-            wrapMode: Text.Wrap
-            maximumLineCount: 2
-            elide: Text.ElideRight
+            height: line.height
+
+            FontMetrics {
+                id: lineMetrics
+                font: line.font
+            }
+            Icon {
+                visible: stateLine.marked
+                // Centred on the first line.
+                y: (lineMetrics.height - height) / 2
+                width: 30 * page.u
+                height: width
+                path: stateLine.marked ? Theme.icons[page.status.icon] : ""
+                color: page.toneColor(page.status.tone)
+                stroke: 2.4
+            }
+            Text {
+                id: line
+                objectName: "pageState"
+                x: stateLine.marked ? 44 * page.u : 0
+                width: parent.width - x
+                text: page.status.status || ""
+                color: page.toneColor(page.status.tone)
+                font.family: Theme.sans
+                font.weight: Theme.semibold
+                font.pixelSize: 30 * page.u
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+            }
         }
+
         Text {
             width: parent.width
             visible: text !== ""
             text: page.status.detail || ""
-            color: root.cDim
-            font.family: root.sans
+            color: Theme.muted
+            font.family: Theme.sans
+            font.weight: Theme.medium
             font.pixelSize: 28 * page.u
             elide: Text.ElideRight
+            maximumLineCount: 1
         }
+
         Item {
             width: parent.width
-            height: 40 * page.u
+            height: 28 * page.u
             visible: page.status.progress !== undefined && page.status.progress > -2
             ProgressBar {
                 anchors.verticalCenter: parent.verticalCenter
-                width: parent.width
-                height: 18 * page.u
+                width: Math.min(parent.width, 640 * page.u)
+                height: 12 * page.u
                 value: page.status.progress === undefined ? 0 : page.status.progress
                 live: page.active && root.live
             }
         }
     }
 
-    // The facts, then the notes, down to the hints and no further: a long
-    // address, many network domains and several notes can't all fit. A line
-    // that would cross the bottom isn't drawn, nor anything after it, as in
-    // the stand-in.
+    Item {
+        id: buttons
+        objectName: "buttons"
+        x: page.edge
+        y: page.below
+        width: 480 * page.u
+        height: page.actions.length * page.step
+
+        // The focus, as Settings' rows have it: the row's fill inside a
+        // 5 px border of ground, and the accent ring around that. It
+        // slides to the focused row.
+        Item {
+            id: focusBox
+            objectName: "pageFocus"
+            visible: page.actions.length > 0
+            y: page.sel * page.step
+            width: parent.width
+            height: page.rowH
+            Behavior on y {
+                enabled: page.active && root.live
+                NumberAnimation {
+                    duration: Theme.quick
+                    easing.type: Easing.OutCubic
+                    onRunningChanged: backend.anim("focus", running)
+                }
+            }
+            Rectangle {
+                x: -6 * page.u
+                y: x
+                width: parent.width + 12 * page.u
+                height: parent.height + 12 * page.u
+                radius: 24 * page.u
+                color: "transparent"
+                border.width: 6 * page.u
+                border.color: Theme.ring
+            }
+            Rectangle {
+                anchors.fill: parent
+                radius: 18 * page.u
+                color: Theme.raised
+                border.width: 5 * page.u
+                border.color: Theme.ground
+            }
+        }
+
+        Repeater {
+            model: page.actions
+            delegate: Item {
+                required property int index
+                required property string modelData
+                objectName: "pageButton"
+                y: index * page.step
+                width: buttons.width
+                height: page.rowH
+                Text {
+                    x: 31 * page.u
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width - 62 * page.u
+                    elide: Text.ElideRight
+                    text: parent.modelData
+                    color: Theme.text
+                    font.family: Theme.sans
+                    font.weight: Theme.semibold
+                    font.pixelSize: 30 * page.u
+                }
+            }
+        }
+    }
+
+    // The facts, then the notes, down to the floor and no further: a long
+    // address, many network domains and several notes can't all fit. A
+    // line that would cross it isn't drawn, nor anything after it.
     Column {
         id: details
         objectName: "details"
-        x: about.x
-        y: about.y + about.height + 26 * page.u
-        width: about.width
-        spacing: 6 * page.u
-        readonly property real room: page.height - 100 * page.u - y
+        x: 720 * page.u
+        y: page.below + 22 * page.u  // the first line level with the first button's words
+        width: page.width - x - page.edge
+        spacing: 14 * page.u
+        readonly property real room: page.floor - y
 
         Repeater {
             model: page.info.facts || []
             delegate: Item {
                 required property var modelData
                 width: details.width
-                height: Math.max(label.height, value.height) + 6 * page.u
+                height: Math.max(label.height, value.height)
                 opacity: y + height <= details.room ? 1 : 0
                 Text {
                     id: label
-                    width: 230 * page.u
+                    width: 200 * page.u
                     text: parent.modelData.label
-                    color: root.cDim
-                    font.family: root.sans
-                    font.pixelSize: 30 * page.u
+                    color: Theme.muted
+                    font.family: Theme.sans
+                    font.weight: Theme.medium
+                    font.pixelSize: 28 * page.u
+                    elide: Text.ElideRight
                 }
                 Text {
                     id: value
-                    x: label.width
+                    x: 220 * page.u
                     width: parent.width - x
                     text: parent.modelData.value
-                    color: parent.modelData.dim ? root.cDim : root.cFg
-                    font.family: root.sans
-                    font.pixelSize: 30 * page.u
+                    color: Theme.text
+                    font.family: Theme.sans
+                    font.weight: Theme.semibold
+                    font.pixelSize: 28 * page.u
                     wrapMode: Text.Wrap
                     maximumLineCount: 2
                     elide: Text.ElideRight
@@ -173,7 +236,7 @@ Fader {
             }
         }
 
-        Item { width: 1; height: 8 * page.u }
+        Item { width: 1; height: 12 * page.u; visible: (page.info.notes || []).length > 0 }
 
         Repeater {
             model: page.info.notes || []
@@ -182,11 +245,12 @@ Fader {
                 width: details.width
                 opacity: y + height <= details.room ? 1 : 0
                 text: modelData
-                color: root.cAccent
-                font.family: root.sans
+                color: Theme.muted
+                font.family: Theme.sans
+                font.weight: Theme.medium
                 font.pixelSize: 28 * page.u
                 wrapMode: Text.Wrap
-                maximumLineCount: 2
+                maximumLineCount: 3
                 elide: Text.ElideRight
             }
         }

@@ -219,6 +219,16 @@ class Facts(unittest.TestCase):
         self.assertEqual(lib.save_text({"save_cleared": True}), "Cleared")
         self.assertEqual(lib.save_text({"save": {"state": "none"}, "has_save": True}), "No save data")
 
+    def test_save_fact(self):
+        """Game info's: left out when there's no save."""
+        self.assertIsNone(lib.save_fact({}))
+        self.assertIsNone(lib.save_fact({"save": {"state": "none"}, "has_save": True}))
+        self.assertEqual(lib.save_fact({"has_save": True}), "On this console")
+        self.assertEqual(lib.save_fact({"save": {"state": "saved", "last_saved": NOW - 300}}, NOW),
+                         "Last written 5 minutes ago")
+        self.assertEqual(lib.save_fact({"save": {"state": "saved", "mtime": NOW - 30}}, NOW), "Last written just now")
+        self.assertEqual(lib.save_fact({"save": {"state": "cleared"}}), "Cleared")
+
     def test_notes(self):
         stubs = ["glA", "glB", "glC", "glD", "glE", "glF"]
         n = lib.notes({"validation": {"gl_stubbed": stubs}, "url": "http://lan:8000/g.wasc",
@@ -241,14 +251,6 @@ class Facts(unittest.TestCase):
         self.assertTrue(lib.fmt_ago(NOW - 30 * 86400, NOW).startswith("on "))
         self.assertEqual(lib.to_epoch("1970-01-01T00:01:00Z"), 60.0)
         self.assertIsNone(lib.to_epoch("yesterday"))
-
-    def test_cover_is_stable_and_differs_by_id(self):
-        a = lib.cover("0123456789abcdef", "Blocks Party")
-        self.assertEqual(a, lib.cover("0123456789abcdef", "Blocks Party"))
-        self.assertEqual(a["initials"], "BP")
-        self.assertNotEqual(a["bg"], lib.cover("fedcba9876543210", "Blocks Party")["bg"])
-        self.assertEqual(lib.cover("x", "")["initials"], "?")
-        self.assertEqual(lib.cover("x", "the 3rd!")["initials"], "T3")
 
 
 def store_record(**kw):
@@ -371,7 +373,7 @@ class StoreRecords(unittest.TestCase):
         self.assertEqual(lib.command_error({"error": "busy", "busy": "b"}, names),
                          "Starfield is downloading. Wait for it to finish, or cancel it first.")
         self.assertEqual(lib.command_error({"error": "running", "detail": "quit the game first"}),
-                         "Quit the game first.")
+                         "Close the game first.")
         self.assertEqual(lib.command_error({"error": "odd", "detail": "the disk said no"}), "The disk said no.")
         self.assertEqual(lib.command_error({"error": "odd"}), lib.COMMAND_DEFAULT)
 

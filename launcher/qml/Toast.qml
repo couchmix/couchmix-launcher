@@ -1,7 +1,10 @@
-// A notification at the top of the screen: drops and fades in, and
-// leaves the same way. The backend decides what it says and for how long
-// (backend.toast, empty when there's none). A quiet one (news with nothing
-// to do about it, like a pad that wasn't kept) is drawn dimmer.
+// A notification at the top, in the milestone 014 design: a pill in the
+// text's colour with the ground's for its words (as the hints' buttons
+// are), centred in the top bar's free middle, between the wordmark and
+// the time. It drops and fades in, and leaves the same way. The backend
+// decides what it says and for how long (backend.toast, empty when
+// there's none). A quiet one (news with nothing to do about it, like a pad
+// that wasn't kept) is a raised step of the ground instead.
 import QtQuick
 
 Rectangle {
@@ -14,15 +17,14 @@ Rectangle {
 
     visible: shown && opacity > 0
     anchors.horizontalCenter: parent.horizontalCenter
-    // At the top, between each screen's title and the header's right end:
-    // the one band no screen uses. It drops in from above.
-    y: 26 * u - offset
-    width: Math.min(1060 * u, label.implicitWidth + 96 * u)  // clear of the titles
-    height: label.implicitHeight + 40 * u
-    radius: 24 * u
-    color: quiet ? "#20242f" : "#2c3244"
-    border.color: quiet ? "#24ffffff" : "#50ffffff"
-    border.width: 2 * u
+    // Level with the top bar (56 to 120 px), clear of the wordmark and the
+    // time: 1040 px at most. Two lines at most, so it never reaches a
+    // screen's title (from 160 px).
+    y: 56 * u - offset
+    width: Math.min(1040 * u, label.width + 64 * u)
+    height: Math.max(64 * u, label.height + 26 * u)
+    radius: Math.min(height / 2, 32 * u)
+    color: quiet ? Theme.raised2 : Theme.text
     opacity: 0
 
     onTextChanged: {
@@ -37,18 +39,24 @@ Rectangle {
         }
     }
 
+    FontMetrics {
+        id: labelFm
+        font: label.font
+    }
+    // A long one's two lines balanced: not a word left alone on the second.
     Text {
         id: label
         objectName: "toastText"
         anchors.centerIn: parent
-        width: Math.min(implicitWidth, 964 * toast.u)
+        width: Theme.balanced(text, 976 * toast.u, labelFm)
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
-        maximumLineCount: 3
+        maximumLineCount: 2
         elide: Text.ElideRight
-        color: toast.quiet ? root.cDim : "white"
-        font.family: root.sans
-        font.pixelSize: (toast.quiet ? 30 : 34) * toast.u
+        color: toast.quiet ? Theme.text : Theme.ground
+        font.family: Theme.sans
+        font.weight: Theme.semibold
+        font.pixelSize: 28 * toast.u
     }
 
     ParallelAnimation {

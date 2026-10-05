@@ -1,123 +1,326 @@
-// Settings. Left: Display, Sound, Storage, About, Restart, Shut down and
-// Back (from Display, the TV's modes take their place). Right: what the
-// focused row is now, as lines of facts, a bar (the volume, or the storage
-// used) and a note. All of it is the backend's (console.settings_view),
-// fed by couchmix-system and the supervisor.
+// Settings, as the milestone 014 mockup (docs/design/G-Settings.dc.html):
+// the sections at the left, 480 px wide, 84 px rows; the focused one's
+// settings at the right, from 720 px, in groups under a muted label (TV
+// mode, Appearance), each group's rows 2 px apart on the ground with its
+// corners rounded. The focused section has its fill and, while the focus
+// is on the sections, the ring; once A takes it in among the settings,
+// the focused row there has it. A tick marks what's chosen. All of it is
+// the backend's (console.settings_view), fed by couchmix-system,
+// couchmix-bt, couchmix-input and the supervisor.
 import QtQuick
 
 Fader {
     id: set
 
     readonly property real u: root.u
-    readonly property real margin: 120 * u
     readonly property var info: backend.settings
-    readonly property var items: info.items || []
-    readonly property var panel: info.panel || ({})
-    readonly property bool hasBar: panel.bar !== undefined && panel.bar > -2
+    readonly property var sections: info.sections || []
+    readonly property var groups: info.groups || []
+    readonly property bool pane: info.pane === true
 
-    Text {
-        x: set.margin
-        y: 48 * set.u
-        text: set.info.title || ""
-        color: root.cFg
-        font.family: root.sans
-        font.pixelSize: 56 * set.u
-        font.bold: true
+    function ink(tone) {
+        return tone === "coral" || tone === "bad" ? Theme.coral : tone === "muted" ? Theme.muted : Theme.text
+    }
+    // On a group's panel (raised), or its focused row (raised2): muted and
+    // coral as fitted against those, so they hold 4.5:1 in light too.
+    function panelInk(tone, focused) {
+        return tone === "coral" || tone === "bad" ? Theme.coralOnPanel
+             : tone === "muted" ? (focused ? Theme.mutedOnFocus : Theme.muted) : Theme.text
     }
 
-    Menu {
-        id: list
-        objectName: "setList"
-        x: set.margin
-        y: 200 * set.u
-        width: 760 * set.u
-        labels: set.items.map(function (i) { return i.label })
-        details: set.items.map(function (i) { return i.detail })
-        current: set.info.focus || 0
-        animate: set.active && root.live
-        maxHeight: set.height - 100 * set.u - y  // down to the hints
+    Text {
+        objectName: "setTitle"
+        x: 120 * set.u
+        y: (160 + 26.4) * set.u - height / 2  // a 48 px line 1.1 high, from 160
+        text: set.info.title || ""
+        color: Theme.text
+        font.family: Theme.sans
+        font.weight: Theme.bold
+        font.pixelSize: 48 * set.u
+        font.letterSpacing: -0.48 * set.u
     }
 
     Column {
-        id: side
-        objectName: "setPanel"
-        x: list.x + list.width + 100 * set.u
-        y: list.y
-        width: set.width - x - set.margin
-        spacing: 22 * set.u
-        visible: set.panel.title !== undefined
+        objectName: "setSections"
+        x: 120 * set.u
+        y: 270 * set.u
+        width: 480 * set.u
+        spacing: 8 * set.u
 
-        Text {
-            width: parent.width
-            text: set.panel.title || ""
-            color: root.cFg
-            font.family: root.sans
-            font.pixelSize: 42 * set.u
-            font.bold: true
-            elide: Text.ElideRight
+        Repeater {
+            model: set.sections
+            delegate: Ringed {
+                required property int index
+                required property var modelData
+                readonly property bool here: index === (set.info.focus || 0)
+                objectName: "setSection"
+                width: 480 * set.u
+                height: 84 * set.u
+                focused: here && !set.pane
+                fill: here ? Theme.raised : "transparent"
+
+                Text {
+                    x: 31 * set.u
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width - 62 * set.u - (detail.visible ? detail.width + 20 * set.u : 0)
+                    elide: Text.ElideRight
+                    text: parent.modelData.label
+                    color: Theme.text
+                    font.family: Theme.sans
+                    font.weight: Theme.semibold
+                    font.pixelSize: 30 * set.u
+                }
+                Text {
+                    id: detail
+                    anchors.right: parent.right
+                    anchors.rightMargin: 31 * set.u
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: text !== ""
+                    text: parent.modelData.detail
+                    color: Theme.muted
+                    font.family: Theme.sans
+                    font.weight: Theme.medium
+                    font.pixelSize: 28 * set.u
+                }
+            }
         }
+    }
+
+    // The focused section's settings.
+    Column {
+        id: side
+        objectName: "setPane"
+        x: 720 * set.u
+        y: 270 * set.u
+        width: set.width - x - 120 * set.u
+        spacing: 48 * set.u
+
+        Repeater {
+            model: set.groups
+            delegate: Column {
+                id: group
+                required property var modelData
+                readonly property var rows: modelData.rows || []
+                width: side.width
+                spacing: 16 * set.u
+
+                // Its label (28 px, a line 1.2 high), and how far a long
+                // list has scrolled.
+                Item {
+                    visible: group.modelData.label !== ""
+                    width: parent.width
+                    height: 33.6 * set.u
+                    Text {
+                        objectName: "setLabel"
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: group.modelData.label
+                        color: Theme.muted
+                        font.family: Theme.sans
+                        font.weight: Theme.semibold
+                        font.pixelSize: 28 * set.u
+                    }
+                    Text {
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: group.modelData.more
+                        color: Theme.muted
+                        font.family: Theme.sans
+                        font.weight: Theme.medium
+                        font.pixelSize: 28 * set.u
+                    }
+                }
+
+                // The rows on one raised panel, rounded, 2 px of ground
+                // between them.
+                Item {
+                    visible: group.rows.length > 0
+                    width: parent.width
+                    height: list.height
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 20 * set.u
+                        color: Theme.raised
+                    }
+                    Column {
+                        id: list
+                        width: parent.width
+                        spacing: 2 * set.u
+                        Repeater {
+                            model: group.rows
+                            delegate: SettingRow {
+                                required property int index
+                                required property var modelData
+                                row: modelData
+                                first: index === 0
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    objectName: "setNote"
+                    visible: text !== ""
+                    width: parent.width
+                    text: group.modelData.note
+                    color: set.ink(group.modelData.tone)
+                    font.family: Theme.sans
+                    font.weight: Theme.medium
+                    font.pixelSize: 28 * set.u
+                    lineHeight: 1.2
+                    wrapMode: Text.Wrap
+                }
+            }
+        }
+    }
+
+    // A setting's row: 80 px (64 for a fact, 112 for a bar under its
+    // words), 32 px in at each side. A choice says what it is (and, muted,
+    // what it would be), ticked when chosen; a pad has its icon and, at
+    // the right, its battery or state; the volume is a bar.
+    component SettingRow: Ringed {
+        id: r
+        property var row: ({})
+        property bool first
+        readonly property string kind: row.kind || ""
+        readonly property bool fact: kind === "info"
+        readonly property real pad: 32 * set.u
+        readonly property bool iconed: (row.icon || "") !== ""
+        objectName: "setRow"
+        width: side.width
+        height: (fact ? 64 : kind === "bar" ? 112 : 80) * set.u
+        z: focused ? 1 : 0  // its ring over the rows around it
+        focused: row.focused === true
+        fill: focused ? Theme.raised2 : "transparent"  // the panel's, at rest
 
         Rectangle {
-            objectName: "setBar"
-            visible: set.hasBar
-            width: parent.width
-            height: 24 * set.u
-            radius: height / 2
-            color: root.cPanel
-            Rectangle {
-                visible: set.hasBar && set.panel.bar > 0
-                height: parent.height
-                width: Math.max(parent.height, parent.width * Math.min(1, set.hasBar ? set.panel.bar : 0))
-                radius: parent.radius
-                color: root.tone(set.panel.barTone)
-                Behavior on width {
-                    enabled: set.active && root.live
-                    NumberAnimation { duration: root.quick; easing.type: Easing.OutCubic; onRunningChanged: backend.anim("bar", running) }
-                }
+            visible: !r.first
+            z: -1  // under its own ring
+            y: -2 * set.u
+            width: r.width
+            height: 2 * set.u
+            color: Theme.ground
+        }
+
+        Icon {
+            id: icon
+            visible: r.iconed
+            x: r.pad
+            y: (80 * set.u - height) / 2
+            width: 44 * set.u
+            height: width
+            path: r.iconed ? Theme.icons[r.row.icon] || "" : ""
+            color: Theme.text
+            stroke: 1.7
+        }
+
+        // The words, on a line 80 px high (64 for a fact) at the top.
+        Item {
+            id: line
+            x: r.iconed ? icon.x + icon.width + 20 * set.u : r.pad
+            width: r.width - x - r.pad
+            height: (r.fact ? 64 : 80) * set.u
+
+            Text {
+                id: label
+                objectName: "setRowLabel"
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, parent.width - (inline.visible ? inline.implicitWidth + 20 * set.u : 0)
+                                - (right.visible ? right.implicitWidth + 24 * set.u : 0)
+                                - (tick.visible ? tick.width + 20 * set.u : 0) - player.implicitWidth)
+                elide: Text.ElideRight
+                text: r.row.label || ""
+                color: Theme.text
+                font.family: Theme.sans
+                font.weight: Theme.semibold
+                font.pixelSize: (r.fact ? 28 : 30) * set.u
+            }
+            // A pad's player, after its name: the name is what's cut short.
+            Text {
+                id: player
+                visible: text !== ""
+                x: label.width
+                anchors.verticalCenter: parent.verticalCenter
+                text: r.row.player ? " · " + r.row.player : ""
+                color: Theme.text
+                font: label.font
+            }
+            // A choice's detail follows its name: "Automatic  1920 × 1080".
+            Text {
+                id: inline
+                visible: r.kind === "choice" && text !== ""
+                x: label.width + 20 * set.u
+                anchors.verticalCenter: parent.verticalCenter
+                text: r.kind === "choice" ? r.row.detail || "" : ""
+                color: set.panelInk("muted", r.focused)
+                font.family: Theme.sans
+                font.weight: Theme.medium
+                font.pixelSize: 28 * set.u
+            }
+            // Anything else's, at the right end.
+            Text {
+                id: right
+                objectName: "setRowDetail"
+                visible: r.kind !== "choice" && text !== ""
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, parent.width * 0.6)
+                horizontalAlignment: Text.AlignRight
+                elide: Text.ElideRight
+                text: r.kind !== "choice" ? r.row.detail || "" : ""
+                color: set.panelInk(r.row.tone || "muted", r.focused)
+                font.family: Theme.sans
+                font.weight: Theme.medium
+                font.pixelSize: 28 * set.u
+            }
+            Icon {
+                id: tick
+                objectName: "setTick"
+                visible: r.row.check === true
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                width: 36 * set.u
+                height: width
+                path: Theme.icons.check
+                color: Theme.text
+                stroke: 2
+            }
+            // The volume, between its name and its level.
+            Bar {
+                visible: r.kind === "volume"
+                x: 180 * set.u
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width - x - 140 * set.u
+                level: r.row.level
+                tone: r.row.tone || ""
             }
         }
 
-        Column {
-            width: parent.width
-            spacing: 10 * set.u
-            Repeater {
-                model: set.panel.lines || []
-                delegate: Item {
-                    required property var modelData
-                    width: side.width
-                    height: Math.max(label.height, value.height)
-                    Text {
-                        id: label
-                        width: 250 * set.u
-                        text: parent.modelData.label
-                        color: root.cDim
-                        font.family: root.sans
-                        font.pixelSize: 30 * set.u
-                    }
-                    Text {
-                        id: value
-                        x: label.width
-                        width: parent.width - x
-                        text: parent.modelData.value
-                        color: parent.modelData.dim ? root.cDim : root.cFg
-                        font.family: root.sans
-                        font.pixelSize: 30 * set.u
-                        wrapMode: Text.Wrap
-                        maximumLineCount: 2
-                        elide: Text.ElideRight
-                    }
-                }
-            }
+        // Storage: how full, under the words.
+        Bar {
+            visible: r.kind === "bar"
+            x: r.pad
+            y: 72 * set.u
+            width: r.width - 2 * r.pad
+            level: r.row.level
+            tone: r.row.tone || ""
         }
+    }
 
-        Text {
-            width: parent.width
-            visible: text !== ""
-            text: set.panel.note || ""
-            color: set.panel.tone === "bad" ? root.cBad : root.cDim
-            font.family: root.sans
-            font.pixelSize: 30 * set.u
-            wrapMode: Text.Wrap
+    // A level from 0 to 1, as a download's bar: the ground, filled in the
+    // text's colour (muted while muted, coral when storage is low).
+    component Bar: Rectangle {
+        id: bar
+        property real level: 0
+        property string tone
+        height: 12 * set.u
+        radius: height / 2
+        color: Theme.ground
+        Rectangle {
+            visible: bar.level > 0
+            height: parent.height
+            width: Math.max(parent.height, parent.width * Math.min(1, bar.level))
+            radius: parent.radius
+            color: bar.tone === "" ? Theme.text : set.ink(bar.tone)
         }
     }
 }

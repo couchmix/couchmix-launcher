@@ -1,8 +1,9 @@
 """The bridge between Console (the launcher's logic) and QML.
 
 Every socket message, press, key and timer goes to the Console, and then
-refresh() works out what changed: each view (tiles, the game page, the
-keyboard, ...) is recomputed and handed to QML only if it differs. While
+refresh() works out what changed: each view (the theme, home's row, Game
+info, the keyboard, ...) is recomputed and handed to QML only if it
+differs. While
 the window is clear for a game (starting or in front) nothing is handed
 over at all: QML wouldn't draw it, and re-evaluating bindings behind a game
 is wasted CPU. The views catch up the moment the game leaves the front,
@@ -52,13 +53,16 @@ GAME_APP_ID = "couchmix-game"
 
 
 class Tiles(QAbstractListModel):
-    """The library grid, for QML's Repeater. Reset only when the set of
-    tiles changes, so focus and animations survive status updates. The
-    same tiles in another order (the paused game comes first) are moved:
-    a reset recreates every tile, about 25 ms in the sim and over 100 ms on
-    the Pi, and the order changes on every Home and Resume."""
+    """Home's row or All games' grid, for QML's Repeater. Tiles that come
+    and go are inserted and removed, and the same tiles in another order
+    (the suspended game comes first) are moved, so focus and animations
+    survive, and so do the other tiles: a reset recreates every tile and
+    its cover, about 25 ms in the sim and 40-100 ms on the Pi. The order
+    changes on every Home and Resume, and the set too when the suspended
+    game wasn't on home's row (past its twelve). Reset only from empty, or
+    when most of it changes."""
 
-    ROLES = ("key", "kind", "name", "status", "tone", "progress", "cover")
+    ROLES = ("key", "kind", "name", "badge", "brief", "tone", "icon", "progress", "cover")
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -79,17 +83,34 @@ class Tiles(QAbstractListModel):
 
     def set_rows(self, rows):
         keys = [r["key"] for r in rows]
-        if sorted(keys) != sorted(r["key"] for r in self.rows):
-            self.beginResetModel()
-            self.rows = rows
-            self.endResetModel()
+        old = [r["key"] for r in self.rows]
+        gone = set(old) - set(keys)
+        came = set(keys) - set(old)
+        if (len(set(keys)) != len(keys) or not self.rows
+                or len(gone) + len(came) > max(4, len(keys) // 2)):
+            if keys != old or rows != self.rows:
+                self.beginResetModel()
+                self.rows = rows
+                self.endResetModel()
             return
-        for i, key in enumerate(keys):
-            if self.rows[i]["key"] != key:
-                j = next(j for j in range(i + 1, len(self.rows)) if self.rows[j]["key"] == key)
-                self.beginMoveRows(QModelIndex(), j, j, QModelIndex(), i)
-                self.rows.insert(i, self.rows.pop(j))
-                self.endMoveRows()
+        for i in range(len(self.rows) - 1, -1, -1):
+            if self.rows[i]["key"] in gone:
+                self.beginRemoveRows(QModelIndex(), i, i)
+                del self.rows[i]
+                self.endRemoveRows()
+        for i, row in enumerate(rows):
+            key = row["key"]
+            if i < len(self.rows) and self.rows[i]["key"] == key:
+                continue
+            if key in came:
+                self.beginInsertRows(QModelIndex(), i, i)
+                self.rows.insert(i, row)
+                self.endInsertRows()
+                continue
+            j = next(j for j in range(i + 1, len(self.rows)) if self.rows[j]["key"] == key)
+            self.beginMoveRows(QModelIndex(), j, j, QModelIndex(), i)
+            self.rows.insert(i, self.rows.pop(j))
+            self.endMoveRows()
         for i, (old, new) in enumerate(zip(self.rows, rows)):
             if old != new:
                 self.rows[i] = new
@@ -114,45 +135,44 @@ class Backend(QObject):
 
     lookChanged = Signal()
     frozenChanged = Signal()
+    themeChanged, theme = view_property("theme", "QVariantMap")
     screenChanged, screen = view_property("screen", str)
-    libFocusChanged, libFocus = view_property("libFocus", int)
+    homeChanged, home = view_property("home", "QVariantMap")
+    allGamesChanged, allGames = view_property("allGames", "QVariantMap")
+    optionsChanged, options = view_property("options", "QVariantMap")
     headerChanged, header = view_property("header", "QVariantMap")
-    playersChanged, players = view_property("players", "QVariantList")
     pageChanged, page = view_property("page", "QVariantMap")
     pageStatusChanged, pageStatus = view_property("pageStatus", "QVariantMap")
     kbChanged, kb = view_property("kb", "QVariantMap")
-    controllersChanged, controllers = view_property("controllers", "QVariantMap")
     pairingChanged, pairing = view_property("pairing", "QVariantMap")
     dialogChanged, dialog = view_property("dialog", "QVariantMap")
     buttonsChanged, buttons = view_property("buttons", "QVariantMap")
-    menuChanged, menu = view_property("menu", "QVariantMap")
     launchChanged, launch = view_property("launch", "QVariantMap")
     hintsChanged, hints = view_property("hints", "QVariantList")
     toastChanged, toast = view_property("toast", str)
     toastQuietChanged, toastQuiet = view_property("toastQuiet", bool)
-    libRowChanged, libRow = view_property("libRow", int)
     settingsChanged, settings = view_property("settings", "QVariantMap")
     powerScreenChanged, powerScreen = view_property("powerScreen", "QVariantMap")
 
     VIEWS = {
+        # First: everything else is drawn in its colours.
+        "theme": Console.theme_view,
         "screen": lambda c: c.screen,
-        "libFocus": lambda c: c.lib_index(),
+        "home": Console.home_view,
+        "allGames": Console.all_view,
+        "options": Console.options_view,
         "header": Console.header_view,
-        "players": Console.players_view,
         "page": Console.page_view,
         "pageStatus": Console.page_status_view,
         "kb": Console.kb_view,
-        "controllers": Console.controllers_view,
         "pairing": Console.pairing_view,
         "dialog": Console.dialog_view,
         "buttons": Console.buttons_view,
-        "menu": Console.menu_view,
         "launch": Console.launch_view,
         "hints": lambda c: [list(h) for h in c.hints()],
         # Before toast: Toast.qml reads it when the text changes.
         "toastQuiet": lambda c: c.toast in c.quiet,
         "toast": lambda c: c.toast or "",
-        "libRow": Console.lib_first_row,
         "settings": Console.settings_view,
         "powerScreen": Console.power_view,
     }
@@ -177,7 +197,8 @@ class Backend(QObject):
         self.pending_paint = None  # the state whose first frame to log as painted
         self.anims = {}
         self.errors_logged = set()
-        self.tiles_ = Tiles(self)
+        self.row_ = Tiles(self)  # home's row
+        self.all_ = Tiles(self)  # All games
         self.launch_armed = None
         self.launch_timer = QTimer(self)
         self.launch_timer.setSingleShot(True)
@@ -363,10 +384,11 @@ class Backend(QObject):
         """Each view on its own: one that raises keeps its last value, and
         the rest still update."""
         c = self.console
-        try:
-            self.tiles_.set_rows(c.tiles())
-        except Exception as e:  # noqa: BLE001
-            self.error("tiles", e)
+        for name, model, fn in (("row", self.row_, c.row_tiles), ("all", self.all_, c.all_tiles)):
+            try:
+                model.set_rows(fn())
+            except Exception as e:  # noqa: BLE001
+                self.error(name + "_tiles", e)
         for name, fn in self.VIEWS.items():
             try:
                 v = fn(c)
@@ -380,7 +402,8 @@ class Backend(QObject):
     # ── properties and slots for QML ──
     look = Property(str, lambda self: self.look_, notify=lookChanged)
     frozen = Property(bool, lambda self: self.frozen_, notify=frozenChanged)
-    tiles = Property(QObject, lambda self: self.tiles_, constant=True)
+    rowTiles = Property(QObject, lambda self: self.row_, constant=True)
+    allTiles = Property(QObject, lambda self: self.all_, constant=True)
 
     def _kb_layout(self):
         return [{"row": r, "col": k.col, "span": k.span, "label": k.label, "upper": k.caption(True),
@@ -495,13 +518,13 @@ class Backend(QObject):
             Qt.Key_Return: "confirm", Qt.Key_Enter: "confirm", Qt.Key_Select: "confirm",
             Qt.Key_Escape: "back", Qt.Key_Back: "back", Qt.Key_Backspace: "x", Qt.Key_Delete: "delete",
             Qt.Key_PageUp: "lb", Qt.Key_PageDown: "rb", Qt.Key_F1: "home", Qt.Key_Home: "home",
-            Qt.Key_F2: "y", Qt.Key_F3: "start"}
+            Qt.Key_F2: "y", Qt.Key_F3: "start", Qt.Key_Menu: "start"}
 
     def key(self, ev):
         """A key on a real keyboard (for development, and the Mac later):
         arrows, Enter, Escape, Backspace (X), Page Up/Down (LB/RB), F1 or
-        Home (Home), F2 (Y), F3 (Start), the power key (the power menu). On
-        Add a game, typing and Ctrl+V go
+        Home (Home), F2 (Y), F3 or the Menu key (Start: Options), the power
+        key (the power menu). On Add a game, typing and Ctrl+V go
         into the field and Home/End move the caret. Held keys repeat only
         where a pad's would: a held Enter would choose again on the next
         screen, e.g. Remove in the confirm its first press opened."""

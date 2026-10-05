@@ -1,4 +1,4 @@
-"""What the library and game pages say, worked out from the supervisor's
+"""What home, All games and Game info say, worked out from the supervisor's
 records. Pure logic, no Qt, so it can be tested anywhere.
 
 A record is what the supervisor's "library" (one per game) or "game" (the
@@ -19,10 +19,7 @@ game that asks for network domains: "allow", "deny", or None until asked;
 a supervisor without the key can't keep a game offline.
 """
 
-import colorsys
 import datetime
-import hashlib
-import re
 import time
 import urllib.parse
 
@@ -90,11 +87,11 @@ ADD_ERRORS = {
 }
 ADD_DEFAULT = "That address didn't work. Check it and try again."
 
-# Why a command from the game page was refused. {busy} is the name of the
+# Why a command on a game was refused. {busy} is the name of the
 # game that's downloading.
 COMMAND_ERRORS = {
     "busy": "{busy} is downloading. Wait for it to finish, or cancel it first.",
-    "running": "Quit the game first.",
+    "running": "Close the game first.",
     "already_installed": "It's already installed.",
     "installed": "It's already installed.",
     "not_downloading": "It isn't downloading anymore.",
@@ -107,7 +104,7 @@ COMMAND_DEFAULT = "That didn't work. Try again."
 # B is Not now: either way the game starts, and Not now keeps it offline.
 NET_ASK = ("Let {name} use the network?",
            "It wants to connect to {domains}. Not now plays it offline. "
-           "You can change this on its page.")
+           "You can change this in its Game info.")
 
 CONFIRM = {
     "clear_save": ("Clear the save data for {name}?",
@@ -264,7 +261,7 @@ def network_text(rec):
 
 
 def some_domains(d, most=3):
-    """The first few, for a sentence; the game page lists them all."""
+    """The first few, for a sentence; Game info lists them all."""
     if len(d) <= most:
         return " and ".join([", ".join(d[:-1]), d[-1]] if len(d) > 1 else d)
     return f"{', '.join(d[:most])} and {len(d) - most} more"
@@ -323,6 +320,15 @@ def save_text(rec, now=None):
     if state == "cleared":
         return "Cleared"
     return "No save data"
+
+
+def save_fact(rec, now=None):
+    """Game info's Save data: when it was last written, or Cleared; None
+    when there's none, and the fact is left out."""
+    state, when = save_state(rec)
+    if state == "saved":
+        return f"Last written {fmt_ago(when, now)}" if when else "On this console"
+    return "Cleared" if state == "cleared" else None
 
 
 def has_save(rec):
@@ -443,7 +449,7 @@ def add_error(msg):
 
 
 def command_error(msg, name_of=lambda gid: "Another game"):
-    """The sentence for a refused game page command. name_of turns the
+    """The sentence for a refused command on a game. name_of turns the
     busy game's id into its name."""
     err = msg.get("error")
     if isinstance(err, str) and err in COMMAND_ERRORS:
@@ -501,7 +507,7 @@ def row_status(rec, dl=None):
 
 
 def status(rec, dl=None, now=None):
-    """The game page's state: (tone, sentence, detail or None, progress).
+    """Game info's state: (tone, sentence, detail or None, progress).
     Progress is None unless downloading, then a fraction, or -1 when the
     size isn't known yet."""
     st = state_of(rec, dl)
@@ -535,7 +541,9 @@ def resumable(rec):
 
 
 def actions(rec, dl=None):
-    """The game page's buttons, in order: [(label, command)]."""
+    """The old game page's buttons, in order: [(label, command)]. Since
+    milestone 014 they're spread over A on a tile, its Options menu and Game
+    info (console.py's option_items and page_actions)."""
     st = state_of(rec, dl)
     out = []
     if st == "installed":
@@ -573,27 +581,3 @@ def sort_games(games):
     return sorted(games, key=lambda g: (-(to_epoch(g.get("last_played")) or 0),
                                         -(to_epoch(g.get("added")) or 0),
                                         display_name(g).lower()))
-
-
-# ── the placeholder cover ──
-
-def cover(gid, name):
-    """A tile drawn from the game's ID, since no manifest has a cover: a
-    background, stripes and the name's initials, the same every time."""
-    # surrogatepass: a dev cart's file name that isn't UTF-8 reaches us as
-    # lone surrogates (os.listdir, then JSON), which plain encode() refuses.
-    h = hashlib.sha256(str(gid).encode("utf-8", "surrogatepass")).digest()
-    hue = h[0] / 256
-
-    def rgb(s, v):
-        return tuple(int(255 * c) for c in colorsys.hsv_to_rgb(hue, s, v))
-
-    words = re.findall(r"[A-Za-z0-9]+", name or "")
-    return {
-        "bg": rgb(0.55, 0.38),
-        "stripe": rgb(0.5, 0.48),
-        "stripe_w": 10 + h[1] % 24,  # in 1/256ths of the tile's side
-        "gap": 12 + h[2] % 40,
-        "slant": 1 if h[3] & 1 else -1,
-        "initials": "".join(w[0] for w in words[:2]).upper() or "?",
-    }

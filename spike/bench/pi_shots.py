@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""Milestone 014 on the Pi, without hands: grim screenshots of every screen
+a uinput pad can reach, in light and then dark, and back to light. On the
+Pi, as the console user (it needs the bench's uinput access):
+
+  systemd-run --user --unit=shots --collect --wait -E WAYLAND_DISPLAY=wayland-0 \
+    python3 ~/couchmix-spike/bench/pi_shots.py shots [--out DIR]
+
+Home, All games, Options on a game, Game info, the Uninstall dialog,
+Settings' sections, the Restart confirm, the pairing screen (briefly: it
+scans for real), the power menu (a uinput power button), and the probe
+suspended: home over it, its Options, and the switch question. Nothing is
+answered yes: every dialog is cancelled. Writes DIR/<screen>-<mode>.png and
+DIR/shots.json.
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import couchmix_bench as bench  # noqa: E402
+
+RT = os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+os.environ.setdefault("WAYLAND_DISPLAY", "wayland-0")
+RESULTS = os.path.join(HOME, "couchmix", "results")
+LOG = os.path.join(RESULTS, "launcher.jsonl")
+
+
+def look_saved():
+    try:
+        with open(os.path.join(HOME, "couchmix", "launcher-state.json")) as f:
+            return json.load(f).get("appearance")
+    except (OSError, ValueError):
+        return None
+
+
+def say(*a):
+    print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+
+class Shots:
+    def __init__(self, out):
+        self.out = out
+        os.makedirs(out, exist_ok=True)
+        self.sup = bench.Sup(os.path.join(RT, "couchmix.sock"))
+        self.pad = bench.Pad("couchmix-m14/pad0", settle=2.0)
+        self.res = {"shots": {}, "notes": []}
+
+    def tap(self, name, gap=0.35):
+        t = self.pad.tap(name)
+        time.sleep(gap)
+        return t
+
+    def recs(self, since):
+        return [e for e in bench.read_jsonl(LOG, since)]
+
+    def wait(self, kind, since, timeout=3.0, **match):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            for e in self.recs(since):
+                if e["kind"] == kind and all(e.get(k) == v for k, v in match.items()):
+                    return e
+            time.sleep(0.05)
+        return None
+
+    def screen(self):
+        last = None
+        for e in bench.read_jsonl(LOG, time.monotonic() - 3600):
+            if e["kind"] == "screen":
+                last = e["screen"]
+        return last
+
+    def grim(self, name, settle=0.8):
+        time.sleep(settle)
+        path = os.path.join(self.out, name + ".png")
+        r = subprocess.run(["grim", path], capture_output=True, text=True)
+        self.res["shots"][name] = path if r.returncode == 0 else f"grim failed: {r.stderr.strip()}"
+        say("shot", name)
+
+    def note(self, text):
+        self.res["notes"].append(text)
+        say("NOTE", text)
+
+    def home(self):
+        """Back to home's row, its first tile: B out of whatever is open,
+        down off the top bar, left to the start."""
+        for _ in range(4):
+            if self.screen() == "home":
+                break
+            self.tap("b", 0.45)
+        self.tap("down", 0.25)
+        for _ in range(13):
+            self.tap("left", 0.1)
+        time.sleep(0.4)
+
+    def ensure_idle(self):
+        st = self.sup.call("status")
+        if st.get("state") != "idle":
+            m = self.sup.mark()
+            self.sup.call("quit")
+            if not self.sup.wait_state("idle", m, 15):
+                m = self.sup.mark()
+                self.sup.call("force_quit")
+                self.sup.wait_state("idle", m, 10)
+
+    def first_game(self):
+        """The row's first tile when nothing is suspended: the most recently
+        played library game (dev carts come after the games)."""
+        games = self.sup.call("library").get("games") or []
+        games.sort(key=lambda g: (-(g.get("last_played") or 0), -(g.get("added") or 0)))
+        return games[0] if games else None
+
+    def settings(self):
+        """Settings, from the gear: up is the bar's button focused last."""
+        t = self.tap("up", 0.3)
+        e = self.wait("focus_moved", t, 1.0, screen="home")
+        if e and e.get("to") == "avatar":
+            self.tap("right", 0.3)
+        t = self.tap("a", 0.5)
+        return self.wait("screen", t, 2.0, screen="settings")
+
+    def appearance(self, mode):
+        """Settings, Display, in among its rows, down to the last (Dark),
+        up one for Light; A; and home again."""
+        if not self.settings():
+            self.note(f"Settings didn't open for {mode}")
+            return False
+        self.tap("a", 0.4)
+        for _ in range(60):
+            self.tap("down", 0.06)
+        if mode == "light":
+            self.tap("up", 0.2)
+        t = self.tap("a", 0.6)
+        ok = self.wait("appearance", t, 2.0, appearance=mode)
+        if not ok and look_saved() != mode:
+            self.note(f"appearance {mode} not set")
+        self.tap("b", 0.3)
+        self.tap("b", 0.4)
+        self.tap("down", 0.3)
+        return True
+
+    def round(self, mode):
+        say("== round", mode)
+        self.ensure_idle()
+        self.home()
+        self.grim(f"home-{mode}")
+        # All games, home's last tile.
+        for _ in range(14):
+            self.tap("right", 0.1)
+        t = self.tap("a", 0.5)
+        if self.wait("screen", t, 2.0, screen="all"):
+            self.grim(f"all-games-{mode}")
+        else:
+            self.note("All games didn't open")
+        self.home()
+        game = self.first_game()
+        if game:
+            name = game.get("name")
+            t = self.tap("start", 0.4)
+            if self.wait("options_open", t, 2.0):
+                self.grim(f"options-{mode}")
+                t = self.tap("a", 0.6)  # Game info, first on a game that isn't suspended
+                if self.wait("game_open", t, 2.0):
+                    self.grim(f"game-info-{mode}")
+                self.home()
+            if game.get("state") == "installed":
+                self.tap("start", 0.4)
+                self.tap("down", 0.3)  # Uninstall, after Game info
+                t = self.tap("a", 0.5)
+                if self.wait("confirm_open", t, 2.0, cmd="uninstall"):
+                    self.grim(f"dialog-uninstall-{mode}")
+                self.tap("b", 0.4)  # Cancel
+            self.res.setdefault("first_game", name)
+        else:
+            self.note("no library game: no Options, Game info or Uninstall shots")
+        self.home()
+        # Settings, its sections, and Restart's confirm (cancelled).
+        if self.settings():
+            self.grim(f"settings-display-{mode}")
+            self.tap("a", 0.4)  # in among Display's rows: the TV mode in use, focused
+            self.grim(f"settings-display-in-{mode}")
+            self.tap("b", 0.4)
+            for sec in ("sound", "controllers", "storage", "about", "power"):
+                self.tap("down", 0.5)
+                self.grim(f"settings-{sec}-{mode}", 0.6)
+            self.tap("a", 0.3)  # in, on Restart
+            t = self.tap("a", 0.5)
+            if self.wait("power_ask", t, 2.0, action="reboot"):
+                self.grim(f"dialog-restart-{mode}")
+            self.tap("b", 0.4)  # Cancel: the focus is on it, and B cancels
+            # The pairing screen, from Controllers' Pair a controller: a
+            # few seconds of real scanning, then Done.
+            self.tap("b", 0.3)
+            for _ in range(3):
+                self.tap("up", 0.2)  # Controllers, from Power
+            self.tap("a", 0.3)  # in, on Pair a controller
+            t = self.tap("a", 0.2)
+            if self.wait("pair_open", t, 3.0, why="menu"):
+                self.grim(f"pairing-{mode}", 2.0)
+            self.tap("b", 0.5)  # Done
+            if not self.wait("pair_close", t, 3.0):
+                self.note("pairing screen didn't close")
+            self.home()
+        # The power menu, from a uinput power button, cancelled.
+        from evdev import UInput, ecodes as e
+        power = UInput({e.EV_KEY: [e.KEY_POWER]}, name="Couchmix Test Power Button")
+        try:
+            time.sleep(4.0)  # the launcher looks for power buttons every few seconds
+            t = time.monotonic()
+            power.write(e.EV_KEY, e.KEY_POWER, 1)
+            power.syn()
+            power.write(e.EV_KEY, e.KEY_POWER, 0)
+            power.syn()
+            if self.wait("power_menu", t, 3.0):
+                self.grim(f"power-menu-{mode}")
+            else:
+                self.note("power menu didn't open")
+            self.tap("b", 0.5)  # Cancel
+        finally:
+            power.close()
+        # The probe, suspended: home over it, its Options, and the switch
+        # question (cancelled), then Close game.
+        m = self.sup.mark()
+        r = self.sup.call("launch", cart="probe.wasc")
+        if r.get("ok") and self.sup.wait_state("running", m, 20):
+            time.sleep(2.0)
+            m = self.sup.mark()
+            t = self.tap("home", 0.2)
+            if self.sup.wait_state("paused", m, 3) and self.wait("painted", t, 3.0, state="paused"):
+                self.grim(f"suspended-{mode}")
+                t = self.tap("start", 0.4)
+                if self.wait("options_open", t, 2.0):
+                    self.grim(f"options-suspended-{mode}")
+                self.tap("b", 0.4)
+                nxt = self.first_game()
+                if nxt and nxt.get("state") == "installed":
+                    self.tap("right", 0.4)
+                    t = self.tap("a", 0.5)
+                    if self.wait("confirm_open", t, 2.0, cmd="switch"):
+                        self.grim(f"dialog-switch-{mode}")
+                    self.tap("b", 0.4)
+                    self.tap("left", 0.4)
+                t = self.tap("start", 0.4)
+                m = self.sup.mark()
+                self.tap("a", 0.2)  # Close game
+                if not self.sup.wait_state("idle", m, 15):
+                    self.note("Close game didn't quit the probe")
+            else:
+                self.note("Home didn't suspend the probe")
+        else:
+            self.note(f"probe didn't start: {r}")
+        self.ensure_idle()
+        self.home()
+
+    def run(self):
+        self.ensure_idle()
+        time.sleep(3)  # the pad's toast
+        self.home()
+        self.res["appearance_before"] = look_saved()
+        if look_saved() not in (None, "light"):
+            self.appearance("light")
+        self.round("light")
+        self.appearance("dark")
+        self.round("dark")
+        self.appearance("light")
+        self.home()
+        with open(os.path.join(self.out, "shots.json"), "w") as f:
+            json.dump(self.res, f, indent=1)
+        say("done", json.dumps(self.res["notes"]))
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("what", choices=["shots"])
+    p.add_argument("--out", default=os.path.join(RESULTS, "m14-shots"))
+    a = p.parse_args()
+    s = Shots(a.out)
+    try:
+        s.run()
+    finally:
+        s.pad.close()
+
+
+if __name__ == "__main__":
+    main()

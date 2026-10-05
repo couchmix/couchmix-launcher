@@ -12,6 +12,7 @@ CLOCK_MONOTONIC, shared by the supervisor, launcher, runner, and this script.
 
 import argparse
 import array
+import http.server
 import io
 import json
 import re
@@ -287,6 +288,31 @@ class Ctx:
                   if e["kind"] == "launcher_start"]
         return bool(starts) and "platform" in starts[-1]
 
+    def launcher_ready(self, timeout=20.0):
+        """Wait for the Qt launcher's first frame with its screens on it,
+        since it last started. The sim starts the launcher with the bench,
+        and a launch that beats that first frame leaves it all to be drawn
+        from cold by the first Home (about 0.2 s of software rendering in
+        the sim), which isn't the Home latency the checks measure. On the
+        Pi the launcher has long been up. Returns the record, or None (the
+        stand-in, or it never came)."""
+        deadline = time.monotonic() + timeout
+        while True:
+            # In file order: timestamps start again at every boot.
+            recs = read_jsonl(self.launcher_log.path)
+            at = max((i for i, e in enumerate(recs) if e["kind"] == "launcher_start"), default=None)
+            if at is not None and "platform" not in recs[at]:
+                return None
+            if at is not None:
+                hit = next((e for e in recs[at:] if e["kind"] == "first_content"), None)
+                if hit:
+                    return hit
+            elif recs:
+                return None  # rotated past its start: nothing to wait for
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.1)
+
     def last_launch(self):
         ls = [e for e in self.sup_events() if e["kind"] == "launch"]
         return ls[-1] if ls else None
@@ -353,7 +379,12 @@ class Ctx:
 
 
 def sc_home_resume(ctx, mode):
-    """Home and Resume latency over N cycles, and no frames while paused."""
+    """Home and Resume latency over N cycles, and no frames while paused.
+    Home suspends the game and the launcher paints its home screen, the
+    game's tile first and focused (milestone 014; the stand-in paints its
+    Home menu, on Resume): A resumes it either way. Without a pad, Home and
+    Resume go through the supervisor's socket. The metric names are the
+    ones the bench has used since milestone 004 ("menu" is home now)."""
     a = ctx.args
     ctx.ensure_idle()
     ctx.sup.call("set_pause_mode", mode=mode)
@@ -386,7 +417,7 @@ def sc_home_resume(ctx, mode):
         t_pause_end = time.monotonic()
         m = ctx.sup.mark()
         if ctx.pad:
-            t_res = ctx.pad.tap("a")  # "Resume" is the first menu item
+            t_res = ctx.pad.tap("a")  # the suspended game's tile (the stand-in: Resume, first on its menu)
         else:
             t_res = time.monotonic()
             ctx.sup.call("resume", t=t_res)
@@ -441,7 +472,10 @@ def sc_home_resume(ctx, mode):
 
 
 def sc_stale_input(ctx, mode):
-    """Buttons pressed in the Home menu must not reach the game after Resume."""
+    """Buttons pressed on the home screen over the suspended game (the
+    stand-in's Home menu) must not reach the game after Resume. Up and then
+    down: to the top bar and back to the game's tile (on the stand-in's
+    menu, round to its last item and back to Resume)."""
     if not ctx.pad:
         return {"skipped": "needs --pad uinput"}
     ctx.ensure_idle()
@@ -458,11 +492,11 @@ def sc_stale_input(ctx, mode):
     ctx.sup.wait_state("paused", m, 3)
     time.sleep(0.2)
     last_frame = read_frames(frames_path)[-1][0]
-    # Menu input while the game is paused.
-    for b in ("x", "y", "down", "up"):
+    # Input on the screens while the game is paused.
+    for b in ("x", "y", "up", "down"):
         pad.tap(b)
         time.sleep(0.15)
-    # Choose Resume with A and keep holding it across the resume.
+    # A on the game (Resume on the stand-in), held across the resume.
     m = ctx.sup.mark()
     pad.down("a")
     ctx.sup.wait_state("running", m, 3)
@@ -492,13 +526,15 @@ def sc_stale_input(ctx, mode):
 
 
 def sc_home_library_resume(ctx):
-    """Home, Browse library, then A on the paused cart's tile (first and
-    focused) resumes it: with the pad, through the Qt launcher. No frames
-    while the library is up; the game plays on after."""
+    """Since milestone 014 Home shows home itself, the game suspended,
+    first and focused: browse along the row and back, and A on the game's
+    tile resumes it (its resume_press says "tile"). No frames while home is
+    up; the game plays on after. The stand-in keeps its Browse library on
+    the Home menu, which this no longer drives: skipped."""
     if not ctx.pad:
         return {"skipped": "needs --pad uinput"}
     if not ctx.qt_launcher():
-        return {"skipped": "needs the Qt launcher (Browse library is on its Home menu)"}
+        return {"skipped": "needs the Qt launcher (milestone 014's home; the stand-in keeps the old Home menu)"}
     ctx.ensure_idle()
     ctx.sup.call("set_pause_mode", mode="coop")
     r, ev = ctx.launch("probe.wasc")
@@ -510,16 +546,16 @@ def sc_home_library_resume(ctx):
     t_home = ctx.pad.tap("home")
     if not ctx.sup.wait_state("paused", m, 3):
         return {"passed": False, "error": "never paused"}
-    ctx.wait_launcher("painted", t_home, state="paused")
+    painted = ctx.wait_launcher("painted", t_home, state="paused")
     time.sleep(0.3)
-    ctx.pad.tap("down")  # Browse library, second on the menu
-    time.sleep(0.2)
-    ctx.pad.tap("a")
-    browsed = ctx.wait_launcher("browse_library", t_home)
-    time.sleep(0.5)
-    ctx.screenshot("library-over-paused-game")
+    for b in ("right", "right", "left", "left"):
+        ctx.pad.tap(b)
+        time.sleep(0.2)
+    moves = [e["to"] for e in ctx.launcher_events(t_home)
+             if e["kind"] == "focus_moved" and e.get("screen") == "home"]
+    ctx.screenshot("home-over-suspended-game")
     m = ctx.sup.mark()
-    t_res = ctx.pad.tap("a")  # the paused cart's tile
+    t_res = ctx.pad.tap("a")  # the suspended game's tile, first
     resumed = ctx.sup.wait_state("running", m, 3)
     frames = []
     deadline = time.monotonic() + 2
@@ -534,11 +570,60 @@ def sc_home_library_resume(ctx):
     m = ctx.sup.mark()
     ctx.sup.call("quit")
     ctx.sup.wait_state("idle", m, 10)
-    ok = browsed and resumed and frames and while_paused == 0 and press and press.get("source") == "library"
+    # The row may be short (the probe and one more): right stops at its end.
+    ok = (painted and moves and moves[-1] == 0 and resumed and frames and while_paused == 0 and press
+          and press.get("source") == "tile")
     return {"passed": bool(ok), "metrics": {
-        "browsed": bool(browsed), "resumed_from": press and press.get("source"),
+        "home_painted_ms": ms(painted and painted["t"] - t_home), "focus": moves,
+        "resumed_from": press and press.get("source"),
         "resume_to_game_frame_ms": ms(frames[0][1] - t_res if frames else None),
         "frames_while_paused": while_paused, "game_active": ctx.active("couchmix-game")}}
+
+
+def sc_options_close(ctx):
+    """Close game (milestone 014): Home suspends the game; Options (Start)
+    on its tile opens its menu, Close game first; A on it quits the game
+    (the supervisor's Quit, which saves) and home shows again, idle. A Home
+    at once after it, which couchmix-input sends as a resume while the game
+    is still paused, doesn't bring the closing game back in front (the
+    supervisor refuses it: milestone 014's review); if the game has gone
+    by then, Home is nothing."""
+    if not ctx.pad:
+        return {"skipped": "needs --pad uinput"}
+    if not ctx.qt_launcher():
+        return {"skipped": "needs the Qt launcher (the stand-in keeps the old Home menu)"}
+    ctx.ensure_idle()
+    r, ev = ctx.launch("probe.wasc")
+    if not ev:
+        return {"passed": False, "error": f"probe did not start: {r}"}
+    time.sleep(1.0)
+    m = ctx.sup.mark()
+    t_home = ctx.pad.tap("home")
+    if not ctx.sup.wait_state("paused", m, 3):
+        return {"passed": False, "error": "never paused"}
+    ctx.wait_launcher("painted", t_home, state="paused")
+    time.sleep(0.3)
+    t = ctx.pad.tap("start")
+    opened = ctx.wait_launcher("options_open", t, timeout=2)
+    time.sleep(0.3)
+    ctx.screenshot("options-on-suspended-game")
+    m = ctx.sup.mark()
+    t_close = ctx.pad.tap("a")  # Close game, first on the suspended game's menu
+    ctx.pad.tap("home")
+    chose = ctx.wait_launcher("options_choose", t_close, timeout=2)
+    term = ctx.sup.wait_terminated(m, 15)
+    idle = ctx.sup.wait_state("idle", m, 5)
+    painted = ctx.wait_launcher("painted", t_close, timeout=3, state="idle")
+    with ctx.sup.cv:
+        states = [e.get("state") for e in ctx.sup.events[m:] if e.get("event") == "state"]
+    ok = (opened and chose and chose.get("cmd") == "close" and term and term.get("reason") == "quit"
+          and idle and painted and "running" not in states)
+    return {"passed": bool(ok), "metrics": {
+        "options": bool(opened), "chose": chose and chose.get("cmd"), "reason": term and term.get("reason"),
+        "states_after_close": states,
+        "close_to_idle_ms": ms(idle and idle["t_recv"] - t_close),
+        "home_painted_after_ms": ms(painted and painted["t"] - t_close),
+        "launcher_active": ctx.active("couchmix-launcher")}}
 
 
 def sc_background_input(ctx):
@@ -712,9 +797,12 @@ def sc_launch_progress(ctx):
 
 
 def sc_restart_game(ctx):
-    """Restart over the paused game: it quits as Quit does, the same cart
-    starts again with the same arguments, and the state never goes idle,
-    so the launcher never shows the library in between."""
+    """The supervisor's restart over the paused game, as a tool sends it:
+    it quits as Quit does, the same cart starts again with the same
+    arguments, and the state never goes idle, so the launcher never shows
+    home in between (it shows the starting screen, if anything). The
+    launcher's Restart game went with the Home menu in milestone 014; the
+    command stays, and so does this check, at the supervisor."""
     ctx.ensure_idle()
     r, ev = ctx.launch("probe.wasc")
     if not ev:
@@ -752,7 +840,9 @@ def sc_restart_game(ctx):
 
 
 def sc_force_quit_paused(ctx):
-    """Force quit from the Home menu while the game is paused."""
+    """The supervisor's force quit while the game is paused (what Close
+    game falls back to when a game won't quit; the Home menu's Force quit
+    went with it in milestone 014)."""
     ctx.ensure_idle()
     ctx.launch("probe.wasc")
     time.sleep(0.5)
@@ -938,7 +1028,8 @@ def slow_cart(count=10**9):
 
 def sc_launch_deadline(ctx):
     """A cart stuck in wc_init is killed at the launch deadline, and the
-    launcher says it took too long to start."""
+    launcher says it took too long to start (the Qt launcher's toast; the
+    stand-in's message line isn't logged)."""
     ctx.ensure_idle()
     starts = [e for e in ctx.sup_events() if e["kind"] == "supervisor_start"]
     deadline = (starts[-1].get("args") or {}).get("launch_deadline", 15.0) if starts else 15.0
@@ -965,8 +1056,9 @@ def sc_launch_deadline(ctx):
         if told:
             break
         time.sleep(0.02)
+    # The stand-in says it on its message line, which it doesn't log.
     ok = (term and term.get("reason") == "launch_timeout" and killed_after is not None
-          and deadline <= killed_after < deadline + 1 and told)
+          and deadline <= killed_after < deadline + 1 and (told or not ctx.qt_launcher()))
     shown = [e for e in ctx.launcher_events(launch["t"]) if e["kind"] == "launch_shown"]
     return {"passed": bool(ok), "metrics": {
         "reason": term and term.get("reason"), "deadline_s": deadline,
@@ -1248,7 +1340,7 @@ def close_pairing(ctx, bt, session):
     ctx.pad.tap("b")
     done = bt_event(bt, "session_done", m, timeout=5.0, session=session["id"])
     time.sleep(0.3)
-    ctx.pad.tap("b")  # out of Controllers, if it went back there; nothing in the library
+    ctx.pad.tap("b")  # out of Settings' Controllers, if it went back there; nothing on home
     time.sleep(0.3)
     return done
 
@@ -1473,6 +1565,327 @@ def sc_no_discovery(ctx):
     return out
 
 
+# ─── the library, through the launcher (milestone 014) ───────────────────
+
+
+class CartHost:
+    """A bench cart served on 127.0.0.1, to add to the library by URL: a
+    dev cart from --carts with its manifest rewritten (a name of the
+    bench's, and whatever else the check needs). The library takes plain
+    http from the loopback, as the soak's server does."""
+
+    def __init__(self, ctx, name, cart, **manifest):
+        with zipfile.ZipFile(os.path.join(ctx.args.carts, cart)) as z:
+            files = {i.filename: z.read(i) for i in z.infolist()}
+        m = json.loads(files.get("manifest.json") or b"{}")
+        m.update(name=name, version=f"bench-{int(time.time())}", **manifest)
+        files["manifest.json"] = json.dumps(m).encode()
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            for fn, data in files.items():
+                z.writestr(fn, data)
+        body = buf.getvalue()
+        path = "/" + re.sub(r"[^a-z0-9]+", "-", name.lower()) + f"-{int(time.time() * 1000)}.wasc"
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802 -- the stdlib's name
+                if self.path != path:
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}{path}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def add_game(ctx, host, timeout=60):
+    """host's cart added and installed: (its id, None), or (None, why not)."""
+    r = ctx.sup.call("add", url=host.url, timeout=10)
+    if not r.get("ok"):
+        return None, f"add refused: {r}"
+    gid = r["id"]
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        rec = ctx.sup.call("game", id=gid).get("game") or {}
+        if rec.get("state") in ("not_installed", "failed") and not rec.get("download"):
+            ctx.sup.call("download", id=gid)
+        elif rec.get("state") == "installed" and not rec.get("download"):
+            return gid, None
+        elif rec.get("state") == "unplayable":
+            return gid, f"unplayable: {rec.get('unplayable')}"
+        time.sleep(0.25)
+    return gid, "not installed in time"
+
+
+def all_games_order(ctx):
+    """The library's games as the launcher lays them out (library_ui's
+    sort_games): recently played first, then the most recently added."""
+    games = ctx.sup.call("library").get("games") or []
+    return [g["id"] for g in sorted(games, key=lambda g: (-(g.get("last_played") or 0), -(g.get("added") or 0),
+                                                          str(g.get("name") or "").lower()))]
+
+
+def to_tile(ctx, gid):
+    """On the pad, from home: right to the row's end (it doesn't wrap),
+    All games, A, then over and down to gid's tile (six across). The
+    launcher's focus record, or None."""
+    for _ in range(14):  # home's twelve games and All games, and one more
+        ctx.pad.tap("right")
+        time.sleep(0.06)
+    time.sleep(0.3)
+    t = ctx.pad.tap("a")
+    if not ctx.wait_launcher("screen", t, timeout=3, screen="all"):
+        return None
+    i = all_games_order(ctx).index(gid)
+    for b in ["down"] * (i // 6) + ["right"] * (i % 6):
+        ctx.pad.tap(b)
+        time.sleep(0.12)
+    time.sleep(0.3)
+    moved = [e for e in ctx.launcher_events(t) if e["kind"] == "focus_moved" and e.get("screen") == "all"]
+    return {"index": i, "at": moved[-1]["to"] if moved else 0}
+
+
+def close_from_home(ctx):
+    """Home over the game, Options, Close game: the terminated record."""
+    m = ctx.sup.mark()
+    t = ctx.pad.tap("home")
+    if not ctx.sup.wait_state("paused", m, 3):
+        return None
+    ctx.wait_launcher("painted", t, state="paused")
+    time.sleep(0.3)
+    ctx.pad.tap("start")
+    time.sleep(0.4)
+    m = ctx.sup.mark()
+    ctx.pad.tap("a")  # Close game
+    term = ctx.sup.wait_terminated(m, 15)
+    ctx.sup.wait_state("idle", m, 5)
+    time.sleep(0.5)
+    return term
+
+
+def library_check(ctx):
+    """Why a check of the launcher's library flows can't run, or None."""
+    if not ctx.pad:
+        return "needs --pad uinput"
+    if not ctx.qt_launcher():
+        return "needs the Qt launcher (milestone 014's model; the stand-in keeps the old one)"
+    if not ctx.sup.call("library").get("ok"):
+        return "needs a supervisor with a library"
+    return None
+
+
+def sc_network_question(ctx):
+    """The network question, end to end (milestone 007, through milestone
+    014's screens): a game whose manifest asks for the network, added by
+    URL. A on its tile asks first; Not now (B) starts it with the runner's
+    networking off (--no-net) and keeps that answer; the next A asks
+    nothing. Allow network in its Game info (Options, Game info) starts the
+    one after with it on. The game is removed after."""
+    why = library_check(ctx)
+    if why:
+        return {"skipped": why}
+    ctx.ensure_idle()
+    host = CartHost(ctx, "Bench Network", "probe.wasc", net={"domains": ["peer.test"]})
+    gid, out = None, {}
+    try:
+        gid, err = add_game(ctx, host)
+        if err:
+            return {"passed": False, "error": err}
+
+        def run(answer):
+            """A on the tile (and answer the question, if one's asked):
+            whether it asked, and the launch's runner command line."""
+            at = to_tile(ctx, gid)
+            if not at or at["at"] != at["index"]:
+                return None, None
+            m = ctx.sup.mark()
+            t = ctx.pad.tap("a")
+            asked = ctx.wait_launcher("confirm_open", t, timeout=1.5, cmd="network")
+            if asked:
+                time.sleep(0.3)
+                ctx.screenshot("network-question")
+                ctx.pad.tap(answer)
+            if not ctx.sup.wait_state("running", m, 20):
+                return bool(asked), None
+            launch = [e for e in ctx.sup_events(t) if e["kind"] == "launch"]
+            close_from_home(ctx)
+            return bool(asked), (launch[-1].get("cmd") if launch else None)
+
+        asked, cmd = run("b")  # Not now
+        out["first_start_asks"] = asked
+        out["not_now_plays_offline"] = bool(cmd and "--no-net" in cmd)
+        out["answer_kept"] = (ctx.sup.call("game", id=gid).get("game") or {}).get("network") == "deny"
+        asked, cmd = run("b")
+        out["asks_once"] = asked is False and bool(cmd and "--no-net" in cmd)
+        # Game info, from the tile's Options: Play, then Allow network.
+        at = to_tile(ctx, gid)
+        ctx.pad.tap("start")
+        time.sleep(0.3)
+        t = ctx.pad.tap("a")  # Game info, first on a game that isn't suspended
+        opened = ctx.wait_launcher("game_open", t, timeout=2, id=gid)
+        time.sleep(0.3)
+        ctx.pad.tap("down")
+        time.sleep(0.2)
+        t = ctx.pad.tap("a")
+        allowed = ctx.wait_launcher("network_press", t, timeout=2, id=gid, allow=True)
+        time.sleep(0.5)
+        out["allowed_in_game_info"] = bool(at and opened and allowed) and (
+            ctx.sup.call("game", id=gid).get("game") or {}).get("network") == "allow"
+        ctx.pad.tap("b")  # back to All games
+        time.sleep(0.3)
+        ctx.pad.tap("b")  # home
+        time.sleep(0.3)
+        asked, cmd = run("b")
+        out["allowed_plays_online"] = asked is False and bool(cmd) and "--no-net" not in cmd
+    finally:
+        ctx.ensure_idle()
+        if gid:
+            ctx.sup.call("remove", id=gid)
+        host.close()
+        ctx.pad.tap("b")
+        time.sleep(0.2)
+        ctx.pad.tap("b")
+    out["passed"] = all(out.values())
+    return out
+
+
+def sc_play_anyway(ctx):
+    """The failure block and Play anyway (milestone 011, through milestone
+    014's screens): a library game that crashes at start, added by URL. A
+    on its tile three times: three traps, and the supervisor blocks it; the
+    fourth A is refused and the launcher says so. A on it then opens Game
+    info, Play anyway first, which resets the count and starts it again.
+    The game is removed after."""
+    why = library_check(ctx)
+    if why:
+        return {"skipped": why}
+    ctx.ensure_idle()
+    host = CartHost(ctx, "Bench Crash", "crash.wasc")
+    gid, out = None, {}
+    try:
+        gid, err = add_game(ctx, host)
+        if err:
+            return {"passed": False, "error": err}
+        at = to_tile(ctx, gid)
+        if not at or at["at"] != at["index"]:
+            return {"passed": False, "error": f"didn't reach its tile: {at}"}
+        reasons = []
+        for _ in range(3):  # the supervisor's --max-failures
+            m = ctx.sup.mark()
+            ctx.pad.tap("a")
+            term = ctx.sup.wait_terminated(m, 20)
+            reasons.append(term and term.get("reason"))
+            ctx.sup.wait_state("idle", m, 5)
+            time.sleep(1.0)  # All games, on its tile, painted again
+        out["three_traps"] = reasons == ["trap"] * 3
+        m = ctx.sup.mark()
+        t = ctx.pad.tap("a")
+        refused = ctx.sup.wait(lambda e: e.get("event") == "rejected" and e.get("game") == gid, m, 5)
+        told = None
+        for _ in range(100):
+            told = next((e for e in ctx.launcher_events(t) if e["kind"] == "toast"
+                         and "Play anyway" in e.get("text", "")), None)
+            if told:
+                break
+            time.sleep(0.03)
+        out["fourth_refused_and_said"] = bool(refused and refused.get("reason") == "repeated_failures" and told)
+        time.sleep(0.5)
+        t = ctx.pad.tap("a")  # blocked: Game info
+        out["a_opens_game_info"] = bool(ctx.wait_launcher("game_open", t, timeout=2, id=gid))
+        time.sleep(0.5)
+        ctx.screenshot("play-anyway")
+        m = ctx.sup.mark()
+        t = ctx.pad.tap("a")  # Play anyway, first
+        play = ctx.wait_launcher("play_press", t, timeout=2, id=gid)
+        launched = ctx.sup.wait(lambda e: e.get("event") == "state" and e.get("state") == "launching", m, 10)
+        term = ctx.sup.wait_terminated(m, 20)
+        out["play_anyway_starts_it"] = bool(play and play.get("anyway") and launched
+                                            and term and term.get("reason") == "trap")
+    finally:
+        ctx.ensure_idle()
+        if gid:
+            ctx.sup.call("reset_failures", game=gid)
+            ctx.sup.call("remove", id=gid)
+        host.close()
+        ctx.pad.tap("b")
+        time.sleep(0.2)
+        ctx.pad.tap("b")
+    out["passed"] = all(out.values())
+    return out
+
+
+def sc_pad_lost_pairing(ctx):
+    """A pad lost mid-game (milestone 012, through milestone 014's
+    screens): the supervisor suspends the game and the launcher shows home,
+    the game first; with no controller left, the pairing screen comes over
+    it after its grace and scans (any Bluetooth backend: on the Pi briefly,
+    for real). The pad back, B closes the screen to home, the game still
+    suspended and focused, and A resumes it."""
+    if not ctx.pad:
+        return {"skipped": "needs --pad uinput"}
+    if not ctx.qt_launcher():
+        return {"skipped": "needs the Qt launcher (milestone 014's home; the stand-in keeps the old Home menu)"}
+    bt, why = bt_client(ctx, fake=False)
+    if why:
+        return {"skipped": why}
+    ctx.ensure_idle()
+    session = pairing_session(bt)
+    if session:  # open since before the bench's pad came: close it
+        close_pairing(ctx, bt, session)
+    r, ev = ctx.launch("probe.wasc")
+    if not ev:
+        return {"passed": False, "error": f"probe did not start: {r}"}
+    time.sleep(1.0)
+    out = {}
+    m, t = ctx.sup.mark(), time.monotonic()
+    ctx.pad.close()
+    pad_gone = True
+    try:
+        paused = ctx.sup.wait_state("paused", m, 3)
+        painted = ctx.wait_launcher("painted", t, timeout=3, state="paused")
+        out["pad_lost_suspends"] = bool(paused and painted)
+        out["home_painted_ms"] = ms(painted and painted["t"] - t)
+        opened = ctx.wait_launcher("pair_open", t, timeout=15, why="no_controller", state="paused")
+        out["pairing_over_the_game"] = bool(opened)
+        out["opened_after_s"] = round(opened["t"] - t, 1) if opened else None
+        time.sleep(1.0)
+        out["scans"] = bool(pairing_session(bt))
+        ctx.screenshot("pairing-over-suspended-game")
+        ctx.pad = Pad()
+        pad_gone = False
+        t2 = ctx.pad.tap("b")
+        closed = ctx.wait_launcher("pair_close", t2, timeout=3, state="paused")
+        out["b_back_home"] = bool(closed and ctx.wait_launcher("screen", t2, timeout=1, screen="home"))
+        time.sleep(0.5)
+        out["nothing_scans_after"] = nothing_scans(bt, 1.0)
+        m = ctx.sup.mark()
+        t3 = ctx.pad.tap("a")  # the suspended game, first and focused
+        out["a_resumes"] = bool(ctx.sup.wait_state("running", m, 3))
+        press = ctx.wait_launcher("resume_press", t3, timeout=1)
+        out["from_the_tile"] = bool(press and press.get("source") == "tile")
+    finally:
+        if pad_gone:
+            ctx.pad = Pad()
+        if pairing_session(bt):
+            bt.call("pair_cancel")
+        ctx.ensure_idle()
+    out["passed"] = all(v for k, v in out.items() if k not in ("passed", "opened_after_s", "home_painted_ms"))
+    return out
+
+
 CHECKS = [
     ("home_resume_sigstop", lambda c: sc_home_resume(c, "sigstop")),
     ("home_resume_coop", lambda c: sc_home_resume(c, "coop")),
@@ -1480,15 +1893,18 @@ CHECKS = [
     ("stale_input_coop", lambda c: sc_stale_input(c, "coop")),
     ("background_input", sc_background_input),
     ("home_library_resume", sc_home_library_resume),
+    ("options_close", sc_options_close),
     ("paused_not_hung_sigstop", lambda c: sc_paused_not_hung(c, "sigstop")),
     ("paused_not_hung_coop", lambda c: sc_paused_not_hung(c, "coop")),
     ("quit", sc_quit),
     ("launch_progress", sc_launch_progress),
+    ("network_question", sc_network_question),
     ("restart_game", sc_restart_game),
     ("force_quit_paused", sc_force_quit_paused),
     ("hang", sc_hang),
     ("crash_repeated", sc_crash_repeated),
     ("crash_repeated_restart", sc_crash_repeated_restart),
+    ("play_anyway", sc_play_anyway),
     ("malformed", sc_malformed),
     ("launch_deadline", sc_launch_deadline),
     ("oom", sc_oom),
@@ -1501,6 +1917,7 @@ CHECKS = [
     ("pairing", sc_pairing),
     ("multi_pair", sc_multi_pair),
     ("no_discovery", sc_no_discovery),
+    ("pad_lost_pairing", sc_pad_lost_pairing),
 ]
 
 
@@ -1618,7 +2035,8 @@ def write_summary(ctx, kind, data):
         lines += ["| Check | Result | Metrics |", "|---|---|---|"]
         for name, r in data.items():
             res = "skipped" if "skipped" in r else ("PASS" if r.get("passed") else "FAIL")
-            detail = r.get("skipped") or r.get("error") or json.dumps(r.get("metrics", {}))
+            detail = r.get("skipped") or r.get("error") or json.dumps(
+                r.get("metrics", {k: v for k, v in r.items() if k != "passed"}))
             lines.append(f"| {name} | {res} | {detail} |")
     else:
         lines += ["```json", json.dumps(data, indent=2), "```"]
@@ -1656,6 +2074,8 @@ def main():
 
     ctx = Ctx(args)
     if args.command == "checks":
+        ready = ctx.launcher_ready()
+        print("launcher ready:", json.dumps(ready), flush=True)
         only = set(filter(None, args.only.split(",")))
         data = {}
         for name, fn in CHECKS:

@@ -1,10 +1,13 @@
 // The launcher's window. backend (couchmix_launcher/backend.py) says what
 // to show and handles every press; these files only draw it and animate
-// between states. look is "content" (a screen), "menu" (Home over the
-// paused game), "launching" (a game that's slow to start) or "clear"
-// (nothing: a game is starting or in front).
+// between states. look is "content" (the screens: home, with a game
+// suspended or not, All games, Game info, ...), "launching" (a game that's
+// slow to start) or "clear" (nothing: a game is starting or in front).
 // frozen is true while a game is in front: every animation stops, and
 // Behaviors jump straight to their end.
+//
+// The design is milestone 014's (docs/design/): graphite and signal orange,
+// light or dark (Theme.qml), Figtree, flat.
 import QtQuick
 
 Item {
@@ -21,28 +24,11 @@ Item {
     // Content is on screen and may animate.
     readonly property bool live: look === "content" && !frozen
     // Something to choose is on screen: dialogs, the power menu and toasts
-    // go only over these.
-    readonly property bool screens: look === "content" || look === "menu"
+    // go only over it.
+    readonly property bool screens: look === "content"
 
-    readonly property color cBg: "#12141c"
-    readonly property color cBgTop: "#1a1e2b"
-    readonly property color cFg: "#ebebf0"
-    readonly property color cDim: "#9196a8"
-    readonly property color cAccent: "#ffc440"
-    readonly property color cPanel: "#242836"
-    readonly property color cPanelHi: "#343a50"
-    readonly property color cOk: "#78d28c"
-    readonly property color cBusy: "#6eafff"
-    readonly property color cBad: "#ff6e5a"
-    readonly property string sans: "DejaVu Sans"
-    readonly property string mono: "DejaVu Sans Mono"
-    readonly property int quick: 150
-    readonly property int fade: 180
-
-    function tone(t) {
-        return t === "ok" ? cOk : t === "busy" ? cBusy : t === "bad" ? cBad
-             : t === "accent" ? cAccent : cDim
-    }
+    readonly property int fade: Theme.fade  // Fader.qml's
+    readonly property color ground: Theme.ground  // what test_settings_ui reads
 
     Item {
         id: content
@@ -51,32 +37,34 @@ Item {
 
         Rectangle {
             anchors.fill: parent
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: root.cBgTop }
-                GradientStop { position: 1.0; color: root.cBg }
-            }
+            color: Theme.ground
         }
 
-        Library { anchors.fill: parent; active: root.screen === "library" }
+        // Under home's scrim when its Options menu is open.
+        TopBar {
+            objectName: "topBar"
+            visible: root.screen === "home" || root.screen === "all"
+                     || root.screen === "game" || root.screen === "add"
+                     || root.screen === "pairing" || root.screen === "settings"
+            focused: root.screen === "home" ? (backend.home.bar || "") : ""
+        }
+
+        Home { anchors.fill: parent; active: root.screen === "home" }
+        AllGames { anchors.fill: parent; active: root.screen === "all" }
         GamePage { anchors.fill: parent; active: root.screen === "game" }
         AddGame { anchors.fill: parent; active: root.screen === "add" }
-        Controllers { anchors.fill: parent; active: root.screen === "controllers" }
         Pairing { anchors.fill: parent; active: root.screen === "pairing" }
         Settings { anchors.fill: parent; active: root.screen === "settings" }
 
+        // Over the scrim: the Options menu's hints are its own.
         Hints {
             objectName: "hints"
             anchors.right: parent.right
             anchors.rightMargin: 120 * root.u
-            y: parent.height - 76 * root.u
+            y: parent.height - (48 + 56) * root.u
             visible: backend.dialog.kind === undefined  // a dialog has its own A and B
             hints: backend.hints
         }
-    }
-
-    HomeMenu {
-        anchors.fill: parent
-        shown: root.look === "menu"
     }
 
     Launching {

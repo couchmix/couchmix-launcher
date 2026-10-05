@@ -1,5 +1,5 @@
-"""Couchmix launcher: the library, game pages, Add a game, controllers and
-the Home menu, in Qt Quick (QML) with Python for the sockets.
+"""Couchmix launcher: home, All games, Game info, Add a game, Settings and
+pairing, in Qt Quick (QML) with Python for the sockets.
 
   python3 -m couchmix_launcher [--results DIR] [--windowed --size 1280x720]
 
@@ -9,15 +9,20 @@ socket, couchmix-input.sock); the supervisor for games and the library
 couchmix-system for Settings and the power menu (couchmix-system.sock);
 the Pi's power button; a real keyboard for development. Every socket
 reconnects on its own, so the services can start and restart in any
-order. The library's place is kept in --state
-(~/couchmix/launcher-state.json).
+order. Home's place and the appearance (light or dark) are kept in
+--state (~/couchmix/launcher-state.json).
 
 The window is native Wayland with app_id couchmix-launcher, which the labwc
 rules and the supervisor's focus switching (wlrctl) match. It starts
-fullscreen, or Qt would draw a title bar first, and has an alpha channel so
-the Home menu dims the paused game under it. Until the supervisor says
-what's in front (or 1.5 s pass) the window is clear: a launcher restarted
-under a game draws nothing over it.
+fullscreen, or Qt would draw a title bar first, and has an alpha channel:
+the frame it freezes on behind a game is clear, so what a later Home
+raises shows nothing stale. Until the supervisor says what's in front (or
+1.5 s pass) the window is clear: a launcher restarted under a game draws
+nothing over it.
+
+Its type is Figtree (launcher/fonts, OFL), loaded before the QML, so
+nothing depends on the system's fonts; the wordmark is drawn from the SVGs
+in launcher/assets (brand.py).
 
 Logs to <results>/launcher.jsonl (see render.py and console.py for the
 records); the bench reads launcher_start, first_frame, painted and frames.
@@ -32,16 +37,22 @@ import time
 STARTED = time.monotonic()  # before Qt loads
 HERE = os.path.dirname(os.path.abspath(__file__))
 QML = os.path.join(os.path.dirname(HERE), "qml", "Main.qml")
+FONTS = os.path.join(os.path.dirname(HERE), "fonts")
 APP_ID = "couchmix-launcher"
 
 os.environ.setdefault("QT_QPA_PLATFORM", "wayland")
 # No client-side title bar, ever: labwc's rule turns server decorations off.
 os.environ.setdefault("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1")
+# Grey text edges, as the mockups have. With desktop GL, Qt Quick's text is
+# antialiased per subpixel, which a TV shows as orange and blue fringes
+# (milestone 014's review).
+os.environ.setdefault("QSG_DISTANCEFIELD_ANTIALIASING", "gray")
 
 from PySide6.QtCore import QUrl, Qt  # noqa: E402
-from PySide6.QtGui import QColor, QGuiApplication  # noqa: E402
+from PySide6.QtGui import QColor, QFontDatabase, QGuiApplication  # noqa: E402
 from PySide6.QtQuick import QQuickView  # noqa: E402
 
+from . import brand  # noqa: E402
 from .backend import Backend, default_socket  # noqa: E402
 from .log import Log  # noqa: E402
 from .render import Frames, Gate  # noqa: E402
@@ -54,19 +65,33 @@ def parse_args(argv=None):
     p.add_argument("--bt-socket", default=default_socket("couchmix-bt.sock"))
     p.add_argument("--system-socket", default=default_socket("couchmix-system.sock"))
     p.add_argument("--state", default=os.path.expanduser("~/couchmix/launcher-state.json"),
-                   help="where the library's place is kept across restarts")
+                   help="where home's place and the appearance are kept across restarts")
     p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))
     p.add_argument("--windowed", action="store_true")
     p.add_argument("--size", default="1280x720", help="window size with --windowed")
     return p.parse_args(argv)
 
 
+def load_fonts(log=None):
+    """Figtree's 500 to 800, once per process (tests build several
+    launchers): QML asks for the family "Figtree" and a weight (Theme.qml's
+    medium, semibold and bold)."""
+    if getattr(load_fonts, "done", False):
+        return
+    load_fonts.done = True
+    for name in sorted(os.listdir(FONTS)):
+        if name.endswith(".ttf") and QFontDatabase.addApplicationFont(os.path.join(FONTS, name)) < 0 and log:
+            log("error", where="fonts", error=f"couldn't load {name}")
+
+
 def build(args, log, started=STARTED, power=True):
     """The backend and its window, not yet shown. Needs a QGuiApplication."""
+    load_fonts(log)
     backend = Backend(args, log, started=started, power=power)
     view = QQuickView()
+    view.engine().addImageProvider("brand", brand.Images())
     fmt = view.requestedFormat()
-    fmt.setAlphaBufferSize(8)  # the Home menu dims the game under it
+    fmt.setAlphaBufferSize(8)  # what's frozen behind a game is clear
     # Qt Quick draws opaque items front to back against the depth buffer;
     # without one, things behind paint over things in front.
     fmt.setDepthBufferSize(24)

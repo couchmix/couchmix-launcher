@@ -11,7 +11,10 @@ in `spike/launcher/`, which stays as the fallback.
 | `couchmix_launcher/render.py` | Draws nothing while a game is in front (the gate), and the `painted`, `first_frame` and `frames` records the bench reads. |
 | `couchmix_launcher/app.py` | The window: native Wayland, app_id `couchmix-launcher`, fullscreen from the first frame. |
 | `couchmix_launcher/osk.py`, `library_ui.py` | The URL keyboard and every sentence the UI says, moved over from the spike. |
-| `qml/` | The screens: library, game page, Add a game, controllers, pairing, Settings, the Home menu, the power menu, dialogs and toasts. |
+| `couchmix_launcher/theme.py`, `covers.py` | The colours, light and dark, and each game's cover: the milestone 014 mockups' `theme()` and `cover()` ([docs/design](../docs/design)), ported. |
+| `couchmix_launcher/brand.py` | The wordmark (`assets/`, the user's SVGs), drawn at the size it's shown. |
+| `qml/` | The screens: home, All games, Game info, Add a game, Settings, pairing, the Options menu, the power menu, dialogs, toasts and the starting screen. `Theme.qml` has the colours and type. |
+| `fonts/` | Figtree 500 to 800, and its licence (OFL): loaded at start, so nothing depends on the system's fonts. The screens draw the mockups' 500, 600 and 700 a step heavier (`Theme.qml`), to match the approved screenshots. |
 | `systemd/couchmix-launcher.service` | The user unit, under the stand-in's name, so `couchmix.target` and the bench use it. |
 | `sim/` | The Docker image (`m5-sim`) and a headless run under labwc that screenshots every screen. |
 | `tests/` | Unit tests for the Console, the keyboard and the sentences; the launcher headless against the fake supervisor; the end-to-end library flow against the real one. |
@@ -25,8 +28,17 @@ cd launcher && python3 -m unittest tests.test_console tests.test_console_setting
 ```
 
 `test_console_settings` and `test_settings_ui` (milestone 006: Settings,
-the power menu, the library's place) use the real couchmix-system from
-`../system`.
+the power menu, home's place) use the real couchmix-system from
+`../system`. `test_theme` checks the colours and covers against the
+mockups' own (`tests/design_reference.json`, made from `docs/design` by
+`tests/design_reference.js` with node), and `test_launcher_ui`'s `Design`
+compares home, a suspended game and its Options menu with the mockups'
+screenshots, in light and dark. `test_library_screens` does the same for
+All games, and draws Game info and Add a game (no mockups of their own)
+in both, checking what they show and that nothing runs under the hints.
+`test_system_ui` does the same for Settings and the pairing screen, and
+draws every Settings section, every dialog, the power menu, toasts and the
+starting screen in both.
 
 The rest need PySide6, so they run in the sim image. From the repo root,
 after building `couchmix-sim` (`spike/README.md`):
@@ -35,6 +47,7 @@ after building `couchmix-sim` (`spike/README.md`):
 docker build -t m5-sim -f launcher/sim/Dockerfile launcher
 docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_launcher_ui
 docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_settings_ui
+docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_system_ui
 docker run --rm --network none -v "$PWD":/repo -w /repo/launcher m5-sim \
   python3 -m unittest tests.test_launcher_library
 ```
@@ -45,8 +58,28 @@ docker run --rm --network none -v "$PWD":/repo -w /repo/launcher m5-sim \
 
 ```sh
 docker run --rm -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh screens   # every screen
+docker run --rm -e APPEARANCE=dark -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh screens
 docker run --rm -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh real      # a real game
+docker run --rm -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh design    # against the mockups
+docker run --rm -e QT_QPA_PLATFORM=offscreen -v "$PWD":/repo m5-sim python3 /repo/launcher/sim/compare.py
 ```
+
+`screens` goes through every screen against the fake supervisor's demo
+library, with presses as couchmix-input sends them: home and its top bar,
+All games, the Options menu, Game info in each state, Add a game, every
+Settings section, the pairing screen and a BlueZ prompt, toasts, a game
+suspended by Home and by a lost pad (with the pairing screen over it), the
+starting screen, every dialog and the power menu. With `APPEARANCE=dark`
+the launcher starts dark (as from `launcher-state.json`), into
+`sim-screens-dark/`. `real` starts probe.wasc from home on the real
+supervisor and runner, times Home and A on the suspended game, and closes
+it from its Options.
+
+`design` shoots home, All games, a suspended game and its Options menu,
+Settings and the pairing screen in light and dark (on the Settings mockup's
+TV, `sim/design-tv.json`), each beside its mockup with the difference (`*-vs-mockup.png`), and
+says in `summary.json` how much of each differs. `compare.py` then lays
+the three runs out beside the mockups in `docs/design/compare/`.
 
 Screenshots (grim, 1920x1080) and logs land in `launcher/results/`. The
 bench runs against this launcher when `COUCHMIX_LAUNCHER` is set; see
@@ -76,9 +109,39 @@ Either restarts the launcher if the console is up.
 ## A keyboard
 
 For development: arrows, Enter (A), Escape (B), Backspace (X), Page Up and
-Down (LB, RB), F1 or Home (Home), F2 (Y), F3 (Start), and the power key
-(the power menu, as the Pi's power button). On Add a game, typing and
+Down (LB, RB), F1 or Home (Home), F2 (Y), F3 or the Menu key (Start, the
+Options button), and the power key (the power menu, as the Pi's power
+button). On Add a game, typing and
 Ctrl+V go into the field and Home and End move the caret.
+
+## Home and the buttons
+
+Home is one row: the suspended game, then recently played games, then All
+games. A on a game starts it (or downloads it, or opens Game info when it
+can't be played). Options (+ on a Nintendo pad, Menu on Xbox, Options on
+PlayStation, Start on any other) opens its menu: Game info, Uninstall or
+Download, Remove from library; on the suspended game, only Close game and
+Game info (the supervisor refuses the rest while it runs). Home during a
+game suspends it and shows home, the game first; A on it, or Home again,
+resumes. Once Close game is chosen its tile says Closing... and nothing
+resumes it until it's gone. Up from the row is the top bar's avatar and
+Settings gear.
+
+Settings has its sections at the left (Display, Sound, Controllers,
+Storage, About, Power) and the focused one's settings at the right; A or
+right goes in among them, B or left comes back out. Display has the TV's
+modes (Automatic first) and Appearance, light or dark: the launcher's own
+setting, applied at once and kept in `launcher-state.json` with home's
+place, so it's there from the first frame (couchmix-system's
+`settings.json` holds what that service applies). Controllers has Pair a
+controller and the pads, by player number; A on a paired one asks to
+forget it.
+
+All games is the whole library, six across, then Add a game, two whole
+rows in view. Game info, laid out as Settings, has the game's buttons down
+the left (what A on its tile does: Play, Download or Cancel download; then
+the network permission, Uninstall, Remove from library, Clear save data;
+for the suspended game, Resume alone) and only the facts its record has.
 
 ## Pads
 
@@ -88,7 +151,7 @@ button, on Xbox and PlayStation pads the bottom one (couchmix-input maps
 them). The hints and dialogs name the buttons of the pad pressed last, so a
 PlayStation pad's say × and ○.
 
-Pads pair on the pairing screen (Controllers > Pair controllers), which
+Pads pair on the pairing screen (Settings > Controllers > Pair a controller), which
 pairs every pad put in pairing mode while it's up and lists each with its
 player number. It opens by itself when no controller has been connected for
 3 s, over a game whose last pad dropped too, and stays until B or Done. A

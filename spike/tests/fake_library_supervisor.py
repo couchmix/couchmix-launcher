@@ -7,7 +7,9 @@ launch by game ID) with canned games and simulated downloads, so the launcher ca
 and screenshotted in the Docker sim without the real library, fetch worker
 or runner. Nothing touches the network or the disk.
 
-  python3 tests/fake_library_supervisor.py [--socket PATH] [--carts DIR] [--seed demo|empty]
+  python3 tests/fake_library_supervisor.py [--socket PATH] [--carts DIR] [--seed demo|empty|design]
+
+The design seed is the library the milestone 014 mockups draw.
 
 What a download does depends on its URL, so a test can ask for any outcome:
   .../fail-<kind>/...  fails with that error kind (not_found, offline, ...);
@@ -28,7 +30,11 @@ as a supervisor from before it would). A launched game
 "runs" for --play-seconds, writes a save and exits; a restart saves, then
 launches it again. Spike
 only: {"cmd": "fake", "op": "event", "event": {...}} broadcasts any event,
-and {"cmd": "fake", "op": "seed", "seed": "demo"} resets the library.
+{"cmd": "fake", "op": "seed", "seed": "demo"} resets the library, and
+{"cmd": "fake", "op": "launch_seconds", "seconds": 3} sets --launch-seconds
+(a slow start shows the launcher's starting screen), and
+{"cmd": "fake", "op": "quit_seconds", "seconds": 2} makes a quit take that
+long, the game refusing a resume meanwhile, as the real one does.
 """
 
 import argparse
@@ -94,8 +100,35 @@ def pretty(url):
     return " ".join(w.capitalize() for w in re.split(r"[-_.]+", stem) if w) or "Untitled"
 
 
+# The games the milestone 014 mockups draw (docs/design/), recently played
+# first, with the mockups' ids (the name, lowercased and dashed), so their
+# covers come out the same: for comparing the launcher with them.
+DESIGN = ["Breakout", "Planetoid", "Snowline", "Mansion", "Pathfinder", "Exolon", "Pixelcrypt", "Sub Strike",
+          "Unit 4", "Blocks4", "Columns"]
+
+
+def design_seed(now):
+    """The mockups' library: every game installed but Snowline, which
+    stays at 35% downloaded."""
+    out = {}
+    for i, name in enumerate(DESIGN):
+        gid = re.sub(r"\s+", "-", name.lower())
+        url = f"https://design.example/{gid}.wasc"
+        g = dict(id=gid, url=url, normalized_url=normalize(url), name=name, version="1.0", size=4_000_000,
+                 players=1, net_domains=[], network=None, state="installed", has_cart=True,
+                 added=now - 30 * 86400, last_played=now - 60 * (i + 1))
+        g["manifest"] = {"name": name, "version": "1.0", "players": 1}
+        if name == "Snowline":
+            g.update(state="downloading", has_cart=False,
+                     _plan={"speed": 0, "total": 20_000_000, "got": 7_000_000})
+        out[gid] = g
+    return out
+
+
 def seed(kind):
     now = time.time()
+    if kind == "design":
+        return design_seed(now)
     if kind != "demo":
         return {}
     games = [
@@ -167,6 +200,8 @@ class Fake:
         self.raise_pending = False  # first frame out, waiting for "cleared"
         self.raises = []  # how each game was raised: "first_frame" or "cleared"
         self.refocused = []  # the state at each "refocus"
+        self.quit_seconds = 0.0  # how long a quit takes to end the game (the fake op)
+        self.quit_at = None  # when the quit under way ends it
         self.no_refocus = False  # refuse it, as a supervisor from before it
         for gid, g in self.games.items():
             if g["state"] == "downloading":
@@ -206,7 +241,8 @@ class Fake:
     def plan(self, g):
         url = g["url"]
         # 2 to 12 MB, the same for the same URL: a few seconds at SPEED.
-        p = {"speed": SPEED, "total": 2_000_000 + int(g["id"][:2], 16) * 40_000, "got": 0, "fail": None}
+        n = int(g["id"][:2], 16) if re.fullmatch(r"[0-9a-f]{2}", g["id"][:2]) else 0  # the design seed's aren't hex
+        p = {"speed": SPEED, "total": 2_000_000 + n * 40_000, "got": 0, "fail": None}
         p.update(g.get("_plan") or {})
         m = re.search(r"fail-([a-z_]+)", url)
         if m and m.group(1) in KINDS:
@@ -314,6 +350,10 @@ class Fake:
                     continue
                 gid, cart, deadline = self.running
                 start = deadline - self.args.play_seconds
+                if self.quit_at is not None:
+                    if time.monotonic() > self.quit_at:
+                        self.end_game("quit")
+                    continue
                 if self.state == "launching" and not self.loaded and time.monotonic() > start - 0.05:
                     self.loaded = True  # the real runner's I line, just before its first frame
                     self.broadcast({"event": "loaded", "game": gid, "cart": cart or gid})
@@ -344,6 +384,7 @@ class Fake:
         self.broadcast({"event": "terminated", "game": gid, "cart": cart or (g and g["url"]),
                         "reason": reason, "detail": None, "restart": restart})
         self.running = None
+        self.quit_at = None
         if restart:
             # Straight back to launching, never idle: the real supervisor's
             # restart.
@@ -486,6 +527,8 @@ class Fake:
         if cmd == "resume":
             if self.state != "paused":
                 return {"ok": False, "error": f"no paused game (state {self.state})"}
+            if self.quit_at is not None:
+                return {"ok": False, "error": "the game is closing (quit)"}  # as the real one
             self.set_state("running")
             return {"ok": True}
         if cmd == "pad_lost":
@@ -499,6 +542,11 @@ class Fake:
         if cmd in ("quit", "force_quit"):
             if not self.running:
                 return {"ok": False, "error": "no game"}
+            if cmd == "quit" and self.quit_seconds > 0:
+                # The game saves on its way out, for a while (the fake op).
+                if self.quit_at is None:
+                    self.quit_at = time.monotonic() + self.quit_seconds
+                return {"ok": True}
             self.end_game("quit" if cmd == "quit" else "force_quit")
             return {"ok": True}
         if cmd == "restart":
@@ -518,6 +566,10 @@ class Fake:
                     if self.games[x]["state"] == "downloading":
                         self.start_download(x)
                 self.changed()
+            elif msg.get("op") == "launch_seconds":
+                self.args.launch_seconds = float(msg.get("seconds") or 0.5)
+            elif msg.get("op") == "quit_seconds":
+                self.quit_seconds = float(msg.get("seconds") or 0)
             return {"ok": True}
         return {"ok": False, "error": f"unknown command {cmd!r}"}
 
@@ -575,7 +627,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
     p.add_argument("--carts", default=None, help="dev carts to list, like the real --carts")
-    p.add_argument("--seed", choices=["demo", "empty"], default="demo")
+    p.add_argument("--seed", choices=["demo", "empty", "design"], default="demo")
     p.add_argument("--play-seconds", type=float, default=2.0)
     p.add_argument("--launch-seconds", type=float, default=0.5, help="from launch to the first frame")
     Fake(p.parse_args()).serve()

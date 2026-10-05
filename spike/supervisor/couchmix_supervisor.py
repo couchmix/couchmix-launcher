@@ -1360,6 +1360,12 @@ class Supervisor:
             game = self.game
             if not game or self.state != "paused":
                 return {"ok": False, "error": f"no paused game (state {self.state})"}
+            if game.kill_reason:
+                # On its way out (a Quit saving, or a kill): in front again
+                # it would show its last moments and drop back to the menu,
+                # and a launcher waiting to start another game after it
+                # would be told it's running (milestone 014's review).
+                return {"ok": False, "error": f"the game is closing ({game.kill_reason})"}
             self.focus("couchmix-game")
             os.kill(game.pid, signal.SIGCONT if self.args.pause == "sigstop" else signal.SIGUSR2)
             game.paused = False

@@ -1,0 +1,169 @@
+// All games: the whole library as a grid, recently played first, then Add a
+// game. As the mockup: six across, 246 px tiles 40 px apart from 120 px in
+// and 290 px down; the focused tile grows 10 px on every side. Two whole
+// rows show, as the mockup draws them, over plain ground: the grid slides
+// a row at a time to keep the focus in the two (backend.allGames.row),
+// under a clip from the focus ring's top to its bottom. (A third row
+// peeking in under them was cut flat through its badges: milestone 014's
+// review.)
+//
+// Options on a game dims everything but its tile, as on home, and opens
+// its menu beside it.
+import QtQuick
+
+Fader {
+    id: all
+
+    readonly property real u: root.u
+    readonly property int sel: backend.allGames.focus || 0
+    readonly property int firstRow: backend.allGames.row || 0
+    readonly property bool ringOn: backend.allGames.ring === true
+    readonly property var opts: backend.options
+    readonly property bool menuOpen: opts.on === "all"
+    readonly property bool animate: active && root.live
+    readonly property int cols: 6
+    readonly property real tile: 246 * u
+    readonly property real grow: 10 * u
+    readonly property real gap: 40 * u
+    readonly property real pitch: tile + gap
+    readonly property real edge: 120 * u
+    readonly property real rowTop: 290 * u
+    // The grid's window: from the top of the focus ring on the first row
+    // to the bottom of the ring on the second.
+    readonly property real viewTop: rowTop - grow - 18 * u
+    readonly property real viewBottom: rowTop + pitch + tile + grow + 18 * u
+
+    function colOf(i) { return i % cols }
+    function rowOf(i) { return Math.floor(i / cols) }
+
+    // The heading's line is 1.1 high, from 160 px down; the sort order sits
+    // on its baseline.
+    Text {
+        x: all.edge
+        y: (160 + 0.55 * 48) * all.u - height / 2
+        text: "All games"
+        color: Theme.text
+        font.family: Theme.sans
+        font.weight: Theme.bold
+        font.pixelSize: 48 * all.u
+        font.letterSpacing: -0.48 * all.u
+    }
+
+    Row {
+        objectName: "allSort"
+        anchors.right: parent.right
+        anchors.rightMargin: all.edge
+        y: 172.6 * all.u
+        spacing: 12 * all.u
+        Icon {
+            anchors.verticalCenter: parent.verticalCenter
+            width: 28 * all.u
+            height: width
+            path: Theme.icons.sort
+            color: Theme.muted
+        }
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            text: "Recently played"
+            color: Theme.muted
+            font.family: Theme.sans
+            font.weight: Theme.medium
+            font.pixelSize: 28 * all.u
+        }
+    }
+
+    // Behind the Options menu: the ground's scrim over the heading and the
+    // top bar. The grid has one of its own, under the focused tile.
+    Rectangle {
+        anchors.fill: parent
+        z: 1
+        visible: all.menuOpen
+        color: Theme.scrim
+    }
+
+    Item {
+        id: view
+        objectName: "allView"
+        y: all.viewTop
+        width: all.width
+        height: all.viewBottom - all.viewTop
+        clip: true
+        z: all.menuOpen ? 2 : 0
+
+        Item {
+            id: grid
+            y: all.rowTop - all.viewTop - all.firstRow * all.pitch
+            width: view.width
+
+            Behavior on y {
+                enabled: all.animate
+                NumberAnimation { id: slide; duration: Theme.quick; easing.type: Easing.OutCubic; onRunningChanged: backend.anim("focus", running) }
+            }
+
+            Repeater {
+                model: backend.allTiles
+
+                delegate: Tile {
+                    id: t
+                    required property int index
+                    required property var model
+                    readonly property bool focused: index === all.sel
+                    readonly property int r: all.rowOf(index)
+
+                    objectName: "allTile"
+                    kind: model.kind
+                    name: model.name
+                    badge: model.badge
+                    brief: model.brief
+                    tone: model.tone
+                    icon: model.icon
+                    progress: model.progress
+                    cover: model.cover
+                    compact: true
+                    target: focused ? all.tile + 2 * all.grow : all.tile
+                    side: all.tile + 2 * all.grow
+                    x: all.edge + all.colOf(index) * all.pitch - (size - all.tile) / 2
+                    y: r * all.pitch - (size - all.tile) / 2
+                    // The two rows in view; while the grid slides, the row
+                    // on its way out too.
+                    visible: r >= all.firstRow - (slide.running ? 1 : 0) && r <= all.firstRow + (slide.running ? 2 : 1)
+                    z: focused && all.menuOpen ? 2 : 0
+                    ring: focused && all.ringOn
+
+                    Behavior on size {
+                        enabled: all.animate
+                        NumberAnimation { id: grow; duration: Theme.quick; easing.type: Easing.OutCubic; onRunningChanged: backend.anim("focus", running) }
+                    }
+                    Component.onDestruction: if (grow.running) backend.anim("focus", false)
+                }
+            }
+
+            // The menu's scrim over the other tiles, under the focused one.
+            Rectangle {
+                y: -grid.y
+                width: view.width
+                height: view.height
+                z: 1
+                visible: all.menuOpen
+                color: Theme.scrim
+            }
+        }
+    }
+
+    OptionsMenu {
+        id: menu
+        objectName: "allOptions"
+        readonly property int col: all.colOf(all.sel)
+        readonly property real tileLeft: all.edge + col * all.pitch - all.grow
+        readonly property real tileRight: tileLeft + all.tile + 2 * all.grow
+        readonly property real tileTop: all.rowTop + (all.rowOf(all.sel) - all.firstRow) * all.pitch - all.grow
+        z: 3
+        visible: all.menuOpen
+        // Beside its tile, 40 px off: to the right while it fits inside the
+        // margins, else to the left.
+        x: tileRight + 40 * all.u + width <= all.width - all.edge ? tileRight + 40 * all.u : tileLeft - width - 40 * all.u
+        y: Math.min(tileTop, parent.height - height - 140 * all.u)
+        items: all.opts.items || []
+        current: all.opts.focus || 0
+    }
+}

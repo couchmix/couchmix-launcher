@@ -22,7 +22,49 @@ need more hardware.
 The Pi is set up for all of this: the Qt launcher, couchmix-bt with the
 pairing screen, and the 8BitDo paired, in Switch mode. Pads pair only on
 the pairing screen, which opens by itself whenever no controller is
-connected.
+connected. Since milestone 014 the launcher has its new design and model:
+Home during a game shows the home screen with the game suspended (no Home
+menu), and Controllers is a section of Settings (the gear, up from the
+row).
+
+## Milestone 014: a look at the new launcher (about 20 minutes)
+
+From the sofa, with the 8BitDo. Tell me what looks or feels wrong; I
+watch the logs.
+
+1. **Reading it.** Light, then dark (Settings > Display > Appearance). Can
+   you read the game names, the hints at the bottom right, the badges and
+   the clock from where you sit? Does the focus ring show clearly on
+   every screen? The words are drawn a weight heavier than the mockups'
+   CSS says, so they look as heavy as in the screenshots you approved
+   (Chrome on the Mac thickens text): too heavy, or right? It's one
+   switch (`launcher/qml/Theme.qml`).
+2. **Home.** Move along the row and back; up to the avatar and gear, down
+   again. The row stops at each end. A on All games, then B.
+3. **A plays.** A on an installed game starts it, with no page in
+   between.
+4. **Home during a game.** Home: the home screen, the game first and
+   marked Suspended. A on it resumes; Home again does too. Home, then
+   right and A on another game: "Close X and start Y?"; Cancel, then try
+   Close and start once.
+5. **Options (+ on the 8BitDo).** On the suspended game: only Close game
+   and Game info; Close game, and its tile says Closing... until the game
+   has saved and closed. On another game: Game info, Uninstall and Remove
+   (cancel both). Is + where you expect it?
+6. **Game info.** Does it say enough? It leaves out facts the game doesn't
+   have, where the old page said "Not provided".
+7. **All games.** Scroll down a few rows and back: two whole rows show,
+   as in the mockup, and nothing of the next. Is it plain there's more?
+   A game that isn't installed says "Not installed" on home but
+   "Download" here, and "Can't be played" is "Can't play": the long words
+   don't fit the smaller tiles. Fine, or other words?
+8. **Settings.** Each section; Sound's volume with left and right; Power's
+   Restart asks with the focus on Cancel (cancel it).
+9. **Pairing.** Settings > Controllers > Pair a controller: does the
+   screen look right? Done closes it.
+10. **The pad dropping mid-game.** Start the probe, turn the 8BitDo off:
+    the game is suspended and the pairing screen comes over it after a few
+    seconds. Wake the pad, B: home, the game suspended; A resumes.
 
 ## Third session, with just the 8BitDo (about 30 minutes)
 
@@ -39,8 +81,9 @@ connected.
      pad stays connected through a long rumble and after it.
 8. **Pairing and waking with the screen scanning fast** (about 10
    minutes). I start a Bluetooth capture (btmon) first.
-   - Controllers > **Forget Pro Controller**. The pairing screen opens by
-     itself. Hold the 8BitDo's pairing button. Once it shows as
+   - Settings > Controllers, A on the Pro Controller, **Forget**. The
+     pairing screen opens by itself. Hold the 8BitDo's pairing button.
+     Once it shows as
      connected, press a button: tell me whether the screen reacts. Do this
      3 or 4 times (forget, pair, press).
    - Then turn it off (hold Home) and wake it (Home) 3 or 4 times, each
@@ -59,7 +102,7 @@ connected.
      should happen (no pairing screen, no disconnect).
 8. **The pad dropping mid-game:** start the probe, turn the 8BitDo off.
    The game pauses and the pairing screen comes over it. Wake the pad,
-   press B: the Home menu, where Resume carries on.
+   press B: home, the game suspended, and A on it carries on.
 4. **Waking:** let the pad sleep (or turn it off), then press Home, in the
    library and during a game. Tell me roughly when you pressed, and I time
    the reconnect from the logs. I'll run it twice, once with faster
@@ -77,8 +120,8 @@ connected.
    decides whether the MVP needs a phone or QR-code way to add games.
 
 If there's time:
-- **2. A second pad from Controllers:** Controllers > **Pair
-  controllers**, then put a second pad in pairing mode, if there is one.
+- **2. A second pad from Controllers:** Settings > Controllers > **Pair
+  a controller**, then put a second pad in pairing mode, if there is one.
   Both should be listed with their player numbers, without leaving the
   screen. Close it with B.
 - **8 at boot:** forget the 8BitDo, unplug everything, reboot. The pairing

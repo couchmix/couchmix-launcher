@@ -1,25 +1,41 @@
-// A controller button's name in a badge: a circle for one letter (A, B),
-// a rounded box for longer names (LB/RB, Start).
+// A controller button's name in a badge, as the hints show it: a 44 px
+// disc for one letter or symbol (A, B, +), a pill for longer names (LB/RB,
+// Start). The Menu/Options button's lines (≡) and a PlayStation pad's
+// symbols are drawn, not typed: Figtree has no glyphs for them.
 import QtQuick
 
 Rectangle {
+    id: glyph
     property string label
-    property color fill: root.cFg
-    property color ink: root.cBg
+    property color fill: Theme.text
+    property color ink: Theme.ground
+    readonly property var drawn: ({"≡": "menu", "×": "cross", "○": "circle", "□": "square", "△": "triangle"})
     readonly property bool round: label.length === 1
+    readonly property real u: root.u
 
-    height: 40 * root.u
-    width: round ? height : name.implicitWidth + 24 * root.u
+    height: 44 * u
+    width: round ? height : name.implicitWidth + 28 * u
     radius: height / 2
     color: fill
 
     Text {
         id: name
         anchors.centerIn: parent
-        text: parent.label
-        color: parent.ink
-        font.family: root.sans
-        font.pixelSize: (parent.round ? 26 : 22) * root.u
-        font.bold: true
+        visible: glyph.drawn[glyph.label] === undefined
+        text: glyph.label
+        color: glyph.ink
+        font.family: Theme.sans
+        font.weight: Theme.bold
+        font.pixelSize: (glyph.label === "+" ? 30 : glyph.round ? 24 : 20) * glyph.u
+    }
+
+    Icon {
+        anchors.centerIn: parent
+        visible: glyph.drawn[glyph.label] !== undefined
+        width: 26 * glyph.u
+        height: width
+        path: visible ? Theme.icons[glyph.drawn[glyph.label]] : ""
+        color: glyph.ink
+        stroke: 2.6
     }
 }
