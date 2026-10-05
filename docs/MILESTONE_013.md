@@ -550,3 +550,23 @@ still paired. Nothing was paired, forgotten or disconnected.
   2026-10-04 the 8BitDo came back 17 s after the Pi disconnected it, so
   it may page in during a burst. Whether it comes back by itself at all,
   or needs a tap of Home, is HANDS_ON 8.
+
+## Checked by hand
+
+With the user at the Pi, after the review (Couchmix `b2b1403`, runner
+`e046724`), 2026-10-05.
+
+- **Rumble:** steady for the whole 10 s hold in the probe, on the
+  8BitDo. The runner logged `controller 0 rumbles through /dev/hidraw0`.
+- **Pairing, with btmon recording** (`~/couchmix/results/m13-pair.btsnoop`
+  on the Pi): four rounds of Forget, then the pairing screen, then the
+  pairing button. All four paired and responded at once.
+  - Each `pad_setup` shows the input devices 0.5 s after Connected and the
+    first event 0.1 s after that.
+  - No `silent_pad` and no `no_input`. Discovery was held around every
+    connection, and never on at a connect.
+- **Still open:** the silent pad of 2026-10-04 didn't happen in these
+  four rounds, so its cause stays unknown. Yesterday it hit 3 of 6 fresh
+  pairings, before the hold around connections existed. Either the hold
+  prevents it, or four rounds weren't enough to catch it. The capture is
+  kept in case it comes back. The backstop is there if it does.

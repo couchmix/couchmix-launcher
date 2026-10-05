@@ -1,5 +1,9 @@
 # Hands-on checks at the Pi
 
+Done in the third check (2026-10-05): steady rumble on the 8BitDo (item
+6), and four fresh pairings on the pairing screen, all responding (item 8,
+with btmon). See MILESTONE_013.md, "Checked by hand".
+
 Things only a person at the Pi can do, collected from milestones 002-005,
 auto-pairing and milestones 012 and 013. Do them with me in a session: I
 start the recorders and switch settings, you press buttons and tell me what
