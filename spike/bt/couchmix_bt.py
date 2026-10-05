@@ -11,15 +11,16 @@ object per line, like the supervisor does.
 Pads pair only when someone asks: there's no discovery outside a pair or
 scan session. The launcher's pairing screen, like the Switch's, runs a multi
 session for as long as it's open (milestone 012). Its discovery runs in
-5 s bursts (--burst-on) for as long as the screen is open: the Pi 5's
-Wi-Fi shares the chip and antenna with Bluetooth, and inquiry back to back
-took the Wi-Fi down. While someone's likely pairing, for 2 minutes
-(--fast-for) after the session starts, a pad connects or a new one is
-heard, the bursts are 10 s apart (--burst-off), so a pad in pairing mode,
-which keeps answering inquiries, is found within about 15 s. Otherwise
-they're 55 s apart (--idle-off), and the Wi-Fi is left alone almost all
-the time: the screen opens by itself whenever no pad is connected, and an
-idle console would otherwise lose 13% of its pings to the bursts. Every
+bursts for as long as the screen is open: the Pi 5's Wi-Fi shares the chip
+and antenna with Bluetooth, and inquiry back to back took the Wi-Fi down.
+While someone's likely pairing, for 2 minutes (--fast-for) after the
+session starts, a pad connects or a new one is heard, they're 5 s long
+(--burst-on) and 10 s apart (--burst-off), so a pad in pairing mode, which
+keeps answering inquiries, is found within about 15 s. Otherwise they're
+2.5 s long (--idle-on) and 57.5 s apart (--idle-off), and the Wi-Fi is
+left alone 96% of the time: the screen opens by itself whenever no pad is
+connected, so it can be open for hours, and every burst holds up most of
+the Wi-Fi's packets while it lasts. Every
 gamepad in pairing mode it hears at --multi-rssi-min (-85 dBm) or
 stronger is paired, trusted and connected in turn, one at a time, with
 discovery paused meanwhile, and a fresh burst starts after each. A pad that
@@ -35,7 +36,7 @@ Commands (client -> manager):
   {"cmd": "status"}
   {"cmd": "list"}                      paired pads
   {"cmd": "pair_start", "multi": true, "transport": ..., "rssi_min": -85,
-   "burst_on": 5, "burst_off": 10, "idle_off": 55, "fast_for": 120}
+   "burst_on": 5, "burst_off": 10, "idle_on": 2.5, "idle_off": 57.5, "fast_for": 120}
                                        the pairing screen: pair every gamepad
                                        in pairing mode until pair_cancel. Sent
                                        while one runs, the sender takes it
@@ -84,7 +85,7 @@ without an address is the session's own: discovery_failed (the adapter won't
 discover; it's tried again every few seconds). It ends with one session_done,
 result "canceled" (pair_cancel) or "client_gone", with no failed before it.
 Its bursts show as discovering on and off (status says "resting" between
-them, and "fast" while they're --burst-off apart); only the first goes to
+them, and "fast" while someone's likely pairing); only the first goes to
 the journal, and a "bursts" line each time they change pace.
 
 A gamepad that's connected but has no input device --input-wait seconds
@@ -150,14 +151,18 @@ MULTI_TRIES = 3  # a pad that failed this often is given up on for the session
 MULTI_STALE_S = 15.0  # a candidate last heard longer ago than this waits to be heard again
 DISCOVERY_RETRY_S = 2.0  # StartDiscovery failed: try again after this
 # The pairing screen's discovery, in bursts for the Wi-Fi's sake (it shares
-# the radio): BURST_ON_S on, then off for BURST_OFF_S while someone's
-# likely pairing (FAST_FOR_S after the screen opens, a pad connects or one
-# is found), IDLE_OFF_S otherwise. Each burst cost the Pi's Wi-Fi about
-# 2 s of pings lost or over 100 ms, so 10 s apart that's 13% of them, and
-# 55 s apart under 4% (milestone 012).
+# the radio). While someone's likely pairing (FAST_FOR_S after the screen
+# opens, a pad connects or a new one is heard): BURST_ON_S on, BURST_OFF_S
+# off, so a pad in pairing mode is found within about 15 s; a 5 s inquiry
+# goes through both of its trains, so one burst finds any pad that's
+# listening. Otherwise IDLE_ON_S on, IDLE_OFF_S off. On the Pi most pings
+# sent during a burst came back late or not at all, and none sent between
+# them (milestone 012): 5 s every 15 s put 13-27% of them over 100 ms, and
+# 2.5 s every minute leaves the Wi-Fi alone 96% of the time.
 BURST_ON_S = 5.0
 BURST_OFF_S = 10.0
-IDLE_OFF_S = 55.0
+IDLE_ON_S = 2.5
+IDLE_OFF_S = 57.5
 FAST_FOR_S = 120.0
 REST = "rest"  # take(): the burst is over
 # A connected gamepad with no input device:
@@ -928,7 +933,7 @@ class Session:
     canceled."""
 
     def __init__(self, sid, mode, transport, rssi_min, window, multi=False, owner=None,
-                 burst=(BURST_ON_S, BURST_OFF_S, IDLE_OFF_S, FAST_FOR_S)):
+                 burst=(BURST_ON_S, BURST_OFF_S, IDLE_ON_S, IDLE_OFF_S, FAST_FOR_S)):
         self.id = sid
         self.mode = mode
         self.multi = multi
@@ -937,8 +942,8 @@ class Session:
         self.rssi_min = rssi_min
         self.window = window     # None: no timeout (a multi session)
         # A multi session's bursts (both offs 0: nonstop), and until when
-        # they come every burst_off rather than every idle_off.
-        self.burst_on, self.burst_off, self.idle_off, self.fast_for = burst
+        # they're burst_on/burst_off rather than idle_on/idle_off.
+        self.burst_on, self.burst_off, self.idle_on, self.idle_off, self.fast_for = burst
         self.fast_until = time.monotonic() + self.fast_for
         self.burst_end = None    # this burst's discovery stops then
         self.wake = asyncio.Event()  # a rest is cut short: someone's here
@@ -982,15 +987,21 @@ class Session:
              "remaining": remaining}
         if self.multi:
             d["paired"] = list(self.paired)
-            d["burst"] = {"on": self.burst_on, "off": self.burst_off, "idle_off": self.idle_off,
-                          "fast_for": self.fast_for}
+            d["burst"] = {"on": self.burst_on, "off": self.burst_off, "idle_on": self.idle_on,
+                          "idle_off": self.idle_off, "fast_for": self.fast_for}
             d["fast"] = self.fast
         return d
 
     @property
     def fast(self):
-        """Bursts burst_off apart (someone's likely pairing), not idle_off."""
+        """Bursts of burst_on, burst_off apart (someone's likely pairing),
+        not idle_on, idle_off apart."""
         return time.monotonic() < self.fast_until
+
+    @property
+    def pace(self):
+        """(on, off) for the burst starting now, or the rest under way."""
+        return (self.burst_on, self.burst_off) if self.fast else (self.idle_on, self.idle_off)
 
     @property
     def nonstop(self):
@@ -1429,10 +1440,11 @@ class Manager:
                     continue
                 failing = False
                 bursts += 1
-                s.burst_end = None if s.nonstop else time.monotonic() + s.burst_on
+                on, off = s.pace
+                s.burst_end = None if s.nonstop else time.monotonic() + on
                 if s.fast != s.fast_bursts and not s.nonstop:
                     s.fast_bursts = s.fast
-                    self.log("bursts", session=s.id, every=s.burst_on + (s.burst_off if s.fast else s.idle_off))
+                    self.log("bursts", session=s.id, on=on, every=on + off)
             dev = await self.take(s, s.burst_end)
             if dev is REST:
                 await self.rest(s)
@@ -1471,7 +1483,7 @@ class Manager:
         began = time.monotonic()
         while True:
             s.wake.clear()
-            left = began + (s.burst_off if s.fast else s.idle_off) - time.monotonic()
+            left = began + s.pace[1] - time.monotonic()
             if left <= 0:
                 return
             try:
@@ -1699,11 +1711,12 @@ class Manager:
             # every reading, and the session would just never find anything.
             if rssi_min is not None and (isinstance(rssi_min, bool) or not isinstance(rssi_min, (int, float))):
                 return {"ok": False, "error": "rssi_min must be a number or null"}
-        burst = tuple(msg.get(k, getattr(self.args, k)) for k in ("burst_on", "burst_off", "idle_off", "fast_for"))
+        burst = tuple(msg.get(k, getattr(self.args, k))
+                      for k in ("burst_on", "burst_off", "idle_on", "idle_off", "fast_for"))
         if multi and (any(isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0 for v in burst)
-                      or not burst[0]):
-            return {"ok": False, "error": "burst_on must be a number above 0; burst_off, idle_off "
-                                          "and fast_for 0 or more"}
+                      or not burst[0] or not burst[2]):
+            return {"ok": False, "error": "burst_on and idle_on must be numbers above 0; burst_off, "
+                                          "idle_off and fast_for 0 or more"}
         self.session_seq += 1
         s = Session(self.session_seq, mode, transport, rssi_min, window, multi, client if multi else None,
                     tuple(float(v) for v in burst))
@@ -1890,12 +1903,14 @@ def main():
                    help="seconds a pad that failed in the pairing screen's session waits before it's "
                         "tried again (three tries at most)")
     p.add_argument("--burst-on", type=float, default=BURST_ON_S,
-                   help="the pairing screen's discovery runs in bursts this many seconds long, for "
-                        "the Wi-Fi, which shares the radio")
+                   help="the pairing screen's discovery runs in bursts, for the Wi-Fi, which shares "
+                        "the radio: this many seconds long while someone's likely pairing")
     p.add_argument("--burst-off", type=float, default=BURST_OFF_S,
-                   help="seconds between them while someone's likely pairing")
+                   help="and this many seconds apart")
+    p.add_argument("--idle-on", type=float, default=IDLE_ON_S,
+                   help="this many seconds long otherwise")
     p.add_argument("--idle-off", type=float, default=IDLE_OFF_S,
-                   help="seconds between them otherwise (both 0: discovery nonstop)")
+                   help="and this many seconds apart (with --burst-off 0 too: discovery nonstop)")
     p.add_argument("--fast-for", type=float, default=FAST_FOR_S,
                    help="someone's likely pairing for this long after the screen opens, a pad "
                         "connects or a new one is found")
