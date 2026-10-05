@@ -35,7 +35,10 @@ watch the logs.
 1. **Reading it.** Light, then dark (Settings > Display > Appearance). Can
    you read the game names, the hints at the bottom right, the badges and
    the clock from where you sit? Does the focus ring show clearly on
-   every screen?
+   every screen? The words are drawn a weight heavier than the mockups'
+   CSS says, so they look as heavy as in the screenshots you approved
+   (Chrome on the Mac thickens text): too heavy, or right? It's one
+   switch (`launcher/qml/Theme.qml`).
 2. **Home.** Move along the row and back; up to the avatar and gear, down
    again. The row stops at each end. A on All games, then B.
 3. **A plays.** A on an installed game starts it, with no page in
@@ -44,13 +47,17 @@ watch the logs.
    marked Suspended. A on it resumes; Home again does too. Home, then
    right and A on another game: "Close X and start Y?"; Cancel, then try
    Close and start once.
-5. **Options (+ on the 8BitDo).** On the suspended game: Close game, and
-   the game should save and close. On another game: Game info, Uninstall
-   and Remove (cancel both). Is + where you expect it?
+5. **Options (+ on the 8BitDo).** On the suspended game: only Close game
+   and Game info; Close game, and its tile says Closing... until the game
+   has saved and closed. On another game: Game info, Uninstall and Remove
+   (cancel both). Is + where you expect it?
 6. **Game info.** Does it say enough? It leaves out facts the game doesn't
    have, where the old page said "Not provided".
-7. **All games.** Scroll down a few rows and back; the row past the two
-   in view peeks in at the bottom.
+7. **All games.** Scroll down a few rows and back: two whole rows show,
+   as in the mockup, and nothing of the next. Is it plain there's more?
+   A game that isn't installed says "Not installed" on home but
+   "Download" here, and "Can't be played" is "Can't play": the long words
+   don't fit the smaller tiles. Fine, or other words?
 8. **Settings.** Each section; Sound's volume with left and right; Power's
    Restart asks with the focus on Cancel (cancel it).
 9. **Pairing.** Settings > Controllers > Pair a controller: does the

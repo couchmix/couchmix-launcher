@@ -8,23 +8,25 @@ other screen is light at left and dark at right, from `run.sh screens`
 (the fake supervisor's demo library). The time and the toasts are
 the sim's.
 
-| Screen | Mode | Pixels that differ from the mockup |
-|---|---|---|
-| [home](home.jpg) | light | 0.25% |
-| [home](home.jpg) | dark | 0.27% |
-| [all-games](all-games.jpg) | light | 0.61% |
-| [all-games](all-games.jpg) | dark | 0.63% |
-| [suspended](suspended.jpg) | light | 0.31% |
-| [suspended](suspended.jpg) | dark | 0.33% |
-| [options](options.jpg) | light | 0.37% |
-| [options](options.jpg) | dark | 0.39% |
-| [settings](settings.jpg) | light | 0.72% |
-| [settings](settings.jpg) | dark | 0.78% |
-| [pairing](pairing.jpg) | light | 0.72% |
-| [pairing](pairing.jpg) | dark | 0.75% |
+| Screen | Mode | Pixels that differ from the mockup | Ink of its words |
+|---|---|---|---|
+| [home](home.jpg) | light | 0.35% | 102% |
+| [home](home.jpg) | dark | 0.36% | 93% |
+| [all-games](all-games.jpg) | light | 0.74% | 100% |
+| [all-games](all-games.jpg) | dark | 0.75% | 96% |
+| [suspended](suspended.jpg) | light | 0.36% | 100% |
+| [suspended](suspended.jpg) | dark | 0.37% | 91% |
+| [options](options.jpg) | light | 0.44% |  |
+| [options](options.jpg) | dark | 0.45% |  |
+| [settings](settings.jpg) | light | 0.74% | 100% |
+| [settings](settings.jpg) | dark | 0.74% | 94% |
+| [pairing](pairing.jpg) | light | 0.87% | 100% |
+| [pairing](pairing.jpg) | dark | 0.88% | 97% |
 
 A pixel differs when a channel is off by more than 40 of 255, every
 second pixel each way, the clock left out (`drive.py`'s `differs`).
+That can't see a whole weight's change, so the ink of the words on the
+ground is weighed too (`drive.py`'s `ink`): 100% is the mockup's.
 
 | Image | Screen |
 |---|---|
@@ -55,6 +57,7 @@ second pixel each way, the clock left out (`drive.py`'s `differs`).
 | [home-suspended](home-suspended.jpg) | Home: a game suspended |
 | [home-pad-lost](home-pad-lost.jpg) | Home: a game suspended by a lost pad, and its toast |
 | [options-suspended](options-suspended.jpg) | The Options menu on the suspended game |
+| [home-closing](home-closing.jpg) | Home: Close game chosen, the game saving on its way out |
 | [dialog-switch](dialog-switch.jpg) | Dialog: another game while one is suspended |
 | [dialog-network](dialog-network.jpg) | Dialog: the network question |
 | [dialog-clear-save](dialog-clear-save.jpg) | Dialog: Clear save data |
