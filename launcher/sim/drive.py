@@ -160,7 +160,8 @@ class FakeInput:
         return t
 
     def hold(self, action, seconds, key="sim/pad0", slot=0):
-        """Down for seconds, then up: Home held opens the power menu."""
+        """Down for seconds, then up (Home held opened the power menu
+        before milestone 012)."""
         t = time.monotonic()
         for c in list(self.clients):
             self.send(c, {"event": "press", "t": t, "action": action, "slot": slot, "key": key,
@@ -316,38 +317,38 @@ def screens(ctx):
     ctx.shot("13-add-refused")
     pad.press("back", 0.3)
 
-    # Controllers, pairing, a BlueZ prompt.
+    # Controllers, the pairing screen (milestone 012): couchmix-bt's fake
+    # has a pad of its own in pairing mode, and a second one pairs on the
+    # same visit, in the same session. Then a BlueZ prompt over it.
     to("controllers")
     pad.press("confirm", 0.4)
     ctx.shot("14-controllers")
-    t = pad.press("confirm", 0.1)  # Pair a controller
+    t = pad.press("confirm", 0.1)  # Pair controllers
     ctx.check("pairing_opens", ctx.wait_log("pair_open", t, timeout=3, why="menu"))
     ctx.shot("15-pairing", 0.8)
-    ctx.check("pairing_finds_a_pad", ctx.wait_log("pair_done", t, timeout=15, result="paired"))
+    ctx.check("pairing_finds_a_pad", ctx.wait_log("pair_pad", t, timeout=15, state="connecting"))
     ctx.shot("16-paired")
-    pad.press("back", 0.3)
+    t2 = time.monotonic()
+    bt.call("fake", op="advertise", address="E4:17:D8:00:04:01", name="Pro Controller", after=0.3)
+    ctx.check("a_second_pad_pairs_on_the_same_screen",
+              ctx.wait_log("pair_pad", t2, timeout=15, address="E4:17:D8:00:04:01", state="connecting"))
+    starts = [e for e in ctx.events(t) if e["kind"] == "pair_start_sent"]
+    ctx.check("one_session_for_both", len(starts) == 1, len(starts))
+    pad.set_pads([dict(FakeInput.PAD), dict(FakeInput.PAD, key="e4:17:d8:00:04:01", slot=1,
+                                            name="Pro Controller", layout="nintendo")])
+    ctx.shot("17-paired-two", 0.6)
     bt.call("fake", op="authorize", address="1C:A0:B8:00:00:01")
     t = time.monotonic()
     ctx.check("prompt_shown", ctx.wait_log("prompt", t - 1, timeout=5))
-    ctx.shot("17-bluez-prompt")
+    ctx.shot("17b-bluez-prompt-on-the-pairing-screen")
     t = pad.press("confirm", 0.3)
     ctx.check("prompt_answered", ctx.wait_log("prompt_answer", t, timeout=3, accept=True))
+    ctx.check("pairing_stays_after_the_prompt", not ctx.wait_log("pair_close", t, timeout=0.3))
+    t = pad.press("back", 0.3)
+    ctx.check("b_closes_pairing", ctx.wait_log("pair_close", t, timeout=2, why="back"))
     pad.press("back", 0.3)
-
-    # A pad put in pairing mode in the library: couchmix-bt's watch (it
-    # follows the fake supervisor, and hears presses from the fake
-    # couchmix-input here) pairs it, and A on it keeps it. Its bursts are
-    # 5 s every 15 s, so it can take that long.
-    to(0)
-    t = time.monotonic()
-    bt.call("fake", op="advertise", address="E4:17:D8:00:04:01", name="Pro Controller", after=0.3)
-    ctx.check("new_pad_pops_up", ctx.wait_log("new_pad_shown", t, timeout=30, address="E4:17:D8:00:04:01"))
-    ctx.shot("17b-new-pad", 1.2)
-    pad.press("confirm", 0.3, key="e4:17:d8:00:04:01", slot=1)
-    ctx.check("new_pad_kept_by_a", ctx.wait_log("new_pad_kept", t, timeout=5, address="E4:17:D8:00:04:01"))
-    ctx.check("new_pads_a_isnt_the_librarys", not ctx.wait_log("screen", t, timeout=0.3, screen="game"))
-    ctx.shot("17c-new-pad-kept", 0.5)
     bt.call("forget", address="E4:17:D8:00:04:01")
+    pad.set_pads([dict(FakeInput.PAD)])
     time.sleep(4.5)  # the toasts go
 
     # Toasts: a pad connecting, a download done.
@@ -367,12 +368,28 @@ def screens(ctx):
     ctx.check("play_launches", sup.wait_state("running", m, 5))
     time.sleep(0.5)
     swaps = len([e for e in ctx.events(m) if e["kind"] == "frames"])
-    sup.call("fake", op="event", event={"event": "pad_lost", "slot": 1, "key": "sim/pad1", "why": "silent"})
+    sup.call("pad_lost", key="sim/pad1", why="silent")  # the second pad dropped: paused
+    m = time.monotonic()
+    p = ctx.wait_log("painted", m - 1, timeout=3, state="paused")
+    ctx.check("pad_lost_paints_the_menu", p)
+    ctx.shot("20-home-menu-pad-lost")
+    # Then the last one: the pairing screen over the paused game, and B
+    # back to the Home menu.
+    m = time.monotonic()
+    pad.set_pads([])
+    ctx.check("pairing_over_a_game_whose_last_pad_dropped",
+              ctx.wait_log("pair_open", m, timeout=6, why="no_controller", state="paused"))
+    ctx.shot("20b-pairing-over-the-paused-game", 0.8)
+    pad.set_pads([dict(FakeInput.PAD)])
+    t = pad.press("back", 0.4)
+    ctx.check("b_goes_back_to_the_home_menu", ctx.wait_log("pair_close", t, timeout=2, state="paused"))
+    sup.call("resume")
+    sup.wait_state("running", m, 3)
+    time.sleep(0.5)
     m = time.monotonic()
     sup.call("home", t=m)
     p = ctx.wait_log("painted", m, timeout=3, state="paused")
     ctx.check("home_painted", p, round((p["t"] - m) * 1000, 1) if p else None)
-    ctx.shot("20-home-menu-pad-lost")
     pad.press("down", 0.3)
     ctx.shot("21-home-menu-focus-moved")
     pad.press("up", 0.1)
@@ -431,14 +448,18 @@ def screens(ctx):
     ctx.shot("28-settings-about")
     pad.press("down", 0.2)  # Restart
     pad.press("confirm", 0.4)
-    ctx.shot("29-restart-confirm")
+    ctx.shot("29-restart-confirm")  # on Cancel
+    pad.press("left", 0.3)
     t = pad.press("confirm", 0.1)
     ctx.check("restart_is_a_dry_run_here",
               system_state(lambda m: (m.get("power") or {}).get("state") == "dry_run", t, 10))
     ctx.shot("30-restart-dry-run-toast", 0.6)
     pad.press("back", 0.4)  # the library
     t = pad.hold("home", 2.4)
-    ctx.check("home_held_opens_the_power_menu", ctx.wait_log("power_menu", t, timeout=1))
+    ctx.check("home_held_is_nothing", not ctx.wait_log("power_menu", t, timeout=0.5))
+    t = time.monotonic()
+    wtype("XF86PowerOff")  # as the Pi's power button
+    ctx.check("power_key_opens_the_power_menu", ctx.wait_log("power_menu", t, timeout=2))
     ctx.shot("31-power-menu")
     pad.press("back", 0.3)
 
@@ -460,12 +481,21 @@ def real(ctx):
     sup = Client(a.socket)
     if not ctx.wait_log("first_content", 0, timeout=30):
         sys.exit("no first frame with content")
+    # No pads here (no /dev), and couchmix-bt's fake is up: the pairing
+    # screen comes up by itself. Escape closes it, and it stays closed.
+    opened = ctx.wait_log("pair_open", 0, timeout=8, why="no_controller")
+    ctx.check("no_controller_opens_pairing", opened)
+    ctx.shot("r0-pairing-no-controller", 0.8)
+    m = time.monotonic()
+    wtype("Escape")
+    ctx.check("escape_closes_it", ctx.wait_log("pair_close", m, timeout=2))
     time.sleep(1.5)
     pid = ctx.launcher_pid()
     ctx.summary["memory_at_start"] = ctx.memory(pid)
     c0 = ctx.cpu_s(pid)
     time.sleep(5)
     ctx.summary["library_idle_5s_cpu_s"] = round(ctx.cpu_s(pid) - c0, 2)
+    ctx.check("pairing_stays_closed", not [e for e in ctx.events(m) if e["kind"] == "pair_open"])
     ctx.shot("r1-library-dev-carts")
     carts = (sup.call("list") or {}).get("carts") or []
     games = (sup.call("library") or {}).get("games") or []

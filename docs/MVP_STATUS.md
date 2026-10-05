@@ -41,6 +41,52 @@ before. The details are in [MILESTONE_009.md](MILESTONE_009.md), Results.
 | `couchmix-dev` (`dev/tests`) | the Mac, the dev image | 59 (4 skipped: they need a Pi) |
 | The cart sweep (`spike/bench/cart_sweep.py`): 15 Defold carts, blocks4-wat, columns-wat, two ABI 3 carts | `m5-sim`, the network, `/dev` | every v4 cart plays; both v3 carts refused |
 
+Milestone 012 (branch `m12-fixes`: the labels, the power menu, the
+pairing screen and couchmix-bt's multi-pad sessions, the runner at the
+fork's `couchmix` `d3707c5`), in the sim on images rebuilt at that pin,
+all passed but `stale_input_sigstop`, as before. On the Pi: the bench, the
+sweep, `couchmix-dev`'s `OnThePi` and the pairing screen's checks. The
+details are in [MILESTONE_012.md](MILESTONE_012.md), Results.
+
+| Suite | Where | Result |
+|---|---|---|
+| Launcher logic; couchmix-system; couchmix-input | the Mac's Python | 250; 98 (1 skipped); 40 (3 skipped) |
+| The soak's, the sweep's and the log reader's tests | the Mac's Python | 85 (2 skipped) |
+| Library; the scope and boot tests | `couchmix-sim`, no network; the systemd sim | 278 (8 skipped); 21 |
+| Launcher headless UI, Settings and power; end to end | `m5-sim` | 57; 12 |
+| couchmix-input with uinput (an Xbox 360 pad and a Switch Pro Controller) | `couchmix-sim`, `/dev` | 40 |
+| The stand-in's UI, `test_osk`, library | `couchmix-sim` | 55, 46, 8 |
+| couchmix-bt | `m12-cmbt-test` | 55 |
+| `launcher/sim/run.sh screens`, `real` | `m5-sim` | pass |
+| The runner's tests, `cursor_test` and `rumble_rate_test` among them | `couchmix-sim`, `/dev` | 37 |
+| The bench: no pad; systemd (and `drive.py systemd`); uinput | `m5-sim`, `m5-sim-systemd` | 14; 19; 21, `stale_input_sigstop` fails |
+| The bench's `pairing`, `multi_pair`, `no_discovery` with the stand-in | `couchmix-sim`, `/dev` | pass |
+| `couchmix-dev` (`dev/tests`) | the Mac, the dev image | 63 (4 skipped: they need a Pi) |
+| On the Pi: the bench (uinput); the sweep; `OnThePi` | the Pi | 25, `stale_input_sigstop` fails; every v4 cart plays, both v3 refused; 4 |
+
+Then on `m12-wifi` (the pairing screen's discovery in bursts, and a pad
+left with no input device disconnected): couchmix-bt 67; the bench's
+`pad_slots`, `pairing`, `multi_pair` and `no_discovery` with both
+launchers; `run.sh screens`; the Qt launcher's `test_launcher_ui` 41 and
+the stand-in's UI 55; the soak's, sweep's and log reader's 85, all
+passing. On the Pi, the Wi-Fi measured with the screen open
+([MILESTONE_012.md](MILESTONE_012.md), Results, "The Wi-Fi").
+
+Then on `m12-review` (milestone 012's review: a silent pad still counts
+as connected, Restart and Shut down's confirm opens on Cancel, the pairing
+screen comes back after couchmix-bt or the launcher restarts, and
+discovery waits while a pad that just connected is set up), in the sim:
+launcher logic 258; couchmix-system 98 (1 skipped); couchmix-input 40 (3
+skipped), and 40 with uinput; the soak's, sweep's and log reader's 85 (2
+skipped); library 278 (8 skipped); scope and boot 21; the Qt launcher's
+headless UI, Settings, power and `test_sockets` 59, end to end 12; the
+stand-in's UI 58, `test_osk` 46, library 8; couchmix-bt 71; `run.sh
+screens` and `real`, `drive.py systemd`: pass; the bench without a pad 14,
+systemd 19, uinput 21 with `stale_input_sigstop` failing as before, and
+`pairing`, `multi_pair`, `no_discovery` and `pad_slots` with the stand-in.
+On the Pi, its hands-free checks ([MILESTONE_012.md](MILESTONE_012.md),
+Results, "The review").
+
 Before ABI 4, on the code with the gaps built (branch `m007-gaps`), all
 passed:
 
@@ -120,7 +166,7 @@ the audit, before the gaps were built: 65 done, 5 partial, 14 missing.
 | Item | Status | Evidence |
 |---|---|---|
 | Complete operation with a D-pad, sticks and buttons | done | couchmix-input: stick as d-pad (`test_stick_is_a_dpad_with_hysteresis`); every screen is a `Console.press` handler; `test_add_a_game_with_the_pad_then_play_and_remove_it` runs a whole flow by pad. |
-| Consistent confirm, back and Home | done | `HINTS` in `console.py`: A confirms, B backs out everywhere; Home pauses or resumes (`HomeMenu.*`, `test_home_goes_to_the_supervisor_and_toggles`), held 2 s opens Power (`test_home_held_in_the_library`). |
+| Consistent confirm, back and Home | done | `HINTS` in `console.py`: A confirms, B backs out everywhere; Home pauses or resumes (`HomeMenu.*`, `test_home_goes_to_the_supervisor_and_toggles`). Since milestone 012, A and B are the pad's labels: on a Nintendo-layout pad (SDL's Switch types, or vendor 057E, so the 8BitDo in Switch mode) A, the right button, confirms and B, the bottom one, goes back (couchmix-input's `LAYOUT_BUTTONS`; `Layouts`, `test_confirm_and_back_follow_a_nintendo_pads_labels`, and uinput copies of a Switch Pro Controller and an Xbox 360 pad in the sim: `test_a_nintendo_pad_confirms_with_a_and_an_xbox_pad_with_its_bottom_button`). Each pad's layout is in couchmix-input's pads, and the hints and dialogs name the buttons of the pad pressed last (× and ○ on a PlayStation pad; `ButtonNames`, stand-in `test_hints_name_the_pads_buttons`). Home held no longer opens Power (it's how an 8BitDo turns off); the Pi's power button does (`PowerMenu`, below in P). Not yet on the 8BitDo itself: milestone 012's second session. |
 | Clear focus indicators | done | Amber highlight or ring on every list and key (`Menu.qml`, `GamePage.qml`, `AddGame.qml`); the focused tile grows 8% with a white border (`Library.qml`). |
 | Readable text from across a room | needs hands | HANDS_ON 10. Text is 28-64 px at 1080p, except the library's status badges (21 px) and a pad's battery line on Controllers (26 px). `test_long_text_fits_at_1080p`. |
 | Restore focus after a dialog or a game | done | `test_buttons_wrap_and_back_returns_focus`, `test_confirm_before_uninstall_and_b_keeps_it`; back from a game to its page: `test_clear_first_then_launch`. |
@@ -177,7 +223,7 @@ the audit, before the gaps were built: 65 done, 5 partial, 14 missing.
 | Item | Status | Evidence |
 |---|---|---|
 | Wired controllers and hot plugging | done | couchmix-input hotplug (`HOTPLUG_PUMPS`), the runner's `pad_hotplug_test.py` (M002); bench `pad_slots` with uinput pads. A real USB pad: HANDS_ON 12. |
-| Discover, pair, reconnect and forget Bluetooth pads | needs hands | HANDS_ON 1, 2, 4, 5, 7, 8 and 11. couchmix-bt: 65 tests against dbusmock; bench `pairing` and `auto_pair` pass with the fake backend; on the Pi, discovery from the power button (M002). |
+| Discover, pair, reconnect and forget Bluetooth pads | needs hands | HANDS_ON 1, 2, 4, 5, 7, 8 and 11. Milestone 012: pads pair on the pairing screen (Controllers > Pair controllers) and nowhere else; the background watch and its keep-by-A pop-up are gone. While the screen is up the launcher holds one multi session with couchmix-bt (`pair_start` with `multi`, −85 dBm cutoff), which pairs every gamepad in pairing mode, one at a time, with no timeout, until `pair_cancel` when the screen closes. Its discovery runs in bursts, because nonstop discovery took the Pi's Wi-Fi down (M012): 5 s every 15 s for 2 minutes after the screen opens, a pad connects or a new one is heard, otherwise 1.5 s once a minute. A pad connecting ends a burst, and the next waits 5 s while its driver sets it up. A silent pad still counts as connected (the 8BitDo's reports stalled 3.5 s on the Pi with nothing scanning, and the screen came up over it); the kernel drops one that's really gone. The session comes back when couchmix-bt or the launcher restarts mid-session, over a paused game too (`test_couchmix_bt_stopping_mid_session`, `test_a_restarted_couchmix_bt_numbers_its_sessions_from_1_again`, `test_a_launcher_restarted_over_a_game_whose_pad_dropped`, `test_sockets`; on the Pi 8 of 8 restarts of each, M012 review). A pad connected with no input device after 12 s (its driver's probe failed) is disconnected once, then backed off. The screen lists every pad with its player number and stays until B or Done; it opens by itself after 3 s with no controller connected (at start, after the last pad sleeps or is forgotten, and over a game whose last pad dropped, the game paused under it), and the power button no longer opens it. Launchers: `test_console.Pairing`, `NoPad`, the headless `test_two_pads_pair_in_one_visit`, `test_opens_by_itself_with_no_pad`, `test_opens_after_the_last_pad_is_forgotten`, `test_over_a_game_whose_last_pad_dropped`, and the stand-in's; `drive.py screens` and `real`. couchmix-bt: 71 tests against dbusmock, among them the bursts and their two paces, the settle after a pad connects (`test_multi_waits_while_a_new_pad_is_set_up`, `test_multi_a_pad_waking_ends_the_burst`), no new session while it stops, the no-input check, two pads in one session, a pad that fails three times while another pairs, the cutoff, a paired pad reconnecting without a new pairing, bluetoothd restarting mid-session, the screen's launcher going away, and no discovery without a session. Bench `pairing`, `multi_pair` and `no_discovery` with the fake backend and both launchers. couchmix-input logs each new pad's reports, sensor reports and presses at 5, 10 and 30 s (`pad_reports`; `test_a_new_pads_reports_over_its_first_30_s`). On the Pi, the 8BitDo paired by hand in 1.3 s (M012); without hands, the screen opened by itself with the 8BitDo asleep and over a probe whose only (uinput) pad dropped, stayed when a pad came, and closed on B; with it closed, no discovery in 3 minutes in the library, nor in the bench's `no_discovery` on the real adapter (M012). On the Pi, Mac-to-Pi pings with the screen open and no pad: nonstop 70-98% lost; 5 s every 15 s, 12-30% over 100 ms with ssh always answering; what's deployed, 1.5 s once a minute after the first 2 minutes, 3.1-3.5% over 100 ms, p95 25 ms (M012). Left for hands (M012 task 5): the pairing screen from the sofa in both paces, waking, out of range, a DualSense. |
 | Player slots in connection order | done | `test_connection_order_and_lowest_free`; bench `pad_slots` (M002, sim and Pi). |
 
 ## I Display, sound and living room settings
@@ -229,7 +275,7 @@ the audit, before the gaps were built: 65 done, 5 partial, 14 missing.
 | Uninstall while keeping saves | done | `Library.cmd_uninstall`; `test_uninstall_keeps_the_record_and_the_save`. |
 | Warn when space is insufficient | done | Fetch refuses below the 256 MiB reserve (`test_reserve_checked_before_download`, `test_disk_fills_up`); a toast and a Settings warning under 1 GiB (`LowStorage.test_a_toast_once_and_a_warning`). |
 | Show installed component versions | done | `info.py`, Settings > About; `test_versions`, `test_about`. |
-| Restart and safely shut down | done | `Service.power_start` quits the game, then calls logind; `test_the_save_is_on_disk_before_logind` (real runner), `test_restart_over_a_paused_game_quits_it_first`. On the Pi (milestones 006 and 011), Restart over a running game: the game quit 0.13-0.15 s after the press, and the launcher was back with its place and settings 20.1-20.9 s after it (31.4 s before milestone 011, whose supervisor no longer waits out Quit's 3 s grace when stopped: `StopAfterQuit`). Shut down: logind's dry run only. |
+| Restart and safely shut down | done | From Settings, or the power menu, which a short press of the Pi's power button opens since milestone 012 (Restart, Shut down, Cancel, on Cancel; over a game it pauses the game first; the confirm after Restart or Shut down, there and in Settings, opens on Cancel and A presses the focused button, `test_its_confirm_opens_on_cancel`; a confirm a pad opened goes if that pad disconnects; `PowerMenu`, `test_power_menu_from_the_power_button`, bench `pairing`'s `power_opens_the_power_menu`; on the Pi, a uinput power button opened it and B cancelled it, with Home held 3 s opening nothing). `Service.power_start` quits the game, then calls logind; `test_the_save_is_on_disk_before_logind` (real runner), `test_restart_over_a_paused_game_quits_it_first`. On the Pi (milestones 006 and 011), Restart over a running game: the game quit 0.13-0.15 s after the press, and the launcher was back with its place and settings 20.1-20.9 s after it (31.4 s before milestone 011, whose supervisor no longer waits out Quit's 3 s grace when stopped: `StopAfterQuit`). Shut down: logind's dry run only. |
 
 ## Q Safety, permissions and privacy
 

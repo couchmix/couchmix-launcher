@@ -105,7 +105,7 @@ def view_property(name, kind):
 class Backend(QObject):
     # Animations that run on their own rather than in answer to a press:
     # the frame records' ui_* figures leave them out.
-    LOOPS = ("progress", "pairing", "newpad")
+    LOOPS = ("progress", "pairing")
 
     firstFrame = Signal()
     cleared = Signal()  # a frame with nothing on it was swapped (render thread)
@@ -124,7 +124,7 @@ class Backend(QObject):
     controllersChanged, controllers = view_property("controllers", "QVariantMap")
     pairingChanged, pairing = view_property("pairing", "QVariantMap")
     dialogChanged, dialog = view_property("dialog", "QVariantMap")
-    newPadChanged, newPad = view_property("newPad", "QVariantMap")
+    buttonsChanged, buttons = view_property("buttons", "QVariantMap")
     menuChanged, menu = view_property("menu", "QVariantMap")
     launchChanged, launch = view_property("launch", "QVariantMap")
     hintsChanged, hints = view_property("hints", "QVariantList")
@@ -145,7 +145,7 @@ class Backend(QObject):
         "controllers": Console.controllers_view,
         "pairing": Console.pairing_view,
         "dialog": Console.dialog_view,
-        "newPad": Console.new_pad_view,
+        "buttons": Console.buttons_view,
         "menu": Console.menu_view,
         "launch": Console.launch_view,
         "hints": lambda c: [list(h) for h in c.hints()],
@@ -500,12 +500,19 @@ class Backend(QObject):
     def key(self, ev):
         """A key on a real keyboard (for development, and the Mac later):
         arrows, Enter, Escape, Backspace (X), Page Up/Down (LB/RB), F1 or
-        Home (Home), F2 (Y), F3 (Start). On Add a game, typing and Ctrl+V go
+        Home (Home), F2 (Y), F3 (Start), the power key (the power menu). On
+        Add a game, typing and Ctrl+V go
         into the field and Home/End move the caret. Held keys repeat only
         where a pad's would: a held Enter would choose again on the next
         screen, e.g. Remove in the confirm its first press opened."""
         c = self.console
         k, mods = ev.key(), ev.modifiers()
+        if k in (Qt.Key_PowerOff, Qt.Key_PowerDown):
+            # A keyboard's power key: the power menu, as the Pi's button
+            # opens it (power.py watches that one itself).
+            if not ev.isAutoRepeat():
+                self.wrap(c.power_pressed)()
+            return True
         if c.typing():
             if k == Qt.Key_V and mods & (Qt.ControlModifier | Qt.MetaModifier):
                 self.wrap(c.type_text)(QGuiApplication.clipboard().text(), True)

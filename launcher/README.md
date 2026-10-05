@@ -76,5 +76,23 @@ Either restarts the launcher if the console is up.
 ## A keyboard
 
 For development: arrows, Enter (A), Escape (B), Backspace (X), Page Up and
-Down (LB, RB), F1 or Home (Home), F2 (Y), F3 (Start). On Add a game, typing
-and Ctrl+V go into the field and Home and End move the caret.
+Down (LB, RB), F1 or Home (Home), F2 (Y), F3 (Start), and the power key
+(the power menu, as the Pi's power button). On Add a game, typing and
+Ctrl+V go into the field and Home and End move the caret.
+
+## Pads
+
+A is the button that confirms and B the one that goes back, by their
+labels: on a Nintendo pad (an 8BitDo in Switch mode is one) A is the right
+button, on Xbox and PlayStation pads the bottom one (couchmix-input maps
+them). The hints and dialogs name the buttons of the pad pressed last, so a
+PlayStation pad's say × and ○.
+
+Pads pair on the pairing screen (Controllers > Pair controllers), which
+pairs every pad put in pairing mode while it's up and lists each with its
+player number. It opens by itself when no controller has been connected for
+3 s, over a game whose last pad dropped too, and stays until B or Done. A
+pad that's gone silent still counts as connected: the kernel drops one
+that's really gone. The Pi's power button opens the power menu (Restart,
+Shut down, Cancel). Restart and Shut down's confirm, there and in
+Settings, opens on Cancel: A presses the focused button.

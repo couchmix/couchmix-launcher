@@ -1,6 +1,9 @@
 // A yes/no question over everything: "Uninstall X?" before a page command
 // that loses something, or a controller asking BlueZ to connect. A says
-// yes, B says no, and the buttons say so.
+// yes, B says no, and the buttons say so, named as on the pad in use.
+// Restart and Shut down's confirm is the exception: it has a focus, on
+// Cancel when it opens (info.focus "no"), A presses the focused button and
+// the hints say so (milestone 012).
 import QtQuick
 
 Item {
@@ -9,6 +12,8 @@ Item {
     readonly property real u: root.u
     readonly property var info: backend.dialog
     readonly property bool warn: info.kind === "confirm"
+    readonly property string focusOn: info.focus || ""  // "yes", "no", or "" (A yes, B no)
+    readonly property bool focusing: focusOn !== ""
 
     visible: shown
 
@@ -61,24 +66,27 @@ Item {
                 anchors.horizontalCenter: parent.horizontalCenter
                 spacing: 40 * dlg.u
                 Rectangle {
+                    objectName: "dialogYes"
+                    readonly property bool lit: !dlg.focusing || dlg.focusOn === "yes"
                     width: yes.implicitWidth + 70 * dlg.u
                     height: 84 * dlg.u
                     radius: 16 * dlg.u
-                    color: dlg.warn ? root.cBad : root.cAccent
+                    color: !lit ? root.cPanelHi : dlg.warn ? root.cBad : root.cAccent
                     Row {
                         id: yes
                         anchors.centerIn: parent
                         spacing: 14 * dlg.u
                         Glyph {
                             anchors.verticalCenter: parent.verticalCenter
-                            label: "A"
+                            visible: !dlg.focusing
+                            label: backend.buttons.A || "A"
                             fill: root.cBg
                             ink: dlg.warn ? root.cBad : root.cAccent
                         }
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             text: dlg.info.yes || "Yes"
-                            color: root.cBg
+                            color: parent.parent.lit ? root.cBg : root.cFg
                             font.family: root.sans
                             font.pixelSize: 34 * dlg.u
                             font.bold: true
@@ -86,25 +94,38 @@ Item {
                     }
                 }
                 Rectangle {
+                    objectName: "dialogNo"
+                    readonly property bool lit: dlg.focusOn === "no"
                     width: no.implicitWidth + 70 * dlg.u
                     height: 84 * dlg.u
                     radius: 16 * dlg.u
-                    color: root.cPanelHi
+                    color: lit ? root.cAccent : root.cPanelHi
                     Row {
                         id: no
                         anchors.centerIn: parent
                         spacing: 14 * dlg.u
-                        Glyph { anchors.verticalCenter: parent.verticalCenter; label: "B" }
+                        Glyph {
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: !dlg.focusing
+                            label: backend.buttons.B || "B"
+                        }
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             text: dlg.info.no || "No"
-                            color: root.cFg
+                            color: parent.parent.lit ? root.cBg : root.cFg
                             font.family: root.sans
                             font.pixelSize: 34 * dlg.u
                             font.bold: true
                         }
                     }
                 }
+            }
+            // With a focus, A presses the focused button: say so.
+            Hints {
+                objectName: "dialogHints"
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: dlg.focusing
+                hints: dlg.focusing ? backend.hints : []
             }
         }
     }

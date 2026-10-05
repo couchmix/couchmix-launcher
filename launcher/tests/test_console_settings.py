@@ -21,8 +21,8 @@ sys.path.insert(0, os.path.join(REPO, "system"))
 sys.path.insert(0, os.path.join(REPO, "system", "tests"))
 sys.path.insert(0, HERE)
 
-from couchmix_launcher.console import (HOME_HOLD_S, KEEP_AFTER_S, LOW_STORAGE, NO_SYSTEM,  # noqa: E402
-                                       PLACE_SAVE_S, POWER_GIVE_UP_S, Console, read_place)
+from couchmix_launcher.console import (KEEP_AFTER_S, LOW_STORAGE, NO_SYSTEM, PLACE_SAVE_S,  # noqa: E402
+                                       POWER_GIVE_UP_S, Console, read_place)
 from couchmix_system.display import Display  # noqa: E402
 from test_console import GAMES, Base, Clock, Sock, game  # noqa: E402
 from test_display import FakeRandr, FakeSettings  # noqa: E402
@@ -153,7 +153,7 @@ class SettingsScreen(SystemBase):
         c = self.settings()
         self.assertEqual(c.settings_view()["panel"]["note"], NO_SYSTEM)
         self.to_row("Restart")
-        self.press("confirm", "confirm")
+        self.press("confirm", "left", "confirm")
         self.assertEqual(c.toasts_said[-1], NO_SYSTEM)
         self.assertIsNone(c.powering)
         self.to_row("Storage")
@@ -236,40 +236,59 @@ class DisplayModes(SystemBase):
 
 
 class PowerMenu(SystemBase):
-    def hold_home(self, seconds, via="button"):
-        self.c.on_input({"event": "press", "action": "home", "slot": 0, "key": "p0", "via": via,
-                         "sent": {"running": "home", "paused": "resume"}.get(self.c.state)})
-        self.advance(seconds)
+    """The Pi's power button (milestone 012): Restart, Shut down, Cancel,
+    on Cancel. Home held does nothing now: turning an 8BitDo off is holding
+    its Home, and the presses after it restarted the Pi."""
 
-    def release_home(self):
-        self.c.on_input({"event": "release", "action": "home", "slot": 0, "key": "p0"})
+    def pad(self, action, key="p0"):
+        self.c.on_input({"event": "press", "action": action, "slot": 0, "key": key, "repeat": False,
+                         "via": "button", "sent": {"running": "home", "paused": "resume"}.get(self.c.state)
+                         if action == "home" else None})
 
-    def test_home_held_in_the_library(self):
+    def test_the_power_button_opens_it_on_cancel(self):
         c = self.connect()
-        self.hold_home(HOME_HOLD_S - 0.5)
-        self.release_home()
-        self.advance(1)
-        self.assertFalse(c.power_menu, "a short press isn't a hold")
-        self.hold_home(HOME_HOLD_S)
+        c.power_pressed()
         self.assertTrue(c.power_menu)
         v = c.power_view()
-        self.assertEqual((v["title"], v["items"], v["focus"]), ("Power", ["Restart", "Shut down", "Cancel"], 0))
+        self.assertEqual((v["title"], v["items"], v["focus"]), ("Power", ["Restart", "Shut down", "Cancel"], 2))
+        self.assertEqual(v["hints"], [["A", "Select"], ["B", "Cancel"]])
         self.assertEqual(c.hints(), [], "the menu shows its own")
-        self.release_home()
-        self.assertTrue(c.power_menu, "letting go doesn't close it")
-        self.press("down", "confirm")
+        self.assertEqual(self.kinds("power_menu")[-1]["why"], "power_button")
+        self.press("confirm")  # Cancel
+        self.assertEqual((c.power_menu, c.power_ask, c.dialog_view()), (False, None, {}))
+        c.power_pressed()
+        self.press("up", "confirm")  # Shut down
         self.assertFalse(c.power_menu)
         d = c.dialog_view()
         self.assertEqual((d["kind"], d["title"], d["yes"]), ("confirm", "Shut down the console?", "Shut down"))
         self.press("back")
         self.assertEqual((c.dialog_view(), c.power_ask), ({}, None))
+        c.power_pressed()
+        self.press("back")
+        self.assertFalse(c.power_menu)
         self.assertNotIn("power", self.system.cmds())
+
+    def test_it_never_opens_pairing(self):
+        c = self.connect()
+        c.on_bt_up()
+        c.power_pressed()
+        self.assertEqual(c.screen, "library")
+        self.assertNotIn("pair_start", self.bt.cmds())
+        self.assertEqual(self.kinds("power_button")[-1]["state"], "idle")
+
+    def test_holding_home_does_nothing(self):
+        c = self.connect()
+        self.pad("home")
+        self.advance(5)
+        c.on_input({"event": "release", "action": "home", "slot": 0, "key": "p0"})
+        self.assertFalse(c.power_menu)
+        self.assertEqual(self.kinds("power_menu"), [])
 
     def test_a_pairing_prompt_shows_over_it(self):
         """A prompt takes A and B while it's up, so it's the prompt that's
         drawn, not the menu A would seem to choose from."""
         c = self.connect()
-        self.hold_home(HOME_HOLD_S)
+        c.power_pressed()
         c.on_bt({"event": "prompt", "id": 3, "request": "authorize_service", "address": "1C:00"})
         self.assertEqual(c.power_view(), {})
         self.assertEqual(c.dialog_view()["kind"], "prompt")
@@ -278,59 +297,136 @@ class PowerMenu(SystemBase):
         self.assertTrue(c.power_view()["menu"], "back once it's answered")
         self.assertNotIn("power", self.system.cmds())
 
-    def test_cancel(self):
-        c = self.connect()
-        self.hold_home(HOME_HOLD_S)
-        self.press("up", "confirm")  # Cancel
-        self.assertEqual((c.power_menu, c.power_ask), (False, None))
-        self.hold_home(HOME_HOLD_S)
-        self.press("back")
-        self.assertFalse(c.power_menu)
-
-    def test_start_held_into_home_isnt_a_hold(self):
-        c = self.connect()
-        self.hold_home(HOME_HOLD_S + 1, via="hold")
-        self.assertFalse(c.power_menu)
-
-    def test_a_pad_that_dropped_while_held(self):
-        c = self.connect()
-        self.c.on_input({"event": "press", "action": "home", "slot": 0, "key": "p0", "via": "button"})
-        c.on_input({"event": "pads", "pads": []})
-        self.advance(HOME_HOLD_S)
-        self.assertFalse(c.power_menu)
-
-    def test_over_the_game_the_press_paused(self):
+    def test_over_a_running_game_it_pauses_first(self):
         c = self.connect(state="running")
-        self.hold_home(0.05)
-        c.on_sup({"event": "state", "state": "paused", "game": "a1"})  # couchmix-input sent home
+        c.power_pressed()
+        self.assertEqual(self.sup.last("home")["cmd"], "home")
+        self.assertFalse(c.power_menu, "not over the game")
+        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
         self.assertEqual(c.look(), "menu")
-        self.advance(HOME_HOLD_S)
         self.assertTrue(c.power_menu)
-        self.press("confirm")
+        self.assertEqual(c.power_view()["focus"], 2)
+        self.press("up", "up", "confirm")  # Restart
         d = c.dialog_view()
         self.assertEqual(d["body"], "The game is saved and closed first. It comes back on by itself.")
-        self.press("confirm")
+        self.press("left", "confirm")
         self.assertEqual(self.system.last("power"), {"cmd": "power", "action": "reboot"})
         self.assertEqual(c.power_view()["title"], "Restarting...")
 
+    def test_over_a_paused_game_at_once(self):
+        c = self.connect(state="paused")
+        c.power_pressed()
+        self.assertTrue(c.power_menu)
+        self.assertNotIn("home", self.sup.cmds())
+
+    def test_during_a_launch_once_the_game_runs(self):
+        c = self.connect()
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        c.power_pressed()
+        self.assertNotIn("home", self.sup.cmds(), "a game starting can't be paused")
+        self.advance(5)  # a slow start
+        c.on_sup({"event": "state", "state": "running", "game": "a1"})
+        self.assertEqual(self.sup.cmds()[-1], "home")
+        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        self.assertTrue(c.power_menu)
+
+    def test_a_pause_long_after_isnt_the_power_buttons(self):
+        c = self.connect(state="running")
+        c.power_pressed()
+        self.advance(4)  # the pause never came; the player pauses later
+        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        self.assertFalse(c.power_menu)
+
+    def test_a_confirm_goes_with_the_pad_that_opened_it(self):
+        """Settings' Restart, answered by the pad being turned off (holding
+        its Home), would restart the console: the confirm goes with it."""
+        c = self.settings()
+        c.on_input({"event": "pads", "pads": [{"key": "p0", "slot": 0, "name": "Pad"},
+                                               {"key": "p1", "slot": 1, "name": "Pro Controller"}]})
+        self.to_row("Restart")
+        self.pad("confirm", key="p1")
+        self.assertEqual(c.power_ask, "reboot")
+        c.on_input({"event": "pads", "pads": [{"key": "p0", "slot": 0, "name": "Pad"}]})
+        self.assertEqual((c.power_ask, c.dialog_view()), (None, {}))
+        self.assertEqual(self.kinds("power_ask_dropped")[-1]["key"], "p1")
+        # Another pad's going leaves it; so does any pad's for one the
+        # keyboard opened.
+        self.pad("confirm")
+        c.on_input({"event": "pads", "pads": [{"key": "p0", "slot": 0, "name": "Pad"},
+                                               {"key": "p2", "slot": 1, "name": "DualSense"}]})
+        c.on_input({"event": "pads", "pads": [{"key": "p0", "slot": 0, "name": "Pad"}]})
+        self.assertEqual(c.power_ask, "reboot")
+        self.press("back")
+        c.press("confirm", "keyboard")
+        c.on_input({"event": "pads", "pads": []})
+        self.assertEqual(c.power_ask, "reboot")
+        self.assertNotIn("power", self.system.cmds())
+
+    def test_the_power_buttons_menu_stays_when_a_pad_goes(self):
+        c = self.connect()
+        c.power_pressed()
+        c.on_input({"event": "pads", "pads": []})
+        self.assertTrue(c.power_menu)
+        # Its confirm, chosen with a pad that then goes, goes with it.
+        c.on_input({"event": "pads", "pads": [{"key": "p0", "slot": 0, "name": "Pad"}]})
+        self.pad("up")
+        self.pad("confirm")
+        self.assertEqual(c.power_ask, "poweroff")
+        c.on_input({"event": "pads", "pads": []})
+        self.assertIsNone(c.power_ask)
+
     def test_gone_when_the_game_resumes(self):
         c = self.connect(state="paused")
-        self.hold_home(HOME_HOLD_S)
-        self.assertFalse(c.power_menu, "that Home resumed the game")
-        c.on_sup({"event": "state", "state": "running", "game": "a1"})
-        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
-        c.open_power_menu("test")
-        self.press("confirm")
+        c.power_pressed()
+        self.press("up", "up", "confirm")
         self.assertEqual(c.power_ask, "reboot")
         c.on_sup({"event": "state", "state": "running", "game": "a1"})  # resumed from elsewhere
         c.on_sup({"event": "state", "state": "paused", "game": "a1"})
         self.assertEqual((c.power_menu, c.power_ask, c.dialog_view()), (False, None, {}))
 
-    def test_not_while_a_game_runs(self):
-        c = self.connect(state="running")
-        self.hold_home(HOME_HOLD_S)  # couchmix-input's Home resumed nothing: still running
-        self.assertFalse(c.power_menu)
+    def test_its_confirm_opens_on_cancel(self):
+        """Restart and Shut down's confirm: A presses the button with the
+        focus, which starts on Cancel (milestone 012's decision)."""
+        c = self.settings()
+        self.to_row("Restart")
+        self.press("confirm")
+        d = c.dialog_view()
+        self.assertEqual((d["title"], d["yes"], d["no"], d["focus"]),
+                         ("Restart the console?", "Restart", "Cancel", "no"))
+        self.assertEqual(c.hints(), [("A", "Select"), ("B", "Cancel")])
+        self.press("confirm")  # Cancel
+        self.assertEqual((c.power_ask, c.dialog_view(), c.screen), (None, {}, "settings"))
+        self.assertEqual(self.kinds("power_cancel")[-1]["why"], "confirm")
+        self.press("confirm")
+        self.press("right")
+        self.assertEqual(c.dialog_view()["focus"], "yes")
+        self.press("right")
+        self.assertEqual(c.dialog_view()["focus"], "no", "two buttons: it goes back and forth")
+        self.press("up")
+        self.assertEqual(c.dialog_view()["focus"], "yes")
+        self.press("back")  # B cancels wherever the focus is
+        self.assertIsNone(c.power_ask)
+        self.press("confirm")
+        self.assertEqual(c.dialog_view()["focus"], "no", "on Cancel again")
+        self.press("left", "confirm")
+        self.assertEqual(self.system.last("power"), {"cmd": "power", "action": "reboot"})
 
+    def test_the_power_buttons_shut_down_asks_on_cancel_too(self):
+        c = self.connect()
+        c.power_pressed()
+        self.press("up", "confirm")  # Shut down
+        self.assertEqual((c.power_ask, c.dialog_view()["focus"]), ("poweroff", "no"))
+        self.press("confirm")
+        self.assertEqual((c.power_ask, c.power_menu), (None, False))
+        self.assertNotIn("power", self.system.cmds())
+
+    def test_nothing_while_restarting(self):
+        c = self.connect()
+        c.power_pressed()
+        self.press("up", "up", "confirm", "left", "confirm")
+        self.assertEqual(c.power_view()["title"], "Restarting...")
+        c.power_pressed()
+        self.assertFalse(c.power_menu)
 
 class Restarting(SystemBase):
     def restart(self):
@@ -338,7 +434,7 @@ class Restarting(SystemBase):
         self.to_row("Restart")
         self.press("confirm")
         self.assertEqual(c.dialog_view()["title"], "Restart the console?")
-        self.press("confirm")
+        self.press("left", "confirm")
         self.assertEqual(self.system.last("power"), {"cmd": "power", "action": "reboot"})
         return c
 
@@ -524,7 +620,7 @@ class Place(Base):
         for _ in range(4):
             self.press("right")
             c.lib_first_row()
-        self.assertEqual(len(self.timers), 1 + 2, "one save booked (and the two start-up timers)")
+        self.assertEqual(len(self.timers), 1 + 1, "one save booked (and the start-up timer)")
         self.advance(PLACE_SAVE_S)
         self.assertEqual(read_place(self.path)["index"], 4)
 

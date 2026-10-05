@@ -37,7 +37,7 @@ from test_display import FakeRandr  # noqa: E402
 from test_sound import HDMI0, HDMI1, FakeAudio  # noqa: E402
 
 if qt:
-    from couchmix_launcher.console import HOME_HOLD_S, KEEP_AFTER_S, read_place
+    from couchmix_launcher.console import KEEP_AFTER_S, read_place
 
 
 class System:
@@ -217,7 +217,12 @@ class Headless(Driver, unittest.TestCase):
         self.to_row("Restart")
         self.tap("a")
         self.assertEqual(self.backend.views["dialog"]["title"], "Restart the console?")
+        self.assertEqual(self.backend.views["dialog"]["focus"], "no", "on Cancel")
+        self.assertTrue(self.item("dialogHints").isVisible())
         self.shot("settings-restart-confirm")
+        self.tap("left")
+        self.assertEqual(self.backend.views["dialog"]["focus"], "yes")
+        self.shot("settings-restart-confirm-yes")
         self.tap("a")
         self.assertTrue(self.pump(lambda: self.logged("toast") and self.logged("toast")[-1]["text"].startswith(
             "Dry run, so no restart")))
@@ -234,15 +239,18 @@ class Headless(Driver, unittest.TestCase):
         self.tap("right")
         self.assertEqual(la.lib_index(), 0, "nothing to choose while it goes")
 
-    def test_power_menu_by_holding_home_in_the_library(self):
+    def test_power_menu_from_the_power_button(self):
         la = self.ready()
         self.input({"event": "press", "action": "home", "slot": 0, "key": "test-pad", "via": "button",
                     "sent": None})
-        self.assertTrue(self.pump(lambda: la.power_menu, timeout=HOME_HOLD_S + 1))
+        self.pump(timeout=2.5)
         self.input({"event": "release", "action": "home", "slot": 0, "key": "test-pad"})
+        self.assertFalse(la.power_menu, "Home held is nothing now")
+        self.backend.wrap(la.power_pressed)()
         self.assertTrue(self.item("powerMenu").isVisible())
+        self.assertEqual(la.power_view()["focus"], 2, "on Cancel")
         self.shot("power-menu")
-        self.tap("down")
+        self.tap("up")
         self.tap("a")
         self.assertEqual(self.backend.views["dialog"]["title"], "Shut down the console?")
         self.shot("power-shutdown-confirm")
@@ -250,25 +258,23 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(self.backend.views["dialog"], {})
 
     def test_restart_over_a_paused_game_quits_it_first(self):
-        """Home held during a game: the press pauses it (couchmix-input
-        sends home), the power menu replaces the Home menu, and Restart
-        has couchmix-system quit the game before it would call logind."""
+        """The power button during a game: it pauses the game (as Home
+        does), the power menu comes up over the Home menu, and Restart has
+        couchmix-system quit the game before it would call logind."""
         la = self.ready(play_seconds=30)
         self.tap("a")  # Probe's page
         self.tap("a")  # Play
         self.assertTrue(self.pump(lambda: la.state == "running"))
-        la.sup.send(cmd="home")
-        self.input({"event": "press", "action": "home", "slot": 0, "key": "test-pad", "via": "button",
-                    "sent": "home"})
-        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu"))
-        self.assertTrue(self.pump(lambda: la.power_menu, timeout=HOME_HOLD_S + 1))
-        self.input({"event": "release", "action": "home", "slot": 0, "key": "test-pad"})
+        self.backend.wrap(la.power_pressed)()
+        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "menu" and la.power_menu))
         self.shot("power-menu-over-game")
+        self.tap("up", 2)
         self.tap("a")  # Restart
         self.assertEqual(self.backend.views["dialog"]["body"],
                          "The game is saved and closed first. starfield-racer stops downloading; "
                          "Resume picks it up later. It comes back on by itself.")
         self.shot("power-restart-confirm-over-game")
+        self.tap("left")  # off Cancel
         self.tap("a")
         self.assertTrue(self.pump(lambda: la.state == "idle", timeout=8))
         self.assertTrue(self.pump(lambda: self.sys.logged("power_called")))
