@@ -438,9 +438,12 @@ class Play(Base, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.state == "running", 20), self.sup.output())
         self.assertTrue(self.pump(lambda: self.backend.frozen_))
         loaded = self.logged("loaded_seen")[-1]["t"]
+        # The supervisor's own times: when the launcher hears "loaded" can be
+        # a millisecond past the first frame on a busy machine.
+        info = [e for e in self.sup.events() if e["kind"] == "runner_info"][-1]["t"]
         first = [e for e in self.sup.events() if e["kind"] == "first_frame"][-1]["t"]
         frozen = self.logged("frozen")[-1]
-        self.assertLess(loaded, first, "loaded comes before the first frame")
+        self.assertLess(info, first, "loaded comes before the first frame")
         self.assertGreater(frozen["t"], loaded)
         self.assertEqual(self.logged("freeze_without_clear_frame"), [])
         self.close_game()
