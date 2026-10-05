@@ -79,6 +79,11 @@ NO_PAD_GRACE_S = 3.0  # no controller this long opens the pairing screen
 PAIR_RSSI_MIN = -85  # the pairing screen's cutoff
 PAIR_RETRY_S = 5.0  # a session refused or ended is asked for again this often
 POWER_PAUSE_S = 3.0  # the power button over a game: the pause it asks for has this long to come
+# The Pi's power button reaches the launcher twice: from its evdev node
+# (PowerButton) and, a few ms later, from labwc through SDL as K_POWER
+# (libinput takes the button for a keyboard). A press by the other way this
+# soon after, with no other press between, is the same press (milestone 013).
+POWER_ECHO_S = 0.5
 PAIR_LINE = "Hold the pairing button on a controller. Paired controllers appear here."
 NO_PAD_LINE = "Press a button on a paired controller, or hold the pairing button on a new one."
 POWER_MENU = [("Restart", "reboot"), ("Shut down", "poweroff"), ("Cancel", "cancel")]
@@ -426,6 +431,7 @@ class Launcher:
         self.power_ask_key = None
         self.power_ask_yes = False  # the confirm's focus: on Cancel until moved
         self.power_wait_until = None
+        self.power_last = None  # (when, via) of the last power press, for its echo
         self.powering = None
         self.power = PowerButton()
         self.power_scanned = time.monotonic()
@@ -536,6 +542,7 @@ class Launcher:
     def press(self, action, source, key=None):
         t = time.monotonic()
         self.press_key = key
+        self.power_last = None  # a power press after this is a press of its own, not an echo
         if self.powering:
             return
         if action == "home":  # from the keyboard
@@ -589,10 +596,19 @@ class Launcher:
         return self.press_library(action)
 
     # ── the power menu ──
-    def power_pressed(self):
-        """The Pi's power button: the power menu. Over a game it pauses the
-        game first, as Home does, and the menu comes over the Home menu."""
-        self.log("power_button", state=self.state)
+    def power_pressed(self, via="button"):
+        """The Pi's power button (via "button"), or a keyboard's power key
+        (via "key"): the power menu. Over a game it pauses the game first,
+        as Home does, and the menu comes over the Home menu. On the Pi one
+        press of the button comes both ways; the second is its echo, logged
+        as power_button_echo and dropped."""
+        now = time.monotonic()
+        last, self.power_last = self.power_last, (now, via)
+        if last and last[1] != via and now - last[0] < POWER_ECHO_S:
+            self.power_last = None  # the next one, whichever way, is a press of its own
+            self.log("power_button_echo", via=via, first=last[1], after_ms=round((now - last[0]) * 1000, 1))
+            return
+        self.log("power_button", state=self.state, via=via)
         if self.powering:
             return
         if self.state in ("running", "launching"):
@@ -1162,7 +1178,9 @@ class Launcher:
                     and self.state == "idle":
                 self.kb.caret_home() if ev.key == pygame.K_HOME else self.kb.caret_end()
             elif ev.key == pygame.K_POWER:
-                self.power_pressed()  # a keyboard's power key, as the Pi's button
+                # A keyboard's power key, as the Pi's button; on the Pi, the
+                # button's own press too, which PowerButton has read.
+                self.power_pressed("key")
             elif ev.key in self.KEYS:
                 action = self.KEYS[ev.key]
                 self.press(action, "keyboard")
@@ -1918,7 +1936,7 @@ class Launcher:
             self.power_scanned = now
             self.power.rescan()
         if self.power.pressed():
-            self.power_pressed()
+            self.power_pressed("button")
             self.dirty = True
         while True:
             try:

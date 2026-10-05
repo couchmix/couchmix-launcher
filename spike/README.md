@@ -222,20 +222,29 @@ pairing mode at -85 dBm or stronger, one at a time, until the screen sends
 for 2 minutes after the screen opens, a pad connects or a new one is
 heard, and 1.5 s once a minute otherwise. They're for the Pi 5's Wi-Fi,
 which shares the chip with Bluetooth: discovery nonstop took it off the
-network, and most of its packets wait out each burst (milestone 012). A
-pad connecting ends a burst under way, and the next waits 5 s while its
-driver sets it up (`--settle`): hid-nintendo's setup timed out on a choked
-radio. A pad that fails is tried again a few seconds later, three times at
-most, and doesn't end the session. A `pair_start` without `multi` pairs
-the first gamepad and ends,
-for tools and tests. Milestone 005's background watch, which paired pads
+network, and most of its packets wait out each burst (milestone 012).
+There's no discovery around a connection (milestone 013): a gamepad that
+BlueZ says is Connected or Paired ends a burst under way, and the next
+waits while its driver sets it up and 15 s after (`--settle`); bt-events
+logs each `hold` and each burst it holds back (`bursts_held`). A pad that
+fails is tried again a few seconds later, three times at most, and
+doesn't end the session. A `pair_start` without `multi` pairs the first
+gamepad and ends, for tools and tests. Milestone 005's background watch, which paired pads
 by itself and kept one only if A was pressed on it, is gone (milestone
 012): it disturbed connected pads, and the pairing screen replaced it.
 
 A gamepad that's connected with no input device 12 s later (its driver's
 probe failed, as hid-nintendo's did on a choked radio) is disconnected
 once, so it reconnects and gets probed again; it's not done again to the
-same pad for a minute, then two, four, up to 16.
+same pad for a minute, then two, four, up to 16. So is one with a motion
+sensor that sends nothing at all in the 5 s after its input devices
+appear (`silent_pad`, `--silent-wait`): the 8BitDo came up like that after
+a pairing (milestone 013), while a still pad's sensor reports nonstop.
+couchmix-bt reads the pad's event nodes itself, read-only, for those
+seconds. A pad without a motion sensor reports nothing while it lies
+still, so it's never called silent. bt-events logs every checked
+connection (`pad_setup`: when its input device came, and its first
+event).
 
 On the Pi it needs `python3-dbus-fast` and runs as `couchmix-bt.service`, part
 of `couchmix.target`. To look around without changing anything (no pairing,

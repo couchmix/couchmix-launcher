@@ -141,12 +141,13 @@ class ManagerProcess:
         self.sock = os.path.join(tmp, "bt.sock")
         self.log_path = os.path.join(tmp, "manager.log")
         # The input check is off unless a test turns it on: the container's
-        # /sys/class/input has none of the mock's pads. So is the settle
-        # after a pad connects, which would only slow the other tests.
+        # /sys/class/input has none of the mock's pads. So is the hold
+        # around a pad's connection, which would only slow the other tests.
         cmd = [sys.executable, BT, "--backend", backend, "--socket", self.sock, "--results", tmp,
                "--prompt-timeout", "2", "--connect-delay", "0.1", "--bonded-wait", "0.5",
                "--pair-window", "10", "--input-wait", "0", "--settle", "0",
-               "--sys-input", os.path.join(tmp, "sys-input"), *extra]
+               "--sys-input", os.path.join(tmp, "sys-input"), "--dev-input", os.path.join(tmp, "dev-input"),
+               *extra]
         self.log = open(self.log_path, "w")
         self.proc = subprocess.Popen(cmd, stdout=self.log, stderr=subprocess.STDOUT)
 
@@ -365,6 +366,19 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
 
     def attr(self, path, name):
         return self.helpers(path).GetAttr(name)
+
+    def logged(self, kind, **match):
+        """Records of this kind in the manager's bt-events.jsonl."""
+        try:
+            with open(os.path.join(self.tmp, "bt-events.jsonl")) as f:
+                recs = [json.loads(line) for line in f]
+        except FileNotFoundError:
+            return []
+        return [r for r in recs if r["kind"] == kind and all(r.get(k) == v for k, v in match.items())]
+
+    def wait_logged(self, kind, timeout=10.0, after=0.0, **match):
+        return wait_until(lambda: [r for r in self.logged(kind, **match) if r["t"] > after],
+                          timeout, f"{kind} {match}")[0]
 
     def call_agent(self, method, device="/", extra=""):
         return self.helpers("/").CallAgent(self.bus_name, method, device, str(extra))
@@ -1285,13 +1299,21 @@ raise dbus.exceptions.DBusException("Already Exists", name="org.bluez.Error.Alre
         c = self.client
         a = self.add_device(self.PAD_A, rssi=None)
         self.advertise({a: -60}, lambda: c.all("connected", address=self.PAD_A), what="A connected")
-        t = time.monotonic()
         with c.cond:
             c.cursor = len(c.events)
         wait_until(lambda: self.session()["state"] == "settling", timeout=1, what="settling")
         self.assertFalse(self.discovering())
+        self.assertEqual(self.client.cmd("status")["hold"]["address"], self.PAD_A)
         c.wait("discovering", on=True, session=sid, timeout=5)
-        self.assertGreater(time.monotonic() - t, 1.3, "not before the settle")
+        # Paired, then Connected: each holds discovery for the settle, from
+        # when BlueZ said so.
+        holds = self.logged("hold", address=self.PAD_A)
+        self.assertEqual([h["reason"] for h in holds], ["paired", "connected"])
+        self.assertEqual([h["discovering"] for h in holds], [False, False], "paused to pair")
+        on = [r for r in self.logged("event", event="discovering", on=True) if r["t"] > holds[-1]["t"]]
+        self.assertGreater(on[0]["t"] - holds[-1]["t"], 1.45, "not before the settle")
+        held = self.logged("bursts_held", session=sid)
+        self.assertEqual((held[-1]["reason"], held[-1]["address"]), ("connected", self.PAD_A))
         # A second pad pairs in the burst after it.
         b = self.add_device(self.PAD_B, rssi=None)
         self.advertise({b: -60}, lambda: c.all("connected", address=self.PAD_B), what="B connected")
@@ -1364,18 +1386,46 @@ raise dbus.exceptions.DBusException("Already Exists", name="org.bluez.Error.Alre
     # ── a connected pad with no input device ──
     PAD = "E4:17:D8:C5:97:08"
 
-    def input_node(self, name, uniq="", hid_uniq=None):
+    def input_node(self, name, uniq="", hid_uniq=None, event=None, sensor=False):
         """A node in the manager's /sys/class/input, as the kernel makes for
         a pad its driver took: hid-nintendo sets uniq to the pad's MAC in
-        capitals, and the HID device under it has bluetoothd's HID_UNIQ."""
+        capitals, and the HID device under it has bluetoothd's HID_UNIQ.
+        With an event node (an empty file in the manager's /dev/input, which
+        send_events writes to), and the accelerometer property in
+        properties for a motion sensor's."""
         node = os.path.join(self.tmp, "sys-input", name)
         os.makedirs(os.path.join(node, "device"), exist_ok=True)
         with open(os.path.join(node, "uniq"), "w") as f:
             f.write(uniq + "\n")
+        with open(os.path.join(node, "properties"), "w") as f:
+            f.write("40\n" if sensor else "0\n")
         if hid_uniq is not None:
             with open(os.path.join(node, "device", "uevent"), "w") as f:
                 f.write(f"DRIVER=nintendo\nHID_ID=0005:0000057E:00002009\nHID_NAME=Pro Controller\n"
                         f"HID_UNIQ={hid_uniq}\nMODALIAS=hid:b0005g0000v0000057Ep00002009\n")
+        if event:
+            os.makedirs(os.path.join(node, event), exist_ok=True)
+            os.makedirs(os.path.join(self.tmp, "dev-input"), exist_ok=True)
+            open(os.path.join(self.tmp, "dev-input", event), "wb").close()
+
+    def pad_nodes(self, address=PAD, sensor=True):
+        """The two input devices hid-nintendo makes for a Pro Controller:
+        its motion sensor's (input30, event5) and its own (input29,
+        event6)."""
+        if sensor:
+            self.input_node("input30", uniq=address, hid_uniq=address.lower(), event="event5", sensor=True)
+        self.input_node("input29", uniq=address, hid_uniq=address.lower(), event="event6")
+
+    def send_events(self, event, n=1):
+        """n struct input_events from the pad, on that node."""
+        with open(os.path.join(self.tmp, "dev-input", event), "ab") as f:
+            f.write(b"\0" * 24 * n)
+
+    def quiet(self):
+        """A fresh open of an evdev node sees only new events: forget the
+        ones the last connection's sent."""
+        for name in os.listdir(os.path.join(self.tmp, "dev-input")):
+            open(os.path.join(self.tmp, "dev-input", name), "wb").close()
 
     def pad_with_no_input(self, address=PAD, **kw):
         """A bonded pad, asleep, whose Disconnect works like BlueZ's; the
@@ -1423,12 +1473,17 @@ raise dbus.exceptions.DBusException("Already Exists", name="org.bluez.Error.Alre
         self.assertEqual(ev["action"], "backoff")
         self.assertGreater(ev["next_in"], 2.5)
         self.assertEqual(len(self.calls(path, "Disconnect")), 2)
-        # This time the driver takes it: that starts the count over.
+        # This time the driver takes it: that starts the count over (a pad
+        # with no motion sensor is looked at for a second more).
         self.bluez.DisconnectDevice("hci0", self.PAD)
         c.wait("disconnected", address=self.PAD)
         self.input_node("input29", uniq=self.PAD, hid_uniq=self.PAD.lower())
+        t = time.monotonic()
         self.bluez.ConnectDevice("hci0", self.PAD)
-        time.sleep(1.2)
+        setup = self.wait_logged("pad_setup", timeout=3, address=self.PAD)
+        self.assertLess(setup["input_after_s"], 0.5)
+        self.assertEqual((setup["sensor"], setup["first_event_after_s"]), (False, None))
+        self.assertLess(time.monotonic() - t, 2.0)
         self.assertEqual(len(c.all("no_input")), 4)
         self.bluez.DisconnectDevice("hci0", self.PAD)
         c.wait("disconnected", address=self.PAD)
@@ -1513,6 +1568,213 @@ raise dbus.exceptions.DBusException("Already Exists", name="org.bluez.Error.Alre
         self.assertEqual(self.client.all("no_input"), [])
         self.assertEqual(self.calls(path, "Disconnect"), [])
 
+    # ── a gamepad that says nothing (milestone 013) ──
+    def talking(self, address=PAD):
+        return [r for r in self.logged("pad_setup", address=address) if r["first_event_after_s"] is not None]
+
+    def test_silent_pad_is_disconnected_once(self):
+        # On the Pi the 8BitDo came up set up and silent after a pairing:
+        # not even its motion sensor, which a live pad streams nonstop.
+        # Disconnected once, so it reconnects; no better, left alone for the
+        # backoff, which it shares with the no-input check.
+        path = self.pad_with_no_input()
+        self.pad_nodes()
+        self.start_manager("--input-wait", "3", "--silent-wait", "0.8", "--input-backoff", "3",
+                           "--settle", "0.5")
+        c = self.client
+        t = time.monotonic()
+        self.bluez.ConnectDevice("hci0", self.PAD)
+        c.wait("connected", address=self.PAD)
+        ev = c.wait("silent_pad", address=self.PAD, timeout=4)
+        self.assertEqual((ev["action"], ev["nudges"], ev["name"]), ("disconnect", 1, "Pro Controller"))
+        self.assertEqual(ev["nodes"], ["event5", "event6"])
+        self.assertGreaterEqual(ev["after_s"], 0.8)
+        self.assertLess(time.monotonic() - t, 2.5, "the silent wait, not the input wait")
+        c.wait("disconnected", address=self.PAD)
+        self.assertEqual(len(self.calls(path, "Disconnect")), 1)
+        setup = self.logged("pad_setup", address=self.PAD)[-1]
+        self.assertEqual((setup["sensor"], setup["first_event_after_s"]), (True, None))
+        # The disconnect holds discovery, so it pages back in with the radio quiet.
+        self.assertEqual(self.logged("hold", address=self.PAD)[-1]["reason"], "reconnecting")
+        # It reconnects, silent again: left alone.
+        self.bluez.ConnectDevice("hci0", self.PAD)
+        ev = c.wait("silent_pad", address=self.PAD, timeout=4)
+        self.assertEqual((ev["action"], ev["nudges"]), ("backoff", 1))
+        self.assertLessEqual(ev["next_in"], 3)
+        self.assertEqual(len(self.calls(path, "Disconnect")), 1, "no loop")
+        self.assertEqual(c.all("no_input"), [])
+        # Turned off and on, it talks: that starts the count over.
+        self.bluez.DisconnectDevice("hci0", self.PAD)
+        c.wait("disconnected", address=self.PAD)
+        self.bluez.ConnectDevice("hci0", self.PAD)
+        time.sleep(0.3)
+        self.send_events("event5", 3)
+        wait_until(self.talking, timeout=3, what="it talking")
+        self.bluez.DisconnectDevice("hci0", self.PAD)
+        c.wait("disconnected", address=self.PAD)
+        self.quiet()
+        self.bluez.ConnectDevice("hci0", self.PAD)
+        ev = c.wait("silent_pad", address=self.PAD, timeout=4)
+        self.assertEqual((ev["action"], ev["nudges"]), ("disconnect", 1))
+        self.assertEqual(len(self.calls(path, "Disconnect")), 2)
+
+    def test_a_still_pad_with_a_motion_sensor_is_left_alone(self):
+        # Nobody touches it, but its sensor streams: that's a working pad.
+        path = self.pad_with_no_input()
+        self.pad_nodes()
+        self.start_manager("--input-wait", "3", "--silent-wait", "1.0")
+        c = self.client
+        self.bluez.ConnectDevice("hci0", self.PAD)
+        c.wait("connected", address=self.PAD)
+        time.sleep(0.4)
+        self.send_events("event5")
+        setup = wait_until(self.talking, timeout=3, what="it talking")[0]
+        self.assertGreaterEqual(setup["first_event_after_s"], 0.3)
+        time.sleep(1.2)
+        self.assertEqual(c.all("silent_pad") + c.all("no_input"), [])
+        self.assertEqual(self.calls(path, "Disconnect"), [])
+
+    def test_a_press_counts_too(self):
+        # A pad whose sensor says nothing but whose buttons do is no silent pad.
+        path = self.pad_with_no_input()
+        self.pad_nodes()
+        self.start_manager("--input-wait", "3", "--silent-wait", "1.0")
+        c = self.client
+        self.bluez.ConnectDevice("hci0", self.PAD)
+        c.wait("connected", address=self.PAD)
+        time.sleep(0.3)
+        self.send_events("event6", 2)
+        wait_until(self.talking, timeout=3, what="it talking")
+        time.sleep(1.2)
+        self.assertEqual(c.all("silent_pad"), [])
+        self.assertEqual(self.calls(path, "Disconnect"), [])
+
+    def test_a_pad_without_a_motion_sensor_is_never_silent(self):
+        # An Xbox pad reports only on a change: still, it says nothing, and
+        # that's no sign it's broken.
+        path = self.pad_with_no_input()
+        self.pad_nodes(sensor=False)
+        self.start_manager("--input-wait", "3", "--silent-wait", "0.5")
+        c = self.client
+        self.bluez.ConnectDevice("hci0", self.PAD)
+        c.wait("connected", address=self.PAD)
+        setup = self.wait_logged("pad_setup", timeout=3, address=self.PAD)
+        self.assertEqual((setup["sensor"], setup["first_event_after_s"], setup["nodes"]),
+                         (False, None, ["event6"]))
+        time.sleep(1.0)
+        self.assertEqual(c.all("silent_pad") + c.all("no_input"), [])
+        self.assertEqual(self.calls(path, "Disconnect"), [])
+
+    def test_a_motion_sensor_it_cant_read_isnt_judged(self):
+        path = self.pad_with_no_input()
+        self.pad_nodes()
+        os.chmod(os.path.join(self.tmp, "dev-input", "event5"), 0)
+        if os.access(os.path.join(self.tmp, "dev-input", "event5"), os.R_OK):
+            self.skipTest("running as root: nothing is unreadable")
+        self.start_manager("--input-wait", "3", "--silent-wait", "0.5")
+        c = self.client
+        self.bluez.ConnectDevice("hci0", self.PAD)
+        c.wait("connected", address=self.PAD)
+        failed = self.wait_logged("input_check_failed", timeout=3, address=self.PAD)
+        self.assertIn("event5", failed["detail"])
+        time.sleep(0.5)
+        self.assertEqual(c.all("silent_pad"), [])
+        self.assertEqual(self.calls(path, "Disconnect"), [])
+
+    def test_the_silent_wait_starts_once_its_driver_has_set_it_up(self):
+        # hid-nintendo took 5 s to set the 8BitDo up once: nothing's
+        # expected of it before its input devices are there.
+        path = self.pad_with_no_input()
+        self.start_manager("--input-wait", "4", "--silent-wait", "0.6")
+        c = self.client
+        t = time.monotonic()
+        self.bluez.ConnectDevice("hci0", self.PAD)
+        c.wait("connected", address=self.PAD)
+        time.sleep(1.0)
+        self.assertEqual(c.all("silent_pad"), [])
+        self.pad_nodes()
+        ev = c.wait("silent_pad", address=self.PAD, timeout=3)
+        self.assertGreater(time.monotonic() - t, 1.5)
+        self.assertGreaterEqual(ev["input_after_s"], 0.9)
+        c.wait("disconnected", address=self.PAD)
+        self.assertEqual(len(self.calls(path, "Disconnect")), 1)
+
+    def test_silent_wait_zero_never_listens(self):
+        path = self.pad_with_no_input()
+        self.pad_nodes()
+        self.start_manager("--input-wait", "1", "--silent-wait", "0")
+        c = self.client
+        self.bluez.ConnectDevice("hci0", self.PAD)
+        c.wait("connected", address=self.PAD)
+        setup = self.wait_logged("pad_setup", timeout=3, address=self.PAD)
+        self.assertIsNone(setup["first_event_after_s"])
+        time.sleep(0.5)
+        self.assertEqual(c.all("silent_pad") + c.all("no_input"), [])
+        self.assertEqual(self.calls(path, "Disconnect"), [])
+
+    # ── no discovery around a connection (milestone 013) ──
+    def test_hold_lasts_while_its_driver_sets_it_up(self):
+        # A pad wakes mid-burst: the burst ends at once, and none starts
+        # while its driver sets it up, nor --settle after its input device
+        # appears.
+        path = self.pad_with_no_input()
+        sid = self.start_multi("--input-wait", "4", "--silent-wait", "0.3", "--settle", "0.8",
+                               "--burst-on", "5", "--burst-off", "0.3")
+        c = self.client
+        time.sleep(0.3)
+        self.assertTrue(self.discovering())
+        self.bluez.ConnectDevice("hci0", self.PAD)
+        c.wait("connected", address=self.PAD)
+        c.wait("discovering", on=False, session=sid, timeout=2)
+        hold = self.logged("hold", address=self.PAD)[-1]
+        self.assertEqual((hold["reason"], hold["discovering"], hold["session"]), ("connected", True, sid))
+        self.assertEqual(hold["seconds"], 4.8, "--settle plus --input-wait at most")
+        time.sleep(1.2)  # past --settle, with no input device yet
+        self.assertFalse(self.discovering())
+        self.assertEqual(self.session()["state"], "settling")
+        held = self.logged("bursts_held", session=sid)[-1]
+        self.assertEqual((held["reason"], held["address"]), ("connected", self.PAD))
+        self.pad_nodes()
+        self.send_events("event5")
+        t = time.monotonic()
+        wait_until(lambda: self.logged("hold", address=self.PAD, reason="set_up"), timeout=2, what="set up")
+        c.wait("discovering", on=True, session=sid, timeout=3)
+        self.assertGreater(time.monotonic() - t, 0.6, "--settle after it was set up")
+        self.assertLess(time.monotonic() - t, 2.0)
+        self.assertEqual(self.calls(path, "Disconnect"), [])
+        c.cmd("pair_cancel")
+        c.wait("session_done", session=sid)
+
+    def test_a_screen_opened_as_a_pad_connects_waits(self):
+        # The screen opens by itself while the pads sleep; one wakes just
+        # as it opens: its first burst waits.
+        self.add_paired_pad(self.PAD_A)
+        self.start_manager("--settle", "1.2")
+        c = self.client
+        self.bluez.ConnectDevice("hci0", self.PAD_A)
+        c.wait("connected", address=self.PAD_A)
+        t = time.monotonic()
+        sid = c.cmd("pair_start", multi=True)["session"]["id"]
+        c.wait("discovering", on=True, session=sid, timeout=4)
+        self.assertGreater(time.monotonic() - t, 0.9)
+        held = self.logged("bursts_held", session=sid)
+        self.assertEqual([(h["reason"], h["address"]) for h in held], [("connected", self.PAD_A)])
+        self.assertFalse(self.logged("hold", address=self.PAD_A)[-1]["discovering"], "no session yet")
+        self.assertIsNone(c.cmd("status")["hold"])
+        c.cmd("pair_cancel")
+        c.wait("session_done", session=sid)
+
+    def test_a_keyboard_connecting_holds_nothing(self):
+        self.add_paired_pad("DC:2C:26:00:00:02", icon="input-keyboard", cls=KEYBOARD_CLASS)
+        sid = self.start_multi("--settle", "5", "--burst-on", "0.5", "--burst-off", "0.3")
+        c = self.client
+        self.bluez.ConnectDevice("hci0", "DC:2C:26:00:00:02")
+        c.wait("discovering", on=False, session=sid, timeout=2)
+        c.wait("discovering", on=True, session=sid, timeout=2)
+        self.assertEqual(self.logged("hold"), [])
+        c.cmd("pair_cancel")
+        c.wait("session_done", session=sid)
+
 
 class InputDeviceOf(unittest.TestCase):
     """Which input node is a Bluetooth pad's, read from sysfs."""
@@ -1546,6 +1808,26 @@ class InputDeviceOf(unittest.TestCase):
     def test_no_sysfs_is_an_error_not_none(self):
         with self.assertRaises(OSError):
             self.of("E4:17:D8:C5:97:08", os.path.join(self.root, "missing"))
+
+    def test_all_of_a_pads_nodes_and_which_is_its_motion_sensor(self):
+        import couchmix_bt
+        self.node("input29", "E4:17:D8:C5:97:08", "HID_UNIQ=e4:17:d8:c5:97:08\n")
+        self.node("input30", "E4:17:D8:C5:97:08", "HID_UNIQ=e4:17:d8:c5:97:08\n")
+        self.node("input0", "")
+        os.makedirs(os.path.join(self.root, "input29", "event6"))
+        os.makedirs(os.path.join(self.root, "input30", "event5"))
+        os.makedirs(os.path.join(self.root, "input29", "js0"))
+        for name, props in (("input29", "0"), ("input30", "40"), ("input0", "0")):
+            with open(os.path.join(self.root, name, "properties"), "w") as f:
+                f.write(props + "\n")
+        self.assertEqual(couchmix_bt.input_nodes_of("e4:17:d8:c5:97:08", self.root), [
+            {"input": "input29", "event": "event6", "sensor": False},
+            {"input": "input30", "event": "event5", "sensor": True}])
+        self.assertEqual(couchmix_bt.input_nodes_of("E4:17:D8:00:00:01", self.root), [])
+        # A node whose event node isn't there yet, and no properties file.
+        self.node("input31", "", "HID_UNIQ=1c:a0:b8:00:00:01\n")
+        self.assertEqual(couchmix_bt.input_nodes_of("1C:A0:B8:00:00:01", self.root),
+                         [{"input": "input31", "event": None, "sensor": False}])
 
 
 class FakeBackendTest(unittest.TestCase):
