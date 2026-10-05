@@ -192,7 +192,7 @@ class Headless(Driver, unittest.TestCase):
         every colour at once, no restart; kept in launcher-state.json."""
         state = os.path.join(self.tmp, "launcher-state.json")
         la = self.ready(state=state, system=False)
-        theme = self.view.rootObject().property("cBg").name()
+        theme = self.view.rootObject().property("ground").name()
         self.assertEqual(theme, "#f4f4f1")
         self.open_settings()
         self.tap("a")  # among Display's: with no couchmix-system, on Light
@@ -200,7 +200,7 @@ class Headless(Driver, unittest.TestCase):
         self.tap("a")
         self.assertEqual(self.backend.views["theme"]["ground"], "#121316")
         self.pump(timeout=0.1)
-        self.assertEqual(self.view.rootObject().property("cBg").name(), "#121316")
+        self.assertEqual(self.view.rootObject().property("ground").name(), "#121316")
         self.shot("settings-appearance-dark")
         self.assertTrue(self.pump(lambda: (read_place(state) or {}).get("appearance") == "dark", timeout=2))
         self.tap("b")
@@ -209,7 +209,7 @@ class Headless(Driver, unittest.TestCase):
         self.shot("home-dark")
         self.close_launcher()
         la = self.launcher(state=state)
-        self.assertEqual(self.view.rootObject().property("cBg").name(), "#121316", "dark from the first frame")
+        self.assertEqual(self.view.rootObject().property("ground").name(), "#121316", "dark from the first frame")
 
     def test_restart_from_settings_is_a_dry_run_here(self):
         la = self.ready()

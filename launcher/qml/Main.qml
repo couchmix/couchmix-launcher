@@ -28,6 +28,7 @@ Item {
     readonly property bool screens: look === "content"
 
     readonly property int fade: Theme.fade  // Fader.qml's
+    readonly property color ground: Theme.ground  // what test_settings_ui reads
 
     Item {
         id: content

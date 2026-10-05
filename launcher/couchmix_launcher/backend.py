@@ -53,12 +53,14 @@ GAME_APP_ID = "couchmix-game"
 
 
 class Tiles(QAbstractListModel):
-    """Home's row or All games' grid, for QML's Repeater. Reset only when
-    the set of tiles changes, so focus and animations survive status
-    updates. The same tiles in another order (the suspended game comes
-    first) are moved: a reset recreates every tile, about 25 ms in the sim
-    and over 100 ms on the Pi, and the order changes on every Home and
-    Resume."""
+    """Home's row or All games' grid, for QML's Repeater. Tiles that come
+    and go are inserted and removed, and the same tiles in another order
+    (the suspended game comes first) are moved, so focus and animations
+    survive, and so do the other tiles: a reset recreates every tile and
+    its cover, about 25 ms in the sim and 40-100 ms on the Pi. The order
+    changes on every Home and Resume, and the set too when the suspended
+    game wasn't on home's row (past its twelve). Reset only from empty, or
+    when most of it changes."""
 
     ROLES = ("key", "kind", "name", "badge", "brief", "tone", "icon", "progress", "cover")
 
@@ -81,17 +83,34 @@ class Tiles(QAbstractListModel):
 
     def set_rows(self, rows):
         keys = [r["key"] for r in rows]
-        if sorted(keys) != sorted(r["key"] for r in self.rows):
-            self.beginResetModel()
-            self.rows = rows
-            self.endResetModel()
+        old = [r["key"] for r in self.rows]
+        gone = set(old) - set(keys)
+        came = set(keys) - set(old)
+        if (len(set(keys)) != len(keys) or not self.rows
+                or len(gone) + len(came) > max(4, len(keys) // 2)):
+            if keys != old or rows != self.rows:
+                self.beginResetModel()
+                self.rows = rows
+                self.endResetModel()
             return
-        for i, key in enumerate(keys):
-            if self.rows[i]["key"] != key:
-                j = next(j for j in range(i + 1, len(self.rows)) if self.rows[j]["key"] == key)
-                self.beginMoveRows(QModelIndex(), j, j, QModelIndex(), i)
-                self.rows.insert(i, self.rows.pop(j))
-                self.endMoveRows()
+        for i in range(len(self.rows) - 1, -1, -1):
+            if self.rows[i]["key"] in gone:
+                self.beginRemoveRows(QModelIndex(), i, i)
+                del self.rows[i]
+                self.endRemoveRows()
+        for i, row in enumerate(rows):
+            key = row["key"]
+            if i < len(self.rows) and self.rows[i]["key"] == key:
+                continue
+            if key in came:
+                self.beginInsertRows(QModelIndex(), i, i)
+                self.rows.insert(i, row)
+                self.endInsertRows()
+                continue
+            j = next(j for j in range(i + 1, len(self.rows)) if self.rows[j]["key"] == key)
+            self.beginMoveRows(QModelIndex(), j, j, QModelIndex(), i)
+            self.rows.insert(i, self.rows.pop(j))
+            self.endMoveRows()
         for i, (old, new) in enumerate(zip(self.rows, rows)):
             if old != new:
                 self.rows[i] = new

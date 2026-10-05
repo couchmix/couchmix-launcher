@@ -94,9 +94,9 @@ class Headless(Driver, unittest.TestCase):
     def tearDown(self):
         self.assertEqual(self.qml_warnings(), [])
 
-    def start_fake(self, play_seconds=0.6, seed="demo"):
+    def start_fake(self, play_seconds=0.6, seed="demo", carts=None):
         import fake_library_supervisor as fls
-        args = types.SimpleNamespace(socket=self.sock, carts=None, seed=seed, play_seconds=play_seconds,
+        args = types.SimpleNamespace(socket=self.sock, carts=carts, seed=seed, play_seconds=play_seconds,
                                      launch_seconds=0.5)
         self.fake = fls.Fake(args)
         threading.Thread(target=self.fake.serve, daemon=True).start()
@@ -585,6 +585,54 @@ class Headless(Driver, unittest.TestCase):
         self.fake_call({"cmd": "force_quit"})
         self.assertTrue(self.pump(lambda: la.state == "idle" and b.look_ == "content"))
         self.assertEqual(resets, [])
+
+    def test_home_over_a_game_off_the_row_rebuilds_nothing(self):
+        """Home over a game that isn't on home's row (past its twelve, as a
+        dev cart is in a big library): its tile comes in at the front and
+        the twelfth goes, one insert and one remove, and every other tile
+        stays. A rebuilt row recreated every tile and its cover: 40-65 ms
+        of the first Home after each start on the Pi. Closing the game
+        puts the row back the same way."""
+        carts = os.path.join(self.tmp, "carts")
+        os.makedirs(carts)
+        for i in range(6):
+            open(os.path.join(carts, f"zz-cart{i}.wasc"), "w").close()
+        self.start_fake(carts=carts)
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.has_library and la.games and la.carts and la.look() == "content"))
+        b = self.backend
+        on_row = [k for k, _ in la.row_items()]
+        off = next(k for k, _ in la.game_items() if k not in on_row)
+        self.fake.args.play_seconds = 30
+        self.fake_call({"cmd": "launch", "cart": off[1]})
+        self.assertTrue(self.pump(lambda: la.state == "running" and b.frozen_))
+        changes = []
+        b.row_.modelReset.connect(lambda: changes.append("reset"))
+        b.row_.rowsInserted.connect(lambda *a: changes.append("insert"))
+        b.row_.rowsRemoved.connect(lambda *a: changes.append("remove"))
+        home = self.item("homeRow").parentItem()
+
+        def tiles():
+            """Home's tiles, left to right (the Repeater's items are its
+            parent's children)."""
+            found = [t for t in home.childItems() if t.objectName() == "homeTile"]
+            return sorted(found, key=lambda t: t.property("x"))
+        before = tiles()
+        self.fake_call({"cmd": "home"})
+        self.assertTrue(self.pump(lambda: la.state == "paused" and b.look_ == "content" and not b.frozen_))
+        self.assertEqual(sorted(changes), ["insert", "remove"])
+        self.assertEqual([r["key"] for r in b.row_.rows], [":".join(k) for k, _ in la.row_items()])
+        self.assertEqual((b.row_.rows[0]["key"], b.row_.rows[0]["badge"]), (":".join(off), "Suspended"))
+        after = tiles()
+        self.assertEqual([t.property("name") for t in after], [r["name"] for r in b.row_.rows])
+        self.assertEqual(len([t for t in after if t not in before]), 1, "one new tile")
+        self.assertEqual(len([t for t in before if t not in after]), 1, "one tile gone, the rest kept")
+        self.shot("home-suspended-off-the-row")
+        changes.clear()
+        self.fake_call({"cmd": "force_quit"})
+        self.assertTrue(self.pump(lambda: la.state == "idle" and b.look_ == "content"))
+        self.assertEqual(sorted(changes), ["insert", "remove"])
+        self.assertEqual([r["key"] for r in b.row_.rows], [":".join(k) for k in on_row])
 
     def test_toasts_come_and_go(self):
         la = self.ready()

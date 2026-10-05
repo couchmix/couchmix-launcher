@@ -58,16 +58,28 @@ docker run --rm --network none -v "$PWD":/repo -w /repo/launcher m5-sim \
 
 ```sh
 docker run --rm -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh screens   # every screen
+docker run --rm -e APPEARANCE=dark -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh screens
 docker run --rm -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh real      # a real game
 docker run --rm -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh design    # against the mockups
+docker run --rm -e QT_QPA_PLATFORM=offscreen -v "$PWD":/repo m5-sim python3 /repo/launcher/sim/compare.py
 ```
+
+`screens` goes through every screen against the fake supervisor's demo
+library, with presses as couchmix-input sends them: home and its top bar,
+All games, the Options menu, Game info in each state, Add a game, every
+Settings section, the pairing screen and a BlueZ prompt, toasts, a game
+suspended by Home and by a lost pad (with the pairing screen over it), the
+starting screen, every dialog and the power menu. With `APPEARANCE=dark`
+the launcher starts dark (as from `launcher-state.json`), into
+`sim-screens-dark/`. `real` starts probe.wasc from home on the real
+supervisor and runner, times Home and A on the suspended game, and closes
+it from its Options.
 
 `design` shoots home, All games, a suspended game and its Options menu,
 Settings and the pairing screen in light and dark (on the Settings mockup's
 TV, `sim/design-tv.json`), each beside its mockup with the difference (`*-vs-mockup.png`), and
-says in `summary.json` how much of each differs. `screens` and `real`
-still drive the milestone 007 model (the library grid, the Home menu);
-they move over with the bench in milestone 014's task 4.
+says in `summary.json` how much of each differs. `compare.py` then lays
+the three runs out beside the mockups in `docs/design/compare/`.
 
 Screenshots (grim, 1920x1080) and logs land in `launcher/results/`. The
 bench runs against this launcher when `COUCHMIX_LAUNCHER` is set; see
