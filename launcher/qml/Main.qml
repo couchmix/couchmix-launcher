@@ -65,6 +65,7 @@ Item {
         TopBar {
             objectName: "topBar"
             visible: root.screen === "home" || root.screen === "all"
+                     || root.screen === "game" || root.screen === "add"  // Game info, Add a game
             focused: root.screen === "home" ? (backend.home.bar || "") : ""
         }
 

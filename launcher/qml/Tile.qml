@@ -92,18 +92,23 @@ Item {
     // The badge: on the ground's colour, at the top left.
     Rectangle {
         id: badge
+        objectName: "tileBadge"
         readonly property real inset: Math.max(14, Math.round(tile.s * 0.035)) * tile.u
+        // All games' smaller tiles: a download with no percentage yet is
+        // its icon alone, in a disc.
+        readonly property string words: tile.compact ? tile.brief : tile.badge
+        readonly property bool bare: words === ""
         visible: tile.badge !== ""
         x: inset
         y: inset
         height: 52 * tile.u
         // 14 px, the icon, 10 px, the words, 20 px.
-        width: Math.min(tile.size - 2 * inset, badgeText.implicitWidth + 70 * tile.u)
+        width: bare ? height : Math.min(tile.size - 2 * inset, badgeText.implicitWidth + 70 * tile.u)
         radius: height / 2
         color: Theme.ground
 
         Icon {
-            x: 14 * tile.u
+            x: badge.bare ? (badge.height - width) / 2 : 14 * tile.u
             anchors.verticalCenter: parent.verticalCenter
             width: 26 * tile.u
             height: width
@@ -117,7 +122,8 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             width: badge.width - 70 * tile.u
             elide: Text.ElideRight
-            text: tile.compact ? tile.brief : tile.badge
+            visible: !badge.bare
+            text: badge.words
             color: Theme.tone(tile.tone)
             font.family: Theme.sans
             font.weight: Font.DemiBold
