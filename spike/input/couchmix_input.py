@@ -1250,13 +1250,18 @@ class Service:
 
     def check_reports(self, now):
         """A new pad's input so far, at 5, 10 and 30 s: one that connected
-        and then sent nothing (milestone 012, finding 7) shows here."""
+        and then sent nothing (milestone 012, finding 7) shows here.
+        sensor_reports is null for a pad with no motion-sensor node, and 0
+        for one whose sensor sent nothing: on 2026-10-04 the 8BitDo came up
+        that way after a pairing (milestone 013), and null couldn't tell
+        the two apart."""
         for p in self.pads.values():
             while p.checks and now - p.added >= p.checks[0]:
                 after = p.checks.pop(0)
+                sensors = len(self.watch.nodes.get(p.key) or [])
                 self.log("pad_reports", key=p.key, name=p.name, after_s=after, reports=p.reports,
-                         sensor_reports=self.watch.reports.get(p.key) if self.watch.nodes.get(p.key) else None,
-                         presses=p.presses, silent=p.key in self.watch.lost)
+                         sensor_reports=self.watch.reports.get(p.key, 0) if sensors else None,
+                         sensor_nodes=sensors, presses=p.presses, silent=p.key in self.watch.lost)
 
     def step(self, max_wait=None):
         """One pass: wait for something, handle it."""

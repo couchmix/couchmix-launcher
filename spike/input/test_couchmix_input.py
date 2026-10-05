@@ -721,6 +721,26 @@ class ServiceTest(unittest.TestCase):
         gone = [r for r in self.logged() if r["kind"] == "pad_removed"][-1]
         self.assertEqual((gone["key"], gone["reports"], gone["presses"]), ("pad-b", 0, 0))
 
+    def test_a_motion_sensor_that_sends_nothing_says_0_not_null(self):
+        # The 8BitDo after a pairing on 2026-10-04: its sensor node was
+        # there and sent nothing, and the log said null, as for a pad with
+        # no sensor at all.
+        self.start()
+        self.add_pad(10, "silent")
+        self.svc.watch.watch("silent", None, devs=[FakeSensor()])
+        self.add_pad(11, "streaming")
+        streaming = FakeSensor()
+        self.svc.watch.watch("streaming", None, devs=[streaming])
+        self.add_pad(12, "xbox")  # no sensor node
+        streaming.queued = 4
+        self.svc.watch.poll(time.monotonic())
+        for iid in (10, 11, 12):
+            self.svc.pads[iid].added -= 5.01
+        self.settle(0.05)
+        recs = {r["key"]: r for r in self.logged() if r["kind"] == "pad_reports"}
+        self.assertEqual({k: (r["sensor_reports"], r["sensor_nodes"]) for k, r in recs.items()},
+                         {"silent": (0, 1), "streaming": (4, 1), "xbox": (None, 0)})
+
     def logged(self):
         with open(os.path.join(self.tmp, "input.jsonl")) as f:
             return [json.loads(line) for line in f]
