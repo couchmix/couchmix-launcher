@@ -80,6 +80,17 @@ Worked as intended:
   - It scans the whole time it's open, and stops when it closes. The
     stutter scanning causes in a connected pad (finding 5) only matters
     in a game, and nobody plays on this screen.
+  - It scans in bursts, not nonstop: nonstop discovery took the Pi's
+    Wi-Fi down (Results). The user's call was 5 s on, 10 s off, for as
+    long as it's open, so a pad in pairing mode is found within about
+    15 s. Measured, that still put 12-30% of pings over 100 ms. So it's
+    5 s on, 10 s off for 2 minutes after the screen opens, a pad connects
+    or a new one is heard; otherwise 1.5 s on, 58.5 s off, because the
+    screen opens by itself whenever the pads sleep and can stay open for
+    hours (Results, "The Wi-Fi").
+  - A pad that connects but has no input device 12 s later (its driver's
+    probe failed) is disconnected once, so its driver probes it again
+    when it reconnects; not again for that pad for a minute, then longer.
   - It opens by itself whenever no controller is connected, after a ~3 s
     grace so a brief reconnect doesn't flash it: in the library, at boot,
     after the last pad sleeps or is forgotten, and over a game whose last
@@ -139,7 +150,8 @@ Worked as intended:
 Branch `m12-fixes`: `m12-ui` (labels, the power menu, the pairing screen
 in both launchers) and `m12-bt` (multi-pad sessions in couchmix-bt, the
 watch removed) merged, and the runner at the fork's `couchmix` `d3707c5`.
-Everything below ran on that code. Not done yet: task 5, the second
+Everything below ran on that code, except the last section ("The Wi-Fi"),
+on `m12-wifi`, which builds on it. Not done yet: task 5, the second
 hands-on session.
 
 ### Integration
@@ -285,20 +297,165 @@ script is `~/couchmix/results/m12_pi.py` on the Pi, its output
     hid-nintendo's probe timed out (SPI flash and IMU reads, -110) and
     gave up, so it has no input device and couchmix-input never saw it.
     It needs turning off and on.
-  - Not changed: the decision is the user's (the screen scans for as long
-    as it's open, and opens by itself with no pad). An idle console with
-    its pad asleep now scans for good, and when that bites, `couchmix-dev
-    --target pi`, deploys, ssh, and a download left running all stall.
-    Options: scan in bursts once nothing new has turned up for a minute
-    or two (a pad held in pairing mode is found within a burst or two),
-    or open the screen by itself only at boot and after the last pad is
-    forgotten, not when it sleeps.
+  - Not changed here: the decision is the user's (the screen scans for
+    as long as it's open, and opens by itself with no pad). An idle
+    console with its pad asleep now scans for good, and when that bites,
+    `couchmix-dev --target pi`, deploys, ssh, and a download left running
+    all stall. Options: scan in bursts once nothing new has turned up for
+    a minute or two (a pad held in pairing mode is found within a burst or
+    two), or open the screen by itself only at boot and after the last
+    pad is forgotten, not when it sleeps. The user chose bursts, and the
+    driver timeout got its own fix: both below, under "The Wi-Fi".
 - Left running: all five services active, at `5a002e4` (the head's code;
   only docs came after). The pairing screen is closed (my Escape at 15:41,
   to get back in); with no pad connected it opens by itself again once a
   pad comes and goes. The 8BitDo is connected over Bluetooth with no
   input device (above). Not redeployed after that: someone was at the
-  console.
+  console. (The user then turned the 8BitDo off and on with nothing
+  scanning, and it set up properly: the d-pad worked on the Home screen.)
+
+### The Wi-Fi, and a pad with no input device
+
+Branch `m12-wifi`, off `m12-fixes`: the pairing screen's discovery in
+bursts, and a pad whose driver never set it up disconnected so it gets
+another try.
+
+**What was there.** The Pi's Wi-Fi is on 2.4 GHz (channel 11, 2462 MHz,
+−63 dBm, 130 Mbit/s), and the CYW43455 does Wi-Fi and Bluetooth through
+one antenna. The screen's discovery was already BR/EDR only: `btmon` shows
+mgmt Start Service Discovery for BR/EDR, then HCI Inquiry (10.24 s, which
+BlueZ starts again as soon as it ends), and no LE scan at all. The pads
+that matter answer BR/EDR inquiry (the 8BitDo in Switch mode, Switch Pro,
+DualShock 4, DualSense); Xbox Series pads are LE only, and the screen
+never found them. So there was no LE scanning to drop.
+
+**How it was measured.** No pad connected (the 8BitDo asleep). The Mac
+pinged the Pi five times a second, 56 and 1200 bytes in turn, and timed
+`ssh couchmix@… true` on a fresh connection every 15 s; the Pi pinged the
+router with 1200 bytes four times a second. Each pattern ran as a multi
+session from `couchmix_bt.py --send`, with `rssi_min` 0 so it paired
+nothing, ending by itself when `--send` hung up; the deployed ones also
+ran on the launcher's own screen, opened by itself after a restart. The
+scripts are `~/couchmix/results/m12_wifi_ab*.sh` on the Pi, their output
+`m12-wifi-ab*/` beside them. "Slow" below is a ping lost or over 100 ms;
+p95 counts a lost ping as the slowest. Mac→Pi pings, both sizes:
+
+| Discovery | Ran | Slow | Lost | p95 | Max | ssh |
+|---|---|---|---|---|---|---|
+| None | 14 stretches of 1-5 min | 0-2.7% | 0-2.7% | 14-42 ms | 0.17 s | every one, median 0.23-0.36 s |
+| Nonstop (as before) | 2 × 8 min | 99.8-99.9% | 70-98% | lost | 5 s (the timeout) | 3 of 19 |
+| 5 s on, 10 s off (the user's call) | 2 × 8 min; the screen's first 2 min, twice | 12-30% | 0-6% | 0.6-2.1 s | 3.8 s | 80 of 80 |
+| 2.5 s on, 12.5 s off | 2 × 8 min | 14-15% | ≤0.5% | 0.47-0.5 s | 1.5 s | 64 of 64 |
+| 2 s on, 13 s off | 2 × 8 min | 12% | ≤0.3% | 0.36-0.46 s | 1.5 s | 65 of 65 |
+| 5 s on, 55 s off | the screen, 8 min | 7.4-7.8% | ≤0.2% | 0.29-0.3 s | 1.7 s | 32 of 32 |
+| 2.5 s on, 57.5 s off | 15 min | 5.9-6.8% | 2-2.9% | 0.21-0.36 s | 1.9 s | 60 of 60 |
+| 2.5 s on, 47.5 s off | 10 min | 5.3-6% | 1.1-1.7% | 0.18-0.22 s | 1.1 s | 40 of 40 |
+| 1.5 s on, 58.5 s off (deployed) | the screen, 15 min after its first 2 | 3.1-3.5% | 0.8-1.1% | 23-25 ms | 1.1 s | 60 of 60 |
+
+What it showed:
+- **Nonstop** discovery took the Wi-Fi down both times, from the first
+  minute: 70% of the small pings and 96-98% of the big ones lost, and
+  ssh failing 16 times in 19. It came back the moment discovery stopped.
+  (The integration once saw 18 minutes of it with no trouble, so it isn't
+  always this bad.)
+- **Between bursts the Wi-Fi is as good as idle; during one it's mostly
+  gone.** About 90% of the pings sent during a burst came back over
+  100 ms or not at all, and next to none sent between bursts did. The 5 s
+  bursts were sometimes bad only partway (the first run: 9% of pings slow
+  in a burst's first second, 58% in its fifth, and a third of the bursts
+  clean) and sometimes from end to end (the screen's, later). A ping sent
+  in a burst waits until it ends, so shorter bursts mean shorter delays
+  (1.5 s at most with 2-2.5 s bursts, 3.8 s with 5 s), but the share of
+  slow pings follows the share of time in bursts.
+- So **5 s on, 10 s off misses p95 < 100 ms**: 12-30% of pings slow, p95
+  0.6-2.1 s. ssh did stay responsive (80 of 80, median 0.27 s, worst 5 s),
+  and so would anything that tolerates a pause of a few seconds. Any
+  15 s cycle costs about the same: 12-15% with 2-2.5 s bursts.
+- For p95 under 100 ms the bursts can take only a few percent of the
+  time, on top of the Wi-Fi's own losses, which were 0-0.7% in the
+  afternoon and 1-3% in the evening. 2.5 s a minute added about 4%, which
+  in the evening put p95 at 0.2-0.36 s.
+- ssh probes every 15 s against a 15 s cycle land at the same point in
+  it each time: in one 2.5 s run every probe hit a burst (median 2.35 s),
+  in its repeat none did (0.27 s).
+
+**Decision.** Two paces, so the user's 15 s holds while someone's pairing
+and the Wi-Fi is left alone the rest of the time:
+- 5 s on, 10 s off while someone's likely pairing: for 2 minutes after
+  the screen opens, a pad connects, or a new pad is heard (the
+  `--fast-for` window; each of those starts it again, and a pad
+  connecting during a long rest cuts it short). A pad in pairing mode is
+  found within about 15 s, and a 5 s inquiry runs both of its trains, so
+  one burst finds any pad that's listening.
+- Otherwise 1.5 s on, 58.5 s off: discovery 2.5% of the time, and still
+  longer than a pad's inquiry scan interval (1.28 s). The screen opens by
+  itself whenever the pads sleep, so most of the hours it's open nobody's
+  at it. On the launcher's own screen that's 3.1-3.5% of pings slow, p95
+  23-25 ms (16-18 ms with the screen closed just after), and ssh answering
+  every time in 0.28 s (median).
+- The cost: a player who comes to a screen that's been open more than 2
+  minutes and puts a new pad in pairing mode, without waking a paired
+  one first, waits up to a minute for a burst. And a 1.5 s inquiry only
+  runs its first train, so a pad that scans the standard way (one
+  frequency at a time, changing every 1.28 s) answers it about half the
+  time: it may take a burst or two more. Untried with a real pad;
+  HANDS_ON 8 asks for both times.
+- Not tried: 5 GHz. On 2.4 GHz, Bluetooth and Wi-Fi share the band as
+  well as the antenna; HANDS_ON 15 (Wi-Fi vs Ethernet, then 5 GHz) would
+  show whether 5 GHz leaves the Wi-Fi alone during inquiry. The network
+  is the user's to change.
+
+**A pad with no input device.** couchmix-bt looks for a gamepad's input
+device 12 s after it connects (and at start, for pads connected already):
+a node in `/sys/class/input` whose `uniq` is its address (hid-nintendo
+writes the MAC the pad reports, in capitals: the 8BitDo's `input29` and
+its IMU's `input30` say `E4:17:D8:C5:97:08`), or whose HID device's
+`HID_UNIQ` is (bluetoothd's, in lower case, for every HID pad). With
+none, it calls `Device1.Disconnect` once and sends a `no_input` event
+(`action: disconnect`, logged): the pad reconnects or sleeps, and either
+way its driver probes it afresh the next time it connects. If it comes
+back no better it's left alone (`action: backoff`), for a minute, then 2,
+4, up to 16; an input device found starts that over. Not while it's being
+paired or has a prompt open (a DualShock 4 paired by cable has no input
+device until it's authorized), nor with `--read-only` or the fake backend.
+- Why 12 s: on the Pi the failing probe gave up 9.2 s after BlueZ said
+  Connected (15:41:26.07, then `probe with driver nintendo failed` at
+  15:41:35.30); the good one at 15:44 took 1.1 s.
+- Why couchmix-bt: it knows what's connected over Bluetooth, and the
+  kernel's input nodes say whether a driver took the pad. couchmix-input
+  lists only the pads SDL opens as game controllers, so a pad with an
+  input device SDL has no mapping for would have been disconnected for
+  nothing, and couchmix-bt would have needed back the link to
+  couchmix-input that went with the background watch.
+- Tests against dbusmock, with a made-up `/sys/class/input`: disconnected
+  once and then backed off, again past the backoff with a longer one, and
+  the count reset once it has an input device; pads with an input device
+  (by `uniq` and by `HID_UNIQ`) and a keyboard left alone; a pad
+  connected at start; no check for a pad that's gone before its time; none
+  while a prompt is open; none with `--read-only`; and the sysfs lookup.
+- Not tried with the real pad: it needs the probe to fail. HANDS_ON 8
+  asks the user to tell me whether the 8BitDo reconnects by itself after
+  a disconnect from the Pi, or turns off.
+
+**Suites** (the sim, `m12-wifi`): couchmix-bt 67 (12 new: bursts, the two
+paces, a pad cutting a long rest short, nonstop when both rests are 0,
+and the no-input check); the bench's `pad_slots`, `pairing`, `multi_pair`
+and `no_discovery` with both launchers, uinput: pass; `run.sh screens`:
+pass; the Qt launcher's `test_launcher_ui` 41 and the stand-in's UI 55;
+the soak's, sweep's and log reader's 85 (2 skipped). The rest didn't
+change.
+
+**On the Pi.** Deployed (`setup.sh`: the runner was up to date), all five
+services restarted. With no pad connected the launcher opened its screen
+by itself and its session reported the two paces (`burst`: 5, 10, 1.5,
+58.5, 120; `fast`); couchmix-bt logged the pace changing to a burst every
+60 s 120.1 s after the first. Escape closed it: no session, not
+discovering. No `no_input` event: no pad connected all along (the 8BitDo
+stayed asleep).
+- Left running: this branch's head, deployed again after these docs, all
+  five services active, the pairing screen closed with Escape (with no
+  pad it opens by itself again once a pad comes and goes, or at the next
+  restart), nothing discovering, the 8BitDo asleep and still paired.
 
 ### Left
 
@@ -309,4 +466,7 @@ script is `~/couchmix/results/m12_pi.py` on the Pi, its output
   and mid-game, pairing it from the sofa, a second pad from Controllers,
   the power button, waking, typing a URL, and items 5, 8, 9 and 11-15.
 - The 8BitDo's player LEDs after the LED fix.
-- The pairing screen's discovery and the Wi-Fi (above): the user's call.
+- From the sofa (HANDS_ON 8): how long the 8BitDo takes to be found in
+  each of the bursts' paces, and what it does when the Pi disconnects it.
+- Whether 5 GHz Wi-Fi spares the network during inquiry (HANDS_ON 15);
+  changing the network is the user's call.

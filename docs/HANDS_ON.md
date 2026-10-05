@@ -47,10 +47,16 @@ screen, which opens by itself whenever no controller is connected.
      screen opens by itself. From the sofa, hold the 8BitDo's pairing
      button: it should pair, connect and show as player 1 within about
      15 s. Tell me how long it took. The screen stays until you close it.
-   - While it's up I watch the Pi's Wi-Fi: twice in milestone 012 its
-     discovery took the Wi-Fi down (MILESTONE_012, Results). Waking a
-     paired 8BitDo while it scans is worth a few tries too: once, it
-     connected but its driver timed out setting it up.
+   - The screen now discovers in bursts, because nonstop discovery took
+     the Wi-Fi down (MILESTONE_012, Results): 5 s every 15 s for 2
+     minutes after it opens or a pad connects, then 1.5 s once a minute.
+     So pair the 8BitDo once within 2 minutes of the screen opening, and
+     once after it's been open a while with no pad: I want both times. I
+     watch the Wi-Fi meanwhile.
+   - Waking a paired 8BitDo while the screen is up is worth a few tries:
+     once, it connected but its driver timed out setting it up. If that
+     happens, couchmix-bt now disconnects it after 12 s. Tell me whether
+     it then reconnects by itself, or turns off.
 2. **A second pad from Controllers:** Controllers > **Pair controllers**,
    then put a second pad in pairing mode (if there is one; otherwise the
    8BitDo again after forgetting it). Both should be listed with their

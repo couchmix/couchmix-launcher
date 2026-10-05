@@ -158,7 +158,7 @@ DISCOVERY_RETRY_S = 2.0  # StartDiscovery failed: try again after this
 # listening. Otherwise IDLE_ON_S on, IDLE_OFF_S off: still longer than a
 # pad's inquiry scan interval (1.28 s). On the Pi about 90% of the pings
 # sent during a burst came back late or not at all, and almost none sent
-# between them (milestone 012): 5 s every 15 s put 12-27% of them over
+# between them (milestone 012): 5 s every 15 s put 12-30% of them over
 # 100 ms, 2.5 s every minute 4% on top of the Wi-Fi's own 1-3%, enough to
 # push p95 past 100 ms; 1.5 s every minute leaves it alone 97.5% of the
 # time.

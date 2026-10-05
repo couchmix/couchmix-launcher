@@ -216,11 +216,14 @@ pairing or scan session, goes to `bt-events.jsonl` in the results directory.
 
 Nothing scans unless someone asks. The launcher's pairing screen sends
 `{"cmd": "pair_start", "multi": true}` when it opens: couchmix-bt runs
-discovery in bursts, 5 s on and 10 s off, and pairs, trusts and connects
-every gamepad in pairing mode at -85 dBm or stronger, one at a time, until
-the screen sends `pair_cancel` (or its connection drops). The bursts are
-for the Pi 5's Wi-Fi, which shares the chip with Bluetooth: discovery
-nonstop took it off the network (milestone 012). A pad that fails is
+discovery in bursts and pairs, trusts and connects every gamepad in
+pairing mode at -85 dBm or stronger, one at a time, until the screen sends
+`pair_cancel` (or its connection drops). The bursts are 5 s every 15 s
+for 2 minutes after the screen opens, a pad connects or a new one is
+heard, and 1.5 s once a minute otherwise. They're for the Pi 5's Wi-Fi,
+which shares the chip with Bluetooth: discovery nonstop took it off the
+network, and most of its packets wait out each burst (milestone 012). A
+pad that fails is
 tried again a few seconds later, three times at most, and doesn't end the
 session. A `pair_start` without `multi` pairs the first gamepad and ends,
 for tools and tests. Milestone 005's background watch, which paired pads
