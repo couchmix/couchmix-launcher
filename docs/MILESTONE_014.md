@@ -327,3 +327,197 @@ pad played the player, and a uinput power button the Pi's.
 - `stale_input_sigstop` fails as it has since milestone 004.
 - The soak hasn't run on the new model; its tests pass and its pad steps
   are moved.
+
+## Review
+
+Branch `m14-review`, from `m14-fixes`. Two read-only reviews, one of the
+behaviour and one of the design: 14 findings. I reproduced each (a probe
+against `Console`, the supervisor's code, measurements of the sim's and
+the Pi's shots), fixed 13 and rejected one.
+
+### The behaviour
+
+- **The suspended game offered what the supervisor refuses** (major). Its
+  Options menu had Uninstall and Remove, and its Game info had Allow and
+  Deny network, Uninstall, Remove and Clear save data. `store.py` refuses
+  every one for the running game with "Quit the game first.", after Clear
+  save data had already warned that the game would start over. No save
+  was lost, but before milestone 014 the paused game's page had only
+  Resume, Restart, Quit and Back, and `test_close_game` asserted the new
+  menu. Now its Options menu has Close game and Game info, and its Game
+  info has Resume. A refusal that does come says "Close the game first."
+  Tests: `test_close_game`, `test_only_what_works_on_a_running_game`, and
+  `test_resume_on_the_suspended_game`, which also asserted the old list.
+- **Nothing marked a game as closing** (minor). After Close game, or Yes
+  to closing it for another, the tile still said Suspended and the hints
+  said A Resume. A, or Home from the keyboard, sent `resume`, and the
+  supervisor took it: the closing game came back in front for its last
+  moments. A pad's Home during a confirmed switch did the same, and the
+  chosen game never started. Now:
+  - the tile says "Closing..." and the hints are empty;
+  - A, Home and Options do nothing until the game is gone;
+  - a pad's Home that couchmix-input sent as a resume doesn't clear the
+    screen;
+  - the supervisor's `resume` refuses a game whose kill is under way ("the
+    game is closing (quit)"), so couchmix-input's Home is covered too.
+
+  Tests: three in `Suspend` (`test_nothing_resumes_a_game_that_is_closing`,
+  `test_a_pad_s_home_during_a_switch_leaves_it_to_finish`,
+  `test_close_game_with_nothing_left_to_close`),
+  and `QuitTimeout.test_a_paused_game_on_its_way_out_isnt_resumed` against
+  the supervisor, with a game stuck on its way out. In the sim, `drive.py
+  screens` closes a game that takes 2.5 s to go: it shoots the Closing
+  tile, then presses A and Home, and nothing resumes. The fake supervisor
+  has a `quit_seconds` op for this. The bench's `options_close` presses
+  Home right after Close game and fails if the game runs again.
+- **The Options menu outlived its tile** (minor). When another client
+  removed the game, or a suspended dev cart ended, the menu was drawn
+  nowhere but still took presses: A opened Game info for a removed game.
+  It now closes once there's nothing to show. That check runs after every
+  supervisor message and before every press. Tests:
+  `test_a_game_removed_elsewhere_takes_its_menu`,
+  `test_a_suspended_dev_cart_that_ends_takes_its_menu`.
+- **A restart under a suspended game was only unit-tested** (minor). The
+  recovery was right. It now has `Place.test_a_restart_under_a_suspended_game`:
+  a kept place and dark appearance, then a paused status, and the game
+  comes first and focused, still dark, with A resuming it. `drive.py
+  systemd` kills the launcher over the paused probe, after moving home's
+  place: home is back in 0.90 s and A on the tile resumes.
+
+### The design
+
+- **Every word was a weight lighter than the mockups** (major). The
+  mockups were shot by Chrome on the Mac, which thickens stems. Measured
+  as the ink of the words on the ground against the mockups' (`drive.py`'s
+  new `ink`), the launcher had 87-90% in light and 80-87% in dark. The
+  font files and Qt's render types weren't the cause. The user approved
+  the look, not the CSS numbers, so the type is now a step heavier: the
+  mockups' 500, 600 and 700 are drawn at 600, 700 and 800. It's one
+  switch, three tokens in `Theme.qml`, and the new
+  `Figtree-ExtraBold.ttf` (the same upstream release as the other three,
+  OFL). Now:
+
+  | | Light | Dark |
+  |---|---|---|
+  | Ink against the mockups | 100-102% | 91-97% |
+  | Pixels that differ (`drive.py design`) | 0.35-0.87% | 0.36-0.88% |
+
+  Before, pixels differed by 0.25-0.78%: the heavier outlines differ from
+  Chrome's thickened ones at their edges, though their ink matches. The
+  design run checks ink between 90% and 110% now. The headless All games
+  check went from 0.70% to 1.00% against its 1% limit, which is now
+  1.25%. Light-on-dark words are still a little lighter than the mockups,
+  as macOS thickens those most. Whether this is right is HANDS_ON's first
+  question.
+- **Muted text on a focused setting row was 3.97:1 in light** (major).
+  This was "Automatic 1920 × 1080 at 60 Hz" and the pads' "Wired",
+  "Connected" and "Battery N%". It now uses a muted fitted against the
+  panels too, `mutedOnFocus` (#5A5A54: 4.62:1 on the focused row).
+- **Coral on raised panels was 3.98:1, and 3.38:1 when focused, in
+  light** (major). This was Settings' "Not responding" and low storage,
+  and the pairing screen's failures. It now uses `coralOnPanel` (#7D5002:
+  5.45:1 and 4.63:1). Both new colours come from the mockups' own `fit()`
+  in `theme.py`, against the ground and both panels. In dark they equal
+  the mockups' muted and coral, so nothing in dark changed. The mockups
+  draw neither case. Tests: `test_text_on_the_panels_clears_it_too`, and
+  `test_system_ui`'s `readable`, which checks every word on Settings' and
+  the pairing screen's rows against its row's fill and fails on the old
+  colours.
+- **Text had colour fringes** (minor). Qt Quick antialiases text per
+  subpixel with desktop GL, and the Pi does the same: the channels
+  differed by up to 137 of 255 in the clock and the hints, against 5 in
+  the mockups. `QSG_DISTANCEFIELD_ANTIALIASING=gray` (`app.py`) brings it
+  to 5 in the sim and 6 on the Pi.
+- **The Add a game caret was 2.82:1** (minor) on its field in light. It's
+  the text's colour now.
+- **Long toasts wrapped** (minor). A one-word second line could run into
+  a screen's title. The blocked game's toast and the save-set-aside one
+  are shorter and fit one line: "Save Hog keeps failing. Choose Play
+  anyway to try again." A toast takes two lines at most, balanced, and
+  ends above 160 px. Tests: `test_toasts`.
+- **Dialog bodies left a word alone on the last line** (minor). That
+  happened in Uninstall and Restart. `Theme.balanced` picks the narrowest
+  width that keeps the fewest lines, by wrapping the words as Qt does, and
+  dialogs and toasts use it. Tests: `test_system_ui`'s `balanced`, on
+  every dialog.
+- **With three pads the pairing screen's Done sat level with the hints**
+  (minor). Rows are 104 px up to two pads and 80 px from three, with less
+  room between them from five. The page moves up only so far that Done
+  ends 32 px above the hints. Tests: `above_the_hints` with three and five
+  pads.
+- **All games cut a third row flat at 930 px** (minor), through its
+  badges, on the Pi's 20 games. It now shows two whole rows, as the
+  mockup does, and the view ends under the second row's ring.
+  `test_two_whole_rows_and_the_grid_slides_to_the_third`.
+
+**Rejected: home's "Not installed" is "Download" on All games' tiles.**
+The difference is real, but the suggested fix doesn't fit. At 28 px in
+the badge's weight, "Not installed" is 164 px and "Can't be played" 201
+px, and a 246 px tile's badge has 148 px for words. So the short forms
+stay. HANDS_ON's question 7 asks the user.
+
+### Suites
+
+| Suite | Where | Result |
+|---|---|---|
+| Launcher logic | the Mac's Python | 316 (8 new) |
+| `test_launcher_ui`, `test_settings_ui`, `test_system_ui`, `test_library_screens`, `test_power`, `test_sockets` | `m5-sim` | 42, 12, 10, 11, 4, 2 |
+| Launcher end to end (`test_launcher_library`) | `m5-sim`, no network | 12 |
+| Library (`run-library-tests.sh`), with the supervisor's | `couchmix-sim`, no network | 279 (8 skipped) |
+| The stand-in's UI, `test_osk`, library (the fake supervisor) | `couchmix-sim` | 58, 46, 8 |
+| The soak's, the sweep's and the log reader's | the Mac's Python | 85 (2 skipped) |
+| `run.sh screens` light and dark, `real`, `design` | `m5-sim` | 53, 54, 11 and 35 checks pass |
+| The bench without a pad | `m5-sim` | 14 pass |
+| The uinput bench, Qt launcher | `m5-sim`, `/dev` | 25 pass, `stale_input_sigstop` fails |
+| The uinput bench, the stand-in | `couchmix-sim`, `/dev` | 19 pass, `stale_input_sigstop` fails, 6 skipped (the Qt launcher's) |
+| The systemd bench; `drive.py systemd` | `m5-sim-systemd` | 19 pass; 14 pass |
+
+Not run: couchmix-system, couchmix-input and couchmix-bt, which nothing
+here touches. `real`'s Home to painted home p95 is 29.8 ms in the sim's
+software GL (32.9 ms before).
+
+### On the Pi
+
+I deployed this branch and restarted all five services. There were no
+hands and nothing was paired or forgotten: the 8BitDo slept throughout.
+
+- **The bench's new-model checks** (`checks --pad uinput --only ...`,
+  `~/couchmix/results/bench-20261005-145819`): 11 pass, and
+  `stale_input_sigstop` fails as before. Home p95 is 18.4 ms (SIGSTOP)
+  and 22.5 ms (cooperative). `options_close` goes from Close game to idle
+  in 93 ms, with a Home pressed straight after it and no running state
+  in between. `network_question`, `play_anyway` and `pad_lost_pairing`
+  pass, and `restart_launcher` takes 0.97 s.
+- **Performance**, by `m4measure.py q` (`~/couchmix/results/m14r/m4m`).
+  The type and the antialiasing changed, so I measured again:
+
+  | | Criterion | Before the review | Now |
+  |---|---|---|---|
+  | Dropped frames browsing | 0 | 0 of 5,483 | 0 of 5,560 (5 min, 1,183 presses; the longest frame 20.3 ms) |
+  | CPU animating / hidden | under 10% / 0 | 5.5% / 0.00% | 5.4% / 0.00% |
+  | Home p95 | under 30 ms | 18.9 ms (cooperative, 20 cycles) | 22.7 ms (cooperative, 20 cycles); the bench's 18.4 and 22.5 ms |
+  | PSS | under 200 MB | 145 / 154 MB | 145 MB at rest, 155 MB after browsing |
+  | Restart after a kill / cold | under 2 s | 1.20 s / 1.74 s | 1.20 s (1.17-1.26) / 1.70 s |
+
+  GPU memory is 87 MB at rest and 119 MB after browsing. A game behind
+  the launcher runs as fast as with the launcher stopped.
+- **The fringes are gone on the Pi too.** Grey text's channels differ by
+  at most 6 of 255, against 137 before.
+- **Screenshots by grim** (`spike/bench/pi_shots.py`), light, then dark,
+  then light again: the 17 screens as before, plus Display with its first
+  row focused (the muted fix). They're in `docs/design/pi/`, light beside
+  dark, and full size on the Pi in `~/couchmix/results/m14r/shots/`.
+  Every screen changed: the type is heavier everywhere.
+- **Left running:** `022d188` (this branch's code; only docs came after),
+  all five services active, home in light, no game, 20 library games.
+  With no pad there, the pairing screen opened by itself: after the
+  bench and the shots, and between the measurements' steps. Each time it
+  stayed under 70 s before a game, a restart or Escape (`wtype`) closed
+  it. It's closed now, and the 8BitDo is still paired.
+
+### Left
+
+- Task 6, the hands-on look. HANDS_ON's list now also asks about the
+  heavier type (1) and All games' short badge words (7).
+- What the Results section left is still open: "Not provided",
+  `stale_input_sigstop`, and the soak on the new model.

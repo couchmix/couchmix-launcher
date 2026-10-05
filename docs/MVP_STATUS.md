@@ -128,6 +128,30 @@ after a kill) and grim screenshots in both modes
 ([MILESTONE_014.md](MILESTONE_014.md), Results). The hands-on look is
 HANDS_ON's "Milestone 014".
 
+Milestone 014's review (branch `m14-review`) changed several things:
+- The suspended game offers only what works on it.
+- Close game shows Closing... and nothing resumes the game meanwhile. The
+  supervisor refuses that resume too.
+- The Options menu goes with its tile.
+- The type is a step heavier, matching the approved shots' ink.
+- Text edges are grey, and muted and coral text holds 4.5:1 on panels.
+- Dialogs and toasts balance their lines. The pairing screen keeps Done
+  clear of the hints, and All games shows two whole rows.
+
+All tests pass: launcher logic 316, the headless UI 81, end to end 12,
+library 279, and the stand-in's 58, 46 and 8. The `screens`, `real` and
+`design` runs pass, and the design run now also weighs the ink. Bench
+results:
+- the sim's bench: 14, 25, 19 and 19 pass, `stale_input_sigstop` failing
+  as before;
+- `drive.py systemd`: 14 pass;
+- on the Pi, the new-model checks and the performance numbers hold: 0
+  dropped frames, 5.4% / 0.00% CPU, Home p95 18.4-22.7 ms, 145-155 MB
+  PSS, 1.20 s after a kill.
+
+Fresh grim screenshots are in `docs/design/pi/`
+([MILESTONE_014.md](MILESTONE_014.md), Review).
+
 Before ABI 4, on the code with the gaps built (branch `m007-gaps`), all
 passed:
 
@@ -221,7 +245,7 @@ the audit, before the gaps were built: 65 done, 5 partial, 14 missing.
 |---|---|---|
 | All added games | done | All games, home's last tile: the whole library, six across, then Add a game (`Console.all_items`, `AllGames.qml`); `test_console`'s All games tests, `test_library_screens`. Home's row has the suspended game, then twelve games, recently played first, and the All games tile (`row_items`). |
 | Recently played games | done | Sorted by `last_played` (`store.cmd_library`, `library_ui.sort_games`); `test_recently_played_first`, `Sorting.test_recently_played_first_then_newest_added`. |
-| Continue the currently running game | done | Milestone 014: Home during a game shows home, the game's tile first, focused and marked Suspended; A on it resumes (`Console.choose`, `resume`). Its Options menu has Close game (the supervisor's Quit, which saves, with its force kill if the game won't go). A on another game asks "Close X and start Y?", then quits the suspended one and plays the other once the state is idle (`ask_switch`, `switched`). `test_console`, `test_launcher_ui.test_home_and_resume_rebuild_nothing`, `test_home_over_a_game_off_the_row_rebuilds_nothing`, end to end `test_home_suspends_and_another_game_closes_it` (real runner, the save written as it quits). Bench `home_library_resume`, `options_close` (uinput pad, Qt launcher; sim and Pi). |
+| Continue the currently running game | done | Milestone 014: Home during a game shows home, the game's tile first, focused and marked Suspended; A on it resumes (`Console.choose`, `resume`). Its Options menu has Close game (the supervisor's Quit, which saves, with its force kill if the game won't go) and Game info, which has Resume: nothing the supervisor refuses on a running game (milestone 014's review). Once Close game is chosen the tile says Closing... and nothing resumes it; the supervisor refuses a resume while a game is on its way out (`test_nothing_resumes_a_game_that_is_closing`, `QuitTimeout.test_a_paused_game_on_its_way_out_isnt_resumed`, `drive.py screens`). A on another game asks "Close X and start Y?", then quits the suspended one and plays the other once the state is idle (`ask_switch`, `switched`). `test_console`, `test_launcher_ui.test_home_and_resume_rebuild_nothing`, `test_home_over_a_game_off_the_row_rebuilds_nothing`, end to end `test_home_suspends_and_another_game_closes_it` (real runner, the save written as it quits). Bench `home_library_resume`, `options_close` (uinput pad, Qt launcher; sim and Pi). |
 
 ## E Individual game pages
 
@@ -255,7 +279,7 @@ the audit, before the gaps were built: 65 done, 5 partial, 14 missing.
 | Resume, restart, return to the library, force quit | done | Milestone 014: A on the suspended game or Home again resumes; its Options' Close game quits it (the supervisor's Quit: SIGTERM, the runner saves, then a force kill on timeout). Restart game and Force quit left the launcher with the Home menu; the supervisor's `restart` and `force_quit` stay, for tools. `restart` quits the game as Quit does, then launches the same game or dev cart with the same arguments and pads; the state stays launching from the command to the new game's first frame, so home never shows (`Supervisor.restart`, `relaunch`; the launcher shows the starting screen). `test_library_supervisor.RestartGame` (6), `RealRunner.test_restart_saves_then_plays_on_from_the_save`, `test_console`, end to end `test_a_restart_from_elsewhere`. Bench `options_close`, `restart_game` (at the supervisor; 220-300 ms in the sim and 378 ms on the Pi from the command to running, never idle), `quit` (M001 Pi 213 ms), `force_quit_paused`. |
 | Pause when opening Home | done | SIGUSR1 cooperative pause (`Supervisor.home`); bench `paused_not_hung_coop`, "no frames while paused" (M001 sim and Pi). |
 | Restore the launcher after a crash | done | `Supervisor.wait_game` focuses the launcher and says why; bench `hang` (library painted 2.1 s after the last frame), `crash_repeated`; `Toasts.test_a_crash`. |
-| Restart a crashed launcher | done | `Restart=always` in `launcher/systemd/couchmix-launcher.service`; bench `restart_launcher` (M005 Pi 1.21 s; M014 Pi 1.20 s to the first frame with home on it). Under a running game it maps clear and hands the focus back (`drive.py systemd`, `test_starts_clear_when_it_hears_running_before_its_first_expose`; it could stay unmapped until Home before milestone 009's review). |
+| Restart a crashed launcher | done | `Restart=always` in `launcher/systemd/couchmix-launcher.service`; bench `restart_launcher` (M005 Pi 1.21 s; M014 Pi 1.20 s to the first frame with home on it). Under a running game it maps clear and hands the focus back (`drive.py systemd`, `test_starts_clear_when_it_hears_running_before_its_first_expose`; it could stay unmapped until Home before milestone 009's review). Under a suspended game it comes back to home with the game first and focused, and A resumes it (`Place.test_a_restart_under_a_suspended_game`, `drive.py systemd`, milestone 014's review). |
 | Release stuck inputs between game and launcher | done | The runner masks buttons held at resume; bench `stale_input_coop` passes (cooperative is the default; `stale_input_sigstop` fails, M005). couchmix-input: `test_held_direction_stops_repeating_when_home_opens`, `test_the_game_has_the_pads_while_it_runs`. |
 | Clean up audio, rumble and resources after exit | done | Each game is its own scope, reset after exit (`Supervisor.wait_game`); rumble stops in 12 ms on quit, 5 ms on SIGKILL (M002, `rumble_pi_test.py`). A game quit while playing fades its sound over 50 ms, or over what's queued if that's less (10 ms at least), during the save rather than before it, then closes the device (M011, runner `v4-quit-fade`, `test/quit_fade_test.py`, `test/audio_fade_test.c`; sim and PipeWire recordings, not yet the Pi's HDMI; the fit to what's queued is on the fork's `couchmix` at `2cc06cd`, not pinned yet); one paused by Home was already silent. |
 
