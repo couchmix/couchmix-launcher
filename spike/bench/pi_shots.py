@@ -182,6 +182,9 @@ class Shots:
         # Settings, its sections, and Restart's confirm (cancelled).
         if self.settings():
             self.grim(f"settings-display-{mode}")
+            self.tap("a", 0.4)  # in among Display's rows: the TV mode in use, focused
+            self.grim(f"settings-display-in-{mode}")
+            self.tap("b", 0.4)
             for sec in ("sound", "controllers", "storage", "about", "power"):
                 self.tap("down", 0.5)
                 self.grim(f"settings-{sec}-{mode}", 0.6)

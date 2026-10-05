@@ -107,11 +107,17 @@ class Design(Base, unittest.TestCase):
     """All games against the mockup, the fake's design seed being the
     mockups' own library (their ids, so their covers; Snowline at 35%).
     What's left is the clock and the edges of shapes and letters, drawn by
-    Qt here and by Chrome there."""
+    Qt here and by Chrome there.
+
+    It has the most words of the mocked-up screens, each drawn a weight
+    heavier than the mockup's CSS (Theme.qml) to match the ink of the
+    approved shots: their outlines differ at the edges though the ink is
+    the same (drive.py design weighs it). 0.70% before that, 1.00% after,
+    so a little more room here than the other screens need."""
 
     MOCKS = os.path.join(os.path.dirname(SPIKE), "docs", "design", "shots")
     CLOCK = ((1480, 60, 1650, 116),)
-    MOST = 0.01  # of pixels that may differ by more than 40 in a channel
+    MOST = 0.0125  # of pixels that may differ by more than 40 in a channel
 
     def matches(self, mock, name):
         img = self.draw()
@@ -155,19 +161,20 @@ class AllGames(Base, unittest.TestCase):
         """The grid's tiles that are drawn: [(item, box)]."""
         return [(t, self.box(t)) for t in self.under("allView", "allTile") if t.isVisible()]
 
-    def test_a_third_row_peeks_in_and_the_grid_slides_to_it(self):
+    def test_two_whole_rows_and_the_grid_slides_to_the_third(self):
+        """Two rows, whole, as the mockup: nothing of the third is drawn,
+        cut flat through its badges (milestone 014's review)."""
         la = self.start()
         self.more_games(8)
         self.assertTrue(self.pump(lambda: len(la.all_items()) > 2 * console.COLS))
         la.open_all()
         self.draw()
         view = self.box(self.item("allView"))
-        self.assertEqual((round(view[1]), round(view[3])), (262, 930))
-        third = [b for _, b in self.tiles() if b[1] > 850]
-        self.assertEqual(len(third), min(console.COLS, len(la.all_items()) - 2 * console.COLS))
-        self.assertTrue(all(b[1] < 930 < b[3] for b in third), "cut off at the view's foot")
-        self.assertEqual(max(round(b[3]) for it, b in self.drawn(self.item("allView"))), 930)
-        self.both("all-games-peek")
+        self.assertEqual((round(view[1]), round(view[3])), (262, 850))
+        self.assertEqual([b for _, b in self.tiles() if b[1] > 850], [], "no third row")
+        self.assertEqual(len(self.tiles()), 2 * console.COLS)
+        self.assertLessEqual(max(round(b[3]) for it, b in self.drawn(self.item("allView"))), 850)
+        self.both("all-games-more")
 
         # Down twice: the grid slides up a row, and the row that left is
         # clipped at the view's top, under the heading.

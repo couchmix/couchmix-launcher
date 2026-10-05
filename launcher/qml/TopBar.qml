@@ -36,7 +36,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             color: Theme.text
             font.family: Theme.sans
-            font.weight: Font.DemiBold
+            font.weight: Theme.semibold
             font.pixelSize: 28 * bar.u
 
             function tick() {
@@ -67,7 +67,7 @@ Item {
                 text: backend.header.initial || ""
                 color: Theme.text
                 font.family: Theme.sans
-                font.weight: Font.Bold
+                font.weight: Theme.bold
                 font.pixelSize: 28 * bar.u
             }
         }

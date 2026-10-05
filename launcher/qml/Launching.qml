@@ -48,7 +48,7 @@ Item {
             text: launching.info.title || ""
             color: Theme.text
             font.family: Theme.sans
-            font.weight: Font.Bold
+            font.weight: Theme.bold
             font.pixelSize: 40 * launching.u
             font.letterSpacing: -0.4 * launching.u
         }
@@ -95,7 +95,7 @@ Item {
             text: launching.info.note || " "
             color: Theme.muted
             font.family: Theme.sans
-            font.weight: Font.Medium
+            font.weight: Theme.medium
             font.pixelSize: 30 * launching.u
         }
     }

@@ -132,13 +132,25 @@ def theme(mode, pal=GRAPHITE):
     err_h = 72 if near(aH, 27, 40) and aC > 0.05 else 27
     sky = fit(0.52 if light else 0.8, 0.15 if light else 0.1, 252, [ground], 4.6, step)
     if err_h == 72:
-        coral = fit(0.56 if light else 0.84, 0.12 if light else 0.14, err_h, [ground], 4.6, step)
+        err = (0.56 if light else 0.84, 0.12 if light else 0.14, err_h)
     else:
-        coral = fit(0.55 if light else 0.76, 0.18 if light else 0.14, err_h, [ground], 4.6, step)
+        err = (0.55 if light else 0.76, 0.18 if light else 0.14, err_h)
+    coral = fit(*err, [ground], 4.6, step)
+
+    # Not the mockups': muted on a panel's focused row (raised2), and coral
+    # on a panel or its focused row. The mockups draw neither, and theme()
+    # fits muted to the ground and raised only, coral to the ground only:
+    # in light that's 3.97:1 and 3.38:1 (milestone 014's review). Fitted
+    # the same way against those surfaces too; in dark they're unchanged.
+    panels = [ground, raised, raised2]
+    muted_on_focus = fit(0.5 if light else 0.74, min(max(C, pC) * (2.4 if light else 0.7), 0.03), pH,
+                         panels, 4.6, step)
+    coral_on_panel = fit(*err, panels, 4.6, step)
 
     return {"light": light, "ground": ground, "accent": fill, "onAccent": on_accent, "mark": ring,
             "ring": ring, "raised": raised, "raised2": raised2, "text": text, "muted": muted, "sky": sky,
-            "coral": coral, "scrim": alpha(ground, 0.86), "dim": alpha(ground, 0.62)}
+            "coral": coral, "mutedOnFocus": muted_on_focus, "coralOnPanel": coral_on_panel,
+            "scrim": alpha(ground, 0.86), "dim": alpha(ground, 0.62)}
 
 
 def alpha(h, a):

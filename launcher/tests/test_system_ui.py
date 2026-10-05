@@ -201,7 +201,7 @@ class Screens(Driver, unittest.TestCase):
         self.both("settings-display")
         self.tap("a")  # in among them: on the mode in use, Automatic
         self.assertEqual(la.pane_key, ("mode", "auto"))
-        self.both("settings-display-in", lambda m: self.clear_of_hints("setPane"))
+        self.both("settings-display-in", lambda m: (self.clear_of_hints("setPane"), self.readable("setPane")))
         self.tap("down", 4)  # past the modes to Light
         self.assertEqual(la.pane_key, ("look", "light"))
         self.tap("down")
@@ -235,7 +235,7 @@ class Screens(Driver, unittest.TestCase):
         self.tap("a")
         self.tap("down")
         self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["A", "Forget"]])
-        self.both("settings-controllers-in", lambda m: self.clear_of_hints("setPane"))
+        self.both("settings-controllers-in", lambda m: (self.clear_of_hints("setPane"), self.readable("setPane")))
         self.tap("b")
         self.to_section("storage")
         self.assertEqual(self.backend.views["hints"], [["B", "Back"]], "nothing to choose")
@@ -315,7 +315,7 @@ class Screens(Driver, unittest.TestCase):
         self.tap("a")
         self.assertEqual(self.backend.views["dialog"]["title"], "Forget Pro Controller?")
         self.assertFalse(self.item("dialogHints").isVisible(), "A and B are on its buttons")
-        self.both("dialog-forget", lambda m: self.inside("dialogBox"))
+        self.both("dialog-forget", lambda m: (self.inside("dialogBox"), self.balanced("dialogBody", 928)))
         self.tap("b")
         self.assertEqual(self.bt.sent("forget"), [])
         # Restart, from Power: on Cancel, and the hints say A presses it.
@@ -324,7 +324,7 @@ class Screens(Driver, unittest.TestCase):
         self.tap("a")
         self.assertEqual(self.backend.views["dialog"]["focus"], "no")
         self.assertTrue(self.item("dialogHints").isVisible())
-        self.both("dialog-restart")
+        self.both("dialog-restart", lambda m: self.balanced("dialogBody", 928))
         self.tap("right")
         self.assertEqual(self.backend.views["dialog"]["focus"], "yes")
         self.shot("dialog-restart-yes-light")
@@ -345,7 +345,7 @@ class Screens(Driver, unittest.TestCase):
         self.tap("down")
         self.tap("a")
         self.assertEqual(self.backend.views["dialog"]["title"], "Uninstall Breakout?")
-        self.both("dialog-uninstall", lambda m: self.inside("dialogBox"))
+        self.both("dialog-uninstall", lambda m: (self.inside("dialogBox"), self.balanced("dialogBody", 928)))
         self.tap("b")
         # The network question, before a game's first play.
         gid = la.games[0]["id"]
@@ -353,7 +353,7 @@ class Screens(Driver, unittest.TestCase):
             "cmd": "network", "id": gid, "name": "Breakout", "domains": ["scores.breakout.example"],
             "launch": {"cmd": "launch", "game": gid}}))()
         self.assertEqual(self.backend.views["dialog"]["kind"], "network")
-        self.both("dialog-network", lambda m: self.inside("dialogBox"))
+        self.both("dialog-network", lambda m: (self.inside("dialogBox"), self.balanced("dialogBody", 928)))
         self.backend.wrap(lambda: setattr(la, "confirm", None))()
         # Another game while one is suspended.
         self.tap("right")
@@ -364,9 +364,50 @@ class Screens(Driver, unittest.TestCase):
         self.tap("right")
         self.tap("a")  # Breakout
         self.assertEqual(self.backend.views["dialog"]["title"], "Close Planetoid and start Breakout?")
-        self.both("dialog-switch", lambda m: self.inside("dialogBox"))
+        self.both("dialog-switch", lambda m: (self.inside("dialogBox"), self.balanced("dialogBody", 928)))
         self.tap("b")
         self.fake_quit()
+
+    def readable(self, name):
+        """Every word on a panel's rows in item name (Settings' setting
+        rows, the pairing screen's pads) holds 4.5:1 against the row's
+        fill: raised, or raised2 when it has the focus (milestone 014's
+        review: muted and coral there were 3.4-4.0:1 in light)."""
+        from couchmix_launcher import theme
+        t = self.backend.views["theme"]
+        seen = []
+
+        def walk(it, fill):
+            if it.objectName() == "setRow":
+                fill = t["raised2"] if it.property("focused") else t["raised"]
+            elif it.objectName() in ("pairRow", "pairLooking"):
+                fill = t["raised"]
+            if not it.isVisible():
+                return
+            if fill and it.inherits("QQuickText") and it.property("text"):
+                c = it.property("color").name()
+                seen.append(it.property("text"))
+                self.assertGreaterEqual(theme.contrast(c, fill), 4.5, f"{it.property('text')!r}: {c} on {fill}")
+            for child in it.childItems():
+                walk(child, fill)
+        walk(self.item(name), None)
+        self.assertTrue(seen, f"no rows in {name}")
+
+    def balanced(self, name, most):
+        """item name, a wrapping text at most px wide, takes as few lines
+        as it must, and they're even: none is left with a word or two
+        (milestone 014's review)."""
+        import math
+        from PySide6.QtGui import QFontMetricsF
+        it = self.item(name)
+        text = it.property("text")
+        fm = QFontMetricsF(it.property("font"))
+        total = fm.horizontalAdvance(text)
+        lines = max(1, math.ceil(total / most))
+        self.assertEqual(it.property("lineCount"), lines, text)
+        if lines > 1:
+            longest = max(fm.horizontalAdvance(w + " ") for w in text.split(" "))
+            self.assertLessEqual(it.width(), total / lines + longest + 3, f"{text}: not balanced")
 
     def fits_under_the_bar(self, name):
         """item name is on the window, below the top bar."""
@@ -374,6 +415,14 @@ class Screens(Driver, unittest.TestCase):
         bar = self.box(self.item("topBar"))
         for it, (left, top, right, bottom) in self.drawn(self.item(name)):
             self.assertGreaterEqual(top, bar[3], f"{it.objectName() or type(it).__name__} is up in the top bar")
+
+    def above_the_hints(self, name):
+        """Nothing item name draws reaches down into the hints' band, which
+        runs the width of the screen (milestone 014's review: Done sat
+        level with "B Done")."""
+        top = self.box(self.item("hints"))[1]
+        for it, (left, t, right, bottom) in self.drawn(self.item(name)):
+            self.assertLessEqual(bottom, top, f"{it.objectName() or type(it).__name__} reaches the hints at {top}")
 
     def inside(self, name):
         """What item name draws is inside it: no text spills out."""
@@ -430,11 +479,11 @@ class Screens(Driver, unittest.TestCase):
         self.input({"event": "pads", "pads": [self.pro(), {"key": "1c:a0:b8:00:00:02", "slot": 1,
                                                            "name": "Wireless Controller", "silent": True}]})
         self.assertTrue(self.pump(lambda: len(self.backend.views["pairing"]["pads"]) == 3))
-        self.both("pairing-three")
+        self.both("pairing-three", lambda m: (self.above_the_hints("pairPage"), self.readable("pairPage")))
         many = [self.pro()] + [{"key": f"p{i}", "slot": i, "name": f"Controller {i + 1}"} for i in range(1, 5)]
         self.input({"event": "pads", "pads": many})
         self.assertTrue(self.pump(lambda: len(self.backend.views["pairing"]["pads"]) == 5))
-        self.both("pairing-five", lambda m: self.fits_under_the_bar("pairPage"))
+        self.both("pairing-five", lambda m: (self.fits_under_the_bar("pairPage"), self.above_the_hints("pairPage")))
         os.remove(self.bt.path)  # gone, and not coming back
         self.bt.close()
         self.assertTrue(self.pump(lambda: self.backend.views["pairing"]["tone"] == "bad", timeout=5))
@@ -460,6 +509,24 @@ class Screens(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: self.backend.views.get("toastQuiet")))
         self.pump(timeout=0.4)
         self.both("toast-quiet-long", toasts=True)
+        # Two lines at most, so it never reaches a screen's title at 160
+        # px (milestone 014's review).
+        self.assertEqual(self.item("toastText").property("lineCount"), 2)
+        self.assertLessEqual(self.box(self.item("toastText").parentItem())[3], 160)
+        # A game blocked for failing: one line, and balanced when two.
+        self.backend.wrap(la.next_toast)()
+        self.backend.wrap(la.on_sup)({"event": "rejected", "game": la.games[0]["id"], "reason": "repeated_failures"})
+        self.assertTrue(self.pump(lambda: "keeps failing" in (self.backend.views.get("toast") or "")))
+        self.pump(timeout=0.4)
+        self.assertEqual(self.item("toastText").property("lineCount"), 1)
+        self.both("toast-blocked", toasts=True)
+        self.backend.wrap(la.next_toast)()
+        self.backend.wrap(la.say)("Pathfinder's save data didn't match the game, so it was set aside and the "
+                                  "game started fresh.")
+        self.assertTrue(self.pump(lambda: "set aside" in (self.backend.views.get("toast") or "")))
+        self.pump(timeout=0.4)
+        self.balanced("toastText", 976)
+        self.both("toast-two-lines", toasts=True)
 
     def test_the_starting_screen(self):
         la = self.ready(launch_seconds=3.0)

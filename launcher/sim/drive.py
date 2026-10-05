@@ -36,6 +36,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from couchmix_launcher import library_ui as lib  # noqa: E402
 from couchmix_launcher import osk  # noqa: E402
+from couchmix_launcher.theme import THEMES  # noqa: E402
 
 
 def read_jsonl(path, since=0.0):
@@ -556,9 +557,19 @@ def screens(ctx):
     pad.press("back", 0.2)
     pad.press("left", 0.3)
     pad.press("start", 0.3)
+    # Close game, with a game that takes 2.5 s to save and go: its tile says
+    # Closing meanwhile, and A or Home on it resumes nothing (milestone
+    # 014's review).
+    sup.call("fake", op="quit_seconds", seconds=2.5)
     m = time.monotonic()
-    pad.press("confirm", 0.1)  # Close game
+    pad.press("confirm", 0.6)  # Close game
+    ctx.shot("43-home-closing", 0)
+    pad.press("confirm", 0.2)
+    wtype("F1")  # Home, from the keyboard
+    ctx.check("closing_resumes_nothing", not [e for e in ctx.events(m) if e["kind"] == "resume_press"]
+              and sup.call("status").get("state") == "paused")
     ctx.check("close_game_quits", sup.wait_state("idle", m, 8))
+    sup.call("fake", op="quit_seconds", seconds=0)
     ctx.check("painted_after_close", ctx.wait_log("painted", m, timeout=3, state="idle"))
     ctx.shot("43-home-after-close", 0.8)
 
@@ -771,6 +782,19 @@ def systemd(ctx):
     p = ctx.wait_log("painted", m, timeout=3, state="paused")
     ctx.check("home_after_restart", p, round((p["t"] - m) * 1000, 1) if p else None)
     ctx.shot("s2-home-after-restart")
+    # Killed with the game suspended (milestone 014's review): home comes
+    # back with the game's tile first and focused, over the place kept
+    # above, and A on it resumes.
+    k = restart(ctx)
+    ctx.summary["restart_under_suspended_game"] = k
+    ctx.check("home_after_a_kill_while_suspended", k["first_content_s"] is not None and k["first_content_s"] < 2, k)
+    time.sleep(0.5)
+    ctx.shot("s2b-home-after-a-kill-while-suspended")
+    m = time.monotonic()
+    wtype("Return")
+    r = ctx.wait_log("resume_press", m, timeout=2)
+    ctx.check("a_resumes_after_the_kill", bool(r and r.get("source") == "tile" and sup.wait_state("running", m, 5)),
+              r and r.get("source"))
     m = time.monotonic()
     sup.call("force_quit")
     ctx.check("back_to_the_library", sup.wait_state("idle", m, 10)
@@ -856,6 +880,46 @@ def differs(shot, mock, stride=2, by=40):
     return bad / n
 
 
+# Text on the ground in each mocked-up screen, as (x0, y0, x1, y1): what
+# ink() weighs. differs() can't see a whole weight's change (milestone 014's
+# review found every word a step lighter than the mockups at 0.25-0.78%).
+INK = {
+    "home": [(1528, 980, 1640, 1032), (1730, 980, 1805, 1032)],  # the hints' words
+    "suspended": [(1528, 980, 1640, 1032), (1730, 980, 1805, 1032)],
+    "all": [(115, 160, 335, 215), (1590, 170, 1805, 210), (1565, 980, 1805, 1032)],
+    "settings": [(115, 155, 310, 220), (145, 385, 600, 795), (715, 270, 880, 305), (715, 692, 880, 730)],
+    "pairing": [(650, 225, 1270, 410)],
+}
+
+
+def ink(shot, mock, regions, ground, text):
+    """How much ink the shot's text has against the mockup's, in regions
+    of text on the ground: each pixel counts as far as it is from the
+    ground towards the text's colour, by luma. 1.0 is the same weight."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtGui import QColor, QGuiApplication, QImage
+    QGuiApplication.instance() or QGuiApplication([])
+
+    def luma(c):
+        c = QColor(c)
+        return 0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue()
+
+    g, span = luma(ground), luma(text) - luma(ground)
+    total = []
+    for path in (shot, mock):
+        img = QImage(path).convertToFormat(QImage.Format.Format_RGB32)
+        line, px = img.bytesPerLine(), bytes(img.constBits())
+        s = 0.0
+        for x0, y0, x1, y1 in regions:
+            for y in range(y0, y1):
+                for x in range(x0, x1):
+                    i = y * line + 4 * x
+                    v = (0.114 * px[i] + 0.587 * px[i + 1] + 0.299 * px[i + 2] - g) / span
+                    s += min(1.0, max(0.0, v))
+        total.append(s)
+    return total[0] / total[1] if total[1] else 0.0
+
+
 def all_games(ctx, pad, shot, appearance):
     """All games in dark, then light, before anything is played (its order
     is the mockup's): from the row's last tile and back to it, then back in
@@ -903,6 +967,13 @@ def design(ctx):
         share = differs(os.path.join(a.out, name + ".png"), os.path.join(MOCKS, mock + ".png"))
         ctx.summary.setdefault("differs", {})[name] = round(share, 4)
         ctx.check(f"{name}_matches_{mock}", share < 0.01, f"{share:.2%}")
+        screen, mode = name[2:].rsplit("-", 1)
+        if screen in INK:
+            t = THEMES[mode]
+            k = ink(os.path.join(a.out, name + ".png"), os.path.join(MOCKS, mock + ".png"), INK[screen],
+                    t["ground"], t["text"])
+            ctx.summary.setdefault("ink", {})[name] = round(k, 3)
+            ctx.check(f"{name}_weight_of_{mock}", 0.9 <= k <= 1.1, f"{k:.0%} of its ink")
 
     def settings():
         """Settings, from the gear: up goes where the bar was left, the

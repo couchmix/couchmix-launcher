@@ -18,9 +18,10 @@ Rectangle {
     visible: shown && opacity > 0
     anchors.horizontalCenter: parent.horizontalCenter
     // Level with the top bar (56 to 120 px), clear of the wordmark and the
-    // time: 1040 px at most.
+    // time: 1040 px at most. Two lines at most, so it never reaches a
+    // screen's title (from 160 px).
     y: 56 * u - offset
-    width: Math.min(1040 * u, label.implicitWidth + 64 * u)
+    width: Math.min(1040 * u, label.width + 64 * u)
     height: Math.max(64 * u, label.height + 26 * u)
     radius: Math.min(height / 2, 32 * u)
     color: quiet ? Theme.raised2 : Theme.text
@@ -38,18 +39,23 @@ Rectangle {
         }
     }
 
+    FontMetrics {
+        id: labelFm
+        font: label.font
+    }
+    // A long one's two lines balanced: not a word left alone on the second.
     Text {
         id: label
         objectName: "toastText"
         anchors.centerIn: parent
-        width: Math.min(implicitWidth, 976 * toast.u)
+        width: Theme.balanced(text, 976 * toast.u, labelFm)
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
-        maximumLineCount: 3
+        maximumLineCount: 2
         elide: Text.ElideRight
         color: toast.quiet ? Theme.text : Theme.ground
         font.family: Theme.sans
-        font.weight: Font.DemiBold
+        font.weight: Theme.semibold
         font.pixelSize: 28 * toast.u
     }
 

@@ -21,6 +21,12 @@ Fader {
     function ink(tone) {
         return tone === "coral" || tone === "bad" ? Theme.coral : tone === "muted" ? Theme.muted : Theme.text
     }
+    // On a group's panel (raised), or its focused row (raised2): muted and
+    // coral as fitted against those, so they hold 4.5:1 in light too.
+    function panelInk(tone, focused) {
+        return tone === "coral" || tone === "bad" ? Theme.coralOnPanel
+             : tone === "muted" ? (focused ? Theme.mutedOnFocus : Theme.muted) : Theme.text
+    }
 
     Text {
         objectName: "setTitle"
@@ -29,7 +35,7 @@ Fader {
         text: set.info.title || ""
         color: Theme.text
         font.family: Theme.sans
-        font.weight: Font.Bold
+        font.weight: Theme.bold
         font.pixelSize: 48 * set.u
         font.letterSpacing: -0.48 * set.u
     }
@@ -61,7 +67,7 @@ Fader {
                     text: parent.modelData.label
                     color: Theme.text
                     font.family: Theme.sans
-                    font.weight: Font.DemiBold
+                    font.weight: Theme.semibold
                     font.pixelSize: 30 * set.u
                 }
                 Text {
@@ -73,7 +79,7 @@ Fader {
                     text: parent.modelData.detail
                     color: Theme.muted
                     font.family: Theme.sans
-                    font.weight: Font.Medium
+                    font.weight: Theme.medium
                     font.pixelSize: 28 * set.u
                 }
             }
@@ -110,7 +116,7 @@ Fader {
                         text: group.modelData.label
                         color: Theme.muted
                         font.family: Theme.sans
-                        font.weight: Font.DemiBold
+                        font.weight: Theme.semibold
                         font.pixelSize: 28 * set.u
                     }
                     Text {
@@ -119,7 +125,7 @@ Fader {
                         text: group.modelData.more
                         color: Theme.muted
                         font.family: Theme.sans
-                        font.weight: Font.Medium
+                        font.weight: Theme.medium
                         font.pixelSize: 28 * set.u
                     }
                 }
@@ -158,7 +164,7 @@ Fader {
                     text: group.modelData.note
                     color: set.ink(group.modelData.tone)
                     font.family: Theme.sans
-                    font.weight: Font.Medium
+                    font.weight: Theme.medium
                     font.pixelSize: 28 * set.u
                     lineHeight: 1.2
                     wrapMode: Text.Wrap
@@ -225,7 +231,7 @@ Fader {
                 text: r.row.label || ""
                 color: Theme.text
                 font.family: Theme.sans
-                font.weight: Font.DemiBold
+                font.weight: Theme.semibold
                 font.pixelSize: (r.fact ? 28 : 30) * set.u
             }
             // A pad's player, after its name: the name is what's cut short.
@@ -245,9 +251,9 @@ Fader {
                 x: label.width + 20 * set.u
                 anchors.verticalCenter: parent.verticalCenter
                 text: r.kind === "choice" ? r.row.detail || "" : ""
-                color: Theme.muted
+                color: set.panelInk("muted", r.focused)
                 font.family: Theme.sans
-                font.weight: Font.Medium
+                font.weight: Theme.medium
                 font.pixelSize: 28 * set.u
             }
             // Anything else's, at the right end.
@@ -261,9 +267,9 @@ Fader {
                 horizontalAlignment: Text.AlignRight
                 elide: Text.ElideRight
                 text: r.kind !== "choice" ? r.row.detail || "" : ""
-                color: set.ink(r.row.tone || "muted")
+                color: set.panelInk(r.row.tone || "muted", r.focused)
                 font.family: Theme.sans
-                font.weight: Font.Medium
+                font.weight: Theme.medium
                 font.pixelSize: 28 * set.u
             }
             Icon {

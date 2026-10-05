@@ -60,7 +60,7 @@ Rectangle {
                     text: row.modelData
                     color: Theme.text
                     font.family: Theme.sans
-                    font.weight: Font.DemiBold
+                    font.weight: Theme.semibold
                     font.pixelSize: 30 * menu.u
                 }
             }

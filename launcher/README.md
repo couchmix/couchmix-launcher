@@ -14,7 +14,7 @@ in `spike/launcher/`, which stays as the fallback.
 | `couchmix_launcher/theme.py`, `covers.py` | The colours, light and dark, and each game's cover: the milestone 014 mockups' `theme()` and `cover()` ([docs/design](../docs/design)), ported. |
 | `couchmix_launcher/brand.py` | The wordmark (`assets/`, the user's SVGs), drawn at the size it's shown. |
 | `qml/` | The screens: home, All games, Game info, Add a game, Settings, pairing, the Options menu, the power menu, dialogs, toasts and the starting screen. `Theme.qml` has the colours and type. |
-| `fonts/` | Figtree 500, 600 and 700, and its licence (OFL): loaded at start, so nothing depends on the system's fonts. |
+| `fonts/` | Figtree 500 to 800, and its licence (OFL): loaded at start, so nothing depends on the system's fonts. The screens draw the mockups' 500, 600 and 700 a step heavier (`Theme.qml`), to match the approved screenshots. |
 | `systemd/couchmix-launcher.service` | The user unit, under the stand-in's name, so `couchmix.target` and the bench use it. |
 | `sim/` | The Docker image (`m5-sim`) and a headless run under labwc that screenshots every screen. |
 | `tests/` | Unit tests for the Console, the keyboard and the sentences; the launcher headless against the fake supervisor; the end-to-end library flow against the real one. |
@@ -119,10 +119,13 @@ Ctrl+V go into the field and Home and End move the caret.
 Home is one row: the suspended game, then recently played games, then All
 games. A on a game starts it (or downloads it, or opens Game info when it
 can't be played). Options (+ on a Nintendo pad, Menu on Xbox, Options on
-PlayStation, Start on any other) opens its menu: Close game on a suspended
-game, Game info, Uninstall or Download, Remove from library. Home during a
+PlayStation, Start on any other) opens its menu: Game info, Uninstall or
+Download, Remove from library; on the suspended game, only Close game and
+Game info (the supervisor refuses the rest while it runs). Home during a
 game suspends it and shows home, the game first; A on it, or Home again,
-resumes. Up from the row is the top bar's avatar and Settings gear.
+resumes. Once Close game is chosen its tile says Closing... and nothing
+resumes it until it's gone. Up from the row is the top bar's avatar and
+Settings gear.
 
 Settings has its sections at the left (Display, Sound, Controllers,
 Storage, About, Power) and the focused one's settings at the right; A or
@@ -134,11 +137,11 @@ place, so it's there from the first frame (couchmix-system's
 controller and the pads, by player number; A on a paired one asks to
 forget it.
 
-All games is the whole library, six across, then Add a game; the row
-under the two in view peeks in. Game info, laid out as Settings, has the
-game's buttons down the left (what A on its tile does: Resume, Play,
-Download or Cancel download; then the network permission, Uninstall,
-Remove from library, Clear save data) and only the facts its record has.
+All games is the whole library, six across, then Add a game, two whole
+rows in view. Game info, laid out as Settings, has the game's buttons down
+the left (what A on its tile does: Play, Download or Cancel download; then
+the network permission, Uninstall, Remove from library, Clear save data;
+for the suspended game, Resume alone) and only the facts its record has.
 
 ## Pads
 

@@ -25,7 +25,7 @@ Rectangle {
         text: glyph.label
         color: glyph.ink
         font.family: Theme.sans
-        font.weight: Font.Bold
+        font.weight: Theme.bold
         font.pixelSize: (glyph.label === "+" ? 30 : glyph.round ? 24 : 20) * glyph.u
     }
 

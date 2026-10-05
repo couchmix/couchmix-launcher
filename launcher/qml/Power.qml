@@ -40,7 +40,7 @@ Item {
             text: pwr.info.title || ""
             color: Theme.text
             font.family: Theme.sans
-            font.weight: Font.Bold
+            font.weight: Theme.bold
             font.pixelSize: 36 * pwr.u
         }
 
@@ -65,7 +65,7 @@ Item {
                         text: parent.modelData
                         color: Theme.text
                         font.family: Theme.sans
-                        font.weight: Font.DemiBold
+                        font.weight: Theme.semibold
                         font.pixelSize: 30 * pwr.u
                     }
                 }
@@ -98,7 +98,7 @@ Item {
                 text: pwr.info.title || ""
                 color: Theme.text
                 font.family: Theme.sans
-                font.weight: Font.Bold
+                font.weight: Theme.bold
                 font.pixelSize: 64 * pwr.u
                 font.letterSpacing: -0.64 * pwr.u
             }
@@ -108,7 +108,7 @@ Item {
                 text: pwr.info.detail || ""
                 color: Theme.muted
                 font.family: Theme.sans
-                font.weight: Font.Medium
+                font.weight: Theme.medium
                 font.pixelSize: 32 * pwr.u
             }
         }

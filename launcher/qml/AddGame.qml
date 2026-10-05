@@ -28,7 +28,7 @@ Fader {
         text: "Add a game"
         color: Theme.text
         font.family: Theme.sans
-        font.weight: Font.Bold
+        font.weight: Theme.bold
         font.pixelSize: 48 * kbs.u
         font.letterSpacing: -0.48 * kbs.u
     }
@@ -40,7 +40,7 @@ Fader {
         text: "Type the address of a .wasc file. A keyboard works too, and Ctrl+V pastes."
         color: Theme.muted
         font.family: Theme.sans
-        font.weight: Font.Medium
+        font.weight: Theme.medium
         font.pixelSize: 28 * kbs.u
     }
 
@@ -94,7 +94,7 @@ Fader {
                     text: kbs.kb.text || ""
                     color: Theme.text
                     font.family: Theme.sans
-                    font.weight: Font.Medium
+                    font.weight: Theme.medium
                     font.pixelSize: 36 * kbs.u
                 }
                 Rectangle {
@@ -103,7 +103,7 @@ Fader {
                     anchors.verticalCenter: parent.verticalCenter
                     width: 3 * kbs.u
                     height: 48 * kbs.u
-                    color: Theme.ring
+                    color: Theme.text  // the ring's orange is 2.8:1 on the field in light
                 }
             }
         }
@@ -137,7 +137,7 @@ Fader {
             text: kbs.kb.note || ""
             color: kbs.toneColor(kbs.kb.tone)
             font.family: Theme.sans
-            font.weight: Font.DemiBold
+            font.weight: Theme.semibold
             font.pixelSize: 28 * kbs.u
             elide: Text.ElideRight
         }
@@ -173,7 +173,7 @@ Fader {
                     text: kbs.shift ? parent.modelData.upper : parent.modelData.label
                     color: parent.done ? Theme.onAccent : parent.lit ? Theme.ground : Theme.text
                     font.family: Theme.sans
-                    font.weight: parent.done ? Font.Bold : Font.DemiBold
+                    font.weight: parent.done ? Theme.bold : Theme.semibold
                     font.pixelSize: (parent.word ? 28 : 34) * kbs.u
                 }
             }

@@ -7,8 +7,9 @@
 // B, or Done (its one button, so it always has the focus).
 //
 // Centred, 960 px wide: the title, what to do, the pads (104 px rows; 80
-// px from four on, with less room around them, and moved up to fit
-// five), then Done.
+// px from three on, with less room around them, and less again for five),
+// then Done. It moves up to fit, but Done stays 32 px clear of the hints'
+// band (milestone 014's review).
 import QtQuick
 
 Fader {
@@ -17,7 +18,8 @@ Fader {
     readonly property real u: root.u
     readonly property var info: backend.pairing
     readonly property var pads: info.pads || []
-    readonly property bool roomy: pads.length <= 3
+    readonly property bool roomy: pads.length <= 2
+    readonly property bool tight: pads.length >= 5
     readonly property real rowH: (roomy ? 104 : 80) * u
     readonly property bool bad: info.tone === "bad"
     readonly property bool turning: info.active === true && !bad && pair.active && root.live
@@ -25,17 +27,18 @@ Fader {
     readonly property string track: "M12 4a8 8 0 1 1 0 16a8 8 0 1 1 0-16z"
     readonly property string arcPath: "M12 4a8 8 0 0 1 8 8"
 
+    // A pad's status, on the raised panel: coral as fitted against it.
     function ink(tone) {
-        return tone === "bad" ? Theme.coral : tone === "ok" ? Theme.text : Theme.muted
+        return tone === "bad" ? Theme.coralOnPanel : tone === "ok" ? Theme.text : Theme.muted
     }
 
     Column {
         id: page
         objectName: "pairPage"
         x: (pair.width - width) / 2
-        // From 228 px, as drawn, unless the pads need it higher: never
-        // nearer than 48 px to the bottom.
-        y: Math.min(228 * pair.u, pair.height - 48 * pair.u - height)
+        // From 228 px, as drawn, unless the pads need it higher: Done ends
+        // 32 px above the hints (48 px up from the bottom, 56 high).
+        y: Math.min(228 * pair.u, pair.height - (48 + 56 + 32) * pair.u - height)
         width: 960 * pair.u
 
         // The title, 64 px on a line 1.1 high.
@@ -48,13 +51,13 @@ Fader {
                 text: pair.info.title || ""
                 color: Theme.text
                 font.family: Theme.sans
-                font.weight: Font.Bold
+                font.weight: Theme.bold
                 font.pixelSize: 64 * pair.u
                 font.letterSpacing: -0.64 * pair.u
             }
         }
 
-        Item { width: 1; height: 24 * pair.u }
+        Item { width: 1; height: (pair.tight ? 16 : 24) * pair.u }
 
         // What to do: 32 px, lines 1.4 high, no wider than 820 px, its
         // lines balanced as the mockup's text-wrap: balance does.
@@ -87,12 +90,12 @@ Fader {
                 text: pair.info.line || ""
                 color: Theme.muted
                 font.family: Theme.sans
-                font.weight: Font.Medium
+                font.weight: Theme.medium
                 font.pixelSize: 32 * pair.u
             }
         }
 
-        Item { width: 1; height: (pair.roomy ? 56 : 40) * pair.u }
+        Item { width: 1; height: (pair.roomy ? 56 : pair.tight ? 24 : 40) * pair.u }
 
         // The pads, then the line that's looking: on one raised panel,
         // rounded, 2 px of ground between them.
@@ -154,7 +157,7 @@ Fader {
                                 text: row.modelData.label
                                 color: Theme.text
                                 font.family: Theme.sans
-                                font.weight: Font.DemiBold
+                                font.weight: Theme.semibold
                                 font.pixelSize: 30 * pair.u
                             }
                             Text {
@@ -163,7 +166,7 @@ Fader {
                                 text: row.modelData.player ? " · " + row.modelData.player : ""
                                 color: Theme.text
                                 font.family: Theme.sans
-                                font.weight: Font.DemiBold
+                                font.weight: Theme.semibold
                                 font.pixelSize: 30 * pair.u
                             }
                         }
@@ -191,7 +194,7 @@ Fader {
                             text: row.modelData.status
                             color: pair.ink(row.modelData.tone)
                             font.family: Theme.sans
-                            font.weight: Font.Medium
+                            font.weight: Theme.medium
                             font.pixelSize: 28 * pair.u
                         }
                     }
@@ -245,7 +248,7 @@ Fader {
                             anchors.fill: parent
                             visible: pair.bad
                             path: Theme.icons.bad
-                            color: Theme.coral
+                            color: Theme.coralOnPanel
                             stroke: 2
                         }
                     }
@@ -257,16 +260,16 @@ Fader {
                         width: parent.width - x - 32 * pair.u
                         wrapMode: Text.Wrap
                         text: pair.info.status || ""
-                        color: pair.bad ? Theme.coral : Theme.muted
+                        color: pair.bad ? Theme.coralOnPanel : Theme.muted
                         font.family: Theme.sans
-                        font.weight: Font.Medium
+                        font.weight: Theme.medium
                         font.pixelSize: 30 * pair.u
                     }
                 }
             }
         }
 
-        Item { width: 1; height: (pair.roomy ? 64 : 48) * pair.u }
+        Item { width: 1; height: (pair.roomy ? 64 : pair.tight ? 32 : 48) * pair.u }
 
         Ringed {
             objectName: "pairDone"
@@ -280,7 +283,7 @@ Fader {
                 text: pair.info.done || "Done"
                 color: Theme.text
                 font.family: Theme.sans
-                font.weight: Font.Bold
+                font.weight: Theme.bold
                 font.pixelSize: 32 * pair.u
             }
         }

@@ -1,9 +1,11 @@
 // All games: the whole library as a grid, recently played first, then Add a
 // game. As the mockup: six across, 246 px tiles 40 px apart from 120 px in
-// and 290 px down; the focused tile grows 10 px on every side. Two rows
-// show, and the top of the next peeks in under them, so it's plain there's
-// more; the grid slides a row at a time to keep the focus in the two
-// (backend.allGames.row), under a clip from the focus ring's top.
+// and 290 px down; the focused tile grows 10 px on every side. Two whole
+// rows show, as the mockup draws them, over plain ground: the grid slides
+// a row at a time to keep the focus in the two (backend.allGames.row),
+// under a clip from the focus ring's top to its bottom. (A third row
+// peeking in under them was cut flat through its badges: milestone 014's
+// review.)
 //
 // Options on a game dims everything but its tile, as on home, and opens
 // its menu beside it.
@@ -27,9 +29,9 @@ Fader {
     readonly property real edge: 120 * u
     readonly property real rowTop: 290 * u
     // The grid's window: from the top of the focus ring on the first row
-    // to 68 px into the row after the second, clear of the hints.
+    // to the bottom of the ring on the second.
     readonly property real viewTop: rowTop - grow - 18 * u
-    readonly property real viewBottom: 930 * u
+    readonly property real viewBottom: rowTop + pitch + tile + grow + 18 * u
 
     function colOf(i) { return i % cols }
     function rowOf(i) { return Math.floor(i / cols) }
@@ -42,7 +44,7 @@ Fader {
         text: "All games"
         color: Theme.text
         font.family: Theme.sans
-        font.weight: Font.Bold
+        font.weight: Theme.bold
         font.pixelSize: 48 * all.u
         font.letterSpacing: -0.48 * all.u
     }
@@ -65,7 +67,7 @@ Fader {
             text: "Recently played"
             color: Theme.muted
             font.family: Theme.sans
-            font.weight: Font.Medium
+            font.weight: Theme.medium
             font.pixelSize: 28 * all.u
         }
     }
@@ -122,9 +124,9 @@ Fader {
                     side: all.tile + 2 * all.grow
                     x: all.edge + all.colOf(index) * all.pitch - (size - all.tile) / 2
                     y: r * all.pitch - (size - all.tile) / 2
-                    // The two rows in view and the one peeking in; while the
-                    // grid slides, the row on its way out too.
-                    visible: r >= all.firstRow - (slide.running ? 1 : 0) && r <= all.firstRow + (slide.running ? 3 : 2)
+                    // The two rows in view; while the grid slides, the row
+                    // on its way out too.
+                    visible: r >= all.firstRow - (slide.running ? 1 : 0) && r <= all.firstRow + (slide.running ? 2 : 1)
                     z: focused && all.menuOpen ? 2 : 0
                     ring: focused && all.ringOn
 

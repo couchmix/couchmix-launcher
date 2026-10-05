@@ -13,7 +13,8 @@ right. From the repo root, after those three runs:
   docker run --rm -e QT_QPA_PLATFORM=offscreen -v "$PWD":/repo m5-sim python3 /repo/launcher/sim/compare.py
 
 It also writes README.md there, with how much of each mocked-up screen
-differs (the design run's summary.json).
+differs and how its words' weight compares (the design run's
+summary.json).
 """
 
 import json
@@ -66,6 +67,7 @@ SCREENS = [
     ("home-suspended", "40-home-suspended", "Home: a game suspended"),
     ("home-pad-lost", "38-home-pad-lost", "Home: a game suspended by a lost pad, and its toast"),
     ("options-suspended", "41-options-suspended", "The Options menu on the suspended game"),
+    ("home-closing", "43-home-closing", "Home: Close game chosen, the game saving on its way out"),
     ("dialog-switch", "42-dialog-switch", "Dialog: another game while one is suspended"),
     ("dialog-network", "44-dialog-network", "Dialog: the network question"),
     ("dialog-clear-save", "08-dialog-clear-save", "Dialog: Clear save data"),
@@ -124,9 +126,10 @@ def main():
     light, dark = os.path.join(RESULTS, "sim-screens"), os.path.join(RESULTS, "sim-screens-dark")
     try:
         with open(os.path.join(design, "summary.json")) as f:
-            differs = json.load(f).get("differs", {})
+            summary = json.load(f)
     except (OSError, ValueError):
-        differs = {}
+        summary = {}
+    differs, inks = summary.get("differs", {}), summary.get("ink", {})
     missing, rows = [], []
     for name, shot, mock in MOCKED:
         cells = []
@@ -138,7 +141,7 @@ def main():
                       (f"Launcher, {look}" + (f" ({share:.2%} differs)" if share is not None else ""), d)]
             if d is None:
                 missing.append(f"d-{shot}-{look}")
-            rows.append((name, look, share))
+            rows.append((name, look, share, inks.get(f"d-{shot}-{look}")))
         sheet(cells, 2).save(os.path.join(OUT, name + ".jpg"), "JPG", 85)
     for name, shot, what in SCREENS:
         cells = []
@@ -164,11 +167,14 @@ def readme(rows):
              "other screen is light at left and dark at right, from `run.sh screens`",
              "(the fake supervisor's demo library). The time and the toasts are",
              "the sim's.", "",
-             "| Screen | Mode | Pixels that differ from the mockup |", "|---|---|---|"]
-    for name, look, share in rows:
-        lines.append(f"| [{name}]({name}.jpg) | {look} | {'' if share is None else f'{share:.2%}'} |")
+             "| Screen | Mode | Pixels that differ from the mockup | Ink of its words |", "|---|---|---|---|"]
+    for name, look, share, ink in rows:
+        lines.append(f"| [{name}]({name}.jpg) | {look} | {'' if share is None else f'{share:.2%}'} "
+                     f"| {'' if ink is None else f'{ink:.0%}'} |")
     lines += ["", "A pixel differs when a channel is off by more than 40 of 255, every",
-              "second pixel each way, the clock left out (`drive.py`'s `differs`).", "",
+              "second pixel each way, the clock left out (`drive.py`'s `differs`).",
+              "That can't see a whole weight's change, so the ink of the words on the",
+              "ground is weighed too (`drive.py`'s `ink`): 100% is the mockup's.", "",
               "| Image | Screen |", "|---|---|"]
     lines += [f"| [{name}]({name}.jpg) | {what} |" for name, _, what in SCREENS]
     with open(os.path.join(OUT, "README.md"), "w") as f:

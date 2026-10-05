@@ -49,7 +49,7 @@ Item {
                 text: dlg.info.title || ""
                 color: Theme.text
                 font.family: Theme.sans
-                font.weight: Font.Bold
+                font.weight: Theme.bold
                 font.pixelSize: 48 * dlg.u
                 font.letterSpacing: -0.48 * dlg.u
                 lineHeightMode: Text.FixedHeight
@@ -58,23 +58,35 @@ Item {
                 maximumLineCount: 2
                 elide: Text.ElideRight
             }
-            Item { width: 1; height: 20 * dlg.u; visible: body.visible }
-            Text {
-                id: body
-                objectName: "dialogBody"
+            Item { width: 1; height: 20 * dlg.u; visible: bodyBox.visible }
+            // Its lines balanced, as the pairing screen's subtitle: no
+            // word left alone on the last one.
+            Item {
+                id: bodyBox
                 width: parent.width
-                visible: text !== ""
-                horizontalAlignment: Text.AlignHCenter
-                text: dlg.info.body || ""
-                color: Theme.muted
-                font.family: Theme.sans
-                font.weight: Font.Medium
-                font.pixelSize: 30 * dlg.u
-                lineHeightMode: Text.FixedHeight
-                lineHeight: 42 * dlg.u
-                wrapMode: Text.Wrap
-                maximumLineCount: 6
-                elide: Text.ElideRight
+                height: body.height
+                visible: body.text !== ""
+                FontMetrics {
+                    id: bodyFm
+                    font: body.font
+                }
+                Text {
+                    id: body
+                    objectName: "dialogBody"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: Theme.balanced(text, parent.width, bodyFm)
+                    horizontalAlignment: Text.AlignHCenter
+                    text: dlg.info.body || ""
+                    color: Theme.muted
+                    font.family: Theme.sans
+                    font.weight: Theme.medium
+                    font.pixelSize: 30 * dlg.u
+                    lineHeightMode: Text.FixedHeight
+                    lineHeight: 42 * dlg.u
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 6
+                    elide: Text.ElideRight
+                }
             }
             Item { width: 1; height: 48 * dlg.u }
             Row {
@@ -131,7 +143,7 @@ Item {
                 text: a.text
                 color: Theme.text
                 font.family: Theme.sans
-                font.weight: Font.DemiBold
+                font.weight: Theme.semibold
                 font.pixelSize: 30 * dlg.u
             }
         }

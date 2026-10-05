@@ -19,9 +19,23 @@ QtObject {
     readonly property color onAccent: v.onAccent
     readonly property color sky: v.sky  // downloading
     readonly property color coral: v.coral  // can't be played, failed
+    // Fitted against the panels too (theme.py): muted on a focused row's
+    // raised2, coral on a raised panel or its focused row.
+    readonly property color mutedOnFocus: v.mutedOnFocus
+    readonly property color coralOnPanel: v.coralOnPanel
     readonly property color scrim: v.scrim  // behind a menu: the ground, 86%
     readonly property color dim: v.dim
     readonly property string sans: "Figtree"  // launcher/fonts, loaded by app.py
+    // The mockups' three weights, 500, 600 and 700, each drawn a step
+    // heavier. The approved shots are Chrome on macOS, whose font
+    // smoothing thickens every stem (light on dark the most); FreeType
+    // here doesn't, and at the CSS's weights the words had 80-90% of the
+    // mockups' ink (milestone 014's review). A step up: 100-102% in light,
+    // 91-97% in dark (drive.py design weighs it). Back to Font.Medium,
+    // DemiBold and Bold for the CSS's own.
+    readonly property int medium: Font.DemiBold
+    readonly property int semibold: Font.Bold
+    readonly property int bold: Font.ExtraBold
     readonly property int quick: 150  // focus moves
     readonly property int fade: 180  // screens
 
@@ -44,6 +58,34 @@ QtObject {
         square: "M6 6h12v12H6z",
         triangle: "M12 5l7.5 13h-15z"
     })
+
+    // How wide to make a wrapping text so it takes no more lines than it
+    // must at most px wide, its lines as even as wrapping at the spaces
+    // allows: no word left alone on the last (the mockups' CSS has
+    // text-wrap: balance). fm is a FontMetrics in the text's font.
+    function balanced(text, most, fm) {
+        var total = fm.advanceWidth(text)
+        if (total <= most)
+            return Math.ceil(total) + 1
+        var lines = Math.ceil(total / most)
+        var space = fm.advanceWidth(" ")
+        var words = text.split(" ").map(function (w) { return fm.advanceWidth(w) })
+        for (var w = total / lines; w < most; w += 4) {
+            var n = 1, line = 0
+            for (var i = 0; i < words.length; i++) {
+                var next = line === 0 ? words[i] : line + space + words[i]
+                if (next > w && line > 0) {
+                    n++
+                    line = words[i]
+                } else {
+                    line = next
+                }
+            }
+            if (n <= lines)
+                return Math.min(most, Math.ceil(w) + 2)
+        }
+        return most
+    }
 
     // A badge's colour by name (console.py's tile()).
     function tone(t) {

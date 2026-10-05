@@ -53,7 +53,7 @@ Fader {
             text: page.info.name || ""
             color: Theme.text
             font.family: Theme.sans
-            font.weight: Font.Bold
+            font.weight: Theme.bold
             font.pixelSize: 48 * page.u
             font.letterSpacing: -0.48 * page.u
             elide: Text.ElideRight
@@ -88,7 +88,7 @@ Fader {
                 text: page.status.status || ""
                 color: page.toneColor(page.status.tone)
                 font.family: Theme.sans
-                font.weight: Font.DemiBold
+                font.weight: Theme.semibold
                 font.pixelSize: 30 * page.u
                 wrapMode: Text.Wrap
                 maximumLineCount: 2
@@ -102,7 +102,7 @@ Fader {
             text: page.status.detail || ""
             color: Theme.muted
             font.family: Theme.sans
-            font.weight: Font.Medium
+            font.weight: Theme.medium
             font.pixelSize: 28 * page.u
             elide: Text.ElideRight
             maximumLineCount: 1
@@ -184,7 +184,7 @@ Fader {
                     text: parent.modelData
                     color: Theme.text
                     font.family: Theme.sans
-                    font.weight: Font.DemiBold
+                    font.weight: Theme.semibold
                     font.pixelSize: 30 * page.u
                 }
             }
@@ -216,7 +216,7 @@ Fader {
                     text: parent.modelData.label
                     color: Theme.muted
                     font.family: Theme.sans
-                    font.weight: Font.Medium
+                    font.weight: Theme.medium
                     font.pixelSize: 28 * page.u
                     elide: Text.ElideRight
                 }
@@ -227,7 +227,7 @@ Fader {
                     text: parent.modelData.value
                     color: Theme.text
                     font.family: Theme.sans
-                    font.weight: Font.DemiBold
+                    font.weight: Theme.semibold
                     font.pixelSize: 28 * page.u
                     wrapMode: Text.Wrap
                     maximumLineCount: 2
@@ -247,7 +247,7 @@ Fader {
                 text: modelData
                 color: Theme.muted
                 font.family: Theme.sans
-                font.weight: Font.Medium
+                font.weight: Theme.medium
                 font.pixelSize: 28 * page.u
                 wrapMode: Text.Wrap
                 maximumLineCount: 3

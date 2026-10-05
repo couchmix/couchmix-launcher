@@ -26,7 +26,7 @@ Row {
                 text: parent.modelData[1]
                 color: Theme.text
                 font.family: Theme.sans
-                font.weight: Font.DemiBold
+                font.weight: Theme.semibold
                 font.pixelSize: 28 * hints.u
             }
         }

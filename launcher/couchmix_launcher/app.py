@@ -43,6 +43,10 @@ APP_ID = "couchmix-launcher"
 os.environ.setdefault("QT_QPA_PLATFORM", "wayland")
 # No client-side title bar, ever: labwc's rule turns server decorations off.
 os.environ.setdefault("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1")
+# Grey text edges, as the mockups have. With desktop GL, Qt Quick's text is
+# antialiased per subpixel, which a TV shows as orange and blue fringes
+# (milestone 014's review).
+os.environ.setdefault("QSG_DISTANCEFIELD_ANTIALIASING", "gray")
 
 from PySide6.QtCore import QUrl, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QFontDatabase, QGuiApplication  # noqa: E402
@@ -69,8 +73,9 @@ def parse_args(argv=None):
 
 
 def load_fonts(log=None):
-    """Figtree's 500, 600 and 700, once per process (tests build several
-    launchers): QML asks for the family "Figtree" and a weight."""
+    """Figtree's 500 to 800, once per process (tests build several
+    launchers): QML asks for the family "Figtree" and a weight (Theme.qml's
+    medium, semibold and bold)."""
     if getattr(load_fonts, "done", False):
         return
     load_fonts.done = True

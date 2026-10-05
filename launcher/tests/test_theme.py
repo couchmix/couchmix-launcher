@@ -46,6 +46,19 @@ class Theme(unittest.TestCase):
                 self.assertGreaterEqual(theme.contrast(t[k], t["ground"]), 4.5, f"{mode} {k}")
             self.assertGreaterEqual(theme.contrast(t["muted"], t["raised"]), 4.5, mode)
 
+    def test_text_on_the_panels_clears_it_too(self):
+        """Not the mockups' (they draw neither): muted on a focused row,
+        coral on a panel or a focused row, 4.5:1 in light as in dark
+        (milestone 014's review); in dark, the mockups' own colours."""
+        for mode in ("light", "dark"):
+            t = theme.THEMES[mode]
+            for bg in ("ground", "raised", "raised2"):
+                for k in ("mutedOnFocus", "coralOnPanel"):
+                    self.assertGreaterEqual(theme.contrast(t[k], t[bg]), 4.5, f"{mode} {k} on {bg}")
+        light, dark = theme.THEMES["light"], theme.THEMES["dark"]
+        self.assertEqual((light["mutedOnFocus"], light["coralOnPanel"]), ("#5A5A54", "#7D5002"))
+        self.assertEqual((dark["mutedOnFocus"], dark["coralOnPanel"]), (dark["muted"], dark["coral"]))
+
 
 def css(style):
     """A CSS declaration list as {property: value}."""

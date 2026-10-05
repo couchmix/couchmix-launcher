@@ -84,7 +84,7 @@ Item {
         text: tile.name
         color: tile.art ? (tile.cover.title || Theme.text) : Theme.text
         font.family: Theme.sans
-        font.weight: Font.Bold
+        font.weight: Theme.bold
         font.pixelSize: px
         font.letterSpacing: -0.01 * px
     }
@@ -126,7 +126,7 @@ Item {
             text: badge.words
             color: Theme.tone(tile.tone)
             font.family: Theme.sans
-            font.weight: Font.DemiBold
+            font.weight: Theme.semibold
             font.pixelSize: 28 * tile.u
         }
     }
