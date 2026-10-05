@@ -225,8 +225,9 @@ which shares the chip with Bluetooth: discovery nonstop took it off the
 network, and most of its packets wait out each burst (milestone 012).
 There's no discovery around a connection (milestone 013): a gamepad that
 BlueZ says is Connected or Paired ends a burst under way, and the next
-waits while its driver sets it up and 15 s after (`--settle`); bt-events
-logs each `hold` and each burst it holds back (`bursts_held`). A pad that
+waits while its driver sets it up and 15 s after (`--settle`), or until
+it disconnects; bt-events logs each `hold` and each burst it holds back
+(`bursts_held`). A pad that
 fails is tried again a few seconds later, three times at most, and
 doesn't end the session. A `pair_start` without `multi` pairs the first
 gamepad and ends, for tools and tests. Milestone 005's background watch, which paired pads

@@ -37,17 +37,18 @@ when the Pi pairs a pad, doesn't cut that short. A pad this service
 disconnected to make it reconnect (below) holds it too, so it pages back in
 with the radio quiet; any other pad's hold ends when it disconnects (a
 pairing that failed, a pad turned off), so the next burst needn't wait for
-a pad that's gone. Each hold is logged ("hold", with "discovering": whether a burst was on),
-and so is a burst that's due but waits ("bursts_held", with the reason and
-the pad). BlueZ only says Connected once the pad has paged in, so a pad
-that pages in during a burst still finds inquiry on; StopDiscovery returns
-before its driver starts (on the Pi, 80 ms before). ServicesResolved can't
-gate it: BlueZ sets it after a pairing's SDP, but for a bonded pad that
-reconnects by itself it stays false the whole connection. The session has no
-timeout: it runs until pair_cancel, or until the client that started it
-hangs up (a restarted launcher starts a new one), and waits out bluetoothd
-or the adapter going away. A pair_start without "multi" pairs the first
-gamepad it finds and ends, as before.
+a pad that's gone. Each hold is logged ("hold", with "discovering": whether
+a burst was on), each that ends early ("unhold"), and each burst that's due
+but waits ("bursts_held", with the reason and the pad). BlueZ only says
+Connected once the pad has paged in, so a pad that pages in during a burst
+still finds inquiry on; StopDiscovery returns before its driver starts (on
+the Pi, 80 ms before). ServicesResolved can't gate it: BlueZ sets it after
+a pairing's SDP, but for a bonded pad that reconnects by itself it stays
+false the whole connection. The session has no timeout: it runs until
+pair_cancel, or until the client that started it hangs up (a restarted
+launcher starts a new one), and waits out bluetoothd or the adapter going
+away. A pair_start without "multi" pairs the first gamepad it finds and
+ends, as before.
 
 Commands (client -> manager):
   {"cmd": "status"}

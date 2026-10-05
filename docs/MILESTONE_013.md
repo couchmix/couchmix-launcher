@@ -134,11 +134,12 @@ The hold moved from the session to couchmix-bt's manager, and grew:
   device appears: 15 s, or 5 s with the fake backend so the sims keep
   their timing.
 - A pad couchmix-bt disconnected (below) holds discovery while it
-  reconnects.
+  reconnects. Any other pad's hold ends when it disconnects (the review).
 - A pairing screen that opens just after a pad connects waits too.
 - bt-events logs each `hold` (its reason, the pad, and `discovering`:
-  whether it cut a burst short) and each burst that's due but waits
-  (`bursts_held`). `status` has a `hold` field.
+  whether it cut a burst short), each that ends early (`unhold`) and each
+  burst that's due but waits (`bursts_held`). `status` has a `hold`
+  field.
 - ServicesResolved can't gate it: on the Pi the 8BitDo's own reconnection
   read false the whole time it was connected.
 
@@ -411,6 +412,118 @@ The script is `~/couchmix/results/m13_int_pi.py`, its output
   five services active, the pairing screen open by itself with no pad
   and its session in bursts, the 8BitDo asleep and still paired.
 
+### The review
+
+Branch `m13-review`, off `m13-fixes`: the milestone read against its
+tasks, looking for ways each change could fail, and checked on the Pi
+without hands. Three fixes, all to the hold, each with a test that fails
+without it. The backstop, the power button and the runner's rumble needed
+none; the runner is unchanged (`e046724`).
+
+**Paired cut short the hold for a new pad's setup.** When the Pi pairs a
+pad, BlueZ says Connected when the link comes up (the kernel's Device
+Connected event) and Paired once the bond is made, in that order
+(`src/adapter.c`, `connected_callback`, then `device_set_paired`). The
+Connected hold is the one that covers the driver's setup (`--settle`
+plus `--input-wait`, 27 s), but the Paired hold replaced it with 15 s
+from the bond. So a slow Connect, or a slow or failing hid-nintendo
+setup, could have had a burst start while the driver set up a pad just
+paired: the very case the hold is for. The tests' mock paired the other
+way round (Paired, then Connected), so they passed. A hold now never
+shortens one already running for the same pad, except `set_up`, which
+says the driver is done. `test_paired_after_connected_keeps_the_hold_for_its_setup`
+pairs the way BlueZ does.
+
+**A pad that left kept its hold.** A pairing that failed after the link
+came up held the next burst for the full 27 s, and a pad turned off just
+after its setup held it 15 s. In milestone 012 neither waited. Now a
+pad's hold ends when it disconnects (logged `unhold`), unless couchmix-bt
+disconnected it to make it come back, and when BlueZ removes it.
+`test_a_pad_that_disconnects_holds_nothing`. On the Pi, with a second
+couchmix-bt on the fake backend and 1 s rests
+(`~/couchmix/results/m13_review_pi.py unhold`, `m13-review-unhold.json`):
+the bonded pad woke 1 s into a burst, which stopped at once, and dropped
+1 s later; the next burst started 0.01 s after the drop (it would have
+waited about 4 s more). Woken again and left connected, the next burst
+waited out the hold, 5.01 s.
+
+**A restart held the screen for 15 s.** couchmix-bt checks the pads
+already connected when it starts, or when bluetoothd comes back, and
+their `set_up` held discovery 15 s although they were set up long
+before. With the screen open, every deploy's restart cost it 15 s of
+bursts. They're still checked, but hold nothing.
+`test_pads_connected_at_start_hold_nothing`. Also added, and passing
+before the fixes too: `test_the_screen_closing_during_a_hold`, where the
+screen closes while a hold keeps its burst back. The session ends at
+once with nothing scanning, and a new one waits out the hold.
+
+**Checked and left as they are:**
+- **No hold lasts forever.** Each ends at a set time: Connected's after
+  27 s, by which the no-input check has disconnected a pad with no input
+  device (unless a prompt for it is open); `set_up`, Paired and the
+  reconnecting hold after 15 s. A hold only starts on a new change in
+  BlueZ for that pad, and with the fix a pad that keeps dropping holds
+  nothing between its connections. Many pads waking at once hold
+  discovery until 15 s after the last one is set up.
+- **The backstop and a working pad:**
+  - The real 8BitDo starts streaming at once. Its good connections on
+    2026-10-04 sent 978-1128 sensor reports in their first 5 s
+    (couchmix-input's `pad_reports`). The 5 s only starts when its input
+    devices appear, which hid-nintendo makes as the last step of its
+    probe (`joycon_input_create`, after `joycon_init`).
+  - Reads are non-blocking, and every pass reads before it checks the
+    time, so a busy event loop delays the verdict but can't make a pad
+    silent: its events wait in the node.
+  - An LED write can't make a silent pad look alive. hid-nintendo keeps
+    the matched reply to its own subcommand and makes no event from it,
+    and it ignores 0x3F reports.
+  - Nothing grabs a pad's event nodes (no EVIOCGRAB anywhere), so every
+    reader gets every event.
+  - A still pad and pads without a sensor node: as in the integration.
+    It can't loop: one look per connection, and the backoff it shares
+    with the no-input check.
+- **No power press is lost.** A press counts as an echo only if it comes
+  the other way, within 0.5 s, with nothing pressed between, and an echo
+  clears what's remembered. If one way ever drops a press, the next
+  press's other half may be taken for its echo, but that press's own
+  half then counts.
+- **The runner's rumble** (`e046724`):
+  - It's sent on a change, then every third frame (40 ms at least, 50 ms
+    at 60 fps). A silent packet ends it when the cart's request runs out
+    or it stops it, on Home (the supervisor's default cooperative pause
+    stops every rumble as the cart is suspended) and on quit. A killed or
+    SIGSTOPped runner leaves the pad to stop by itself, 0.15-0.2 s after
+    the last packet.
+  - hid-nintendo's queue stays idle: the runner never hands such a pad an
+    FF effect, and its SDL stop is a no-op because SDL never had the pad
+    rumbling.
+  - The writes go from hidraw straight to the link, not through
+    hid-nintendo's output lock or rate limiter, and the pad doesn't reply
+    to them. So they neither feed the limiter nor delay couchmix-input's
+    LED writes.
+  - The refresh counts frames, not time: a cart running at 20 fps would
+    refresh every 150 ms (weaker, by the probe), and a stall over about
+    150 ms is a gap in the rumble. Every cart in the sweep runs at 60.
+  - Without access to the node, the runner falls back to SDL, which is
+    `d3707c5`'s path: ~5 s late on the 8BitDo, and it fills
+    hid-nintendo's queue. setup.sh's udev rule is what keeps it off.
+
+**Suites,** for what the change can reach: couchmix-bt 86 against
+dbusmock and 7 on the Mac (79 need dbusmock); the Qt launcher's headless
+UI, Settings, power and `test_sockets` 59; the stand-in's UI 58;
+`run.sh screens` and `real`: pass; the bench's `pairing`,
+`multi_pair`, `no_discovery` and `pad_slots` with uinput pads, with the
+stand-in and with the Qt launcher: pass.
+
+**On the Pi,** deployed (the runner unchanged), no hands. The fake
+backend's check above. Then couchmix-bt restarted with the screen open
+by itself (`m13_review_pi.py restart`): the launcher's session was back
+in 0.49 s and its bursts carried on. No pad was connected, so this shows
+only that the restart still works; the test covers the hold.
+Left running: this branch's head, all five services active, the pairing
+screen open by itself with no pad and in bursts, the 8BitDo asleep and
+still paired. Nothing was paired, forgotten or disconnected.
+
 ### Left
 
 - **The third hands-on session** (HANDS_ON.md): feel the rumble (the
@@ -432,3 +545,8 @@ The script is `~/couchmix/results/m13_int_pi.py`, its output
   system config. The launchers drop it meanwhile.
 - `launch_progress` in the sim's no-pad bench failed once on a slow swap
   under software rendering, and passed on every rerun (Suites).
+- **The backstop's disconnect and the reconnect after it.** A pad
+  couchmix-bt disconnects holds discovery 15 s while it comes back. On
+  2026-10-04 the 8BitDo came back 17 s after the Pi disconnected it, so
+  it may page in during a burst. Whether it comes back by itself at all,
+  or needs a tap of Home, is HANDS_ON 8.
