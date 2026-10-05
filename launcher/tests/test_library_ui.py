@@ -219,6 +219,16 @@ class Facts(unittest.TestCase):
         self.assertEqual(lib.save_text({"save_cleared": True}), "Cleared")
         self.assertEqual(lib.save_text({"save": {"state": "none"}, "has_save": True}), "No save data")
 
+    def test_save_fact(self):
+        """Game info's: left out when there's no save."""
+        self.assertIsNone(lib.save_fact({}))
+        self.assertIsNone(lib.save_fact({"save": {"state": "none"}, "has_save": True}))
+        self.assertEqual(lib.save_fact({"has_save": True}), "On this console")
+        self.assertEqual(lib.save_fact({"save": {"state": "saved", "last_saved": NOW - 300}}, NOW),
+                         "Last written 5 minutes ago")
+        self.assertEqual(lib.save_fact({"save": {"state": "saved", "mtime": NOW - 30}}, NOW), "Last written just now")
+        self.assertEqual(lib.save_fact({"save": {"state": "cleared"}}), "Cleared")
+
     def test_notes(self):
         stubs = ["glA", "glB", "glC", "glD", "glE", "glF"]
         n = lib.notes({"validation": {"gl_stubbed": stubs}, "url": "http://lan:8000/g.wasc",

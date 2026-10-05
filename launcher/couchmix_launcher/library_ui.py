@@ -322,6 +322,15 @@ def save_text(rec, now=None):
     return "No save data"
 
 
+def save_fact(rec, now=None):
+    """Game info's Save data: when it was last written, or Cleared; None
+    when there's none, and the fact is left out."""
+    state, when = save_state(rec)
+    if state == "saved":
+        return f"Last written {fmt_ago(when, now)}" if when else "On this console"
+    return "Cleared" if state == "cleared" else None
+
+
 def has_save(rec):
     return save_state(rec)[0] == "saved"
 

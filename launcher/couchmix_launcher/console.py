@@ -1017,8 +1017,7 @@ class Console:
     # ── Game info ──
     def open_game(self, gid):
         """Game info: the facts, why it can't be played, and its buttons
-        (Play anyway, the network permission, Clear save data). B goes
-        back where it was opened from."""
+        (page_actions). B goes back where it was opened from."""
         if self.screen in ("home", "all"):
             self.page_from = self.screen
         self.page = gid
@@ -1042,14 +1041,20 @@ class Console:
         self.set_screen(self.page_from)
 
     def page_actions(self):
-        """Game info's buttons. Playing, downloading, uninstalling and
-        removing are A and Options on its tile; here are Play anyway (once
-        the supervisor has blocked it for failing again and again), the
-        network permission (the one that changes the answer; both until
-        there is one) and Clear save data."""
-        acts = lib.actions(self.page_rec or {}, self.downloads.get(self.page))
-        out = [("Play anyway", "play")] if self.page in self.blocked and ("Play", "play") in acts else []
-        return out + [a for a in acts if a[1] in ("allow_network", "deny_network", "clear_save")]
+        """Game info's buttons, in the old game page's order
+        (library_ui.actions): first what A on its tile does, when there's
+        something to do (Resume on the suspended game, Play, or Play anyway
+        once the supervisor has blocked it for failing again and again;
+        Download, Retry or Resume download; Cancel download); then the
+        network permission (the answer that changes it, both until there
+        is one), Uninstall, Remove from library and Clear save data."""
+        gid = self.page
+        acts = [a for a in lib.actions(self.page_rec or {}, self.downloads.get(gid)) if a[1] != "back"]
+        if ("game", gid) == self.paused_key():
+            return [("Resume", "resume")] + [a for a in acts if a[1] != "play"]
+        if gid in self.blocked:
+            return [("Play anyway", "play") if a[1] == "play" else a for a in acts]
+        return acts
 
     def page_index(self, acts=None):
         """The focused button. When it goes away (Clear save data, once
@@ -1062,26 +1067,36 @@ class Console:
         return self.page_idx
 
     def press_game(self, action):
+        """A column of buttons, as Settings' rows: up and down, no wrap."""
         acts = self.page_actions()
         if action == "back":
             return self.close_game()
         if not acts:
             return
         i = self.page_index(acts)
-        if action in ("left", "up", "right", "down"):
-            j = (i + (1 if action in ("right", "down") else -1)) % len(acts)
-            self.page_sel, self.page_idx = acts[j][0], j
-            self.log("focus_moved", screen="game", **{"from": i, "to": j})
+        if action in ("up", "down"):
+            j = max(0, min(len(acts) - 1, i + (1 if action == "down" else -1)))
+            if j != i:
+                self.page_sel, self.page_idx = acts[j][0], j
+                self.log("focus_moved", screen="game", **{"from": i, "to": j})
         elif action == "confirm":
             self.page_sel = acts[i][0]
             self.game_action(acts[i][1])
 
     def game_action(self, cmd):
         gid = self.page
-        if cmd == "play" and self.paused_key():
+        if cmd == "resume":
+            self.resume("game_info")
+        elif cmd == "play" and self.paused_key():
             self.ask_switch(("game", gid), self.name_of(gid))
         elif cmd == "play":
             self.start_play(gid)
+        elif cmd == "download":
+            self.download(gid)
+        elif cmd == "cancel_download":
+            self.log("cancel_press", id=gid)
+            if not self.send_game_cmd("cancel_download", gid):
+                self.say(NOT_ANSWERING)
         elif cmd in ("allow_network", "deny_network"):
             allow = cmd == "allow_network"
             self.log("network_press", id=gid, allow=allow)
@@ -1924,6 +1939,10 @@ class Console:
                 self.opts = None
             self.say(f"Removed {name}.{kept}")
         elif cmd == "uninstall":
+            if self.page == gid:
+                # Its button is gone: the focus goes to the top (Download),
+                # not on to Remove from library.
+                self.page_sel, self.page_idx = None, 0
             self.say(f"Uninstalled {name}.{kept}")
         elif cmd == "clear_save":
             rec = self.game_rec(gid)
@@ -1988,7 +2007,9 @@ class Console:
             if st == "downloading":
                 status, _ = lib.row_status(rec, dl)
                 frac, _ = lib.progress(dl)
-                brief = status.split()[-1] if status.endswith("%") else status.rstrip(".")
+                # All games' smaller tiles: the percentage, or only the icon
+                # (connecting, checking, no size yet).
+                brief = status.split()[-1] if status.endswith("%") else ""
                 t.update(badge=status, brief=brief, tone="sky", icon="busy",
                          progress=-2.0 if frac is None else float(frac))
             elif st == "not_installed":
@@ -2062,44 +2083,43 @@ class Console:
 
     def page_status_view(self):
         """Game info's state line and progress, apart from the rest of
-        the page: they change with every download event, the rest seldom."""
+        the page: they change with every download event, the rest seldom.
+        icon is the tile's badge's (busy, bad, pause) or ""."""
         if self.screen != "game" or not self.page:
             return {}
         if ("game", self.page) == self.paused_key():
-            return {"tone": "accent", "status": "Suspended. A on its tile, or Home, plays on.",
+            return {"tone": "accent", "status": "Suspended.", "icon": "pause",
                     "detail": "", "progress": -2.0}
         rec, dl = self.page_rec or {"id": self.page}, self.downloads.get(self.page)
         if self.page in self.blocked and lib.state_of(rec, dl) == "installed":
             return {"tone": "bad", "status": "It kept failing, so it was blocked. Play anyway tries again.",
-                    "detail": "", "progress": -2.0}
+                    "icon": "bad", "detail": "", "progress": -2.0}
         tone, sentence, detail, frac = lib.status(rec, dl)
-        return {"tone": tone, "status": safe(sentence, 300), "detail": safe(detail or "", 300),
+        icon = {"busy": "busy", "bad": "bad"}.get(tone, "")
+        return {"tone": tone, "status": safe(sentence, 300), "icon": icon, "detail": safe(detail or "", 300),
                 "progress": -2.0 if frac is None else float(frac)}
 
     def page_view(self):
+        """Game info: the name, the cover, the facts the record has (a fact
+        it doesn't have, or that isn't known until the game is downloaded,
+        is left out), the notes, and the buttons."""
         if self.screen != "game" or not self.page:
             return {}
         rec = self.page_rec or {"id": self.page}
         dl = self.downloads.get(self.page)
-        name = lib.display_name(rec)
-        size = lib.size_text(rec, dl)
-        facts = [("Creator", lib.NOT_PROVIDED)]
-        if lib.known(rec):
-            facts += [("Version", lib.version_text(rec)), ("Size", size),
-                      ("Players", lib.players_text(rec)), ("Network", lib.network_text(rec))]
-            if lib.wants_network(rec):
-                facts.append(("Network use", lib.network_use_text(rec)))
-        else:
-            if size != lib.NOT_KNOWN:
-                facts.append(("Size", size))
-            facts.append(("Details", "Version, players and network show once it's downloaded."))
-        facts += [("Save data", lib.save_text(rec)), ("Description", lib.NOT_PROVIDED),
-                  ("Address", rec.get("url") or rec.get("normalized_url") or "")]
+        missing = (lib.NOT_PROVIDED, lib.NOT_KNOWN, None, "")
+        facts = [("Version", lib.version_text(rec)), ("Size", lib.size_text(rec, dl)),
+                 ("Players", lib.players_text(rec))]
+        # Where it connects, and whether it may: a supervisor from before
+        # the network question lets it, and keeps no answer.
+        facts.append(("Network", ", ".join(lib.domains(rec))))
+        if lib.wants_network(rec):
+            facts.append(("Network use", lib.network_use_text(rec)))
+        facts += [("Save data", lib.save_fact(rec)), ("Address", rec.get("url") or rec.get("normalized_url"))]
         acts = self.page_actions()
         return {
-            "id": self.page, "name": safe(name, 200), "cover": cover_view(self.page),
-            "facts": [{"label": k, "value": safe(v, 300),
-                       "dim": v in (lib.NOT_PROVIDED, lib.NOT_KNOWN) or k == "Details"} for k, v in facts],
+            "id": self.page, "name": safe(lib.display_name(rec), 200), "cover": cover_view(self.page),
+            "facts": [{"label": k, "value": safe(v, 300)} for k, v in facts if v not in missing],
             "notes": [safe(n, 300) for n in lib.notes(rec)],
             "actions": [a[0] for a in acts], "focus": self.page_index(acts),
         }

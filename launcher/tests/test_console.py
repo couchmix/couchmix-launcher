@@ -495,16 +495,23 @@ class AllGames(Base):
 
 
 class GameInfo(Base):
-    """Game info: the facts, why it can't be played, the network
-    permission and Clear save data; B goes back."""
+    """Game info: what A on its tile does first, then the network
+    permission, Uninstall, Remove from library and Clear save data; the
+    facts the record has, no others; B goes back."""
 
-    def open(self, gid):
-        c = self.connect()
+    def open(self, gid, games=GAMES, **kw):
+        c = self.connect(games=games, **kw)
         c.row_key = ("game", gid)
         c.open_game(gid)
         self.assertEqual((c.screen, c.page), ("game", gid))
         self.assertEqual(self.sup.last("game"), {"cmd": "game", "id": gid})
         return c
+
+    def labels(self):
+        return [a[0] for a in self.c.page_actions()]
+
+    def focused(self):
+        return self.labels()[self.c.page_index()]
 
     def test_the_page_says_what_the_record_says(self):
         c = self.open("a1")
@@ -512,28 +519,59 @@ class GameInfo(Base):
             "a1", "Alpha", version="1.2", size=5_000_000, players=2, net_domains=["s.example"],
             save={"state": "saved", "last_saved": None}, has_save=True)})
         v, st = c.page_view(), c.page_status_view()
-        self.assertEqual((v["name"], st["status"], st["tone"]), ("Alpha", "Ready to play.", "ok"))
-        facts = {f["label"]: f["value"] for f in v["facts"]}
-        self.assertEqual(facts["Version"], "1.2")
-        self.assertEqual(facts["Players"], "Up to 2 players")
-        self.assertEqual(facts["Network"], "s.example")
-        self.assertEqual(facts["Save data"], "Save data")
-        self.assertEqual(facts["Creator"], lib.NOT_PROVIDED)
-        self.assertEqual(v["actions"], ["Clear save data"])
+        self.assertEqual((v["name"], st["status"], st["tone"], st["icon"]), ("Alpha", "Ready to play.", "ok", ""))
+        self.assertEqual([(f["label"], f["value"]) for f in v["facts"]], [
+            ("Version", "1.2"), ("Size", "5.0 MB"), ("Players", "Up to 2 players"), ("Network", "s.example"),
+            ("Save data", "On this console"), ("Address", "https://x.example/a1.wasc")])
+        self.assertEqual(v["actions"], ["Play", "Uninstall", "Remove from library", "Clear save data"])
+        self.assertEqual(v["focus"], 0)
         self.assertEqual(st["progress"], -2.0)
         self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
 
-    def test_nothing_to_choose(self):
-        c = self.open("b2")
-        self.assertEqual((c.page_view()["actions"], c.hints()), ([], [("B", "Back")]))
-        self.press("confirm", "down")
-        self.assertEqual(c.screen, "game")
-
-    def test_unknown_until_downloaded(self):
+    def test_facts_it_doesnt_have_are_left_out(self):
+        """Never downloaded: nothing from the manifest is known, and no
+        Creator or Description, which the store doesn't keep."""
         c = self.open("d4")
         v, st = c.page_view(), c.page_status_view()
-        self.assertEqual((st["status"], st["detail"]), (lib.ERRORS["not_found"], "HTTP 404"))
-        self.assertIn("Details", [f["label"] for f in v["facts"]])
+        self.assertEqual((st["status"], st["detail"], st["icon"]), (lib.ERRORS["not_found"], "HTTP 404", "bad"))
+        self.assertEqual([f["label"] for f in v["facts"]], ["Address"])
+        self.assertEqual(v["actions"], ["Retry", "Remove from library"])
+        c.page_rec = game("d4", "Delta", players=None, version=None, net_domains=[], size=1000, state="installed",
+                          manifest={}, save={"state": "none"}, url="")
+        self.assertEqual([f["label"] for f in c.page_view()["facts"]], ["Size"])
+
+    def test_play(self):
+        c = self.open("a1")
+        self.press("confirm")
+        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "a1"})
+        self.assertEqual(self.kinds("play_press")[-1]["id"], "a1")
+
+    def test_download_and_cancel(self):
+        """Not installed: Download first. A: it downloads, and Cancel
+        download takes its place."""
+        c = self.open("b2")
+        self.assertEqual(self.labels(), ["Download", "Remove from library"])
+        self.press("confirm")
+        self.assertEqual(self.sup.last("download"), {"cmd": "download", "id": "b2"})
+        c.on_sup({"event": "download", "id": "b2", "state": "connecting"})
+        self.assertEqual((self.labels(), self.focused()), (["Cancel download", "Remove from library"],
+                                                           "Cancel download"))
+        self.assertEqual((c.page_status_view()["icon"], c.page_status_view()["progress"]), ("busy", -1.0))
+        self.press("confirm")
+        self.assertEqual(self.sup.last("cancel_download"), {"cmd": "cancel_download", "id": "b2"})
+        self.assertEqual(self.kinds("cancel_press")[-1]["id"], "b2")
+        self.assertEqual(c.screen, "game")
+
+    def test_up_and_down_no_wrap(self):
+        c = self.open("a1")
+        c.on_sup({"reply_to": "game", "ok": True, "game": game("a1", "Alpha", has_save=True,
+                                                               save={"state": "saved"})})
+        self.press("up")
+        self.assertEqual(self.focused(), "Play")
+        self.press("down", "down", "down", "down", "left", "right")
+        self.assertEqual(self.focused(), "Clear save data")
+        self.assertEqual([(m["from"], m["to"]) for m in self.kinds("focus_moved") if m["screen"] == "game"],
+                         [(0, 1), (1, 2), (2, 3)])
 
     def test_progress(self):
         c = self.open("c3")
@@ -550,12 +588,58 @@ class GameInfo(Base):
         c = self.open("a1")
         c.on_sup({"reply_to": "game", "ok": True, "game": game("a1", "Alpha", has_save=True,
                                                                save={"state": "saved"})})
+        self.press("down", "down", "down")
+        self.assertEqual(self.focused(), "Clear save data")
         self.press("confirm")
         self.assertEqual(c.dialog_view()["title"], "Clear the save data for Alpha?")
         self.press("confirm")
         self.assertEqual(self.sup.last("clear_save"), {"cmd": "clear_save", "id": "a1"})
         c.on_sup({"reply_to": "clear_save", "ok": True})
-        self.assertEqual((c.page_view()["actions"], c.toasts_said[-1]), ([], "Save data cleared."))
+        self.assertEqual((c.page_view()["actions"], c.toasts_said[-1]),
+                         (["Play", "Uninstall", "Remove from library"], "Save data cleared."))
+        self.assertEqual({f["label"]: f["value"] for f in c.page_view()["facts"]}["Save data"], "Cleared")
+        self.assertEqual(self.focused(), "Remove from library", "the focus stays where it was")
+
+    def test_uninstall_asks_first_then_download_has_the_focus(self):
+        c = self.open("a1")
+        self.press("down", "confirm")
+        self.assertEqual(c.dialog_view()["title"], "Uninstall Alpha?")
+        self.press("confirm")
+        self.assertEqual(self.sup.last("uninstall"), {"cmd": "uninstall", "id": "a1"})
+        c.on_sup({"reply_to": "uninstall", "ok": True})
+        c.on_sup({"reply_to": "game", "ok": True, "game": game("a1", "Alpha", state="not_installed")})
+        self.assertEqual((self.labels(), self.focused()), (["Download", "Remove from library"], "Download"))
+        self.assertEqual(c.screen, "game")
+
+    def test_remove_closes_it(self):
+        c = self.open("a1")
+        self.press("down", "down", "confirm")
+        self.assertEqual(c.dialog_view()["title"], "Remove Alpha from your library?")
+        self.press("confirm")
+        c.on_sup({"reply_to": "remove", "ok": True})
+        self.assertEqual(c.screen, "home")
+        self.assertEqual(c.toasts_said[-1], "Removed Alpha.")
+
+    def test_resume_on_the_suspended_game(self):
+        c = self.open("a1", state="running")
+        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        c.open_game("a1")
+        st = c.page_status_view()
+        self.assertEqual((st["status"], st["icon"]), ("Suspended.", "pause"))
+        self.assertEqual(self.labels(), ["Resume", "Uninstall", "Remove from library"])
+        self.press("confirm")
+        self.assertEqual(self.sup.last("resume")["cmd"], "resume")
+        self.assertEqual(self.kinds("resume_press")[-1]["source"], "game_info")
+        self.assertEqual(c.look(), "clear")
+
+    def test_play_while_another_is_suspended_asks_first(self):
+        c = self.open("e5", games=GAMES + [game("e5", "Epsilon")], state="running")
+        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        c.open_game("e5")
+        self.assertEqual(self.labels()[0], "Play")
+        self.press("confirm")
+        self.assertEqual(c.dialog_view()["title"], "Close Alpha and start Epsilon?")
+        self.assertIsNone(c.launch_cmd)
 
     def test_a_game_that_left_the_library_closes_its_page(self):
         c = self.open("a1")
@@ -592,13 +676,14 @@ class Network(Base):
         facts = {f["label"]: f["value"] for f in c.page_view()["facts"]}
         self.assertEqual(facts["Network"], "scores.example, chat.example")
         self.assertEqual(facts["Network use"], "Asks the first time you play")
-        self.assertEqual(self.labels(), ["Allow network", "Deny network"])
+        self.assertEqual(self.labels(), ["Play", "Allow network", "Deny network", "Uninstall",
+                                         "Remove from library"])
 
     def test_allow_then_deny_on_the_page(self):
         c = self.open()
-        self.press("confirm")  # Allow network
+        self.press("down", "confirm")  # Allow network
         self.assertEqual(self.sup.last("set_network"), {"cmd": "set_network", "id": "n5", "allow": True})
-        self.assertEqual(self.labels(), ["Deny network"])
+        self.assertEqual(self.labels(), ["Play", "Deny network", "Uninstall", "Remove from library"])
         self.assertEqual(self.labels()[c.page_index()], "Deny network", "the opposite takes the focus")
         facts = {f["label"]: f["value"] for f in c.page_view()["facts"]}
         self.assertEqual(facts["Network use"], "Allowed")
@@ -607,13 +692,13 @@ class Network(Base):
         self.assertEqual(c.toasts_said, [])
         self.press("confirm")  # Deny network
         self.assertEqual(self.sup.last("set_network"), {"cmd": "set_network", "id": "n5", "allow": False})
-        self.assertEqual(self.labels(), ["Allow network"])
+        self.assertEqual(self.labels(), ["Play", "Allow network", "Uninstall", "Remove from library"])
         self.assertEqual({f["label"]: f["value"] for f in c.page_view()["facts"]}["Network use"],
                          "Not allowed. It plays offline.")
 
     def test_a_refused_answer_says_why_and_reloads(self):
         c = self.open()
-        self.press("confirm")
+        self.press("down", "confirm")
         n = self.sup.cmds().count("library")
         c.on_sup({"reply_to": "set_network", "ok": False, "error": "running", "detail": "quit the game first"})
         self.assertEqual(c.toasts_said[-1], "Quit the game first.")
