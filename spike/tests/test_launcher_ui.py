@@ -905,6 +905,20 @@ class Headless(Driver, unittest.TestCase):
         self.tap("b")
         self.assertFalse(la.power_menu)
         la.client.send(cmd="force_quit")
+        self.assertTrue(self.pump(lambda: la.state == "idle"))
+        # On the Pi one press of the button comes both ways, from its evdev
+        # node and from labwc as a key: one press (milestone 013).
+        n = len(self.logged("power_button"))
+        la.power_pressed("button")
+        la.power_pressed("key")
+        self.assertTrue(la.power_menu)
+        self.assertEqual([r["via"] for r in self.logged("power_button")[n:]], ["button"])
+        self.assertEqual([(r["via"], r["first"]) for r in self.logged("power_button_echo")], [("key", "button")])
+        self.tap("b")
+        self.tap("up")  # another press between: the next one is its own
+        la.power_pressed("key")
+        self.assertTrue(la.power_menu)
+        self.assertEqual(len(self.logged("power_button")), n + 2)
 
     def test_hints_name_the_pads_buttons(self):
         self.start_fake()

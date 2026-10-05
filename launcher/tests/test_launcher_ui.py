@@ -832,6 +832,16 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.item("powerMenu").isVisible())
         self.tap("b")
         self.assertFalse(self.item("powerMenu").isVisible())
+        # On the Pi one press of the button comes both ways, from its evdev
+        # node and from labwc as a key: one press (milestone 013).
+        n = len(self.logged("power_button"))
+        self.backend.wrap(la.power_pressed)("button")
+        self.key(Qt.Key_PowerOff)
+        self.assertTrue(self.item("powerMenu").isVisible())
+        self.assertEqual([r["via"] for r in self.logged("power_button")[n:]], ["button"])
+        self.assertEqual([r["via"] for r in self.logged("power_button_echo")], ["key"])
+        self.tap("b")
+        self.assertFalse(self.item("powerMenu").isVisible())
 
     def test_a_playstation_pads_buttons_in_the_hints(self):
         la = self.ready()

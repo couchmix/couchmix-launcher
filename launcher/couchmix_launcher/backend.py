@@ -426,7 +426,7 @@ class Backend(QObject):
             QTimer.singleShot(0, self, self.watch_power)
 
     def watch_power(self):
-        self.power = PowerButton(self.wrap(lambda: self.console.power_pressed()), self)
+        self.power = PowerButton(self.wrap(lambda: self.console.power_pressed("button")), self)
 
     def refocus(self):
         """Started (or restarted) with a game in front: labwc gives a new
@@ -509,9 +509,11 @@ class Backend(QObject):
         k, mods = ev.key(), ev.modifiers()
         if k in (Qt.Key_PowerOff, Qt.Key_PowerDown):
             # A keyboard's power key: the power menu, as the Pi's button
-            # opens it (power.py watches that one itself).
+            # opens it. power.py watches that one itself, and on the Pi its
+            # press comes here too (labwc takes the button for a keyboard):
+            # the console drops that echo.
             if not ev.isAutoRepeat():
-                self.wrap(c.power_pressed)()
+                self.wrap(c.power_pressed)("key")
             return True
         if c.typing():
             if k == Qt.Key_V and mods & (Qt.ControlModifier | Qt.MetaModifier):

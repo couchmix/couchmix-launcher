@@ -56,6 +56,11 @@ NO_PAD_GRACE_S = 3.0
 PAIR_RSSI_MIN = -85  # the pairing screen's cutoff: a pad across the street, not across the room
 PAIR_RETRY_S = 5.0  # a session couchmix-bt refused or ended is asked for again this often
 POWER_PAUSE_S = 3.0  # the power button over a game: the pause it asks for has this long to come
+# The Pi's power button reaches the launcher twice: from its evdev node
+# (power.py) and, 4-7 ms later, from labwc as a key (libinput takes the
+# button for a keyboard). A press by the other way this soon after, with no
+# other press between, is the same press (milestone 013).
+POWER_ECHO_S = 0.5
 ADD_TIMEOUT_S = 10.0  # no reply to "add" by then: say so
 TOAST_QUEUE = 4  # toasts waiting beyond this drop the oldest
 TOASTS_KEPT = 100  # toasts_said keeps the latest: the launcher runs for weeks
@@ -411,6 +416,7 @@ class Console:
         # The power button over a game: the menu waits for the pause it
         # asked for, until then (a launch's, until the game runs).
         self.power_wait_until = None
+        self.power_last = None  # (when, via) of the last power press, for its echo
         self.low_storage = False  # said, until there's room again
         # The library's place, kept in launcher-state.json across restarts.
         self.place_path = place_path
@@ -533,6 +539,7 @@ class Console:
         """An action from a pad (couchmix-input, which says which pad as
         key) or the keyboard."""
         self.press_key = key
+        self.power_last = None  # a power press after this is a press of its own, not an echo
         if self.powering:
             return  # restarting or shutting down: nothing to choose now
         if action == "home":  # from the keyboard or the power button
@@ -2123,12 +2130,21 @@ class Console:
             self.send_system("keep_mode" if keep else "revert_mode")
 
     # The power menu, its confirm, and the screen while it happens.
-    def power_pressed(self):
-        """The Pi's power button (power.py): the power menu. Over a game it
-        pauses the game first, as Home does, and the menu comes up over
-        the Home menu once it has. It no longer opens pairing (milestone
-        012): the pairing screen comes up by itself when no pad is here."""
-        self.log("power_button", state=self.state)
+    def power_pressed(self, via="button"):
+        """The Pi's power button (power.py, via "button"), or a keyboard's
+        power key (the compositor's key event, via "key"): the power menu.
+        Over a game it pauses the game first, as Home does, and the menu
+        comes up over the Home menu once it has. It no longer opens pairing
+        (milestone 012): the pairing screen comes up by itself when no pad
+        is here. On the Pi one press of the button comes both ways; the
+        second is its echo, logged as power_button_echo and dropped."""
+        now = self.clock()
+        last, self.power_last = self.power_last, (now, via)
+        if last and last[1] != via and now - last[0] < POWER_ECHO_S:
+            self.power_last = None  # the next one, whichever way, is a press of its own
+            self.log("power_button_echo", via=via, first=last[1], after_ms=round((now - last[0]) * 1000, 1))
+            return
+        self.log("power_button", state=self.state, via=via)
         if self.powering:
             return
         if self.state in GAME_FRONT:
