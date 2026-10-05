@@ -55,6 +55,13 @@ ln -s "$REPO/system/sim/bin/wpctl" "$REPO/system/sim/bin/pw-dump" "$FAKES/"
 if [ "$MODE" = screens ] || [ "$MODE" = design ]; then
   ln -s "$REPO/system/sim/bin/wlr-randr" "$FAKES/"
 fi
+# design: the TV the Settings mockup lists (four modes, 1080p60 picked),
+# as the fake wlr-randr's state.
+if [ "$MODE" = design ]; then
+  export COUCHMIX_FAKE_DIR=/tmp/couchmix-fakes
+  rm -rf "$COUCHMIX_FAKE_DIR" && mkdir -p "$COUCHMIX_FAKE_DIR"
+  cp "$REPO/launcher/sim/design-tv.json" "$COUCHMIX_FAKE_DIR/wlr-randr.json"
+fi
 PATH="$FAKES:$PATH" PYTHONPATH="$REPO/system" python3 -m couchmix_system --results "$RESULTS" \
   --settings /tmp/couchmix-settings.json --power-dry-run > "$RESULTS/system.out" 2>&1 &
 # A keyboard on the seat before the launcher's window exists, for wtype.

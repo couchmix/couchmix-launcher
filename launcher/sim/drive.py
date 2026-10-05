@@ -713,13 +713,16 @@ def differs(shot, mock, stride=2, by=40):
 
 
 def design(ctx):
-    """Home, a suspended game and its Options menu, in light and dark,
-    against the fake's design seed (the mockups' own library), on a
-    Nintendo pad as the mockups draw its +: each shot beside its mockup
-    (docs/design/shots), and how much of it differs."""
+    """Home, a suspended game and its Options menu, Settings and the
+    pairing screen, in light and dark, against the fake's design seed (the
+    mockups' own library) and the Settings mockup's TV (design-tv.json), on
+    a Nintendo pad as the mockups draw its +: each shot beside its mockup
+    (docs/design/shots), and how much of it differs. The pad is keyed as
+    the Pro Controller couchmix-bt's fake pairs first, so the pairing
+    screen lists the two as one, as the mockup does."""
     a = ctx.args
     pad = FakeInput(a.input_socket)
-    pad.set_pads([dict(FakeInput.PAD, name="Pro Controller", layout="nintendo")])
+    pad.set_pads([dict(FakeInput.PAD, key="e4:17:d8:00:01:01", name="Pro Controller", layout="nintendo")])
     sup = Client(a.socket)
     if not ctx.wait_log("first_content", 0, timeout=30):
         sys.exit("no first frame with content")
@@ -731,20 +734,47 @@ def design(ctx):
         ctx.summary.setdefault("differs", {})[name] = round(share, 4)
         ctx.check(f"{name}_matches_{mock}", share < 0.01, f"{share:.2%}")
 
-    def appearance(mode):
-        """Settings, from the gear (up goes where the bar was left: the
-        avatar the first time); Appearance, the second row, switches; back
-        to the row."""
+    def settings():
+        """Settings, from the gear: up goes where the bar was left, the
+        avatar the first time."""
         t = pad.press("up", 0.2)
         e = ctx.wait_log("focus_moved", t, timeout=1, screen="home")
         if e and e.get("to") == "avatar":
             pad.press("right", 0.2)
         pad.press("confirm", 0.4)
-        pad.press("down", 0.15)
+
+    def look(mode):
+        """On Settings' Display: in among its settings (on Automatic, the
+        TV mode in use), down past the TV's four modes to Light, or Dark
+        under it, A; and back out to the sections."""
+        pad.press("confirm", 0.2)
+        for _ in range(4 if mode == "light" else 5):
+            pad.press("down", 0.12)
         t = pad.press("confirm", 0.3)
         ctx.check(f"appearance_{mode}", ctx.wait_log("appearance", t, timeout=2, appearance=mode))
         pad.press("back", 0.3)
+
+    def appearance(mode):
+        """From home and back, the gear's focus then left for the row."""
+        settings()
+        look(mode)
+        pad.press("back", 0.3)
         pad.press("down", 0.3)
+
+    def pairing(name, mock):
+        """Settings' Controllers, Pair a controller; shot before
+        couchmix-bt's fake puts a pad of its own in pairing mode (2 s in,
+        on a visit after the first); Done, and back to Display."""
+        pad.press("down", 0.12)
+        pad.press("down", 0.2)
+        pad.press("confirm", 0.2)
+        t = pad.press("confirm", 0.1)
+        ctx.check(f"{name}_opens", ctx.wait_log("pair_open", t, timeout=3, why="menu"))
+        shot(name, mock)
+        pad.press("confirm", 0.3)  # Done
+        pad.press("back", 0.2)
+        pad.press("up", 0.12)
+        pad.press("up", 0.3)
 
     shot("d-home-light", "G-Home-light")
     appearance("dark")
@@ -769,6 +799,14 @@ def design(ctx):
     m = time.monotonic()
     pad.press("confirm", 0.1)  # Close game
     ctx.check("close_game_quits", sup.wait_state("idle", m, 8))
+    settings()
+    shot("d-settings-light", "G-Settings-light")
+    pairing("d-pairing-light", "G-Pairing-light")
+    look("dark")
+    shot("d-settings-dark", "G-Settings-dark")
+    pairing("d-pairing-dark", "G-Pairing-dark")
+    look("light")
+    pad.press("back", 0.3)
     ctx.check("no_hidden_frames", ctx.hidden() == 0, ctx.hidden())
 
 

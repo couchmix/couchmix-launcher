@@ -13,7 +13,7 @@ in `spike/launcher/`, which stays as the fallback.
 | `couchmix_launcher/osk.py`, `library_ui.py` | The URL keyboard and every sentence the UI says, moved over from the spike. |
 | `couchmix_launcher/theme.py`, `covers.py` | The colours, light and dark, and each game's cover: the milestone 014 mockups' `theme()` and `cover()` ([docs/design](../docs/design)), ported. |
 | `couchmix_launcher/brand.py` | The wordmark (`assets/`, the user's SVGs), drawn at the size it's shown. |
-| `qml/` | The screens: home, All games, Game info, Add a game, Settings, controllers, pairing, the Options menu, the power menu, dialogs and toasts. `Theme.qml` has the colours and type. |
+| `qml/` | The screens: home, All games, Game info, Add a game, Settings, pairing, the Options menu, the power menu, dialogs, toasts and the starting screen. `Theme.qml` has the colours and type. |
 | `fonts/` | Figtree 500, 600 and 700, and its licence (OFL): loaded at start, so nothing depends on the system's fonts. |
 | `systemd/couchmix-launcher.service` | The user unit, under the stand-in's name, so `couchmix.target` and the bench use it. |
 | `sim/` | The Docker image (`m5-sim`) and a headless run under labwc that screenshots every screen. |
@@ -33,7 +33,9 @@ the power menu, home's place) use the real couchmix-system from
 mockups' own (`tests/design_reference.json`, made from `docs/design` by
 `tests/design_reference.js` with node), and `test_launcher_ui`'s `Design`
 compares home, a suspended game and its Options menu with the mockups'
-screenshots, in light and dark.
+screenshots, in light and dark. `test_system_ui` does the same for
+Settings and the pairing screen, and draws every Settings section, every
+dialog, the power menu, toasts and the starting screen in both.
 
 The rest need PySide6, so they run in the sim image. From the repo root,
 after building `couchmix-sim` (`spike/README.md`):
@@ -42,6 +44,7 @@ after building `couchmix-sim` (`spike/README.md`):
 docker build -t m5-sim -f launcher/sim/Dockerfile launcher
 docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_launcher_ui
 docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_settings_ui
+docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_system_ui
 docker run --rm --network none -v "$PWD":/repo -w /repo/launcher m5-sim \
   python3 -m unittest tests.test_launcher_library
 ```
@@ -56,8 +59,9 @@ docker run --rm -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh real      # 
 docker run --rm -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh design    # against the mockups
 ```
 
-`design` shoots home, a suspended game and its Options menu in light and
-dark, each beside its mockup with the difference (`*-vs-mockup.png`), and
+`design` shoots home, a suspended game and its Options menu, Settings and
+the pairing screen in light and dark (on the Settings mockup's TV,
+`sim/design-tv.json`), each beside its mockup with the difference (`*-vs-mockup.png`), and
 says in `summary.json` how much of each differs. `screens` and `real`
 still drive the milestone 007 model (the library grid, the Home menu);
 they move over with the bench in milestone 014's task 4.
@@ -104,8 +108,16 @@ PlayStation, Start on any other) opens its menu: Close game on a suspended
 game, Game info, Uninstall or Download, Remove from library. Home during a
 game suspends it and shows home, the game first; A on it, or Home again,
 resumes. Up from the row is the top bar's avatar and Settings gear.
-Settings' Appearance switches light and dark, kept in
-`launcher-state.json` with home's place.
+
+Settings has its sections at the left (Display, Sound, Controllers,
+Storage, About, Power) and the focused one's settings at the right; A or
+right goes in among them, B or left comes back out. Display has the TV's
+modes (Automatic first) and Appearance, light or dark: the launcher's own
+setting, applied at once and kept in `launcher-state.json` with home's
+place, so it's there from the first frame (couchmix-system's
+`settings.json` holds what that service applies). Controllers has Pair a
+controller and the pads, by player number; A on a paired one asks to
+forget it.
 
 ## Pads
 
@@ -115,7 +127,7 @@ button, on Xbox and PlayStation pads the bottom one (couchmix-input maps
 them). The hints and dialogs name the buttons of the pad pressed last, so a
 PlayStation pad's say × and ○.
 
-Pads pair on the pairing screen (Settings > Controllers > Pair controllers), which
+Pads pair on the pairing screen (Settings > Controllers > Pair a controller), which
 pairs every pad put in pairing mode while it's up and lists each with its
 player number. It opens by itself when no controller has been connected for
 3 s, over a game whose last pad dropped too, and stays until B or Done. A
