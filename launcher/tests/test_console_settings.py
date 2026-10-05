@@ -153,7 +153,7 @@ class SettingsScreen(SystemBase):
         c = self.settings()
         self.assertEqual(c.settings_view()["panel"]["note"], NO_SYSTEM)
         self.to_row("Restart")
-        self.press("confirm", "confirm")
+        self.press("confirm", "left", "confirm")
         self.assertEqual(c.toasts_said[-1], NO_SYSTEM)
         self.assertIsNone(c.powering)
         self.to_row("Storage")
@@ -309,7 +309,7 @@ class PowerMenu(SystemBase):
         self.press("up", "up", "confirm")  # Restart
         d = c.dialog_view()
         self.assertEqual(d["body"], "The game is saved and closed first. It comes back on by itself.")
-        self.press("confirm")
+        self.press("left", "confirm")
         self.assertEqual(self.system.last("power"), {"cmd": "power", "action": "reboot"})
         self.assertEqual(c.power_view()["title"], "Restarting...")
 
@@ -384,10 +384,46 @@ class PowerMenu(SystemBase):
         c.on_sup({"event": "state", "state": "paused", "game": "a1"})
         self.assertEqual((c.power_menu, c.power_ask, c.dialog_view()), (False, None, {}))
 
+    def test_its_confirm_opens_on_cancel(self):
+        """Restart and Shut down's confirm: A presses the button with the
+        focus, which starts on Cancel (milestone 012's decision)."""
+        c = self.settings()
+        self.to_row("Restart")
+        self.press("confirm")
+        d = c.dialog_view()
+        self.assertEqual((d["title"], d["yes"], d["no"], d["focus"]),
+                         ("Restart the console?", "Restart", "Cancel", "no"))
+        self.assertEqual(c.hints(), [("A", "Select"), ("B", "Cancel")])
+        self.press("confirm")  # Cancel
+        self.assertEqual((c.power_ask, c.dialog_view(), c.screen), (None, {}, "settings"))
+        self.assertEqual(self.kinds("power_cancel")[-1]["why"], "confirm")
+        self.press("confirm")
+        self.press("right")
+        self.assertEqual(c.dialog_view()["focus"], "yes")
+        self.press("right")
+        self.assertEqual(c.dialog_view()["focus"], "no", "two buttons: it goes back and forth")
+        self.press("up")
+        self.assertEqual(c.dialog_view()["focus"], "yes")
+        self.press("back")  # B cancels wherever the focus is
+        self.assertIsNone(c.power_ask)
+        self.press("confirm")
+        self.assertEqual(c.dialog_view()["focus"], "no", "on Cancel again")
+        self.press("left", "confirm")
+        self.assertEqual(self.system.last("power"), {"cmd": "power", "action": "reboot"})
+
+    def test_the_power_buttons_shut_down_asks_on_cancel_too(self):
+        c = self.connect()
+        c.power_pressed()
+        self.press("up", "confirm")  # Shut down
+        self.assertEqual((c.power_ask, c.dialog_view()["focus"]), ("poweroff", "no"))
+        self.press("confirm")
+        self.assertEqual((c.power_ask, c.power_menu), (None, False))
+        self.assertNotIn("power", self.system.cmds())
+
     def test_nothing_while_restarting(self):
         c = self.connect()
         c.power_pressed()
-        self.press("up", "up", "confirm", "confirm")
+        self.press("up", "up", "confirm", "left", "confirm")
         self.assertEqual(c.power_view()["title"], "Restarting...")
         c.power_pressed()
         self.assertFalse(c.power_menu)
@@ -398,7 +434,7 @@ class Restarting(SystemBase):
         self.to_row("Restart")
         self.press("confirm")
         self.assertEqual(c.dialog_view()["title"], "Restart the console?")
-        self.press("confirm")
+        self.press("left", "confirm")
         self.assertEqual(self.system.last("power"), {"cmd": "power", "action": "reboot"})
         return c
 

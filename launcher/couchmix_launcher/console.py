@@ -133,6 +133,9 @@ SETTINGS_ROWS = [("display", "Display"), ("sound", "Sound"), ("storage", "Storag
                  ("reboot", "Restart"), ("poweroff", "Shut down"), ("back", "Back")]
 POWER_MENU = [("Restart", "reboot"), ("Shut down", "poweroff"), ("Cancel", "cancel")]
 POWER_CANCEL = 2  # the menu opens on Cancel
+# The confirm after Restart or Shut down opens on Cancel too: A presses the
+# button with the focus, and the focus has to be moved to Restart first.
+POWER_ASK_HINTS = [("A", "Select"), ("B", "Cancel")]
 POWER_WORDS = {"reboot": ("Restart", "Restarting..."), "poweroff": ("Shut down", "Shutting down...")}
 SETTINGS_HINTS = {"rows": [("A", "Select"), ("B", "Back")],
                   "sound": [("←→", "Volume"), ("A", "Mute"), ("B", "Back")],
@@ -401,6 +404,7 @@ class Console:
         self.power_sel = POWER_CANCEL
         self.power_ask = None  # "reboot" or "poweroff" while its confirm is up
         self.power_ask_key = None  # the pad that opened the confirm: it goes if the pad does
+        self.power_ask_yes = False  # the confirm's focus: on Cancel until moved (milestone 012)
         self.powering = None  # the action under way, from the press until the console goes down
         self.power_seen = False  # couchmix-system has said it's under way
         self.power_n = 0
@@ -2164,20 +2168,25 @@ class Console:
                 self.ask_power(what)
 
     def ask_power(self, action):
-        """The confirm. If the pad that opened it disconnects, it goes
-        (pads_changed): turning a pad off takes presses."""
+        """The confirm, with the focus on Cancel: Restart or Shut down is
+        A only once the focus is moved to it. If the pad that opened it
+        disconnects, it goes (pads_changed): turning a pad off takes
+        presses."""
         self.power_ask = action
         self.power_ask_key = self.press_key
+        self.power_ask_yes = False
         self.log("power_ask", action=action, state=self.state, key=self.press_key)
 
     def press_power_ask(self, action):
-        if action == "confirm":
+        if action in ("left", "right", "up", "down"):
+            self.power_ask_yes = not self.power_ask_yes
+        elif action == "confirm" and self.power_ask_yes:
             what, self.power_ask = self.power_ask, None
             self.log("power_press", action=what, state=self.state, game=self.game or self.cart)
             if self.send_system("power", action=what):
                 self.start_powering(what)
-        elif action == "back":
-            self.log("power_cancel", action=self.power_ask)
+        elif action in ("confirm", "back"):
+            self.log("power_cancel", action=self.power_ask, why=action)
             self.power_ask = None
 
     def start_powering(self, action):
@@ -2228,11 +2237,13 @@ class Console:
                          if d.get("state") in ("connecting", "downloading", "verifying")), None)
             if busy:  # cut off, it's "interrupted" after the restart
                 game += f"{self.name_of(busy)} stops downloading; Resume picks it up later. "
+            focus = "yes" if self.power_ask_yes else "no"  # the button A presses
             if self.power_ask == "reboot":
                 return {"kind": "confirm", "title": "Restart the console?",
-                        "body": game + "It comes back on by itself.", "yes": verb, "no": "Cancel"}
+                        "body": game + "It comes back on by itself.", "yes": verb, "no": "Cancel", "focus": focus}
             return {"kind": "confirm", "title": "Shut down the console?",
-                    "body": game + "To turn it on again, press its power button.", "yes": verb, "no": "Cancel"}
+                    "body": game + "To turn it on again, press its power button.", "yes": verb, "no": "Cancel",
+                    "focus": focus}
         mode = self.sys["display"]["trial"]["mode"]
         left = max(0, math.ceil(self.trial_until - self.clock())) if self.trial_until else 0
         return {"kind": "keep", "title": "Keep this display mode?",
@@ -2241,7 +2252,9 @@ class Console:
 
     def system_hints(self):
         """The hints for what's here, or None to leave it to hints()."""
-        if self.power_ask or self.trial_shown():
+        if self.power_ask:
+            return POWER_ASK_HINTS
+        if self.trial_shown():
             return HINTS["dialog"]
         if self.power_menu or self.powering:
             return []  # the power menu shows its own

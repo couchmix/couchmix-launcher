@@ -217,7 +217,12 @@ class Headless(Driver, unittest.TestCase):
         self.to_row("Restart")
         self.tap("a")
         self.assertEqual(self.backend.views["dialog"]["title"], "Restart the console?")
+        self.assertEqual(self.backend.views["dialog"]["focus"], "no", "on Cancel")
+        self.assertTrue(self.item("dialogHints").isVisible())
         self.shot("settings-restart-confirm")
+        self.tap("left")
+        self.assertEqual(self.backend.views["dialog"]["focus"], "yes")
+        self.shot("settings-restart-confirm-yes")
         self.tap("a")
         self.assertTrue(self.pump(lambda: self.logged("toast") and self.logged("toast")[-1]["text"].startswith(
             "Dry run, so no restart")))
@@ -269,6 +274,7 @@ class Headless(Driver, unittest.TestCase):
                          "The game is saved and closed first. starfield-racer stops downloading; "
                          "Resume picks it up later. It comes back on by itself.")
         self.shot("power-restart-confirm-over-game")
+        self.tap("left")  # off Cancel
         self.tap("a")
         self.assertTrue(self.pump(lambda: la.state == "idle", timeout=8))
         self.assertTrue(self.pump(lambda: self.sys.logged("power_called")))

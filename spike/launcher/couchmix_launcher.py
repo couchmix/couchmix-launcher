@@ -424,6 +424,7 @@ class Launcher:
         self.power_sel = 2  # Cancel
         self.power_ask = None
         self.power_ask_key = None
+        self.power_ask_yes = False  # the confirm's focus: on Cancel until moved
         self.power_wait_until = None
         self.powering = None
         self.power = PowerButton()
@@ -617,11 +618,14 @@ class Launcher:
             self.power_menu = False
             what = POWER_MENU[self.power_sel][1]
             if what in POWER_WORDS:
-                self.power_ask, self.power_ask_key = what, self.press_key
+                # Its confirm opens on Cancel: A presses the focused button.
+                self.power_ask, self.power_ask_key, self.power_ask_yes = what, self.press_key, False
                 self.log("power_ask", action=what, key=self.press_key)
 
     def press_power_ask(self, action):
-        if action == "confirm":
+        if action in ("left", "right", "up", "down"):
+            self.power_ask_yes = not self.power_ask_yes
+        elif action == "confirm" and self.power_ask_yes:
             what, self.power_ask = self.power_ask, None
             self.log("power_press", action=what, state=self.state)
             if self.system.send(cmd="power", action=what):
@@ -629,8 +633,8 @@ class Launcher:
                 self.say(POWER_WORDS[what][1])
             else:
                 self.message = "The console's system service isn't running, so this isn't available right now."
-        elif action == "back":
-            self.log("power_cancel", action=self.power_ask)
+        elif action in ("confirm", "back"):
+            self.log("power_cancel", action=self.power_ask, why=action)
             self.power_ask = None
 
     def handle_system(self, msg):
@@ -1538,7 +1542,7 @@ class Launcher:
             body = ("The game is saved and closed first. " if self.state == "paused" else "") + (
                 "It comes back on by itself." if self.power_ask == "reboot"
                 else "To turn it on again, press its power button.")
-            self.draw_dialog(s, title, body, (f"{a}: {verb.lower()}", f"{b}: cancel"), WARN)
+            self.draw_dialog(s, title, body, (verb, "Cancel"), WARN, focus=0 if self.power_ask_yes else 1)
         if self.prompt:
             who = self.prompt.get("name") or self.prompt.get("address")
             ask = f"Let {who} connect?" if self.prompt.get("request") != "confirmation" \
@@ -1825,7 +1829,10 @@ class Launcher:
                 font = F.mid if len(cap) == 1 else F.small
                 blit(s, font, fit(font, cap, rect.w - 8), color, center=rect.center)
 
-    def draw_dialog(self, s, title, body, buttons, color):
+    def draw_dialog(self, s, title, body, buttons, color, focus=None):
+        """A yes/no question: A's answer in the dialog's color, B's plain.
+        With focus (0 or 1), two buttons, the focused one lit, and A presses
+        it: Restart and Shut down's confirm, which opens on Cancel."""
         F = self.fonts
         w, h = s.get_size()
         shade = pygame.Surface((w, h), pygame.SRCALPHA)
@@ -1842,13 +1849,22 @@ class Launcher:
             y += 10
             for line in wrap(F.small, body, box.w - 80, 2):
                 y = blit(s, F.small, line, DIM, midtop=(box.centerx, y)).bottom
-        # A's answer in the dialog's color, B's plain.
-        yes, no = (F.mid.render(t, True, c) for t, c in zip(buttons, (color, FG)))
+        if focus is None:
+            # A's answer in the dialog's color, B's plain.
+            yes, no = (F.mid.render(t, True, c) for t, c in zip(buttons, (color, FG)))
+        else:
+            yes, no = (F.mid.render(t, True, ACCENT if i == focus else FG) for i, t in enumerate(buttons))
         gap = int(w * 0.05)
         left = box.centerx - (yes.get_width() + gap + no.get_width()) // 2
         base = box.bottom - int(h * 0.035)
-        s.blit(yes, yes.get_rect(bottomleft=(left, base)))
-        s.blit(no, no.get_rect(bottomleft=(left + yes.get_width() + gap, base)))
+        rects = [yes.get_rect(bottomleft=(left, base)), no.get_rect(bottomleft=(left + yes.get_width() + gap, base))]
+        if focus is not None:
+            pygame.draw.rect(s, PANEL_HI, rects[focus].inflate(30, 14), border_radius=10)
+            pygame.draw.rect(s, ACCENT, rects[focus].inflate(30, 14), 3, border_radius=10)
+            blit(s, F.small, self.hint_text([("A", "select"), ("B", "cancel")]), DIM,
+                 midtop=(box.centerx, box.bottom + 12))
+        s.blit(yes, rects[0])
+        s.blit(no, rects[1])
 
     def draw_confirm(self, s):
         title, body, yes = lib.CONFIRM[self.confirm["cmd"]]

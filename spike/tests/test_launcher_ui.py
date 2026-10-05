@@ -874,11 +874,29 @@ class Headless(Driver, unittest.TestCase):
         la.power_pressed()
         self.tap("up")
         self.tap("a")  # Shut down: its confirm
-        self.assertEqual(la.power_ask, "poweroff")
+        self.assertEqual((la.power_ask, la.power_ask_yes), ("poweroff", False))
         self.shot("power-confirm")
+        self.tap("a")  # on Cancel
+        self.assertIsNone(la.power_ask)
+        self.assertEqual(self.logged("power_cancel")[-1]["why"], "confirm")
+        la.power_pressed()
+        self.tap("up")
+        self.tap("a")
+        self.tap("left")
+        self.assertTrue(la.power_ask_yes)
+        self.shot("power-confirm-yes")
+        self.tap("right")
+        self.assertFalse(la.power_ask_yes)
         la.handle_input({"event": "pads", "pads": []})  # the pad that chose it went
         self.assertIsNone(la.power_ask)
         la.handle_input({"event": "pads", "pads": [dict(self.PAD)]})
+        la.power_pressed()
+        self.tap("up")
+        self.tap("a")
+        self.tap("left")
+        self.tap("a")  # Shut down, with no couchmix-system here
+        self.assertEqual(self.logged("power_press")[-1]["action"], "poweroff")
+        self.assertIsNone(la.power_ask)
         # Over a game: paused first, then the menu.
         la.client.send(cmd="launch", game=la.games[0]["id"])
         self.assertTrue(self.pump(lambda: la.state == "running"))

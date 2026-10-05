@@ -448,7 +448,8 @@ def screens(ctx):
     ctx.shot("28-settings-about")
     pad.press("down", 0.2)  # Restart
     pad.press("confirm", 0.4)
-    ctx.shot("29-restart-confirm")
+    ctx.shot("29-restart-confirm")  # on Cancel
+    pad.press("left", 0.3)
     t = pad.press("confirm", 0.1)
     ctx.check("restart_is_a_dry_run_here",
               system_state(lambda m: (m.get("power") or {}).get("state") == "dry_run", t, 10))
