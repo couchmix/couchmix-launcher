@@ -30,7 +30,9 @@ as a supervisor from before it would). A launched game
 "runs" for --play-seconds, writes a save and exits; a restart saves, then
 launches it again. Spike
 only: {"cmd": "fake", "op": "event", "event": {...}} broadcasts any event,
-and {"cmd": "fake", "op": "seed", "seed": "demo"} resets the library.
+{"cmd": "fake", "op": "seed", "seed": "demo"} resets the library, and
+{"cmd": "fake", "op": "launch_seconds", "seconds": 3} sets --launch-seconds
+(a slow start shows the launcher's starting screen).
 """
 
 import argparse
@@ -548,6 +550,8 @@ class Fake:
                     if self.games[x]["state"] == "downloading":
                         self.start_download(x)
                 self.changed()
+            elif msg.get("op") == "launch_seconds":
+                self.args.launch_seconds = float(msg.get("seconds") or 0.5)
             return {"ok": True}
         return {"ok": False, "error": f"unknown command {cmd!r}"}
 

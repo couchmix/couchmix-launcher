@@ -8,25 +8,34 @@
 #   docker run --rm -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh design
 #
 # screens: the fake library supervisor, couchmix-bt's fake backend and a
-# fake couchmix-input socket; every screen, screenshotted with grim.
+# fake couchmix-input socket; every screen, screenshotted with grim. In
+# dark with -e APPEARANCE=dark (into sim-screens-dark/).
 # design: the same with the fake's design seed (the milestone 014 mockups'
-# library): home, a suspended game and its Options menu in light and dark,
-# each beside its mockup (docs/design/shots).
+# library): home, All games, a suspended game and its Options menu,
+# Settings and pairing in light and dark, each beside its mockup
+# (docs/design/shots).
 # real: the real supervisor, couchmix-input (no pads: nothing from /dev)
-# and the runner; probe.wasc launched from the launcher, Home and Resume
-# timed, then the bench's home_resume checks with Home through the socket.
+# and the runner; probe.wasc started from home, Home and Resume timed,
+# then the bench's home_resume checks with Home through the socket.
 # Results, logs and screenshots land in launcher/results/sim-<mode>/.
+# launcher/sim/compare.py lays the screens and design shots out beside the
+# mockups, in docs/design/compare/.
 set -e
 MODE=${1:-screens}
+APPEARANCE=${APPEARANCE:-light}
 REPO=${REPO:-/repo}
 export SPIKE=$REPO/spike
 . "$SPIKE/sim/start-labwc.sh"
 wlr-randr --output HEADLESS-1 --custom-mode 1920x1080
+# labwc draws its pointer into the headless output, where grim sees it:
+# out to the bottom-right corner, all but its tip off the screen.
+wlrctl pointer move 4000 4000 > /dev/null 2>&1 || true
 export SDL_JOYSTICK_DISABLE_UDEV=1
 export PYTHONDONTWRITEBYTECODE=1
 
 RESULTS=/tmp/couchmix-results
 OUT=$REPO/launcher/results/sim-$MODE
+[ "$APPEARANCE" = dark ] && OUT=$OUT-dark
 rm -rf "$RESULTS" "$OUT" && mkdir -p "$RESULTS" "$OUT"
 CARTS=/tmp/couchmix-carts
 rm -rf "$CARTS" && mkdir -p "$CARTS"
@@ -64,14 +73,19 @@ if [ "$MODE" = design ]; then
 fi
 PATH="$FAKES:$PATH" PYTHONPATH="$REPO/system" python3 -m couchmix_system --results "$RESULTS" \
   --settings /tmp/couchmix-settings.json --power-dry-run > "$RESULTS/system.out" 2>&1 &
+# The appearance it starts in: launcher-state.json's, as after a restart.
+STATE=/tmp/couchmix-launcher-state.json
+rm -f "$STATE"
+[ "$APPEARANCE" = dark ] && echo '{"appearance": "dark"}' > "$STATE"
 # A keyboard on the seat before the launcher's window exists, for wtype.
 wtype -s 3600000 &
 sleep 0.5
-PYTHONPATH="$REPO/launcher" python3 -m couchmix_launcher --results "$RESULTS" \
+PYTHONPATH="$REPO/launcher" python3 -m couchmix_launcher --results "$RESULTS" --state "$STATE" \
   > "$RESULTS/launcher.out" 2>&1 &
 
 status=0
-python3 "$REPO/launcher/sim/drive.py" "$MODE" --results "$RESULTS" --out "$OUT" || status=$?
+python3 "$REPO/launcher/sim/drive.py" "$MODE" --results "$RESULTS" --out "$OUT" \
+  --appearance "$APPEARANCE" || status=$?
 if [ "$MODE" = real ] && [ $status -eq 0 ]; then
   python3 "$SPIKE/bench/couchmix_bench.py" checks --only home_resume_coop,home_resume_sigstop \
     --pad none --cycles 10 --carts "$CARTS" --results "$RESULTS" || status=$?

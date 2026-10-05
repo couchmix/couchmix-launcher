@@ -4,16 +4,20 @@ checks it. Screenshots are grim's, of the whole 1920x1080 output.
 
   screens  against spike/tests/fake_library_supervisor.py and couchmix-bt's
            fake backend, with presses from a fake couchmix-input socket:
-           every screen, screenshotted.
+           every screen, screenshotted, in light or dark (--appearance,
+           which run.sh starts the launcher in).
   real     against the real supervisor, couchmix-input (no pads: no /dev)
-           and runner: launch probe.wasc from the launcher (keys through
-           wtype), then Home and Resume through the supervisor socket,
-           timing Home to the painted menu and checking nothing is drawn
-           while the game is in front.
+           and runner: start probe.wasc from home (keys through wtype),
+           then Home and Resume (A on it, or through the supervisor
+           socket), timing Home to the painted home screen and checking
+           nothing is drawn while the game is in front; Close game from
+           its Options.
   systemd  under the user manager, with the unit from launcher/systemd
            (after spike/sim/systemd-run-checks.sh; see init.sh): kill and
            restart, a restart while a game is in front, and Home the
            moment one has drawn its first frame.
+  design   against the fake's design seed: the screens the milestone 014
+           mockups draw, in light and dark, each beside its mockup.
 
 Writes the screenshots and summary.json to --out; exits non-zero if a
 check fails.
@@ -234,100 +238,190 @@ class Ctx:
 
 
 def screens(ctx):
+    """Every screen against the fake's demo library, in the appearance
+    run.sh started the launcher in (light, or dark with APPEARANCE=dark):
+    home and its top bar, All games, the Options menu, Game info in each
+    state, Add a game, Settings' sections, the pairing screen with a BlueZ
+    prompt on it, toasts, a game suspended by Home and by a lost pad (and
+    the pairing screen over it), the starting screen, every dialog and the
+    power menu. The shots are named the same in both appearances
+    (compare.py lays them side by side)."""
     a = ctx.args
     pad = FakeInput(a.input_socket)
     sup = Client(a.socket)
     bt = Client(a.bt_socket)
+    system = Client(a.system_socket)
     if not ctx.wait_log("first_content", 0, timeout=30):
         sys.exit("no first frame with content")
     time.sleep(1.0)
     pid = ctx.launcher_pid()
     ctx.summary["memory_at_start"] = ctx.memory(pid)
+    ctx.summary["appearance"] = a.appearance
+    if a.appearance == "dark":
+        ctx.check("starts_dark", ctx.wait_log("place_restored", 0, timeout=1, appearance="dark"))
 
-    def tiles():
-        """The library's tiles, worked out as the launcher does."""
-        games = lib.sort_games((sup.call("library") or {}).get("games") or [])
-        carts = (sup.call("list") or {}).get("carts") or []
-        return ([f"game:{g['id']}" for g in games] + [f"cart:{c}" for c in carts]
-                + ["add", "controllers", "settings"])
+    def library():
+        return lib.sort_games((sup.call("library") or {}).get("games") or [])
 
-    def to(key):
-        """Focus a library tile (an index, or its key) from wherever focus
-        is, along the grid."""
-        keys = tiles()
-        index = key if isinstance(key, int) else keys.index(key)
-        e = [x for x in ctx.events() if x["kind"] == "focus_moved" and x["screen"] == "library"
-             or x["kind"] == "screen" and x["screen"] == "library"]
-        at = (e[-1].get("to") if e[-1]["kind"] == "focus_moved" else e[-1].get("focus")) if e else 0
-        at = at or 0
-        while at // 5 > index // 5:
-            pad.press("up", 0.06)
-            at -= 5
-        while at // 5 < index // 5:
-            pad.press("down", 0.06)
-            at = min(len(keys) - 1, at + 5)  # onto a short last row: its last tile
-        while at != index:
-            pad.press("right" if index > at else "left", 0.06)
-            at += 1 if index > at else -1
+    carts = (sup.call("list") or {}).get("carts") or []
+    games = library()
 
-    # The fake's demo library, recently played first: 0 Probe, 1 Hello GL,
-    # 2 Lantern Keep, 3 the long name; then by when added: 4 starfield-racer
-    # (downloading), 5 missing (failed), 6 Neon Drift (can't be played),
-    # 7 Blocks Party, 8 Save Hog; 9-14 dev carts; 15 Add a game; 16 Controllers;
-    # 17 Settings.
-    ctx.shot("01-library")
-    to(17)
-    ctx.shot("02-library-bottom")
-    to(0)
-    pad.press("confirm", 0.3)
-    ctx.shot("03-game-installed")
-    for _ in range(3):
-        pad.press("down", 0.1)  # Clear save data
-    pad.press("confirm", 0.3)
-    ctx.shot("04-confirm-clear-save")
+    def gid(fragment):
+        return next(g["id"] for g in games if fragment in g["url"])
+
+    def row(paused=None):
+        """Home's row, worked out as the launcher does: the suspended game
+        first, then the games, recently played first, and the dev carts,
+        twelve in all; then All games."""
+        keys = [("game", g["id"]) for g in library()] + [("cart", c) for c in carts]
+        if paused in keys:
+            keys.remove(paused)
+            keys.insert(0, paused)
+        return keys[:12] + [("all",)]
+
+    def to(key, paused=None):
+        """Focus a tile on home's row: left to its start (it doesn't wrap),
+        then right."""
+        keys = row(paused)
+        for _ in range(len(keys)):
+            pad.press("left", 0.03)
+        for _ in range(keys.index(key)):
+            pad.press("right", 0.05)
+        time.sleep(0.4)
+
+    def all_to(i):
+        """Focus All games' i-th tile: left to the first, then down and
+        right (six across)."""
+        for _ in range(len(library()) + len(carts) + 1):
+            pad.press("left", 0.03)
+        for _ in range(i // 6):
+            pad.press("down", 0.08)
+        for _ in range(i % 6):
+            pad.press("right", 0.05)
+        time.sleep(0.4)
+
+    def system_state(pred, since, timeout=5):
+        return system.wait(lambda m: m.get("event") == "system" and pred(m), since, timeout)
+
+    def mode_of(m):
+        return ((m["display"].get("outputs") or [{}])[0].get("mode") or {}).get("id")
+
+    probe, hello, lantern = gid("probe"), gid("hello"), gid("lantern")
+    longname, starfield, missing = gid("knights"), gid("starfield"), gid("missing")
+    neon, blocks, hog = gid("neon"), gid("blocks"), gid("savehog")
+
+    # Home: the row, its end, and the top bar.
+    ctx.shot("01-home")
+    to(("all",))
+    ctx.shot("02-home-end")
+    pad.press("up", 0.2)
+    t = pad.press("right", 0.3)
+    ctx.check("up_reaches_the_gear", ctx.wait_log("focus_moved", t, timeout=1, screen="home", to="gear"))
+    ctx.shot("03-home-gear")
+    pad.press("down", 0.3)
+
+    # All games, and its end: Add a game.
+    t = pad.press("confirm", 0.4)
+    ctx.check("all_games_opens", ctx.wait_log("screen", t, timeout=2, screen="all"))
+    ctx.shot("04-all-games")
+    all_to(len(games) + len(carts))
+    ctx.shot("05-all-games-end")
+    pad.press("back", 0.4)
+
+    # Options on a game, and Game info in each state, from its Options.
+    to(("game", probe))
+    t = pad.press("start", 0.3)
+    ctx.check("options_open", ctx.wait_log("options_open", t, timeout=2))
+    ctx.shot("06-options")
+    t = pad.press("confirm", 0.4)  # Game info, the menu's first item
+    ctx.check("options_game_info", ctx.wait_log("game_open", t, timeout=2, id=probe))
+    ctx.shot("07-game-info")
+    for _ in range(6):
+        pad.press("down", 0.05)  # Clear save data, the last button
+    t = pad.press("confirm", 0.4)
+    ctx.check("clear_save_asks", ctx.wait_log("confirm_open", t, timeout=2, cmd="clear_save"))
+    ctx.shot("08-dialog-clear-save")
     pad.press("back", 0.2)
-    pad.press("back", 0.3)
-    for i, name in ((4, "05-game-downloading"), (5, "06-game-failed"), (6, "07-game-unplayable"),
-                    (3, "08-game-long-name"), (2, "09-game-not-installed")):
-        to(i)
-        pad.press("confirm", 0.4)
-        ctx.shot(name, 0.8 if i == 4 else 0.5)
+    pad.press("back", 0.4)
+    for g, name in ((starfield, "09-game-info-downloading"), (missing, "10-game-info-failed"),
+                    (neon, "11-game-info-unplayable"), (longname, "12-game-info-long-name"),
+                    (lantern, "13-game-info-not-installed"), (blocks, "14-game-info-network")):
+        to(("game", g))
+        pad.press("start", 0.25)
+        t = pad.press("confirm", 0.4)
+        ctx.check(f"game_info_{name[3:]}", ctx.wait_log("game_open", t, timeout=2, id=g))
+        ctx.shot(name, 0.8 if g == starfield else 0.5)
         pad.press("back", 0.3)
+    # Uninstall asks first, from the Options menu.
+    to(("game", hello))
+    pad.press("start", 0.25)
+    pad.press("down", 0.1)
+    t = pad.press("confirm", 0.4)
+    ctx.check("uninstall_asks", ctx.wait_log("confirm_open", t, timeout=2, cmd="uninstall"))
+    ctx.shot("15-dialog-uninstall")
+    pad.press("back", 0.3)
 
-    # Add a game: a shortcut key and typing on the pad, then an address the
-    # supervisor refuses.
-    to("add")
+    # A game the supervisor has blocked for failing again and again: A on
+    # it is Game info, which says so, with Play anyway.
+    sup.call("fake", op="event", event={"event": "rejected", "game": hog, "reason": "repeated_failures",
+                                        "detail": None})
+    time.sleep(0.3)
+    to(("game", hog))
+    t = pad.press("confirm", 0.4)
+    ctx.check("blocked_opens_game_info", ctx.wait_log("game_open", t, timeout=2, id=hog))
+    ctx.shot("16-game-info-blocked")
+    pad.press("back", 0.3)
+
+    # Add a game: typing on the pad, then an address the supervisor refuses.
+    to(("all",))
     pad.press("confirm", 0.4)
-    ctx.shot("10-add")
+    all_to(len(library()) + len(carts))
+    t = pad.press("confirm", 0.4)
+    ctx.check("add_opens", ctx.wait_log("screen", t, timeout=2, screen="add"))
+    ctx.shot("17-add")
     url = "https://github.com/example/rocket/releases/download/v1.0/rocket.wasc"
     for act in osk.plan(url)[:-1]:
         pad.press(act, 0.025)
-    ctx.shot("11-add-typed")
+    ctx.shot("18-add-typed")
     t = pad.press("start", 0.1)
     ok = ctx.wait_log("add_reply", t, timeout=5)
-    ctx.check("add_by_pad_opens_the_page", ok and ctx.wait_log("screen", t, timeout=3, screen="game"))
-    ctx.shot("12-game-added-downloading", 1.2)
-    pad.press("back", 0.3)
-    to("add")
+    ctx.check("add_by_pad_opens_game_info", ok and ctx.wait_log("screen", t, timeout=3, screen="game"))
+    ctx.shot("19-game-info-added", 1.2)
+    t = pad.press("back", 0.3)
+    ctx.check("b_goes_back_to_all_games", ctx.wait_log("screen", t, timeout=2, screen="all"))
+    all_to(len(library()) + len(carts))
     pad.press("confirm", 0.4)
     for act in osk.plan("ftp://example.com/x.wasc")[:-1]:
         pad.press(act, 0.025)
     t = pad.press("start", 0.1)
     ctx.check("refused_address_says_why", ctx.wait_log("add_refused", t, timeout=5))
-    ctx.shot("13-add-refused")
+    ctx.shot("20-add-refused")
     pad.press("back", 0.3)
+    pad.press("back", 0.3)
+    time.sleep(3)  # the last toast goes
 
-    # Controllers, the pairing screen (milestone 012): couchmix-bt's fake
-    # has a pad of its own in pairing mode, and a second one pairs on the
-    # same visit, in the same session. Then a BlueZ prompt over it.
-    to("controllers")
-    pad.press("confirm", 0.4)
-    ctx.shot("14-controllers")
-    t = pad.press("confirm", 0.1)  # Pair controllers
+    # Settings, from the gear, with couchmix-system over a recorded 4K30
+    # TV's wlr-randr and a stand-in PipeWire (run.sh).
+    first = system_state(lambda m: True, 0, 10)
+    ctx.check("4k30_tv_put_in_1080p60", first and mode_of(first) == "1920x1080@60000", first and mode_of(first))
+    pad.press("up", 0.2)  # the gear, focused last
+    t = pad.press("confirm", 0.5)
+    ctx.check("gear_opens_settings", ctx.wait_log("screen", t, timeout=2, screen="settings"))
+    ctx.shot("21-settings-display")
+    pad.press("down", 0.1)
+    pad.press("down", 0.5)
+    ctx.shot("22-settings-controllers")
+
+    # The pairing screen (milestone 012), from Controllers' Pair a
+    # controller: couchmix-bt's fake has a pad of its own in pairing mode,
+    # and a second one pairs on the same visit, in the same session. Then
+    # a BlueZ prompt over it.
+    pad.press("confirm", 0.2)  # in among Controllers' rows, on Pair a controller
+    t = pad.press("confirm", 0.1)
     ctx.check("pairing_opens", ctx.wait_log("pair_open", t, timeout=3, why="menu"))
-    ctx.shot("15-pairing", 0.8)
+    ctx.shot("23-pairing", 0.8)
     ctx.check("pairing_finds_a_pad", ctx.wait_log("pair_pad", t, timeout=15, state="connecting"))
-    ctx.shot("16-paired")
+    ctx.shot("24-paired")
     t2 = time.monotonic()
     bt.call("fake", op="advertise", address="E4:17:D8:00:04:01", name="Pro Controller", after=0.3)
     ctx.check("a_second_pad_pairs_on_the_same_screen",
@@ -336,131 +430,178 @@ def screens(ctx):
     ctx.check("one_session_for_both", len(starts) == 1, len(starts))
     pad.set_pads([dict(FakeInput.PAD), dict(FakeInput.PAD, key="e4:17:d8:00:04:01", slot=1,
                                             name="Pro Controller", layout="nintendo")])
-    ctx.shot("17-paired-two", 0.6)
+    ctx.shot("25-paired-two", 0.6)
     bt.call("fake", op="authorize", address="1C:A0:B8:00:00:01")
     t = time.monotonic()
     ctx.check("prompt_shown", ctx.wait_log("prompt", t - 1, timeout=5))
-    ctx.shot("17b-bluez-prompt-on-the-pairing-screen")
+    ctx.shot("26-dialog-bluez-prompt")
     t = pad.press("confirm", 0.3)
     ctx.check("prompt_answered", ctx.wait_log("prompt_answer", t, timeout=3, accept=True))
     ctx.check("pairing_stays_after_the_prompt", not ctx.wait_log("pair_close", t, timeout=0.3))
-    t = pad.press("back", 0.3)
+    t = pad.press("back", 0.4)
     ctx.check("b_closes_pairing", ctx.wait_log("pair_close", t, timeout=2, why="back"))
+    ctx.check("back_on_controllers", ctx.wait_log("screen", t, timeout=1, screen="settings"))
+    # Forget, on a pad paired over Bluetooth (the first is the sim's own,
+    # by cable, which has nothing to forget).
+    asked = None
+    for _ in range(4):
+        pad.press("down", 0.15)
+        t = pad.press("confirm", 0.3)
+        asked = ctx.wait_log("confirm_open", t, timeout=0.5, cmd="forget")
+        if asked:
+            break
+    ctx.check("forget_asks", asked)
+    ctx.shot("27-dialog-forget")
     pad.press("back", 0.3)
+    pad.press("back", 0.2)  # out of the rows, onto the sections
     bt.call("forget", address="E4:17:D8:00:04:01")
     pad.set_pads([dict(FakeInput.PAD)])
+
+    # Display: a mode on trial, and back.
+    pad.press("up", 0.1)
+    pad.press("up", 0.3)
+    pad.press("confirm", 0.3)  # in, on the mode in use: Automatic
+    o = first["display"]["outputs"][0] if first else {}
+    auto = (o.get("auto") or {}).get("id")
+    rows = [m["id"] for m in o.get("modes", []) if m["id"] != auto]
+    for _ in range(1 + rows.index("1280x720@60000") if "1280x720@60000" in rows else 0):
+        pad.press("down", 0.04)
+    t = pad.press("confirm", 0.1)
+    ctx.check("mode_on_trial", system_state(
+        lambda m: (m["display"].get("trial") or {}).get("mode", {}).get("id") == "1280x720@60000", t))
+    ctx.shot("28-dialog-keep-mode")
+    t = pad.press("back", 0.1)  # Go back
+    ctx.check("mode_went_back", system_state(lambda m: not m["display"].get("trial")
+                                             and mode_of(m) == "1920x1080@60000", t))
+    ctx.shot("29-settings-display-in", 0.8)
+    pad.press("back", 0.2)
+    pad.press("down", 0.3)  # Sound
+    pad.press("confirm", 0.2)  # in, on Volume
+    t = pad.press("right", 0.1)
+    ctx.check("volume_up", system_state(lambda m: m["sound"]["volume"] == 85, t))
+    ctx.shot("30-settings-sound")
+    pad.press("back", 0.2)
+    pad.press("down", 0.1)  # Controllers
+    pad.press("down", 0.5)  # Storage
+    ctx.shot("31-settings-storage")
+    pad.press("down", 0.5)  # About
+    ctx.shot("32-settings-about")
+    pad.press("down", 0.3)  # Power
+    ctx.shot("33-settings-power")
+    pad.press("confirm", 0.2)  # in, on Restart
+    t = pad.press("confirm", 0.4)
+    ctx.check("restart_asks_on_cancel", ctx.wait_log("power_ask", t, timeout=2, action="reboot"))
+    ctx.shot("34-dialog-restart")
+    pad.press("left", 0.3)  # to Restart
+    t = pad.press("confirm", 0.1)
+    ctx.check("restart_is_a_dry_run_here",
+              system_state(lambda m: (m.get("power") or {}).get("state") == "dry_run", t, 10))
+    ctx.shot("35-toast-dry-run", 0.6)
+    pad.press("back", 0.2)
+    t = pad.press("back", 0.4)
+    ctx.check("b_goes_back_to_the_gear", ctx.wait_log("screen", t, timeout=1, screen="home"))
+    pad.press("down", 0.3)
     time.sleep(4.5)  # the toasts go
 
     # Toasts: a pad connecting, a download done.
     pad.set_pads([dict(FakeInput.PAD), dict(FakeInput.PAD, key="sim/pad1", slot=1, name="DualSense",
                                             battery="60%")])
-    ctx.shot("18-toast-pad-connected", 0.7)
+    ctx.shot("36-toast-pad-connected", 0.7)
     time.sleep(5)
     sup.call("fake", op="event", event={"event": "download", "id": "nope", "state": "installed"})
-    ctx.shot("19-toast-download-done", 0.7)
+    ctx.shot("37-toast-download-done", 0.7)
     time.sleep(5)
 
-    # Home over a (pretend) game, and a pad lost mid-game.
-    to(0)
-    pad.press("confirm", 0.4)
+    # A plays a game. A pad lost mid-game suspends it: home, the game first;
+    # then the last pad goes, and the pairing screen comes over it. B goes
+    # back to home, and A on the game resumes it.
+    to(("game", probe))
     m = time.monotonic()
-    pad.press("confirm", 0.1)  # Play
-    ctx.check("play_launches", sup.wait_state("running", m, 5))
+    pad.press("confirm", 0.1)
+    ctx.check("a_starts", sup.wait_state("running", m, 5))
     time.sleep(0.5)
     swaps = len([e for e in ctx.events(m) if e["kind"] == "frames"])
-    sup.call("pad_lost", key="sim/pad1", why="silent")  # the second pad dropped: paused
     m = time.monotonic()
-    p = ctx.wait_log("painted", m - 1, timeout=3, state="paused")
-    ctx.check("pad_lost_paints_the_menu", p)
-    ctx.shot("20-home-menu-pad-lost")
-    # Then the last one: the pairing screen over the paused game, and B
-    # back to the Home menu.
+    sup.call("pad_lost", key="sim/pad1", why="silent")  # the second pad dropped: suspended
+    p = ctx.wait_log("painted", m, timeout=3, state="paused")
+    ctx.check("pad_lost_shows_home", p, round((p["t"] - m) * 1000, 1) if p else None)
+    ctx.shot("38-home-pad-lost")
     m = time.monotonic()
     pad.set_pads([])
-    ctx.check("pairing_over_a_game_whose_last_pad_dropped",
+    ctx.check("pairing_over_the_suspended_game",
               ctx.wait_log("pair_open", m, timeout=6, why="no_controller", state="paused"))
-    ctx.shot("20b-pairing-over-the-paused-game", 0.8)
+    ctx.shot("39-pairing-over-a-suspended-game", 0.8)
     pad.set_pads([dict(FakeInput.PAD)])
     t = pad.press("back", 0.4)
-    ctx.check("b_goes_back_to_the_home_menu", ctx.wait_log("pair_close", t, timeout=2, state="paused"))
-    sup.call("resume")
-    sup.wait_state("running", m, 3)
+    ctx.check("b_goes_back_home", ctx.wait_log("pair_close", t, timeout=2, state="paused")
+              and ctx.wait_log("screen", t, timeout=1, screen="home"))
+    time.sleep(4)  # the toasts go
+    ctx.shot("40-home-suspended")
+    m = time.monotonic()
+    pad.press("confirm", 0.1)  # A on the suspended game, first and focused
+    ctx.check("a_resumes", sup.wait_state("running", m, 3))
     time.sleep(0.5)
     m = time.monotonic()
     sup.call("home", t=m)
     p = ctx.wait_log("painted", m, timeout=3, state="paused")
     ctx.check("home_painted", p, round((p["t"] - m) * 1000, 1) if p else None)
-    pad.press("down", 0.3)
-    ctx.shot("21-home-menu-focus-moved")
-    pad.press("up", 0.1)
+    t = pad.press("start", 0.3)
+    ctx.check("options_has_close_game", ctx.wait_log("options_open", t, timeout=2))
+    ctx.shot("41-options-suspended")
+    pad.press("back", 0.2)
+    pad.press("right", 0.3)  # another game
+    t = pad.press("confirm", 0.4)
+    ctx.check("another_game_asks_first", ctx.wait_log("confirm_open", t, timeout=2, cmd="switch"))
+    ctx.shot("42-dialog-switch")
+    pad.press("back", 0.2)
+    pad.press("left", 0.3)
+    pad.press("start", 0.3)
     m = time.monotonic()
-    pad.press("confirm", 0.1)  # Resume
-    ctx.check("resume", sup.wait_state("running", m, 3))
+    pad.press("confirm", 0.1)  # Close game
+    ctx.check("close_game_quits", sup.wait_state("idle", m, 8))
+    ctx.check("painted_after_close", ctx.wait_log("painted", m, timeout=3, state="idle"))
+    ctx.shot("43-home-after-close", 0.8)
+
+    # The network question, before a game that wants it is first played:
+    # Not now plays it offline.
+    time.sleep(0.5)
+    to(("game", blocks))
+    t = pad.press("confirm", 0.4)
+    ctx.check("network_question", ctx.wait_log("confirm_open", t, timeout=2, cmd="network"))
+    ctx.shot("44-dialog-network")
+    m = time.monotonic()
+    pad.press("back", 0.1)  # Not now
+    ok = sup.wait_state("running", m, 5)
+    rec = ((sup.call("game", id=blocks) or {}).get("game") or {})
+    ctx.check("not_now_plays_offline", ok and rec.get("network") == "deny", rec.get("network"))
+    m = time.monotonic()
+    sup.call("quit")
+    sup.wait_state("idle", m, 8)
+
+    # The starting screen: a game that takes a while to start.
+    time.sleep(1.0)
+    sup.call("fake", op="launch_seconds", seconds=4)
+    to(("game", probe))
+    m = time.monotonic()
+    pad.press("confirm", 0.1)
+    ctx.check("starting_screen", ctx.wait_log("launch_shown", m, timeout=3))
+    ctx.shot("45-starting", 0.6)
+    ctx.check("starts", sup.wait_state("running", m, 10))
+    sup.call("fake", op="launch_seconds", seconds=0.5)
     time.sleep(0.5)
     m = time.monotonic()
-    sup.call("home", t=m)
-    ctx.wait_log("painted", m, timeout=3, state="paused")
-    # Quit to library is second from the end: up wraps round to it.
-    pad.press("up", 0.1)
-    pad.press("up", 0.1)
-    m = time.monotonic()
-    pad.press("confirm", 0.1)  # Quit to library
-    ctx.check("quit_to_library", sup.wait_state("idle", m, 8))
-    ctx.check("painted_after_quit", ctx.wait_log("painted", m, timeout=3, state="idle"))
-    ctx.shot("22-page-after-quit", 0.8)
+    sup.call("quit")
+    sup.wait_state("idle", m, 8)
+    time.sleep(1.0)
 
-    # Settings and the power menu (milestone 006), with couchmix-system over
-    # a recorded 4K30 TV's wlr-randr and a stand-in PipeWire (run.sh).
-    system = Client(a.system_socket)
-
-    def system_state(pred, since, timeout=5):
-        return system.wait(lambda m: m.get("event") == "system" and pred(m), since, timeout)
-
-    def mode_of(m):
-        return ((m["display"].get("outputs") or [{}])[0].get("mode") or {}).get("id")
-
-    first = system_state(lambda m: True, 0, 10)
-    ctx.check("4k30_tv_put_in_1080p60", first and mode_of(first) == "1920x1080@60000", first and mode_of(first))
-    pad.press("back", 0.3)
-    to("settings")
-    pad.press("confirm", 0.5)
-    ctx.shot("23-settings-display")
-    pad.press("confirm", 0.4)  # Display: its modes
-    ctx.shot("24-settings-modes")
-    modes = [m["id"] for m in first["display"]["outputs"][0]["modes"]] if first else []
-    for _ in range(1 + modes.index("1280x720@60000") if "1280x720@60000" in modes else 0):
-        pad.press("down", 0.04)
-    t = pad.press("confirm", 0.1)
-    ctx.check("mode_on_trial", system_state(
-        lambda m: (m["display"].get("trial") or {}).get("mode", {}).get("id") == "1280x720@60000", t))
-    ctx.shot("25-keep-display-mode")
-    t = pad.press("back", 0.1)  # Go back
-    ctx.check("mode_went_back", system_state(lambda m: not m["display"].get("trial")
-                                             and mode_of(m) == "1920x1080@60000", t))
-    pad.press("down", 0.3)  # Sound
-    t = pad.press("right", 0.1)
-    ctx.check("volume_up", system_state(lambda m: m["sound"]["volume"] == 85, t))
-    ctx.shot("26-settings-sound")
-    pad.press("left", 0.1)
-    pad.press("down", 0.3)  # Storage
-    ctx.shot("27-settings-storage")
-    pad.press("down", 0.5)  # About
-    ctx.shot("28-settings-about")
-    pad.press("down", 0.2)  # Restart
-    pad.press("confirm", 0.4)
-    ctx.shot("29-restart-confirm")  # on Cancel
-    pad.press("left", 0.3)
-    t = pad.press("confirm", 0.1)
-    ctx.check("restart_is_a_dry_run_here",
-              system_state(lambda m: (m.get("power") or {}).get("state") == "dry_run", t, 10))
-    ctx.shot("30-restart-dry-run-toast", 0.6)
-    pad.press("back", 0.4)  # the library
+    # The power menu, from the Pi's power button (a key here); Home held
+    # is nothing.
     t = pad.hold("home", 2.4)
     ctx.check("home_held_is_nothing", not ctx.wait_log("power_menu", t, timeout=0.5))
     t = time.monotonic()
     wtype("XF86PowerOff")  # as the Pi's power button
     ctx.check("power_key_opens_the_power_menu", ctx.wait_log("power_menu", t, timeout=2))
-    ctx.shot("31-power-menu")
+    ctx.shot("46-power-menu")
     pad.press("back", 0.3)
 
     ctx.check("no_hidden_frames", ctx.hidden() == 0, ctx.hidden())
@@ -494,14 +635,14 @@ def real(ctx):
     ctx.summary["memory_at_start"] = ctx.memory(pid)
     c0 = ctx.cpu_s(pid)
     time.sleep(5)
-    ctx.summary["library_idle_5s_cpu_s"] = round(ctx.cpu_s(pid) - c0, 2)
+    ctx.summary["home_idle_5s_cpu_s"] = round(ctx.cpu_s(pid) - c0, 2)
     ctx.check("pairing_stays_closed", not [e for e in ctx.events(m) if e["kind"] == "pair_open"])
-    ctx.shot("r1-library-dev-carts")
+    ctx.shot("r1-home-dev-carts")
     carts = (sup.call("list") or {}).get("carts") or []
     games = (sup.call("library") or {}).get("games") or []
     if "probe.wasc" not in carts:
         sys.exit(f"no probe.wasc in {carts}")
-    idx = len(games) + carts.index("probe.wasc")
+    idx = len(games) + carts.index("probe.wasc")  # home's row: the games, then the dev carts
     # wtype can drop a key, so each move is checked against focus_moved.
     at = 0
     for _ in range(4 * idx + 4):
@@ -509,12 +650,12 @@ def real(ctx):
             break
         m = time.monotonic()
         wtype("Right")
-        e = ctx.wait_log("focus_moved", m, timeout=1.0, screen="library")
+        e = ctx.wait_log("focus_moved", m, timeout=1.0, screen="home")
         if e:
             at = e["to"]
     ctx.check("keyboard_moves_focus", at == idx, at)
     m = time.monotonic()
-    wtype("Return")
+    wtype("Return")  # A on a game starts it
     ctx.check("probe_runs", sup.wait_state("running", m, 20))
     launch = ctx.wait_log("launch_sent", m, timeout=2)
     ctx.summary["launch_sent_via"] = launch and launch.get("via")
@@ -531,13 +672,13 @@ def real(ctx):
         if p:
             lat.append(p["t"] - m)
         if i == 0:
-            ctx.shot("r3-home-over-paused-game", 0.5)
+            ctx.shot("r3-home-over-suspended-game", 0.5)
         time.sleep(0.4)
         m = time.monotonic()
         if i % 2:
             sup.call("resume", t=m)
         else:
-            wtype("Return")  # Resume, the menu's first item
+            wtype("Return")  # A on the suspended game, first and focused
         if not sup.wait_state("running", m, 3):
             ctx.check("resume_cycle", False, i)
             break
@@ -555,10 +696,13 @@ def real(ctx):
     sup.call("home", t=m)
     ctx.wait_log("painted", m, timeout=3, state="paused")
     time.sleep(0.3)
-    wtype("Up", "Up", "Return")  # Quit to library, second from the end
-    ctx.check("quit_to_library", sup.wait_state("idle", m, 10))
+    t = time.monotonic()
+    wtype("F3")  # Options (Start on a pad): Close game is first
+    ctx.check("options_open", ctx.wait_log("options_open", t, timeout=2))
+    wtype("Return")
+    ctx.check("close_game_quits", sup.wait_state("idle", m, 10))
     ctx.check("painted_after_quit", ctx.wait_log("painted", m, timeout=3, state="idle"))
-    ctx.shot("r5-after-quit", 0.8)
+    ctx.shot("r5-after-close", 0.8)
     ctx.check("no_hidden_frames", ctx.hidden() == 0, ctx.hidden())
     ctx.summary["memory_after"] = ctx.memory(pid)
     ctx.summary["frames"] = [e for e in ctx.events() if e["kind"] == "frames"][-4:]
@@ -592,12 +736,12 @@ def systemd(ctx):
     ctx.summary["kill_restart"] = kills
     ctx.check("restart_under_2s", all(k["first_content_s"] and k["first_content_s"] < 2 for k in kills),
               [k["first_content_s"] for k in kills])
-    # The library's place comes back after a kill (milestone 006): two
-    # tiles right, then killed once launcher-state.json has it.
+    # Home's place comes back after a kill (milestone 006): two tiles
+    # right, then killed once launcher-state.json has it.
     time.sleep(0.5)
     m = time.monotonic()
     wtype("Right", "Right")
-    moved = [e["to"] for e in ctx.events(m) if e["kind"] == "focus_moved" and e["screen"] == "library"]
+    moved = [e["to"] for e in ctx.events(m) if e["kind"] == "focus_moved" and e["screen"] == "home"]
     time.sleep(1.0)
     t = time.monotonic()
     restart(ctx)
@@ -848,6 +992,8 @@ def main():
     p.add_argument("--results", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--cycles", type=int, default=10)
+    p.add_argument("--appearance", choices=["light", "dark"], default="light",
+                   help="screens: the appearance the launcher was started in")
     a = p.parse_args()
     ctx = Ctx(a)
     {"screens": screens, "real": real, "systemd": systemd, "design": design}[a.mode](ctx)

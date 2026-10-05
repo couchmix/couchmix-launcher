@@ -7,10 +7,7 @@
 // Behaviors jump straight to their end.
 //
 // The design is milestone 014's (docs/design/): graphite and signal orange,
-// light or dark (Theme.qml), Figtree, flat. Home, All games, the top bar,
-// the hints and the Options menu are drawn to it; the other screens still
-// have the old layout, in the theme's colours (the c* colours below), until
-// they're restyled.
+// light or dark (Theme.qml), Figtree, flat.
 import QtQuick
 
 Item {
@@ -30,26 +27,7 @@ Item {
     // go only over it.
     readonly property bool screens: look === "content"
 
-    // The screens not yet restyled read these.
-    readonly property color cBg: Theme.ground
-    readonly property color cBgTop: Theme.ground
-    readonly property color cFg: Theme.text
-    readonly property color cDim: Theme.muted
-    readonly property color cAccent: Theme.ring
-    readonly property color cPanel: Theme.raised
-    readonly property color cPanelHi: Theme.raised2
-    readonly property color cOk: Theme.light ? "#2E7A47" : "#78D28C"
-    readonly property color cBusy: Theme.sky
-    readonly property color cBad: Theme.coral
-    readonly property string sans: Theme.sans
-    readonly property string mono: "DejaVu Sans Mono"
-    readonly property int quick: Theme.quick
-    readonly property int fade: Theme.fade
-
-    function tone(t) {
-        return t === "ok" ? cOk : t === "busy" ? cBusy : t === "bad" ? cBad
-             : t === "accent" ? cAccent : cDim
-    }
+    readonly property int fade: Theme.fade  // Fader.qml's
 
     Item {
         id: content
