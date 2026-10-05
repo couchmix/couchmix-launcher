@@ -141,11 +141,12 @@ class ManagerProcess:
         self.sock = os.path.join(tmp, "bt.sock")
         self.log_path = os.path.join(tmp, "manager.log")
         # The input check is off unless a test turns it on: the container's
-        # /sys/class/input has none of the mock's pads.
+        # /sys/class/input has none of the mock's pads. So is the settle
+        # after a pad connects, which would only slow the other tests.
         cmd = [sys.executable, BT, "--backend", backend, "--socket", self.sock, "--results", tmp,
                "--prompt-timeout", "2", "--connect-delay", "0.1", "--bonded-wait", "0.5",
-               "--pair-window", "10", "--input-wait", "0", "--sys-input", os.path.join(tmp, "sys-input"),
-               *extra]
+               "--pair-window", "10", "--input-wait", "0", "--settle", "0",
+               "--sys-input", os.path.join(tmp, "sys-input"), *extra]
         self.log = open(self.log_path, "w")
         self.proc = subprocess.Popen(cmd, stdout=self.log, stderr=subprocess.STDOUT)
 
@@ -1255,6 +1256,69 @@ raise dbus.exceptions.DBusException("Already Exists", name="org.bluez.Error.Alre
         c.cmd("pair_cancel")
         self.assertEqual(c.wait("session_done", session=sid)["result"], "canceled")
         self.assertFalse(self.discovering())
+
+    # ── the settle: a pad that just connected is set up with the radio quiet ──
+    def test_multi_waits_while_a_new_pad_is_set_up(self):
+        # On the Pi hid-nintendo's setup of a pad timed out with inquiry
+        # choking the radio: after a pad pairs, the next burst waits.
+        sid = self.start_multi("--settle", "1.5", "--burst-on", "0.6", "--burst-off", "0.3")
+        c = self.client
+        a = self.add_device(self.PAD_A, rssi=None)
+        self.advertise({a: -60}, lambda: c.all("connected", address=self.PAD_A), what="A connected")
+        t = time.monotonic()
+        with c.cond:
+            c.cursor = len(c.events)
+        wait_until(lambda: self.session()["state"] == "settling", timeout=1, what="settling")
+        self.assertFalse(self.discovering())
+        c.wait("discovering", on=True, session=sid, timeout=5)
+        self.assertGreater(time.monotonic() - t, 1.3, "not before the settle")
+        # A second pad pairs in the burst after it.
+        b = self.add_device(self.PAD_B, rssi=None)
+        self.advertise({b: -60}, lambda: c.all("connected", address=self.PAD_B), what="B connected")
+        self.assertEqual(self.attr(b, "discovering_at_pair"), "False")
+        c.cmd("pair_cancel")
+        self.assertEqual(c.wait("session_done", session=sid)["paired"], [self.PAD_A, self.PAD_B])
+        self.assertFalse(self.discovering())
+
+    def test_multi_a_pad_waking_ends_the_burst(self):
+        # A paired pad wakes mid-burst (the screen opened by itself while
+        # it slept): discovery stops at once, not at the burst's end, and
+        # the next burst waits for the settle.
+        self.add_paired_pad(self.PAD_A)  # asleep
+        sid = self.start_multi("--settle", "1.5", "--burst-on", "5", "--burst-off", "0.3")
+        c = self.client
+        time.sleep(0.3)
+        self.assertTrue(self.discovering())
+        t = time.monotonic()
+        self.bluez.ConnectDevice("hci0", self.PAD_A)
+        c.wait("connected", address=self.PAD_A)
+        c.wait("discovering", on=False, session=sid, timeout=2)
+        self.assertLess(time.monotonic() - t, 1.0, "the burst ended when the pad connected")
+        wait_until(lambda: not self.discovering(), timeout=1, what="discovery off")
+        c.wait("discovering", on=True, session=sid, timeout=5)
+        self.assertGreater(time.monotonic() - t, 1.3, "not before the settle")
+        self.assertEqual(c.all("session_done") + c.all("failed"), [])
+        c.cmd("pair_cancel")
+        c.wait("session_done", session=sid)
+        self.assertFalse(self.discovering())
+
+    def test_multi_a_pad_heard_as_another_connects_pairs_after_the_settle(self):
+        self.add_paired_pad(self.PAD_A)  # asleep
+        b = self.add_device(self.PAD_B, rssi=None)  # not heard until it reports an RSSI in the session
+        sid = self.start_multi("--settle", "1.5", "--burst-on", "3", "--burst-off", "0.3")
+        c = self.client
+        time.sleep(0.3)
+        self.assertEqual(c.all("pairing"), [])
+        t = time.monotonic()
+        self.bluez.ConnectDevice("hci0", self.PAD_A)
+        self.mock(b).UpdateProperties(DEVICE, {"RSSI": dbus.Int16(-60)})
+        self.advertise({b: -60}, lambda: c.all("pairing", address=self.PAD_B), what="B pairing")
+        self.assertGreater(time.monotonic() - t, 1.3, "B waited for A's settle")
+        c.wait("connected", address=self.PAD_B)
+        self.assertEqual(self.attr(b, "discovering_at_pair"), "False")
+        self.assertEqual(c.all("failed"), [])
+        c.cmd("pair_cancel")
+        self.assertEqual(c.wait("session_done", session=sid)["paired"], [self.PAD_B])
 
     def test_multi_burst_off_zero_is_nonstop(self):
         self.start_manager()
