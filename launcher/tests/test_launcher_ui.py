@@ -603,7 +603,7 @@ class Headless(Driver, unittest.TestCase):
         self.input({"event": "pads", "pads": [
             dict(self.PAD, battery="80%"), dict(self.PAD, key="p2", slot=1, name="DualSense", silent=True),
             dict(self.PAD, key="p3", slot=None, name="Unnumbered")]})
-        self.assertEqual([p["slot"] for p in self.backend.views["players"]], [1, 2])
+        self.assertEqual([p["slot"] for p in la.numbered()], [0, 1])
         self.assertEqual(la.toasts_said[-2:], ["DualSense (player 2) connected.", "Unnumbered connected."])
         self.backend.wrap(la.on_input_down)()
         self.assertEqual(la.pads, [])
@@ -674,17 +674,17 @@ class Headless(Driver, unittest.TestCase):
         return la, bt
 
     def rows(self):
-        return [(r["player"], r["name"], r["status"]) for r in self.backend.views["pairing"].get("pads", [])]
+        return [(r["label"] + (" · " + r["player"] if r["player"] else ""), r["status"]) for r in self.backend.views["pairing"].get("pads", [])]
 
     def test_two_pads_pair_in_one_visit(self):
-        """Settings, Controllers, Pair controllers: one session the whole
+        """Settings, Controllers, Pair a controller: one session the whole
         visit, each pad listed as it pairs and then by its player number,
         and B closes it."""
         la, bt = self.pairing_ready()
-        la.open_controllers()
-        self.assertEqual(la.screen, "controllers")
-        self.shot("controllers")
-        self.tap("a")  # Pair controllers
+        la.open_settings("controllers")
+        self.tap("a")  # among them, on Pair a controller
+        self.shot("settings-controllers-pair")
+        self.tap("a")
         self.assertEqual(la.screen, "pairing")
         self.assertTrue(self.pump(lambda: bt.session and la.pair_session and la.pair_session["id"]))
         self.assertEqual({k: v for k, v in bt.sent("pair_start")[-1].items() if k != "t"},
@@ -694,13 +694,14 @@ class Headless(Driver, unittest.TestCase):
         for i, (address, name) in enumerate([("E4:17:D8:00:00:01", "Pro Controller"),
                                              ("1C:A0:B8:00:00:02", "Wireless Controller")]):
             bt.advertise(address, name)
-            self.assertTrue(self.pump(lambda: (name in [r[1] for r in self.rows()]
+            self.assertTrue(self.pump(lambda: (name in [r[0] for r in self.rows()]
                                                and bt.paired.get(address)), timeout=5))
             pads = self.backend.console.pads + [{"key": address.lower(), "slot": i + 1, "name": name,
                                                  "battery": None, "has_home": True, "silent": False}]
             self.input({"event": "pads", "pads": pads})  # couchmix-input lists it
-            self.assertTrue(self.pump(lambda: (f"P{i + 2}", name, "Paired") in self.rows()))
-        self.assertEqual([r[0] for r in self.rows()], ["P1", "P2", "P3"])
+            self.assertTrue(self.pump(lambda: (f"{name} · Player {i + 2}", "") in self.rows()))
+        self.assertEqual([r[0] for r in self.rows()], ["Xbox 360 Controller · Player 1", "Pro Controller · Player 2",
+                                                       "Wireless Controller · Player 3"])
         self.shot("pairing-two-paired")
         self.assertEqual(len(bt.sessions), 1, "one session the whole visit")
         self.assertEqual(bt.sent("pair_cancel"), [])
@@ -708,18 +709,21 @@ class Headless(Driver, unittest.TestCase):
         self.tap("x")
         self.assertEqual(la.screen, "pairing", "only B or Done closes it")
         self.tap("b")
-        self.assertEqual(la.screen, "controllers")
+        self.assertEqual((la.screen, la.section(), la.pane_key), ("settings", "controllers", ("pair",)))
         self.assertTrue(self.pump(lambda: bt.session is None and bt.sent("pair_cancel")))
         self.assertTrue(self.pump(lambda: la.pair_session is None))
         self.pump(timeout=0.3)
         self.assertEqual(len(bt.sessions), 1, "nothing scans once it's closed")
         self.assertTrue(self.pump(lambda: len(la.bt_pads) == 2))
-        first = la.controller_items()[1][1][1]
-        self.tap("down")
-        self.tap("a")  # Forget the first pad
-        self.assertEqual(self.logged("forget_press")[-1]["address"], first)
+        self.tap("down", 2)  # past the test's pad (by cable, player 1) to the Pro Controller
+        self.tap("a")  # Forget it?
+        self.assertEqual(self.backend.views["dialog"]["title"], "Forget Pro Controller?")
+        self.shot("dialog-forget")
+        self.tap("a")
+        self.assertEqual(self.logged("forget_press")[-1]["address"], "E4:17:D8:00:00:01")
+        self.assertTrue(self.pump(lambda: bt.sent("forget")))
         self.tap("b")
-        self.assertEqual(la.screen, "settings", "back to Settings, where Controllers is")
+        self.assertEqual((la.screen, la.pane), ("settings", False), "back to Settings' sections")
 
     def test_pairing_against_couchmix_bt(self):
         """The same screen against couchmix_bt.py's fake backend: a pad put
@@ -735,8 +739,9 @@ class Headless(Driver, unittest.TestCase):
         self.start_fake()
         la = self.launcher(bt_socket=bt_sock)
         self.assertTrue(self.pump(lambda: la.has_library and la.bt.up, timeout=10))
-        la.open_controllers()
-        self.tap("a")  # Pair controllers
+        la.open_settings("controllers")
+        self.tap("a")
+        self.tap("a")  # Pair a controller
         self.assertTrue(self.pump(lambda: la.pair_session and la.pair_session["id"], timeout=5))
         bt_call(bt_sock, cmd="fake", op="advertise", address="E4:17:D8:00:06:01", name="Pro Controller",
                 after=0.2)
@@ -745,7 +750,7 @@ class Headless(Driver, unittest.TestCase):
                                   timeout=15))
         self.assertEqual(la.screen, "pairing")
         self.tap("b")
-        self.assertEqual(la.screen, "controllers")
+        self.assertEqual(la.screen, "settings")
         self.assertTrue(self.pump(lambda: not (bt_call(bt_sock, cmd="status").get("session")), timeout=5),
                         "nothing scans once it's closed")
         self.assertIn("E4:17:D8:00:06:01", [p["address"] for p in bt_call(bt_sock, cmd="list")["pads"]])
@@ -766,7 +771,7 @@ class Headless(Driver, unittest.TestCase):
         self.input({"event": "pads", "pads": [dict(self.PAD)]})  # a paired pad wakes
         self.pump(timeout=0.5)
         self.assertEqual(la.screen, "pairing", "it stays until it's closed")
-        self.assertIn("Hold the pairing button", self.item("pairLine").property("text"))
+        self.assertEqual(self.rows(), [("Xbox 360 Controller · Player 1", "")])
         self.tap("a")  # Done
         self.assertEqual(la.screen, "home")
         self.assertTrue(self.pump(lambda: bt.session is None))
@@ -784,9 +789,11 @@ class Headless(Driver, unittest.TestCase):
         la, bt = self.pairing_ready()
         bt.paired["E4:17:D8:00:00:05"] = {"name": "Pro Controller", "connected": True}
         self.input({"event": "pads", "pads": [dict(self.PAD, key="e4:17:d8:00:00:05", name="Pro Controller")]})
-        la.open_controllers()
+        la.open_settings("controllers")
         self.assertTrue(self.pump(lambda: la.bt_pads))
+        self.tap("a")
         self.tap("down")
+        self.tap("a")
         self.tap("a")  # Forget Pro Controller: it disconnects
         self.assertTrue(self.pump(lambda: bt.sent("forget")))
         self.input({"event": "pads", "pads": []})
@@ -944,31 +951,32 @@ class Headless(Driver, unittest.TestCase):
         self.shot("game-most-buttons")
 
         la.close_game()
-        la.open_controllers()
+        la.open_settings("controllers")
         la.bt_pads = [{"address": f"AA:{i:02X}", "name": long, "connected": i % 2 == 0, "battery": 50 + i}
                       for i in range(9)]
-        la.ctl_sel = len(la.controller_items()) - 1  # Back, the last row
-        drawn = clear_of_hints("ctlList")
-        menu = self.box(self.item("ctlList"))
-        focus = self.box(self.item("menuHighlight"))
-        self.assertTrue(menu[1] <= focus[1] and focus[3] <= menu[3], "the focused row is in view")
+        self.tap("a")  # among them
+        self.tap("down", 13)  # to the last pad: the list scrolls to it
+        drawn = clear_of_hints("setPane")
         rows = {}
         for it, b in drawn:
-            if it.objectName() in ("menuLabel", "menuDetail"):
-                rows.setdefault(it.parentItem().y(), {})[it.objectName()] = b
-        self.assertTrue(any("menuDetail" in r for r in rows.values()))
+            if it.objectName() in ("setRowLabel", "setRowDetail"):
+                rows.setdefault(self.box(it.parentItem()), {})[it.objectName()] = b
+        self.assertTrue(any("setRowDetail" in r for r in rows.values()))
         for r in rows.values():
-            if "menuDetail" in r:
-                self.assertLessEqual(r["menuLabel"][2], r["menuDetail"][0], "a name runs into its battery")
-        clear_of_hints("ctlPlayers")
+            if "setRowDetail" in r:
+                self.assertLessEqual(r["setRowLabel"][2], r["setRowDetail"][0], "a name runs into its battery")
+        self.assertEqual(sum(1 for r in la.settings_view()["groups"][-1]["rows"] if r["focused"]), 1,
+                         "the focused row is in view")
+        self.shot("settings-controllers-full")
 
         # The pairing screen at its fullest: four players and four more
-        # pairing, every name as long as can be.
+        # pairing, every name as long as can be: as many as fit.
         self.assertTrue(la.open_pairing("menu"))
         for i in range(4):
             la.pair_pads[f"AA:00:00:00:00:{i:02X}"] = {"n": i, "name": long, "state": "failed", "reason": ""}
-        drawn = clear_of_hints("pairRows")
-        self.assertEqual(len([it for it in self.item("pairRows").childItems() if it.objectName() == "pairRow"]), 8)
+        drawn = clear_of_hints("pairPage")
+        self.assertEqual(len([it for it in self.item("pairRows").childItems() if it.objectName() == "pairRow"]),
+                         console.PAIR_ROWS)
         self.shot("pairing-full")
 
     def test_a_bug_on_one_message_doesnt_stop_the_screen(self):

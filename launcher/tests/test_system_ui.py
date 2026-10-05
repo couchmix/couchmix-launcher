@@ -1,0 +1,476 @@
+#!/usr/bin/env python3
+"""Milestone 014's system screens in the launcher, headless (as
+test_launcher_ui): Settings, the pairing screen, the power menu and the
+screen while the console goes down, toasts, every dialog and the starting
+screen, in light and dark. Settings and the pairing screen are checked
+against their mockups' screenshots (docs/design/shots), as
+test_launcher_ui's Design checks home.
+
+Against the fake library supervisor's design seed (the mockups' games),
+couchmix-bt's fake (spike/tests/fake_bt.py) with the mockup's Pro
+Controller paired, and the real couchmix-system over a TV with the
+mockup's modes. Needs PySide6: in the sim, from the repo root,
+
+  docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest -v tests.test_system_ui
+
+With COUCHMIX_SCREENS=<dir> it saves what it renders there.
+"""
+
+import os
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from driver import Driver, SPIKE, qt  # noqa: E402
+from test_settings_ui import System  # noqa: E402
+
+sys.path.insert(0, os.path.join(SPIKE, "tests"))
+
+if qt:
+    from couchmix_launcher import console
+    from couchmix_system.display import Mode, Output
+
+PRO = "E4:17:D8:00:00:01"
+MOCKS = os.path.join(os.path.dirname(SPIKE), "docs", "design", "shots")
+
+
+def design_tv():
+    """The TV the Settings mockup lists: Automatic picks 1080p60, and it
+    offers 1080p50, 720p60 and 4K30 besides."""
+    modes = [Mode(1920, 1080, 60000), Mode(1920, 1080, 50000), Mode(1280, 720, 60000), Mode(3840, 2160, 30000)]
+    return [Output("HDMI-A-1", "Samsung", "QE55Q60", None, True, modes, modes[3], modes[3])]
+
+
+@unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
+class Screens(Driver, unittest.TestCase):
+    CLOCK = (1480, 60, 1650, 116)  # it says the time
+    MOST = 0.01  # of pixels that may differ from a mockup by more than 40 in a channel
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="m14sys-")
+        self.sock = os.path.join(self.tmp, "sup.sock")
+
+    def tearDown(self):
+        self.assertEqual(self.qml_warnings(), [])
+
+    def pro(self, **kw):
+        return {"key": PRO.lower(), "slot": 0, "name": "Pro Controller", "battery": None, "has_home": True,
+                "silent": False, "layout": "nintendo", **kw}
+
+    def ready(self, launch_seconds=0.2, system=True, tv=None):
+        """The launcher on home, the mockups' library in, the Pro
+        Controller connected as player 1, couchmix-system's TV known (the
+        mockup's, or the recorded tv)."""
+        import fake_bt
+        import fake_library_supervisor as fls
+        self.bt = fake_bt.FakeBt(os.path.join(self.tmp, "bt.sock"))
+        self.addCleanup(self.bt.close)
+        self.bt.paired[PRO] = {"name": "Pro Controller", "connected": True}
+        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, carts=None, seed="design", play_seconds=600,
+                                                   launch_seconds=launch_seconds))
+        threading.Thread(target=self.fake.serve, daemon=True).start()
+        for _ in range(100):
+            if os.path.exists(self.sock):
+                break
+            time.sleep(0.02)
+        self.sys = None
+        if system:
+            self.sys = System(self.tmp, self.sock, tv=tv or "samsung-4k30", outs=None if tv else design_tv())
+            self.addCleanup(self.sys.close)
+        la = self.launcher(bt_socket=self.bt.path, system_socket=self.sys.path if system else None)
+        self.input({"event": "pads", "pads": [self.pro()]})
+        self.assertTrue(self.pump(lambda: la.has_library and la.games and la.bt.up and la.bt_pads
+                                  and la.look() == "content" and (not system or la.output() and la.sys_info),
+                                  timeout=10))
+        self.backend.wrap(self.no_toasts)()  # the driver's pad going, ours coming
+        return la
+
+    def no_toasts(self):
+        self.la.toast_queue.clear()
+        self.la.toast = None
+
+    def look(self, mode):
+        self.backend.wrap(self.la.set_appearance)(mode)
+
+    def matches(self, mock, name, skip=()):
+        img = self.draw()
+        if self.shots:
+            os.makedirs(self.shots, exist_ok=True)
+            img.save(os.path.join(self.shots, name + ".png"))
+        share = self.differs(img, os.path.join(MOCKS, mock + ".png"), skip=(self.CLOCK,) + tuple(skip))
+        self.assertLess(share, self.MOST, f"{name}: {share:.2%} of it differs from {mock}")
+        return share
+
+    def both(self, name, then=None, toasts=False):
+        """A screenshot in light and in dark; then(mode) checks each. The
+        toasts the test's pads brought are let go first."""
+        if not toasts:
+            self.backend.wrap(self.no_toasts)()
+        for mode in ("light", "dark"):
+            self.look(mode)
+            self.shot(f"{name}-{mode}")
+            if then:
+                then(mode)
+        self.look("light")
+
+    def on_screen(self, name):
+        """Nothing item name draws is off the window."""
+        self.draw()
+        w, h = self.view.width(), self.view.height()
+        for it, (left, top, right, bottom) in self.drawn(self.item(name)):
+            where = f"{name}: {it.objectName() or type(it).__name__} at {(left, top, right, bottom)}"
+            self.assertTrue(left >= 0 and top >= 0 and right <= w and bottom <= h, where)
+
+    def clear_of_hints(self, name):
+        """item name is on the window and clear of the hints."""
+        self.on_screen(name)
+        hints = self.box(self.item("hints"))
+        for it, (left, top, right, bottom) in self.drawn(self.item(name)):
+            where = f"{name}: {it.objectName() or type(it).__name__} at {(left, top, right, bottom)}"
+            self.assertFalse(left < hints[2] and right > hints[0] and top < hints[3] and bottom > hints[1],
+                             f"{where} is under the hints at {hints}")
+
+    def to_section(self, name):
+        la = self.la
+        if la.pane:
+            self.tap("b")
+        step = [s for s, _ in console.SECTIONS].index(name) - la.set_sel
+        if step:
+            self.tap("down" if step > 0 else "up", abs(step))
+        self.assertEqual(la.section(), name)
+
+    def open_settings(self):
+        la = self.la
+        self.tap("up")
+        self.tap("right")
+        self.tap("a")
+        self.assertEqual(la.screen, "settings")
+        self.assertTrue(self.pump(lambda: la.storage and la.storage.get("total") and la.sys_info))
+        return la
+
+    # ── against the mockups ──
+    def test_settings_and_pairing_match_their_mockups(self):
+        """Settings on Display (TV mode, Appearance) and Connect a
+        controller with the Pro Controller connected, in light and dark,
+        each within 1% of its mockup."""
+        la = self.ready()
+        self.open_settings()
+        v = la.settings_view()
+        self.assertEqual([r["label"] for r in v["groups"][0]["rows"]],
+                         ["Automatic", "1920 × 1080 at 50 Hz", "1280 × 720 at 60 Hz", "3840 × 2160 at 30 Hz"])
+        self.assertEqual(v["groups"][0]["rows"][0]["detail"], "1920 × 1080 at 60 Hz")
+        self.assertEqual(v["sections"][3]["detail"], "41.2 GB free")
+        self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["A", "Select"]])
+        for mode in ("light", "dark"):
+            self.look(mode)
+            self.matches(f"G-Settings-{mode}", f"design-settings-{mode}")
+        self.look("light")
+        self.to_section("controllers")
+        self.tap("a")  # among its settings: Pair a controller
+        self.tap("a")
+        self.assertEqual(la.screen, "pairing")
+        self.assertTrue(self.pump(lambda: la.pair_session and la.pair_session["id"] and self.bt.session))
+        self.assertEqual(self.backend.views["pairing"]["pads"],
+                         [{"label": "Pro Controller", "player": "Player 1", "status": "", "tone": "ok"}])
+        self.assertEqual(self.backend.views["hints"], [["B", "Done"]])
+        self.assertIn("pairing", self.backend.anims, "the spinner turns while it looks")
+        spinner = self.box(self.item("pairLooking"))
+        spinner = (spinner[0], spinner[1], spinner[0] + 90, spinner[3])
+        for mode in ("light", "dark"):
+            self.look(mode)
+            self.matches(f"G-Pairing-{mode}", f"design-pairing-{mode}", skip=(spinner,))
+        self.look("light")
+        self.tap("b")
+        self.assertEqual((la.screen, la.section(), la.pane), ("settings", "controllers", True))
+        self.assertTrue(self.pump(lambda: "pairing" not in self.backend.anims))
+
+    # ── Settings ──
+    def test_every_section_in_both_modes(self):
+        la = self.ready()
+        # A second pad, paired but not connected, and one by cable.
+        self.bt.paired["1C:A0:B8:00:00:02"] = {"name": "Wireless Controller", "connected": False}
+        self.input({"event": "pads", "pads": [self.pro(battery="80%"),
+                                              {"key": "usb-045e-028e", "slot": 1, "name": "Xbox 360 Controller",
+                                               "battery": None, "has_home": True, "silent": False}]})
+        self.open_settings()
+        self.both("settings-display")
+        self.tap("a")  # in among them: on the mode in use, Automatic
+        self.assertEqual(la.pane_key, ("mode", "auto"))
+        self.both("settings-display-in", lambda m: self.clear_of_hints("setPane"))
+        self.tap("down", 4)  # past the modes to Light
+        self.assertEqual(la.pane_key, ("look", "light"))
+        self.tap("down")
+        self.tap("a")  # Dark, at once
+        self.assertEqual(self.backend.views["theme"]["ground"], "#121316")
+        self.shot("settings-display-dark-chosen")
+        self.tap("up")
+        self.tap("a")  # and Light again
+        self.assertEqual(self.backend.views["theme"]["ground"], "#F4F4F1")
+        self.tap("b")
+        self.to_section("sound")
+        self.both("settings-sound")
+        self.tap("a")
+        self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["←→", "Volume"]])
+        self.tap("right")
+        self.assertTrue(self.pump(lambda: la.sys["sound"]["volume"] == 85))
+        self.both("settings-sound-in")
+        self.tap("down")
+        self.tap("a")  # Mute
+        self.assertTrue(self.pump(lambda: la.sys["sound"]["muted"]))
+        self.both("settings-sound-muted")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: not la.sys["sound"]["muted"]))
+        self.tap("b")
+        self.to_section("controllers")
+        self.assertTrue(self.pump(lambda: len(la.bt_pads) == 2))
+        rows = [(r["label"] + (" · " + r["player"] if r["player"] else ""), r["detail"]) for g in la.settings_view()["groups"] for r in g["rows"]]
+        self.assertEqual(rows, [("Pair a controller", ""), ("Pro Controller · Player 1", "Battery 80%"),
+                                ("Xbox 360 Controller · Player 2", "Wired"), ("Wireless Controller", "Not connected")])
+        self.both("settings-controllers")
+        self.tap("a")
+        self.tap("down")
+        self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["A", "Forget"]])
+        self.both("settings-controllers-in", lambda m: self.clear_of_hints("setPane"))
+        self.tap("b")
+        self.to_section("storage")
+        self.assertEqual(self.backend.views["hints"], [["B", "Back"]], "nothing to choose")
+        self.both("settings-storage", lambda m: self.clear_of_hints("setPane"))
+        self.tap("a")
+        self.assertFalse(la.pane)
+        self.to_section("about")
+        self.assertTrue(self.pump(lambda: la.sys_info))
+        facts = {r["label"]: r["detail"] for r in la.settings_view()["groups"][0]["rows"]}
+        self.assertEqual((facts["labwc"], facts["Throttled"]), ("0.8.4", "No"))
+        self.both("settings-about", lambda m: self.clear_of_hints("setPane"))
+        self.to_section("power")
+        self.tap("a")
+        self.both("settings-power-in")
+        self.tap("b")
+        self.tap("b")
+        self.assertEqual((la.screen, la.bar), ("home", "gear"), "back where it came from")
+
+    def test_a_long_list_of_modes_scrolls(self):
+        """A TV with 39 modes: four in view at a time, scrolled to the
+        focus, and how far it has gone at the label's right."""
+        la = self.ready(tv="samsung-4k30")
+        self.assertGreater(len(la.output()["modes"]), 30)
+        self.open_settings()
+        g = la.settings_view()["groups"][0]
+        self.assertEqual((len(g["rows"]), g["more"]), (4, f"1–4 of {len(la.output()['modes'])}"))
+        self.tap("a")
+        self.tap("down", 6)
+        g = la.settings_view()["groups"][0]
+        self.assertEqual([r["focused"] for r in g["rows"]], [False, False, False, True])
+        self.assertTrue(g["more"].startswith("4–7 of"))
+        self.both("settings-display-scrolled", lambda m: self.clear_of_hints("setPane"))
+
+    def test_a_display_mode_tried_kept_and_undone(self):
+        la = self.ready()
+        self.open_settings()
+        self.tap("a")
+        self.tap("down")  # 1920 × 1080 at 50 Hz
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: self.backend.views["dialog"].get("kind") == "keep"))
+        self.assertTrue(self.backend.views["dialog"]["body"].startswith("1920 × 1080 at 50 Hz. If you don't answer"))
+        self.both("dialog-keep-mode")
+        self.tap("b")  # Go back
+        self.assertTrue(self.pump(lambda: la.output()["mode"]["id"] == "1920x1080@60000"
+                                  and not la.sys["display"]["trial"]))
+        self.tap("down")
+        self.tap("a")  # 1280 × 720, kept
+        self.assertTrue(self.pump(lambda: self.backend.views["dialog"].get("kind") == "keep"))
+        time.sleep(console.KEEP_AFTER_S)
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: (la.output()["override"] or {}).get("id") == "1280x720@60000"))
+        ticks = [r["label"] for r in la.settings_view()["groups"][0]["rows"] if r["check"]]
+        self.assertEqual(ticks, ["1280 × 720 at 60 Hz"])
+        self.shot("settings-display-yours")
+        self.tap("up", 2)
+        self.tap("a")  # Automatic again
+        self.assertTrue(self.pump(lambda: la.output()["override"] is None))
+        self.assertEqual(self.backend.views["dialog"], {}, "automatic needs no keeping")
+
+    def test_without_couchmix_system(self):
+        la = self.ready(system=False)
+        la.open_settings()
+        self.both("settings-no-system")
+        self.tap("a")  # into Display: Appearance still works
+        self.assertEqual(la.pane_key, ("look", "light"))
+        self.to_section("sound")
+        self.both("settings-sound-no-system")
+
+    # ── the dialogs ──
+    def test_every_dialog_in_both_modes(self):
+        la = self.ready()
+        # Forget, from Controllers.
+        self.open_settings()
+        self.to_section("controllers")
+        self.tap("a")
+        self.tap("down")
+        self.tap("a")
+        self.assertEqual(self.backend.views["dialog"]["title"], "Forget Pro Controller?")
+        self.assertFalse(self.item("dialogHints").isVisible(), "A and B are on its buttons")
+        self.both("dialog-forget", lambda m: self.inside("dialogBox"))
+        self.tap("b")
+        self.assertEqual(self.bt.sent("forget"), [])
+        # Restart, from Power: on Cancel, and the hints say A presses it.
+        self.to_section("power")
+        self.tap("a")
+        self.tap("a")
+        self.assertEqual(self.backend.views["dialog"]["focus"], "no")
+        self.assertTrue(self.item("dialogHints").isVisible())
+        self.both("dialog-restart")
+        self.tap("right")
+        self.assertEqual(self.backend.views["dialog"]["focus"], "yes")
+        self.shot("dialog-restart-yes-light")
+        self.tap("b")
+        self.tap("b")
+        self.tap("b")
+        self.tap("down")  # from the gear to the row
+        self.assertEqual((la.screen, la.bar), ("home", None))
+        # A controller asking BlueZ.
+        self.bt.prompt(PRO, "Pro Controller", "authorize_service")
+        self.assertTrue(self.pump(lambda: self.backend.views["dialog"].get("kind") == "prompt"))
+        self.both("dialog-prompt")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: self.bt.sent("answer")))
+        # Uninstall, from a tile's Options.
+        self.tap("start")
+        self.assertEqual(self.backend.views["options"]["items"][1], "Uninstall")
+        self.tap("down")
+        self.tap("a")
+        self.assertEqual(self.backend.views["dialog"]["title"], "Uninstall Breakout?")
+        self.both("dialog-uninstall", lambda m: self.inside("dialogBox"))
+        self.tap("b")
+        # The network question, before a game's first play.
+        gid = la.games[0]["id"]
+        self.backend.wrap(lambda: setattr(la, "confirm", {
+            "cmd": "network", "id": gid, "name": "Breakout", "domains": ["scores.breakout.example"],
+            "launch": {"cmd": "launch", "game": gid}}))()
+        self.assertEqual(self.backend.views["dialog"]["kind"], "network")
+        self.both("dialog-network", lambda m: self.inside("dialogBox"))
+        self.backend.wrap(lambda: setattr(la, "confirm", None))()
+        # Another game while one is suspended.
+        self.tap("right")
+        self.tap("a")  # Planetoid starts
+        self.assertTrue(self.pump(lambda: la.state == "running" and self.backend.frozen_))
+        self.tap("home")
+        self.assertTrue(self.pump(lambda: la.state == "paused" and self.backend.look_ == "content"))
+        self.tap("right")
+        self.tap("a")  # Breakout
+        self.assertEqual(self.backend.views["dialog"]["title"], "Close Planetoid and start Breakout?")
+        self.both("dialog-switch", lambda m: self.inside("dialogBox"))
+        self.tap("b")
+        self.fake_quit()
+
+    def fits_under_the_bar(self, name):
+        """item name is on the window, below the top bar."""
+        self.on_screen(name)
+        bar = self.box(self.item("topBar"))
+        for it, (left, top, right, bottom) in self.drawn(self.item(name)):
+            self.assertGreaterEqual(top, bar[3], f"{it.objectName() or type(it).__name__} is up in the top bar")
+
+    def inside(self, name):
+        """What item name draws is inside it: no text spills out."""
+        outer = self.box(self.item(name))
+        for it, (left, top, right, bottom) in self.drawn(self.item(name)):
+            where = f"{it.objectName() or type(it).__name__} at {(left, top, right, bottom)}"
+            self.assertTrue(left >= outer[0] - 1 and right <= outer[2] + 1 and top >= outer[1] - 1
+                            and bottom <= outer[3] + 1, f"{where} is outside {name} at {outer}")
+
+    def fake_quit(self):
+        import json
+        import socket
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.connect(self.sock)
+        s.sendall((json.dumps({"cmd": "force_quit"}) + "\n").encode())
+        s.recv(65536)
+        s.close()
+
+    # ── the power menu ──
+    def test_the_power_menu_and_the_screen_while_it_goes(self):
+        la = self.ready()
+        self.backend.wrap(la.power_pressed)()
+        self.assertTrue(self.item("powerMenu").isVisible())
+        self.assertEqual(self.backend.views["powerScreen"]["focus"], 2, "on Cancel")
+        self.assertTrue(self.item("powerHints").isVisible())
+        self.both("power-menu", lambda m: self.inside("powerMenu"))
+        self.tap("up")
+        self.tap("a")
+        self.assertEqual(self.backend.views["dialog"]["title"], "Shut down the console?")
+        self.both("dialog-shutdown")
+        self.tap("b")
+        self.backend.wrap(la.on_system)({"event": "system", "display": {}, "sound": {},
+                                         "power": {"action": "reboot", "state": "quitting"}})
+        self.assertTrue(self.item("powerGoing").isVisible())
+        self.both("power-restarting")
+
+    # ── the pairing screen ──
+    def test_pairing_as_pads_come(self):
+        """Opened with no controller, after the grace; a pad pairing, one
+        that didn't, and Bluetooth gone, in both modes."""
+        la = self.ready()
+        self.input({"event": "pads", "pads": []})
+        self.assertTrue(self.pump(lambda: la.screen == "pairing", timeout=6))
+        self.assertTrue(self.pump(lambda: self.bt.session))
+        self.both("pairing-no-controller")
+        self.backend.wrap(self.bt.advertise)("1C:A0:B8:00:00:02", "Wireless Controller")
+        self.assertTrue(self.pump(lambda: any(r["status"] == "Pairing..." for r in
+                                              self.backend.views["pairing"]["pads"])))
+        self.both("pairing-pairing")
+        self.input({"event": "pads", "pads": [self.pro(), {"key": "1c:a0:b8:00:00:02", "slot": 1,
+                                                           "name": "Wireless Controller", "layout": "playstation"}]})
+        self.backend.wrap(la.on_bt)({"event": "failed", "session": la.pair_session["id"],
+                                     "address": "98:B6:E9:00:00:03", "name": "8BitDo", "reason": "pair_failed"})
+        self.input({"event": "pads", "pads": [self.pro(), {"key": "1c:a0:b8:00:00:02", "slot": 1,
+                                                           "name": "Wireless Controller", "silent": True}]})
+        self.assertTrue(self.pump(lambda: len(self.backend.views["pairing"]["pads"]) == 3))
+        self.both("pairing-three")
+        many = [self.pro()] + [{"key": f"p{i}", "slot": i, "name": f"Controller {i + 1}"} for i in range(1, 5)]
+        self.input({"event": "pads", "pads": many})
+        self.assertTrue(self.pump(lambda: len(self.backend.views["pairing"]["pads"]) == 5))
+        self.both("pairing-five", lambda m: self.fits_under_the_bar("pairPage"))
+        os.remove(self.bt.path)  # gone, and not coming back
+        self.bt.close()
+        self.assertTrue(self.pump(lambda: self.backend.views["pairing"]["tone"] == "bad", timeout=5))
+        self.assertIn("Bluetooth isn't running", self.backend.views["pairing"]["status"])
+        self.both("pairing-no-bluetooth")
+        self.tap("a")  # Done
+        self.assertEqual(la.screen, "home")
+
+    # ── toasts and the starting screen ──
+    def test_toasts(self):
+        la = self.ready()
+        self.backend.wrap(la.say)("Pro Controller (player 1) connected.")
+        self.assertTrue(self.pump(lambda: self.backend.views.get("toast")))
+        self.pump(timeout=0.4)
+        box = self.box(self.item("toastText").parentItem())
+        self.assertLess(abs((box[0] + box[2]) / 2 - 960), 2, "centred")
+        self.assertGreater(box[0], 120 + 227, "clear of the wordmark")
+        self.assertLess(box[2], 1480, "clear of the time")
+        self.both("toast", toasts=True)
+        self.backend.wrap(la.next_toast)()
+        self.backend.wrap(la.say)("Dry run, so no restart: power_dry_run is set, so nothing happened at all, "
+                                  "which is how the sim and the tests run the console's power button.", True)
+        self.assertTrue(self.pump(lambda: self.backend.views.get("toastQuiet")))
+        self.pump(timeout=0.4)
+        self.both("toast-quiet-long", toasts=True)
+
+    def test_the_starting_screen(self):
+        la = self.ready(launch_seconds=3.0)
+        self.tap("a")  # Breakout, slow to start
+        self.assertTrue(self.pump(lambda: self.backend.look_ == "launching", timeout=4))
+        self.assertEqual(self.item("launchTitle").property("text"), "Starting Breakout...")
+        self.assertTrue(self.item("launchCover").isVisible())
+        self.both("starting")
+        self.assertTrue(self.pump(lambda: la.state == "running" and self.backend.frozen_, timeout=6))
+        self.fake_quit()
+
+
+if __name__ == "__main__":
+    unittest.main()
