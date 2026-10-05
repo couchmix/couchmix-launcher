@@ -27,3 +27,8 @@ for dark.
 `shots/` has each one rendered by headless Chrome at 1920x1080 in both
 modes, from these files: what the launcher's screenshots are compared
 against.
+
+`compare/` has the launcher beside them, from the Docker sim
+(`launcher/sim/compare.py`): every screen, in both modes, the six with
+mockups next to their mockup. `pi/` has the screens a uinput pad reaches on
+the Pi, grim's shots light beside dark (`spike/bench/pi_shots.py`).
