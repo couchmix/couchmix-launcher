@@ -362,10 +362,6 @@ class Console:
         self.pair_starts = []
         self.pair_retry_at = None  # refused or ended: asked for again from then
         self.pair_stale = False  # waiting for a session we didn't start (a last launcher's) to end
-        # Ids of our sessions we cancelled. Closing and opening the screen at
-        # once, the old one's session_done comes before the new one's reply,
-        # and isn't the new one's.
-        self.pair_cancelled = []
         # Screens.
         self.screen = "library"
         self.lib_key = None  # the focused tile, kept across re-sorts
@@ -1217,7 +1213,6 @@ class Console:
         elif not want and self.pair_session is not None:
             self.log("pair_cancel_sent", session=self.pair_session["id"])
             self.bt.send(cmd="pair_cancel")
-            self.cancelled(self.pair_session["id"])
             self.pair_session = None
         if not want:
             self.pair_retry_at = None
@@ -1231,28 +1226,27 @@ class Console:
         at = self.pair_retry_at = self.clock() + PAIR_RETRY_S
         self.timer(PAIR_RETRY_S + 0.06, lambda: self.pair_retry(at))
 
-    def cancelled(self, sid):
-        if isinstance(sid, int) and not isinstance(sid, bool):
-            self.pair_cancelled = (self.pair_cancelled + [sid])[-8:]
-
     def ours(self, msg):
-        """A session event from our session (couchmix-bt's events carry
-        its id; one from before ids, or before the reply, is taken as
-        ours, unless it's from one we cancelled)."""
+        """A session event from our session. couchmix-bt's events carry
+        its id, and its reply to a pair_start comes before any event of the
+        session it starts, so an event naming a session is ours only once
+        the reply has said that one's ours. Not one from a session we
+        cancelled: closing the screen and opening it again at once, the old
+        one's session_done comes before the new one's reply. Nor from
+        whatever we cancelled before couchmix-bt restarted, which numbers
+        its sessions from 1 again, so no list of cancelled ids would do. An
+        event with no id (couchmix-bt from before ids) is taken as ours."""
         s, sid = self.pair_session, msg.get("session")
-        if s is None or (sid is not None and sid in self.pair_cancelled):
+        if s is None:
             return False
-        return sid is None or s["id"] is None or s["id"] == sid
+        return sid is None or s["id"] == sid
 
     def on_pair_start(self, msg):
         n = self.pair_starts.pop(0) if self.pair_starts else None
         s = self.pair_session
         session = msg.get("session") if isinstance(msg.get("session"), dict) else {}
         if s is None or s["n"] != n:
-            # Cancelled meanwhile: the pair_cancel after it stops it.
-            if msg.get("ok"):
-                self.cancelled(session.get("id"))
-            return
+            return  # cancelled meanwhile: the pair_cancel after it stops it
         if msg.get("ok"):
             sid = session.get("id")
             s["id"] = sid if isinstance(sid, int) and not isinstance(sid, bool) else None

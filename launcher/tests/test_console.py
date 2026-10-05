@@ -1331,6 +1331,27 @@ class Pairing(Base):
         self.assertEqual(len(self.rows()), 2)
         self.assertTrue(c.pairing_view()["active"])
 
+    def test_a_restarted_couchmix_bt_numbers_its_sessions_from_1_again(self):
+        """A session we cancelled before couchmix-bt restarted has the same
+        id as the new one's first: the new one's pads still show, and its
+        end is still ours."""
+        c = self.open(session=1)
+        self.press("back")  # session 1 cancelled
+        c.on_bt({"event": "session_done", "session": 1, "result": "canceled", "multi": True})
+        self.bt.up = False
+        c.on_bt_down()
+        self.bt.up = True
+        c.on_bt_up()
+        self.press("confirm")  # Pair controllers again
+        self.assertEqual(self.bt.cmds().count("pair_start"), 2)
+        self.reply(1)
+        self.ev("pairing", "E4:17:D8:00:00:01", "Pro Controller", session=1)
+        self.assertEqual(self.rows()[1], ("", "Pro Controller", "Pairing..."))
+        c.on_bt({"event": "session_done", "session": 1, "result": "error", "multi": True})
+        self.assertIn("Pairing stopped (error)", c.pairing_view()["line"])
+        self.advance(5.1)
+        self.assertEqual(self.bt.cmds().count("pair_start"), 3, "asked for again")
+
     def test_from_controllers_over_a_paused_game(self):
         c = self.connect()
         c.on_bt_up()

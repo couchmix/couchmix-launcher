@@ -404,7 +404,6 @@ class Launcher:
         self.pair_starts = []
         self.pair_retry_at = None
         self.pair_stale = False  # waiting for a session we didn't start to end
-        self.pair_cancelled = []  # ours, cancelled: their events aren't the next one's
         # No controller connected: since when, whether that still opens the
         # pairing screen, and whether the last one went during a game.
         self.no_pad_since = None
@@ -980,22 +979,21 @@ class Launcher:
         elif not want and self.pair_session is not None:
             self.log("pair_cancel_sent", session=self.pair_session["id"])
             self.bt.send(cmd="pair_cancel")
-            self.cancelled(self.pair_session["id"])
             self.pair_session = None
         if not want:
             self.pair_retry_at = None
 
-    def cancelled(self, sid):
-        if isinstance(sid, int) and not isinstance(sid, bool):
-            self.pair_cancelled = (self.pair_cancelled + [sid])[-8:]
-
     def ours(self, msg):
-        """Closing and opening the screen at once, the old session's
-        session_done comes before the new one's reply: not the new one's."""
+        """The manager's reply to pair_start comes before any event of the
+        session it starts, so an event naming a session is ours only once
+        the reply has said so. Not one from a session we cancelled (closing
+        and opening the screen at once, its session_done comes before the
+        new one's reply), nor from one we cancelled before the manager
+        restarted, which numbers its sessions from 1 again."""
         s, sid = self.pair_session, msg.get("session")
-        if s is None or (sid is not None and sid in self.pair_cancelled):
+        if s is None:
             return False
-        return sid is None or s["id"] is None or s["id"] == sid
+        return sid is None or s["id"] == sid
 
     def pair_pad(self, msg, state):
         address = msg.get("address")
@@ -1033,9 +1031,7 @@ class Launcher:
             s = self.pair_session
             session = msg.get("session") if isinstance(msg.get("session"), dict) else {}
             if s is None or s["n"] != n:
-                if msg.get("ok"):  # cancelled meanwhile
-                    self.cancelled(session.get("id"))
-                return
+                return  # cancelled meanwhile: the pair_cancel after it stops it
             if msg.get("ok"):
                 s["id"] = session.get("id") if isinstance(session.get("id"), int) else None
                 self.pair_error = None

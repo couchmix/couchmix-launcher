@@ -751,6 +751,29 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: bt.session is None))
         self.assertEqual(len(bt.sessions), 1)
 
+    def test_a_restarted_manager_numbers_its_sessions_from_1_again(self):
+        """A session cancelled before the manager restarted has the id of
+        the new one's first: the new one's pads still show."""
+        import fake_bt
+        self.start_fake()
+        la = self.launcher()
+        bt = self.fake_bt(la)
+        self.assertTrue(self.pump(lambda: la.has_library))
+        la.open_controllers()
+        self.tap("a")  # Pair controllers: session 1
+        self.assertTrue(self.pump(lambda: la.pair_session and la.pair_session["id"] == 1))
+        self.tap("b")
+        self.assertTrue(self.pump(lambda: bt.session is None))
+        bt.close()
+        self.assertTrue(self.pump(lambda: not la.bt_up))
+        bt = fake_bt.FakeBt(bt.path)  # numbers from 1 again
+        self.addCleanup(bt.close)
+        self.assertTrue(self.pump(lambda: la.bt_up, timeout=3))
+        self.tap("a")  # Pair controllers again: session 1 again
+        self.assertTrue(self.pump(lambda: la.pair_session and la.pair_session["id"] == 1))
+        bt.advertise("E4:17:D8:00:00:01", "Pro Controller")
+        self.assertTrue(self.pump(lambda: "E4:17:D8:00:00:01" in la.pair_pads))
+
     def test_opens_by_itself_with_no_pad_and_stays(self):
         self.start_fake()
         la = self.launcher()
