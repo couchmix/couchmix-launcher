@@ -109,29 +109,32 @@ class Actions(unittest.TestCase):
         return [a[0] for a in lib.actions(rec, dl)]
 
     def test_by_state(self):
-        self.assertEqual(self.labels({"state": "installed"}),
-                         ["Play", "Uninstall", "Remove from library", "Back"])
+        """One Delete in every state (milestone 015), where Uninstall and
+        Remove from library were; Download stays for a game that isn't
+        installed."""
+        self.assertEqual(self.labels({"state": "installed"}), ["Play", "Delete", "Back"])
         self.assertEqual(self.labels({"state": "installed", "has_save": True}),
-                         ["Play", "Uninstall", "Remove from library", "Clear save data", "Back"])
-        self.assertEqual(self.labels({"state": "downloading"}),
-                         ["Cancel download", "Remove from library", "Back"])
-        self.assertEqual(self.labels({"state": "failed", "error": {"kind": "offline"}}),
-                         ["Retry", "Remove from library", "Back"])
+                         ["Play", "Delete", "Clear save data", "Back"])
+        self.assertEqual(self.labels({"state": "downloading"}), ["Cancel download", "Delete", "Back"])
+        self.assertEqual(self.labels({"state": "failed", "error": {"kind": "offline"}}), ["Retry", "Delete", "Back"])
         self.assertEqual(self.labels({"state": "failed", "error": {"kind": "interrupted"}}),
-                         ["Resume download", "Remove from library", "Back"])
+                         ["Resume download", "Delete", "Back"])
         self.assertEqual(self.labels({"state": "not_installed", "save": {"state": "saved"}}),
-                         ["Download", "Remove from library", "Clear save data", "Back"])
-        self.assertEqual(self.labels({"state": "unplayable"}), ["Remove from library", "Back"])
-        self.assertEqual(self.labels({"state": "unplayable", "has_cart": True}),
-                         ["Uninstall", "Remove from library", "Back"])
+                         ["Download", "Delete", "Clear save data", "Back"])
+        self.assertEqual(self.labels({"state": "unplayable"}), ["Delete", "Back"])
+        self.assertEqual(self.labels({"state": "unplayable", "has_cart": True}), ["Delete", "Back"])
 
     def test_commands(self):
+        """Delete is the supervisor's remove: the record and the cart go,
+        the save stays (store.py), so adding the game again brings it
+        back. It asks first."""
         cmds = dict(lib.actions({"state": "installed", "has_save": True}))
-        self.assertEqual(cmds, {"Play": "play", "Uninstall": "uninstall", "Remove from library": "remove",
-                                "Clear save data": "clear_save", "Back": "back"})
+        self.assertEqual(cmds, {"Play": "play", "Delete": "remove", "Clear save data": "clear_save", "Back": "back"})
         self.assertEqual(dict(lib.actions({"state": "failed"}))["Retry"], "download")
-        for cmd in ("uninstall", "remove", "clear_save"):
-            self.assertIn(cmd, lib.CONFIRM)
+        self.assertEqual(sorted(lib.CONFIRM), ["clear_save", "remove"])
+        title, body, yes = lib.CONFIRM["remove"]
+        self.assertEqual((title.format(name="Alpha"), yes), ("Delete Alpha?", "Delete"))
+        self.assertIn("save data is kept", body)
 
 
 class Network(unittest.TestCase):
@@ -142,15 +145,12 @@ class Network(unittest.TestCase):
         return [a[0] for a in lib.actions({"state": "installed", "domains": ["s.example"], **kw})]
 
     def test_buttons_by_answer(self):
-        self.assertEqual(self.labels(network=None),
-                         ["Play", "Allow network", "Deny network", "Uninstall", "Remove from library", "Back"])
-        self.assertEqual(self.labels(network="allow"),
-                         ["Play", "Deny network", "Uninstall", "Remove from library", "Back"])
-        self.assertEqual(self.labels(network="deny"),
-                         ["Play", "Allow network", "Uninstall", "Remove from library", "Back"])
+        self.assertEqual(self.labels(network=None), ["Play", "Allow network", "Deny network", "Delete", "Back"])
+        self.assertEqual(self.labels(network="allow"), ["Play", "Deny network", "Delete", "Back"])
+        self.assertEqual(self.labels(network="deny"), ["Play", "Allow network", "Delete", "Back"])
         self.assertEqual(dict(lib.actions({"state": "installed", "domains": ["s.example"], "network": None})),
                          {"Play": "play", "Allow network": "allow_network", "Deny network": "deny_network",
-                          "Uninstall": "uninstall", "Remove from library": "remove", "Back": "back"})
+                          "Delete": "remove", "Back": "back"})
 
     def test_not_for_every_game(self):
         # No domains; a supervisor that doesn't keep an answer (no key);
@@ -315,12 +315,12 @@ class StoreRecords(unittest.TestCase):
                            error={"kind": "invalid_cart", "reason": "abi_unsupported", "detail": old})
         tone, text, detail, _ = lib.status(rec)
         self.assertEqual((tone, text, detail), ("bad", lib.UNPLAYABLE["abi_unsupported"], old))
-        self.assertEqual([a[0] for a in lib.actions(rec)], ["Remove from library", "Back"])
-        # Refused by the runner: the cart is still there to uninstall.
+        self.assertEqual([a[0] for a in lib.actions(rec)], ["Delete", "Back"])
+        # Refused by the runner: the cart is still there, and Delete takes it.
         rec = installed(state="unplayable", unplayable={"reason": "save_too_large", "detail": "8 MiB",
                                                         "source": "runner"})
         self.assertEqual(lib.status(rec)[1], lib.UNPLAYABLE["save_too_large"])
-        self.assertIn("Uninstall", [a[0] for a in lib.actions(rec)])
+        self.assertIn("Delete", [a[0] for a in lib.actions(rec)])
         for reason in ("wasm_frame_yield", "zip_ambiguous", "bad_net_domains", "manifest_damaged"):
             rec = store_record(state="unplayable", unplayable={"reason": reason, "detail": "x"})
             self.assertNotEqual(lib.status(rec)[1], lib.UNPLAYABLE_DEFAULT, reason)

@@ -97,8 +97,8 @@ class SettingsScreen(SystemBase):
 
     def test_the_sections_and_display(self):
         """As the mockup: six sections, Storage saying what's free; on
-        Display, the TV's modes (Automatic first, saying what it picks,
-        and not listed again) and Appearance, each ticked as chosen."""
+        Display, the TV mode as one row saying what's in use (milestone
+        015), and Appearance beside it, ticked as chosen."""
         c = self.settings()
         c.on_sup({"reply_to": "storage", "ok": True, "free": 41_200_000_000, "total": 63_000_000_000})
         v = c.settings_view()
@@ -108,10 +108,9 @@ class SettingsScreen(SystemBase):
                           ("About", ""), ("Power", "")])
         modes, looks = v["groups"]
         self.assertEqual((modes["label"], looks["label"]), ("TV mode", "Appearance"))
-        self.assertEqual([(r["label"], r["detail"], r["check"]) for r in modes["rows"]],
-                         [("Automatic", "1920 × 1080 at 60 Hz", True), ("3840 × 2160 at 30 Hz", "", False),
-                          ("4096 × 2160 at 24 Hz", "", False), ("4096 × 2160 at 23.98 Hz", "", False)])
-        self.assertEqual(modes["more"], "1–4 of 39", "the 4K30 TV's 39 modes, 1080p60 as Automatic")
+        self.assertEqual([(r["kind"], r["label"], r["detail"], r["check"]) for r in modes["rows"]],
+                         [("picker", "Automatic", "1920 × 1080 at 60 Hz", False)])
+        self.assertEqual(modes["more"], "")
         self.assertEqual([(r["label"], r["check"]) for r in looks["rows"]], [("Light", True), ("Dark", False)])
         self.assertFalse(any(r["focused"] for g in v["groups"] for r in g["rows"]))
         self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
@@ -121,11 +120,11 @@ class SettingsScreen(SystemBase):
         self.press("left")
         self.assertEqual((c.screen, c.pane), ("settings", False))
         self.press("right")
-        self.assertEqual((c.pane, self.focused()), (True, "Automatic"), "on the mode in use")
+        self.assertEqual((c.pane, self.focused()), (True, "Automatic"), "on the TV mode")
         self.press("left")
         self.assertFalse(c.pane)
         self.press("confirm", "down")
-        self.assertEqual(self.focused(), "3840 × 2160 at 30 Hz")
+        self.assertEqual(self.focused(), "Light")
         self.press("back")
         self.assertEqual((c.screen, c.pane, c.set_sel), ("settings", False, 0))
         self.press("back")
@@ -246,41 +245,67 @@ class SettingsScreen(SystemBase):
 
 
 class DisplayModes(SystemBase):
-    def test_the_list(self):
+    def pick(self, label):
+        """In the picker, on the mode that says label."""
+        for _ in range(60):
+            if next(r["label"] for r in self.c.picker_view()["rows"] if r["focused"]) == label:
+                return
+            self.press("down")
+        self.fail(f"no {label!r} in the picker")
+
+    def test_the_picker(self):
+        """A on the TV mode opens the picker: every mode, Automatic first
+        (saying what it picks, and that mode not listed again), the one in
+        use ticked and focused, seven in view at a time."""
         c = self.settings()
-        self.press("confirm")  # among Display's settings
+        self.press("confirm")  # among Display's settings, on the TV mode
         self.assertEqual(self.focused(), "Automatic")
-        self.press("down", "down", "down", "down")
-        g = c.settings_view()["groups"][0]
-        self.assertEqual([r["label"] for r in g["rows"]],
-                         ["3840 × 2160 at 30 Hz", "4096 × 2160 at 24 Hz", "4096 × 2160 at 23.98 Hz",
-                          "3840 × 2160 at 29.97 Hz"])
-        self.assertEqual(g["more"], "2–5 of 39", "scrolled a row, to the focus")
+        self.press("confirm")
+        v = c.picker_view()
+        self.assertEqual(v["title"], "TV mode")
+        self.assertEqual([(r["label"], r["detail"], r["check"], r["focused"]) for r in v["rows"][:3]],
+                         [("Automatic", "1920 × 1080 at 60 Hz", True, True), ("3840 × 2160 at 30 Hz", "", False, False),
+                          ("4096 × 2160 at 24 Hz", "", False, False)])
+        self.assertEqual((len(v["rows"]), v["more"]), (7, "1–7 of 39"), "the 4K30 TV's 39, 1080p60 as Automatic")
+        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
+        for _ in range(8):
+            self.press("down")
+            c.picker_view()  # as the backend does after each press: the window follows
+        self.assertEqual(c.picker_view()["more"], "3–9 of 39", "scrolled to the focus")
         for _ in range(40):
             self.press("down")
-            c.settings_view()  # as the backend does after each press: the window follows
-        self.assertEqual(self.focused(), "Dark", "past the modes to Appearance")
-        self.assertEqual(c.settings_view()["groups"][0]["more"], "36–39 of 39", "left where it was")
+        self.assertEqual(c.picker_view()["more"], "33–39 of 39", "no wrapping")
         self.press("back")
-        self.assertEqual(c.settings_view()["groups"][0]["more"], "1–4 of 39", "back on the one ticked")
-        self.assertEqual(c.screen, "settings")
+        self.assertEqual((c.picker_view(), c.screen, self.focused()), ({}, "settings", "Automatic"))
+        self.assertEqual(self.system.cmds(), ["info"], "nothing chosen")
+
+    def test_appearance_is_in_reach(self):
+        """With 44 modes on the TV, Appearance is the next row down from
+        the TV mode, without scrolling (the hands-on session's finding)."""
+        c = self.settings()
+        self.press("confirm", "down")
+        self.assertEqual(self.focused(), "Light")
+        self.assertEqual([g["label"] for g in c.settings_view()["groups"]], ["TV mode", "Appearance"])
 
     def test_choose_then_keep(self):
         c = self.settings()
-        self.to("display", "1280 × 720 at 60 Hz")
+        self.to("display", "Automatic")
+        self.press("confirm")
+        self.pick("1280 × 720 at 60 Hz")
         self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
         self.press("confirm")
         self.assertEqual(self.system.last("set_mode"),
                          {"cmd": "set_mode", "mode": "1280x720@60000", "output": "HDMI-A-1"})
+        self.assertEqual(c.picker_view(), {}, "it closes on a choice")
         c.on_system(system_state(trial="1280x720@60000"))
         d = c.dialog_view()
-        self.assertEqual((d["kind"], d["title"], d["yes"], d["no"]),
-                         ("keep", "Keep this display mode?", "Keep", "Go back"))
+        self.assertEqual((d["kind"], d["title"], d["yes"], d["no"], d["focus"]),
+                         ("keep", "Keep this display mode?", "Keep", "Go back", "yes"))
         self.assertEqual(d["body"], "1280 × 720 at 60 Hz. If you don't answer, it goes back in 15 s.")
-        self.assertEqual(c.hints(), [("B", "No"), ("A", "Yes")])
+        self.assertEqual(c.hints(), [("B", "Go back"), ("A", "Select")])
         self.advance(5)
         self.assertIn("goes back in 10 s", c.dialog_view()["body"])
-        self.press("down")  # nothing but A or B
+        self.press("down")  # nothing but left, right, A and B
         self.press("confirm")
         self.assertEqual(self.system.cmds()[-1], "keep_mode")
         self.assertEqual(c.dialog_view(), {})
@@ -289,9 +314,11 @@ class DisplayModes(SystemBase):
 
     def test_an_a_into_the_dark_doesnt_keep_it(self):
         """The A that chose the mode, pressed again while the TV is still
-        dark taking it: not a Keep. B still goes back at once."""
+        dark taking it: not a Keep. B still goes back at once, and so does
+        A on Go back."""
         c = self.settings()
-        self.press("confirm")
+        self.press("confirm", "confirm", "down", "confirm")
+        self.assertEqual(self.system.last("set_mode")["mode"], "3840x2160@30000")
         c.on_system(system_state(trial="1280x720@60000"))
         self.press("confirm")
         self.assertNotIn("keep_mode", self.system.cmds())
@@ -302,6 +329,10 @@ class DisplayModes(SystemBase):
         c.on_system(system_state(trial="1920x1080@50000"))
         self.press("back")
         self.assertEqual(self.system.cmds()[-1], "revert_mode")
+        c.on_system(system_state(trial="1280x720@60000"))
+        self.assertEqual(c.dialog_view()["focus"], "yes", "a new trial opens on Keep")
+        self.press("right", "confirm")
+        self.assertEqual(self.system.cmds()[-2:], ["revert_mode", "revert_mode"])
 
     def test_b_goes_back(self):
         c = self.settings()
@@ -310,28 +341,34 @@ class DisplayModes(SystemBase):
         self.assertEqual(self.system.cmds()[-1], "revert_mode")
         self.assertEqual(c.screen, "settings", "B answered the dialog, not the screen")
 
-    def test_automatic_from_the_list(self):
+    def test_automatic_from_the_picker(self):
         self.settings()
-        self.press("confirm", "confirm")
+        self.press("confirm", "confirm", "confirm")
         self.assertEqual(self.system.last("set_mode")["mode"], "auto")
 
     def test_a_tv_with_nothing_to_choose(self):
         """The sim's headless output: one mode, and nothing for Automatic
-        to pick (it leaves the mode as it is), so it says no more."""
+        to pick (it leaves the mode as it is): the row says the mode."""
         c = self.settings(tv="headless")
         g = c.settings_view()["groups"][0]
-        self.assertEqual([(r["label"], r["detail"], r["check"]) for r in g["rows"]],
+        self.assertEqual([(r["label"], r["detail"]) for r in g["rows"]], [("Automatic", "1920 × 1080")])
+        self.press("confirm", "confirm")
+        self.assertEqual([(r["label"], r["detail"], r["check"]) for r in c.picker_view()["rows"]],
                          [("Automatic", "", True), ("1920 × 1080", "", False)])
-        self.assertEqual(g["more"], "")
+        self.assertEqual(c.picker_view()["more"], "")
 
-    def test_a_mode_of_the_players_own_is_ticked(self):
+    def test_a_mode_of_the_players_own_is_the_row_and_ticked(self):
         c = self.settings()
         d = system_state()
         d["display"]["outputs"][0]["override"] = d["display"]["outputs"][0]["modes"][1]
         c.on_system(d)
-        self.assertEqual(self.ticked(), ["4096 × 2160 at 24 Hz", "Light"])
-        self.press("confirm")
-        self.assertEqual(self.focused(), "4096 × 2160 at 24 Hz", "in among them on it")
+        self.assertEqual(self.rows(0), {"4096 × 2160 at 24 Hz": ""})
+        self.assertEqual(self.ticked(), ["Light"])
+        self.press("confirm", "confirm")
+        v = c.picker_view()
+        self.assertEqual([r["label"] for r in v["rows"] if r["check"]], ["4096 × 2160 at 24 Hz"])
+        self.assertEqual(next(r["label"] for r in v["rows"] if r["focused"]), "4096 × 2160 at 24 Hz",
+                         "it opens on the one in use")
 
     def test_a_modes_name(self):
         """Settings names a mode by its size and rate: what couchmix-system
@@ -561,11 +598,11 @@ class PowerMenu(SystemBase):
         self.assertEqual(self.kinds("power_cancel")[-1]["why"], "confirm")
         self.press("confirm")
         self.press("right")
-        self.assertEqual(c.dialog_view()["focus"], "yes")
-        self.press("right")
-        self.assertEqual(c.dialog_view()["focus"], "no", "two buttons: it goes back and forth")
-        self.press("up")
-        self.assertEqual(c.dialog_view()["focus"], "yes")
+        self.assertEqual(c.dialog_view()["focus"], "no", "Cancel is the right one: right stays there")
+        self.press("left")
+        self.assertEqual(c.dialog_view()["focus"], "yes", "Restart, at the left")
+        self.press("up", "down")
+        self.assertEqual(c.dialog_view()["focus"], "yes", "only left and right move it")
         self.press("back")  # B cancels wherever the focus is
         self.assertIsNone(c.power_ask)
         self.press("confirm")
@@ -687,7 +724,7 @@ class LowStorage(SystemBase):
     def test_a_toast_once_and_a_warning(self):
         c = self.connect()
         c.on_sup({"reply_to": "storage", "ok": True, "free": 800_000_000, "total": 30_000_000_000})
-        self.assertEqual(c.toasts_said[-1], "Storage is almost full: 800.0 MB free. Uninstall a game to make room.")
+        self.assertEqual(c.toasts_said[-1], "Storage is almost full: 800.0 MB free. Delete a game to make room.")
         c.on_sup({"reply_to": "storage", "ok": True, "free": 700_000_000})
         c.on_sup({"reply_to": "storage", "ok": True, "free": LOW_STORAGE + 1000})  # barely back
         c.on_sup({"reply_to": "storage", "ok": True, "free": 900_000_000})
@@ -699,7 +736,7 @@ class LowStorage(SystemBase):
         self.to("storage")
         g = c.settings_view()["groups"][0]
         self.assertEqual((g["note"], g["tone"], g["rows"][0]["tone"]),
-                         ("Storage is almost full. Uninstall a game to make room.", "bad", "coral"))
+                         ("Storage is almost full. Delete a game to make room.", "bad", "coral"))
 
 
 class OddMessages(SystemBase):
