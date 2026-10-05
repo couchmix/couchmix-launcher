@@ -215,15 +215,22 @@ full protocol. Everything it sees, including every RSSI reading during a
 pairing or scan session, goes to `bt-events.jsonl` in the results directory.
 
 Nothing scans unless someone asks. The launcher's pairing screen sends
-`{"cmd": "pair_start", "multi": true}` when it opens: couchmix-bt keeps
-discovery on and pairs, trusts and connects every gamepad in pairing mode
-at -85 dBm or stronger, one at a time, until the screen sends `pair_cancel`
-(or its connection drops). A pad that fails is tried again a few seconds
-later, three times at most, and doesn't end the session. A `pair_start`
-without `multi` pairs the first gamepad and ends, for tools and tests.
-Milestone 005's background watch, which paired pads by itself and kept
-one only if A was pressed on it, is gone (milestone 012): it disturbed
-connected pads, and the pairing screen replaced it.
+`{"cmd": "pair_start", "multi": true}` when it opens: couchmix-bt runs
+discovery in bursts, 5 s on and 10 s off, and pairs, trusts and connects
+every gamepad in pairing mode at -85 dBm or stronger, one at a time, until
+the screen sends `pair_cancel` (or its connection drops). The bursts are
+for the Pi 5's Wi-Fi, which shares the chip with Bluetooth: discovery
+nonstop took it off the network (milestone 012). A pad that fails is
+tried again a few seconds later, three times at most, and doesn't end the
+session. A `pair_start` without `multi` pairs the first gamepad and ends,
+for tools and tests. Milestone 005's background watch, which paired pads
+by itself and kept one only if A was pressed on it, is gone (milestone
+012): it disturbed connected pads, and the pairing screen replaced it.
+
+A gamepad that's connected with no input device 12 s later (its driver's
+probe failed, as hid-nintendo's did on a choked radio) is disconnected
+once, so it reconnects and gets probed again; it's not done again to the
+same pad for a minute, then two, four, up to 16.
 
 On the Pi it needs `python3-dbus-fast` and runs as `couchmix-bt.service`, part
 of `couchmix.target`. To look around without changing anything (no pairing,

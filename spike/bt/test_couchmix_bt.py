@@ -1173,7 +1173,9 @@ raise dbus.exceptions.DBusException("Already Exists", name="org.bluez.Error.Alre
         # for burst_off, again and again, for as long as the screen is open.
         sid = self.start_multi("--burst-on", "0.8", "--burst-off", "1.2")
         c = self.client
-        self.assertEqual(self.session()["burst"], {"on": 0.8, "off": 1.2})
+        s = self.session()
+        self.assertEqual((s["burst"], s["fast"]),
+                         ({"on": 0.8, "off": 1.2, "idle_off": 55.0, "fast_for": 120.0}, True))
         for _ in range(2):
             c.wait("discovering", on=False, session=sid, timeout=3)
             t = time.monotonic()
@@ -1217,15 +1219,48 @@ raise dbus.exceptions.DBusException("Already Exists", name="org.bluez.Error.Alre
         self.assertEqual(len(self.calls(ADAPTER_PATH, "StopDiscovery")), n, "already stopped")
         self.assertFalse(self.discovering())
 
+    def test_multi_bursts_space_out_when_nobody_is_pairing(self):
+        # burst_off apart for fast_for after the screen opens, then idle_off
+        # apart. A pad connecting (a player's here) cuts the long rest short
+        # and brings back the short ones.
+        self.add_paired_pad(self.PAD_A)  # asleep
+        sid = self.start_multi("--burst-on", "0.4", "--burst-off", "0.6", "--idle-off", "3",
+                               "--fast-for", "1.5")
+        c = self.client
+        wait_until(lambda: not self.session()["fast"], what="the bursts to space out")
+        with c.cond:
+            c.cursor = len(c.events)
+        c.wait("discovering", on=False, session=sid, timeout=5)  # a burst ends
+        t = time.monotonic()
+        c.wait("discovering", on=True, session=sid, timeout=5)
+        self.assertGreater(time.monotonic() - t, 2.5, "idle_off apart")
+        with open(self.mgr.log_path) as f:
+            paces = [json.loads(line.split(" ", 2)[2])["every"] for line in f if "couchmix-bt: bursts " in line]
+        self.assertEqual(paces, [1.0, 3.4])
+        # A pad wakes mid-rest: the next burst comes burst_off after the
+        # rest began, not idle_off.
+        c.wait("discovering", on=False, session=sid, timeout=5)
+        t = time.monotonic()
+        time.sleep(0.2)
+        self.bluez.ConnectDevice("hci0", self.PAD_A)
+        c.wait("connected", address=self.PAD_A)
+        self.assertTrue(self.session()["fast"])
+        c.wait("discovering", on=True, session=sid, timeout=3)
+        self.assertLess(time.monotonic() - t, 1.5)
+        c.cmd("pair_cancel")
+        self.assertEqual(c.wait("session_done", session=sid)["result"], "canceled")
+        self.assertFalse(self.discovering())
+
     def test_multi_burst_off_zero_is_nonstop(self):
         self.start_manager()
         c = self.client
-        for bad in ({"burst_on": 0}, {"burst_off": -1}, {"burst_on": "5"}, {"burst_off": True}):
+        for bad in ({"burst_on": 0}, {"burst_off": -1}, {"burst_on": "5"}, {"burst_off": True},
+                    {"idle_off": -1}, {"fast_for": "x"}):
             r = c.cmd("pair_start", multi=True, **bad)
             self.assertFalse(r["ok"], bad)
         self.assertIsNone(self.session())
-        r = c.cmd("pair_start", multi=True, burst_on=0.3, burst_off=0)
-        self.assertEqual(r["session"]["burst"], {"on": 0.3, "off": 0.0})
+        r = c.cmd("pair_start", multi=True, burst_on=0.3, burst_off=0, idle_off=0, fast_for=0)
+        self.assertEqual(r["session"]["burst"], {"on": 0.3, "off": 0.0, "idle_off": 0.0, "fast_for": 0.0})
         c.wait("discovering", on=True)
         time.sleep(1.5)
         self.assertEqual(self.discovery_calls(), ["StartDiscovery"])
