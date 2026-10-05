@@ -10,7 +10,7 @@ LIBNODE_VERSION=v26.3.0-jsg9
 # The runner: the couchmix branch of the wasmcart-native fork (upstream's
 # ABI v4 plus our fixes plus Couchmix's hooks), pinned. It runs v4 carts only.
 WASMCART_NATIVE_REPO=https://github.com/criccomini/wasmcart-native.git
-WASMCART_NATIVE_REV=d3707c50b53c195e7220031cf2fa153436436680
+WASMCART_NATIVE_REV=e046724d62f1a78239c0da294c7b472811e919eb
 need_reboot=0
 
 say() { printf '\n== %s\n' "$*"; }
@@ -246,6 +246,18 @@ SUBSYSTEM=="leds", KERNEL=="*:player-*", RUN+="/bin/chgrp input /sys%p/brightnes
 SUBSYSTEM=="leds", KERNEL=="input*:red|input*:green|input*:blue", RUN+="/bin/chgrp input /sys%p/brightness", RUN+="/bin/chmod g+w /sys%p/brightness"
 RULES
 sudo udevadm control --reload
+
+say "Switch pads' rumble through hidraw"
+# hid-nintendo holds each rumble packet back until three input reports have
+# come 8-17 ms apart. The 8BitDo's come four at a time every 40 ms, so every
+# packet waits ~5 s (MILESTONE_013). The runner writes these pads' rumble
+# report to their hidraw node itself, and hidraw nodes are root-only. With the
+# same access SDL would drive such a pad with its own HIDAPI driver, which is
+# one more reason the supervisor and couchmix-input set SDL_JOYSTICK_HIDAPI=0.
+echo 'SUBSYSTEM=="hidraw", KERNELS=="0005:057E:*|0003:057E:*", GROUP="input", MODE="0660"' \
+  | sudo tee /etc/udev/rules.d/63-couchmix-switch-hidraw.rules > /dev/null
+sudo udevadm control --reload
+sudo udevadm trigger --action=change --subsystem-match=hidraw 2>/dev/null || true
 
 say "uhid and hid-tools for the bench's fake Bluetooth pads"
 # fake_pads.py makes DualShock 4 and DualSense pads out of uhid, which the

@@ -297,6 +297,59 @@ class PowerMenu(SystemBase):
         self.assertTrue(c.power_view()["menu"], "back once it's answered")
         self.assertNotIn("power", self.system.cmds())
 
+    def test_one_press_that_comes_both_ways_counts_once(self):
+        """On the Pi a press reaches the launcher from the button's evdev
+        node and, 4-7 ms later, from labwc as a key: two power_button
+        records for one press (milestone 013). Whichever way comes first,
+        the other is its echo."""
+        c = self.connect()
+        c.power_pressed("button")
+        self.advance(0.006)
+        c.power_pressed("key")
+        self.assertEqual([r["via"] for r in self.kinds("power_button")], ["button"])
+        echo = self.kinds("power_button_echo")[-1]
+        self.assertEqual((echo["via"], echo["first"], echo["after_ms"]), ("key", "button", 6.0))
+        self.assertEqual(len(self.kinds("power_menu")), 1)
+        self.press("back")
+        self.assertFalse(c.power_menu)
+        # The next press is a press of its own, whichever way comes first.
+        self.advance(2)
+        c.power_pressed("key")
+        self.advance(0.004)
+        c.power_pressed("button")
+        self.assertEqual([r["via"] for r in self.kinds("power_button")], ["button", "key"])
+        self.assertEqual(len(self.kinds("power_button_echo")), 2)
+        self.assertTrue(c.power_menu)
+        self.press("back")
+        # The same way twice is two presses; so are two a while apart.
+        self.advance(2)
+        c.power_pressed("button")
+        self.press("back")
+        self.advance(0.6)
+        c.power_pressed("key")
+        self.assertEqual(len(self.kinds("power_button")), 4)
+        self.assertEqual(len(self.kinds("power_button_echo")), 2)
+        # Nor is one after another press, however soon.
+        self.press("back")
+        self.advance(2)
+        c.power_pressed("button")
+        self.press("back")
+        self.advance(0.1)
+        c.power_pressed("key")
+        self.assertTrue(c.power_menu)
+        self.assertEqual(len(self.kinds("power_button")), 6)
+        self.assertEqual(len(self.kinds("power_button_echo")), 2)
+
+    def test_over_a_game_both_ways_send_one_home(self):
+        c = self.connect(state="running")
+        c.power_pressed("button")
+        self.advance(0.005)
+        c.power_pressed("key")
+        self.assertEqual(self.sup.cmds().count("home"), 1)
+        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        self.assertTrue(c.power_menu)
+        self.assertEqual(len(self.kinds("power_menu")), 1)
+
     def test_over_a_running_game_it_pauses_first(self):
         c = self.connect(state="running")
         c.power_pressed()
