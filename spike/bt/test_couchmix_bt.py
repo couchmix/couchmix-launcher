@@ -1175,7 +1175,7 @@ raise dbus.exceptions.DBusException("Already Exists", name="org.bluez.Error.Alre
         c = self.client
         s = self.session()
         self.assertEqual((s["burst"], s["fast"]),
-                         ({"on": 0.8, "off": 1.2, "idle_on": 2.5, "idle_off": 57.5, "fast_for": 120.0}, True))
+                         ({"on": 0.8, "off": 1.2, "idle_on": 1.5, "idle_off": 58.5, "fast_for": 120.0}, True))
         for _ in range(2):
             c.wait("discovering", on=False, session=sid, timeout=3)
             t = time.monotonic()

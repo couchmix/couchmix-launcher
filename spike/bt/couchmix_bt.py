@@ -17,8 +17,8 @@ While someone's likely pairing, for 2 minutes (--fast-for) after the
 session starts, a pad connects or a new one is heard, they're 5 s long
 (--burst-on) and 10 s apart (--burst-off), so a pad in pairing mode, which
 keeps answering inquiries, is found within about 15 s. Otherwise they're
-2.5 s long (--idle-on) and 57.5 s apart (--idle-off), and the Wi-Fi is
-left alone 96% of the time: the screen opens by itself whenever no pad is
+1.5 s long (--idle-on) and 58.5 s apart (--idle-off), and the Wi-Fi is
+left alone 97.5% of the time: the screen opens by itself whenever no pad is
 connected, so it can be open for hours, and every burst holds up most of
 the Wi-Fi's packets while it lasts. Every
 gamepad in pairing mode it hears at --multi-rssi-min (-85 dBm) or
@@ -36,7 +36,7 @@ Commands (client -> manager):
   {"cmd": "status"}
   {"cmd": "list"}                      paired pads
   {"cmd": "pair_start", "multi": true, "transport": ..., "rssi_min": -85,
-   "burst_on": 5, "burst_off": 10, "idle_on": 2.5, "idle_off": 57.5, "fast_for": 120}
+   "burst_on": 5, "burst_off": 10, "idle_on": 1.5, "idle_off": 58.5, "fast_for": 120}
                                        the pairing screen: pair every gamepad
                                        in pairing mode until pair_cancel. Sent
                                        while one runs, the sender takes it
@@ -155,14 +155,17 @@ DISCOVERY_RETRY_S = 2.0  # StartDiscovery failed: try again after this
 # opens, a pad connects or a new one is heard): BURST_ON_S on, BURST_OFF_S
 # off, so a pad in pairing mode is found within about 15 s; a 5 s inquiry
 # goes through both of its trains, so one burst finds any pad that's
-# listening. Otherwise IDLE_ON_S on, IDLE_OFF_S off. On the Pi most pings
-# sent during a burst came back late or not at all, and none sent between
-# them (milestone 012): 5 s every 15 s put 13-27% of them over 100 ms, and
-# 2.5 s every minute leaves the Wi-Fi alone 96% of the time.
+# listening. Otherwise IDLE_ON_S on, IDLE_OFF_S off: still longer than a
+# pad's inquiry scan interval (1.28 s). On the Pi about 90% of the pings
+# sent during a burst came back late or not at all, and almost none sent
+# between them (milestone 012): 5 s every 15 s put 12-27% of them over
+# 100 ms, 2.5 s every minute 4% on top of the Wi-Fi's own 1-3%, enough to
+# push p95 past 100 ms; 1.5 s every minute leaves it alone 97.5% of the
+# time.
 BURST_ON_S = 5.0
 BURST_OFF_S = 10.0
-IDLE_ON_S = 2.5
-IDLE_OFF_S = 57.5
+IDLE_ON_S = 1.5
+IDLE_OFF_S = 58.5
 FAST_FOR_S = 120.0
 REST = "rest"  # take(): the burst is over
 # A connected gamepad with no input device:
