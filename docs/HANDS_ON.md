@@ -29,6 +29,8 @@ screen, which opens by itself whenever no controller is connected.
    - One short press of the Pi's power button: a menu with Restart, Shut
      down and Cancel, on Cancel. Cancel it. The Pi stays on.
    - Over a game: the power button pauses the game first, then the menu.
+   - Settings > Restart: its confirm opens on Cancel, so A there cancels.
+     Right moves to Restart; don't press A on it.
 6. **Rumble:** in the probe game, hold A for 10 s: the pad should rumble
    the whole time, not buzz once and stop. Then hold it again and press
    Home: tell me how long it keeps buzzing. I count the kernel's
@@ -54,9 +56,13 @@ screen, which opens by itself whenever no controller is connected.
      once after it's been open a while with no pad: I want both times. I
      watch the Wi-Fi meanwhile.
    - Waking a paired 8BitDo while the screen is up is worth a few tries:
-     once, it connected but its driver timed out setting it up. If that
-     happens, couchmix-bt now disconnects it after 12 s. Tell me whether
-     it then reconnects by itself, or turns off.
+     once, it connected but its driver timed out setting it up. Discovery
+     now stops when a pad connects and stays off for 5 s while it's set
+     up. If it still happens, couchmix-bt disconnects it after 12 s. Tell
+     me whether it then reconnects by itself, or turns off.
+   - Leave the 8BitDo on and still in the library for a few minutes. On
+     2026-10-04 its reports stalled for up to 3.5 s with nothing scanning,
+     and the pairing screen came up over it; now it shouldn't.
 2. **A second pad from Controllers:** Controllers > **Pair controllers**,
    then put a second pad in pairing mode (if there is one; otherwise the
    8BitDo again after forgetting it). Both should be listed with their
@@ -69,9 +75,9 @@ screen, which opens by itself whenever no controller is connected.
    - Start the probe game.
    - Hold a direction, put the pad in a metal tin (or a switched-off
      microwave), and close it.
-   - The game should pause within about a second, and the pairing screen
-     come over it about 3 s later. Take the pad out; it should come back in
-     its slot.
+   - The game should pause within about a second. The pairing screen
+     comes over it once the Pi gives up on the link (up to about 20 s),
+     3 s after that. Take the pad out; it should come back in its slot.
 9. **Typing a URL:** time how long it takes to type
    `https://raw.githubusercontent.com/wasmcart/wasmcart/v0.31.0/test/fixtures/savecart.wasc`
    on the on-screen keyboard with the pad, using the shortcut keys. This

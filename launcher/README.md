@@ -91,5 +91,8 @@ PlayStation pad's say × and ○.
 Pads pair on the pairing screen (Controllers > Pair controllers), which
 pairs every pad put in pairing mode while it's up and lists each with its
 player number. It opens by itself when no controller has been connected for
-3 s, over a game whose last pad dropped too, and stays until B or Done. The
-Pi's power button opens the power menu (Restart, Shut down, Cancel).
+3 s, over a game whose last pad dropped too, and stays until B or Done. A
+pad that's gone silent still counts as connected: the kernel drops one
+that's really gone. The Pi's power button opens the power menu (Restart,
+Shut down, Cancel). Restart and Shut down's confirm, there and in
+Settings, opens on Cancel: A presses the focused button.

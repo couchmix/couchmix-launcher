@@ -71,7 +71,8 @@ Worked as intended:
   - Restart and Shut down stay in Settings too, each with its confirm
     step.
   - A confirm step that a pad opened closes if that pad disconnects.
-  - Its default focus is Cancel.
+  - Its default focus is Cancel: A presses the focused button, so Restart
+    takes a move to it first (built in the review; it had A as yes).
 - **A pairing screen, like the Switch's, is the only place pads pair.**
   The user's call, after this session.
   - While it's open, couchmix-bt pairs and connects every pad in pairing
@@ -91,12 +92,15 @@ Worked as intended:
   - A pad that connects but has no input device 12 s later (its driver's
     probe failed) is disconnected once, so its driver probes it again
     when it reconnects; not again for that pad for a minute, then longer.
+  - A pad connecting ends a burst under way, and the next waits 5 s while
+    its driver sets it up (the review).
   - It opens by itself whenever no controller is connected, after a ~3 s
     grace so a brief reconnect doesn't flash it: in the library, at boot,
     after the last pad sleeps or is forgotten, and over a game whose last
     pad dropped. The game is paused first, as now, and stays paused under
     the screen. Without this, a player whose only pad dropped mid-game
-    would be stuck.
+    would be stuck. A pad that's gone silent still counts as connected
+    (the review): the kernel drops one that's really gone.
   - It stays open until the player closes it (B, or a Done button),
     however it opened. Closing it over a paused game returns to the Home
     menu, where Resume carries on.
@@ -150,9 +154,9 @@ Worked as intended:
 Branch `m12-fixes`: `m12-ui` (labels, the power menu, the pairing screen
 in both launchers) and `m12-bt` (multi-pad sessions in couchmix-bt, the
 watch removed) merged, and the runner at the fork's `couchmix` `d3707c5`.
-Everything below ran on that code, except the last section ("The Wi-Fi"),
-on `m12-wifi`, which builds on it. Not done yet: task 5, the second
-hands-on session.
+Everything below ran on that code, except "The Wi-Fi", on `m12-wifi`,
+which builds on it, and "The review", on `m12-review`, which builds on
+that. Not done yet: task 5, the second hands-on session.
 
 ### Integration
 
@@ -457,6 +461,127 @@ stayed asleep).
   pad it opens by itself again once a pad comes and goes, or at the next
   restart), nothing discovering, the 8BitDo asleep and still paired.
 
+### The review
+
+Branch `m12-review`, off `m12-wifi`: the whole milestone read against its
+decisions, and checked on the Pi without hands. Five fixes, each with
+tests that fail without it.
+
+**A silent pad brought up the pairing screen.** In the user's session
+(15:44-15:50, `input.jsonl`), the 8BitDo sat connected and working in the
+library with nothing scanning, and couchmix-input's watchdog called it
+silent (no motion-sensor report for 0.5 s) ten times in six minutes. The
+kernel logged dropped IMU reports, with gaps of up to 3.5 s. The
+launchers counted a silent pad as not connected, so at 15:50:15 one gap
+outlasted the 3 s grace and the screen opened over the pad, 1 ms before
+it reported again. A silent pad now counts as connected; one that's
+really gone the kernel drops within its link supervision timeout (20 s),
+and the screen comes 3 s after. A game it's playing still pauses at
+once: couchmix-input still tells the supervisor.
+
+**couchmix-bt restarting left the screen with nothing scanning.** Found
+on the Pi: in one of six restarts the session never came back. Stopping,
+couchmix-bt ends the screen's session; the launcher asked again at once,
+on the dying connection; the write found it gone, and the socket ran the
+launcher's on_down from inside that send, before the launcher noted the
+session it had just asked for. So it believed in a session nobody had,
+and never asked the new couchmix-bt. The socket now runs on_down from the
+event loop (`test_sockets`, which fails on the old one), the launchers
+start afresh on every new connection, and couchmix-bt refuses new
+sessions while it stops (it had been starting one in the dying process,
+whose cleanup then failed on the closed bus). Two more of the same kind:
+- A restarted couchmix-bt numbers sessions from 1 again, and the
+  launchers' list of sessions they'd cancelled could hold its new
+  session's id: that session's pads didn't show, and its end wasn't
+  theirs, so nothing asked for another. An event naming a session is now
+  theirs only once `pair_start`'s reply named it (couchmix-bt always
+  replies before the session's first event), and the list is gone.
+- A launcher restarted with the screen up over a paused game whose pad
+  dropped never saw the pad go, so the screen stayed closed and nothing
+  scanned. The supervisor's status names the game's pads in its slots: a
+  game that had one, with none connected now, gets the screen back.
+
+**Restart and Shut down's confirm opens on Cancel**, as decided; A was
+yes. A presses the focused button, the d-pad moves it, B cancels; both
+launchers, from Settings and the power menu.
+
+**Discovery waits while a pad that just connected is set up.** With the
+screen open whenever the pads sleep, waking the 8BitDo with the screen up
+is the usual case, and a pad connecting cut the long rest short and
+started a 5 s burst just as hid-nintendo probed it: the probe that failed
+at 15:41 failed with discovery running. Now a pad connecting ends a burst
+under way, and the next waits 5 s (`--settle`). Not tried with the real
+pad: HANDS_ON 8.
+
+**Checked and left as they are:**
+- **Labels**, by what couchmix-input sees: a Switch Pro Controller or a
+  pad in Switch mode (SDL's type 5, or vendor 057E: the 8BitDo was type
+  5, 057E:2009, `layout: nintendo`), Joy-Cons (types 11-13), Xbox (1, 2,
+  or 045E), PlayStation (3, 4, 7, or 054C), the rest generic. Nintendo
+  swaps confirm and back, and x and y, so the hints' X names the button
+  marked X; the others are positions, where the bottom button is A or ×.
+  A single Joy-Con held sideways gets its right button as confirm, as the
+  Switch does. An 8BitDo in D-input mode is generic, so its bottom button,
+  marked B, confirms: that's the decision for generic pads. The keyboard
+  is Enter and Escape; the hints follow the pad pressed last.
+- **No hold opens the power menu**: only the power button (a press, so a
+  held button's repeats do nothing) and a keyboard's power key, in both
+  launchers; couchmix-input has no power action.
+- **Nothing scans outside the screen**: couchmix-bt discovers only in a
+  session, and the launchers start one only while the screen is up and
+  cancel it when it closes, a game takes the front or the console powers
+  off. The no-input check is couchmix-bt's only timer, and it never
+  scans.
+- **The no-input disconnect can't loop**: once per connection, at most
+  one disconnect a minute for the same pad, doubling to 16. **Nor drop a
+  working pad**: an input node matches by `uniq` or its HID device's
+  `HID_UNIQ`, which BlueZ sets for every Bluetooth HID device (uhid on
+  the Pi), and pads being paired or asking something are skipped. A
+  driver whose good probe took over 12 s would be cut short; with the
+  settle that's less likely.
+- **Rumble and the cursor** are the runner's, unchanged since the
+  integration (`d3707c5`): rumble is sent on a change and refreshed every
+  500 ms, and stopped by the frame loop when the cart's request runs out,
+  on a cooperative pause, by FF_GAIN under SIGSTOP, on quit, and by the
+  kernel when a killed runner's file closes.
+
+**Suites** (the sim, `m12-review`): launcher logic 258; couchmix-system
+98 (1 skipped); couchmix-input 40 (3 skipped), and 40 with uinput; the
+soak's, sweep's and log reader's 85 (2 skipped); library 278 (8 skipped);
+scope and boot 21; the Qt launcher's headless UI, Settings, power and
+`test_sockets` 59, end to end 12; the stand-in's UI 58, `test_osk` 46,
+library 8; couchmix-bt 71; `run.sh screens` and `real`, `drive.py
+systemd`: pass. The bench: without a pad 14 pass, 13 skipped; systemd 19
+pass, 8 skipped; uinput 21 pass, `stale_input_sigstop` failing as before,
+5 skipped; `pairing`, `multi_pair`, `no_discovery` and `pad_slots` with
+the stand-in: pass.
+
+**On the Pi**, deployed (the runner unchanged), no hands: a uinput Xbox
+360 pad and power button, nothing paired or forgotten, nothing confirmed.
+The scripts are `~/couchmix/results/m12_review_pi.py` and
+`m12_review_restarts.py`, their output beside them.
+- The Wi-Fi with the screen open by itself, Mac to Pi, 7 minutes (as in
+  "The Wi-Fi"): its first 2 minutes, 27% of pings slow, p95 0.64 s, ssh 9
+  of 9; after, 3.2% slow, p95 24 ms, ssh 19 of 19 (median 0.3 s).
+- Restarts with the screen open: before the fix, couchmix-bt 6 times, the
+  session back in 0.7 s four times, in 10.7 s once, and once not at all;
+  after it, 8 of 8 in 0.7 s, and the launcher 8 of 8 in 4.1 s. A tool
+  ending the session after a restart that reused a cancelled session's
+  id: the launcher saw it end and started another.
+- Restarting the launcher over a game whose only pad dropped: the screen
+  back over the paused game in 3.8 s, scanning; B to the Home menu, A
+  resumed, nothing scanning in the game.
+- The power button: the menu on Cancel; Restart's confirm on Cancel, and
+  A cancelled it; Shut down's, moved to Shut down, and B cancelled it.
+  Settings > Restart by pad: the confirm on Cancel, and A cancelled it.
+- The cursor over the probe: 0 cursor pixels after launch and after Home
+  and Resume.
+- The pad dropping mid-game: paused in 0.05 s, the screen over it 3.09 s
+  after. A minute in the library with the screen closed: no discovery.
+- Starting the launcher 6 times in a minute tripped its unit's start
+  limit once: its reboot fallback logged "would reboot" (dry run) at
+  19:28:14, and I started it again.
+
 ### Left
 
 - **The second hands-on session** (HANDS_ON.md): A and B on the 8BitDo,
@@ -467,6 +592,15 @@ stayed asleep).
   the power button, waking, typing a URL, and items 5, 8, 9 and 11-15.
 - The 8BitDo's player LEDs after the LED fix.
 - From the sofa (HANDS_ON 8): how long the 8BitDo takes to be found in
-  each of the bursts' paces, and what it does when the Pi disconnects it.
+  each of the bursts' paces, what it does when the Pi disconnects it,
+  and waking it with the screen up, now that discovery waits while it's
+  set up.
+- The 8BitDo's stalls of up to 3.5 s on 2026-10-04 with nothing
+  scanning: in a game each one over 0.5 s pauses it. Whether they come
+  back in the second session, and why (the pad's power saving, or the
+  2.4 GHz Wi-Fi), is open.
+- The first 2 minutes after the screen opens or a pad connects cost
+  about a quarter of the Wi-Fi's packets (5 s bursts every 15 s); that
+  pace is the user's call.
 - Whether 5 GHz Wi-Fi spares the network during inquiry (HANDS_ON 15);
   changing the network is the user's call.
