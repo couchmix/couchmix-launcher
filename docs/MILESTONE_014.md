@@ -161,7 +161,7 @@ In short:
 The first Pi bench painted home 65.3 ms (SIGSTOP) and 43.7 ms
 (cooperative) p95 after Home, against 30 ms. Per press, the first Home
 after each launch took 40-65 ms and the rest 10-20 ms. The bench's probe is
-a dev cart, and with the Pi's 17 library games, dev carts come after the
+a dev cart, and with the Pi's 20 library games, dev carts come after the
 twelve games on home's row. Suspended, it comes first, so the row's set of
 tiles changed, and `Tiles.set_rows` reset the model: every tile and its
 cover made again. The same happens to any game started from All games past
