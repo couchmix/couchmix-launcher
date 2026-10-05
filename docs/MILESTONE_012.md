@@ -554,7 +554,10 @@ library 8; couchmix-bt 71; `run.sh screens` and `real`, `drive.py
 systemd`: pass. The bench: without a pad 14 pass, 13 skipped; systemd 19
 pass, 8 skipped; uinput 21 pass, `stale_input_sigstop` failing as before,
 5 skipped; `pairing`, `multi_pair`, `no_discovery` and `pad_slots` with
-the stand-in: pass.
+the stand-in: pass. With couchmix-bt's fake backend and the default
+bursts, a pad put in pairing mode at a random moment connected in
+1.8-12.8 s in the fast pace (6 pads, the settle included) and in 34-60 s
+in the slow one (3).
 
 **On the Pi**, deployed (the runner unchanged), no hands: a uinput Xbox
 360 pad and power button, nothing paired or forgotten, nothing confirmed.
@@ -581,6 +584,10 @@ The scripts are `~/couchmix/results/m12_review_pi.py` and
 - Starting the launcher 6 times in a minute tripped its unit's start
   limit once: its reboot fallback logged "would reboot" (dry run) at
   19:28:14, and I started it again.
+- Left running: `a375021` (this branch's code; the docs came after), all
+  five services active, the pairing screen open by itself with no pad
+  connected and its session in bursts, the 8BitDo asleep and still
+  paired.
 
 ### Left
 
