@@ -247,6 +247,18 @@ SUBSYSTEM=="leds", KERNEL=="input*:red|input*:green|input*:blue", RUN+="/bin/chg
 RULES
 sudo udevadm control --reload
 
+say "Switch pads' rumble through hidraw"
+# hid-nintendo holds each rumble packet back until three input reports have
+# come 8-17 ms apart. The 8BitDo's come four at a time every 40 ms, so every
+# packet waits ~5 s (MILESTONE_013). The runner writes these pads' rumble
+# report to their hidraw node itself, and hidraw nodes are root-only. With the
+# same access SDL would drive such a pad with its own HIDAPI driver, which is
+# one more reason the supervisor and couchmix-input set SDL_JOYSTICK_HIDAPI=0.
+echo 'SUBSYSTEM=="hidraw", KERNELS=="0005:057E:*|0003:057E:*", GROUP="input", MODE="0660"' \
+  | sudo tee /etc/udev/rules.d/63-couchmix-switch-hidraw.rules > /dev/null
+sudo udevadm control --reload
+sudo udevadm trigger --action=change --subsystem-match=hidraw 2>/dev/null || true
+
 say "uhid and hid-tools for the bench's fake Bluetooth pads"
 # fake_pads.py makes DualShock 4 and DualSense pads out of uhid, which the
 # real hid-playstation driver binds to. /dev/uhid is root-only by default.
