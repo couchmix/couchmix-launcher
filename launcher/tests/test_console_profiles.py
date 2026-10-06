@@ -525,6 +525,25 @@ class NameKeyboard(unittest.TestCase):
         kb.backspace()
         self.assertTrue(kb.shift, "back after a space")
 
+    def test_shift_follows_a_real_keyboard_and_the_caret(self):
+        kb = osk.Keyboard("", names=True)
+        kb.type_text("Sam ")
+        self.assertTrue(kb.shift, "a word typed on a real keyboard, then the pad's next key")
+        kb.type_text("L")
+        self.assertFalse(kb.shift)
+        kb.caret_home()
+        self.assertTrue(kb.shift)
+        kb.caret(2)
+        self.assertFalse(kb.shift)
+        kb.caret_end()
+        kb.focus_field()
+        kb.move(-1, 0)
+        self.assertTrue(kb.shift, "after the space")
+        url = osk.Keyboard()
+        url.type_text("x y")
+        url.caret_home()
+        self.assertFalse(url.shift, "the URL keyboard has no capitals of its own")
+
     def test_the_layout_spans_twelve_and_has_a_space(self):
         for row in osk.NAMES:
             self.assertEqual(sum(k.span for k in row), osk.COLS)

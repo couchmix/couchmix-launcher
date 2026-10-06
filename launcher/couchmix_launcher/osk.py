@@ -132,6 +132,7 @@ class Keyboard:
             self.row = (self.row + 1 + dy) % rows - 1
         elif self.row == FIELD:
             self.cursor = max(0, min(len(self.text), self.cursor + dx))
+            self._auto_cap()
         else:
             row = self.layout[self.row]
             k = row[(row.index(self.focused()) + dx) % len(row)]
@@ -181,12 +182,15 @@ class Keyboard:
         """LB/RB, or a keyboard's arrows while the field has focus."""
         self.inputs += 1
         self.cursor = max(0, min(len(self.text), self.cursor + dx))
+        self._auto_cap()
 
     def caret_home(self):
         self.cursor = 0
+        self._auto_cap()
 
     def caret_end(self):
         self.cursor = len(self.text)
+        self._auto_cap()
 
     def clear(self):
         self.text = self.prefill
@@ -221,6 +225,7 @@ class Keyboard:
         self.text = self.text[:self.cursor] + s + self.text[self.cursor:]
         self.cursor += len(s)
         self._drop_prefill()
+        self._auto_cap()
         return len(s)
 
     def _drop_prefill(self):
@@ -235,8 +240,9 @@ class Keyboard:
 
     def _auto_cap(self):
         """A name's words start with a capital: Shift comes on at the start
-        and after a space, and goes off after the next key. Y still turns it
-        on or off in between."""
+        and after a space, and goes off after the next key, wherever the
+        caret goes and whatever typed it (the pad or a real keyboard). Y
+        still turns it on or off in between."""
         if self.names:
             self.shift = self.cursor == 0 or self.text[:self.cursor].endswith(" ")
 
