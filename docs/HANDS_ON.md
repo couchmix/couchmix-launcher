@@ -31,6 +31,34 @@ The look at milestone 014's launcher was done on 2026-10-05: light and
 dark "look fantastic", the type weight is right, and the session's ten
 findings are MILESTONE_015.md, which changed them.
 
+## Milestone 016: dim and wake, and the test screen (about 10 minutes)
+
+From the sofa, with the 8BitDo. I set a short timer first (Screen off
+after 1 minute, dimming at 20 s) and put it back to 15 minutes after.
+
+1. **Dim and wake.** Leave the pad alone on home: at 20 s the screen fades
+   to about 30%. Press right: the screen comes back and the focus doesn't
+   move. Press right again: now it moves. Is 30% right, and is the fade
+   (0.8 s) too slow or too quick?
+2. **Off and wake.** Leave it again: at 1 minute it goes black and the TV
+   says no signal (and, given a while, sleeps). Press A: the TV comes back
+   on home, as it was, and nothing starts. How long does the TV take, and
+   does it matter that the second A (pressed into a still-dark TV) would
+   act?
+3. **A sleeping pad.** Let the 8BitDo fall asleep while the screen is
+   dark, then press a button: the pad reconnects, and that alone wakes
+   the screen (no second press needed).
+4. **Home on a suspended game.** Start the probe, Home, let the screen dim,
+   press Home: the screen wakes and the game stays suspended. Home again
+   resumes it.
+5. **The test screen.** Settings > Controllers, A on the 8BitDo: Test and
+   Forget; A on Test. Press every button, both sticks (and click them),
+   both triggers: each lights where it is on the pad (Nintendo labels: A
+   is the right button). Home and + do nothing. A is also Rumble: does it
+   buzz? B leaves.
+6. **Cancel a slow start.** I put the bench's slow cart in the dev carts;
+   A on it, then B on "Starting...": back on home, no message.
+
 ## Milestone 015: the session's changes (about 10 minutes)
 
 From the sofa, with the 8BitDo, the TV's sound up a little. I watch the
