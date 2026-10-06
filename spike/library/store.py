@@ -25,6 +25,10 @@ new list of domains asks again.
 failures and launch_pending are the supervisor's repeated-failure count for
 the game and whether a launch of it is under way (Supervisor.failures), kept
 here so a restart or a reboot doesn't clear them (milestone 011).
+
+playtime_s is the game's time in front, all told, in seconds (milestone
+016): the supervisor adds to it as the game runs (Supervisor.front). A
+record from before has none, which is 0.
 """
 
 import collections
@@ -319,7 +323,7 @@ class Library:
                 "unplayable": None, "partial": None, "last_played": None, "play_count": 0,
                 "last_run": None, "memory_peak_max": None, "tasks_peak_max": None, "runner_abi": None,
                 "save_size": None, "save_cleared_at": None, "save_set_aside_at": None, "save_locked": None,
-                "network": None, "failures": 0, "launch_pending": False}
+                "network": None, "failures": 0, "launch_pending": False, "playtime_s": 0}
 
     def apply_validation(self, rec, res):
         """Copy what the game page shows from a validation result."""
@@ -380,7 +384,7 @@ class Library:
         save = self.save_status(gid)
         out = {"id": gid, "name": rec["name"], "state": rec["state"], "size": rec["size"],
                "has_save": save["state"] == "saved", "last_saved": save["last_saved"],
-               "last_played": rec["last_played"], "added": rec["added"],
+               "last_played": rec["last_played"], "playtime_s": self.playtime(gid), "added": rec["added"],
                "error": rec["error"], "unplayable": rec["unplayable"],
                "domains": rec["domains"], "network": rec["network"]}
         if self.dl and self.dl.gid == gid:
@@ -429,6 +433,7 @@ class Library:
         game["save_path"] = self.save_path(gid)
         game["running"] = self.sup.running_game_id() == gid
         game["failures"] = self.sup.failures.get(gid, 0)
+        game["playtime_s"] = self.playtime(gid)
         game["download"] = None
         if self.dl and self.dl.gid == gid:
             game["download"] = {"state": self.dl.state, "got": self.dl.got, "total": self.dl.total,
@@ -818,11 +823,36 @@ class Library:
             self.write(rec)
 
     def mark_played(self, gid):
+        """At launch. Returns last_played and play_count as they were, for
+        a launch that's cancelled (unmark_played)."""
         rec = self.games[gid]
+        before = (rec.get("last_played"), rec.get("play_count") or 0)
         rec["last_played"] = time.time()
-        rec["play_count"] = (rec.get("play_count") or 0) + 1
+        rec["play_count"] = before[1] + 1
         self.write(rec)
         self.changed(gid)
+        return before
+
+    def unmark_played(self, gid, before):
+        """A launch cancelled before its first frame wasn't a play: last_played
+        and play_count go back to mark_played's before."""
+        rec = self.games.get(gid)
+        if rec is not None and before is not None:
+            rec["last_played"], rec["play_count"] = before
+            self.write(rec)
+
+    def playtime(self, gid):
+        """The game's playtime_s; 0 for none, or one that isn't a number."""
+        v = (self.games.get(gid) or {}).get("playtime_s")
+        return v if type(v) in (int, float) and v >= 0 else 0
+
+    def add_playtime(self, gid, seconds):
+        """Seconds more in front. Not a change the launcher's lists need to
+        hear about: the game page reads it when it opens."""
+        rec = self.games.get(gid)
+        if rec is not None and seconds > 0:
+            rec["playtime_s"] = round(self.playtime(gid) + seconds, 2)
+            self.write(rec)
 
     def check_installed(self, gid):
         """Launch-time check: the file's size and hash, nothing more.

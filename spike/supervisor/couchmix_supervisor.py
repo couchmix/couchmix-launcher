@@ -16,10 +16,29 @@ Commands (client -> supervisor):
                                        game is paused
   {"cmd": "set_pads", "pads": {"0": key, ...}}  the launcher's player slots;
                                        handed to the next game, and back to
-                                       a restarted launcher in "status"
+                                       a restarted launcher in "status";
+                                       refused while there's a game, and
+                                       clears an order kept for later
+  {"cmd": "set_pads", "pads": {...}, "later": true}
+                                       with a game launching, running or
+                                       paused: the order for after it. When
+                                       it ends and the state goes idle, these
+                                       become the slots, and until then
+                                       "status" says them as later_slots
+                                       (null without one). With no game it's
+                                       a plain set_pads.
   {"cmd": "home", "t": <monotonic>}    pause the game and raise the launcher
   {"cmd": "resume", "t": <monotonic>}  raise the game and continue it
   {"cmd": "quit"}                      SIGTERM the game (it saves), then SIGKILL
+                                       after --quit-grace. While it's launching
+                                       and has had no first frame, it's a cancel
+                                       (B on the starting screen): the same, with
+                                       reason "cancelled", -> {cancelled: true}.
+                                       A cancelled launch is neither a failure
+                                       nor a play: its count, last_played and
+                                       play_count stay as they were, and it's
+                                       never raised, even if its first frame
+                                       comes after
   {"cmd": "force_quit"}                SIGKILL the game
   {"cmd": "restart"}                   quit the game as quit does, then launch it
                                        again (same game or dev cart, arguments
@@ -37,7 +56,8 @@ Commands (client -> supervisor):
                                        game took the focus as its window
                                        mapped: give the game the focus back,
                                        if it's still in front -> {focused}
-  {"cmd": "status"}
+  {"cmd": "status"}                    -> state, cart, game, pid, pause_mode,
+                                       slots, later_slots
   {"cmd": "reset_failures", "cart": "x.wasc"} or {"game": id}
   {"cmd": "mark", "name": "...", ...}  write a marker into the event log
   {"cmd": "set_pause_mode", "mode": "sigstop|coop"}  spike only
@@ -45,7 +65,7 @@ Commands (client -> supervisor):
 Library commands (milestone 003; see library/store.py):
   {"cmd": "add", "url": ...}           -> {id, duplicate}; starts the download
   {"cmd": "library"}                   every game: id, name, state, size,
-                                       has_save, last_played
+                                       has_save, last_played, playtime_s
   {"cmd": "game", "id": ...}           the full record, for the game page
   {"cmd": "download", "id": ...}       download, retry or resume
   {"cmd": "cancel_download", "id": ...}
@@ -85,6 +105,15 @@ Events (supervisor -> every client):
       the cart and was moved to <save>.invalid-<n>; the game started fresh
 
 "cart" in game events is the dev cart's file name, or the game's id.
+terminated's reason is "cancelled" for a launch cancelled by quit.
+
+Playtime (milestone 016): a library game's record keeps playtime_s, its
+time in front all told: while the state is running for it, from its first
+frame or a resume to a pause, its end or a restart. Not while it launches,
+nor paused or suspended; dev carts get none. It's added to the record at
+each of those, and while the game runs each time the total passes a whole
+minute (--playtime-step), so a supervisor that dies loses less than a
+minute: the record's whole minutes are right.
 Every game runs with --save <saves>/<profile>/<id>.sav (dev carts:
 dev-<name>.sav) and --save-every, so its saves live outside the library.
 A library game also runs with --no-net unless its record's network is
@@ -107,7 +136,8 @@ hang, OOM kill, tasks_max, launch timeout or force quit; not the runner's
 refusals, which make a game unplayable) and the game or dev cart is
 refused until reset_failures, the launcher's Play anyway. A launch that
 works clears the count: one that has run --launched-after seconds past its
-first frame, or that quit or exited cleanly after one. The count is on
+first frame, or that quit or exited cleanly after one; a cancel leaves it
+as it was, and isn't pending any more. The count is on
 disk (milestone 011), through the store's writer: a game's in its record,
 a dev cart's in <results>/dev-failures.json. So is a launch under way,
 until it works or ends, and a supervisor that finds one at start counts it
@@ -416,6 +446,8 @@ class Game:
         # A launch under way, until it has launched (Supervisor.launched) or
         # ended; on disk meanwhile, so a supervisor that dies first counts it.
         self.pending = True
+        self.played_before = None  # (last_played, play_count) before this launch, for a cancel
+        self.front_since = None  # running in front since then, its playtime not yet added
 
 
 class Client:
@@ -438,6 +470,9 @@ class Supervisor:
         # Player slots: {"0": {"key": ..., "connected": bool}}. The launcher
         # owns them in the library; the runner owns them during a game.
         self.slots = {}
+        # An order set during a game, for after it (set_pads with later),
+        # or None: the slots once the game ends.
+        self.later_slots = None
         self.state = "idle"
         self.game = None
         self.raise_hold = False  # the launcher asked: see hold_raise()
@@ -565,8 +600,8 @@ class Supervisor:
 
     def raise_game(self, game, via):
         with self.lock:
-            if self.game is not game or not game.raise_pending:
-                return
+            if self.game is not game or not game.raise_pending or game.kill_reason:
+                return  # nor one on its way out (a quit just after its first frame)
             game.raise_pending = False
             self.events.write("raise", cart=game.cart, game=game.game_id, via=via,
                               waited=time.monotonic() - game.first_frame)
@@ -791,7 +826,7 @@ class Supervisor:
                               log=log_path, frames=frames_path, save=save_path,
                               network="deny" if net_args else "manifest" if not gid else "allow")
             if gid:
-                self.library.mark_played(gid)
+                self.game.played_before = self.library.mark_played(gid)
             threading.Thread(target=self.read_heartbeat, args=(self.game,), daemon=True).start()
             threading.Thread(target=self.wait_game, args=(self.game,), daemon=True).start()
             # Off the loop: deleting files on the card can take a while.
@@ -893,11 +928,14 @@ class Supervisor:
                     self.events.write("first_frame", cart=game.cart,
                                       launch_s=now - game.started, runner_us=us)
                     with self.lock:
-                        if self.game is game and self.state == "launching":
+                        # Not a game on its way out: one cancelled while it
+                        # started stays behind the launcher until it's gone.
+                        if self.game is game and self.state == "launching" and not game.kill_reason:
                             # Pending before "running" goes out: the
                             # launcher's "cleared" can come straight back.
                             hold = game.raise_pending = self.raise_hold
                             self.set_state("running")
+                            self.front(game)
                             if hold:
                                 later(self.args.raise_hold, self.raise_game, game, "timeout")
                             else:
@@ -1078,9 +1116,9 @@ class Supervisor:
         """A thread refused, then whatever the runner made of it (an abort,
         a hang, an exit) before the watchdog could end it: the refusal is
         why, and what came after is in the detail. Not over an OOM kill,
-        the player's quit, or the runner's refusal of the cart. -> (reason,
-        detail, what it would have been)."""
-        if (not game.tasks_refused or reason in ("tasks_max", "oom", "quit", "force_quit")
+        the player's quit or cancel, or the runner's refusal of the cart.
+        -> (reason, detail, what it would have been)."""
+        if (not game.tasks_refused or reason in ("tasks_max", "oom", "quit", "force_quit", "cancelled")
                 or reason in store.UNPLAYABLE_REASONS):
             return reason, detail, None
         return ("tasks_max", f"{self.tasks_detail(game)}; then {reason}" + (f" ({detail})" if detail else ""),
@@ -1106,12 +1144,15 @@ class Supervisor:
             unplayable = reason in store.UNPLAYABLE_REASONS
             if normal and game.first_frame is not None:
                 self.failures.pop(game.cart, None)  # a launch that worked
-            elif not normal and not unplayable:
+            elif not normal and not unplayable and reason != "cancelled":
                 self.failures[game.cart] = self.failures.get(game.cart, 0) + 1
-            # A quit before the first frame is neither: the player gave up
-            # waiting, and the count stays where it was.
+            # A cancel is neither: the player gave up waiting, and the count
+            # stays where it was.
             game.pending = False
             self.save_failures(game.cart)
+            if reason == "cancelled" and game.game_id:
+                self.library.unmark_played(game.game_id, game.played_before)  # nor was it a play
+            self.add_playtime(game, self.behind(game))
             ran_s = time.monotonic() - game.started
             rec = self.events.write("terminated", cart=game.cart, game=game.game_id, rc=rc, reason=reason,
                                     detail=detail, ran_s=ran_s, memory_peak=game.mem_peak,
@@ -1133,6 +1174,11 @@ class Supervisor:
                             "reason": reason, "detail": detail, "restart": game.restart})
             if game.restart and self.relaunch(game):
                 return
+            if self.later_slots is not None:
+                # The order set during the game, for the next one, even if
+                # couchmix-input isn't there to say it again.
+                self.slots, self.later_slots = self.later_slots, None
+                self.events.write("later_slots_applied", slots=self.slots)
             self.focus("couchmix-launcher")
             self.set_state("idle")
 
@@ -1148,6 +1194,36 @@ class Supervisor:
             self.broadcast({"event": "rejected", "cart": game.cart, "game": game.game_id,
                             "reason": "restart_failed", "detail": r.get("error")})
         return False
+
+    # ── playtime (milestone 016) ──
+    def front(self, game):
+        """The state is running for game from now: its playtime counts.
+        Library games only."""
+        if game.game_id and game.front_since is None:
+            game.front_since = time.monotonic()
+
+    def behind(self, game):
+        """It isn't running in front any more: the seconds since front()
+        that aren't in its record yet. The caller adds them (add_playtime)
+        when it suits, after Home's menu is up."""
+        if game.front_since is None:
+            return 0.0
+        played, game.front_since = time.monotonic() - game.front_since, None
+        return played
+
+    def add_playtime(self, game, seconds):
+        if game.game_id and seconds > 0:
+            self.library.add_playtime(game.game_id, seconds)
+
+    def playtime_tick(self, game, now):
+        """While it runs, from the watchdog: the time so far into its record
+        whenever its total passes a whole --playtime-step, so a supervisor
+        that dies takes less than that with it, and the record's whole
+        minutes stay right."""
+        stored, step = self.library.playtime(game.game_id), self.args.playtime_step
+        if (stored + now - game.front_since) // step > stored // step:
+            self.add_playtime(game, now - game.front_since)
+            game.front_since = now
 
     # ── the failure count ──
     def launched(self, game, now):
@@ -1325,7 +1401,8 @@ class Supervisor:
             return
         game.kill_reason, game.kill_detail = reason, detail
         extra = {}
-        if reason in ("quit_timeout", "hang", "launch_timeout", "tasks_max"):
+        if reason in ("quit_timeout", "hang", "launch_timeout", "tasks_max") or (
+                reason == "cancelled" and sig == signal.SIGKILL):
             # Where it was stuck, before the kill takes that away (see
             # threads_of).
             extra["threads"] = threads_of(game.pid)
@@ -1345,10 +1422,13 @@ class Supervisor:
             t0 = time.monotonic()
             os.kill(game.pid, signal.SIGSTOP if self.args.pause == "sigstop" else signal.SIGUSR1)
             game.paused = True
+            played = self.behind(game)
             self.events.write("pause", mode=self.args.pause, t_press=t_press)
             self.set_state("paused")
             self.focus("couchmix-launcher")
             self.events.write("home_done", t_press=t_press, took=time.monotonic() - t0)
+            # The playtime after the menu is up too: it's a record to write.
+            self.add_playtime(game, played)
             # After the menu is up: scanning the input devices takes ~80 ms
             # on the Pi, and the menu matters more than a short buzz.
             if self.args.pause == "sigstop":
@@ -1372,6 +1452,7 @@ class Supervisor:
             game.last_beat = time.monotonic()  # the watchdog restarts from now
             self.events.write("resume", mode=self.args.pause, t_press=t_press)
             self.set_state("running")
+            self.front(game)
             if self.args.pause == "sigstop":
                 self.mute_rumble(False)
             return {"ok": True}
@@ -1380,6 +1461,12 @@ class Supervisor:
         with self.lock:
             if not self.game:
                 return {"ok": False, "error": "no game"}
+            game = self.game
+            # Launching with no first frame yet (a restart's old game has had
+            # one): the player gave up waiting.
+            if (not force and self.state == "launching" and game.first_frame is None
+                    and game.kill_reason in (None, "cancelled")):
+                return self.cancel(game)
             self.game.restart = False  # quit wins over a restart under way
             if self.game.kill_reason == "tasks_max":
                 # Already on its way out, and that's why it ended: Force
@@ -1410,12 +1497,32 @@ class Supervisor:
             self.events.write("restart", cart=game.cart, game=game.game_id, state=self.state)
             self.kill_game("quit", None, signal.SIGTERM)
             later(self.args.quit_grace, self._quit_timeout, game)
+            played = self.behind(game)
             self.set_state("launching")
+            self.add_playtime(game, played)
             return {"ok": True}
+
+    def cancel(self, game):
+        """B on the starting screen: the launch stops as Close game would,
+        SIGTERM then SIGKILL after --quit-grace, with reason cancelled
+        either way. Not a failure, nor a play (wait_game), and the game
+        never comes to the front (read_heartbeat, raise_game)."""
+        if game.kill_reason != "cancelled":
+            self.events.write("cancel", cart=game.cart, game=game.game_id,
+                              waited=time.monotonic() - game.started)
+            self.kill_game("cancelled", "cancelled while starting", signal.SIGTERM)
+            later(self.args.quit_grace, self._quit_timeout, game)
+        return {"ok": True, "cancelled": True}
 
     def _quit_timeout(self, game):
         with self.lock:
-            if self.game is game:
+            if self.game is not game:
+                return
+            if game.kill_reason == "cancelled":
+                # Still cancelled: a slow exit isn't the game's failure here.
+                self.kill_game("cancelled", f"cancelled while starting; did not exit within "
+                                            f"{self.args.quit_grace}s of SIGTERM")
+            else:
                 self.kill_game("quit_timeout", f"did not exit within {self.args.quit_grace}s of SIGTERM")
 
     def tasks_max_hit(self, game, now):
@@ -1446,6 +1553,8 @@ class Supervisor:
                     game.kill_by = None
                     self.kill_game("tasks_max", f"{game.kill_detail}; still running "
                                                 f"{a.quit_grace}s after SIGTERM")
+                if game and game.front_since is not None:
+                    self.playtime_tick(game, time.monotonic())
                 if not game or game.kill_reason:
                     continue
                 if game.cgroup is None:
@@ -1556,15 +1665,22 @@ class Supervisor:
             return {"ok": True, "state": self.state, "cart": g.cart if g else None,
                     "game": g.game_id if g else None,
                     "pid": g.pid if g else None, "pause_mode": self.args.pause,
-                    "slots": self.slots}
+                    "slots": self.slots, "later_slots": self.later_slots}
         if cmd == "pad_lost":
             return self.pad_lost(msg.get("key"), msg.get("why"), msg.get("t"))
         if cmd == "set_pads":
+            pads = msg.get("pads") or {}
+            slots = {str(k): (v if isinstance(v, dict) else {"key": v, "connected": True})
+                     for k, v in pads.items()}
+            if msg.get("later") and self.game:
+                # Change player order with a game suspended: the game keeps
+                # its numbering, and the next one gets this (wait_game).
+                self.later_slots = slots
+                return {"ok": True, "later": True}
+            self.later_slots = None  # a newer order than the one kept for later
             if self.game:
                 return {"ok": False, "error": "the game owns the slots while it runs"}
-            pads = msg.get("pads") or {}
-            self.slots = {str(k): (v if isinstance(v, dict) else {"key": v, "connected": True})
-                          for k, v in pads.items()}
+            self.slots = slots
             return {"ok": True}
         if cmd == "reset_failures":
             key = msg.get("game") or msg.get("cart")
@@ -1736,6 +1852,8 @@ def main():
                    help="abnormal exits in a row before a game is refused until reset_failures")
     p.add_argument("--launched-after", type=float, default=10.0,
                    help="seconds after its first frame at which a launch has worked: the count is cleared")
+    # Tests only: playtime reaches the record each time it passes a whole one of these.
+    p.add_argument("--playtime-step", type=float, default=60.0, help=argparse.SUPPRESS)
     p.add_argument("--log-max", default="8M", help="events.jsonl rotates to events.jsonl.1 past this")
     p.add_argument("--runs-keep", type=int, default=40, help="the newest games' run logs kept in runs/")
     p.add_argument("--runs-max-bytes", default="100M", help="and no more than this of them")
@@ -1752,6 +1870,8 @@ def main():
         # reaches the disk before we go, and no download starts meanwhile.
         with sup.lock:
             sup.library.closing = True
+            if sup.game:  # the next supervisor stops it: its playtime ends here
+                sup.add_playtime(sup.game, sup.behind(sup.game))
         sup.library.writer.flush()
 
 
