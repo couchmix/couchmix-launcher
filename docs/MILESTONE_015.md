@@ -320,3 +320,37 @@ There were no hands, and nothing was paired, forgotten or removed. The
 - **Forget's dialog starts on Cancel** (item 4): your call.
 - What earlier milestones left is still open: "Not provided",
   `stale_input_sigstop`, and the soak on the new model.
+
+## Review
+
+A review of `m15` (branch `m15-review`, `c30b859`) fixed five things, each
+with tests:
+- **couchmix-lsto, the privileged helper.** It could only ever write a link
+  timeout to an existing connection, but:
+  - its argument parsing was lax: whitespace and signs were accepted, and
+    there was no floor on the slots;
+  - it matched replies by opcode only;
+  - it held CAP_NET_RAW for the whole run.
+
+  Now it parses addresses, adapters and slots (1600–65535) strictly, and
+  rebuilds its output from the parsed values. It checks each reply's
+  length and handle. It holds no capability except CAP_NET_RAW, which is
+  raised for the one write only. Its 18 tests run against a fake HCI
+  controller.
+- **setup.sh:** it checks the helper's owner, mode and exact capability
+  bytes. A failed build now warns instead of aborting setup, and
+  couchmix-bt keeps the 20 s default without the helper.
+- **Player order:** `set_slots` numbers pads that arrived after the screen
+  looked, and drops pads that left. A new order survives a pad arriving or
+  a supervisor restart while a game is suspended.
+- **The volume tick:** a `pw-play` that hangs is killed after 1 s, so later
+  ticks aren't blocked.
+- **Hints:** the power menu over a dialog shows its own hints.
+
+Left as notes:
+- an order set while a game is suspended is lost if couchmix-input restarts
+  before the game ends;
+- a dialog interrupted by a BlueZ prompt comes back with its default focus.
+
+The Pi runs `c30b859`. The helper passed `--check` against the real
+controller.
