@@ -24,6 +24,13 @@ ever logged. And, from milestone 018's review: a NetworkManager with no
 connectivity check (the Pi's), which says full for any network, so a probe
 of our own decides; a check that never answers; and NetworkManager's own
 autoconnect of the old network waited for, not started over.
+
+And the hands-on finding of 2026-10-06: the old network's access point
+refusing the console for a while after a wrong password, NetworkManager
+giving up on it meanwhile, and nmcli's wait running out while
+NetworkManager is still at it. The way back follows NetworkManager until
+it's back, never says it failed meanwhile, never starts NetworkManager's
+attempt over, and lets another join or forget take over.
 """
 
 import copy
@@ -349,11 +356,105 @@ class NetworkTests:
         self.assertEqual(net.join(UP, "short")[1], "bad_password")
         self.assertEqual(net.forget(None)[1], "bad_ssid")
 
+    # ── the way back (the hands-on finding of 2026-10-06) ──
+    def quick(self, again=(0.3, 0.5)):
+        """The way back's timings shortened, and nmcli's wait for a
+        connection 1 s, so it can run out in a test."""
+        for name, v in (("BACK_AGAIN_S", again), ("BACK_TICK_S", (0.1, 0.1)), ("BACK_SLOW_S", 1.0),
+                        ("JOIN_S", 1)):
+            self.addCleanup(setattr, network, name, getattr(network, name, None))
+            setattr(network, name, v)
+
+    def history(self, n, timeout=20.0):
+        """Job n's states until it's done: (state, result, slow), as they
+        changed."""
+        seen = []
+
+        def step():
+            j = self.net.wire()["job"]
+            if j and j["n"] == n:
+                k = (j["state"], j["result"], j.get("slow"))
+                if not seen or seen[-1] != k:
+                    seen.append(k)
+                return j["state"] == "done"
+        self.wait(step, timeout)
+        self.wait(self.jobs_idle)
+        return seen
+
+    def falling_back(self):
+        return self.wait(lambda: (self.net.wire()["job"] or {}).get("state") == "falling_back")
+
+    def fallbacks(self):
+        return [r for r in self.logged if r["kind"] == "network_fallback"]
+
+    def test_the_old_network_refusing_the_console_after_a_wrong_password(self):
+        """The hands-on case: after a wrong password on Azule-guest, Azule's
+        access point (the same radio) refused the console for 108 s.
+        NetworkManager's own try gave up meanwhile, and nmcli's wait ran
+        out while NetworkManager was at it, so it said Azule hadn't come
+        back. Now it's followed until it's back, never said to have failed
+        on the way, and NetworkManager's attempts aren't started over."""
+        self.quick()
+        net = self.start(world(refuse_s=5, give_up_s=1.5, back_s=0.2))
+        n, _ = net.join(UP, "not the password")
+        seen = self.history(n)
+        j = net.wire()["job"]
+        self.assertEqual((j["result"], j["error"], j["back_to"]), ("fell_back", "wrong_password", HOME))
+        self.assertEqual([s for s in seen if s[0] == "done"], [("done", "fell_back", True)], "never failed")
+        self.assertIn(("falling_back", None, True), seen, "said it's still trying")
+        self.assertEqual(self.settled()["wifi"]["ssid"], HOME)
+        self.assertEqual(self.restarts(), 0, "NetworkManager's attempts weren't started over")
+        ups = self.fallbacks()
+        self.assertTrue(ups and all(u["ok"] for u in ups), "asked for again once NetworkManager gave up")
+
+    def test_nmclis_wait_running_out_isnt_the_end(self):
+        """NetworkManager doesn't bring the old network back by itself, and
+        once asked it keeps at it for longer than nmcli would wait. That's
+        not a failure: it's followed until it's up."""
+        self.quick()
+        net = self.start(world(autoconnect_back=False, refuse_s=5))
+        n, _ = net.join(UP, "not the password")
+        seen = self.history(n)
+        self.assertEqual([s for s in seen if s[0] == "done"], [("done", "fell_back", True)])
+        self.assertEqual(net.wire()["job"]["back_to"], HOME)
+        self.assertEqual(len(self.fallbacks()), 1, "asked once, then left to it")
+        self.assertEqual(self.restarts(), 0)
+
+    def test_joining_the_network_on_its_way_back_follows_it(self):
+        """In the hands-on case the user joined Azule by hand meanwhile,
+        which started NetworkManager's attempt over. The way back holds
+        nothing up, and a join of its network follows it."""
+        self.quick(again=(5,))
+        net = self.start(world(refuse_s=3))
+        n, _ = net.join(UP, "not the password")
+        self.falling_back()
+        n2, err = net.join(HOME)
+        self.assertIsNone(err, "not busy")
+        j = self.done(n2)
+        self.assertEqual((j["result"], j["error"]), ("joined", None))
+        self.assertEqual((self.restarts(), self.fallbacks()), (0, []), "followed, not brought up again")
+        self.assertEqual(self.settled()["wifi"]["ssid"], HOME)
+
+    def test_another_join_on_the_way_back_goes_back_there_too(self):
+        self.quick(again=(5,))
+        net = self.start(world(refuse_s=3))
+        n, _ = net.join(UP, "not the password")
+        self.falling_back()
+        n2, err = net.join(NEIGH, "not this one either")
+        self.assertIsNone(err)
+        j = self.done(n2, timeout=20)
+        self.assertEqual((j["result"], j["error"], j["back_to"]), ("fell_back", "wrong_password", HOME))
+        self.assertEqual(self.settled()["wifi"]["ssid"], HOME)
+        self.assertEqual(self.names(), ["netplan-wlan0-" + HOME])
+
 
 class Fake(NetworkTests, unittest.TestCase):
     def make(self, w):
         self.fake = fake_nmcli.Fake(w, sleep=lambda s: None)
         self.nm = Nmcli("nmcli", run=self.fake.run)
+
+    def restarts(self):
+        return self.fake.w.get("restarts", 0)
 
     def test_ethernet_when_plugged_in(self):
         w = world()
@@ -453,13 +554,73 @@ class Fake(NetworkTests, unittest.TestCase):
         self.assertEqual(self.settled()["wifi"]["ssid"], HOME)
 
     def test_the_way_back_brought_up_when_networkmanager_doesnt(self):
+        self.quick(again=(0.3,))
         net = self.start(world(autoconnect_back=False))
-        old, network.BACK_START_S = network.BACK_START_S, 0.3
-        self.addCleanup(setattr, network, "BACK_START_S", old)
         n, _ = net.join(UP, "not the password")
         j = self.done(n)
         self.assertEqual(j["result"], "fell_back")
-        self.assertIn(["-w", "45", "con", "up", "uuid", HOME_UUID], self.fake.calls)
+        self.assertIn(["-w", "0", "con", "up", "uuid", HOME_UUID], self.fake.calls, "asked for, not waited on")
+
+    def test_joining_a_network_networkmanager_is_bringing_up_follows_it(self):
+        """Offline, NetworkManager autoconnecting Couchmix Home, and Join on
+        it: followed, not started over."""
+        w = world(active={"wlan0": None, "eth0": None})
+        w["activating"] = {"wlan0": [HOME_UUID, time.monotonic() + 1.0]}
+        self.quick()
+        net = self.start(w)
+        n, _ = net.join(HOME)
+        self.assertEqual(self.done(n)["result"], "joined")
+        self.assertEqual(self.restarts(), 0)
+        self.assertFalse([c for c in self.fake.calls if "up" in c])
+
+    def test_stopping_on_the_way_back_leaves_networkmanager_at_it(self):
+        """couchmix-system stopping mid-way back (a deploy) with nothing
+        activating the old network (NetworkManager's autoconnect blocked):
+        it's asked for once more, so the console isn't left off."""
+        self.quick(again=(600,))
+        net = self.start(world(autoconnect_back=False))
+        net.join(UP, "not the password")
+        self.falling_back()
+        self.assertNotIn(["-w", "0", "con", "up", "uuid", HOME_UUID], self.fake.calls)
+        net.stop()
+        self.assertIn(["-w", "0", "con", "up", "uuid", HOME_UUID], self.fake.calls)
+
+    def test_forgetting_the_network_on_its_way_back_ends_it(self):
+        self.quick(again=(0.3,))
+        net = self.start(world(autoconnect_back=False, refuse_s=600))
+        net.join(UP, "not the password")
+        self.wait(self.fallbacks)
+        n, err = net.forget(HOME)
+        self.assertIsNone(err, "not busy")
+        self.assertEqual(self.done(n)["result"], "forgotten")
+        ups = len([c for c in self.fake.calls if "up" in c])
+        time.sleep(1.0)
+        self.assertEqual(len([c for c in self.fake.calls if "up" in c]), ups, "nothing to go back to")
+        self.assertIsNone(net.back)
+
+    def test_the_old_connection_deleted_meanwhile(self):
+        """The only way it fails: the old network's connection gone (deleted
+        from ssh, say). Nothing's trying then."""
+        self.quick(again=(0.3, 0.3))
+        net = self.start(world(autoconnect_back=False, refuse_s=600, give_up_s=0.3))
+        n, _ = net.join(UP, "not the password")
+        self.wait(self.fallbacks)
+        self.fake.nmcli(["con", "delete", "uuid", HOME_UUID])
+        j = self.done(n)
+        self.assertEqual((j["result"], j["error"], j["back_to"]), ("fallback_failed", "wrong_password", HOME))
+
+    def test_a_long_way_back_says_whether_its_in_range(self):
+        self.quick(again=(600,))
+        self.addCleanup(setattr, network, "BACK_LONG_S", network.BACK_LONG_S)
+        network.BACK_LONG_S = 1.5
+        net = self.start(world(autoconnect_back=False))
+        net.join(UP, "not the password")
+        j = self.wait(lambda: (lambda j: j if j.get("long") else None)(net.wire()["job"]))
+        self.assertEqual((j["state"], j["slow"], j["in_range"], j["following"]), ("falling_back", True, True, True))
+        self.fake.w["aps"] = [a for a in self.fake.w["aps"] if a["ssid"] != HOME]
+        net.refresh()
+        self.wait(lambda: net.wire()["job"]["in_range"] is False)
+        self.assertEqual(net.wire()["job"]["state"], "falling_back", "not given up on")
 
 
 @unittest.skipUnless(dbusmock and shutil.which("nmcli"), "needs python-dbusmock and nmcli (system/sim/nm)")
@@ -480,10 +641,11 @@ class Dbusmock(NetworkTests, dbusmock.DBusTestCase if dbusmock else unittest.Tes
         from dbusmock.templates import networkmanager as t
         self.proc, obj = self.spawn_server_template("networkmanager", {}, stdout=subprocess.DEVNULL)
         M = dbusmock.MOCK_IFACE
-        mock = nm_mock.install(self.dbus_con)
+        mock = self.mock = nm_mock.install(self.dbus_con)
         mock.SetWorld(json.dumps({a["ssid"]: {"psk": a.get("psk") if a.get("security") else None,
                                               "internet": a.get("internet", False), "portal": a.get("portal", False)}
-                                  for a in w["aps"]}), bool(w.get("autoconnect_back")), w.get("check", True))
+                                  for a in w["aps"]}), bool(w.get("autoconnect_back")), w.get("check", True),
+                      float(w.get("refuse_s") or 0), float(w.get("give_up_s") or 0))
         wlan = obj.AddWiFiDevice("wlan0", "wlan0", t.DeviceState.DISCONNECTED, dbus_interface=M)
         # Which network is in use, for nmcli's IN-USE: the template has none.
         dbus.Interface(self.dbus_con.get_object(nm_mock.NM, wlan), M).AddProperty(
@@ -523,6 +685,9 @@ class Dbusmock(NetworkTests, dbusmock.DBusTestCase if dbusmock else unittest.Tes
         # python-dbus but not to dbus-send, so it's the world's here; the
         # dbus-send answer is read in Pure, as the Pi gives it.
         self.nm.check_available = lambda: w.get("check", True)
+
+    def restarts(self):
+        return int(self.mock.Restarts())
 
 
 if __name__ == "__main__":

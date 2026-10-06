@@ -11,6 +11,15 @@ The template activates any connection at once and has no Update2 (nmcli
     connection that was up on the device goes down first, and with
     autoconnect_back comes back up after the failure, as NetworkManager
     autoconnects it.
+  - The hands-on finding of 2026-10-06: with refuse_s, every association
+    is refused for that long after a wrong password (reason 7). An
+    activation meanwhile stays activating, as NetworkManager keeps trying,
+    and is up once the refusal ends. With give_up_s, NetworkManager gives
+    an activation that long, then it fails (7: "association took too long"
+    three times) and isn't tried again (autoconnect blocked). The real
+    nmcli's -w runs out on its own meanwhile ("Timeout expired", rc 3)
+    while the activation goes on. Restarts counts activations started over
+    while on their way.
   - Joined, the connectivity is full, or limited (portal) for a network
     without internet; with the world's check off (the Pi's NetworkManager,
     no [connectivity] configured), full for any network, as NetworkManager
@@ -32,72 +41,88 @@ AP = "org.freedesktop.NetworkManager.AccessPoint"
 MOCK = "org.freedesktop.DBus.Mock"
 
 # The world, kept on the manager's mock object: {ssid: {"psk", "internet",
-# "portal"}}, whether NetworkManager brings the last network back, and
-# whether it has a connectivity check.
-SET_WORLD = """
+# "portal"}}, whether NetworkManager brings the last network back, whether
+# it has a connectivity check, how long associations are refused after a
+# wrong password, and how long NetworkManager gives an activation (0: no
+# end). And the activation itself, a function on the object
+# (cm_activate), so a failure's autoconnect goes the same way.
+SET_WORLD = r'''
 import json
 self.world = json.loads(args[0])
 self.autoconnect_back = bool(args[1])
 self.check = bool(args[2])
-"""
+self.refuse_s = float(args[3])
+self.give_up_s = float(args[4])
+self.refused_until = 0.0
+self.restarts = 0
 
-ACTIVATE = r'''
-NM = "org.freedesktop.NetworkManager"
-NM_PATH = "/org/freedesktop/NetworkManager"
-AC = "org.freedesktop.NetworkManager.Connection.Active"
-DEVICE = "org.freedesktop.NetworkManager.Device"
-AP = "org.freedesktop.NetworkManager.AccessPoint"
-WIRELESS = "org.freedesktop.NetworkManager.Device.Wireless"
-import dbusmock
-from gi.repository import GLib
-conn, dev, ap = args
-if dev == "/":
-    dev = [k for k in objects if "/Devices/wlan" in k][0]
-world = getattr(self, "world", {})
-cobj = dbusmock.get_object(conn)
-s = cobj.settings
-d = dbusmock.get_object(dev)
-ctype = s["connection"]["type"]
-ssid = bytes(bytearray(s.get("802-11-wireless", {}).get("ssid", b""))).decode() if ctype == "802-11-wireless" else None
-# What was up on the device goes down.
-old = d.Get(DEVICE, "ActiveConnection")
-old_conn = None
-if old != "/":
-    old_conn = dbusmock.get_object(old).Get(AC, "Connection")
-    self.RemoveActiveConnection(dev, old)
-    self.SetProperty(dev, WIRELESS, "ActiveAccessPoint", dbus.ObjectPath("/"))
-aps = list(getattr(d, "access_points", []))
-here = [a for a in aps if bytes(bytearray(dbusmock.get_object(a).Get(AP, "Ssid"))).decode() == ssid]
-want = world.get(ssid, {})
-psk = s.get("802-11-wireless-security", {}).get("psk")
-reason = 0
-if ctype == "802-11-wireless":
-    if not here:
-        reason = 53
-    elif want.get("psk") is not None and str(psk or "") != want["psk"]:
-        reason = 7
-n = 0
-acs = self.Get(NM, "ActiveConnections")
-while dbus.ObjectPath(NM_PATH + "/ActiveConnection/m%d" % n) in acs or (NM_PATH + "/ActiveConnection/m%d" % n) in objects:
-    n += 1
-path = NM_PATH + "/ActiveConnection/m%d" % n
-spec = here[0] if here else "/"
-self.AddObject(path, AC, {
-    "Devices": dbus.Array([dbus.ObjectPath(dev)], signature="o"), "Default6": False, "Default": not reason,
-    "Type": ctype, "Vpn": False, "Connection": dbus.ObjectPath(conn), "Master": dbus.ObjectPath("/"),
-    "Controller": dbus.ObjectPath("/"), "SpecificObject": dbus.ObjectPath(spec), "Uuid": s["connection"]["uuid"],
-    "State": dbus.UInt32(1), "StateFlags": dbus.UInt32(0), "Id": s["connection"]["id"],
-    "Ip4Config": dbus.ObjectPath("/"), "Ip6Config": dbus.ObjectPath("/"), "Dhcp4Config": dbus.ObjectPath("/"),
-    "Dhcp6Config": dbus.ObjectPath("/")}, [])
-self.object_manager_emit_added(path)
-acs = self.Get(NM, "ActiveConnections")
-acs.append(dbus.ObjectPath(path))
-self.SetProperty(NM_PATH, NM, "ActiveConnections", acs)
-if not reason:
-    # Activating, then activated a moment later: nmcli waits for the change.
+
+def cm_activate(self, conn, dev):
+    import time
+    import dbusmock
+    from gi.repository import GLib
+    NM = "org.freedesktop.NetworkManager"
+    NM_PATH = "/org/freedesktop/NetworkManager"
+    AC = "org.freedesktop.NetworkManager.Connection.Active"
+    DEVICE = "org.freedesktop.NetworkManager.Device"
+    AP = "org.freedesktop.NetworkManager.AccessPoint"
+    WIRELESS = "org.freedesktop.NetworkManager.Device.Wireless"
+    if dev == "/":
+        dev = [k for k in objects if "/Devices/wlan" in k][0]
+    world = getattr(self, "world", {})
+    s = dbusmock.get_object(conn).settings
+    d = dbusmock.get_object(dev)
+    ctype = s["connection"]["type"]
+    ssid = bytes(bytearray(s.get("802-11-wireless", {}).get("ssid", b""))).decode() \
+        if ctype == "802-11-wireless" else None
+    # What was up on the device goes down; one on its way is started over.
+    old = d.Get(DEVICE, "ActiveConnection")
+    old_conn = None
+    if old != "/":
+        a = dbusmock.get_object(old)
+        if a.Get(AC, "State") == 1:
+            self.restarts += 1
+        old_conn = a.Get(AC, "Connection")
+        self.RemoveActiveConnection(dev, old)
+        self.SetProperty(dev, WIRELESS, "ActiveAccessPoint", dbus.ObjectPath("/"))
+    aps = list(getattr(d, "access_points", []))
+    here = [a for a in aps if bytes(bytearray(dbusmock.get_object(a).Get(AP, "Ssid"))).decode() == ssid]
+    want = world.get(ssid, {})
+    psk = s.get("802-11-wireless-security", {}).get("psk")
+    reason = 0
+    if ctype == "802-11-wireless":
+        if not here:
+            reason = 53
+        elif want.get("psk") is not None and str(psk or "") != want["psk"]:
+            reason = 7
+    n = 0
+    acs = self.Get(NM, "ActiveConnections")
+    while dbus.ObjectPath(NM_PATH + "/ActiveConnection/m%d" % n) in acs or \
+            (NM_PATH + "/ActiveConnection/m%d" % n) in objects:
+        n += 1
+    path = NM_PATH + "/ActiveConnection/m%d" % n
+    spec = here[0] if here else "/"
+    self.AddObject(path, AC, {
+        "Devices": dbus.Array([dbus.ObjectPath(dev)], signature="o"), "Default6": False, "Default": not reason,
+        "Type": ctype, "Vpn": False, "Connection": dbus.ObjectPath(conn), "Master": dbus.ObjectPath("/"),
+        "Controller": dbus.ObjectPath("/"), "SpecificObject": dbus.ObjectPath(spec),
+        "Uuid": s["connection"]["uuid"], "State": dbus.UInt32(1), "StateFlags": dbus.UInt32(0),
+        "Id": s["connection"]["id"], "Ip4Config": dbus.ObjectPath("/"), "Ip6Config": dbus.ObjectPath("/"),
+        "Dhcp4Config": dbus.ObjectPath("/"), "Dhcp6Config": dbus.ObjectPath("/")}, [])
+    self.object_manager_emit_added(path)
+    acs = self.Get(NM, "ActiveConnections")
+    acs.append(dbus.ObjectPath(path))
+    self.SetProperty(NM_PATH, NM, "ActiveConnections", acs)
     d.Set(DEVICE, "ActiveConnection", dbus.ObjectPath(path))
-    def up(self=self, d=d, dev=dev, path=path, spec=spec, want=want, dbus=dbus, dbusmock=dbusmock, AC=AC,
-           DEVICE=DEVICE, WIRELESS=WIRELESS, NM=NM, NM_PATH=NM_PATH):
+    d.Set(DEVICE, "State", dbus.UInt32(50))
+
+    def mine():
+        """Still the device's activation: not started over since."""
+        return path in objects and d.Get(DEVICE, "ActiveConnection") == path
+
+    def up():
+        if not mine():
+            return False
         a = dbusmock.get_object(path)
         self.SetDeviceActive(dev, path)
         self.SetProperty(dev, WIRELESS, "ActiveAccessPoint", dbus.ObjectPath(spec))
@@ -109,31 +134,43 @@ if not reason:
         self.SetConnectivity(dbus.UInt32(c))
         self.SetProperty(NM_PATH, NM, "State", dbus.UInt32(70 if c == 4 else 60))
         return False
-    GLib.timeout_add(100, up)
-else:
-    d.Set(DEVICE, "ActiveConnection", dbus.ObjectPath(path))
-    d.Set(DEVICE, "State", dbus.UInt32(50))
-    def fail(self=self, d=d, dev=dev, path=path, reason=reason, old_conn=old_conn, dbus=dbus,
-             dbusmock=dbusmock, AC=AC, AP=AP, DEVICE=DEVICE, WIRELESS=WIRELESS):
+
+    def fail(why, back):
+        if not mine():
+            return False
         a = dbusmock.get_object(path)
-        d.Set(DEVICE, "StateReason", (dbus.UInt32(120), dbus.UInt32(reason)))
+        d.Set(DEVICE, "StateReason", (dbus.UInt32(120), dbus.UInt32(why)))
         d.Set(DEVICE, "State", dbus.UInt32(120))
-        d.EmitSignal(DEVICE, "StateChanged", "uuu", [dbus.UInt32(120), dbus.UInt32(50), dbus.UInt32(reason)])
+        d.EmitSignal(DEVICE, "StateChanged", "uuu", [dbus.UInt32(120), dbus.UInt32(50), dbus.UInt32(why)])
         a.Set(AC, "State", dbus.UInt32(4))
         a.EmitSignal(AC, "StateChanged", "uu", [dbus.UInt32(4), dbus.UInt32(3)])
         self.RemoveActiveConnection(dev, path)
         self.SetConnectivity(dbus.UInt32(1))
-        if old_conn is not None and getattr(self, "autoconnect_back", False):
-            self.activate_connection(self, old_conn, dev, "/")
-            self.SetConnectivity(dbus.UInt32(4))
-            back = bytes(bytearray(dbusmock.get_object(old_conn).settings["802-11-wireless"]["ssid"])).decode()
-            for a in getattr(d, "access_points", []):
-                if bytes(bytearray(dbusmock.get_object(a).Get(AP, "Ssid"))).decode() == back:
-                    self.SetProperty(dev, WIRELESS, "ActiveAccessPoint", dbus.ObjectPath(a))
+        if back and why == 7 and self.refuse_s:
+            self.refused_until = time.monotonic() + self.refuse_s  # the access point's lockout
+        if back and old_conn is not None and getattr(self, "autoconnect_back", False):
+            self.cm_activate(self, old_conn, dev)
         return False
-    GLib.timeout_add(200, fail)
-ret = dbus.ObjectPath(path)
+
+    now = time.monotonic()
+    if reason:
+        GLib.timeout_add(200, lambda: fail(reason, True))
+    else:
+        # Up once associations aren't refused; given up on (and not tried
+        # again) if NetworkManager's time for it runs out first.
+        ok_at = max(now + 0.1, self.refused_until)
+        give_up = now + self.give_up_s if self.give_up_s else None
+        if give_up is not None and give_up < ok_at:
+            GLib.timeout_add(int((give_up - now) * 1000), lambda: fail(7, False))
+        else:
+            GLib.timeout_add(int((ok_at - now) * 1000), up)
+    return dbus.ObjectPath(path)
+
+
+self.cm_activate = cm_activate
 '''
+
+ACTIVATE = "ret = self.cm_activate(self, args[0], args[1])"
 
 # A connection's settings changed in place, as NetworkManager's Update2
 # does: the template's Update also brings up any connection it's given
@@ -165,7 +202,8 @@ ret = p
 def install(bus):
     """The overrides, on a running template."""
     mock = dbus.Interface(bus.get_object(NM, NM_PATH), MOCK)
-    mock.AddMethod(MOCK, "SetWorld", "sbb", "", SET_WORLD)
+    mock.AddMethod(MOCK, "SetWorld", "sbbdd", "", SET_WORLD)
+    mock.AddMethod(MOCK, "Restarts", "", "u", "ret = dbus.UInt32(getattr(self, 'restarts', 0))")
     # nmcli registers a secret agent before it brings a connection up.
     mock.AddObject(NM_PATH + "/AgentManager", "org.freedesktop.NetworkManager.AgentManager", {},
                    [("Register", "s", "", ""), ("RegisterWithCapabilities", "su", "", ""), ("Unregister", "", "", "")])
