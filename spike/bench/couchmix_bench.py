@@ -2247,6 +2247,7 @@ def sc_pad_test(ctx):
     leave_pairing_screen(ctx)
     time.sleep(0.5)
     pad, out = ctx.pad, {}
+    input_log = Log(os.path.join(ctx.res, "input.jsonl"))  # couchmix-input's, from here on: its motors
     pad.tap("up")  # the top bar: the gear (focused last) or the avatar
     time.sleep(0.2)
     pad.tap("right")
@@ -2298,7 +2299,7 @@ def sc_pad_test(ctx):
     closed = [e for e in ctx.launcher_events(opened["t"]) if e["kind"] == "test_close"]
     out["home_start_and_b_did_nothing"] = not closed and ctx.sup.call("status").get("state") == "idle"
     # The triggers drove the motors (couchmix-input's records).
-    motors = [e for e in Log(os.path.join(ctx.res, "input.jsonl")).read(opened["t"]) if e["kind"] == "motors"]
+    motors = [e for e in input_log.read(opened["t"]) if e["kind"] == "motors"]
     out["triggers_drove_the_motors"] = (any(e["on"] and e["low"] and not e["high"] for e in motors)
                                         and any(e["on"] and e["high"] and not e["low"] for e in motors)
                                         and not motors[-1]["on"]) if motors else False

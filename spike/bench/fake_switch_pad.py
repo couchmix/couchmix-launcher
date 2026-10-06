@@ -95,6 +95,9 @@ class FakeSwitchPad(UHIDDevice):
         self.subcmds = []       # subcommand ids, in order
         self.out = []           # (monotonic, report id, rumble bytes, subcmd id or None)
         self.inputs = 0
+        # Buttons held, as the full report's three button bytes say them
+        # (right, shared, left): ZR is right's 0x80, ZL left's 0x80.
+        self.buttons = [0, 0, 0]
         self._next = 0.0
         self._run = False
         self._thread = None
@@ -115,7 +118,7 @@ class FakeSwitchPad(UHIDDevice):
         self.timer = (self.timer + 1) & 0xFF
         # battery full, sticks centred, the vibrator byte hid-nintendo wants
         # non-zero before it refreshes a rumble
-        return bytearray([rid, self.timer, 0x8E, 0, 0, 0,
+        return bytearray([rid, self.timer, 0x8E, *self.buttons,
                           0x00, 0x08, 0x80, 0x00, 0x08, 0x80, 0x80])
 
     def _reply(self, sub, args):
