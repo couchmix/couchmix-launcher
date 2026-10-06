@@ -1912,6 +1912,35 @@ class Playtime(Base):
         self.c = self.sup.start()  # the game is reaped, its last part-step gone
         self.assertEqual(self.playtime(gid), stored)
 
+    def test_a_clean_stop_keeps_the_seconds(self):
+        """systemd's SIGTERM, a game running: its time so far goes in, and
+        the next supervisor, which stops the game, adds nothing."""
+        gid = self.install("/game.wasc")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        since = self.front_time(gid)[1]
+        time.sleep(max(0.0, since + 1.5 - time.monotonic()))
+        self.sup.kill(signal.SIGTERM)
+        played = time.monotonic() - since
+        stored = self.sup.record(gid)["playtime_s"]
+        self.assertGreater(stored, 1.4)
+        self.assertLessEqual(stored, played)
+        self.c = self.sup.start()
+        self.assertEqual(self.playtime(gid), stored)
+
+    def test_a_crash_counts_to_the_end(self):
+        gid = self.install("/game.wasc")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(1.2)
+        os.kill(self.c.call("status")["pid"], signal.SIGKILL)
+        self.assertIsNotNone(self.c.wait_event("state", m, 15, state="idle"), self.sup.output())
+        p = self.playtime(gid)
+        self.assertAlmostEqual(p, self.front_time(gid)[0], delta=0.15)
+        self.assertGreater(p, 1.1)
+
 
 class LaterSlots(Base):
     """Change player order with a game suspended (milestone 015's leftover):
