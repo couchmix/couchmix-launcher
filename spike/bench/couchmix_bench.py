@@ -2432,10 +2432,15 @@ class BenchProfiles:
     close the bench's go, through the supervisor if the check didn't take
     them, and the profile that was playing plays again."""
 
+    # The bench's own names: a leftover is deleted, saves and all, by its
+    # exact name, never someone's that only starts the same way.
+    NAMES = ("Bench Two", "Bench Gone", "Bench Who")
+
     def __init__(self, ctx, name):
+        assert name in self.NAMES, name
         self.ctx = ctx
         for p in ctx.sup.call("profiles")["profiles"]:
-            if p["name"].startswith("Bench "):
+            if p["name"] in self.NAMES:
                 ctx.sup.call("delete_profile", id=p["id"])
         said = ctx.sup.call("profiles")
         self.first = said["active"]
