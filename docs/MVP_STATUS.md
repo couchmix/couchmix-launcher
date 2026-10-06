@@ -152,6 +152,24 @@ results:
 Fresh grim screenshots are in `docs/design/pi/`
 ([MILESTONE_014.md](MILESTONE_014.md), Review).
 
+Milestone 015 (branch `m15`) made the ten changes from the user's first
+session with the new launcher:
+- one Delete for Uninstall and Remove (the save is kept);
+- dialogs whose buttons have a focus;
+- the TV mode as one row with a picker;
+- All games' next row peeking in;
+- the top bar's focus shrinks the game tile;
+- a tick on each volume step;
+- Change player order;
+- a 5 s link supervision timeout on every gamepad (couchmix-bt, through a
+  helper with `cap_net_raw`), and the pairing screen about 5 s into a
+  pad's silence mid-game (5.1 s on the Pi, against about 15-23 s before).
+
+Every suite passes as before (launcher logic 356, couchmix-bt 91). On the
+Pi the bench passes as before plus `pad_silent_pairing`, and milestone
+014's numbers hold ([MILESTONE_015.md](MILESTONE_015.md), Results).
+HANDS_ON's "Milestone 015" is the hands-on part.
+
 Before ABI 4, on the code with the gaps built (branch `m007-gaps`), all
 passed:
 
