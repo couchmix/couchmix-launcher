@@ -397,7 +397,15 @@ class Backend(QObject):
 
     def sleep_settled(self):
         """The veil's fade is over: one more frame, which Frames reports
-        once it's out (sleepDrawn), and then the window freezes."""
+        once it's out (sleepDrawn), and then the window freezes. Not while
+        a loop still runs (Main.qml stops them all as the veil comes
+        down): a render-thread animator frozen mid-run goes on drawing,
+        and only a sync stops it."""
+        loops = [n for n in self.LOOPS if n in self.anims]
+        if loops and self.sleep_fade.interval() < 3000:
+            self.log("sleep_waits", anims=loops)
+            self.sleep_fade.start(self.sleep_fade.interval() + 200)
+            return
         self.sleep_done = self.sleep_seq
         self.view.update()
 
