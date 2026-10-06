@@ -145,6 +145,8 @@ class Backend(QObject):
     pageStatusChanged, pageStatus = view_property("pageStatus", "QVariantMap")
     kbChanged, kb = view_property("kb", "QVariantMap")
     pairingChanged, pairing = view_property("pairing", "QVariantMap")
+    orderChanged, order = view_property("order", "QVariantMap")
+    pickerChanged, picker = view_property("picker", "QVariantMap")
     dialogChanged, dialog = view_property("dialog", "QVariantMap")
     buttonsChanged, buttons = view_property("buttons", "QVariantMap")
     launchChanged, launch = view_property("launch", "QVariantMap")
@@ -166,6 +168,8 @@ class Backend(QObject):
         "pageStatus": Console.page_status_view,
         "kb": Console.kb_view,
         "pairing": Console.pairing_view,
+        "order": Console.order_view,
+        "picker": Console.picker_view,
         "dialog": Console.dialog_view,
         "buttons": Console.buttons_view,
         "launch": Console.launch_view,

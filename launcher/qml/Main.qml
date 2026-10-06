@@ -46,6 +46,7 @@ Item {
             visible: root.screen === "home" || root.screen === "all"
                      || root.screen === "game" || root.screen === "add"
                      || root.screen === "pairing" || root.screen === "settings"
+                     || root.screen === "order"
             focused: root.screen === "home" ? (backend.home.bar || "") : ""
         }
 
@@ -55,6 +56,7 @@ Item {
         AddGame { anchors.fill: parent; active: root.screen === "add" }
         Pairing { anchors.fill: parent; active: root.screen === "pairing" }
         Settings { anchors.fill: parent; active: root.screen === "settings" }
+        Order { anchors.fill: parent; active: root.screen === "order" }
 
         // Over the scrim: the Options menu's hints are its own.
         Hints {
@@ -62,7 +64,8 @@ Item {
             anchors.right: parent.right
             anchors.rightMargin: 120 * root.u
             y: parent.height - (48 + 56) * root.u
-            visible: backend.dialog.kind === undefined  // a dialog has its own A and B
+            // A dialog and the TV mode picker draw their own, over their scrim.
+            visible: backend.dialog.kind === undefined && backend.picker.rows === undefined
             hints: backend.hints
         }
     }
@@ -70,6 +73,13 @@ Item {
     Launching {
         anchors.fill: parent
         shown: root.look === "launching"
+    }
+
+    // The TV's modes, over Settings (under a dialog: the Keep question
+    // follows a choice, once the picker has closed).
+    Picker {
+        anchors.fill: parent
+        shown: root.screens && root.screen === "settings"
     }
 
     Dialog {

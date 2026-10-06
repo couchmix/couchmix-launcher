@@ -3,9 +3,10 @@
 // and 290 px down; the focused tile grows 10 px on every side. Two whole
 // rows show, as the mockup draws them, over plain ground: the grid slides
 // a row at a time to keep the focus in the two (backend.allGames.row),
-// under a clip from the focus ring's top to its bottom. (A third row
-// peeking in under them was cut flat through its badges: milestone 014's
-// review.)
+// under a clip from the focus ring's top. The next row peeks in under
+// them, its top quarter in view, so it's plain there's more (milestone
+// 015: the user couldn't find a game below the first two rows). Its
+// badges wait until it's in view: the clip would cut through them.
 //
 // Options on a game dims everything but its tile, as on home, and opens
 // its menu beside it.
@@ -29,9 +30,10 @@ Fader {
     readonly property real edge: 120 * u
     readonly property real rowTop: 290 * u
     // The grid's window: from the top of the focus ring on the first row
-    // to the bottom of the ring on the second.
+    // to a quarter of the way into the third.
+    readonly property real peek: Math.round(tile / u / 4) * u
     readonly property real viewTop: rowTop - grow - 18 * u
-    readonly property real viewBottom: rowTop + pitch + tile + grow + 18 * u
+    readonly property real viewBottom: rowTop + 2 * pitch + peek
 
     function colOf(i) { return i % cols }
     function rowOf(i) { return Math.floor(i / cols) }
@@ -109,11 +111,12 @@ Fader {
                     required property var model
                     readonly property bool focused: index === all.sel
                     readonly property int r: all.rowOf(index)
+                    readonly property bool peeking: r === all.firstRow + 2
 
                     objectName: "allTile"
                     kind: model.kind
                     name: model.name
-                    badge: model.badge
+                    badge: peeking ? "" : model.badge
                     brief: model.brief
                     tone: model.tone
                     icon: model.icon
@@ -124,9 +127,9 @@ Fader {
                     side: all.tile + 2 * all.grow
                     x: all.edge + all.colOf(index) * all.pitch - (size - all.tile) / 2
                     y: r * all.pitch - (size - all.tile) / 2
-                    // The two rows in view; while the grid slides, the row
-                    // on its way out too.
-                    visible: r >= all.firstRow - (slide.running ? 1 : 0) && r <= all.firstRow + (slide.running ? 2 : 1)
+                    // The two rows in view and the one peeking in; while
+                    // the grid slides, the row on its way out too.
+                    visible: r >= all.firstRow - (slide.running ? 1 : 0) && r <= all.firstRow + (slide.running ? 3 : 2)
                     z: focused && all.menuOpen ? 2 : 0
                     ring: focused && all.ringOn
 

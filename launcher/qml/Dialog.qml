@@ -1,15 +1,15 @@
 // A question over everything, in the milestone 014 design: the screen
 // under the ground's scrim, as behind the Options menu, and a raised panel
 // in the middle with the question, a muted line on what it means, and its
-// two buttons, the answer that goes ahead at the right. "Uninstall X?",
-// "Close X and start Y?", whether a game may use the network, a
-// controller asking BlueZ to connect, keeping a display mode.
+// two buttons. "Delete X?", "Close X and start Y?", whether a game may use
+// the network, a controller asking BlueZ to connect, keeping a display
+// mode, Forget, Restart and Shut down.
 //
-// Most are A for yes and B for no, and each button carries its button's
-// name, as on the pad in use. Restart and Shut down's confirm is the
-// exception (milestone 012): it has a focus, on Cancel when it opens
-// (info.focus "no"), the focused button has the ring, A presses it, and
-// the hints say so where they always are.
+// Every one has buttons you select (milestone 015): the action at the
+// left, Cancel (or what stands for it) at the right; the focused one has
+// the ring (info.focus "yes" or "no"), left and right move it, A presses
+// it and B cancels, as the hints say where they always are. The focus
+// starts on the action, or on Cancel where the action can't be taken back.
 import QtQuick
 
 Item {
@@ -17,8 +17,7 @@ Item {
     property bool shown
     readonly property real u: root.u
     readonly property var info: backend.dialog
-    readonly property string focusOn: info.focus || ""  // "yes", "no", or "" (A yes, B no)
-    readonly property bool focusing: focusOn !== ""
+    readonly property string focusOn: info.focus || "yes"
 
     visible: shown
 
@@ -92,60 +91,50 @@ Item {
             Row {
                 spacing: 24 * dlg.u
                 Answer {
-                    objectName: "dialogNo"
-                    which: "no"
-                    button: backend.buttons.B || "B"
-                    text: dlg.info.no || "No"
-                }
-                Answer {
                     objectName: "dialogYes"
                     which: "yes"
-                    button: backend.buttons.A || "A"
                     text: dlg.info.yes || "Yes"
+                }
+                Answer {
+                    objectName: "dialogNo"
+                    which: "no"
+                    text: dlg.info.no || "Cancel"
                 }
             }
         }
     }
 
-    // With a focus, A presses the focused button: the hints say so, where
-    // every screen has them (Main.qml's are hidden under a dialog).
+    // A presses the focused button: the hints say so, where every screen
+    // has them (Main.qml's are hidden under a dialog).
     Hints {
         objectName: "dialogHints"
-        visible: dlg.focusing
         anchors.right: parent.right
         anchors.rightMargin: 120 * dlg.u
         y: parent.height - (48 + 56) * dlg.u
-        hints: dlg.focusing ? backend.hints : []
+        hints: backend.hints
     }
 
+    // A button: the raised step's fill, and the focus ring when it has
+    // the focus, as every focused row has (Ringed.qml).
     component Answer: Ringed {
         id: a
         property string which
-        property string button
         property string text
         width: (col.width - 24 * dlg.u) / 2
         height: 84 * dlg.u
         focused: dlg.focusOn === which
         fill: Theme.raised2
 
-        Row {
+        Text {
             anchors.centerIn: parent
-            spacing: 14 * dlg.u
-            Glyph {
-                anchors.verticalCenter: parent.verticalCenter
-                visible: !dlg.focusing
-                label: a.button
-            }
-            Text {
-                anchors.verticalCenter: parent.verticalCenter
-                width: Math.min(implicitWidth, a.width - 120 * dlg.u)
-                elide: Text.ElideRight
-                text: a.text
-                color: Theme.text
-                font.family: Theme.sans
-                font.weight: Theme.semibold
-                font.pixelSize: 30 * dlg.u
-            }
+            width: Math.min(implicitWidth, a.width - 60 * dlg.u)
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
+            text: a.text
+            color: Theme.text
+            font.family: Theme.sans
+            font.weight: Theme.semibold
+            font.pixelSize: 30 * dlg.u
         }
     }
 }

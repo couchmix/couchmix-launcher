@@ -172,7 +172,7 @@ SECTIONS = [("display", "Display"), ("sound", "Sound"), ("controllers", "Control
             ("about", "About"), ("power", "Power")]
 # Rows in view at once, where a list can run long: it scrolls past them.
 PICKER_SHOWN = 7  # the TV's modes, in their picker (a TV can offer 44)
-PADS_SHOWN = 5  # the pads in Controllers
+PADS_SHOWN = 4  # the pads in Controllers, under Pair a controller and Change player order
 POWER_MENU = [("Restart", "reboot"), ("Shut down", "poweroff"), ("Cancel", "cancel")]
 POWER_CANCEL = 2  # the menu opens on Cancel
 POWER_HINTS = [("B", "Cancel"), ("A", "Select")]

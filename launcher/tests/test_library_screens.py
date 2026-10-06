@@ -161,19 +161,25 @@ class AllGames(Base, unittest.TestCase):
         """The grid's tiles that are drawn: [(item, box)]."""
         return [(t, self.box(t)) for t in self.under("allView", "allTile") if t.isVisible()]
 
-    def test_two_whole_rows_and_the_grid_slides_to_the_third(self):
-        """Two rows, whole, as the mockup: nothing of the third is drawn,
-        cut flat through its badges (milestone 014's review)."""
+    def test_two_whole_rows_the_next_peeking_and_the_grid_slides_to_it(self):
+        """Two rows, whole, as the mockup, and the next peeking in under
+        them, its top quarter in view, so it's plain there's more
+        (milestone 015). Its badges wait until it's in view: the clip would
+        cut through them (milestone 014's review)."""
         la = self.start()
         self.more_games(8)
         self.assertTrue(self.pump(lambda: len(la.all_items()) > 2 * console.COLS))
         la.open_all()
         self.draw()
         view = self.box(self.item("allView"))
-        self.assertEqual((round(view[1]), round(view[3])), (262, 850))
-        self.assertEqual([b for _, b in self.tiles() if b[1] > 850], [], "no third row")
-        self.assertEqual(len(self.tiles()), 2 * console.COLS)
-        self.assertLessEqual(max(round(b[3]) for it, b in self.drawn(self.item("allView"))), 850)
+        self.assertEqual((round(view[1]), round(view[3])), (262, 924))
+        whole = [(t, b) for t, b in self.tiles() if round(b[1]) < 862]
+        peek = [(t, b) for t, b in self.tiles() if round(b[1]) == 862]
+        self.assertEqual(len(whole), 2 * console.COLS)
+        self.assertEqual(len(peek), min(console.COLS, len(la.all_items()) - 2 * console.COLS))
+        self.assertEqual(924 - 862, round(246 / 4), "a quarter of a tile")
+        self.assertTrue(all(t.property("badge") == "" for t, _ in peek), "no badges cut in half")
+        self.assertEqual(len(self.tiles()), len(whole) + len(peek), "nothing below the peek")
         self.both("all-games-more")
 
         # Down twice: the grid slides up a row, and the row that left is
@@ -260,7 +266,8 @@ class GameInfo(Base, unittest.TestCase):
             values = [f["value"] for f in v["facts"]]
             self.assertFalse({"Creator", "Description", "Details"} & {f["label"] for f in v["facts"]}, name)
             self.assertFalse({lib.NOT_PROVIDED, lib.NOT_KNOWN} & set(values), name)
-            self.assertIn("Remove from library", v["actions"], name)
+            self.assertIn("Delete", v["actions"], name)
+            self.assertFalse({"Uninstall", "Remove from library"} & set(v["actions"]), name)
             for part in ("about", "buttons", "details"):
                 self.clear_of_hints(part)
             drawn = [it.property("text") for it, _ in self.drawn(self.item("buttons")) if it.property("text")]
@@ -269,8 +276,7 @@ class GameInfo(Base, unittest.TestCase):
             la.close_game()
         # Installed, with a save: Play first, its save's age.
         self.open("Probe")
-        self.assertEqual(self.backend.views["page"]["actions"],
-                         ["Play", "Uninstall", "Remove from library", "Clear save data"])
+        self.assertEqual(self.backend.views["page"]["actions"], ["Play", "Delete", "Clear save data"])
         facts = {f["label"]: f["value"] for f in self.backend.views["page"]["facts"]}
         self.assertEqual(facts["Save data"], "Last written 20 minutes ago")
 
