@@ -389,7 +389,10 @@ no hands.
 - **Nothing changed:** after everything, the connections (names, uuids,
   autoconnect), the devices, the netplan files' sha256s and the
   Bluetooth pairings are the same as before. No `couchmix-trial-`
-  connection was ever made.
+  connection was ever made. The only thing touched was the files
+  netplan's generator writes into `/run/NetworkManager/system-connections`.
+  `setup.sh`'s `daemon-reload` rewrites them from the same netplan files,
+  same sizes, as every deploy has done, and NetworkManager logged nothing.
 - **Left running:** this branch's code, all five services active, home
   in light, the screen awake, Screen off after at 15 minutes, the pairing
   screen closed. Two profiles as found, Player 1 (active) and Chris. The
