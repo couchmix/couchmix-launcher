@@ -70,6 +70,13 @@ class Shots:
         self.sup = bench.Sup(os.path.join(RT, "couchmix.sock"))
         self.pad = bench.Pad("couchmix-m14/pad0", settle=2.0)
         self.res = {"shots": {}, "notes": []}
+        # Records are read from where the log ends now: after a reboot the
+        # file still holds the last boot's records, whose clock was ahead.
+        try:
+            st = os.stat(LOG)
+            self.log_at = (st.st_size, st.st_ino)
+        except OSError:
+            self.log_at = (0, None)
 
     def tap(self, name, gap=0.35):
         t = self.pad.tap(name)
@@ -77,7 +84,8 @@ class Shots:
         return t
 
     def recs(self, since):
-        return [e for e in bench.read_jsonl(LOG, since)]
+        start, inode = self.log_at
+        return bench.read_jsonl(LOG, since, start=start, inode=inode)
 
     def wait(self, kind, since, timeout=3.0, **match):
         deadline = time.monotonic() + timeout
