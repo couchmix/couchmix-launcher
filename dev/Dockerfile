@@ -54,10 +54,16 @@ COPY --chown=couch:couch spike/bench couchmix-spike/bench
 COPY --chown=couch:couch spike/carts/out couchmix-spike/carts/out
 COPY --chown=couch:couch launcher/couchmix_launcher couchmix-launcher/couchmix_launcher
 COPY --chown=couch:couch launcher/qml couchmix-launcher/qml
+COPY --chown=couch:couch launcher/fonts couchmix-launcher/fonts
+COPY --chown=couch:couch launcher/assets couchmix-launcher/assets
 COPY --chown=couch:couch system/couchmix_system couchmix-system/couchmix_system
-# PipeWire's stand-ins only: the real wlr-randr reads labwc's output.
-COPY --chown=couch:couch system/sim/bin/wpctl system/sim/bin/pw-dump couchmix-system/sim/bin/
-COPY --chown=couch:couch system/sim/fake_pipewire.py couchmix-system/sim/
+# The stand-ins for PipeWire and wlopm (it keeps HEADLESS-1's power in a
+# file: turning the headless output off would leave VNC nothing to show).
+# Not wlr-randr's: the real one reads labwc's output.
+COPY --chown=couch:couch system/sim/bin/wpctl system/sim/bin/pw-dump system/sim/bin/pw-play \
+  system/sim/bin/wlopm couchmix-system/sim/bin/
+COPY --chown=couch:couch system/sim/fake_pipewire.py system/sim/fake_wlopm.py \
+  system/sim/fake_wlr_randr.py couchmix-system/sim/
 COPY --chown=couch:couch spike/pi/labwc/environment .config/labwc/environment
 COPY --chown=couch:couch dev/console/rc.xml .config/labwc/rc.xml
 COPY --chown=couch:couch dev/console couchmix-dev
