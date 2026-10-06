@@ -418,3 +418,187 @@ no hands.
 - **The setup's Wi-Fi step** puts "Set up Wi-Fi later" after every
   network, so with a long list it's a scroll away. B goes back a step,
   not past it.
+
+## Review
+
+A review of `m18` (branch `m18-review`, from `d2b0f7d`) confirmed 26
+findings across four lenses (network, Bluetooth, the launcher's flows,
+regressions) and refuted one. Three majors were in the network and
+Bluetooth code, two in the setup's flows. This branch fixes 23, each with
+a test, and leaves three, said why below. Some of the Results above no
+longer hold, and this section replaces them: `--self-connect` is gone,
+the setup's "Set up Wi-Fi later" moved, B after it goes back to the list,
+and the fallback's timing is longer than "about 45" in the worst case.
+
+### Fixed
+
+**couchmix-system (network.py)**
+- **No internet check on the Pi** (major). The Pi's NetworkManager has no
+  `[connectivity]` configured (`ConnectivityCheckAvailable` false), so it
+  says full for any network that's up. A join to a network with DHCP and
+  no way out, or a portal, was kept with autoconnect on, and the network
+  that worked was dropped. "X has no internet" could never show on the
+  console, and the setup's "online already" took any link as online. Now
+  couchmix-system reads `ConnectivityCheckAvailable` (through
+  `dbus-send`, no root needed), and where it's false and NetworkManager
+  says full, it fetches NetworkManager's GNOME check URL itself
+  (`http://nmcheck.gnome.org/check_network_status.txt`, 5 s, on a thread so
+  a hung name lookup can't hold it). That happens after each join, and for
+  the network in use whenever it changes and every 5 minutes. `setup.sh`
+  doesn't add a `[connectivity]` section: `deploy.sh` runs `setup.sh` on
+  the Pi, and NetworkManager's configuration is off limits there beyond
+  the polkit rule. A future image could add one, and the probe would then
+  stand down by itself. Tests: `test_no_check_a_network_without_internet_goes_back`
+  and `test_no_check_the_network_in_use_without_internet_says_so` run
+  against both fakes, and a "check": false world was added to
+  `fake_nmcli` and `nm_mock`. `CheckAvailable` reads `dbus-send`'s
+  answer, in the form the Pi gives it.
+- **A check that failed or timed out counted as a join that worked**
+  (minor). nmcli failing gave "unknown", and "unknown" was success. Now a
+  check that doesn't answer isn't a yes: `wait_online` keeps asking until
+  `CHECK_S`, and with internet before, a join that's never confirmed goes
+  back. Each check call gets 25 s, longer than NetworkManager's own 20.
+  Tests: `test_a_check_that_never_answers_isnt_a_yes`, `..._keeps_a_network_when_there_was_none`.
+- **The way back restarted NetworkManager's own reconnect** (minor). After
+  a failed join, the old network is normally still activating by
+  NetworkManager's autoconnect when couchmix-system looks, and a `con up`
+  over it starts it over. Now it waits (`came_back`: started within 3 s,
+  activated within 20) and brings it up only if NetworkManager doesn't.
+  The worst case offline is about two minutes (a trial timing out at 45 s,
+  or one up with no internet and a slow check, then the way back), and a
+  wrong password is usually well under a minute. HANDS_ON step 6 says so
+  now. `fake_nmcli` has `back_s` for a slow autoconnect. Tests:
+  `test_the_way_back_is_networkmanagers_own`, `..._brought_up_when_networkmanager_doesnt`.
+- **A restart mid-join kept a trial still connecting** (minor). `con
+  show`'s DEVICE is filled while a connection activates, so a deploy or
+  crash during a join renamed the trial to the network with autoconnect
+  on, before anyone knew its password worked. Now a trial at start is kept
+  only if it's activated and online. Otherwise it's deleted, and
+  NetworkManager goes back to the old network. Test:
+  `test_a_trial_still_connecting_or_without_internet_at_start_goes`.
+
+**The password and the logs**
+- **The Wi-Fi password could be rebuilt from the pad's presses** (major).
+  `launcher.jsonl` logged every press (`pad_button`, with its action) and
+  every focus move on the keyboard, and `input.jsonl` every press. Replayed
+  on a fresh keyboard they spelled the password exactly. Now, while the
+  password keyboard is up, the launcher logs no `pad_button` or
+  `focus_moved`, only a count (`wifipass_close`, `presses`). It also tells
+  couchmix-input (`{"cmd": "quiet", "on": true}`, sent as the screen
+  changes, again when couchmix-input reconnects, and dropped with the
+  client), which then logs presses without the action. `secret_free` and
+  drive.py's `no_password_in_the_logs` now replay what's logged on a
+  keyboard of their own and check it doesn't spell the password. The
+  Pi's logs had no `wifipass_open` yet, so nothing needed truncating.
+  Tests: `Review.test_the_password_cant_be_rebuilt_from_the_log`,
+  `test_quiet_presses_are_logged_without_their_action`.
+
+**couchmix-bt**
+- **Connect never came after a Pair** (major). BlueZ's Pair leaves the
+  link up (`Connected`) and connects no profile. The 3 s wait for "BlueZ's
+  own connection" was met at once by that link, so Connect, the thing that
+  opens the pad's HID, was skipped. On hardware every fresh pairing would
+  have been a bond with no input. The milestone's premise, a race with
+  BlueZ's own Connect 70 ms earlier, isn't in the 10-06 logs: that failure
+  was our Connect after an SDP that had failed. Connect follows a Pair at
+  once again, as it did before m18 and as worked on the Pi, and
+  `--self-connect` is gone. Test:
+  `test_multi_connect_follows_a_pair_that_leaves_the_link_up` (Pair
+  brings the link up, Connect must still come), which fails on `m18`.
+- **BlueZ dropping an unpaired pad reset its tries** (minor). Any removal
+  couchmix-bt didn't make started a pad's tries over, including BlueZ
+  expiring an unpaired device 30 s after it last heard it. So a pad left in
+  pairing mode whose Pair kept failing got three more tries, and two more
+  minutes of fast bursts, each time. Only a paired pad's removal resets
+  them now. Tests: `test_multi_an_unpaired_pad_bluez_drops_keeps_its_tries`
+  (fails on `m18`); `test_multi_forgetting_a_pad_starts_its_tries_over` now
+  forgets a paired pad.
+
+**couchmix-input**
+- **A rumble too small to encode crashed the service** (minor). Below code
+  1, nothing was written, `sent` stayed None and the next tick did
+  `now - None`. On now means what's encoded. Tests: `test_a_rumble_too_small_to_feel_is_nothing_not_a_crash`,
+  `test_a_strength_that_encodes_to_silence_is_off`.
+- **A trigger held on the test screen buzzed through dim and off** (minor).
+  The motors are silent while the screen is asleep and come back as the
+  triggers stand when it wakes. The launcher also ends the test when the
+  screen goes off. Tests: `test_the_screen_going_off_stops_a_tested_pads_motors`,
+  `PadTest.test_the_screen_going_off_ends_it`.
+- **The test's motors were gated only by the launcher** (minor). A game
+  taking the pads now ends every pad test and stops every motor in
+  couchmix-input itself, and `test_pad` and `rumble` are refused while it
+  runs. Test: `test_a_game_ends_a_pad_test_and_its_motors`.
+
+**The launcher**
+- **The setup's Wi-Fi list kept its focus by row** (major). A rescan that
+  reordered it moved the focus onto another network, and A could join an
+  open one nobody chose. The focus is kept by network now (`setup_key`),
+  as Settings keeps its rows by act. Test: `test_a_rescan_keeps_the_focus_on_its_network`.
+- **Back to step 2 online, the next state threw it forward** (minor). Only
+  coming online while the list is up skips the step now. Test:
+  `test_back_to_wifi_online_already_stays_there`.
+- **"Set up Wi-Fi later" was a scroll away, and B after it went to step 1**
+  (minor, two findings). It's now always the list's last row in view,
+  under four networks, and Up from the first network goes to it. After
+  it, B from Who's playing comes back to the list, which was shown, not
+  skipped. Tests: `test_set_up_wifi_later`, `test_later_is_one_press_away_however_many_networks`.
+- **The marker's removal was fire-and-forget** (minor). With
+  couchmix-system down at Keep, the next start ran the setup again. It's
+  asked again whenever a state still says wanted (at most every 5 s), and
+  the `setup` reply is read. Test: `test_the_markers_removal_is_asked_again`.
+- **Who's playing before the profiles were in** (minor). The form had no
+  profile, Start sent `add_profile`, and its reply left the setup stuck
+  on home. Now the form waits ("Waiting for the console's profiles...")
+  and renames the first profile once they come. An `add_profile` reply
+  during the setup moves it on regardless. Test: `test_whos_playing_waits_for_the_profiles`.
+- **Joins followed through the screen** (minor, two findings). A
+  couchmix-system restart mid-join left "Connecting..." for good, and Home,
+  the pairing screen or a second join dropped a join's result, including
+  the busy sentence. The join (or forget) is now tracked apart from its
+  screen (`net_job`). A state with no job, or another's, ends it with "The
+  console lost track of it". Left by B, Home or pairing, a toast says how
+  it went. Another join or forget waits for it ("Still joining X."), and a
+  busy refusal says so. Tests: `Review.test_a_restart_mid_join_says_so`,
+  `test_a_join_left_by_home_still_says_how_it_went`,
+  `test_one_join_at_a_time_and_busy_says_so`, `test_busy_on_the_join_screen_says_why`.
+- **A saved network's changed password offered only Done** (minor). A is
+  now Enter password, an empty keyboard for it. Test:
+  `test_a_saved_networks_password_that_no_longer_works`.
+- **Forgetting an open network said "type its password"** (minor). It says
+  "The console won't join it by itself any more." Test: `test_forgetting_an_open_network`.
+- **The network menu's title ran out of its panel** (minor). A 32-character
+  name now elides inside it. Test (headless):
+  `test_a_long_network_name_stays_in_its_menu`, which fails on `m18`'s
+  `Picker.qml`.
+- **Who's playing's keyboard said Done, the hints Next** (minor). The key
+  reads Next in the setup. Checked in `test_the_first_time_setup`.
+- **Wi-Fi scans every 20 s with the screen off** (minor). Scans happen only
+  while the screen is awake, with one as it wakes. Test: `Review.test_no_scans_in_the_dark`.
+
+### Checked and left
+
+- **The Imager's copy of the Wi-Fi password** (minor, left).
+  `/boot/firmware/network-config` keeps Azule's password, readable by
+  every uid and by anything that reads the card. Forget and Enter password
+  don't touch it. Stripping it belongs in `setup.sh` or the image, but on
+  this Pi that's changing network configuration, which the review mustn't
+  do, and it would leave cloud-init a broken network if it's ever enabled
+  again. Left for the image work: say if `setup.sh` should blank it.
+- **The sim's `home_resume_sigstop` failure** (minor, no change). The
+  flake was one run in three, under load. This review's `run.sh real` reports
+  the bench's verdicts with drive.py's checks (below).
+- **The password in nmcli's argv** (refuted). It is there for the moment
+  `con add` runs, and `/proc` has no hidepid. But on this Pi no uid that
+  could read it lacks a better way in: couchmix has passwordless sudo and
+  `settings.modify.system`, avahi is chrooted, systemd-timesync can't see
+  other uids' processes, and messagebus carries the password over D-Bus
+  either way. It's a hardening item if the console ever has an untrusted
+  second user. Not changed.
+- **The probe and Ethernet.** With Ethernet up, the probe goes out over
+  it, as NetworkManager's own global check does, so a Wi-Fi join with no
+  internet is kept while a cable is in. The console is online either way.
+  Left.
+- **The probe's URL** is NetworkManager's GNOME one, fetched every 5
+  minutes and after a join, only where NetworkManager doesn't check
+  itself. On the Pi that's the same request NetworkManager would make with
+  Debian's or GNOME's configuration.

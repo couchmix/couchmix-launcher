@@ -65,22 +65,27 @@ with your own password), and the setup is undone at its step 3.
    know isn't yours to join), A, type a wrong password (8 characters at
    least; the hints say which button is Shift, and the Show key shows
    what you typed), Join. It says Connecting..., then "That password
-   didn't work. Back on Azule." The Pi leaves Azule while it tries (a
-   few seconds to about 45 offline) and goes back to it by itself; B
-   (Done) leaves. ssh works again after. How long did it take, and did
-   the sentence read right?
+   didn't work. Back on Azule." The Pi leaves Azule while it tries and
+   goes back to it by itself: a wrong password should be under half a
+   minute offline. A network out of range, or one that joins but has no
+   internet, can take up to about two minutes before it's back on Azule,
+   which isn't a failure. B (Done) leaves. ssh works again after. How
+   long did it take, and did the sentence read right?
 7. **Rejoin Azule, typing its password.** A on Azule (the network in use)
    > Enter password: type the real password and Join. "Connected to
    Azule". The Pi keeps the Imager's connection too (two saved for
    Azule, the new one in use; Forget would take both). A typo instead is
-   step 6 again: back on Azule as it was.
+   step 6 again: back on Azule as it was. Neither log keeps which buttons
+   you pressed on the keyboard, only how many, so the password can't be
+   read back from them.
 8. **The first-time setup, by its hidden command.** I run it over ssh:
    `cd ~/couchmix-system && python3 -m couchmix_system --send
    '{"cmd": "setup", "run": true}'`. Then, with "Step N of 4" at the top:
    1. the pairing screen, the 8BitDo listed: A is Next;
    2. Wi-Fi is skipped (the Pi is online);
    3. Who's playing: the profile playing, its name and colour as they
-      are. Press + (Start) to keep them, so the console ends as it was;
+      are, the keyboard's last key reading Next. Press + (Start) to keep
+      them, so the console ends as it was;
    4. "Does this look right?": Keep. Choose another opens the TV modes;
       B gets out of it without changing anything.
    It ends on home, and doesn't come back after a restart.
