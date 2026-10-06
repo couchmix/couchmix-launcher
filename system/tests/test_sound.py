@@ -12,7 +12,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from couchmix_system.sound import (TICK, TICK_EVERY_S, AudioError, Sink, Sound, Wpctl, clamp,  # noqa: E402
+from couchmix_system.sound import (TICK, TICK_EVERY_S, TICK_STUCK_S, AudioError, Sink, Sound, Wpctl, clamp,  # noqa: E402
                                    hdmi_port, pick_sink)
 
 # A Pi 5: one ALSA card per HDMI port.
@@ -44,10 +44,20 @@ class FakeAudio:
         audio = self
 
         class Proc:
+            killed = False
+
             def poll(self):
                 return audio.playing
+
+            def kill(self):
+                self.killed = True
+                audio.playing = -9
+
+            def wait(self, timeout=None):
+                return audio.playing
         self.playing = None
-        return Proc()
+        self.proc = Proc()
+        return self.proc
 
     def state(self):
         if self.down:
@@ -226,10 +236,24 @@ class Ticking(unittest.TestCase):
 
     def test_not_over_one_still_playing(self):
         self.assertTrue(self.s.tick())
-        self.t += 1.0
+        self.t += 0.5
         self.assertFalse(self.s.tick(), "pw-play hasn't finished the last")
         self.audio.playing = 0
         self.assertTrue(self.s.tick())
+
+    def test_a_stuck_pw_play_doesnt_hold_every_tick_back(self):
+        """PipeWire not answering, or the sink gone under it: the 40 ms
+        tick's pw-play would never end, and no tick would play again."""
+        self.assertTrue(self.s.tick())
+        stuck = self.audio.proc
+        self.t += TICK_STUCK_S - 0.1
+        self.assertFalse(self.s.tick())
+        self.assertFalse(stuck.killed)
+        self.t += 0.2
+        self.assertTrue(self.s.tick())
+        self.assertTrue(stuck.killed)
+        self.assertEqual(len(self.audio.played), 2)
+        self.assertEqual([k for k, _ in self.logged if k == "tick_stuck"], ["tick_stuck"])
 
     def test_not_muted_nor_without_a_sink(self):
         self.s.change(muted=True)

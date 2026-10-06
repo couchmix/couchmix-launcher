@@ -33,6 +33,10 @@ from dataclasses import dataclass
 STEP = 5
 TICK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tick.wav")
 TICK_EVERY_S = 0.12
+# A pw-play still going this long after it started is stuck (the tick is 40
+# ms: PipeWire not answering, or its sink gone), and would hold back every
+# tick after it: it's killed.
+TICK_STUCK_S = 1.0
 
 
 class AudioError(Exception):
@@ -237,7 +241,15 @@ class Sound:
         if self.ticked is not None and now - self.ticked < TICK_EVERY_S:
             return False
         if self.ticking is not None and self.ticking.poll() is None:
-            return False
+            if now - self.ticked < TICK_STUCK_S:
+                return False
+            self.log("tick_stuck", after_s=round(now - self.ticked, 2))
+            try:
+                self.ticking.kill()
+                self.ticking.wait(timeout=1.0)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            self.ticking = None
         try:
             self.ticking = self.audio.play(self.sink.name, TICK)
         except AudioError as e:
