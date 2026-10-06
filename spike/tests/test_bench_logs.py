@@ -71,6 +71,18 @@ class AfterAReboot(unittest.TestCase):
         self.append({"t": 3.0, "kind": "focus_lost"})
         self.assertEqual([r["t"] for r in log.read()], [2.0, 3.0])
 
+    def test_recent_has_what_came_before_the_bench(self):
+        """How the bench finds the screen asleep, or the pairing screen
+        up, from before it started (milestone 016's review): in file
+        order, an earlier boot's larger timestamps too."""
+        self.append({"t": 59000.0, "kind": "screen_wake"}, {"t": 12.0, "kind": "screen_dim"})
+        log = Log(self.path)
+        self.assertEqual(log.read(), [])
+        self.assertEqual([r["kind"] for r in log.recent()], ["screen_wake", "screen_dim"])
+        self.append({"t": 13.0, "kind": "focus_gained"})
+        self.assertEqual([r["kind"] for r in log.recent(nbytes=60)], ["focus_gained"],
+                         "a line cut in two at the start is left out")
+
 
 if __name__ == "__main__":
     unittest.main()
