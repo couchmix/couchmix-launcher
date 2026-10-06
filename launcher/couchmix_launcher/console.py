@@ -2490,7 +2490,9 @@ class Console:
         return [(self.glyph(b), what) for b, what in self.hints_for()]
 
     def hints_for(self):
-        if self.dialog_key():
+        # The power menu, and the screen while the console goes down, cover
+        # a dialog under them and show their own; a BlueZ prompt is over both.
+        if self.dialog_key() and (self.prompt or not (self.power_menu or self.powering)):
             return self.dialog_hints()
         if (more := self.system_hints()) is not None:
             return more

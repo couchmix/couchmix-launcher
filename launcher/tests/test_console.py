@@ -2358,6 +2358,23 @@ class Dialogs(Base):
         self.assertEqual(starts, {"remove": "no", "clear_save": "no", "forget": "no", "network": "yes",
                                   "reboot": "no", "poweroff": "no", "prompt": "yes"})
 
+    def test_the_power_menu_over_a_dialog_shows_its_own_hints(self):
+        """The power button over a question: the menu takes the presses and
+        has its own hints, so the screen's bar names nothing of the dialog
+        under it. A BlueZ prompt over the menu has the bar again."""
+        c = self.connect()
+        c.confirm = {"cmd": "network", "id": "a1", "name": "Alpha", "domains": ["x.example"], "launch": {}}
+        self.assertEqual(c.hints(), [("B", "Not now"), ("A", "Select")])
+        c.power_pressed()
+        self.assertTrue(c.power_menu)
+        self.assertEqual(c.hints(), [])
+        c.on_bt({"event": "prompt", "id": 1, "request": "confirmation", "address": "1C:00"})
+        self.assertEqual(c.hints(), [("B", "Cancel"), ("A", "Select")])
+        self.press("confirm")
+        self.assertEqual((self.bt.last("answer")["accept"], c.power_menu), (True, True))
+        self.press("back")
+        self.assertEqual((c.power_menu, c.dialog_view()["kind"]), (False, "network"))
+
     def test_a_moved_focus_doesnt_carry_to_the_next(self):
         c = self.connect()
         c.ask_power("reboot")

@@ -3,8 +3,8 @@
 // its name, and the state it's in with the icon its tile's badge has.
 // Under that, at left, its buttons as Settings' rows, 480 px wide: what A
 // on its tile does first (Resume, Play, Play anyway, Download, Cancel
-// download), then the network permission, Uninstall, Remove from library
-// and Clear save data (console.page_actions). At right, from 720 px, the
+// download), then the network permission, Delete and Clear save data
+// (console.page_actions). At right, from 720 px, the
 // facts the record has (none it doesn't), then any notes.
 import QtQuick
 
