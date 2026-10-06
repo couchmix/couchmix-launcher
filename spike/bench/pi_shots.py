@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Milestone 014 on the Pi, without hands: grim screenshots of every screen
-a uinput pad can reach, in light and then dark, and back to light. On the
-Pi, as the console user (it needs the bench's uinput access):
+"""Milestones 014 and 015 on the Pi, without hands: grim screenshots of
+every screen a uinput pad can reach, in light and then dark, and back to
+light. On the Pi, as the console user (it needs the bench's uinput access):
 
   systemd-run --user --unit=shots --collect --wait -E WAYLAND_DISPLAY=wayland-0 \
     python3 ~/couchmix-spike/bench/pi_shots.py shots [--out DIR]
 
-Home, All games, Options on a game, Game info, the Uninstall dialog,
-Settings' sections, the Restart confirm, the pairing screen (briefly: it
-scans for real), the power menu (a uinput power button), and the probe
-suspended: home over it, its Options, and the switch question. Nothing is
-answered yes: every dialog is cancelled. Writes DIR/<screen>-<mode>.png and
-DIR/shots.json.
+Home, home with the top bar's gear focused, All games, Options on a game,
+Game info, the Delete dialog, Settings' sections, Display's TV mode and its
+picker, the Restart confirm, the pairing screen (briefly: it scans for
+real), Change player order, the power menu (a uinput power button), and
+the probe suspended: home over it, its Options, and the switch question.
+Nothing is answered yes: every dialog is cancelled, and no order is
+pressed. Writes DIR/<screen>-<mode>.png and DIR/shots.json.
 """
 
 import argparse
@@ -149,6 +150,14 @@ class Shots:
         self.ensure_idle()
         self.home()
         self.grim(f"home-{mode}")
+        # Up to the top bar: the gear has the focus, and the tile goes back
+        # to its size (milestone 015).
+        t = self.tap("up", 0.3)
+        e = self.wait("focus_moved", t, 1.0, screen="home")
+        if e and e.get("to") == "avatar":
+            self.tap("right", 0.3)
+        self.grim(f"home-gear-{mode}")
+        self.tap("down", 0.4)
         # All games, home's last tile.
         for _ in range(14):
             self.tap("right", 0.1)
@@ -170,20 +179,26 @@ class Shots:
                 self.home()
             if game.get("state") == "installed":
                 self.tap("start", 0.4)
-                self.tap("down", 0.3)  # Uninstall, after Game info
+                self.tap("down", 0.3)  # Delete, after Game info
                 t = self.tap("a", 0.5)
-                if self.wait("confirm_open", t, 2.0, cmd="uninstall"):
-                    self.grim(f"dialog-uninstall-{mode}")
-                self.tap("b", 0.4)  # Cancel
+                if self.wait("confirm_open", t, 2.0, cmd="remove"):
+                    self.grim(f"dialog-delete-{mode}")
+                self.tap("b", 0.4)  # Cancel (the focus is on it too)
             self.res.setdefault("first_game", name)
         else:
-            self.note("no library game: no Options, Game info or Uninstall shots")
+            self.note("no library game: no Options, Game info or Delete shots")
         self.home()
         # Settings, its sections, and Restart's confirm (cancelled).
         if self.settings():
             self.grim(f"settings-display-{mode}")
-            self.tap("a", 0.4)  # in among Display's rows: the TV mode in use, focused
+            self.tap("a", 0.4)  # in among Display's rows: the TV mode, focused
             self.grim(f"settings-display-in-{mode}")
+            t = self.tap("a", 0.5)  # its picker, on the mode in use
+            if self.wait("picker_open", t, 2.0):
+                self.grim(f"settings-display-picker-{mode}")
+            else:
+                self.note("the TV mode's picker didn't open")
+            self.tap("b", 0.4)  # back to Display, nothing chosen
             self.tap("b", 0.4)
             for sec in ("sound", "controllers", "storage", "about", "power"):
                 self.tap("down", 0.5)
@@ -205,6 +220,14 @@ class Shots:
             self.tap("b", 0.5)  # Done
             if not self.wait("pair_close", t, 3.0):
                 self.note("pairing screen didn't close")
+            # Change player order, under Pair a controller: B before any A.
+            self.tap("down", 0.3)
+            t = self.tap("a", 0.5)
+            if self.wait("order_open", t, 2.0):
+                self.grim(f"order-{mode}")
+                self.tap("b", 0.5)
+            else:
+                self.note("Change player order didn't open")
             self.home()
         # The power menu, from a uinput power button, cancelled.
         from evdev import UInput, ecodes as e

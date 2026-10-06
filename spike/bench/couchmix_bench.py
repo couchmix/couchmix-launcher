@@ -1886,6 +1886,136 @@ def sc_pad_lost_pairing(ctx):
     return out
 
 
+class FakePads:
+    """fake_pads.py's server (uhid pads the real hid-playstation drives:
+    a motion sensor that streams, and a silent mode that stops it, as a
+    pad out of range or put into pairing mode does), in the venv that has
+    hid-tools. A client of its socket, without importing it."""
+
+    def __init__(self, ctx):
+        venv = os.path.expanduser("~/couchmix/venv/bin/python")
+        if not os.path.exists(venv) or not os.access("/dev/uhid", os.R_OK | os.W_OK):
+            raise OSError("needs ~/couchmix/venv (hid-tools) and /dev/uhid (spike/pi/setup.sh)")
+        self.path = os.path.join(os.path.dirname(ctx.args.socket), "couchmix-bench-fakepads.sock")
+        self.proc = subprocess.Popen([venv, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_pads.py"),
+                                      "serve", "--socket", self.path],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self.s.connect(self.path)
+                break
+            except OSError:
+                self.s.close()
+                if time.monotonic() > deadline or self.proc.poll() is not None:
+                    self.close()
+                    raise OSError("fake_pads.py didn't start")
+                time.sleep(0.1)
+        self.f = self.s.makefile("r")
+
+    def call(self, cmd, **kw):
+        self.s.sendall((json.dumps({"cmd": cmd, **kw}) + "\n").encode())
+        return json.loads(self.f.readline())
+
+    def close(self):
+        self.proc.terminate()
+        try:
+            self.proc.wait(5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+
+
+def sc_pad_silent_pairing(ctx):
+    """A pad that goes silent mid-game (milestone 015): put into pairing
+    mode, turned off or out of range, a Bluetooth pad stops sending and
+    stays connected until its link supervision timeout. The game is paused
+    at once, as before (couchmix-input's watchdog, 0.5 s), and the pairing
+    screen comes over it about 5 s after the silence began, without waiting
+    for the kernel: under 10 s, where the 20 s timeout and the 3 s grace
+    took about 15-23 s. A stall the 8BitDo has (up to 3.5 s) pauses the game
+    but brings no pairing screen. The pad: a DualShock 4 made of uhid,
+    driven by the real hid-playstation (fake_pads.py), its motion sensor
+    streaming; the bench's own pad is unplugged first, so it's the only
+    one."""
+    if not ctx.qt_launcher():
+        return {"skipped": "needs the Qt launcher (milestone 015's lost-pad screen)"}
+    bt, why = bt_client(ctx, fake=False)
+    if why:
+        return {"skipped": why}
+    try:
+        pads = FakePads(ctx)
+    except OSError as e:
+        return {"skipped": str(e)}
+    out = {}
+    try:
+        ctx.ensure_idle()
+        session = pairing_session(bt)
+        if session and ctx.pad:
+            close_pairing(ctx, bt, session)
+        r = pads.call("add", id="lost", kind="ds4", mac="aa:bb:cc:00:15:01", rate_hz=250)
+        if not r.get("ok"):
+            return {"passed": False, "error": f"no fake pad: {r}"}
+        time.sleep(2.0)  # numbered, and couchmix-input has seen it stream
+        if ctx.pad:
+            ctx.pad.close()
+            ctx.pad = None
+        time.sleep(1.0)
+        r, ev = ctx.launch("probe.wasc")
+        if not ev:
+            return {"passed": False, "error": f"probe did not start: {r}"}
+        time.sleep(1.5)
+
+        # A stall: paused (as before), no pairing screen.
+        m, t = ctx.sup.mark(), time.monotonic()
+        pads.call("silent", id="lost", on=True)
+        paused = ctx.sup.wait_state("paused", m, 3)
+        out["stall_pauses_ms"] = ms(paused["t_recv"] - t) if paused else None
+        time.sleep(max(0.0, 3.5 - (time.monotonic() - t)))
+        pads.call("silent", id="lost", on=False)
+        time.sleep(3.0)
+        out["stall_paused"] = bool(paused)
+        out["stall_no_pairing"] = not ctx.wait_launcher("pair_open", t, timeout=0.1)
+        m = ctx.sup.mark()
+        ctx.sup.call("resume", t=time.monotonic())
+        out["resumed"] = bool(ctx.sup.wait_state("running", m, 3))
+        time.sleep(1.5)
+
+        # Silent for good: the pairing screen, timed from the silence.
+        m, t = ctx.sup.mark(), time.monotonic()
+        pads.call("silent", id="lost", on=True)
+        paused = ctx.wait_launcher("painted", t, timeout=3, state="paused")
+        out["silence_pauses"] = bool(paused)
+        out["paused_after_s"] = round(paused["t"] - t, 2) if paused else None
+        opened = ctx.wait_launcher("pair_open", t, timeout=15, why="no_controller", state="paused")
+        out["pairing_after_s"] = round(opened["t"] - t, 2) if opened else None
+        out["pairing_under_10_s"] = bool(opened and opened["t"] - t < 10)
+        out["not_before_the_stalls"] = bool(opened and opened["t"] - t > 4.0)
+        time.sleep(1.0)
+        out["scans"] = bool(pairing_session(bt))
+        ctx.screenshot("pairing-over-a-silent-pad")
+        # Back: it talks again, and B (its ○) closes the screen.
+        pads.call("silent", id="lost", on=False)
+        time.sleep(1.0)
+        t2 = time.monotonic()
+        pads.call("press", id="lost", button="east")
+        closed = ctx.wait_launcher("pair_close", t2, timeout=3)
+        out["b_closes_it"] = bool(closed)
+        if not closed and pairing_session(bt):
+            bt.call("pair_cancel")
+    finally:
+        pads.call("remove", id="lost")
+        pads.close()
+        if ctx.pad is None:
+            ctx.pad = Pad()
+        if pairing_session(bt):
+            bt.call("pair_cancel")
+        ctx.ensure_idle()
+    keep = ("passed", "stall_pauses_ms", "paused_after_s", "pairing_after_s")
+    out["passed"] = all(v for k, v in out.items() if k not in keep)
+    return out
+
+
 CHECKS = [
     ("home_resume_sigstop", lambda c: sc_home_resume(c, "sigstop")),
     ("home_resume_coop", lambda c: sc_home_resume(c, "coop")),
@@ -1918,6 +2048,7 @@ CHECKS = [
     ("multi_pair", sc_multi_pair),
     ("no_discovery", sc_no_discovery),
     ("pad_lost_pairing", sc_pad_lost_pairing),
+    ("pad_silent_pairing", sc_pad_silent_pairing),
 ]
 
 
