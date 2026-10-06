@@ -29,11 +29,38 @@ Joining never cuts the console off:
     reboot (NetworkManager saves it; on the Pi, as a netplan file). The
     connections that were there stay as they were.
   - It failed: the trial connection is deleted and the network that was in
-    use comes back: NetworkManager's own autoconnect is waited for (a
-    con up over it would start it again), and only if it doesn't, it's
-    brought up. The result says so. A trial left by a crash is cleared at
-    the next start, unless it's up and online: then it's kept.
+    use is brought back, for as long as that takes (the way back, below).
+    A trial left by a crash is cleared at the next start, unless it's up
+    and online: then it's kept.
   - Forgetting deletes every saved connection for that name.
+
+The way back (the hands-on finding of 2026-10-06: after a wrong password on
+Azule-guest, Azule's access point, the same radio, refused the console for
+108 s. We gave NetworkManager's own autoconnect 20 s, then started its
+attempt over with `nmcli -w 45 con up`, and when that wait ran out said
+Azule hadn't come back, with NetworkManager still at it):
+  - NetworkManager's state is followed, not nmcli's exit code: the old
+    connection is looked at every second (every 5 s once it's been long).
+  - While NetworkManager is activating it, it's left to it: a con up over
+    it starts it over, another drop and association.
+  - When nothing is (NetworkManager's attempt ended, or its autoconnect
+    never started, or is blocked: its retries used up, or "no secrets"
+    once its tries at associating ran out, which blocks it until a secret
+    agent registers), it's asked for with `nmcli -w 0 con up`: no wait,
+    and nmcli registers an agent, which clears that block. First 5 s after
+    the trial went (the Pi's autoconnect started in 2.8 s), then 10, 20,
+    40 and every 60 s after each attempt of NetworkManager's ends.
+  - It ends only when the old network is up again, the Wi-Fi is up on
+    another saved network (NetworkManager's choice), the old connection
+    is gone (deleted from elsewhere: fallback_failed, its only failure), a
+    join or forget takes over, or the service stops (NetworkManager is
+    then left activating it). It's never reported failed while anything
+    is still trying.
+  - Meanwhile the job is falling_back, with following true: another join
+    or forget may start, and takes over. A join of the network on its way
+    back follows it rather than starting it over. slow (past 20 s) and
+    long (past 3 minutes), with in_range (its name in the last scan), let
+    the launcher say how it's going.
 
 Errors are a word the launcher turns into a sentence: wrong_password,
 out_of_range, no_internet, portal, needs_password, unsupported (WEP and
@@ -58,8 +85,11 @@ CALL_S = 15.0  # a quick nmcli call's timeout
 JOIN_S = 45  # nmcli -w for bringing a connection up
 CHECK_S = 10.0  # the connectivity check after a join, given this long to say full
 CHECK_CALL_S = 25.0  # one `nmcli networking connectivity check`: NetworkManager's own takes up to 20 s
-BACK_WAIT_S = 20.0  # after a failed join, NetworkManager's autoconnect of the old network, waited for this long
-BACK_START_S = 3.0  # ... once it has started; if it hasn't by then, it's brought up
+# The way back (the module's docstring). Seconds.
+BACK_TICK_S = (1.0, 5.0)  # NetworkManager's state looked at this often; the second once it's long
+BACK_AGAIN_S = (5, 10, 20, 40, 60)  # nothing activating it this long: con up; the last for every one after
+BACK_SLOW_S = 20.0  # "Still trying to get back on X" (it usually takes 3-10 s)
+BACK_LONG_S = 180.0  # what to do, said (on 10-06 the access point refused the console for 108 s)
 # Our own connectivity check, where NetworkManager has none (its
 # ConnectivityCheckAvailable is false): NetworkManager's GNOME URL and
 # answer. Any other answer is a portal; none is limited.
@@ -227,6 +257,9 @@ class Network:
         self.st = {"available": None, "error": None, "ethernet": None, "wifi": None, "connectivity": "unknown",
                    "networks": [], "saved": [], "scanning": False, "scanned": False, "job": None}
         self.profiles = []  # [{"id", "uuid", "ssid", "autoconnect", "device"}] for Wi-Fi
+        # The way back after a failed join (go_back), while it lasts. Only
+        # the thread touches it.
+        self.back = None
 
     # ── what goes out ──
     def wire(self):
@@ -242,8 +275,19 @@ class Network:
         self.changed()
 
     def busy(self):
+        """A job under way that another mustn't interrupt. One that's only
+        following NetworkManager (the way back) isn't: a new one takes
+        over."""
         j = self.st["job"]
-        return bool(j and j.get("state") != "done")
+        return bool(j and j.get("state") != "done" and not j.get("following"))
+
+    def new_job(self, kind, ssid):
+        """Under the lock."""
+        self.job_n += 1
+        self.st["job"] = {"n": self.job_n, "kind": kind, "ssid": ssid, "state": "starting", "result": None,
+                          "error": None, "back_to": None, "following": False, "slow": False, "long": False,
+                          "in_range": None, "instead": False}
+        return self.job_n
 
     # ── asks, from the service's loop ──
     def start(self):
@@ -281,10 +325,7 @@ class Network:
         with self.lock:
             if self.busy():
                 return None, "busy"
-            self.job_n += 1
-            n = self.job_n
-            self.st["job"] = {"n": n, "kind": "join", "ssid": ssid, "state": "starting", "result": None,
-                              "error": None, "back_to": None}
+            n = self.new_job("join", ssid)
         self.changed()
         self.jobs.put(("join", {"n": n, "ssid": ssid, "password": password}))
         return n, None
@@ -295,28 +336,37 @@ class Network:
         with self.lock:
             if self.busy():
                 return None, "busy"
-            self.job_n += 1
-            n = self.job_n
-            self.st["job"] = {"n": n, "kind": "forget", "ssid": ssid, "state": "starting", "result": None,
-                              "error": None, "back_to": None}
+            n = self.new_job("forget", ssid)
         self.changed()
         self.jobs.put(("forget", {"n": n, "ssid": ssid}))
         return n, None
 
     # ── the thread ──
     def work(self):
+        """The jobs, one at a time, and the way back's look at
+        NetworkManager whenever it's due, between them."""
         while self.running:
-            item = self.jobs.get()
-            if item is None:
-                return
-            kind, kw = item
+            b = self.back
             try:
-                getattr(self, "do_" + kind)(**kw)
-            except Exception as e:  # noqa: BLE001 -- a bug in one job mustn't stop the next
-                import traceback
-                self.log("network_error", job=kind, error=repr(e), trace=traceback.format_exc()[-1500:])
-                if kind in ("join", "forget"):
-                    self.job(kw.get("n"), state="done", result="failed", error="failed")
+                item = self.jobs.get(timeout=max(0.0, b["next"] - time.monotonic()) if b else None)
+            except queue.Empty:
+                item = "tick"
+            if item is None:
+                break
+            if item != "tick":
+                self.run_job(*item)
+            if self.back and time.monotonic() >= self.back["next"]:
+                self.run_job("back", {})
+        self.run_job("hand_over", {})
+
+    def run_job(self, kind, kw):
+        try:
+            getattr(self, "do_" + kind)(**kw)
+        except Exception as e:  # noqa: BLE001 -- a bug in one job mustn't stop the next
+            import traceback
+            self.log("network_error", job=kind, error=repr(e), trace=traceback.format_exc()[-1500:])
+            if kind in ("join", "forget"):
+                self.job(kw.get("n"), state="done", result="failed", error="failed", following=False)
 
     def job(self, n, **kw):
         with self.lock:
@@ -353,6 +403,14 @@ class Network:
         when it isn't active."""
         rows, _ = self.nm.rows("-t", "-f", "UUID,STATE", "con", "show", "--active")
         return next((r[1] for r in rows or [] if len(r) >= 2 and r[0] == uuid), None)
+
+    def ssid_for(self, uuid):
+        if uuid not in self.ssid_of:
+            rc, ssid, _ = self.nm("-t", "-g", "802-11-wireless.ssid", "con", "show", "uuid", uuid)
+            if rc != 0:
+                return None
+            self.ssid_of[uuid] = split(ssid.rstrip("\n"))[0] if ssid.strip() else ""
+        return self.ssid_of[uuid] or None
 
     def do_refresh(self, why):
         self.read(why)
@@ -507,7 +565,14 @@ class Network:
         dev = wifi["device"]
         old = {"uuid": wifi["uuid"], "ssid": wifi["ssid"]} if wifi.get("uuid") else None
         was_online = self.online()
-        if old and old["ssid"] == ssid and password is None and wifi["connected"]:
+        back, self.back = self.back, None
+        if back:
+            # An earlier join's way back, taken over: if this one fails too,
+            # it's that network it goes back to, whatever the device is
+            # doing right now.
+            old, was_online = {"uuid": back["uuid"], "ssid": back["ssid"]}, back["was_online"]
+            self.log("network_back_ended", ssid=back["ssid"], why="join", waited_s=self.waited(back))
+        if wifi["connected"] and wifi["ssid"] == ssid and password is None:
             return self.job(n, state="done", result="joined", error=None)
         near = next((x for x in self.st["networks"] if x["ssid"] == ssid), None)
         kind = near["kind"] if near else ("psk" if password else "open")
@@ -515,8 +580,17 @@ class Network:
             return self.job(n, state="done", result="failed", error="unsupported")
         saved = [p for p in self.profiles if p["ssid"] == ssid and not p["id"].startswith(TRIAL)]
         trial = None
+        ids = [p["uuid"] for p in saved]
         if password is None and saved:
             target = saved[0]["uuid"]
+            # On its way already (the way back, or NetworkManager's own
+            # autoconnect): followed, not started over.
+            going = back["uuid"] if back and back["uuid"] in ids else \
+                wifi["uuid"] if wifi.get("uuid") in ids and not wifi["connected"] else None
+            if going:
+                self.log("network_join", ssid=ssid, following=True, old=(old or {}).get("ssid"))
+                self.job(n, state="connecting", following=True)
+                return self.go_back(n, {"uuid": going, "ssid": ssid}, dev, was_online, joining=True, was=back)
         elif password is None and kind != "open":
             return self.job(n, state="done", result="failed", error="needs_password")
         else:
@@ -550,23 +624,13 @@ class Network:
             return self.job(n, state="done", result="joined", error=error)
         if trial:
             self.nm("con", "delete", "uuid", trial)
-        back = None
         if old and old["uuid"] != target:
-            self.job(n, state="falling_back", back_to=old["ssid"])
-            # NetworkManager goes back to it by itself (it's autoconnect),
-            # and a con up while it's on its way would start it over.
-            if self.came_back(old["uuid"]):
-                back, rc2, err2 = True, 0, ""
-            else:
-                rc2, _, err2 = self.nm("-w", JOIN_S, "con", "up", "uuid", old["uuid"],
-                                       timeout=JOIN_S + 15)
-                back = rc2 == 0
-            self.log("network_fallback", ssid=old["ssid"], ok=back, detail=(err2 or "")[:300] if rc2 else None)
+            # The heading can say it didn't work at once (error), while the
+            # way back goes on.
+            self.job(n, state="falling_back", back_to=old["ssid"], error=error, following=True)
+            return self.go_back(n, old, dev, was_online, failed=None if trial else target)
         self.read("join_failed")
-        if back is None:
-            return self.job(n, state="done", result="failed", error=error)
-        return self.job(n, state="done", result="fell_back" if back else "fallback_failed", error=error,
-                        back_to=old["ssid"])
+        return self.job(n, state="done", result="failed", error=error)
 
     def add_trial(self, dev, ssid, password, kind):
         """A connection of its own for the network, autoconnect off until
@@ -594,20 +658,109 @@ class Network:
         if rc != 0:
             self.log("network_keep", ssid=ssid, ok=False, error=err[:300])
 
-    def came_back(self, uuid):
-        """After a failed join: NetworkManager's autoconnect bringing the old
-        network back, waited for. It starts within BACK_START_S or it's
-        taken as not coming; once started, it has BACK_WAIT_S."""
-        t0 = time.monotonic()
-        while True:
-            state = self.active_state(uuid)
-            waited = time.monotonic() - t0
-            if state == "activated":
-                self.log("network_came_back", waited_s=round(waited, 1))
-                return True
-            if waited >= BACK_WAIT_S or (state is None and waited >= BACK_START_S):
-                return False
-            time.sleep(0.5)
+    # ── the way back (the module's docstring) ──
+    def go_back(self, n, net, dev, was_online, failed=None, joining=False, was=None):
+        """Job n follows net ({"uuid", "ssid"}) until it's up on dev. failed:
+        the saved connection a join asked for, which NetworkManager may still
+        be activating after nmcli's wait ran out (taken down for net at
+        once). joining: the job is a join of net itself. was: the way back
+        this one carries on (same network), its clock and tries kept."""
+        now = time.monotonic()
+        same = was and was["uuid"] == net["uuid"]
+        self.back = {"n": n, "uuid": net["uuid"], "ssid": net["ssid"], "dev": dev, "was_online": was_online,
+                     "failed": failed, "joining": joining, "since": was["since"] if same else now,
+                     "quiet": was["quiet"] if same else now, "ups": was["ups"] if same else 0,
+                     "seen": None, "said": None, "next": now}
+        self.log("network_back", ssid=net["ssid"], n=n, joining=joining, waited_s=self.waited(self.back))
+
+    @staticmethod
+    def waited(b):
+        return round(time.monotonic() - b["since"], 1)
+
+    def do_back(self):
+        """One look at NetworkManager, and what follows from it."""
+        b = self.back
+        if not b:
+            return
+        now = time.monotonic()
+        b["next"] = now + BACK_TICK_S[1 if now - b["since"] >= BACK_LONG_S else 0]
+        rows, err = self.nm.rows("-t", "-f", "UUID,STATE,DEVICE", "con", "show", "--active")
+        if rows is None:
+            if b["seen"] != ("nmcli", err):
+                b["seen"] = ("nmcli", err)
+                self.log("network_back_seen", ssid=b["ssid"], error=(err or "")[:200], waited_s=self.waited(b))
+            return self.back_words(b)  # NetworkManager isn't answering: looked at again next time
+        mine = next((r[1] for r in rows if len(r) >= 3 and r[0] == b["uuid"]), None)
+        other = next((r for r in rows if len(r) >= 3 and r[2] == b["dev"] and r[0] != b["uuid"]), None)
+        if (mine, other and other[:2]) != b["seen"]:
+            b["seen"] = (mine, other and other[:2])
+            self.log("network_back_seen", ssid=b["ssid"], state=mine or "none", other=other[:2] if other else None,
+                     waited_s=self.waited(b))
+        if mine == "activated":
+            return self.back_over(b, "fell_back", b["ssid"])
+        if other and other[0] != b["failed"]:
+            if other[1] == "activated":
+                # NetworkManager chose another saved network: online, not cut off.
+                return self.back_over(b, "fell_back", self.ssid_for(other[0]) or b["ssid"], instead=True)
+            b["quiet"] = now  # it's activating another: not interrupted
+        elif mine:
+            b["quiet"] = now  # NetworkManager is at it (activating): left to it
+        else:
+            # Nothing under way for it: NetworkManager's attempt ended, or
+            # its autoconnect didn't start or is blocked. A join's own
+            # network still activating (failed) is replaced at once.
+            gap = 0 if other else BACK_AGAIN_S[min(b["ups"], len(BACK_AGAIN_S) - 1)]
+            if now - b["quiet"] >= gap:
+                rc, _, err = self.nm("-w", "0", "con", "up", "uuid", b["uuid"])
+                b["ups"] += 1
+                b["quiet"] = time.monotonic()
+                self.log("network_fallback", ssid=b["ssid"], up=b["ups"], ok=rc == 0, waited_s=self.waited(b),
+                         detail=(err or "")[:300] if rc else None)
+                if rc == 10:  # no such connection: forgotten meanwhile, by something else
+                    return self.back_over(b, "fallback_failed", b["ssid"])
+        self.back_words(b)
+
+    def back_words(self, b):
+        """slow, long and in_range, for the launcher's words, when they
+        change."""
+        waited = time.monotonic() - b["since"]
+        words = (waited >= BACK_SLOW_S, waited >= BACK_LONG_S,
+                 any(x["ssid"] == b["ssid"] for x in self.st["networks"]))
+        if words != b["said"]:
+            if b["said"] is None or words[:2] != b["said"][:2]:
+                self.log("network_back_slow", ssid=b["ssid"], slow=words[0], long=words[1], in_range=words[2],
+                         waited_s=round(waited, 1), ups=b["ups"])
+            b["said"] = words
+            self.job(b["n"], slow=words[0], long=words[1], in_range=words[2])
+
+    def back_over(self, b, result, ssid, instead=False):
+        self.back = None
+        self.log("network_came_back" if result == "fell_back" else "network_back_gone", ssid=ssid,
+                 waited_s=self.waited(b), ups=b["ups"], instead=instead, joining=b["joining"])
+        self.read("came_back")
+        if b["joining"]:
+            # A join of the network on its way back: joined, or (rarely) not.
+            if result == "fell_back" and not instead:
+                return self.job(b["n"], state="done", result="joined", error=None, following=False)
+            if result == "fallback_failed":
+                return self.job(b["n"], state="done", result="failed", error="failed", following=False)
+            return self.job(b["n"], state="done", result="fell_back", error="failed", back_to=ssid, instead=True,
+                            following=False)
+        self.job(b["n"], state="done", result=result, back_to=ssid, instead=instead, following=False)
+
+    def do_hand_over(self):
+        """The service stopping mid-way back: NetworkManager is left
+        activating the old network, so its autoconnect being blocked
+        doesn't leave the console off once we're gone."""
+        b, self.back = self.back, None
+        if not b:
+            return
+        state = self.active_state(b["uuid"])
+        rc = None
+        if state is None:
+            rc, _, _ = self.nm("-w", "0", "con", "up", "uuid", b["uuid"])
+        self.log("network_back_ended", ssid=b["ssid"], why="stopping", state=state, up=rc == 0 if rc is not None
+                 else None, waited_s=self.waited(b))
 
     def wait_online(self):
         """The connectivity check, asked until it says full (DHCP and the
@@ -625,6 +778,10 @@ class Network:
             time.sleep(1.0)
 
     def do_forget(self, n, ssid):
+        b = self.back
+        if b and b["ssid"] == ssid:
+            self.back = None  # nothing to go back to
+            self.log("network_back_ended", ssid=ssid, why="forgotten", waited_s=self.waited(b))
         self.read("forget")
         ps = [p for p in self.profiles if p["ssid"] == ssid]
         self.job(n, state="forgetting")

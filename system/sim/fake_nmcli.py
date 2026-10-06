@@ -11,7 +11,19 @@ password, a network out of range and one with no internet go as
 NetworkManager has them go. With "autoconnect_back" a failed join leaves
 NetworkManager bringing the last network back by itself, as it does, and
 with "back_s" that takes a while (activating meanwhile, as the real one
-is). With "check_hangs" its connectivity check never answers. With
+is).
+
+The hands-on finding of 2026-10-06, after a wrong password: with
+"refuse_s" every association is refused for that long after one (Azule's
+access point, the same radio as Azule-guest's, refused the Pi for 108 s).
+An activation meanwhile stays activating, as NetworkManager keeps trying,
+and comes up once the refusal ends; with "give_up_s" NetworkManager gives
+an activation that long, then it fails (no secrets, after "association
+took too long" three times) and isn't tried again by itself (autoconnect
+blocked). nmcli's -w is kept to: an activation that hasn't ended by then
+is "Error: Timeout expired", rc 3, and goes on; -w 0 returns at once.
+"restarts" counts activations started over by a con up while on their
+way. With "check_hangs" its connectivity check never answers. With
 "check": false NetworkManager has no connectivity check (the
 Pi's: no [connectivity] configured): it says full for any network that's
 up, and ConnectivityCheckAvailable (dbus-send) is false; truth() is what
@@ -49,6 +61,8 @@ WORLD = {
     "join_s": 1.5,
     "autoconnect_back": True,
     "back_s": 0,
+    "refuse_s": 0,
+    "give_up_s": 0,
     "check": True,
 }
 ETH_UUID = "75a1216a-9d1a-30cd-8aca-ace5526ec021"
@@ -82,17 +96,48 @@ class Fake:
     def eth_profile(self):
         return {"id": "netplan-eth0", "uuid": ETH_UUID, "type": "ethernet", "autoconnect": True}
 
+    @staticmethod
+    def entry(a):
+        """An activation under way: {"uuid", "until" (when it would be up),
+        "give_up" (when NetworkManager gives up on it, or None), "fail"
+        (why it fails at until, or None)}; [uuid, until] as tests write it."""
+        if isinstance(a, list):
+            return {"uuid": a[0], "until": a[1], "give_up": None, "fail": None}
+        return a
+
+    def ends(self, e):
+        """(when, ok): when an activation under way ends, and whether it's up."""
+        if e.get("fail"):
+            return e["until"], False
+        ok_at = max(e["until"], self.w.get("refused_until") or 0)
+        if e.get("give_up") is not None and e["give_up"] < ok_at:
+            return e["give_up"], False
+        return ok_at, True
+
+    def start(self, dev, uuid, until, fail=None):
+        """An activation of uuid on dev, under way."""
+        g = self.w.get("give_up_s")
+        self.w.setdefault("activating", {})[dev] = {"uuid": uuid, "until": until, "fail": fail,
+                                                    "give_up": until + g if g else None}
+
+    def refused(self):
+        return time.monotonic() < (self.w.get("refused_until") or 0)
+
     def settle(self):
-        """An autoconnect under way (back_s) that's done by now."""
-        for dev, (uuid, until) in list((self.w.get("activating") or {}).items()):
-            if time.monotonic() >= until:
+        """Activations under way that are done by now: up, or failed (and
+        then not tried again: NetworkManager's autoconnect is blocked)."""
+        for dev, a in list((self.w.get("activating") or {}).items()):
+            e = self.entry(a)
+            when, ok = self.ends(e)
+            if time.monotonic() >= when:
                 del self.w["activating"][dev]
-                if self.profile(uuid) and not self.w["active"].get(dev):
-                    self.w["active"][dev] = uuid
+                if ok and self.profile(e["uuid"]) and not self.w["active"].get(dev):
+                    self.w["active"][dev] = e["uuid"]
 
     def activating(self, dev):
         a = (self.w.get("activating") or {}).get(dev)
-        return a[0] if a and self.profile(a[0]) else None
+        u = self.entry(a)["uuid"] if a else None
+        return u if u and self.profile(u) else None
 
     def connectivity(self):
         """As NetworkManager says it: with no check (check false), full for
@@ -277,6 +322,9 @@ class Fake:
             for k, v in list(self.w["active"].items()):
                 if v == p["uuid"]:
                     self.w["active"][k] = None
+            for k, a in list((self.w.get("activating") or {}).items()):
+                if self.entry(a)["uuid"] == p["uuid"]:
+                    del self.w["activating"][k]
             return 0, f"Connection '{p['id']}' ({p['uuid']}) successfully deleted.\n", ""
         return 2, "", f"Error: argument '{sub}' not understood.\n"
 
@@ -298,25 +346,50 @@ class Fake:
         opts = dict(zip(rest[::2], rest[1::2]))
         dev = opts.get("ifname") or self.wifi()["name"]
         old = self.w["active"].get(dev) or self.activating(dev)
-        (self.w.get("activating") or {}).pop(dev, None)  # one on its way is started over
-        self.sleep(float(self.w.get("join_s") or 0))
+        if (self.w.get("activating") or {}).pop(dev, None) is not None and old:
+            self.w["restarts"] = self.w.get("restarts", 0) + 1  # one on its way, started over
         a = self.ap(p["ssid"])
         fail = None
         if a is None:
             fail = "The Wi-Fi network could not be found"
         elif a.get("security") and (p.get("psk") or "") != a.get("psk"):
             fail = "Secrets were required, but not provided"
+        hint = f"Hint: use 'journalctl -xe NM_CONNECTION={p['uuid']} + NM_DEVICE={dev}' to get more details.\n"
+        if wait == 0 or (not fail and self.refused()):
+            # Under way, as NetworkManager has it, and its end comes later
+            # (settle): with -w 0 nmcli doesn't wait, and while associations
+            # are refused NetworkManager keeps at it.
+            now = time.monotonic()
+            self.w["active"][dev] = None
+            self.start(dev, p["uuid"], now + float(self.w.get("join_s") or 0), fail)
+            if wait == 0:
+                return 0, "Connection successfully activated (D-Bus active path: " \
+                          "/org/freedesktop/NetworkManager/ActiveConnection/8)\n", ""
+            limit = 90.0 if wait is None else wait  # nmcli's own default
+            when, ok = self.ends(self.entry(self.w["activating"][dev]))
+            if when - now > limit:
+                self.sleep(limit)
+                return 3, "", f"Error: Timeout expired ({int(limit)} seconds).\n"
+            self.sleep(max(0.0, when - now))
+            self.w["activating"].pop(dev, None)
+            if not ok:
+                return 4, "", f"Error: Connection activation failed: Secrets were required, but not provided.\n{hint}"
+            self.w["active"][dev] = p["uuid"]
+            return 0, "Connection successfully activated (D-Bus active path: " \
+                      "/org/freedesktop/NetworkManager/ActiveConnection/7)\n", ""
+        self.sleep(float(self.w.get("join_s") or 0))
         if fail:
             # NetworkManager deactivates what was up on the device first.
             self.w["active"][dev] = None
+            if fail.startswith("Secrets") and self.w.get("refuse_s"):
+                self.w["refused_until"] = time.monotonic() + self.w["refuse_s"]
             if self.w.get("autoconnect_back") and old and old != p["uuid"]:
                 o = self.profile(old)
                 if o and o["autoconnect"] and self.ap(o["ssid"]):
-                    if self.w.get("back_s"):
-                        self.w.setdefault("activating", {})[dev] = [old, time.monotonic() + self.w["back_s"]]
+                    if self.w.get("back_s") or self.refused():
+                        self.start(dev, old, time.monotonic() + float(self.w.get("back_s") or 0))
                     else:
                         self.w["active"][dev] = old
-            hint = f"Hint: use 'journalctl -xe NM_CONNECTION={p['uuid']} + NM_DEVICE={dev}' to get more details.\n"
             return 4, "", f"Error: Connection activation failed: {fail}.\n{hint}"
         self.w["active"][dev] = p["uuid"]
         return 0, "Connection successfully activated (D-Bus active path: " \

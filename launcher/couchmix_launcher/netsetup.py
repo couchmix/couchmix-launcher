@@ -16,12 +16,18 @@ works now stays until the new one does. A secured
 network that isn't saved asks for its password on the password keyboard
 (wifipass), its characters hidden until Show. Joining has a screen of its
 own (wifijoin): progress, then Connected or a plain sentence (wrong
-password, out of range, no internet) and, as couchmix-system went back to
-the network that was in use, "Back on X". The join is followed apart
-from its screen (net_job): left by B, Home or the pairing screen, a toast
-says how it went, and nothing else starts meanwhile. Forgetting asks
-first, on Cancel, and the network in use asks twice. No press on the
-password keyboard is logged by name, here or in couchmix-input.
+password, out of range, no internet) and, once couchmix-system is back on
+the network that was in use, "Back on X". A failed join's title says so
+at once ("Couldn't join X"), and the line follows the way back, which
+lasts as long as it takes: "Still trying to get back on X..." past 20 s,
+what to do past 3 minutes, never that it failed while anything is still
+trying. The join is followed apart from its screen (net_job): left by B,
+Home or the pairing screen, a toast says how it went ("Back on X." alone
+when why it failed was on screen), and nothing else starts meanwhile,
+except during the way back, which a new join or forget takes over.
+Forgetting asks first, on Cancel, and the network in use asks twice. No
+press on the password keyboard is logged by name, here or in
+couchmix-input.
 
 The first-time setup runs while couchmix-system says it's wanted (its
 marker file, which an image for a new household has and spike/pi/setup.sh
@@ -71,15 +77,52 @@ def why(error, ssid):
             "no_network_manager": NO_NM}.get(error, "That didn't work. Try again in a moment.")
 
 
+def on_its_way(job, screen=True):
+    """How it's going while couchmix-system follows NetworkManager: the way
+    back to the network that was in use after a failed join (falling_back),
+    or a join of a network NetworkManager is bringing up already. It keeps
+    at it however long that takes, so nothing here says it failed: slow
+    says it's still trying, long says what to do. screen: on the join
+    screen, where B leaves for the list of networks."""
+    back = job.get("state") == "falling_back"
+    net = (job.get("back_to") if back else job.get("ssid")) or "the network"
+    if job.get("long"):
+        if job.get("in_range") is False:
+            line = f"{net} isn't in range. The console joins it by itself when it is."
+        elif back:
+            line = f"Still trying to get back on {net}. If it isn't back in a few minutes, try restarting the router."
+        else:
+            line = f"Still trying to join {net}. If it hasn't joined in a few minutes, try restarting the router."
+        return line + (" To use another network, press B and choose it." if screen else "")
+    if job.get("slow"):
+        return f"Still trying to get back on {net}..." if back else f"Still trying to join {net}..."
+    return f"Going back to {net}..." if back else "Connecting..."
+
+
+def back_line(job):
+    """How the way back ended, for someone who saw why the join failed."""
+    back = job.get("back_to")
+    if job.get("result") == "fallback_failed":
+        return f"{back} isn't saved any more, so the console is offline."
+    return f"On {back} now." if job.get("instead") else f"Back on {back}."
+
+
 def join_words(job):
     """(title, line, tone) for a join, as it goes and once it's done.
-    tone: busy, ok or bad."""
+    tone: busy, ok or bad. Once a join has failed the title says so, while
+    the line says how the way back is going (the hands-on finding of
+    2026-10-06: "Joining Azule-guest" stayed over "Going back to Azule")."""
     ssid, back = job.get("ssid") or "the network", job.get("back_to")
+    error = job.get("error")
+    if job.get("state") == "falling_back":
+        line = on_its_way(job)
+        return f"Couldn't join {ssid}", f"{why(error, ssid)} {line}" if error and not job.get("long") else line, \
+            "busy"
     if job.get("state") != "done":
-        if job.get("state") == "falling_back":
-            return f"Joining {ssid}", f"Going back to {back}...", "busy"
+        if job.get("following"):
+            return f"Joining {ssid}", on_its_way(job), "busy"
         return f"Joining {ssid}", JOINING.get(job.get("state"), "Connecting..."), "busy"
-    result, error = job.get("result"), job.get("error")
+    result = job.get("result")
     if error == "lost":
         # couchmix-system restarted mid-join: how it went isn't known.
         return f"Joining {ssid}", "The console lost track of it. Settings > Network shows the network it's on.", \
@@ -90,10 +133,8 @@ def join_words(job):
         if error == "portal":
             return f"Connected to {ssid}", why("portal", ssid), "bad"
         return f"Connected to {ssid}", "", "ok"
-    if result == "fell_back":
-        return f"Couldn't join {ssid}", f"{why(error, ssid)} Back on {back}.", "bad"
-    if result == "fallback_failed":
-        return f"Couldn't join {ssid}", f"{why(error, ssid)} {back} didn't come back either.", "bad"
+    if result in ("fell_back", "fallback_failed"):
+        return f"Couldn't join {ssid}", f"{why(error, ssid)} {back_line(job)}", "bad"
     return f"Couldn't join {ssid}", why(error, ssid), "bad"
 
 
@@ -117,7 +158,10 @@ def clean_network(n, safe):
     if job:
         job = {"n": job.get("n") if isinstance(job.get("n"), int) else None, "kind": s(job.get("kind"), 20),
                "ssid": s(job.get("ssid")), "state": s(job.get("state"), 20), "result": s(job.get("result"), 20),
-               "error": s(job.get("error"), 30), "back_to": s(job.get("back_to"))}
+               "error": s(job.get("error"), 30), "back_to": s(job.get("back_to")),
+               "following": job.get("following") is True, "slow": job.get("slow") is True,
+               "long": job.get("long") is True, "instead": job.get("instead") is True,
+               "in_range": job.get("in_range") if isinstance(job.get("in_range"), bool) else None}
     conn = n.get("connectivity")
     return {"available": n.get("available") if isinstance(n.get("available"), bool) else None,
             "error": s(n.get("error"), 200),
@@ -186,10 +230,25 @@ class NetSetup:
         if job and job.get("n") == j["n"]:
             if job.get("state") == "done":
                 self.job_over(job)
+            elif job.get("state") == "falling_back":
+                self.follow_back(j, job)
         else:
             self.log("wifi_job_lost", n=j["n"], now=(job or {}).get("n"))
             self.job_over({"n": j["n"], "kind": j["kind"], "ssid": j["ssid"], "state": "done", "result": "failed",
                            "error": "lost", "back_to": None})
+
+    def on_join_screen(self, j):
+        return self.screen == "wifijoin" and (self.wifi or {}).get("ssid") == j["ssid"]
+
+    def follow_back(self, j, job):
+        """A failed join's way back. Seen on the join screen, why it failed
+        isn't said again at the end, only "Back on X". Away from it, a long
+        one is said once, with what to do."""
+        if self.on_join_screen(j):
+            j["seen"] = True
+        elif job.get("long") and not j.get("said_long"):
+            j["said_long"] = True
+            self.say(on_its_way(job, screen=False))
 
     def on_setup_state(self, s):
         wanted = isinstance(s, dict) and s.get("wanted") is True
@@ -234,12 +293,22 @@ class NetSetup:
     def net_busy(self):
         """A join or forget of ours is under way: said, and nothing else
         starts (couchmix-system would refuse it, and its result would be
-        lost)."""
+        lost). Not while couchmix-system only follows NetworkManager (a
+        failed join's way back, however long it takes): a new join or
+        forget takes over from it."""
         j = self.net_job
         if not j or j.get("done"):
             return False
+        if self.join_job().get("following"):
+            return False
         self.say(f"Still {'joining' if j['kind'] == 'join' else 'forgetting'} {j['ssid']}.")
         return True
+
+    def new_net_job(self, kind, ssid, frm):
+        j = self.net_job
+        if j and not j.get("done"):
+            self.log("wifi_job_taken_over", n=j.get("n"), ssid=j["ssid"], by=kind)
+        self.net_job = {"kind": kind, "ssid": ssid, "n": None, "from": frm, "done": None}
 
     def on_setup_reply(self, msg):
         self.log("setup_reply", ok=msg.get("ok"), wanted=msg.get("wanted"), error=msg.get("error"))
@@ -292,7 +361,10 @@ class NetSetup:
                     lock=bool(here.get("secure", bool(wifi.get("security")))),
                     tone="" if status == "Connected" else "coral")
         elif job.get("kind") == "join" and job.get("state") != "done":
-            cur = R("net", job.get("ssid") or "", "Connecting...", signal=0)
+            # On its way back after a failed join, it's the old network
+            # that's connecting, not the one that failed.
+            name = job.get("back_to") if job.get("state") == "falling_back" else job.get("ssid")
+            cur = R("net", name or "", "Connecting...", signal=0)
         else:
             cur = R("net", "Not connected", "", signal=0, tone="muted")
         out.append(G("Wi-Fi", [cur]))
@@ -349,7 +421,7 @@ class NetSetup:
         if self.net_busy():
             return
         if self.send_net("wifi_forget", ssid=c["id"]):
-            self.net_job = {"kind": "forget", "ssid": c["id"], "n": None, "from": "settings", "done": None}
+            self.new_net_job("forget", c["id"], "settings")
 
     def forget_net_words(self, c):
         if c.get("again"):
@@ -456,7 +528,7 @@ class NetSetup:
             return
         if not self.send_net("wifi_join", ssid=ssid, **({"password": password} if password else {})):
             return
-        self.net_job = {"kind": "join", "ssid": ssid, "n": None, "from": frm, "done": None}
+        self.new_net_job("join", ssid, frm)
         self.wifi = {"ssid": ssid, "kb": kb, "error": None, "from": frm}
         self.picker = None
         self.set_screen("wifijoin")
@@ -490,10 +562,13 @@ class NetSetup:
             else:
                 self.say(f"Couldn't forget {job.get('ssid')}.")
             return
-        if self.screen == "wifijoin" and (self.wifi or {}).get("ssid") == j["ssid"]:
+        if self.on_join_screen(j):
             return  # on the join screen; done with when that closes
-        title, line, _ = join_words(job)
-        self.say(f"{title}. {line}" if line else f"{title}.")
+        if j.get("seen") and job.get("result") in ("fell_back", "fallback_failed"):
+            self.say(back_line(job))  # why it failed was on the screen
+        else:
+            title, line, _ = join_words(job)
+            self.say(f"{title}. {line}" if line else f"{title}.")
         self.net_job = None
 
     def press_wifijoin(self, action):

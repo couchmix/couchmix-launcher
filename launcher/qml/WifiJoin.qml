@@ -3,7 +3,8 @@
 // panel saying how it's going (the pairing screen's spinner while it
 // joins), then its button once it's done: Done, Next in the first-time
 // setup, or Try again after a wrong password. couchmix-system goes back to
-// the network that was in use when a join fails, and the row says so.
+// the network that was in use when a join fails: the title says the join
+// failed at once, and the row, still turning, how the way back is going.
 import QtQuick
 
 Fader {

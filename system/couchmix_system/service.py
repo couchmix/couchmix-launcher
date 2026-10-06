@@ -28,11 +28,20 @@ whenever something in them changes:
                               "state": "starting|connecting|checking|falling_back|forgetting|done",
                               "result": null | "joined|fell_back|fallback_failed|failed|forgotten",
                               "error": null | "wrong_password|out_of_range|no_internet|portal|needs_password|
-                                               unsupported|no_wifi|failed", "back_to": ssid | null}},
+                                               unsupported|no_wifi|failed", "back_to": ssid | null,
+                              "following": bool, "slow": bool, "long": bool, "in_range": bool | null,
+                              "instead": bool}},
    "setup": {"wanted": bool}}
   MODE: {"id": "1920x1080@60000", "width", "height", "hz", "label"}. The
   first output is the one the launcher shows. failed and dry_run are said
   once; power is null again after them.
+  job: a failed join is falling_back, with its error and back_to, until
+  the network that was in use is up again (fell_back; instead: up on
+  another saved network) however long that takes; fallback_failed only
+  if its connection is gone. following: couchmix-system only follows
+  NetworkManager (the way back, or a join of a network it's bringing up
+  already), and a new join or forget takes over. slow past 20 s, long
+  past 3 minutes, in_range: its name in the last scan (network.py).
   screen: the setting (milestone 016; settings.py) and whether the outputs
   are on, as wlopm last left them or said at start. The launcher runs the
   idle timer, as it sees the presses; this service turns the outputs off
@@ -72,9 +81,10 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                         (the launcher asks while its Network screen is up)
   {"cmd": "wifi_join", "ssid": name, "password": "..." (a secured network that isn't saved)}
                                         -> n: the job, whose progress and result are in
-                                        network.job; refused ("busy") while one runs. The
-                                        network in use stays until the new one works, and
-                                        comes back if it doesn't (network.py)
+                                        network.job; refused ("busy") while one runs, unless
+                                        it's only following. The network in use stays until
+                                        the new one works, and comes back if it doesn't
+                                        (network.py)
   {"cmd": "wifi_forget", "ssid": name}  every saved connection for it -> n
   {"cmd": "setup", "run": true}         the first-time setup, again: its marker is made
                                         (a hidden way in, for testing), and the launcher
