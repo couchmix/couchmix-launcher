@@ -85,6 +85,17 @@ SCREENS = [
     ("power-menu", "46-power-menu", "The power menu"),
     ("toast", "36-toast-pad-connected", "A toast"),
     ("starting", "45-starting", "The starting screen"),
+    # Milestone 016.
+    ("starting-b-cancel", "47-starting-b-cancel", "The starting screen: B cancels"),
+    ("cancelled-home", "48-cancelled-home", "Home after B on the starting screen"),
+    ("game-info-playtime", "49-game-info-playtime", "Game info: Played and Last played"),
+    ("settings-screen-off", "50-settings-screen-off", "Settings: Display, on Screen off after"),
+    ("screen-off-picker", "51-screen-off-picker", "Settings: Screen off after's choices"),
+    ("pad-menu", "27-pad-menu", "Settings: a connected paired pad's Test and Forget"),
+    ("padtest", "52-padtest", "Test controller"),
+    ("padtest-held", "53-padtest-held", "Test controller: buttons, a stick and a trigger held"),
+    ("dim", "54-dim", "Home dimmed"),
+    ("awake", "56-awake", "Home after the waking press (it did nothing else)"),
 ]
 
 

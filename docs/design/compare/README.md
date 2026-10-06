@@ -76,3 +76,13 @@ ground is weighed too (`drive.py`'s `ink`): 100% is the mockup's.
 | [power-menu](power-menu.jpg) | The power menu |
 | [toast](toast.jpg) | A toast |
 | [starting](starting.jpg) | The starting screen |
+| [starting-b-cancel](starting-b-cancel.jpg) | The starting screen: B cancels |
+| [cancelled-home](cancelled-home.jpg) | Home after B on the starting screen |
+| [game-info-playtime](game-info-playtime.jpg) | Game info: Played and Last played |
+| [settings-screen-off](settings-screen-off.jpg) | Settings: Display, on Screen off after |
+| [screen-off-picker](screen-off-picker.jpg) | Settings: Screen off after's choices |
+| [pad-menu](pad-menu.jpg) | Settings: a connected paired pad's Test and Forget |
+| [padtest](padtest.jpg) | Test controller |
+| [padtest-held](padtest-held.jpg) | Test controller: buttons, a stick and a trigger held |
+| [dim](dim.jpg) | Home dimmed |
+| [awake](awake.jpg) | Home after the waking press (it did nothing else) |
