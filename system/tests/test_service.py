@@ -20,7 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
-from couchmix_system import display, service  # noqa: E402
+from couchmix_system import display, network, service  # noqa: E402
 from couchmix_system.service import Service  # noqa: E402
 from test_display import FakeRandr  # noqa: E402
 from test_edid import CMDLINE, TV_720P, sharp_with_the_kernels_mode  # noqa: E402
@@ -163,6 +163,7 @@ class Base(unittest.TestCase):
         self.replies = {}
         self.power = {"HDMI-A-1": "on"}  # what the fake wlopm has
         self.wlopm_fails = ()  # its operations that fail ("--on", "--off")
+        self.nmcli = None  # NetworkManager, through the sim's pretend nmcli (milestone 018)
         self.sup = None
         # Quicker than for real, so the tests don't wait.
         self.patch(service, "DRM_EVERY_S", 0.05)
@@ -187,6 +188,8 @@ class Base(unittest.TestCase):
         self.ran.append((time.monotonic(), list(args)))
         if args[0] == "wlopm" and "wlopm" not in self.replies:
             return self.fake_wlopm(args)
+        if args[0] == "nmcli" and self.nmcli:
+            return self.nmcli.run(args)
         rc, out, err = self.replies.get(args[0], (0, "", ""))
         if rc is None:
             raise FileNotFoundError(args[0])
@@ -215,7 +218,8 @@ class Base(unittest.TestCase):
             listen=os.path.join(self.tmp, "system.sock"), socket=os.path.join(self.tmp, "sup.sock"),
             results=self.tmp, settings=os.path.join(self.tmp, "settings.json"), wlr_randr="wlr-randr", wlopm="wlopm",
             drm=self.drm, kernel_cmdline=self.cmdline_path(), power_dry_run=dry_run,
-            launcher_dir=os.path.join(self.tmp, "launcher"),
+            launcher_dir=os.path.join(self.tmp, "launcher"), nmcli="nmcli",
+            setup_marker=os.path.join(self.tmp, "first-setup"),
             spike_dir=os.path.join(self.tmp, "spike"), runner_stamp=os.path.join(self.tmp, "stamp"))
 
     def cmdline_path(self):
@@ -522,6 +526,58 @@ class FakeWlopm(unittest.TestCase):
         self.assertEqual(self.wlopm(fake_randr=True), (0, "HDMI-A-1 on\n"))
         self.assertEqual(self.wlopm("--off", "*", fake_randr=True)[0], 0)
         self.assertEqual(self.wlopm(fake_randr=True), (0, "HDMI-A-1 off\n"))
+
+
+class Network(Base):
+    """Wi-Fi over the socket (milestone 018): the state, a join that falls
+    back, and no password in the log. network.py's own tests have the rest
+    (test_network.py)."""
+
+    def setUp(self):
+        super().setUp()
+        sys.path.insert(0, os.path.join(os.path.dirname(HERE), "sim"))
+        import fake_nmcli
+        w = dict(fake_nmcli.WORLD, join_s=0)
+        self.nmcli = fake_nmcli.Fake(w, sleep=lambda s: None)
+        self.patch(network, "CHECK_S", 0.5)
+
+    def test_the_state_and_a_join_that_falls_back(self):
+        c = self.start()
+        st = c.state(lambda m: m["network"]["available"])["network"]
+        self.assertEqual((st["wifi"]["ssid"], st["connectivity"]), ("Couchmix Home", "full"))
+        self.assertEqual(st["networks"][0]["ssid"], "Couchmix Home")
+        r = c.call("wifi_join", ssid="Upstairs", password="not it, sorry")
+        self.assertTrue(r["ok"], r)
+        n = r["n"]
+        done = c.state(lambda m: (m["network"]["job"] or {}).get("n") == n
+                       and m["network"]["job"]["state"] == "done", timeout=10)["network"]["job"]
+        self.assertEqual((done["result"], done["error"], done["back_to"]),
+                         ("fell_back", "wrong_password", "Couchmix Home"))
+        self.assertEqual(c.call("wifi_join", ssid="Upstairs", password="short")["error"], "bad_password")
+        with open(os.path.join(self.tmp, "system.jsonl")) as f:
+            text = f.read()
+        self.assertNotIn("not it, sorry", text)
+        cmd = next(r for r in self.logged("cmd") if r.get("cmd") == "wifi_join")
+        self.assertIs(cmd["password"], True, "only that there was one")
+
+    def test_scan_and_forget(self):
+        c = self.start()
+        self.assertTrue(c.call("wifi_scan")["scanning"])
+        self.assertFalse(c.call("wifi_scan")["scanning"], "not again so soon")
+        n = c.call("wifi_forget", ssid="Couchmix Home")["n"]
+        job = c.state(lambda m: (m["network"]["job"] or {}).get("n") == n
+                      and m["network"]["job"]["state"] == "done", timeout=10)["network"]["job"]
+        self.assertEqual(job["result"], "forgotten")
+        self.assertEqual(c.call("network")["network"]["saved"], [])
+
+    def test_the_setup_marker(self):
+        c = self.start()
+        self.assertFalse(c.state(lambda m: True)["setup"]["wanted"])
+        self.assertTrue(c.call("setup", run=True)["wanted"])
+        self.assertTrue(os.path.exists(os.path.join(self.tmp, "first-setup")))
+        self.assertTrue(c.state(lambda m: m["setup"]["wanted"]))
+        self.assertFalse(c.call("setup", done=True)["wanted"])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "first-setup")))
 
 
 class Power(Base):

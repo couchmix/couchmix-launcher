@@ -1,7 +1,8 @@
 """couchmix-system: the box itself (milestone 006). A small service like
 couchmix-input: it keeps the display in a good mode, the sound on HDMI at
-the player's volume, restarts and shuts down the console, and knows its
-versions and health, so the launcher only needs a socket.
+the player's volume, restarts and shuts down the console, joins Wi-Fi
+(milestone 018, network.py), and knows its versions and health, so the
+launcher only needs a socket.
 
 Events (service -> every client), one JSON object per line, on connect and
 whenever something in them changes:
@@ -16,7 +17,19 @@ whenever something in them changes:
    "sound": {"volume": 80, "muted": false, "step": 5, "output": sink description | null,
              "error": null | "No HDMI sound output." | "PipeWire isn't answering."},
    "power": null | {"action": "reboot|poweroff",
-                    "state": "quitting|going|failed|dry_run", "detail": ...}}
+                    "state": "quitting|going|failed|dry_run", "detail": ...},
+   "network": {"available": bool, "error": str | null,
+               "ethernet": null | {"device", "state", "connected"},   (only when plugged in)
+               "wifi": null | {"device", "state", "connected", "enabled", "ssid", "uuid", "signal", "security"},
+               "connectivity": "full|limited|portal|none|unknown",
+               "networks": [{"ssid", "signal", "security", "secure", "kind", "in_use", "saved"}, ...],
+               "saved": [ssid, ...], "scanning": bool, "scanned": bool,
+               "job": null | {"n", "kind": "join|forget", "ssid",
+                              "state": "starting|connecting|checking|falling_back|forgetting|done",
+                              "result": null | "joined|fell_back|fallback_failed|failed|forgotten",
+                              "error": null | "wrong_password|out_of_range|no_internet|portal|needs_password|
+                                               unsupported|no_wifi|failed", "back_to": ssid | null}},
+   "setup": {"wanted": bool}}
   MODE: {"id": "1920x1080@60000", "width", "height", "hz", "label"}. The
   first output is the one the launcher shows. failed and dry_run are said
   once; power is null again after them.
@@ -54,6 +67,25 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
       exit (up to 10 s); then calls logind through systemctl. With
       --power-dry-run it asks logind whether it would (CanReboot,
       CanPowerOff) instead, and does nothing.
+  {"cmd": "network"}                    -> network, read again first
+  {"cmd": "wifi_scan"}                  a fresh look at what's nearby, at most every 10 s
+                                        (the launcher asks while its Network screen is up)
+  {"cmd": "wifi_join", "ssid": name, "password": "..." (a secured network that isn't saved)}
+                                        -> n: the job, whose progress and result are in
+                                        network.job; refused ("busy") while one runs. The
+                                        network in use stays until the new one works, and
+                                        comes back if it doesn't (network.py)
+  {"cmd": "wifi_forget", "ssid": name}  every saved connection for it -> n
+  {"cmd": "setup", "run": true}         the first-time setup, again: its marker is made
+                                        (a hidden way in, for testing), and the launcher
+                                        runs it when it sees setup.wanted
+  {"cmd": "setup", "done": true}        the launcher has run it: the marker goes
+  A password is never logged.
+
+The first-time setup (milestone 018) runs on a console with the marker
+file (--setup-marker, ~/couchmix/first-setup). An image made for a new
+household has it; spike/pi/setup.sh doesn't write it, so a console set up
+from a computer never sees the setup.
 
 From the supervisor ($XDG_RUNTIME_DIR/couchmix.sock): status on connect,
 then its state events, to know whether a game is in front.
@@ -78,10 +110,11 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import traceback
 
-from . import display, edid, info
+from . import display, edid, info, network
 from .display import TRIAL_S, Display, Randr, Wlopm
 from .settings import Settings, dim_ok, screen_off_ok
 from .sound import STEP, Sound, Wpctl
@@ -97,6 +130,8 @@ DISPLAY_EVERY_S = 30.0
 SOUND_EVERY_S = 60.0
 SOUND_SETTLE_S = 1.0  # PipeWire changes come in bursts
 MONITOR_RETRY_S = (5.0, 60.0)  # PipeWire away: look again after 5 s, then less often
+NETWORK_EVERY_S = 60.0  # the network read again this often, besides what nmcli monitor says
+NETWORK_SETTLE_S = 0.5  # nmcli monitor's lines come in bursts
 CLIENT_BACKLOG = 1 << 20
 
 
@@ -228,9 +263,23 @@ class Service:
         self.sent = None  # the last state broadcast
         self.versions = {}
         self.running = True
+        # The network (milestone 018): its work runs on a thread of its own,
+        # which wakes this loop through a pipe when there's news.
+        self.log_lock = threading.Lock()
+        self.wake_r, self.wake_w = os.pipe()
+        os.set_blocking(self.wake_r, False)
+        os.set_blocking(self.wake_w, False)
+        self.network = network.Network(network.Nmcli(getattr(args, "nmcli", None) or "nmcli", run), self.log,
+                                       self.net_changed)
+        self.nm_monitor = None
+        self.nm_retry = MONITOR_RETRY_S[0]
+        self.net_due = False
+        self.setup_marker = getattr(args, "setup_marker", None)
 
     def log(self, kind, **fields):
-        self.log_f.write_line(json.dumps({"t": time.monotonic(), "kind": kind, **fields}) + "\n")
+        line = json.dumps({"t": time.monotonic(), "kind": kind, **fields}) + "\n"
+        with self.log_lock:  # the network's thread logs too
+            self.log_f.write_line(line)
 
     def after(self, seconds, fn):
         self.timer_n += 1
@@ -242,7 +291,8 @@ class Service:
         d = self.settings.data["display"]
         screen = {"off_s": d["screen_off_s"], "dim_s": d["dim_s"], "power": self.screen_power}
         return {"display": {**self.display.wire(), "screen": screen}, "sound": self.sound.wire(),
-                "power": {k: p[k] for k in ("action", "state", "detail")} if p else None}
+                "power": {k: p[k] for k in ("action", "state", "detail")} if p else None,
+                "network": self.network.wire(), "setup": {"wanted": self.setup_wanted()}}
 
     def publish(self):
         st = self.state()
@@ -366,6 +416,88 @@ class Service:
         self.log("pipewire_monitor_ended", rc=p.returncode, retry_s=self.monitor_retry)
         self.after(self.monitor_retry, self.start_monitor)
         self.monitor_retry = min(MONITOR_RETRY_S[1], self.monitor_retry * 2)
+
+    # ── the network (milestone 018) ──
+    def net_changed(self):
+        """From the network's thread: wake the loop, which publishes."""
+        try:
+            os.write(self.wake_w, b"n")
+        except (BlockingIOError, OSError):
+            pass  # a wake is pending already
+
+    def woken(self):
+        try:
+            while os.read(self.wake_r, 4096):
+                pass
+        except (BlockingIOError, OSError):
+            pass
+        self.publish()
+
+    def network_poll(self):
+        self.network.refresh("poll")
+        self.after(NETWORK_EVERY_S, self.network_poll)
+
+    def network_soon(self):
+        if not self.net_due:
+            self.net_due = True
+            self.after(NETWORK_SETTLE_S, self.network_now)
+
+    def network_now(self):
+        self.net_due = False
+        self.network.refresh("monitor")
+
+    def start_nm_monitor(self):
+        """nmcli monitor: a line whenever NetworkManager's state changes,
+        so the network is read again then rather than polled."""
+        if self.nm_monitor or not self.running:
+            return
+        try:
+            p = subprocess.Popen([getattr(self.args, "nmcli", None) or "nmcli", "monitor"], stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, env=self.network.nm.env)
+        except OSError:
+            return  # no nmcli: the network says so, and nothing watches
+        os.set_blocking(p.stdout.fileno(), False)
+        self.sel.register(p.stdout, selectors.EVENT_READ, ("nm_monitor", p))
+        self.nm_monitor = p
+
+    def nm_monitor_io(self, p):
+        try:
+            data = os.read(p.stdout.fileno(), 1 << 16)
+        except BlockingIOError:
+            return
+        except OSError:
+            data = b""
+        if data:
+            self.nm_retry = MONITOR_RETRY_S[0]
+            return self.network_soon()
+        self.sel.unregister(p.stdout)
+        p.stdout.close()
+        p.wait()
+        self.nm_monitor = None
+        self.log("nm_monitor_ended", rc=p.returncode, retry_s=self.nm_retry)
+        self.network_soon()
+        self.after(self.nm_retry, self.start_nm_monitor)
+        self.nm_retry = min(MONITOR_RETRY_S[1], self.nm_retry * 2)
+
+    # ── the first-time setup (milestone 018) ──
+    def setup_wanted(self):
+        return bool(self.setup_marker) and os.path.exists(self.setup_marker)
+
+    def setup_cmd(self, msg):
+        if not self.setup_marker:
+            return {"ok": False, "error": "no setup marker configured"}
+        if msg.get("run") is True:
+            os.makedirs(os.path.dirname(self.setup_marker) or ".", exist_ok=True)
+            with open(self.setup_marker, "w") as f:
+                f.write("asked for again\n")
+            self.log("setup", wanted=True, why="asked")
+        elif msg.get("done") is True:
+            try:
+                os.remove(self.setup_marker)
+            except FileNotFoundError:
+                pass
+            self.log("setup", wanted=False, why="done")
+        return {"ok": True, "wanted": self.setup_wanted()}
 
     # ── power ──
     def power_start(self, action):
@@ -560,6 +692,20 @@ class Service:
                 {"ok": True, "power": self.screen_power}
         if cmd == "power":
             return self.power_start(msg.get("action"))
+        if cmd == "network":
+            self.network.refresh("asked")
+            return {"ok": True, "network": self.network.wire()}
+        if cmd == "wifi_scan":
+            return {"ok": True, "scanning": self.network.scan()}
+        if cmd == "wifi_join":
+            pw = msg.get("password")
+            n, err = self.network.join(msg.get("ssid"), pw if pw not in (None, "") else None)
+            return {"ok": False, "error": err} if err else {"ok": True, "n": n}
+        if cmd == "wifi_forget":
+            n, err = self.network.forget(msg.get("ssid"))
+            return {"ok": False, "error": err} if err else {"ok": True, "n": n}
+        if cmd == "setup":
+            return self.setup_cmd(msg)
         return {"ok": False, "error": f"unknown command {cmd!r}"}
 
     def accept(self):
@@ -592,7 +738,8 @@ class Service:
             if msgs is None:
                 return self.drop_client(c)
             for msg in msgs:
-                self.log("cmd", **{k: v for k, v in msg.items() if k != "t"})
+                # Never a Wi-Fi password: only that there was one.
+                self.log("cmd", **{k: (bool(v) if k == "password" else v) for k, v in msg.items() if k != "t"})
                 try:
                     r = self.command(msg)
                 except Exception as e:  # noqa: BLE001
@@ -635,6 +782,10 @@ class Service:
         self.sound_poll()
         self.start_monitor()
         self.watch_drm()
+        self.sel.register(self.wake_r, selectors.EVENT_READ, ("wake", None))
+        self.network.start()
+        self.after(NETWORK_EVERY_S, self.network_poll)
+        self.start_nm_monitor()
         self.sup_connect()
 
     def step(self, max_wait=None):
@@ -652,6 +803,10 @@ class Service:
                 self.sup_io(mask)
             elif kind == "monitor":
                 self.monitor_io(obj)
+            elif kind == "nm_monitor":
+                self.nm_monitor_io(obj)
+            elif kind == "wake":
+                self.woken()
         now = time.monotonic()
         while self.timers and self.timers[0][0] <= now:
             _, _, fn = heapq.heappop(self.timers)
@@ -676,6 +831,11 @@ class Service:
         if self.monitor:
             self.monitor.kill()
             self.monitor.wait()
+        if self.nm_monitor:
+            self.nm_monitor.kill()
+            self.nm_monitor.wait()
+            self.nm_monitor.stdout.close()
+        self.network.stop()
         if self.listener:
             self.listener.close()
             try:
@@ -684,6 +844,8 @@ class Service:
                 pass
         self.settings.flush()
         self.sel.close()
+        for fd in (self.wake_r, self.wake_w):
+            os.close(fd)
         self.log_f.close()
 
 
@@ -730,6 +892,9 @@ def main(argv=None):
     p.add_argument("--wlr-randr", default="wlr-randr", help="the wlr-randr command")
     p.add_argument("--wlopm", default="wlopm", help="the wlopm command, to turn the outputs off and on")
     p.add_argument("--drm", default="/sys/class/drm", help="where the DRM connectors are, to notice hotplugs")
+    p.add_argument("--nmcli", default="nmcli", help="the nmcli command, for Wi-Fi (NetworkManager)")
+    p.add_argument("--setup-marker", default=os.path.join(home, "couchmix", "first-setup"),
+                   help="while this file is there the launcher runs the first-time setup")
     p.add_argument("--kernel-cmdline", default="/proc/cmdline",
                    help="its video= mode is checked against the TV's EDID (see edid.py)")
     p.add_argument("--power-dry-run", action="store_true",
