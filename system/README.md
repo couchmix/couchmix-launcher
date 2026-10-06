@@ -9,13 +9,13 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 | Path | What |
 |---|---|
 | `couchmix_system/service.py` | The loop and the socket protocol (its docstring has every command and event), the supervisor link, power. |
-| `couchmix_system/display.py` | wlr-randr's output read (`--json`, or the plain text before 0.4), the mode rules, the player's choice with a 15 s trial. |
+| `couchmix_system/display.py` | wlr-randr's output read (`--json`, or the plain text before 0.4), the mode rules, the player's choice with a 15 s trial; turning the outputs off and on with `wlopm`. |
 | `couchmix_system/edid.py` | The mode the kernel command line's `video=` makes up for a TV that doesn't list it, told apart by the TV's EDID, so it's never picked. |
 | `couchmix_system/sound.py` | Which sink is the HDMI one, and volume and mute through `wpctl`, behind an interface tests fake. |
 | `couchmix_system/settings.py` | `~/couchmix/settings.json`, written atomically on a thread of its own. |
 | `couchmix_system/info.py` | Versions, uptime, temperature, throttling. |
 | `systemd/couchmix-system.service` | The user unit, in `couchmix.target`, ordered before the launcher. |
-| `sim/` | Stand-ins for wlr-randr (a recorded TV) and PipeWire (`pw-dump`, `wpctl`) for the Docker sims; `sim/pipewire/`, a check against the real PipeWire; `sim/edid/`, the EDID reading checked against edid-decode over real displays' EDIDs. |
+| `sim/` | Stand-ins for wlr-randr (a recorded TV), wlopm and PipeWire (`pw-dump`, `wpctl`) for the Docker sims; `sim/pipewire/`, a check against the real PipeWire; `sim/edid/`, the EDID reading checked against edid-decode over real displays' EDIDs. |
 | `tests/` | Unit tests, and `wlr-randr/`: what wlr-randr prints for four kinds of TV and the sim's headless output. |
 | `pi/` | Checks that need the real Pi: `check_sound.py` (volume and mute against a PipeWire recording of the HDMI sink) and `check_restart.py` (a real Restart over a game with a save, timed). |
 
@@ -29,6 +29,13 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
   connector's status or EDID
   changes, and every 30 s. A mode the player picks goes back after 15 s
   unless kept; a kept one is remembered per TV, by its EDID name.
+- **Screen:** off after 15 minutes with no press (`screen_off_s`: 900; 0 is
+  never), dimmed a third of the way in, at least 2 minutes (`dim_s`: null).
+  The launcher runs the timer and asks for the outputs off and on; this
+  service keeps the setting and runs `wlopm` (Debian's `wlopm` package),
+  which turns the output off through wlroots' output power management, so
+  the TV loses signal and can sleep. A game coming to the front turns it
+  back on. Without wlopm the screen just stays on.
 - **Sound:** 80%, not muted, on the HDMI sink of the port the TV is on.
   Steps of 5%. A volume change unmutes.
 - **Power:** a game in front is quit the way Quit does (it saves), with up to
@@ -77,6 +84,8 @@ updates just this. To ask it things over SSH:
 python3 -m couchmix_system --send '{"cmd": "status"}'             # from ~/couchmix-system
 python3 -m couchmix_system --send '{"cmd": "set_mode", "mode": "1280x720@60000", "keep": true}'
 python3 -m couchmix_system --send '{"cmd": "power", "action": "reboot"}' --follow 15
+python3 -m couchmix_system --send '{"cmd": "screen_power", "on": false}'   # the TV loses signal
+python3 -m couchmix_system --send '{"cmd": "set_screen_off", "seconds": 60, "dim_seconds": 20}'
 ```
 
 The checks in `pi/`, on the Pi:

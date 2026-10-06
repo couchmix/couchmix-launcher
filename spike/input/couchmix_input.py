@@ -20,11 +20,13 @@ runner uses, and:
     connects and then sends nothing shows (milestone 012);
   - sends Home to the supervisor itself (pause while a game runs, resume
     while it's paused), so a UI that's hidden or stalled can't delay it;
-  - notices a streaming pad going silent and tells the supervisor.
+  - notices a streaming pad going silent and tells the supervisor;
+  - streams one pad's buttons, sticks and triggers to a client that asks,
+    for the launcher's controller test (milestone 016).
 
 It sleeps until a pad's event node has input, /dev/input changes, or a timer
-is due (key repeat, the Start hold, the silence watchdog), so it costs
-nothing while nobody touches a pad.
+is due (key repeat, the Start hold, the silence watchdog, a pad test's
+latest state), so it costs nothing while nobody touches a pad.
 
 Events (service -> every client), one JSON object per line:
   {"event": "pads", "t": T, "pads": [{"key": ..., "slot": 0, "name": ...,
@@ -48,9 +50,23 @@ Events (service -> every client), one JSON object per line:
       Held directions, x, lb and rb repeat (repeat: true, no release
       between). The left stick is a d-pad (via "stick"). Start on a pad
       without Home presses on release, unless it was held into Home (via
-      "hold"). While a game is launching or running, only home goes out.
+      "hold"). While a game is launching or running, only home goes out,
+      and back while it's launching (the starting screen's Cancel).
       A home press also has "sent": "home" | "resume" | null, what this
-      service asked the supervisor for; a UI must not send it again.
+      service asked the supervisor for; a UI must not send it again. It's
+      null with no game running or paused, and while the screen is asleep
+      or a pad test is on (but never with a game playing): there Home is
+      only a press.
+  {"event": "pad_state", "t": T, "key": ..., "layout": ...,
+      "buttons": ["a", "guide", ...], "axes": {"lx": 0, "ly": 0, "rx": 0,
+      "ry": 0, "lt": 0, "rt": 0}}
+      to a client testing that pad (test_pad) only: a snapshot after the
+      reply, then on every change, at most once per 1/60 s with the latest
+      always sent. buttons are what's held, by SDL's positions (a b x y
+      back guide start ls rs lb rb up down left right misc; guide is
+      Home), axes SDL's values: sticks -32768..32767, triggers 0..32767.
+      {"event": "pad_state", "t": T, "key": ..., "gone": true} when the pad
+      goes, which ends the test.
 
 Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
   {"cmd": "pads"}                        -> "pads": [...]
@@ -66,12 +82,23 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                          show slot n on that pad's LEDs
   {"cmd": "rumble", "key": key, "strength": 0.5, "ms": 250}
                                          buzz one pad, e.g. to say which is which
+  {"cmd": "test_pad", "key": key}        stream that pad's state to this client
+                                         (pad_state), in place of any it had;
+                                         "key": null stops it, and so does the
+                                         client going. "no such pad" for a key
+                                         that isn't here
+  {"cmd": "screen", "asleep": bool}      the launcher turned the screen off, or
+                                         on. The next press of any pad wakes it
+                                         and clears this, as does the client
+                                         going
 
 To the supervisor ($XDG_RUNTIME_DIR/couchmix.sock): status on connect,
-set_pads whenever the library's numbering changes, home and resume, and
+set_pads whenever the library's numbering changes, set_pads with "later":
+true for an order set while a game is suspended, home and resume, and
 pad_lost (why: silent or removed) for a pad that drops while a game runs.
-From it: state, to know who owns input and slots, and slots, the runner's
-numbering during a game.
+From it: state, to know who owns input and slots, slots, the runner's
+numbering during a game, and in the status reply later_slots, an order
+kept for after the game (one set before this service restarted).
 
 Everything is also appended to <results>/input.jsonl with a CLOCK_MONOTONIC
 timestamp, the clock the supervisor, the launcher and the runner use. Past
@@ -139,6 +166,12 @@ BUTTONS = {0: "confirm", 1: "back", 2: "x", 3: "y", 4: "select", 6: "start",
 LAYOUT_BUTTONS = {"nintendo": {**BUTTONS, 0: "back", 1: "confirm", 2: "y", 3: "x"}}
 GUIDE = 5
 AXIS_LEFTX, AXIS_LEFTY = 0, 1
+# A pad test's names (test_pad): SDL's buttons and axes by position, in
+# SDL's order. The paddles and the touchpad aren't shown.
+PAD_BUTTONS = ("a", "b", "x", "y", "back", "guide", "start", "ls", "rs", "lb", "rb",
+               "up", "down", "left", "right", "misc")
+PAD_AXES = ("lx", "ly", "rx", "ry", "lt", "rt")
+TEST_EVERY_S = 1 / 60  # at most one pad_state per pad this often
 
 # SDL_GameControllerType, as SDL_GameControllerGetType says it (SDL 2.0.12;
 # the Joy-Cons' own types from 2.24).
@@ -563,6 +596,8 @@ class SDL:
             "SDL_GameControllerAddMapping": (i, [cp]),
             "SDL_GameControllerGetBindForButton": (self.Bind, [vp, i]),
             "SDL_GameControllerRumble": (i, [vp, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint32]),
+            "SDL_GameControllerGetButton": (ctypes.c_uint8, [vp, i]),
+            "SDL_GameControllerGetAxis": (ctypes.c_int16, [vp, i]),
         }
         for name, (res, args) in sigs.items():
             f = getattr(L, name)
@@ -679,6 +714,12 @@ class SDL:
         v = max(0, min(0xFFFF, int(strength * 0xFFFF)))
         return self.lib.SDL_GameControllerRumble(gc, v, v, int(ms)) == 0
 
+    def button(self, gc, button):
+        return bool(self.lib.SDL_GameControllerGetButton(gc, button))
+
+    def axis(self, gc, axis):
+        return int(self.lib.SDL_GameControllerGetAxis(gc, axis))
+
 
 IN_ATTRIB, IN_MOVED_TO, IN_CREATE, IN_DELETE = 0x004, 0x080, 0x100, 0x200
 
@@ -790,6 +831,17 @@ class Pad:
         self.checks = list(REPORT_CHECKS)
         self.reports = 0
         self.presses = 0
+        # What's held (SDL's button numbers, Home from wherever Pad.guide
+        # says) and where its axes are, for a pad test.
+        self.down = set()
+        self.axes = [0] * len(PAD_AXES)
+        self.state_sent = 0.0  # when the last pad_state went
+        self.state_due = False  # it changed since
+
+    def state(self):
+        return {"event": "pad_state", "key": self.key, "layout": self.layout,
+                "buttons": [PAD_BUTTONS[b] for b in sorted(self.down)],
+                "axes": dict(zip(PAD_AXES, self.axes))}
 
 
 # ── the service ──
@@ -844,6 +896,8 @@ class Service:
         self.synced = False  # its status reply is in: slots can go out
         self.sup_tried = 0.0
         self.clients = []
+        self.testing = {}  # client Conn -> the key of the pad it's testing (test_pad)
+        self.asleep = None  # the client that said the screen is asleep, while it is
         self.actions = Actions()
         self.watch = PadWatch()
         self.watched = 0.0
@@ -896,9 +950,10 @@ class Service:
                 for p in self.pads.values()]
         return sorted(pads, key=lambda p: (p["slot"] is None, p["slot"] or 0))
 
-    def publish(self, msg):
+    def publish(self, msg, to=None):
+        """To every client, or to those in `to`."""
         msg.setdefault("t", time.monotonic())
-        for c in list(self.clients):
+        for c in list(self.clients if to is None else to):
             if not c.send(msg):
                 self.drop_client(c)
             elif c.out:
@@ -942,8 +997,12 @@ class Service:
         it's started again, and this becomes the library's numbering, and
         so the next game's (COUCHMIX_PAD_SLOTS), once it ends. The pads'
         LEDs show the new order meanwhile, so each lights as it's pressed;
-        a resume puts the game's back."""
+        a resume puts the game's back. The supervisor keeps it too
+        (set_pads with later), so it outlives a restart of this service:
+        the status reply gives it back as later_slots."""
         self.ordered = True
+        if self.synced:
+            self.to_sup(cmd="set_pads", pads=self.slots.wire(), later=True)
         self.log("slots", slots=self.slots.wire(), later=True, state=self.state)
         self.show_leds()
         return {"ok": True, "slots": self.slots.wire(), "later": True}
@@ -971,16 +1030,21 @@ class Service:
                     continue
                 if a == GUIDE:
                     if p.guide is None:  # Home isn't a plain button on this pad: take SDL's
+                        self.pad_moved(p, button=a, down=b == 1)
                         self.emit(self.actions.button(which, "home", b == 1, time.monotonic()))
-                elif a in p.buttons:
-                    self.emit(self.actions.button(which, p.buttons[a], b == 1, time.monotonic(),
-                                                  p.has_home))
+                else:
+                    self.pad_moved(p, button=a, down=b == 1)
+                    if a in p.buttons:
+                        self.emit(self.actions.button(which, p.buttons[a], b == 1, time.monotonic(),
+                                                      p.has_home))
             elif typ in (S.JOYBUTTONDOWN, S.JOYBUTTONUP):
                 p = self.pads.get(which)
                 if p and p.guide is not None and a == p.guide:
+                    self.pad_moved(p, button=GUIDE, down=b == 1)
                     self.emit(self.actions.button(which, "home", b == 1, time.monotonic()))
             elif typ == S.CAXIS:
                 if which in self.pads:
+                    self.pad_moved(self.pads[which], axis=a, value=b)
                     self.emit(self.actions.axis(which, a, b, time.monotonic()))
         if rescan:
             self.rescan()
@@ -1035,6 +1099,12 @@ class Service:
                   key=p.key, slot=self.slot_of(p.key))
         self.actions.forget(iid)
         if not any(q.key == p.key for q in self.pads.values()):
+            testers = [c for c, k in self.testing.items() if k == p.key]
+            for c in testers:
+                del self.testing[c]
+            if testers:
+                self.log("pad_test", key=p.key, gone=True)
+                self.publish({"event": "pad_state", "key": p.key, "gone": True}, testers)
             self.watch.forget(p.key)
             if self.state == "running":
                 self.to_sup(cmd="pad_lost", key=p.key, why="removed")
@@ -1064,6 +1134,59 @@ class Service:
     def book_pumps(self, now):
         self.pump_at = sorted(set(self.pump_at + [now + d for d in HOTPLUG_PUMPS]))
 
+    # ── pad tests ──
+    def pad_moved(self, p, button=None, down=False, axis=None, value=0):
+        """Keep what's held and the axes for a pad test (test_pad). It goes
+        out from send_states, at most every TEST_EVERY_S."""
+        if button is not None and button < len(PAD_BUTTONS):
+            changed = (button in p.down) != down
+            if down:
+                p.down.add(button)
+            else:
+                p.down.discard(button)
+        elif axis is not None and axis < len(PAD_AXES):
+            changed = p.axes[axis] != value
+            p.axes[axis] = value
+        else:
+            return
+        if changed and p.key in self.testing.values():
+            p.state_due = True
+
+    def send_states(self, now):
+        """Each tested pad that changed, once its last pad_state is
+        TEST_EVERY_S old. One that changes faster sends the latest at the
+        end of each window."""
+        for p in self.pads.values():
+            if p.state_due and now - p.state_sent >= TEST_EVERY_S:
+                p.state_due = False
+                p.state_sent = now
+                self.publish({**p.state(), "t": now}, [c for c, k in self.testing.items() if k == p.key])
+
+    def test_pad(self, c, key):
+        """Start (or move) this client's pad test, or stop it with key
+        None. The snapshot goes out after the reply (client_io)."""
+        if key is None:
+            if self.testing.pop(c, None) is not None:
+                self.log("pad_test", key=None)
+            return {"ok": True}
+        p = next((p for p in self.pads.values() if p.key == key), None)
+        if not p:
+            return {"ok": False, "error": "no such pad"}
+        if self.sdl and p.gc:
+            # From SDL itself, which reads the raw buttons through the
+            # mapping: Guide too, without the hold on its events' release.
+            p.down = {b for b in range(len(PAD_BUTTONS)) if self.sdl.button(p.gc, b)}
+            p.axes = [self.sdl.axis(p.gc, a) for a in range(len(PAD_AXES))]
+        self.testing[c] = key
+        self.log("pad_test", key=key)
+        return {"ok": True}
+
+    def send_snapshot(self, c):
+        p = next((p for p in self.pads.values() if p.key == self.testing.get(c)), None)
+        if p:
+            p.state_sent = time.monotonic()
+            self.publish({**p.state(), "t": p.state_sent}, [c])
+
     # ── presses ──
     def emit(self, out, key=None, slot=None):
         for iid, kind, action, via, repeat in out:
@@ -1077,26 +1200,38 @@ class Service:
                     self.home(k, s, via)
                 else:
                     self.publish({"event": "release", "action": "home", "slot": s, "key": k})
-                continue
-            if self.state in GAME_OWNS_INPUT:
-                continue  # the game has the pads
-            if kind == "press":
+            elif self.state in GAME_OWNS_INPUT and not (self.state == "launching" and action == "back"):
+                pass  # the game has the pads, but for back on the starting screen (its Cancel)
+            elif kind == "press":
                 if not repeat:
                     self.log("press", action=action, key=k, slot=s, via=via)
                 self.publish({"event": "press", "action": action, "slot": s, "key": k,
                               "repeat": repeat, "via": via})
             else:
                 self.publish({"event": "release", "action": action, "slot": s, "key": k})
+            if kind == "press" and self.asleep:
+                # It woke the screen. The launcher drops this press itself;
+                # Home's, it was kept from the supervisor (home()).
+                self.asleep = None
+                self.log("screen", asleep=False, why="press", key=k, action=action)
 
     def home(self, key, slot, via):
         """Home goes straight to the supervisor: pause the game in front, or
-        resume the paused one. A UI only hears about it."""
+        resume the paused one. A UI only hears about it. Not while the
+        screen is asleep (the press only wakes it) or a pad test is on
+        (every press is shown, not acted on), but never kept from a game
+        that's playing."""
         t = time.monotonic()
         sent = {"running": "home", "paused": "resume"}.get(self.state)
+        kept = None
+        if sent and self.state != "running":
+            kept = "asleep" if self.asleep else "pad_test" if self.testing else None
+        if kept:
+            sent = None
         if sent and not self.to_sup(cmd=sent, t=t):
             sent = None
         self.log("home_press", key=key, slot=slot, via=via, state=self.state, sent=sent,
-                 took=time.monotonic() - t)
+                 took=time.monotonic() - t, **({"kept": kept} if kept else {}))
         self.publish({"event": "press", "action": "home", "slot": slot, "key": key, "repeat": False,
                       "via": via, "sent": sent, "t": t})
 
@@ -1141,6 +1276,15 @@ class Service:
             if self.state in GAME_OWNS_SLOTS:
                 self.game_slots = {int(s): v for s, v in (msg.get("slots") or {}).items()
                                    if isinstance(v, dict)}
+                # An order set while the game was suspended, before this
+                # service restarted: the supervisor kept it for when the
+                # game ends. It's ours again, as if set here.
+                later = {s: v.get("key") if isinstance(v, dict) else v
+                         for s, v in (msg.get("later_slots") or {}).items()}
+                if later:
+                    self.slots.adopt(later, self.connected_keys())
+                    self.ordered = True
+                    self.log("slots", slots=self.slots.wire(), later=True, state=self.state, restored=True)
             else:
                 # A restarted service picks the numbering up from the
                 # supervisor, which kept it; a restarted supervisor gets ours.
@@ -1206,6 +1350,11 @@ class Service:
         c.send({"event": "pads", "t": time.monotonic(), "pads": self.pad_list()})
 
     def drop_client(self, c):
+        if self.testing.pop(c, None) is not None:
+            self.log("pad_test", key=None, why="client gone")
+        if self.asleep is c:
+            self.asleep = None
+            self.log("screen", asleep=False, why="client gone")
         if c in self.clients:
             self.clients.remove(c)
             try:
@@ -1214,8 +1363,18 @@ class Service:
                 pass
             c.close()
 
-    def command(self, msg):
+    def command(self, msg, c=None):
         cmd = msg.get("cmd")
+        if cmd == "test_pad":
+            return self.test_pad(c, msg.get("key"))
+        if cmd == "screen":
+            asleep = msg.get("asleep")
+            if not isinstance(asleep, bool):
+                return {"ok": False, "error": "asleep is true or false"}
+            if asleep != bool(self.asleep):
+                self.log("screen", asleep=asleep)
+            self.asleep = (c or True) if asleep else None
+            return {"ok": True, "asleep": asleep}
         if cmd == "pads":
             return {"ok": True, "pads": self.pad_list()}
         if cmd == "status":
@@ -1280,6 +1439,8 @@ class Service:
         if self.pads:
             due.append(self.batteries_read + BATTERY_EVERY_S)
         due += [p.added + p.checks[0] for p in self.pads.values() if p.checks]
+        if self.testing:  # a tested pad's trailing pad_state
+            due += [p.state_sent + TEST_EVERY_S for p in self.pads.values() if p.state_due]
         if not self.sup:
             due.append(self.sup_tried + SUP_RETRY_S)
         return min(due)
@@ -1332,6 +1493,8 @@ class Service:
         if woke_pad or now - self.pumped >= self.pump_every():
             self.pump(now)
         self.emit(self.actions.due(now))
+        if self.testing:
+            self.send_states(now)
         if self.watch.active() and now - self.watched >= self.watch.every:
             self.watched = now
             self.check_silence(now)
@@ -1371,12 +1534,16 @@ class Service:
             if msgs is None:
                 return self.drop_client(c)
             for msg in msgs:
-                r = self.command(msg)
+                r = self.command(msg, c)
                 r["reply_to"] = msg.get("cmd")
                 if not c.send(r):
                     return self.drop_client(c)
                 if c.out:
                     self.sel.modify(c.sock, selectors.EVENT_READ | selectors.EVENT_WRITE, ("client", c))
+                if r["reply_to"] == "test_pad" and r["ok"] and msg.get("key") is not None:
+                    self.send_snapshot(c)
+                    if c not in self.clients:
+                        return
 
     def sup_io(self, mask):
         if mask & selectors.EVENT_WRITE and self.sup:

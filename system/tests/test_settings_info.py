@@ -35,19 +35,38 @@ class SettingsFile(unittest.TestCase):
     def test_what_makes_sense_is_kept(self):
         self.write(json.dumps({"sound": {"volume": 42, "muted": "yes"},
                                "display": {"overrides": {"TV": "1280x720@60000", "Bad": 5}}, "extra": 1}))
-        self.assertEqual(load(self.path), {"display": {"overrides": {"TV": "1280x720@60000"}},
+        self.assertEqual(load(self.path), {"display": {"overrides": {"TV": "1280x720@60000"},
+                                                       "screen_off_s": 900, "dim_s": None},
                                            "sound": {"volume": 40, "muted": False}})
         self.write(json.dumps({"sound": {"volume": 300, "muted": True}}))
         self.assertEqual(load(self.path)["sound"], {"volume": 80, "muted": True})
+
+    def test_the_screen_off_timer(self):
+        def screen(display):
+            self.write(json.dumps({"display": display}))
+            d = load(self.path)["display"]
+            return d["screen_off_s"], d["dim_s"]
+        self.assertEqual(screen({}), (900, None))
+        self.assertEqual(screen({"screen_off_s": 3600, "dim_s": None}), (3600, None))
+        self.assertEqual(screen({"screen_off_s": 0}), (0, None), "never")
+        self.assertEqual(screen({"screen_off_s": 30, "dim_s": 10}), (30, 10))
+        for bad in (5, 86401, -1, 900.0, True, "900", None):
+            self.assertEqual(screen({"screen_off_s": bad}), (900, None), bad)
+        for bad in (4, 30, 31, 10.0, False, "10"):
+            self.assertEqual(screen({"screen_off_s": 30, "dim_s": bad}), (30, None), bad)
+        self.assertEqual(screen({"screen_off_s": 0, "dim_s": 10}), (0, None), "no dimming before never")
+        self.assertEqual(screen({"screen_off_s": 5, "dim_s": 600}), (900, 600), "against the default")
 
     def test_saved_and_read_back(self):
         s = Settings(self.path, lambda *a, **k: None)
         s.data["sound"]["volume"] = 35
         s.save()
         s.data["sound"]["muted"] = True
+        s.data["display"]["screen_off_s"], s.data["display"]["dim_s"] = 60, 20
         s.save()
         self.assertTrue(s.flush())
         self.assertEqual(load(self.path)["sound"], {"volume": 35, "muted": True})
+        self.assertEqual(load(self.path)["display"], {"overrides": {}, "screen_off_s": 60, "dim_s": 20})
         self.assertEqual(os.listdir(os.path.dirname(self.path)), ["settings.json"], "no temporary file left")
 
     def test_a_write_that_fails_is_logged(self):

@@ -21,8 +21,14 @@ Item {
     readonly property bool frozen: backend.frozen
     readonly property string look: backend.look
     readonly property string screen: backend.screen
-    // Content is on screen and may animate.
-    readonly property bool live: look === "content" && !frozen
+    // The screen is dim or off with nobody using it (milestone 016).
+    readonly property bool asleep: backend.sleep !== "awake"
+    // Content is on screen and may animate. Not while it sleeps: the
+    // window freezes once the veil is down, and a render-thread animator
+    // (the pairing screen's spinner) only stops at a sync, which a frozen
+    // window never has, so it would go on drawing behind the veil. Stopped
+    // as the veil comes down, it's still by the freeze.
+    readonly property bool live: look === "content" && !frozen && !asleep
     // Something to choose is on screen: dialogs, the power menu and toasts
     // go only over it.
     readonly property bool screens: look === "content"
@@ -46,7 +52,7 @@ Item {
             visible: root.screen === "home" || root.screen === "all"
                      || root.screen === "game" || root.screen === "add"
                      || root.screen === "pairing" || root.screen === "settings"
-                     || root.screen === "order"
+                     || root.screen === "order" || root.screen === "padtest"
             focused: root.screen === "home" ? (backend.home.bar || "") : ""
         }
 
@@ -57,6 +63,7 @@ Item {
         Pairing { anchors.fill: parent; active: root.screen === "pairing" }
         Settings { anchors.fill: parent; active: root.screen === "settings" }
         Order { anchors.fill: parent; active: root.screen === "order" }
+        PadTest { anchors.fill: parent; active: root.screen === "padtest" }
 
         // Over the scrim: the Options menu's hints are its own.
         Hints {
@@ -96,5 +103,27 @@ Item {
 
     Toast {
         shown: root.screens
+    }
+
+    // The screen dimming with nobody using it, then going black before
+    // couchmix-system turns the output off (milestone 016): a veil over
+    // everything, faded in (SLEEP_FADE_MS in backend.py), and quickly out
+    // on the press that wakes it. Once it's at its end the window freezes,
+    // and nothing more is drawn until then.
+    Rectangle {
+        id: veil
+        objectName: "veil"
+        readonly property string level: backend.sleep
+        anchors.fill: parent
+        color: "black"
+        visible: opacity > 0
+        opacity: level === "dim" ? 0.7 : level === "off" ? 1 : 0
+        Behavior on opacity {
+            NumberAnimation {
+                duration: veil.level === "dim" ? 800 : veil.level === "off" ? 400 : 150
+                easing.type: Easing.InOutQuad
+                onRunningChanged: backend.anim("sleep", running)
+            }
+        }
     }
 }

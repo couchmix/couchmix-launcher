@@ -61,6 +61,8 @@ fi
 FAKES=/tmp/couchmix-fakes-bin
 rm -rf "$FAKES" && mkdir -p "$FAKES"
 ln -s "$REPO/system/sim/bin/wpctl" "$REPO/system/sim/bin/pw-dump" "$REPO/system/sim/bin/pw-play" "$FAKES/"
+# wlopm, for the screen going off (milestone 016): the image has none.
+ln -s "$REPO/system/sim/bin/wlopm" "$FAKES/"
 if [ "$MODE" = screens ] || [ "$MODE" = design ]; then
   ln -s "$REPO/system/sim/bin/wlr-randr" "$FAKES/"
 fi

@@ -47,11 +47,11 @@ Item {
             }
 
             Component.onCompleted: tick()
-            // Not while a game is in front: nothing is drawn then, and
-            // nothing should wake.
+            // Not while a game is in front, or the screen sleeps: nothing
+            // is drawn then, and nothing should wake.
             Timer {
                 id: minute
-                running: bar.visible && !root.frozen
+                running: bar.visible && !root.frozen && !root.asleep
                 repeat: true  // a new interval each time: to the next minute
                 onTriggered: clock.tick()
                 onRunningChanged: if (running) clock.tick()

@@ -10,7 +10,9 @@ renders nothing at all.
 
 Frames runs on the render thread. afterSynchronizing marks which frame
 carries a state change, frameSwapped logs it as "painted", and tells the
-backend when a clear frame is out (it freezes on that); it also logs
+backend when a clear frame is out (it freezes on that), and when the dim
+or black veil over a sleeping screen is (milestone 016: it freezes on
+that too); it also logs
 first_frame, first_content, launch_shown (the starting screen is up),
 hidden_frame (a frame swapped while the gate was closed: there should be
 none), slow_swap (a swap that waited SLOW_SWAP_S or more: Qt Wayland waits
@@ -121,10 +123,13 @@ class Frames:
         self.first = True
         self.content = False
         self.count = 0  # frames swapped, ever
+        self.frozen_count = 0  # ... of them synced with the gate closed (hidden_frame: there should be none)
         self.sync_frozen = False
         self.sync_look = None
         self.sync_seq = 0
         self.launch_seq = None  # the look_seq whose starting screen was logged
+        self.sync_sleep = 0  # the backend's sleep_done at the sync: a veil whose fade is over
+        self.sleep_said = 0  # the last of those reported out
         self.paint = None
         self.rendered = None  # when the frame being swapped was rendered
         self.restart = False  # set by the GUI thread when the gate opens
@@ -141,6 +146,7 @@ class Frames:
         self.sync_frozen = b.gate.closed
         self.sync_look = b.look_
         self.sync_seq = b.look_seq
+        self.sync_sleep = b.sleep_done
         self.sync_anims = bool(b.anims)
         self.sync_ui = any(n not in b.LOOPS for n in b.anims)
         self.names.update(b.anims)
@@ -172,6 +178,7 @@ class Frames:
             self.content = True
             self.log("first_content", t=t, since_start_s=round(t - self.b.started, 3))
         if self.sync_frozen:
+            self.frozen_count += 1
             self.log("hidden_frame", t=t, state=self.b.console.state, swaps=self.count)
         if self.paint is not None:
             self.log("painted", t=t, state=self.paint)
@@ -180,7 +187,12 @@ class Frames:
             self.b.clearDrawn.emit(self.sync_seq)
             if self.b.console.launch_cmd:
                 self.b.cleared.emit()
-        elif self.sync_look == "launching" and self.launch_seq != self.sync_seq:
+        if self.sync_sleep != self.sleep_said:
+            # The screen's veil at its end (dim, or black before the output
+            # goes off): the backend freezes on this frame.
+            self.sleep_said = self.sync_sleep
+            self.b.sleepDrawn.emit(self.sync_sleep)
+        if self.sync_look == "launching" and self.launch_seq != self.sync_seq:
             self.launch_seq = self.sync_seq
             self.log("launch_shown", t=t, state=self.b.console.state)
             self.b.launchDrawn.emit()

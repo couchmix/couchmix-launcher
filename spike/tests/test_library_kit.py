@@ -587,6 +587,24 @@ if mode == "stall":
     hb.write(f"I 4 8 {us()}\n")
     while True:
         time.sleep(1)
+if mode == "stall_deaf":
+    # Stuck in wc_init, and deaf to SIGTERM there.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    print("wasmcart: loading cart", flush=True)
+    while True:
+        time.sleep(1)
+if mode == "frame_after_term":
+    # Stuck in wc_init until a SIGTERM, then its first frames on the way out.
+    term = []
+    signal.signal(signal.SIGTERM, lambda *_: term.append(1))
+    print("wasmcart: loading cart", flush=True)
+    while not term:
+        time.sleep(0.02)
+    for frame in range(1, 6):
+        hb.write(f"F {frame} {us()}\n")
+        time.sleep(1 / 60)
+    time.sleep(0.3)
+    sys.exit(0)
 if mode == "slow_start":
     time.sleep(1.0)  # a long wc_init that does end
 if mode == "chatty":

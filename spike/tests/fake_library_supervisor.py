@@ -134,7 +134,7 @@ def seed(kind):
     games = [
         dict(url="https://github.com/example/probe/releases/download/v0.1.0/probe.wasc",
              name="Probe", version="0.1.0", size=37_412, players=1, net_domains=[],
-             state="installed", has_cart=True, added=now - 3 * 86400, last_played=now - 3600,
+             state="installed", has_cart=True, added=now - 3 * 86400, last_played=now - 3600, playtime_s=12030,
              save={"state": "saved", "last_saved": now - 1200}),
         dict(url="https://github.com/example/blocks/releases/download/v2.4.1/blocks-party.wasc",
              name="Blocks Party", version="2.4.1", size=18_900_000, players=4,
@@ -142,7 +142,7 @@ def seed(kind):
              added=now - 2 * 86400),
         dict(url="https://github.com/example/hello-gl/raw/main/hello_gl.wasc",
              name="Hello GL", version="0.1.0", size=210_000, players=1, net_domains=[],
-             state="installed", has_cart=True, added=now - 6 * 86400, last_played=now - 2 * 86400,
+             state="installed", has_cart=True, added=now - 6 * 86400, last_played=now - 2 * 86400, playtime_s=2710,
              validation={"gl_stubbed": ["glGetQueryObjectuiv", "glReadPixels"]}),
         dict(url="https://github.com/example/starfield/releases/download/v1.2/starfield-racer.wasc",
              state="downloading", added=now - 300, _plan={"speed": 250_000, "total": 48_000_000,
@@ -201,6 +201,7 @@ class Fake:
         self.raises = []  # how each game was raised: "first_frame" or "cleared"
         self.refocused = []  # the state at each "refocus"
         self.quit_seconds = 0.0  # how long a quit takes to end the game (the fake op)
+        self.front_since = None  # when the game in front began running (playtime)
         self.quit_at = None  # when the quit under way ends it
         self.no_refocus = False  # refuse it, as a supervisor from before it
         for gid, g in self.games.items():
@@ -224,7 +225,7 @@ class Fake:
     # ── records ──
     def summary(self, g):
         keep = ("id", "url", "name", "state", "size", "last_played", "added", "error", "unplayable",
-                "net_domains", "network")
+                "net_domains", "network", "playtime_s")
         out = {k: g[k] for k in keep if k in g}
         out["has_save"] = (g.get("save") or {}).get("state") == "saved"
         return out
@@ -338,6 +339,7 @@ class Fake:
     def set_state(self, state):
         if state != "launching":
             self.raise_hold = False
+        self.add_playtime(state)
         self.state = state
         gid, cart, _ = self.running or (None, None, 0)
         self.broadcast({"event": "state", "state": state, "cart": cart, "game": gid})
@@ -367,9 +369,22 @@ class Fake:
                 elif self.state == "running" and time.monotonic() > deadline:
                     self.end_game("exited")
 
+    def add_playtime(self, state):
+        """A library game's time in front (milestone 016), as the real
+        supervisor keeps it: running, not launching or paused."""
+        now = time.monotonic()
+        gid = (self.running or (None,))[0]
+        if self.state == "running" and state != "running" and gid in self.games and self.front_since:
+            g = self.games[gid]
+            g["playtime_s"] = round((g.get("playtime_s") or 0) + now - self.front_since, 1)
+        self.front_since = now if state == "running" else None
+
     def end_game(self, reason, restart=False):
         gid, cart, _ = self.running
         g = self.games.get(gid) if gid else None
+        self.add_playtime("idle")
+        if reason == "cancelled":
+            g = None  # never played: no save, and last played as it was
         if g:
             g["last_played"] = time.time()
             refusal = g.get("_launch")
@@ -542,6 +557,11 @@ class Fake:
         if cmd in ("quit", "force_quit"):
             if not self.running:
                 return {"ok": False, "error": "no game"}
+            if cmd == "quit" and self.state == "launching" and not self.raise_pending:
+                # Before its first frame: B on the starting screen, as the
+                # real supervisor's cancel (milestone 016).
+                self.end_game("cancelled")
+                return {"ok": True}
             if cmd == "quit" and self.quit_seconds > 0:
                 # The game saves on its way out, for a while (the fake op).
                 if self.quit_at is None:

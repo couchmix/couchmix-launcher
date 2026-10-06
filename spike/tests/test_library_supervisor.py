@@ -1275,7 +1275,7 @@ class FailureCount(Base):
 
     def test_a_quit_before_the_first_frame_changes_nothing(self):
         # Neither a failure nor a launch that worked: the player gave up
-        # waiting.
+        # waiting. A cancel since milestone 016 (CancelLaunch).
         gid = self.install("/game.wasc")
         set_fake_mode(self.root, "trap")
         self.failed_launch(game=gid)
@@ -1284,7 +1284,7 @@ class FailureCount(Base):
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
         time.sleep(0.3)
         self.assertTrue(self.c.call("quit")["ok"])
-        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "quit")
+        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "cancelled")
         self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
         self.assertEqual(self.game(gid)["failures"], 1)
         self.restart()
@@ -1670,6 +1670,344 @@ class RestartGame(Base):
                          ("probe.wasc", "restart_failed", "no such cart: probe.wasc"))
         self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
         self.assertEqual(self.c.call("status")["state"], "idle")
+
+
+class CancelLaunch(Base):
+    """B on the starting screen (milestone 016): the launcher sends quit
+    while the game has had no first frame, and that's a cancel. Stopped as
+    Close game would, with reason cancelled, and neither a failure nor a
+    play, on disk too."""
+    extra = ("--quit-grace", "1", "--launched-after", "1.0")
+
+    def restart(self):
+        self.assertTrue(self.c.call("sync")["ok"])
+        self.sup.kill()
+        self.c = self.sup.start()
+
+    def dev_state(self):
+        try:
+            with open(os.path.join(self.sup.dirs["results"], "dev-failures.json")) as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return {}
+
+    def launching(self, **launch):
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", **launch)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="launching"))
+        time.sleep(0.3)
+        return m
+
+    def cancelled(self, m):
+        r = self.c.call("quit")
+        self.assertEqual((r["ok"], r.get("cancelled")), (True, True), r)
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertIsNotNone(term, self.sup.output())
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
+        return term
+
+    def kills(self):
+        return [(e["reason"], e["sig"]) for e in self.sup.events() if e["kind"] == "kill"]
+
+    def test_cancel_before_the_first_frame(self):
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "trap")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "trap")
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
+        before = self.game(gid)
+        self.assertEqual((before["failures"], before["play_count"]), (1, 1))
+        set_fake_mode(self.root, "stall")
+        m = self.launching(game=gid)
+        self.assertTrue(self.c.call("sync")["ok"])
+        rec = self.sup.record(gid)
+        self.assertEqual((rec["launch_pending"], rec["play_count"]), (True, 2))
+        term = self.cancelled(m)
+        self.assertEqual((term["reason"], term["detail"], term["restart"]),
+                         ("cancelled", "cancelled while starting", False))
+        self.assertEqual([e["state"] for e in self.c.events("state", m)], ["launching", "idle"])
+        want = ("installed", None, 1, before["last_played"], 1)
+        g = self.game(gid)
+        self.assertEqual((g["state"], g["unplayable"], g["failures"], g["last_played"], g["play_count"]), want)
+        self.assertTrue(self.c.call("sync")["ok"])
+        rec = self.sup.record(gid)
+        self.assertEqual((rec["state"], rec["unplayable"], rec["failures"], rec["last_played"], rec["play_count"]),
+                         want)
+        self.assertFalse(rec["launch_pending"])
+        evs = self.sup.events()
+        self.assertEqual([e["game"] for e in evs if e["kind"] == "cancel"], [gid])
+        self.assertEqual(self.kills()[-1], ("cancelled", "SIGTERM"))
+        self.assertEqual([e for e in evs if e["kind"] == "terminated"][-1]["consecutive_failures"], 1)
+        # Not a launch the next supervisor finds unfinished.
+        self.restart()
+        self.assertEqual(self.game(gid)["failures"], 1)
+
+    def test_a_dev_cart_too(self):
+        with open(os.path.join(self.sup.dirs["carts"], "probe.wasc"), "wb") as f:
+            f.write(spike_cart("probe.wasc"))
+        set_fake_mode(self.root, "stall")
+        m = self.launching(cart="probe.wasc")
+        self.assertTrue(self.c.call("sync")["ok"])
+        self.assertTrue(self.dev_state()["probe.wasc"]["launch_pending"])
+        self.assertEqual(self.cancelled(m)["reason"], "cancelled")
+        self.assertTrue(self.c.call("sync")["ok"])
+        self.assertEqual(self.dev_state(), {})
+        self.assertEqual(self.c.call("list")["failures"], {})
+        self.restart()
+        self.assertEqual(self.c.call("list")["failures"], {})
+
+    def test_a_runner_deaf_to_sigterm_is_killed_and_still_cancelled(self):
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "stall_deaf")
+        m = self.launching(game=gid)
+        t = time.monotonic()
+        r = self.c.call("quit")
+        self.assertEqual((r["ok"], r.get("cancelled")), (True, True))
+        time.sleep(0.2)
+        r = self.c.call("quit")  # B again meanwhile: the same cancel
+        self.assertEqual((r["ok"], r.get("cancelled")), (True, True))
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertGreater(time.monotonic() - t, 0.9)
+        self.assertEqual(term["reason"], "cancelled")
+        self.assertIn("did not exit within 1.0s of SIGTERM", term["detail"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
+        self.assertEqual(self.kills(), [("cancelled", "SIGTERM"), ("cancelled", "SIGKILL")])
+        self.assertIn("threads", [e for e in self.sup.events() if e["kind"] == "kill"][-1])
+        self.assertEqual(len([e for e in self.sup.events() if e["kind"] == "cancel"]), 1)
+        g = self.game(gid)
+        self.assertEqual((g["failures"], g["play_count"], g["last_played"]), (0, 0, None))
+        self.assertTrue(self.c.call("sync")["ok"])
+        self.assertEqual((self.sup.record(gid)["failures"], self.sup.record(gid)["launch_pending"]), (0, False))
+
+    def test_a_first_frame_after_the_cancel_doesnt_bring_it_in_front(self):
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "frame_after_term")  # its first frames once it has the SIGTERM
+        m = self.launching(game=gid)
+        t = time.monotonic()
+        self.assertEqual(self.cancelled(m)["reason"], "cancelled")
+        time.sleep(1.2)  # past --launched-after
+        evs = [e for e in self.sup.events() if e["t"] >= t]
+        self.assertTrue([e for e in evs if e["kind"] == "first_frame"], "it did draw")
+        self.assertEqual([e["state"] for e in self.c.events("state", m)], ["launching", "idle"])
+        self.assertEqual([e["app_id"] for e in evs if e["kind"] == "focus"], ["couchmix-launcher"])
+        self.assertEqual([e for e in evs if e["kind"] in ("raise", "launched")], [])
+        g = self.game(gid)
+        self.assertEqual((g["failures"], g["play_count"], g["playtime_s"]), (0, 0, 0))
+
+    def test_a_quit_after_the_first_frame_is_close_game(self):
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "trap")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "trap")
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
+        set_fake_mode(self.root, "run")
+        m = self.c.mark()
+        # Held below the launcher (RaiseHold) from before the runner starts.
+        self.c.sock.sendall(json.dumps({"cmd": "launch", "game": gid}).encode() + b'\n{"cmd": "hold_raise"}\n')
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        # The launcher's "cleared" comes in just after the quit: the game
+        # on its way out isn't raised.
+        self.c.sock.sendall(b'{"cmd": "quit"}\n{"cmd": "cleared"}\n')
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertEqual(term["reason"], "quit")
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
+        quit_reply = self.c.wait(lambda x: x.get("reply_to") == "quit", m)
+        self.assertNotIn("cancelled", quit_reply)
+        time.sleep(0.6)  # past --raise-hold
+        self.assertEqual([e for e in self.sup.events() if e["kind"] == "raise"], [])
+        g = self.game(gid)
+        self.assertEqual((g["failures"], g["play_count"], g["last_run"]["reason"]), (0, 2, "quit"))
+
+
+class Playtime(Base):
+    """Each library game's time in front (milestone 016): while the state
+    is running for it, not launching, paused or suspended. In its record,
+    and right to the step (a minute; 1 s here) across a supervisor that's
+    killed."""
+    extra = ("--playtime-step", "1")
+
+    def front_time(self, gid):
+        """Seconds the state was running for gid, from events.jsonl, and
+        when the last stretch began if it's running still."""
+        total, since = 0.0, None
+        for e in self.sup.events():
+            if e["kind"] != "state":
+                continue
+            if since is not None:
+                total, since = total + e["t"] - since, None
+            if e["state"] == "running" and e.get("game") == gid:
+                since = e["t"]
+        return total, since
+
+    def playtime(self, gid):
+        return self.game(gid)["playtime_s"]
+
+    def test_running_only(self):
+        gid = self.install("/game.wasc")
+        self.assertEqual(self.playtime(gid), 0)
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(1.3)
+        self.assertTrue(self.c.call("home")["ok"])  # Home's reply is after the write
+        p = self.playtime(gid)
+        self.assertAlmostEqual(p, self.front_time(gid)[0], delta=0.1)
+        self.assertGreater(p, 1.2)
+        time.sleep(1.0)  # paused: not counted
+        self.assertEqual(self.playtime(gid), p)
+        m = self.c.mark()
+        self.assertTrue(self.c.call("resume")["ok"])
+        time.sleep(1.2)
+        self.c.call("quit")
+        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "quit")
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
+        p = self.playtime(gid)
+        self.assertAlmostEqual(p, self.front_time(gid)[0], delta=0.15)
+        self.assertLess(p, 3.0, "the second paused isn't in it")
+        self.assertTrue(self.c.call("sync")["ok"])
+        self.assertEqual(self.sup.record(gid)["playtime_s"], p)
+        self.assertEqual([g["playtime_s"] for g in self.c.call("library")["games"]], [p])
+
+    def test_not_while_a_restart_launches(self):
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "slow_start")  # a second's launch each time
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(0.8)
+        m = self.c.mark()
+        self.assertTrue(self.c.call("restart")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(0.5)
+        self.c.call("quit")
+        self.assertIsNotNone(self.c.wait_event("state", m, 15, state="idle"))
+        p = self.playtime(gid)
+        self.assertAlmostEqual(p, self.front_time(gid)[0], delta=0.15)
+        self.assertLess(p, 1.8, "the restart's second launching isn't in it")
+
+    def test_right_to_the_step_across_a_supervisor_kill(self):
+        gid = self.install("/game.wasc")
+        # A record from before playtime has none: 0.
+        self.sup.kill()
+        rec = self.sup.record(gid)
+        del rec["playtime_s"]
+        with open(os.path.join(self.sup.dirs["library"], gid, "game.json"), "w") as f:
+            json.dump(rec, f)
+        self.c = self.sup.start()
+        self.assertEqual(self.playtime(gid), 0)
+        self.assertEqual([g["playtime_s"] for g in self.c.call("library")["games"]], [0])
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        since = self.front_time(gid)[1]
+        time.sleep(max(0.0, since + 2.5 - time.monotonic()))
+        played = time.monotonic() - since
+        self.assertTrue(self.c.call("sync")["ok"])
+        self.sup.kill()  # SIGKILL, with the game running
+        stored = self.sup.record(gid)["playtime_s"]
+        self.assertEqual(int(stored), int(played), (stored, played))
+        self.assertLessEqual(stored, time.monotonic() - since)
+        self.c = self.sup.start()  # the game is reaped, its last part-step gone
+        self.assertEqual(self.playtime(gid), stored)
+
+    def test_a_clean_stop_keeps_the_seconds(self):
+        """systemd's SIGTERM, a game running: its time so far goes in, and
+        the next supervisor, which stops the game, adds nothing."""
+        gid = self.install("/game.wasc")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        since = self.front_time(gid)[1]
+        time.sleep(max(0.0, since + 1.5 - time.monotonic()))
+        self.sup.kill(signal.SIGTERM)
+        played = time.monotonic() - since
+        stored = self.sup.record(gid)["playtime_s"]
+        self.assertGreater(stored, 1.4)
+        self.assertLessEqual(stored, played)
+        self.c = self.sup.start()
+        self.assertEqual(self.playtime(gid), stored)
+
+    def test_a_crash_counts_to_the_end(self):
+        gid = self.install("/game.wasc")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(1.2)
+        os.kill(self.c.call("status")["pid"], signal.SIGKILL)
+        self.assertIsNotNone(self.c.wait_event("state", m, 15, state="idle"), self.sup.output())
+        p = self.playtime(gid)
+        self.assertAlmostEqual(p, self.front_time(gid)[0], delta=0.15)
+        self.assertGreater(p, 1.1)
+
+
+class LaterSlots(Base):
+    """Change player order with a game suspended (milestone 015's leftover):
+    couchmix-input sends set_pads with later, which the supervisor keeps
+    for after this game, and says in status, so the next game gets it even
+    if couchmix-input has restarted or is down by then."""
+
+    def lines(self, name):
+        with open(os.path.join(self.root, name)) as f:
+            return [json.loads(line) for line in f]
+
+    def paused(self, gid):
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        self.assertTrue(self.c.call("home")["ok"])
+
+    def ended(self):
+        m = self.c.mark()
+        self.assertTrue(self.c.call("quit")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 15, state="idle"), self.sup.output())
+
+    def slots(self, *keys):
+        return {str(i): {"key": k, "connected": True} for i, k in enumerate(keys)}
+
+    def test_kept_for_after_the_game(self):
+        gid = self.install("/game.wasc")
+        self.assertTrue(self.c.call("set_pads", pads={"0": "pad-a", "1": "pad-b"})["ok"])
+        self.assertIsNone(self.c.call("status")["later_slots"])
+        self.paused(gid)
+        r = self.c.call("set_pads", pads={"0": "pad-b", "1": "pad-a"}, later=True)
+        self.assertEqual((r["ok"], r.get("later")), (True, True))
+        st = self.c.call("status")
+        self.assertEqual((st["slots"], st["later_slots"]), (self.slots("pad-a", "pad-b"), self.slots("pad-b", "pad-a")))
+        self.ended()
+        st = self.c.call("status")
+        self.assertEqual((st["slots"], st["later_slots"]), (self.slots("pad-b", "pad-a"), None))
+        self.launch_and_quit(gid, run_for=0.2)
+        self.assertEqual(self.lines("fake-slots.jsonl"), ["0=pad-a,1=pad-b", "0=pad-b,1=pad-a"])
+
+    def test_while_launching_and_after_a_cancel(self):
+        gid = self.install("/game.wasc")
+        self.assertTrue(self.c.call("set_pads", pads={"0": "pad-a", "1": "pad-b"})["ok"])
+        set_fake_mode(self.root, "stall")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="launching"))
+        self.assertTrue(self.c.call("set_pads", pads={"0": "pad-b"}, later=True)["ok"])
+        self.ended()
+        self.assertEqual(self.c.call("status")["slots"], self.slots("pad-b"))
+
+    def test_a_plain_set_pads_clears_it(self):
+        gid = self.install("/game.wasc")
+        self.assertTrue(self.c.call("set_pads", pads={"0": "pad-a", "1": "pad-b"})["ok"])
+        self.paused(gid)
+        self.assertTrue(self.c.call("set_pads", pads={"0": "pad-b", "1": "pad-a"}, later=True)["ok"])
+        r = self.c.call("set_pads", pads={"0": "pad-c"})
+        self.assertEqual((r["ok"], r["error"]), (False, "the game owns the slots while it runs"))
+        self.assertIsNone(self.c.call("status")["later_slots"])
+        self.ended()
+        self.assertEqual(self.c.call("status")["slots"], self.slots("pad-a", "pad-b"))
+
+    def test_with_no_game_its_for_now(self):
+        r = self.c.call("set_pads", pads={"0": "pad-b", "1": "pad-a"}, later=True)
+        self.assertEqual((r["ok"], r.get("later")), (True, None))
+        st = self.c.call("status")
+        self.assertEqual((st["slots"], st["later_slots"]), (self.slots("pad-b", "pad-a"), None))
 
 
 class Logs(Base):

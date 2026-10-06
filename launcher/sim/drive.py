@@ -164,6 +164,14 @@ class FakeInput:
         time.sleep(gap)
         return t
 
+    def pad_state(self, buttons, key="sim/pad0", **axes):
+        """couchmix-input's test stream (milestone 016), for the test screen."""
+        msg = {"event": "pad_state", "t": time.monotonic(), "key": key, "layout": "xbox", "buttons": buttons,
+               "axes": {k: axes.get(k, 0) for k in ("lx", "ly", "rx", "ry", "lt", "rt")}}
+        for c in list(self.clients):
+            self.send(c, msg)
+        time.sleep(0.1)
+
     def hold(self, action, seconds, key="sim/pad0", slot=0):
         """Down for seconds, then up (Home held opened the power menu
         before milestone 012)."""
@@ -455,11 +463,19 @@ def screens(ctx):
     t = pad.press("back", 0.4)
     ctx.check("order_b_is_done", ctx.wait_log("order_close", t, timeout=2, why="back"))
     # Forget, on a pad paired over Bluetooth (the first is the sim's own,
-    # by cable, which has nothing to forget). It opens on Cancel.
+    # by cable, which has nothing to forget: A opens its test). A connected
+    # one offers Test and Forget (milestone 016). It opens on Cancel.
     asked = None
     for _ in range(4):
         pad.press("down", 0.15)
         t = pad.press("confirm", 0.3)
+        if ctx.wait_log("test_open", t, timeout=0.3):
+            pad.press("back", 0.3)
+            continue
+        if ctx.wait_log("picker_open", t, timeout=0.3, list="pad"):
+            ctx.shot("27-pad-menu")
+            pad.press("down", 0.1)
+            t = pad.press("confirm", 0.3)
         asked = ctx.wait_log("confirm_open", t, timeout=0.5, cmd="forget")
         if asked:
             break
@@ -635,6 +651,8 @@ def screens(ctx):
     sup.wait_state("idle", m, 8)
     time.sleep(1.0)
 
+    living_room(ctx, pad, sup, system, to, probe, blocks)
+
     # The power menu, from the Pi's power button (a key here); Home held
     # is nothing.
     t = pad.hold("home", 2.4)
@@ -650,6 +668,115 @@ def screens(ctx):
     ctx.summary["memory_after"] = ctx.memory(pid)
     ctx.summary["frames"] = [e for e in ctx.events() if e["kind"] == "frames"][-4:]
     ctx.summary["toasts"] = [e["text"] for e in ctx.events() if e["kind"] == "toast"]
+
+
+def living_room(ctx, pad, sup, system, to, probe, blocks):
+    """Milestone 016: B on the starting screen cancels; Game info's
+    playtime; Settings > Display's Screen off after and its choices; a
+    pad's test screen; the screen dimming, then off (the stand-in wlopm),
+    and the waking press doing nothing else."""
+    # B on the starting screen.
+    sup.call("fake", op="launch_seconds", seconds=6)
+    to(("game", blocks))
+    m = time.monotonic()
+    pad.press("confirm", 0.3)  # asked already: it starts
+    ctx.check("cancel_starting_screen_up", ctx.wait_log("launch_shown", m, timeout=4))
+    ctx.shot("47-starting-b-cancel", 0.4)
+    t = pad.press("back", 0.1)
+    ctx.check("cancel_logged", ctx.wait_log("launch_cancel", t, timeout=2))
+    ctx.check("cancelled_back_to_home", sup.wait_state("idle", m, 5)
+              and ctx.wait_log("painted", t, timeout=3, state="idle"))
+    ctx.check("cancel_says_nothing", not ctx.wait_log("toast", t, timeout=0.8))
+    ctx.shot("48-cancelled-home", 0.4)
+    sup.call("fake", op="launch_seconds", seconds=0.5)
+
+    # Game info: Played and Last played (the fake's Probe: 3 h 20 min).
+    to(("game", probe))
+    pad.press("start", 0.2)
+    t = pad.press("confirm", 0.4)  # Game info, the menu's first
+    ctx.check("game_info_playtime", ctx.wait_log("game_open", t, timeout=2, id=probe))
+    ctx.shot("49-game-info-playtime")
+    pad.press("back", 0.4)
+
+    # Screen off after: Settings > Display, its row and its choices.
+    pad.press("up", 0.2)
+    t = pad.press("confirm", 0.5)  # the gear
+    ctx.wait_log("screen", t, timeout=2, screen="settings")
+    pad.press("confirm", 0.1)
+    for _ in range(3):
+        pad.press("down", 0.1)
+    ctx.shot("50-settings-screen-off", 0.4)
+    t = pad.press("confirm", 0.3)
+    ctx.check("screen_off_picker", ctx.wait_log("picker_open", t, timeout=2, list="screen_off"))
+    ctx.shot("51-screen-off-picker")
+    pad.press("back", 0.3)
+
+    # A pad's test screen: Controllers, the sim's pad (by cable: A opens it).
+    pad.press("back", 0.1)
+    pad.press("down", 0.1)
+    pad.press("down", 0.2)
+    pad.press("confirm", 0.1)
+    pad.press("down", 0.1)
+    pad.press("down", 0.2)
+    t = pad.press("confirm", 0.3)
+    ctx.check("pad_test_opens", ctx.wait_log("test_open", t, timeout=2, key="sim/pad0"))
+    pad.pad_state([])
+    ctx.shot("52-padtest")
+    t = time.monotonic()
+    pad.pad_state(["b", "lb", "up", "rs"], lx=-30000, ly=-20000, rx=32767, lt=32767, rt=12000)
+    ctx.check("pad_test_shows_it", ctx.wait_log("test_input", t, timeout=2, held=["b", "lb", "rs", "up"]))
+    ctx.shot("53-padtest-held")
+    pad.pad_state([])
+    for a in ("confirm", "up", "start", "x"):
+        pad.press(a, 0.05)
+    t = pad.hold("home", 0.1)
+    ctx.check("pad_test_only_b_leaves", not ctx.wait_log("test_close", t, timeout=0.6))
+    t = pad.press("back", 0.3)
+    ctx.check("pad_test_b_leaves", ctx.wait_log("test_close", t, timeout=2, why="back"))
+    pad.press("back", 0.1)
+    pad.press("back", 0.5)  # home
+
+    # Dim, then off, on a short timer (a tool's), then a press wakes it.
+    pid = ctx.launcher_pid()
+    t = t0 = time.monotonic()
+    r = system.call("set_screen_off", seconds=16, dim_seconds=6)
+    ctx.check("short_screen_off_set", r and r.get("ok"), r)
+    dim = ctx.wait_log("screen_dim", t, timeout=10)
+    frozen = ctx.wait_log("frozen", t, timeout=3, why="sleep")
+    ctx.check("dims", dim and frozen, dim and round(dim["after_s"], 1))
+    cpu = ctx.cpu_s(pid)
+    time.sleep(4)
+    dim_cpu = ctx.cpu_s(pid) - cpu
+    swaps = [e for e in ctx.events(frozen["t"] if frozen else t) if e["kind"] in ("frames", "hidden_frame")]
+    # The fake's download sends progress four times a second, which the
+    # launcher still reads: a little CPU, but no frame.
+    ctx.check("nothing_drawn_while_dim", frozen and not swaps and dim_cpu < 0.1,
+              {"cpu_s": round(dim_cpu, 3), "frame_records": len(swaps)})
+    ctx.shot("54-dim", 0)
+    off = ctx.wait_log("screen_off", t, timeout=14)
+    power = ctx.wait_log("screen_power", t, timeout=3, on=False)
+    wl = wlopm()
+    ctx.check("goes_off", off and power and " off" in wl, wl)
+    ctx.shot("55-off", 0.5)
+    t = pad.press("right", 0.6)
+    woke = ctx.wait_log("screen_wake", t, timeout=2)
+    wl = wlopm()
+    moved = [e for e in ctx.events(t) if e["kind"] == "focus_moved"]
+    ctx.check("a_press_wakes_it_and_does_nothing_else", woke and woke.get("from") == "off" and not moved
+              and " on" in wl, {"wake": woke and woke.get("source"), "moved": len(moved), "wlopm": wl})
+    slept = [e for e in ctx.events(t0) if e["kind"] == "slept"]
+    ctx.check("no_frames_while_dim_or_off",
+              len(slept) == 2 and not any(e["drawn"] or e["frames"] > 1 for e in slept),
+              [(e["seconds"], e["frames"], e["drawn"]) for e in slept])
+    ctx.shot("56-awake", 0.4)
+    system.call("set_screen_off", seconds=900)
+
+
+def wlopm():
+    """What wlopm says of the outputs: run.sh's stand-in, with the PATH
+    couchmix-system has (its fake wlr-randr names the outputs)."""
+    env = {**os.environ, "PATH": "/tmp/couchmix-fakes-bin:" + os.environ.get("PATH", "")}
+    return subprocess.run(["wlopm"], capture_output=True, text=True, env=env).stdout.strip()
 
 
 def wtype(*keys):

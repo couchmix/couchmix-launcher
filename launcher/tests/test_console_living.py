@@ -1,0 +1,564 @@
+#!/usr/bin/env python3
+"""Unit tests for milestone 016 in console.py: the screen dimming and going
+off, cancelling a slow launch, playtime in Game info, and the controller
+test screen. Standard library only:
+
+  python3 -m unittest tests.test_console_living      (from launcher/)
+"""
+
+import datetime
+import os
+import sys
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+
+from couchmix_launcher import library_ui as lib  # noqa: E402
+from couchmix_launcher.console import Console  # noqa: E402
+from test_console import GAMES, Base, Sock, game  # noqa: E402
+
+
+def screen(off_s=900, dim_s=None, power="on"):
+    """couchmix-system's "system" event, with only what these read."""
+    return {"event": "system", "display": {"outputs": [], "trial": None, "error": None,
+                                           "screen": {"off_s": off_s, "dim_s": dim_s, "power": power}},
+            "sound": {}, "power": None}
+
+
+class LivingBase(Base):
+    def setUp(self):
+        super().setUp()
+        self.timers, self.logged = [], []  # not the first Console's
+        self.system = Sock()
+        self.c = Console(self.sup, self.inp, self.bt, self.log, self.timer, clock=self.clock, system=self.system)
+
+    def idle(self, seconds, step=5.0):
+        """Time passing with nobody pressing anything."""
+        end = self.clock() + seconds
+        while self.clock() < end:
+            self.advance(min(step, end - self.clock()))
+
+    def pad(self, action, repeat=False, slot=0, key="p0", **more):
+        self.c.on_input({"event": "press", "action": action, "slot": slot, "key": key, "repeat": repeat, **more})
+
+
+class Sleep(LivingBase):
+    """After 5 minutes with no press the screen dims, after 15 it goes off
+    (the defaults); any press wakes it, and does nothing else."""
+
+    def test_dims_at_five_minutes_then_off_at_fifteen(self):
+        c = self.connect()
+        self.idle(299)
+        self.assertEqual(c.sleep, "awake")
+        self.idle(2)
+        self.assertEqual(c.sleep, "dim")
+        self.assertAlmostEqual(self.kinds("screen_dim")[-1]["after_s"], 300, delta=1.1)
+        self.assertEqual(self.inp.last("screen"), {"cmd": "screen", "asleep": True},
+                         "couchmix-input holds back the waking Home")
+        self.idle(598)
+        self.assertEqual(c.sleep, "dim")
+        self.idle(3)
+        self.assertEqual(c.sleep, "off")
+        self.assertIsNone(self.system.last("screen_power"), "not before the black frame is out")
+        c.dark_drawn()
+        c.dark_drawn()
+        self.assertEqual([m for m in self.system.sent if m["cmd"] == "screen_power"],
+                         [{"cmd": "screen_power", "on": False}])
+
+    def test_the_waking_press_does_nothing_else(self):
+        c = self.connect()
+        self.idle(301)
+        self.pad("right")
+        self.assertEqual((c.sleep, c.row_index()), ("awake", 0))
+        self.assertEqual(self.kinds("screen_wake")[-1]["source"], "pad0")
+        self.assertEqual(self.inp.last("screen"), {"cmd": "screen", "asleep": False})
+        self.pad("right", repeat=True)  # still held: part of the waking press
+        self.assertEqual(c.row_index(), 0)
+        self.pad("right")
+        self.assertEqual(c.row_index(), 1, "the next press acts")
+
+    def test_a_waking_a_doesnt_start_a_game(self):
+        c = self.connect()
+        self.idle(400)
+        self.pad("confirm")
+        self.assertEqual((c.look(), c.launch_cmd), ("content", None))
+
+    def test_waking_from_off_turns_the_output_on(self):
+        c = self.connect()
+        self.idle(901)
+        c.dark_drawn()
+        self.pad("back")
+        self.assertEqual((c.sleep, self.system.last("screen_power")), ("awake", {"cmd": "screen_power", "on": True}))
+        self.assertEqual(c.screen, "home")
+
+    def test_presses_put_it_off(self):
+        c = self.connect()
+        self.idle(240)
+        self.pad("right")
+        self.idle(240)
+        self.assertEqual(c.sleep, "awake", "five minutes from the last press")
+        self.idle(61)
+        self.assertEqual(c.sleep, "dim")
+
+    def test_never_over_a_game_and_counted_again_after_it(self):
+        c = self.connect()
+        self.idle(200)
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        c.on_sup({"event": "state", "state": "running", "game": "a1"})
+        self.idle(1800)
+        self.assertEqual((c.sleep, self.kinds("screen_dim")), ("awake", []))
+        c.on_sup({"event": "state", "state": "idle"})
+        self.idle(299)
+        self.assertEqual(c.sleep, "awake", "from when the screens came back")
+        self.idle(2)
+        self.assertEqual(c.sleep, "dim")
+
+    def test_a_suspended_game_counts_as_idle(self):
+        c = self.connect(state="running")
+        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        self.idle(301)
+        self.assertEqual(c.sleep, "dim")
+
+    def test_home_on_a_suspended_game_only_wakes(self):
+        """couchmix-input, told the screen is asleep, sent no resume; the
+        launcher doesn't either."""
+        c = self.connect(state="running")
+        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
+        self.idle(301)
+        self.pad("home", sent=None)
+        self.assertEqual((c.sleep, c.resume_pending, c.look()), ("awake", False, "content"))
+        self.assertNotIn("resume", self.sup.cmds())
+
+    def test_the_power_button_wakes_without_the_menu(self):
+        c = self.connect()
+        self.idle(301)
+        c.power_pressed("button")
+        self.clock.t += 0.005
+        c.power_pressed("key")  # its echo through labwc
+        self.assertEqual((c.sleep, c.power_menu), ("awake", False))
+        self.assertEqual(self.kinds("power_button_echo")[-1]["via"], "key")
+        c.power_pressed("button")
+        self.assertTrue(c.power_menu, "the next press opens it")
+
+    def test_a_keyboard_wakes_it(self):
+        c = self.connect()
+        self.idle(301)
+        self.assertTrue(c.woken_by("keyboard", "confirm", False))
+        self.assertTrue(c.woken_by("keyboard", "confirm", True), "its autorepeat too")
+        self.assertFalse(c.woken_by("keyboard", "confirm", False))
+        self.assertEqual(c.sleep, "awake")
+
+    def test_a_pad_connecting_wakes_it(self):
+        c = self.connect()
+        self.idle(301)
+        c.on_input({"event": "pads", "pads": [{"key": "p0", "slot": 0, "name": "Pad"},
+                                              {"key": "p1", "slot": 1, "name": "Pad"}]})
+        self.assertEqual((c.sleep, self.kinds("screen_wake")[-1]["source"]), ("awake", "pad_connected"))
+        self.idle(301)
+        c.on_input({"event": "pads", "pads": [{"key": "p1", "slot": 1, "name": "Pad"}]})
+        self.assertEqual(c.sleep, "dim", "one going doesn't")
+
+    def test_a_game_from_elsewhere_wakes_it(self):
+        c = self.connect()
+        self.idle(901)
+        c.dark_drawn()
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        self.assertEqual((c.sleep, self.kinds("screen_wake")[-1]["source"]), ("awake", "game"))
+        self.assertEqual(self.system.last("screen_power"), {"cmd": "screen_power", "on": True})
+
+    def test_the_setting(self):
+        c = self.connect()
+        c.on_system(screen(off_s=300))
+        self.idle(119)
+        self.assertEqual(c.sleep, "awake")
+        self.idle(2)
+        self.assertEqual(c.sleep, "dim", "a third of 5 minutes is under the 2-minute floor")
+        self.idle(180)
+        self.assertEqual(c.sleep, "off")
+
+    def test_dimming_a_third_of_the_way_in(self):
+        for off, dim in ((900, 300), (1800, 600), (3600, 1200), (300, 120)):
+            c = self.c = Console(self.sup, self.inp, self.bt, self.log, self.timer, clock=self.clock,
+                                 system=self.system)
+            c.on_system(screen(off_s=off))
+            self.assertEqual(c.sleep_times(), (dim, off))
+
+    def test_never(self):
+        c = self.connect()
+        c.on_system(screen(off_s=0))
+        self.idle(7200, step=60)
+        self.assertEqual(c.sleep, "awake")
+
+    def test_a_tools_short_timer(self):
+        c = self.connect()
+        c.on_system(screen(off_s=60, dim_s=20))
+        self.idle(21, step=1)
+        self.assertEqual(c.sleep, "dim")
+        self.idle(40, step=1)
+        self.assertEqual(c.sleep, "off")
+
+    def test_left_off_by_a_launcher_before(self):
+        c = self.connect()
+        c.on_system(screen(power="off"))
+        self.assertEqual(self.system.last("screen_power"), {"cmd": "screen_power", "on": True})
+
+    def ons(self):
+        return [m for m in self.system.sent if m == {"cmd": "screen_power", "on": True}]
+
+    def off_now(self):
+        """Off, with couchmix-system saying so."""
+        c = self.connect()
+        self.idle(901)
+        c.dark_drawn()
+        c.on_system({"reply_to": "screen_power", "ok": True, "power": "off"})
+        c.on_system(screen(power="off"))
+        self.assertEqual((c.sleep, self.ons()), ("off", []))
+        return c
+
+    def test_an_on_that_fails_is_asked_again(self):
+        """wlopm failing or hung as the screen wakes: the launcher is awake,
+        and without asking again the TV would stay dark until the next
+        sleep, whatever was pressed (review)."""
+        c = self.off_now()
+        self.pad("confirm")
+        self.assertEqual((c.sleep, len(self.ons())), ("awake", 1))
+        c.on_system({"reply_to": "screen_power", "ok": False, "error": "wlopm didn't answer", "power": "off"})
+        self.advance(1.9)
+        self.assertEqual(len(self.ons()), 1)
+        self.advance(0.2)
+        self.assertEqual(len(self.ons()), 2, "asked again after 2 s")
+        self.assertEqual(self.kinds("screen_power")[-1]["why"], "retry")
+        c.on_system({"reply_to": "screen_power", "ok": False, "error": "wlopm didn't answer", "power": "off"})
+        self.advance(1.0)
+        self.pad("right")
+        self.assertEqual(len(self.ons()), 2, "not more than every 2 s")
+        self.advance(1.0)
+        self.pad("right")
+        self.assertEqual(len(self.ons()), 3, "a press asks again too")
+        self.assertEqual(c.row_index(), 2, "and acts: the launcher is awake")
+        c.on_system({"reply_to": "screen_power", "ok": True, "power": "on"})
+        self.idle(120, step=1)
+        self.assertEqual(len(self.ons()), 3, "on now: nothing more")
+        self.pad("right")
+        self.assertEqual(len(self.ons()), 3)
+
+    def test_the_retries_back_off(self):
+        c = self.off_now()
+        self.pad("confirm")
+        at = []
+        for _ in range(6):
+            c.on_system({"reply_to": "screen_power", "ok": False, "error": "x", "power": "off"})
+            n = len(self.ons())
+            start = self.clock()
+            while len(self.ons()) == n:
+                self.advance(0.5)
+            at.append(round(self.clock() - start))
+        self.assertEqual(at, [2, 5, 10, 30, 30, 30])
+
+    def test_an_off_refused_isnt_retried(self):
+        """No wlopm: off fails, and the screen is just black."""
+        c = self.connect()
+        self.idle(901)
+        c.dark_drawn()
+        c.on_system({"reply_to": "screen_power", "ok": False, "error": "wlopm isn't installed", "power": "on"})
+        self.idle(120, step=1)
+        self.assertEqual((c.sleep, self.ons()), ("off", []))
+
+    def test_a_bluez_prompt_wakes_it(self):
+        """Someone connecting a pad has 15 s to say yes: not to a dark
+        screen (review)."""
+        c = self.off_now()
+        c.on_bt_up()
+        c.on_bt({"event": "prompt", "id": 1, "request": "authorize_service", "address": "AA:01",
+                 "name": "Wireless Controller"})
+        self.assertEqual((c.sleep, len(self.ons())), ("awake", 1))
+        self.assertEqual(self.kinds("screen_wake")[-1]["source"], "prompt")
+        self.assertEqual(c.dialog_view()["title"], "Let Wireless Controller connect?")
+
+    def test_a_pad_pairing_wakes_it(self):
+        c = self.connect()
+        c.on_input({"event": "pads", "pads": []})
+        self.advance(4)
+        self.assertEqual(c.screen, "pairing")
+        c.on_bt_up()
+        c.on_bt({"reply_to": "pair_start", "ok": True, "session": {"id": 7}})
+        self.idle(301)
+        self.assertEqual(c.sleep, "dim", "the pairing screen with nobody there dims")
+        c.on_bt({"event": "pairing", "session": 7, "address": "AA:02", "name": "8BitDo"})
+        self.assertEqual((c.sleep, self.kinds("screen_wake")[-1]["source"]), ("awake", "pairing"))
+        self.idle(301)
+        c.on_bt({"event": "pairing", "session": 7, "address": "AA:02", "name": "8BitDo"})
+        self.assertEqual(c.sleep, "dim", "only a pad that's new to the screen")
+
+    def test_toasts_and_screens_change_under_it_but_it_stays_dark(self):
+        c = self.connect()
+        self.idle(301)
+        c.on_sup({"event": "download", "id": "b2", "state": "installed"})
+        self.assertEqual(c.sleep, "dim")
+
+
+class CancelLaunch(LivingBase):
+    """B on the starting screen cancels: the supervisor stops the launch,
+    and the screens are back where they were."""
+
+    def start(self):
+        c = self.c
+        self.press("confirm")  # A on Alpha
+        c.send_launch("frame")
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        self.advance(1.1)
+        self.assertEqual(c.look(), "launching")
+        return c
+
+    def test_b_cancels(self):
+        c = self.connect()
+        self.start()
+        self.assertEqual(c.hints(), [("B", "Cancel")])
+        self.pad("back")
+        self.assertEqual(self.sup.last("quit")["cmd"], "quit")
+        self.assertEqual((c.look(), c.screen, c.row_index()), ("content", "home", 0))
+        self.assertEqual(c.hints(), [], "nothing to press until it's gone")
+        self.press("right")
+        self.assertEqual(c.row_index(), 0)
+        c.on_sup({"event": "terminated", "game": "a1", "cart": "a1", "reason": "cancelled"})
+        c.on_sup({"event": "state", "state": "idle"})
+        self.assertEqual((c.cancelling, c.toast_queue), (False, []))
+        self.press("right")
+        self.assertEqual(c.row_index(), 1)
+        self.assertEqual(self.kinds("launch_cancel")[-1]["game"], "a1")
+
+    def test_not_before_the_starting_screen(self):
+        c = self.connect()
+        self.press("confirm")
+        c.send_launch("frame")
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        self.advance(0.5)
+        self.pad("back")
+        self.assertNotIn("quit", self.sup.cmds())
+
+    def test_back_to_all_games(self):
+        c = self.connect()
+        c.open_all()  # on Alpha
+        self.start()
+        self.pad("back")
+        self.assertEqual((c.look(), c.screen), ("content", "all"))
+
+    def test_back_to_game_info(self):
+        c = self.connect()
+        c.open_game("a1")
+        self.press("confirm")  # Play
+        c.send_launch("frame")
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        self.advance(1.1)
+        self.pad("back")
+        self.assertEqual((c.look(), c.screen, c.page), ("content", "game", "a1"))
+
+    def test_its_first_frame_came_first(self):
+        """Then the quit closes it as Close game would."""
+        c = self.connect()
+        self.start()
+        self.pad("back")
+        c.on_sup({"event": "state", "state": "running", "game": "a1"})
+        self.assertEqual(c.look(), "clear")
+        c.on_sup({"event": "terminated", "game": "a1", "cart": "a1", "reason": "quit"})
+        c.on_sup({"event": "state", "state": "idle"})
+        self.assertEqual((c.look(), c.cancelling, c.toast_queue), ("content", False, []))
+
+    def test_from_the_keyboard(self):
+        c = self.connect()
+        self.start()
+        c.press("back", "keyboard")
+        self.assertEqual(c.look(), "content")
+
+    def test_the_supervisor_away(self):
+        c = self.connect()
+        self.start()
+        self.sup.up = False
+        self.pad("back")
+        self.assertFalse(c.cancelling)
+        self.assertEqual(c.toasts_said[-1], "The console isn't answering. Try again in a moment.")
+
+
+class Playtime(LivingBase):
+    def facts(self, **rec):
+        c = self.connect(games=[game("a1", "Alpha", **rec)])
+        c.open_game("a1")
+        return {f["label"]: f["value"] for f in c.page_view()["facts"]}
+
+    def test_played_and_last_played(self):
+        now = time.time()
+        f = self.facts(playtime_s=3 * 3600 + 20 * 60 + 59, last_played=now - 86400)
+        self.assertEqual((f["Played"], f["Last played"]), ("3 h 20 min", "Yesterday"))
+        self.assertEqual(list(f)[:2], ["Played", "Last played"])
+
+    def test_nothing_for_a_game_never_played(self):
+        f = self.facts(playtime_s=0, last_played=None)
+        self.assertNotIn("Played", f)
+        self.assertNotIn("Last played", f)
+
+    def test_a_game_from_before_playtime(self):
+        f = self.facts(last_played=time.time())
+        self.assertEqual((f.get("Played"), f["Last played"]), (None, "Today"))
+
+    def test_the_words(self):
+        self.assertEqual([lib.playtime_text({"playtime_s": s}) for s in (0, 30, 60, 3599, 3600, 7260, None, True)],
+                         [None, "Less than a minute", "1 min", "59 min", "1 h", "2 h 1 min", None, None])
+        now = datetime.datetime(2026, 10, 5, 9, 0).timestamp()
+        day = 86400
+        self.assertEqual([lib.last_played_text({"last_played": now - d}, now) for d in (60, 10 * 3600, day, 3 * day)],
+                         ["Today", "Yesterday", "Yesterday", "Oct 2"])
+        old = datetime.datetime(2025, 12, 24, 20, 0).timestamp()
+        self.assertEqual(lib.last_played_text({"last_played": old}, now), "Dec 24, 2025")
+
+
+class PadTest(LivingBase):
+    """Settings > Controllers: A on a pad's row offers Test beside Forget;
+    the test screen shows every input, and only B leaves."""
+
+    PADS = [{"key": "aa:00", "slot": 0, "name": "Pro Controller", "layout": "nintendo"}]
+
+    def open(self):
+        c = self.connect()
+        c.on_input({"event": "pads", "pads": self.PADS})
+        c.on_bt_up()
+        c.on_bt({"reply_to": "list", "ok": True,
+                 "pads": [{"address": "AA:00", "name": "Pro Controller", "connected": True}]})
+        c.open_settings("controllers")
+        self.press("confirm", "down", "down")
+        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
+        self.press("confirm")
+        return c
+
+    def test_test_beside_forget(self):
+        c = self.open()
+        v = c.picker_view()
+        self.assertEqual((v["title"], [r["label"] for r in v["rows"]]), ("Pro Controller", ["Test", "Forget"]))
+        self.assertTrue(v["rows"][0]["focused"])
+        self.press("down", "confirm")
+        self.assertEqual(c.dialog_view()["title"], "Forget Pro Controller?")
+
+    def test_the_test_screen(self):
+        c = self.open()
+        self.press("confirm")
+        self.assertEqual(c.screen, "padtest")
+        self.assertEqual(self.inp.last("test_pad"), {"cmd": "test_pad", "key": "aa:00"})
+        v = c.padtest_view()
+        self.assertEqual((v["title"], v["name"], v["player"], v["live"]),
+                         ("Test controller", "Pro Controller", "Player 1", False))
+        self.assertEqual((v["labels"]["a"], v["labels"]["b"], v["labels"]["lt"], v["labels"]["start"]),
+                         ("B", "A", "ZL", "+"), "a Nintendo pad's own labels, by position")
+        c.on_input({"event": "pad_state", "key": "aa:00", "buttons": ["b", "lb", "guide"],
+                    "axes": {"lx": -32768, "ly": 16384, "rx": 0, "ry": 0, "lt": 32767, "rt": 0}})
+        v = c.padtest_view()
+        self.assertEqual((v["held"], v["lx"], v["ly"], v["lt"], v["rt"]),
+                         (["b", "guide", "lb"], -1.0, 0.5, 1.0, 0.0))
+        rec = self.kinds("test_input")[-1]
+        self.assertEqual((rec["held"], rec["axes"]), (["b", "guide", "lb"], {"lx": -1, "lt": 1}))
+        c.on_input({"event": "pad_state", "key": "aa:00", "buttons": ["b", "lb", "guide"],
+                    "axes": {"lx": -32000, "ly": 16000, "rx": 0, "ry": 0, "lt": 32767, "rt": 0}})
+        self.assertEqual(len(self.kinds("test_input")), 1, "logged only as what it shows changes")
+        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Rumble")])
+
+    def test_every_press_is_shown_not_acted_on(self):
+        c = self.open()
+        self.press("confirm")
+        for a in ("up", "down", "left", "right", "start", "x", "y", "lb", "rb"):
+            self.pad(a, key="aa:00")
+        self.pad("home", key="aa:00", sent=None)
+        c.press("home", "keyboard")
+        self.assertEqual((c.screen, c.opts, c.picker, c.dialog_view()), ("padtest", None, None, {}))
+        self.pad("confirm", key="aa:00")
+        self.assertEqual(self.inp.last("rumble"), {"cmd": "rumble", "key": "aa:00", "strength": 0.6, "ms": 400})
+        self.pad("back", key="aa:00")
+        self.assertEqual((c.screen, self.inp.last("test_pad")), ("settings", {"cmd": "test_pad", "key": None}))
+        self.assertEqual(c.pane_key, ("padmenu", "AA:00", "aa:00"), "back on its row")
+
+    def test_its_pad_going_ends_it(self):
+        c = self.open()
+        self.press("confirm")
+        c.on_input({"event": "pads", "pads": []})
+        self.assertEqual(c.screen, "settings")
+        self.assertEqual(self.kinds("test_close")[-1]["why"], "gone")
+
+    def test_a_drifting_stick_doesnt_keep_it_awake(self):
+        """A pad's sticks can wander a count or two at rest, and each
+        change is a pad_state: only what the screen shows changing counts
+        as someone there (review)."""
+        c = self.open()
+        self.press("confirm")
+
+        def state(lx=0, lt=0):
+            c.on_input({"event": "pad_state", "key": "aa:00", "buttons": [],
+                        "axes": {"lx": lx, "ly": 0, "rx": 0, "ry": 0, "lt": lt, "rt": 0}})
+
+        for i in range(200):
+            state(lx=i % 3)
+            self.advance(1)
+        state(lt=30000)  # a trigger pulled is someone using it
+        state()
+        for i in range(299):
+            state(lx=i % 3)
+            self.advance(1)
+        self.assertEqual(c.sleep, "awake")
+        self.advance(2)
+        self.assertEqual((c.sleep, c.screen), ("dim", "padtest"))
+
+    def test_a_pad_by_cable_opens_it_straight_away(self):
+        c = self.connect()
+        c.on_input({"event": "pads", "pads": [{"key": "usb-1", "slot": 0, "name": "Xbox 360 Pad",
+                                               "layout": "xbox"}]})
+        c.open_settings("controllers")
+        self.press("confirm", "down", "down", "confirm")
+        self.assertEqual(c.screen, "padtest")
+        self.assertEqual(c.padtest_view()["labels"]["a"], "A")
+
+    def test_a_game_taking_the_screen_closes_it(self):
+        c = self.open()
+        self.press("confirm")
+        c.on_sup({"event": "state", "state": "launching", "game": "a1"})
+        self.assertEqual(c.screen, "home")
+        self.assertEqual(self.inp.last("test_pad"), {"cmd": "test_pad", "key": None})
+
+    def test_couchmix_input_restarting(self):
+        c = self.open()
+        self.press("confirm")
+        c.on_input_down()
+        c.on_input_up()
+        self.assertEqual(self.inp.last("test_pad"), {"cmd": "test_pad", "key": "aa:00"})
+        c.on_input({"event": "pads", "pads": self.PADS})
+        self.assertEqual(c.screen, "padtest")
+
+
+class ScreenOffSetting(LivingBase):
+    """Settings > Display: Screen off after, one row; A opens the choices."""
+
+    def settings(self):
+        c = self.connect()
+        c.on_system(screen())
+        c.open_settings()
+        self.press("confirm", "down", "down", "down")
+        return c
+
+    def test_the_row_and_its_choices(self):
+        c = self.settings()
+        g = c.settings_view()["groups"][-1]
+        self.assertEqual((g["label"], [(r["kind"], r["label"], r["focused"]) for r in g["rows"]]),
+                         ("Screen off after", [("picker", "15 minutes", True)]))
+        self.press("confirm")
+        v = c.picker_view()
+        self.assertEqual((v["title"], [r["label"] for r in v["rows"]]),
+                         ("Screen off after", ["5 minutes", "15 minutes", "30 minutes", "1 hour", "Never"]))
+        self.assertEqual([r["label"] for r in v["rows"] if r["check"]], ["15 minutes"])
+        self.assertEqual([r["label"] for r in v["rows"] if r["focused"]], ["15 minutes"])
+        self.press("down", "down", "down", "confirm")
+        self.assertEqual(self.system.last("set_screen_off"), {"cmd": "set_screen_off", "seconds": 0})
+        self.assertEqual(c.picker_view(), {})
+        c.on_system(screen(off_s=0))
+        self.assertEqual(c.settings_view()["groups"][-1]["rows"][0]["label"], "Never")
+
+
+if __name__ == "__main__":
+    unittest.main()

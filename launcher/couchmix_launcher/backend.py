@@ -45,6 +45,9 @@ FREEZE_FALLBACK_MS = 450
 # on top, so the clear frame will come. Past its --raise-hold (0.5 s), when
 # it raises the game anyway.
 FREEZE_HELD_FALLBACK_MS = 1000
+# The veil over the screen as it dims (to 30%) and goes black before the
+# output goes off (milestone 016), and as it lifts (Main.qml's).
+SLEEP_FADE_MS = {"dim": 800, "off": 400, "awake": 150}
 TOAST_MS = 4500
 TOAST_GAP_MS = 350  # between one toast leaving and the next arriving
 # Keys that repeat while held, as couchmix-input repeats a pad's buttons.
@@ -132,6 +135,7 @@ class Backend(QObject):
     cleared = Signal()  # a frame with nothing on it was swapped (render thread)
     clearDrawn = Signal(int)  # the same, with the look_seq it was drawn under
     launchDrawn = Signal()  # the starting screen is out (render thread)
+    sleepDrawn = Signal(int)  # the veil's last frame for that sleep_seq is out (render thread)
 
     lookChanged = Signal()
     frozenChanged = Signal()
@@ -146,6 +150,8 @@ class Backend(QObject):
     kbChanged, kb = view_property("kb", "QVariantMap")
     pairingChanged, pairing = view_property("pairing", "QVariantMap")
     orderChanged, order = view_property("order", "QVariantMap")
+    padtestChanged, padtest = view_property("padtest", "QVariantMap")
+    sleepChanged, sleep = view_property("sleep", str)
     pickerChanged, picker = view_property("picker", "QVariantMap")
     dialogChanged, dialog = view_property("dialog", "QVariantMap")
     buttonsChanged, buttons = view_property("buttons", "QVariantMap")
@@ -169,6 +175,8 @@ class Backend(QObject):
         "kb": Console.kb_view,
         "pairing": Console.pairing_view,
         "order": Console.order_view,
+        "padtest": Console.padtest_view,
+        "sleep": Console.sleep_view,
         "picker": Console.picker_view,
         "dialog": Console.dialog_view,
         "buttons": Console.buttons_view,
@@ -220,6 +228,18 @@ class Backend(QObject):
         self.nudge_timer.timeout.connect(self.nudge_clear)
         self.nudge_seq = None  # the look_seq the nudge timer last started for: once each
         self.firstFrame.connect(self.on_first_frame, Qt.QueuedConnection)
+        # The screen's sleep (sleep_changed): its level as last handed to
+        # QML, numbered; the number whose fade is over (sleep_done, which
+        # Frames reads) and whose frame after it is out (sleep_drawn).
+        self.sleep_level = "awake"
+        self.sleep_seq = 0
+        self.sleep_done = 0
+        self.sleep_drawn = 0
+        self.slept = None  # (when, frames.count) as it froze for the sleep
+        self.sleep_fade = QTimer(self)
+        self.sleep_fade.setSingleShot(True)
+        self.sleep_fade.timeout.connect(self.sleep_settled)
+        self.sleepDrawn.connect(self.on_sleep_drawn, Qt.QueuedConnection)
         self.toast_timer = QTimer(self)
         self.toast_timer.setSingleShot(True)
         self.toast_timer.setInterval(TOAST_MS)
@@ -227,7 +247,8 @@ class Backend(QObject):
         self.toast_gap = False
         self.sup = LineSocket(args.socket, self.wrap(self.on_sup), self.wrap(self.on_sup_up),
                               self.wrap(lambda: self.console.on_sup_down()), parent=self)
-        self.inp = LineSocket(args.input_socket, self.wrap(lambda m: self.console.on_input(m)), None,
+        self.inp = LineSocket(args.input_socket, self.wrap(lambda m: self.console.on_input(m)),
+                              self.wrap(lambda: self.console.on_input_up()),
                               self.wrap(lambda: self.console.on_input_down()), parent=self)
         self.bt = LineSocket(args.bt_socket, self.wrap(lambda m: self.console.on_bt(m)),
                              self.wrap(lambda: self.console.on_bt_up()),
@@ -287,24 +308,41 @@ class Backend(QObject):
         # The first frame is also what maps the window.
         front = self.first_done and c.state in GAME_FRONT
         hidden = front and look == "clear"
-        frozen = hidden and self.clear_drawn
+        game_frozen = hidden and self.clear_drawn
+        # Dim or off (milestone 016): frozen too, once the veil's last frame
+        # is out, so the dark screen costs nothing.
+        asleep = self.sleep_changed(c.sleep)
+        frozen = game_frozen or asleep
         if frozen and not self.frozen_:
             self.frozen_ = True
             self.gate.close()
             self.frozenChanged.emit()
-            self.log("frozen", state=c.state, clear_ms=round((time.monotonic() - self.look_since) * 1000, 1))
-        if frozen and c.state == "running" and not self.clear_fallback:
+            self.log("frozen", state=c.state, why="sleep" if asleep else "game",
+                     clear_ms=round((time.monotonic() - self.look_since) * 1000, 1))
+            if asleep:
+                self.slept = (time.monotonic(), self.frames.count, self.frames.frozen_count)
+        if game_frozen and c.state == "running" and not self.clear_fallback:
             c.raise_cleared()  # the game's window waits below ours for this
         # Frozen yet or not: pushed while the clear frame was on its way,
         # the running game's views (the library in another order) kept the
         # UI thread busy past it, 100 ms on the Pi, and the next Home had to
-        # undo them before the menu.
-        if not hidden:
+        # undo them before the menu. Not while the screen sleeps: it
+        # catches up when it wakes, before the gate opens.
+        if not hidden and not asleep:
             self.push()
         if look != self.look_:
             self.look_ = look
             self.lookChanged.emit()
         if not frozen and self.frozen_:
+            if self.slept:
+                # What the dark screen cost (milestone 016): frames swapped
+                # since the freeze (the veil's last one can still be in
+                # flight as it freezes), and drawn from anything after it
+                # (none).
+                since, count, hidden = self.slept
+                self.log("slept", seconds=round(time.monotonic() - since, 1), frames=self.frames.count - count,
+                         drawn=self.frames.frozen_count - hidden)
+                self.slept = None
             self.frozen_ = False
             self.frames.restart = True
             self.gate.open()
@@ -343,6 +381,40 @@ class Backend(QObject):
         self.watch_swaps(not frozen and (front or (c.state == "paused" and c.resume_pending)))
         self.schedule_toast()
         self.schedule_launch()
+
+    def sleep_changed(self, level):
+        """Whether the window is to stay frozen for the screen's sleep: the
+        console is dim or off, and the frame with the veil at its end is
+        out (on_sleep_drawn). A new level numbers itself, so a frame drawn
+        for the last one doesn't count."""
+        if level != self.sleep_level:
+            self.sleep_level = level
+            self.sleep_seq += 1
+            self.sleep_fade.stop()
+            if level != "awake":
+                self.sleep_fade.start(SLEEP_FADE_MS[level] + 50)
+        return level != "awake" and self.sleep_drawn == self.sleep_seq
+
+    def sleep_settled(self):
+        """The veil's fade is over: one more frame, which Frames reports
+        once it's out (sleepDrawn), and then the window freezes. Not while
+        a loop still runs (Main.qml stops them all as the veil comes
+        down): a render-thread animator frozen mid-run goes on drawing,
+        and only a sync stops it."""
+        loops = [n for n in self.LOOPS if n in self.anims]
+        if loops and self.sleep_fade.interval() < 3000:
+            self.log("sleep_waits", anims=loops)
+            self.sleep_fade.start(self.sleep_fade.interval() + 200)
+            return
+        self.sleep_done = self.sleep_seq
+        self.view.update()
+
+    def on_sleep_drawn(self, seq):
+        if seq == self.sleep_seq and self.sleep_level != "awake" and self.sleep_drawn != seq:
+            self.sleep_drawn = seq
+            if self.sleep_level == "off":
+                self.console.dark_drawn()  # black: the output can go off
+            self.refresh()
 
     def on_clear_drawn(self, seq):
         if seq == self.look_seq and not self.clear_drawn:
@@ -492,9 +564,9 @@ class Backend(QObject):
     # ── toasts ──
     def schedule_toast(self):
         c = self.console
-        if self.look_ not in SCREENS:
-            # Nobody can see it, or a game is about to cover it: hold it
-            # until there's a screen again.
+        if self.look_ not in SCREENS or c.sleep != "awake":
+            # Nobody can see it, or a game is about to cover it, or the
+            # screen's dark: hold it until there's a screen again.
             self.toast_timer.stop()
             return
         if c.toast is None and c.toast_queue and not self.toast_gap:
@@ -541,6 +613,16 @@ class Backend(QObject):
             # the console drops that echo.
             if not ev.isAutoRepeat():
                 self.wrap(c.power_pressed)("key")
+            return True
+        # Any key wakes a dim or dark screen, and does nothing else; held,
+        # its repeats don't either (milestone 016).
+        try:
+            woke = c.woken_by("keyboard", self.KEYS.get(k) or "key", ev.isAutoRepeat())
+        except Exception as e:  # noqa: BLE001
+            self.error("key", e)
+            woke = False
+        if woke:
+            self.refresh()
             return True
         if c.typing():
             if k == Qt.Key_V and mods & (Qt.ControlModifier | Qt.MetaModifier):

@@ -133,7 +133,8 @@ class Pad:
         self.ui = UInput(caps, name="Microsoft X-Box 360 pad", vendor=0x045E, product=0x028E,
                          version=0x110, bustype=e.BUS_USB, phys=phys)
         self.keys = {"a": e.BTN_A, "b": e.BTN_B, "x": e.BTN_X, "y": e.BTN_Y, "home": e.BTN_MODE,
-                     "start": e.BTN_START, "select": e.BTN_SELECT}
+                     "start": e.BTN_START, "select": e.BTN_SELECT, "lb": e.BTN_TL, "rb": e.BTN_TR,
+                     "ls": e.BTN_THUMBL, "rs": e.BTN_THUMBR}
         time.sleep(settle)  # let SDL in both processes notice the new device
 
     def close(self):
@@ -149,6 +150,12 @@ class Pad:
             axis = e.ABS_X if name in ("lstick_left", "lstick_right") else e.ABS_Y
             full = -32767 if name in ("lstick_left", "lstick_up") else 32767
             self.ui.write(e.EV_ABS, axis, full if value else 0)
+        elif name in ("rstick_left", "rstick_right", "rstick_up", "rstick_down"):
+            axis = e.ABS_RX if name in ("rstick_left", "rstick_right") else e.ABS_RY
+            full = -32767 if name in ("rstick_left", "rstick_up") else 32767
+            self.ui.write(e.EV_ABS, axis, full if value else 0)
+        elif name in ("lt", "rt"):
+            self.ui.write(e.EV_ABS, e.ABS_Z if name == "lt" else e.ABS_RZ, 255 if value else 0)
         else:
             self.ui.write(e.EV_KEY, self.keys[name], 1 if value else 0)
         self.ui.syn()
@@ -228,6 +235,18 @@ class Log:
 
     def read(self, since=0.0):
         return read_jsonl(self.path, since, self.start, self.inode)
+
+    def recent(self, nbytes=2 << 20):
+        """The last records, from before the bench started too: what state
+        a service was left in (the screen asleep, say). File order, not
+        timestamps, says which came last."""
+        try:
+            size = os.stat(self.path).st_size
+        except OSError:
+            return []
+        out = []
+        _read_records(self.path, float("-inf"), max(0, size - nbytes), out)
+        return out
 
 
 def read_frames(path):
@@ -2018,6 +2037,356 @@ def sc_pad_silent_pairing(ctx):
     return out
 
 
+# ─── milestone 016: living-room polish ────────────────────────────────────
+
+
+def wake_screen(ctx):
+    """The launcher dims after a while with no press (milestone 016), and
+    the press that wakes it does nothing else. A check about to press
+    something wakes it first, with a press the screens ignore anyway
+    (select), and waits for it to say so."""
+    if not ctx.pad:
+        return False
+    # From before the bench too: the screen may have gone dark before it
+    # started. A launcher that started since is awake.
+    last = [e for e in ctx.launcher_log.recent()
+            if e["kind"] in ("screen_dim", "screen_off", "screen_wake", "launcher_start")]
+    if not last or last[-1]["kind"] in ("screen_wake", "launcher_start"):
+        return False
+    t = ctx.pad.tap("select")
+    return bool(ctx.wait_launcher("screen_wake", t, timeout=3))
+
+
+def leave_pairing_screen(ctx):
+    """The pairing screen a run without a pad left up (it stays until it's
+    closed, however many pads connect): B, back to home."""
+    screens = [e for e in ctx.launcher_log.recent() if e["kind"] in ("screen", "launcher_start")]
+    if not ctx.pad or not screens or screens[-1].get("screen") != "pairing":
+        return False
+    t = ctx.pad.tap("b")
+    return bool(ctx.wait_launcher("screen", t, timeout=3, screen="home"))
+
+
+def launcher_pid(ctx):
+    starts = [e for e in read_jsonl(ctx.launcher_log.path) if e["kind"] == "launcher_start"]
+    return starts[-1].get("pid") if starts else None
+
+
+def cpu_s(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            parts = f.read().rsplit(")", 1)[1].split()
+        return (int(parts[11]) + int(parts[12])) / os.sysconf("SC_CLK_TCK")
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def dpms():
+    """{connector: On|Off} for the connected outputs, from DRM's sysfs."""
+    out = {}
+    for d in sorted(os.listdir("/sys/class/drm")) if os.path.isdir("/sys/class/drm") else ():
+        try:
+            with open(f"/sys/class/drm/{d}/status") as f:
+                if f.read().strip() != "connected":
+                    continue
+            with open(f"/sys/class/drm/{d}/dpms") as f:
+                out[d] = f.read().strip()
+        except OSError:
+            continue
+    return out
+
+
+def wlopm_says():
+    if not shutil.which("wlopm"):
+        return None
+    r = subprocess.run(["wlopm"], capture_output=True, text=True)
+    return r.stdout.strip() or r.stderr.strip()
+
+
+def sc_screen_sleep(ctx):
+    """The screen dims, then goes off, with nobody pressing anything
+    (milestone 016), on a short timer set through couchmix-system the way a
+    tool would (20 s, dimming at 8): the launcher freezes on the veil's
+    last frame and draws nothing more, couchmix-system turns the output off
+    through wlopm (the DRM connector's DPMS says Off), and a press on the
+    pad wakes it, turning the output on, and does nothing else (home's
+    focus stays). The setting is put back after."""
+    if not ctx.pad:
+        return {"skipped": "needs --pad uinput"}
+    if not ctx.qt_launcher():
+        return {"skipped": "needs the Qt launcher"}
+    path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "couchmix-system.sock")
+    try:
+        system = Sup(path, timeout=3)
+        before = (system.call("status").get("display") or {}).get("screen") or {}
+    except (OSError, TimeoutError) as e:
+        return {"skipped": f"needs couchmix-system ({e})"}
+    ctx.ensure_idle()
+    wake_screen(ctx)
+    leave_pairing_screen(ctx)
+    out, pid = {}, launcher_pid(ctx)
+    try:
+        # On home's row, not at its right end, so the right after the
+        # waking one has somewhere to go: an earlier check can leave the
+        # focus on the gear, where right does nothing.
+        ctx.pad.tap("down")
+        ctx.pad.tap("left")
+        time.sleep(0.3)
+        ctx.pad.tap("select")  # a press now: the timer counts from here
+        t = time.monotonic()
+        r = system.call("set_screen_off", seconds=20, dim_seconds=8)
+        if not r.get("ok"):
+            return {"passed": False, "error": f"set_screen_off: {r}"}
+        dim = ctx.wait_launcher("screen_dim", t, timeout=12)
+        frozen = ctx.wait_launcher("frozen", t, timeout=3, why="sleep")
+        out["dim_after_s"] = dim and dim["after_s"]
+        cpu0 = cpu_s(pid)
+        time.sleep(5)
+        cpu1 = cpu_s(pid)
+        out["dim_cpu_pct"] = round((cpu1 - cpu0) / 5 * 100, 2) if cpu0 is not None and cpu1 is not None else None
+        ctx.screenshot("screen-dim")
+        off = ctx.wait_launcher("screen_off", t, timeout=15)
+        out["off_after_s"] = off and off["after_s"]
+        time.sleep(1.5)  # the black frame, then couchmix-system's wlopm
+        out["dpms_off"] = dpms()
+        out["wlopm_off"] = wlopm_says()
+        ctx.screenshot("screen-off")  # grim has nothing to copy from an output that's off
+        time.sleep(2)
+        t_wake = ctx.pad.tap("right")
+        woke = ctx.wait_launcher("screen_wake", t_wake, timeout=3)
+        time.sleep(1.5)
+        out["woke_from"] = woke and woke.get("from")
+        out["waking_press_moved_focus"] = any(e["kind"] == "focus_moved" for e in ctx.launcher_events(t_wake))
+        out["dpms_on"] = dpms()
+        out["wlopm_on"] = wlopm_says()
+        slept = [e for e in ctx.launcher_events(t) if e["kind"] == "slept"]
+        out["slept"] = [{"s": e["seconds"], "frames": e["frames"], "drawn": e["drawn"]} for e in slept]
+        out["hidden_frames"] = len([e for e in ctx.launcher_events(t) if e["kind"] == "hidden_frame"])
+        ctx.screenshot("screen-awake")
+        t_next = ctx.pad.tap("right")
+        out["next_press_acts"] = bool(ctx.wait_launcher("focus_moved", t_next, timeout=2))
+        ctx.pad.tap("left")
+    finally:
+        system.call("set_screen_off", seconds=before.get("off_s", 900), dim_seconds=before.get("dim_s"))
+    power_ok = (out["dpms_off"] and all(v == "Off" for v in out["dpms_off"].values())
+                and all(v == "On" for v in out["dpms_on"].values())) if out["dpms_off"] else None
+    out["output_off_and_on"] = power_ok
+    ok = (dim and frozen and 7 <= dim["after_s"] <= 10 and off and 19 <= off["after_s"] <= 22
+          and out["dim_cpu_pct"] is not None and out["dim_cpu_pct"] < 1.0
+          and out["woke_from"] == "off" and not out["waking_press_moved_focus"] and out["next_press_acts"]
+          and len(slept) == 2 and all(s["drawn"] == 0 and s["frames"] <= 1 for s in out["slept"])
+          and not out["hidden_frames"] and power_ok is not False)
+    return {"passed": bool(ok), "metrics": out}
+
+
+def sc_launch_cancel(ctx):
+    """B on the starting screen cancels a slow launch (milestone 016): the
+    bench's slow cart, two billion steps in wc_init. The supervisor stops
+    it (SIGTERM, then a kill if it won't go), it never comes to the front, it ends "cancelled", its failure count
+    doesn't move, and home is painted again."""
+    if not ctx.pad:
+        return {"skipped": "needs --pad uinput"}
+    if not ctx.qt_launcher():
+        return {"skipped": "needs the Qt launcher (the stand-in has no starting screen)"}
+    ctx.ensure_idle()
+    wake_screen(ctx)
+    time.sleep(1.0)
+    cart = "zz-slow-cancel.wasc"
+    path = os.path.join(ctx.args.carts, cart)
+    with open(path, "wb") as f:
+        f.write(slow_cart(2_000_000_000))
+    out = {}
+    try:
+        ctx.sup.call("reset_failures", cart=cart)
+        before = failures(ctx, cart)
+        m = ctx.sup.mark()
+        t = time.monotonic()
+        r = ctx.sup.call("launch", cart=cart)
+        if not r.get("ok"):
+            return {"passed": False, "error": f"{cart} did not start: {r}"}
+        shown = ctx.wait_launcher("launch_shown", t, timeout=6)
+        out["starting_screen_after_s"] = round(shown["t"] - t, 2) if shown else None
+        time.sleep(0.5)
+        ctx.screenshot("starting-b-cancel")
+        t_b = ctx.pad.tap("b")
+        term = ctx.sup.wait_terminated(m, 10)
+        idle = ctx.sup.wait_state("idle", m, 5)
+        painted = ctx.wait_launcher("painted", t_b, timeout=3, state="idle")
+        states = [e.get("state") for e in ctx.sup.events[m:] if e.get("event") == "state"]
+        kills = [e for e in ctx.sup_events(t_b) if e["kind"] == "kill"]
+        out.update(reason=term and term.get("reason"), states=states,
+                   kills=[(k.get("reason"), k.get("sig")) for k in kills],
+                   b_to_idle_ms=ms(idle["t_recv"] - t_b) if idle else None,
+                   failures_before=before, failures_after=failures(ctx, cart),
+                   launcher_cancel=bool(ctx.wait_launcher("launch_cancel", t_b, timeout=1)),
+                   toasts=[e["text"] for e in ctx.launcher_events(t_b) if e["kind"] == "toast"])
+        ctx.screenshot("cancelled-home")
+        ok = (shown and out["reason"] == "cancelled" and idle and painted and "running" not in states
+              and out["failures_after"] == before and out["launcher_cancel"] and not out["toasts"])
+    finally:
+        os.remove(path)
+        ctx.sup.call("reset_failures", cart=cart)
+    return {"passed": bool(ok), "metrics": out}
+
+
+def sc_pad_test(ctx):
+    """Settings > Controllers > the bench's pad (by cable: A opens its
+    test, milestone 016). Every button, both sticks and both triggers show
+    on the test screen (its test_input records); Home and Start there do
+    nothing; A asks couchmix-input for a rumble (the uinput pad has no
+    motor, so it says it can't); B leaves, back on the pad's row."""
+    why = library_check(ctx)
+    if why:
+        return {"skipped": why}
+    ctx.ensure_idle()
+    wake_screen(ctx)
+    leave_pairing_screen(ctx)
+    time.sleep(0.5)
+    pad, out = ctx.pad, {}
+    pad.tap("up")  # the top bar: the gear (focused last) or the avatar
+    time.sleep(0.2)
+    pad.tap("right")
+    time.sleep(0.2)
+    t = pad.tap("a")
+    if not ctx.wait_launcher("screen", t, timeout=3, screen="settings"):
+        return {"passed": False, "error": "Settings didn't open"}
+    for b in ("down", "down", "a", "down", "down"):  # Controllers, in among them, past Pair and the order
+        pad.tap(b)
+        time.sleep(0.2)
+    t = pad.tap("a")
+    opened = ctx.wait_launcher("test_open", t, timeout=3, key=pad.key)
+    if not opened:
+        for _ in range(4):
+            pad.tap("b")
+            time.sleep(0.2)
+        return {"passed": False, "error": "the test screen didn't open on the bench's pad"}
+    time.sleep(0.5)
+    ctx.screenshot("pad-test")
+    seen = {}
+    inputs = [("a", "a", None), ("x", "x", None), ("y", "y", None), ("lb", "lb", None), ("rb", "rb", None),
+              ("select", "back", None), ("start", "start", None), ("home", "guide", None),
+              ("ls", "ls", None), ("rs", "rs", None), ("up", "up", None), ("down", "down", None),
+              ("left", "left", None), ("right", "right", None),
+              ("lstick_left", None, ("lx", -1)), ("lstick_down", None, ("ly", 1)),
+              ("rstick_right", None, ("rx", 1)), ("rstick_up", None, ("ry", -1)),
+              ("lt", None, ("lt", 1)), ("rt", None, ("rt", 1))]
+    for name, button, axis in inputs:
+        t = time.monotonic()
+        pad.down(name)
+        hit = None
+        deadline = time.monotonic() + 2
+        while not hit and time.monotonic() < deadline:
+            for e in ctx.launcher_events(t):
+                if e["kind"] == "test_input" and (button in e["held"] if button else
+                                                  (e["axes"] or {}).get(axis[0]) == axis[1]):
+                    hit = e
+            time.sleep(0.03)
+        if name == "lt":
+            pad.down("rb")  # one held while the trigger is too, for the shot
+            time.sleep(0.3)
+            ctx.screenshot("pad-test-held")
+            pad.up("rb")
+        pad.up(name)
+        seen[name] = bool(hit)
+        time.sleep(0.15)
+    out["shown"] = seen
+    closed = [e for e in ctx.launcher_events(opened["t"]) if e["kind"] == "test_close"]
+    out["home_and_start_did_nothing"] = not closed and ctx.sup.call("status").get("state") == "idle"
+    out["rumble_asked"] = bool([e for e in ctx.launcher_events(opened["t"]) if e["kind"] == "rumble_press"])
+    t = pad.tap("b")
+    out["b_leaves"] = bool(ctx.wait_launcher("test_close", t, timeout=2, why="back"))
+    for _ in range(2):
+        pad.tap("b")
+        time.sleep(0.2)
+    ok = all(seen.values()) and out["home_and_start_did_nothing"] and out["rumble_asked"] and out["b_leaves"]
+    return {"passed": bool(ok), "metrics": out}
+
+
+def sc_playtime(ctx):
+    """Playtime (milestone 016): probe as a library game, in front 65 s,
+    Home (suspended 15 s, which doesn't count), resumed for 60 s; then the
+    supervisor killed and started again by systemd (or, without it, Close
+    game); then 10 s more and Quit. The record's playtime_s is right to the
+    minute at each step against the running time in events.jsonl. About
+    three minutes."""
+    why = library_check(ctx)
+    if why:
+        return {"skipped": why}
+    ctx.ensure_idle()
+    wake_screen(ctx)
+    host = CartHost(ctx, "Bench Playtime", "probe.wasc")
+    gid, out = None, {}
+    try:
+        gid, err = add_game(ctx, host)
+        if err:
+            return {"passed": False, "error": err}
+
+        def stored():
+            return (ctx.sup.call("game", id=gid).get("game") or {}).get("playtime_s")
+
+        def running_s(since):
+            """Time in "running" for gid since then, from the state records."""
+            total, start = 0.0, None
+            for e in ctx.sup_events(since):
+                if e["kind"] != "state":
+                    continue
+                if e.get("state") == "running" and e.get("game") == gid:
+                    start = start or e["t"]
+                elif start is not None:
+                    total, start = total + e["t"] - start, None
+            return total + (time.monotonic() - start if start is not None else 0.0)
+
+        t0 = time.monotonic()
+        m = ctx.sup.mark()
+        ctx.sup.call("launch", game=gid)
+        if not ctx.sup.wait_state("running", m, 20):
+            return {"passed": False, "error": "it didn't start"}
+        time.sleep(65)
+        m = ctx.sup.mark()
+        ctx.pad.tap("home")
+        ctx.sup.wait_state("paused", m, 3)
+        time.sleep(15)
+        out["after_home"] = (stored(), round(running_s(t0), 1))
+        m = ctx.sup.mark()
+        ctx.pad.tap("home")  # resume
+        ctx.sup.wait_state("running", m, 3)
+        time.sleep(60)
+        true = running_s(t0)
+        if ctx.systemd():
+            kill_supervisor(ctx)
+            out["across"] = "supervisor_kill"
+        else:
+            close_from_home(ctx)
+            out["across"] = "close_game"
+        out["after_restart"] = (stored(), round(true, 1))
+        m = ctx.sup.mark()
+        t1 = time.monotonic()
+        ctx.sup.call("launch", game=gid)
+        ctx.sup.wait_state("running", m, 20)
+        time.sleep(10)
+        m = ctx.sup.mark()
+        ctx.sup.call("quit")
+        ctx.sup.wait_state("idle", m, 10)
+        true_end = true + running_s(t1)
+        out["after_quit"] = (stored(), round(true_end, 1))
+    finally:
+        ctx.ensure_idle()
+        if gid:
+            ctx.sup.call("remove", id=gid)
+        host.close()
+
+    def minutes(pair):
+        s, t = pair
+        return isinstance(s, (int, float)) and int(s // 60) == int(t // 60)
+
+    ok = all(minutes(out[k]) for k in ("after_home", "after_restart", "after_quit"))
+    # After a restart the time since the last whole minute is lost; after
+    # Home and Quit it's all there.
+    ok = ok and abs(out["after_home"][0] - out["after_home"][1]) < 2 and abs(out["after_quit"][0] - (
+        out["after_restart"][0] + out["after_quit"][1] - out["after_restart"][1])) < 2
+    return {"passed": bool(ok), "metrics": out}
+
+
 CHECKS = [
     ("home_resume_sigstop", lambda c: sc_home_resume(c, "sigstop")),
     ("home_resume_coop", lambda c: sc_home_resume(c, "coop")),
@@ -2051,6 +2420,10 @@ CHECKS = [
     ("no_discovery", sc_no_discovery),
     ("pad_lost_pairing", sc_pad_lost_pairing),
     ("pad_silent_pairing", sc_pad_silent_pairing),
+    ("launch_cancel", sc_launch_cancel),
+    ("pad_test", sc_pad_test),
+    ("playtime", sc_playtime),
+    ("screen_sleep", sc_screen_sleep),
 ]
 
 
@@ -2216,6 +2589,7 @@ def main():
                 continue
             print(f"== {name}", flush=True)
             try:
+                wake_screen(ctx)  # a dim screen would take the check's first press
                 data[name] = fn(ctx)
             except Exception as e:  # noqa: BLE001 -- report and keep going
                 data[name] = {"passed": False, "error": f"{type(e).__name__}: {e}"}

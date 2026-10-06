@@ -803,6 +803,9 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(len(bt.sessions), 1, "nothing scans once it's closed")
         self.assertTrue(self.pump(lambda: len(la.bt_pads) == 2))
         self.tap("down", 3)  # past Change player order and the test's pad (by cable, player 1)
+        self.tap("a")  # connected: Test and Forget (milestone 016)
+        self.assertEqual([r["label"] for r in self.backend.views["picker"]["rows"]], ["Test", "Forget"])
+        self.tap("down")
         self.tap("a")  # Forget it?
         self.assertEqual(self.backend.views["dialog"]["title"], "Forget Pro Controller?")
         self.shot("dialog-forget")
@@ -881,6 +884,8 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.bt_pads))
         self.tap("a")
         self.tap("down", 2)
+        self.tap("a")  # Test and Forget
+        self.tap("down")
         self.tap("a")
         self.tap("left")
         self.tap("a")  # Forget Pro Controller: it disconnects

@@ -45,7 +45,14 @@ it (milestone 015).
 Settings > Controllers > Change player order is a screen of its own
 (order): A on each pad in turn numbers them, and couchmix-input takes the
 order (set_slots), which reaches games through the supervisor's sticky
-slots from their next start.
+slots from their next start. A on a connected pad's row there offers Test
+(padtest, milestone 016): its buttons, sticks and triggers live, from
+couchmix-input's test_pad stream; B leaves, and every other press is only
+shown (A also rumbles it).
+
+With nobody pressing anything over the screens, the screen dims, then goes
+off (milestone 016; sleep, check_sleep). The press that wakes it does
+nothing else. B on the starting screen cancels a slow launch.
 """
 
 import json
@@ -119,7 +126,10 @@ REASONS = {
     "unplayable": "can't be played on this console",
     "disk_error": "couldn't be started: the console couldn't read its storage",
     "restart_failed": "couldn't be started again",
+    "cancelled": "was cancelled",
 }
+# How a game ended that needs no toast: the player chose it.
+QUIET_ENDS = ("quit", "exited", "cancelled")
 
 # Hints: only what applies here, A rightmost, as on the pad. Start is the
 # Options button (+ on a Nintendo pad, Menu on an Xbox pad, Options on a
@@ -131,6 +141,7 @@ HINTS = {
             ("A", "Type")],
     "pairing": [("B", "Done")],
     "order": [("B", "Done")],
+    "padtest": [("B", "Back"), ("A", "Rumble")],
     "options": [("B", "Back"), ("A", "Select")],
     "picker": [("B", "Back"), ("A", "Select")],
 }
@@ -184,8 +195,40 @@ DESTRUCTIVE = ("remove", "clear_save", "forget")
 POWER_WORDS = {"reboot": ("Restart", "Restarting..."), "poweroff": ("Shut down", "Shutting down...")}
 # The hints on a Settings row whose A isn't Select, by what the row does.
 SETTING_HINTS = {"volume": [("B", "Back"), ("←→", "Volume")], "forget": [("B", "Back"), ("A", "Forget")],
-                 "pad": [("B", "Back")]}
+                 "test": [("B", "Back"), ("A", "Test")]}
 NO_BT = "Bluetooth isn't running, so pairing and forgetting don't work right now."
+
+# Milestone 016: with nobody pressing anything, the screen dims, then goes
+# off (couchmix-system turns the output off, and the TV can sleep). Only
+# over the screens: never over a game that's playing; a suspended one
+# counts as idle. Settings > Display's "Screen off after", kept by
+# couchmix-system in settings.json; 0 is Never.
+SCREEN_OFF_CHOICES = [(300, "5 minutes"), (900, "15 minutes"), (1800, "30 minutes"), (3600, "1 hour"),
+                      (0, "Never")]
+SCREEN_OFF_DEFAULT = 900
+DIM_FLOOR_S = 120  # dimming comes a third of the way in, but not before this
+SLEEP_LEVELS = ("awake", "dim", "off")
+# couchmix-system couldn't turn the output on (wlopm failed or hung): asked
+# again after these, then every last one, and on a press at most every
+# SCREEN_ON_PRESS_S, until it's on. Otherwise the TV stays dark with the
+# launcher awake, and no press would ask again.
+SCREEN_ON_RETRY_S = (2.0, 5.0, 10.0, 30.0)
+SCREEN_ON_PRESS_S = 2.0
+# The test screen (Settings > Controllers): the pad's buttons by position,
+# named as its own labels say. Positions are SDL's: a is the bottom face
+# button, b the right, x the left, y the top.
+FACE_LABELS = {"nintendo": {"a": "B", "b": "A", "x": "Y", "y": "X"},
+               "playstation": {"a": "×", "b": "○", "x": "□", "y": "△"}}
+PAD_LABELS = {"nintendo": {"lb": "L", "rb": "R", "lt": "ZL", "rt": "ZR", "back": "−", "start": "+",
+                           "guide": "Home", "ls": "L", "rs": "R"},
+              "playstation": {"lb": "L1", "rb": "R1", "lt": "L2", "rt": "R2", "back": "Create", "start": "≡",
+                              "guide": "PS", "ls": "L3", "rs": "R3"},
+              "xbox": {"lb": "LB", "rb": "RB", "lt": "LT", "rt": "RT", "back": "View", "start": "≡",
+                       "guide": "Home", "ls": "LS", "rs": "RS"},
+              "generic": {"lb": "LB", "rb": "RB", "lt": "LT", "rt": "RT", "back": "Select", "start": "Start",
+                          "guide": "Home", "ls": "LS", "rs": "RS"}}
+RUMBLE = {"strength": 0.6, "ms": 400}
+TEST_TITLE = "Test controller"
 
 
 def safe(text, limit=400):
@@ -424,7 +467,12 @@ class Console:
         self.dlg = None
         self.dlg_focus = "yes"
         self.order = None  # Change player order: {"pressed": [key], "before": [key]} while it's up
-        self.picker = None  # the TV's modes, over Settings: {"idx", "first"} while it's up
+        # The test screen: {"key", "state": couchmix-input's pad_state} while it's up.
+        self.test = None
+        # A list over Settings while it's up: {"kind", "idx", "first"}, kind
+        # "modes" (the TV's), "screen_off" (Screen off after) or "pad" (a
+        # pad's Test and Forget, with its "address" and "key").
+        self.picker = None
         self.kb = None  # the on-screen keyboard, on the add screen
         self.add_draft = None  # what was typed when B left the keyboard
         self.add_restored = False
@@ -474,6 +522,23 @@ class Console:
         self.place_saved = None
         self.place_due = False
         self.place_pending = None  # restored, until the library is in
+        # The screen dimming and going off (milestone 016): how far it is
+        # ("awake", "dim", "off"), the last press, since when the screens
+        # have been up (None while a game is in front: the clock starts
+        # again when they come back), the timer pending, and whether a
+        # waking press is still held (its repeats are part of it).
+        self.sleep = "awake"
+        self.active_at = clock()
+        self.idle_since = None
+        self.sleep_timer = None
+        self.wake_hold = False
+        self.dark_sent = False  # the output's been asked to go off
+        self.screen_on_asked = None  # when the output was last asked to go on
+        self.screen_on_tries = 0  # ... and how often since it last said on
+        self.screen_on_retry = None  # when the next ask is due
+        # B on the starting screen: the quit is on its way, and the screens
+        # are back (look), with nothing to press until the launch is gone.
+        self.cancelling = False
         self.restore_place()
         timer(STATE_WAIT_S, self.state_timeout)
 
@@ -510,6 +575,10 @@ class Console:
     def look(self):
         if not self.state_known or self.state == "running":
             return "clear"
+        if self.cancelling:
+            # Back where it was at once: the cancelled game is held below
+            # us and never raised.
+            return "content"
         starting = "launching" if self.starting_shown() else "clear"
         if self.state == "launching":
             return starting
@@ -562,6 +631,7 @@ class Console:
             self.state_known = True
             self.log("state_unknown", waited_ms=int(STATE_WAIT_S * 1000))
             self.check_no_pad()
+            self.check_sleep()
 
     def game_rec(self, gid):
         if self.page_rec and self.page_rec.get("id") == gid:
@@ -596,6 +666,12 @@ class Console:
         self.power_last = None  # a power press after this is a press of its own, not an echo
         if self.powering:
             return  # restarting or shutting down: nothing to choose now
+        if action == "back" and self.look() == "launching":
+            return self.cancel_launch(source)
+        if self.cancelling:
+            return  # the cancelled game is on its way out
+        if action == "home" and self.screen == "padtest" and self.at_screens():
+            return  # shown on the test screen, not acted on: only B leaves it
         if action == "home":  # from the keyboard or the power button
             self.log("home_press", source=source, state=self.state)
             if self.state in GAME_FRONT:
@@ -629,7 +705,8 @@ class Console:
         if self.screen == "settings":
             return self.press_settings(action)
         handler = {"pairing": self.press_pairing, "order": self.press_order, "game": self.press_game,
-                   "add": self.press_add, "all": self.press_all}.get(self.screen, self.press_home)
+                   "add": self.press_add, "all": self.press_all,
+                   "padtest": self.press_padtest}.get(self.screen, self.press_home)
         handler(action)
 
     # ── dialogs (milestone 015) ──
@@ -737,12 +814,18 @@ class Console:
         ev = msg.get("event")
         if ev == "pads":
             self.pads_changed(msg.get("pads"))
+        elif ev == "pad_state":
+            self.on_pad_state(msg)
         elif ev == "press":
             action, slot = msg.get("action"), msg.get("slot")
             self.log("pad_button", action=action, slot=slot, repeat=msg.get("repeat"),
                      focused=self.window_focused)
             if string(msg.get("key")):
                 self.last_pad = msg["key"]
+            if self.woken_by(f"pad{slot}", action, msg.get("repeat") is True):
+                return
+            if action == "home" and self.screen == "padtest" and self.at_screens():
+                return  # couchmix-input held it back from the supervisor too
             if action == "home":
                 # couchmix-input has already paused or resumed the game.
                 self.log("home_press", source=f"pad{slot}", state=self.state, sent=msg.get("sent"))
@@ -764,6 +847,17 @@ class Console:
                 self.press(action, f"pad{slot}", string(msg.get("key")))
         elif msg.get("reply_to") == "set_slots" and not msg.get("ok"):
             self.log("order_refused", error=msg.get("error"))
+        elif msg.get("reply_to") == "test_pad" and not msg.get("ok") and self.screen == "padtest":
+            self.log("test_refused", error=msg.get("error"))
+            self.close_padtest("refused")
+
+    def on_input_up(self):
+        """couchmix-input (re)connected: it forgets a test and a sleep with
+        the last connection."""
+        if self.screen == "padtest" and self.test:
+            self.inp.send(cmd="test_pad", key=self.test["key"])
+        if self.sleep != "awake":
+            self.inp.send(cmd="screen", asleep=True)
 
     def on_input_down(self):
         self.pads = []
@@ -813,9 +907,15 @@ class Console:
         self.note_no_pad()
         if self.screen == "order":
             self.order_changed()
+        if self.screen == "padtest" and self.test and self.test["key"] not in {p["key"] for p in self.pads}:
+            self.close_padtest("gone")
         if first:
             return
         now = {p.get("key"): p for p in self.pads}
+        if any(key not in before for key in now):
+            # A sleeping pad comes back with a press that doesn't reach us as
+            # one: it wakes the screen too.
+            self.woken_by("pad_connected", None, False)
         for key, p in now.items():
             if key not in before:
                 self.say(f"{self.pad_name(p)} connected.")
@@ -893,6 +993,8 @@ class Console:
             self.close_add()
         elif self.screen == "order":
             self.close_order("home")
+        elif self.screen == "padtest":
+            self.close_padtest("home")
         self.page = self.page_rec = None
         self.bar = None
         self.set_screen("home")
@@ -1385,9 +1487,28 @@ class Console:
         else:
             self.say(NOT_ANSWERING)
 
+    def cancel_launch(self, source):
+        """B on the starting screen (milestone 016): the supervisor stops the
+        launch as Close game would (its quit: SIGTERM, then a kill), which
+        doesn't count toward the failure block, and the screens are back
+        where they were at once. Nothing on them takes a press until the
+        cancelled game has gone (cancelling)."""
+        s = self.starting or {}
+        self.log("launch_cancel", source=source, game=s.get("game"), cart=s.get("cart"), state=self.state,
+                 waited_s=round(self.clock() - self.starting_since, 2) if self.starting_since else None)
+        if self.launch_cmd:  # not sent yet: nothing to stop
+            self.launch_cmd = None
+            self.starting = None
+            return
+        if self.sup.send(cmd="quit", t=self.clock()):
+            self.cancelling = True
+        else:
+            self.say(NOT_ANSWERING)
+
     def launch_failed(self):
         self.launch_cmd = None
         self.launch_waiting = False
+        self.cancelling = False
         if self.state not in GAME_FRONT:
             self.starting = None
 
@@ -1508,6 +1629,8 @@ class Console:
             self.close_add()
         elif self.screen == "order":
             self.close_order("pairing")
+        elif self.screen == "padtest":
+            self.close_padtest("pairing")
         self.page = self.page_rec = None
         self.pair_why = why
         self.pair_pads = {}
@@ -1640,6 +1763,9 @@ class Console:
                 return
             self.pair_seen += 1
             p = self.pair_pads[address] = {"n": self.pair_seen}
+            # A pad in pairing mode: someone's there, and wants to see it
+            # pair (or fail to).
+            self.woken_by("pairing", None, False)
         if p.get("state") != state:
             self.log("pair_pad", address=address, state=state, reason=msg.get("reason"))
         p.update(name=safe(msg.get("name") or p.get("name") or address, 60), state=state,
@@ -1699,6 +1825,9 @@ class Console:
         elif ev == "prompt":
             self.prompt = msg
             self.log("prompt", id=msg.get("id"), request=msg.get("request"), address=msg.get("address"))
+            # Someone's connecting a pad, and BlueZ gives them 15 s to say
+            # yes: a dark screen would hide the question until it's gone.
+            self.woken_by("prompt", None, False)
         elif ev == "prompt_closed":
             if self.prompt and self.prompt.get("id") == msg.get("id"):
                 self.prompt = None
@@ -1779,6 +1908,97 @@ class Console:
         return {"title": ORDER_TITLE, "line": ORDER_LINE.replace("Press A", f"Press {self.glyph('A')}"),
                 "note": ORDER_LATER if self.state == "paused" else "",
                 "pads": rows[:PAIR_ROWS], "done": "Done"}
+
+    # ── the test screen (milestone 016) ──
+    def pad_by_key(self, key):
+        """The pad couchmix-input lists under key (a Bluetooth pad's key is
+        its address, in either case)."""
+        key = str(key or "").lower()
+        return next((p for p in self.pads if p["key"].lower() == key), None) if key else None
+
+    def open_padtest(self, key):
+        """From a pad's row in Settings' Controllers: its buttons, sticks
+        and triggers, live (couchmix-input's test_pad stream). B leaves,
+        and only B; A also rumbles it."""
+        p = self.pad_by_key(key)
+        if not p:
+            return
+        self.test = {"key": p["key"], "state": None}
+        self.picker = None
+        self.log("test_open", key=p["key"], layout=p.get("layout"))
+        self.set_screen("padtest")
+        self.inp.send(cmd="test_pad", key=p["key"])
+
+    def close_padtest(self, why):
+        """B (back to Controllers, on its row), its pad gone, or something
+        taking the screen (home, a game, the pairing screen)."""
+        if self.test is None:
+            return
+        self.log("test_close", why=why, key=self.test["key"])
+        self.inp.send(cmd="test_pad", key=None)
+        self.test = None
+        if self.screen == "padtest":
+            self.set_screen("settings" if why in ("back", "gone", "refused") else "home")
+
+    def press_padtest(self, action):
+        """Every press is shown (pad_state), and only B does anything. A is
+        also the screen's one button, Rumble, which only buzzes the pad."""
+        if action == "back":
+            return self.close_padtest("back")
+        if action == "confirm" and self.press_key in (None, self.test["key"]):
+            self.log("rumble_press", key=self.test["key"])
+            self.inp.send(cmd="rumble", key=self.test["key"], **RUMBLE)
+
+    def on_pad_state(self, msg):
+        if not self.test or msg.get("key") != self.test["key"]:
+            return
+        if msg.get("gone"):
+            return self.close_padtest("gone")
+        buttons = msg.get("buttons")
+        axes = msg.get("axes") if isinstance(msg.get("axes"), dict) else {}
+        st = self.test["state"] = {"buttons": [b for b in buttons if isinstance(b, str)][:32]
+                                   if isinstance(buttons, list) else [],
+                                   "axes": {k: number(axes.get(k)) or 0 for k in ("lx", "ly", "rx", "ry", "lt", "rt")}}
+        # What the screen shows, coarsely, logged as it changes: each
+        # button, a stick past halfway, a trigger past halfway. The bench
+        # checks every input reaches the screen by these.
+        shown = {"held": sorted(set(st["buttons"])),
+                 "axes": {k: (v > 16384) - (v < -16384) for k, v in st["axes"].items() if abs(v) > 16384}}
+        if shown != self.test.get("shown"):
+            self.test["shown"] = shown
+            self.log("test_input", key=self.test["key"], **shown)
+            # A stick or trigger moved well is someone using it, though it
+            # isn't a press. Not any change: a pad's sticks can drift by a
+            # count or two at rest, and the screen would never sleep.
+            self.active_at = self.clock()
+
+    def padtest_view(self):
+        """The test screen: the pad, what's held (by SDL's positions: a is
+        the bottom face button), the sticks from -1 to 1 (y down) and the
+        triggers from 0 to 1, and the names its own labels give each."""
+        if self.screen != "padtest" or not self.test:
+            return {}
+        p = self.pad_by_key(self.test["key"]) or {}
+        layout = p.get("layout") if p.get("layout") in PAD_LABELS else "xbox"
+        st = self.test["state"] or {}
+        axes = st.get("axes") or {}
+
+        def stick(k):
+            return round(max(-1.0, min(1.0, axes.get(k, 0) / 32767)), 3)
+
+        def trigger(k):
+            return round(max(0.0, min(1.0, axes.get(k, 0) / 32767)), 3)
+
+        glyphs = GLYPHS.get(layout, {})
+        name, player = safe(p.get("name") or "Controller", 60), self.player(slot_of(p.get("slot")))
+        return {"title": TEST_TITLE, "name": name, "player": player,
+                "line": f"{name} · {player}" if player else name,
+                "labels": {**{"a": "A", "b": "B", "x": "X", "y": "Y"}, **FACE_LABELS.get(layout, {}),
+                           **PAD_LABELS[layout]},
+                "held": sorted(set(st.get("buttons") or [])),
+                "lx": stick("lx"), "ly": stick("ly"), "rx": stick("rx"), "ry": stick("ry"),
+                "lt": trigger("lt"), "rt": trigger("rt"),
+                "rumble": "Rumble", "a": glyphs.get("A", "A"), "live": st != {}}
 
     # No controller connected.
     def note_no_pad(self):
@@ -1935,7 +2155,13 @@ class Console:
                 self.no_pad_armed = self.no_pad_armed or (self.pads_seen and not self.connected())
             elif self.screen == "order":
                 self.close_order("game")
+            elif self.screen == "padtest":
+                self.close_padtest("game")
             self.picker = None
+        if self.cancelling and state != "launching" and (event or state != old):
+            # The cancelled launch is gone (or it got its first frame first,
+            # and the quit closes it as Close game would).
+            self.cancelling = False
         if state != old:
             self.pad_pause_sent = False
         if state == "idle":
@@ -1963,6 +2189,7 @@ class Console:
         if self.pads_seen:
             self.note_no_pad()  # a silent pad counts in the library, not mid-game
         self.check_no_pad()
+        self.check_sleep()
 
     def on_sup(self, msg):
         ev, rt = msg.get("event"), msg.get("reply_to")
@@ -2064,7 +2291,7 @@ class Console:
         if reason == "repeated_failures" and string(msg.get("game")):
             self.blocked.add(msg["game"])
             self.say(f"{self.title_of(msg)} keeps failing. Choose Play anyway to try again.")
-        elif reason not in ("quit", "exited"):
+        elif reason not in QUIET_ENDS:
             text = f"{self.title_of(msg)} {REASONS.get(reason, reason or 'stopped')}."
             if msg.get("detail"):
                 text += f" ({safe(msg['detail'], 120)})"
@@ -2349,7 +2576,10 @@ class Console:
         rec = self.page_rec or {"id": self.page}
         dl = self.downloads.get(self.page)
         missing = (lib.NOT_PROVIDED, lib.NOT_KNOWN, None, "")
-        facts = [("Version", lib.version_text(rec)), ("Size", lib.size_text(rec, dl)),
+        # How long it's been played and when (milestone 016): nothing for a
+        # game never played.
+        facts = [("Played", lib.playtime_text(rec)), ("Last played", lib.last_played_text(rec)),
+                 ("Version", lib.version_text(rec)), ("Size", lib.size_text(rec, dl)),
                  ("Players", lib.players_text(rec))]
         # Where it connects, and whether it may: a supervisor from before
         # the network question lets it, and keeps no answer.
@@ -2490,6 +2720,10 @@ class Console:
         return [(self.glyph(b), what) for b, what in self.hints_for()]
 
     def hints_for(self):
+        if self.look() == "launching":
+            return [("B", "Cancel")]  # the starting screen's (Launching.qml)
+        if self.cancelling:
+            return []  # nothing to press until the cancelled game has gone
         # The power menu, and the screen while the console goes down, cover
         # a dialog under them and show their own; a BlueZ prompt is over both.
         if self.dialog_key() and (self.prompt or not (self.power_menu or self.powering)):
@@ -2517,6 +2751,162 @@ class Console:
         options = [("Start", "Options")] if key[0] in ("game", "cart") and self.option_items(key) else []
         return options + back + [("A", self.a_does(key))]
 
+    # ── the screen dimming and going off (milestone 016) ──
+    def screen_setting(self):
+        """(off_s, dim_s): Screen off after, as couchmix-system keeps it (0:
+        Never; the default until it says), and when to dim if a tool or a
+        test set that (else None)."""
+        s = (self.sys.get("display") or {}).get("screen") or {}
+        off = s.get("off_s")
+        return (off if off is not None else SCREEN_OFF_DEFAULT), s.get("dim_s")
+
+    def sleep_times(self):
+        """(dim after, off after): seconds with no press. Dimming comes a
+        third of the way in, at least DIM_FLOOR_S, and not at all if that's
+        no sooner than off. (None, None) for Never."""
+        off, dim = self.screen_setting()
+        if not off:
+            return None, None
+        if dim is None:
+            dim = max(off / 3, DIM_FLOOR_S)
+        return (dim if dim < off else None), off
+
+    def idle_applies(self):
+        """The screens are up (a suspended game counts) with nothing
+        starting or going: the only time the screen dims."""
+        return (self.state_known and self.at_screens() and self.look() in SCREENS and not self.powering
+                and not self.cancelling)
+
+    def check_sleep(self):
+        """After whatever changes what's in front or the setting, and on its
+        own timer: dim, then off, once nothing has been pressed for long
+        enough, counting from the last press or from when the screens came
+        back. It only ever goes deeper here; a press wakes it (woken_by). A
+        game in front wakes it at once. One timer at a time, a check at
+        most every 30 s: Qt's coarse timers can be 5% late."""
+        now = self.clock()
+        if not self.idle_applies():
+            self.idle_since = None
+            if self.sleep != "awake":
+                self.wake("game" if self.state in GAME_FRONT else "screens", None)
+            return
+        if self.idle_since is None:
+            self.idle_since = now
+        dim, off = self.sleep_times()
+        if off is None:
+            return
+        since = max(self.active_at, self.idle_since)
+        want = "off" if now - since >= off else "dim" if dim is not None and now - since >= dim else "awake"
+        if SLEEP_LEVELS.index(want) > SLEEP_LEVELS.index(self.sleep):
+            self.go_dark(want, now - since)
+        nxt = {"awake": dim if dim is not None else off, "dim": off}.get(self.sleep)
+        if nxt is not None:
+            due = since + nxt
+            if self.sleep_timer is None or due < self.sleep_timer:
+                self.sleep_timer = due
+                self.timer(min(max(0.0, due - now) + 0.06, 30.0), lambda: self.sleep_due(due))
+
+    def sleep_due(self, due):
+        if self.sleep_timer == due:
+            self.sleep_timer = None
+        self.check_sleep()
+
+    def go_dark(self, level, quiet):
+        """Dim (the screen under a black veil at 70%), or off: black, then
+        the output off once that frame is out (dark_drawn). Either way the
+        launcher draws nothing more until it wakes (backend.py freezes)."""
+        old, self.sleep = self.sleep, level
+        self.dark_sent = False
+        self.log("screen_" + level, after_s=round(quiet, 1), state=self.state, screen=self.screen,
+                 **{"from": old})
+        if old == "awake":
+            self.inp.send(cmd="screen", asleep=True)  # Home mustn't resume a suspended game
+
+    def dark_drawn(self):
+        """The black frame is out (backend.py): couchmix-system turns the
+        output off, and the TV shows no signal and can sleep."""
+        if self.sleep == "off" and not self.dark_sent:
+            self.dark_sent = True
+            self.log("screen_power", on=False)
+            self.system.send(cmd="screen_power", on=False)
+
+    def woken_by(self, source, action, repeat):
+        """A press, the power button or a pad connecting: the last activity.
+        If the screen is dim or off it wakes, and that press does nothing
+        else, nor do the repeats of it held. True when it's taken."""
+        if repeat and self.wake_hold:
+            return True
+        if not repeat:
+            self.wake_hold = False
+        self.active_at = self.clock()
+        if self.sleep == "awake":
+            if self.output_dark() and self.clock() - (self.screen_on_asked or -1e9) >= SCREEN_ON_PRESS_S:
+                self.screen_on("press")  # still dark from an on that failed: try again
+            return False
+        self.wake(source, action)
+        self.wake_hold = action is not None
+        return True
+
+    def wake(self, source, action):
+        old, self.sleep = self.sleep, "awake"
+        self.log("screen_wake", source=source, action=action, state=self.state, **{"from": old})
+        self.inp.send(cmd="screen", asleep=False)
+        if old == "off" or self.dark_sent:
+            self.screen_on(None)
+        self.dark_sent = False
+        self.check_sleep()
+
+    def output_power(self):
+        """Whether the output is on, as couchmix-system last said."""
+        return ((self.sys.get("display") or {}).get("screen") or {}).get("power")
+
+    def output_dark(self):
+        """The output is off, and we want it on."""
+        return self.sleep != "off" and self.output_power() == "off"
+
+    def screen_on(self, why):
+        self.screen_on_asked = self.clock()
+        self.log("screen_power", on=True, **({"why": why} if why else {}))
+        self.system.send(cmd="screen_power", on=True)
+
+    def screen_power_replied(self, msg):
+        """couchmix-system's answer, with the output's power as it is now.
+        An on that didn't take is asked again (SCREEN_ON_RETRY_S). An off
+        refused (no wlopm, say) leaves the screen black, drawn by us."""
+        screen = (self.sys.get("display") or {}).get("screen")
+        if screen is not None and msg.get("power") in ("on", "off"):
+            screen["power"] = msg["power"]
+        if not msg.get("ok"):
+            self.log("system_refused", cmd="screen_power", error=msg.get("error"), detail=msg.get("detail"),
+                     power=msg.get("power"))
+        if not self.output_dark():
+            self.screen_on_tries = 0
+            return
+        if self.screen_on_retry is not None:
+            return
+        wait = SCREEN_ON_RETRY_S[min(self.screen_on_tries, len(SCREEN_ON_RETRY_S) - 1)]
+        self.screen_on_tries += 1
+        at = self.screen_on_retry = self.clock() + wait
+        self.timer(wait, lambda: self.screen_on_due(at))
+
+    def screen_on_due(self, at):
+        if self.screen_on_retry != at:
+            return
+        self.screen_on_retry = None
+        if self.output_dark():
+            self.screen_on("retry")
+
+    def screen_power_seen(self):
+        """couchmix-system says the output is off while we're not (a
+        launcher before this one turned it off, say): on again. Not again
+        within SCREEN_ON_PRESS_S of the last ask: a wlopm that hangs holds
+        couchmix-system up for its timeout each time."""
+        if self.output_dark() and self.clock() - (self.screen_on_asked or -1e9) >= SCREEN_ON_PRESS_S:
+            self.screen_on("was_off")
+
+    def sleep_view(self):
+        return self.sleep
+
     # ── couchmix-system: Settings and the power menu (milestone 006) ──
     def on_system_up(self):
         self.system.send(cmd="info")
@@ -2539,8 +2929,15 @@ class Console:
                         "power": power if isinstance(power, dict) else None}
             self.trial_changed()
             self.power_changed()
+            self.screen_power_seen()
+            self.check_sleep()  # Screen off after may have changed
         elif rt == "info" and msg.get("ok"):
             self.sys_info = msg
+        elif rt == "screen_power":
+            self.screen_power_replied(msg)
+        elif rt == "set_screen_off" and not msg.get("ok"):
+            self.log("system_refused", cmd=rt, error=msg.get("error"), detail=msg.get("detail"))
+            self.say(safe(msg.get("error") or "That didn't work.", 200))
         elif rt in ("set_mode", "keep_mode", "revert_mode", "volume", "mute", "power") and not msg.get("ok"):
             self.log("system_refused", cmd=rt, error=msg.get("error"), detail=msg.get("detail"))
             if rt == "power":
@@ -2565,7 +2962,19 @@ class Console:
         t = d.get("trial") if isinstance(d.get("trial"), dict) else {}
         mode = mode_of(t.get("mode"))
         trial = {"mode": mode, "seconds": number(t.get("seconds")) or 0} if mode else None
-        return {"outputs": outs, "trial": trial, "error": string(d.get("error"))}
+        return {"outputs": outs, "trial": trial, "error": string(d.get("error")),
+                "screen": Console.clean_screen(d.get("screen"))}
+
+    @staticmethod
+    def clean_screen(s):
+        """Screen off after (off_s, 0 for Never), dim_s (a tool's, else
+        None) and whether the output is on, as couchmix-system says."""
+        s = s if isinstance(s, dict) else {}
+        off = s.get("off_s")
+        off = off if isinstance(off, int) and not isinstance(off, bool) and 0 <= off <= 86400 else SCREEN_OFF_DEFAULT
+        dim = s.get("dim_s")
+        dim = dim if isinstance(dim, int) and not isinstance(dim, bool) and 0 < dim else None
+        return {"off_s": off, "dim_s": dim, "power": "off" if s.get("power") == "off" else "on"}
 
     @staticmethod
     def clean_sound(s):
@@ -2616,7 +3025,7 @@ class Console:
             self.log("power_button_echo", via=via, first=last[1], after_ms=round((now - last[0]) * 1000, 1))
             return
         self.log("power_button", state=self.state, via=via)
-        if self.powering:
+        if self.woken_by("power", None, False) or self.powering:
             return
         if self.state in GAME_FRONT:
             self.power_wait_until = self.clock() + POWER_PAUSE_S
@@ -2828,8 +3237,12 @@ class Console:
 
     def setting_do(self, act):
         what = act[0]
-        if what == "modes":
-            self.open_picker()
+        if what in ("modes", "screen_off"):
+            self.open_picker(what)
+        elif what == "padmenu":
+            self.open_picker("pad", address=act[1], key=act[2])
+        elif what == "test":
+            self.open_padtest(act[1])
         elif what == "look":
             self.set_appearance(act[1])
         elif what == "mute":
@@ -2848,12 +3261,21 @@ class Console:
         pad = next((p for p in self.bt_pads if p["address"] == address), {})
         return safe(pad.get("name") or address, 60)
 
-    # The TV's modes, in a picker over Settings (milestone 015): a TV can
-    # offer 44, and listed in Display they pushed Appearance off the screen.
-    def picker_items(self):
-        """[(mode id or "auto", name, detail)]: Automatic first, saying what
-        it would pick (and that mode not listed again unless it's the
-        player's own), then every mode the TV offers."""
+    # Lists over Settings, chosen from as the power menu is: the TV's modes
+    # (milestone 015: a TV can offer 44, and listed in Display they pushed
+    # Appearance off the screen), Screen off after, and a pad's Test and
+    # Forget (milestone 016).
+    def picker_items(self, kind=None):
+        """[(id, name, detail)] for the picker's kind. The TV's: Automatic
+        first, saying what it would pick (and that mode not listed again
+        unless it's the player's own), then every mode the TV offers."""
+        kind = kind or (self.picker or {}).get("kind", "modes")
+        if kind == "screen_off":
+            return [(s, label, "") for s, label in SCREEN_OFF_CHOICES]
+        if kind == "pad":
+            p = self.picker or {}
+            items = [("test", "Test", "")] if self.pad_by_key(p.get("key")) else []
+            return items + [("forget", "Forget", "")]
         o = self.output()
         if not o or not o["modes"]:
             return []
@@ -2863,22 +3285,32 @@ class Console:
                   if not (auto and m["id"] == auto["id"] and m["id"] != mine)]
         return items
 
-    def picker_chosen(self):
+    def picker_chosen(self, kind=None):
+        """The id ticked: the mode in use, or Screen off after's setting;
+        a pad's list has none."""
+        kind = kind or (self.picker or {}).get("kind", "modes")
+        if kind == "screen_off":
+            return self.screen_setting()[0]
+        if kind == "pad":
+            return None
         o = self.output() or {}
         return (o.get("override") or {}).get("id") or "auto"
 
-    def open_picker(self):
-        items = self.picker_items()
+    def open_picker(self, kind="modes", **more):
+        self.picker = {"kind": kind, **more}  # what picker_items reads for a pad's list
+        items = self.picker_items(kind)
         if not items:
+            self.picker = None
             return
         ids = [i for i, _, _ in items]
-        at = ids.index(self.picker_chosen()) if self.picker_chosen() in ids else 0
-        self.picker = {"idx": at, "first": max(0, min(at - PICKER_SHOWN // 2, len(items) - PICKER_SHOWN))}
-        self.log("picker_open", modes=len(items), focus=at)
+        chosen = self.picker_chosen(kind)
+        at = ids.index(chosen) if chosen in ids else 0
+        self.picker.update(idx=at, first=max(0, min(at - PICKER_SHOWN // 2, len(items) - PICKER_SHOWN)))
+        self.log("picker_open", list=kind, items=len(items), focus=at)
 
     def press_picker(self, action):
-        """Up and down along the modes, A chooses one (it's on trial: the
-        Keep dialog follows), B goes back to Display."""
+        """Up and down along the list, A chooses (a mode goes on trial: the
+        Keep dialog follows), B goes back to Settings."""
         items = self.picker_items()
         if not items or self.screen != "settings":
             self.picker = None
@@ -2893,9 +3325,26 @@ class Console:
             self.picker = None
             self.log("picker_close", why="back")
         elif action == "confirm":
-            self.picker = None
-            self.log("picker_close", why="chosen", mode=items[i][0])
-            self.send_system("set_mode", mode=items[i][0], output=self.output()["name"])
+            p, self.picker = self.picker, None
+            chosen = items[i][0]
+            self.log("picker_close", why="chosen", list=p["kind"], chosen=chosen)
+            if p["kind"] == "screen_off":
+                self.send_system("set_screen_off", seconds=chosen)
+            elif p["kind"] == "pad" and chosen == "test":
+                self.open_padtest(p["key"])
+            elif p["kind"] == "pad":
+                self.confirm = {"cmd": "forget", "id": p["address"], "name": self.bt_name(p["address"])}
+                self.log("confirm_open", cmd="forget", id=p["address"])
+            else:
+                self.send_system("set_mode", mode=chosen, output=self.output()["name"])
+
+    def picker_title(self):
+        p = self.picker or {}
+        if p.get("kind") == "screen_off":
+            return "Screen off after"
+        if p.get("kind") == "pad":
+            return self.bt_name(p.get("address"))
+        return "TV mode"
 
     def picker_view(self):
         """{title, rows: [{label, detail, check, focused}], more: "1-7 of
@@ -2913,7 +3362,7 @@ class Console:
         chosen = self.picker_chosen()
         rows = [{"label": safe(name, 80), "detail": safe(detail, 80), "check": mid == chosen, "focused": k == i}
                 for k, (mid, name, detail) in enumerate(items)][first:first + PICKER_SHOWN]
-        return {"title": "TV mode", "rows": rows,
+        return {"title": self.picker_title(), "rows": rows,
                 "more": f"{first + 1}–{min(n, first + PICKER_SHOWN)} of {n}" if n > PICKER_SHOWN else ""}
 
     def set_appearance(self, look):
@@ -2982,7 +3431,11 @@ class Console:
                 row = R("picker", "Automatic", (auto or o["mode"] or {}).get("name") or "", ("modes",))
             modes = G("TV mode", [row])
         looks = [R("choice", a.capitalize(), "", ("look", a), a == self.appearance) for a in APPEARANCES]
-        return [modes, G("Appearance", looks)]
+        # Screen off after (milestone 016): one row saying what's chosen; A
+        # opens the choices. It dims a third of the way in.
+        off = self.screen_setting()[0]
+        label = dict(SCREEN_OFF_CHOICES).get(off) or lib.plural(round(off / 60), "minute")
+        return [modes, G("Appearance", looks), G("Screen off after", [R("picker", label, "", ("screen_off",))])]
 
     def sound_groups(self):
         R, G = self.setting_row, self.setting_group
@@ -3003,8 +3456,10 @@ class Console:
 
     def controller_groups(self):
         """Pair a controller, then the pads: those playing by player
-        number, then the rest paired over Bluetooth. A forgets a paired
-        one; one by cable has nothing to forget."""
+        number, then the rest paired over Bluetooth. A on a connected
+        paired one offers Test and Forget (milestone 016), on one that
+        isn't connected asks to forget it, and on one by cable (nothing
+        to forget) opens Test."""
         R, G = self.setting_row, self.setting_group
         connected = {p["key"].lower(): p for p in self.pads}
         out = [G(note=NO_BT, tone="bad")] if not self.bt.up else []
@@ -3019,13 +3474,13 @@ class Console:
             name = safe(pad.get("name") or (p or {}).get("name") or address, 60)
             slot = slot_of((p or {}).get("slot"))
             detail, tone = self.pad_state(p, pad.get("connected") is True, pad.get("battery"), "Connected")
-            pads.append((slot, R("pad", name, detail, ("forget", address), tone=tone, icon="pad",
-                                 player=self.player(slot))))
+            act = ("padmenu", address, p["key"]) if p else ("forget", address)
+            pads.append((slot, R("pad", name, detail, act, tone=tone, icon="pad", player=self.player(slot))))
         for key, p in connected.items():
             slot = slot_of(p.get("slot"))
             detail, tone = self.pad_state(p, True, None, "Wired")
-            pads.append((slot, R("pad", safe(p.get("name") or "Controller", 60), detail, ("pad", key), tone=tone,
-                                 icon="pad", player=self.player(slot))))
+            pads.append((slot, R("pad", safe(p.get("name") or "Controller", 60), detail, ("test", p["key"]),
+                                 tone=tone, icon="pad", player=self.player(slot))))
         rows = [row for _, row in sorted(pads, key=lambda s: (s[0] is None, s[0] or 0))]
         out.append(G(rows=rows or [R("info", "No controllers yet")], window=PADS_SHOWN))
         return out
