@@ -468,8 +468,8 @@ than "up to 45 s" in the worst case.
   over it starts it over. Now it waits (`came_back`: started within 3 s,
   activated within 20) and brings it up only if NetworkManager doesn't.
   The worst case offline is about two minutes (a trial timing out at 45 s,
-  or one up with no internet and a slow check, then the way back), and a
-  wrong password is usually well under a minute. HANDS_ON step 6 says so
+  or one up with no internet and a slow check, then the way back). A wrong
+  password should take under half a minute. HANDS_ON step 6 says so
   now. `fake_nmcli` has `back_s` for a slow autoconnect. Tests:
   `test_the_way_back_is_networkmanagers_own`, `..._brought_up_when_networkmanager_doesnt`.
 - **A restart mid-join kept a trial still connecting** (minor). `con
@@ -603,14 +603,15 @@ than "up to 45 s" in the worst case.
   Left.
 - **The probe's URL** is NetworkManager's GNOME one, fetched every 5
   minutes and after a join, only where NetworkManager doesn't check
-  itself. On the Pi that's the same request NetworkManager would make with
-  Debian's or GNOME's configuration.
+  itself. It's the request NetworkManager itself makes when it's
+  configured with GNOME's check.
 
 ### Tests
 
-Each new test was run against `m18`'s code first and fails there, except
-`test_the_way_back_brought_up_when_networkmanager_doesnt`, which guards
-the new path.
+Each finding's test was run against `m18`'s code first and fails there.
+A few more guard what shouldn't change (a join kept when the check never
+answers and there was no network before; the way back brought up when
+NetworkManager doesn't; `dbus-send`'s answer read).
 
 | Suite | Where | Result |
 |---|---|---|
