@@ -205,6 +205,94 @@ class Sleep(LivingBase):
         c.on_system(screen(power="off"))
         self.assertEqual(self.system.last("screen_power"), {"cmd": "screen_power", "on": True})
 
+    def ons(self):
+        return [m for m in self.system.sent if m == {"cmd": "screen_power", "on": True}]
+
+    def off_now(self):
+        """Off, with couchmix-system saying so."""
+        c = self.connect()
+        self.idle(901)
+        c.dark_drawn()
+        c.on_system({"reply_to": "screen_power", "ok": True, "power": "off"})
+        c.on_system(screen(power="off"))
+        self.assertEqual((c.sleep, self.ons()), ("off", []))
+        return c
+
+    def test_an_on_that_fails_is_asked_again(self):
+        """wlopm failing or hung as the screen wakes: the launcher is awake,
+        and without asking again the TV would stay dark until the next
+        sleep, whatever was pressed (review)."""
+        c = self.off_now()
+        self.pad("confirm")
+        self.assertEqual((c.sleep, len(self.ons())), ("awake", 1))
+        c.on_system({"reply_to": "screen_power", "ok": False, "error": "wlopm didn't answer", "power": "off"})
+        self.advance(1.9)
+        self.assertEqual(len(self.ons()), 1)
+        self.advance(0.2)
+        self.assertEqual(len(self.ons()), 2, "asked again after 2 s")
+        self.assertEqual(self.kinds("screen_power")[-1]["why"], "retry")
+        c.on_system({"reply_to": "screen_power", "ok": False, "error": "wlopm didn't answer", "power": "off"})
+        self.advance(1.0)
+        self.pad("right")
+        self.assertEqual(len(self.ons()), 2, "not more than every 2 s")
+        self.advance(1.0)
+        self.pad("right")
+        self.assertEqual(len(self.ons()), 3, "a press asks again too")
+        self.assertEqual(c.row_index(), 2, "and acts: the launcher is awake")
+        c.on_system({"reply_to": "screen_power", "ok": True, "power": "on"})
+        self.idle(120, step=1)
+        self.assertEqual(len(self.ons()), 3, "on now: nothing more")
+        self.pad("right")
+        self.assertEqual(len(self.ons()), 3)
+
+    def test_the_retries_back_off(self):
+        c = self.off_now()
+        self.pad("confirm")
+        at = []
+        for _ in range(6):
+            c.on_system({"reply_to": "screen_power", "ok": False, "error": "x", "power": "off"})
+            n = len(self.ons())
+            start = self.clock()
+            while len(self.ons()) == n:
+                self.advance(0.5)
+            at.append(round(self.clock() - start))
+        self.assertEqual(at, [2, 5, 10, 30, 30, 30])
+
+    def test_an_off_refused_isnt_retried(self):
+        """No wlopm: off fails, and the screen is just black."""
+        c = self.connect()
+        self.idle(901)
+        c.dark_drawn()
+        c.on_system({"reply_to": "screen_power", "ok": False, "error": "wlopm isn't installed", "power": "on"})
+        self.idle(120, step=1)
+        self.assertEqual((c.sleep, self.ons()), ("off", []))
+
+    def test_a_bluez_prompt_wakes_it(self):
+        """Someone connecting a pad has 15 s to say yes: not to a dark
+        screen (review)."""
+        c = self.off_now()
+        c.on_bt_up()
+        c.on_bt({"event": "prompt", "id": 1, "request": "authorize_service", "address": "AA:01",
+                 "name": "Wireless Controller"})
+        self.assertEqual((c.sleep, len(self.ons())), ("awake", 1))
+        self.assertEqual(self.kinds("screen_wake")[-1]["source"], "prompt")
+        self.assertEqual(c.dialog_view()["title"], "Let Wireless Controller connect?")
+
+    def test_a_pad_pairing_wakes_it(self):
+        c = self.connect()
+        c.on_input({"event": "pads", "pads": []})
+        self.advance(4)
+        self.assertEqual(c.screen, "pairing")
+        c.on_bt_up()
+        c.on_bt({"reply_to": "pair_start", "ok": True, "session": {"id": 7}})
+        self.idle(301)
+        self.assertEqual(c.sleep, "dim", "the pairing screen with nobody there dims")
+        c.on_bt({"event": "pairing", "session": 7, "address": "AA:02", "name": "8BitDo"})
+        self.assertEqual((c.sleep, self.kinds("screen_wake")[-1]["source"]), ("awake", "pairing"))
+        self.idle(301)
+        c.on_bt({"event": "pairing", "session": 7, "address": "AA:02", "name": "8BitDo"})
+        self.assertEqual(c.sleep, "dim", "only a pad that's new to the screen")
+
     def test_toasts_and_screens_change_under_it_but_it_stays_dark(self):
         c = self.connect()
         self.idle(301)

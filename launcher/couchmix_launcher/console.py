@@ -208,6 +208,12 @@ SCREEN_OFF_CHOICES = [(300, "5 minutes"), (900, "15 minutes"), (1800, "30 minute
 SCREEN_OFF_DEFAULT = 900
 DIM_FLOOR_S = 120  # dimming comes a third of the way in, but not before this
 SLEEP_LEVELS = ("awake", "dim", "off")
+# couchmix-system couldn't turn the output on (wlopm failed or hung): asked
+# again after these, then every last one, and on a press at most every
+# SCREEN_ON_PRESS_S, until it's on. Otherwise the TV stays dark with the
+# launcher awake, and no press would ask again.
+SCREEN_ON_RETRY_S = (2.0, 5.0, 10.0, 30.0)
+SCREEN_ON_PRESS_S = 2.0
 # The test screen (Settings > Controllers): the pad's buttons by position,
 # named as its own labels say. Positions are SDL's: a is the bottom face
 # button, b the right, x the left, y the top.
@@ -527,6 +533,9 @@ class Console:
         self.sleep_timer = None
         self.wake_hold = False
         self.dark_sent = False  # the output's been asked to go off
+        self.screen_on_asked = None  # when the output was last asked to go on
+        self.screen_on_tries = 0  # ... and how often since it last said on
+        self.screen_on_retry = None  # when the next ask is due
         # B on the starting screen: the quit is on its way, and the screens
         # are back (look), with nothing to press until the launch is gone.
         self.cancelling = False
@@ -1754,6 +1763,9 @@ class Console:
                 return
             self.pair_seen += 1
             p = self.pair_pads[address] = {"n": self.pair_seen}
+            # A pad in pairing mode: someone's there, and wants to see it
+            # pair (or fail to).
+            self.woken_by("pairing", None, False)
         if p.get("state") != state:
             self.log("pair_pad", address=address, state=state, reason=msg.get("reason"))
         p.update(name=safe(msg.get("name") or p.get("name") or address, 60), state=state,
@@ -1813,6 +1825,9 @@ class Console:
         elif ev == "prompt":
             self.prompt = msg
             self.log("prompt", id=msg.get("id"), request=msg.get("request"), address=msg.get("address"))
+            # Someone's connecting a pad, and BlueZ gives them 15 s to say
+            # yes: a dark screen would hide the question until it's gone.
+            self.woken_by("prompt", None, False)
         elif ev == "prompt_closed":
             if self.prompt and self.prompt.get("id") == msg.get("id"):
                 self.prompt = None
@@ -2823,6 +2838,8 @@ class Console:
             self.wake_hold = False
         self.active_at = self.clock()
         if self.sleep == "awake":
+            if self.output_dark() and self.clock() - (self.screen_on_asked or -1e9) >= SCREEN_ON_PRESS_S:
+                self.screen_on("press")  # still dark from an on that failed: try again
             return False
         self.wake(source, action)
         self.wake_hold = action is not None
@@ -2833,18 +2850,57 @@ class Console:
         self.log("screen_wake", source=source, action=action, state=self.state, **{"from": old})
         self.inp.send(cmd="screen", asleep=False)
         if old == "off" or self.dark_sent:
-            self.log("screen_power", on=True)
-            self.system.send(cmd="screen_power", on=True)
+            self.screen_on(None)
         self.dark_sent = False
         self.check_sleep()
 
+    def output_power(self):
+        """Whether the output is on, as couchmix-system last said."""
+        return ((self.sys.get("display") or {}).get("screen") or {}).get("power")
+
+    def output_dark(self):
+        """The output is off, and we want it on."""
+        return self.sleep != "off" and self.output_power() == "off"
+
+    def screen_on(self, why):
+        self.screen_on_asked = self.clock()
+        self.log("screen_power", on=True, **({"why": why} if why else {}))
+        self.system.send(cmd="screen_power", on=True)
+
+    def screen_power_replied(self, msg):
+        """couchmix-system's answer, with the output's power as it is now.
+        An on that didn't take is asked again (SCREEN_ON_RETRY_S). An off
+        refused (no wlopm, say) leaves the screen black, drawn by us."""
+        screen = (self.sys.get("display") or {}).get("screen")
+        if screen is not None and msg.get("power") in ("on", "off"):
+            screen["power"] = msg["power"]
+        if not msg.get("ok"):
+            self.log("system_refused", cmd="screen_power", error=msg.get("error"), detail=msg.get("detail"),
+                     power=msg.get("power"))
+        if not self.output_dark():
+            self.screen_on_tries = 0
+            return
+        if self.screen_on_retry is not None:
+            return
+        wait = SCREEN_ON_RETRY_S[min(self.screen_on_tries, len(SCREEN_ON_RETRY_S) - 1)]
+        self.screen_on_tries += 1
+        at = self.screen_on_retry = self.clock() + wait
+        self.timer(wait, lambda: self.screen_on_due(at))
+
+    def screen_on_due(self, at):
+        if self.screen_on_retry != at:
+            return
+        self.screen_on_retry = None
+        if self.output_dark():
+            self.screen_on("retry")
+
     def screen_power_seen(self):
         """couchmix-system says the output is off while we're not (a
-        launcher before this one turned it off, say): on again."""
-        power = ((self.sys.get("display") or {}).get("screen") or {}).get("power")
-        if power == "off" and self.sleep != "off":
-            self.log("screen_power", on=True, why="was_off")
-            self.system.send(cmd="screen_power", on=True)
+        launcher before this one turned it off, say): on again. Not again
+        within SCREEN_ON_PRESS_S of the last ask: a wlopm that hangs holds
+        couchmix-system up for its timeout each time."""
+        if self.output_dark() and self.clock() - (self.screen_on_asked or -1e9) >= SCREEN_ON_PRESS_S:
+            self.screen_on("was_off")
 
     def sleep_view(self):
         return self.sleep
@@ -2875,9 +2931,8 @@ class Console:
             self.check_sleep()  # Screen off after may have changed
         elif rt == "info" and msg.get("ok"):
             self.sys_info = msg
-        elif rt == "screen_power" and not msg.get("ok"):
-            # No wlopm, say: the screen stays black, drawn by us.
-            self.log("system_refused", cmd=rt, error=msg.get("error"), detail=msg.get("detail"))
+        elif rt == "screen_power":
+            self.screen_power_replied(msg)
         elif rt == "set_screen_off" and not msg.get("ok"):
             self.log("system_refused", cmd=rt, error=msg.get("error"), detail=msg.get("detail"))
             self.say(safe(msg.get("error") or "That didn't work.", 200))
