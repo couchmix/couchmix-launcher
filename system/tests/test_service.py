@@ -162,6 +162,7 @@ class Base(unittest.TestCase):
         self.ran = []  # (when, args) of every command the service ran
         self.replies = {}
         self.power = {"HDMI-A-1": "on"}  # what the fake wlopm has
+        self.wlopm_fails = ()  # its operations that fail ("--on", "--off")
         self.sup = None
         # Quicker than for real, so the tests don't wait.
         self.patch(service, "DRM_EVERY_S", 0.05)
@@ -199,6 +200,8 @@ class Base(unittest.TestCase):
         if len(args) == 1:
             return subprocess.CompletedProcess(args, 0, "".join(f"{k} {v}\n" for k, v in self.power.items()), "")
         op, name = args[1:]
+        if op in self.wlopm_fails:
+            return subprocess.CompletedProcess(args, 1, "", "ERROR: failed to set power mode\n")
         if name not in self.power:
             return subprocess.CompletedProcess(args, 1, "", f"ERROR: output {name} not found\n")
         self.power[name] = op[2:]
@@ -448,6 +451,18 @@ class Screen(Base):
         c = self.start()
         r = c.call("screen_power", on=False)
         self.assertEqual((r["ok"], r["error"]), (False, "wlopm exited with 1"))
+
+    def test_an_on_that_fails_says_its_still_off(self):
+        """What the launcher asks again on (milestone 016's review): the
+        reply says the power as wlopm reads it after the failure."""
+        c = self.start()
+        self.assertTrue(c.call("screen_power", on=False)["ok"])
+        self.wlopm_fails = ("--on",)
+        r = c.call("screen_power", on=True)
+        self.assertEqual((r["ok"], r["power"]), (False, "off"))
+        self.assertIn("failed to set power mode", r["error"])
+        self.wlopm_fails = ()
+        self.assertEqual(c.call("screen_power", on=True)["power"], "on")
 
     def test_left_off_by_an_earlier_run(self):
         self.power = {"HDMI-A-1": "off", "HDMI-A-2": "on"}
