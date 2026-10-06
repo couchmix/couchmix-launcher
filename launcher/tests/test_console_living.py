@@ -367,6 +367,11 @@ class PadTest(LivingBase):
         v = c.padtest_view()
         self.assertEqual((v["held"], v["lx"], v["ly"], v["lt"], v["rt"]),
                          (["b", "guide", "lb"], -1.0, 0.5, 1.0, 0.0))
+        rec = self.kinds("test_input")[-1]
+        self.assertEqual((rec["held"], rec["axes"]), (["b", "guide", "lb"], {"lx": -1, "lt": 1}))
+        c.on_input({"event": "pad_state", "key": "aa:00", "buttons": ["b", "lb", "guide"],
+                    "axes": {"lx": -32000, "ly": 16000, "rx": 0, "ry": 0, "lt": 32767, "rt": 0}})
+        self.assertEqual(len(self.kinds("test_input")), 1, "logged only as what it shows changes")
         self.assertEqual(c.hints(), [("B", "Back"), ("A", "Rumble")])
 
     def test_every_press_is_shown_not_acted_on(self):

@@ -121,6 +121,7 @@ class Frames:
         self.first = True
         self.content = False
         self.count = 0  # frames swapped, ever
+        self.frozen_count = 0  # ... of them synced with the gate closed (hidden_frame: there should be none)
         self.sync_frozen = False
         self.sync_look = None
         self.sync_seq = 0
@@ -175,6 +176,7 @@ class Frames:
             self.content = True
             self.log("first_content", t=t, since_start_s=round(t - self.b.started, 3))
         if self.sync_frozen:
+            self.frozen_count += 1
             self.log("hidden_frame", t=t, state=self.b.console.state, swaps=self.count)
         if self.paint is not None:
             self.log("painted", t=t, state=self.paint)

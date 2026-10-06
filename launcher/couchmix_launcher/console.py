@@ -1941,9 +1941,17 @@ class Console:
             return self.close_padtest("gone")
         buttons = msg.get("buttons")
         axes = msg.get("axes") if isinstance(msg.get("axes"), dict) else {}
-        self.test["state"] = {"buttons": [b for b in buttons if isinstance(b, str)][:32]
-                              if isinstance(buttons, list) else [],
-                              "axes": {k: number(axes.get(k)) or 0 for k in ("lx", "ly", "rx", "ry", "lt", "rt")}}
+        st = self.test["state"] = {"buttons": [b for b in buttons if isinstance(b, str)][:32]
+                                   if isinstance(buttons, list) else [],
+                                   "axes": {k: number(axes.get(k)) or 0 for k in ("lx", "ly", "rx", "ry", "lt", "rt")}}
+        # What the screen shows, coarsely, logged as it changes: each
+        # button, a stick past halfway, a trigger past halfway. The bench
+        # checks every input reaches the screen by these.
+        shown = {"held": sorted(set(st["buttons"])),
+                 "axes": {k: (v > 16384) - (v < -16384) for k, v in st["axes"].items() if abs(v) > 16384}}
+        if shown != self.test.get("shown"):
+            self.test["shown"] = shown
+            self.log("test_input", key=self.test["key"], **shown)
         # A stick moving is someone using it, though it isn't a press.
         self.active_at = self.clock()
 

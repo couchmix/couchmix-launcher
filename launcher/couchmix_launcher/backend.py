@@ -235,6 +235,7 @@ class Backend(QObject):
         self.sleep_seq = 0
         self.sleep_done = 0
         self.sleep_drawn = 0
+        self.slept = None  # (when, frames.count) as it froze for the sleep
         self.sleep_fade = QTimer(self)
         self.sleep_fade.setSingleShot(True)
         self.sleep_fade.timeout.connect(self.sleep_settled)
@@ -318,6 +319,8 @@ class Backend(QObject):
             self.frozenChanged.emit()
             self.log("frozen", state=c.state, why="sleep" if asleep else "game",
                      clear_ms=round((time.monotonic() - self.look_since) * 1000, 1))
+            if asleep:
+                self.slept = (time.monotonic(), self.frames.count, self.frames.frozen_count)
         if game_frozen and c.state == "running" and not self.clear_fallback:
             c.raise_cleared()  # the game's window waits below ours for this
         # Frozen yet or not: pushed while the clear frame was on its way,
@@ -331,6 +334,15 @@ class Backend(QObject):
             self.look_ = look
             self.lookChanged.emit()
         if not frozen and self.frozen_:
+            if self.slept:
+                # What the dark screen cost (milestone 016): frames swapped
+                # since the freeze (the veil's last one can still be in
+                # flight as it freezes), and drawn from anything after it
+                # (none).
+                since, count, hidden = self.slept
+                self.log("slept", seconds=round(time.monotonic() - since, 1), frames=self.frames.count - count,
+                         drawn=self.frames.frozen_count - hidden)
+                self.slept = None
             self.frozen_ = False
             self.frames.restart = True
             self.gate.open()
