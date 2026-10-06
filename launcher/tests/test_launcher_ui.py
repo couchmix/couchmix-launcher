@@ -1245,6 +1245,32 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.state == "paused" and self.backend.look_ == "content"))
         self.fake_call({"cmd": "force_quit"})
 
+    def test_wakes_the_size_of_its_screen(self):
+        """The screen off, the TV turned on came back at its own 4K, and
+        couchmix-system set 1080p again 0.6 s later. Asleep, the launcher
+        drew nothing at 4K, so labwc took it to be the size it last drew
+        and sent nothing for 1080p: it woke 4K on a 1080p screen, its UI at
+        double size (seen on the Pi; see render.Gate.fit). Waking, the
+        window takes its screen's size. The offscreen platform won't
+        resize a fullscreen window, so this one only says it's fullscreen."""
+        from PySide6.QtGui import QWindow
+        la = self.ready()
+        b = self.backend
+        self.view.visibility = lambda: QWindow.Visibility.FullScreen
+        b.wrap(la.go_dark)("off", 900)
+        self.assertTrue(self.pump(lambda: b.frozen_))
+        self.view.resize(3840, 2160)  # labwc's 4K configure, as Qt Wayland applies it
+        self.pump(timeout=0.1)
+        self.assertEqual(self.view.rootObject().width(), 1920, "held while asleep")
+        self.tap("right")  # wakes it
+        self.assertTrue(self.pump(lambda: not b.frozen_))
+        self.pump(timeout=0.2)
+        size = self.view.screen().size()
+        root = self.view.rootObject()
+        self.assertEqual(self.view.size(), size)
+        self.assertEqual((root.width(), root.height()), (size.width(), size.height()))
+        self.assertEqual(self.logged("window_fit")[-1]["was"], [3840, 2160])
+
     def test_hours_of_play_level_off(self):
         """What the soak does for hours, in cycles: a launch, Home and
         Resume, Home and along the row and its Options and Resume, Close

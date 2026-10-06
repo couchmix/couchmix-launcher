@@ -31,7 +31,7 @@ import threading
 import time
 
 from PySide6.QtCore import QEvent, QObject, QSize
-from PySide6.QtGui import QExposeEvent, QGuiApplication, QRegion, QResizeEvent
+from PySide6.QtGui import QExposeEvent, QGuiApplication, QRegion, QResizeEvent, QWindow
 
 FRAMES_EVERY_S = 3.0
 SLOW_SWAP_S = 0.08
@@ -89,7 +89,28 @@ class Gate(QObject):
 
     def open(self):
         self.closed = False
+        if self.fit():
+            self.held.discard(QEvent.Type.Resize)  # the fit's own comes with the new size
         self.replay()
+
+    def fit(self):
+        """Fullscreen, the window takes its screen's size if it has another.
+        labwc waits 100 ms for a frame at the size it configures, then
+        takes the window to be the size it last drew, and a closed gate
+        draws nothing. So a mode and back while closed left the window at
+        the first: the TV, turned on with the screen off, came back at its
+        own 4K, couchmix-system set 1080p again 0.6 s later, and labwc sent
+        nothing for a size it thought we had. The launcher woke at 4K on a
+        1080p screen, its top-left quarter on the TV. Drawn at the screen's
+        size, labwc takes that. Not to the empty screen Qt has while no
+        output is connected."""
+        screen = self.view.screen()
+        size = screen.size() if screen else QSize()
+        if self.view.visibility() != QWindow.Visibility.FullScreen or size.isEmpty() or self.view.size() == size:
+            return False
+        self.backend.log("window_fit", was=[self.view.width(), self.view.height()], size=[size.width(), size.height()])
+        self.view.resize(size)
+        return True
 
     def nudge(self):
         """An update request posted to the window, so Qt Wayland's hold on
