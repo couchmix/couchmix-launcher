@@ -498,6 +498,7 @@ class Network:
 
     # ── joining and forgetting ──
     def do_join(self, n, ssid, password):
+        self.read_check()  # before the read, whose connectivity says whether it was online
         if not self.read("join"):
             return self.job(n, state="done", result="failed", error="no_network_manager")
         wifi = self.st["wifi"]
@@ -505,7 +506,6 @@ class Network:
             return self.job(n, state="done", result="failed", error="no_wifi")
         dev = wifi["device"]
         old = {"uuid": wifi["uuid"], "ssid": wifi["ssid"]} if wifi.get("uuid") else None
-        self.read_check()
         was_online = self.online()
         if old and old["ssid"] == ssid and password is None and wifi["connected"]:
             return self.job(n, state="done", result="joined", error=None)
