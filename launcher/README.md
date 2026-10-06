@@ -185,14 +185,18 @@ didn't work, out of range, no internet. couchmix-system does the joining
 (its `network.py`): the network in use stays until the new one works, and
 if it doesn't the console goes back to it and says so ("Back on X"). A on
 the network in use, or Forget on a saved one, asks first on Cancel; the
-one in use asks twice. B on the join screen leaves it, and a toast says
-how it went. Nothing typed is logged.
+one in use asks twice. B on the join screen leaves it (so do Home and the
+pairing screen), and a toast says how it went; another join waits for it
+("Still joining X."). Nothing typed is logged, nor the presses on the
+password keyboard: in order they'd spell it, so the launcher only counts
+them and couchmix-input logs them unnamed (`quiet`) while it's up.
 
 The first-time setup runs while couchmix-system says so (its marker,
 `~/couchmix/first-setup`, which `spike/pi/setup.sh` doesn't write): the
 pairing screen (A is Next), Wi-Fi (skipped when the console is online
-already, by cable or the Imager's settings; "Set up Wi-Fi later" too), Who's
-playing (the profile form renaming the first profile), and the TV check
+already, by cable or the Imager's settings; "Set up Wi-Fi later" is always
+the list's last row in view, and Up from the first network goes to it),
+Who's playing (the profile form renaming the first profile), and the TV check
 ("Does this look right?": Keep, or the TV mode picker), each with "Step N
 of 4" in the top bar. Home does nothing meanwhile. It ends on home, and
 the marker goes. To run it again, a hidden command:

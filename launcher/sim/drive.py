@@ -56,6 +56,42 @@ def read_jsonl(path, since=0.0):
     return out
 
 
+def typed_back(log_path, input_path):
+    """What the presses logged while the password keyboard was up spell,
+    replayed on a keyboard of its own: each time it was up, from the
+    launcher's log (pad_button) and from couchmix-input's (press, cut to the
+    same times). Milestone 018's review: they spelled the password exactly,
+    so the check for it in the logs has to look past the literal string."""
+    recs = read_jsonl(log_path)
+    windows, start = [], None
+    for r in recs:
+        if r.get("kind") == "wifipass_open":
+            start = r["t"]
+        elif start is not None and r.get("kind") in ("wifipass_close", "screen"):
+            windows.append((start, r["t"]))
+            start = None
+
+    def replay(presses):
+        kb = osk.Keyboard("", password=True)
+        for a in presses:
+            if a in osk.MOVES:
+                kb.move(*osk.MOVES[a])
+            elif a == "confirm":
+                kb.press()
+            elif a == "x":
+                kb.backspace()
+            elif a == "y":
+                kb.toggle_shift()
+        return kb.value()
+
+    inputs = read_jsonl(input_path) if input_path and os.path.exists(input_path) else []
+    out = []
+    for a, b in windows:
+        out.append(replay([r.get("action") for r in recs if r.get("kind") == "pad_button" and a < r["t"] < b]))
+        out.append(replay([r.get("action") for r in inputs if r.get("kind") == "press" and a < r["t"] < b]))
+    return out
+
+
 def pct(xs, p):
     if not xs:
         return None
@@ -1028,7 +1064,9 @@ def network_part(ctx, pad, sup, bt, system):
         text = f.read()
     with open(os.path.join(ctx.args.results, "system.jsonl")) as f:
         text += f.read()
-    ctx.check("no_password_in_the_logs", not any(p in text for p in passwords))
+    typed = typed_back(ctx.log_path, os.path.join(ctx.args.results, "input.jsonl"))
+    ctx.check("no_password_in_the_logs", not any(p in text for p in passwords)
+              and not any(p in typed for p in passwords), {"keyboards": len(typed) // 2})
     for _ in range(3):
         pad.press("back", 0.2)
 

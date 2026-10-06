@@ -34,6 +34,11 @@ Item {
             objectName: "pickerTitle"
             x: 47 * pick.u  // the rows' words: 16 px of panel, then 31 into the row
             y: (16 + 42) * pick.u - height / 2
+            // A network's name can be 32 characters: cut short inside the
+            // panel, clear of "1–7 of 44" (milestone 018's review).
+            width: Math.min(implicitWidth, parent.width - 2 * 47 * pick.u
+                            - (pickerMore.text !== "" ? pickerMore.implicitWidth + 24 * pick.u : 0))
+            elide: Text.ElideRight
             text: pick.info.title || ""
             color: Theme.text
             font.family: Theme.sans
@@ -41,6 +46,7 @@ Item {
             font.pixelSize: 36 * pick.u
         }
         Text {
+            id: pickerMore
             objectName: "pickerMore"
             anchors.right: parent.right
             anchors.rightMargin: 47 * pick.u

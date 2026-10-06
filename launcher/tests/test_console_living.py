@@ -582,6 +582,21 @@ class PadTest(LivingBase):
         self.assertEqual(c.screen, "home")
         self.assertEqual(self.inp.last("test_pad"), {"cmd": "test_pad", "key": None})
 
+    def test_the_screen_going_off_ends_it(self):
+        """A trigger held steady isn't a press: the screen dims and goes off
+        with the test up. couchmix-input silences the motors in the dark;
+        the test itself ends with the screen (milestone 018's review)."""
+        c = self.open()
+        self.press("confirm")
+        c.on_pad_state({"event": "pad_state", "key": "aa:00", "buttons": [],
+                        "axes": {"lx": 0, "ly": 0, "rx": 0, "ry": 0, "lt": 32767, "rt": 0}})
+        self.idle(5 * 60 + 1)
+        self.assertEqual((c.sleep, c.screen), ("dim", "padtest"))
+        self.idle(10 * 60)
+        self.assertEqual(c.sleep, "off")
+        self.assertEqual(self.inp.last("test_pad"), {"cmd": "test_pad", "key": None})
+        self.assertNotEqual(c.screen, "padtest")
+
     def test_couchmix_input_restarting(self):
         c = self.open()
         self.press("confirm")

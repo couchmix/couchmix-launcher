@@ -633,6 +633,10 @@ class Console(netsetup.NetSetup):
         if name != "settings":
             self.picker = None
         if name != self.screen:
+            if "wifipass" in (name, self.screen):
+                # The password keyboard: couchmix-input logs presses unnamed
+                # while it's up, as on_input does (milestone 018's review).
+                self.inp.send(cmd="quiet", on=name == "wifipass")
             self.screen = name
             focus = self.row_index() if name == "home" else self.all_index() if name == "all" else None
             self.log("screen", screen=name, id=self.page if name == "game" else None, focus=focus)
@@ -901,8 +905,13 @@ class Console(netsetup.NetSetup):
             self.on_pad_state(msg)
         elif ev == "press":
             action, slot = msg.get("action"), msg.get("slot")
-            self.log("pad_button", action=action, slot=slot, repeat=msg.get("repeat"),
-                     focused=self.window_focused)
+            if self.screen == "wifipass" and self.wifi:
+                # Not logged: the presses in order spell the password. Only
+                # counted, for wifipass_close (milestone 018's review).
+                self.wifi["presses"] = self.wifi.get("presses", 0) + 1
+            else:
+                self.log("pad_button", action=action, slot=slot, repeat=msg.get("repeat"),
+                         focused=self.window_focused)
             if string(msg.get("key")):
                 self.last_pad = msg["key"]
             if self.woken_by(f"pad{slot}", action, msg.get("repeat") is True):
@@ -941,6 +950,8 @@ class Console(netsetup.NetSetup):
             self.inp.send(cmd="test_pad", key=self.test["key"])
         if self.sleep != "awake":
             self.inp.send(cmd="screen", asleep=True)
+        if self.screen == "wifipass":
+            self.inp.send(cmd="quiet", on=True)
 
     def on_input_down(self):
         self.pads = []
@@ -1775,6 +1786,7 @@ class Console(netsetup.NetSetup):
             self.close_pform("gone")
         if self.whos and len(ps) < 2:
             self.close_whos("one_left")
+        self.setup_profiles()
         self.check_boot()
 
     def profile_changed(self, old):
@@ -1862,7 +1874,11 @@ class Console(netsetup.NetSetup):
             elif rt == "delete_profile":
                 self.profile_deleting = None
             return
-        if rt == "add_profile":
+        if rt == "add_profile" and f and self.screen == "profile" and f.setup:
+            self.log("profile_form_close", why="added", setup=True)
+            self.pform = None
+            self.setup_profile_saved()
+        elif rt == "add_profile":
             pid = string(msg.get("id"))
             if f and self.screen == "profile":
                 self.close_pform("added")
@@ -1986,6 +2002,15 @@ class Console(netsetup.NetSetup):
             return
         if any(p["name"].lower() == name.lower() and p["id"] != f.pid for p in self.profiles):
             f.error = PROFILE_ERRORS["name_taken"]
+            return
+        if f.setup and not f.pid:
+            # The setup renames the first profile, which isn't in yet: an
+            # add_profile would make a second one (milestone 018's review).
+            if self.has_profiles is False:
+                self.log("profile_form_close", why="no_profiles", setup=True)
+                self.pform = None
+                return self.setup_profile_saved()  # a supervisor without profiles: nothing to name
+            f.error = netsetup.WAITING
             return
         cmd = {"cmd": "edit_profile", "id": f.pid} if f.pid else {"cmd": "add_profile"}
         self.log("profile_submit", id=f.pid, name=name, color=f.color)
@@ -3111,6 +3136,9 @@ class Console(netsetup.NetSetup):
                 "colors": [{"fill": x["fill"], "ink": x["ink"], "chosen": i == f.color}
                            for i, x in enumerate(prof.COLORS)],
                 "at": f.at, "deletable": f.deletable, "note": note, "tone": tone,
+                # The keyboard's Done key, as the hints have it: the setup's
+                # step goes on, it isn't done (milestone 018's review).
+                "done": "Next" if f.setup else "",
                 "avatar": {"initial": prof.initial(kb.text) if kb.value() else "", "fill": c["fill"],
                            "ink": c["ink"]}}
 
@@ -3333,8 +3361,8 @@ class Console(netsetup.NetSetup):
             v = self.wifijoin_view()
             if not v.get("done"):
                 return [("B", "Back")]
-            if v["button"] == "Try again":
-                return [("B", "Done"), ("A", "Try again")]
+            if v["button"] in ("Try again", "Enter password"):
+                return [("B", "Done"), ("A", v["button"])]
             return [("A", v["button"])]
         if self.screen in ("setupwifi", "setuptv"):
             return [("B", "Back"), ("A", "Select")]
@@ -3430,6 +3458,10 @@ class Console(netsetup.NetSetup):
                  **{"from": old})
         if old == "awake":
             self.inp.send(cmd="screen", asleep=True)  # Home mustn't resume a suspended game
+        if level == "off" and self.screen == "padtest" and self.test:
+            # couchmix-input silences the motors while it's dark; the test
+            # itself ends with the screen (milestone 018's review).
+            self.close_padtest("asleep")
 
     def dark_drawn(self):
         """The black frame is out (backend.py): couchmix-system turns the
@@ -3466,6 +3498,8 @@ class Console(netsetup.NetSetup):
         if old == "off" and self.at_screens() and self.look() in SCREENS and len(self.profiles) >= 2:
             # Back from off, it may be someone else on the sofa (milestone 017).
             self.open_whos("wake")
+        if old != "awake":
+            self.scan_now()  # a list of networks up: none were asked for in the dark
         self.check_sleep()
 
     def output_power(self):
@@ -3551,6 +3585,8 @@ class Console(netsetup.NetSetup):
             self.screen_power_replied(msg)
         elif rt in ("wifi_join", "wifi_forget"):
             self.on_net_reply(rt, msg)
+        elif rt == "setup":
+            self.on_setup_reply(msg)
         elif rt == "set_screen_off" and not msg.get("ok"):
             self.log("system_refused", cmd=rt, error=msg.get("error"), detail=msg.get("detail"))
             self.say(safe(msg.get("error") or "That didn't work.", 200))

@@ -204,7 +204,9 @@ Fader {
                     width: parent.width - 16 * form.u
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideRight
-                    text: form.shift ? parent.modelData.upper : parent.modelData.label
+                    // Done reads Next in the first-time setup (f.done).
+                    text: parent.done && form.f.done ? form.f.done
+                          : form.shift ? parent.modelData.upper : parent.modelData.label
                     color: parent.done ? Theme.onAccent : parent.lit ? Theme.ground : Theme.text
                     font.family: Theme.sans
                     font.weight: parent.done ? Theme.bold : Theme.semibold

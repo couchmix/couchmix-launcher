@@ -17,14 +17,18 @@ network that isn't saved asks for its password on the password keyboard
 (wifipass), its characters hidden until Show. Joining has a screen of its
 own (wifijoin): progress, then Connected or a plain sentence (wrong
 password, out of range, no internet) and, as couchmix-system went back to
-the network that was in use, "Back on X". Forgetting asks first, on
-Cancel, and the network in use asks twice.
+the network that was in use, "Back on X". The join is followed apart
+from its screen (net_job): left by B, Home or the pairing screen, a toast
+says how it went, and nothing else starts meanwhile. Forgetting asks
+first, on Cancel, and the network in use asks twice. No press on the
+password keyboard is logged by name, here or in couchmix-input.
 
 The first-time setup runs while couchmix-system says it's wanted (its
 marker file, which an image for a new household has and spike/pi/setup.sh
 doesn't write). Four steps, each a screen of the design's own with "Step N
 of 4" in the top bar: the pairing screen; Wi-Fi (skipped if the console is
-online already); Who's playing, the Add profile screen renaming the first
+online already; its list's focus kept by network, Set up Wi-Fi later
+always in view); Who's playing, the Add profile screen renaming the first
 profile; and the TV check, "Does this look right?", Keep or the mode
 picker. It ends on home, and couchmix-system takes the marker away.
 """
@@ -38,7 +42,9 @@ SETUP_STEPS = 4
 SCAN_EVERY_S = 20.0  # while the Network screen, or the setup's Wi-Fi step, is up
 NETS_SHOWN = 5  # nearby networks in view at once in Settings (3 with Ethernet above)
 NETS_SHOWN_ETH = 3
-SETUP_NETS_SHOWN = 5  # on the setup's Wi-Fi step, its last row "Set up Wi-Fi later" among them
+SETUP_NETS_SHOWN = 5  # rows on the setup's Wi-Fi step: four networks, then always "Set up Wi-Fi later"
+SETUP_DONE_AGAIN_S = 5.0  # the marker's removal asked again at most this often, while it's still there
+WAITING = "Waiting for the console's profiles..."
 PASSWORD_MIN = 8
 NO_NM = "NetworkManager isn't answering, so Wi-Fi can't be set up here."
 JOINING = {"starting": "Connecting...", "connecting": "Connecting...", "checking": "Checking the internet...",
@@ -55,6 +61,7 @@ def signal_bars(signal):
 def why(error, ssid):
     """The plain sentence for why a join didn't work."""
     return {"wrong_password": "That password didn't work.",
+            "busy": "The console is busy with another network. Try again in a moment.",
             "out_of_range": f"{ssid} is out of range.",
             "no_internet": f"{ssid} has no internet.",
             "portal": f"{ssid} wants you to sign in on a web page, which the console can't do.",
@@ -73,6 +80,10 @@ def join_words(job):
             return f"Joining {ssid}", f"Going back to {back}...", "busy"
         return f"Joining {ssid}", JOINING.get(job.get("state"), "Connecting..."), "busy"
     result, error = job.get("result"), job.get("error")
+    if error == "lost":
+        # couchmix-system restarted mid-join: how it went isn't known.
+        return f"Joining {ssid}", "The console lost track of it. Settings > Network shows the network it's on.", \
+            "bad"
     if result == "joined":
         if error == "no_internet":
             return f"Connected to {ssid}", "It has no internet, though.", "bad"
@@ -126,39 +137,67 @@ class NetSetup:
 
     def init_netsetup(self):
         self.net = {}  # couchmix-system's network, cleaned
-        # A join or forget of ours: {"ssid", "kind", "n" (couchmix-system's
-        # job, once it replied), "kb" (the password keyboard, for a
-        # secured network), "error", "from": "settings" | "setup"}.
+        # The password keyboard and the join screen: {"ssid", "kb" (the
+        # password keyboard, for a secured network), "error", "from":
+        # "settings" | "setup", "presses" (on the keyboard, only counted)}.
         self.wifi = None
+        # Our join or forget, from the ask until how it went is seen, on the
+        # join screen or, once that's been left (B, Home, the pairing
+        # screen), in a toast: {"kind", "ssid", "n" (couchmix-system's job,
+        # once it replied), "from", "done" (the job as it ended)}. Kept
+        # apart from the screen, so leaving it loses nothing.
+        self.net_job = None
         self.net_scan_at = None  # the next scan's due time, while a list of networks is up
-        self.setup = None  # the first-time setup: {"step", "wifi_skipped"} while it runs
+        # The first-time setup: {"step", "wifi_skipped" (online: step 2 was
+        # never shown), "wifi_later"} while it runs.
+        self.setup = None
         self.setup_sel = 0  # the setup's Wi-Fi list's focus, or the TV check's button
+        self.setup_key = None  # the Wi-Fi list's focused row: its network's name, or "later"
         self.setup_first = 0
         self.setup_wanted = False
         # Done, and couchmix-system told: a state from before it took the
         # marker away still says wanted, and mustn't start it again.
         self.setup_finished = False
+        # When the marker's removal was last asked, until a state says it's
+        # gone: asked again if couchmix-system wasn't there or refused.
+        self.setup_done_asked = None
 
     # ── couchmix-system's news ──
     def on_net_state(self, n):
-        before = (self.net or {}).get("job")
+        was_online = self.online()
         self.net = clean_network(n, self.safe_text)
-        job = self.net.get("job")
-        w = self.wifi
-        if w and job and w.get("n") == job.get("n") and job.get("state") == "done" and \
-                (before or {}).get("state") != "done":
-            self.wifi_done(job)
-        if self.setup and self.setup["step"] == 2 and self.screen == "setupwifi" and self.online():
-            # Online after all (a cable plugged in, NetworkManager's own
-            # autoconnect): nothing to set up here.
+        self.follow_job()
+        if self.setup and self.setup["step"] == 2 and self.screen == "setupwifi" and not was_online \
+                and self.online():
+            # Online after all, while the list is up (a cable plugged in,
+            # NetworkManager's own autoconnect): nothing to set up here. Only
+            # as it comes online: back on this step by B, online already,
+            # the list stays (milestone 018's review).
             self.log("setup_wifi_online", connectivity=self.net.get("connectivity"))
             self.setup_go(3, skipped=True)
+
+    def follow_job(self):
+        """Our join or forget, as couchmix-system's state has it: over, or
+        lost (a restarted couchmix-system has no job, or another's)."""
+        j = self.net_job
+        if not j or j.get("done") or j.get("n") is None:
+            return
+        job = (self.net or {}).get("job")
+        if job and job.get("n") == j["n"]:
+            if job.get("state") == "done":
+                self.job_over(job)
+        else:
+            self.log("wifi_job_lost", n=j["n"], now=(job or {}).get("n"))
+            self.job_over({"n": j["n"], "kind": j["kind"], "ssid": j["ssid"], "state": "done", "result": "failed",
+                           "error": "lost", "back_to": None})
 
     def on_setup_state(self, s):
         wanted = isinstance(s, dict) and s.get("wanted") is True
         if not wanted:
             self.setup_finished = False
+            self.setup_done_asked = None
         elif self.setup_finished:
+            self.ask_setup_done()  # its removal didn't take: asked again
             return
         if wanted != self.setup_wanted:
             self.setup_wanted = wanted
@@ -178,25 +217,39 @@ class NetSetup:
         return True
 
     def on_net_reply(self, rt, msg):
-        w = self.wifi
-        if rt in ("wifi_join", "wifi_forget") and w and w.get("n") is None and w.get("kind") == rt[5:]:
-            if msg.get("ok") and isinstance(msg.get("n"), int):
-                w["n"] = msg["n"]
-                job = (self.net or {}).get("job") or {}
-                if job.get("n") == w["n"] and job.get("state") == "done":
-                    self.wifi_done(job)  # over before its reply was read
-            else:
-                err = msg.get("error")
-                self.log("system_refused", cmd=rt, error=err)
-                w["error"] = ("The console is busy with another network. Try again in a moment." if err == "busy"
-                              else "That didn't work. Try again in a moment.")
-                if rt == "wifi_forget" or self.screen != "wifijoin":
-                    self.say(w["error"])
-                    self.wifi = None if rt == "wifi_forget" else w
+        j = self.net_job
+        if not j or j.get("n") is not None or j.get("done") or j["kind"] != rt[5:]:
+            return
+        if msg.get("ok") and isinstance(msg.get("n"), int):
+            j["n"] = msg["n"]
+            job = (self.net or {}).get("job") or {}
+            if job.get("n") == j["n"] and job.get("state") == "done":
+                self.job_over(job)  # over before its reply was read
+        else:
+            err = msg.get("error")
+            self.log("system_refused", cmd=rt, error=err)
+            self.job_over({"kind": j["kind"], "ssid": j["ssid"], "state": "done", "result": "failed",
+                           "error": "busy" if err == "busy" else "failed", "back_to": None})
+
+    def net_busy(self):
+        """A join or forget of ours is under way: said, and nothing else
+        starts (couchmix-system would refuse it, and its result would be
+        lost)."""
+        j = self.net_job
+        if not j or j.get("done"):
+            return False
+        self.say(f"Still {'joining' if j['kind'] == 'join' else 'forgetting'} {j['ssid']}.")
+        return True
+
+    def on_setup_reply(self, msg):
+        self.log("setup_reply", ok=msg.get("ok"), wanted=msg.get("wanted"), error=msg.get("error"))
+        if msg.get("ok") and msg.get("wanted") is False:
+            self.setup_done_asked = None
 
     # ── scanning, while a list of networks is up ──
     def scanning_wanted(self):
-        return self.at_screens() and (self.screen == "setupwifi" or (
+        """Only while someone's looking: not with the screen dim or off."""
+        return self.at_screens() and self.sleep == "awake" and (self.screen == "setupwifi" or (
             self.screen == "settings" and self.section() == "network"))
 
     def scan_now(self):
@@ -259,6 +312,8 @@ class NetSetup:
         its password first. One the console can't join says so."""
         x = self.network_of(ssid) or {"ssid": ssid, "secure": True, "kind": "psk", "saved": False}
         self.log("network_press", ssid=ssid, saved=x["saved"], secure=x["secure"], frm=frm)
+        if self.net_busy():
+            return
         if x["kind"] == "unsupported" and not x["saved"]:
             self.say(why("unsupported", ssid))
             return
@@ -276,6 +331,8 @@ class NetSetup:
                 + [("forget", "Forget", "")])
 
     def ask_forget_net(self, ssid):
+        if self.net_busy():
+            return
         self.confirm = {"cmd": "forget_net", "id": ssid, "name": ssid}
         self.log("confirm_open", cmd="forget_net", id=ssid)
 
@@ -289,8 +346,10 @@ class NetSetup:
             return
         self.confirm = None
         self.log("forget_net_press", ssid=c["id"])
+        if self.net_busy():
+            return
         if self.send_net("wifi_forget", ssid=c["id"]):
-            self.wifi = {"ssid": c["id"], "kind": "forget", "n": None, "kb": None, "error": None, "from": "settings"}
+            self.net_job = {"kind": "forget", "ssid": c["id"], "n": None, "from": "settings", "done": None}
 
     def forget_net_words(self, c):
         if c.get("again"):
@@ -298,20 +357,26 @@ class NetSetup:
                     "body": self.safe_text(f"The console is on {c['name']} now. It goes offline until it joins "
                                            "another network.", 400),
                     "yes": "Forget", "no": "Cancel"}
+        # An open network has no password to type (milestone 018's review).
+        secure = (self.network_of(c["id"]) or {"secure": True})["secure"]
         return {"kind": "confirm", "title": self.safe_text(f"Forget {c['name']}?", 300),
-                "body": "To join it again, type its password.", "yes": "Forget", "no": "Cancel"}
+                "body": "To join it again, type its password." if secure else
+                "The console won't join it by itself any more.", "yes": "Forget", "no": "Cancel"}
 
     # ── the password keyboard ──
     def open_wifipass(self, ssid, frm, keep=None):
+        """The password keyboard. While it's up no press is logged by name,
+        here or in couchmix-input (quiet, set_screen): in order they'd
+        spell the password (milestone 018's review)."""
         kb = keep or osk.Keyboard("", password=True)
-        self.wifi = {"ssid": ssid, "kind": "join", "n": None, "kb": kb, "error": None, "from": frm}
+        self.wifi = {"ssid": ssid, "kb": kb, "error": None, "from": frm, "presses": 0}
         self.picker = None
         self.set_screen("wifipass")
         self.log("wifipass_open", ssid=ssid, frm=frm, again=keep is not None)
 
     def close_wifipass(self, why_):
         w = self.wifi or {}
-        self.log("wifipass_close", why=why_)
+        self.log("wifipass_close", why=why_, presses=w.get("presses"))
         self.wifi = None
         self.net_screen_back(w.get("from"))
 
@@ -332,10 +397,7 @@ class NetSetup:
         before = kb.text
         moves = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
         if action in moves:
-            focus = (kb.row, kb.goal)
-            kb.move(*moves[action])
-            if (kb.row, kb.goal) != focus:
-                self.log("focus_moved", screen="wifipass", **{"from": list(focus), "to": [kb.row, kb.goal]})
+            kb.move(*moves[action])  # not logged: the keys in order are the password
         elif action == "confirm":
             if kb.press() == "submit":
                 return self.submit_wifipass()
@@ -361,6 +423,9 @@ class NetSetup:
         if len(pw) > 63 and not (len(pw) == 64 and all(c in "0123456789abcdefABCDEF" for c in pw)):
             w["error"] = "That's too long for a Wi-Fi password."
             return
+        if self.net_busy():
+            return
+        self.log("wifipass_close", why="join", presses=w.get("presses"))
         self.start_join(w["ssid"], pw, w["from"], kb=w["kb"])
 
     def wifipass_view(self):
@@ -387,63 +452,89 @@ class NetSetup:
     def start_join(self, ssid, password, frm, kb=None):
         """Ask couchmix-system to join; the join screen follows it."""
         self.log("wifi_join_press", ssid=ssid, password=password is not None, frm=frm)
+        if self.net_busy():
+            return
         if not self.send_net("wifi_join", ssid=ssid, **({"password": password} if password else {})):
             return
-        self.wifi = {"ssid": ssid, "kind": "join", "n": None, "kb": kb, "error": None, "from": frm,
-                     "sent": self.clock()}
+        self.net_job = {"kind": "join", "ssid": ssid, "n": None, "from": frm, "done": None}
+        self.wifi = {"ssid": ssid, "kb": kb, "error": None, "from": frm}
         self.picker = None
         self.set_screen("wifijoin")
 
     def join_job(self):
-        """Our join's job, as couchmix-system says it, or what it is until
-        it has replied."""
-        w = self.wifi or {}
+        """Our join's job, as couchmix-system says it (or as it ended), or
+        what it is until it has replied."""
+        j = self.net_job or {}
+        if j.get("done"):
+            return j["done"]
         job = (self.net or {}).get("job") or {}
-        if w.get("n") is not None and job.get("n") == w["n"]:
+        if j.get("n") is not None and job.get("n") == j["n"]:
             return job
-        if w.get("error"):
-            return {"ssid": w.get("ssid"), "state": "done", "result": "failed", "error": "failed"}
-        return {"ssid": w.get("ssid"), "state": "starting"}
+        return {"ssid": j.get("ssid") or (self.wifi or {}).get("ssid"), "state": "starting"}
 
-    def wifi_done(self, job):
-        """Our join or forget is over. Seen from elsewhere (B left the join
-        screen), a toast says how it went."""
-        self.log("wifi_result", job=job.get("kind"), ssid=job.get("ssid"), result=job.get("result"),
+    def job_over(self, job):
+        """Our join or forget is over. The join screen, if it's still up for
+        it, shows how; otherwise (B left it, or Home, or the pairing screen
+        came up) a toast says."""
+        j = self.net_job
+        j["done"] = {**job, "kind": j["kind"], "ssid": job.get("ssid") or j["ssid"]}
+        job = j["done"]
+        self.log("wifi_result", job=j["kind"], ssid=job.get("ssid"), result=job.get("result"),
                  error=job.get("error"), back_to=job.get("back_to"))
-        if job.get("kind") == "forget":
-            self.wifi = None
+        if j["kind"] == "forget":
+            self.net_job = None
             if job.get("result") == "forgotten":
                 self.say(f"Forgot {job.get('ssid')}.")
+            elif job.get("error") == "busy":
+                self.say(why("busy", job.get("ssid")))
             else:
                 self.say(f"Couldn't forget {job.get('ssid')}.")
             return
-        if self.screen != "wifijoin":
-            title, line, _ = join_words(job)
-            self.say(f"{title}. {line}" if line else f"{title}.")
-            self.wifi = None
+        if self.screen == "wifijoin" and (self.wifi or {}).get("ssid") == j["ssid"]:
+            return  # on the join screen; done with when that closes
+        title, line, _ = join_words(job)
+        self.say(f"{title}. {line}" if line else f"{title}.")
+        self.net_job = None
 
     def press_wifijoin(self, action):
         """While it joins B leaves (the toast says how it went); once it's
         done A is Done (Next in the setup), or Try again after a wrong
-        password, and B is Done."""
+        password (Enter password, for a network joined without one), and B
+        is Done."""
         job = self.join_job()
         w = self.wifi or {}
         if job.get("state") != "done":
             if action == "back":
                 self.log("wifijoin_leave", ssid=w.get("ssid"))
+                self.wifi = None
                 self.net_screen_back(w.get("from"))
             return
         if action == "confirm" and self.join_again(job):
+            self.net_job = None
             return self.open_wifipass(w["ssid"], w["from"], keep=w["kb"])
+        if action == "confirm" and self.password_again(job):
+            self.net_job = None
+            return self.open_wifipass(w["ssid"], w["from"])
         if action in ("confirm", "back"):
             self.finish_join(job, next_step=action == "confirm")
 
+    def wrong_password(self, job):
+        return job.get("error") == "wrong_password" and job.get("result") != "joined"
+
     def join_again(self, job):
-        return job.get("error") == "wrong_password" and job.get("result") != "joined" and bool((self.wifi or {}).get("kb"))
+        """Try again: back to the keyboard, with what was typed."""
+        return self.wrong_password(job) and bool((self.wifi or {}).get("kb"))
+
+    def password_again(self, job):
+        """A saved network joined as it was, whose password didn't work
+        (the router's changed): the keyboard, empty (milestone 018's
+        review: only Done was offered)."""
+        return self.wrong_password(job) and not (self.wifi or {}).get("kb")
 
     def finish_join(self, job, next_step):
         w = self.wifi or {}
         self.wifi = None
+        self.net_job = None
         ok = job.get("result") == "joined"
         self.log("wifijoin_close", ssid=w.get("ssid"), result=job.get("result"))
         if w.get("from") == "setup" and self.setup:
@@ -459,10 +550,9 @@ class NetSetup:
         job = self.join_job()
         title, line, tone = join_words(job)
         done = job.get("state") == "done"
-        again = done and self.join_again(job)
         setup = (self.wifi or {}).get("from") == "setup" and self.setup
-        button = "" if not done else "Try again" if again else "Next" if setup and job.get("result") == "joined" \
-            else "Done"
+        button = "" if not done else "Try again" if self.join_again(job) else "Enter password" \
+            if self.password_again(job) else "Next" if setup and job.get("result") == "joined" else "Done"
         return {"title": self.safe_text(title, 120), "line": self.safe_text(line, 300), "tone": tone,
                 "done": done, "button": button, "step": self.step_text()}
 
@@ -504,6 +594,8 @@ class NetSetup:
         self.setup_show()
 
     def setup_back(self):
+        """B goes back a step: past Wi-Fi only if it was never shown (online
+        already); after Set up Wi-Fi later, back to its list."""
         s = self.setup
         if not s or s["step"] <= 1:
             return
@@ -525,10 +617,12 @@ class NetSetup:
             self.pair_return = "setup"  # up already (no pad), it's the first step now
             self.pair_why = "setup"
         elif s["step"] == 2:
-            self.setup_sel, self.setup_first = 0, 0
+            self.setup_sel, self.setup_first, self.setup_key = 0, 0, None
             self.set_screen("setupwifi")
             self.scan_now()
         elif s["step"] == 3:
+            # On the first profile, renamed. Before the supervisor's list is
+            # in there's none yet: the form waits for it (setup_profiles).
             p = self.current()
             self.pform = prof.Form(self.profile, p["name"] if p else "", p["color"] if p else 0, deletable=False)
             self.pform.setup = True
@@ -540,25 +634,67 @@ class NetSetup:
             self.set_screen("setuptv")
 
     def finish_setup(self):
-        self.log("setup_done", wifi_skipped=self.setup["wifi_skipped"])
+        self.log("setup_done", wifi_skipped=self.setup["wifi_skipped"], wifi_later=self.setup.get("wifi_later"))
         self.setup = None
         self.setup_wanted = False
         self.setup_finished = True
-        self.system.send(cmd="setup", done=True)
+        self.setup_done_asked = None
+        self.ask_setup_done()
         self.to_home()
+
+    def ask_setup_done(self):
+        """The marker's removal, asked for, and again (every
+        SETUP_DONE_AGAIN_S at most) while couchmix-system's state still
+        says wanted: down at the time, or the removal refused. Otherwise
+        the next start would run the setup again (milestone 018's
+        review)."""
+        now = self.clock()
+        if self.setup_done_asked is not None and now - self.setup_done_asked < SETUP_DONE_AGAIN_S:
+            return
+        sent = self.system.send(cmd="setup", done=True)
+        self.log("setup_done_ask", sent=sent)
+        if sent:
+            self.setup_done_asked = now  # else couchmix-system's first state, when it's back, asks again
+
+    def setup_profiles(self):
+        """The supervisor's profiles came in: Who's playing, opened before
+        them, renames the first profile now."""
+        f = self.pform
+        if self.setup and f and f.setup and not f.pid and self.profile:
+            p = self.current() or {}
+            f.pid = self.profile
+            if not f.kb.text:
+                f.kb.type_text(p.get("name") or "")
+            if f.error == WAITING:
+                f.error = None
+            self.log("profile_form_profile", id=f.pid, setup=True)
 
     # Step 2: Wi-Fi.
     def setup_wifi_items(self):
         nets = [("net", x) for x in (self.net or {}).get("networks") or []]
         return nets + [("later", None)]
 
+    def setup_index(self, items):
+        """The focused row, kept by what it is (its network, or later), not
+        where it is: a scan reorders the list under it, and A mustn't land
+        on a network nobody chose (milestone 018's review). Gone, the focus
+        stays where it was."""
+        keys = ["later" if kind == "later" else x["ssid"] for kind, x in items]
+        i = keys.index(self.setup_key) if self.setup_key in keys else max(0, min(self.setup_sel, len(items) - 1))
+        self.setup_sel, self.setup_key = i, keys[i]
+        return i
+
     def press_setupwifi(self, action):
+        """Up and down the list; Up from the first network goes round to
+        Set up Wi-Fi later, which is always in view at the bottom."""
         items = self.setup_wifi_items()
-        i = self.setup_sel = max(0, min(self.setup_sel, len(items) - 1))
+        i = self.setup_index(items)
         if action in ("up", "down"):
-            j = max(0, min(len(items) - 1, i + (1 if action == "down" else -1)))
+            last = len(items) - 1
+            j = last if action == "up" and i == 0 else max(0, min(last, i + (1 if action == "down" else -1)))
             if j != i:
-                self.setup_sel = j
+                self.setup_sel, self.setup_key = j, None
+                self.setup_index(items)
                 self.log("focus_moved", screen="setupwifi", **{"from": i, "to": j})
         elif action == "back":
             self.setup_back()
@@ -566,21 +702,26 @@ class NetSetup:
             kind, x = items[i]
             if kind == "later":
                 self.log("setup_wifi_later")
-                self.setup_go(3, skipped=True)
+                self.setup["wifi_later"] = True
+                self.setup_go(3)  # shown, not skipped: B comes back to it
             else:
                 self.choose_network(x["ssid"], "setup")
 
     def setupwifi_view(self):
+        """The networks, a window of them around the focus, and Set up
+        Wi-Fi later always as the last row."""
         if self.screen != "setupwifi" or not self.setup:
             return {}
         items = self.setup_wifi_items()
-        n = len(items)
-        i = self.setup_sel = max(0, min(self.setup_sel, n - 1))
-        first = max(0, min(self.setup_first, n - SETUP_NETS_SHOWN))
-        first = i if i < first else i - SETUP_NETS_SHOWN + 1 if i >= first + SETUP_NETS_SHOWN else first
+        n = len(items) - 1  # networks
+        i = self.setup_index(items)
+        shown = SETUP_NETS_SHOWN - 1
+        first = max(0, min(self.setup_first, n - shown))
+        if i < n:
+            first = i if i < first else i - shown + 1 if i >= first + shown else first
         self.setup_first = first
         rows = []
-        for k, (kind, x) in enumerate(items):
+        for k, (kind, x) in list(enumerate(items[:n]))[first:first + shown] + [(n, items[n])]:
             if kind == "later":
                 rows.append({"label": "Set up Wi-Fi later", "detail": "", "signal": -1, "lock": False,
                              "focused": k == i, "later": True})
@@ -592,13 +733,13 @@ class NetSetup:
             status, tone = self.NO_SYSTEM, "bad"
         elif net.get("available") is False:
             status, tone = NO_NM, "bad"
-        elif len(items) == 1:
+        elif n == 0:
             status, tone = "Looking for networks...", "busy"
         else:
             status, tone = "", ""
         return {"title": "Connect to Wi-Fi", "line": "Choose your network. You can change it later in Settings.",
-                "rows": rows[first:first + SETUP_NETS_SHOWN], "status": status, "tone": tone,
-                "more": f"{first + 1}–{min(n, first + SETUP_NETS_SHOWN)} of {n}" if n > SETUP_NETS_SHOWN else "",
+                "rows": rows, "status": status, "tone": tone,
+                "more": f"{first + 1}–{min(n, first + shown)} of {n} networks" if n > shown else "",
                 "step": self.step_text()}
 
     # Step 3: who's playing (the profile form, profile_* in console.py).

@@ -81,10 +81,39 @@ class NetBase(Base):
         j.update(kw)
         return j
 
+    def pad(self, *actions):
+        """Presses as a pad's arrive, through couchmix-input (on_input), so
+        the launcher logs them as it does on the console."""
+        for a in actions:
+            self.c.on_input({"event": "press", "action": a, "slot": 0, "key": "p0", "repeat": False})
+
     def secret_free(self, *secrets):
+        """Not in the log, nor to be rebuilt from it: the pad's presses on
+        the password keyboard, replayed on one of its own, mustn't spell it
+        (milestone 018's review)."""
         text = json.dumps(self.logged)
         for x in secrets:
             self.assertNotIn(x, text)
+        kb, on = None, False
+        for r in self.logged:
+            if r["kind"] == "wifipass_open":
+                kb, on = osk.Keyboard("", password=True), True
+            elif r["kind"] in ("wifipass_close", "screen") and on:
+                on = False
+                for x in secrets:
+                    self.assertNotEqual(kb.value(), x, "rebuilt from the log")
+            elif on and r["kind"] == "pad_button" and r.get("action"):
+                a = r["action"]
+                if a in osk.MOVES:
+                    kb.move(*osk.MOVES[a])
+                elif a == "confirm":
+                    kb.press()
+                elif a == "x":
+                    kb.backspace()
+                elif a == "y":
+                    kb.toggle_shift()
+            elif on and r["kind"] == "focus_moved" and r.get("screen") == "wifipass":
+                self.fail("the keyboard's focus is logged")
 
 
 class Words(unittest.TestCase):
@@ -279,6 +308,121 @@ class NetworkSection(NetBase):
         self.assertEqual((v["title"], v["done"]), ("Couldn't join Cafe Guest", True))
 
 
+class Review(NetBase):
+    """Milestone 018's review: joins followed apart from their screen, the
+    password kept out of the log, a few sentences and the dark."""
+
+    def test_the_password_cant_be_rebuilt_from_the_log(self):
+        """Typed on the pad, every press logged (pad_button with its action,
+        focus_moved with the key) spelled the password. Now only counted,
+        and couchmix-input is told to log them unnamed too."""
+        c = self.to_network()
+        self.pad("confirm", "down")  # Upstairs
+        self.pad("confirm")
+        self.assertEqual((c.screen, self.inp.last("quiet")), ("wifipass", {"cmd": "quiet", "on": True}))
+        n = len(self.kinds("pad_button"))
+        secret = "Tr0ub4dor&3!xyz"
+        plan = osk.plan_password(secret)
+        self.pad(*plan[:-1])
+        self.assertEqual(c.wifi["kb"].value(), secret)
+        self.pad("start")
+        self.assertEqual(c.screen, "wifijoin")
+        self.assertEqual(self.inp.last("quiet"), {"cmd": "quiet", "on": False})
+        self.assertEqual(len(self.kinds("pad_button")), n, "none while the keyboard was up")
+        self.assertEqual(self.kinds("wifipass_close")[-1]["presses"], len(plan))
+        self.secret_free(secret)
+
+    def test_a_restart_mid_join_says_so(self):
+        """couchmix-system restarted mid-join: its state has no job. Not
+        Connecting... for ever (milestone 018's review)."""
+        c = self.to_network()
+        self.press("confirm", "down", "down", "down", "confirm")  # Cafe Guest, open
+        c.on_system({"reply_to": "wifi_join", "ok": True, "n": 3})
+        self.sys(network(job=self.job(3, ssid=CAFE, state="connecting")))
+        c.on_system_down()
+        self.sys(network(in_use=CAFE, saved=(HOME, CAFE)))
+        v = c.wifijoin_view()
+        self.assertEqual((v["done"], v["button"], v["title"]), (True, "Done", "Joining Cafe Guest"))
+        self.assertIn("lost track", v["line"])
+        self.press("confirm")
+        self.assertEqual((c.screen, c.net_job), ("settings", None))
+
+    def test_a_join_left_by_home_still_says_how_it_went(self):
+        c = self.to_network()
+        self.press("confirm", "down", "down", "down", "confirm")  # Cafe Guest
+        c.on_system({"reply_to": "wifi_join", "ok": True, "n": 4})
+        c.press("home", "keyboard")
+        self.assertEqual(c.screen, "home")
+        self.sys(network(job=self.job(4, ssid=CAFE, result="fell_back", error="portal", back_to=HOME)))
+        self.assertIn("Couldn't join Cafe Guest. Cafe Guest wants you to sign in on a web page, which the console "
+                      "can't do. Back on Couchmix Home.", c.toasts_said)
+        self.assertIsNone(c.net_job)
+
+    def test_one_join_at_a_time_and_busy_says_so(self):
+        c = self.to_network()
+        self.press("confirm", "down", "down", "down", "confirm")  # Cafe Guest
+        self.press("back")  # left while it joins
+        n = self.system.cmds().count("wifi_join")
+        self.on_row(UP)
+        self.press("confirm")
+        self.assertEqual((c.screen, self.system.cmds().count("wifi_join")), ("settings", n))
+        self.assertIn("Still joining Cafe Guest.", c.toasts_said)
+        c.on_system({"reply_to": "wifi_join", "ok": False, "error": "busy"})  # another client's
+        self.assertIn("Couldn't join Cafe Guest. The console is busy with another network. Try again in a "
+                      "moment.", c.toasts_said)
+
+    def test_busy_on_the_join_screen_says_why(self):
+        c = self.to_network()
+        self.press("confirm", "down", "down", "down", "confirm")
+        c.on_system({"reply_to": "wifi_join", "ok": False, "error": "busy"})
+        self.assertEqual(c.wifijoin_view()["line"], "The console is busy with another network. Try again in a "
+                                                    "moment.")
+
+    def test_a_saved_networks_password_that_no_longer_works(self):
+        """Join on a saved network whose router's password changed: A is
+        Enter password, the keyboard, not only Done (milestone 018's
+        review)."""
+        c = self.to_network(network(saved=(HOME, NEIGH)))
+        self.press("confirm", "down", "down", "confirm", "confirm")  # Neighbours 5G: Join
+        c.on_system({"reply_to": "wifi_join", "ok": True, "n": 5})
+        self.sys(network(saved=(HOME, NEIGH), job=self.job(5, ssid=NEIGH, result="fell_back",
+                                                            error="wrong_password", back_to=HOME)))
+        v = c.wifijoin_view()
+        self.assertEqual(v["button"], "Enter password")
+        self.assertEqual(c.hints(), [("B", "Done"), ("A", "Enter password")])
+        self.press("confirm")
+        self.assertEqual((c.screen, c.wifipass_view()["title"], c.wifipass_view()["text"]), ("wifipass", NEIGH, ""))
+
+    def test_forgetting_an_open_network(self):
+        c = self.to_network(network(saved=(HOME, CAFE)))
+        self.press("confirm")
+        self.on_row(CAFE)
+        self.press("confirm")
+        self.assertEqual([r["label"] for r in c.picker_view()["rows"]], ["Join", "Forget"])
+        self.press("down", "confirm")
+        d = c.dialog_view()
+        self.assertEqual((d["title"], d["body"]), ("Forget Cafe Guest?", "The console won't join it by itself any "
+                                                                         "more."))
+
+    def test_no_scans_in_the_dark(self):
+        """Nobody's looking with the screen off: no rescan every 20 s for as
+        long as it's off, and one as it wakes (milestone 018's review)."""
+        c = self.to_network()
+        self.advance(60)
+        n = self.system.cmds().count("wifi_scan")
+        for _ in range(12 * 6):
+            self.advance(5 * 60 / 12)
+        self.assertEqual(c.sleep, "off")
+        self.assertLessEqual(self.system.cmds().count("wifi_scan"), n + 15, "until it dimmed only")
+        m = self.system.cmds().count("wifi_scan")
+        for _ in range(12 * 6):
+            self.advance(5)
+        self.assertEqual(self.system.cmds().count("wifi_scan"), m, "none while it's off")
+        c.on_input({"event": "press", "action": "down", "slot": 0, "key": "p0", "repeat": False})
+        self.assertEqual(c.sleep, "awake")
+        self.assertEqual(self.system.cmds().count("wifi_scan"), m + 1)
+
+
 class Setup(NetBase):
     """The first-time setup: the pairing screen, Wi-Fi, who's playing, the
     TV check, each with Step N of 4, ending on home."""
@@ -303,8 +447,9 @@ class Setup(NetBase):
         self.assertEqual((c.screen, c.step_text()), ("setupwifi", "Step 2 of 4"))
         self.assertEqual(self.system.last("wifi_scan"), {"cmd": "wifi_scan"})
         v = c.setupwifi_view()
-        self.assertEqual([r["label"] for r in v["rows"]], [HOME, UP, NEIGH, CAFE, GARAGE])
-        self.assertEqual(v["more"], "1–5 of 6")
+        self.assertEqual([r["label"] for r in v["rows"]], [HOME, UP, NEIGH, CAFE, "Set up Wi-Fi later"],
+                         "later always in view, last")
+        self.assertEqual(v["more"], "1–4 of 5 networks")
         self.press("down", "confirm")  # Upstairs
         self.assertEqual((c.screen, c.wifipass_view()["step"]), ("wifipass", "Step 2 of 4"))
         c.type_text("up the stairs")
@@ -316,7 +461,8 @@ class Setup(NetBase):
         # Who's playing: the first profile, renamed.
         self.assertEqual(c.screen, "profile")
         v = c.pform_view()
-        self.assertEqual((v["title"], v["text"], v["deletable"]), ("Who's playing?", "Player 1", False))
+        self.assertEqual((v["title"], v["text"], v["deletable"], v["done"]), ("Who's playing?", "Player 1", False,
+                                                                              "Next"))
         self.assertEqual(c.hints_for()[-2], ("Start", "Next"))
         c.pform.kb.text, c.pform.kb.cursor = "", 0
         c.type_text("Sam")
@@ -347,15 +493,132 @@ class Setup(NetBase):
         self.assertEqual((c.screen, c.step_text()), ("pairing", "Step 1 of 4"))
 
     def test_set_up_wifi_later(self):
+        """Up from the first network goes round to it, always in view at
+        the bottom; and B from Who's playing comes back to the list, which
+        was shown, not skipped (milestone 018's review)."""
         c = self.start()
         self.press("confirm")
-        for _ in range(6):
-            self.press("down")
-        self.assertTrue(c.setupwifi_view()["rows"][-1]["later"])
+        self.press("up")
+        self.assertTrue(c.setupwifi_view()["rows"][-1]["later"] and c.setupwifi_view()["rows"][-1]["focused"])
         self.press("confirm")
         self.assertEqual(c.screen, "profile")
         self.press("back")
-        self.assertEqual(c.screen, "pairing", "Wi-Fi was skipped: back to the first step")
+        self.assertEqual((c.screen, c.step_text()), ("setupwifi", "Step 2 of 4"))
+
+    def test_later_is_one_press_away_however_many_networks(self):
+        many = [{"ssid": f"Flat {i}", "signal": 90 - i, "security": "WPA2", "secure": True, "kind": "psk",
+                 "in_use": False, "saved": False} for i in range(40)]
+        c = self.start(network(in_use=None, networks=many))
+        self.press("confirm")
+        v = c.setupwifi_view()
+        self.assertEqual((len(v["rows"]), v["rows"][-1]["label"], v["more"]), (5, "Set up Wi-Fi later",
+                                                                               "1–4 of 40 networks"))
+        for _ in range(10):
+            self.press("down")
+        v = c.setupwifi_view()
+        self.assertEqual([r["label"] for r in v["rows"]], ["Flat 7", "Flat 8", "Flat 9", "Flat 10",
+                                                           "Set up Wi-Fi later"])
+        self.press("up")
+        self.press("up")
+        self.assertEqual(next(r["label"] for r in c.setupwifi_view()["rows"] if r["focused"]), "Flat 8")
+
+    def test_a_rescan_keeps_the_focus_on_its_network(self):
+        """The list is strongest first and rescanned every 20 s: the focus
+        follows its network, so A never lands on one nobody chose (milestone
+        018's review: Cafe Guest, open, joined at once)."""
+        c = self.start()
+        self.press("confirm", "down", "down")
+        self.assertEqual(next(r["label"] for r in c.setupwifi_view()["rows"] if r["focused"]), NEIGH)
+        moved = network(in_use=None)
+        cafe = next(x for x in moved["networks"] if x["ssid"] == CAFE)
+        cafe["signal"] = 50
+        moved["networks"].sort(key=lambda x: -x["signal"])
+        self.sys(moved, setup=True)
+        self.assertEqual(next(r["label"] for r in c.setupwifi_view()["rows"] if r["focused"]), NEIGH)
+        self.press("confirm")
+        self.assertEqual((c.screen, c.wifipass_view()["title"]), ("wifipass", NEIGH))
+        self.assertIsNone(self.system.last("wifi_join"))
+        # Later stays later when a network comes in above it.
+        self.press("back")
+        self.press("up")
+        self.assertTrue(c.setupwifi_view()["rows"][-1]["focused"])
+        more = network(in_use=None)
+        more["networks"].append({"ssid": "xfinitywifi", "signal": 10, "security": "", "secure": False,
+                                 "kind": "open", "in_use": False, "saved": False})
+        self.sys(more, setup=True)
+        self.assertTrue(c.setupwifi_view()["rows"][-1]["focused"])
+        # A network that's gone: the focus stays where it was.
+        self.press("up", "up")
+        gone = network(in_use=None)
+        gone["networks"] = gone["networks"][:2]
+        self.sys(gone, setup=True)
+        self.assertEqual(sum(r["focused"] for r in c.setupwifi_view()["rows"]), 1)
+
+    def test_back_to_wifi_online_already_stays_there(self):
+        """Joined at step 2, Next, then B: the list, to choose another, and
+        the next network state doesn't throw it forward (milestone 018's
+        review)."""
+        c = self.start()
+        self.press("confirm", "down", "confirm")
+        c.type_text("up the stairs")
+        self.press("start")
+        c.on_system({"reply_to": "wifi_join", "ok": True, "n": 1})
+        self.sys(network(in_use=UP, saved=(UP,), job=self.job(1, result="joined")), setup=True)
+        self.press("confirm")  # Next
+        self.assertEqual(c.screen, "profile")
+        self.press("back")
+        self.assertEqual(c.screen, "setupwifi")
+        self.sys(network(in_use=UP, saved=(UP,), scanning=True), setup=True)
+        self.sys(network(in_use=UP, saved=(UP,)), setup=True)
+        self.assertEqual((c.screen, c.step_text()), ("setupwifi", "Step 2 of 4"))
+
+    def test_the_markers_removal_is_asked_again(self):
+        """couchmix-system down at Keep: its removal is asked again once a
+        state still says wanted, so the next start doesn't run the setup
+        again (milestone 018's review)."""
+        c = self.start(network())
+        self.press("confirm", "start")
+        c.on_sup({"reply_to": "edit_profile", "ok": True})
+        self.system.up = False
+        self.press("confirm")  # Keep
+        self.assertEqual((c.screen, c.setup, self.system.last("setup")), ("home", None, None))
+        self.system.up = True
+        self.sys(network(), setup=True)  # back, the marker still there
+        self.assertEqual(self.system.last("setup"), {"cmd": "setup", "done": True})
+        self.assertEqual((c.screen, c.setup), ("home", None), "not started again meanwhile")
+        n = self.system.cmds().count("setup")
+        c.on_system({"reply_to": "setup", "ok": False, "error": "command_crashed"})
+        self.sys(network(), setup=True)
+        self.assertEqual(self.system.cmds().count("setup"), n, "not at every state")
+        self.advance(5.1)
+        self.sys(network(), setup=True)
+        self.assertEqual(self.system.cmds().count("setup"), n + 1, "again, a few seconds on")
+        c.on_system({"reply_to": "setup", "ok": True, "wanted": False})
+        self.sys(network(), setup=False)
+        self.advance(5.1)
+        self.sys(network(), setup=False)
+        self.assertEqual(self.system.cmds().count("setup"), n + 1)
+
+    def test_whos_playing_waits_for_the_profiles(self):
+        """Started before the supervisor's profiles are in: Who's playing
+        mustn't add a profile (which went home, out of the setup), it waits
+        and renames the first one once they're in (milestone 018's review)."""
+        c = self.connect()
+        self.sys(network(), setup=True)
+        self.assertEqual(c.screen, "pairing")
+        self.press("confirm")
+        self.assertEqual((c.screen, c.pform.pid), ("profile", None))
+        c.type_text("Sam")
+        self.press("start")
+        self.assertIsNone(self.sup.last("add_profile"))
+        self.assertEqual(c.pform_view()["note"], "Waiting for the console's profiles...")
+        c.on_sup(profiles_msg(ONE))
+        self.assertEqual((c.pform.pid, c.pform.kb.text), ("default", "Sam"))
+        self.press("start")
+        self.assertEqual(self.sup.last("edit_profile"), {"cmd": "edit_profile", "id": "default", "name": "Sam",
+                                                         "color": 0})
+        c.on_sup({"reply_to": "edit_profile", "ok": True})
+        self.assertEqual((c.screen, c.step_text()), ("setuptv", "Step 4 of 4"))
 
     def test_a_failed_join_goes_back_to_the_list(self):
         c = self.start()
