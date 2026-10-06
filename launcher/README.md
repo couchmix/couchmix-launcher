@@ -13,7 +13,7 @@ in `spike/launcher/`, which stays as the fallback.
 | `couchmix_launcher/osk.py`, `library_ui.py` | The URL keyboard and every sentence the UI says, moved over from the spike. |
 | `couchmix_launcher/theme.py`, `covers.py` | The colours, light and dark, and each game's cover: the milestone 014 mockups' `theme()` and `cover()` ([docs/design](../docs/design)), ported. |
 | `couchmix_launcher/brand.py` | The wordmark (`assets/`, the user's SVGs), drawn at the size it's shown. |
-| `qml/` | The screens: home, All games, Game info, Add a game, Settings, pairing, the Options menu, the power menu, dialogs, toasts and the starting screen. `Theme.qml` has the colours and type. |
+| `qml/` | The screens: home, All games, Game info, Add a game, Settings and its TV mode picker, pairing, Change player order, the Options menu, the power menu, dialogs, toasts and the starting screen. `Theme.qml` has the colours and type. |
 | `fonts/` | Figtree 500 to 800, and its licence (OFL): loaded at start, so nothing depends on the system's fonts. The screens draw the mockups' 500, 600 and 700 a step heavier (`Theme.qml`), to match the approved screenshots. |
 | `systemd/couchmix-launcher.service` | The user unit, under the stand-in's name, so `couchmix.target` and the bench use it. |
 | `sim/` | The Docker image (`m5-sim`) and a headless run under labwc that screenshots every screen. |
@@ -117,31 +117,45 @@ Ctrl+V go into the field and Home and End move the caret.
 ## Home and the buttons
 
 Home is one row: the suspended game, then recently played games, then All
-games. A on a game starts it (or downloads it, or opens Game info when it
-can't be played). Options (+ on a Nintendo pad, Menu on Xbox, Options on
-PlayStation, Start on any other) opens its menu: Game info, Uninstall or
-Download, Remove from library; on the suspended game, only Close game and
-Game info (the supervisor refuses the rest while it runs). Home during a
-game suspends it and shows home, the game first; A on it, or Home again,
+games (twelve games at most, as a Switch shows). A on a game starts it (or
+downloads it, or opens Game info when it can't be played). Options (+ on a
+Nintendo pad, Menu on Xbox, Options on PlayStation, Start on any other)
+opens its menu: Game info, Download when it isn't installed, and Delete,
+which takes the game and its cart and keeps its save, so adding it again
+brings the progress back (milestone 015: one Delete for Uninstall and
+Remove from library); on the suspended game, only Close game and Game info
+(the supervisor refuses the rest while it runs). Home during a game
+suspends it and shows home, the game first; A on it, or Home again,
 resumes. Once Close game is chosen its tile says Closing... and nothing
 resumes it until it's gone. Up from the row is the top bar's avatar and
-Settings gear.
+Settings gear; with either focused, the game tile goes back to the others'
+size, with no ring, until down comes back to it.
+
+Every dialog has two buttons, the action at the left and Cancel at the
+right ("Close and start" | "Cancel"): left and right move the focus, A
+presses the focused one, B cancels. The focus starts on the action, except
+where it can't be taken back (Delete, Clear save data, Forget, Restart,
+Shut down), which start on Cancel.
 
 Settings has its sections at the left (Display, Sound, Controllers,
 Storage, About, Power) and the focused one's settings at the right; A or
-right goes in among them, B or left comes back out. Display has the TV's
-modes (Automatic first) and Appearance, light or dark: the launcher's own
-setting, applied at once and kept in `launcher-state.json` with home's
+right goes in among them, B or left comes back out. Display has the TV
+mode, one row saying what's in use ("Automatic  1920 × 1080 at 60 Hz"),
+whose A opens a picker with every mode the TV offers (Automatic first,
+seven at a time), and Appearance under it, light or dark: the launcher's
+own setting, applied at once and kept in `launcher-state.json` with home's
 place, so it's there from the first frame (couchmix-system's
-`settings.json` holds what that service applies). Controllers has Pair a
-controller and the pads, by player number; A on a paired one asks to
-forget it.
+`settings.json` holds what that service applies). Sound's volume plays a
+short tick at the new level on each step (couchmix-system). Controllers
+has Pair a controller, Change player order (with a pad connected) and the
+pads, by player number; A on a paired one asks to forget it.
 
 All games is the whole library, six across, then Add a game, two whole
-rows in view. Game info, laid out as Settings, has the game's buttons down
-the left (what A on its tile does: Play, Download or Cancel download; then
-the network permission, Uninstall, Remove from library, Clear save data;
-for the suspended game, Resume alone) and only the facts its record has.
+rows in view and the top quarter of the next, so it's plain there's more.
+Game info, laid out as Settings, has the game's buttons down the left
+(what A on its tile does: Play, Download or Cancel download; then the
+network permission, Delete, Clear save data; for the suspended game,
+Resume alone) and only the facts its record has.
 
 ## Pads
 
@@ -154,8 +168,19 @@ PlayStation pad's say × and ○.
 Pads pair on the pairing screen (Settings > Controllers > Pair a controller), which
 pairs every pad put in pairing mode while it's up and lists each with its
 player number. It opens by itself when no controller has been connected for
-3 s, over a game whose last pad dropped too, and stays until B or Done. A
-pad that's gone silent still counts as connected: the kernel drops one
-that's really gone. The Pi's power button opens the power menu (Restart,
-Shut down, Cancel). Restart and Shut down's confirm, there and in
-Settings, opens on Cancel: A presses the focused button.
+3 s, over a game whose last pad dropped too, and stays until B or Done. In
+the library a pad that's gone silent still counts as connected: the kernel
+drops one that's really gone, within the 5 s link supervision timeout
+couchmix-bt gives each gamepad. Mid-game one silent for about 5 s counts as
+gone: the game is paused at once, and the pairing screen comes over it
+without waiting for the kernel (milestone 015). The Pi's power button
+opens the power menu (Restart, Shut down, Cancel). Restart and Shut down's
+confirm, there and in Settings, opens on Cancel: A presses the focused
+button.
+
+Change player order (Settings > Controllers): A on each pad in the order
+wanted makes it the next player, and its LEDs follow at once; the pads
+that don't press keep their order after those that do; B or Done ends it.
+couchmix-input keeps the order as the library's numbering, which reaches
+games through the supervisor's sticky slots (`COUCHMIX_PAD_SLOTS`); a
+suspended game keeps its own until it's started again.
