@@ -13,6 +13,11 @@ editor keeps the column across short lines. Both directions wrap.
 
 Controller mapping (the launcher's): A presses the focused key, Y toggles
 shift, X deletes, LB/RB move the caret, Start submits, B cancels.
+
+NAMES is a second layout, for a profile's name (milestone 017): letters,
+digits, a space and a little punctuation, no prefill, at most NAME_MAX
+characters, and a capital at the start of each word unless Shift says
+otherwise.
 """
 
 import re
@@ -22,7 +27,7 @@ MAX_LEN = 2048
 COLS = 12
 FIELD = -1
 
-SHIFT, DELETE, CLEAR, DONE = "shift", "delete", "clear", "done"
+SHIFT, DELETE, CLEAR, DONE, SPACE = "shift", "delete", "clear", "done", "space"
 SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 
 
@@ -62,7 +67,17 @@ LAYOUT = [
      Key("Add game", 3, DONE)],
 ]
 
-for _row in LAYOUT:
+# A profile's name: QWERTY too, with Space where the URL keys were.
+NAME_MAX = 16
+NAMES = [
+    _chars("1234567890-'"),
+    _chars("qwertyuiop.!"),
+    _chars("asdfghjkl?&,"),
+    _chars("zxcvbnm") + [Key("Space", 5, SPACE)],
+    [Key("Shift", 3, SHIFT), Key("Delete", 3, DELETE), Key("Clear", 2, CLEAR), Key("Done", 4, DONE)],
+]
+
+for _row in LAYOUT + NAMES:
     _c = 0
     for _k in _row:
         _k.col = _c
@@ -70,23 +85,31 @@ for _row in LAYOUT:
     assert _c == COLS, f"row {_row} spans {_c} columns"
 
 
-def key_at(row, col):
-    for k in LAYOUT[row]:
+def key_at(row, col, layout=LAYOUT):
+    for k in layout[row]:
         if k.col <= col < k.col + k.span:
             return k
-    return LAYOUT[row][-1]
+    return layout[row][-1]
 
 
-def clean(s):
+def clean(s, spaces=False):
     """What a real keyboard or a paste may put in a URL: no whitespace or
-    control characters (a URL wrapped over two lines pastes whole)."""
+    control characters (a URL wrapped over two lines pastes whole). In a
+    name, whitespace is one space."""
+    if spaces:
+        return "".join(" " if ch.isspace() else ch for ch in s if ch.isprintable() or ch.isspace())
     return "".join(ch for ch in s if not ch.isspace() and ch.isprintable())
 
 
 class Keyboard:
-    def __init__(self, text=PREFILL):
-        self.text = text
-        self.cursor = len(text)
+    def __init__(self, text=PREFILL, names=False):
+        # names: a profile's name (NAMES), else a URL (LAYOUT).
+        self.names = names
+        self.layout = NAMES if names else LAYOUT
+        self.prefill = "" if names else PREFILL
+        self.max_len = NAME_MAX if names else MAX_LEN
+        self.text = text[:self.max_len]
+        self.cursor = len(self.text)
         self.shift = False
         self.row = 0
         self.goal = 0
@@ -95,21 +118,23 @@ class Keyboard:
         self.inputs = 0
         self.typed = 0
         self.pasted = 0
+        self._auto_cap()
 
     # ── focus ──
     def focused(self):
         """The focused key, or None when the field has focus."""
-        return None if self.row == FIELD else key_at(self.row, self.goal)
+        return None if self.row == FIELD else key_at(self.row, self.goal, self.layout)
 
     def move(self, dx, dy):
         self.inputs += 1
         if dy:
-            rows = len(LAYOUT) + 1  # the field, then the grid
+            rows = len(self.layout) + 1  # the field, then the grid
             self.row = (self.row + 1 + dy) % rows - 1
         elif self.row == FIELD:
             self.cursor = max(0, min(len(self.text), self.cursor + dx))
+            self._auto_cap()
         else:
-            row = LAYOUT[self.row]
+            row = self.layout[self.row]
             k = row[(row.index(self.focused()) + dx) % len(row)]
             self.goal = k.col + k.span // 2
 
@@ -129,6 +154,8 @@ class Keyboard:
             self._backspace()
         elif k.action == CLEAR:
             self.clear()
+        elif k.action == SPACE:
+            self.insert(" ")
         else:
             self.insert(k.text(self.shift))
         return None
@@ -145,6 +172,7 @@ class Keyboard:
         if self.cursor:
             self.text = self.text[:self.cursor - 1] + self.text[self.cursor:]
             self.cursor -= 1
+            self._auto_cap()
 
     def delete(self):
         """The keyboard's Delete: the character after the caret."""
@@ -154,16 +182,20 @@ class Keyboard:
         """LB/RB, or a keyboard's arrows while the field has focus."""
         self.inputs += 1
         self.cursor = max(0, min(len(self.text), self.cursor + dx))
+        self._auto_cap()
 
     def caret_home(self):
         self.cursor = 0
+        self._auto_cap()
 
     def caret_end(self):
         self.cursor = len(self.text)
+        self._auto_cap()
 
     def clear(self):
-        self.text = PREFILL
-        self.cursor = len(PREFILL)
+        self.text = self.prefill
+        self.cursor = len(self.prefill)
+        self._auto_cap()
 
     def insert(self, s):
         """Type s at the caret. A shortcut that starts with the "/" or "."
@@ -172,14 +204,15 @@ class Keyboard:
         before = self.text[:self.cursor]
         if len(s) > 1 and before and s[0] in "/." and before.endswith(s[0]):
             s = s[1:]
-        s = s[:MAX_LEN - len(self.text)]
+        s = s[:self.max_len - len(self.text)]
         self.text = before + s + self.text[self.cursor:]
         self.cursor += len(s)
         self._drop_prefill()
+        self._auto_cap()
 
     def type_text(self, s, paste=False):
         """Text from a real keyboard (TEXTINPUT) or the clipboard."""
-        s = clean(s[:4 * MAX_LEN])  # a clipboard can hold megabytes
+        s = clean(s[:4 * self.max_len], spaces=self.names)  # a clipboard can hold megabytes
         if not s:
             return 0
         if paste:
@@ -188,19 +221,30 @@ class Keyboard:
             self.typed += len(s)
         n = len(self.text)
         # Straight in: no "/" or "." merging for what a person typed.
-        s = s[:MAX_LEN - n]
+        s = s[:self.max_len - n]
         self.text = self.text[:self.cursor] + s + self.text[self.cursor:]
         self.cursor += len(s)
         self._drop_prefill()
+        self._auto_cap()
         return len(s)
 
     def _drop_prefill(self):
         """Typing or pasting a whole URL over the prefill would leave
         "https://https://...". Drop the prefill once another scheme follows
         it, whether it arrived at once or a key at a time."""
+        if self.names:
+            return
         if self.text.lower().startswith(PREFILL) and SCHEME.match(self.text, len(PREFILL)):
             self.text = self.text[len(PREFILL):]
             self.cursor = max(0, self.cursor - len(PREFILL))
+
+    def _auto_cap(self):
+        """A name's words start with a capital: Shift comes on at the start
+        and after a space, and goes off after the next key, wherever the
+        caret goes and whatever typed it (the pad or a real keyboard). Y
+        still turns it on or off in between."""
+        if self.names:
+            self.shift = self.cursor == 0 or self.text[:self.cursor].endswith(" ")
 
     # ── result ──
     def value(self):
@@ -209,6 +253,8 @@ class Keyboard:
     def ready(self):
         """Something to submit: more than a bare scheme."""
         v = self.value()
+        if self.names:
+            return bool(v)
         m = SCHEME.match(v)
         return bool(v[m.end():] if m else v)
 

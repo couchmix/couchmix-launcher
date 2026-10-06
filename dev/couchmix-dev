@@ -23,8 +23,9 @@ A project is a directory with a couchmix-dev.json, which init writes:
 
 The build runs here on the Mac, in the project's directory, with the
 project's own toolchain. The cart becomes ~/couchmix/carts/<name>.wasc on the
-console and runs as a dev cart: its save is saves/default/dev-<name>.sav,
-kept between runs unless --reset-save (which moves it to .sav.reset).
+console and runs as a dev cart: its save is saves/<profile>/dev-<name>.sav,
+the active profile's (milestone 017), kept between runs unless --reset-save
+(which moves it to .sav.reset).
 
 The sim is a container (dev/Dockerfile: labwc, the supervisor, the launcher
 and the runner, as on the Pi) with VNC on the Mac's loopback; up opens it in
@@ -627,11 +628,17 @@ def stop_game(agent):
 
 
 def save_aside(agent, save):
-    """Quits whatever runs, then moves save to .reset, so the next launch
-    starts without it."""
-    if agent.sup("status").get("state") != "idle":
+    """Quits whatever runs, then moves save (a file in the active
+    profile's saves) to .reset, so the next launch starts without it."""
+    st = agent.sup("status")
+    if st.get("state") != "idle":
         stop_game(agent)  # first, or its quit would write the save back
-    moved = agent.op("aside", path=save)
+    # A supervisor from before profiles (milestone 017) says none: its
+    # saves are saves/default/.
+    profile = st.get("profile")
+    if not isinstance(profile, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", profile):
+        profile = "default"
+    moved = agent.op("aside", path=f"saves/{profile}/{save}")
     if moved.get("moved"):
         say(f"the old save is {moved['to']} now")
 
@@ -705,7 +712,7 @@ class Project:
         self.watch = c.get("watch") or ([c["cart"]] if not self.build_cmd else ["**/*"])
         ext = os.path.splitext(self.cart)[1]
         self.console_cart = self.name + (ext if ext in (".wasc", ".wasm") else ".wasc")
-        self.save = f"saves/default/dev-{self.name}.sav"
+        self.save = f"dev-{self.name}.sav"  # in the active profile's saves
 
     def build(self):
         """(ok, output, seconds). With no build command, whether the cart

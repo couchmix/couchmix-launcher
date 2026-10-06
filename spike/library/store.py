@@ -7,6 +7,7 @@ Layout (docs/MILESTONE_003.md), all under one filesystem:
   library/<id>/cart.wasc   the installed cart, read-only, only renamed in
   downloads/<id>.part      a download in progress, and .json to resume it
   saves/<profile>/<id>.sav the save; uninstall and remove never touch it
+  profiles.json            the profiles, beside saves/ (--profiles)
 
 The supervisor is the only writer of game.json, always through a temp file,
 fsync and rename, on the store's writer thread (Writer, below). The fetch
@@ -26,14 +27,26 @@ failures and launch_pending are the supervisor's repeated-failure count for
 the game and whether a launch of it is under way (Supervisor.failures), kept
 here so a restart or a reboot doesn't clear them (milestone 011).
 
-playtime_s is the game's time in front, all told, in seconds (milestone
+played is each profile's history with the game (milestone 017):
+{profile id: {"last_played", "playtime_s", "play_count"}}, and the
+profile's save_cleared_at and save_set_aside_at once they're set.
+playtime_s is the profile's time in front, all told, in seconds (milestone
 016): the supervisor adds to it as the game runs (Supervisor.front). A
-record from before has none, which is 0.
+record from milestone 016 kept these at the top; reconcile moves them,
+unchanged, to the --profile one, whose saves they were played with.
+
+Profiles (milestone 017): up to PROFILE_MAX, each a name and one of
+PROFILE_COLORS colours, in profiles.json with the active one. A profile's
+saves are saves/<id>/; the first one, from before there were profiles, is
+"default", so nothing on disk moves. Launches, and the saves and history
+in replies, are the active profile's.
 """
 
 import collections
 import json
 import os
+import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -47,6 +60,68 @@ GAME_STATES = ("downloading", "installed", "failed", "not_installed", "unplayabl
 FETCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fetch.py")
 PROGRESS_EVERY = 0.25  # at most ~4 download events a second
 KILL_GRACE = 3.0
+PROFILE_MAX = 8
+PROFILE_COLORS = 8  # the theme's palette: a profile's colour is 0 to 7
+PROFILE_NAME_MAX = 16
+# A profile's id names a directory under saves/: never ".", ".." or a path.
+PROFILE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+PLAYED = ("last_played", "playtime_s", "play_count")
+
+
+def valid_profile_id(pid):
+    return isinstance(pid, str) and PROFILE_ID.fullmatch(pid) is not None
+
+
+def valid_color(c):
+    return type(c) is int and 0 <= c < PROFILE_COLORS
+
+
+def clean_profile_name(name):
+    """A name as it's kept (stripped), or None if it can't be one."""
+    if not isinstance(name, str):
+        return None
+    name = name.strip()
+    if not 1 <= len(name) <= PROFILE_NAME_MAX or not name.isprintable():
+        return None
+    return name
+
+
+def trashed_profile(name):
+    """The profile whose saves a saves/ entry called name holds, renamed
+    aside by a delete (.trash-<id>-<ns>), or None."""
+    if not name.startswith(".trash-"):
+        return None
+    pid = name[len(".trash-"):].rsplit("-", 1)[0]
+    return pid if valid_profile_id(pid) else None
+
+
+def parse_profiles(data):
+    """profiles.json's contents -> (profiles, active). Raises ValueError
+    for anything but a whole, valid list."""
+    if not isinstance(data, dict) or data.get("version") != 1:
+        raise ValueError("not a version 1 profiles file")
+    listed = data.get("profiles")
+    if not isinstance(listed, list) or not listed:
+        raise ValueError("no profiles")
+    out, names = [], set()
+    for p in listed:
+        if not isinstance(p, dict) or not valid_profile_id(p.get("id")):
+            raise ValueError(f"a profile without a valid id: {p!r:.80}")
+        if any(q["id"] == p["id"] for q in out):
+            raise ValueError(f"two profiles {p['id']}")
+        name = clean_profile_name(p.get("name"))
+        if name is None or name.casefold() in names:
+            raise ValueError(f"profile {p['id']} has a bad or taken name")
+        if not valid_color(p.get("color")):
+            raise ValueError(f"profile {p['id']} has a bad colour")
+        names.add(name.casefold())
+        created = p.get("created")
+        out.append({"id": p["id"], "name": name, "color": p["color"],
+                    "created": created if type(created) in (int, float) else None})
+    active = data.get("active")
+    if not any(p["id"] == active for p in out):
+        active = out[0]["id"]
+    return out, active
 
 
 def fsync_dir(path):
@@ -254,13 +329,18 @@ class Library:
         a = sup.args
         self.root = a.library
         self.downloads = a.downloads
-        self.saves = os.path.join(a.saves, a.profile)
+        self.saves_root = a.saves
+        self.profiles_path = getattr(a, "profiles", None) or os.path.join(
+            os.path.dirname(os.path.abspath(a.saves)), "profiles.json")
+        self.profiles = []  # [{"id", "name", "color", "created"}], in the order they were made
+        self.active = a.profile
         self.games = {}
         self.dl = None
         self.seq = 0
         self.zero_cache = {}  # save path -> ((size, mtime_ns, inode), all zero)
         self.writer = Writer(self.write_failed)
         self.closing = False  # shutting down: start no more workers
+        self.load_profiles()
 
     # ── paths ──
     def dir(self, gid):
@@ -272,8 +352,16 @@ class Library:
     def record_path(self, gid):
         return os.path.join(self.root, gid, "game.json")
 
-    def save_path(self, gid):
-        return os.path.join(self.saves, gid + ".sav")
+    @property
+    def saves(self):
+        """The active profile's saves."""
+        return self.profile_dir(self.active)
+
+    def profile_dir(self, pid):
+        return os.path.join(self.saves_root, pid)
+
+    def save_path(self, gid, profile=None):
+        return os.path.join(self.profile_dir(profile or self.active), gid + ".sav")
 
     def part(self, gid):
         return os.path.join(self.downloads, gid + ".part")
@@ -299,6 +387,8 @@ class Library:
         after a restart; a failed write mustn't take the supervisor down."""
         if not isinstance(e, OSError):
             self.sup.events.write("writer_error", path=path, error=repr(e), trace=traceback.format_exc())
+        elif path == self.profiles_path:
+            self.sup.events.write("profiles_write_failed", error=str(e))
         elif path and os.path.basename(path) == "game.json":
             gid = os.path.basename(os.path.dirname(path))
             if gid in self.games:  # else removed while its write was under way
@@ -320,10 +410,10 @@ class Library:
                 "size": None, "sha256": None, "etag": None, "last_modified": None,
                 "final_url": None, "redirects": [], "insecure": url.startswith("http:"),
                 "installed_at": None, "validation": None, "error": None,
-                "unplayable": None, "partial": None, "last_played": None, "play_count": 0,
+                "unplayable": None, "partial": None, "played": {},
                 "last_run": None, "memory_peak_max": None, "tasks_peak_max": None, "runner_abi": None,
-                "save_size": None, "save_cleared_at": None, "save_set_aside_at": None, "save_locked": None,
-                "network": None, "failures": 0, "launch_pending": False, "playtime_s": 0}
+                "save_size": None, "save_locked": None,
+                "network": None, "failures": 0, "launch_pending": False}
 
     def apply_validation(self, rec, res):
         """Copy what the game page shows from a validation result."""
@@ -342,13 +432,14 @@ class Library:
         rec["state"] = "unplayable"
         rec["unplayable"] = {"reason": reason, "detail": detail, "source": source, "at": time.time()}
 
-    def save_status(self, gid):
-        """saved, cleared or none. Cleared is a save moved aside here, or
-        one the game itself zeroed: the runner never writes an all-zero
-        save where there was none, so an all-zero file means the game had
-        progress and cleared it (the spec's "cleared", not "never saved")."""
-        rec = self.games.get(gid) or {}
-        path = self.save_path(gid)
+    def save_status(self, gid, profile=None):
+        """saved, cleared or none, for a profile (the active one by
+        default). Cleared is a save moved aside here, or one the game
+        itself zeroed: the runner never writes an all-zero save where there
+        was none, so an all-zero file means the game had progress and
+        cleared it (the spec's "cleared", not "never saved")."""
+        played = self.played_by(self.games.get(gid) or {}, profile)
+        path = self.save_path(gid, profile)
         try:
             st = os.stat(path)
             if st.st_size > 0:
@@ -358,8 +449,8 @@ class Library:
                         "bytes": st.st_size}
         except OSError:
             pass
-        if rec.get("save_cleared_at"):
-            return {"state": "cleared", "last_saved": None, "cleared_at": rec["save_cleared_at"]}
+        if played.get("save_cleared_at"):
+            return {"state": "cleared", "last_saved": None, "cleared_at": played["save_cleared_at"]}
         return {"state": "none", "last_saved": None}
 
     def all_zero(self, path, st):
@@ -380,11 +471,15 @@ class Library:
         return zero
 
     def summary(self, rec):
+        """What the library's lists show: the save and the history are the
+        active profile's."""
         gid = rec["id"]
         save = self.save_status(gid)
+        played = self.played_by(rec)
         out = {"id": gid, "name": rec["name"], "state": rec["state"], "size": rec["size"],
                "has_save": save["state"] == "saved", "last_saved": save["last_saved"],
-               "last_played": rec["last_played"], "playtime_s": self.playtime(gid), "added": rec["added"],
+               "last_played": played.get("last_played"), "playtime_s": self.playtime(gid),
+               "play_count": played.get("play_count") or 0, "added": rec["added"],
                "error": rec["error"], "unplayable": rec["unplayable"],
                "domains": rec["domains"], "network": rec["network"]}
         if self.dl and self.dl.gid == gid:
@@ -419,7 +514,7 @@ class Library:
 
     def cmd_library(self, msg):
         games = sorted(self.games.values(),
-                       key=lambda r: (-(r["last_played"] or 0), -(r["added"] or 0)))
+                       key=lambda r: (-(self.played_by(r).get("last_played") or 0), -(r["added"] or 0)))
         return {"ok": True, "games": [self.summary(r) for r in games]}
 
     def cmd_game(self, msg):
@@ -428,6 +523,12 @@ class Library:
             return {"ok": False, "error": "no_such_game"}
         gid = rec["id"]
         game = dict(rec)
+        # The active profile's history, where it was before profiles; the
+        # record's played has every profile's.
+        played = self.played_by(rec)
+        game.update(last_played=played.get("last_played"), play_count=played.get("play_count") or 0,
+                    save_cleared_at=played.get("save_cleared_at"),
+                    save_set_aside_at=played.get("save_set_aside_at"), profile=self.active)
         game["save"] = self.save_status(gid)
         game["has_save"] = game["save"]["state"] == "saved"
         game["save_path"] = self.save_path(gid)
@@ -517,7 +618,7 @@ class Library:
         self.sup.failures.pop(gid, None)
         self.sup.events.write("removed", id=gid)
         self.changed(gid)
-        return {"ok": True, "save_kept": os.path.exists(self.save_path(gid))}
+        return {"ok": True, "save_kept": any(os.path.exists(self.save_path(gid, p["id"])) for p in self.profiles)}
 
     def cmd_clear_save(self, msg):
         gid = msg.get("id")
@@ -528,7 +629,7 @@ class Library:
             return {"ok": False, "error": "running", "detail": "quit the game first"}
         moved = self.move_save_aside(self.save_path(gid))
         if moved:  # nothing to clear isn't "cleared"
-            rec["save_cleared_at"] = time.time()
+            self.played_entry(rec, self.active)["save_cleared_at"] = time.time()
         self.write(rec)
         self.sup.events.write("save_cleared", id=gid, moved_to=moved)
         self.changed(gid)
@@ -569,8 +670,226 @@ class Library:
         carts = sum(os.path.getsize(self.cart(g)) for g in self.games if os.path.exists(self.cart(g)))
         return {"ok": True, "free": st.f_bavail * st.f_frsize, "total": st.f_blocks * st.f_frsize,
                 "reserve": self.sup.args.download_reserve, "carts_bytes": carts,
-                "saves_bytes": du(os.path.dirname(self.saves)), "downloads_bytes": du(self.downloads),
+                "saves_bytes": du(self.saves_root), "downloads_bytes": du(self.downloads),
                 "games": len(self.games)}
+
+    # ── profiles (milestone 017) ──
+    def load_profiles(self):
+        """At start: profiles.json, or, when it's missing or can't be read,
+        profiles made from the directories under saves/, so no save is ever
+        without its profile: the --profile one first, as Player 1, then the
+        others, then any a delete had renamed aside. One that can't be read
+        is kept, as profiles.json.bad-<n>."""
+        d, base = os.path.split(self.profiles_path)
+        try:
+            names = os.listdir(d)
+        except OSError:
+            names = []
+        for name in names:
+            if name.startswith(base + ".tmp-"):
+                unlink(os.path.join(d, name))  # a write cut off; the file is whole
+        bad = error = None
+        try:
+            with open(self.profiles_path, "rb") as f:
+                data = json.loads(f.read())
+            self.profiles, self.active = parse_profiles(data)
+            if data.get("active") != self.active:
+                self.write_profiles()
+            return
+        except FileNotFoundError:
+            kind = "profiles_created"
+        except (OSError, ValueError, RecursionError) as e:
+            kind, error = "profiles_rebuilt", str(e)
+            n = 1
+            while os.path.exists(f"{self.profiles_path}.bad-{n}"):
+                n += 1
+            bad = f"{self.profiles_path}.bad-{n}"
+            try:
+                os.rename(self.profiles_path, bad)
+                self.writer.dirty(d)
+            except OSError as e2:
+                bad = f"not moved: {e2}"
+        first = self.sup.args.profile
+        try:
+            names = sorted(os.listdir(self.saves_root))
+        except OSError:
+            names = []
+        others = [n for n in names if n != first and not n.startswith(".") and os.path.isdir(self.profile_dir(n))]
+        skipped = [n for n in others if not valid_profile_id(n)]  # not a name a profile could have
+        ids = [first] + [n for n in others if n not in skipped]
+        # A profile part way through being deleted (cmd_delete_profile's
+        # rename aside): with no list to say whether the delete got that far,
+        # it stays a profile, and reconcile puts its saves back.
+        for n in names:
+            pid = trashed_profile(n)
+            if pid and pid not in ids and os.path.isdir(os.path.join(self.saves_root, n)):
+                ids.append(pid)
+        now = time.time()
+        self.profiles = [{"id": pid, "name": f"Player {i + 1}", "color": i % PROFILE_COLORS, "created": now}
+                         for i, pid in enumerate(ids)]
+        self.active = first
+        self.write_profiles()
+        self.sup.events.write(kind, profiles=[p["id"] for p in self.profiles], active=self.active,
+                              bad=bad, error=error, skipped=skipped)
+
+    def write_profiles(self):
+        data = {"version": 1, "active": self.active, "profiles": self.profiles}
+        self.writer.write(self.profiles_path, (json.dumps(data, indent=1) + "\n").encode())
+
+    def profile(self, pid):
+        return next((p for p in self.profiles if p["id"] == pid), None)
+
+    def profile_list(self):
+        return [{"id": p["id"], "name": p["name"], "color": p["color"]} for p in self.profiles]
+
+    def no_saves_dir(self, pid):
+        """True if the profile has no saves directory (an empty one is
+        removed)."""
+        path = self.profile_dir(pid)
+        try:
+            if os.listdir(path):
+                return False
+            os.rmdir(path)
+        except FileNotFoundError:
+            pass
+        return True
+
+    def profiles_changed(self, library=False):
+        """profiles.json is queued; every client hears. library: every
+        summary changed too (another active profile)."""
+        self.sup.broadcast({"event": "profiles", "profiles": self.profile_list(), "active": self.active})
+        if library:
+            self.changed(None)
+
+    def migrate(self, rec):
+        """A record from before profiles (milestone 016) keeps its history
+        at the top: it moves, values unchanged, to the --profile one, whose
+        saves it was played with. Its saves stay where they are. True if
+        the record changed."""
+        if "played" in rec:
+            return False
+        moved = {k: rec.pop(k) for k in PLAYED if k in rec}
+        for k in ("save_cleared_at", "save_set_aside_at"):
+            v = rec.pop(k, None)
+            if v:
+                moved[k] = v
+        rec["played"] = {}
+        if any(moved.values()):
+            rec["played"][self.sup.args.profile] = {"last_played": None, "playtime_s": 0, "play_count": 0,
+                                                    **moved}
+        return True
+
+    def check_name(self, name, skip=None):
+        """-> (the name to keep, None) or (None, the error reply)."""
+        clean = clean_profile_name(name)
+        if clean is None:
+            return None, {"ok": False, "error": "bad_name",
+                          "detail": f"a name is 1 to {PROFILE_NAME_MAX} letters, numbers or symbols"}
+        if any(p["name"].casefold() == clean.casefold() and p["id"] != skip for p in self.profiles):
+            return None, {"ok": False, "error": "name_taken", "detail": f"there's a {clean} already"}
+        return clean, None
+
+    @staticmethod
+    def bad_color():
+        return {"ok": False, "error": "bad_color", "detail": f"a colour is 0 to {PROFILE_COLORS - 1}"}
+
+    @staticmethod
+    def no_such_profile():
+        return {"ok": False, "error": "no_such_profile", "detail": "there's no such profile"}
+
+    def cmd_profiles(self, msg):
+        return {"ok": True, "profiles": self.profile_list(), "active": self.active, "max": PROFILE_MAX,
+                "colors": PROFILE_COLORS}
+
+    def cmd_add_profile(self, msg):
+        """Only profiles.json: saves/<id>/ is made by its first launch."""
+        name, err = self.check_name(msg.get("name"))
+        if err:
+            return err
+        if not valid_color(msg.get("color")):
+            return self.bad_color()
+        if len(self.profiles) >= PROFILE_MAX:
+            return {"ok": False, "error": "too_many", "detail": f"{PROFILE_MAX} profiles at most"}
+        pid = None
+        while pid is None or self.profile(pid) or os.path.lexists(self.profile_dir(pid)):
+            pid = "p" + secrets.token_hex(4)  # never someone's saves left behind
+        self.profiles.append({"id": pid, "name": name, "color": msg["color"], "created": time.time()})
+        self.write_profiles()
+        self.sup.events.write("profile_added", id=pid, name=name, color=msg["color"])
+        self.profiles_changed()
+        return {"ok": True, "id": pid}
+
+    def cmd_edit_profile(self, msg):
+        p = self.profile(msg.get("id"))
+        if not p:
+            return self.no_such_profile()
+        name, color = p["name"], p["color"]
+        if msg.get("name") is not None:
+            name, err = self.check_name(msg["name"], skip=p["id"])
+            if err:
+                return err
+        if msg.get("color") is not None:
+            if not valid_color(msg["color"]):
+                return self.bad_color()
+            color = msg["color"]
+        if (name, color) != (p["name"], p["color"]):
+            p.update(name=name, color=color)
+            self.write_profiles()
+            self.sup.events.write("profile_edited", id=p["id"], name=name, color=color)
+            self.profiles_changed()
+        return {"ok": True}
+
+    def cmd_set_profile(self, msg):
+        """A game belongs to the profile that launched it: no switching
+        while there's one (launching, running or paused)."""
+        pid = msg.get("id")
+        if not self.profile(pid):
+            return self.no_such_profile()
+        if pid == self.active:
+            return {"ok": True, "active": pid, "changed": False}
+        if self.sup.game is not None:
+            return {"ok": False, "error": "game", "detail": "close the game first"}
+        before, self.active = self.active, pid
+        self.write_profiles()
+        self.sup.events.write("profile_set", id=pid, before=before)
+        self.profiles_changed(library=True)
+        return {"ok": True, "active": pid, "changed": True}
+
+    def cmd_delete_profile(self, msg):
+        """The profile, its saves (saves/<id>/, renamed aside and then
+        deleted, as cmd_remove does a game's directory) and its history in
+        every record. profiles.json is durable before the saves go: if the
+        console goes down in between, reconcile puts them back."""
+        pid = msg.get("id")
+        if not valid_profile_id(pid) or not self.profile(pid):
+            return self.no_such_profile()
+        if len(self.profiles) == 1:
+            return {"ok": False, "error": "last_profile", "detail": "there must be one profile"}
+        game = self.sup.game
+        if game is not None and game.profile == pid:
+            return {"ok": False, "error": "game", "detail": "close the game first"}
+        trash = os.path.join(self.saves_root, f".trash-{pid}-{time.time_ns()}")
+        try:
+            os.rename(self.profile_dir(pid), trash)
+            removed = True
+        except FileNotFoundError:
+            removed = False  # never launched anything
+        self.profiles.remove(self.profile(pid))
+        if self.active == pid:
+            self.active = self.profiles[0]["id"]
+        self.write_profiles()
+        if removed:
+            self.writer.dirty(self.saves_root)
+            self.writer.after(lambda: None)  # profiles.json and the rename durable first
+            self.writer.rmtree(trash)
+        for rec in self.games.values():
+            played = rec.get("played")
+            if isinstance(played, dict) and pid in played:
+                del played[pid]
+                self.write(rec)
+        self.sup.events.write("profile_deleted", id=pid, saves_removed=removed, active=self.active)
+        self.profiles_changed(library=True)
+        return {"ok": True, "active": self.active, "saves_removed": removed}
 
     # ── downloads ──
     def start_download(self, gid):
@@ -807,10 +1126,10 @@ class Library:
             rec["runner_abi"], rec["save_size"] = abi, save_size
             self.write(rec)
 
-    def record_save_set_aside(self, gid):
+    def record_save_set_aside(self, gid, profile):
         rec = self.games.get(gid)
         if rec:
-            rec["save_set_aside_at"] = time.time()
+            self.played_entry(rec, profile)["save_set_aside_at"] = time.time()
             self.write(rec)
             self.changed(gid)
 
@@ -822,36 +1141,65 @@ class Library:
             rec["failures"], rec["launch_pending"] = count, pending
             self.write(rec)
 
-    def mark_played(self, gid):
-        """At launch. Returns last_played and play_count as they were, for
-        a launch that's cancelled (unmark_played)."""
+    def played_by(self, rec, profile=None):
+        """rec's history for a profile (the active one by default), to
+        read: {} for none."""
+        played = rec.get("played")
+        v = played.get(profile or self.active) if isinstance(played, dict) else None
+        return v if isinstance(v, dict) else {}
+
+    def played_entry(self, rec, profile):
+        """The same, to change: made if there's none."""
+        if not isinstance(rec.get("played"), dict):
+            rec["played"] = {}
+        v = rec["played"].get(profile)
+        if not isinstance(v, dict):
+            v = rec["played"][profile] = {"last_played": None, "playtime_s": 0, "play_count": 0}
+        return v
+
+    def mark_played(self, gid, profile):
+        """At launch, for the profile it's for. Returns last_played and
+        play_count as they were, for a launch that's cancelled
+        (unmark_played)."""
         rec = self.games[gid]
-        before = (rec.get("last_played"), rec.get("play_count") or 0)
-        rec["last_played"] = time.time()
-        rec["play_count"] = before[1] + 1
+        old = self.played_by(rec, profile)
+        before = (old.get("last_played"), old.get("play_count") or 0, bool(old))
+        played = self.played_entry(rec, profile)
+        played["last_played"] = time.time()
+        played["play_count"] = before[1] + 1
         self.write(rec)
         self.changed(gid)
         return before
 
-    def unmark_played(self, gid, before):
+    def unmark_played(self, gid, before, profile):
         """A launch cancelled before its first frame wasn't a play: last_played
-        and play_count go back to mark_played's before."""
+        and play_count go back to mark_played's before, and a profile that
+        had never played it hasn't."""
         rec = self.games.get(gid)
-        if rec is not None and before is not None:
-            rec["last_played"], rec["play_count"] = before
-            self.write(rec)
+        if rec is None or before is None:
+            return
+        last, count, existed = before
+        played = self.played_entry(rec, profile)
+        if not existed and not played.get("playtime_s") and set(played) <= set(PLAYED):
+            del rec["played"][profile]
+        else:
+            played["last_played"], played["play_count"] = last, count
+        self.write(rec)
 
-    def playtime(self, gid):
-        """The game's playtime_s; 0 for none, or one that isn't a number."""
-        v = (self.games.get(gid) or {}).get("playtime_s")
+    def playtime(self, gid, profile=None):
+        """The profile's playtime_s for the game (the active profile's by
+        default); 0 for none, or one that isn't a number."""
+        v = self.played_by(self.games.get(gid) or {}, profile).get("playtime_s")
         return v if type(v) in (int, float) and v >= 0 else 0
 
-    def add_playtime(self, gid, seconds):
-        """Seconds more in front. Not a change the launcher's lists need to
-        hear about: the game page reads it when it opens."""
+    def add_playtime(self, gid, seconds, profile):
+        """Seconds more in front, for the profile playing. Not a change the
+        launcher's lists need to hear about: the game page reads it when it
+        opens."""
         rec = self.games.get(gid)
         if rec is not None and seconds > 0:
-            rec["playtime_s"] = round(self.playtime(gid) + seconds, 2)
+            total = round(self.playtime(gid, profile) + seconds, 2)
+            self.played_entry(rec, profile)["playtime_s"] = total
             self.write(rec)
 
     def check_installed(self, gid):
@@ -935,8 +1283,10 @@ class Library:
         stale temp files go, a cart the record doesn't know is revalidated
         (and removed if it isn't valid), a record whose cart is missing is
         no longer installed. Carts installed or refused for their ABI by a
-        console that played another one are judged by today's rule."""
-        for d in (self.root, self.downloads, self.saves):
+        console that played another one are judged by today's rule.
+        Records from before profiles are moved over (migrate), and a
+        deleted profile's saves go."""
+        for d in (self.root, self.downloads, self.saves_root):
             os.makedirs(d, exist_ok=True)
         notes = []
         for name in sorted(os.listdir(self.root)):
@@ -969,24 +1319,45 @@ class Library:
                 else:
                     notes.append(("orphan", f"{name}: {e}"))
                 continue
+            migrated = self.migrate(rec)
+            if migrated:
+                notes.append(("history_moved", name))
             # A field added since the record was written gets its default,
             # so nothing later trips over a key an older record lacks.
             rec = {**self.new_record(rec.get("url") or url, url, name), **rec}
             self.games[name] = rec
             before = json.dumps(rec, sort_keys=True)
             self.reconcile_one(rec, notes)
-            if json.dumps(rec, sort_keys=True) != before:
+            if migrated or json.dumps(rec, sort_keys=True) != before:
                 self.write(rec)
         for f in sorted(os.listdir(self.downloads)):
             gid = f.split(".", 1)[0]
             if gid not in self.games or ".tmp" in f:
                 unlink(os.path.join(self.downloads, f))
                 notes.append(("download_removed", f))
-        for f in sorted(os.listdir(self.saves)):
-            if f.endswith(".sav.tmp"):
-                # The runner's half-written save; the real one is untouched.
-                unlink(os.path.join(self.saves, f))
-                notes.append(("save_temp_removed", f))
+        for name in sorted(os.listdir(self.saves_root)):
+            path = os.path.join(self.saves_root, name)
+            if name.startswith(".trash-"):
+                pid = trashed_profile(name)
+                if pid and self.profile(pid) and self.no_saves_dir(pid):
+                    # cmd_delete_profile's rename, and a crash before
+                    # profiles.json said the profile was gone: it's still a
+                    # profile, and these are still its saves.
+                    os.rename(path, self.profile_dir(pid))
+                    self.writer.dirty(self.saves_root)
+                    notes.append(("profile_saves_restored", name))
+                else:
+                    shutil.rmtree(path, ignore_errors=True)
+                    notes.append(("trash_emptied", "saves/" + name))
+                continue
+            if name.startswith(".") or not os.path.isdir(path):
+                continue
+            for f in sorted(os.listdir(path)):
+                if f.endswith(".sav.tmp"):
+                    # The runner's half-written save; the real one is untouched.
+                    unlink(os.path.join(path, f))
+                    notes.append(("save_temp_removed", f"{name}/{f}"))
+        os.makedirs(self.saves, exist_ok=True)  # after: a trash put back can't find one in its way
         for what, detail in notes:
             self.sup.events.write("reconcile", what=what, detail=detail)
         return notes

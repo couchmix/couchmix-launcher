@@ -10,7 +10,8 @@ couchmix-system for Settings and the power menu (couchmix-system.sock);
 the Pi's power button; a real keyboard for development. Every socket
 reconnects on its own, so the services can start and restart in any
 order. Home's place and the appearance (light or dark) are kept in
---state (~/couchmix/launcher-state.json).
+--state (~/couchmix/launcher-state.json). --boot-mark, in the runtime
+directory, says Who's playing has come up this boot (milestone 017).
 
 The window is native Wayland with app_id couchmix-launcher, which the labwc
 rules and the supervisor's focus switching (wlrctl) match. It starts
@@ -66,6 +67,8 @@ def parse_args(argv=None):
     p.add_argument("--system-socket", default=default_socket("couchmix-system.sock"))
     p.add_argument("--state", default=os.path.expanduser("~/couchmix/launcher-state.json"),
                    help="where home's place and the appearance are kept across restarts")
+    p.add_argument("--boot-mark", default=default_socket("couchmix-whos-playing"),
+                   help="made once Who's playing has come up; the runtime directory empties at boot")
     p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))
     p.add_argument("--windowed", action="store_true")
     p.add_argument("--size", default="1280x720", help="window size with --windowed")

@@ -57,7 +57,8 @@ Commands (client -> supervisor):
                                        mapped: give the game the focus back,
                                        if it's still in front -> {focused}
   {"cmd": "status"}                    -> state, cart, game, pid, pause_mode,
-                                       slots, later_slots
+                                       slots, later_slots, profile (the active
+                                       one's id)
   {"cmd": "reset_failures", "cart": "x.wasc"} or {"game": id}
   {"cmd": "mark", "name": "...", ...}  write a marker into the event log
   {"cmd": "set_pause_mode", "mode": "sigstop|coop"}  spike only
@@ -65,13 +66,19 @@ Commands (client -> supervisor):
 Library commands (milestone 003; see library/store.py):
   {"cmd": "add", "url": ...}           -> {id, duplicate}; starts the download
   {"cmd": "library"}                   every game: id, name, state, size,
-                                       has_save, last_played, playtime_s
-  {"cmd": "game", "id": ...}           the full record, for the game page
+                                       has_save, last_played, playtime_s,
+                                       play_count (the active profile's), the
+                                       active profile's last played first
+  {"cmd": "game", "id": ...}           the full record, for the game page; the
+                                       save and history at the top are the
+                                       active profile's, played has everyone's
   {"cmd": "download", "id": ...}       download, retry or resume
   {"cmd": "cancel_download", "id": ...}
   {"cmd": "uninstall", "id": ...}      removes the cart; keeps the record, saves
   {"cmd": "remove", "id": ...}         removes the record too; keeps the saves
-  {"cmd": "clear_save", "id": ...}     moves the save aside, never deletes it
+                                       (save_kept: any profile has one)
+  {"cmd": "clear_save", "id": ...}     moves the active profile's save aside,
+                                       never deletes it
   {"cmd": "set_network", "id": ..., "allow": bool}
                                        the player's answer for a game that asks
                                        for network domains; until it's "allow",
@@ -79,6 +86,29 @@ Library commands (milestone 003; see library/store.py):
   {"cmd": "storage"}                   free space, reserve, carts and saves
   {"cmd": "sync"}                      replies once every library write
                                        before it is on disk (tests, tools)
+
+Profile commands (milestone 017; see library/store.py). Errors are
+{"ok": false, "error": code, "detail": words}:
+  {"cmd": "profiles"}                  -> profiles [{id, name, color}], active,
+                                       max (8), colors (8)
+  {"cmd": "add_profile", "name": ..., "color": n}
+                                       -> {id}; doesn't switch. Errors bad_name
+                                       (1-16 printable characters), name_taken
+                                       (case aside), bad_color (0-7), too_many
+  {"cmd": "edit_profile", "id": ..., "name"?: ..., "color"?: n}
+                                       errors no_such_profile, bad_name,
+                                       name_taken, bad_color
+  {"cmd": "set_profile", "id": ...}    -> {active, changed}; launches, saves and
+                                       the library's history are its from now.
+                                       Refused ("game") while there's a game,
+                                       launching, running or paused: a game's
+                                       save is the profile's that launched it
+  {"cmd": "delete_profile", "id": ...} -> {active, saves_removed}: the profile,
+                                       its saves and its history. Refused
+                                       for the last one ("last_profile"), and
+                                       ("game") for the one whose game there
+                                       is. Deleting the active one makes the
+                                       first left active
 
 Library records reach the disk on the store's writer thread, not the loop
 (see store.Writer): replies come from memory, the files follow.
@@ -98,6 +128,9 @@ Events (supervisor -> every client):
       state: connecting, downloading, verifying, installed, failed,
       cancelled or interrupted; error: {kind, retryable, detail}; ~4/s at most
   {"event": "library_changed", "id": ...}
+      id null: every game may be different (another active profile)
+  {"event": "profiles", "profiles": [...], "active": ...}
+      after add_profile, edit_profile, set_profile and delete_profile
   {"event": "carts_changed"}           the dev carts may be different: "list" again
   {"event": "saved", "game": ..., "cart": ..., "frame": ...}   a save is on disk
   {"event": "save_failed", "game": ..., "cart": ..., "reason": ...}   a write failed
@@ -108,12 +141,17 @@ Events (supervisor -> every client):
 terminated's reason is "cancelled" for a launch cancelled by quit.
 
 Playtime (milestone 016): a library game's record keeps playtime_s, its
-time in front all told: while the state is running for it, from its first
-frame or a resume to a pause, its end or a restart. Not while it launches,
-nor paused or suspended; dev carts get none. It's added to the record at
-each of those, and while the game runs each time the total passes a whole
-minute (--playtime-step), so a supervisor that dies loses less than a
-minute: the record's whole minutes are right.
+time in front all told, for each profile (milestone 017): while the state
+is running for it, from its first frame or a resume to a pause, its end or
+a restart. Not while it launches, nor paused or suspended; dev carts get
+none. It's added to the record at each of those, and while the game runs
+each time the total passes a whole minute (--playtime-step), so a
+supervisor that dies loses less than a minute: the record's whole minutes
+are right.
+
+Profiles (milestone 017): a game is launched for the active profile and
+stays that profile's (Game.profile) until it ends, restart included: its
+save, playtime, last played and play count are that profile's.
 Every game runs with --save <saves>/<profile>/<id>.sav (dev carts:
 dev-<name>.sav) and --save-every, so its saves live outside the library.
 A library game also runs with --no-net unless its record's network is
@@ -182,7 +220,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library import store, validate  # noqa: E402
 
 LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "uninstall", "remove",
-                    "clear_save", "set_network", "storage")
+                    "clear_save", "set_network", "storage", "profiles", "add_profile", "edit_profile",
+                    "set_profile", "delete_profile")
 
 RAISE_RETRY_S = 0.1  # a raise that failed is tried once more after this
 # Client output backlogs: past LAGGING, download progress is skipped for
@@ -339,6 +378,13 @@ def parse_bytes(s):
     return int(s)
 
 
+def profile_id(s):
+    """--profile: a directory under saves/, so an id like any profile's."""
+    if not store.valid_profile_id(s):
+        raise argparse.ArgumentTypeError(f"not a profile id: {s!r}")
+    return s
+
+
 def later(seconds, fn, *args):
     """fn(*args) after a while, on a thread that doesn't hold up the exit.
     threading.Timer's own is joined at exit: stopped within 3 s of a Quit,
@@ -408,9 +454,10 @@ class EventLog(JsonLog):
 
 class Game:
     def __init__(self, cart, proc, hb_read_fd, unit, log_path, frames_path, game_id=None, save_path=None,
-                 spec=None, frames_max=16 << 20, oom_base=0, tasks_where=None, tasks_base=0):
+                 spec=None, frames_max=16 << 20, oom_base=0, tasks_where=None, tasks_base=0, profile=None):
         self.cart = cart            # dev cart file name, or the library id
         self.game_id = game_id      # library id, or None for a dev cart
+        self.profile = profile      # the profile it was launched for: its save, playtime and plays
         self.spec = spec or {}      # launch()'s arguments, to launch it again
         self.restart = False        # launch it again once it has exited
         self.save_path = save_path
@@ -446,7 +493,7 @@ class Game:
         # A launch under way, until it has launched (Supervisor.launched) or
         # ended; on disk meanwhile, so a supervisor that dies first counts it.
         self.pending = True
-        self.played_before = None  # (last_played, play_count) before this launch, for a cancel
+        self.played_before = None  # mark_played's: the profile's history before this launch, for a cancel
         self.front_since = None  # running in front since then, its playtime not yet added
 
 
@@ -719,17 +766,22 @@ class Supervisor:
         self.broadcast({"event": "rejected", "cart": key, "game": gid, "reason": reason, "detail": detail})
         return {"ok": False, "reason": reason, "detail": detail}
 
-    def launch(self, cart=None, extra_args=(), pads=None, game=None):
+    def launch(self, cart=None, extra_args=(), pads=None, game=None, profile=None):
+        """profile: the active one's, but for a restart's relaunch, which is
+        the game's."""
         with self.lock:
             if self.game:
                 return {"ok": False, "error": "a game is already running"}
+            profile = profile or self.library.active
+            if not self.library.profile(profile):
+                return {"ok": False, "error": f"no such profile: {profile}"}
             net_args = []
             if game:
                 rec, info, problem = self.check_library_game(game)
                 if rec is None:
                     return {"ok": False, "error": problem}
                 key, gid, path = game, game, self.library.cart(game)
-                save_path = self.library.save_path(game)
+                save_path = self.library.save_path(game, profile)
                 label = game
                 problem = problem or self.precheck_limits(key, info)
                 # Fails closed: a game nobody has said yes for stays offline,
@@ -743,7 +795,7 @@ class Supervisor:
                     return {"ok": False, "error": f"no such cart: {cart}"}
                 key, gid = cart, None
                 label = os.path.splitext(cart)[0]
-                save_path = os.path.join(self.library.saves, f"dev-{label}.sav")
+                save_path = os.path.join(self.library.profile_dir(profile), f"dev-{label}.sav")
                 self.dev_build(cart)
                 info, problem = self.check_dev_cart(cart, path)
                 problem = problem or self.precheck_limits(key, info)
@@ -816,17 +868,17 @@ class Supervisor:
             os.close(w)
             logf.close()
             self.game = Game(key, proc, r, unit, log_path, frames_path, game_id=gid, save_path=save_path,
-                             spec={"cart": cart, "extra_args": list(extra_args), "game": game},
+                             spec={"cart": cart, "extra_args": list(extra_args), "game": game, "profile": profile},
                              frames_max=self.frames_max, oom_base=oom_base, tasks_where=tasks_where,
-                             tasks_base=tasks_base)
+                             tasks_base=tasks_base, profile=profile)
             self.write_pidfile()
             self.save_failures(key)  # the launch is pending
             self.events.write("launch", cart=key, game=gid, pid=proc.pid, unit=unit, cmd=cmd,
                               gl=info.get("gl"), video_driver=env.get("SDL_VIDEODRIVER"),
-                              log=log_path, frames=frames_path, save=save_path,
+                              log=log_path, frames=frames_path, save=save_path, profile=profile,
                               network="deny" if net_args else "manifest" if not gid else "allow")
             if gid:
-                self.game.played_before = self.library.mark_played(gid)
+                self.game.played_before = self.library.mark_played(gid, profile)
             threading.Thread(target=self.read_heartbeat, args=(self.game,), daemon=True).start()
             threading.Thread(target=self.wait_game, args=(self.game,), daemon=True).start()
             # Off the loop: deleting files on the card can take a while.
@@ -969,7 +1021,7 @@ class Supervisor:
                             "id": game.game_id, "reason": reason})
             if event == "save_set_aside" and game.game_id:
                 with self.lock:
-                    self.library.record_save_set_aside(game.game_id)
+                    self.library.record_save_set_aside(game.game_id, game.profile)
         elif kind == "I" and len(parts) >= 4:
             abi, save_size, us = int(parts[1]), int(parts[2]), int(parts[3])
             self.events.write("runner_info", cart=game.cart, game=game.game_id, abi=abi,
@@ -1151,7 +1203,7 @@ class Supervisor:
             game.pending = False
             self.save_failures(game.cart)
             if reason == "cancelled" and game.game_id:
-                self.library.unmark_played(game.game_id, game.played_before)  # nor was it a play
+                self.library.unmark_played(game.game_id, game.played_before, game.profile)  # nor was it a play
             self.add_playtime(game, self.behind(game))
             ran_s = time.monotonic() - game.started
             rec = self.events.write("terminated", cart=game.cart, game=game.game_id, rc=rc, reason=reason,
@@ -1213,14 +1265,14 @@ class Supervisor:
 
     def add_playtime(self, game, seconds):
         if game.game_id and seconds > 0:
-            self.library.add_playtime(game.game_id, seconds)
+            self.library.add_playtime(game.game_id, seconds, game.profile)
 
     def playtime_tick(self, game, now):
         """While it runs, from the watchdog: the time so far into its record
         whenever its total passes a whole --playtime-step, so a supervisor
         that dies takes less than that with it, and the record's whole
         minutes stay right."""
-        stored, step = self.library.playtime(game.game_id), self.args.playtime_step
+        stored, step = self.library.playtime(game.game_id, game.profile), self.args.playtime_step
         if (stored + now - game.front_since) // step > stored // step:
             self.add_playtime(game, now - game.front_since)
             game.front_since = now
@@ -1665,7 +1717,7 @@ class Supervisor:
             return {"ok": True, "state": self.state, "cart": g.cart if g else None,
                     "game": g.game_id if g else None,
                     "pid": g.pid if g else None, "pause_mode": self.args.pause,
-                    "slots": self.slots, "later_slots": self.later_slots}
+                    "slots": self.slots, "later_slots": self.later_slots, "profile": self.library.active}
         if cmd == "pad_lost":
             return self.pad_lost(msg.get("key"), msg.get("why"), msg.get("t"))
         if cmd == "set_pads":
@@ -1804,8 +1856,13 @@ def main():
                    help="installed games: <id>/game.json and <id>/cart.wasc")
     p.add_argument("--downloads", default=os.path.expanduser("~/couchmix/downloads"))
     p.add_argument("--saves", default=os.path.expanduser("~/couchmix/saves"),
-                   help="saves, under <profile>/; never touched by uninstall or remove")
-    p.add_argument("--profile", default="default")
+                   help="saves, under <profile id>/; never touched by uninstall or remove")
+    p.add_argument("--profile", default="default", type=profile_id,
+                   help="the first profile's id, from before there were profiles (milestone 017): "
+                        "made Player 1 when there's no profiles.json, and a record from milestone "
+                        "016's play history is its")
+    p.add_argument("--profiles", default=None,
+                   help="the profiles and the active one (default: profiles.json beside --saves)")
     p.add_argument("--save-every", type=int, default=10,
                    help="seconds between the runner's periodic saves (0: only on exit)")
     p.add_argument("--fetch-python", default=sys.executable or "python3")

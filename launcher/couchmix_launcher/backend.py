@@ -145,6 +145,9 @@ class Backend(QObject):
     allGamesChanged, allGames = view_property("allGames", "QVariantMap")
     optionsChanged, options = view_property("options", "QVariantMap")
     headerChanged, header = view_property("header", "QVariantMap")
+    pmenuChanged, pmenu = view_property("pmenu", "QVariantMap")
+    whosChanged, whos = view_property("whos", "QVariantMap")
+    pformChanged, pform = view_property("pform", "QVariantMap")
     pageChanged, page = view_property("page", "QVariantMap")
     pageStatusChanged, pageStatus = view_property("pageStatus", "QVariantMap")
     kbChanged, kb = view_property("kb", "QVariantMap")
@@ -170,6 +173,9 @@ class Backend(QObject):
         "allGames": Console.all_view,
         "options": Console.options_view,
         "header": Console.header_view,
+        "pmenu": Console.pmenu_view,
+        "whos": Console.whos_view,
+        "pform": Console.pform_view,
         "page": Console.page_view,
         "pageStatus": Console.page_status_view,
         "kb": Console.kb_view,
@@ -259,7 +265,7 @@ class Backend(QObject):
                                  self.wrap(lambda: self.console.on_system_up()),
                                  self.wrap(lambda: self.console.on_system_down()), parent=self)
         self.console = Console(self.sup, self.inp, self.bt, log, self.timer, system=self.system,
-                               place_path=getattr(args, "state", None))
+                               place_path=getattr(args, "state", None), boot_path=getattr(args, "boot_mark", None))
         # The power button is watched from the first frame on (on_first_frame):
         # its scan, systemd-inhibit and python3-evdev's import are 0.15 s of a
         # cold start at boot, and nothing can show a press before then anyway.
@@ -486,6 +492,12 @@ class Backend(QObject):
                  "action": k.action or ""} for r, row in enumerate(osk.LAYOUT) for k in row]
 
     kbLayout = Property("QVariantList", _kb_layout, constant=True)
+
+    def _name_layout(self):
+        return [{"row": r, "col": k.col, "span": k.span, "label": k.label, "upper": k.caption(True),
+                 "action": k.action or ""} for r, row in enumerate(osk.NAMES) for k in row]
+
+    nameLayout = Property("QVariantList", _name_layout, constant=True)
 
     @Slot(str, bool)
     def anim(self, name, running):

@@ -8,9 +8,15 @@
 !spike/pi/labwc/environment
 !launcher/couchmix_launcher
 !launcher/qml
+!launcher/fonts
+!launcher/assets
 !system/couchmix_system
 !system/sim/bin/wpctl
 !system/sim/bin/pw-dump
+!system/sim/bin/pw-play
+!system/sim/bin/wlopm
 !system/sim/fake_pipewire.py
+!system/sim/fake_wlopm.py
+!system/sim/fake_wlr_randr.py
 !dev/console
 **/__pycache__

@@ -36,6 +36,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from couchmix_launcher import library_ui as lib  # noqa: E402
 from couchmix_launcher import osk  # noqa: E402
+from couchmix_launcher import profiles as prof  # noqa: E402
 from couchmix_launcher.theme import THEMES  # noqa: E402
 
 
@@ -652,6 +653,7 @@ def screens(ctx):
     time.sleep(1.0)
 
     living_room(ctx, pad, sup, system, to, probe, blocks)
+    profiles_part(ctx, pad, sup, system, to, probe)
 
     # The power menu, from the Pi's power button (a key here); Home held
     # is nothing.
@@ -755,7 +757,11 @@ def living_room(ctx, pad, sup, system, to, probe, blocks):
     ctx.shot("54-dim", 0)
     off = ctx.wait_log("screen_off", t, timeout=14)
     power = ctx.wait_log("screen_power", t, timeout=3, on=False)
-    wl = wlopm()
+    # The launcher logs its ask as it sends it; couchmix-system's wlopm
+    # takes some tens of ms after.
+    deadline = time.monotonic() + 2
+    while " off" not in (wl := wlopm()) and time.monotonic() < deadline:
+        time.sleep(0.05)
     ctx.check("goes_off", off and power and " off" in wl, wl)
     ctx.shot("55-off", 0.5)
     t = pad.press("right", 0.6)
@@ -770,6 +776,137 @@ def living_room(ctx, pad, sup, system, to, probe, blocks):
               [(e["seconds"], e["frames"], e["drawn"]) for e in slept])
     ctx.shot("56-awake", 0.4)
     system.call("set_screen_off", seconds=900)
+
+
+def profiles_part(ctx, pad, sup, system, to, probe):
+    """Milestone 017: the avatar's profile menu, Add profile typed on the
+    pad with a colour, home as the new profile, Edit profile with Delete
+    and its question, a switch with a game suspended and its question,
+    Who's playing after the screen was off and at boot (the launcher
+    started again with the runtime directory's mark gone), and the new
+    profile deleted, so one is left. With one profile, the screen waking
+    from off earlier asked nothing."""
+    ctx.check("one_profile_asks_nothing", not [e for e in ctx.events() if e["kind"] == "whos_open"])
+    pad.press("up", 0.1)
+    pad.press("left", 0.1)
+    pad.press("left", 0.2)
+    t = pad.press("confirm", 0.3)
+    ctx.check("avatar_opens_the_profile_menu", ctx.wait_log("profile_menu_open", t, timeout=2, profiles=1))
+    ctx.shot("57-profile-menu")
+    pad.press("down", 0.1)
+    t = pad.press("confirm", 0.3)  # Add profile
+    ctx.check("add_profile_opens", ctx.wait_log("profile_form_open", t, timeout=2, id=None))
+    ctx.shot("58-profile-add")
+    for a in prof.plan("Sam", color=4, start=1):  # Blue; Player 1 has the first
+        pad.press(a, 0.05)
+    time.sleep(0.3)
+    ctx.shot("59-profile-add-typed")
+    t = pad.press("start", 0.1)
+    sub = ctx.wait_log("profile_submit", t, timeout=2)
+    ctx.check("add_profile_sends_the_name_and_colour", sub and (sub["name"], sub["color"]) == ("Sam", 4), sub)
+    switched = ctx.wait_log("profile", t, timeout=3, ours=True)
+    sam = switched and switched["id"]
+    ctx.check("switches_to_the_new_profile", sam and sup.call("status").get("profile") == sam, switched)
+    ctx.shot("60-home-new-profile", 0.6)
+
+    # Edit profile, Delete, and its question (Cancel).
+    pad.press("up", 0.1)
+    t = pad.press("confirm", 0.3)
+    ctx.check("menu_with_two", ctx.wait_log("profile_menu_open", t, timeout=2, profiles=2))
+    ctx.shot("61-profile-menu-two")
+    pad.press("down", 0.1)
+    pad.press("down", 0.1)
+    t = pad.press("confirm", 0.3)  # Edit profile
+    ctx.check("edit_profile_opens", ctx.wait_log("profile_form_open", t, timeout=2, id=sam, deletable=True))
+    pad.press("up", 0.1)
+    for _ in range(9):
+        pad.press("right", 0.04)
+    ctx.shot("62-profile-edit")
+    t = pad.press("confirm", 0.3)
+    ctx.check("delete_asks", ctx.wait_log("confirm_open", t, timeout=2, cmd="delete_profile"))
+    ctx.shot("63-dialog-delete-profile")
+    pad.press("confirm", 0.2)  # Cancel: where its focus starts
+    ctx.check("cancel_deletes_nothing", len((sup.call("profiles") or {}).get("profiles") or []) == 2)
+    pad.press("back", 0.4)  # home, on the avatar, where the form came from
+    pad.press("down", 0.3)
+
+    # Player 1, with Sam's game suspended: close it first.
+    m = time.monotonic()
+    to(("game", probe))
+    pad.press("confirm", 0.1)
+    ctx.check("sam_plays", sup.wait_state("running", m, 5))
+    time.sleep(0.5)
+    m = time.monotonic()
+    sup.call("home", t=m)
+    sup.wait_state("paused", m, 3)
+    time.sleep(0.8)
+    pad.press("up", 0.1)
+    pad.press("left", 0.1)
+    t = pad.press("confirm", 0.2)
+    pad.press("up", 0.1)
+    t = pad.press("confirm", 0.3)  # Player 1
+    ctx.check("switch_asks_first", ctx.wait_log("confirm_open", t, timeout=2, cmd="profile_switch"))
+    ctx.shot("64-dialog-profile-switch")
+    m = time.monotonic()
+    pad.press("confirm", 0.1)  # Close and switch
+    ctx.check("closes_then_switches", sup.wait_state("idle", m, 8)
+              and ctx.wait_log("profile", m, timeout=3, id="default", ours=True))
+    time.sleep(1.0)
+
+    # Who's playing, when the screen wakes from off.
+    t = time.monotonic()
+    r = system.call("set_screen_off", seconds=16, dim_seconds=6)  # 5 s is the least dim it takes
+    ctx.check("short_screen_off_again", r and r.get("ok"), r)
+    ctx.check("off_again", ctx.wait_log("screen_off", t, timeout=20))
+    time.sleep(0.8)
+    t = pad.press("confirm", 0.6)
+    ctx.check("whos_playing_after_off", ctx.wait_log("whos_open", t, timeout=2, why="wake"))
+    system.call("set_screen_off", seconds=900)
+    ctx.shot("65-whos-playing")
+    pad.press("back", 0.2)
+    ctx.check("whos_playing_needs_an_a", not ctx.wait_log("screen", t, timeout=0.3, screen="home"))
+    t = pad.press("confirm", 0.4)
+    ctx.check("one_a_carries_on", ctx.wait_log("screen", t, timeout=2, screen="home")
+              and sup.call("status").get("profile") == "default")
+
+    # And at boot: the launcher again, the runtime directory's mark gone.
+    mark = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "couchmix-whos-playing")
+    ctx.check("boot_mark_made", os.path.exists(mark))
+    pid = ctx.launcher_pid()
+    os.kill(pid, 15)
+    time.sleep(1.0)
+    os.remove(mark)
+    t = time.monotonic()
+    env = {**os.environ, "PYTHONPATH": os.path.dirname(HERE)}
+    with open(os.path.join(ctx.args.results, "launcher.out"), "a") as out:
+        subprocess.Popen([sys.executable, "-m", "couchmix_launcher", "--results", ctx.args.results,
+                          "--state", "/tmp/couchmix-launcher-state.json"], env=env, stdout=out, stderr=out)
+    ctx.check("whos_playing_at_boot", ctx.wait_log("whos_open", t, timeout=20, why="boot"))
+    ctx.wait_log("first_content", t, timeout=20)
+    ctx.shot("66-whos-playing-boot", 1.0)
+    pad.press("right", 0.1)
+    pad.press("confirm", 0.5)  # Sam
+    ctx.check("boot_choice_switches", ctx.wait_log("profile", t, timeout=3, id=sam, ours=True))
+
+    # Sam deleted, from Edit profile: Player 1 alone again.
+    time.sleep(0.5)
+    pad.press("up", 0.1)
+    pad.press("left", 0.1)
+    pad.press("confirm", 0.2)
+    pad.press("down", 0.1)
+    pad.press("down", 0.1)
+    pad.press("confirm", 0.3)  # Edit profile
+    pad.press("up", 0.1)
+    for _ in range(9):
+        pad.press("right", 0.04)
+    pad.press("confirm", 0.2)
+    pad.press("left", 0.1)
+    t = pad.press("confirm", 0.5)  # Delete
+    ps = (sup.call("profiles") or {})
+    ctx.check("deleted_one_left", ctx.wait_log("delete_profile_press", t, timeout=2)
+              and [p["id"] for p in ps.get("profiles") or []] == ["default"] and ps.get("active") == "default", ps)
+    ctx.check("deleted_back_home", ctx.wait_log("screen", t, timeout=2, screen="home"))
+    ctx.shot("67-home-after-delete", 0.6)
 
 
 def wlopm():
@@ -999,6 +1136,9 @@ def quick_home_after_restart(ctx, sup):
 
 MOCKS = os.path.join(os.path.dirname(os.path.dirname(HERE)), "docs", "design", "shots")
 CLOCK = (1480, 60, 1650, 116)  # the top bar's time: the mockups say 7:42 PM
+# The top bar's avatar (and its ring): the active profile's since milestone
+# 017, where the mockups draw a placeholder "C".
+AVATAR = (1646, 46, 1730, 130)
 
 
 # What milestone 015 changed on purpose, left out of the comparison:
@@ -1011,7 +1151,7 @@ SKIP = {"settings": [(700, 250, 1920, 960)], "pairing": [(480, 570, 1440, 830)]}
 
 def differs(shot, mock, stride=2, by=40, skip=()):
     """The share of pixels (every stride-th each way) that differ by more
-    than by in a channel, the clock and the skip boxes left out, and a
+    than by in a channel, the clock, the avatar and the skip boxes left out, and a
     side-by-side of the two at half size with the difference, next to the
     shot."""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -1029,7 +1169,7 @@ def differs(shot, mock, stride=2, by=40, skip=()):
     bad = n = 0
     for y in range(0, h, stride):
         for x in range(0, w, stride):
-            if any(l <= x < r and t <= y < bo for l, t, r, bo in (CLOCK,) + tuple(skip)):
+            if any(l <= x < r and t <= y < bo for l, t, r, bo in (CLOCK, AVATAR) + tuple(skip)):
                 continue
             i = y * line + 4 * x
             d = max(abs(pa[i] - pb[i]), abs(pa[i + 1] - pb[i + 1]), abs(pa[i + 2] - pb[i + 2]))

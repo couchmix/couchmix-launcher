@@ -14,8 +14,12 @@ the probe suspended: home over it, its Options, and the switch question.
 Milestone 016's: Display's Screen off after and its choices, the test
 screen (bare, and with buttons, a trigger and the sticks held), the
 starting screen with B Cancel (cancelled), and home dimmed.
-Nothing is answered yes: every dialog is cancelled, and no order is
-pressed. Writes DIR/<screen>-<mode>.png and DIR/shots.json.
+Milestone 017's: the profile menu, Add profile (a test profile typed on
+the pad), Edit profile on Delete profile and its question, the question
+before a switch with a game suspended, and Who's playing (the launcher
+restarted as at boot); the test profile is deleted after each round.
+Nothing else is answered yes: every other dialog is cancelled, and no
+order is pressed. Writes DIR/<screen>-<mode>.png and DIR/shots.json.
 """
 
 import argparse
@@ -28,6 +32,15 @@ import time
 HOME = os.path.expanduser("~")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import couchmix_bench as bench  # noqa: E402
+
+# The launcher's profiles module (its form's keys), deployed beside the
+# spike on the Pi, and beside it in the repo.
+for _d in (os.path.join(HOME, "couchmix-launcher"),
+           os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "launcher")):
+    if os.path.isdir(os.path.join(_d, "couchmix_launcher")):
+        sys.path.insert(0, _d)
+        break
+from couchmix_launcher import profiles as prof  # noqa: E402
 
 RT = os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
 os.environ.setdefault("WAYLAND_DISPLAY", "wayland-0")
@@ -310,6 +323,130 @@ class Shots:
         self.ensure_idle()
         self.home()
         self.living_room(mode)
+        self.ensure_idle()
+        self.home()
+        self.profiles(mode)
+
+    def to_avatar(self):
+        """Up to the top bar, and left to the avatar if the gear has it."""
+        t = self.tap("up", 0.3)
+        e = self.wait("focus_moved", t, 1.0, screen="home")
+        if e and e.get("to") == "gear":
+            self.tap("left", 0.3)
+
+    def profile_menu(self):
+        self.to_avatar()
+        t = self.tap("a", 0.5)
+        return self.wait("profile_menu_open", t, 2.0)
+
+    def profiles(self, mode):
+        """Milestone 017: the profile menu, Add profile (a test profile,
+        "Shots", typed on the pad, in Blue), the menu with two, Edit
+        profile on Delete profile and its question (cancelled), the question
+        before a switch with the probe suspended (cancelled), Who's playing
+        (the launcher restarted with its boot mark gone), and the test
+        profile deleted from Edit profile after, so only the first is
+        left."""
+        said = self.sup.call("profiles")
+        first = (said.get("profiles") or [{}])[0].get("id")
+        if not said.get("ok") or len(said.get("profiles") or []) != 1:
+            self.note(f"profiles: expected one to start from: {said}")
+            return
+        if not self.profile_menu():
+            self.note("the avatar didn't open the profile menu")
+            return
+        self.grim(f"profile-menu-{mode}")
+        self.tap("down", 0.3)
+        t = self.tap("a", 0.5)  # Add profile
+        if not self.wait("profile_form_open", t, 2.0, id=None):
+            self.note("Add profile didn't open")
+            self.home()
+            return
+        self.grim(f"profile-add-{mode}")
+        used = {p.get("color") for p in said["profiles"]}
+        start = next(i for i in range(len(prof.COLORS)) if i not in used)
+        for a in prof.plan("Shots", color=4, start=start):
+            self.tap({"confirm": "a"}.get(a, a), 0.12)
+        self.grim(f"profile-add-typed-{mode}")
+        t = self.tap("start", 0.5)
+        mine = self.wait("profile", t, 3.0, ours=True)
+        if not mine:
+            self.note("the new profile didn't come in")
+            self.home()
+            return
+        shots = mine["id"]
+        try:
+            self.home()
+            if self.profile_menu():
+                self.grim(f"profile-menu-two-{mode}")
+                self.tap("down", 0.2)
+                self.tap("down", 0.2)
+                t = self.tap("a", 0.5)  # Edit profile
+                if self.wait("profile_form_open", t, 2.0, id=shots):
+                    self.tap("up", 0.2)
+                    for _ in range(9):
+                        self.tap("right", 0.08)
+                    self.grim(f"profile-edit-{mode}")
+                    t = self.tap("a", 0.5)
+                    if self.wait("confirm_open", t, 2.0, cmd="delete_profile"):
+                        self.grim(f"dialog-delete-profile-{mode}")
+                    self.tap("b", 0.4)  # Cancel
+                    self.tap("b", 0.4)
+            self.home()
+            # The probe, as Shots, suspended: Player 1 asks first.
+            m = self.sup.mark()
+            r = self.sup.call("launch", cart="probe.wasc")
+            if r.get("ok") and self.sup.wait_state("running", m, 20):
+                time.sleep(1.5)
+                m = self.sup.mark()
+                t = self.tap("home", 0.2)
+                if self.sup.wait_state("paused", m, 3) and self.wait("painted", t, 3.0, state="paused"):
+                    time.sleep(0.5)
+                    if self.profile_menu():
+                        self.tap("up", 0.3)
+                        t = self.tap("a", 0.5)
+                        if self.wait("confirm_open", t, 2.0, cmd="profile_switch"):
+                            self.grim(f"dialog-profile-switch-{mode}")
+                        self.tap("b", 0.4)
+                    self.home()
+            self.ensure_idle()
+            # Who's playing: the launcher again, as at boot.
+            mark = os.path.join(RT, "couchmix-whos-playing")
+            if os.path.exists(mark):
+                os.remove(mark)
+            t = time.monotonic()
+            subprocess.run(["systemctl", "--user", "restart", "couchmix-launcher"], capture_output=True)
+            if self.wait("whos_open", t, 20.0, why="boot"):
+                self.wait("first_content", t, 10.0)
+                self.grim(f"whos-playing-{mode}", 1.5)
+                t = self.tap("a", 0.6)  # Shots, the one playing last: one A carries on
+                if not self.wait("screen", t, 2.0, screen="home"):
+                    self.note("A on Who's playing didn't go home")
+            else:
+                self.note("no Who's playing after the launcher started again")
+            # Shots deleted from Edit profile.
+            self.home()
+            if self.profile_menu():
+                self.tap("down", 0.2)
+                self.tap("down", 0.2)
+                t = self.tap("a", 0.5)
+                if self.wait("profile_form_open", t, 2.0, id=shots):
+                    self.tap("up", 0.2)
+                    for _ in range(9):
+                        self.tap("right", 0.08)
+                    self.tap("a", 0.5)
+                    self.tap("left", 0.3)
+                    t = self.tap("a", 0.8)  # Delete
+                    self.wait("delete_profile_press", t, 2.0)
+        finally:
+            self.ensure_idle()
+            left = self.sup.call("profiles")
+            if shots in [p.get("id") for p in left.get("profiles") or []]:
+                self.note("Shots wasn't deleted from the screens: deleted through the supervisor")
+                if left.get("active") == shots:
+                    self.sup.call("set_profile", id=first)
+                self.sup.call("delete_profile", id=shots)
+            self.home()
 
     def living_room(self, mode):
         """Milestone 016: the starting screen with B Cancel (the bench's

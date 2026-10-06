@@ -328,8 +328,11 @@ the audit, before the gaps were built: 65 done, 5 partial, 14 missing.
 
 | Item | Status | Evidence |
 |---|---|---|
-| A single local profile, always active | done | No profile UI; `--profile default` everywhere. |
-| The active profile anchors saves and play history | done | Saves in `saves/<profile>/<id>.sav` (`Library.save_path`); play history (`last_played`, `play_count`, `last_run`) is in the game's record, which is the same thing while there's one profile. |
+| A single local profile, always active | done | Milestone 017: up to eight local profiles, one always active (`profiles.json`, `store.Library`); the first is the old `default`, as Player 1. |
+| The active profile anchors saves and play history | done | Saves in `saves/<profile>/<id>.sav`; last played, playtime and play count per profile in each record's `played` (milestone 017). `test_library_supervisor.Profiles`, bench `profiles`. |
+| Profile names and avatars | done | Milestone 017: a name (the name keyboard) and one of eight colours; the avatar is its letter on its colour. Add and Edit profile, `test_console_profiles`, `test_profiles_ui`. |
+| Quick player switching | done | Milestone 017: the avatar's profile menu, and Who's playing at boot and after the screen was off; a suspended game is closed first. Bench `whos_playing`. |
+| Per-profile history, saves, and settings | partial | Saves, playtime, last played and home's recent order and place are per profile; every setting is shared, as milestone 017 decided. |
 | Multiple local players joining a session | done | Sticky runner slots (`pad_slots.h`, `pad_slots_test.py`); a pad joining during a slow load gets its own slot (M002 Pi, fake pads, during the Godot cart's 9 s load). That cart is ABI 3, so `slots_more_pi_test` now loads the bench's slow cart, which hasn't run on the Pi. Four real pads: HANDS_ON 14. |
 
 ## L Saves and progress

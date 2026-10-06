@@ -7,11 +7,12 @@ frames and types.
     client that opens the way Screen Sharing does.
   - Enter on the probe's tile starts it, and its frame is on screen; the
     keyboard is the game's pad 0.
-  - Home from the keyboard over a game: F1 opens the Home menu and Enter
-    resumes; Escape opens it too, and Escape (back) resumes; F1 in the
-    menu resumes (the launcher's own key: labwc's keybinds skip it).
+  - Home from the keyboard over a game: F1 suspends it and shows home,
+    the game's tile first, and Enter resumes; Escape is Home too, and
+    Escape (back) on home leaves the game suspended; F1 on home resumes
+    (the launcher's own key: labwc's keybinds skip it).
   - labwc's default keys (Alt-F4, Alt-Tab) do nothing to the game.
-  - Quit to library from the menu.
+  - Close game from its Options menu (F3, Start on a pad).
   - The state volume outlives the container: docker stop quits the game
     with a save, and after up the save, the logs and the library's place
     are still there, and the game plays on from its save.
@@ -41,40 +42,59 @@ SHOTS = os.environ.get("COUCHMIX_DEV_SHOTS")
 PROBE_BG = (16, 16, 32)
 PROBE_BAR = (80, 220, 120)
 PROBE_LIT = (255, 200, 40)
-# The launcher's colors (launcher/qml/Main.qml): text, the focused row's
-# amber, and a background that's a gradient between cBgTop and cBg.
-FG = (235, 235, 240)
-ACCENT = (255, 196, 64)
-WHITE = (255, 255, 255)
+# The launcher's colors in light, its first appearance
+# (couchmix_launcher/theme.py): the ground, the text and the focus ring.
+GROUND = (244, 244, 241)
+TEXT = (25, 25, 21)
+RING = (233, 87, 11)
 
 
-def launcher_bg(c):
-    r, g, b = c
-    return 17 <= r <= 27 and 19 <= g <= 31 and 27 <= b <= 44
+def near(ref, tol=3):
+    return lambda c: all(abs(a - b) <= tol for a, b in zip(c, ref))
+
+
+def is_home(f):
+    """Home (launcher/qml/Home.qml), laid out for 1080p and scaled: the
+    wordmark at the top left, the first tile of the row focused (the
+    ring's bottom edge) and the ground below the row. All games has its
+    smaller tiles' ring higher up; a menu over home dims the wordmark."""
+    sx, sy = f.width / 1920, f.height / 1080
+    mark = f.crop(int(120 * sx), int(65 * sy), int(225 * sx), int(45 * sy))
+    ring = f.crop(int(160 * sx), int(812 * sy), int(440 * sx), int(16 * sy))
+    below = f.crop(int(100 * sx), int(850 * sy), int(1500 * sx), int(100 * sy))
+    return (mark.share(near(TEXT, 8), 1) > 0.05 and ring.share(near(RING), 1) > 0.1
+            and below.share(near(GROUND, 2), 2) > 0.99)
+
+
+def is_library(f):
+    """The library as a fresh console has it: home, nothing suspended."""
+    return is_home(f) and not suspended(f)
+
+
+def suspended(f):
+    """The Suspended badge, a light pill at the first tile's top left."""
+    sx, sy = f.width / 1920, f.height / 1080
+    pill = f.crop(int(145 * sx), int(312 * sy), int(195 * sx), int(40 * sy))
+    return pill.share(lambda c: min(c) > 225, 1) > 0.5
+
+
+def is_menu(f):
+    """Home over the suspended game: Home suspends it and shows home, its
+    tile first and focused, with the Suspended badge."""
+    return is_home(f) and suspended(f)
+
+
+def is_options(f):
+    """The Options menu beside the first tile: its focused row ringed,
+    home dimmed behind it."""
+    sx, sy = f.width / 1920, f.height / 1080
+    row = f.crop(int(700 * sx), int(298 * sy), int(520 * sx), int(8 * sy))
+    mark = f.crop(int(120 * sx), int(65 * sy), int(225 * sx), int(45 * sy))
+    return row.share(near(RING), 1) > 0.5 and mark.share(near(TEXT, 8), 1) < 0.01
 
 
 def is_probe(f):
     return f.share(lambda c: c == PROBE_BG) > 0.5 and f.share(lambda c: c == PROBE_BAR) > 0
-
-
-def is_library(f):
-    """The library as a fresh console has it: the Couchmix title, the
-    first tile focused (a white ring), and the launcher's background where
-    there's nothing (the bottom right)."""
-    w, h = f.width, f.height
-    sx, sy = w / 1920, h / 1080  # laid out for 1080p, scaled
-    title = f.crop(int(120 * sx), int(50 * sy), int(310 * sx), int(60 * sy))
-    tile = f.crop(int(100 * sx), int(205 * sy), int(300 * sx), int(300 * sy))
-    empty = f.crop(int(1500 * sx), int(620 * sy), int(380 * sx), int(320 * sy))
-    return (title.share(lambda c: c == FG, 1) > 0.02 and tile.share(lambda c: c == WHITE, 1) > 0.01
-            and empty.share(launcher_bg, 2) > 0.99 and f.share(lambda c: c == PROBE_BG) < 0.05)
-
-
-def is_menu(f):
-    """The Home menu: its focused row in amber over the dimmed game."""
-    right = f.crop(f.width * 2 // 3, 0, f.width // 3, f.height)
-    dark = right.share(lambda c: max(c) < 24, 2) > 0.9
-    return f.share(lambda c: c == ACCENT) > 0.01 and dark
 
 
 def bar_x(f):
@@ -179,7 +199,7 @@ class Keyboard(Base):
         self.vnc.key("z", False)
         self.see(lambda f: is_probe(f) and lit(f) == 0, "probe-a-released", timeout=3)
 
-    def test_3_f1_opens_the_home_menu_and_enter_resumes(self):
+    def test_3_f1_suspends_the_game_and_enter_resumes(self):
         self.see(is_probe, "probe")
         since = self.con.clock()
         self.vnc.tap("F1")
@@ -192,16 +212,25 @@ class Keyboard(Base):
         self.assertEqual(self.con.sup("status")["state"], "running")
         self.assert_moving()
 
-    def test_4_escape_is_home_over_the_game_and_back_in_the_menu(self):
+    def test_4_escape_is_home_over_the_game_and_back_on_home(self):
         self.see(is_probe, "probe")
         self.vnc.tap("Escape")
         self.see(is_menu, "escape-menu")
+        self.assertEqual(self.con.sup("status")["state"], "paused")
+        # Back on home does nothing: the game stays suspended, not quit.
+        since = self.con.clock()
         self.vnc.tap("Escape")
+        time.sleep(0.5)
+        self.see(is_menu, "escape-on-home")
+        self.assertEqual(self.con.sup("status")["state"], "paused", "Escape on home did something")
+        cmds = [e["cmd"] for e in self.con.jsonl("events.jsonl", since) if e.get("kind") == "cmd"]
+        self.assertEqual([c for c in cmds if c != "status"], [])
+        self.vnc.tap("Return")
         self.see(is_probe, "escape-resumed")
         self.assert_moving()
-        self.assertEqual(self.con.sup("status")["state"], "running", "Escape didn't quit the game")
+        self.assertEqual(self.con.sup("status")["state"], "running")
 
-    def test_5_f1_in_the_menu_resumes(self):
+    def test_5_f1_on_home_resumes(self):
         self.see(is_probe, "probe")
         self.vnc.tap("F1")
         self.see(is_menu, "f1-menu-again")
@@ -228,15 +257,14 @@ class Keyboard(Base):
         self.see(is_probe, "after-alt-keys")
         self.assertEqual(self.con.sup("status")["state"], "running")
 
-    def test_7_quit_to_library_from_the_menu(self):
+    def test_7_close_game_from_its_options(self):
         self.see(is_probe, "probe")
         self.vnc.tap("F1")
-        self.see(is_menu, "menu-for-quit")
-        for _ in range(3):  # Resume, Browse library, Restart game, Quit to library
-            self.vnc.tap("Down")
-            time.sleep(0.15)
+        self.see(is_menu, "menu-for-close")
+        self.vnc.tap("F3")  # Options: Close game is first
+        self.see(is_options, "options")
         self.vnc.tap("Return")
-        self.see(is_library, "library-after-quit")
+        self.see(is_library, "library-after-close")
         self.assertEqual(self.con.sup("status")["state"], "idle")
 
     def assert_moving(self):
@@ -269,7 +297,10 @@ class Clipboard(Base):
     def test_paste_a_url_into_add_a_game(self):
         self.see(is_library, "library", timeout=30)
         since = self.con.clock()
-        self.vnc.tap("Return")  # no games: the first tile is Add a game
+        self.vnc.tap("Return")  # no games: home's one tile is All games
+        self.assertTrue(self.wait_log("launcher.jsonl", lambda e: e.get("kind") == "screen"
+                                      and e.get("screen") == "all", since))
+        self.vnc.tap("Return")  # and its one tile Add a game
         self.assertTrue(self.wait_log("launcher.jsonl", lambda e: e.get("kind") == "add_open", since))
         url = "https://example.com/games/from-the-mac.wasc"
         self.vnc.cut(url)

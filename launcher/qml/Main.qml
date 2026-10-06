@@ -53,7 +53,9 @@ Item {
                      || root.screen === "game" || root.screen === "add"
                      || root.screen === "pairing" || root.screen === "settings"
                      || root.screen === "order" || root.screen === "padtest"
+                     || root.screen === "profile" || root.screen === "whos"
             focused: root.screen === "home" ? (backend.home.bar || "") : ""
+            buttons: root.screen !== "whos"
         }
 
         Home { anchors.fill: parent; active: root.screen === "home" }
@@ -64,6 +66,11 @@ Item {
         Settings { anchors.fill: parent; active: root.screen === "settings" }
         Order { anchors.fill: parent; active: root.screen === "order" }
         PadTest { anchors.fill: parent; active: root.screen === "padtest" }
+        WhosPlaying { anchors.fill: parent; active: root.screen === "whos" }
+        ProfileForm { anchors.fill: parent; active: root.screen === "profile" }
+
+        // The profile menu, under the avatar (milestone 017).
+        ProfileMenu { anchors.fill: parent; shown: root.screen === "home" }
 
         // Over the scrim: the Options menu's hints are its own.
         Hints {

@@ -40,13 +40,26 @@ class RestartOverAGame(Base):
         return super().run_cmd(args, **kw)
 
     def test_the_save_is_on_disk_before_logind(self):
-        real = Supervisor(os.path.join(self.tmp, "real"), runner=RUNNER, save_every=0)  # saves only on exit
+        self.restart_over_a_game(None)
+
+    def test_a_second_profiles_game_saves_to_its_saves(self):
+        # Milestone 017: the game is the profile's that launched it, and
+        # its save on the way out is that profile's.
+        self.restart_over_a_game("Sam")
+        self.assertFalse(os.path.exists(os.path.join(self.real.dirs["saves"], "default", "dev-savecart.sav")))
+
+    def restart_over_a_game(self, profile):
+        real = self.real = Supervisor(os.path.join(self.tmp, "real"), runner=RUNNER, save_every=0)  # saves only on exit
         with open(os.path.join(real.dirs["carts"], "savecart.wasc"), "wb") as f:
             f.write(fixture("savecart.wasc"))
-        self.save = os.path.join(real.dirs["saves"], "default", "dev-savecart.sav")
         self.save_at_logind = "not asked"
         sup = real.start()
         self.addCleanup(real.cleanup)
+        pid = "default"
+        if profile:
+            pid = sup.call("add_profile", name=profile, color=2)["id"]
+            self.assertTrue(sup.call("set_profile", id=pid)["ok"])
+        self.save = os.path.join(real.dirs["saves"], pid, "dev-savecart.sav")
         os.symlink(real.sock, os.path.join(self.tmp, "sup.sock"))  # where the service looks
 
         n = sup.mark()

@@ -787,7 +787,8 @@ class Place(Base):
         self.press("right", "right", "right")
         c.home_view()
         self.advance(PLACE_SAVE_S)
-        self.assertEqual(read_place(self.path), {"focus": ("game", "g03"), "index": 3, "appearance": "light"})
+        self.assertEqual(read_place(self.path), {"focus": ("game", "g03"), "index": 3, "appearance": "light",
+                                                "profile": None, "places": {}})
         self.c = c = self.console()
         self.connect(games=self.many())
         self.assertEqual(c.row_index(), 3)
@@ -878,7 +879,8 @@ class Place(Base):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         with open(self.path, "w") as f:
             json.dump({"focus": ["settings"], "index": 2, "first_row": 1}, f)
-        self.assertEqual(read_place(self.path), {"focus": None, "index": 2, "appearance": "light"})
+        self.assertEqual(read_place(self.path), {"focus": None, "index": 2, "appearance": "light", "profile": None,
+                                                "places": {}})
         self.c = c = self.console()
         self.connect()
         self.assertEqual(c.row_index(), 2)
