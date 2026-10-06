@@ -926,11 +926,12 @@ class Service:
         self.log("slots", slots=self.slots.wire())
         self.show_leds()
 
-    def show_leds(self, slot_of=None):
-        """Light each connected pad's LEDs for its current slot (or the one
-        slot_of says)."""
+    def show_leds(self):
+        """Light each connected pad's LEDs for its current slot: with a game
+        suspended and a player order set meanwhile, the new order's."""
+        slot_of = self.slots.of if self.ordered and self.state == "paused" else self.slot_of
         for p in self.pads.values():
-            slot = (slot_of or self.slot_of)(p.key)
+            slot = slot_of(p.key)
             if slot is not None and p.shown != slot and set_pad_leds(p.node, slot):
                 p.shown = slot
                 self.log("pad_leds", key=p.key, slot=slot)
@@ -944,7 +945,7 @@ class Service:
         a resume puts the game's back."""
         self.ordered = True
         self.log("slots", slots=self.slots.wire(), later=True, state=self.state)
-        self.show_leds(self.slots.of)
+        self.show_leds()
         return {"ok": True, "slots": self.slots.wire(), "later": True}
 
     # ── pads ──
@@ -1143,8 +1144,11 @@ class Service:
             else:
                 # A restarted service picks the numbering up from the
                 # supervisor, which kept it; a restarted supervisor gets ours.
-                if theirs:
+                # An order set while a game was suspended is newer than
+                # what the supervisor kept (it refuses set_pads during a game).
+                if theirs and not self.ordered:
                     self.slots.adopt(theirs, self.connected_keys())
+                self.ordered = False
                 for key in self.connected_keys():
                     self.slots.assign(key)
                 self.push_slots()
@@ -1229,7 +1233,10 @@ class Service:
                 return {"ok": False, "error": "slots must be {slot: key}"}
             if any(not 0 <= s < MAX_SLOTS for s in new) or len(set(new.values())) != len(new):
                 return {"ok": False, "error": f"slots are 0 to {MAX_SLOTS - 1}, one key each"}
-            self.slots.by_slot = new
+            # Only pads that are here, and every pad here numbered: one that
+            # went or came after the launcher looked would otherwise hold a
+            # slot it can't use, or have none.
+            self.slots.adopt(new, self.connected_keys())
             if self.state in GAME_OWNS_SLOTS:
                 return self.order_for_later()
             self.push_slots()
