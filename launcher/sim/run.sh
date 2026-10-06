@@ -63,6 +63,9 @@ rm -rf "$FAKES" && mkdir -p "$FAKES"
 ln -s "$REPO/system/sim/bin/wpctl" "$REPO/system/sim/bin/pw-dump" "$REPO/system/sim/bin/pw-play" "$FAKES/"
 # wlopm, for the screen going off (milestone 016): the image has none.
 ln -s "$REPO/system/sim/bin/wlopm" "$FAKES/"
+# nmcli, NetworkManager pretended (milestone 018): the image has neither.
+ln -s "$REPO/system/sim/bin/nmcli" "$FAKES/"
+rm -f /tmp/couchmix-first-setup
 if [ "$MODE" = screens ] || [ "$MODE" = design ]; then
   ln -s "$REPO/system/sim/bin/wlr-randr" "$FAKES/"
 fi
@@ -74,7 +77,8 @@ if [ "$MODE" = design ]; then
   cp "$REPO/launcher/sim/design-tv.json" "$COUCHMIX_FAKE_DIR/wlr-randr.json"
 fi
 PATH="$FAKES:$PATH" PYTHONPATH="$REPO/system" python3 -m couchmix_system --results "$RESULTS" \
-  --settings /tmp/couchmix-settings.json --power-dry-run > "$RESULTS/system.out" 2>&1 &
+  --settings /tmp/couchmix-settings.json --power-dry-run --setup-marker /tmp/couchmix-first-setup \
+  > "$RESULTS/system.out" 2>&1 &
 # The appearance it starts in: launcher-state.json's, as after a restart.
 STATE=/tmp/couchmix-launcher-state.json
 rm -f "$STATE"

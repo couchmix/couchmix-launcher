@@ -259,6 +259,41 @@ echo 'SUBSYSTEM=="hidraw", KERNELS=="0005:057E:*|0003:057E:*", GROUP="input", MO
 sudo udevadm control --reload
 sudo udevadm trigger --action=change --subsystem-match=hidraw 2>/dev/null || true
 
+say "Wi-Fi from the controller (polkit)"
+# Milestone 018: couchmix-system joins, changes and forgets Wi-Fi through
+# NetworkManager (nmcli) as the console's user, from its user service, with
+# no password. NetworkManager's own polkit policy and Debian's rule (sudo and
+# netdev groups) already allow it for the user of an active local session,
+# and the user manager counts as one today. This rule allows it outright for
+# this user, whatever logind makes of the session, and for these three
+# actions only:
+#   settings.modify.system  add, change and delete system connections
+#   network-control         bring connections up and down
+#   wifi.scan               ask for a Wi-Fi scan
+# Not turning Wi-Fi or networking off, the hostname, global DNS, sleep, or
+# anything outside NetworkManager. polkit picks the file up by itself.
+# Undo: sudo rm /etc/polkit-1/rules.d/50-couchmix-network.rules
+rules=/etc/polkit-1/rules.d/50-couchmix-network.rules
+tmp=$(mktemp)
+cat > "$tmp" <<RULES
+// Made by couchmix-spike/pi/setup.sh (milestone 018): $USER, the console's
+// user, may join, change and forget Wi-Fi networks through NetworkManager
+// without a password, so couchmix-system can do it from the controller.
+polkit.addRule(function(action, subject) {
+    if (subject.user == "$USER" &&
+        (action.id == "org.freedesktop.NetworkManager.settings.modify.system" ||
+         action.id == "org.freedesktop.NetworkManager.network-control" ||
+         action.id == "org.freedesktop.NetworkManager.wifi.scan")) {
+        return polkit.Result.YES;
+    }
+});
+RULES
+if ! sudo cmp -s "$tmp" "$rules"; then
+  sudo install -o root -g polkitd -m 640 "$tmp" "$rules"
+  echo "installed $rules"
+fi
+rm -f "$tmp"
+
 say "a pad's link supervision timeout (couchmix-lsto)"
 # couchmix-bt sets each gamepad's link supervision timeout to 5 s once it
 # connects (milestone 015): Linux leaves the spec's 20 s, and a pad that

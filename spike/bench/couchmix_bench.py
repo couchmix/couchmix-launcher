@@ -2317,6 +2317,63 @@ def sc_pad_test(ctx):
     return {"passed": bool(ok), "metrics": out}
 
 
+def sc_network_screen(ctx):
+    """Settings > Network (milestone 018), only looked at: the bench's pad
+    brings the section into view, the launcher asks couchmix-system for a
+    scan, and couchmix-system's state names the Wi-Fi network that nmcli
+    itself says is in use, with a list of what's nearby. No row is pressed:
+    nothing is joined, forgotten or changed."""
+    if not ctx.pad:
+        return {"skipped": "needs --pad uinput"}
+    if not ctx.qt_launcher():
+        return {"skipped": "needs the Qt launcher"}
+    path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "couchmix-system.sock")
+    try:
+        system = Sup(path, timeout=3)
+        st = system.call("network")
+    except (OSError, TimeoutError) as e:
+        return {"skipped": f"needs couchmix-system ({e})"}
+    if not st.get("ok") or not (st.get("network") or {}).get("available"):
+        return {"skipped": f"couchmix-system has no NetworkManager ({(st.get('network') or {}).get('error')})"}
+    ctx.ensure_idle()
+    wake_screen(ctx)
+    leave_pairing_screen(ctx)
+    pad, out = ctx.pad, {}
+    pad.tap("up")
+    time.sleep(0.2)
+    pad.tap("right")
+    time.sleep(0.2)
+    t = pad.tap("a")
+    if not ctx.wait_launcher("screen", t, timeout=3, screen="settings"):
+        return {"passed": False, "error": "Settings didn't open"}
+    for _ in range(3):  # Display, Sound, Controllers, Network
+        pad.tap("down")
+        time.sleep(0.2)
+    scan = ctx.wait_launcher("wifi_scan_sent", t, timeout=3)
+    out["scan_asked"] = bool(scan)
+    net = {}
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        net = system.call("network").get("network") or {}
+        if net.get("scanned") and not net.get("scanning"):
+            break
+        time.sleep(0.5)
+    r = subprocess.run(["nmcli", "-t", "-f", "IN-USE,SSID", "dev", "wifi", "list", "--rescan", "no"],
+                       capture_output=True, text=True, timeout=15)
+    in_use = next((ln[2:].replace("\\:", ":") for ln in r.stdout.splitlines() if ln.startswith("*:")), None)
+    wifi = net.get("wifi") or {}
+    out.update(ssid=wifi.get("ssid"), nmcli_ssid=in_use, signal=wifi.get("signal"),
+               connectivity=net.get("connectivity"), networks=len(net.get("networks") or []),
+               ethernet=net.get("ethernet"))
+    ctx.screenshot("network-screen")
+    pad.tap("b")  # back to home: the sections, then the gear
+    time.sleep(0.3)
+    pad.tap("b")
+    time.sleep(0.3)
+    ok = scan and wifi.get("ssid") == in_use and (in_use is None or out["networks"] > 0)
+    return {"passed": bool(ok), "metrics": out}
+
+
 def sc_playtime(ctx):
     """Playtime (milestone 016): probe as a library game, in front 65 s,
     Home (suspended 15 s, which doesn't count), resumed for 60 s; then the
@@ -2809,6 +2866,7 @@ CHECKS = [
     ("pad_silent_pairing", sc_pad_silent_pairing),
     ("launch_cancel", sc_launch_cancel),
     ("pad_test", sc_pad_test),
+    ("network_screen", sc_network_screen),
     ("playtime", sc_playtime),
     ("screen_sleep", sc_screen_sleep),
     ("profiles", sc_profiles),

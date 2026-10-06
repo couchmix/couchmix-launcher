@@ -14,8 +14,9 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 | `couchmix_system/sound.py` | Which sink is the HDMI one, and volume and mute through `wpctl`, behind an interface tests fake. |
 | `couchmix_system/settings.py` | `~/couchmix/settings.json`, written atomically on a thread of its own. |
 | `couchmix_system/info.py` | Versions, uptime, temperature, throttling. |
+| `couchmix_system/network.py` | Wi-Fi and Ethernet through NetworkManager's `nmcli` (milestone 018): the network in use and what's nearby, joining (the network in use kept until the new one works, and brought back if it doesn't), forgetting. |
 | `systemd/couchmix-system.service` | The user unit, in `couchmix.target`, ordered before the launcher. |
-| `sim/` | Stand-ins for wlr-randr (a recorded TV), wlopm and PipeWire (`pw-dump`, `wpctl`) for the Docker sims; `sim/pipewire/`, a check against the real PipeWire; `sim/edid/`, the EDID reading checked against edid-decode over real displays' EDIDs. |
+| `sim/` | Stand-ins for wlr-randr (a recorded TV), wlopm, nmcli (`fake_nmcli.py`: a few Wi-Fi networks, wrong passwords and all) and PipeWire (`pw-dump`, `wpctl`) for the Docker sims; `sim/nm/`, the image that runs the Wi-Fi tests against the real nmcli; `sim/pipewire/`, a check against the real PipeWire; `sim/edid/`, the EDID reading checked against edid-decode over real displays' EDIDs. |
 | `tests/` | Unit tests, and `wlr-randr/`: what wlr-randr prints for four kinds of TV and the sim's headless output. |
 | `pi/` | Checks that need the real Pi: `check_sound.py` (volume and mute against a PipeWire recording of the HDMI sink) and `check_restart.py` (a real Restart over a game with a save, timed). |
 
@@ -41,6 +42,18 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 - **Power:** a game in front is quit the way Quit does (it saves), with up to
   10 s to exit, then `systemctl --no-ask-password reboot` (or `poweroff`).
   `--power-dry-run` asks logind `CanReboot`/`CanPowerOff` instead.
+- **Wi-Fi:** NetworkManager does it, through `nmcli`, as the console's user
+  (`spike/pi/setup.sh` installs a polkit rule for exactly that). A new
+  network gets a connection of its own, autoconnect off until it works;
+  then it's named as the network and used from then on, after a reboot
+  too. A join that fails (a wrong password, out of range, no internet when
+  the console was online) deletes it and brings back the network that was
+  in use. Scans only while the launcher's Network screen asks. Read again
+  whenever `nmcli monitor` says something changed, and every minute (not
+  over a game). No password is ever logged.
+- **First-time setup:** while `~/couchmix/first-setup` exists the launcher
+  runs it (`setup` in the state); it asks for the marker's removal when
+  it's done. `{"cmd": "setup", "run": true}` makes it again.
 
 ## Tests
 
@@ -48,6 +61,15 @@ Standard library only:
 
 ```sh
 cd system && python3 -m unittest discover -s tests
+```
+
+The Wi-Fi tests (`tests/test_network.py`) run there against the sim's
+pretend nmcli, and the same tests against the real nmcli over
+python-dbusmock's NetworkManager template, from the repo root:
+
+```sh
+docker build -t m18-nm-test system/sim/nm
+docker run --rm -v "$PWD/system":/system:ro -w /system m18-nm-test python3 -m unittest tests.test_network
 ```
 
 Sound against real PipeWire and WirePlumber (trixie's, in Docker, with null

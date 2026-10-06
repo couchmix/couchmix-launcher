@@ -10,7 +10,8 @@ in `spike/launcher/`, which stays as the fallback.
 | `couchmix_launcher/backend.py` | Feeds the Console socket messages, presses and keys, and hands QML whatever changed. |
 | `couchmix_launcher/render.py` | Draws nothing while a game is in front (the gate), and the `painted`, `first_frame` and `frames` records the bench reads. |
 | `couchmix_launcher/app.py` | The window: native Wayland, app_id `couchmix-launcher`, fullscreen from the first frame. |
-| `couchmix_launcher/osk.py`, `library_ui.py` | The URL keyboard and every sentence the UI says, moved over from the spike. |
+| `couchmix_launcher/osk.py`, `library_ui.py` | The on-screen keyboards (a URL, a profile's name, a Wi-Fi password) and every sentence the UI says, moved over from the spike. |
+| `couchmix_launcher/netsetup.py` | Settings > Network, joining and forgetting Wi-Fi, and the first-time setup (milestone 018), mixed into the Console. |
 | `couchmix_launcher/theme.py`, `covers.py` | The colours, light and dark, and each game's cover: the milestone 014 mockups' `theme()` and `cover()` ([docs/design](../docs/design)), ported. |
 | `couchmix_launcher/brand.py` | The wordmark (`assets/`, the user's SVGs), drawn at the size it's shown. |
 | `qml/` | The screens: home, All games, Game info, Add a game, Settings and its pickers (the TV mode, Screen off after, a pad's Test and Forget), pairing, Change player order, the controller test, the Options menu, the power menu, dialogs, toasts, the starting screen and the veil a sleeping screen dims under. `Theme.qml` has the colours and type. |
@@ -25,13 +26,16 @@ The unit tests need only Python:
 
 ```sh
 cd launcher && python3 -m unittest tests.test_console tests.test_console_settings tests.test_console_living \
-  tests.test_console_profiles tests.test_osk tests.test_library_ui tests.test_theme
+  tests.test_console_profiles tests.test_console_network tests.test_osk tests.test_library_ui tests.test_theme
 ```
 
 `test_console_living` is milestone 016's: the screen dimming and going
 off, B on the starting screen, playtime in Game info, and the controller
 test. `test_console_profiles` is milestone 017's (profiles), and
-`test_profiles_ui` draws its screens headless, in both modes. `test_console_settings` and `test_settings_ui` (milestone 006: Settings,
+`test_profiles_ui` draws its screens headless, in both modes.
+`test_console_network` is milestone 018's (Wi-Fi and the first-time
+setup), and `test_network_ui` draws them against the real couchmix-system
+with the sim's pretend nmcli. `test_console_settings` and `test_settings_ui` (milestone 006: Settings,
 the power menu, home's place) use the real couchmix-system from
 `../system`. `test_theme` checks the colours and covers against the
 mockups' own (`tests/design_reference.json`, made from `docs/design` by
@@ -161,8 +165,38 @@ it opens Test.
 The test screen (milestone 016) draws the pad flat, its buttons, sticks
 and triggers live from couchmix-input's `test_pad` stream, named as the
 pad's own labels. Every press shows and none acts, Home included
-(couchmix-input holds it back from the supervisor), except B, which
-leaves, and A, which is also the screen's Rumble.
+(couchmix-input holds it back from the supervisor), B too: held for 2 s it
+leaves, with a ring filling round "Hold B to leave" (milestone 018). The
+triggers drive the pad's motors, ZL the left and ZR the right, as hard as
+they're pulled (couchmix-input does that, through a Switch pad's hidraw
+node as the runner does).
+
+## Wi-Fi and the first-time setup
+
+Settings > Network (milestone 018) shows Ethernet when it's plugged in, the
+Wi-Fi network in use with its signal and Connected (or No internet), and
+the networks nearby, strongest first, a lock on the secured ones. A on one
+joins it: a saved or open one at once, a secured one after its password
+on the password keyboard (every key a US keyboard has, Shift for each
+key's other character, the characters dots until Show). The join screen
+says how it goes, then Connected or a plain sentence: that password
+didn't work, out of range, no internet. couchmix-system does the joining
+(its `network.py`): the network in use stays until the new one works, and
+if it doesn't the console goes back to it and says so ("Back on X"). A on
+the network in use, or Forget on a saved one, asks first on Cancel; the
+one in use asks twice. B on the join screen leaves it, and a toast says
+how it went. Nothing typed is logged.
+
+The first-time setup runs while couchmix-system says so (its marker,
+`~/couchmix/first-setup`, which `spike/pi/setup.sh` doesn't write): the
+pairing screen (A is Next), Wi-Fi (skipped when the console is online
+already, by cable or the Imager's settings; "Set up Wi-Fi later" too), Who's
+playing (the profile form renaming the first profile), and the TV check
+("Does this look right?": Keep, or the TV mode picker), each with "Step N
+of 4" in the top bar. Home does nothing meanwhile. It ends on home, and
+the marker goes. To run it again, a hidden command:
+`python3 -m couchmix_system --send '{"cmd": "setup", "run": true}'` from
+`~/couchmix-system`.
 
 ## Profiles
 
@@ -241,8 +275,9 @@ confirm, there and in Settings, opens on Cancel: A presses the focused
 button.
 
 Change player order (Settings > Controllers): A on each pad in the order
-wanted makes it the next player, and its LEDs follow at once; the pads
-that don't press keep their order after those that do; B or Done ends it.
+wanted makes it the next player, and its LEDs follow at once. Done comes,
+focused, once every pad has pressed (milestone 018); B leaves at any time,
+and the pads that didn't press keep their order after those that did.
 couchmix-input keeps the order as the library's numbering, which reaches
 games through the supervisor's sticky slots (`COUCHMIX_PAD_SLOTS`); a
 suspended game keeps its own until it's started again.

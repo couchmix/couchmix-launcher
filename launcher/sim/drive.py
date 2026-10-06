@@ -461,8 +461,16 @@ def screens(ctx):
     t = pad.press("confirm", 0.4, key="e4:17:d8:00:04:01", slot=1)
     ctx.check("order_a_on_a_pad", ctx.wait_log("player_order", t, timeout=2))
     ctx.shot("27-order-pressed")
-    t = pad.press("back", 0.4)
-    ctx.check("order_b_is_done", ctx.wait_log("order_close", t, timeout=2, why="back"))
+    # Milestone 018: no Done until every pad has pressed; then it's there,
+    # focused, and A presses it.
+    p = ctx.wait_log("order_press", t, timeout=1)
+    ctx.check("order_no_done_yet", p and p.get("done") is False, p)
+    t = pad.press("confirm", 0.4)
+    p = ctx.wait_log("order_press", t, timeout=2, key="sim/pad0")
+    ctx.check("order_done_once_every_pad_pressed", p and p.get("done") is True, p)
+    ctx.shot("27-order-done")
+    t = pad.press("confirm", 0.4)
+    ctx.check("order_a_on_done", ctx.wait_log("order_close", t, timeout=2, why="done"))
     # Forget, on a pad paired over Bluetooth (the first is the sim's own,
     # by cable, which has nothing to forget: A opens its test). A connected
     # one offers Test and Forget (milestone 016). It opens on Cancel.
@@ -471,7 +479,11 @@ def screens(ctx):
         pad.press("down", 0.15)
         t = pad.press("confirm", 0.3)
         if ctx.wait_log("test_open", t, timeout=0.3):
-            pad.press("back", 0.3)
+            # Its own B leaves only held (milestone 018).
+            t = time.monotonic()
+            pad.pad_state(["b"])
+            ctx.wait_log("test_close", t, timeout=3)
+            pad.pad_state([])
             continue
         if ctx.wait_log("picker_open", t, timeout=0.3, list="pad"):
             ctx.shot("27-pad-menu")
@@ -524,6 +536,7 @@ def screens(ctx):
     ctx.shot("30-settings-sound")
     pad.press("back", 0.2)
     pad.press("down", 0.1)  # Controllers
+    pad.press("down", 0.1)  # Network (milestone 018: network_part has its shots)
     pad.press("down", 0.5)  # Storage
     ctx.shot("31-settings-storage")
     pad.press("down", 0.5)  # About
@@ -654,6 +667,7 @@ def screens(ctx):
 
     living_room(ctx, pad, sup, system, to, probe, blocks)
     profiles_part(ctx, pad, sup, system, to, probe)
+    network_part(ctx, pad, sup, bt, system)
 
     # The power menu, from the Pi's power button (a key here); Home held
     # is nothing.
@@ -732,9 +746,15 @@ def living_room(ctx, pad, sup, system, to, probe, blocks):
     for a in ("confirm", "up", "start", "x"):
         pad.press(a, 0.05)
     t = pad.hold("home", 0.1)
-    ctx.check("pad_test_only_b_leaves", not ctx.wait_log("test_close", t, timeout=0.6))
-    t = pad.press("back", 0.3)
-    ctx.check("pad_test_b_leaves", ctx.wait_log("test_close", t, timeout=2, why="back"))
+    t = pad.press("back", 0.1)  # a tap of its B: shown, not acted on (milestone 018)
+    ctx.check("pad_test_only_b_held_leaves", not ctx.wait_log("test_close", t, timeout=0.6))
+    t = time.monotonic()
+    pad.pad_state(["b"])  # held: the ring fills, and at 2 s it's gone
+    ctx.shot("53b-padtest-holding-b", 0.9)
+    closed = ctx.wait_log("test_close", t, timeout=3, why="held")
+    pad.pad_state([])
+    ctx.check("pad_test_b_held_2_s_leaves", closed and 1.9 <= closed["t"] - t <= 2.6,
+              closed and round(closed["t"] - t, 2))
     pad.press("back", 0.1)
     pad.press("back", 0.5)  # home
 
@@ -907,6 +927,166 @@ def profiles_part(ctx, pad, sup, system, to, probe):
               and [p["id"] for p in ps.get("profiles") or []] == ["default"] and ps.get("active") == "default", ps)
     ctx.check("deleted_back_home", ctx.wait_log("screen", t, timeout=2, screen="home"))
     ctx.shot("67-home-after-delete", 0.6)
+
+
+def settings_from_home(ctx, pad):
+    """Settings, from home's row: up to the top bar, the gear, A."""
+    pad.press("up", 0.2)
+    pad.press("right", 0.2)
+    t = pad.press("confirm", 0.5)
+    return ctx.wait_log("screen", t, timeout=2, screen="settings")
+
+
+def network_part(ctx, pad, sup, bt, system):
+    """Milestone 018: Settings > Network against the pretend nmcli
+    (system/sim/fake_nmcli.py); a password typed on the pad and a join; a
+    wrong password, and back on the network that was in use; forgetting
+    the network in use, asked twice (cancelled); Ethernet above Wi-Fi; the
+    fake's bonded pad dropping its key in pairing mode and paired fresh on
+    the pairing screen (the hands-on case of 2026-10-06); and the
+    first-time setup, started by its hidden command, from the pairing
+    screen to home."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HERE)), "system", "sim"))
+    import copy
+    import fake_nmcli
+    world = copy.deepcopy(fake_nmcli.WORLD)
+    fake_nmcli.save(world)
+    system.call("network")
+    passwords = ("up the stairs", "not the password")
+
+    def wifi_done(t, timeout=15):
+        return ctx.wait_log("wifi_result", t, timeout=timeout)
+
+    def top_of_pane():
+        for _ in range(8):
+            pad.press("up", 0.05)
+
+    ok = settings_from_home(ctx, pad)
+    for _ in range(3):
+        pad.press("down", 0.1)
+    t = time.monotonic()
+    scan = system.wait(lambda m: m.get("event") == "system" and (m.get("network") or {}).get("scanned"), t - 5, 5)
+    ctx.check("network_screen_scans", ok and scan)
+    ctx.shot("70-settings-network", 0.6)
+    pad.press("confirm", 0.3)
+    ctx.shot("71-settings-network-in")
+    # Upstairs, secured and not saved: its password.
+    pad.press("down", 0.1)
+    t = pad.press("confirm", 0.3)
+    ctx.check("password_keyboard_opens", ctx.wait_log("wifipass_open", t, timeout=2, ssid="Upstairs"))
+    ctx.shot("72-wifi-password")
+    plan = osk.plan_password(passwords[0])
+    for a in plan[:-1]:
+        pad.press(a, 0.03)
+    ctx.shot("73-wifi-password-typed", 0.4)
+    t = pad.press("start", 0.3)
+    ctx.check("join_sent", ctx.wait_log("wifi_join_press", t, timeout=2, ssid="Upstairs", password=True))
+    ctx.shot("74-wifi-joining", 0.2)
+    r = wifi_done(t)
+    ctx.check("joined", r and r.get("result") == "joined", r)
+    ctx.shot("75-wifi-joined", 0.4)
+    pad.press("confirm", 0.4)
+    # Neighbours 5G with a wrong password: back on Upstairs.
+    top_of_pane()
+    pad.press("down", 0.1)
+    pad.press("down", 0.1)
+    t = pad.press("confirm", 0.3)
+    ctx.check("wrong_password_keyboard", ctx.wait_log("wifipass_open", t, timeout=2, ssid="Neighbours 5G"))
+    for a in osk.plan_password(passwords[1]):
+        pad.press(a, 0.03)
+    r = wifi_done(t)
+    ctx.check("wrong_password_falls_back", r and (r.get("result"), r.get("error"), r.get("back_to"))
+              == ("fell_back", "wrong_password", "Upstairs"), r)
+    ctx.shot("76-wifi-wrong-password", 0.4)
+    st = system.call("network") or {}
+    ctx.check("back_on_upstairs", ((st.get("network") or {}).get("wifi") or {}).get("ssid") == "Upstairs")
+    pad.press("back", 0.4)  # Done
+    # Forgetting the network in use asks twice; Cancel.
+    top_of_pane()
+    t = pad.press("confirm", 0.3)
+    ctx.check("network_menu", ctx.wait_log("picker_open", t, timeout=2, list="net"))
+    ctx.shot("77-network-menu")
+    t = pad.press("confirm", 0.3)
+    ctx.check("forget_asks", ctx.wait_log("confirm_open", t, timeout=2, cmd="forget_net"))
+    ctx.shot("78-dialog-forget-network")
+    pad.press("left", 0.1)
+    t = pad.press("confirm", 0.3)
+    ctx.check("forget_in_use_asks_again", ctx.wait_log("confirm_open", t, timeout=2, cmd="forget_net", again=True))
+    ctx.shot("79-dialog-forget-network-in-use")
+    t = pad.press("confirm", 0.3)  # Cancel
+    ctx.check("forget_cancelled", not ctx.wait_log("forget_net_press", t, timeout=0.5))
+    # Ethernet, plugged in: above Wi-Fi.
+    w = fake_nmcli.load()
+    w["devices"][1]["plugged"] = True
+    w["active"]["eth0"] = fake_nmcli.ETH_UUID
+    fake_nmcli.save(w)
+    system.call("network")
+    time.sleep(0.8)
+    ctx.shot("80-settings-network-ethernet")
+    with open(ctx.log_path) as f:
+        text = f.read()
+    with open(os.path.join(ctx.args.results, "system.jsonl")) as f:
+        text += f.read()
+    ctx.check("no_password_in_the_logs", not any(p in text for p in passwords))
+    for _ in range(3):
+        pad.press("back", 0.2)
+
+    # The 8BitDo's case: the fake's bonded pad, in pairing mode, has
+    # dropped its key. On the pairing screen it's paired fresh.
+    settings_from_home(ctx, pad)
+    pad.press("down", 0.1)
+    pad.press("down", 0.2)
+    pad.press("confirm", 0.2)
+    t = pad.press("confirm", 0.3)  # Pair a controller
+    ctx.check("pairing_for_the_stale_pad", ctx.wait_log("pair_open", t, timeout=3))
+    t = time.monotonic()
+    bt.call("fake", op="stale", address="E4:17:D8:00:00:01")
+    fresh = bt.wait(lambda m: m.get("event") == "forgotten" and m.get("reason") == "repair", t, 20)
+    back = bt.wait(lambda m: m.get("event") == "connected" and m.get("address") == "E4:17:D8:00:00:01", t, 40)
+    failed = bt.wait(lambda m: m.get("event") == "failed" and m.get("address") == "E4:17:D8:00:00:01", t, 0.1)
+    ctx.check("stale_pad_paired_fresh", fresh and back and not failed,
+              {"repair": bool(fresh), "connected": bool(back), "failed": failed and failed.get("reason")})
+    ctx.shot("88-pairing-stale-paired", 0.4)
+    pad.press("back", 0.3)
+    for _ in range(3):
+        pad.press("back", 0.2)
+
+    # The first-time setup, by its hidden command, offline so the Wi-Fi
+    # step shows.
+    w = copy.deepcopy(fake_nmcli.WORLD)
+    w["active"]["wlan0"] = None
+    fake_nmcli.save(w)
+    system.call("network")
+    time.sleep(0.5)
+    t = time.monotonic()
+    r = system.call("setup", run=True)
+    ctx.check("setup_by_its_hidden_command", r and r.get("wanted") and ctx.wait_log("setup_start", t, timeout=3), r)
+    ctx.shot("81-setup-1-pairing", 0.8)
+    t = pad.press("confirm", 0.4)
+    ctx.check("setup_step_2", ctx.wait_log("setup_step", t, timeout=2, step=2))
+    ctx.shot("82-setup-2-wifi", 0.6)
+    t = pad.press("confirm", 0.3)  # Couchmix Home: saved, joined straight away
+    r = wifi_done(t)
+    ctx.check("setup_joins", r and r.get("result") == "joined", r)
+    ctx.shot("83-setup-2-joined", 0.4)
+    t = pad.press("confirm", 0.4)  # Next
+    ctx.check("setup_step_3", ctx.wait_log("setup_step", t, timeout=2, step=3))
+    ctx.shot("84-setup-3-profile")
+    t = pad.press("start", 0.5)
+    ctx.check("setup_step_4", ctx.wait_log("setup_step", t, timeout=3, step=4))
+    ctx.shot("85-setup-4-tv")
+    pad.press("right", 0.1)
+    t = pad.press("confirm", 0.3)
+    ctx.check("setup_tv_modes", ctx.wait_log("picker_open", t, timeout=2, list="modes"))
+    ctx.shot("86-setup-4-tv-modes")
+    pad.press("back", 0.2)
+    pad.press("left", 0.1)
+    t = pad.press("confirm", 0.5)
+    done = ctx.wait_log("setup_done", t, timeout=2)
+    st = (system.call("status") or {}).get("setup") or {}
+    ctx.check("setup_ends_on_home", done and ctx.wait_log("screen", t, timeout=2, screen="home")
+              and st.get("wanted") is False, st)
+    ctx.shot("87-setup-done-home", 0.6)
 
 
 def wlopm():
@@ -1145,8 +1325,9 @@ AVATAR = (1646, 46, 1730, 130)
 # Display's TV mode is one row now (a picker has the modes), with
 # Appearance under it, so the pane at the right isn't the mockup's; and
 # the pairing screen's looking row is as tall as a pad's, which moves Done
-# down.
-SKIP = {"settings": [(700, 250, 1920, 960)], "pairing": [(480, 570, 1440, 830)]}
+# down. Milestone 018 put Network after Controllers: the sections from it
+# down are a row lower than the mockup's.
+SKIP = {"settings": [(700, 250, 1920, 960), (100, 540, 700, 960)], "pairing": [(480, 570, 1440, 830)]}
 
 
 def differs(shot, mock, stride=2, by=40, skip=()):
@@ -1193,7 +1374,7 @@ INK = {
     "home": [(1528, 980, 1640, 1032), (1730, 980, 1805, 1032)],  # the hints' words
     "suspended": [(1528, 980, 1640, 1032), (1730, 980, 1805, 1032)],
     "all": [(115, 160, 335, 215), (1590, 170, 1805, 210), (1565, 980, 1805, 1032)],
-    "settings": [(115, 155, 310, 220), (145, 385, 600, 795), (715, 270, 880, 305)],
+    "settings": [(115, 155, 310, 220), (145, 385, 600, 530), (715, 270, 880, 305)],
     "pairing": [(650, 225, 1270, 410)],
 }
 

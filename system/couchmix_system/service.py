@@ -434,7 +434,10 @@ class Service:
         self.publish()
 
     def network_poll(self):
-        self.network.refresh("poll")
+        """The network read again, but not over a game in front: nmcli
+        monitor still says when something changes."""
+        if self.sup_state not in FRONT_STATES:
+            self.network.refresh("poll")
         self.after(NETWORK_EVERY_S, self.network_poll)
 
     def network_soon(self):

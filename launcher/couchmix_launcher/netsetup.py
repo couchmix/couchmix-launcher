@@ -188,6 +188,7 @@ class NetSetup:
 
     def scan_now(self):
         if self.scanning_wanted():
+            self.log("wifi_scan_sent", screen=self.screen)
             self.system.send(cmd="wifi_scan")
             at = self.net_scan_at = self.clock() + SCAN_EVERY_S
             self.timer(SCAN_EVERY_S + 0.06, lambda: self.scan_due(at))

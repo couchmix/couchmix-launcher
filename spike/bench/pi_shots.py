@@ -18,6 +18,9 @@ Milestone 017's: the profile menu, Add profile (a test profile typed on
 the pad), Edit profile on Delete profile and its question, the question
 before a switch with a game suspended, and Who's playing (the launcher
 restarted as at boot); the test profile is deleted after each round.
+Milestone 018's: Settings > Network as the Pi has it (its scan is real;
+no network row is ever pressed: nothing is joined or forgotten), and the
+test screen with B held, the ring filling (it leaves at 2 s).
 Nothing else is answered yes: every other dialog is cancelled, and no
 order is pressed. Writes DIR/<screen>-<mode>.png and DIR/shots.json.
 """
@@ -228,8 +231,16 @@ class Shots:
                 self.note("Screen off after's choices didn't open")
             self.tap("b", 0.4)  # nothing chosen
             self.tap("b", 0.4)
-            for sec in ("sound", "controllers", "storage", "about", "power"):
+            for sec in ("sound", "controllers", "network", "storage", "about", "power"):
                 self.tap("down", 0.5)
+                if sec == "network":
+                    # The real network and a scan's list (milestone 018).
+                    # Right goes in among the rows; no A on any of them.
+                    self.grim(f"settings-network-{mode}", 4.0)
+                    self.tap("right", 0.6)
+                    self.grim(f"settings-network-in-{mode}", 0.6)
+                    self.tap("left", 0.5)
+                    continue
                 self.grim(f"settings-{sec}-{mode}", 0.6)
             self.tap("a", 0.3)  # in, on Restart
             t = self.tap("a", 0.5)
@@ -239,8 +250,8 @@ class Shots:
             # The pairing screen, from Controllers' Pair a controller: a
             # few seconds of real scanning, then Done.
             self.tap("b", 0.3)
-            for _ in range(3):
-                self.tap("up", 0.2)  # Controllers, from Power
+            for _ in range(4):
+                self.tap("up", 0.2)  # Controllers, from Power (Network between, milestone 018)
             self.tap("a", 0.3)  # in, on Pair a controller
             t = self.tap("a", 0.2)
             if self.wait("pair_open", t, 3.0, why="menu"):
@@ -268,7 +279,14 @@ class Shots:
                 self.grim(f"padtest-held-{mode}")
                 for b in ("x", "lb", "lt", "lstick_left", "rstick_up", "up"):
                     self.pad.up(b)
-                self.tap("b", 0.5)
+                # Its own B leaves only held 2 s (milestone 018).
+                t = time.monotonic()
+                self.pad.down("b")
+                self.grim(f"padtest-holding-b-{mode}", 1.0)
+                if not self.wait("test_close", t, 3.0, why="held"):
+                    self.note("holding B didn't leave the test screen")
+                self.pad.up("b")
+                time.sleep(0.4)
             else:
                 self.note("the test screen didn't open on the shots' pad")
             self.home()
