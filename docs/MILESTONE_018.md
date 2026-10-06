@@ -421,14 +421,17 @@ no hands.
 
 ## Review
 
-A review of `m18` (branch `m18-review`, from `d2b0f7d`) confirmed 26
+A review of `m18` (branch `m18-review`, from `d2b0f7d`) confirmed 25
 findings across four lenses (network, Bluetooth, the launcher's flows,
-regressions) and refuted one. Three majors were in the network and
-Bluetooth code, two in the setup's flows. This branch fixes 23, each with
-a test, and leaves three, said why below. Some of the Results above no
-longer hold, and this section replaces them: `--self-connect` is gone,
-the setup's "Set up Wi-Fi later" moved, B after it goes back to the list,
-and the fallback's timing is longer than "about 45" in the worst case.
+regressions) and refuted one. Four were major: no internet check on the
+Pi, the password rebuildable from the logs, Connect skipped after a Pair,
+and the setup's Wi-Fi list losing its focus. This branch fixes 23, each
+with a test. It leaves two (the Imager's copy of the password, and a sim
+flake that needs no change) and skips the `setup.sh` half of one fix, all
+said why below. Some of the Results above no longer hold, and this
+section replaces them: `--self-connect` is gone, "Set up Wi-Fi later"
+moved, B after it goes back to the list, and the fallback can take longer
+than "up to 45 s" in the worst case.
 
 ### Fixed
 
