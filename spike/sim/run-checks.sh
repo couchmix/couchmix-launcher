@@ -61,6 +61,7 @@ if [ -n "${COUCHMIX_SYSTEM:-}" ]; then
   FAKES=/tmp/couchmix-fakes-bin
   rm -rf "$FAKES" /tmp/couchmix-settings.json && mkdir -p "$FAKES"
   command -v wlr-randr > /dev/null || ln -s "$COUCHMIX_SYSTEM/sim/bin/wlr-randr" "$FAKES/"
+  command -v wlopm > /dev/null || ln -s "$COUCHMIX_SYSTEM/sim/bin/wlopm" "$FAKES/"
   if ! command -v wpctl > /dev/null || ! command -v pw-dump > /dev/null; then
     ln -s "$COUCHMIX_SYSTEM/sim/bin/wpctl" "$COUCHMIX_SYSTEM/sim/bin/pw-dump" "$COUCHMIX_SYSTEM/sim/bin/pw-play" "$FAKES/"
   fi

@@ -10,7 +10,9 @@ renders nothing at all.
 
 Frames runs on the render thread. afterSynchronizing marks which frame
 carries a state change, frameSwapped logs it as "painted", and tells the
-backend when a clear frame is out (it freezes on that); it also logs
+backend when a clear frame is out (it freezes on that), and when the dim
+or black veil over a sleeping screen is (milestone 016: it freezes on
+that too); it also logs
 first_frame, first_content, launch_shown (the starting screen is up),
 hidden_frame (a frame swapped while the gate was closed: there should be
 none), slow_swap (a swap that waited SLOW_SWAP_S or more: Qt Wayland waits

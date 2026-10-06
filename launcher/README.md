@@ -13,7 +13,7 @@ in `spike/launcher/`, which stays as the fallback.
 | `couchmix_launcher/osk.py`, `library_ui.py` | The URL keyboard and every sentence the UI says, moved over from the spike. |
 | `couchmix_launcher/theme.py`, `covers.py` | The colours, light and dark, and each game's cover: the milestone 014 mockups' `theme()` and `cover()` ([docs/design](../docs/design)), ported. |
 | `couchmix_launcher/brand.py` | The wordmark (`assets/`, the user's SVGs), drawn at the size it's shown. |
-| `qml/` | The screens: home, All games, Game info, Add a game, Settings and its TV mode picker, pairing, Change player order, the Options menu, the power menu, dialogs, toasts and the starting screen. `Theme.qml` has the colours and type. |
+| `qml/` | The screens: home, All games, Game info, Add a game, Settings and its pickers (the TV mode, Screen off after, a pad's Test and Forget), pairing, Change player order, the controller test, the Options menu, the power menu, dialogs, toasts, the starting screen and the veil a sleeping screen dims under. `Theme.qml` has the colours and type. |
 | `fonts/` | Figtree 500 to 800, and its licence (OFL): loaded at start, so nothing depends on the system's fonts. The screens draw the mockups' 500, 600 and 700 a step heavier (`Theme.qml`), to match the approved screenshots. |
 | `systemd/couchmix-launcher.service` | The user unit, under the stand-in's name, so `couchmix.target` and the bench use it. |
 | `sim/` | The Docker image (`m5-sim`) and a headless run under labwc that screenshots every screen. |
@@ -24,10 +24,13 @@ in `spike/launcher/`, which stays as the fallback.
 The unit tests need only Python:
 
 ```sh
-cd launcher && python3 -m unittest tests.test_console tests.test_console_settings tests.test_osk tests.test_library_ui
+cd launcher && python3 -m unittest tests.test_console tests.test_console_settings tests.test_console_living \
+  tests.test_osk tests.test_library_ui tests.test_theme
 ```
 
-`test_console_settings` and `test_settings_ui` (milestone 006: Settings,
+`test_console_living` is milestone 016's: the screen dimming and going
+off, B on the starting screen, playtime in Game info, and the controller
+test. `test_console_settings` and `test_settings_ui` (milestone 006: Settings,
 the power menu, home's place) use the real couchmix-system from
 `../system`. `test_theme` checks the colours and covers against the
 mockups' own (`tests/design_reference.json`, made from `docs/design` by
@@ -146,16 +149,46 @@ seven at a time), and Appearance under it, light or dark: the launcher's
 own setting, applied at once and kept in `launcher-state.json` with home's
 place, so it's there from the first frame (couchmix-system's
 `settings.json` holds what that service applies). Sound's volume plays a
-short tick at the new level on each step (couchmix-system). Controllers
+short tick at the new level on each step (couchmix-system). Display's
+last row is Screen off after (5, 15 or 30 minutes, 1 hour, or Never;
+15 by default), kept in couchmix-system's `settings.json`. Controllers
 has Pair a controller, Change player order (with a pad connected) and the
-pads, by player number; A on a paired one asks to forget it.
+pads, by player number. A on a connected paired pad offers Test and
+Forget; on one that isn't connected it asks to forget it; on one by cable
+it opens Test.
+
+The test screen (milestone 016) draws the pad flat, its buttons, sticks
+and triggers live from couchmix-input's `test_pad` stream, named as the
+pad's own labels. Every press shows and none acts, Home included
+(couchmix-input holds it back from the supervisor), except B, which
+leaves, and A, which is also the screen's Rumble.
+
+## The screen going dark, and a slow start
+
+With nobody pressing anything over the screens (a suspended game counts;
+a game that's playing never dims), the screen dims to about 30% a third
+of the way into Screen off after (at least 2 minutes in), and at the end
+goes black and couchmix-system turns the output off through wlroots'
+output power management (`wlopm`), so the TV shows no signal and can
+sleep. The launcher freezes on the veil's last frame and draws nothing
+until it wakes (`slept` records what it cost). Any press on any pad, the
+power button, a key, or a pad connecting wakes it, and that press does
+nothing else, nor do its repeats; couchmix-input doesn't send that Home on
+to the supervisor. The logs have `screen_dim`, `screen_off`,
+`screen_wake` and `slept` (the launcher's) and `output_power`
+(couchmix-system's).
+
+On the starting screen, B cancels: the supervisor stops the launch as
+Close game does (it doesn't count toward the failure block), and the
+screens come back as they were.
 
 All games is the whole library, six across, then Add a game, two whole
 rows in view and the top quarter of the next, so it's plain there's more.
 Game info, laid out as Settings, has the game's buttons down the left
 (what A on its tile does: Play, Download or Cancel download; then the
 network permission, Delete, Clear save data; for the suspended game,
-Resume alone) and only the facts its record has.
+Resume alone) and only the facts its record has, first how long it's been
+played ("3 h 20 min", the supervisor's count of time in front) and when.
 
 ## Pads
 

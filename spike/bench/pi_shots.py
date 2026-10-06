@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Milestones 014 and 015 on the Pi, without hands: grim screenshots of
+"""Milestones 014 to 016 on the Pi, without hands: grim screenshots of
 every screen a uinput pad can reach, in light and then dark, and back to
 light. On the Pi, as the console user (it needs the bench's uinput access):
 
@@ -11,6 +11,9 @@ Game info, the Delete dialog, Settings' sections, Display's TV mode and its
 picker, the Restart confirm, the pairing screen (briefly: it scans for
 real), Change player order, the power menu (a uinput power button), and
 the probe suspended: home over it, its Options, and the switch question.
+Milestone 016's: Display's Screen off after and its choices, the test
+screen (bare, and with buttons, a trigger and the sticks held), the
+starting screen with B Cancel (cancelled), and home dimmed.
 Nothing is answered yes: every dialog is cancelled, and no order is
 pressed. Writes DIR/<screen>-<mode>.png and DIR/shots.json.
 """
@@ -126,14 +129,16 @@ class Shots:
         return self.wait("screen", t, 2.0, screen="settings")
 
     def appearance(self, mode):
-        """Settings, Display, in among its rows, down to the last (Dark),
-        up one for Light; A; and home again."""
+        """Settings, Display, in among its rows, down to the last (Screen
+        off after, milestone 016), up one for Dark, two for Light; A; and
+        home again."""
         if not self.settings():
             self.note(f"Settings didn't open for {mode}")
             return False
         self.tap("a", 0.4)
         for _ in range(60):
             self.tap("down", 0.06)
+        self.tap("up", 0.2)
         if mode == "light":
             self.tap("up", 0.2)
         t = self.tap("a", 0.6)
@@ -199,6 +204,16 @@ class Shots:
             else:
                 self.note("the TV mode's picker didn't open")
             self.tap("b", 0.4)  # back to Display, nothing chosen
+            # Screen off after (milestone 016): its row, and its choices.
+            for _ in range(3):
+                self.tap("down", 0.2)
+            self.grim(f"settings-display-screen-off-{mode}")
+            t = self.tap("a", 0.5)
+            if self.wait("picker_open", t, 2.0, list="screen_off"):
+                self.grim(f"settings-screen-off-picker-{mode}")
+            else:
+                self.note("Screen off after's choices didn't open")
+            self.tap("b", 0.4)  # nothing chosen
             self.tap("b", 0.4)
             for sec in ("sound", "controllers", "storage", "about", "power"):
                 self.tap("down", 0.5)
@@ -228,6 +243,21 @@ class Shots:
                 self.tap("b", 0.5)
             else:
                 self.note("Change player order didn't open")
+            # The test screen (milestone 016): the shots' pad, by cable,
+            # next under Change player order; A opens its test. Some of it
+            # held for the second shot.
+            self.tap("down", 0.3)
+            t = self.tap("a", 0.5)
+            if self.wait("test_open", t, 2.0, key=self.pad.key):
+                self.grim(f"padtest-{mode}")
+                for b in ("x", "lb", "lt", "lstick_left", "rstick_up", "up"):
+                    self.pad.down(b)
+                self.grim(f"padtest-held-{mode}")
+                for b in ("x", "lb", "lt", "lstick_left", "rstick_up", "up"):
+                    self.pad.up(b)
+                self.tap("b", 0.5)
+            else:
+                self.note("the test screen didn't open on the shots' pad")
             self.home()
         # The power menu, from a uinput power button, cancelled.
         from evdev import UInput, ecodes as e
@@ -279,6 +309,45 @@ class Shots:
             self.note(f"probe didn't start: {r}")
         self.ensure_idle()
         self.home()
+        self.living_room(mode)
+
+    def living_room(self, mode):
+        """Milestone 016: the starting screen with B Cancel (the bench's
+        slow cart, cancelled with B), and home dimmed (a tool's short
+        timer through couchmix-system, put back after)."""
+        path = os.path.join(HOME, "couchmix", "carts", "zz-slow-shots.wasc")
+        with open(path, "wb") as f:
+            f.write(bench.slow_cart(2_000_000_000))
+        try:
+            m = self.sup.mark()
+            t = time.monotonic()
+            self.sup.call("launch", cart="zz-slow-shots.wasc")
+            if self.wait("launch_shown", t, 6.0):
+                self.grim(f"starting-{mode}", 0.5)
+                self.tap("b", 0.2)
+                if not self.sup.wait_state("idle", m, 10):
+                    self.note("B didn't cancel the slow start")
+            else:
+                self.note("no starting screen for the slow cart")
+        finally:
+            os.remove(path)
+            self.sup.call("reset_failures", cart="zz-slow-shots.wasc")
+        self.ensure_idle()
+        self.home()
+        system = bench.Sup(os.path.join(RT, "couchmix-system.sock"))
+        before = (system.call("status").get("display") or {}).get("screen") or {}
+        try:
+            t = self.tap("left", 0.2)  # the timer counts from a press
+            system.call("set_screen_off", seconds=60, dim_seconds=4)
+            if self.wait("frozen", t, 8.0, why="sleep"):
+                self.grim(f"dim-{mode}", 0.3)
+            else:
+                self.note("home didn't dim")
+            t = self.tap("select", 0.6)  # wakes it, and does nothing else
+            if not self.wait("screen_wake", t, 2.0):
+                self.note("select didn't wake it")
+        finally:
+            system.call("set_screen_off", seconds=before.get("off_s", 900), dim_seconds=before.get("dim_s"))
 
     def run(self):
         self.ensure_idle()
