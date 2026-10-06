@@ -35,6 +35,13 @@ only: {"cmd": "fake", "op": "event", "event": {...}} broadcasts any event,
 (a slow start shows the launcher's starting screen), and
 {"cmd": "fake", "op": "quit_seconds", "seconds": 2} makes a quit take that
 long, the game refusing a resume meanwhile, as the real one does.
+
+Profiles (milestone 017) as the real one has them: profiles, add_profile,
+edit_profile, set_profile (refused with a game) and delete_profile, each
+change broadcast as a "profiles" event; the seed's last played, playtime
+and saves are the first profile's, and another starts with none.
+{"cmd": "fake", "op": "profiles", "profiles": [...], "active": id} sets
+them all at once, as if from before the launcher started.
 """
 
 import argparse
@@ -204,6 +211,13 @@ class Fake:
         self.front_since = None  # when the game in front began running (playtime)
         self.quit_at = None  # when the quit under way ends it
         self.no_refocus = False  # refuse it, as a supervisor from before it
+        # Profiles (milestone 017), as the real one keeps them: the first is
+        # the seed's (its games' last_played, playtime_s and save); another
+        # profile's are in each game's "_by", so its recent order and saves
+        # are its own.
+        self.profiles = [{"id": "default", "name": "Player 1", "color": 0}]
+        self.active = "default"
+        self.profile_seq = 0
         for gid, g in self.games.items():
             if g["state"] == "downloading":
                 self.start_download(gid)
@@ -223,16 +237,30 @@ class Fake:
         self.broadcast({"event": "library_changed"})
 
     # ── records ──
+    def mine(self, g):
+        """The active profile's last_played, playtime_s and save for g:
+        the record's own for the first profile, else its "_by" entry."""
+        if self.active == "default":
+            return g
+        return g.setdefault("_by", {}).setdefault(self.active, {})
+
     def summary(self, g):
-        keep = ("id", "url", "name", "state", "size", "last_played", "added", "error", "unplayable",
-                "net_domains", "network", "playtime_s")
+        keep = ("id", "url", "name", "state", "size", "added", "error", "unplayable",
+                "net_domains", "network")
         out = {k: g[k] for k in keep if k in g}
-        out["has_save"] = (g.get("save") or {}).get("state") == "saved"
+        p = self.mine(g)
+        out.update({k: p[k] for k in ("last_played", "playtime_s") if k in p})
+        out["has_save"] = (p.get("save") or {}).get("state") == "saved"
         return out
 
     def full(self, g):
         out = {k: v for k, v in g.items() if not k.startswith("_")}
-        out["has_save"] = (g.get("save") or {}).get("state") == "saved"
+        p = self.mine(g)
+        for k in ("last_played", "playtime_s", "save"):
+            out.pop(k, None)
+            if k in p:
+                out[k] = p[k]
+        out["has_save"] = (p.get("save") or {}).get("state") == "saved"
         out.setdefault("save", {"state": "none"})
         if g["id"] in self.progress and g["state"] == "downloading":
             out["download"] = self.progress[g["id"]]
@@ -375,7 +403,7 @@ class Fake:
         now = time.monotonic()
         gid = (self.running or (None,))[0]
         if self.state == "running" and state != "running" and gid in self.games and self.front_since:
-            g = self.games[gid]
+            g = self.mine(self.games[gid])
             g["playtime_s"] = round((g.get("playtime_s") or 0) + now - self.front_since, 1)
         self.front_since = now if state == "running" else None
 
@@ -386,7 +414,7 @@ class Fake:
         if reason == "cancelled":
             g = None  # never played: no save, and last played as it was
         if g:
-            g["last_played"] = time.time()
+            self.mine(g)["last_played"] = time.time()
             refusal = g.get("_launch")
             if refusal:
                 reason = refusal
@@ -394,7 +422,7 @@ class Fake:
                     "reason": refusal, "source": "runner",
                     "detail": "the save region is 6 MiB; the cap is 4 MiB"})
             else:
-                g["save"] = {"state": "saved", "last_saved": time.time()}
+                self.mine(g)["save"] = {"state": "saved", "last_saved": time.time()}
                 self.broadcast({"event": "saved", "game": gid, "id": gid, "cart": gid})
         self.broadcast({"event": "terminated", "game": gid, "cart": cart or (g and g["url"]),
                         "reason": reason, "detail": None, "restart": restart})
@@ -444,7 +472,9 @@ class Fake:
         if cmd == "status":
             r = self.running or (None, None, 0)
             return {"ok": True, "state": self.state, "game": r[0], "cart": r[1], "pid": None,
-                    "pause_mode": "coop", "slots": self.slots}
+                    "pause_mode": "coop", "slots": self.slots, "profile": self.active}
+        if cmd in ("profiles", "add_profile", "edit_profile", "set_profile", "delete_profile"):
+            return self.profile_cmd(cmd, msg)
         if cmd == "set_pads":
             self.slots = {str(k): {"key": v, "connected": True} for k, v in (msg.get("pads") or {}).items()}
             return {"ok": True}
@@ -510,7 +540,7 @@ class Fake:
             self.changed()
             return {"ok": True}
         if cmd == "clear_save":
-            g["save"] = {"state": "cleared"}
+            self.mine(g)["save"] = {"state": "cleared"}
             self.changed()
             return {"ok": True}
         if cmd == "set_network":
@@ -590,8 +620,71 @@ class Fake:
                 self.args.launch_seconds = float(msg.get("seconds") or 0.5)
             elif msg.get("op") == "quit_seconds":
                 self.quit_seconds = float(msg.get("seconds") or 0)
+            elif msg.get("op") == "profiles":
+                # Profiles as given ({"profiles": [...], "active": id}), all
+                # at once, as after a reboot: no event.
+                self.profiles = [dict(p) for p in msg.get("profiles") or self.profiles[:1]]
+                self.active = msg.get("active") or self.profiles[0]["id"]
             return {"ok": True}
         return {"ok": False, "error": f"unknown command {cmd!r}"}
+
+    def profiles_said(self):
+        return {"profiles": [dict(p) for p in self.profiles], "active": self.active, "max": 8, "colors": 8}
+
+    def profile_cmd(self, cmd, msg):
+        """The real supervisor's profile commands (milestone 017), in memory."""
+        if cmd == "profiles":
+            return {"ok": True, **self.profiles_said()}
+        pid = msg.get("id")
+        p = next((x for x in self.profiles if x["id"] == pid), None)
+        if cmd != "add_profile" and not p:
+            return {"ok": False, "error": "no_such_profile", "detail": "no such profile"}
+        name, color = msg.get("name"), msg.get("color")
+        if cmd in ("add_profile", "edit_profile"):
+            if name is not None or cmd == "add_profile":
+                name = name.strip() if isinstance(name, str) else ""
+                if not 1 <= len(name) <= 16 or not name.isprintable():
+                    return {"ok": False, "error": "bad_name", "detail": "1 to 16 characters"}
+                if any(x["name"].lower() == name.lower() and x is not p for x in self.profiles):
+                    return {"ok": False, "error": "name_taken", "detail": "another profile has it"}
+            if color is not None or cmd == "add_profile":
+                if not isinstance(color, int) or isinstance(color, bool) or not 0 <= color < 8:
+                    return {"ok": False, "error": "bad_color", "detail": "0 to 7"}
+        if cmd == "add_profile":
+            if len(self.profiles) >= 8:
+                return {"ok": False, "error": "too_many", "detail": "8 at most"}
+            self.profile_seq += 1
+            p = {"id": f"p{self.profile_seq:08x}", "name": name, "color": color}
+            self.profiles.append(p)
+            out = {"ok": True, "id": p["id"]}
+        elif cmd == "edit_profile":
+            if name is not None:
+                p["name"] = name
+            if color is not None:
+                p["color"] = color
+            out = {"ok": True}
+        elif cmd == "set_profile":
+            if pid == self.active:
+                return {"ok": True, "active": pid, "changed": False}
+            if self.running:
+                return {"ok": False, "error": "game", "detail": "close the game first"}
+            self.active = pid
+            out = {"ok": True, "active": pid, "changed": True}
+        else:
+            if len(self.profiles) == 1:
+                return {"ok": False, "error": "last_profile", "detail": "the last profile"}
+            if self.running and pid == self.active:
+                return {"ok": False, "error": "game", "detail": "close the game first"}
+            self.profiles.remove(p)
+            for g in self.games.values():
+                (g.get("_by") or {}).pop(pid, None)
+            if pid == self.active:
+                self.active = self.profiles[0]["id"]
+            out = {"ok": True, "active": self.active, "saves_removed": True}
+        self.broadcast({"event": "profiles", **self.profiles_said()})
+        if cmd in ("set_profile", "delete_profile"):
+            self.changed()
+        return out
 
     def serve(self):
         path = self.args.socket

@@ -1,12 +1,15 @@
 // The top bar: the wordmark at left; the time, the profile's avatar and the
 // Settings gear at right. Nothing else. Up from home's row focuses the
 // avatar or the gear (backend.home.bar), which then get the ring the menus'
-// rows have: their own fill, a gap of ground, the accent.
+// rows have: their own fill, a gap of ground, the accent. The avatar is the
+// active profile's (milestone 017): its letter in its colour. Who's playing
+// has neither button: nobody's playing yet.
 import QtQuick
 
 Item {
     id: bar
     property string focused: ""  // "avatar", "gear" or ""
+    property bool buttons: true
     readonly property real u: root.u
 
     x: 120 * u
@@ -60,12 +63,14 @@ Item {
 
         FocusRing {
             objectName: "avatar"
+            visible: bar.buttons
             on: bar.focused === "avatar"
-            fill: Theme.raised2
+            fill: backend.header.fill || Theme.raised2
             Text {
+                objectName: "avatarInitial"
                 anchors.centerIn: parent
                 text: backend.header.initial || ""
-                color: Theme.text
+                color: backend.header.ink || Theme.text
                 font.family: Theme.sans
                 font.weight: Theme.bold
                 font.pixelSize: 28 * bar.u
@@ -74,6 +79,7 @@ Item {
 
         FocusRing {
             objectName: "gear"
+            visible: bar.buttons
             on: bar.focused === "gear"
             fill: on ? Theme.raised2 : "transparent"
             Icon {

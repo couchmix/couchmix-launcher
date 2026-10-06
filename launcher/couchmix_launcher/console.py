@@ -53,6 +53,16 @@ shown (A also rumbles it).
 With nobody pressing anything over the screens, the screen dims, then goes
 off (milestone 016; sleep, check_sleep). The press that wakes it does
 nothing else. B on the starting screen cancels a slow launch.
+
+Profiles (milestone 017): the supervisor keeps them and the active one, and
+saves, playtime and the library's recent order are the active profile's.
+The top bar's avatar is the active profile's; A on it opens the profile
+menu (pmenu): every profile, Add profile, Edit profile. Add and Edit are a
+screen of their own (profile): the name on the keyboard and a colour, and
+Edit has Delete profile. Choosing another profile with a game suspended
+asks to close it first. With two or more profiles, Who's playing (whos)
+comes up at boot and when the screen wakes from off. With one profile it
+never does, and nothing else asks anything.
 """
 
 import json
@@ -63,6 +73,7 @@ import time
 from . import covers
 from . import library_ui as lib
 from . import osk
+from . import profiles as prof
 from .theme import THEMES
 
 GAME_FRONT = ("launching", "running")
@@ -97,9 +108,16 @@ TOASTS_KEPT = 100  # toasts_said keeps the latest: the launcher runs for weeks
 HOME_MAX = 12
 COLS = 6  # All games' columns (qml/AllGames.qml lays out the same)
 BAR = ("avatar", "gear")  # the top bar's buttons, left to right
-# The one local profile's avatar, as the mockups draw it, until there are
-# profiles.
+# The avatar the mockups draw, for a supervisor from before profiles.
 PROFILE_INITIAL = "C"
+WHOS_TITLE = "Who's playing?"
+# What the supervisor's refusals of a profile change mean (milestone 017).
+PROFILE_ERRORS = {"bad_name": "That name can't be used. Try another.",
+                  "name_taken": "Another profile has that name.",
+                  "too_many": f"There can be {prof.MAX} profiles at most.",
+                  "bad_color": "That colour can't be used.",
+                  "no_such_profile": "That profile isn't there anymore.",
+                  "last_profile": "The last profile can't be deleted."}
 APPEARANCES = ("light", "dark")
 NOT_ANSWERING = "The console isn't answering. Try again in a moment."
 
@@ -142,6 +160,7 @@ HINTS = {
     "pairing": [("B", "Done")],
     "order": [("B", "Done")],
     "padtest": [("B", "Back"), ("A", "Rumble")],
+    "whos": [("A", "Select")],
     "options": [("B", "Back"), ("A", "Select")],
     "picker": [("B", "Back"), ("A", "Select")],
 }
@@ -191,7 +210,7 @@ POWER_HINTS = [("B", "Cancel"), ("A", "Select")]
 # taken back: then on Cancel, and A takes a move left first (milestone 015;
 # Restart and Shut down since milestone 012). Forget is one: the pad has to
 # be paired again.
-DESTRUCTIVE = ("remove", "clear_save", "forget")
+DESTRUCTIVE = ("remove", "clear_save", "forget", "delete_profile")
 POWER_WORDS = {"reboot": ("Restart", "Restarting..."), "poweroff": ("Shut down", "Shutting down...")}
 # The hints on a Settings row whose A isn't Select, by what the row does.
 SETTING_HINTS = {"volume": [("B", "Back"), ("←→", "Volume")], "forget": [("B", "Back"), ("A", "Forget")],
@@ -330,12 +349,21 @@ def fmt_uptime(s):
     return lib.plural(m, "minute")
 
 
+def focus_of(focus):
+    """A kept focus as a tile's key, or None: a focus on a tile that's gone
+    (Controllers, Settings) is dropped."""
+    ok = (isinstance(focus, list) and 1 <= len(focus) <= 2 and all(isinstance(k, str) for k in focus)
+          and focus[0] in ("game", "cart", "all"))
+    return tuple(focus) if ok else None
+
+
 def read_place(path):
     """What launcher-state.json keeps: home's place and the appearance,
-    {"focus": (...) or None, "index": n, "appearance": "light"|"dark"}, or
-    None. A place from before milestone 014 (the library grid's) keeps
-    its index; a focus on a tile that's gone (Controllers, Settings) is
-    dropped."""
+    {"focus": (...) or None, "index": n, "appearance": "light"|"dark",
+    "profile": the profile that place is, "places": {profile: {"focus",
+    "index"}} for the others (milestone 017)}, or None. A place from before
+    milestone 014 (the library grid's) keeps its index; one from before
+    milestone 017 is no profile's in particular, so the active one's."""
     try:
         with open(path) as f:
             p = json.load(f)
@@ -343,12 +371,12 @@ def read_place(path):
         return None
     if not isinstance(p, dict):
         return None
-    focus = p.get("focus")
-    ok = (isinstance(focus, list) and 1 <= len(focus) <= 2 and all(isinstance(k, str) for k in focus)
-          and focus[0] in ("game", "cart", "all"))
     look = p.get("appearance")
-    return {"focus": tuple(focus) if ok else None, "index": slot_of(p.get("index")) or 0,
-            "appearance": look if look in APPEARANCES else APPEARANCES[0]}
+    places = p.get("places") if isinstance(p.get("places"), dict) else {}
+    return {"focus": focus_of(p.get("focus")), "index": slot_of(p.get("index")) or 0,
+            "appearance": look if look in APPEARANCES else APPEARANCES[0], "profile": string(p.get("profile")),
+            "places": {k: {"focus": focus_of(v.get("focus")), "index": slot_of(v.get("index")) or 0}
+                       for k, v in places.items() if string(k) and isinstance(v, dict)}}
 
 
 def write_place(path, place):
@@ -359,10 +387,13 @@ def write_place(path, place):
     last move, which is harmless."""
     tmp = path + ".tmp"
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    places = {k: {"focus": list(v["focus"]) if v["focus"] else None, "index": v["index"]}
+              for k, v in (place.get("places") or {}).items()}
     try:
         with open(tmp, "w") as f:
             json.dump({"focus": list(place["focus"]) if place["focus"] else None, "index": place["index"],
-                       "appearance": place["appearance"]}, f)
+                       "appearance": place["appearance"], "profile": place.get("profile"),
+                       "places": places}, f)
         os.replace(tmp, path)
     except OSError:
         # A full disk: the last place stays, and no half-written copy is left.
@@ -374,7 +405,8 @@ def write_place(path, place):
 
 
 class Console:
-    def __init__(self, sup, inp, bt, log, timer, clock=time.monotonic, system=None, place_path=None):
+    def __init__(self, sup, inp, bt, log, timer, clock=time.monotonic, system=None, place_path=None,
+                 boot_path=None):
         self.sup, self.inp, self.bt = sup, inp, bt
         self.log = log
         self.timer = timer
@@ -539,6 +571,23 @@ class Console:
         # B on the starting screen: the quit is on its way, and the screens
         # are back (look), with nothing to press until the launch is gone.
         self.cancelling = False
+        # Profiles (milestone 017), as the supervisor says: [{id, name,
+        # color}], the active one's id, and whether it has profiles at all
+        # (None: not said yet; False: one from before them).
+        self.profiles = []
+        self.profile = None
+        self.has_profiles = None
+        self.pmenu = None  # the profile menu, under the avatar: {"idx"}
+        self.pform = None  # Add or Edit profile (profiles.Form), the "profile" screen
+        self.whos = None  # Who's playing: {"idx", "why"}, up or due once the pairing screen closes
+        self.profile_sent = None  # a set_profile of ours on its way: the id
+        self.profile_deleting = None  # a delete_profile on its way: the name, for its toast
+        # Who's playing comes up once a boot: a file in the runtime directory
+        # (a tmpfs, empty at every boot) says it has, so a launcher that
+        # restarts doesn't ask again. Without one, once a Console.
+        self.boot_path = boot_path
+        self.boot_checked = False
+        self.places = {}  # profile -> home's place, for the profiles not in use
         self.restore_place()
         timer(STATE_WAIT_S, self.state_timeout)
 
@@ -700,13 +749,16 @@ class Console:
             return self.press_dialog(action)
         if self.opts:
             return self.press_options(action)
+        if self.pmenu:
+            return self.press_pmenu(action)
         if self.picker:
             return self.press_picker(action)
         if self.screen == "settings":
             return self.press_settings(action)
         handler = {"pairing": self.press_pairing, "order": self.press_order, "game": self.press_game,
                    "add": self.press_add, "all": self.press_all,
-                   "padtest": self.press_padtest}.get(self.screen, self.press_home)
+                   "padtest": self.press_padtest, "whos": self.press_whos,
+                   "profile": self.press_pform}.get(self.screen, self.press_home)
         handler(action)
 
     # ── dialogs (milestone 015) ──
@@ -793,9 +845,16 @@ class Console:
             self.log("confirm_cancel", cmd=cmd, id=c["id"])
             self.confirm = None
             return
-        if cmd == "switch":
+        if cmd in ("switch", "profile_switch"):
             return self.start_switch()
         self.confirm = None
+        if cmd == "delete_profile":
+            self.log("delete_profile_press", id=c["id"])
+            if self.sup.send(cmd="delete_profile", id=c["id"]):
+                self.profile_deleting = c["name"]
+            else:
+                self.say(NOT_ANSWERING)
+            return
         if cmd == "forget":
             self.log("forget_press", address=c["id"])
             if not self.bt.send(cmd="forget", address=c["id"]):
@@ -983,9 +1042,16 @@ class Console:
         """Home, as it is when a game is suspended or Home is pressed: every
         other screen and menu closed (what was typed into Add a game is
         kept), the row focused."""
+        self.close_screens()
+        self.whos = None
+        self.set_screen("home")
+
+    def close_screens(self):
+        """Every screen and menu closed, for home or Who's playing."""
         self.opts = None
         self.confirm = None
         self.picker = None
+        self.pmenu = None
         if self.screen == "pairing":
             self.pair_return = "home"
             self.close_pairing("home")
@@ -995,9 +1061,11 @@ class Console:
             self.close_order("home")
         elif self.screen == "padtest":
             self.close_padtest("home")
+        elif self.screen == "profile":
+            self.log("profile_form_close", why="home")
+        self.pform = None
         self.page = self.page_rec = None
         self.bar = None
-        self.set_screen("home")
 
     def press_home(self, action):
         if self.bar:
@@ -1021,8 +1089,8 @@ class Console:
             self.log("focus_moved", screen="home", **{"from": i, "to": j})
 
     def press_bar(self, action):
-        """The top bar: the avatar (the one local profile, nothing to open
-        yet) and the gear (Settings). Down or B goes back to the row."""
+        """The top bar: the avatar (the profile menu) and the gear
+        (Settings). Down or B goes back to the row."""
         i = BAR.index(self.bar)
         if action in ("left", "right"):
             j = max(0, min(len(BAR) - 1, i + (1 if action == "right" else -1)))
@@ -1036,6 +1104,8 @@ class Console:
             self.log(self.bar + "_press")
             if self.bar == "gear":
                 self.open_settings()
+            else:
+                self.open_pmenu()
 
     def choose(self, key):
         """A on a tile, on home or All games."""
@@ -1122,7 +1192,9 @@ class Console:
         """The suspended game is gone: play the one chosen, as its A would."""
         kind, key = self.switch
         self.switch = None
-        if kind == "game":
+        if kind == "profile":
+            self.send_profile(key)
+        elif kind == "game":
             if self.game_rec(key):
                 self.start_play(key)
         else:
@@ -1568,7 +1640,17 @@ class Console:
     def type_text(self, text, paste=False):
         """Text from a real keyboard, or the clipboard. Not while a BlueZ
         prompt is over the keyboard: that takes yes or no."""
-        if not self.typing() or self.add_pending:
+        if not self.typing():
+            return
+        if self.screen == "profile":
+            f = self.pform
+            if f.pending or self.confirm:
+                return
+            if f.kb.type_text(text, paste=paste):
+                f.kb.focus_field()
+                f.area, f.error = "field", None  # Enter saves
+            return
+        if self.add_pending:
             return
         n = self.kb.type_text(text, paste=paste)
         if paste:
@@ -1581,12 +1663,15 @@ class Console:
             self.add_error = None
 
     def typing(self):
-        """Is a real keyboard typing into Add a game's field?"""
-        return self.screen == "add" and bool(self.kb) and not self.prompt and self.look() == "content"
+        """Is a real keyboard typing into Add a game's field, or a
+        profile's name?"""
+        kb = self.kb if self.screen == "add" else self.pform.kb if self.screen == "profile" and self.pform else None
+        return bool(kb) and not self.prompt and self.look() == "content"
 
     def caret_home_end(self, end):
         if self.typing():
-            self.kb.caret_end() if end else self.kb.caret_home()
+            kb = self.kb if self.screen == "add" else self.pform.kb
+            kb.caret_end() if end else kb.caret_home()
 
     def submit_add(self):
         kb = self.kb
@@ -1607,6 +1692,303 @@ class Console:
             self.add_pending = None
             self.add_error = "The console didn't answer. Try again."
 
+    # ── profiles (milestone 017) ──
+    def current(self):
+        """The active profile, {id, name, color}, or None."""
+        return next((p for p in self.profiles if p["id"] == self.profile), None)
+
+    def profile_name(self, pid):
+        p = next((p for p in self.profiles if p["id"] == pid), None)
+        return p["name"] if p else "That profile"
+
+    def on_profiles(self, msg):
+        """The supervisor's list, in reply to "profiles" or as its event
+        after any change: who's here, and who's playing."""
+        if not msg.get("ok", True):
+            if "unknown command" in str(msg.get("error")):
+                self.has_profiles = False  # one from before profiles: the old avatar, no menu
+            return
+        old = self.profile
+        ps = []
+        for p in dicts(msg.get("profiles"))[:prof.MAX * 2]:
+            pid = string(p.get("id"))
+            if pid and pid not in {q["id"] for q in ps}:
+                c = p.get("color")
+                ps.append({"id": safe(pid, 64), "name": safe(p.get("name") or "Player", 40),
+                           "color": c if isinstance(c, int) and not isinstance(c, bool) else 0})
+        self.profiles = ps
+        self.has_profiles = True
+        ids = [p["id"] for p in ps]
+        active = string(msg.get("active"))
+        self.profile = active if active in ids else (ids[0] if ids else None)
+        for pid in list(self.places):
+            if pid not in ids:
+                del self.places[pid]  # deleted, and its place with it
+        if old is None and self.place_saved and self.place_saved.get("profile") not in (None, self.profile):
+            # The place restored is another profile's (one chosen elsewhere
+            # since): that one's is kept, and this one's comes in.
+            old = self.place_saved["profile"]
+        if old is not None and old != self.profile:
+            self.profile_changed(old)
+        if self.pform and self.pform.pid and self.pform.pid not in ids:
+            self.close_pform("gone")
+        if self.whos and len(ps) < 2:
+            self.close_whos("one_left")
+        self.check_boot()
+
+    def profile_changed(self, old):
+        """Another profile is playing: home's place is each profile's own
+        (its recent games come in their order with the library). Ours (the
+        menu, Who's playing, a new profile): home, from the start of the
+        row unless that profile was somewhere."""
+        new = self.profile
+        if old in {p["id"] for p in self.profiles}:
+            self.places[old] = {"focus": self.row_key, "index": self.row_idx}
+        p = self.places.pop(new, None) or {"focus": None, "index": 0}
+        self.row_key, self.row_idx = p["focus"], p["index"]
+        self.log("profile", id=new, **{"from": old}, ours=self.profile_sent == new)
+        if self.profile_sent == new:
+            self.profile_sent = None
+            if self.at_screens() and self.screen in ("home", "whos", "profile"):
+                self.to_home()
+                self.row_key, self.row_idx = p["focus"], p["index"]
+        self.keep_place()
+
+    def check_boot(self):
+        """Who's playing, once a boot, when the profiles first come in with
+        two or more of them and nothing is in front."""
+        if self.boot_checked or not self.has_profiles or not self.state_known:
+            return
+        self.boot_checked = True
+        if self.boot_path:
+            if os.path.exists(self.boot_path):
+                return
+            try:
+                os.makedirs(os.path.dirname(self.boot_path) or ".", exist_ok=True)
+                with open(self.boot_path, "w") as f:
+                    f.write(f"{self.profile or ''}\n")
+            except OSError as e:
+                self.log("boot_mark_error", error=str(e))
+        if len(self.profiles) >= 2 and self.at_screens() and not self.powering:
+            self.open_whos("boot")
+
+    def send_profile(self, pid):
+        """set_profile: the supervisor switches, and its profiles event
+        brings home (profile_changed)."""
+        self.log("profile_set_sent", id=pid, **{"from": self.profile})
+        if self.sup.send(cmd="set_profile", id=pid):
+            self.profile_sent = pid
+        else:
+            self.say(NOT_ANSWERING)
+
+    def choose_profile(self, pid, source):
+        """A on a profile: the menu's, Who's playing's, or a new one's. The
+        one playing already: home. Another, with a game suspended: close
+        it first? (Its save is its profile's.) Otherwise switch."""
+        self.pmenu = None
+        self.log("profile_press", id=pid, source=source, active=self.profile)
+        if pid == self.profile:
+            if self.screen in ("whos", "profile"):
+                paused = self.paused_key()
+                self.to_home()
+                if paused:
+                    self.row_key, self.row_idx = paused, 0
+            return
+        if self.state == "paused":
+            self.confirm = {"cmd": "profile_switch", "id": pid, "name": self.profile_name(pid),
+                            "play": ("profile", pid), "paused": self.title_of({"game": self.game, "cart": self.cart})}
+            self.log("confirm_open", cmd="profile_switch", id=pid)
+            return
+        self.send_profile(pid)
+
+    def on_profile_reply(self, rt, msg):
+        f = self.pform
+        if f and rt in ("add_profile", "edit_profile"):
+            f.pending = None
+        if not msg.get("ok"):
+            err = string(msg.get("error")) or ""
+            self.log("command_refused", cmd=rt, error=err, detail=msg.get("detail"))
+            if err == "game":
+                text = f"Close {self.title_of({'game': self.game, 'cart': self.cart})} first."
+            else:
+                text = PROFILE_ERRORS.get(err) or safe(msg.get("detail") or err or "That didn't work.", 200)
+            if f and rt in ("add_profile", "edit_profile") and self.screen == "profile":
+                f.error = text
+            else:
+                self.say(text)
+            if rt == "set_profile":
+                self.profile_sent = None
+            elif rt == "delete_profile":
+                self.profile_deleting = None
+            return
+        if rt == "add_profile":
+            pid = string(msg.get("id"))
+            if f and self.screen == "profile":
+                self.close_pform("added")
+            if pid:
+                self.choose_profile(pid, "added")
+        elif rt == "edit_profile" and f and self.screen == "profile":
+            self.close_pform("saved")
+        elif rt == "delete_profile":
+            name, self.profile_deleting = self.profile_deleting or "the profile", None
+            self.say(f"Deleted {name}.")
+            if self.screen == "profile":
+                self.close_pform("deleted")
+            if len(self.profiles) >= 2:
+                self.open_whos("deleted")
+
+    # The profile menu, under the avatar.
+    def pmenu_items(self):
+        """[(kind, id)]: every profile, then Add profile (under the most
+        there can be), then Edit profile (the one playing)."""
+        items = [("profile", p["id"]) for p in self.profiles]
+        if len(self.profiles) < prof.MAX:
+            items.append(("add", None))
+        return items + [("edit", None)]
+
+    def open_pmenu(self):
+        if not self.has_profiles or not self.current():
+            return  # a supervisor from before profiles: nothing to open
+        ids = [p["id"] for p in self.profiles]
+        self.pmenu = {"idx": ids.index(self.profile)}
+        self.log("profile_menu_open", profiles=len(ids), active=self.profile)
+
+    def press_pmenu(self, action):
+        items = self.pmenu_items()
+        i = self.pmenu["idx"] = max(0, min(self.pmenu["idx"], len(items) - 1))
+        if action in ("up", "down"):
+            j = max(0, min(len(items) - 1, i + (1 if action == "down" else -1)))
+            if j != i:
+                self.pmenu["idx"] = j
+                self.log("focus_moved", screen="profile_menu", **{"from": i, "to": j})
+        elif action == "back":
+            self.pmenu = None
+            self.log("profile_menu_close")
+        elif action == "confirm":
+            kind, pid = items[i]
+            self.pmenu = None
+            if kind == "profile":
+                self.choose_profile(pid, "menu")
+            else:
+                self.open_pform(None if kind == "add" else self.profile)
+
+    # Add profile and Edit profile.
+    def open_pform(self, pid):
+        """The name on the keyboard and a colour. Edit has Delete profile,
+        unless it's the last profile, or its game is suspended (that save
+        is its)."""
+        if pid:
+            p = next((p for p in self.profiles if p["id"] == pid), None)
+            if not p:
+                return
+            self.pform = prof.Form(pid, p["name"], p["color"],
+                                   deletable=len(self.profiles) > 1 and self.state != "paused")
+        else:
+            used = {p["color"] for p in self.profiles}
+            free = [i for i in range(len(prof.COLORS)) if i not in used]
+            self.pform = prof.Form(None, "", free[0] if free else 0)
+        self.bar = "avatar"  # where B comes back to
+        self.set_screen("profile")
+        self.log("profile_form_open", id=pid, deletable=self.pform.deletable)
+
+    def close_pform(self, why):
+        self.log("profile_form_close", why=why)
+        self.pform = None
+        if self.screen == "profile":
+            self.set_screen("home")
+
+    def press_pform(self, action):
+        f = self.pform
+        if f is None:
+            return self.set_screen("home")
+        if action == "back":
+            return self.close_pform("cancel")
+        if f.pending:
+            return  # waiting for the supervisor's answer
+        kb, before = f.kb, f.kb.text
+        moves = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
+        if action in moves:
+            focus = f.focus()
+            f.move(*moves[action])
+            if f.focus() != focus:
+                self.log("focus_moved", screen="profile", **{"from": focus, "to": f.focus()})
+        elif action in ("confirm", "start"):
+            what = f.press() if action == "confirm" else "submit"
+            if what == "submit":
+                return self.submit_pform()
+            if what == "delete":
+                self.confirm = {"cmd": "delete_profile", "id": f.pid, "name": self.profile_name(f.pid)}
+                self.log("confirm_open", cmd="delete_profile", id=f.pid)
+        elif action == "x":
+            kb.backspace()
+        elif action == "delete":
+            kb.delete()
+        elif action == "y":
+            kb.toggle_shift()
+        elif action in ("lb", "rb"):
+            kb.caret(-1 if action == "lb" else 1)
+        if kb.text != before:
+            f.error = None
+
+    def submit_pform(self):
+        f = self.pform
+        name = f.kb.value()
+        if not name:
+            f.error = "Type a name first."
+            return
+        if any(p["name"].lower() == name.lower() and p["id"] != f.pid for p in self.profiles):
+            f.error = PROFILE_ERRORS["name_taken"]
+            return
+        cmd = {"cmd": "edit_profile", "id": f.pid} if f.pid else {"cmd": "add_profile"}
+        self.log("profile_submit", id=f.pid, name=name, color=f.color)
+        if self.sup.send(**cmd, name=name, color=f.color):
+            sent = f.pending = self.clock()
+            self.timer(ADD_TIMEOUT_S, lambda: self.pform_timeout(sent))
+        else:
+            f.error = NOT_ANSWERING
+
+    def pform_timeout(self, sent):
+        if self.pform and self.pform.pending == sent:
+            self.pform.pending = None
+            self.pform.error = "The console didn't answer. Try again."
+
+    # Who's playing.
+    def open_whos(self, why):
+        """Every profile's avatar, the one playing focused, so one A carries
+        on. Over the pairing screen it waits for that to close."""
+        if len(self.profiles) < 2 or self.powering:
+            return
+        ids = [p["id"] for p in self.profiles]
+        self.whos = {"idx": ids.index(self.profile) if self.profile in ids else 0, "why": why}
+        if self.screen == "pairing" and self.at_screens():
+            self.pair_return = "whos"
+            self.log("whos_due", why=why)
+            return
+        self.close_screens()
+        self.set_screen("whos")
+        self.log("whos_open", why=why, profiles=len(ids), focus=self.profile)
+
+    def close_whos(self, why):
+        self.log("whos_close", why=why)
+        self.whos = None
+        if self.screen == "whos":
+            self.set_screen("home")
+
+    def press_whos(self, action):
+        """Left and right along the avatars, A plays as the one focused.
+        Nothing else: someone has to say who's playing."""
+        if not self.whos:
+            return self.set_screen("home")
+        n = len(self.profiles)
+        i = self.whos["idx"] = max(0, min(self.whos["idx"], n - 1))
+        if action in ("left", "right"):
+            j = max(0, min(n - 1, i + (1 if action == "right" else -1)))
+            if j != i:
+                self.whos["idx"] = j
+                self.log("focus_moved", screen="whos", **{"from": i, "to": j})
+        elif action == "confirm" and n:
+            self.choose_profile(self.profiles[i]["id"], "whos")
+
     # ── pairing ──
     def open_pairing(self, why):
         """Up until the player closes it, whatever opened it: "menu"
@@ -1619,18 +2001,23 @@ class Console:
             return True
         if self.screen == "settings" and self.section() == "controllers" and self.at_screens():
             self.pair_return = "settings"
+        elif self.screen == "whos" and self.whos:
+            self.pair_return = "whos"  # someone still has to say who's playing
         else:
             self.pair_return = "home"
         self.log("pair_open", why=why, state=self.state, pads=len(self.connected()))
         self.confirm = None  # a question about what was under it has no answer now
         self.opts = None
         self.picker = None
+        self.pmenu = None
         if self.screen == "add":
             self.close_add()
         elif self.screen == "order":
             self.close_order("pairing")
         elif self.screen == "padtest":
             self.close_padtest("pairing")
+        elif self.screen == "profile":
+            self.close_pform("pairing")
         self.page = self.page_rec = None
         self.pair_why = why
         self.pair_pads = {}
@@ -1652,6 +2039,9 @@ class Console:
         self.pair_error = None
         if back == "settings" and why not in ("game", "home"):
             self.set_screen("settings")  # on Controllers, where it was
+        elif back == "whos" and self.whos and why != "home":
+            self.set_screen("whos")
+            self.log("whos_open", why=self.whos["why"], profiles=len(self.profiles), focus=self.profile)
         else:
             self.set_screen("home")
         self.sync_pairing()  # the scanning stops first
@@ -2093,10 +2483,15 @@ class Console:
         self.sup.send(cmd="list")
         self.sup.send(cmd="status")
         self.refresh_library()
+        self.sup.send(cmd="profiles")
 
     def on_sup_down(self):
         self.switch = None
         self.closing = False
+        self.profile_sent = self.profile_deleting = None
+        if self.pform and self.pform.pending:
+            self.pform.pending = None
+            self.pform.error = "Lost touch with the console. Try again in a moment."
         self.raise_held = False  # a supervisor that comes back holds nothing
         if self.add_pending:
             self.add_error = "Lost touch with the console. Try again in a moment."
@@ -2132,6 +2527,7 @@ class Console:
         if state in GAME_FRONT:
             self.switch = None  # a game started meanwhile, from somewhere else
             self.opts = None
+            self.pmenu = None
         if state == "launching":
             # Ours, or started from elsewhere (a tool, the bench): either
             # way the starting screen names what the supervisor says.
@@ -2214,6 +2610,10 @@ class Console:
             self.on_download(msg)
         elif ev == "library_changed":
             self.refresh_library()
+        elif ev == "profiles" or rt == "profiles":
+            self.on_profiles(msg)
+        elif rt in ("add_profile", "edit_profile", "set_profile", "delete_profile"):
+            self.on_profile_reply(rt, msg)
         elif ev == "carts_changed":
             self.sup.send(cmd="list")  # a dev cart pushed from the Mac (couchmix-dev)
         elif ev == "saved":
@@ -2546,8 +2946,62 @@ class Console:
         return THEMES[self.appearance]
 
     def header_view(self):
-        """The top bar's: the profile's initial."""
-        return {"initial": PROFILE_INITIAL}
+        """The top bar's: the active profile's avatar, its initial in its
+        colour (fill, and ink for the letter); before the supervisor says
+        (or from one without profiles), the mockups' "C" on the panel."""
+        p = self.current()
+        if not p:
+            return {"initial": PROFILE_INITIAL}
+        a = prof.avatar(p)
+        return {"initial": a["initial"], "fill": a["fill"], "ink": a["ink"], "name": safe(a["name"], 40)}
+
+    def pmenu_view(self):
+        """The profile menu: its rows ({kind: profile, add or edit, label,
+        and a profile's avatar and check}) and the focused one, or {}."""
+        if not self.pmenu or self.screen != "home" or not self.at_screens():
+            return {}
+        rows = []
+        for kind, pid in self.pmenu_items():
+            if kind == "profile":
+                p = next(p for p in self.profiles if p["id"] == pid)
+                rows.append({"kind": kind, "label": p["name"], "check": pid == self.profile, **{
+                    k: v for k, v in prof.avatar(p).items() if k in ("initial", "fill", "ink")}})
+            else:
+                rows.append({"kind": kind, "label": "Add profile" if kind == "add" else "Edit profile",
+                             "check": False, "initial": "", "fill": "", "ink": ""})
+        return {"rows": rows, "focus": max(0, min(self.pmenu["idx"], len(rows) - 1))}
+
+    def whos_view(self):
+        """Who's playing: every profile's avatar, the focused one."""
+        if self.screen != "whos" or not self.whos:
+            return {}
+        return {"title": WHOS_TITLE, "focus": max(0, min(self.whos["idx"], len(self.profiles) - 1)),
+                "profiles": [{**prof.avatar(p), "active": p["id"] == self.profile} for p in self.profiles]}
+
+    def pform_view(self):
+        """Add or Edit profile: the name (as kb_view has the address), the
+        avatar as it will be, the colours, and where the focus is (area
+        "field", "colors" or "keys")."""
+        f = self.pform
+        if self.screen != "profile" or not f:
+            return {}
+        kb, k = f.kb, f.kb.focused() if f.area == "keys" else None
+        if f.pending:
+            note, tone = "Saving..." if f.pid else "Adding...", "busy"
+        elif f.error:
+            note, tone = f.error, "bad"
+        else:
+            note, tone = "", "dim"
+        c = prof.color(f.color)
+        return {"title": "Edit profile" if f.pid else "Add profile",
+                "line": "Type a name and choose a colour.",
+                "text": kb.text, "cursor": kb.cursor, "shift": kb.shift, "area": f.area,
+                "row": kb.row if k else -1, "col": k.col if k else 0, "span": k.span if k else osk.COLS,
+                "colors": [{"fill": x["fill"], "ink": x["ink"], "chosen": i == f.color}
+                           for i, x in enumerate(prof.COLORS)],
+                "at": f.at, "deletable": f.deletable, "note": note, "tone": tone,
+                "avatar": {"initial": prof.initial(kb.text) if kb.value() else "", "fill": c["fill"],
+                           "ink": c["ink"]}}
 
     def page_status_view(self):
         """Game info's state line and progress, apart from the rest of
@@ -2677,6 +3131,17 @@ class Console:
             return {"kind": "network", "title": safe(title.format(name=self.confirm["name"]), 300),
                     "body": safe(body.format(domains=lib.some_domains(self.confirm["domains"])), 600),
                     "yes": "Allow", "no": "Not now"}
+        if self.confirm and self.at_screens() and self.confirm["cmd"] == "profile_switch":
+            c = self.confirm
+            who = safe((self.current() or {}).get("name") or "this profile", 40)
+            return {"kind": "confirm", "title": safe(f"Close {c['paused']} and switch to {c['name']}?", 300),
+                    "body": safe(f"{c['paused']} is saved and closed first. Its save stays with {who}.", 400),
+                    "yes": "Close and switch", "no": "Cancel"}
+        if self.confirm and self.at_screens() and self.confirm["cmd"] == "delete_profile":
+            name = self.confirm["name"]
+            return {"kind": "confirm", "title": safe(f"Delete {name} and {name}'s saves?", 300),
+                    "body": "Their playtime and recent games go too. This can't be undone.",
+                    "yes": "Delete", "no": "Cancel"}
         if self.confirm and self.at_screens() and self.confirm["cmd"] == "forget":
             return {"kind": "confirm", "title": safe(f"Forget {self.confirm['name']}?", 300),
                     "body": "To play with it again, pair it again.", "yes": "Forget", "no": "Cancel"}
@@ -2732,11 +3197,18 @@ class Console:
             return more
         if self.state == "paused" and self.quitting():
             return []  # nothing to press until the suspended game has gone
-        if self.opts:
+        if self.opts or self.pmenu:
             return HINTS["options"]
+        if self.screen == "profile" and self.pform:
+            f = self.pform
+            if f.pending:
+                return [("B", "Cancel")]
+            return [("B", "Cancel"), ("LB/RB", "Move cursor"), ("X", "Delete"), ("Y", "Shift"),
+                    ("Start", "Save" if f.pid else "Add"), ("A", f.a_does())]
         if self.screen == "home":
             if self.bar:
-                return [("B", "Back"), ("A", "Select")] if self.bar == "gear" else [("B", "Back")]
+                menu = self.bar == "gear" or self.current() is not None
+                return [("B", "Back"), ("A", "Select")] if menu else [("B", "Back")]
             return self.tile_hints(self.row_items()[self.row_index()][0], [])
         if self.screen == "all":
             items = self.all_items()
@@ -2854,6 +3326,9 @@ class Console:
         if old == "off" or self.dark_sent:
             self.screen_on(None)
         self.dark_sent = False
+        if old == "off" and self.at_screens() and self.look() in SCREENS and len(self.profiles) >= 2:
+            # Back from off, it may be someone else on the sofa (milestone 017).
+            self.open_whos("wake")
         self.check_sleep()
 
     def output_power(self):
@@ -3604,9 +4079,10 @@ class Console:
         if not p:
             return
         self.row_key, self.row_idx, self.appearance = p["focus"], p["index"], p["appearance"]
+        self.places = {k: dict(v) for k, v in p["places"].items() if k != p["profile"]}
         self.place_pending = self.place_saved = p
         self.log("place_restored", focus=list(p["focus"]) if p["focus"] else None, index=p["index"],
-                 appearance=p["appearance"])
+                 appearance=p["appearance"], profile=p["profile"])
 
     def place_arrived(self):
         """The library is in. A restored game that's gone leaves focus at
@@ -3616,7 +4092,11 @@ class Console:
             self.row_idx = p["index"]
 
     def place(self):
-        return {"focus": self.row_key, "index": self.row_idx, "appearance": self.appearance}
+        """Home's place for the profile playing (and which it is, once the
+        supervisor has said), the other profiles' places, the appearance."""
+        return {"focus": self.row_key, "index": self.row_idx, "appearance": self.appearance,
+                "profile": self.profile if self.profile is not None else (self.place_saved or {}).get("profile"),
+                "places": {k: dict(v) for k, v in self.places.items()}}
 
     def keep_place(self):
         """Book a save of the place, if it moved. Called on every refresh

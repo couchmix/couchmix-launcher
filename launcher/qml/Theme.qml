@@ -47,6 +47,8 @@ QtObject {
         sort: "M4 7h16M7 12h10M10 17h4",
         all: "M4.5 4.5h6v6h-6zM13.5 4.5h6v6h-6zM4.5 13.5h6v6h-6zM13.5 13.5h6v6h-6z",
         add: "M12 5v14M5 12h14",
+        // Edit profile: a pencil.
+        edit: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
         busy: "M12 4v11M7.5 10.5 12 15l4.5-4.5M5 20h14",
         pause: "M9 6v12M15 6v12",
         bad: "M12 7v6M12 17h.01M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18z",
