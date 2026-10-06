@@ -374,6 +374,42 @@ class Setup(NetBase):
         c.on_sup({"event": "state", "state": "idle"})
         self.assertEqual((c.screen, c.setup["step"]), ("pairing", 1))
 
+    def test_no_pad_the_pairing_screen_up_already(self):
+        """A new console has no pad: the pairing screen is up by itself
+        before the setup starts, and becomes its first step (A is Next, not
+        Done back to home)."""
+        c = self.connect()
+        c.on_sup(profiles_msg(ONE))
+        c.on_bt_up()
+        c.on_input({"event": "pads", "pads": []})
+        self.advance(3.1)
+        self.assertEqual((c.screen, c.pair_why), ("pairing", "no_controller"))
+        self.sys(network(in_use=None), setup=True)
+        self.assertEqual((c.screen, c.pairing_view()["done"]), ("pairing", "Next"))
+        c.press("confirm", "keyboard")
+        self.assertEqual(c.screen, "setupwifi")
+
+    def test_a_state_from_before_the_marker_went_doesnt_start_it_again(self):
+        c = self.start(network())
+        self.press("confirm")  # online: on to Who's playing
+        self.press("start")
+        c.on_sup({"reply_to": "edit_profile", "ok": True})
+        self.press("confirm")  # Keep
+        self.assertEqual((c.screen, c.setup), ("home", None))
+        self.sys(network(), setup=True)  # sent before couchmix-system took the marker away
+        self.assertEqual((c.screen, c.setup), ("home", None))
+        self.sys(network(), setup=False)
+        self.sys(network(), setup=True)  # the hidden command, again
+        self.assertEqual(c.screen, "pairing")
+
+    def test_a_join_over_before_its_reply_still_says_so(self):
+        c = self.to_network()
+        self.press("confirm", "down", "down", "down", "confirm")  # Cafe Guest, open
+        self.press("back")  # leaves the join screen
+        self.sys(network(in_use=CAFE, job=self.job(9, ssid=CAFE, result="joined")))
+        c.on_system({"reply_to": "wifi_join", "ok": True, "n": 9})
+        self.assertIn("Connected to Cafe Guest.", c.toasts_said)
+
     def test_no_whos_playing_over_it(self):
         c = self.start(profiles=TWO)
         self.assertEqual(c.screen, "pairing")

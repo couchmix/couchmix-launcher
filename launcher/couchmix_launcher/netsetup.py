@@ -132,6 +132,9 @@ class NetSetup:
         self.setup_sel = 0  # the setup's Wi-Fi list's focus, or the TV check's button
         self.setup_first = 0
         self.setup_wanted = False
+        # Done, and couchmix-system told: a state from before it took the
+        # marker away still says wanted, and mustn't start it again.
+        self.setup_finished = False
 
     # ── couchmix-system's news ──
     def on_net_state(self, n):
@@ -150,6 +153,10 @@ class NetSetup:
 
     def on_setup_state(self, s):
         wanted = isinstance(s, dict) and s.get("wanted") is True
+        if not wanted:
+            self.setup_finished = False
+        elif self.setup_finished:
+            return
         if wanted != self.setup_wanted:
             self.setup_wanted = wanted
             self.log("setup_wanted", wanted=wanted)
@@ -172,6 +179,9 @@ class NetSetup:
         if rt in ("wifi_join", "wifi_forget") and w and w.get("n") is None and w.get("kind") == rt[5:]:
             if msg.get("ok") and isinstance(msg.get("n"), int):
                 w["n"] = msg["n"]
+                job = (self.net or {}).get("job") or {}
+                if job.get("n") == w["n"] and job.get("state") == "done":
+                    self.wifi_done(job)  # over before its reply was read
             else:
                 err = msg.get("error")
                 self.log("system_refused", cmd=rt, error=err)
@@ -507,6 +517,8 @@ class NetSetup:
             self.pform = None
             if self.screen != "pairing":
                 self.open_pairing("setup")
+            self.pair_return = "setup"  # up already (no pad), it's the first step now
+            self.pair_why = "setup"
         elif s["step"] == 2:
             self.setup_sel, self.setup_first = 0, 0
             self.set_screen("setupwifi")
@@ -526,6 +538,7 @@ class NetSetup:
         self.log("setup_done", wifi_skipped=self.setup["wifi_skipped"])
         self.setup = None
         self.setup_wanted = False
+        self.setup_finished = True
         self.system.send(cmd="setup", done=True)
         self.to_home()
 

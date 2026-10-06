@@ -279,7 +279,7 @@ class Network:
             else:
                 self.log("network_trial_cleared", ssid=p["ssid"])
                 self.nm("con", "delete", "uuid", p["uuid"])
-        self.read("start")
+        self.read("trials")
 
     def do_refresh(self, why):
         self.read(why)
