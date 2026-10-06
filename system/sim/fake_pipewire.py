@@ -1,9 +1,11 @@
-"""A pretend PipeWire for a sim without one: pw-dump and wpctl over a JSON
-file in $COUCHMIX_FAKE_DIR (default $XDG_RUNTIME_DIR/couchmix-fakes),
+"""A pretend PipeWire for a sim without one: pw-dump, wpctl and pw-play over
+a JSON file in $COUCHMIX_FAKE_DIR (default $XDG_RUNTIME_DIR/couchmix-fakes),
 with the sinks a Pi 5 has: one per HDMI port, the second the default, as
 WirePlumber can leave it. Enough of each for couchmix-system: pw-dump
 (and --monitor, which prints again whenever the file changes), wpctl
-get-volume, set-volume, set-mute and set-default.
+get-volume, set-volume, set-mute and set-default, and pw-play --target
+(the volume's tick: what it played, where, and the sink's volume then go
+to pw-play.jsonl).
 """
 
 import json
@@ -94,4 +96,23 @@ def wpctl(argv):
         print("fake wpctl: get-volume, set-volume, set-mute or set-default ID", file=sys.stderr)
         return 1
     save(st)
+    return 0
+
+
+def pw_play(argv):
+    """pw-play --target SINK FILE: records what it was asked to play, in
+    pw-play.jsonl beside the state, with the sink's volume then, and
+    takes as long as a short sound does."""
+    if len(argv) != 3 or argv[0] != "--target":
+        print("fake pw-play: --target SINK FILE", file=sys.stderr)
+        return 1
+    st = load()
+    sink = next((s for s in SINKS if s["name"] == argv[1]), None)
+    if sink is None or not os.path.exists(argv[2]):
+        print(f"fake pw-play: no sink {argv[1]!r} or no file {argv[2]!r}", file=sys.stderr)
+        return 1
+    with open(os.path.join(os.path.dirname(state_path()), "pw-play.jsonl"), "a") as f:
+        f.write(json.dumps({"t": time.monotonic(), "sink": argv[1], "file": os.path.basename(argv[2]),
+                            "volume": st["volume"][str(sink["id"])]}) + "\n")
+    time.sleep(0.04)
     return 0

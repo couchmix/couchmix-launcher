@@ -353,14 +353,15 @@ def screens(ctx):
         ctx.check(f"game_info_{name[3:]}", ctx.wait_log("game_open", t, timeout=2, id=g))
         ctx.shot(name, 0.8 if g == starfield else 0.5)
         pad.press("back", 0.3)
-    # Uninstall asks first, from the Options menu.
+    # Delete asks first, from the Options menu, on Cancel (milestone 015).
     to(("game", hello))
     pad.press("start", 0.25)
     pad.press("down", 0.1)
     t = pad.press("confirm", 0.4)
-    ctx.check("uninstall_asks", ctx.wait_log("confirm_open", t, timeout=2, cmd="uninstall"))
-    ctx.shot("15-dialog-uninstall")
-    pad.press("back", 0.3)
+    ctx.check("delete_asks", ctx.wait_log("confirm_open", t, timeout=2, cmd="remove"))
+    ctx.shot("15-dialog-delete")
+    t = pad.press("confirm", 0.3)  # A on Cancel
+    ctx.check("delete_opens_on_cancel", ctx.wait_log("confirm_cancel", t, timeout=1, cmd="remove"))
 
     # A game the supervisor has blocked for failing again and again: A on
     # it is Game info, which says so, with Play anyway.
@@ -442,8 +443,19 @@ def screens(ctx):
     t = pad.press("back", 0.4)
     ctx.check("b_closes_pairing", ctx.wait_log("pair_close", t, timeout=2, why="back"))
     ctx.check("back_on_controllers", ctx.wait_log("screen", t, timeout=1, screen="settings"))
+    # Change player order (milestone 015), with the two pads: A on the
+    # Pro Controller makes it player 1.
+    pad.press("down", 0.15)
+    t = pad.press("confirm", 0.4)
+    ctx.check("order_opens", ctx.wait_log("order_open", t, timeout=2))
+    ctx.shot("27-order")
+    t = pad.press("confirm", 0.4, key="e4:17:d8:00:04:01", slot=1)
+    ctx.check("order_a_on_a_pad", ctx.wait_log("player_order", t, timeout=2))
+    ctx.shot("27-order-pressed")
+    t = pad.press("back", 0.4)
+    ctx.check("order_b_is_done", ctx.wait_log("order_close", t, timeout=2, why="back"))
     # Forget, on a pad paired over Bluetooth (the first is the sim's own,
-    # by cable, which has nothing to forget).
+    # by cable, which has nothing to forget). It opens on Cancel.
     asked = None
     for _ in range(4):
         pad.press("down", 0.15)
@@ -458,10 +470,14 @@ def screens(ctx):
     bt.call("forget", address="E4:17:D8:00:04:01")
     pad.set_pads([dict(FakeInput.PAD)])
 
-    # Display: a mode on trial, and back.
+    # Display: the TV mode's picker (milestone 015), a mode on trial, and
+    # back.
     pad.press("up", 0.1)
     pad.press("up", 0.3)
-    pad.press("confirm", 0.3)  # in, on the mode in use: Automatic
+    pad.press("confirm", 0.3)  # in, on the TV mode
+    t = pad.press("confirm", 0.4)  # its picker, on the mode in use: Automatic
+    ctx.check("picker_opens", ctx.wait_log("picker_open", t, timeout=2))
+    ctx.shot("28-settings-display-picker")
     o = first["display"]["outputs"][0] if first else {}
     auto = (o.get("auto") or {}).get("id")
     rows = [m["id"] for m in o.get("modes", []) if m["id"] != auto]
@@ -480,6 +496,14 @@ def screens(ctx):
     pad.press("confirm", 0.2)  # in, on Volume
     t = pad.press("right", 0.1)
     ctx.check("volume_up", system_state(lambda m: m["sound"]["volume"] == 85, t))
+    # Its tick (milestone 015): the stand-in pw-play's record, on the HDMI
+    # sink, at the new level.
+    played = os.path.join(os.environ.get("COUCHMIX_FAKE_DIR") or os.path.join(
+        os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "couchmix-fakes"), "pw-play.jsonl")
+    time.sleep(0.3)
+    ticks = [e for e in read_jsonl(played) if e.get("file") == "tick.wav"]
+    ctx.check("volume_tick_at_the_new_level", ticks and ticks[-1]["volume"] == 0.85
+              and "hdmi" in ticks[-1]["sink"], ticks[-1:] or None)
     ctx.shot("30-settings-sound")
     pad.press("back", 0.2)
     pad.press("down", 0.1)  # Controllers
@@ -527,10 +551,16 @@ def screens(ctx):
     p = ctx.wait_log("painted", m, timeout=3, state="paused")
     ctx.check("pad_lost_shows_home", p, round((p["t"] - m) * 1000, 1) if p else None)
     ctx.shot("38-home-pad-lost")
+    # The last pad goes quiet (milestone 015): the pairing screen about
+    # 5 s into the silence, without waiting for the kernel to drop it
+    # (couchmix-input says silent 0.5 s in; here it says so at once).
     m = time.monotonic()
+    pad.set_pads([dict(FakeInput.PAD, silent=True)])
+    opened = ctx.wait_log("pair_open", m, timeout=8, why="no_controller", state="paused")
+    ctx.check("pairing_over_the_suspended_game", opened)
+    ctx.check("a_silent_pad_brings_it_in_about_5_s", opened and 4.4 <= opened["t"] - m <= 5.5,
+              round(opened["t"] - m, 2) if opened else None)
     pad.set_pads([])
-    ctx.check("pairing_over_the_suspended_game",
-              ctx.wait_log("pair_open", m, timeout=6, why="no_controller", state="paused"))
     ctx.shot("39-pairing-over-a-suspended-game", 0.8)
     pad.set_pads([dict(FakeInput.PAD)])
     t = pad.press("back", 0.4)
@@ -844,10 +874,19 @@ MOCKS = os.path.join(os.path.dirname(os.path.dirname(HERE)), "docs", "design", "
 CLOCK = (1480, 60, 1650, 116)  # the top bar's time: the mockups say 7:42 PM
 
 
-def differs(shot, mock, stride=2, by=40):
+# What milestone 015 changed on purpose, left out of the comparison:
+# Display's TV mode is one row now (a picker has the modes), with
+# Appearance under it, so the pane at the right isn't the mockup's; and
+# the pairing screen's looking row is as tall as a pad's, which moves Done
+# down.
+SKIP = {"settings": [(700, 250, 1920, 960)], "pairing": [(480, 570, 1440, 830)]}
+
+
+def differs(shot, mock, stride=2, by=40, skip=()):
     """The share of pixels (every stride-th each way) that differ by more
-    than by in a channel, the clock left out, and a side-by-side of the two
-    at half size with the difference, next to the shot."""
+    than by in a channel, the clock and the skip boxes left out, and a
+    side-by-side of the two at half size with the difference, next to the
+    shot."""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtCore import QRect
     from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter
@@ -863,7 +902,7 @@ def differs(shot, mock, stride=2, by=40):
     bad = n = 0
     for y in range(0, h, stride):
         for x in range(0, w, stride):
-            if CLOCK[0] <= x < CLOCK[2] and CLOCK[1] <= y < CLOCK[3]:
+            if any(l <= x < r and t <= y < bo for l, t, r, bo in (CLOCK,) + tuple(skip)):
                 continue
             i = y * line + 4 * x
             d = max(abs(pa[i] - pb[i]), abs(pa[i + 1] - pb[i + 1]), abs(pa[i + 2] - pb[i + 2]))
@@ -887,7 +926,7 @@ INK = {
     "home": [(1528, 980, 1640, 1032), (1730, 980, 1805, 1032)],  # the hints' words
     "suspended": [(1528, 980, 1640, 1032), (1730, 980, 1805, 1032)],
     "all": [(115, 160, 335, 215), (1590, 170, 1805, 210), (1565, 980, 1805, 1032)],
-    "settings": [(115, 155, 310, 220), (145, 385, 600, 795), (715, 270, 880, 305), (715, 692, 880, 730)],
+    "settings": [(115, 155, 310, 220), (145, 385, 600, 795), (715, 270, 880, 305)],
     "pairing": [(650, 225, 1270, 410)],
 }
 
@@ -964,10 +1003,11 @@ def design(ctx):
 
     def shot(name, mock):
         ctx.shot(name, 0.8)
-        share = differs(os.path.join(a.out, name + ".png"), os.path.join(MOCKS, mock + ".png"))
+        screen, mode = name[2:].rsplit("-", 1)
+        share = differs(os.path.join(a.out, name + ".png"), os.path.join(MOCKS, mock + ".png"),
+                        skip=SKIP.get(screen, ()))
         ctx.summary.setdefault("differs", {})[name] = round(share, 4)
         ctx.check(f"{name}_matches_{mock}", share < 0.01, f"{share:.2%}")
-        screen, mode = name[2:].rsplit("-", 1)
         if screen in INK:
             t = THEMES[mode]
             k = ink(os.path.join(a.out, name + ".png"), os.path.join(MOCKS, mock + ".png"), INK[screen],
@@ -985,11 +1025,11 @@ def design(ctx):
         pad.press("confirm", 0.4)
 
     def look(mode):
-        """On Settings' Display: in among its settings (on Automatic, the
-        TV mode in use), down past the TV's four modes to Light, or Dark
-        under it, A; and back out to the sections."""
+        """On Settings' Display: in among its settings (on the TV mode),
+        down to Light, or Dark under it, A; and back out to the
+        sections."""
         pad.press("confirm", 0.2)
-        for _ in range(4 if mode == "light" else 5):
+        for _ in range(1 if mode == "light" else 2):
             pad.press("down", 0.12)
         t = pad.press("confirm", 0.3)
         ctx.check(f"appearance_{mode}", ctx.wait_log("appearance", t, timeout=2, appearance=mode))
