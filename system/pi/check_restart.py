@@ -49,7 +49,9 @@ def call(sock, msg, timeout=10):
 
 
 def save_path(st):
-    saves = os.path.join(HOME, "couchmix", "saves", "default")
+    # The game's profile is the active one (milestone 017); a supervisor
+    # from before profiles says none, and its saves are saves/default/.
+    saves = os.path.join(HOME, "couchmix", "saves", st.get("profile") or "default")
     if st.get("game"):
         return os.path.join(saves, st["game"] + ".sav")
     if st.get("cart"):
