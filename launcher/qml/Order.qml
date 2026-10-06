@@ -3,7 +3,8 @@
 // LEDs follow at once. Laid out as the pairing screen (Pairing.qml, the
 // milestone 014 mockup's "Connect a controller"): centred, 960 px wide,
 // the title, what to do, the pads on one raised panel (104 px rows; 80 px
-// from three on), then Done, its one button. A pad that has pressed is
+// from three on), then Done, its one button, once every pad has pressed
+// (milestone 018); B leaves at any time. A pad that has pressed is
 // ticked; the rest say "Press A", in their own pad's name for it. Under a
 // suspended game a muted line says the game keeps its order until it's
 // started again.
@@ -199,20 +200,28 @@ Fader {
 
         Item { width: 1; height: (ord.roomy ? 64 : ord.tight ? 32 : 48) * ord.u }
 
-        Ringed {
-            objectName: "orderDone"
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: 300 * ord.u
+        // Done comes only once every pad has pressed (milestone 018), and
+        // then has the focus. Its place is kept meanwhile, so nothing moves
+        // when it comes.
+        Item {
+            width: parent.width
             height: 84 * ord.u
-            focused: true
-            fill: Theme.raised
-            Text {
-                anchors.centerIn: parent
-                text: ord.info.done || "Done"
-                color: Theme.text
-                font.family: Theme.sans
-                font.weight: Theme.bold
-                font.pixelSize: 32 * ord.u
+            Ringed {
+                objectName: "orderDone"
+                visible: (ord.info.done || "") !== ""
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 300 * ord.u
+                height: 84 * ord.u
+                focused: true
+                fill: Theme.raised
+                Text {
+                    anchors.centerIn: parent
+                    text: ord.info.done || ""
+                    color: Theme.text
+                    font.family: Theme.sans
+                    font.weight: Theme.bold
+                    font.pixelSize: 32 * ord.u
+                }
             }
         }
     }

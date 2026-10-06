@@ -22,7 +22,12 @@ runner uses, and:
     while it's paused), so a UI that's hidden or stalled can't delay it;
   - notices a streaming pad going silent and tells the supervisor;
   - streams one pad's buttons, sticks and triggers to a client that asks,
-    for the launcher's controller test (milestone 016).
+    for the launcher's controller test (milestone 016), and while it does,
+    drives that pad's motors from its own triggers (milestone 018);
+  - rumbles a Switch pad (hid-nintendo's) by writing its hidraw node, as
+    the runner does since milestone 013: through the kernel each packet
+    waited about 5 s in hid-nintendo's rate limiter, and the 8BitDo felt
+    nothing. Other pads rumble through SDL.
 
 It sleeps until a pad's event node has input, /dev/input changes, or a timer
 is due (key repeat, the Start hold, the silence watchdog, a pad test's
@@ -67,6 +72,10 @@ Events (service -> every client), one JSON object per line:
       Home), axes SDL's values: sticks -32768..32767, triggers 0..32767.
       {"event": "pad_state", "t": T, "key": ..., "gone": true} when the pad
       goes, which ends the test.
+      While a pad is tested its triggers drive its motors: the left trigger
+      the left (low-frequency) motor, the right trigger the right one, each
+      as hard as it's pulled (milestone 018). They stop when the triggers
+      are let go and when the test ends.
 
 Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
   {"cmd": "pads"}                        -> "pads": [...]
@@ -81,7 +90,8 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
   {"cmd": "set_leds", "key": key, "slot": n}
                                          show slot n on that pad's LEDs
   {"cmd": "rumble", "key": key, "strength": 0.5, "ms": 250}
-                                         buzz one pad, e.g. to say which is which
+                                         buzz one pad, e.g. to say which is which;
+                                         a Switch pad through its hidraw node
   {"cmd": "test_pad", "key": key}        stream that pad's state to this client
                                          (pad_state), in place of any it had;
                                          "key": null stops it, and so does the
@@ -179,6 +189,22 @@ NINTENDO_TYPES = (5, 11, 12, 13)  # Switch Pro, Joy-Con left, right, pair
 PLAYSTATION_TYPES = (3, 4, 7)  # PS3, PS4, PS5
 XBOX_TYPES = (1, 2)  # Xbox 360, Xbox One
 VENDORS = {0x057E: "nintendo", 0x054C: "playstation", 0x045E: "xbox"}
+
+# Rumble (milestone 018). A Switch pad hid-nintendo drives is written
+# report 0x10 on its hidraw node, the runner's way (the fork's
+# src/switch_rumble.h): on a change, then every SWITCH_REFRESH_S while it
+# lasts (the pad keeps its motors going ~150 ms past a packet), never
+# closer than SWITCH_GAP_S (SDL's floor; faster can drop the link), and a
+# silent one to stop. Any other pad goes through SDL, which runs an effect
+# for as long as it's asked: SDL_RUMBLE_S at a time, renewed every
+# SDL_REFRESH_S while it lasts.
+SWITCH_REFRESH_S = 0.04
+SWITCH_GAP_S = 0.03
+SWITCH_PRODUCTS = (0x2009, 0x2006, 0x2007, 0x200E, 0x2019)  # those hid-nintendo gives rumble
+SDL_RUMBLE_S = 0.25
+SDL_REFRESH_S = 0.1
+TRIGGER_DEAD = 1200  # a trigger at rest can read a few hundred
+RUMBLE_MAX_S = 2.0  # the rumble command's longest
 
 # A new pad's report counts go to the log this long after it was added.
 REPORT_CHECKS = (5.0, 10.0, 30.0)
@@ -710,9 +736,9 @@ class SDL:
     def close(self, gc):
         self.lib.SDL_GameControllerClose(gc)
 
-    def rumble(self, gc, strength, ms):
-        v = max(0, min(0xFFFF, int(strength * 0xFFFF)))
-        return self.lib.SDL_GameControllerRumble(gc, v, v, int(ms)) == 0
+    def rumble(self, gc, low, high, ms):
+        """The left (low-frequency) and right motors, 0 to 65535, for ms."""
+        return self.lib.SDL_GameControllerRumble(gc, int(low), int(high), int(ms)) == 0
 
     def button(self, gc, button):
         return bool(self.lib.SDL_GameControllerGetButton(gc, button))
@@ -814,6 +840,120 @@ class Conn:
             pass
 
 
+# ── a Switch pad's rumble through hidraw (the fork's src/switch_rumble.h) ──
+
+_AMPS = [0] + [int((2 ** (e / 4) / 120 if e < 16 else 2 ** (e / 16) / 17 if e < 32 else 2 ** (e / 32) / 8.7)
+                   * 1000 + 0.5) for e in range(1, 101)]
+
+
+def switch_code(mag):
+    """One motor's amplitude code (0 to 100) for a strength of mag/65535,
+    as hid-nintendo encodes it: the smallest code at least as strong, from
+    the table in dekuNukem's Nintendo_Switch_Reverse_Engineering
+    (rumble_data_table.md), 65535 being code 100."""
+    want = int(int(mag) * 1003 // 65535)
+    if want <= 0:
+        return 0
+    return next((e for e in range(1, 100) if _AMPS[e] >= want), 100)
+
+
+def switch_motor(mag):
+    """A motor's 4 bytes at hid-nintendo's default frequencies (160 Hz low
+    band, 320 Hz high band), both bands at the same strength."""
+    e = switch_code(mag)
+    return bytes([0x00, 0x01 | (e << 1) & 0xFF, 0x40 | ((e & 1) << 7), 0x40 + e // 2])
+
+
+def switch_hidraw(node, sys_root="/sys", dev_root="/dev"):
+    """The hidraw node ("/dev/hidraw3") behind an event node ("event7") of
+    a Switch pad that hid-nintendo drives and gives rumble, else None."""
+    if not node:
+        return None
+    dev = os.path.join(sys_root, "class", "input", node, "device", "device")
+    try:
+        with open(os.path.join(dev, "uevent")) as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return None
+    if "DRIVER=nintendo" not in lines:
+        return None
+    hid = next((ln[7:] for ln in lines if ln.startswith("HID_ID=")), "")
+    try:
+        _, vendor, product = (int(x, 16) for x in hid.split(":"))
+    except ValueError:
+        return None
+    if vendor != 0x057E or product not in SWITCH_PRODUCTS:
+        return None
+    try:
+        names = sorted(n for n in os.listdir(os.path.join(dev, "hidraw")) if n.startswith("hidraw"))
+    except OSError:
+        return None
+    return os.path.join(dev_root, names[0]) if names else None
+
+
+class SwitchRumble:
+    """Report 0x10 (rumble only) written to a Switch pad's hidraw node: on
+    each change, then every SWITCH_REFRESH_S while either motor is on,
+    never closer than SWITCH_GAP_S, and one silent report to stop. The
+    runner's switch_rumble.h, in Python. hid-nintendo keeps everything else
+    (setup, input, LEDs); a rumble-only report gets no reply, so its
+    subcommand handling isn't confused."""
+
+    def __init__(self, fd):
+        self.fd = fd
+        self.num = 0
+        self.sent = None  # when the last report went
+        self.rumble = switch_motor(0) * 2
+        self.on = False
+        self.dirty = False
+
+    def write(self, now):
+        rep = bytes([0x10, self.num & 0x0F]) + self.rumble
+        self.num = (self.num + 1) & 0x0F
+        self.sent, self.dirty = now, False
+        try:
+            os.write(self.fd, rep)
+        except BlockingIOError:
+            pass
+        except OSError as e:
+            import errno
+            if e.errno in (errno.ENODEV, errno.EIO, errno.EBADF):
+                return False  # the pad went
+        return True
+
+    def gap_ok(self, now):
+        return self.sent is None or now - self.sent >= SWITCH_GAP_S
+
+    def set(self, low, high, now):
+        """The left (low) and right (high) motors, 0 to 65535. Out now,
+        unless the last report was too recent: then tick() sends it."""
+        r = switch_motor(low) + switch_motor(high)
+        self.on = bool(low or high)
+        if r != self.rumble:
+            self.rumble, self.dirty = r, True
+        if self.dirty and self.gap_ok(now):
+            return self.write(now)
+        return True
+
+    def stop(self, now):
+        was = self.on or self.dirty
+        self.rumble, self.on = switch_motor(0) * 2, False
+        return self.write(now) if was else True
+
+    def tick(self, now):
+        if self.dirty and self.gap_ok(now):
+            return self.write(now)
+        if self.on and now - self.sent >= SWITCH_REFRESH_S:
+            return self.write(now)
+        return True
+
+    def due(self):
+        """When tick() next has something to send, or None."""
+        if self.dirty:
+            return (self.sent or 0.0) + SWITCH_GAP_S
+        return self.sent + SWITCH_REFRESH_S if self.on else None
+
+
 class Pad:
     def __init__(self, iid, gc, key, node, name, guide, has_home, layout="generic"):
         self.iid, self.gc, self.key, self.node, self.name = iid, gc, key, node, name
@@ -837,6 +977,15 @@ class Pad:
         self.axes = [0] * len(PAD_AXES)
         self.state_sent = 0.0  # when the last pad_state went
         self.state_due = False  # it changed since
+        # Its motors (milestone 018): what they're asked for, (left, right)
+        # 0-65535, until when (None: until changed), and how they're driven:
+        # a SwitchRumble on its hidraw node, or SDL (renewed at sdl_due).
+        self.motors = (0, 0)
+        self.motors_until = None
+        self.switch = None
+        self.rumble_path = None  # "hidraw" or "sdl", once worked out
+        self.sdl_due = None
+        self.triggers_moved = False
 
     def state(self):
         return {"event": "pad_state", "key": self.key, "layout": self.layout,
@@ -1048,6 +1197,13 @@ class Service:
                     self.emit(self.actions.axis(which, a, b, time.monotonic()))
         if rescan:
             self.rescan()
+        # A tested pad's triggers, as they stand after everything read:
+        # both triggers moving in one pump is one change of the motors.
+        for p in self.pads.values():
+            if p.triggers_moved:
+                p.triggers_moved = False
+                if p.key in self.testing.values():
+                    self.test_motors(p, now)
 
     def rescan(self):
         for index, iid in self.sdl.controllers():
@@ -1094,6 +1250,12 @@ class Service:
             os.close(p.fd)
         if self.sdl and p.gc:
             self.sdl.close(p.gc)
+        if p.switch:
+            try:
+                os.close(p.switch.fd)
+            except OSError:
+                pass
+            p.switch = None
         held = [e for e in self.actions.held if e[0] == iid]
         self.emit([(iid, "release", self.actions.held[e][0], self.actions.held[e][1], False) for e in held],
                   key=p.key, slot=self.slot_of(p.key))
@@ -1151,6 +1313,8 @@ class Service:
             return
         if changed and p.key in self.testing.values():
             p.state_due = True
+            if axis is not None and PAD_AXES[axis] in ("lt", "rt"):
+                p.triggers_moved = True  # the motors follow once this pump is read (pump)
 
     def send_states(self, now):
         """Each tested pad that changed, once its last pad_state is
@@ -1166,12 +1330,16 @@ class Service:
         """Start (or move) this client's pad test, or stop it with key
         None. The snapshot goes out after the reply (client_io)."""
         if key is None:
-            if self.testing.pop(c, None) is not None:
+            if (was := self.testing.pop(c, None)) is not None:
                 self.log("pad_test", key=None)
+                self.test_ended(was)
             return {"ok": True}
         p = next((p for p in self.pads.values() if p.key == key), None)
         if not p:
             return {"ok": False, "error": "no such pad"}
+        if (was := self.testing.get(c)) not in (None, key):
+            del self.testing[c]
+            self.test_ended(was)
         if self.sdl and p.gc:
             # From SDL itself, which reads the raw buttons through the
             # mapping: Guide too, without the hold on its events' release.
@@ -1179,13 +1347,111 @@ class Service:
             p.axes = [self.sdl.axis(p.gc, a) for a in range(len(PAD_AXES))]
         self.testing[c] = key
         self.log("pad_test", key=key)
+        self.rumble_path(p)  # worked out now, so the first pull is quick
+        self.test_motors(p, time.monotonic())
         return {"ok": True}
+
+    def test_ended(self, key):
+        """A pad's test is over: its motors stop, unless another client is
+        still testing it."""
+        if key in self.testing.values():
+            return
+        for p in self.pads.values():
+            if p.key == key:
+                self.stop_motors(p, time.monotonic())
 
     def send_snapshot(self, c):
         p = next((p for p in self.pads.values() if p.key == self.testing.get(c)), None)
         if p:
             p.state_sent = time.monotonic()
             self.publish({**p.state(), "t": p.state_sent}, [c])
+
+    # ── rumble (milestone 018) ──
+    def rumble_path(self, p):
+        """How this pad's motors are driven: its hidraw node for a Switch
+        pad hid-nintendo drives (opened once, logged), else SDL."""
+        if p.rumble_path is None:
+            path = switch_hidraw(p.node, self.args_sys(), getattr(self.args, "dev", None) or "/dev")
+            why = None
+            if path:
+                try:
+                    fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+                    p.switch, p.rumble_path = SwitchRumble(fd), "hidraw"
+                except OSError as e:
+                    why = f"{path}: {e.strerror}"
+            if p.switch is None:
+                p.rumble_path = "sdl"
+            self.log("rumble_path", key=p.key, path=p.rumble_path, node=path, **({"why": why} if why else {}))
+        return p.rumble_path
+
+    def args_sys(self):
+        return getattr(self.args, "sys", None) or "/sys"
+
+    def set_motors(self, p, low, high, now, until=None):
+        """Drive the pad's motors, (left, right) 0-65535, until a time or
+        until changed. False if it can't rumble."""
+        low, high = max(0, min(0xFFFF, int(low))), max(0, min(0xFFFF, int(high)))
+        was = p.motors
+        p.motors, p.motors_until = (low, high), until if (low or high) else None
+        if bool(low or high) != bool(was[0] or was[1]):
+            self.log("motors", key=p.key, on=bool(low or high), low=low, high=high)
+        if self.rumble_path(p) == "hidraw":
+            ok = p.switch.set(low, high, now) if (low or high) else p.switch.stop(now)
+            if not ok:
+                self.drop_switch(p, "write failed")
+            return True
+        if not self.sdl or not p.gc:
+            return False
+        if not low and not high:
+            p.sdl_due = None
+            return self.sdl.rumble(p.gc, 0, 0, 0)
+        p.sdl_due = now + SDL_REFRESH_S
+        return self.sdl.rumble(p.gc, low, high, SDL_RUMBLE_S * 1000)
+
+    def drop_switch(self, p, why):
+        if p.switch:
+            try:
+                os.close(p.switch.fd)
+            except OSError:
+                pass
+        p.switch, p.rumble_path = None, "sdl"
+        self.log("rumble_path", key=p.key, path="sdl", why=why)
+
+    def stop_motors(self, p, now):
+        if p.motors != (0, 0) or (p.switch and (p.switch.on or p.switch.dirty)):
+            self.set_motors(p, 0, 0, now)
+
+    def tick_motors(self, now):
+        """A rumble's refresh, a change that had to wait, and a timed one
+        running out."""
+        for p in self.pads.values():
+            if p.motors_until is not None and now >= p.motors_until:
+                self.set_motors(p, 0, 0, now)
+            elif p.switch and not p.switch.tick(now):
+                self.drop_switch(p, "write failed")
+            elif p.sdl_due is not None and now >= p.sdl_due and p.motors != (0, 0) and self.sdl and p.gc:
+                p.sdl_due = now + SDL_REFRESH_S
+                self.sdl.rumble(p.gc, *p.motors, SDL_RUMBLE_S * 1000)
+
+    def motors_due(self):
+        due = []
+        for p in self.pads.values():
+            if p.motors_until is not None:
+                due.append(p.motors_until)
+            if p.switch and (d := p.switch.due()) is not None:
+                due.append(d)
+            if p.sdl_due is not None and p.motors != (0, 0):
+                due.append(p.sdl_due)
+        return min(due) if due else None
+
+    def test_motors(self, p, now):
+        """A tested pad's triggers drive its motors: left trigger, left
+        motor; right trigger, right motor; as hard as each is pulled."""
+        def mag(v):
+            return 0 if v < TRIGGER_DEAD else min(0xFFFF, v * 2)
+        low, high = mag(p.axes[PAD_AXES.index("lt")]), mag(p.axes[PAD_AXES.index("rt")])
+        if (low, high) != p.motors or p.motors_until is not None:
+            self.set_motors(p, low, high, now)
 
     # ── presses ──
     def emit(self, out, key=None, slot=None):
@@ -1350,8 +1616,9 @@ class Service:
         c.send({"event": "pads", "t": time.monotonic(), "pads": self.pad_list()})
 
     def drop_client(self, c):
-        if self.testing.pop(c, None) is not None:
+        if (was := self.testing.pop(c, None)) is not None:
             self.log("pad_test", key=None, why="client gone")
+            self.test_ended(was)
         if self.asleep is c:
             self.asleep = None
             self.log("screen", asleep=False, why="client gone")
@@ -1415,11 +1682,14 @@ class Service:
                 return {"ok": True}
             strength = msg.get("strength", 0.5)
             ms = msg.get("ms", 250)
-            if not isinstance(strength, (int, float)) or not isinstance(ms, (int, float)):
+            if (not isinstance(strength, (int, float)) or not isinstance(ms, (int, float))
+                    or isinstance(strength, bool) or isinstance(ms, bool)):
                 return {"ok": False, "error": "strength and ms are numbers"}
-            if not self.sdl or not self.sdl.rumble(p.gc, strength, min(ms, 2000)):
+            now = time.monotonic()
+            v = max(0.0, min(1.0, strength)) * 0xFFFF
+            if not self.set_motors(p, v, v, now, until=now + max(0.0, min(ms / 1000, RUMBLE_MAX_S))):
                 return {"ok": False, "error": "this pad can't rumble"}
-            return {"ok": True}
+            return {"ok": True, "path": p.rumble_path}
         return {"ok": False, "error": f"unknown command {cmd!r}"}
 
     # ── the loop ──
@@ -1441,6 +1711,8 @@ class Service:
         due += [p.added + p.checks[0] for p in self.pads.values() if p.checks]
         if self.testing:  # a tested pad's trailing pad_state
             due += [p.state_sent + TEST_EVERY_S for p in self.pads.values() if p.state_due]
+        if (d := self.motors_due()) is not None:
+            due.append(d)
         if not self.sup:
             due.append(self.sup_tried + SUP_RETRY_S)
         return min(due)
@@ -1495,6 +1767,7 @@ class Service:
         self.emit(self.actions.due(now))
         if self.testing:
             self.send_states(now)
+        self.tick_motors(now)
         if self.watch.active() and now - self.watched >= self.watch.every:
             self.watched = now
             self.check_silence(now)
@@ -1572,6 +1845,12 @@ class Service:
     def close(self):
         for c in list(self.clients):
             self.drop_client(c)
+        now = time.monotonic()
+        for p in self.pads.values():
+            self.stop_motors(p, now)
+            if p.switch:
+                os.close(p.switch.fd)
+                p.switch = None
         self.sup_lost()
         if self.listener:
             self.listener.close()

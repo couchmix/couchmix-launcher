@@ -428,7 +428,10 @@ class Delete(ProfileBase):
         c = self.edit()
         self.assertTrue(c.pform_view()["deletable"])
         self.to_delete()
-        self.assertEqual(c.hints()[-1], ("A", "Delete"))
+        # Not "Delete", which X is in the same hints (milestone 018).
+        hints = c.hints()
+        self.assertEqual(hints[-1], ("A", "Delete profile"))
+        self.assertIn(("X", "Delete"), hints)
         self.press("confirm")
         d = c.dialog_view()
         self.assertEqual((d["title"], d["yes"], d["no"], d["focus"]),

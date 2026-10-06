@@ -2423,10 +2423,11 @@ class PlayerOrder(Base):
         c = self.open()
         v = c.order_view()
         self.assertEqual((v["title"], v["line"], v["note"], v["done"]),
-                         ("Change player order", "Press A on each controller in the order you want them.", "", "Done"))
+                         ("Change player order", "Press A on each controller in the order you want them.", "", ""),
+                         "no Done until every pad has pressed")
         self.assertEqual(self.rows(), [("Pro Controller", "Player 1", "Press A"), ("DualSense", "Player 2", "Press ×"),
                                        ("Xbox Controller", "Player 3", "Press A")], "each names its own A")
-        self.assertEqual(c.hints(), [("B", "Done")])
+        self.assertEqual(c.hints(), [("B", "Back")])
         self.tap("p2")
         self.assertEqual(self.inp.last("set_slots"), {"cmd": "set_slots", "slots": {"0": "p2", "1": "p0", "2": "p1"}})
         self.assertEqual(self.rows(), [("Xbox Controller", "Player 1", ""), ("Pro Controller", "Player 2", "Press A"),
@@ -2441,13 +2442,23 @@ class PlayerOrder(Base):
                                               {"key": "p0", "slot": 2, "name": "Pro Controller"}]})
         self.assertEqual([r[0] for r in self.rows()], ["Xbox Controller", "DualSense", "Pro Controller"])
         self.assertEqual(self.inp.cmds().count("set_slots"), 2)
-        # A again on one that has pressed: Done.
+        # A again on one that has pressed, before the last has: nothing
+        # (milestone 018: an early Done left the rest unordered).
         self.tap("p2")
+        c.press("confirm", "keyboard")
+        self.assertEqual((c.screen, c.order_view()["done"]), ("order", ""))
+        self.assertEqual(self.inp.cmds().count("set_slots"), 2)
+        # The last pad: Done comes, focused, and A presses it.
+        self.tap("p0")
+        self.assertEqual(self.inp.last("set_slots")["slots"], {"0": "p2", "1": "p1", "2": "p0"})
+        self.assertEqual(c.order_view()["done"], "Done")
+        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Done")])
+        self.tap("p1")
         self.assertEqual((c.screen, c.section(), c.pane_key), ("settings", "controllers", ("order",)))
-        self.assertEqual(self.inp.cmds().count("set_slots"), 2, "nothing more to send")
+        self.assertEqual(self.inp.cmds().count("set_slots"), 3, "nothing more to send")
         self.assertEqual(self.kinds("order_close")[-1]["why"], "done")
         self.assertEqual([p["kind"] for p in self.logged if p["kind"].startswith("order_")],
-                         ["order_open", "order_press", "order_press", "order_close"])
+                         ["order_open", "order_press", "order_press", "order_press", "order_close"])
 
     def test_b_ends_it_and_keeps_what_was_pressed(self):
         c = self.open()
@@ -2457,11 +2468,31 @@ class PlayerOrder(Base):
         self.assertEqual(self.inp.last("set_slots")["slots"], {"0": "p1", "1": "p0", "2": "p2"})
         self.assertEqual(self.kinds("order_close")[-1]["why"], "back")
 
-    def test_from_the_keyboard_enter_is_done(self):
+    def test_from_the_keyboard_enter_is_done_once_every_pad_has_pressed(self):
         c = self.open()
         c.press("confirm", "keyboard")
+        self.assertEqual(c.screen, "order", "no Done yet")
+        for key in ("p0", "p1", "p2"):
+            self.tap(key)
+        c.press("confirm", "keyboard")
         self.assertEqual(c.screen, "settings")
-        self.assertNotIn("set_slots", self.inp.cmds())
+
+    def test_a_pad_arriving_takes_done_away_until_it_presses(self):
+        c = self.open()
+        for key in ("p0", "p1", "p2"):
+            self.tap(key)
+        self.assertEqual(c.order_view()["done"], "Done")
+        c.on_input({"event": "pads", "pads": [dict(p) for p in self.PADS] + [{"key": "p3", "slot": 3, "name": "Pad"}]})
+        self.assertEqual(c.order_view()["done"], "")
+        self.tap("p0")
+        self.assertEqual(c.screen, "order", "A on a pad that pressed waits for the new one")
+        c.on_input({"event": "press", "action": "confirm", "slot": 3, "key": "p3", "repeat": False})
+        self.assertEqual(c.order_view()["done"], "Done")
+        # One that hadn't pressed leaving brings it back too.
+        c.on_input({"event": "pads", "pads": [dict(p) for p in self.PADS] + [{"key": "p4", "slot": 3, "name": "Pad"}]})
+        self.assertEqual(c.order_view()["done"], "")
+        c.on_input({"event": "pads", "pads": [dict(p) for p in self.PADS]})
+        self.assertEqual(c.order_view()["done"], "Done")
 
     def test_nothing_else_does_anything(self):
         c = self.open()

@@ -2234,9 +2234,11 @@ def sc_launch_cancel(ctx):
 def sc_pad_test(ctx):
     """Settings > Controllers > the bench's pad (by cable: A opens its
     test, milestone 016). Every button, both sticks and both triggers show
-    on the test screen (its test_input records); Home and Start there do
-    nothing; A asks couchmix-input for a rumble (the uinput pad has no
-    motor, so it says it can't); B leaves, back on the pad's row."""
+    on the test screen (its test_input records); Home, Start and a tap of
+    B there do nothing (milestone 018: B lights up like any button); the
+    triggers drive the pad's motors in couchmix-input (its "motors"
+    records; the uinput pad has none to feel, so SDL just says no); B held
+    2 s leaves, back on the pad's row."""
     why = library_check(ctx)
     if why:
         return {"skipped": why}
@@ -2265,7 +2267,8 @@ def sc_pad_test(ctx):
     time.sleep(0.5)
     ctx.screenshot("pad-test")
     seen = {}
-    inputs = [("a", "a", None), ("x", "x", None), ("y", "y", None), ("lb", "lb", None), ("rb", "rb", None),
+    inputs = [("a", "a", None), ("b", "b", None), ("x", "x", None), ("y", "y", None), ("lb", "lb", None),
+              ("rb", "rb", None),
               ("select", "back", None), ("start", "start", None), ("home", "guide", None),
               ("ls", "ls", None), ("rs", "rs", None), ("up", "up", None), ("down", "down", None),
               ("left", "left", None), ("right", "right", None),
@@ -2293,14 +2296,24 @@ def sc_pad_test(ctx):
         time.sleep(0.15)
     out["shown"] = seen
     closed = [e for e in ctx.launcher_events(opened["t"]) if e["kind"] == "test_close"]
-    out["home_and_start_did_nothing"] = not closed and ctx.sup.call("status").get("state") == "idle"
-    out["rumble_asked"] = bool([e for e in ctx.launcher_events(opened["t"]) if e["kind"] == "rumble_press"])
-    t = pad.tap("b")
-    out["b_leaves"] = bool(ctx.wait_launcher("test_close", t, timeout=2, why="back"))
+    out["home_start_and_b_did_nothing"] = not closed and ctx.sup.call("status").get("state") == "idle"
+    # The triggers drove the motors (couchmix-input's records).
+    motors = [e for e in Log(os.path.join(ctx.res, "input.jsonl")).read(opened["t"]) if e["kind"] == "motors"]
+    out["triggers_drove_the_motors"] = (any(e["on"] and e["low"] and not e["high"] for e in motors)
+                                        and any(e["on"] and e["high"] and not e["low"] for e in motors)
+                                        and not motors[-1]["on"]) if motors else False
+    t = time.monotonic()
+    pad.down("b")
+    time.sleep(1.2)
+    out["still_there_at_1_2_s"] = not ctx.wait_launcher("test_close", t, timeout=0.05)
+    left = ctx.wait_launcher("test_close", t, timeout=2.5, why="held")
+    pad.up("b")
+    out["b_held_leaves_s"] = round(left["t"] - t, 2) if left else None
     for _ in range(2):
         pad.tap("b")
         time.sleep(0.2)
-    ok = all(seen.values()) and out["home_and_start_did_nothing"] and out["rumble_asked"] and out["b_leaves"]
+    ok = (all(seen.values()) and out["home_start_and_b_did_nothing"] and out["triggers_drove_the_motors"]
+          and out["still_there_at_1_2_s"] and left and 1.8 <= out["b_held_leaves_s"] <= 2.6)
     return {"passed": bool(ok), "metrics": out}
 
 

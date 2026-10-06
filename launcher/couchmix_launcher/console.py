@@ -47,8 +47,8 @@ Settings > Controllers > Change player order is a screen of its own
 order (set_slots), which reaches games through the supervisor's sticky
 slots from their next start. A on a connected pad's row there offers Test
 (padtest, milestone 016): its buttons, sticks and triggers live, from
-couchmix-input's test_pad stream; B leaves, and every other press is only
-shown (A also rumbles it).
+couchmix-input's test_pad stream. Every press is only shown; holding B for
+2 s leaves, and the triggers drive its motors (milestone 018).
 
 With nobody pressing anything over the screens, the screen dims, then goes
 off (milestone 016; sleep, check_sleep). The press that wakes it does
@@ -158,8 +158,10 @@ HINTS = {
     "add": [("B", "Cancel"), ("LB/RB", "Move cursor"), ("X", "Delete"), ("Y", "Shift"), ("Start", "Add"),
             ("A", "Type")],
     "pairing": [("B", "Done")],
-    "order": [("B", "Done")],
-    "padtest": [("B", "Back"), ("A", "Rumble")],
+    "order": [("B", "Back")],
+    "order_done": [("B", "Back"), ("A", "Done")],
+    # The test screen draws its own: Hold B to leave, with a ring.
+    "padtest": [],
     "whos": [("A", "Select")],
     "options": [("B", "Back"), ("A", "Select")],
     "picker": [("B", "Back"), ("A", "Select")],
@@ -246,8 +248,12 @@ PAD_LABELS = {"nintendo": {"lb": "L", "rb": "R", "lt": "ZL", "rt": "ZR", "back":
                        "guide": "Home", "ls": "LS", "rs": "RS"},
               "generic": {"lb": "LB", "rb": "RB", "lt": "LT", "rt": "RT", "back": "Select", "start": "Start",
                           "guide": "Home", "ls": "LS", "rs": "RS"}}
-RUMBLE = {"strength": 0.6, "ms": 400}
 TEST_TITLE = "Test controller"
+# Holding B this long leaves the test screen; a tap only shows (milestone
+# 018). B by its label: a Nintendo pad's bottom button, else the right one
+# (SDL's positions, as pad_state names them).
+TEST_HOLD_S = 2.0
+BACK_POSITION = {"nintendo": "a"}
 
 
 def safe(text, limit=400):
@@ -2251,20 +2257,30 @@ class Console:
         if not self.inp.send(cmd="set_slots", slots=slots):
             self.say("The controllers' service isn't running, so the order can't change right now.")
 
+    def order_all_pressed(self):
+        """Every pad connected has pressed A (milestone 018): only then is
+        there a Done."""
+        here = {p["key"] for p in self.pads}
+        return bool(here) and here <= set(self.order["pressed"])
+
     def press_order(self, action):
-        """A on a pad that hasn't pressed yet: the next player. A again, or
-        from the keyboard: Done. B: Done too (what was pressed is kept)."""
+        """A on a pad that hasn't pressed yet: the next player. Once every
+        pad has, Done comes, focused, and A (any pad's, or the keyboard's)
+        presses it. Before that A on a pad that has pressed does nothing:
+        an early Done left the rest unordered (milestone 018). B leaves at
+        any time, keeping what was pressed."""
         if action == "back":
             return self.close_order("back")
         if action != "confirm":
             return
+        if self.order_all_pressed():
+            return self.close_order("done")
         key = self.press_key
         if key and key in {p["key"] for p in self.pads} and key not in self.order["pressed"]:
             self.order["pressed"].append(key)
-            self.log("order_press", key=key, player=len(self.order["pressed"]))
+            self.log("order_press", key=key, player=len(self.order["pressed"]),
+                     done=self.order_all_pressed())
             self.send_order()
-        else:
-            self.close_order("done")
 
     def order_changed(self):
         """A pad came or went while the screen is up: a pad that went is
@@ -2297,7 +2313,7 @@ class Console:
                          "tone": "ok" if pressed else "muted"})
         return {"title": ORDER_TITLE, "line": ORDER_LINE.replace("Press A", f"Press {self.glyph('A')}"),
                 "note": ORDER_LATER if self.state == "paused" else "",
-                "pads": rows[:PAIR_ROWS], "done": "Done"}
+                "pads": rows[:PAIR_ROWS], "done": "Done" if self.order_all_pressed() else ""}
 
     # ── the test screen (milestone 016) ──
     def pad_by_key(self, key):
@@ -2328,16 +2344,33 @@ class Console:
         self.inp.send(cmd="test_pad", key=None)
         self.test = None
         if self.screen == "padtest":
-            self.set_screen("settings" if why in ("back", "gone", "refused") else "home")
+            self.set_screen("settings" if why in ("back", "held", "gone", "refused") else "home")
 
     def press_padtest(self, action):
-        """Every press is shown (pad_state), and only B does anything. A is
-        also the screen's one button, Rumble, which only buzzes the pad."""
-        if action == "back":
+        """Every press of the pad under test is shown (pad_state), and none
+        acts: its B lights up like any button, and only held for
+        TEST_HOLD_S does it leave (on_pad_state). Its triggers drive its
+        motors in couchmix-input. B from anything else (the keyboard,
+        another pad) leaves at once."""
+        if action == "back" and self.press_key != self.test["key"]:
             return self.close_padtest("back")
-        if action == "confirm" and self.press_key in (None, self.test["key"]):
-            self.log("rumble_press", key=self.test["key"])
-            self.inp.send(cmd="rumble", key=self.test["key"], **RUMBLE)
+
+    def back_position(self):
+        """Where the tested pad's B is, by SDL's positions."""
+        p = self.pad_by_key(self.test["key"]) or {}
+        return BACK_POSITION.get(p.get("layout"), "b")
+
+    def hold_due(self, since):
+        """B held TEST_HOLD_S, or nearly (Qt's timers can fire early)."""
+        t = self.test
+        if not t or t.get("hold_since") != since or self.screen != "padtest":
+            return
+        left = since + TEST_HOLD_S - self.clock()
+        if left > 0:
+            self.timer(left + 0.03, lambda: self.hold_due(since))
+            return
+        self.log("test_hold", key=t["key"], held_s=round(self.clock() - since, 2))
+        self.close_padtest("held")
 
     def on_pad_state(self, msg):
         if not self.test or msg.get("key") != self.test["key"]:
@@ -2349,6 +2382,14 @@ class Console:
         st = self.test["state"] = {"buttons": [b for b in buttons if isinstance(b, str)][:32]
                                    if isinstance(buttons, list) else [],
                                    "axes": {k: number(axes.get(k)) or 0 for k in ("lx", "ly", "rx", "ry", "lt", "rt")}}
+        # B held: it leaves once it's been held TEST_HOLD_S, and the ring
+        # round the hint fills meanwhile.
+        if self.back_position() in st["buttons"]:
+            if self.test.get("hold_since") is None:
+                since = self.test["hold_since"] = self.clock()
+                self.timer(TEST_HOLD_S + 0.03, lambda: self.hold_due(since))
+        else:
+            self.test["hold_since"] = None
         # What the screen shows, coarsely, logged as it changes: each
         # button, a stick past halfway, a trigger past halfway. The bench
         # checks every input reaches the screen by these.
@@ -2381,14 +2422,19 @@ class Console:
 
         glyphs = GLYPHS.get(layout, {})
         name, player = safe(p.get("name") or "Controller", 60), self.player(slot_of(p.get("slot")))
+        labels = PAD_LABELS[layout]
         return {"title": TEST_TITLE, "name": name, "player": player,
                 "line": f"{name} · {player}" if player else name,
-                "labels": {**{"a": "A", "b": "B", "x": "X", "y": "Y"}, **FACE_LABELS.get(layout, {}),
-                           **PAD_LABELS[layout]},
+                # The triggers drive the motors (milestone 018).
+                "motors": f"Pull {labels['lt']} and {labels['rt']} to feel each motor.",
+                "labels": {**{"a": "A", "b": "B", "x": "X", "y": "Y"}, **FACE_LABELS.get(layout, {}), **labels},
                 "held": sorted(set(st.get("buttons") or [])),
                 "lx": stick("lx"), "ly": stick("ly"), "rx": stick("rx"), "ry": stick("ry"),
                 "lt": trigger("lt"), "rt": trigger("rt"),
-                "rumble": "Rumble", "a": glyphs.get("A", "A"), "live": st != {}}
+                # Hold B to leave: the ring fills while B is held.
+                "hold": {"before": "Hold", "button": glyphs.get("B", "B"), "after": "to leave",
+                         "held": self.test.get("hold_since") is not None, "ms": int(TEST_HOLD_S * 1000)},
+                "live": st != {}}
 
     # No controller connected.
     def note_no_pad(self):
@@ -3215,6 +3261,8 @@ class Console:
             return self.tile_hints(items[self.all_index()][0], [("B", "Back")]) if items else [("B", "Back")]
         if self.screen == "game":
             return HINTS["game"] if self.page_actions() else HINTS["game_none"]
+        if self.screen == "order" and self.order and self.order_all_pressed():
+            return HINTS["order_done"]
         return HINTS.get(self.screen, [])
 
     def tile_hints(self, key, back):

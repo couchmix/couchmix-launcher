@@ -416,7 +416,8 @@ class Playtime(LivingBase):
 
 class PadTest(LivingBase):
     """Settings > Controllers: A on a pad's row offers Test beside Forget;
-    the test screen shows every input, and only B leaves."""
+    the test screen shows every input, and only B held for 2 s leaves
+    (milestone 018: a tap of B lights up like any button)."""
 
     PADS = [{"key": "aa:00", "slot": 0, "name": "Pro Controller", "layout": "nintendo"}]
 
@@ -460,7 +461,12 @@ class PadTest(LivingBase):
         c.on_input({"event": "pad_state", "key": "aa:00", "buttons": ["b", "lb", "guide"],
                     "axes": {"lx": -32000, "ly": 16000, "rx": 0, "ry": 0, "lt": 32767, "rt": 0}})
         self.assertEqual(len(self.kinds("test_input")), 1, "logged only as what it shows changes")
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Rumble")])
+        # No Rumble button (milestone 018): the triggers drive the motors,
+        # in couchmix-input. The screen draws its own hint, Hold B to leave.
+        self.assertEqual(c.hints(), [])
+        self.assertEqual(v["motors"], "Pull ZL and ZR to feel each motor.")
+        self.assertEqual(c.padtest_view()["hold"], {"before": "Hold", "button": "B", "after": "to leave",
+                                                    "held": False, "ms": 2000})
 
     def test_every_press_is_shown_not_acted_on(self):
         c = self.open()
@@ -471,10 +477,64 @@ class PadTest(LivingBase):
         c.press("home", "keyboard")
         self.assertEqual((c.screen, c.opts, c.picker, c.dialog_view()), ("padtest", None, None, {}))
         self.pad("confirm", key="aa:00")
-        self.assertEqual(self.inp.last("rumble"), {"cmd": "rumble", "key": "aa:00", "strength": 0.6, "ms": 400})
+        self.assertIsNone(self.inp.last("rumble"), "A rumbles nothing")
         self.pad("back", key="aa:00")
+        self.assertEqual(c.screen, "padtest", "a tap of B is only shown")
+        c.press("back", "keyboard")
         self.assertEqual((c.screen, self.inp.last("test_pad")), ("settings", {"cmd": "test_pad", "key": None}))
         self.assertEqual(c.pane_key, ("padmenu", "AA:00", "aa:00"), "back on its row")
+
+    def state(self, *buttons):
+        self.c.on_input({"event": "pad_state", "key": "aa:00", "buttons": list(buttons),
+                         "axes": {"lx": 0, "ly": 0, "rx": 0, "ry": 0, "lt": 0, "rt": 0}})
+
+    def test_holding_b_for_2_s_leaves(self):
+        """The Pro Controller's B is its bottom button, SDL's a."""
+        c = self.open()
+        self.press("confirm")
+        self.state("a")
+        self.pad("back", key="aa:00")
+        self.assertTrue(c.padtest_view()["hold"]["held"])
+        self.advance(1.0)
+        self.state()  # let go after a second: nothing
+        self.assertFalse(c.padtest_view()["hold"]["held"])
+        self.advance(1.5)
+        self.assertEqual(c.screen, "padtest")
+        self.state("b")  # A, its right button: no hold
+        self.advance(2.5)
+        self.assertEqual(c.screen, "padtest")
+        self.state("a")
+        self.advance(1.0)
+        self.state("a", "lb")  # more pressed with it: still held
+        self.advance(0.9)
+        self.assertEqual(c.screen, "padtest")
+        self.advance(0.2)
+        self.assertEqual((c.screen, c.pane_key), ("settings", ("padmenu", "AA:00", "aa:00")))
+        self.assertEqual(self.kinds("test_close")[-1]["why"], "held")
+        self.assertEqual(self.inp.last("test_pad"), {"cmd": "test_pad", "key": None})
+
+    def test_an_xbox_pads_b_is_its_right_button(self):
+        c = self.connect()
+        c.on_input({"event": "pads", "pads": [{"key": "usb-1", "slot": 0, "name": "Xbox 360 Pad",
+                                               "layout": "xbox"}]})
+        c.open_settings("controllers")
+        self.press("confirm", "down", "down", "confirm")
+        self.assertEqual(c.screen, "padtest")
+        c.on_input({"event": "pad_state", "key": "usb-1", "buttons": ["a"], "axes": {}})
+        self.advance(2.1)
+        self.assertEqual(c.screen, "padtest")
+        c.on_input({"event": "pad_state", "key": "usb-1", "buttons": ["b"], "axes": {}})
+        self.assertEqual(c.padtest_view()["motors"], "Pull LT and RT to feel each motor.")
+        self.advance(2.1)
+        self.assertEqual(c.screen, "settings")
+
+    def test_another_pads_b_leaves_at_once(self):
+        c = self.open()
+        c.on_input({"event": "pads", "pads": self.PADS + [{"key": "bb:00", "slot": 1, "name": "Pad"}]})
+        self.press("confirm")
+        self.assertEqual(c.screen, "padtest")
+        self.pad("back", key="bb:00")
+        self.assertEqual(c.screen, "settings")
 
     def test_its_pad_going_ends_it(self):
         c = self.open()

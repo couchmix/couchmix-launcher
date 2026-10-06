@@ -2,11 +2,12 @@
 // Controllers: its buttons, sticks and triggers, live, from couchmix-input's
 // test stream (console.padtest_view). Laid out as the pairing screen: the
 // title centred, the pad's name and player under it, then the pad drawn
-// flat on one raised panel, and Rumble, the screen's one button. What's
-// held fills with the accent; the rest is the raised step with the text's
+// flat on one raised panel, and under it "Hold B to leave". What's held
+// fills with the accent; the rest is the raised step with the text's
 // colour. Sticks are wells of ground with a dot that follows the stick;
-// triggers are bars that fill as they're pulled. Every press shows here,
-// and only B leaves.
+// triggers are bars that fill as they're pulled, and drive the pad's
+// motors (couchmix-input does that, milestone 018). Every press shows
+// here, B too; only B held for 2 s leaves, with a ring filling round it.
 import QtQuick
 
 Fader {
@@ -57,7 +58,22 @@ Fader {
             font.pixelSize: 32 * test.u
         }
 
-        Item { width: 1; height: 40 * test.u }
+        // The triggers drive the motors (milestone 018): ZL the left, ZR
+        // the right, as hard as they're pulled.
+        Text {
+            objectName: "testMotors"
+            width: parent.width
+            topPadding: 6 * test.u
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
+            text: test.info.motors || ""
+            color: Theme.muted
+            font.family: Theme.sans
+            font.weight: Theme.medium
+            font.pixelSize: 28 * test.u
+        }
+
+        Item { width: 1; height: 32 * test.u }
 
         // The pad, 1200 by 440, its parts placed as on an Xbox-shaped pad.
         Rectangle {
@@ -96,20 +112,88 @@ Fader {
 
         Item { width: 1; height: 32 * test.u }
 
-        // Rumble: A buzzes the pad (and shows on it, as every press does).
-        Ringed {
-            objectName: "testRumble"
+        // Hold B to leave (milestone 018): a tap of B only lights it up on
+        // the pad above; held, the ring round its badge fills, and at 2 s
+        // the screen goes.
+        Row {
+            id: hold
+            objectName: "testHold"
+            readonly property var info: test.info.hold || ({})
+            readonly property bool held: info.held === true
             anchors.horizontalCenter: parent.horizontalCenter
-            width: 300 * test.u
             height: 84 * test.u
-            focused: true
-            fill: Theme.raised
+            spacing: 16 * test.u
+
             Text {
-                anchors.centerIn: parent
-                text: test.info.rumble || "Rumble"
+                anchors.verticalCenter: parent.verticalCenter
+                text: hold.info.before || ""
                 color: Theme.text
                 font.family: Theme.sans
-                font.weight: Theme.bold
+                font.weight: Theme.semibold
+                font.pixelSize: 32 * test.u
+            }
+            Item {
+                anchors.verticalCenter: parent.verticalCenter
+                width: 72 * test.u
+                height: width
+
+                Canvas {
+                    id: ring
+                    objectName: "testHoldRing"
+                    property real progress: 0
+                    anchors.fill: parent
+                    antialiasing: true
+                    onProgressChanged: requestPaint()
+                    onWidthChanged: requestPaint()
+                    onPaint: {
+                        const ctx = getContext("2d")
+                        ctx.reset()
+                        const w = 5 * test.u, r = width / 2 - w / 2
+                        ctx.lineWidth = w
+                        ctx.lineCap = "round"
+                        ctx.strokeStyle = Theme.raised2
+                        ctx.beginPath()
+                        ctx.arc(width / 2, height / 2, r, 0, 2 * Math.PI)
+                        ctx.stroke()
+                        if (progress > 0) {
+                            ctx.strokeStyle = Theme.ring
+                            ctx.beginPath()
+                            ctx.arc(width / 2, height / 2, r, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * progress)
+                            ctx.stroke()
+                        }
+                    }
+                    // Filling while B is held; empty again the moment it's
+                    // let go.
+                    NumberAnimation {
+                        id: fill
+                        target: ring
+                        property: "progress"
+                        from: 0
+                        to: 1
+                        duration: hold.info.ms || 2000
+                        onRunningChanged: backend.anim("hold", running)
+                    }
+                    Connections {
+                        target: hold
+                        function onHeldChanged() {
+                            fill.stop()
+                            ring.progress = 0
+                            if (hold.held && root.live)
+                                fill.start()
+                        }
+                    }
+                }
+                Glyph {
+                    anchors.centerIn: parent
+                    label: hold.info.button || "B"
+                }
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: hold.info.after || ""
+                color: Theme.text
+                font.family: Theme.sans
+                font.weight: Theme.semibold
                 font.pixelSize: 32 * test.u
             }
         }

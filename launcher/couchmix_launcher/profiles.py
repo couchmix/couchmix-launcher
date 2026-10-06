@@ -110,7 +110,8 @@ class Form:
         if self.area == "field" or (self.area == "keys" and self.kb.focused().action == osk.DONE):
             return "Save" if self.pid else "Add"
         if self.area == "colors":
-            return "Delete" if self.on_delete() else "Select"
+            # Not "Delete": X Delete is a letter's, in the same hints (milestone 018).
+            return "Delete profile" if self.on_delete() else "Select"
         return "Type"
 
 

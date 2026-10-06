@@ -27,6 +27,19 @@ starts after each. A pad that fails doesn't end the session: it's left
 alone for a few seconds and tried again once it's heard again, three times
 at most. A pad already paired that reconnects is just reported connected.
 
+A pad the Pi already has a pairing for, heard by inquiry on the pairing
+screen and not connecting by itself (--repair-grace, 2 s), is in pairing
+mode: its own key is gone, so it's paired fresh, the stale pairing removed
+first (milestone 018). On 2026-10-06 the 8BitDo, put in pairing mode
+mid-game, dropped its pairing; trying it with the old bond failed, and the
+bond made by a pairing whose Connect then failed blocked every Pair after
+with AlreadyExists, until the three tries ran out. Now each time it's heard
+like that its stale pairing goes and its tries start over (MULTI_FRESH
+times a session at most), and a pad forgotten from anywhere starts over
+too. After a Pair, BlueZ connects a HID pad by itself: Connect is called
+only if that hasn't happened within --self-connect seconds, so the two
+don't race (the failed hands-on Connect began 70 ms after BlueZ's own).
+
 No discovery around a connection (milestone 013). A gamepad's connection
 changing holds the bursts: BlueZ saying it's Connected, or Paired, ends a
 burst under way at once and the next waits. The hold lasts while its driver
@@ -200,6 +213,13 @@ STOP_TRIES = 30  # StopDiscovery, 0.1 s apart, while BlueZ says a start is in pr
 # A multi session (the pairing screen):
 MULTI_TRIES = 3  # a pad that failed this often is given up on for the session
 MULTI_STALE_S = 15.0  # a candidate last heard longer ago than this waits to be heard again
+# A pad with a pairing, heard by inquiry: this long for it to connect by
+# itself (a pad waking up) and stay connected STAYS_S, before its pairing is
+# taken as stale (it's in pairing mode, its key gone) and removed.
+REPAIR_GRACE_S = 2.0
+STAYS_S = 1.0
+MULTI_FRESH = 3  # a pad's stale pairing is removed, and its tries start over, at most this often a session
+SELF_CONNECT_S = 3.0  # after a Pair, BlueZ's own connection has this long before Connect is called
 DISCOVERY_RETRY_S = 2.0  # StartDiscovery failed: try again after this
 # The pairing screen's discovery, in bursts for the Wi-Fi's sake (it shares
 # the radio). While someone's likely pairing (FAST_FOR_S after the screen
@@ -973,7 +993,14 @@ class FakeBackend:
 
     async def connect(self, address):
         await asyncio.sleep(0.3)
-        self.update(self.devices[address], Connected=True)
+        dev = self.devices[address]
+        if getattr(dev, "stale", False):
+            # Its key is gone: the link comes up and drops.
+            self.update(dev, Connected=True)
+            await asyncio.sleep(0.1)
+            self.update(dev, Connected=False)
+            raise BtError("org.bluez.Error.Failed", "br-connection-create-socket")
+        self.update(dev, Connected=True)
 
     async def remove(self, address):
         dev = self.devices.pop(address)
@@ -990,6 +1017,11 @@ class FakeBackend:
           connect    {"address"}   the pad wakes and reconnects
           unplug     {"address"}   the pad drops its bond (virtual cable unplug)
           authorize  {"address"}   a DualShock 4 plugged in by cable asks to pair
+          stale      {"address"}   a paired pad put in pairing mode drops its own key, as
+                                   the 8BitDo did mid-game on 2026-10-06: it disconnects
+                                   and is heard by inquiry still paired here; Pair says
+                                   AlreadyExists and Connect fails (its link flapping up
+                                   and down) until the Pi's pairing is removed
         """
         op = msg.get("op")
         address = str(msg.get("address", "")).upper()
@@ -1018,6 +1050,17 @@ class FakeBackend:
             return {"ok": True}
         if dev is None:
             return {"ok": False, "error": f"no device {address}"}
+        if op == "stale":
+            dev.stale = True
+            self.update(dev, Connected=False)
+            self.seq += 1
+            self.advertising.append({"after": float(msg.get("after", 0.5)), "Address": address,
+                                     "Name": dev.name or "Pro Controller", "Icon": dev.icon or GAMEPAD_ICON,
+                                     "Class": dev.props.get("Class", 0x002508), "RSSI": int(msg.get("rssi", -60))})
+            if self.discovering:
+                pad = self.advertising[-1]
+                self.later(pad.pop("after"), self.appear, pad, True)
+            return {"ok": True}
         if op == "disconnect":
             self.update(dev, Connected=False)
         elif op == "connect":
@@ -1067,6 +1110,7 @@ class Session:
         self.queued = set()      # a multi session's addresses in candidates
         self.target = None       # the pad being paired
         self.repaired = set()
+        self.fresh = {}          # address -> stale pairings removed in this multi session
         self.paired = []         # a multi session's pads, in order
         self.tries = {}          # address -> failures in this multi session
         self.retry_at = {}       # address -> not before this again
@@ -1338,6 +1382,11 @@ class Manager:
             self.emit("forgotten", address=dev.address, name=dev.name, reason="removed")
         if self.session:
             self.session.seen.pop(dev.address, None)
+            if not self.expected_removal(dev.address):
+                # Forgotten from elsewhere (Settings' Forget, bluetoothctl):
+                # a fresh start for it, however often it failed before.
+                self.session.tries.pop(dev.address, None)
+                self.session.retry_at.pop(dev.address, None)
 
     def check_connected(self, dev):
         s = self.session
@@ -1919,6 +1968,15 @@ class Manager:
         # while it connects, and so do we.
         await self.discover(s, False)
         self.emit("pairing", session=s.id, address=address, name=dev.name, rssi=s.seen[address]["rssi"])
+        if s.multi and dev.paired:
+            # The Pi has a pairing for it, and it answers inquiry: unless
+            # it's just waking up, it's in pairing mode and its key is
+            # gone. Paired fresh, the stale pairing removed first, not
+            # tried as it is (milestone 018).
+            if await self.reconnects(dev):
+                self.log("reconnected", session=s.id, address=address)
+                return "again"
+            return await self.drop_stale(s, dev)
         try:
             await self.bond(address)
         except BtError as e:
@@ -1929,6 +1987,8 @@ class Manager:
                 # paired, not one to pair again.
                 self.log("reconnected", session=s.id, address=address)
                 return "again"
+            if s.multi:
+                return await self.drop_stale(s, dev)
             if address in s.repaired:
                 raise SessionFailed("already_exists", address, e.name,
                                     "still bonded after removing the old bond")
@@ -1956,9 +2016,68 @@ class Manager:
         await self.backend.set_trusted(address, True)
         self.emit("paired", session=s.id, address=address, name=dev.name, bonded=bonded)
         s.state = "connecting"
-        await self.connect(address)
+        # BlueZ connects a HID pad itself once it's paired. A Connect of
+        # ours at the same moment races it, and on 2026-10-06 both failed.
+        if await self.wait_connected(address, self.args.self_connect):
+            self.log("self_connected", session=s.id, address=address)
+        else:
+            await self.connect(address)
         s.state = "connected"
         return "paired"
+
+    async def wait_connected(self, address, seconds):
+        deadline = time.monotonic() + seconds
+        while True:
+            dev = self.backend.devices.get(address)
+            if dev is None:
+                return False
+            if dev.connected:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(0.05)
+
+    async def reconnects(self, dev):
+        """A paired pad heard by inquiry: does it connect by itself within
+        --repair-grace, and stay connected STAYS_S? A pad waking up pages
+        the Pi with its bond; one in pairing mode with its key gone
+        doesn't, or drops at once."""
+        address = dev.address
+        deadline = time.monotonic() + self.args.repair_grace
+        since = None
+        while True:
+            d = self.backend.devices.get(address)
+            if d is None:
+                return False
+            now = time.monotonic()
+            since = (since or now) if d.connected else None
+            if since is not None and now - since >= min(STAYS_S, self.args.repair_grace):
+                return True
+            if now >= deadline and since is None:
+                return False
+            if now >= deadline + STAYS_S:
+                return since is not None
+            await asyncio.sleep(0.05)
+
+    async def drop_stale(self, s, dev):
+        """A pairing the pad no longer has: removed, and the pad's tries in
+        this session start over, so a pad that needs a fresh pairing isn't
+        locked out by failures that came of the stale one. Discovery finds
+        it afresh. At most MULTI_FRESH times a session, so a pad that keeps
+        coming back paired (a removal that doesn't take) ends up failed."""
+        address = dev.address
+        n = s.fresh.get(address, 0)
+        if n >= MULTI_FRESH:
+            raise SessionFailed("already_exists", address, "org.bluez.Error.AlreadyExists",
+                                f"its old pairing came back {n} times")
+        s.fresh[address] = n + 1
+        self.log("stale_pairing", session=s.id, address=address, name=dev.name, fresh=n + 1,
+                 tries_before=s.tries.get(address, 0))
+        await self.remove(dev, "repair")
+        s.seen.pop(address, None)
+        s.tries.pop(address, None)
+        s.retry_at.pop(address, None)
+        return "again"
 
     async def wait_bonded(self, address):
         bonded = await self.backend.get_bonded(address)
@@ -2305,6 +2424,11 @@ def main():
     p.add_argument("--multi-rssi-min", type=int, default=-85,
                    help="the pairing screen's session ignores gamepads weaker than this (dBm): a pad "
                         "across the street, not across the room")
+    p.add_argument("--repair-grace", type=float, default=REPAIR_GRACE_S,
+                   help="seconds a paired pad heard by inquiry has to connect by itself before its pairing "
+                        "is taken as stale, removed, and the pad paired fresh")
+    p.add_argument("--self-connect", type=float, default=SELF_CONNECT_S,
+                   help="seconds after a Pair for BlueZ's own connection before Connect is called")
     p.add_argument("--retry-after", type=float, default=5.0,
                    help="seconds a pad that failed in the pairing screen's session waits before it's "
                         "tried again (three tries at most)")

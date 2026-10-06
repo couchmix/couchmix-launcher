@@ -143,10 +143,14 @@ class ManagerProcess:
         # The input check is off unless a test turns it on: the container's
         # /sys/class/input has none of the mock's pads. So is the hold
         # around a pad's connection, which would only slow the other tests,
-        # and the link supervision timeout, which has no helper here.
+        # and the link supervision timeout, which has no helper here. The
+        # wait for BlueZ's own connection after a Pair is off (the mock has
+        # none, unless a test's Pair makes one), and a paired pad heard by
+        # inquiry has half a second to show it's only reconnecting.
         cmd = [sys.executable, BT, "--backend", backend, "--socket", self.sock, "--results", tmp,
                "--prompt-timeout", "2", "--connect-delay", "0.1", "--bonded-wait", "0.5",
                "--pair-window", "10", "--input-wait", "0", "--settle", "0", "--link-timeout", "0",
+               "--self-connect", "0", "--repair-grace", "0.5",
                "--sys-input", os.path.join(tmp, "sys-input"), "--dev-input", os.path.join(tmp, "dev-input"),
                *extra]
         self.log = open(self.log_path, "w")
@@ -194,6 +198,21 @@ PAIR_CONNECTS_THEN_FAILS = """
 self.UpdateProperties("org.bluez.Device1", {"Connected": dbus.Boolean(True)})
 time.sleep(0.3)
 raise dbus.exceptions.DBusException("Authentication Failed", name="org.bluez.Error.AuthenticationFailed")
+"""
+
+
+# A pad whose own key is gone, connected with the Pi's old one: the link
+# comes up and drops, and Connect fails as it did on 2026-10-06.
+CONNECT_FLAPS = """
+self.UpdateProperties("org.bluez.Device1", {"Connected": dbus.Boolean(True)})
+time.sleep(0.1)
+self.UpdateProperties("org.bluez.Device1", {"Connected": dbus.Boolean(False)})
+raise dbus.exceptions.DBusException("br-connection-create-socket", name="org.bluez.Error.Failed")
+"""
+
+# Pair, then BlueZ connects the HID pad itself, as it does once it's bonded.
+PAIR_THEN_BLUEZ_CONNECTS = PAIR_OK + """
+self.UpdateProperties("org.bluez.Device1", {"Connected": dbus.Boolean(True)})
 """
 
 
@@ -1079,20 +1098,128 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
         # It wakes and reconnects with its bond.
         self.bluez.ConnectDevice("hci0", self.PAD_A)
         c.wait("connected", address=self.PAD_A)
-        # Heard by inquiry as it reconnects: it's the bond's, not a new pairing.
-        reconnecting = """
-self.UpdateProperties("org.bluez.Device1", {"Connected": dbus.Boolean(True)})
-raise dbus.exceptions.DBusException("Already Exists", name="org.bluez.Error.AlreadyExists")
-"""
-        other = self.add_device(self.PAD_B, rssi=None, pair=reconnecting, Paired=dbus.Boolean(True),
+        # Heard by inquiry just as it reconnects: it's the bond's, not a new
+        # pairing, and its pairing isn't stale.
+        other = self.add_device(self.PAD_B, rssi=None, Paired=dbus.Boolean(True),
                                 Bonded=dbus.Boolean(True), Trusted=dbus.Boolean(True))
         self.mock(other).UpdateProperties(DEVICE, {"RSSI": dbus.Int16(-60)})
+        time.sleep(0.15)
+        self.bluez.ConnectDevice("hci0", self.PAD_B)
         c.wait("connected", address=self.PAD_B)
+        self.wait_logged("reconnected", address=self.PAD_B)
         time.sleep(0.3)
-        self.assertEqual(self.calls(asleep, "Pair"), [])
+        self.assertEqual(self.calls(asleep, "Pair") + self.calls(other, "Pair"), [])
         self.assertEqual(self.calls(ADAPTER_PATH, "RemoveDevice"), [], "no bond dropped")
         self.assertEqual(c.all("forgotten") + c.all("failed") + c.all("paired"), [])
         self.assertEqual(self.session()["state"], "discovering")
+
+    # ── a pad whose own key is gone (milestone 018) ──
+    def hear(self, address, until, timeout=15.0, what="condition"):
+        """A pad in pairing mode answers every inquiry: while discovery
+        runs, report its RSSI, whichever object BlueZ has for it now (its
+        old one is removed, a new one added), until until()."""
+        path = ADAPTER_PATH + "/dev_" + address.replace(":", "_")
+        deadline = time.monotonic() + timeout
+        while True:
+            v = until()
+            if v:
+                return v
+            if time.monotonic() > deadline:
+                raise AssertionError(f"timed out waiting for {what}")
+            if self.discovering():
+                try:
+                    self.mock(path).UpdateProperties(DEVICE, {"RSSI": dbus.Int16(-60)})
+                except dbus.exceptions.DBusException:
+                    pass  # removed, not added again yet
+            time.sleep(0.2)
+
+    def found_afresh(self, address, **kw):
+        """Once BlueZ has dropped the pad with its pairing, inquiry finds it
+        as a new device."""
+        wait_until(lambda: address not in [p["address"] for p in self.client.cmd("list")["pads"]]
+                   and not self.calls(ADAPTER_PATH, "RemoveDevice") == [], what="the old one gone")
+        time.sleep(0.2)
+        return self.add_device(address, rssi=None, **kw)
+
+    def test_multi_a_pad_whose_key_is_gone_is_paired_fresh(self):
+        """The hands-on case of 2026-10-06: the 8BitDo put in pairing mode
+        dropped its own key. The Pi still has its pairing; heard by inquiry
+        and not reconnecting, the pairing is removed first and the pad
+        paired fresh, never tried as it was."""
+        stale = self.add_paired_pad(self.PAD_A, connect=CONNECT_FLAPS)
+        sid = self.start_multi()
+        c = self.client
+        self.hear(self.PAD_A, lambda: c.all("forgotten", address=self.PAD_A), what="its pairing removed")
+        self.assertEqual(c.all("forgotten", address=self.PAD_A)[0]["reason"], "repair")
+        self.assertEqual(self.calls(ADAPTER_PATH, "RemoveDevice"), [[stale]])
+        self.assertEqual(self.wait_logged("stale_pairing", address=self.PAD_A)["fresh"], 1)
+        self.found_afresh(self.PAD_A)
+        self.hear(self.PAD_A, lambda: c.all("connected", address=self.PAD_A), what="paired fresh")
+        self.assertEqual(c.all("failed"), [])
+        kinds = [(e["event"], e.get("reason")) for e in c.events
+                 if e["event"] in ("pairing", "paired", "connected", "forgotten") and e.get("address") == self.PAD_A]
+        self.assertEqual(kinds, [("pairing", None), ("forgotten", "repair"), ("pairing", None), ("paired", None),
+                                 ("connected", None)])
+        self.assertEqual(self.session()["paired"], [self.PAD_A])
+        c.cmd("pair_cancel")
+        c.wait("session_done", session=sid)
+
+    def test_multi_a_pairing_that_wont_connect_isnt_locked_out(self):
+        """After a fresh Pair whose Connect fails, the Pi holds a pairing the
+        pad never kept. Heard again, it's dropped and the pad's tries start
+        over: the hands-on's two AlreadyExists and the three-tries limit
+        don't come. Three such failures, and the fourth pairing works."""
+        sid = self.start_multi("--retry-after", "0.3", "--connect-attempts", "2")
+        c = self.client
+        self.add_device(self.PAD_A, rssi=None, connect=CONNECT_FLAPS)
+        for n in range(1, 4):
+            self.hear(self.PAD_A, lambda: len(c.all("failed", address=self.PAD_A)) >= n, what=f"failure {n}")
+            self.assertEqual(c.all("failed", address=self.PAD_A)[-1]["reason"], "connect_failed")
+            self.hear(self.PAD_A, lambda: len(c.all("forgotten", address=self.PAD_A)) >= n, what=f"drop {n}")
+            self.found_afresh(self.PAD_A, connect=CONNECT_FLAPS if n < 3 else None)
+        self.hear(self.PAD_A, lambda: c.all("connected", address=self.PAD_A), what="connected at last")
+        self.assertEqual([f["reason"] for f in c.all("failed")], ["connect_failed"] * 3)
+        self.assertEqual(self.session()["paired"], [self.PAD_A])
+        c.cmd("pair_cancel")
+        c.wait("session_done", session=sid)
+
+    def test_multi_a_stale_pairing_that_keeps_coming_back_fails_in_the_end(self):
+        """A removal that doesn't take: the pad's pairing is back each time.
+        Dropped three times, then it's a failure, not a loop."""
+        self.mock(ADAPTER_PATH).AddMethod(ADAPTER, "RemoveDevice", "o", "", "")  # does nothing
+        stale = self.add_paired_pad(self.PAD_A, connect=CONNECT_FLAPS)
+        self.start_multi()
+        c = self.client
+        self.hear(self.PAD_A, lambda: c.all("failed", address=self.PAD_A), what="failed")
+        self.assertEqual(c.all("failed", address=self.PAD_A)[0]["reason"], "already_exists")
+        self.assertEqual(len(self.calls(ADAPTER_PATH, "RemoveDevice")), 3)
+        self.assertEqual(self.calls(stale, "Pair") + self.calls(stale, "Connect"), [])
+
+    def test_multi_bluez_connects_a_paired_pad_itself(self):
+        """After a Pair BlueZ connects a HID pad by itself: no Connect of
+        ours to race it."""
+        sid = self.start_multi("--self-connect", "2")
+        c = self.client
+        pad = self.add_device(self.PAD_A, rssi=-60, pair=PAIR_THEN_BLUEZ_CONNECTS)
+        c.wait("connected", address=self.PAD_A)
+        self.assertEqual(self.calls(pad, "Connect"), [])
+        self.wait_logged("self_connected", address=self.PAD_A)
+        c.cmd("pair_cancel")
+        self.assertEqual(c.wait("session_done", session=sid)["paired"], [self.PAD_A])
+
+    def test_multi_forgetting_a_pad_starts_its_tries_over(self):
+        """Forgotten from elsewhere (Settings, on the hands-on day), a pad
+        that had used its three tries is tried again."""
+        sid = self.start_multi("--retry-after", "0.3")
+        c = self.client
+        a = self.add_device(self.PAD_A, rssi=None, pair=pair_error("org.bluez.Error.AuthenticationFailed"))
+        self.hear(self.PAD_A, lambda: len(c.all("failed", address=self.PAD_A)) >= 3, what="three tries")
+        dbus.Interface(self.dbus_con.get_object("org.bluez", ADAPTER_PATH), ADAPTER).RemoveDevice(a)
+        time.sleep(0.5)
+        self.add_device(self.PAD_A, rssi=None)
+        self.hear(self.PAD_A, lambda: c.all("connected", address=self.PAD_A), what="tried again")
+        c.cmd("pair_cancel")
+        self.assertEqual(c.wait("session_done", session=sid)["paired"], [self.PAD_A])
 
     def test_multi_ends_when_its_client_hangs_up(self):
         self.start_manager()
@@ -2137,6 +2264,38 @@ class FakeBackendTest(unittest.TestCase):
         done = c.wait("session_done", session=sid)
         self.assertEqual(done["paired"], [own, "E4:17:D8:00:07:01", "E4:17:D8:00:07:03"])
         self.assertFalse(c.cmd("status")["adapter"]["discovering"])
+
+
+class FakeStaleTest(unittest.TestCase):
+    """The hands-on case in the sim's fake backend (milestone 018): its own
+    pad, bonded and connected, put in pairing mode drops its key."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cmbt-")
+        self.mgr = ManagerProcess(self.tmp, "fake", ["--connect-delay", "0.1"])
+        self.client = Client(self.mgr.sock)
+
+    def tearDown(self):
+        self.client.close()
+        self.mgr.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_a_bonded_pad_whose_key_no_longer_works_is_paired_fresh(self):
+        c = self.client
+        pad = "E4:17:D8:00:00:01"
+        wait_until(lambda: c.cmd("status"))
+        sid = c.cmd("pair_start", multi=True)["session"]["id"]
+        own = c.wait("paired", session=sid, timeout=8)["address"]  # the fake's own new pad first
+        c.wait("connected", address=own, timeout=8)
+        self.assertTrue(c.cmd("fake", op="stale", address=pad)["ok"])
+        c.wait("disconnected", address=pad)
+        c.wait("forgotten", address=pad, reason="repair", timeout=20)
+        c.wait("connected", address=pad, timeout=30)
+        self.assertEqual(c.all("failed"), [])
+        listed = {p["address"]: p for p in c.cmd("list")["pads"]}
+        self.assertTrue(listed[pad]["connected"] and listed[pad]["paired"])
+        c.cmd("pair_cancel")
+        self.assertEqual(c.wait("session_done", session=sid)["paired"], [own, pad])
 
 
 class LogFile(unittest.TestCase):

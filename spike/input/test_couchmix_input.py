@@ -311,11 +311,15 @@ class FakeSDL:
     def __init__(self):
         self.queue = []
         self.devices = {}  # device index -> (instance id, name, (type, vendor, product))
+        self.nodes = {}  # device index -> its event node, for those that have one
         self.held = {}  # instance id -> SDL buttons held, for a snapshot
         self.axes = {}  # instance id -> {axis: value}
+        self.rumbles = []  # (gc, low, high, ms) as asked
 
-    def plug(self, index, iid, name, ctype=0, vendor=0, product=0):
+    def plug(self, index, iid, name, ctype=0, vendor=0, product=0, node=None):
         self.devices[index] = (iid, name, (ctype, vendor, product))
+        if node:
+            self.nodes[index] = node
         self.queue.append((ci.SDL.CADDED, index, None, None))
 
     def tap(self, iid, button):
@@ -330,7 +334,11 @@ class FakeSDL:
 
     def open(self, index):
         iid, name, _ = self.devices[index]
-        return f"gc{iid}", name, None, 8, True
+        return f"gc{iid}", name, self.nodes.get(index), 8, True
+
+    def rumble(self, gc, low, high, ms):
+        self.rumbles.append((gc, low, high, ms))
+        return True
 
     def identity(self, gc):
         return next(d[2] for d in self.devices.values() if f"gc{d[0]}" == gc)
@@ -764,7 +772,7 @@ class ServiceTest(unittest.TestCase):
         self.assertFalse(ask(cmd="set_slots", slots=["pad-a"])["ok"])
         self.assertEqual(ask(cmd="set_leds", key="pad-a", slot=1)["error"], "no LEDs it can write")
         self.assertEqual(ask(cmd="set_leds", key="nope", slot=1)["error"], "no such pad")
-        self.assertFalse(ask(cmd="rumble", key="pad-a")["ok"])
+        self.assertFalse(ask(cmd="rumble", key="pad-a")["ok"])  # no SDL controller, no hidraw
         self.assertIn("unknown command", ask(cmd="frobnicate")["error"])
 
     def test_survives_a_supervisor_restart(self):
@@ -1008,6 +1016,98 @@ class ServiceTest(unittest.TestCase):
         self.until(lambda: self.svc.state == "paused")
         self.assertEqual([p["sent"] for p in self.ui.events("press")], [None, "resume", "home"])
 
+    def switch_pad(self):
+        """A Pro Controller as hid-nintendo makes one: event7, with a hidraw
+        node (a plain file here) behind it."""
+        tmp = SwitchRumbleTest.sysfs(self)
+        self.svc.args.sys = os.path.join(tmp, "sys")
+        self.svc.args.dev = os.path.join(tmp, "dev")
+        os.makedirs(self.svc.args.dev)
+        self.hidraw = os.path.join(self.svc.args.dev, "hidraw3")
+        open(self.hidraw, "wb").close()
+        sdl = self.svc.sdl = FakeSDL()
+        self.start()
+        sdl.plug(0, 10, "Pro Controller", ctype=5, vendor=0x057E, product=0x2009, node="event7")
+        self.svc.pump(time.monotonic())
+        self.until(lambda: self.ui.events("pads")[-1]["pads"])
+        return sdl
+
+    def test_a_tested_pads_triggers_drive_its_motors_through_hidraw(self):
+        """Milestone 018: on the test screen ZL drives the left motor and ZR
+        the right, as hard as each is pulled, through the pad's hidraw node
+        as the runner does: through the kernel the 8BitDo felt nothing."""
+        S = ci.SDL
+        sdl = self.switch_pad()
+        self.ask(cmd="test_pad", key="sdl-10")
+        self.assertEqual([(r["path"], r["node"]) for r in self.logged() if r["kind"] == "rumble_path"],
+                         [("hidraw", self.hidraw)])
+        sdl.queue.append((S.CAXIS, 10, 4, 32767))  # ZL all the way
+        self.until(lambda: len(SwitchRumbleTest.reports(self, self.hidraw)) >= 1)
+        self.assertEqual(SwitchRumbleTest.reports(self, self.hidraw)[0][2:], ci.switch_motor(65534) + ci.switch_motor(0))
+        self.settle(0.3)  # held: refreshed every 40 ms or so
+        n = len(SwitchRumbleTest.reports(self, self.hidraw))
+        self.assertGreaterEqual(n, 5)
+        sdl.queue += [(S.CAXIS, 10, 4, 0), (S.CAXIS, 10, 5, 16384)]  # ZR half way
+        self.until(lambda: SwitchRumbleTest.reports(self, self.hidraw)[-1][2:]
+                   == ci.switch_motor(0) + ci.switch_motor(32768))
+        sdl.queue += [(S.CAXIS, 10, 5, 300)]  # let go (a trigger at rest can read a little)
+        self.until(lambda: SwitchRumbleTest.reports(self, self.hidraw)[-1][2:] == ci.switch_motor(0) * 2)
+        n = len(SwitchRumbleTest.reports(self, self.hidraw))
+        self.settle(0.2)
+        self.assertEqual(len(SwitchRumbleTest.reports(self, self.hidraw)), n, "silent: nothing more")
+        self.assertEqual(sdl.rumbles, [], "nothing through SDL (the kernel)")
+        # A pull, then the test ends: the motors stop with it.
+        sdl.queue.append((S.CAXIS, 10, 5, 32767))
+        self.until(lambda: SwitchRumbleTest.reports(self, self.hidraw)[-1][2:] != ci.switch_motor(0) * 2)
+        self.ask(cmd="test_pad", key=None)
+        self.assertEqual(SwitchRumbleTest.reports(self, self.hidraw)[-1][2:], ci.switch_motor(0) * 2)
+        on = [r["on"] for r in self.logged() if r["kind"] == "motors"]
+        self.assertEqual(on, [True, False, True, False], "logged as they start and stop")
+
+    def test_without_a_test_the_triggers_rumble_nothing(self):
+        S = ci.SDL
+        sdl = self.switch_pad()
+        sdl.queue.append((S.CAXIS, 10, 4, 32767))
+        self.settle(0.2)
+        self.assertEqual(SwitchRumbleTest.reports(self, self.hidraw), [])
+
+    def test_the_test_ends_with_its_client_and_the_motors_stop(self):
+        S = ci.SDL
+        sdl = self.switch_pad()
+        other = UI(self.args.listen)
+        self.ask(ui=other, cmd="test_pad", key="sdl-10")
+        sdl.queue.append((S.CAXIS, 10, 5, 32767))
+        self.until(lambda: SwitchRumbleTest.reports(self, self.hidraw))
+        other.sock.close()
+        self.until(lambda: SwitchRumbleTest.reports(self, self.hidraw)[-1][2:] == ci.switch_motor(0) * 2)
+        self.assertEqual(self.svc.testing, {})
+
+    def test_another_pad_rumbles_through_sdl(self):
+        """An Xbox pad: SDL, asked a quarter of a second at a time, renewed
+        while it lasts, and stopped with a zero."""
+        S = ci.SDL
+        sdl = self.fake_pad()
+        self.ask(cmd="test_pad", key="sdl-10")
+        sdl.queue.append((S.CAXIS, 10, 4, 32767))
+        self.until(lambda: sdl.rumbles)
+        self.assertEqual(sdl.rumbles[0], ("gc10", 65534, 0, 250.0))
+        self.settle(0.35)
+        self.assertGreaterEqual(len(sdl.rumbles), 3, "renewed while held")
+        sdl.queue.append((S.CAXIS, 10, 4, 0))
+        self.until(lambda: sdl.rumbles[-1] == ("gc10", 0, 0, 0))
+        self.assertEqual([r["path"] for r in self.logged() if r["kind"] == "rumble_path"], ["sdl"])
+
+    def test_the_rumble_command_on_a_switch_pad_goes_through_hidraw_and_stops(self):
+        self.switch_pad()
+        r = self.ask(cmd="rumble", key="sdl-10", strength=1.0, ms=200)
+        self.assertEqual((r["ok"], r["path"]), (True, "hidraw"))
+        self.until(lambda: SwitchRumbleTest.reports(self, self.hidraw)[-1][2:] == ci.switch_motor(0) * 2,
+                   timeout=1.0)
+        reps = SwitchRumbleTest.reports(self, self.hidraw)
+        self.assertEqual(reps[0][2:], ci.switch_motor(65535) * 2)
+        self.assertGreaterEqual(len(reps), 4, "refreshed for its 200 ms, then silent")
+        self.assertFalse(self.ask(cmd="rumble", key="sdl-10", strength=True)["ok"])
+
     def test_asleep_home_only_wakes_the_screen(self):
         """The screen off (milestone 016): the press that wakes it does
         nothing else, so Home doesn't resume the suspended game. Any press
@@ -1103,6 +1203,68 @@ def can_uinput():
     except (ImportError, OSError):
         return False
     return os.access("/dev/uinput", os.W_OK)
+
+
+class SwitchRumbleTest(unittest.TestCase):
+    """A Switch pad's rumble written to its hidraw node (milestone 018),
+    as the runner's src/switch_rumble.h does it."""
+
+    def test_the_encoding_is_the_runners(self):
+        # From switch_rumble_encode, compiled from the fork's header.
+        for mag, want in ((0, "00014040"), (4753, "001bc046"), (19303, "00594056"), (38703, "00994066"),
+                          (65535, "00c94072")):
+            self.assertEqual(ci.switch_motor(mag).hex(), want, mag)
+
+    def sysfs(self, driver="nintendo", hid_id="0005:0000057E:00002009", hidraw="hidraw3"):
+        tmp = tempfile.mkdtemp(prefix="m18-sr-")
+        dev = os.path.join(tmp, "sys", "class", "input", "event7", "device", "device")
+        os.makedirs(dev)
+        with open(os.path.join(dev, "uevent"), "w") as f:
+            f.write(f"DRIVER={driver}\nHID_ID={hid_id}\nHID_NAME=Pro Controller\n")
+        if hidraw:
+            os.makedirs(os.path.join(dev, "hidraw", hidraw))
+        return tmp
+
+    def test_only_a_switch_pad_hid_nintendo_drives(self):
+        tmp = self.sysfs()
+        self.assertEqual(ci.switch_hidraw("event7", os.path.join(tmp, "sys"), "/dev"), "/dev/hidraw3")
+        self.assertIsNone(ci.switch_hidraw("event8", os.path.join(tmp, "sys")))
+        self.assertIsNone(ci.switch_hidraw(None, os.path.join(tmp, "sys")))
+        for kw in ({"driver": "playstation"}, {"hid_id": "0005:0000054C:00000CE6"},
+                   {"hid_id": "0005:0000057E:00002017"}, {"hidraw": None}):
+            tmp = self.sysfs(**kw)
+            self.assertIsNone(ci.switch_hidraw("event7", os.path.join(tmp, "sys")), kw)
+
+    def reports(self, path):
+        with open(path, "rb") as f:
+            data = f.read()
+        self.assertEqual(len(data) % 10, 0)
+        return [data[i:i + 10] for i in range(0, len(data), 10)]
+
+    def test_a_held_rumble_is_refreshed_and_a_stop_is_one_silent_report(self):
+        path = os.path.join(tempfile.mkdtemp(prefix="m18-sr-"), "hidraw0")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT)
+        r = ci.SwitchRumble(fd)
+        t = 100.0
+        self.assertTrue(r.set(65535, 0, t))
+        r.set(65535, 0, t + 0.01)  # the same: nothing new
+        self.assertEqual(r.due(), t + ci.SWITCH_REFRESH_S)
+        r.set(0, 65535, t + 0.02)  # changed too soon after: waits for the gap
+        self.assertEqual(len(self.reports(path)), 1)
+        r.tick(t + 0.031)
+        r.tick(t + 0.05)
+        r.tick(t + 0.072)
+        reps = self.reports(path)
+        self.assertEqual([x[0] for x in reps], [0x10] * 3)
+        self.assertEqual([x[1] for x in reps], [0, 1, 2], "the packet counter")
+        self.assertEqual(reps[0][2:], ci.switch_motor(65535) + ci.switch_motor(0))
+        self.assertEqual(reps[1][2:], ci.switch_motor(0) + ci.switch_motor(65535))
+        self.assertTrue(r.stop(t + 0.08))
+        self.assertEqual(self.reports(path)[-1][2:], ci.switch_motor(0) * 2)
+        self.assertIsNone(r.due())
+        self.assertTrue(r.stop(t + 0.2))
+        self.assertEqual(len(self.reports(path)), 4, "a second stop sends nothing")
+        os.close(fd)
 
 
 @unittest.skipUnless(sys.platform.startswith("linux") and can_uinput(),
