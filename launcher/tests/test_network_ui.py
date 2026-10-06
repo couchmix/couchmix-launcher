@@ -263,6 +263,24 @@ class Network(Driver, unittest.TestCase):
         self.tap("a")  # Cancel
         self.assertEqual(la.net["saved"], ["Couchmix Home"])
 
+    def test_a_long_network_name_stays_in_its_menu(self):
+        """32 characters, the most a network's name has: the network menu's
+        title is cut short inside its panel (milestone 018's review: it ran
+        out over Settings)."""
+        name = "VIRGIN-MEDIA-HUB3-GUEST-WWWWWWWW"
+        w = self.world()
+        w["aps"][0]["ssid"] = name
+        w["profiles"][0]["ssid"] = name
+        la = self.ready(w)
+        self.to_network()
+        self.tap("a")
+        self.tap("a")
+        self.assertEqual(la.picker_view()["title"], name)
+        self.draw()
+        title, panel = self.box(self.item("pickerTitle")), self.box(self.item("picker"))
+        self.assertLessEqual(title[2], panel[2], f"title {title} past the panel {panel}")
+        self.both("network-menu-long", lambda m: self.on_screen("picker"))
+
     # ── the first-time setup ──
     def test_the_first_time_setup(self):
         la = self.ready(self.world(active={"wlan0": None, "eth0": None}), setup=True)
@@ -274,6 +292,8 @@ class Network(Driver, unittest.TestCase):
         self.tap("a")
         self.assertEqual(la.screen, "setupwifi")
         self.assertTrue(self.pump(lambda: len(self.backend.views["setupwifi"]["rows"]) > 1))
+        rows = self.backend.views["setupwifi"]["rows"]
+        self.assertEqual((len(rows), rows[-1]["label"]), (5, "Set up Wi-Fi later"), "later always in view")
         self.both("setup-2-wifi", lambda m: (self.clear_of_hints("setupWifiPage"),
                                              self.readable("setupWifiPage", self.panel_fill)))
         self.tap("a")  # Couchmix Home: saved, joined straight away
@@ -283,6 +303,11 @@ class Network(Driver, unittest.TestCase):
         self.tap("a")
         self.assertEqual(la.screen, "profile")
         self.assertEqual(self.backend.views["pform"]["title"], "Who's playing?")
+        self.draw()
+        keys = [it.property("text") for it, _ in self.drawn(self.item("profileKeys"))
+                if it.inherits("QQuickText")]
+        self.assertIn("Next", keys, "the Done key reads Next, as the hints do")
+        self.assertNotIn("Done", keys)
         self.both("setup-3-profile", lambda m: self.clear_of_hints("profileKeys"))
         self.tap("start")
         self.assertTrue(self.pump(lambda: la.screen == "setuptv"))
