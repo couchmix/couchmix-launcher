@@ -39,7 +39,7 @@ if [ -n "${COUCHMIX_SYSTEM:-}" ]; then
   mkdir -p $FAKES $H/.config/systemd/user/couchmix-system.service.d
   command -v wlr-randr > /dev/null || ln -sfn "$COUCHMIX_SYSTEM/sim/bin/wlr-randr" $FAKES/
   if ! command -v wpctl > /dev/null || ! command -v pw-dump > /dev/null; then
-    ln -sfn "$COUCHMIX_SYSTEM/sim/bin/wpctl" "$COUCHMIX_SYSTEM/sim/bin/pw-dump" $FAKES/
+    ln -sfn "$COUCHMIX_SYSTEM/sim/bin/wpctl" "$COUCHMIX_SYSTEM/sim/bin/pw-dump" "$COUCHMIX_SYSTEM/sim/bin/pw-play" $FAKES/
   fi
   printf '[Service]\nEnvironment=PATH=%s:/usr/local/bin:/usr/bin:/bin\nExecStart=\nExecStart=/usr/bin/python3 -m couchmix_system --results %%h/couchmix/results --power-dry-run\n' \
     "$FAKES" > $H/.config/systemd/user/couchmix-system.service.d/sim.conf
