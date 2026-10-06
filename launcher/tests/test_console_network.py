@@ -213,7 +213,7 @@ class NetworkSection(NetBase):
         self.press("confirm", "down", "down")  # Neighbours 5G, saved
         self.press("confirm")
         v = c.picker_view()
-        self.assertEqual((v["title"], [r["label"] for r in v["rows"]]), (NEIGH, ["Join", "Forget"]))
+        self.assertEqual((v["title"], [r["label"] for r in v["rows"]]), (NEIGH, ["Join", "Enter password", "Forget"]))
         self.press("confirm")
         self.assertEqual(self.system.last("wifi_join"), {"cmd": "wifi_join", "ssid": NEIGH})
         self.assertEqual(c.screen, "wifijoin")
@@ -236,8 +236,8 @@ class NetworkSection(NetBase):
         c = self.to_network(network(saved=(HOME, UP)))
         self.press("confirm", "confirm")
         v = c.picker_view()
-        self.assertEqual((v["title"], [r["label"] for r in v["rows"]]), (HOME, ["Forget"]))
-        self.press("confirm")
+        self.assertEqual((v["title"], [r["label"] for r in v["rows"]]), (HOME, ["Enter password", "Forget"]))
+        self.press("down", "confirm")
         d = c.dialog_view()
         self.assertEqual((d["title"], d["focus"]), ("Forget Couchmix Home?", "no"), "on Cancel")
         self.press("left", "confirm")
@@ -246,7 +246,7 @@ class NetworkSection(NetBase):
         self.assertIn("goes offline", d["body"])
         self.press("confirm")  # Cancel
         self.assertIsNone(self.system.last("wifi_forget"))
-        self.press("confirm", "confirm", "left", "confirm", "left", "confirm")
+        self.press("confirm", "down", "confirm", "left", "confirm", "left", "confirm")
         self.assertEqual(self.system.last("wifi_forget"), {"cmd": "wifi_forget", "ssid": HOME})
         c.on_system({"reply_to": "wifi_forget", "ok": True, "n": 7})
         self.sys(network(in_use=None, saved=(UP,), job={"n": 7, "kind": "forget", "ssid": HOME, "state": "done",
@@ -255,11 +255,21 @@ class NetworkSection(NetBase):
 
     def test_forgetting_another_asks_once(self):
         c = self.to_network(network(saved=(HOME, UP)))
-        self.press("confirm", "down", "confirm")  # Upstairs, saved: Join, Forget
-        self.press("down", "confirm")
+        self.press("confirm", "down", "confirm")  # Upstairs, saved: Join, Enter password, Forget
+        self.press("down", "down", "confirm")
         self.assertEqual(c.dialog_view()["title"], "Forget Upstairs?")
         self.press("left", "confirm")
         self.assertEqual(self.system.last("wifi_forget"), {"cmd": "wifi_forget", "ssid": UP})
+
+    def test_the_network_in_use_with_its_password_typed_again(self):
+        """Enter password on the network in use: joined as a new one would
+        be, so a wrong one goes back to the connection that works."""
+        c = self.to_network()
+        self.press("confirm", "confirm", "confirm")  # the network in use: Enter password
+        self.assertEqual((c.screen, c.wifipass_view()["title"]), ("wifipass", HOME))
+        c.type_text("living room")
+        self.press("start")
+        self.assertEqual(self.system.last("wifi_join"), {"cmd": "wifi_join", "ssid": HOME, "password": "living room"})
 
     def test_busy(self):
         c = self.to_network()

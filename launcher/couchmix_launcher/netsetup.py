@@ -8,8 +8,11 @@ use and its signal, Ethernet when plugged in, what's nearby, and the join
 or forget under way.
 
 Settings > Network: Ethernet (when plugged in), the Wi-Fi network in use
-(A: Forget), and the networks nearby, strongest first, a lock on the
-secured ones (A: join; a saved one offers Join and Forget). A secured
+(A: Enter password, Forget), and the networks nearby, strongest first, a
+lock on the secured ones (A: join; a saved one offers Join, Enter password
+and Forget). Enter password joins with a password typed again (the
+router's changed, say) as a new network would be: the connection that
+works now stays until the new one does. A secured
 network that isn't saved asks for its password on the password keyboard
 (wifipass), its characters hidden until Show. Joining has a screen of its
 own (wifijoin): progress, then Connected or a plain sentence (wrong
@@ -264,11 +267,13 @@ class NetSetup:
         self.open_wifipass(ssid, frm)
 
     def net_picker_items(self, ssid):
-        """A saved network's list: Join (unless it's the one in use) and
-        Forget."""
+        """A saved network's list: Join (unless it's the one in use), Enter
+        password (a secured one) and Forget."""
         wifi = (self.net or {}).get("wifi") or {}
         here = wifi.get("connected") and wifi.get("ssid") == ssid
-        return ([] if here else [("join", "Join", "")]) + [("forget", "Forget", "")]
+        x = self.network_of(ssid) or {"secure": True}
+        return (([] if here else [("join", "Join", "")]) + ([("password", "Enter password", "")] if x["secure"] else [])
+                + [("forget", "Forget", "")])
 
     def ask_forget_net(self, ssid):
         self.confirm = {"cmd": "forget_net", "id": ssid, "name": ssid}

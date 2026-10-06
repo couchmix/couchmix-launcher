@@ -1006,6 +1006,7 @@ def network_part(ctx, pad, sup, bt, system):
     t = pad.press("confirm", 0.3)
     ctx.check("network_menu", ctx.wait_log("picker_open", t, timeout=2, list="net"))
     ctx.shot("77-network-menu")
+    pad.press("down", 0.1)  # Forget, under Enter password
     t = pad.press("confirm", 0.3)
     ctx.check("forget_asks", ctx.wait_log("confirm_open", t, timeout=2, cmd="forget_net"))
     ctx.shot("78-dialog-forget-network")

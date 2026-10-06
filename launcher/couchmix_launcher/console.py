@@ -3964,6 +3964,8 @@ class Console(netsetup.NetSetup):
                 self.open_padtest(p["key"])
             elif p["kind"] == "net" and chosen == "join":
                 self.start_join(p["ssid"], None, "settings")
+            elif p["kind"] == "net" and chosen == "password":
+                self.open_wifipass(p["ssid"], "settings")
             elif p["kind"] == "net":
                 self.ask_forget_net(p["ssid"])
             elif p["kind"] == "pad":

@@ -253,6 +253,7 @@ class Network(Driver, unittest.TestCase):
         self.tap("a")
         self.assertEqual(la.picker_view()["title"], "Couchmix Home")
         self.both("network-menu")
+        self.tap("down")
         self.tap("a")
         self.both("dialog-forget-network")
         self.tap("left")
