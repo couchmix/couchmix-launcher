@@ -602,3 +602,62 @@ and the fallback's timing is longer than "about 45" in the worst case.
   minutes and after a join, only where NetworkManager doesn't check
   itself. On the Pi that's the same request NetworkManager would make with
   Debian's or GNOME's configuration.
+
+### Tests
+
+Each new test was run against `m18`'s code first and fails there, except
+`test_the_way_back_brought_up_when_networkmanager_doesnt`, which guards
+the new path.
+
+| Suite | Where | Result |
+|---|---|---|
+| Launcher logic (`test_console_network` 39, 13 new; `test_console_living` 1 new) | the Mac | 484 |
+| Headless UI, the eight suites (`test_network_ui` 1 new) | `m5-sim` | 97 |
+| `test_launcher_library`, `test_power_real` | `m5-sim` | 12, 2 |
+| `run-library-tests.sh` | `couchmix-sim`, no network | 304, 8 skipped |
+| couchmix-system (`test_network` 45: 10 new, `CheckAvailable` among them) | the Mac; `m5-sim` | 166, 17 skipped; 166, 15 skipped |
+| `test_network`, the real `nmcli` against python-dbusmock | `m18-nm-test` | 45 |
+| couchmix-bt against python-dbusmock's BlueZ (1 replaced, 1 new) | `m13-cmbt-test`; the Mac | 99; 99, 91 skipped |
+| couchmix-input (5 new) | the Mac; `couchmix-sim` with `/dev/uinput` | 67, 4 skipped; 67 |
+| couchmix-dev | Docker | 68, 4 skipped |
+| The bench's, soak's and sweep's | the Mac | 87, 2 skipped |
+| `run.sh screens` light, dark; `design` | `m5-sim` | 121, 122 and 35 checks pass |
+| `run.sh real`: drive.py's checks, then the bench's `home_resume_*` | `m5-sim`, run alone | 11 pass; `home_resume_sigstop` and `home_resume_coop` PASS (menu painted p95 34.0 and 31.3 ms), exit 0 |
+
+`run.sh screens`'s `no_password_in_the_logs` now replays both
+keyboards typed in it and finds neither password. The compare sheets for
+the setup's Wi-Fi step and Who's playing were laid out again; the others
+are unchanged.
+
+### On the Pi
+
+Before deploying I saved the connections, devices, netplan sha256s, the
+polkit rule's sha256, the Bluetooth pairings, the profiles and the
+settings (read-only). I deployed `m18-review` with `deploy.sh`, which left
+the polkit rule as it was (same contents), and restarted all five
+services. Nothing was joined, forgotten, typed or paired.
+
+- **couchmix-system:** at start it logged `network_check` `available:
+  false`, then `network_probe` `full` (0.3 s), and the state says Azule,
+  full, no job, `setup: {"wanted": false}`.
+- **couchmix-input:** `quiet` on and off answered, and logged; a bad
+  value is refused.
+- **Trigger rumble through hidraw** (`pad_test_rumble_pi_test.py`): ZL
+  and ZR each 37 packets, the first 31-32 ms after the pull, never more
+  than 41 ms apart, silent 11 ms after letting go, nothing after the test.
+  The same as before the review.
+- **The bench** (`--pad uinput`, `bench-20261006-143029`): `network_screen`,
+  `pad_test`, `no_discovery`, `pad_lost_pairing`, `pad_silent_pairing`,
+  `home_resume_sigstop`, `home_resume_coop`, `home_library_resume` and
+  `screen_sleep` pass. Home p95 22.8 ms (SIGSTOP) and 14.6 ms
+  (cooperative). `pad_test`: the triggers drove the motors, gone at 2.03 s
+  of B held. The fresh-pairing fix wasn't tried on hardware: that needs
+  a pad in pairing mode, which is the hands-on list's step 2.
+- **Nothing changed:** after everything, the connections (names, uuids,
+  autoconnect), the netplan files' sha256s, the empty
+  `NetworkManager/conf.d`, the polkit rule and the Bluetooth pairing (the
+  8BitDo) are as before. No `couchmix-trial-` connection was made.
+- **Left running:** this branch's code, all five services active, home in
+  light, the screen awake, Screen off after at 15 minutes, the pairing
+  screen closed (Escape through `wtype`; it had opened for no controller
+  after the restarts and the bench), Player 1 active and Chris there.
