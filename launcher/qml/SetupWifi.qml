@@ -2,10 +2,10 @@
 // pairing screen (Pairing.qml): centred, 960 px wide, the title, what to
 // do, then the networks nearby on one raised panel (80 px rows, 2 px of
 // ground between them), strongest first, each with its signal, a lock
-// when it's secured and Saved when the console knows it; the last row is
-// Set up Wi-Fi later. The focused row has the ring Settings' rows have.
-// Five show at a time; past that it scrolls, and says which. The top bar
-// says the step.
+// when it's secured and Saved when the console knows it. Four networks
+// show at a time, scrolling past that and saying which, and the last row
+// is always Set up Wi-Fi later (milestone 018's review). The focused row
+// has the ring Settings' rows have. The top bar says the step.
 import QtQuick
 
 Fader {
