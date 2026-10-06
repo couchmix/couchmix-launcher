@@ -244,7 +244,9 @@ class Basics(Base):
 
     def test_volume_and_mute(self):
         c = self.start()
-        self.assertEqual(c.call("volume", step=1)["volume"], 85)
+        r = c.call("volume", step=1)
+        self.assertEqual((r["volume"], r["ticked"]), (85, True))
+        self.assertEqual(self.audio.played[-1][0], HDMI0.name, "a tick at the new level")
         self.assertTrue(c.state(lambda m: m["sound"]["volume"] == 85, timeout=1) or c.call("status"))
         self.assertEqual(self.audio.levels[57], [85, False])
         self.assertTrue(c.call("mute")["muted"])
@@ -252,7 +254,17 @@ class Basics(Base):
         self.assertEqual(c.call("volume", step=-1)["volume"], 80)
         self.assertEqual(self.audio.levels[57], [80, False])
         self.assertFalse(c.call("mute", on=False)["muted"])
+        n = len(self.audio.played)
+        self.assertEqual(c.call("mute")["muted"], True)
+        self.assertEqual(c.call("mute")["muted"], False)
+        self.assertEqual(len(self.audio.played), n, "mute and unmute don't tick")
+        self.audio.playing = 0
+        time.sleep(0.15)
         self.assertEqual(c.call("volume", set=12)["volume"], 10)
+        self.assertEqual(len(self.audio.played), n + 1)
+        self.audio.playing = 0
+        time.sleep(0.15)
+        self.assertEqual(c.call("volume", set=10)["ticked"], False, "nothing moved, so no tick")
         self.assertFalse(c.call("volume", step="up")["ok"])
         self.svc.settings.flush()
         with open(self.svc.args.settings) as f:

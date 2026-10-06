@@ -14,15 +14,25 @@ Volume is whole percent in steps of 5, as wpctl shows it (its cubic scale,
 like a desktop's volume slider). The settings are the truth: whenever the
 sink comes back (PipeWire restarted, the TV turned on), they're put back on
 it, and a volume something else set is put back too.
+
+Each step of the volume plays a short tick (tick.wav, made by make_tick.py)
+on the HDMI sink with pw-play, so it's heard at the new level (milestone
+015). At most one every TICK_EVERY_S, and none while the last is still
+playing: holding left or right repeats a step every 80 ms, and the ticks
+mustn't stack.
 """
 
 import json
+import os
 import re
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 
 STEP = 5
+TICK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tick.wav")
+TICK_EVERY_S = 0.12
 
 
 class AudioError(Exception):
@@ -128,6 +138,18 @@ class Wpctl:
     def set_mute(self, sink_id, muted):
         self.call(["wpctl", "set-mute", str(sink_id), "1" if muted else "0"])
 
+    def play(self, sink_name, path):
+        """Play a sound file on the sink, without waiting: the process, to
+        see whether it's still playing. Its stream's volume is 1.0, so it's
+        heard at the sink's."""
+        try:
+            return subprocess.Popen(["pw-play", "--target", sink_name, path], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except FileNotFoundError:
+            raise AudioError("pw-play isn't installed") from None
+        except OSError as e:
+            raise AudioError(f"pw-play: {e}") from None
+
     def monitor(self):
         """A process that prints whenever PipeWire's objects change (and
         exits when PipeWire goes), or None. Its stdout is a pipe, so it's
@@ -145,12 +167,16 @@ class Wpctl:
 
 
 class Sound:
-    def __init__(self, audio, settings, log):
+    def __init__(self, audio, settings, log, clock=time.monotonic):
         self.audio, self.settings, self.log = audio, settings, log
+        self.clock = clock
         self.sink = None
         self.error = None
         self.failure = None  # PipeWire's last complaint, logged once
         self.connector = None  # the display's, from the last sync
+        self.ticked = None  # when the last tick started
+        self.ticking = None  # its pw-play, while it plays
+        self.tick_failure = None  # pw-play's last complaint, logged once
 
     @property
     def want(self):
@@ -200,6 +226,28 @@ class Sound:
                 self.put(self.sink)
             except AudioError:
                 self.sync(self.connector)  # it moved or went: find it again
+
+    def tick(self):
+        """The volume stepped: a tick on the HDMI sink, at the new level.
+        Not when nothing would hear it (no sink, muted), nor over the last
+        one or within TICK_EVERY_S of it. True if it played."""
+        if not self.sink or self.want["muted"]:
+            return False
+        now = self.clock()
+        if self.ticked is not None and now - self.ticked < TICK_EVERY_S:
+            return False
+        if self.ticking is not None and self.ticking.poll() is None:
+            return False
+        try:
+            self.ticking = self.audio.play(self.sink.name, TICK)
+        except AudioError as e:
+            if self.tick_failure != str(e):
+                self.log("tick_error", error=str(e))
+            self.tick_failure = str(e)
+            return False
+        self.ticked = now
+        self.tick_failure = None
+        return True
 
     def wire(self):
         return {"volume": self.want["volume"], "muted": self.want["muted"], "step": STEP,

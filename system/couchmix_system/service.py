@@ -31,6 +31,9 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                         trial, back by itself in 15 s, unless kept
   {"cmd": "keep_mode"}, {"cmd": "revert_mode"}
   {"cmd": "volume", "step": 1 | -1} or {"cmd": "volume", "set": 0-100}
+                                        a change plays a short tick on the HDMI
+                                        sink at the new level (-> "ticked"), at
+                                        most one every 0.12 s
   {"cmd": "mute", "on": true | false}   without "on": toggle
   {"cmd": "power", "action": "reboot" | "poweroff"}
       quits a game in front the way Quit does, so it saves; waits for it to
@@ -470,8 +473,11 @@ class Service:
                 value = self.sound.want["volume"] + step * STEP
             if not isinstance(value, (int, float)) or isinstance(value, bool):
                 return {"ok": False, "error": "volume takes step (+1 or -1) or set (0 to 100)"}
+            before = self.sound.want["volume"], self.sound.want["muted"]
             self.sound.change(volume=value)
-            return {"ok": True, "volume": self.sound.want["volume"]}
+            # A tick at the new level (milestone 015), if it moved.
+            ticked = before != (self.sound.want["volume"], self.sound.want["muted"]) and self.sound.tick()
+            return {"ok": True, "volume": self.sound.want["volume"], "ticked": ticked}
         if cmd == "mute":
             on = msg.get("on")
             self.sound.change(muted=(not self.sound.want["muted"]) if on is None else bool(on))
