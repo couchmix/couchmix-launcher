@@ -321,3 +321,98 @@ forgotten or removed. The 8BitDo was asleep throughout and is still paired.
   doesn't have the Pi's per-game scopes.
 - What earlier milestones left is still open: "Not provided",
   `stale_input_sigstop`, and the soak on the new model.
+
+## Review
+
+A review of `m16` (branch `m16-review`, from `168e645`) fixed four
+things, each with tests:
+- **A BlueZ prompt over a dark screen.** Someone connecting a pad (a
+  DualShock 4 asking to connect, say) gets a prompt with 15 s to answer
+  (the Pi's `--prompt-timeout`). Dim or off, nobody could see it, and the
+  pad isn't connected yet, so its presses don't reach the launcher. Now a
+  prompt wakes the screen, and so does a pad starting to pair on the
+  pairing screen (once per pad), so whoever's pairing it can see it go.
+- **An output that doesn't come back on.** If `wlopm --on` failed or hung
+  as the screen woke, the launcher was awake and the TV stayed dark, and
+  nothing asked again: every press went to the screens, unseen, until the
+  next sleep. couchmix-system's reply carries the power as `wlopm` reads
+  it after the failure; while it says off, the launcher asks again after
+  2, 5 and 10 s, then every 30 s, and on any press (at most every 2 s, as
+  a `wlopm` that hangs holds couchmix-system for 5 s).
+- **A drifting stick on the test screen.** Every `pad_state` counted as
+  someone there, and a pad whose sticks wander a count at rest sends one
+  every few frames, so the screen never slept with the test screen up.
+  Now only what the screen shows changing counts: a button, or a stick or
+  trigger past halfway.
+- **The bench's new checks depended on the order they ran in.** On the Pi
+  `screen_sleep` failed after `pad_test`: its "next press acts" was right,
+  and `pad_test` leaves the focus on the gear, where right does nothing.
+  `pad_test` failed with the pairing screen left up by an earlier run. And
+  `wake_screen` only read the launcher's records from after the bench
+  started, so it missed a screen that had gone dark before (hidden so far
+  because the bench's pad connecting wakes it). Each now puts home's
+  focus where it needs it, closes a pairing screen left up, and reads the
+  log's last 2 MB for the screen's state (`Log.recent`).
+
+Tests: six in `test_console_living` (the retries, their back-off, an off
+refused, the prompt, pairing, the drift), the clock in
+`test_dim_then_off_then_awake` (a stale clock is right in the first frame
+awake), `test_an_on_that_fails_says_its_still_off` (couchmix-system),
+`test_recent_has_what_came_before_the_bench`, and two more for playtime
+in the supervisor's suite (a clean stop keeps the seconds, a crash
+counts to the end), which passed as they were.
+
+Checked and left:
+- **When it dims.** Never with a game launching or playing: the clock
+  stops for both (and while a cancel goes), a game coming to the front
+  wakes it, and couchmix-system refuses off with a game in front and turns
+  it on when one comes. A download being watched dims, as the spec says.
+  Over a dialog it dims as a console does; the only ones with a deadline
+  are BlueZ prompts (above) and Keep this mode (15 s from a press, under
+  the 2-minute floor).
+- **Stuck off.** couchmix-system restarting reads `wlopm` and says off;
+  the launcher restarting turns it on; couchmix-system down as it wakes:
+  its state on reconnect says off, and the launcher asks. A TV unplugged
+  or replugged while off wasn't tried: wlroots should make the output
+  afresh, on, showing the frozen black frame until a press, and
+  couchmix-system would say off until then.
+- **The waking press**, on every path: a pad (and its repeats), Home
+  (couchmix-input keeps it from the supervisor; the flag clears on any
+  press, the launcher waking, or the launcher's connection going), the
+  power button and its labwc echo, a key, a pad connecting.
+- **The clock stands still while dim**: up to 10 minutes with the
+  defaults, as the spec allows no frames then. It catches up in the first
+  frame awake. Toasts wait for the screen, which is right for a TV.
+- **Cancel.** The supervisor decides under its lock on the first frame: a
+  quit in the moment between the frame and "running" is a Close game,
+  which is right, as the game had reached its first frame. No save is
+  lost: before the runner's main loop SIGTERM has its default action and
+  nothing is written; after, it saves what it loaded. Never a failure, and
+  never raised (`kill_reason`). The launcher's raise hold and clear frame
+  are untouched: a cancelled game never runs.
+- **Playtime**: Home, resume, restart, a switch (the suspended game has
+  nothing pending), a crash, a hang (counted to the kill: it was in
+  front), a supervisor stop and kill. Every write goes through the store's
+  writer. The text's edges are tested (0, under a minute, 1 min, hours).
+- **The test screen**: B only; Home kept from the supervisor while a test
+  runs; only the tested pad's A rumbles it, for 400 ms, so it stops by
+  itself; the pad leaving or a failed `test_pad` ends it.
+- **The order for later** goes only to the end of the game it was set
+  under (or that game's restart), and is dropped by a plain `set_pads` or
+  a supervisor restart (couchmix-input still has it then). A `set_pads`
+  refused during a game also drops it, as documented; nothing sends one
+  then.
+
+Suites: launcher logic 400 (the Mac); `test_system_ui` 15 and the other
+headless suites 72 (`m5-sim`); library and supervisor 293, 8 skipped
+(`couchmix-sim`); couchmix-system 117, 1 skipped; the bench's, soak's and
+sweep's 86, 2 skipped; `run.sh screens` 76 checks (`m5-sim`).
+couchmix-input is unchanged (54, 4 skipped).
+
+On the Pi I deployed `m16-review` and restarted the five services.
+`launch_cancel`, `pad_test`, `playtime` and `screen_sleep` pass together
+(`bench-20261005-204915`), and `pad_test` alone with the pairing screen
+left up. `screen_sleep`: dim at 8.1 s, off at 20.1 s with DPMS Off, back
+On after a press that moved nothing, 0.0% of a core while dim. `playtime`:
+65.0 s stored after 65.0 played, 120.0 after 125.1 and a supervisor kill.
+Nothing was paired or forgotten.
