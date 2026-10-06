@@ -36,9 +36,10 @@ bond made by a pairing whose Connect then failed blocked every Pair after
 with AlreadyExists, until the three tries ran out. Now each time it's heard
 like that its stale pairing goes and its tries start over (MULTI_FRESH
 times a session at most), and a pad forgotten from anywhere starts over
-too. After a Pair, BlueZ connects a HID pad by itself: Connect is called
-only if that hasn't happened within --self-connect seconds, so the two
-don't race (the failed hands-on Connect began 70 ms after BlueZ's own).
+too, as long as it was paired: an unpaired pad BlueZ drops 30 s after it
+last heard it keeps its tries. Connect follows a Pair at once: nothing in
+BlueZ opens a pad's HID after a Pair, and the link a Pair leaves up isn't
+it (milestone 018's review).
 
 No discovery around a connection (milestone 013). A gamepad's connection
 changing holds the bursts: BlueZ saying it's Connected, or Paired, ends a
@@ -219,7 +220,6 @@ MULTI_STALE_S = 15.0  # a candidate last heard longer ago than this waits to be 
 REPAIR_GRACE_S = 2.0
 STAYS_S = 1.0
 MULTI_FRESH = 3  # a pad's stale pairing is removed, and its tries start over, at most this often a session
-SELF_CONNECT_S = 3.0  # after a Pair, BlueZ's own connection has this long before Connect is called
 DISCOVERY_RETRY_S = 2.0  # StartDiscovery failed: try again after this
 # The pairing screen's discovery, in bursts for the Wi-Fi's sake (it shares
 # the radio). While someone's likely pairing (FAST_FOR_S after the screen
@@ -1382,9 +1382,12 @@ class Manager:
             self.emit("forgotten", address=dev.address, name=dev.name, reason="removed")
         if self.session:
             self.session.seen.pop(dev.address, None)
-            if not self.expected_removal(dev.address):
+            if not self.expected_removal(dev.address) and dev.paired:
                 # Forgotten from elsewhere (Settings' Forget, bluetoothctl):
-                # a fresh start for it, however often it failed before.
+                # a fresh start for it, however often it failed before. Not
+                # a pad that was never paired: BlueZ drops those itself
+                # (TemporaryTimeout, 30 s after it last heard one), and a
+                # pad that failed three times stays given up on.
                 self.session.tries.pop(dev.address, None)
                 self.session.retry_at.pop(dev.address, None)
 
@@ -2016,26 +2019,14 @@ class Manager:
         await self.backend.set_trusted(address, True)
         self.emit("paired", session=s.id, address=address, name=dev.name, bonded=bonded)
         s.state = "connecting"
-        # BlueZ connects a HID pad itself once it's paired. A Connect of
-        # ours at the same moment races it, and on 2026-10-06 both failed.
-        if await self.wait_connected(address, self.args.self_connect):
-            self.log("self_connected", session=s.id, address=address)
-        else:
-            await self.connect(address)
+        # Connect at once. BlueZ answers a Pair after its service discovery
+        # and connects no profile: the link Pair leaves up (Connected) isn't
+        # the pad's HID, which only this Connect, or the pad, opens. One the
+        # pad is opening already is waited for, and one that's up is
+        # AlreadyConnected, which connect() takes as done.
+        await self.connect(address)
         s.state = "connected"
         return "paired"
-
-    async def wait_connected(self, address, seconds):
-        deadline = time.monotonic() + seconds
-        while True:
-            dev = self.backend.devices.get(address)
-            if dev is None:
-                return False
-            if dev.connected:
-                return True
-            if time.monotonic() >= deadline:
-                return False
-            await asyncio.sleep(0.05)
 
     async def reconnects(self, dev):
         """A paired pad heard by inquiry: does it connect by itself within
@@ -2427,8 +2418,6 @@ def main():
     p.add_argument("--repair-grace", type=float, default=REPAIR_GRACE_S,
                    help="seconds a paired pad heard by inquiry has to connect by itself before its pairing "
                         "is taken as stale, removed, and the pad paired fresh")
-    p.add_argument("--self-connect", type=float, default=SELF_CONNECT_S,
-                   help="seconds after a Pair for BlueZ's own connection before Connect is called")
     p.add_argument("--retry-after", type=float, default=5.0,
                    help="seconds a pad that failed in the pairing screen's session waits before it's "
                         "tried again (three tries at most)")

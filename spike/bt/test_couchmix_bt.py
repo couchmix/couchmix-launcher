@@ -143,14 +143,13 @@ class ManagerProcess:
         # The input check is off unless a test turns it on: the container's
         # /sys/class/input has none of the mock's pads. So is the hold
         # around a pad's connection, which would only slow the other tests,
-        # and the link supervision timeout, which has no helper here. The
-        # wait for BlueZ's own connection after a Pair is off (the mock has
-        # none, unless a test's Pair makes one), and a paired pad heard by
-        # inquiry has half a second to show it's only reconnecting.
+        # and the link supervision timeout, which has no helper here. A
+        # paired pad heard by inquiry has half a second to show it's only
+        # reconnecting.
         cmd = [sys.executable, BT, "--backend", backend, "--socket", self.sock, "--results", tmp,
                "--prompt-timeout", "2", "--connect-delay", "0.1", "--bonded-wait", "0.5",
                "--pair-window", "10", "--input-wait", "0", "--settle", "0", "--link-timeout", "0",
-               "--self-connect", "0", "--repair-grace", "0.5",
+               "--repair-grace", "0.5",
                "--sys-input", os.path.join(tmp, "sys-input"), "--dev-input", os.path.join(tmp, "dev-input"),
                *extra]
         self.log = open(self.log_path, "w")
@@ -208,11 +207,6 @@ self.UpdateProperties("org.bluez.Device1", {"Connected": dbus.Boolean(True)})
 time.sleep(0.1)
 self.UpdateProperties("org.bluez.Device1", {"Connected": dbus.Boolean(False)})
 raise dbus.exceptions.DBusException("br-connection-create-socket", name="org.bluez.Error.Failed")
-"""
-
-# Pair, then BlueZ connects the HID pad itself, as it does once it's bonded.
-PAIR_THEN_BLUEZ_CONNECTS = PAIR_OK + """
-self.UpdateProperties("org.bluez.Device1", {"Connected": dbus.Boolean(True)})
 """
 
 
@@ -1195,31 +1189,56 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
         self.assertEqual(len(self.calls(ADAPTER_PATH, "RemoveDevice")), 3)
         self.assertEqual(self.calls(stale, "Pair") + self.calls(stale, "Connect"), [])
 
-    def test_multi_bluez_connects_a_paired_pad_itself(self):
-        """After a Pair BlueZ connects a HID pad by itself: no Connect of
-        ours to race it."""
-        sid = self.start_multi("--self-connect", "2")
+    def test_multi_connect_follows_a_pair_that_leaves_the_link_up(self):
+        """BlueZ's Pair brings the link up and leaves it up, and connects
+        no profile: the pad's HID needs our Connect all the same. Milestone
+        018 waited for Connected instead, which the Pair's own link set at
+        once, so Connect never came (its review)."""
+        sid = self.start_multi()
         c = self.client
-        pad = self.add_device(self.PAD_A, rssi=-60, pair=PAIR_THEN_BLUEZ_CONNECTS)
+        pad = self.add_device(self.PAD_A, rssi=-60, pair=PAIR_CONNECTS_FIRST)
         c.wait("connected", address=self.PAD_A)
-        self.assertEqual(self.calls(pad, "Connect"), [])
-        self.wait_logged("self_connected", address=self.PAD_A)
+        self.assertEqual(len(self.calls(pad, "Connect")), 1)
+        self.assertEqual(c.all("failed"), [])
         c.cmd("pair_cancel")
         self.assertEqual(c.wait("session_done", session=sid)["paired"], [self.PAD_A])
 
     def test_multi_forgetting_a_pad_starts_its_tries_over(self):
-        """Forgotten from elsewhere (Settings, on the hands-on day), a pad
-        that had used its three tries is tried again."""
+        """A paired pad forgotten from elsewhere (bluetoothctl), after it
+        had used its three tries, is tried again."""
         sid = self.start_multi("--retry-after", "0.3")
         c = self.client
         a = self.add_device(self.PAD_A, rssi=None, pair=pair_error("org.bluez.Error.AuthenticationFailed"))
         self.hear(self.PAD_A, lambda: len(c.all("failed", address=self.PAD_A)) >= 3, what="three tries")
+        # Paired meanwhile from elsewhere, then forgotten there.
+        self.mock(a).UpdateProperties(DEVICE, {"Paired": dbus.Boolean(True), "Bonded": dbus.Boolean(True)})
+        time.sleep(0.2)
         dbus.Interface(self.dbus_con.get_object("org.bluez", ADAPTER_PATH), ADAPTER).RemoveDevice(a)
-        time.sleep(0.5)
+        c.wait("forgotten", address=self.PAD_A, reason="removed")
+        time.sleep(0.3)
         self.add_device(self.PAD_A, rssi=None)
         self.hear(self.PAD_A, lambda: c.all("connected", address=self.PAD_A), what="tried again")
         c.cmd("pair_cancel")
         self.assertEqual(c.wait("session_done", session=sid)["paired"], [self.PAD_A])
+
+    def test_multi_an_unpaired_pad_bluez_drops_keeps_its_tries(self):
+        """BlueZ removes an unpaired device TemporaryTimeout (30 s) after it
+        last heard it, between idle bursts. A pad that failed three times
+        and is still in pairing mode then comes back as a new object: it
+        stays given up on, not three more Pairs and two more minutes of
+        fast bursts each time (milestone 018's review)."""
+        self.start_multi("--retry-after", "0.3")
+        c = self.client
+        a = self.add_device(self.PAD_A, rssi=None, pair=pair_error("org.bluez.Error.ConnectionAttemptFailed"))
+        self.hear(self.PAD_A, lambda: len(c.all("failed", address=self.PAD_A)) >= 3, what="three tries")
+        dbus.Interface(self.dbus_con.get_object("org.bluez", ADAPTER_PATH), ADAPTER).RemoveDevice(a)
+        time.sleep(0.5)
+        b = self.add_device(self.PAD_A, rssi=None, pair=pair_error("org.bluez.Error.ConnectionAttemptFailed"))
+        end = time.monotonic() + 3.0
+        self.hear(self.PAD_A, lambda: time.monotonic() > end, what="three seconds heard")
+        self.assertEqual(self.calls(b, "Pair"), [])
+        self.assertEqual(len(c.all("failed", address=self.PAD_A)), 3)
+        self.assertEqual(c.all("forgotten"), [], "never paired: not forgotten")
 
     def test_multi_ends_when_its_client_hangs_up(self):
         self.start_manager()
