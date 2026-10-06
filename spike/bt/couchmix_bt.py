@@ -139,6 +139,17 @@ the disconnect, and it already finds the pad's nodes by address. Each
 checked connection is logged ("pad_setup": when its input device came and
 its first event, or none).
 
+Every gamepad's link gets a link supervision timeout of --link-timeout
+seconds (5) once it's connected, and so does each one already connected
+when this service starts (milestone 015). The spec's default is 20 s, and
+that's how long a pad that went quiet (put into pairing mode, turned off,
+out of range) stayed connected, and the pairing screen waited for it. The
+8BitDo's own stalls, up to 3.5 s, ride under 5 s. Writing it takes the
+link's handle and CAP_NET_RAW, which a user unit can't grant, so a small
+helper does it (--lsto-helper, couchmix_lsto.c, which spike/pi/setup.sh
+builds with that file capability); each is logged ("link_timeout", with
+the value before and after, or why not), and status lists them.
+
 A client that connects while a prompt is open gets that prompt event too,
 with the time left as its timeout, so a restarted supervisor can answer it.
 
@@ -229,6 +240,12 @@ EVENT_READ = 24 * 64  # bytes per read: whole struct input_events on a 64-bit ke
 SYS_INPUT = "/sys/class/input"
 DEV_INPUT = "/dev/input"
 INPUT_PROP_ACCELEROMETER = 0x06  # a motion sensor's node has this property
+# A gamepad's link supervision timeout (milestone 015): 5 s, in the
+# controller's 0.625 ms slots. Linux leaves the spec's 20 s.
+LINK_TIMEOUT_S = 5.0
+LSTO_HELPER = "/usr/local/libexec/couchmix-lsto"
+LSTO_TRIES = 4  # the helper is tried this often, 0.5 s apart, for a link the kernel doesn't know yet
+LSTO_RETRY_S = 0.5
 # Every RSSI reading goes to the event log, not journald.
 QUIET = ("rssi",)
 
@@ -1144,6 +1161,7 @@ class Manager:
         self.nudges = {}                # address -> (disconnects for no input or silence, when the last was)
         self.expect_back = set()        # pads we disconnected for that: their reconnection holds discovery
         self.holds = {}                 # address -> (monotonic until, reason): no discovery till then
+        self.link_timeouts = {}         # address -> the link supervision timeout set on its link, in ms
         if args.settle is None:
             args.settle = FAKE_SETTLE_S if isinstance(backend, FakeBackend) else SETTLE_S
         self.tasks = set()
@@ -1193,6 +1211,7 @@ class Manager:
             self.announced = {d.address for d in self.backend.devices.values() if d.paired and d.connected}
             for address in sorted(self.announced):
                 self.watch_input(self.backend.devices[address], fresh=False)
+                self.set_link_timeout(self.backend.devices[address])
         else:
             self.input_watch.clear()
             for address in sorted(self.announced):
@@ -1328,12 +1347,63 @@ class Manager:
             self.announced.add(dev.address)
             self.emit("connected", address=dev.address, name=dev.name, icon=dev.icon)
             self.watch_input(dev)
+            self.set_link_timeout(dev)
             if s and s.multi:
                 s.liven()  # a player's here, and may have a new pad to pair too
         elif not dev.connected and dev.address in self.announced:
             self.announced.discard(dev.address)
             self.input_watch.pop(dev.address, None)
+            self.link_timeouts.pop(dev.address, None)
             self.emit("disconnected", address=dev.address, name=dev.name, icon=dev.icon)
+
+    # ── a gamepad's link supervision timeout (milestone 015) ──
+    def set_link_timeout(self, dev):
+        """A gamepad just connected (or was connected at start): its link
+        drops after --link-timeout seconds of silence, not the spec's 20."""
+        if (self.args.link_timeout <= 0 or self.args.read_only or self.backend.name != "bluez"
+                or dev.icon != GAMEPAD_ICON):
+            return
+        self.spawn(self.link_timeout(dev.address, dev.name), "link_timeout")
+
+    async def link_timeout(self, address, name):
+        slots = max(1, min(0xFFFF, round(self.args.link_timeout / 0.000625)))
+        adapter = (self.backend.adapter_path or "/hci0").rsplit("/", 1)[-1]
+        out = {}
+        for attempt in range(LSTO_TRIES):
+            dev = self.backend.devices.get(address)
+            if not (dev and dev.connected):
+                return  # gone meanwhile
+            out = await self.run_lsto(adapter, address, slots)
+            if out.get("ok") or out.get("error") != "not_connected":
+                break
+            await asyncio.sleep(LSTO_RETRY_S)
+        fields = {k: out.get(k) for k in ("handle", "role", "error", "detail") if out.get(k) is not None}
+        if out.get("ok"):
+            self.link_timeouts[address] = out.get("ms")
+            fields.update(ms=out.get("ms"), was_ms=round(out.get("was", 0) * 0.625, 1))
+        self.log("link_timeout", address=address, name=name, ok=bool(out.get("ok")),
+                 want_ms=round(slots * 0.625, 1), tries=attempt + 1, **fields)
+
+    async def run_lsto(self, adapter, address, slots):
+        """The helper's one line of JSON, or what went wrong running it."""
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                self.args.lsto_helper, "-i", adapter, address, str(slots),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        except OSError as e:
+            return {"ok": False, "error": "no_helper", "detail": f"{self.args.lsto_helper}: {e.strerror or e}"}
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), 5.0)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            return {"ok": False, "error": "helper_timeout", "detail": "no answer in 5 s"}
+        try:
+            out = json.loads(stdout.decode(errors="replace").strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return {"ok": False, "error": "helper_failed",
+                    "detail": (stderr or stdout).decode(errors="replace").strip()[:200]}
+        return out if isinstance(out, dict) else {"ok": False, "error": "helper_failed", "detail": str(out)[:200]}
 
     # ── a connected gamepad with no input device, or one that says nothing ──
     def watch_input(self, dev, fresh=True):
@@ -2063,6 +2133,7 @@ class Manager:
             return {"ok": True, "backend": self.backend.name, "read_only": self.args.read_only,
                     **self.backend.info,
                     "hold": h and {"reason": h[1], "address": h[2], "left": round(h[0] - time.monotonic(), 1)},
+                    "link_timeouts": dict(self.link_timeouts),
                     "session": self.session.describe() if self.session else None,
                     "prompts": [{"id": p.id, "request": p.kind, "address": p.address}
                                 for p in self.prompts.values()]}
@@ -2262,6 +2333,11 @@ def main():
                    help="seconds a gamepad with a motion sensor has to send something once its input "
                         "devices appear; one that sends nothing is disconnected like one with no input "
                         "device (0: never)")
+    p.add_argument("--link-timeout", type=float, default=LINK_TIMEOUT_S,
+                   help="seconds of silence after which a gamepad's link drops (its link supervision "
+                        "timeout, set once it connects; the spec's default is 20; 0: left alone)")
+    p.add_argument("--lsto-helper", default=LSTO_HELPER,
+                   help="the program that sets it (couchmix_lsto.c, with cap_net_raw)")
     p.add_argument("--sys-input", default=SYS_INPUT, help=argparse.SUPPRESS)
     p.add_argument("--dev-input", default=DEV_INPUT, help=argparse.SUPPRESS)
     # The background watch's, removed in milestone 012. Still taken (and

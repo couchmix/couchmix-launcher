@@ -142,10 +142,11 @@ class ManagerProcess:
         self.log_path = os.path.join(tmp, "manager.log")
         # The input check is off unless a test turns it on: the container's
         # /sys/class/input has none of the mock's pads. So is the hold
-        # around a pad's connection, which would only slow the other tests.
+        # around a pad's connection, which would only slow the other tests,
+        # and the link supervision timeout, which has no helper here.
         cmd = [sys.executable, BT, "--backend", backend, "--socket", self.sock, "--results", tmp,
                "--prompt-timeout", "2", "--connect-delay", "0.1", "--bonded-wait", "0.5",
-               "--pair-window", "10", "--input-wait", "0", "--settle", "0",
+               "--pair-window", "10", "--input-wait", "0", "--settle", "0", "--link-timeout", "0",
                "--sys-input", os.path.join(tmp, "sys-input"), "--dev-input", os.path.join(tmp, "dev-input"),
                *extra]
         self.log = open(self.log_path, "w")
@@ -1880,6 +1881,112 @@ raise dbus.exceptions.DBusException("Already Exists", name="org.bluez.Error.Alre
         self.assertEqual(self.logged("hold") + self.logged("bursts_held"), [])
         c.cmd("pair_cancel")
         c.wait("session_done", session=sid)
+
+    # ── a gamepad's link supervision timeout (milestone 015) ──
+    FAKE_LSTO = """#!/usr/bin/env python3
+# couchmix-lsto as the tests have it: records its arguments, and answers as
+# lsto-mode.json says (fail this many times with this error, then work).
+import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(here, "lsto-calls.jsonl"), "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+try:
+    mode = json.load(open(os.path.join(here, "lsto-mode.json")))
+except OSError:
+    mode = {}
+calls = sum(1 for _ in open(os.path.join(here, "lsto-calls.jsonl")))
+address, slots = sys.argv[3], int(sys.argv[4])
+if calls <= mode.get("fail", 0):
+    print(json.dumps({"ok": False, "address": address, "error": mode.get("error", "not_connected"),
+                      "detail": "x"}))
+    sys.exit(1)
+print(json.dumps({"ok": True, "address": address, "adapter": sys.argv[2], "handle": 12, "role": "central",
+                  "was": 32000, "slots": slots, "ms": slots * 0.625}))
+"""
+
+    def fake_lsto(self, **mode):
+        path = os.path.join(self.tmp, "couchmix-lsto")
+        with open(path, "w") as f:
+            f.write(self.FAKE_LSTO)
+        os.chmod(path, 0o755)
+        with open(os.path.join(self.tmp, "lsto-mode.json"), "w") as f:
+            json.dump(mode, f)
+        return path
+
+    def lsto_calls(self):
+        try:
+            with open(os.path.join(self.tmp, "lsto-calls.jsonl")) as f:
+                return [json.loads(line) for line in f]
+        except FileNotFoundError:
+            return []
+
+    def test_a_pads_link_drops_after_5_s_of_silence_not_20(self):
+        """Once it connects, its link supervision timeout is 5 s (8000
+        slots of 0.625 ms), set by the helper on hci0, logged with what it
+        was, and listed in status until the pad goes."""
+        self.add_paired_pad(self.PAD)
+        self.start_manager("--link-timeout", "5", "--lsto-helper", self.fake_lsto())
+        self.bluez.ConnectDevice("hci0", self.PAD)
+        self.client.wait("connected", address=self.PAD)
+        rec = self.wait_logged("link_timeout", address=self.PAD)
+        self.assertEqual({k: rec[k] for k in ("ok", "ms", "was_ms", "want_ms", "handle", "role", "tries")},
+                         {"ok": True, "ms": 5000.0, "was_ms": 20000.0, "want_ms": 5000.0, "handle": 12,
+                          "role": "central", "tries": 1})
+        self.assertEqual(self.lsto_calls(), [["-i", "hci0", self.PAD, "8000"]])
+        self.assertEqual(self.client.cmd("status")["link_timeouts"], {self.PAD: 5000.0})
+        self.bluez.DisconnectDevice("hci0", self.PAD)
+        self.client.wait("disconnected", address=self.PAD)
+        self.assertEqual(self.client.cmd("status")["link_timeouts"], {})
+        # Each connection gets it: the controller forgets it with the link.
+        self.bluez.ConnectDevice("hci0", self.PAD)
+        wait_until(lambda: len(self.lsto_calls()) == 2, what="the second connection's")
+
+    def test_pads_connected_at_start_get_it_too(self):
+        self.add_paired_pad(self.PAD, connected=True)
+        self.start_manager("--link-timeout", "4", "--lsto-helper", self.fake_lsto())
+        self.wait_logged("link_timeout", address=self.PAD, ok=True)
+        self.assertEqual(self.lsto_calls(), [["-i", "hci0", self.PAD, "6400"]])
+
+    def test_a_link_the_kernel_hasnt_got_yet_is_tried_again(self):
+        self.add_paired_pad(self.PAD)
+        self.start_manager("--link-timeout", "5", "--lsto-helper", self.fake_lsto(fail=2))
+        self.bluez.ConnectDevice("hci0", self.PAD)
+        rec = self.wait_logged("link_timeout", address=self.PAD)
+        self.assertEqual((rec["ok"], rec["tries"]), (True, 3))
+
+    def test_what_went_wrong_is_logged(self):
+        """The Pi as the link's peripheral (only the central may set it),
+        or no helper at all: logged, and nothing else changes."""
+        self.add_paired_pad(self.PAD)
+        self.start_manager("--link-timeout", "5", "--lsto-helper", self.fake_lsto(fail=9, error="not_central"))
+        self.bluez.ConnectDevice("hci0", self.PAD)
+        rec = self.wait_logged("link_timeout", address=self.PAD)
+        self.assertEqual((rec["ok"], rec["error"], rec["tries"]), (False, "not_central", 1))
+        self.assertEqual(self.client.cmd("status")["link_timeouts"], {})
+        self.mgr.stop()
+        self.client.close()
+        self.start_manager("--link-timeout", "5", "--lsto-helper", os.path.join(self.tmp, "nowhere"))
+        rec = self.wait_logged("link_timeout", address=self.PAD, after=rec["t"])
+        self.assertEqual((rec["ok"], rec["error"]), (False, "no_helper"))
+
+    def test_only_gamepads_and_not_read_only_or_off(self):
+        self.add_paired_pad("DC:2C:26:00:00:02", icon="input-keyboard", cls=KEYBOARD_CLASS)
+        helper = self.fake_lsto()
+        self.start_manager("--link-timeout", "5", "--lsto-helper", helper)
+        self.bluez.ConnectDevice("hci0", "DC:2C:26:00:00:02")
+        self.client.wait("connected", address="DC:2C:26:00:00:02")
+        time.sleep(0.5)
+        self.assertEqual(self.lsto_calls(), [], "a keyboard")
+        self.mgr.stop()
+        self.client.close()
+        self.add_paired_pad(self.PAD, connected=True)
+        for flags in (("--link-timeout", "0"), ("--read-only",)):
+            self.start_manager("--link-timeout", "5", "--lsto-helper", helper, *flags)
+            time.sleep(0.5)
+            self.assertEqual(self.lsto_calls(), [], flags)
+            self.mgr.stop()
+            self.client.close()
+        self.mgr = self.client = None
 
     def test_a_keyboard_connecting_holds_nothing(self):
         self.add_paired_pad("DC:2C:26:00:00:02", icon="input-keyboard", cls=KEYBOARD_CLASS)

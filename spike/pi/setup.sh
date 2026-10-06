@@ -259,6 +259,32 @@ echo 'SUBSYSTEM=="hidraw", KERNELS=="0005:057E:*|0003:057E:*", GROUP="input", MO
 sudo udevadm control --reload
 sudo udevadm trigger --action=change --subsystem-match=hidraw 2>/dev/null || true
 
+say "a pad's link supervision timeout (couchmix-lsto)"
+# couchmix-bt sets each gamepad's link supervision timeout to 5 s once it
+# connects (milestone 015): Linux leaves the spec's 20 s, and a pad that
+# went silent (pairing mode, off, out of range) stayed connected that long.
+# HCI Write Link Supervision Timeout from a raw socket needs CAP_NET_RAW,
+# and a user unit can't grant one (AmbientCapabilities= fails with
+# 218/CAPABILITIES), so this helper carries it as a file capability: root's
+# and this user's group's only, and it does only that. setcap is in
+# libcap2-bin, which isn't installed, so python writes the capability's
+# xattr (VFS_CAP_REVISION_2, effective, permitted cap_net_raw = 13). Undo:
+#   sudo rm /usr/local/libexec/couchmix-lsto
+lsto=/usr/local/libexec/couchmix-lsto
+tmp=$(mktemp)
+gcc -O2 -Wall -Wextra -o "$tmp" "$SPIKE/bt/couchmix_lsto.c"
+has_cap() {
+  sudo python3 -c 'import os, sys; os.getxattr(sys.argv[1], "security.capability")' "$lsto" 2>/dev/null
+}
+if ! cmp -s "$tmp" "$lsto" || ! has_cap; then
+  sudo install -D -o root -g "$(id -gn)" -m 750 "$tmp" "$lsto"
+  sudo python3 -c 'import os, struct, sys; os.setxattr(sys.argv[1], "security.capability", struct.pack("<5I", 0x02000001, 1 << 13, 0, 0, 0))' "$lsto"
+  echo "installed $lsto with cap_net_raw"
+else
+  echo "up to date"
+fi
+rm -f "$tmp"
+
 say "uhid and hid-tools for the bench's fake Bluetooth pads"
 # fake_pads.py makes DualShock 4 and DualSense pads out of uhid, which the
 # real hid-playstation driver binds to. /dev/uhid is root-only by default.
