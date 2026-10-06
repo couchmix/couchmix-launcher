@@ -320,3 +320,123 @@ the 8BitDo was asleep throughout.
   saves don't move, and the snapshot is on the Pi.
 - What earlier milestones left is still open: "Not provided",
   `stale_input_sigstop`, and the soak on the new model.
+
+## Review
+
+A review of `m17` (branch `m17-review`, from `9cf518e`) fixed five
+things, each with a test, and got the couchmix-dev Docker tests passing
+again.
+
+### Fixed
+
+- **A delete cut off, with no profile list to go by** (real, rare). If the
+  console went down between `delete_profile`'s rename of `saves/<id>/`
+  and `profiles.json` landing, the next start put the saves back, but only
+  when `profiles.json` could be read. With it missing or unreadable, the
+  list was made from `saves/`'s directories, which didn't include the
+  renamed one, so reconcile emptied it as finished trash. Now a list made
+  again includes any profile with a `.trash-<id>-*` directory, and
+  reconcile puts its saves back. Not knowing whether a delete finished,
+  the review keeps the saves. Test: `ProfileCrash.test_down_mid_delete_with_no_list_to_go_by`.
+- **`check_restart.py` read `saves/default/`** (real, a Pi tool). Its
+  restart-over-a-game check would have read the wrong save with another
+  profile playing. It now reads the active profile's. Test:
+  `test_power_real` restarts over a second profile's suspended game and
+  checks the save landed in that profile's directory, before logind was
+  asked, and not in Player 1's.
+- **The bench deleted any profile named "Bench ..."** (real, minor). A
+  run cut short is cleaned up by name, and a delete takes the saves too,
+  so a family member called "Bench Warmer" would have lost theirs. Now
+  only the bench's own three names are matched. Test: `test_bench_profiles`.
+- **The name keyboard's Shift didn't follow a real keyboard or the
+  caret** (minor). After "Sam " typed on a keyboard, the pad's next letter
+  came out small, and moving the caret left Shift where it was. Shift is
+  now worked out after every caret move and every typed run. Test:
+  `NameKeyboard.test_shift_follows_a_real_keyboard_and_the_caret`.
+- **couchmix-dev's launcher never came up** (real, since milestone 014).
+  `dev/Dockerfile` and its dockerignore copy named directories, and
+  `launcher/fonts` and `launcher/assets` (new in 014) weren't among them,
+  so `load_fonts()` died on `os.listdir` at every start, and
+  `console/start` restarted it forever. The Pi was fine: `deploy.sh`
+  copies all of `launcher/`. The image now has both, and the sim's
+  `wlopm` and `pw-play` stand-ins too (couchmix-system had logged "wlopm
+  isn't installed"; the real wlopm would turn HEADLESS-1 off and leave VNC
+  blank). With the launcher up, ten dev tests failed for a reason of their
+  own: they looked for the old dark-and-amber home and walked the old Home
+  menu. They now check the light home, the Suspended badge and the Options
+  menu. New `dev/tests/test_image.py` (no Docker) checks that every COPY
+  source gets past the dockerignore and that everything in `launcher/`
+  and `system/` is copied or listed as not needed. Against `m17` it fails
+  on `launcher/assets`.
+
+### Checked and left
+
+- **Switching, deleting, a game suspended:** the supervisor runs every
+  command under its lock, and a restart's relaunch happens under that lock
+  too, so `set_profile` and `delete_profile` can't slip between a game's
+  end and its relaunch. The game keeps its profile (`Game.profile`) for
+  its save, playtime and plays. Restart or Shut down over a suspended game
+  quits it into its own profile's save (the new `test_power_real` case).
+  `delete_profile`'s order on the writer (list, then a barrier syncing
+  both directories, then the rmtree) is right.
+- **Migration:** only records without `played` move, values unchanged,
+  and a crash before the record is written migrates again from disk.
+- **Dev carts, couchmix-dev push/run, the bench:** every launch goes
+  through `launch()`, which takes the active profile; tools can't pass
+  another. `--reset-save` uses `status`'s profile.
+- **Who's playing:** it comes up at boot (once, by the runtime-dir mark),
+  on waking from off at the screens, and after a delete with two or more
+  left. It never opens with one profile, and closes if a tool takes the
+  list down to one, including when it was waiting behind the pairing
+  screen. The waking press is still swallowed (with its repeats), and
+  Who's playing opens because of the wake, not the press. One A on the
+  focused profile goes home; with a game suspended, it goes to that
+  game's tile.
+- **Dialogs:** "Close X and switch to Y?" has the action on the left,
+  starting on it, like the game switch. Delete starts on Cancel
+  (`DESTRUCTIVE`).
+- **Places:** home's place is saved per profile and dropped for a deleted
+  profile. On start, the library's reply comes before the profiles' reply,
+  so a restored place can't be applied to the wrong profile.
+- **Rejected or left as they are:**
+  - A tool switching profile in the same instant the launcher sends a
+    launch would start the game as the new profile. This needs two
+    clients within milliseconds of each other, and no save is lost. Left.
+  - If the `profiles.json` write fails (a full card), a delete still
+    removes the saves, and the profile comes back without them at the
+    next start. That's what the player asked for. An `add_profile` whose
+    write failed leaves its later saves in an unlisted directory, not
+    deleted. Both need a full disk. Left.
+  - With `profiles.json` missing after `default` was deleted, the list
+    made again has a "Player 1" with no saves. Cosmetic.
+  - Names compare case-insensitively, but internal spaces aren't merged
+    ("Sam  Lee" and "Sam Lee" both fit). Left.
+  - On Delete profile, the hints say both "X Delete" (backspace) and "A
+    Delete". Left; say if A should read "Delete profile".
+  - For a frame or two at start, before the profiles' reply, the avatar
+    may be the placeholder C. Not checked frame by frame. Left.
+
+### Tests
+
+| Suite | Where | Result |
+|---|---|---|
+| Launcher logic | the Mac | 437 |
+| Headless UI (`test_launcher_ui`, `test_system_ui`, `test_settings_ui`, `test_library_screens`, `test_power`, `test_sockets`, `test_profiles_ui`) | `m5-sim` | 92 |
+| `test_launcher_library` | `m5-sim`, no network | 12 |
+| `run-library-tests.sh` | `couchmix-sim`, no network | 304, 8 skipped |
+| couchmix-system | the Mac | 118, 2 skipped (`test_power_real` needs the runner) |
+| `test_power_real` | `m5-sim` | 2 |
+| The bench's, soak's and sweep's | the Mac | 87, 2 skipped |
+| `python3 -m unittest discover -s dev/tests` | the Mac, Docker | 68, 4 skipped (`OnThePi`) |
+| `OnThePi` (`COUCHMIX_DEV_PI=couchmix@couchmix.local`) | the Mac and the Pi | 4 |
+
+`couchmix-dev` and `couchmix-dev-fakepi` were rebuilt (`couchmix-dev`
+again from this branch by the tests' `up`); `couchmix-dev-base` and
+`couchmix-sim` didn't need it.
+
+On the Pi I deployed this branch and restarted the five services. Then
+the bench's `profiles`, `profile_delete` and `whos_playing` passed with
+the uinput pad (`bench-20261005-234505`), and so did `OnThePi`. Left: home
+in light, the screen on, only Player 1, its saves untouched, all five
+services active, and the pairing screen closed (Escape through `wtype`
+after the bench's pad left).
