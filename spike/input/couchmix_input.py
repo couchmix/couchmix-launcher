@@ -100,7 +100,16 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
   {"cmd": "screen", "asleep": bool}      the launcher turned the screen off, or
                                          on. The next press of any pad wakes it
                                          and clears this, as does the client
-                                         going
+                                         going. A tested pad's motors stop
+                                         while it's off
+  {"cmd": "quiet", "on": bool}           presses are logged without which they
+                                         were, until off or the client goes:
+                                         the launcher's Wi-Fi password keyboard
+                                         is up, and the presses would spell the
+                                         password (milestone 018's review)
+  While a game has the pads (launching, running), a pad test ends, the
+  motors stop, and test_pad and rumble are refused: the runner writes the
+  same hidraw node.
 
 To the supervisor ($XDG_RUNTIME_DIR/couchmix.sock): status on connect,
 set_pads whenever the library's numbering changes, set_pads with "later":
@@ -928,7 +937,10 @@ class SwitchRumble:
         """The left (low) and right (high) motors, 0 to 65535. Out now,
         unless the last report was too recent: then tick() sends it."""
         r = switch_motor(low) + switch_motor(high)
-        self.on = bool(low or high)
+        # On is what's encoded: a strength too small for code 1 is silent,
+        # and nothing goes out for it (milestone 018's review: on with no
+        # report sent crashed tick()).
+        self.on = r != switch_motor(0) * 2
         if r != self.rumble:
             self.rumble, self.dirty = r, True
         if self.dirty and self.gap_ok(now):
@@ -943,7 +955,7 @@ class SwitchRumble:
     def tick(self, now):
         if self.dirty and self.gap_ok(now):
             return self.write(now)
-        if self.on and now - self.sent >= SWITCH_REFRESH_S:
+        if self.on and (self.sent is None or now - self.sent >= SWITCH_REFRESH_S):
             return self.write(now)
         return True
 
@@ -951,7 +963,7 @@ class SwitchRumble:
         """When tick() next has something to send, or None."""
         if self.dirty:
             return (self.sent or 0.0) + SWITCH_GAP_S
-        return self.sent + SWITCH_REFRESH_S if self.on else None
+        return (self.sent or 0.0) + SWITCH_REFRESH_S if self.on else None
 
 
 class Pad:
@@ -1047,6 +1059,7 @@ class Service:
         self.clients = []
         self.testing = {}  # client Conn -> the key of the pad it's testing (test_pad)
         self.asleep = None  # the client that said the screen is asleep, while it is
+        self.quiet = None  # the client that asked for presses unnamed in the log, while it does
         self.actions = Actions()
         self.watch = PadWatch()
         self.watched = 0.0
@@ -1334,6 +1347,8 @@ class Service:
                 self.log("pad_test", key=None)
                 self.test_ended(was)
             return {"ok": True}
+        if self.state in GAME_OWNS_INPUT:
+            return {"ok": False, "error": "the game has the pads"}
         p = next((p for p in self.pads.values() if p.key == key), None)
         if not p:
             return {"ok": False, "error": "no such pad"}
@@ -1350,6 +1365,27 @@ class Service:
         self.rumble_path(p)  # worked out now, so the first pull is quick
         self.test_motors(p, time.monotonic())
         return {"ok": True}
+
+    def tested_pads(self):
+        keys = set(self.testing.values())
+        return [p for p in self.pads.values() if p.key in keys]
+
+    def retest_motors(self, now):
+        """The screen asleep or awake again: each tested pad's motors as its
+        triggers stand now (silent while asleep)."""
+        for p in self.tested_pads():
+            self.test_motors(p, now)
+
+    def game_took_pads(self):
+        """A game has the pads: every pad test ends and every motor stops
+        here, whatever the launcher does about it; the runner writes the
+        same hidraw node."""
+        now = time.monotonic()
+        for c, key in list(self.testing.items()):
+            del self.testing[c]
+            self.log("pad_test", key=None, why="game")
+        for p in self.pads.values():
+            self.stop_motors(p, now)
 
     def test_ended(self, key):
         """A pad's test is over: its motors stop, unless another client is
@@ -1450,6 +1486,10 @@ class Service:
         def mag(v):
             return 0 if v < TRIGGER_DEAD else min(0xFFFF, v * 2)
         low, high = mag(p.axes[PAD_AXES.index("lt")]), mag(p.axes[PAD_AXES.index("rt")])
+        if self.asleep or self.state in GAME_OWNS_INPUT:
+            # Not with the screen off (a pad lying on its trigger would buzz
+            # all night), nor once a game has the pads.
+            low = high = 0
         if (low, high) != p.motors or p.motors_until is not None:
             self.set_motors(p, low, high, now)
 
@@ -1470,7 +1510,9 @@ class Service:
                 pass  # the game has the pads, but for back on the starting screen (its Cancel)
             elif kind == "press":
                 if not repeat:
-                    self.log("press", action=action, key=k, slot=s, via=via)
+                    # Quiet: the password keyboard is up, and the presses
+                    # in order would spell what was typed.
+                    self.log("press", **({} if self.quiet else {"action": action}), key=k, slot=s, via=via)
                 self.publish({"event": "press", "action": action, "slot": s, "key": k,
                               "repeat": repeat, "via": via})
             else:
@@ -1479,7 +1521,9 @@ class Service:
                 # It woke the screen. The launcher drops this press itself;
                 # Home's, it was kept from the supervisor (home()).
                 self.asleep = None
-                self.log("screen", asleep=False, why="press", key=k, action=action)
+                self.log("screen", asleep=False, why="press", key=k,
+                         **({} if self.quiet else {"action": action}))
+                self.retest_motors(time.monotonic())
 
     def home(self, key, slot, via):
         """Home goes straight to the supervisor: pause the game in front, or
@@ -1537,6 +1581,8 @@ class Service:
         ev = msg.get("event")
         if msg.get("reply_to") == "status" and msg.get("ok"):
             self.state = msg.get("state")
+            if self.state in GAME_OWNS_INPUT:
+                self.game_took_pads()
             theirs = {s: v.get("key") if isinstance(v, dict) else v for s, v in (msg.get("slots") or {}).items()}
             self.synced = True
             if self.state in GAME_OWNS_SLOTS:
@@ -1570,6 +1616,8 @@ class Service:
             prev, self.state = self.state, msg.get("state")
             if prev != self.state:
                 self.actions.stop_repeats()
+            if self.state in GAME_OWNS_INPUT and prev not in GAME_OWNS_INPUT:
+                self.game_took_pads()
             if self.state == "idle" and prev in GAME_OWNS_SLOTS:
                 # Back in the library: keep the game's numbering for the pads
                 # still here, and number any it didn't; or the order the
@@ -1622,6 +1670,10 @@ class Service:
         if self.asleep is c:
             self.asleep = None
             self.log("screen", asleep=False, why="client gone")
+            self.retest_motors(time.monotonic())
+        if self.quiet is c:
+            self.quiet = None
+            self.log("quiet", on=False, why="client gone")
         if c in self.clients:
             self.clients.remove(c)
             try:
@@ -1641,7 +1693,16 @@ class Service:
             if asleep != bool(self.asleep):
                 self.log("screen", asleep=asleep)
             self.asleep = (c or True) if asleep else None
+            self.retest_motors(time.monotonic())
             return {"ok": True, "asleep": asleep}
+        if cmd == "quiet":
+            on = msg.get("on")
+            if not isinstance(on, bool):
+                return {"ok": False, "error": "on is true or false"}
+            if on != bool(self.quiet):
+                self.log("quiet", on=on)
+            self.quiet = (c or True) if on else None
+            return {"ok": True, "quiet": on}
         if cmd == "pads":
             return {"ok": True, "pads": self.pad_list()}
         if cmd == "status":
@@ -1680,6 +1741,8 @@ class Service:
                     return {"ok": False, "error": "no LEDs it can write"}
                 p.shown = slot
                 return {"ok": True}
+            if self.state in GAME_OWNS_INPUT:
+                return {"ok": False, "error": "the game has the pads"}
             strength = msg.get("strength", 0.5)
             ms = msg.get("ms", 250)
             if (not isinstance(strength, (int, float)) or not isinstance(ms, (int, float))

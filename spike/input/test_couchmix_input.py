@@ -1108,6 +1108,80 @@ class ServiceTest(unittest.TestCase):
         self.assertGreaterEqual(len(reps), 4, "refreshed for its 200 ms, then silent")
         self.assertFalse(self.ask(cmd="rumble", key="sdl-10", strength=True)["ok"])
 
+    def test_a_rumble_too_small_to_feel_is_nothing_not_a_crash(self):
+        """Milestone 018's review: a strength under code 1 encodes to silence,
+        so nothing was written, and the next tick did now - None."""
+        self.switch_pad()
+        r = self.ask(cmd="rumble", key="sdl-10", strength=0.0005, ms=250)
+        self.assertTrue(r["ok"])
+        self.settle(0.3)  # tick_motors runs: no TypeError out of step()
+        self.assertEqual(SwitchRumbleTest.reports(self, self.hidraw), [])
+        self.assertTrue(self.ask(cmd="rumble", key="sdl-10", strength=1.0, ms=100)["ok"], "still running")
+
+    def test_the_screen_going_off_stops_a_tested_pads_motors(self):
+        """A trigger held on the test screen (a pad lying on it) doesn't buzz
+        through dim and off: silent while asleep, back as the triggers stand
+        once it wakes (milestone 018's review)."""
+        S = ci.SDL
+        sdl = self.switch_pad()
+        self.ask(cmd="test_pad", key="sdl-10")
+        sdl.queue.append((S.CAXIS, 10, 4, 32767))  # ZL held
+        self.until(lambda: SwitchRumbleTest.reports(self, self.hidraw))
+        self.ask(cmd="screen", asleep=True)
+        self.until(lambda: SwitchRumbleTest.reports(self, self.hidraw)[-1][2:] == ci.switch_motor(0) * 2)
+        n = len(SwitchRumbleTest.reports(self, self.hidraw))
+        self.settle(0.3)
+        self.assertEqual(len(SwitchRumbleTest.reports(self, self.hidraw)), n, "nothing while asleep")
+        self.ask(cmd="screen", asleep=False)
+        self.until(lambda: SwitchRumbleTest.reports(self, self.hidraw)[-1][2:]
+                   == ci.switch_motor(65534) + ci.switch_motor(0))
+
+    def test_a_game_ends_a_pad_test_and_its_motors(self):
+        """couchmix-input doesn't wait for the launcher: a game taking the
+        pads ends the test, silences the motors (the runner writes the same
+        hidraw node), and test_pad and rumble are refused while it runs."""
+        S = ci.SDL
+        sdl = self.switch_pad()
+        self.ask(cmd="test_pad", key="sdl-10")
+        sdl.queue.append((S.CAXIS, 10, 5, 32767))  # ZR held
+        self.until(lambda: SwitchRumbleTest.reports(self, self.hidraw))
+        self.sup.set_state("launching")
+        self.until(lambda: self.svc.state == "launching")
+        self.assertEqual(self.svc.testing, {})
+        self.assertEqual(SwitchRumbleTest.reports(self, self.hidraw)[-1][2:], ci.switch_motor(0) * 2)
+        self.sup.set_state("running")
+        self.until(lambda: self.svc.state == "running")
+        n = len(SwitchRumbleTest.reports(self, self.hidraw))
+        sdl.queue.append((S.CAXIS, 10, 4, 32767))  # ZL, in the game
+        self.settle(0.3)
+        self.assertEqual(len(SwitchRumbleTest.reports(self, self.hidraw)), n, "nothing written during the game")
+        self.assertEqual(self.ask(cmd="test_pad", key="sdl-10")["error"], "the game has the pads")
+        self.assertEqual(self.ask(cmd="rumble", key="sdl-10")["error"], "the game has the pads")
+        self.assertTrue(self.ask(cmd="test_pad", key=None)["ok"], "stopping is always fine")
+
+    def test_quiet_presses_are_logged_without_their_action(self):
+        """The launcher's password keyboard: the presses in order would spell
+        the password, so they're logged unnamed while it's up."""
+        self.start()
+        self.add_pad(10, "pad-a")
+        self.tap(10, "left")
+        self.assertTrue(self.ask(cmd="quiet", on=True)["ok"])
+        for a in ("right", "confirm", "down", "x"):
+            self.tap(10, a)
+        self.until(lambda: len(self.ui.events("press")) == 5)
+        self.assertEqual(self.ui.presses(), ["left", "right", "confirm", "down", "x"], "the launcher still hears them")
+        self.ask(cmd="quiet", on=False)
+        self.tap(10, "up")
+        self.until(lambda: len(self.ui.events("press")) == 6)
+        presses = [r.get("action") for r in self.logged() if r["kind"] == "press"]
+        self.assertEqual(presses, ["left", None, None, None, None, "up"])
+        self.assertFalse(self.ask(cmd="quiet", on="yes")["ok"])
+        # It ends with the client that asked.
+        self.ask(cmd="quiet", on=True)
+        self.ui.sock.close()
+        self.ui = None
+        self.until(lambda: self.svc.quiet is None)
+
     def test_asleep_home_only_wakes_the_screen(self):
         """The screen off (milestone 016): the press that wakes it does
         nothing else, so Home doesn't resume the suspended game. Any press
@@ -1264,6 +1338,15 @@ class SwitchRumbleTest(unittest.TestCase):
         self.assertIsNone(r.due())
         self.assertTrue(r.stop(t + 0.2))
         self.assertEqual(len(self.reports(path)), 4, "a second stop sends nothing")
+        os.close(fd)
+
+    def test_a_strength_that_encodes_to_silence_is_off(self):
+        path = os.path.join(tempfile.mkdtemp(prefix="m18-sr-"), "hidraw0")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT)
+        r = ci.SwitchRumble(fd)
+        self.assertTrue(r.set(30, 0, 100.0))  # code 0
+        self.assertEqual((r.on, r.due(), self.reports(path)), (False, None, []))
+        self.assertTrue(r.tick(100.5))
         os.close(fd)
 
 
