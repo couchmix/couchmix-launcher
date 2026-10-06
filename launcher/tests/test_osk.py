@@ -350,5 +350,44 @@ class Plan(unittest.TestCase):
             osk.plan("https://example.com/é.wasc")
 
 
+class Password(unittest.TestCase):
+    """The Wi-Fi password keyboard (milestone 018)."""
+
+    def press(self, kb, actions):
+        for a in actions:
+            if a in osk.MOVES:
+                kb.move(*osk.MOVES[a])
+            elif a == "confirm":
+                kb.press()
+            elif a == "y":
+                kb.toggle_shift()
+
+    def test_every_printable_character_and_a_space(self):
+        every = "".join(chr(c) for c in range(32, 127))
+        for text in (every[:60], every[60:]):  # 64 at most in one
+            kb = osk.Keyboard("", password=True)
+            actions = osk.plan_password(text)
+            self.assertEqual(actions[-1], "start")
+            self.press(kb, actions[:-1])
+            self.assertEqual(kb.value(), text, "spaces and all")
+
+    def test_hidden_until_show(self):
+        kb = osk.Keyboard("", password=True)
+        self.assertEqual((kb.text, kb.hidden, kb.shift), ("", True, False), "no prefill, no capital first")
+        kb.insert("open sesame")
+        self.assertEqual(kb.shown(), "•" * 11)
+        show = next(k for row in osk.PASSWORD for k in row if k.action == osk.SHOW)
+        kb.row, kb.goal = next(r for r, row in enumerate(osk.PASSWORD) if show in row), show.col
+        kb.press()
+        self.assertEqual((kb.hidden, kb.shown()), (False, "open sesame"))
+
+    def test_a_real_keyboard_and_paste(self):
+        kb = osk.Keyboard("", password=True)
+        kb.type_text("café au lait\n", paste=True)
+        self.assertEqual(kb.text, "caf au lait ", "ASCII only; whitespace as a space")
+        kb.type_text("x" * 100)
+        self.assertEqual(len(kb.text), osk.PASSWORD_MAX)
+
+
 if __name__ == "__main__":
     unittest.main()

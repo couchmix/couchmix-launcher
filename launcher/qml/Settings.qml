@@ -176,7 +176,10 @@ Fader {
     // A setting's row: 80 px (64 for a fact, 112 for a bar under its
     // words), 32 px in at each side. A choice says what it is (and, muted,
     // what it would be), ticked when chosen; a pad has its icon and, at
-    // the right, its battery or state; the volume is a bar.
+    // the right, its battery or state; the volume is a bar. A network
+    // (milestone 018) has its signal where a pad has its icon, a lock
+    // after its name when it's secured, and at the right what it is
+    // (Connected, Saved).
     component SettingRow: Ringed {
         id: r
         property var row: ({})
@@ -184,7 +187,8 @@ Fader {
         readonly property string kind: row.kind || ""
         readonly property bool fact: kind === "info"
         readonly property real pad: 32 * set.u
-        readonly property bool iconed: (row.icon || "") !== ""
+        readonly property bool net: kind === "net"
+        readonly property bool iconed: (row.icon || "") !== "" || net
         objectName: "setRow"
         width: side.width
         height: (fact ? 64 : kind === "bar" ? 112 : 80) * set.u
@@ -201,16 +205,30 @@ Fader {
             color: Theme.ground
         }
 
+        // A network's whole fan, faint, under the bars of its signal.
+        Icon {
+            visible: r.net && (r.row.icon || "") === ""
+            x: icon.x
+            y: icon.y
+            width: icon.width
+            height: icon.height
+            opacity: 0.3
+            path: visible ? Theme.icons.wifi4 : ""
+            color: Theme.text
+            stroke: 1.9
+        }
         Icon {
             id: icon
+            objectName: "setRowIcon"
             visible: r.iconed
             x: r.pad
             y: (80 * set.u - height) / 2
             width: 44 * set.u
             height: width
-            path: r.iconed ? Theme.icons[r.row.icon] || "" : ""
+            path: (r.row.icon || "") !== "" ? Theme.icons[r.row.icon] || ""
+                  : r.net && r.row.signal > 0 ? Theme.icons["wifi" + Math.min(4, r.row.signal)] : ""
             color: Theme.text
-            stroke: 1.7
+            stroke: r.net && (r.row.icon || "") === "" ? 1.9 : 1.7
         }
 
         // The words, on a line 80 px high (64 for a fact) at the top.
@@ -227,7 +245,8 @@ Fader {
                 width: Math.min(implicitWidth, parent.width - (inline.visible ? inline.implicitWidth + 20 * set.u : 0)
                                 - (right.visible ? right.implicitWidth + 24 * set.u : 0)
                                 - (tick.visible ? tick.width + 20 * set.u : 0)
-                                - (chevron.visible ? chevron.width + 20 * set.u : 0) - player.implicitWidth)
+                                - (chevron.visible ? chevron.width + 20 * set.u : 0) - player.implicitWidth
+                                - (lock.visible ? lock.width + 14 * set.u : 0))
                 elide: Text.ElideRight
                 text: r.row.label || ""
                 color: Theme.text
@@ -244,6 +263,19 @@ Fader {
                 text: r.row.player ? " · " + r.row.player : ""
                 color: Theme.text
                 font: label.font
+            }
+            // A secured network's lock, after its name.
+            Icon {
+                id: lock
+                objectName: "setRowLock"
+                visible: r.row.lock === true
+                x: label.width + 14 * set.u
+                anchors.verticalCenter: parent.verticalCenter
+                width: 28 * set.u
+                height: width
+                path: visible ? Theme.icons.lock : ""
+                color: set.panelInk("muted", r.focused)
+                stroke: 2
             }
             // A choice's detail follows its name: "Automatic  1920 × 1080".
             // So does the TV mode's, the one row that opens a picker.

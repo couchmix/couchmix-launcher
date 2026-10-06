@@ -63,6 +63,11 @@ Edit has Delete profile. Choosing another profile with a game suspended
 asks to close it first. With two or more profiles, Who's playing (whos)
 comes up at boot and when the screen wakes from off. With one profile it
 never does, and nothing else asks anything.
+
+Wi-Fi and the first-time setup (milestone 018) are netsetup.py's, mixed in:
+Settings > Network, the password keyboard (wifipass), the join screen
+(wifijoin), and the setup's own steps (setupwifi, setuptv) around the
+pairing screen and the profile form.
 """
 
 import json
@@ -72,6 +77,7 @@ import time
 
 from . import covers
 from . import library_ui as lib
+from . import netsetup
 from . import osk
 from . import profiles as prof
 from .theme import THEMES
@@ -200,8 +206,8 @@ KEEP_AFTER_S = 2.0
 NO_SYSTEM = "The console's system service isn't running, so this isn't available right now."
 # Settings, as the milestone 014 mockup draws it: these sections at the
 # left, the focused one's settings at the right.
-SECTIONS = [("display", "Display"), ("sound", "Sound"), ("controllers", "Controllers"), ("storage", "Storage"),
-            ("about", "About"), ("power", "Power")]
+SECTIONS = [("display", "Display"), ("sound", "Sound"), ("controllers", "Controllers"), ("network", "Network"),
+            ("storage", "Storage"), ("about", "About"), ("power", "Power")]
 # Rows in view at once, where a list can run long: it scrolls past them.
 PICKER_SHOWN = 7  # the TV's modes, in their picker (a TV can offer 44)
 PADS_SHOWN = 4  # the pads in Controllers, under Pair a controller and Change player order
@@ -212,7 +218,7 @@ POWER_HINTS = [("B", "Cancel"), ("A", "Select")]
 # taken back: then on Cancel, and A takes a move left first (milestone 015;
 # Restart and Shut down since milestone 012). Forget is one: the pad has to
 # be paired again.
-DESTRUCTIVE = ("remove", "clear_save", "forget", "delete_profile")
+DESTRUCTIVE = ("remove", "clear_save", "forget", "delete_profile", "forget_net")
 POWER_WORDS = {"reboot": ("Restart", "Restarting..."), "poweroff": ("Shut down", "Shutting down...")}
 # The hints on a Settings row whose A isn't Select, by what the row does.
 SETTING_HINTS = {"volume": [("B", "Back"), ("←→", "Volume")], "forget": [("B", "Back"), ("A", "Forget")],
@@ -410,7 +416,10 @@ def write_place(path, place):
         raise
 
 
-class Console:
+class Console(netsetup.NetSetup):
+    NO_SYSTEM = NO_SYSTEM
+    safe_text = staticmethod(safe)
+
     def __init__(self, sup, inp, bt, log, timer, clock=time.monotonic, system=None, place_path=None,
                  boot_path=None):
         self.sup, self.inp, self.bt = sup, inp, bt
@@ -594,6 +603,7 @@ class Console:
         self.boot_path = boot_path
         self.boot_checked = False
         self.places = {}  # profile -> home's place, for the profiles not in use
+        self.init_netsetup()
         self.restore_place()
         timer(STATE_WAIT_S, self.state_timeout)
 
@@ -687,6 +697,7 @@ class Console:
             self.log("state_unknown", waited_ms=int(STATE_WAIT_S * 1000))
             self.check_no_pad()
             self.check_sleep()
+            self.check_setup()
 
     def game_rec(self, gid):
         if self.page_rec and self.page_rec.get("id") == gid:
@@ -727,6 +738,9 @@ class Console:
             return  # the cancelled game is on its way out
         if action == "home" and self.screen == "padtest" and self.at_screens():
             return  # shown on the test screen, not acted on: only B leaves it
+        if action == "home" and self.setup and self.at_screens():
+            self.log("home_press", source=source, state=self.state, setup=self.setup["step"])
+            return  # the first-time setup ends on home, by its own steps
         if action == "home":  # from the keyboard or the power button
             self.log("home_press", source=source, state=self.state)
             if self.state in GAME_FRONT:
@@ -764,7 +778,9 @@ class Console:
         handler = {"pairing": self.press_pairing, "order": self.press_order, "game": self.press_game,
                    "add": self.press_add, "all": self.press_all,
                    "padtest": self.press_padtest, "whos": self.press_whos,
-                   "profile": self.press_pform}.get(self.screen, self.press_home)
+                   "profile": self.press_pform, "wifipass": self.press_wifipass,
+                   "wifijoin": self.press_wifijoin, "setupwifi": self.press_setupwifi,
+                   "setuptv": self.press_setuptv}.get(self.screen, self.press_home)
         handler(action)
 
     # ── dialogs (milestone 015) ──
@@ -853,6 +869,8 @@ class Console:
             return
         if cmd in ("switch", "profile_switch"):
             return self.start_switch()
+        if cmd == "forget_net":
+            return self.forget_net_answered(c)
         self.confirm = None
         if cmd == "delete_profile":
             self.log("delete_profile_press", id=c["id"])
@@ -1039,7 +1057,7 @@ class Console:
         focused. Not over the system's own questions (a BlueZ prompt, the
         power menu, a display mode on trial), which want an answer."""
         if (self.powering or self.look() not in SCREENS or self.prompt or self.power_menu or self.power_ask
-                or self.trial_shown()):
+                or self.trial_shown() or self.setup):
             return
         self.log("go_home", source=source, screen=self.screen)
         self.to_home()
@@ -1069,6 +1087,8 @@ class Console:
             self.close_padtest("home")
         elif self.screen == "profile":
             self.log("profile_form_close", why="home")
+        elif self.screen in ("wifipass", "wifijoin", "setupwifi", "setuptv"):
+            self.wifi = None
         self.pform = None
         self.page = self.page_rec = None
         self.bar = None
@@ -1656,6 +1676,11 @@ class Console:
                 f.kb.focus_field()
                 f.area, f.error = "field", None  # Enter saves
             return
+        if self.screen == "wifipass":
+            if self.wifi["kb"].type_text(text, paste=paste):
+                self.wifi["kb"].focus_field()  # Enter joins
+                self.wifi["error"] = None
+            return
         if self.add_pending:
             return
         n = self.kb.type_text(text, paste=paste)
@@ -1671,12 +1696,22 @@ class Console:
     def typing(self):
         """Is a real keyboard typing into Add a game's field, or a
         profile's name?"""
-        kb = self.kb if self.screen == "add" else self.pform.kb if self.screen == "profile" and self.pform else None
+        kb = self.text_kb()
         return bool(kb) and not self.prompt and self.look() == "content"
+
+    def text_kb(self):
+        """The keyboard a real keyboard types into here, or None."""
+        if self.screen == "add":
+            return self.kb
+        if self.screen == "profile" and self.pform:
+            return self.pform.kb
+        if self.screen == "wifipass" and self.wifi:
+            return self.wifi.get("kb")
+        return None
 
     def caret_home_end(self, end):
         if self.typing():
-            kb = self.kb if self.screen == "add" else self.pform.kb
+            kb = self.text_kb()
             kb.caret_end() if end else kb.caret_home()
 
     def submit_add(self):
@@ -1775,7 +1810,7 @@ class Console:
                     f.write(f"{self.profile or ''}\n")
             except OSError as e:
                 self.log("boot_mark_error", error=str(e))
-        if len(self.profiles) >= 2 and self.at_screens() and not self.powering:
+        if len(self.profiles) >= 2 and self.at_screens() and not self.powering and not self.setup_wanted:
             self.open_whos("boot")
 
     def send_profile(self, pid):
@@ -1833,6 +1868,10 @@ class Console:
                 self.close_pform("added")
             if pid:
                 self.choose_profile(pid, "added")
+        elif rt == "edit_profile" and f and self.screen == "profile" and f.setup:
+            self.log("profile_form_close", why="saved", setup=True)
+            self.pform = None
+            self.setup_profile_saved()
         elif rt == "edit_profile" and f and self.screen == "profile":
             self.close_pform("saved")
         elif rt == "delete_profile":
@@ -1908,6 +1947,9 @@ class Console:
         if f is None:
             return self.set_screen("home")
         if action == "back":
+            if f.setup:
+                self.pform = None
+                return self.setup_back()
             return self.close_pform("cancel")
         if f.pending:
             return  # waiting for the supervisor's answer
@@ -1962,7 +2004,7 @@ class Console:
     def open_whos(self, why):
         """Every profile's avatar, the one playing focused, so one A carries
         on. Over the pairing screen it waits for that to close."""
-        if len(self.profiles) < 2 or self.powering:
+        if len(self.profiles) < 2 or self.powering or self.setup:
             return
         ids = [p["id"] for p in self.profiles]
         self.whos = {"idx": ids.index(self.profile) if self.profile in ids else 0, "why": why}
@@ -2005,7 +2047,9 @@ class Console:
             return False
         if self.screen == "pairing" and self.at_screens():
             return True
-        if self.screen == "settings" and self.section() == "controllers" and self.at_screens():
+        if self.setup:
+            self.pair_return = "setup"  # back to the step it came over (the first step is this screen)
+        elif self.screen == "settings" and self.section() == "controllers" and self.at_screens():
             self.pair_return = "settings"
         elif self.screen == "whos" and self.whos:
             self.pair_return = "whos"  # someone still has to say who's playing
@@ -2023,7 +2067,9 @@ class Console:
         elif self.screen == "padtest":
             self.close_padtest("pairing")
         elif self.screen == "profile":
-            self.close_pform("pairing")
+            self.close_pform("pairing") if not (self.pform and self.pform.setup) else None
+        elif self.screen in ("wifipass", "wifijoin"):
+            self.wifi = None
         self.page = self.page_rec = None
         self.pair_why = why
         self.pair_pads = {}
@@ -2043,7 +2089,12 @@ class Console:
         back = self.pair_return
         self.pair_pads = {}
         self.pair_error = None
-        if back == "settings" and why not in ("game", "home"):
+        if back == "setup" and self.setup and why not in ("game", "home"):
+            if self.setup["step"] == 1:
+                self.setup_go(2)  # Next
+            else:
+                self.setup_show()
+        elif back == "settings" and why not in ("game", "home"):
             self.set_screen("settings")  # on Controllers, where it was
         elif back == "whos" and self.whos and why != "home":
             self.set_screen("whos")
@@ -2056,9 +2107,17 @@ class Console:
 
     def press_pairing(self, action):
         """B closes it, and so does A (Done, the screen's one button);
-        nothing else does: it stays however many pads pair."""
+        nothing else does: it stays however many pads pair. As the first
+        step of the setup, A is Next and B does nothing."""
+        if self.setup_first_step():
+            if action == "confirm":
+                self.close_pairing("done")
+            return
         if action in ("back", "confirm"):
             self.close_pairing("done" if action == "confirm" else "back")
+
+    def setup_first_step(self):
+        return bool(self.setup) and self.setup["step"] == 1 and self.screen == "pairing"
 
     def pair_wanted(self):
         """A session runs while the pairing screen is up, and only then:
@@ -2632,6 +2691,10 @@ class Console:
             self.note_no_pad()  # a silent pad counts in the library, not mid-game
         self.check_no_pad()
         self.check_sleep()
+        if state == "idle" and old != "idle" and self.setup and self.screen not in (
+                "pairing", "setupwifi", "setuptv", "profile", "wifipass", "wifijoin"):
+            self.setup_show()  # a game from elsewhere took the screen meanwhile
+        self.check_setup()
 
     def on_sup(self, msg):
         ev, rt = msg.get("event"), msg.get("reply_to")
@@ -2996,10 +3059,12 @@ class Console:
         colour (fill, and ink for the letter); before the supervisor says
         (or from one without profiles), the mockups' "C" on the panel."""
         p = self.current()
+        # The first-time setup: "Step 2 of 4" where the buttons are.
+        step = {"step": self.step_text()} if self.setup else {}
         if not p:
-            return {"initial": PROFILE_INITIAL}
+            return {"initial": PROFILE_INITIAL, **step}
         a = prof.avatar(p)
-        return {"initial": a["initial"], "fill": a["fill"], "ink": a["ink"], "name": safe(a["name"], 40)}
+        return {"initial": a["initial"], "fill": a["fill"], "ink": a["ink"], "name": safe(a["name"], 40), **step}
 
     def pmenu_view(self):
         """The profile menu: its rows ({kind: profile, add or edit, label,
@@ -3039,8 +3104,8 @@ class Console:
         else:
             note, tone = "", "dim"
         c = prof.color(f.color)
-        return {"title": "Edit profile" if f.pid else "Add profile",
-                "line": "Type a name and choose a colour.",
+        return {"title": "Who's playing?" if f.setup else "Edit profile" if f.pid else "Add profile",
+                "line": "Type your name and choose a colour." if f.setup else "Type a name and choose a colour.",
                 "text": kb.text, "cursor": kb.cursor, "shift": kb.shift, "area": f.area,
                 "row": kb.row if k else -1, "col": k.col if k else 0, "span": k.span if k else osk.COLS,
                 "colors": [{"fill": x["fill"], "ink": x["ink"], "chosen": i == f.color}
@@ -3148,7 +3213,8 @@ class Console:
         else:
             status, tone = "Looking for controllers", "busy"
         return {"title": PAIR_TITLE, "line": PAIR_LINE, "pads": rows[:PAIR_ROWS], "status": status, "tone": tone,
-                "active": self.pair_session is not None, "done": "Done"}
+                "active": self.pair_session is not None, "done": "Next" if self.setup_first_step() else "Done",
+                "step": self.step_text()}
 
     def dialog_view(self):
         """The dialog on screen: its question, a line on what it means,
@@ -3188,6 +3254,8 @@ class Console:
             return {"kind": "confirm", "title": safe(f"Delete {name} and {name}'s saves?", 300),
                     "body": "Their playtime and recent games go too. This can't be undone.",
                     "yes": "Delete", "no": "Cancel"}
+        if self.confirm and self.at_screens() and self.confirm["cmd"] == "forget_net":
+            return self.forget_net_words(self.confirm)
         if self.confirm and self.at_screens() and self.confirm["cmd"] == "forget":
             return {"kind": "confirm", "title": safe(f"Forget {self.confirm['name']}?", 300),
                     "body": "To play with it again, pair it again.", "yes": "Forget", "no": "Cancel"}
@@ -3248,9 +3316,30 @@ class Console:
         if self.screen == "profile" and self.pform:
             f = self.pform
             if f.pending:
-                return [("B", "Cancel")]
+                return [("B", "Cancel")] if not f.setup else []
+            if f.setup:
+                a = f.a_does()
+                return [("B", "Back"), ("LB/RB", "Move cursor"), ("X", "Delete"), ("Y", "Shift"),
+                        ("Start", "Next"), ("A", "Next" if a == "Save" else a)]
             return [("B", "Cancel"), ("LB/RB", "Move cursor"), ("X", "Delete"), ("Y", "Shift"),
                     ("Start", "Save" if f.pid else "Add"), ("A", f.a_does())]
+        if self.screen == "wifipass" and self.wifi:
+            k = self.wifi["kb"].focused()
+            a = "Join" if k is None or k.action == osk.DONE else "Show" if k.action == osk.SHOW and \
+                self.wifi["kb"].hidden else "Hide" if k.action == osk.SHOW else "Type"
+            return [("B", "Cancel"), ("LB/RB", "Move cursor"), ("X", "Delete"), ("Y", "Shift"), ("Start", "Join"),
+                    ("A", a)]
+        if self.screen == "wifijoin" and self.wifi:
+            v = self.wifijoin_view()
+            if not v.get("done"):
+                return [("B", "Back")]
+            if v["button"] == "Try again":
+                return [("B", "Done"), ("A", "Try again")]
+            return [("A", v["button"])]
+        if self.screen in ("setupwifi", "setuptv"):
+            return [("B", "Back"), ("A", "Select")]
+        if self.setup_first_step():
+            return [("A", "Next")]
         if self.screen == "home":
             if self.bar:
                 menu = self.bar == "gear" or self.current() is not None
@@ -3454,10 +3543,14 @@ class Console:
             self.power_changed()
             self.screen_power_seen()
             self.check_sleep()  # Screen off after may have changed
+            self.on_net_state(msg.get("network"))
+            self.on_setup_state(msg.get("setup"))
         elif rt == "info" and msg.get("ok"):
             self.sys_info = msg
         elif rt == "screen_power":
             self.screen_power_replied(msg)
+        elif rt in ("wifi_join", "wifi_forget"):
+            self.on_net_reply(rt, msg)
         elif rt == "set_screen_off" and not msg.get("ok"):
             self.log("system_refused", cmd=rt, error=msg.get("error"), detail=msg.get("detail"))
             self.say(safe(msg.get("error") or "That didn't work.", 200))
@@ -3668,6 +3761,8 @@ class Console:
             return []  # the power menu shows its own
         if self.screen == "settings" and self.at_screens() and not self.confirm:
             return HINTS["picker"] if self.picker else self.settings_hints()
+        if self.screen == "setuptv" and self.picker and self.at_screens():
+            return HINTS["picker"]
         return None
 
     def power_view(self):
@@ -3711,6 +3806,8 @@ class Console:
             self.bt.send(cmd="list")
         elif what == "storage" and self.has_library:
             self.sup.send(cmd="storage")
+        elif what == "network":
+            self.scan_now()
 
     def send_system(self, cmd, **kw):
         self.log("system_cmd", cmd=cmd, **kw)
@@ -3779,6 +3876,14 @@ class Console:
             self.log("confirm_open", cmd="forget", id=act[1])
         elif what == "power":
             self.ask_power(act[1])
+        elif what == "netmenu":
+            self.open_picker("net", ssid=act[1])
+        elif what == "netjoin":
+            x = self.network_of(act[1])
+            if x and x["saved"]:
+                self.open_picker("net", ssid=act[1])  # Join, Forget
+            else:
+                self.choose_network(act[1], "settings")
 
     def bt_name(self, address):
         pad = next((p for p in self.bt_pads if p["address"] == address), {})
@@ -3799,6 +3904,8 @@ class Console:
             p = self.picker or {}
             items = [("test", "Test", "")] if self.pad_by_key(p.get("key")) else []
             return items + [("forget", "Forget", "")]
+        if kind == "net":
+            return self.net_picker_items((self.picker or {}).get("ssid"))
         o = self.output()
         if not o or not o["modes"]:
             return []
@@ -3814,7 +3921,7 @@ class Console:
         kind = kind or (self.picker or {}).get("kind", "modes")
         if kind == "screen_off":
             return self.screen_setting()[0]
-        if kind == "pad":
+        if kind in ("pad", "net"):
             return None
         o = self.output() or {}
         return (o.get("override") or {}).get("id") or "auto"
@@ -3835,7 +3942,7 @@ class Console:
         """Up and down along the list, A chooses (a mode goes on trial: the
         Keep dialog follows), B goes back to Settings."""
         items = self.picker_items()
-        if not items or self.screen != "settings":
+        if not items or self.screen not in ("settings", "setuptv"):
             self.picker = None
             return
         i = max(0, min(self.picker["idx"], len(items) - 1))
@@ -3855,6 +3962,10 @@ class Console:
                 self.send_system("set_screen_off", seconds=chosen)
             elif p["kind"] == "pad" and chosen == "test":
                 self.open_padtest(p["key"])
+            elif p["kind"] == "net" and chosen == "join":
+                self.start_join(p["ssid"], None, "settings")
+            elif p["kind"] == "net":
+                self.ask_forget_net(p["ssid"])
             elif p["kind"] == "pad":
                 self.confirm = {"cmd": "forget", "id": p["address"], "name": self.bt_name(p["address"])}
                 self.log("confirm_open", cmd="forget", id=p["address"])
@@ -3867,12 +3978,14 @@ class Console:
             return "Screen off after"
         if p.get("kind") == "pad":
             return self.bt_name(p.get("address"))
+        if p.get("kind") == "net":
+            return safe(p.get("ssid") or "", 64)
         return "TV mode"
 
     def picker_view(self):
         """{title, rows: [{label, detail, check, focused}], more: "1-7 of
         44"}, the rows cut to PICKER_SHOWN around the focus, or {}."""
-        if not self.picker or self.screen != "settings" or not self.at_screens():
+        if not self.picker or self.screen not in ("settings", "setuptv") or not self.at_screens():
             return {}
         items = self.picker_items()
         if not items:
@@ -3901,14 +4014,16 @@ class Console:
     # and right) does on it: a tuple, also how its focus is kept while the
     # rows change under it; None on a row that's only to read.
     @staticmethod
-    def setting_row(kind, label, detail="", act=None, check=False, tone="", icon="", level=-1.0, player=""):
+    def setting_row(kind, label, detail="", act=None, check=False, tone="", icon="", level=-1.0, player="",
+                    signal=-1, lock=False):
         """kind: "choice" (a tick when it's the one chosen), "picker" (what's
         chosen; A opens the list to choose from), "action",
         "pad" (with its player after its name), "volume" (a bar at level,
-        0 to 1), "bar" (the same, under the words) or "info" (a label and
-        its value, detail)."""
+        0 to 1), "bar" (the same, under the words), "info" (a label and
+        its value, detail) or "net" (a network: its signal, 0 to 4 bars,
+        and a lock when it's secured; milestone 018)."""
         return {"kind": kind, "label": safe(label, 120), "player": player, "detail": safe(detail, 200), "act": act,
-                "check": check, "tone": tone, "icon": icon, "level": float(level)}
+                "check": check, "tone": tone, "icon": icon, "level": float(level), "signal": signal, "lock": lock}
 
     @staticmethod
     def setting_group(label="", rows=(), note="", tone="muted", window=0):
@@ -3918,7 +4033,7 @@ class Console:
     def setting_groups(self, what=None):
         what = what or self.section()
         return {"display": self.display_groups, "sound": self.sound_groups, "controllers": self.controller_groups,
-                "storage": self.storage_groups, "about": self.about_groups,
+                "network": self.network_groups, "storage": self.storage_groups, "about": self.about_groups,
                 "power": self.power_groups}[what]()
 
     def setting_acts(self):
@@ -4092,7 +4207,11 @@ class Console:
         acts = self.setting_acts()
         if not (self.pane and acts):
             return [("B", "Back"), ("A", "Select")] if acts else [("B", "Back")]
-        return SETTING_HINTS.get(acts[self.setting_index(acts)][0], [("B", "Back"), ("A", "Select")])
+        act = acts[self.setting_index(acts)]
+        if act[0] == "netjoin":
+            x = self.network_of(act[1])
+            return [("B", "Back"), ("A", "Select" if x and x["saved"] else "Join")]
+        return SETTING_HINTS.get(act[0], [("B", "Back"), ("A", "Select")])
 
     @staticmethod
     def throttle_text(t):

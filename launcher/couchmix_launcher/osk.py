@@ -18,6 +18,11 @@ NAMES is a second layout, for a profile's name (milestone 017): letters,
 digits, a space and a little punctuation, no prefill, at most NAME_MAX
 characters, and a capital at the start of each word unless Shift says
 otherwise.
+
+PASSWORD is a third, for a Wi-Fi password (milestone 018): every printable
+ASCII character, as a US keyboard has them, Shift giving each key's other
+one (1 and !, [ and {), and a space; at most PASSWORD_MAX. What's typed is
+hidden until Show.
 """
 
 import re
@@ -27,21 +32,24 @@ MAX_LEN = 2048
 COLS = 12
 FIELD = -1
 
-SHIFT, DELETE, CLEAR, DONE, SPACE = "shift", "delete", "clear", "done", "space"
+SHIFT, DELETE, CLEAR, DONE, SPACE, SHOW = "shift", "delete", "clear", "done", "space", "show"
 SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 
 
 class Key:
-    def __init__(self, label, span=1, action=None):
+    def __init__(self, label, span=1, action=None, shifted=None):
         self.label = label
         self.span = span
         self.action = action  # None: the key types its label
+        self.shifted = shifted  # what it types with Shift, if not its capital
         self.col = 0  # first column, set below
 
     def text(self, shift):
         """What pressing it types."""
         if self.action:
             return ""
+        if shift and self.shifted:
+            return self.shifted
         return self.label.upper() if shift and len(self.label) == 1 else self.label
 
     def caption(self, shift):
@@ -77,7 +85,24 @@ NAMES = [
     [Key("Shift", 3, SHIFT), Key("Delete", 3, DELETE), Key("Clear", 2, CLEAR), Key("Done", 4, DONE)],
 ]
 
-for _row in LAYOUT + NAMES:
+# A Wi-Fi password: a US keyboard's keys, each with its shifted character.
+PASSWORD_MAX = 64  # a WPA passphrase is 8 to 63 characters; 64 is the key in hex
+
+
+def _shifted(s, t):
+    return [Key(c, shifted=u) for c, u in zip(s, t)]
+
+
+PASSWORD = [
+    _shifted("1234567890-=", "!@#$%^&*()_+"),
+    _shifted("qwertyuiop[]", "QWERTYUIOP{}"),
+    _shifted("asdfghjkl;'\\", "ASDFGHJKL:\"|"),
+    _shifted("zxcvbnm,./`", "ZXCVBNM<>?~") + [Key("Clear", 1, CLEAR)],
+    [Key("Shift", 2, SHIFT), Key("Show", 2, SHOW), Key("Space", 4, SPACE), Key("Delete", 2, DELETE),
+     Key("Join", 2, DONE)],
+]
+
+for _row in LAYOUT + NAMES + PASSWORD:
     _c = 0
     for _k in _row:
         _k.col = _c
@@ -102,12 +127,15 @@ def clean(s, spaces=False):
 
 
 class Keyboard:
-    def __init__(self, text=PREFILL, names=False):
-        # names: a profile's name (NAMES), else a URL (LAYOUT).
+    def __init__(self, text=PREFILL, names=False, password=False):
+        # names: a profile's name (NAMES); password: a Wi-Fi password
+        # (PASSWORD), hidden until shown; else a URL (LAYOUT).
         self.names = names
-        self.layout = NAMES if names else LAYOUT
-        self.prefill = "" if names else PREFILL
-        self.max_len = NAME_MAX if names else MAX_LEN
+        self.password = password
+        self.layout = NAMES if names else PASSWORD if password else LAYOUT
+        self.prefill = "" if names or password else PREFILL
+        self.max_len = NAME_MAX if names else PASSWORD_MAX if password else MAX_LEN
+        self.hidden = password  # a password shows as dots until Show
         self.text = text[:self.max_len]
         self.cursor = len(self.text)
         self.shift = False
@@ -150,6 +178,8 @@ class Keyboard:
             return "submit"
         if k.action == SHIFT:
             self.shift = not self.shift
+        elif k.action == SHOW:
+            self.hidden = not self.hidden
         elif k.action == DELETE:
             self._backspace()
         elif k.action == CLEAR:
@@ -212,7 +242,9 @@ class Keyboard:
 
     def type_text(self, s, paste=False):
         """Text from a real keyboard (TEXTINPUT) or the clipboard."""
-        s = clean(s[:4 * self.max_len], spaces=self.names)  # a clipboard can hold megabytes
+        s = clean(s[:4 * self.max_len], spaces=self.names or self.password)  # a clipboard can hold megabytes
+        if self.password:
+            s = "".join(c for c in s if " " <= c <= "~")  # a WPA passphrase is printable ASCII
         if not s:
             return 0
         if paste:
@@ -232,7 +264,7 @@ class Keyboard:
         """Typing or pasting a whole URL over the prefill would leave
         "https://https://...". Drop the prefill once another scheme follows
         it, whether it arrived at once or a key at a time."""
-        if self.names:
+        if self.names or self.password:
             return
         if self.text.lower().startswith(PREFILL) and SCHEME.match(self.text, len(PREFILL)):
             self.text = self.text[len(PREFILL):]
@@ -248,12 +280,17 @@ class Keyboard:
 
     # ── result ──
     def value(self):
-        return self.text.strip()
+        # A password's spaces are its own, at either end too.
+        return self.text if self.password else self.text.strip()
+
+    def shown(self):
+        """The field as it's drawn: a hidden password as dots."""
+        return "\u2022" * len(self.text) if self.password and self.hidden else self.text
 
     def ready(self):
         """Something to submit: more than a bare scheme."""
         v = self.value()
-        if self.names:
+        if self.names or self.password:
             return bool(v)
         m = SCHEME.match(v)
         return bool(v[m.end():] if m else v)
@@ -269,7 +306,7 @@ def _route(kb, target):
     start = (kb.row, kb.goal)
     seen = {start: []}
     queue = deque([start])
-    probe = Keyboard("")
+    probe = Keyboard("", names=kb.names, password=kb.password)
     while queue:
         state = queue.popleft()
         probe.row, probe.goal = state
@@ -330,3 +367,29 @@ def plan(url):
     assert kb.text == url, kb.text
     return out + ["start"]
 
+
+
+def plan_password(text):
+    """The controller presses that type a Wi-Fi password on a fresh
+    password keyboard and join with it: d-pad moves, "confirm" (A), "y"
+    (Shift, for a key's other character) and "start". For the sim and the
+    bench."""
+    kb = Keyboard("", password=True)
+    out = []
+    for ch in text:
+        key = next((k for row in PASSWORD for k in row if not k.action and ch in (k.text(False), k.text(True))),
+                   None)
+        if ch == " ":
+            key = next(k for row in PASSWORD for k in row if k.action == SPACE)
+        if key is None:
+            raise ValueError(f"{ch!r} isn't on the keyboard")
+        if not key.action and (key.text(True) == ch) != kb.shift and key.text(False) != key.text(True):
+            out.append("y")
+            kb.toggle_shift()
+        route = _route(kb, key)
+        for name in route:
+            kb.move(*MOVES[name])
+        kb.press()
+        out += route + ["confirm"]
+    assert kb.text == text, kb.text
+    return out + ["start"]

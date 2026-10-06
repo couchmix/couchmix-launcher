@@ -64,7 +64,18 @@ QtObject {
         cross: "M7 7l10 10M17 7L7 17",
         circle: "M12 5a7 7 0 1 1 0 14a7 7 0 1 1 0-14z",
         square: "M6 6h12v12H6z",
-        triangle: "M12 5l7.5 13h-15z"
+        triangle: "M12 5l7.5 13h-15z",
+        // A network's signal (milestone 018): a dot and up to three arcs,
+        // one more for each bar; wifi4 is the whole fan, drawn faintly
+        // under the bars a network has.
+        wifi1: "M12 19.5h.01",
+        wifi2: "M12 19.5h.01M9.17 16.17a4 4 0 0 1 5.66 0",
+        wifi3: "M12 19.5h.01M9.17 16.17a4 4 0 0 1 5.66 0M6.34 13.34a8 8 0 0 1 11.32 0",
+        wifi4: "M12 19.5h.01M9.17 16.17a4 4 0 0 1 5.66 0M6.34 13.34a8 8 0 0 1 11.32 0M3.51 10.51a12 12 0 0 1 16.98 0",
+        // A secured network.
+        lock: "M8 11V8.5a4 4 0 0 1 8 0V11M6 11h12v9H6z",
+        // A network cable's socket.
+        ethernet: "M4 6h16v12H4zM8.5 18v-3h7v3M8 9v2M11 9v2M13 9v2M16 9v2"
     })
 
     // How wide to make a wrapping text so it takes no more lines than it

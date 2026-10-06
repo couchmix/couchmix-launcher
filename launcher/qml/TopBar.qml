@@ -3,13 +3,15 @@
 // avatar or the gear (backend.home.bar), which then get the ring the menus'
 // rows have: their own fill, a gap of ground, the accent. The avatar is the
 // active profile's (milestone 017): its letter in its colour. Who's playing
-// has neither button: nobody's playing yet.
+// has neither button: nobody's playing yet. In the first-time setup
+// (milestone 018) "Step 2 of 4" stands where the time and buttons are.
 import QtQuick
 
 Item {
     id: bar
     property string focused: ""  // "avatar", "gear" or ""
     property bool buttons: true
+    readonly property string step: backend.header.step || ""
     readonly property real u: root.u
 
     x: 120 * u
@@ -28,7 +30,20 @@ Item {
         source: "image://brand/" + (Theme.light ? "couchmix-wordmark.svg" : "couchmix-wordmark-white.svg")
     }
 
+    Text {
+        objectName: "setupStep"
+        visible: bar.step !== ""
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        text: bar.step
+        color: Theme.muted
+        font.family: Theme.sans
+        font.weight: Theme.semibold
+        font.pixelSize: 28 * bar.u
+    }
+
     Row {
+        visible: bar.step === ""
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
         spacing: 28 * bar.u

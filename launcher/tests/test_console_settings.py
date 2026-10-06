@@ -96,16 +96,17 @@ class SettingsScreen(SystemBase):
         self.assertEqual((c.screen, c.bar), ("home", "gear"))
 
     def test_the_sections_and_display(self):
-        """As the mockup: six sections, Storage saying what's free; on
-        Display, the TV mode as one row saying what's in use (milestone
-        015), and Appearance beside it, ticked as chosen."""
+        """As the mockup's six sections, with Network after Controllers
+        (milestone 018), Storage saying what's free; on Display, the TV mode
+        as one row saying what's in use (milestone 015), and Appearance
+        beside it, ticked as chosen."""
         c = self.settings()
         c.on_sup({"reply_to": "storage", "ok": True, "free": 41_200_000_000, "total": 63_000_000_000})
         v = c.settings_view()
         self.assertEqual((v["title"], v["focus"], v["pane"]), ("Settings", 0, False))
         self.assertEqual([(s["label"], s["detail"]) for s in v["sections"]],
-                         [("Display", ""), ("Sound", ""), ("Controllers", ""), ("Storage", "41.2 GB free"),
-                          ("About", ""), ("Power", "")])
+                         [("Display", ""), ("Sound", ""), ("Controllers", ""), ("Network", ""),
+                          ("Storage", "41.2 GB free"), ("About", ""), ("Power", "")])
         modes, looks, screen = v["groups"]
         self.assertEqual((modes["label"], looks["label"]), ("TV mode", "Appearance"))
         self.assertEqual([(r["kind"], r["label"], r["detail"], r["check"]) for r in modes["rows"]],

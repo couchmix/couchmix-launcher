@@ -53,6 +53,7 @@ class Form:
         self.deletable = deletable
         self.error = None
         self.pending = None  # when add_profile or edit_profile was sent
+        self.setup = False  # the first-time setup's Who's playing (milestone 018): no Delete, Next
 
     def slots(self):
         return len(COLORS) + (1 if self.deletable else 0)

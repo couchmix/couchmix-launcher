@@ -129,7 +129,7 @@ def view_property(name, kind):
 class Backend(QObject):
     # Animations that run on their own rather than in answer to a press:
     # the frame records' ui_* figures leave them out.
-    LOOPS = ("progress", "pairing")
+    LOOPS = ("progress", "pairing", "joining")
 
     firstFrame = Signal()
     cleared = Signal()  # a frame with nothing on it was swapped (render thread)
@@ -154,6 +154,11 @@ class Backend(QObject):
     pairingChanged, pairing = view_property("pairing", "QVariantMap")
     orderChanged, order = view_property("order", "QVariantMap")
     padtestChanged, padtest = view_property("padtest", "QVariantMap")
+    # Milestone 018: the password keyboard, the join screen, the setup's own.
+    wifipassChanged, wifipass = view_property("wifipass", "QVariantMap")
+    wifijoinChanged, wifijoin = view_property("wifijoin", "QVariantMap")
+    setupwifiChanged, setupwifi = view_property("setupwifi", "QVariantMap")
+    setuptvChanged, setuptv = view_property("setuptv", "QVariantMap")
     sleepChanged, sleep = view_property("sleep", str)
     pickerChanged, picker = view_property("picker", "QVariantMap")
     dialogChanged, dialog = view_property("dialog", "QVariantMap")
@@ -182,6 +187,10 @@ class Backend(QObject):
         "pairing": Console.pairing_view,
         "order": Console.order_view,
         "padtest": Console.padtest_view,
+        "wifipass": Console.wifipass_view,
+        "wifijoin": Console.wifijoin_view,
+        "setupwifi": Console.setupwifi_view,
+        "setuptv": Console.setuptv_view,
         "sleep": Console.sleep_view,
         "picker": Console.picker_view,
         "dialog": Console.dialog_view,
@@ -498,6 +507,12 @@ class Backend(QObject):
                  "action": k.action or ""} for r, row in enumerate(osk.NAMES) for k in row]
 
     nameLayout = Property("QVariantList", _name_layout, constant=True)
+
+    def _pass_layout(self):
+        return [{"row": r, "col": k.col, "span": k.span, "label": k.label, "upper": k.caption(True),
+                 "action": k.action or ""} for r, row in enumerate(osk.PASSWORD) for k in row]
+
+    passLayout = Property("QVariantList", _pass_layout, constant=True)
 
     @Slot(str, bool)
     def anim(self, name, running):

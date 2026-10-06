@@ -45,7 +45,7 @@ class System:
     test's own), fake PipeWire, and power as a dry run whose logind says
     yes."""
 
-    def __init__(self, tmp, sup_sock, tv="samsung-4k30", outs=None):
+    def __init__(self, tmp, sup_sock, tv="samsung-4k30", outs=None, **more):
         self.randr = FakeRandr(tv)
         if outs:
             self.randr.outs = outs
@@ -54,7 +54,7 @@ class System:
             listen=os.path.join(tmp, "system.sock"), socket=sup_sock, results=tmp,
             settings=os.path.join(tmp, "settings.json"), wlr_randr="wlr-randr", wlopm="wlopm", drm=os.path.join(tmp, "no-drm"),
             kernel_cmdline=os.path.join(tmp, "no-cmdline"), power_dry_run=True, launcher_dir=os.path.join(REPO, "launcher"), spike_dir=SPIKE,
-            runner_stamp=os.path.join(tmp, "no-stamp"))
+            runner_stamp=os.path.join(tmp, "no-stamp"), **more)
         self.svc = Service(args, randr=self.randr, audio=self.audio, run=self.run)
         self.svc.start()
         self.path = args.listen

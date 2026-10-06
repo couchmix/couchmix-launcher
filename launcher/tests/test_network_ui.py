@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Milestone 018's screens in the launcher, headless (as test_system_ui):
+Settings > Network, the password keyboard, joining (Connected, and a wrong
+password going back), forgetting the network in use, Ethernet above
+Wi-Fi, and the first-time setup's four steps, in light and dark.
+
+Against the fake library supervisor's design seed, couchmix-bt's fake, and
+the real couchmix-system with the sim's pretend nmcli
+(system/sim/fake_nmcli.py) in place of NetworkManager. Needs PySide6: in
+the sim, from the repo root,
+
+  docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest -v tests.test_network_ui
+
+With COUCHMIX_SCREENS=<dir> it saves what it renders there.
+"""
+
+import copy
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from driver import Driver, SPIKE, qt  # noqa: E402
+
+sys.path.insert(0, os.path.join(SPIKE, "tests"))
+sys.path.insert(0, os.path.join(os.path.dirname(SPIKE), "system", "sim"))
+
+if qt:
+    from couchmix_launcher import console, osk, theme
+    from test_settings_ui import System
+    from test_system_ui import design_tv
+    import fake_nmcli
+
+PRO = "E4:17:D8:00:00:01"
+
+
+class NetSystem(System if qt else object):
+    """couchmix-system in a thread, as test_settings_ui's, with NetworkManager
+    the pretend nmcli's world, and the setup's marker in tmp."""
+
+    def __init__(self, tmp, sup_sock, world, setup=False):
+        self.nm = fake_nmcli.Fake(world)
+        self.marker = os.path.join(tmp, "first-setup")
+        if setup:
+            open(self.marker, "w").close()
+        super().__init__(tmp, sup_sock, outs=design_tv(), nmcli="nmcli", setup_marker=self.marker)
+        self.svc.network.scan_wait = 0  # the pretend radio's scan is done at once
+
+    def run(self, args, **kw):
+        if args[0] == "nmcli":
+            return self.nm.run(args)
+        return System.run(args, **kw)
+
+
+@unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
+class Network(Driver, unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="m18ui-")
+        self.sock = os.path.join(self.tmp, "sup.sock")
+
+    def tearDown(self):
+        self.assertEqual(self.qml_warnings(), [])
+
+    def world(self, **changes):
+        w = copy.deepcopy(fake_nmcli.WORLD)
+        w.update(join_s=0.4, **changes)
+        return w
+
+    def ready(self, world=None, setup=False, pads=True):
+        import fake_bt
+        import fake_library_supervisor as fls
+        self.bt = fake_bt.FakeBt(os.path.join(self.tmp, "bt.sock"))
+        self.addCleanup(self.bt.close)
+        self.bt.paired[PRO] = {"name": "Pro Controller", "connected": True}
+        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, carts=None, seed="design", play_seconds=600,
+                                                   launch_seconds=0.2))
+        threading.Thread(target=self.fake.serve, daemon=True).start()
+        for _ in range(100):
+            if os.path.exists(self.sock):
+                break
+            time.sleep(0.02)
+        self.netsys = NetSystem(self.tmp, self.sock, world or self.world(), setup)
+        self.addCleanup(self.netsys.close)
+        la = self.launcher(bt_socket=self.bt.path, system_socket=self.netsys.path)
+        if pads:
+            self.input({"event": "pads", "pads": [{"key": PRO.lower(), "slot": 0, "name": "Pro Controller",
+                                                   "battery": None, "has_home": True, "silent": False,
+                                                   "layout": "nintendo"}]})
+        self.assertTrue(self.pump(lambda: la.has_library and la.look() == "content" and la.output()
+                                  and (la.net or {}).get("available"), timeout=10))
+        self.backend.wrap(self.no_toasts)()
+        return la
+
+    def no_toasts(self):
+        self.la.toast_queue.clear()
+        self.la.toast = None
+
+    def look(self, mode):
+        self.backend.wrap(self.la.set_appearance)(mode)
+
+    def both(self, name, then=None):
+        self.backend.wrap(self.no_toasts)()
+        for mode in ("light", "dark"):
+            self.look(mode)
+            self.shot(f"{name}-{mode}")
+            if then:
+                then(mode)
+        self.look("light")
+
+    def on_screen(self, name):
+        self.draw()
+        w, h = self.view.width(), self.view.height()
+        for it, (left, top, right, bottom) in self.drawn(self.item(name)):
+            self.assertTrue(left >= 0 and top >= 0 and right <= w and bottom <= h,
+                            f"{name}: {it.objectName() or type(it).__name__} at {(left, top, right, bottom)}")
+
+    def clear_of_hints(self, name):
+        self.on_screen(name)
+        hints = self.box(self.item("hints"))
+        for it, (left, top, right, bottom) in self.drawn(self.item(name)):
+            self.assertFalse(left < hints[2] and right > hints[0] and top < hints[3] and bottom > hints[1],
+                             f"{name}: {it.objectName() or type(it).__name__} is under the hints")
+
+    def readable(self, name, fill_of=None):
+        """Every word in item name holds 4.5:1 against what's under it."""
+        t = self.backend.views["theme"]
+        seen = []
+
+        def walk(it, fill):
+            if fill_of:
+                fill = fill_of(it, fill)
+            if not it.isVisible():
+                return
+            if it.inherits("QQuickText") and it.property("text"):
+                c = it.property("color").name()
+                seen.append(it.property("text"))
+                self.assertGreaterEqual(theme.contrast(c, fill or t["ground"]), 4.5,
+                                        f"{it.property('text')!r}: {c} on {fill or t['ground']}")
+            for child in it.childItems():
+                walk(child, fill)
+        walk(self.item(name), None)
+        self.assertTrue(seen, name)
+
+    def panel_fill(self, it, fill):
+        t = self.backend.views["theme"]
+        n = it.objectName()
+        if n in ("setRow", "setupWifiRow"):
+            return t["raised2"] if it.property("focused") else t["raised"]
+        if n in ("joinRow", "setupTvButton", "joinButton"):
+            return t["raised"]
+        return fill
+
+    def to_network(self):
+        la = self.la
+        self.tap("up")
+        self.tap("right")
+        self.tap("a")
+        self.assertEqual(la.screen, "settings")
+        self.tap("down", [s for s, _ in console.SECTIONS].index("network"))
+        self.assertEqual(la.section(), "network")
+        self.assertTrue(self.pump(lambda: la.net.get("scanned")))
+        return la
+
+    def on_row(self, label):
+        la = self.la
+        for _ in range(12):
+            if next((r["label"] for g in la.settings_view()["groups"] for r in g["rows"] if r["focused"]),
+                    None) == label:
+                return
+            self.tap("down")
+        self.fail(f"no row {label}")
+
+    # ── Settings > Network ──
+    def test_the_network_screen(self):
+        la = self.ready()
+        self.to_network()
+        g = {x["label"]: x for x in la.settings_view()["groups"]}
+        self.assertEqual(list(g), ["Wi-Fi", "Nearby networks"])
+        self.assertEqual((g["Wi-Fi"]["rows"][0]["label"], g["Wi-Fi"]["rows"][0]["detail"]),
+                         ("Couchmix Home", "Connected"))
+        self.assertEqual([r["label"] for r in g["Nearby networks"]["rows"]],
+                         ["Upstairs", "Neighbours 5G", "Cafe Guest", "Printer-7F3A", "Garage"])
+        locks = [it for it, _ in self.drawn(self.item("setPane")) if it.objectName() == "setRowLock"]
+        self.assertEqual(len(locks), 5, "a lock on each secured network")
+        self.both("settings-network", lambda m: (self.clear_of_hints("setPane"),
+                                                 self.readable("setPane", self.panel_fill)))
+        self.tap("a")
+        self.both("settings-network-in", lambda m: self.readable("setPane", self.panel_fill))
+        # Ethernet, plugged in: above Wi-Fi.
+        self.netsys.nm.w["devices"][1]["plugged"] = True
+        self.netsys.nm.w["active"]["eth0"] = fake_nmcli.ETH_UUID
+        self.backend.wrap(lambda: la.system.send(cmd="network"))()
+        self.assertTrue(self.pump(lambda: la.net.get("ethernet")))
+        self.assertEqual([x["label"] for x in la.settings_view()["groups"]], ["Ethernet", "Wi-Fi", "Nearby networks"])
+        self.both("settings-network-ethernet", lambda m: self.clear_of_hints("setPane"))
+
+    def test_joining_with_a_password_then_a_wrong_one(self):
+        la = self.ready()
+        self.to_network()
+        self.tap("a")
+        self.on_row("Upstairs")
+        self.tap("a")
+        self.assertEqual(la.screen, "wifipass")
+        self.both("wifi-password", lambda m: self.clear_of_hints("passKeys"))
+        for a in osk.plan_password("up the stairs")[:-1]:
+            self.tap(a)
+        self.assertEqual(self.backend.views["wifipass"]["text"], "•" * 13)
+        self.both("wifi-password-typed", lambda m: self.clear_of_hints("passKeys"))
+        la.wifi["kb"].hidden = False
+        self.backend.refresh()
+        self.both("wifi-password-shown")
+        self.tap("start")
+        self.assertEqual(la.screen, "wifijoin")
+        self.both("wifi-joining", lambda m: (self.on_screen("joinPage"), self.readable("joinPage", self.panel_fill)))
+        self.assertTrue(self.pump(lambda: self.backend.views["wifijoin"].get("done"), timeout=10))
+        self.assertEqual(self.backend.views["wifijoin"]["title"], "Connected to Upstairs")
+        self.both("wifi-joined", lambda m: self.readable("joinPage", self.panel_fill))
+        self.tap("a")
+        self.assertEqual((la.screen, la.net["wifi"]["ssid"]), ("settings", "Upstairs"))
+        # Back to Couchmix Home with a wrong password: it goes back to Upstairs.
+        self.on_row("Couchmix Home")
+        self.tap("a")
+        self.tap("down")  # Forget is second; Join first
+        self.tap("up")
+        self.tap("a")  # Join: saved, so straight away
+        self.assertTrue(self.pump(lambda: self.backend.views["wifijoin"].get("done"), timeout=10))
+        self.tap("a")
+        self.on_row("Neighbours 5G")
+        self.tap("a")
+        self.backend.wrap(la.type_text)("not the password")
+        self.tap("start")
+        self.assertTrue(self.pump(lambda: self.backend.views["wifijoin"].get("done"), timeout=10))
+        v = self.backend.views["wifijoin"]
+        self.assertEqual((v["title"], v["line"], v["button"]),
+                         ("Couldn't join Neighbours 5G", "That password didn't work. Back on Couchmix Home.",
+                          "Try again"))
+        self.both("wifi-wrong-password", lambda m: self.readable("joinPage", self.panel_fill))
+        self.assertEqual(self.backend.views["hints"], [["B", "Done"], ["A", "Try again"]])
+        self.tap("b")
+        self.assertEqual(la.screen, "settings")
+        self.assertNotIn("not the password", open(os.path.join(self.tmp, "system.jsonl")).read())
+
+    def test_forgetting_the_network_in_use(self):
+        la = self.ready()
+        self.to_network()
+        self.tap("a")
+        self.tap("a")
+        self.assertEqual(la.picker_view()["title"], "Couchmix Home")
+        self.both("network-menu")
+        self.tap("a")
+        self.both("dialog-forget-network")
+        self.tap("left")
+        self.tap("a")
+        self.assertEqual(self.backend.views["dialog"]["title"], "Forget the network in use?")
+        self.both("dialog-forget-network-in-use")
+        self.tap("a")  # Cancel
+        self.assertEqual(la.net["saved"], ["Couchmix Home"])
+
+    # ── the first-time setup ──
+    def test_the_first_time_setup(self):
+        la = self.ready(self.world(active={"wlan0": None, "eth0": None}), setup=True)
+        self.assertTrue(self.pump(lambda: la.setup and la.screen == "pairing"))
+        self.assertEqual(self.item("setupStep").property("text"), "Step 1 of 4")
+        self.assertFalse(self.item("gear").isVisible())
+        self.assertEqual(self.backend.views["pairing"]["done"], "Next")
+        self.both("setup-1-pairing", lambda m: self.on_screen("pairPage"))
+        self.tap("a")
+        self.assertEqual(la.screen, "setupwifi")
+        self.assertTrue(self.pump(lambda: len(self.backend.views["setupwifi"]["rows"]) > 1))
+        self.both("setup-2-wifi", lambda m: (self.clear_of_hints("setupWifiPage"),
+                                             self.readable("setupWifiPage", self.panel_fill)))
+        self.tap("a")  # Couchmix Home: saved, joined straight away
+        self.assertTrue(self.pump(lambda: self.backend.views["wifijoin"].get("done"), timeout=10))
+        self.assertEqual(self.backend.views["wifijoin"]["button"], "Next")
+        self.both("setup-2-joined")
+        self.tap("a")
+        self.assertEqual(la.screen, "profile")
+        self.assertEqual(self.backend.views["pform"]["title"], "Who's playing?")
+        self.both("setup-3-profile", lambda m: self.clear_of_hints("profileKeys"))
+        self.tap("start")
+        self.assertTrue(self.pump(lambda: la.screen == "setuptv"))
+        self.both("setup-4-tv", lambda m: (self.on_screen("setupTvPage"),
+                                           self.readable("setupTvPage", self.panel_fill)))
+        self.tap("right")
+        self.tap("a")
+        self.assertEqual(self.backend.views["picker"]["title"], "TV mode")
+        self.both("setup-4-tv-modes")
+        self.tap("b")
+        self.tap("left")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.screen == "home" and not la.setup))
+        self.assertTrue(self.pump(lambda: not os.path.exists(self.netsys.marker)))
+        self.assertTrue(self.item("gear").isVisible())
+
+
+if __name__ == "__main__":
+    unittest.main()

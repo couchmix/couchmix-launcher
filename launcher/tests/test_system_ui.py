@@ -159,19 +159,23 @@ class Screens(Driver, unittest.TestCase):
         Controller connected, in light and dark, each within 1% of its
         mockup, but for what milestone 015 changed on purpose: Display's
         TV mode is one row now, with Appearance under it (the pane at the
-        right is left out), and the pairing screen's looking row is as tall
+        right is left out, and since milestone 018 the sections from Network
+        down), and the pairing screen's looking row is as tall
         as a pad's, which moves Done down."""
         la = self.ready()
         self.open_settings()
         v = la.settings_view()
         self.assertEqual([(r["label"], r["detail"]) for r in v["groups"][0]["rows"]],
                          [("Automatic", "1920 × 1080 at 60 Hz")])
-        self.assertEqual(v["sections"][3]["detail"], "41.2 GB free")
+        self.assertEqual(v["sections"][4]["detail"], "41.2 GB free")
         self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["A", "Select"]])
         pane = (700, 250, 1920, 960)
+        # Network comes after Controllers (milestone 018), and the sections
+        # below it move down a row: they're left out too.
+        below = (100, 540, 700, 960)
         for mode in ("light", "dark"):
             self.look(mode)
-            self.matches(f"G-Settings-{mode}", f"design-settings-{mode}", skip=(pane,))
+            self.matches(f"G-Settings-{mode}", f"design-settings-{mode}", skip=(pane, below))
         self.look("light")
         self.to_section("controllers")
         self.tap("a")  # among its settings: Pair a controller
@@ -336,13 +340,19 @@ class Screens(Driver, unittest.TestCase):
         self.tap("down")
         self.tap("a")
         self.assertEqual(la.screen, "order")
-        self.assertEqual(self.backend.views["hints"], [["B", "Done"]])
+        self.assertEqual(self.backend.views["hints"], [["B", "Back"]])
+        self.assertFalse(self.item("orderDone").isVisible(), "no Done until every pad has pressed (milestone 018)")
         self.both("order", lambda m: (self.above_the_hints("orderPage"), self.readable("orderPage"),
                                       self.fits_under_the_bar("orderPage")))
         self.input({"event": "press", "action": "confirm", "slot": 1, "key": xbox["key"], "repeat": False})
         self.assertEqual([(r["label"], r["player"], r["status"]) for r in self.backend.views["order"]["pads"]],
                          [("Xbox 360 Controller", "Player 1", ""), ("Pro Controller", "Player 2", "Press A")])
         self.both("order-one-pressed", lambda m: self.readable("orderPage"))
+        self.assertFalse(self.item("orderDone").isVisible())
+        self.input({"event": "press", "action": "confirm", "slot": 0, "key": PRO.lower(), "repeat": False})
+        self.assertTrue(self.item("orderDone").isVisible(), "every pad has pressed: Done")
+        self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["A", "Done"]])
+        self.both("order-done", lambda m: self.readable("orderPage"))
         self.tap("b")
         self.assertEqual((la.screen, la.pane_key), ("settings", ("order",)))
 
@@ -661,7 +671,8 @@ class Screens(Driver, unittest.TestCase):
         self.both("settings-pad-menu", lambda m: (self.inside("picker"), self.readable("picker")))
         self.tap("a")
         self.assertEqual(la.screen, "padtest")
-        self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["A", "Rumble"]])
+        self.assertEqual(self.backend.views["hints"], [], "its own hint: Hold B to leave (milestone 018)")
+        self.assertTrue(self.item("testHold").isVisible())
         self.both("padtest", lambda m: (self.above_the_hints("testPage"), self.readable("testPage"),
                                         self.fits_under_the_bar("testPage")))
         self.input({"event": "pad_state", "key": PRO.lower(), "buttons": ["b", "lb", "up", "ls"],
@@ -671,8 +682,18 @@ class Screens(Driver, unittest.TestCase):
         self.tap("home")  # shown, not acted on
         self.tap("start")
         self.assertEqual(la.screen, "padtest")
-        self.tap("b")
+        # Its own B (the Pro Controller's bottom button): a tap only shows;
+        # held 2 s, it leaves, the ring round the hint filling meanwhile.
+        self.input({"event": "press", "action": "back", "slot": 0, "key": PRO.lower(), "repeat": False})
+        self.input({"event": "pad_state", "key": PRO.lower(), "buttons": ["a"],
+                    "axes": {"lx": 0, "ly": 0, "rx": 0, "ry": 0, "lt": 0, "rt": 0}})
+        self.assertEqual(la.screen, "padtest")
+        self.pump(timeout=1.0)
+        self.assertGreater(self.item("testHoldRing").property("progress"), 0.3)
+        self.both("padtest-holding-b")
+        self.assertTrue(self.pump(lambda: la.screen == "settings", timeout=2.5))
         self.assertEqual((la.screen, la.pane_key), ("settings", ("padmenu", PRO, PRO.lower())))
+        self.assertEqual(self.logged("test_close")[-1]["why"], "held")
 
     def test_dim_then_off_then_awake(self):
         """Dimmed, the window freezes on the veil's last frame and draws

@@ -54,6 +54,8 @@ Item {
                      || root.screen === "pairing" || root.screen === "settings"
                      || root.screen === "order" || root.screen === "padtest"
                      || root.screen === "profile" || root.screen === "whos"
+                     || root.screen === "wifipass" || root.screen === "wifijoin"
+                     || root.screen === "setupwifi" || root.screen === "setuptv"
             focused: root.screen === "home" ? (backend.home.bar || "") : ""
             buttons: root.screen !== "whos"
         }
@@ -68,6 +70,11 @@ Item {
         PadTest { anchors.fill: parent; active: root.screen === "padtest" }
         WhosPlaying { anchors.fill: parent; active: root.screen === "whos" }
         ProfileForm { anchors.fill: parent; active: root.screen === "profile" }
+        // Milestone 018: Wi-Fi, and the first-time setup's own steps.
+        WifiPassword { anchors.fill: parent; active: root.screen === "wifipass" }
+        WifiJoin { anchors.fill: parent; active: root.screen === "wifijoin" }
+        SetupWifi { anchors.fill: parent; active: root.screen === "setupwifi" }
+        SetupTv { anchors.fill: parent; active: root.screen === "setuptv" }
 
         // The profile menu, under the avatar (milestone 017).
         ProfileMenu { anchors.fill: parent; shown: root.screen === "home" }
@@ -93,7 +100,7 @@ Item {
     // follows a choice, once the picker has closed).
     Picker {
         anchors.fill: parent
-        shown: root.screens && root.screen === "settings"
+        shown: root.screens && (root.screen === "settings" || root.screen === "setuptv")
     }
 
     Dialog {
