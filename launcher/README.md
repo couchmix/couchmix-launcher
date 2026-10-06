@@ -25,12 +25,13 @@ The unit tests need only Python:
 
 ```sh
 cd launcher && python3 -m unittest tests.test_console tests.test_console_settings tests.test_console_living \
-  tests.test_osk tests.test_library_ui tests.test_theme
+  tests.test_console_profiles tests.test_osk tests.test_library_ui tests.test_theme
 ```
 
 `test_console_living` is milestone 016's: the screen dimming and going
 off, B on the starting screen, playtime in Game info, and the controller
-test. `test_console_settings` and `test_settings_ui` (milestone 006: Settings,
+test. `test_console_profiles` is milestone 017's (profiles), and
+`test_profiles_ui` draws its screens headless, in both modes. `test_console_settings` and `test_settings_ui` (milestone 006: Settings,
 the power menu, home's place) use the real couchmix-system from
 `../system`. `test_theme` checks the colours and covers against the
 mockups' own (`tests/design_reference.json`, made from `docs/design` by
@@ -162,6 +163,31 @@ and triggers live from couchmix-input's `test_pad` stream, named as the
 pad's own labels. Every press shows and none acts, Home included
 (couchmix-input holds it back from the supervisor), except B, which
 leaves, and A, which is also the screen's Rumble.
+
+## Profiles
+
+A profile is a name (16 characters at most) and one of eight colours, the
+covers' first eight; its avatar is its first letter on a circle in that
+colour (`couchmix_launcher/profiles.py`). The supervisor keeps them, eight
+at most, and which is playing: saves, playtime, last played and home's
+recent order are that profile's, and the library, every setting and the
+player order are everyone's. The top bar's avatar is the active profile's,
+and A on it opens the profile menu: every profile (the one playing
+ticked), Add profile and Edit profile. Choosing another switches to it;
+with a game suspended it asks "Close X and switch to Y?" first, as the save
+is its profile's. Add and Edit are one screen: the name on a keyboard of
+letters, digits and a space (a capital starts each word), the colour row
+under the name, and, in Edit, Delete profile at the row's right end, which
+asks "Delete Sam and Sam's saves?" on Cancel. The last profile has no
+Delete, and neither has one whose game is suspended. Home's place is kept
+per profile in `launcher-state.json`.
+
+With two or more profiles, Who's playing comes up at boot (a file in the
+runtime directory, `couchmix-whos-playing`, says it has this boot, so a
+launcher that restarts doesn't ask again) and when the screen wakes from
+off, the profile playing focused: one A carries on. B does nothing there
+(Home goes home, as the one playing). With one profile it never comes,
+and nothing else asks.
 
 ## The screen going dark, and a slow start
 

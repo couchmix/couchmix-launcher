@@ -31,6 +31,34 @@ The look at milestone 014's launcher was done on 2026-10-05: light and
 dark "look fantastic", the type weight is right, and the session's ten
 findings are MILESTONE_015.md, which changed them.
 
+## Milestone 017: profiles (about 10 minutes)
+
+From the sofa, with the 8BitDo. The console has one profile, Player 1
+(your saves and playtime from before). Afterwards keep the second profile
+or delete it, as you like.
+
+1. **One profile looks as before.** Home is as it was, but the avatar is a
+   red P (Player 1). Up, then A on it: the menu has Player 1 (ticked), Add
+   profile and Edit profile. B closes it.
+2. **Make a second profile.** Add profile: type a name with the pad (Y is
+   Shift; a name starts with a capital by itself), go up to the colours
+   and pick one, then Done (or + on the pad). It switches to the new
+   profile at once: home is in the library's order, nothing played.
+3. **Play the same game as both.** As the new profile, start Planetoid,
+   play a little, Home, Close game. Avatar, choose Player 1: Planetoid
+   carries on from your old save, and Game info's playtime is your old
+   one. Back as the new profile, it starts from its own save.
+4. **Switch with a game suspended.** Start a game, Home, then choose the
+   other profile in the menu: "Close Planetoid and switch to ...?" asks
+   first. Cancel keeps the game.
+5. **Who's playing.** Restart the console (Settings > Power): with two
+   profiles, "Who's playing?" comes up, the last one focused, and one A
+   carries on. It also comes up when the screen wakes from off.
+6. **Edit and delete.** Edit profile: change the name or colour. Delete
+   profile is at the colour row's right end and asks "Delete X and X's
+   saves?", starting on Cancel. Does the form read right, and are the
+   eight colours the right ones?
+
 ## Milestone 016: dim and wake, and the test screen (about 10 minutes)
 
 From the sofa, with the 8BitDo. I set a short timer first (Screen off

@@ -20,6 +20,7 @@ import os
 import shutil
 import socket
 import statistics
+import struct
 import subprocess
 import sys
 import threading
@@ -1594,7 +1595,8 @@ class CartHost:
     http from the loopback, as the soak's server does."""
 
     def __init__(self, ctx, name, cart, **manifest):
-        with zipfile.ZipFile(os.path.join(ctx.args.carts, cart)) as z:
+        # A dev cart's name, or a path (the spike's fixtures).
+        with zipfile.ZipFile(cart if os.sep in cart else os.path.join(ctx.args.carts, cart)) as z:
             files = {i.filename: z.read(i) for i in z.infolist()}
         m = json.loads(files.get("manifest.json") or b"{}")
         m.update(name=name, version=f"bench-{int(time.time())}", **manifest)
@@ -2387,6 +2389,373 @@ def sc_playtime(ctx):
     return {"passed": bool(ok), "metrics": out}
 
 
+# ─── milestone 017: profiles ──────────────────────────────────────────────
+
+FIXTURES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests", "fixtures")
+SAVECART_MAGIC = 0x5A5EDA7A  # savecart's save: this, then the frames it has counted
+
+
+def savecart_count(path):
+    """The frames savecart's save at path has counted, or None (no save)."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read(8)
+    except OSError:
+        return None
+    if len(data) < 8:
+        return None
+    magic, n = struct.unpack("<II", data)
+    return n if magic == SAVECART_MAGIC else None
+
+
+def file_bytes(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def profiles_check(ctx):
+    """Why a profiles check can't run, or None."""
+    why = library_check(ctx)
+    if why:
+        return why
+    if not ctx.sup.call("profiles").get("ok"):
+        return "needs a supervisor with profiles (milestone 017)"
+    return None
+
+
+class BenchProfiles:
+    """The profiles as the check found them, and a second one of the
+    bench's for it (from a run cut short too: its name is the bench's). On
+    close the bench's go, through the supervisor if the check didn't take
+    them, and the profile that was playing plays again."""
+
+    def __init__(self, ctx, name):
+        self.ctx = ctx
+        for p in ctx.sup.call("profiles")["profiles"]:
+            if p["name"].startswith("Bench "):
+                ctx.sup.call("delete_profile", id=p["id"])
+        said = ctx.sup.call("profiles")
+        self.first = said["active"]
+        self.before = [p["id"] for p in said["profiles"]]
+        r = ctx.sup.call("add_profile", name=name, color=5)
+        if not r.get("ok"):
+            raise RuntimeError(f"add_profile: {r}")
+        self.other = r["id"]
+
+    def close(self):
+        sup = self.ctx.sup
+        self.ctx.ensure_idle()
+        if sup.call("status").get("profile") != self.first:
+            sup.call("set_profile", id=self.first)
+        for p in sup.call("profiles").get("profiles") or []:
+            if p["id"] not in self.before:
+                sup.call("delete_profile", id=p["id"])
+
+
+def to_home_row(ctx):
+    """Home's row with the focus on it, from wherever an earlier check left
+    the launcher (Settings, the top bar)."""
+    wake_screen(ctx)
+    leave_pairing_screen(ctx)
+    for _ in range(3):
+        screens = [e for e in ctx.launcher_log.recent() if e["kind"] in ("screen", "launcher_start")]
+        if not screens or screens[-1].get("screen") in (None, "home"):
+            break
+        # Who's playing takes only A: the profile playing, focused.
+        ctx.pad.tap("a" if screens[-1].get("screen") == "whos" else "b")
+        time.sleep(0.3)
+    ctx.pad.tap("down")
+    time.sleep(0.3)
+
+
+def menu_choose(ctx, kind, pid=None):
+    """On the pad: up to the avatar, A for the profile menu, then down or
+    up to a profile (pid), Add profile or Edit profile (kind), and A. The
+    menu's open record, or None."""
+    to_home_row(ctx)
+    t = ctx.pad.tap("up")
+    e = ctx.wait_launcher("focus_moved", t, timeout=1, screen="home")
+    if e and e.get("to") == "gear":
+        ctx.pad.tap("left")
+        time.sleep(0.2)
+    t = ctx.pad.tap("a")
+    opened = ctx.wait_launcher("profile_menu_open", t, timeout=2)
+    if not opened:
+        return None
+    said = ctx.sup.call("profiles")
+    ids = [p["id"] for p in said["profiles"]]
+    rows = ids + (["add"] if len(ids) < said.get("max", 8) else []) + ["edit"]
+    want = rows.index(pid if kind == "profile" else kind)
+    at = ids.index(said["active"])
+    for _ in range(abs(want - at)):
+        ctx.pad.tap("down" if want > at else "up")
+        time.sleep(0.15)
+    ctx.pad.tap("a")
+    time.sleep(0.3)
+    return opened
+
+
+def switch_on_pad(ctx, pid):
+    """The profile menu, pid's row, A: the launcher's profile record."""
+    t = time.monotonic()
+    if not menu_choose(ctx, "profile", pid):
+        return None
+    return ctx.wait_launcher("profile", t, timeout=3, id=pid, ours=True)
+
+
+def play_savecart(ctx, gid, seconds):
+    """gid played for seconds, then Quit (it saves): the terminated event."""
+    m = ctx.sup.mark()
+    r = ctx.sup.call("launch", game=gid)
+    if not r.get("ok") or not ctx.sup.wait_state("running", m, 20):
+        return None
+    time.sleep(seconds)
+    m = ctx.sup.mark()
+    ctx.sup.call("quit")
+    term = ctx.sup.wait_terminated(m, 15)
+    ctx.sup.wait_state("idle", m, 5)
+    return term
+
+
+def played(ctx):
+    """The library's games the profile playing has played, most recent
+    first: home's recent order."""
+    games = [g for g in ctx.sup.call("library").get("games") or [] if g.get("last_played")]
+    return [g["id"] for g in sorted(games, key=lambda g: -g["last_played"])]
+
+
+def game_rec(ctx, gid):
+    return ctx.sup.call("game", id=gid).get("game") or {}
+
+
+def bench_savecart(ctx, name):
+    host = CartHost(ctx, name, os.path.join(FIXTURES, "savecart.wasc"))
+    gid, err = add_game(ctx, host)
+    return host, gid, err
+
+
+def drop_savecart(ctx, host, gid, save_dirs):
+    """The bench's savecart removed, and its saves with it: a game added for
+    the check, whose id no one else's has."""
+    ctx.ensure_idle()
+    if gid:
+        ctx.sup.call("remove", id=gid)
+        for d in save_dirs:
+            for f in os.listdir(d) if d and os.path.isdir(d) else ():
+                if f.startswith(gid + ".sav"):
+                    os.remove(os.path.join(d, f))
+    host.close()
+
+
+def sc_profiles(ctx):
+    """Two profiles, each with its own save for the same game (milestone
+    017): savecart, which counts its frames into its save, played 4 s by
+    the profile playing, then (switched to on the pad, through the avatar's
+    menu) 1.5 s by a second one, which starts from no save; the first's
+    save is untouched meanwhile. Switched back on the pad, the first
+    carries on from its own count. Each profile's playtime, last played
+    and save path are its own, and so is home's recent order: the second
+    has played nothing before, then only this."""
+    why = profiles_check(ctx)
+    if why:
+        return {"skipped": why}
+    ctx.ensure_idle()
+    bp = BenchProfiles(ctx, "Bench Two")
+    host, gid, out, dirs = None, None, {}, []
+    try:
+        host, gid, err = bench_savecart(ctx, "Bench Saves")
+        if err:
+            return {"passed": False, "error": err}
+        a = game_rec(ctx, gid)
+        save_a = a.get("save_path")
+        dirs.append(os.path.dirname(save_a))
+        play_savecart(ctx, gid, 4)
+        a1 = game_rec(ctx, gid)
+        out["first"] = {"count": savecart_count(save_a), "playtime_s": a1.get("playtime_s")}
+        before = file_bytes(save_a)
+        sw = switch_on_pad(ctx, bp.other)
+        out["switched_on_the_pad"] = bool(sw)
+        b0 = game_rec(ctx, gid)
+        save_b = b0.get("save_path")
+        dirs.append(os.path.dirname(save_b or ""))
+        out["second_before"] = {"has_save": b0.get("has_save"), "playtime_s": b0.get("playtime_s"),
+                                "last_played": b0.get("last_played")}
+        out["second_played"] = played(ctx)
+        launch_at = time.monotonic()
+        play_savecart(ctx, gid, 1.5)
+        launch = [e for e in ctx.sup_events(launch_at) if e["kind"] == "launch"]
+        b1 = game_rec(ctx, gid)
+        out["second"] = {"count": savecart_count(save_b), "playtime_s": b1.get("playtime_s"),
+                         "save_arg": launch[-1].get("save") if launch else None}
+        out["first_untouched"] = file_bytes(save_a) == before
+        out["second_played_after"] = played(ctx)
+        sw = switch_on_pad(ctx, bp.first)
+        out["switched_back"] = bool(sw)
+        a2 = game_rec(ctx, gid)
+        out["first_again"] = {"playtime_s": a2.get("playtime_s"), "save_path": a2.get("save_path")}
+        play_savecart(ctx, gid, 2)
+        out["first_after"] = savecart_count(save_a)
+        ok = (out["switched_on_the_pad"] and out["switched_back"] and save_a and save_b and save_a != save_b
+              and os.path.dirname(save_b).endswith(bp.other)
+              and out["first"]["count"] and out["second"]["count"] is not None
+              and out["second"]["count"] < out["first"]["count"]
+              and out["first_after"] > out["first"]["count"]
+              and out["first_untouched"] and not out["second_before"]["has_save"]
+              and not out["second_before"]["playtime_s"] and not out["second_before"]["last_played"]
+              and out["second"]["save_arg"] == save_b
+              and 0 < out["second"]["playtime_s"] < out["first"]["playtime_s"]
+              and out["first_again"] == {"playtime_s": a1.get("playtime_s"), "save_path": save_a}
+              and out["second_played"] == [] and out["second_played_after"] == [gid])
+        out["saves"] = {"first": save_a, "second": save_b}
+    finally:
+        bp.close()
+        if host:
+            drop_savecart(ctx, host, gid, dirs)
+    return {"passed": bool(ok), "metrics": out}
+
+
+def sc_profile_delete(ctx):
+    """Deleting a profile (milestone 017) removes only its saves: savecart
+    saved by the first profile and by a second one, then the second deleted
+    on the pad (Edit profile, Delete profile, its question starting on
+    Cancel, left to Delete, A). Its saves directory goes; the first's save,
+    playtime and last played are as they were, and it plays again."""
+    why = profiles_check(ctx)
+    if why:
+        return {"skipped": why}
+    ctx.ensure_idle()
+    bp = BenchProfiles(ctx, "Bench Gone")
+    host, gid, out, dirs = None, None, {}, []
+    try:
+        host, gid, err = bench_savecart(ctx, "Bench Delete")
+        if err:
+            return {"passed": False, "error": err}
+        play_savecart(ctx, gid, 2)
+        a = game_rec(ctx, gid)
+        save_a = a["save_path"]
+        dirs.append(os.path.dirname(save_a))
+        before = (file_bytes(save_a), a.get("playtime_s"), a.get("last_played"))
+        ctx.sup.call("set_profile", id=bp.other)
+        play_savecart(ctx, gid, 2)
+        save_b = game_rec(ctx, gid)["save_path"]
+        gone_dir = os.path.dirname(save_b)
+        out["second_saved"] = savecart_count(save_b) is not None
+        t = time.monotonic()
+        menu_choose(ctx, "edit")
+        opened = ctx.wait_launcher("profile_form_open", t, timeout=2, id=bp.other, deletable=True)
+        ctx.pad.tap("up")  # the colour row
+        time.sleep(0.2)
+        for _ in range(9):
+            ctx.pad.tap("right")
+            time.sleep(0.08)
+        t = ctx.pad.tap("a")
+        asked = ctx.wait_launcher("confirm_open", t, timeout=2, cmd="delete_profile")
+        time.sleep(0.4)
+        ctx.screenshot("delete-profile-asks")
+        ctx.pad.tap("left")
+        time.sleep(0.2)
+        t = ctx.pad.tap("a")
+        pressed = ctx.wait_launcher("delete_profile_press", t, timeout=2, id=bp.other)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and os.path.exists(gone_dir):
+            time.sleep(0.1)
+        said = ctx.sup.call("profiles")
+        a2 = game_rec(ctx, gid)
+        out.update(form_opened=bool(opened), asked=bool(asked), deleted_on_the_pad=bool(pressed),
+                   its_saves_gone=not os.path.exists(gone_dir),
+                   first_untouched=(file_bytes(save_a), a2.get("playtime_s"), a2.get("last_played")) == before,
+                   profiles=[p["id"] for p in said.get("profiles") or []], active=said.get("active"),
+                   toasts=[e["text"] for e in ctx.launcher_events(t) if e["kind"] == "toast"])
+        count = savecart_count(save_a)
+        play_savecart(ctx, gid, 1)
+        out["first_plays_on"] = (savecart_count(save_a) or 0) > (count or 0)
+        ok = (opened and asked and pressed and out["second_saved"] and out["its_saves_gone"]
+              and out["first_untouched"] and out["profiles"] == bp.before and out["active"] == bp.before[0]
+              and out["first_plays_on"])
+    finally:
+        bp.close()
+        if host:
+            drop_savecart(ctx, host, gid, dirs)
+    return {"passed": bool(ok), "metrics": out}
+
+
+def sc_whos_playing(ctx):
+    """Who's playing (milestone 017), with two profiles: after a reboot
+    (as the launcher sees one: its runtime directory's mark gone, and the
+    launcher started again by systemd) it comes up with the profile
+    playing focused, and one A carries on; after the screen has been off
+    (a 20 s timer through couchmix-system), the press that wakes it brings
+    it up and does nothing else, and A on the other profile switches."""
+    why = profiles_check(ctx)
+    if why:
+        return {"skipped": why}
+    path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "couchmix-system.sock")
+    try:
+        system = Sup(path, timeout=3)
+        before = (system.call("status").get("display") or {}).get("screen") or {}
+    except (OSError, TimeoutError) as e:
+        return {"skipped": f"needs couchmix-system ({e})"}
+    ctx.ensure_idle()
+    bp = BenchProfiles(ctx, "Bench Who")
+    out = {}
+    try:
+        if ctx.systemd():
+            mark = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "couchmix-whos-playing")
+            if os.path.exists(mark):
+                os.remove(mark)
+            t = time.monotonic()
+            subprocess.run(["systemctl", "--user", "restart", "couchmix-launcher.service"])
+            boot = ctx.wait_launcher("whos_open", t, timeout=20, why="boot")
+            ctx.wait_launcher("first_content", t, timeout=10)
+            time.sleep(1.0)
+            ctx.screenshot("whos-playing-boot")
+            t = ctx.pad.tap("a")
+            home = ctx.wait_launcher("screen", t, timeout=2, screen="home")
+            out["boot"] = {"shown": bool(boot), "focus": boot and boot.get("focus"), "a_home": bool(home),
+                           "profile": ctx.sup.call("status").get("profile")}
+            out["boot_ok"] = bool(boot and boot.get("focus") == bp.first and home
+                                  and out["boot"]["profile"] == bp.first)
+        else:
+            out["boot"] = "skipped: needs the systemd user services to start the launcher again"
+            out["boot_ok"] = True
+        to_home_row(ctx)
+        ctx.pad.tap("select")  # a press now: the timer counts from here
+        t = time.monotonic()
+        system.call("set_screen_off", seconds=20, dim_seconds=8)
+        off = ctx.wait_launcher("screen_off", t, timeout=25)
+        time.sleep(1.5)
+        t_wake = ctx.pad.tap("a")
+        woke = ctx.wait_launcher("screen_wake", t_wake, timeout=3)
+        shown = ctx.wait_launcher("whos_open", t_wake, timeout=3, why="wake")
+        time.sleep(1.0)
+        ctx.screenshot("whos-playing-wake")
+        out["wake"] = {"off": bool(off), "woke_from": woke and woke.get("from"), "shown": bool(shown),
+                       "focus": shown and shown.get("focus"),
+                       "waking_press_did_nothing_else": ctx.sup.call("status").get("state") == "idle"
+                       and not ctx.wait_launcher("profile_press", t_wake, timeout=0.5)}
+        system.call("set_screen_off", seconds=before.get("off_s", 900), dim_seconds=before.get("dim_s"))
+        said = ctx.sup.call("profiles")
+        ids = [p["id"] for p in said["profiles"]]
+        steps = ids.index(bp.other) - ids.index(bp.first)
+        for _ in range(abs(steps)):
+            ctx.pad.tap("right" if steps > 0 else "left")
+            time.sleep(0.15)
+        t = ctx.pad.tap("a")
+        sw = ctx.wait_launcher("profile", t, timeout=3, id=bp.other, ours=True)
+        out["wake"]["chose_the_other"] = bool(sw) and ctx.sup.call("status").get("profile") == bp.other
+        ok = out["boot_ok"] and off and woke and woke.get("from") == "off" and shown \
+            and shown.get("focus") == bp.first and out["wake"]["waking_press_did_nothing_else"] \
+            and out["wake"]["chose_the_other"]
+    finally:
+        system.call("set_screen_off", seconds=before.get("off_s", 900), dim_seconds=before.get("dim_s"))
+        bp.close()
+        to_home_row(ctx)
+    return {"passed": bool(ok), "metrics": out}
+
+
 CHECKS = [
     ("home_resume_sigstop", lambda c: sc_home_resume(c, "sigstop")),
     ("home_resume_coop", lambda c: sc_home_resume(c, "coop")),
@@ -2424,6 +2793,9 @@ CHECKS = [
     ("pad_test", sc_pad_test),
     ("playtime", sc_playtime),
     ("screen_sleep", sc_screen_sleep),
+    ("profiles", sc_profiles),
+    ("profile_delete", sc_profile_delete),
+    ("whos_playing", sc_whos_playing),
 ]
 
 

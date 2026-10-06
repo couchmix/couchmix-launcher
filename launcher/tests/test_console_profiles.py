@@ -370,6 +370,13 @@ class Form(ProfileBase):
         c.on_sup({"reply_to": "add_profile", "ok": False, "error": "too_many"})
         self.assertEqual((c.screen, c.pform_view()["note"]), ("profile", "There can be 8 profiles at most."))
 
+    def test_the_plan_types_it(self):
+        """profiles.plan's presses, which the sim, the bench and the Pi's
+        shots use, type the name and choose the colour."""
+        c = self.open_add()
+        self.press(*prof.plan("Jo Ann-2", color=6, start=c.pform.color))
+        self.assertEqual((c.pform.kb.text, c.pform.color), ("Jo Ann-2", 6))
+
     def test_sixteen_characters_at_most(self):
         c = self.open_add()
         c.type_text("Abcdefghijklmnopqrstu")

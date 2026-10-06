@@ -96,6 +96,17 @@ SCREENS = [
     ("padtest-held", "53-padtest-held", "Test controller: buttons, a stick and a trigger held"),
     ("dim", "54-dim", "Home dimmed"),
     ("awake", "56-awake", "Home after the waking press (it did nothing else)"),
+    # Milestone 017.
+    ("profile-menu", "57-profile-menu", "The profile menu, one profile"),
+    ("profile-add", "58-profile-add", "Add profile"),
+    ("profile-add-typed", "59-profile-add-typed", "Add profile: a name typed on the pad, a colour chosen"),
+    ("home-new-profile", "60-home-new-profile", "Home as the new profile"),
+    ("profile-menu-two", "61-profile-menu-two", "The profile menu, two profiles"),
+    ("profile-edit", "62-profile-edit", "Edit profile, on Delete profile"),
+    ("dialog-delete-profile", "63-dialog-delete-profile", "Dialog: Delete a profile, on Cancel"),
+    ("dialog-profile-switch", "64-dialog-profile-switch", "Dialog: another profile while a game is suspended"),
+    ("whos-playing", "65-whos-playing", "Who's playing, after the screen was off"),
+    ("whos-playing-boot", "66-whos-playing-boot", "Who's playing, at boot"),
 ]
 
 

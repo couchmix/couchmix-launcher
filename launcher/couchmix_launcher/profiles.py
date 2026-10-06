@@ -112,3 +112,41 @@ class Form:
         if self.area == "colors":
             return "Delete" if self.on_delete() else "Select"
         return "Type"
+
+
+def plan(name, color=None, start=0):
+    """The pad's presses ("confirm" is A) that type name on a fresh Add
+    profile form opened on colour start, then choose colour color: for
+    the sim, the bench and the Pi's screenshots, worked out on the form's
+    own logic."""
+    f, out = Form(None, "", start), []
+    for ch in name:
+        target = next(k for row in osk.NAMES for k in row
+                      if (k.action == osk.SPACE and ch == " ") or (not k.action and k.label == ch.lower()))
+        if ch.isalpha() and ch.isupper() != f.kb.shift:
+            out.append("y")
+            f.kb.toggle_shift()
+        r = next(i for i, row in enumerate(osk.NAMES) if target in row)
+        while not (f.area == "keys" and f.kb.focused() is target):
+            if f.area != "keys" or f.kb.row < r:
+                a = "down"
+            elif f.kb.row > r:
+                a = "up"
+            else:
+                a = "right" if f.kb.focused().col < target.col else "left"
+            out.append(a)
+            f.move(*osk.MOVES[a])
+        out.append("confirm")
+        f.press()
+    if f.kb.text != name:
+        raise ValueError(f"{name!r} can't be typed on the name keyboard")
+    if color is not None:
+        while f.area != "colors":
+            out.append("up")
+            f.move(0, -1)
+        while f.at != color:
+            a = "right" if f.at < color else "left"
+            out.append(a)
+            f.move(*osk.MOVES[a])
+        out.append("confirm")
+    return out
