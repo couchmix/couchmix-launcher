@@ -35,9 +35,10 @@ test. `test_console_profiles` is milestone 017's (profiles), and
 `test_profiles_ui` draws its screens headless, in both modes.
 `test_console_network` is milestone 018's (Wi-Fi and the first-time
 setup), and `test_network_ui` draws them against the real couchmix-system
-with the sim's pretend nmcli. `test_console_settings` and `test_settings_ui` (milestone 006: Settings,
-the power menu, home's place) use the real couchmix-system from
-`../system`. `test_theme` checks the colours and covers against the
+with the sim's pretend nmcli. `test_console_settings` and
+`test_settings_ui` (milestone 006: Settings, the power menu, home's place)
+use the real couchmix-system from `../system`. `test_theme` checks the
+colours and covers against the
 mockups' own (`tests/design_reference.json`, made from `docs/design` by
 `tests/design_reference.js` with node), and `test_launcher_ui`'s `Design`
 compares home, a suspended game and its Options menu with the mockups'

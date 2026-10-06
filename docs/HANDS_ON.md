@@ -31,6 +31,60 @@ The look at milestone 014's launcher was done on 2026-10-05: light and
 dark "look fantastic", the type weight is right, and the session's ten
 findings are MILESTONE_015.md, which changed them.
 
+## Milestone 018: the fixes, Wi-Fi and the first-time setup (about 20 minutes)
+
+From the sofa, with the 8BitDo. Nothing below changes the console for
+good unless you choose it: the network ends where it was (or re-joined
+with your own password), and the setup is undone at its step 3.
+
+1. **Player order.** Settings > Controllers > Change player order. With
+   the 8BitDo alone: no Done until it has pressed A; then Done comes,
+   focused, and A presses it. With a second pad (if one's around): Done
+   waits for both. B leaves at any time. Does that read right?
+2. **Re-pairing the 8BitDo.** Start a game and put the 8BitDo into pairing
+   mode mid-game, as on 10-06 (hold its pairing button). The game pauses,
+   the pairing screen comes, and the pad pairs fresh in one go: the Pi
+   drops its old pairing first. No Pairing... / Didn't pair loop. Then
+   Close the game. If it fails, tell me the time.
+3. **The test screen.** Settings > Controllers > the 8BitDo > Test.
+   - Tap B: it lights up like any button, and you stay.
+   - Hold B: a ring fills round the B under the pad, and at 2 s you're
+     back on the pad's row.
+   - Pull ZL: the left motor (the stronger, lower one); ZR: the right.
+     The 8BitDo's triggers are on or off, so it's full strength or
+     nothing; on a pad with analogue triggers it follows the pull. Does
+     ZL light ZL on screen (not ZR)?
+   - No Rumble button any more.
+4. **Edit profile's hints.** Avatar > Edit profile, up to the colours and
+   right to Delete profile: the hints say "A Delete profile" (and "X
+   Delete" for a letter). B leaves.
+5. **The Network screen.** Settings > Network: Azule, Connected, its
+   signal; under it Azule-guest and whatever else is around, strongest
+   first, a lock on the secured ones.
+6. **A wrong password falls back.** On Azule-guest (or any network you
+   know isn't yours to join), A, type a wrong password (8 characters at
+   least; the hints say which button is Shift, and the Show key shows
+   what you typed), Join. It says Connecting..., then "That password
+   didn't work. Back on Azule." The Pi leaves Azule while it tries (a
+   few seconds to about 45 offline) and goes back to it by itself; B
+   (Done) leaves. ssh works again after. How long did it take, and did
+   the sentence read right?
+7. **Rejoin Azule, typing its password.** A on Azule (the network in use)
+   > Enter password: type the real password and Join. "Connected to
+   Azule". The Pi keeps the Imager's connection too (two saved for
+   Azule, the new one in use; Forget would take both). A typo instead is
+   step 6 again: back on Azule as it was.
+8. **The first-time setup, by its hidden command.** I run it over ssh:
+   `cd ~/couchmix-system && python3 -m couchmix_system --send
+   '{"cmd": "setup", "run": true}'`. Then, with "Step N of 4" at the top:
+   1. the pairing screen, the 8BitDo listed: A is Next;
+   2. Wi-Fi is skipped (the Pi is online);
+   3. Who's playing: the profile playing, its name and colour as they
+      are. Press + (Start) to keep them, so the console ends as it was;
+   4. "Does this look right?": Keep. Choose another opens the TV modes;
+      B gets out of it without changing anything.
+   It ends on home, and doesn't come back after a restart.
+
 ## Milestone 017: profiles (about 10 minutes)
 
 From the sofa, with the 8BitDo. The console has one profile, Player 1

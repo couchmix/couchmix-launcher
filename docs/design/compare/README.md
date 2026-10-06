@@ -18,8 +18,8 @@ the sim's.
 | [suspended](suspended.jpg) | dark | 0.37% | 91% |
 | [options](options.jpg) | light | 0.45% |  |
 | [options](options.jpg) | dark | 0.45% |  |
-| [settings](settings.jpg) | light | 0.55% | 100% |
-| [settings](settings.jpg) | dark | 0.54% | 94% |
+| [settings](settings.jpg) | light | 0.50% | 101% |
+| [settings](settings.jpg) | dark | 0.48% | 95% |
 | [pairing](pairing.jpg) | light | 0.88% | 100% |
 | [pairing](pairing.jpg) | dark | 0.88% | 97% |
 
@@ -96,3 +96,24 @@ ground is weighed too (`drive.py`'s `ink`): 100% is the mockup's.
 | [dialog-profile-switch](dialog-profile-switch.jpg) | Dialog: another profile while a game is suspended |
 | [whos-playing](whos-playing.jpg) | Who's playing, after the screen was off |
 | [whos-playing-boot](whos-playing-boot.jpg) | Who's playing, at boot |
+| [order-done](order-done.jpg) | Change player order: every pad has pressed, Done |
+| [padtest-holding-b](padtest-holding-b.jpg) | Test controller: B held, the ring filling |
+| [settings-network](settings-network.jpg) | Settings: Network |
+| [settings-network-in](settings-network-in.jpg) | Settings: in Network, on the network in use |
+| [wifi-password](wifi-password.jpg) | A network's password |
+| [wifi-password-typed](wifi-password-typed.jpg) | A network's password: typed on the pad, hidden |
+| [wifi-joining](wifi-joining.jpg) | Joining a network |
+| [wifi-joined](wifi-joined.jpg) | Joined |
+| [wifi-wrong-password](wifi-wrong-password.jpg) | A wrong password: back on the network that was in use |
+| [network-menu](network-menu.jpg) | The network in use: Forget |
+| [dialog-forget-network](dialog-forget-network.jpg) | Dialog: Forget a network, on Cancel |
+| [dialog-forget-network-in-use](dialog-forget-network-in-use.jpg) | Dialog: Forget the network in use, asked again |
+| [settings-network-ethernet](settings-network-ethernet.jpg) | Settings: Network, Ethernet plugged in |
+| [pairing-stale-paired](pairing-stale-paired.jpg) | Pairing: a bonded pad whose key no longer works, paired fresh |
+| [setup-1-pairing](setup-1-pairing.jpg) | First-time setup, step 1: Connect a controller |
+| [setup-2-wifi](setup-2-wifi.jpg) | First-time setup, step 2: Wi-Fi |
+| [setup-2-joined](setup-2-joined.jpg) | First-time setup, step 2: joined, Next |
+| [setup-3-profile](setup-3-profile.jpg) | First-time setup, step 3: Who's playing |
+| [setup-4-tv](setup-4-tv.jpg) | First-time setup, step 4: Does this look right? |
+| [setup-4-tv-modes](setup-4-tv-modes.jpg) | First-time setup, step 4: the TV mode picker |
+| [setup-done-home](setup-done-home.jpg) | Home, the setup done |
