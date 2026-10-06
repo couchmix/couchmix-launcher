@@ -7,7 +7,8 @@
      Escape. The launcher's window turns keybinds off for itself
      (ToggleKeybinds, below), so while it has focus it gets F1 and Escape
      as it always has: F1 is Home there too (resume, or pause a game still
-     in front), and Escape is back, which in the Home menu resumes. -->
+     in front), and Escape is back, which on home leaves a suspended game
+     as it is (A or F1 resumes it). -->
 <labwc_config>
   <core>
     <decoration>server</decoration>
