@@ -2389,6 +2389,26 @@ class ProfileCrash(ProfileCase):
         self.assertEqual([e["what"] for e in self.sup.events() if e["kind"] == "reconcile"
                           and e["what"].startswith("profile_")], ["profile_saves_restored"])
 
+    def test_down_mid_delete_with_no_list_to_go_by(self):
+        # The same, and then profiles.json missing or unreadable: the list
+        # made from saves/ has the profile whose saves were renamed aside,
+        # so they're put back rather than emptied.
+        a = self.install("/game.wasc")
+        sam = self.add_profile("Sam")
+        self.set_profile(sam)
+        self.launch_and_quit(a, 0.2)
+        self.assertTrue(self.c.call("sync")["ok"])
+        hers = self.on_disk(self.sup.save_path(a, sam))
+        open(self.gate, "w").close()
+        self.assertTrue(self.c.call("delete_profile", id=sam)["ok"])
+        self.sup.kill()
+        os.remove(self.gate)
+        os.remove(os.path.join(self.root, "profiles.json"))
+        self.c = self.sup.start()
+        self.assertEqual(self.ids(), ["default", sam])
+        self.assertEqual(self.on_disk(self.sup.save_path(a, sam)), hers)
+        self.assertEqual(sorted(os.listdir(self.sup.dirs["saves"])), sorted(["default", sam]))
+
     def test_down_before_the_saves_went(self):
         a = self.install("/game.wasc")
         self.sup.kill()

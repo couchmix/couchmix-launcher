@@ -86,6 +86,15 @@ def clean_profile_name(name):
     return name
 
 
+def trashed_profile(name):
+    """The profile whose saves a saves/ entry called name holds, renamed
+    aside by a delete (.trash-<id>-<ns>), or None."""
+    if not name.startswith(".trash-"):
+        return None
+    pid = name[len(".trash-"):].rsplit("-", 1)[0]
+    return pid if valid_profile_id(pid) else None
+
+
 def parse_profiles(data):
     """profiles.json's contents -> (profiles, active). Raises ValueError
     for anything but a whole, valid list."""
@@ -669,7 +678,8 @@ class Library:
         """At start: profiles.json, or, when it's missing or can't be read,
         profiles made from the directories under saves/, so no save is ever
         without its profile: the --profile one first, as Player 1, then the
-        others. One that can't be read is kept, as profiles.json.bad-<n>."""
+        others, then any a delete had renamed aside. One that can't be read
+        is kept, as profiles.json.bad-<n>."""
         d, base = os.path.split(self.profiles_path)
         try:
             names = os.listdir(d)
@@ -706,9 +716,17 @@ class Library:
             names = []
         others = [n for n in names if n != first and not n.startswith(".") and os.path.isdir(self.profile_dir(n))]
         skipped = [n for n in others if not valid_profile_id(n)]  # not a name a profile could have
+        ids = [first] + [n for n in others if n not in skipped]
+        # A profile part way through being deleted (cmd_delete_profile's
+        # rename aside): with no list to say whether the delete got that far,
+        # it stays a profile, and reconcile puts its saves back.
+        for n in names:
+            pid = trashed_profile(n)
+            if pid and pid not in ids and os.path.isdir(os.path.join(self.saves_root, n)):
+                ids.append(pid)
         now = time.time()
         self.profiles = [{"id": pid, "name": f"Player {i + 1}", "color": i % PROFILE_COLORS, "created": now}
-                         for i, pid in enumerate([first] + [n for n in others if n not in skipped])]
+                         for i, pid in enumerate(ids)]
         self.active = first
         self.write_profiles()
         self.sup.events.write(kind, profiles=[p["id"] for p in self.profiles], active=self.active,
@@ -1320,8 +1338,8 @@ class Library:
         for name in sorted(os.listdir(self.saves_root)):
             path = os.path.join(self.saves_root, name)
             if name.startswith(".trash-"):
-                pid = name[len(".trash-"):].rsplit("-", 1)[0]
-                if self.profile(pid) and self.no_saves_dir(pid):
+                pid = trashed_profile(name)
+                if pid and self.profile(pid) and self.no_saves_dir(pid):
                     # cmd_delete_profile's rename, and a crash before
                     # profiles.json said the profile was gone: it's still a
                     # profile, and these are still its saves.
