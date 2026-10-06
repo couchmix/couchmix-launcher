@@ -88,3 +88,330 @@ Imager.
   failed join never leaves the Pi offline.
 - A fresh console goes from nothing to home with only a pad.
 - Everything that passed before still passes.
+
+## Results
+
+Branch `m18`, from `d3912f1`. Everything in the spec is built, with tests,
+and checked in the sim and on the Pi without hands. On the Pi nothing was
+joined, forgotten or changed on the network, and nothing was paired or
+removed. Left for the user: the hands-on list (HANDS_ON.md, "Milestone
+018"), which is where a real join, a real wrong password and the setup on
+real hardware get tried.
+
+In short:
+- The four fixes are in, each with tests. The re-pairing one replays the
+  10-06 case in the sim: a bonded pad that drops its own key, heard in
+  pairing mode, is paired fresh in one go.
+- The test screen's triggers rumble a Switch pad through hidraw. On the
+  Pi, against the real hid-nintendo, a held trigger got a packet at least
+  every 41 ms, and letting go silenced it 11 ms later.
+- Wi-Fi can be joined, re-joined with a new password and forgotten from
+  the pad. A join that fails goes back to the network that worked, by
+  itself, and says so. This was tested against the real `nmcli` talking
+  to python-dbusmock's NetworkManager, and against the sim's pretend
+  `nmcli`. On the Pi the Network screen shows Azule, connected, and a real
+  scan's list.
+- The first-time setup runs on a console with a marker file, which
+  setup.sh doesn't write. It was driven end to end in the sim with only
+  the pad, all four steps. On the user's Pi the marker isn't there and
+  couchmix-system says `setup: {"wanted": false}`.
+- The bench passes as before (37 pass, `stale_input_sigstop` fails as it
+  always has, `pairing` and `multi_pair` need the fake backend), with one
+  new check. Milestone 014's numbers hold.
+
+### What was built
+
+**The fixes:**
+1. **Player order** (`console.py`, `Order.qml`): no Done until every
+   connected pad has pressed A. Then Done appears, focused. B leaves at
+   any time.
+2. **Re-pairing a known pad** (`spike/bt/couchmix_bt.py`):
+   - On the pairing screen, a pad the Pi has a pairing for that's heard by
+     inquiry is waking up or in pairing mode. If it doesn't connect by
+     itself within 2 s (`--repair-grace`) and stay connected 1 s, its key
+     is taken as gone. The stale pairing is removed and the pad paired
+     fresh. A Pair answered AlreadyExists does the same.
+   - Each time that happens the pad's tries start over, so the
+     three-tries limit doesn't lock it out. That's at most 3 times a
+     session (`MULTI_FRESH`), so a removal that never takes still ends.
+   - A pad forgotten from anywhere else (Settings, `bluetoothctl`) starts
+     over too.
+   - After a Pair, BlueZ connects a HID pad by itself. Our Connect waits
+     3 s for that (`--self-connect`) instead of racing it: on 10-06 our
+     Connect began 70 ms after BlueZ's, and both failed.
+   - The fake backend has a `stale` op for the 10-06 case: a bonded pad
+     whose key no longer works, whose link flaps and whose Pair says
+     AlreadyExists until the pairing is removed.
+3. **The controller test screen:**
+   - A tap of B lights up like any button. Holding B (by its label: the
+     bottom button on a Nintendo pad) for 2 s leaves, with a ring filling
+     around the B in a "Hold B to leave" hint. The Rumble button is gone.
+     The subtitle says "Pull LT and RT to feel each motor", in the pad's
+     own names.
+   - The triggers drive the motors in couchmix-input: the left trigger
+     the left (low) motor, the right trigger the right one, the strength
+     following the pull. Both triggers moving in one read are one change.
+     The motors stop when the test does.
+   - **Switch pads** that hid-nintendo drives get report 0x10 on their
+     hidraw node. This is a Python port of the fork's
+     `src/switch_rumble.h`: its amplitude table, the default 160 and
+     320 Hz, a packet on each change and every 40 ms while it lasts
+     (never closer than 30 ms), and a silent one to stop. Any other pad
+     goes through SDL, renewed every 100 ms. The `rumble` command takes
+     the same path and its reply says which one.
+4. **Edit profile's hints:** with Delete profile focused, A reads "Delete
+   profile".
+
+**couchmix-system** (new `network.py`, `service.py`):
+- **Through `nmcli`** (no new packages), on a thread of its own, one job
+  at a time. It reads the devices, the saved connections, which one is
+  up, NetworkManager's connectivity and the nearby networks (one per
+  name, strongest first). It reads again whenever `nmcli monitor` says
+  something changed, and every minute (not while a game is in front).
+  A scan happens only while the Network screen or the setup's Wi-Fi step
+  is up, and at most every 10 s.
+- **Commands:** `network`, `wifi_scan`, `wifi_join` (`ssid`, and
+  `password` if needed) and `wifi_forget` (`ssid`). The state's `network`
+  holds what's there plus the job under way: starting, connecting,
+  checking, falling_back, then done with joined, fell_back,
+  fallback_failed or failed, and an error word (wrong_password,
+  out_of_range, no_internet, portal, needs_password, unsupported,
+  no_wifi).
+- **Never cut off:**
+  - A password (a new network, or Enter password on a saved one) makes a
+    connection of its own, `couchmix-trial-<name>`, with autoconnect off.
+    The one in use is left alone.
+  - The join worked if NetworkManager brings it up (`nmcli -w 45 con up`)
+    and, when the console was online before, its own check says full
+    within 10 s.
+  - If it worked, the trial is renamed to the network's name with
+    autoconnect on, so it comes back after a reboot. Other connections
+    stay as they were.
+  - If it failed, the trial is deleted and the old network is brought up
+    again, unless NetworkManager already went back to it by itself.
+  - A trial left by a crash is deleted at the next start, unless it's
+    the one up.
+  - Up with no internet is kept only if the console had none before.
+  - Forget deletes every saved connection with that name.
+- **Passwords** are never logged: the command log shows `password: true`.
+  `nmcli` gets one on its command line for the moment the connection is
+  made, as `nmcli dev wifi connect` would.
+- **The first-time setup's marker** is `~/couchmix/first-setup`
+  (`--setup-marker`). The state's `setup.wanted` says whether it's
+  there. `{"cmd": "setup", "run": true}` makes it (the hidden way to run
+  the setup again), and `{"cmd": "setup", "done": true}` (the launcher,
+  at the end) takes it away.
+- **polkit** (`spike/pi/setup.sh`, "Wi-Fi from the controller"): it
+  installs `/etc/polkit-1/rules.d/50-couchmix-network.rules` (root:polkitd,
+  0640). The rule says yes, with no password, when the subject is the
+  console's user (`couchmix`) and the action is one of exactly these:
+  - `org.freedesktop.NetworkManager.settings.modify.system`: add, change
+    and delete system connections;
+  - `org.freedesktop.NetworkManager.network-control`: bring connections
+    up and down;
+  - `org.freedesktop.NetworkManager.wifi.scan`: ask for a scan.
+
+  Nothing else: not turning Wi-Fi or networking off, the hostname, global
+  DNS, sleep, or anything outside NetworkManager. NetworkManager's own
+  policy and Debian's rule already allow these for an active local
+  session. The rule makes it so whatever logind thinks of the user
+  service's session.
+
+**The launcher** (new `netsetup.py`, `osk.py`'s password keyboard, four
+new QML screens):
+- **Settings > Network**, a section after Controllers:
+  - Ethernet when plugged in, then the Wi-Fi network in use with a signal
+    fan (four bars), a lock if secured, and "Connected" or what's wrong.
+  - Under it, nearby networks, strongest first: five, or three with
+    Ethernet above.
+  - A on a network that isn't saved joins it, asking for the password if
+    it's secured. On a saved one it offers Join, Enter password and
+    Forget, and on the one in use, Enter password and Forget.
+- **The password keyboard** (`WifiPassword.qml`): US keys with every
+  symbol under Shift. Characters are dots until Show, with no capital
+  added. It takes 8 to 63 characters (or 64 hex), and Join or Start
+  joins.
+- **Joining** (`WifiJoin.qml`): Connecting..., then Checking the
+  internet..., then "Connected to X" or a sentence: "That password didn't
+  work. Back on Azule.", "X is out of range.", "X has no internet." After
+  a wrong password, A is Try again, which goes back to the keyboard with
+  what was typed. B leaves while it joins, and a toast says how it went.
+- **Forget** asks "Forget X?" on Cancel. For the network in use it asks a
+  second time: "The console is on X now. It goes offline until it joins
+  another network."
+- **The first-time setup** comes up while couchmix-system says it's
+  wanted. The top bar shows "Step N of 4" in place of the clock and
+  buttons. Home does nothing, and B goes back a step.
+  1. The pairing screen; A is Next.
+  2. Wi-Fi (`SetupWifi.qml`): the networks nearby, then "Set up Wi-Fi
+     later" at the end of the list. It's skipped if the console is online
+     already.
+  3. "Who's playing?": the Add profile screen on the active profile, so
+     it renames Player 1. Start, or A on Save, is Next.
+  4. The TV check (`SetupTv.qml`): the mode in use with "Does this look
+     right?". Keep changes nothing; Choose another opens the mode picker.
+
+  It ends on home, and the marker goes.
+
+**The sim, the bench and the shots:**
+- `system/sim/fake_nmcli.py` is a pretend `nmcli` for the sim and the
+  headless tests: six networks (WPA2, WPA3, open with a portal, no
+  internet, WEP), saved connections, wrong passwords, Ethernet plugged in
+  and out, and `monitor`.
+- `drive.py screens` has a milestone 018 part, all on the sim's pad:
+  - the Network screen and its scan;
+  - Upstairs joined with a password typed on the keyboard;
+  - a wrong password on Neighbours 5G, back on Upstairs;
+  - the network menu, and forgetting the network in use, asked twice and
+    cancelled;
+  - Ethernet above Wi-Fi;
+  - no password in any log;
+  - the fake's bonded pad dropping its key, paired fresh on the pairing
+    screen;
+  - the setup, by its hidden command, through all four steps (joining
+    Couchmix Home at step 2) to home.
+
+  Order's Done, the B hold and the triggers are in the earlier parts.
+- The bench has a new check, `network_screen`. It opens Settings >
+  Network and checks the screen shows couchmix-system's network, the
+  same one `nmcli` says, and that a scan was asked for. It never presses
+  a network. `pad_test` now taps B (shown, stays), pulls the triggers
+  (couchmix-input's motors records) and holds B to leave.
+- `pi_shots.py` shoots the Network section and the B hold.
+- `spike/tests/pad_test_rumble_pi_test.py` is a Pi test of the triggers'
+  rumble through hidraw. It uses the bench's fake Bluetooth Pro
+  Controller, driven by the real hid-nintendo.
+
+### Tests
+
+| Suite | Where | Result |
+|---|---|---|
+| Launcher logic (new `test_console_network`, 26) | the Mac | 470 |
+| `test_launcher_ui`, `test_system_ui`, `test_settings_ui`, `test_library_screens`, `test_power`, `test_sockets`, `test_profiles_ui`, new `test_network_ui` | `m5-sim` | 96 (4 new) |
+| Launcher end to end (`test_launcher_library`), `test_power_real` | `m5-sim` | 12, 2 |
+| Library and supervisor (`run-library-tests.sh`) | `couchmix-sim`, no network | 304, 8 skipped |
+| couchmix-system (new `test_network`, 35) | the Mac; `m5-sim` | 156, 15 skipped; 156, 13 skipped |
+| `test_network`'s `Dbusmock`: the real `nmcli` against python-dbusmock's NetworkManager | `m18-nm-test` (`system/sim/nm`) | 35 |
+| couchmix-bt against python-dbusmock's BlueZ (the 10-06 case among the new ones) | `m13-cmbt-test` | 98 |
+| couchmix-input (new `SwitchRumbleTest`) | the Mac; `couchmix-sim` with `/dev/uinput` | 62, 4 skipped; 62 |
+| couchmix-dev (`test_tool`) | its Docker image | 68, 4 skipped |
+| The bench's, soak's and sweep's | the Mac | 87, 2 skipped |
+| `run.sh screens` light, dark; `design`; `real` | `m5-sim` | 121, 122, 35 and 11 checks pass |
+| The uinput bench, Qt launcher | `m5-sim`, `/dev` | 32 pass, `stale_input_sigstop` fails, 7 skipped (systemd, uhid, and `network_screen`: no NetworkManager) |
+
+`test_network` runs the same 13 cases against both fakes: what it
+reads; joining a new network; a wrong password falling back; the network
+in use with a wrong password and with its own; out of range; no
+internet, with and without a network before it; open, saved and
+unsupported networks; forget; a trial left by a crash; no password in
+the log; and what it refuses. The
+python-dbusmock template needed overrides to behave like the real thing:
+an activation that checks the access point and the password and fails
+with reason 7 or 53, an `Update2` that replaces the settings, and the
+active access point. They're in `system/tests/nm_mock.py`. `nmcli`'s
+secret agent only trusts a NetworkManager that's root's, so that image
+runs as root.
+
+`test_network_ui` draws the Network screen, the keyboard, a join and a
+wrong password, forgetting, and the four setup steps, in both modes,
+against the real couchmix-system with the pretend `nmcli`, with contrast
+checks.
+
+The sim's Settings mockup comparison now leaves out the section list
+below Controllers. Network pushes Storage, About and Power down a row,
+which the mockup doesn't have. Settings is 0.50% and 0.48% off its
+mockup, light and dark.
+
+`docs/design/compare/` has the sim's screens, light beside dark (89, 21
+new): Order with Done, the B hold, the Network screen (with Ethernet
+too), the network menu, the keyboard empty and typed, joining, joined,
+the wrong password, both forget questions, the stale pad paired fresh,
+and the setup's steps.
+
+### On the Pi
+
+Before deploying I saved the NetworkManager connections, the devices,
+the netplan files' sha256s and the Bluetooth pairings
+(`results/m18/before-network-bt.txt`). I deployed with `deploy.sh`, which
+installed the polkit rule, and restarted all five services. There were
+no hands.
+
+- **Permissions:** `nmcli general permissions`, from ssh, says yes for
+  network-control, settings.modify.system and wifi.scan. The rest say
+  auth or no.
+- **Network:** couchmix-system's state says Azule, WPA2, signal 57-72,
+  connectivity full, saved: Azule. Its scan found Azule and Azule-guest.
+  The `network_screen` check passed: the screen showed Azule, as `nmcli`
+  does, and a scan was asked for.
+- **The bench** (`checks --pad uinput`, `bench-20261006-120209`): 37
+  pass, `stale_input_sigstop` fails as always, `pairing` and
+  `multi_pair` skip. Home p95 was 28.3 ms (SIGSTOP) and 22.4 ms
+  (cooperative), and `restart_launcher` took 0.98 s. `pad_test`: every
+  button, stick and trigger shown; Home, Start and a tap of B did
+  nothing; the triggers drove the motors; still there at 1.2 s of B held,
+  gone at 2.04 s.
+- **Trigger rumble through hidraw** (`pad_test_rumble_pi_test.py`): ZL
+  held got 37 packets, the first 31 ms after the pull, never more than
+  41 ms apart, left motor only. Let go, a silent one came 11 ms later and
+  nothing after. ZR was the same on the right motor, and nothing came
+  after the test ended. Through the kernel this was a packet about every
+  5 s (milestone 013).
+- **Performance**, by `m4measure.py q` (`results/m18/m4m`):
+
+  | | Criterion | Milestone 017 | Now |
+  |---|---|---|---|
+  | Dropped frames browsing | 0 | 0 of 5,863 | 0 of 5,863 (5 min, 1,183 presses; longest frame 20.7 ms) |
+  | CPU animating / hidden | under 10% / 0 | 5.49% / 0.00% | 5.49% / 0.00% |
+  | Home p95 | under 30 ms | 22.4 ms (cooperative, 20 cycles) | 21.4 ms (cooperative, 20 cycles); the bench's 28.3 and 22.4 ms |
+  | PSS | under 200 MB | 147.2 / 157.5 MB | 149.1 MB at rest, 159.8 MB after browsing |
+  | Restart after a kill / cold | under 2 s | 1.21 s / 1.65 s | 1.19 s (1.17-1.22) / 1.67 s |
+
+  GPU memory was 71 MB at rest and 120 MB after browsing. Games behind
+  the launcher, hidden against its unit stopped: probe 492.6 vs 492.6 fps,
+  blocks4-wat 175.8 vs 170.2, apitest 148.5 vs 148.3.
+- **Screenshots by grim** (`pi_shots.py`; light, then dark, then light):
+  the screens as before, plus the Network section (on it, and in it on
+  Azule) and the test screen with B held, the ring part way. They're in
+  `docs/design/pi/`, light beside dark, and full size on the Pi in
+  `results/m18/shots/`. The profile screens weren't shot this time: the
+  Pi has two profiles now (Player 1 and Chris), and `pi_shots` only does
+  them from one, so as not to touch the user's. Milestone 017's are still
+  there.
+- **Found in `pi_shots.py`:** after the reboot in milestone 017, the
+  launcher's log still held the last boot's records, whose clock was
+  ahead. `pi_shots` matched those first, so it pressed B on the slow
+  start before the starting screen was up ("B didn't cancel the slow
+  start"). It now reads the log from where it ended when it started, as
+  the bench does. The second run had no notes but the profiles one.
+- **The first-time setup** wasn't run. `~/couchmix/first-setup` isn't
+  there and `status` says `setup: {"wanted": false}`, so the user's
+  console never shows it.
+- **Nothing changed:** after everything, the connections (names, uuids,
+  autoconnect), the devices, the netplan files' sha256s and the
+  Bluetooth pairings are the same as before. No `couchmix-trial-`
+  connection was ever made.
+- **Left running:** this branch's code, all five services active, home
+  in light, the screen awake, Screen off after at 15 minutes, the pairing
+  screen closed. Two profiles as found, Player 1 (active) and Chris. The
+  8BitDo is still paired.
+
+### Left
+
+- **The hands-on list:** the four fixes by hand, a wrong password on the
+  real Wi-Fi falling back, Azule re-joined with its password typed on the
+  pad, and the setup by its hidden command. How long the real
+  NetworkManager takes to give up on a wrong password is still unknown:
+  `nmcli -w 45` allows up to 45 s, then the way back.
+- **Enter password on Azule leaves two connections for it**: Imager's
+  netplan one and the new one, both autoconnect. That's harmless, and
+  Forget takes both. Replacing Imager's in place would mean the old one
+  is gone before the new one is known to work.
+- **Not supported:** WEP and 802.1X (WPA Enterprise) networks, and
+  signing in to a captive portal, each of which says so in a sentence.
+  Hidden networks aren't listed, and there's no way to type a name.
+- **The image for a new household**, with the marker in it, isn't made.
+  Nothing builds images yet. `{"cmd": "setup", "run": true}` stands in
+  for it.
+- **The setup's Wi-Fi step** puts "Set up Wi-Fi later" after every
+  network, so with a long list it's a scroll away. B goes back a step,
+  not past it.
