@@ -1938,6 +1938,8 @@ def sc_pad_silent_pairing(ctx):
     driven by the real hid-playstation (fake_pads.py), its motion sensor
     streaming; the bench's own pad is unplugged first, so it's the only
     one."""
+    if not ctx.pad:
+        return {"skipped": "needs --pad uinput (it takes the bench's pad away, and puts it back)"}
     if not ctx.qt_launcher():
         return {"skipped": "needs the Qt launcher (milestone 015's lost-pad screen)"}
     bt, why = bt_client(ctx, fake=False)
@@ -1951,7 +1953,7 @@ def sc_pad_silent_pairing(ctx):
     try:
         ctx.ensure_idle()
         session = pairing_session(bt)
-        if session and ctx.pad:
+        if session:
             close_pairing(ctx, bt, session)
         r = pads.call("add", id="lost", kind="ds4", mac="aa:bb:cc:00:15:01", rate_hz=250)
         if not r.get("ok"):
