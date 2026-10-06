@@ -174,7 +174,10 @@ sleep. The launcher freezes on the veil's last frame and draws nothing
 until it wakes (`slept` records what it cost). Any press on any pad, the
 power button, a key, or a pad connecting wakes it, and that press does
 nothing else, nor do its repeats; couchmix-input doesn't send that Home on
-to the supervisor. The logs have `screen_dim`, `screen_off`,
+to the supervisor. A BlueZ prompt, or a pad starting to pair on the
+pairing screen, wakes it too. If the output doesn't come back on (`wlopm`
+failing), the launcher asks again after 2, 5, 10 and then every 30
+seconds, and on any press. The logs have `screen_dim`, `screen_off`,
 `screen_wake` and `slept` (the launcher's) and `output_power`
 (couchmix-system's).
 
