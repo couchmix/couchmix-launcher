@@ -27,44 +27,36 @@ Home during a game shows the home screen with the game suspended (no Home
 menu), and Controllers is a section of Settings (the gear, up from the
 row).
 
-## Milestone 014: a look at the new launcher (about 20 minutes)
+The look at milestone 014's launcher was done on 2026-10-05: light and
+dark "look fantastic", the type weight is right, and the session's ten
+findings are MILESTONE_015.md, which changed them.
 
-From the sofa, with the 8BitDo. Tell me what looks or feels wrong; I
-watch the logs.
+## Milestone 015: the session's changes (about 10 minutes)
 
-1. **Reading it.** Light, then dark (Settings > Display > Appearance). Can
-   you read the game names, the hints at the bottom right, the badges and
-   the clock from where you sit? Does the focus ring show clearly on
-   every screen? The words are drawn a weight heavier than the mockups'
-   CSS says, so they look as heavy as in the screenshots you approved
-   (Chrome on the Mac thickens text): too heavy, or right? It's one
-   switch (`launcher/qml/Theme.qml`).
-2. **Home.** Move along the row and back; up to the avatar and gear, down
-   again. The row stops at each end. A on All games, then B.
-3. **A plays.** A on an installed game starts it, with no page in
-   between.
-4. **Home during a game.** Home: the home screen, the game first and
-   marked Suspended. A on it resumes; Home again does too. Home, then
-   right and A on another game: "Close X and start Y?"; Cancel, then try
-   Close and start once.
-5. **Options (+ on the 8BitDo).** On the suspended game: only Close game
-   and Game info; Close game, and its tile says Closing... until the game
-   has saved and closed. On another game: Game info, Uninstall and Remove
-   (cancel both). Is + where you expect it?
-6. **Game info.** Does it say enough? It leaves out facts the game doesn't
-   have, where the old page said "Not provided".
-7. **All games.** Scroll down a few rows and back: two whole rows show,
-   as in the mockup, and nothing of the next. Is it plain there's more?
-   A game that isn't installed says "Not installed" on home but
-   "Download" here, and "Can't be played" is "Can't play": the long words
-   don't fit the smaller tiles. Fine, or other words?
-8. **Settings.** Each section; Sound's volume with left and right; Power's
-   Restart asks with the focus on Cancel (cancel it).
-9. **Pairing.** Settings > Controllers > Pair a controller: does the
-   screen look right? Done closes it.
-10. **The pad dropping mid-game.** Start the probe, turn the 8BitDo off:
-    the game is suspended and the pairing screen comes over it after a few
-    seconds. Wake the pad, B: home, the game suspended; A resumes.
+From the sofa, with the 8BitDo, the TV's sound up a little. I watch the
+logs.
+
+1. **The tick.** Settings > Sound, A on Volume, then left and right a step
+   at a time: a short tick at each step, louder as it goes up. Then hold
+   left for a second: the ticks don't pile up (one every 0.12 s at most).
+   Too loud, too quiet, or the wrong sound?
+2. **Player order.** Settings > Controllers > Change player order. Press A
+   on the 8BitDo: it's Player 1, its LED stays on the first light. With a
+   second pad, press A on that one first: it becomes Player 1 and the
+   8BitDo Player 2, and each pad's LED changes as you press (the 8BitDo's
+   can take a few seconds: hid-nintendo holds each LED command in the
+   rate limiter milestone 013 found). B or Done ends it. Start a game:
+   the players are in the new order.
+3. **A pad into pairing mode mid-game.** Start the probe, then hold the
+   8BitDo's pairing button. The game pauses at once, and the pairing
+   screen comes over it about 5 s later (it took about 15 s before).
+   Before you press anything, I read the pad's link supervision timeout
+   (`hcitool lst`: 5000 ms, where it was 20000). Let the pad pair again
+   on the screen, B: home, the game suspended; A resumes.
+4. **While you're there:** the dialogs (Delete on a game's Options, it
+   starts on Cancel; left and A would delete), the TV mode row and its
+   picker (Settings > Display), All games' next row peeking in, and the
+   game tile shrinking when the gear has the focus. Anything off?
 
 ## Third session, with just the 8BitDo (about 30 minutes)
 

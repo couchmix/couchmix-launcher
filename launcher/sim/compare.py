@@ -15,6 +15,9 @@ right. From the repo root, after those three runs:
 It also writes README.md there, with how much of each mocked-up screen
 differs and how its words' weight compares (the design run's
 summary.json).
+
+`compare.py pi DIR` lays the Pi's grim shots (spike/bench/pi_shots.py's,
+copied into DIR) out light beside dark at half size, in docs/design/pi/.
 """
 
 import json
@@ -188,5 +191,30 @@ def readme(rows):
         f.write("\n".join(lines) + "\n")
 
 
+def pi(shots):
+    """The Pi's grim shots (spike/bench/pi_shots.py's <screen>-light.png
+    and -dark.png, copied from the Pi into shots), light beside dark at
+    half size, into docs/design/pi/<screen>.jpg."""
+    QGuiApplication(sys.argv)
+    out = os.path.join(REPO, "docs", "design", "pi")
+    os.makedirs(out, exist_ok=True)
+    names = sorted({f[:-len("-light.png")] for f in os.listdir(shots) if f.endswith("-light.png")})
+    for name in names:
+        light, dark = (QImage(os.path.join(shots, f"{name}-{m}.png")) for m in ("light", "dark"))
+        img = QImage(1920, 540, QImage.Format.Format_RGB32)
+        img.fill(QColor("#ffffff"))
+        p = QPainter(img)
+        for k, half in enumerate((light, dark)):
+            if not half.isNull():
+                p.drawImage(QRect(k * 960, 0, 960, 540), half.scaled(
+                    960, 540, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        p.end()
+        img.save(os.path.join(out, name + ".jpg"), "JPG", 85)
+    print(f"wrote {len(names)} images to {out}")
+    return 0
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    # compare.py: the sim's runs into docs/design/compare/; compare.py pi
+    # DIR: the Pi's grim shots in DIR into docs/design/pi/.
+    sys.exit(pi(sys.argv[2]) if sys.argv[1:2] == ["pi"] else main())
