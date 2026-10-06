@@ -231,6 +231,47 @@ class Randr:
         return out is not None, err
 
 
+class Wlopm:
+    """wlopm, for wlroots' output power management: an output turned off
+    stops sending a signal, so the TV can sleep, and wlr-randr still lists
+    it as enabled, in its mode. run as for Randr."""
+
+    def __init__(self, cmd="wlopm", run=subprocess.run, timeout=5.0):
+        self.cmd, self.run, self.timeout = cmd, run, timeout
+
+    def call(self, args):
+        """(stdout, None) or (None, why)."""
+        try:
+            r = self.run([self.cmd, *args], capture_output=True, text=True, timeout=self.timeout)
+        except FileNotFoundError:
+            return None, "wlopm isn't installed"
+        except subprocess.TimeoutExpired:
+            return None, "wlopm didn't answer"
+        except OSError as e:
+            return None, str(e)
+        if r.returncode != 0:
+            return None, (r.stderr or "").strip()[:300] or f"wlopm exited with {r.returncode}"
+        return r.stdout, None
+
+    def read(self):
+        """({output: True if on}, None), or (None, why). wlopm prints a
+        line per output: "HDMI-A-1 on"."""
+        out, err = self.call([])
+        if out is None:
+            return None, err
+        power = {}
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[1] in ("on", "off"):
+                power[parts[0]] = parts[1] == "on"
+        return power, None
+
+    def set(self, output, on):
+        """(True, None), or (False, why)."""
+        out, err = self.call(["--on" if on else "--off", output])
+        return out is not None, err
+
+
 def connectors(root="/sys/class/drm"):
     """{connector: (status, EDID digest)} for every DRM connector. Reading
     these doesn't probe the hardware, so polling them is cheap; a change

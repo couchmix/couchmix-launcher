@@ -11,7 +11,8 @@ whenever something in them changes:
                             "override": MODE | null, "preferred": MODE | null,
                             "modes": [MODE, ...]}, ...],
                "trial": {"output", "mode": MODE, "seconds": 15} | null,
-               "error": null | why there's no list of outputs},
+               "error": null | why there's no list of outputs,
+               "screen": {"off_s": 900, "dim_s": null, "power": "on" | "off"}},
    "sound": {"volume": 80, "muted": false, "step": 5, "output": sink description | null,
              "error": null | "No HDMI sound output." | "PipeWire isn't answering."},
    "power": null | {"action": "reboot|poweroff",
@@ -19,6 +20,12 @@ whenever something in them changes:
   MODE: {"id": "1920x1080@60000", "width", "height", "hz", "label"}. The
   first output is the one the launcher shows. failed and dry_run are said
   once; power is null again after them.
+  screen: the setting (milestone 016; settings.py) and whether the outputs
+  are on, as wlopm last left them or said at start. The launcher runs the
+  idle timer, as it sees the presses; this service turns the outputs off
+  and on when asked, and on by itself only when a game comes to the front
+  (the supervisor says launching or running), so a game never plays to a
+  dark TV.
 
 Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
   {"cmd": "status"}                     -> display, sound, power
@@ -35,6 +42,13 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                         sink at the new level (-> "ticked"), at
                                         most one every 0.12 s
   {"cmd": "mute", "on": true | false}   without "on": toggle
+  {"cmd": "set_screen_off", "seconds": 0 | 10-86400, "dim_seconds": 5 to seconds - 1}
+                                        saved; without dim_seconds (or null) the
+                                        launcher picks -> seconds, dim_seconds
+  {"cmd": "screen_power", "on": true | false}
+                                        every enabled output through wlopm
+                                        -> power; off is refused while a game
+                                        is launching or running
   {"cmd": "power", "action": "reboot" | "poweroff"}
       quits a game in front the way Quit does, so it saves; waits for it to
       exit (up to 10 s); then calls logind through systemctl. With
@@ -47,6 +61,8 @@ then its state events, to know whether a game is in front.
 The display is read at start, whenever a DRM connector's status or EDID
 changes (polled in sysfs, which costs nothing), and every 30 s. Sound is
 read at start and whenever PipeWire's objects change (pw-dump --monitor).
+Whether the outputs are on is read from wlopm at start, as an earlier run
+may have left them off (no wlopm: on).
 Everything goes to <results>/system.jsonl, timestamped with
 CLOCK_MONOTONIC like the other services; past 8 MB it becomes
 system.jsonl.1 and a new one starts.
@@ -66,11 +82,12 @@ import time
 import traceback
 
 from . import display, edid, info
-from .display import TRIAL_S, Display, Randr
-from .settings import Settings
+from .display import TRIAL_S, Display, Randr, Wlopm
+from .settings import Settings, dim_ok, screen_off_ok
 from .sound import STEP, Sound, Wpctl
 
 GAME_STATES = ("launching", "running", "paused")
+FRONT_STATES = ("launching", "running")  # a game on the screen: the outputs go on
 LOG_MAX = 8 << 20  # system.jsonl rotates to system.jsonl.1 past this
 QUIT_WAIT_S = 10.0  # the supervisor kills a game 3 s after SIGTERM; this is margin
 SUP_RETRY_S = 1.0
@@ -193,6 +210,8 @@ class Service:
                                invented=lambda name: edid.invented(name, cmdline, args.drm))
         self.audio = audio or Wpctl(run)
         self.sound = Sound(self.audio, self.settings, self.log)
+        self.wlopm = Wlopm(args.wlopm, run)
+        self.screen_power = "on"  # until wlopm says otherwise at start
         self.sel = selectors.DefaultSelector()
         self.timers = []  # heap of (when, n, fn)
         self.timer_n = 0
@@ -220,7 +239,9 @@ class Service:
     # ── what goes out ──
     def state(self):
         p = self.power
-        return {"display": self.display.wire(), "sound": self.sound.wire(),
+        d = self.settings.data["display"]
+        screen = {"off_s": d["screen_off_s"], "dim_s": d["dim_s"], "power": self.screen_power}
+        return {"display": {**self.display.wire(), "screen": screen}, "sound": self.sound.wire(),
                 "power": {k: p[k] for k in ("action", "state", "detail")} if p else None}
 
     def publish(self):
@@ -266,6 +287,35 @@ class Service:
         if self.display.trial is trial:
             self.display.revert("timeout")
             self.publish()
+
+    # ── the screen's power ──
+    def read_screen_power(self):
+        """What wlopm says: off if any output the display knows (or any at
+        all, if it knows none) is off. Unanswered, it stays as it was."""
+        power, err = self.wlopm.read()
+        if power is not None:
+            known = {o.name for o in self.display.outputs if o.enabled}
+            ons = [v for k, v in power.items() if k in known] or list(power.values())
+            self.screen_power = "on" if all(ons) else "off"
+        return power, err
+
+    def set_screen_power(self, on, why):
+        """Every enabled output on or off. The error, or None."""
+        # No outputs known (wlr-randr failing, say): all of them.
+        names = [o.name for o in self.display.outputs if o.enabled] or ["*"]
+        t0 = time.monotonic()
+        err = None
+        for name in names:
+            ok, err = self.wlopm.set(name, on)
+            if not ok:
+                break
+        if err is None:
+            self.screen_power = "on" if on else "off"
+        else:
+            self.read_screen_power()  # some of it may have taken
+        self.log("output_power", on=on, outputs=names, ok=err is None, error=err,
+                 took_ms=round((time.monotonic() - t0) * 1000), why=why, power=self.screen_power)
+        return err
 
     # ── sound ──
     def sync_sound(self):
@@ -413,6 +463,7 @@ class Service:
             self.after(SUP_RETRY_S, self.sup_connect)
 
     def handle_sup(self, msg):
+        was = self.sup_state
         if msg.get("reply_to") == "status" and msg.get("ok"):
             self.sup_state = msg.get("state")
         elif msg.get("event") == "state":
@@ -423,6 +474,11 @@ class Service:
             self.sup_state = None if self.sup_state in GAME_STATES else self.sup_state
             if self.power and self.power["state"] == "quitting":
                 return self.power_go(self.power["n"], "nothing_to_quit")
+        # A game coming to the front gets the screen on. Only as it comes:
+        # a wlopm that won't answer isn't asked again on every message.
+        if self.sup_state in FRONT_STATES and self.sup_state != was and self.screen_power == "off":
+            self.set_screen_power(True, "game")
+            self.publish()
         # Only a state the supervisor has said counts: any other message can
         # come in before its status reply.
         if (self.power and self.power["state"] == "quitting" and self.sup_state is not None
@@ -482,6 +538,26 @@ class Service:
             on = msg.get("on")
             self.sound.change(muted=(not self.sound.want["muted"]) if on is None else bool(on))
             return {"ok": True, "muted": self.sound.want["muted"]}
+        if cmd == "set_screen_off":
+            off, dim = msg.get("seconds"), msg.get("dim_seconds")
+            if not screen_off_ok(off):
+                return {"ok": False, "error": "seconds is 0 (never) or 10 to 86400"}
+            if not dim_ok(dim, off):
+                return {"ok": False, "error": "dim_seconds is null, or 5 up to seconds"}
+            d = self.settings.data["display"]
+            d["screen_off_s"], d["dim_s"] = off, dim
+            self.settings.save()
+            self.log("screen_off_set", off_s=off, dim_s=dim)
+            return {"ok": True, "seconds": off, "dim_seconds": dim}
+        if cmd == "screen_power":
+            on = msg.get("on")
+            if not isinstance(on, bool):
+                return {"ok": False, "error": "on is true or false"}
+            if not on and self.sup_state in FRONT_STATES:
+                return {"ok": False, "error": "a game is in front", "power": self.screen_power}
+            err = self.set_screen_power(on, "asked")
+            return {"ok": False, "error": err, "power": self.screen_power} if err else \
+                {"ok": True, "power": self.screen_power}
         if cmd == "power":
             return self.power_start(msg.get("action"))
         return {"ok": False, "error": f"unknown command {cmd!r}"}
@@ -553,6 +629,8 @@ class Service:
         # The mode first: the launcher's unit waits for READY (Before=), so
         # its first frame is already in the right mode.
         self.display_poll()
+        power, err = self.read_screen_power()
+        self.log("output_power_read", outputs=power, error=err, power=self.screen_power)
         sd_notify("READY=1")
         self.sound_poll()
         self.start_monitor()
@@ -650,6 +728,7 @@ def main(argv=None):
     p.add_argument("--results", default=os.path.join(home, "couchmix", "results"))
     p.add_argument("--settings", default=os.path.join(home, "couchmix", "settings.json"))
     p.add_argument("--wlr-randr", default="wlr-randr", help="the wlr-randr command")
+    p.add_argument("--wlopm", default="wlopm", help="the wlopm command, to turn the outputs off and on")
     p.add_argument("--drm", default="/sys/class/drm", help="where the DRM connectors are, to notice hotplugs")
     p.add_argument("--kernel-cmdline", default="/proc/cmdline",
                    help="its video= mode is checked against the TV's EDID (see edid.py)")

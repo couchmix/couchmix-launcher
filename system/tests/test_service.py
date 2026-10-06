@@ -2,7 +2,8 @@
 """couchmix-system over its socket, with a fake compositor, fake PipeWire
 and a fake supervisor: the state on connect, volume and mute, a display
 mode tried and kept, a TV plugged in, power with and without a game in
-front, and settings across a restart. Standard library only."""
+front, the screen turned off and on, and settings across a restart.
+Standard library only."""
 
 import json
 import os
@@ -160,6 +161,7 @@ class Base(unittest.TestCase):
         self.audio = FakeAudio([HDMI0, HDMI1], default=HDMI1.name)
         self.ran = []  # (when, args) of every command the service ran
         self.replies = {}
+        self.power = {"HDMI-A-1": "on"}  # what the fake wlopm has
         self.sup = None
         # Quicker than for real, so the tests don't wait.
         self.patch(service, "DRM_EVERY_S", 0.05)
@@ -182,15 +184,33 @@ class Base(unittest.TestCase):
 
     def run_cmd(self, args, **kw):
         self.ran.append((time.monotonic(), list(args)))
+        if args[0] == "wlopm" and "wlopm" not in self.replies:
+            return self.fake_wlopm(args)
         rc, out, err = self.replies.get(args[0], (0, "", ""))
         if rc is None:
             raise FileNotFoundError(args[0])
         return subprocess.CompletedProcess(args, rc, out, err)
 
+    def fake_wlopm(self, args):
+        """wlopm over self.power: {output: "on" | "off"}, or None when it
+        isn't installed."""
+        if self.power is None:
+            raise FileNotFoundError(args[0])
+        if len(args) == 1:
+            return subprocess.CompletedProcess(args, 0, "".join(f"{k} {v}\n" for k, v in self.power.items()), "")
+        op, name = args[1:]
+        if name not in self.power:
+            return subprocess.CompletedProcess(args, 1, "", f"ERROR: output {name} not found\n")
+        self.power[name] = op[2:]
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    def wlopm_calls(self):
+        return [a[1:] for _, a in self.ran if a[0] == "wlopm"]
+
     def args(self, dry_run=True):
         return types.SimpleNamespace(
             listen=os.path.join(self.tmp, "system.sock"), socket=os.path.join(self.tmp, "sup.sock"),
-            results=self.tmp, settings=os.path.join(self.tmp, "settings.json"), wlr_randr="wlr-randr",
+            results=self.tmp, settings=os.path.join(self.tmp, "settings.json"), wlr_randr="wlr-randr", wlopm="wlopm",
             drm=self.drm, kernel_cmdline=self.cmdline_path(), power_dry_run=dry_run,
             launcher_dir=os.path.join(self.tmp, "launcher"),
             spike_dir=os.path.join(self.tmp, "spike"), runner_stamp=os.path.join(self.tmp, "stamp"))
@@ -374,6 +394,119 @@ class Sound(Base):
         self.assertEqual(self.audio.levels[157], [80, False])
         self.assertGreaterEqual(len(procs), 2, "the monitor was started again")
         self.assertTrue(self.logged("pipewire_monitor_ended"))
+
+
+class Screen(Base):
+    """Milestone 016: the screen-off setting, and the outputs off and on
+    through wlopm."""
+
+    def test_the_setting_and_its_state(self):
+        c = self.start()
+        first = c.wait(lambda m: m.get("event") == "system")
+        self.assertEqual(first["display"]["screen"], {"off_s": 900, "dim_s": None, "power": "on"})
+        r = c.call("set_screen_off", seconds=60, dim_seconds=20)
+        self.assertEqual((r["ok"], r["seconds"], r["dim_seconds"]), (True, 60, 20))
+        self.assertTrue(c.state(lambda m: m["display"]["screen"] == {"off_s": 60, "dim_s": 20, "power": "on"}))
+        r = c.call("set_screen_off", seconds=1800)
+        self.assertEqual((r["seconds"], r["dim_seconds"]), (1800, None), "dimming back to the launcher's")
+        self.assertTrue(c.call("set_screen_off", seconds=0)["ok"], "never")
+        for bad in ({"seconds": 5}, {"seconds": 86401}, {"seconds": True}, {"seconds": "900"}, {},
+                    {"seconds": 60, "dim_seconds": 60}, {"seconds": 60, "dim_seconds": 4},
+                    {"seconds": 0, "dim_seconds": 10}):
+            self.assertFalse(c.call("set_screen_off", **bad)["ok"], bad)
+        self.assertEqual(c.call("status")["display"]["screen"]["off_s"], 0)
+        self.svc.settings.flush()
+        with open(self.svc.args.settings) as f:
+            saved = json.load(f)["display"]
+        self.assertEqual((saved["screen_off_s"], saved["dim_s"]), (0, None))
+
+    def test_off_and_on(self):
+        c = self.start()
+        r = c.call("screen_power", on=False)
+        self.assertEqual((r["ok"], r["power"]), (True, "off"))
+        self.assertEqual(self.power, {"HDMI-A-1": "off"})
+        self.assertTrue(c.state(lambda m: m["display"]["screen"]["power"] == "off"))
+        self.assertTrue(c.call("screen_power", on=True)["ok"])
+        self.assertEqual(self.power, {"HDMI-A-1": "on"})
+        self.assertEqual(self.wlopm_calls(), [[], ["--off", "HDMI-A-1"], ["--on", "HDMI-A-1"]])
+        self.assertFalse(c.call("screen_power")["ok"])
+        logged = self.logged("output_power")
+        self.assertEqual([(r["on"], r["outputs"], r["ok"], r["why"]) for r in logged],
+                         [(False, ["HDMI-A-1"], True, "asked"), (True, ["HDMI-A-1"], True, "asked")])
+        self.assertIsInstance(logged[0]["took_ms"], int)
+
+    def test_no_wlopm(self):
+        self.power = None
+        c = self.start()
+        self.assertEqual(c.call("status")["display"]["screen"]["power"], "on", "assumed on")
+        r = c.call("screen_power", on=False)
+        self.assertEqual((r["ok"], r["error"], r["power"]), (False, "wlopm isn't installed", "on"))
+        self.assertEqual(self.logged("output_power")[0]["error"], "wlopm isn't installed")
+
+    def test_wlopm_refusing(self):
+        self.replies["wlopm"] = (1, "", "")
+        c = self.start()
+        r = c.call("screen_power", on=False)
+        self.assertEqual((r["ok"], r["error"]), (False, "wlopm exited with 1"))
+
+    def test_left_off_by_an_earlier_run(self):
+        self.power = {"HDMI-A-1": "off", "HDMI-A-2": "on"}
+        c = self.start()
+        self.assertEqual(c.call("status")["display"]["screen"]["power"], "off")
+        self.assertEqual(self.logged("output_power_read")[0]["outputs"], {"HDMI-A-1": False, "HDMI-A-2": True})
+        self.assertEqual(self.power["HDMI-A-1"], "off", "nothing turns it on by itself")
+
+    def test_a_game_coming_to_the_front_turns_it_on(self):
+        c = self.start(sup_state="idle")
+        time.sleep(0.2)  # the status reply
+        c.call("screen_power", on=False)
+        self.sup.say({"event": "state", "state": "paused"})
+        time.sleep(0.2)
+        self.assertEqual(self.power["HDMI-A-1"], "off", "a suspended game isn't in front")
+        self.sup.say({"event": "state", "state": "launching"})
+        self.assertTrue(c.wait(lambda m: m.get("event") == "system" and m["display"]["screen"]["power"] == "on",
+                               since=c.mark))
+        self.assertEqual(self.power["HDMI-A-1"], "on")
+        self.assertEqual(self.logged("output_power")[-1]["why"], "game")
+        r = c.call("screen_power", on=False)
+        self.assertEqual((r["ok"], r["error"]), (False, "a game is in front"))
+        self.assertEqual(self.power["HDMI-A-1"], "on")
+
+    def test_a_game_running_at_start_turns_it_on(self):
+        self.power = {"HDMI-A-1": "off"}
+        c = self.start(sup_state="running")
+        self.assertTrue(c.wait(lambda m: m.get("event") == "system" and m["display"]["screen"]["power"] == "on"))
+        self.assertEqual(self.power["HDMI-A-1"], "on")
+
+
+class FakeWlopm(unittest.TestCase):
+    """The sims' stand-in (sim/bin/wlopm)."""
+
+    def wlopm(self, *args, fake_randr=False):
+        env = {**os.environ, "COUCHMIX_FAKE_DIR": self.dir}
+        if fake_randr:
+            env["PATH"] = os.path.join(os.path.dirname(HERE), "sim", "bin") + os.pathsep + env.get("PATH", "")
+        else:
+            env["PATH"] = "/nonexistent"
+        r = subprocess.run([sys.executable, os.path.join(os.path.dirname(HERE), "sim", "bin", "wlopm"), *args],
+                           env=env, capture_output=True, text=True, timeout=10)
+        return r.returncode, r.stdout
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="m16-wlopm-")
+
+    def test_headless(self):
+        self.assertEqual(self.wlopm(), (0, "HEADLESS-1 on\n"))
+        self.assertEqual(self.wlopm("--off", "HEADLESS-1"), (0, ""))
+        self.assertEqual(self.wlopm(), (0, "HEADLESS-1 off\n"))
+        self.assertEqual(self.wlopm("--on", "*")[0], 0)
+        self.assertEqual(self.wlopm(), (0, "HEADLESS-1 on\n"))
+        self.assertEqual(self.wlopm("--off", "HDMI-A-1")[0], 1)
+
+    def test_the_recorded_tv(self):
+        self.assertEqual(self.wlopm(fake_randr=True), (0, "HDMI-A-1 on\n"))
+        self.assertEqual(self.wlopm("--off", "*", fake_randr=True)[0], 0)
+        self.assertEqual(self.wlopm(fake_randr=True), (0, "HDMI-A-1 off\n"))
 
 
 class Power(Base):
