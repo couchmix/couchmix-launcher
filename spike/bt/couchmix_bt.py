@@ -246,6 +246,7 @@ LINK_TIMEOUT_S = 5.0
 LSTO_HELPER = "/usr/local/libexec/couchmix-lsto"
 LSTO_TRIES = 4  # the helper is tried this often, 0.5 s apart, for a link the kernel doesn't know yet
 LSTO_RETRY_S = 0.5
+LSTO_SLOTS = (1600, 0xFFFF)  # what the helper writes: 1 s to the spec's most, 40.9 s
 # Every RSSI reading goes to the event log, not journald.
 QUIET = ("rssi",)
 
@@ -1366,7 +1367,7 @@ class Manager:
         self.spawn(self.link_timeout(dev.address, dev.name), "link_timeout")
 
     async def link_timeout(self, address, name):
-        slots = max(1, min(0xFFFF, round(self.args.link_timeout / 0.000625)))
+        slots = max(LSTO_SLOTS[0], min(LSTO_SLOTS[1], round(self.args.link_timeout / 0.000625)))
         adapter = (self.backend.adapter_path or "/hci0").rsplit("/", 1)[-1]
         out = {}
         for attempt in range(LSTO_TRIES):
@@ -2335,7 +2336,7 @@ def main():
                         "device (0: never)")
     p.add_argument("--link-timeout", type=float, default=LINK_TIMEOUT_S,
                    help="seconds of silence after which a gamepad's link drops (its link supervision "
-                        "timeout, set once it connects; the spec's default is 20; 0: left alone)")
+                        "timeout, set once it connects; the spec's default is 20; 0: left alone; else 1 to 40.9)")
     p.add_argument("--lsto-helper", default=LSTO_HELPER,
                    help="the program that sets it (couchmix_lsto.c, with cap_net_raw)")
     p.add_argument("--sys-input", default=SYS_INPUT, help=argparse.SUPPRESS)

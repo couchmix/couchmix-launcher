@@ -1947,6 +1947,14 @@ print(json.dumps({"ok": True, "address": address, "adapter": sys.argv[2], "handl
         self.wait_logged("link_timeout", address=self.PAD, ok=True)
         self.assertEqual(self.lsto_calls(), [["-i", "hci0", self.PAD, "6400"]])
 
+    def test_a_timeout_out_of_the_helpers_range_is_brought_into_it(self):
+        """The helper writes 1 s to 40.9 s: under a second a pad's own
+        stalls would drop it."""
+        self.add_paired_pad(self.PAD, connected=True)
+        self.start_manager("--link-timeout", "0.2", "--lsto-helper", self.fake_lsto())
+        self.wait_logged("link_timeout", address=self.PAD, ok=True)
+        self.assertEqual(self.lsto_calls(), [["-i", "hci0", self.PAD, "1600"]])
+
     def test_a_link_the_kernel_hasnt_got_yet_is_tried_again(self):
         self.add_paired_pad(self.PAD)
         self.start_manager("--link-timeout", "5", "--lsto-helper", self.fake_lsto(fail=2))

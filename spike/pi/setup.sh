@@ -271,21 +271,30 @@ say "a pad's link supervision timeout (couchmix-lsto)"
 # xattr (VFS_CAP_REVISION_2, effective, permitted cap_net_raw = 13). Undo:
 #   sudo rm /usr/local/libexec/couchmix-lsto
 lsto=/usr/local/libexec/couchmix-lsto
-tmp=$(mktemp)
-gcc -O2 -Wall -Wextra -o "$tmp" "$SPIKE/bt/couchmix_lsto.c"
-has_cap() {
-  sudo python3 -c 'import os, sys; os.getxattr(sys.argv[1], "security.capability")' "$lsto" 2>/dev/null
+# Up to date means the same build, root:<group> 0750, and exactly that
+# capability: anything else is installed again. If it doesn't build,
+# couchmix-bt carries on without it (pads keep the 20 s).
+lsto_ok() {
+  [ "$(stat -c '%U:%G %a' "$lsto" 2>/dev/null)" = "root:$(id -gn) 750" ] &&
+    sudo python3 -c 'import os, struct, sys; sys.exit(os.getxattr(sys.argv[1], "security.capability") != struct.pack("<5I", 0x02000001, 1 << 13, 0, 0, 0))' "$lsto" 2>/dev/null
 }
-if ! cmp -s "$tmp" "$lsto" || ! has_cap; then
-  sudo install -D -o root -g "$(id -gn)" -m 750 "$tmp" "$lsto"
-  sudo python3 -c 'import os, struct, sys; os.setxattr(sys.argv[1], "security.capability", struct.pack("<5I", 0x02000001, 1 << 13, 0, 0, 0))' "$lsto"
-  echo "installed $lsto with cap_net_raw"
+tmp=$(mktemp)
+if gcc -O2 -Wall -Wextra -o "$tmp" "$SPIKE/bt/couchmix_lsto.c"; then
+  if ! cmp -s "$tmp" "$lsto" || ! lsto_ok; then
+    # install replaces the file, and its chown would clear a capability
+    # anyway: the capability goes on last.
+    sudo install -D -o root -g "$(id -gn)" -m 750 "$tmp" "$lsto"
+    sudo python3 -c 'import os, struct, sys; os.setxattr(sys.argv[1], "security.capability", struct.pack("<5I", 0x02000001, 1 << 13, 0, 0, 0))' "$lsto"
+    echo "installed $lsto with cap_net_raw"
+  else
+    echo "up to date"
+  fi
+  # Whether it may write, as this user, with no pad needed.
+  "$lsto" --check || echo "WARNING: couchmix-lsto can't set a pad's link supervision timeout"
 else
-  echo "up to date"
+  echo "WARNING: couchmix-lsto didn't build: pads keep the 20 s link supervision timeout"
 fi
 rm -f "$tmp"
-# Whether it may write, as this user, with no pad needed.
-"$lsto" --check || echo "WARNING: couchmix-lsto can't set a pad's link supervision timeout"
 
 say "uhid and hid-tools for the bench's fake Bluetooth pads"
 # fake_pads.py makes DualShock 4 and DualSense pads out of uhid, which the
