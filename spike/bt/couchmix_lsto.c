@@ -164,14 +164,53 @@ static int command(int fd, uint16_t opcode, const uint8_t *params, uint8_t plen,
     }
 }
 
+static int open_adapter(void) {
+    int dev;
+    char tail;
+    if (sscanf(adapter, "hci%d%c", &dev, &tail) != 1 || dev < 0)
+        fail("bad_adapter", "an adapter is hciN");
+    int fd = socket(AF_BLUETOOTH, SOCK_RAW | SOCK_CLOEXEC, BTPROTO_HCI);
+    if (fd < 0)
+        fail("no_bluetooth", strerror(errno));
+    struct sockaddr_hci sa = {AF_BLUETOOTH, (unsigned short)dev, HCI_CHANNEL_RAW};
+    if (bind(fd, (struct sockaddr *)&sa, sizeof sa) < 0)
+        fail("no_adapter", strerror(errno));
+    struct hci_filter f;
+    memset(&f, 0, sizeof f);
+    f.type_mask = 1u << HCI_EVENT_PKT;
+    f.event_mask[0] = (1u << EVT_CMD_COMPLETE) | (1u << EVT_CMD_STATUS);
+    if (setsockopt(fd, SOL_HCI, HCI_FILTER, &f, sizeof f) < 0)
+        fail("filter_failed", strerror(errno));
+    return fd;
+}
+
+/* --check: whether it may write at all, with no pad needed. It writes the
+ * timeout of a handle no link has (0x0eff, the highest there is); the
+ * controller answers Unknown Connection Identifier (0x02), which it can
+ * only say if the kernel let the command through. Without the capability
+ * the kernel refuses it first (not_permitted). */
+static int check(void) {
+    int fd = open_adapter();
+    uint8_t p[4] = {0xff, 0x0e, 0x40, 0x1f};
+    uint8_t r[8];
+    if (command(fd, OP_WRITE_LSTO, p, 4, r, sizeof r) < 1)
+        fail("write_failed", "Write Link Supervision Timeout didn't answer");
+    close(fd);
+    printf("{\"ok\": true, \"adapter\": \"%s\", \"check\": \"it may write: the controller answered 0x%02x "
+           "for a link that isn't there\"}\n", adapter, r[0]);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     int arg = 1;
     if (arg + 1 < argc && strcmp(argv[arg], "-i") == 0) {
         snprintf(adapter, sizeof adapter, "%s", argv[arg + 1]);
         arg += 2;
     }
+    if (arg + 1 == argc && strcmp(argv[arg], "--check") == 0)
+        return check();
     if (arg >= argc || argc - arg > 2) {
-        fprintf(stderr, "usage: couchmix-lsto [-i hciN] ADDRESS [SLOTS]\n");
+        fprintf(stderr, "usage: couchmix-lsto [-i hciN] ADDRESS [SLOTS] | [-i hciN] --check\n");
         return 2;
     }
     address = argv[arg];
@@ -186,18 +225,7 @@ int main(int argc, char **argv) {
         if (*end || want < 1 || want > 0xffff)
             fail("bad_slots", "slots are 1 to 65535, 0.625 ms each");
     }
-    int dev;
-    char tail;
-    if (sscanf(adapter, "hci%d%c", &dev, &tail) != 1 || dev < 0)
-        fail("bad_adapter", "an adapter is hciN");
-
-    int fd = socket(AF_BLUETOOTH, SOCK_RAW | SOCK_CLOEXEC, BTPROTO_HCI);
-    if (fd < 0)
-        fail("no_bluetooth", strerror(errno));
-    struct sockaddr_hci sa = {AF_BLUETOOTH, (unsigned short)dev, HCI_CHANNEL_RAW};
-    if (bind(fd, (struct sockaddr *)&sa, sizeof sa) < 0)
-        fail("no_adapter", strerror(errno));
-
+    int fd = open_adapter();
     struct hci_conn_info_req req;
     memset(&req, 0, sizeof req);
     req.bdaddr = ba;
@@ -206,13 +234,6 @@ int main(int argc, char **argv) {
         fail("not_connected", strerror(errno));
     uint16_t handle = req.conn_info[0].handle;
     const char *role = req.conn_info[0].link_mode & HCI_LM_MASTER ? "central" : "peripheral";
-
-    struct hci_filter f;
-    memset(&f, 0, sizeof f);
-    f.type_mask = 1u << HCI_EVENT_PKT;
-    f.event_mask[0] = (1u << EVT_CMD_COMPLETE) | (1u << EVT_CMD_STATUS);
-    if (setsockopt(fd, SOL_HCI, HCI_FILTER, &f, sizeof f) < 0)
-        fail("filter_failed", strerror(errno));
 
     uint8_t h[2] = {handle & 0xff, handle >> 8};
     uint8_t r[8];

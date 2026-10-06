@@ -62,6 +62,15 @@ class Helper(unittest.TestCase):
         code, out = self.run_it('E4:17:D8:C5:97:0"')
         self.assertEqual((out["error"], out["address"]), ("bad_address", "?"))
 
+    def test_check_needs_an_adapter_too(self):
+        """--check writes to a link that isn't there, to see that it may:
+        here there's no adapter to ask."""
+        code, out = self.run_it("-i", "hci7", "--check")
+        self.assertEqual((code, out["ok"]), (1, False))
+        self.assertIn(out["error"], ("no_bluetooth", "no_adapter"))
+        code, out = self.run_it("--check", "8000")
+        self.assertEqual((code, out["error"]), (1, "bad_address"), "--check takes nothing more")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -284,6 +284,8 @@ else
   echo "up to date"
 fi
 rm -f "$tmp"
+# Whether it may write, as this user, with no pad needed.
+"$lsto" --check || echo "WARNING: couchmix-lsto can't set a pad's link supervision timeout"
 
 say "uhid and hid-tools for the bench's fake Bluetooth pads"
 # fake_pads.py makes DualShock 4 and DualSense pads out of uhid, which the
