@@ -236,6 +236,18 @@ class Log:
     def read(self, since=0.0):
         return read_jsonl(self.path, since, self.start, self.inode)
 
+    def recent(self, nbytes=2 << 20):
+        """The last records, from before the bench started too: what state
+        a service was left in (the screen asleep, say). File order, not
+        timestamps, says which came last."""
+        try:
+            size = os.stat(self.path).st_size
+        except OSError:
+            return []
+        out = []
+        _read_records(self.path, float("-inf"), max(0, size - nbytes), out)
+        return out
+
 
 def read_frames(path):
     """Frames as (frame, seconds). Reads the supervisor's "frame us" files and
@@ -2035,11 +2047,24 @@ def wake_screen(ctx):
     (select), and waits for it to say so."""
     if not ctx.pad:
         return False
-    last = [e for e in ctx.launcher_events() if e["kind"] in ("screen_dim", "screen_off", "screen_wake")]
-    if not last or last[-1]["kind"] == "screen_wake":
+    # From before the bench too: the screen may have gone dark before it
+    # started. A launcher that started since is awake.
+    last = [e for e in ctx.launcher_log.recent()
+            if e["kind"] in ("screen_dim", "screen_off", "screen_wake", "launcher_start")]
+    if not last or last[-1]["kind"] in ("screen_wake", "launcher_start"):
         return False
     t = ctx.pad.tap("select")
     return bool(ctx.wait_launcher("screen_wake", t, timeout=3))
+
+
+def leave_pairing_screen(ctx):
+    """The pairing screen a run without a pad left up (it stays until it's
+    closed, however many pads connect): B, back to home."""
+    screens = [e for e in ctx.launcher_log.recent() if e["kind"] in ("screen", "launcher_start")]
+    if not ctx.pad or not screens or screens[-1].get("screen") != "pairing":
+        return False
+    t = ctx.pad.tap("b")
+    return bool(ctx.wait_launcher("screen", t, timeout=3, screen="home"))
 
 
 def launcher_pid(ctx):
@@ -2098,8 +2123,15 @@ def sc_screen_sleep(ctx):
         return {"skipped": f"needs couchmix-system ({e})"}
     ctx.ensure_idle()
     wake_screen(ctx)
+    leave_pairing_screen(ctx)
     out, pid = {}, launcher_pid(ctx)
     try:
+        # On home's row, not at its right end, so the right after the
+        # waking one has somewhere to go: an earlier check can leave the
+        # focus on the gear, where right does nothing.
+        ctx.pad.tap("down")
+        ctx.pad.tap("left")
+        time.sleep(0.3)
         ctx.pad.tap("select")  # a press now: the timer counts from here
         t = time.monotonic()
         r = system.call("set_screen_off", seconds=20, dim_seconds=8)
@@ -2208,6 +2240,7 @@ def sc_pad_test(ctx):
         return {"skipped": why}
     ctx.ensure_idle()
     wake_screen(ctx)
+    leave_pairing_screen(ctx)
     time.sleep(0.5)
     pad, out = ctx.pad, {}
     pad.tap("up")  # the top bar: the gear (focused last) or the avatar
