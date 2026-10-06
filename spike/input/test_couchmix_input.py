@@ -609,6 +609,60 @@ class ServiceTest(unittest.TestCase):
         self.until(lambda: self.sup.slots.get("1", {}).get("key") == "pad-c")
         self.assertEqual(self.svc.slots.wire(), {"0": "pad-a", "1": "pad-c"})
 
+    def test_a_player_order_in_the_library(self):
+        """The launcher's Change player order (milestone 015): each press
+        sends the whole numbering; the supervisor has it for the next
+        game (COUCHMIX_PAD_SLOTS), and it sticks as slots do."""
+        self.start()
+        for iid, key in ((10, "pad-a"), (11, "pad-b"), (12, "pad-c")):
+            self.add_pad(iid, key)
+        self.ui.send(cmd="set_slots", slots={"0": "pad-c", "1": "pad-a", "2": "pad-b"})
+        self.until(lambda: self.sup.slots.get("0", {}).get("key") == "pad-c")
+        self.assertEqual([(p["key"], p["slot"]) for p in self.ui.events("pads")[-1]["pads"]],
+                         [("pad-c", 0), ("pad-a", 1), ("pad-b", 2)])
+        # The first player sleeps and comes back: its slot is still free.
+        self.svc.pad_removed(12)
+        self.add_pad(13, "pad-c")
+        self.assertEqual(self.svc.slots.wire(), {"0": "pad-c", "1": "pad-a", "2": "pad-b"})
+
+    def test_a_player_order_with_a_game_suspended(self):
+        """Set while a game is suspended, the order waits for it to end: the
+        game keeps its numbering (the supervisor refuses set_pads while it
+        runs), the LEDs show the new order meanwhile and the game's again
+        once it resumes, and back in the library it's the new order, not
+        the game's, that goes to the next game."""
+        self.start()
+        self.add_pad(10, "pad-a")
+        self.add_pad(11, "pad-b")
+        self.sup.set_state("launching")
+        self.sup.set_state("running")
+        self.sup.set_state("paused")
+        self.until(lambda: self.svc.state == "paused")
+        shown = []
+        orig = ci.set_pad_leds
+        ci.set_pad_leds = lambda node, slot: shown.append(slot) or True
+        try:
+            self.ui.send(cmd="set_slots", slots={"0": "pad-b", "1": "pad-a"})
+            self.until(lambda: any(m.get("reply_to") == "set_slots" for m in self.ui.msgs))
+            r = [m for m in self.ui.msgs if m.get("reply_to") == "set_slots"][-1]
+            self.assertEqual((r["ok"], r["later"]), (True, True))
+            self.assertEqual(sorted(shown), [0, 1], "each pad's LEDs show its new number")
+            self.assertEqual(self.sup.sent("set_pads")[-1]["pads"], {"0": "pad-a", "1": "pad-b"},
+                             "nothing more to the supervisor while the game has it")
+            self.assertEqual({p["key"]: p["slot"] for p in self.ui.events("pads")[-1]["pads"]},
+                             {"pad-a": 0, "pad-b": 1}, "the game's numbering while it's suspended")
+            shown.clear()
+            self.sup.set_state("running")  # resumed
+            self.until(lambda: self.svc.state == "running")
+            self.assertEqual(sorted(shown), [0, 1], "the game's numbering on the LEDs again")
+            self.sup.set_state("idle")
+            self.until(lambda: self.svc.state == "idle")
+            self.until(lambda: self.sup.slots.get("0", {}).get("key") == "pad-b")
+            self.assertEqual(self.svc.slots.wire(), {"0": "pad-b", "1": "pad-a"})
+            self.assertFalse(self.svc.ordered)
+        finally:
+            ci.set_pad_leds = orig
+
     def test_a_restarted_service_takes_the_supervisors_numbering(self):
         self.add_pad(10, "pad-a")
         self.add_pad(11, "pad-b")
