@@ -16,7 +16,7 @@ the sim's.
 | [all-games](all-games.jpg) | dark | 0.75% | 96% |
 | [suspended](suspended.jpg) | light | 0.36% | 100% |
 | [suspended](suspended.jpg) | dark | 0.37% | 91% |
-| [options](options.jpg) | light | 0.44% |  |
+| [options](options.jpg) | light | 0.45% |  |
 | [options](options.jpg) | dark | 0.45% |  |
 | [settings](settings.jpg) | light | 0.55% | 100% |
 | [settings](settings.jpg) | dark | 0.54% | 94% |
@@ -86,3 +86,13 @@ ground is weighed too (`drive.py`'s `ink`): 100% is the mockup's.
 | [padtest-held](padtest-held.jpg) | Test controller: buttons, a stick and a trigger held |
 | [dim](dim.jpg) | Home dimmed |
 | [awake](awake.jpg) | Home after the waking press (it did nothing else) |
+| [profile-menu](profile-menu.jpg) | The profile menu, one profile |
+| [profile-add](profile-add.jpg) | Add profile |
+| [profile-add-typed](profile-add-typed.jpg) | Add profile: a name typed on the pad, a colour chosen |
+| [home-new-profile](home-new-profile.jpg) | Home as the new profile |
+| [profile-menu-two](profile-menu-two.jpg) | The profile menu, two profiles |
+| [profile-edit](profile-edit.jpg) | Edit profile, on Delete profile |
+| [dialog-delete-profile](dialog-delete-profile.jpg) | Dialog: Delete a profile, on Cancel |
+| [dialog-profile-switch](dialog-profile-switch.jpg) | Dialog: another profile while a game is suspended |
+| [whos-playing](whos-playing.jpg) | Who's playing, after the screen was off |
+| [whos-playing-boot](whos-playing-boot.jpg) | Who's playing, at boot |

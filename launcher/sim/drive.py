@@ -757,7 +757,11 @@ def living_room(ctx, pad, sup, system, to, probe, blocks):
     ctx.shot("54-dim", 0)
     off = ctx.wait_log("screen_off", t, timeout=14)
     power = ctx.wait_log("screen_power", t, timeout=3, on=False)
-    wl = wlopm()
+    # The launcher logs its ask as it sends it; couchmix-system's wlopm
+    # takes some tens of ms after.
+    deadline = time.monotonic() + 2
+    while " off" not in (wl := wlopm()) and time.monotonic() < deadline:
+        time.sleep(0.05)
     ctx.check("goes_off", off and power and " off" in wl, wl)
     ctx.shot("55-off", 0.5)
     t = pad.press("right", 0.6)
@@ -1132,6 +1136,9 @@ def quick_home_after_restart(ctx, sup):
 
 MOCKS = os.path.join(os.path.dirname(os.path.dirname(HERE)), "docs", "design", "shots")
 CLOCK = (1480, 60, 1650, 116)  # the top bar's time: the mockups say 7:42 PM
+# The top bar's avatar (and its ring): the active profile's since milestone
+# 017, where the mockups draw a placeholder "C".
+AVATAR = (1646, 46, 1730, 130)
 
 
 # What milestone 015 changed on purpose, left out of the comparison:
@@ -1144,7 +1151,7 @@ SKIP = {"settings": [(700, 250, 1920, 960)], "pairing": [(480, 570, 1440, 830)]}
 
 def differs(shot, mock, stride=2, by=40, skip=()):
     """The share of pixels (every stride-th each way) that differ by more
-    than by in a channel, the clock and the skip boxes left out, and a
+    than by in a channel, the clock, the avatar and the skip boxes left out, and a
     side-by-side of the two at half size with the difference, next to the
     shot."""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -1162,7 +1169,7 @@ def differs(shot, mock, stride=2, by=40, skip=()):
     bad = n = 0
     for y in range(0, h, stride):
         for x in range(0, w, stride):
-            if any(l <= x < r and t <= y < bo for l, t, r, bo in (CLOCK,) + tuple(skip)):
+            if any(l <= x < r and t <= y < bo for l, t, r, bo in (CLOCK, AVATAR) + tuple(skip)):
                 continue
             i = y * line + 4 * x
             d = max(abs(pa[i] - pb[i]), abs(pa[i + 1] - pb[i + 1]), abs(pa[i + 2] - pb[i + 2]))
