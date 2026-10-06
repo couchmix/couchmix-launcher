@@ -47,10 +47,16 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
   network gets a connection of its own, autoconnect off until it works;
   then it's named as the network and used from then on, after a reboot
   too. A join that fails (a wrong password, out of range, no internet when
-  the console was online) deletes it and brings back the network that was
-  in use. Scans only while the launcher's Network screen asks. Read again
-  whenever `nmcli monitor` says something changed, and every minute (not
-  over a game). No password is ever logged.
+  the console was online) deletes it and waits for NetworkManager to bring
+  back the network that was in use, or brings it up itself. Whether
+  there's internet is NetworkManager's connectivity check where it has
+  one; the Pi's has none (no `[connectivity]` in its configuration, so it
+  says full for any network that's up), and there couchmix-system fetches
+  NetworkManager's GNOME check URL itself, after a join and every five
+  minutes. A check that fails or doesn't answer isn't a yes. Scans only
+  while the launcher's Network screen asks. Read again whenever `nmcli
+  monitor` says something changed, and every minute (not over a game). No
+  password is ever logged.
 - **First-time setup:** while `~/couchmix/first-setup` exists the launcher
   runs it (`setup` in the state); it asks for the marker's removal when
   it's done. `{"cmd": "setup", "run": true}` makes it again.

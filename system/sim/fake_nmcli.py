@@ -9,7 +9,13 @@ password it takes, and whether it reaches the internet), saved
 connections, and which are up. Joining takes join_s seconds; a wrong
 password, a network out of range and one with no internet go as
 NetworkManager has them go. With "autoconnect_back" a failed join leaves
-NetworkManager bringing the last network back by itself, as it does.
+NetworkManager bringing the last network back by itself, as it does, and
+with "back_s" that takes a while (activating meanwhile, as the real one
+is). With "check_hangs" its connectivity check never answers. With
+"check": false NetworkManager has no connectivity check (the
+Pi's: no [connectivity] configured): it says full for any network that's
+up, and ConnectivityCheckAvailable (dbus-send) is false; truth() is what
+a probe of the internet would find.
 
 As a command (system/sim/bin/nmcli) the world is nmcli.json in
 $COUCHMIX_FAKE_DIR (default $XDG_RUNTIME_DIR/couchmix-fakes), made with
@@ -42,6 +48,8 @@ WORLD = {
     "active": {"wlan0": "d3282e97-a39d-3695-b00b-256b8f0ce711", "eth0": None},
     "join_s": 1.5,
     "autoconnect_back": True,
+    "back_s": 0,
+    "check": True,
 }
 ETH_UUID = "75a1216a-9d1a-30cd-8aca-ace5526ec021"
 LO_UUID = "d85d19f3-4107-4beb-b6dc-72dd3052716f"
@@ -74,7 +82,29 @@ class Fake:
     def eth_profile(self):
         return {"id": "netplan-eth0", "uuid": ETH_UUID, "type": "ethernet", "autoconnect": True}
 
+    def settle(self):
+        """An autoconnect under way (back_s) that's done by now."""
+        for dev, (uuid, until) in list((self.w.get("activating") or {}).items()):
+            if time.monotonic() >= until:
+                del self.w["activating"][dev]
+                if self.profile(uuid) and not self.w["active"].get(dev):
+                    self.w["active"][dev] = uuid
+
+    def activating(self, dev):
+        a = (self.w.get("activating") or {}).get(dev)
+        return a[0] if a and self.profile(a[0]) else None
+
     def connectivity(self):
+        """As NetworkManager says it: with no check (check false), full for
+        anything that's up."""
+        if self.w.get("check", True) is False:
+            up = any(self.w["active"].get(d["name"]) and (d["type"] != "ethernet" or d.get("plugged"))
+                     for d in self.w["devices"])
+            return "full" if up else "none"
+        return self.truth()
+
+    def truth(self):
+        """What the internet says: what a working check, or a probe, finds."""
         eth = next((d for d in self.w["devices"] if d["type"] == "ethernet"), None)
         if eth and eth.get("plugged") and self.w["active"].get(eth["name"]):
             return "full"
@@ -97,7 +127,11 @@ class Fake:
                                  "netplan-eth0" if up else ""])
             else:
                 p = self.profile(up)
-                rows.append([d["name"], "wifi", "connected" if p else "disconnected", p["id"] if p else ""])
+                going = None if p else self.profile(self.activating(d["name"]))
+                if going:
+                    rows.append([d["name"], "wifi", "connecting (getting IP configuration)", going["id"]])
+                else:
+                    rows.append([d["name"], "wifi", "connected" if p else "disconnected", p["id"] if p else ""])
         rows.append(["lo", "loopback", "connected (externally)", "lo"])
         rows.append(["p2p-dev-wlan0", "wifi-p2p", "disconnected", ""])
         return rows
@@ -106,24 +140,43 @@ class Fake:
         out = []
         for p in self.w["profiles"]:
             dev = next((k for k, v in self.w["active"].items() if v == p["uuid"]), "")
-            out.append({"NAME": p["id"], "UUID": p["uuid"], "TYPE": TYPES["wifi"], "DEVICE": dev,
-                        "AUTOCONNECT": "yes" if p["autoconnect"] else "no", "ACTIVE": "yes" if dev else "no"})
+            going = next((k for k in self.w["active"] if self.activating(k) == p["uuid"]), "") if not dev else ""
+            out.append({"NAME": p["id"], "UUID": p["uuid"], "TYPE": TYPES["wifi"], "DEVICE": dev or going,
+                        "AUTOCONNECT": "yes" if p["autoconnect"] else "no", "ACTIVE": "yes" if dev or going else "no",
+                        "STATE": "activated" if dev else "activating" if going else ""})
         out.append({"NAME": "lo", "UUID": LO_UUID, "TYPE": "loopback", "DEVICE": "lo", "AUTOCONNECT": "no",
-                    "ACTIVE": "yes"})
+                    "ACTIVE": "yes", "STATE": "activated"})
         eth_up = next((k for k, v in self.w["active"].items() if v == ETH_UUID), "")
         out.append({"NAME": "netplan-eth0", "UUID": ETH_UUID, "TYPE": TYPES["ethernet"], "DEVICE": eth_up,
-                    "AUTOCONNECT": "yes", "ACTIVE": "yes" if eth_up else "no"})
+                    "AUTOCONNECT": "yes", "ACTIVE": "yes" if eth_up else "no", "STATE": "activated" if eth_up else ""})
         # Active first, as nmcli lists them.
         return sorted(out, key=lambda r: r["ACTIVE"] != "yes")
 
     # ── nmcli ──
     def run(self, argv, **kw):
-        """subprocess.run's way: argv starts with the command's name."""
-        rc, out, err = self.nmcli(list(argv[1:]))
+        """subprocess.run's way: argv starts with the command's name. Also
+        dbus-send's question for ConnectivityCheckAvailable."""
+        if os.path.basename(argv[0]) == "dbus-send":
+            rc, out, err = self.dbus_send(list(argv[1:]))
+        elif self.w.get("check_hangs") and [a for a in argv[1:] if not a.startswith("-")][-3:] == \
+                ["networking", "connectivity", "check"]:
+            # NetworkManager's check on a network that drops what it's sent.
+            self.calls.append(list(argv[1:]))
+            raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+        else:
+            rc, out, err = self.nmcli(list(argv[1:]))
         return subprocess.CompletedProcess(argv, rc, out, err)
+
+    def dbus_send(self, args):
+        if args[-1:] != ["string:ConnectivityCheckAvailable"]:
+            return 1, "", "Error org.freedesktop.DBus.Error.UnknownMethod: not pretended\n"
+        v = "true" if self.w.get("check", True) is not False else "false"
+        return 0, ("method return time=1.0 sender=:1.10 -> destination=:1.99 serial=5 reply_serial=2\n"
+                   f"   variant       boolean {v}\n"), ""
 
     def nmcli(self, args):
         self.calls.append(list(args))
+        self.settle()
         fields, values, wait = None, False, None
         while args and args[0].startswith("-"):
             a = args.pop(0)
@@ -244,7 +297,8 @@ class Fake:
             return 10, "", "Error: unknown connection.\n"
         opts = dict(zip(rest[::2], rest[1::2]))
         dev = opts.get("ifname") or self.wifi()["name"]
-        old = self.w["active"].get(dev)
+        old = self.w["active"].get(dev) or self.activating(dev)
+        (self.w.get("activating") or {}).pop(dev, None)  # one on its way is started over
         self.sleep(float(self.w.get("join_s") or 0))
         a = self.ap(p["ssid"])
         fail = None
@@ -258,7 +312,10 @@ class Fake:
             if self.w.get("autoconnect_back") and old and old != p["uuid"]:
                 o = self.profile(old)
                 if o and o["autoconnect"] and self.ap(o["ssid"]):
-                    self.w["active"][dev] = old
+                    if self.w.get("back_s"):
+                        self.w.setdefault("activating", {})[dev] = [old, time.monotonic() + self.w["back_s"]]
+                    else:
+                        self.w["active"][dev] = old
             hint = f"Hint: use 'journalctl -xe NM_CONNECTION={p['uuid']} + NM_DEVICE={dev}' to get more details.\n"
             return 4, "", f"Error: Connection activation failed: {fail}.\n{hint}"
         self.w["active"][dev] = p["uuid"]

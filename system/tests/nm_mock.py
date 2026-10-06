@@ -12,7 +12,9 @@ The template activates any connection at once and has no Update2 (nmcli
     autoconnect_back comes back up after the failure, as NetworkManager
     autoconnects it.
   - Joined, the connectivity is full, or limited (portal) for a network
-    without internet.
+    without internet; with the world's check off (the Pi's NetworkManager,
+    no [connectivity] configured), full for any network, as NetworkManager
+    says it with no check to run.
   - New connections answer Update2.
 """
 
@@ -30,11 +32,13 @@ AP = "org.freedesktop.NetworkManager.AccessPoint"
 MOCK = "org.freedesktop.DBus.Mock"
 
 # The world, kept on the manager's mock object: {ssid: {"psk", "internet",
-# "portal"}}, and whether NetworkManager brings the last network back.
+# "portal"}}, whether NetworkManager brings the last network back, and
+# whether it has a connectivity check.
 SET_WORLD = """
 import json
 self.world = json.loads(args[0])
 self.autoconnect_back = bool(args[1])
+self.check = bool(args[2])
 """
 
 ACTIVATE = r'''
@@ -100,6 +104,8 @@ if not reason:
         a.Set(AC, "State", dbus.UInt32(2))
         a.EmitSignal(AC, "StateChanged", "uu", [dbus.UInt32(2), dbus.UInt32(1)])
         c = 2 if want.get("portal") else 4 if want.get("internet", True) else 3
+        if not getattr(self, "check", True):
+            c = 4  # no check: a default route is full
         self.SetConnectivity(dbus.UInt32(c))
         self.SetProperty(NM_PATH, NM, "State", dbus.UInt32(70 if c == 4 else 60))
         return False
@@ -159,7 +165,7 @@ ret = p
 def install(bus):
     """The overrides, on a running template."""
     mock = dbus.Interface(bus.get_object(NM, NM_PATH), MOCK)
-    mock.AddMethod(MOCK, "SetWorld", "sb", "", SET_WORLD)
+    mock.AddMethod(MOCK, "SetWorld", "sbb", "", SET_WORLD)
     # nmcli registers a secret agent before it brings a connection up.
     mock.AddObject(NM_PATH + "/AgentManager", "org.freedesktop.NetworkManager.AgentManager", {},
                    [("Register", "s", "", ""), ("RegisterWithCapabilities", "su", "", ""), ("Unregister", "", "", "")])

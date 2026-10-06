@@ -20,13 +20,19 @@ Joining never cuts the console off:
     autoconnect off and named couchmix-trial-<name>, and the one in use
     is left alone until the new one works.
   - It works once NetworkManager has it up and, if the console was online
-    before, NetworkManager's own check says it's online.
+    before, the internet is there: NetworkManager's own check says full,
+    or, where NetworkManager doesn't check at all (the Pi: no
+    [connectivity] in its configuration, so it says full for any network
+    with a route), a probe of our own does. A check that fails or doesn't
+    answer is not a yes.
   - It worked: autoconnect on, named as the network, so it's there after a
     reboot (NetworkManager saves it; on the Pi, as a netplan file). The
     connections that were there stay as they were.
   - It failed: the trial connection is deleted and the network that was in
-    use is brought up again, and the result says so. A trial left by a
-    crash is cleared at the next start (or kept, if it's the one up).
+    use comes back: NetworkManager's own autoconnect is waited for (a
+    con up over it would start it again), and only if it doesn't, it's
+    brought up. The result says so. A trial left by a crash is cleared at
+    the next start, unless it's up and online: then it's kept.
   - Forgetting deletes every saved connection for that name.
 
 Errors are a word the launcher turns into a sentence: wrong_password,
@@ -40,15 +46,27 @@ logged; nmcli is given one on its command line for a moment, as
 `nmcli dev wifi connect` is.
 """
 
+import http.client
 import os
 import queue
 import subprocess
 import threading
 import time
+import urllib.parse
 
 CALL_S = 15.0  # a quick nmcli call's timeout
 JOIN_S = 45  # nmcli -w for bringing a connection up
-CHECK_S = 10.0  # NetworkManager's connectivity check after a join, given this long to say full
+CHECK_S = 10.0  # the connectivity check after a join, given this long to say full
+CHECK_CALL_S = 25.0  # one `nmcli networking connectivity check`: NetworkManager's own takes up to 20 s
+BACK_WAIT_S = 20.0  # after a failed join, NetworkManager's autoconnect of the old network, waited for this long
+BACK_START_S = 3.0  # ... once it has started; if it hasn't by then, it's brought up
+# Our own connectivity check, where NetworkManager has none (its
+# ConnectivityCheckAvailable is false): NetworkManager's GNOME URL and
+# answer. Any other answer is a portal; none is limited.
+PROBE_URL = "http://nmcheck.gnome.org/check_network_status.txt"
+PROBE_SAYS = "NetworkManager is online"
+PROBE_S = 5.0
+PROBE_EVERY_S = 300.0  # the network in use probed again this often (and whenever it changes)
 SCAN_WAIT_S = 4.0  # a rescan's results take a few seconds to come in
 SCAN_EVERY_S = 10.0  # at most one scan this often
 TRIAL = "couchmix-trial-"
@@ -105,6 +123,25 @@ def ssid_ok(ssid):
     return isinstance(ssid, str) and ssid != "" and len(ssid.encode()) <= SSID_MAX and ssid.isprintable()
 
 
+def probe(url=PROBE_URL, timeout=PROBE_S):
+    """One look at the internet, as NetworkManager's check does it: full,
+    portal (some other answer: a sign-in page) or limited (none)."""
+    u = urllib.parse.urlsplit(url)
+    try:
+        c = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
+        try:
+            c.request("GET", u.path or "/", headers={"Connection": "close", "User-Agent": "couchmix"})
+            r = c.getresponse()
+            body = r.read(512)
+        finally:
+            c.close()
+    except (OSError, http.client.HTTPException, ValueError):
+        return "limited"
+    if r.status == 200 and body.decode("utf-8", "replace").strip().startswith(PROBE_SAYS):
+        return "full"
+    return "portal"
+
+
 def classify(rc, err):
     """Why a connection didn't come up, from nmcli's exit code and words
     (it says NetworkManager's reason with its number: "(7) Secrets were
@@ -126,9 +163,26 @@ class Nmcli:
     run is subprocess.run or a test's stand-in. Calls return (returncode,
     stdout, stderr); returncode None when there's no nmcli at all."""
 
-    def __init__(self, path="nmcli", run=subprocess.run):
-        self.path, self.run = path, run
+    def __init__(self, path="nmcli", run=subprocess.run, dbus_send="dbus-send"):
+        self.path, self.run, self.dbus_send = path, run, dbus_send
         self.env = {**os.environ, "LC_ALL": "C.UTF-8", "LANG": "C.UTF-8"}
+
+    def check_available(self):
+        """NetworkManager's ConnectivityCheckAvailable: whether it checks for
+        the internet at all. Without, it says full for any network with a
+        default route. None when it can't be read."""
+        try:
+            r = self.run([self.dbus_send, "--system", "--print-reply", "--dest=org.freedesktop.NetworkManager",
+                          "/org/freedesktop/NetworkManager", "org.freedesktop.DBus.Properties.Get",
+                          "string:org.freedesktop.NetworkManager", "string:ConnectivityCheckAvailable"],
+                         capture_output=True, text=True, timeout=CALL_S, env=self.env)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        words = (r.stdout or "").split() if r.returncode == 0 else []
+        if "boolean" in words[:-1]:
+            v = words[words.index("boolean") + 1]
+            return True if v == "true" else False if v == "false" else None
+        return None
 
     def __call__(self, *args, timeout=CALL_S):
         try:
@@ -155,11 +209,14 @@ class Network:
     """The state, and a thread that does the work. changed() is called (on
     that thread) whenever wire() has something new."""
 
-    def __init__(self, nmcli, log, changed=lambda: None, scan_wait=SCAN_WAIT_S):
+    def __init__(self, nmcli, log, changed=lambda: None, scan_wait=SCAN_WAIT_S, probe=probe):
         self.nm = nmcli
         self.log = log
         self.changed = changed
         self.scan_wait = scan_wait
+        self.probe = probe
+        self.check_on = None  # NetworkManager's ConnectivityCheckAvailable, as last read
+        self.probed = None  # (what was probed: the network in use, when, the answer)
         self.lock = threading.Lock()
         self.jobs = queue.Queue()
         self.thread = None
@@ -270,16 +327,32 @@ class Network:
 
     def do_start(self):
         """At start: a trial connection a crash left behind is deleted, or
-        kept as the network if it's the one up; then the first read."""
+        kept as the network if it's up (not still connecting: a restart
+        mid-join) and online; then the first read."""
+        self.read_check()
         self.read("start")
         for p in [p for p in self.profiles if p["id"].startswith(TRIAL)]:
-            if p["device"]:
+            state = self.active_state(p["uuid"])
+            conn = self.wait_online() if state == "activated" else None
+            if conn == "full":
                 self.log("network_trial_kept", ssid=p["ssid"])
                 self.keep(p["uuid"], p["ssid"])
             else:
-                self.log("network_trial_cleared", ssid=p["ssid"])
+                self.log("network_trial_cleared", ssid=p["ssid"], state=state, connectivity=conn)
                 self.nm("con", "delete", "uuid", p["uuid"])
         self.read("trials")
+
+    def read_check(self):
+        on = self.nm.check_available()
+        if on != self.check_on:
+            self.log("network_check", available=on, probe=PROBE_URL if on is False else None)
+        self.check_on = on
+
+    def active_state(self, uuid):
+        """An active connection's state (activating, activated, ...), or None
+        when it isn't active."""
+        rows, _ = self.nm.rows("-t", "-f", "UUID,STATE", "con", "show", "--active")
+        return next((r[1] for r in rows or [] if len(r) >= 2 and r[0] == uuid), None)
 
     def do_refresh(self, why):
         self.read(why)
@@ -320,7 +393,8 @@ class Network:
                 eth = {"device": dev, "state": state, "connected": state.startswith("connected")}
         profiles = self.read_profiles()
         nets = self.read_networks(wifi["device"]) if wifi else []
-        conn = self.read_connectivity(check=False)
+        if why == "poll":
+            self.read_check()  # NetworkManager's configuration may have been reloaded
         if wifi:
             up = next((p for p in profiles if p["device"] == wifi["device"]), None)
             here = next((n for n in nets if n["in_use"]), None)
@@ -331,6 +405,8 @@ class Network:
             del wifi["connection"]
         # Ethernet shows only when it's plugged in (milestone 018).
         eth = eth if eth and eth["state"] not in ("unavailable", "unmanaged") else None
+        conn = self.connectivity(check=False, what=((wifi or {}).get("uuid"), (wifi or {}).get("connected"),
+                                                    bool(eth and eth["connected"])))
         saved = sorted({p["ssid"] for p in profiles if p["ssid"] and not p["id"].startswith(TRIAL)})
         for n in nets:
             n["saved"] = n["ssid"] in saved
@@ -383,10 +459,38 @@ class Network:
         return sorted(best.values(), key=lambda n: (-n["signal"], n["ssid"].lower()))
 
     def read_connectivity(self, check):
+        """NetworkManager's connectivity; "unknown" when nmcli fails or
+        doesn't answer, which is never taken as a yes."""
         args = ("networking", "connectivity") + (("check",) if check else ())
-        rc, out, _ = self.nm(*args, timeout=CHECK_S + 5 if check else CALL_S)
+        rc, out, _ = self.nm(*args, timeout=CHECK_CALL_S if check else CALL_S)
         v = out.strip()
         return v if rc == 0 and v in CONNECTIVITY else "unknown"
+
+    def connectivity(self, check, what=None):
+        """NetworkManager's, unless it doesn't check (check_on False) and
+        says full: then a probe of our own says. check: asked afresh (a
+        join); else the last probe of the same network in use (what) is used
+        for PROBE_EVERY_S."""
+        c = self.read_connectivity(check)
+        if self.check_on is not False or c != "full":
+            return c
+        now = time.monotonic()
+        if not check and self.probed and self.probed[0] == what and now - self.probed[1] < PROBE_EVERY_S:
+            return self.probed[2]
+        v = self.probe_within(PROBE_S)
+        if not self.probed or self.probed[2] != v or self.probed[0] != what:
+            self.log("network_probe", connectivity=v, why="join" if check else "read")
+        self.probed = (what, now, v)
+        return v
+
+    def probe_within(self, seconds):
+        """The probe, given seconds at most: a name lookup can hang far
+        longer on a network that drops what it's sent."""
+        out = []
+        t = threading.Thread(target=lambda: out.append(self.probe()), name="network-probe", daemon=True)
+        t.start()
+        t.join(seconds)
+        return out[0] if out else "limited"
 
     def online(self):
         """Full connectivity, as NetworkManager last said."""
@@ -401,6 +505,7 @@ class Network:
             return self.job(n, state="done", result="failed", error="no_wifi")
         dev = wifi["device"]
         old = {"uuid": wifi["uuid"], "ssid": wifi["ssid"]} if wifi.get("uuid") else None
+        self.read_check()
         was_online = self.online()
         if old and old["ssid"] == ssid and password is None and wifi["connected"]:
             return self.job(n, state="done", result="joined", error=None)
@@ -428,7 +533,9 @@ class Network:
         if rc == 0:
             self.job(n, state="checking")
             conn = self.wait_online()
-            if conn not in ("full", "unknown"):
+            # Not confirmed (a check that failed or never answered) counts
+            # as no internet when there was internet before.
+            if conn != "full" and (conn != "unknown" or was_online):
                 error = "portal" if conn == "portal" else "no_internet"
         self.log("network_join", ssid=ssid, ok=error is None, new=bool(trial), saved=bool(saved),
                  took_s=round(time.monotonic() - t0, 1), rc=rc, error=error, connectivity=conn,
@@ -446,11 +553,9 @@ class Network:
         back = None
         if old and old["uuid"] != target:
             self.job(n, state="falling_back", back_to=old["ssid"])
-            # NetworkManager may have gone back to it by itself (it's
-            # autoconnect); brought up again, it would only drop and rejoin.
-            self.read("falling_back")
-            w = self.st["wifi"] or {}
-            if w.get("uuid") == old["uuid"] and w.get("connected"):
+            # NetworkManager goes back to it by itself (it's autoconnect),
+            # and a con up while it's on its way would start it over.
+            if self.came_back(old["uuid"]):
                 back, rc2, err2 = True, 0, ""
             else:
                 rc2, _, err2 = self.nm("-w", JOIN_S, "con", "up", "uuid", old["uuid"],
@@ -489,14 +594,34 @@ class Network:
         if rc != 0:
             self.log("network_keep", ssid=ssid, ok=False, error=err[:300])
 
-    def wait_online(self):
-        """NetworkManager's own check, asked until it says full (DHCP and
-        its probe take a moment), for up to CHECK_S."""
-        deadline = time.monotonic() + CHECK_S
+    def came_back(self, uuid):
+        """After a failed join: NetworkManager's autoconnect bringing the old
+        network back, waited for. It starts within BACK_START_S or it's
+        taken as not coming; once started, it has BACK_WAIT_S."""
+        t0 = time.monotonic()
         while True:
-            c = self.read_connectivity(check=True)
-            if c in ("full", "unknown") or time.monotonic() >= deadline:
-                return c
+            state = self.active_state(uuid)
+            waited = time.monotonic() - t0
+            if state == "activated":
+                self.log("network_came_back", waited_s=round(waited, 1))
+                return True
+            if waited >= BACK_WAIT_S or (state is None and waited >= BACK_START_S):
+                return False
+            time.sleep(0.5)
+
+    def wait_online(self):
+        """The connectivity check, asked until it says full (DHCP and the
+        check take a moment), for up to CHECK_S: NetworkManager's, or our
+        probe where it has none. What it last said for sure, else unknown:
+        a check that failed or timed out isn't an answer."""
+        deadline = time.monotonic() + CHECK_S
+        last = "unknown"
+        while True:
+            c = self.connectivity(check=True)
+            if c != "unknown":
+                last = c
+            if c == "full" or time.monotonic() >= deadline:
+                return last
             time.sleep(1.0)
 
     def do_forget(self, n, ssid):

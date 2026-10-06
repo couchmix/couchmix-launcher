@@ -20,7 +20,10 @@ joining a new network; a wrong password, a network out of range and one
 with no internet, each falling back to the network that was in use; the
 network in use joined again with a wrong password (the hands-on case);
 forgetting; a trial connection left by a crash; and that no password is
-ever logged.
+ever logged. And, from milestone 018's review: a NetworkManager with no
+connectivity check (the Pi's), which says full for any network, so a probe
+of our own decides; a check that never answers; and NetworkManager's own
+autoconnect of the old network waited for, not started over.
 """
 
 import copy
@@ -91,6 +94,25 @@ class Pure(unittest.TestCase):
         self.assertEqual(classify(4, "Error: something else"), "failed")
 
 
+class CheckAvailable(unittest.TestCase):
+    """Nmcli.check_available reads dbus-send's answer, as the Pi gives it."""
+
+    def nmcli(self, rc, out):
+        return Nmcli("nmcli", run=lambda argv, **kw: subprocess.CompletedProcess(argv, rc, out, ""))
+
+    def test_the_pis_answer(self):
+        pi = ("method return time=1791319791.768421 sender=:1.10 -> destination=:1.104122 serial=16821 "
+              "reply_serial=2\n   variant       boolean {}\n")
+        self.assertIs(self.nmcli(0, pi.format("false")).check_available(), False)
+        self.assertIs(self.nmcli(0, pi.format("true")).check_available(), True)
+        self.assertIsNone(self.nmcli(1, "").check_available(), "NetworkManager isn't there")
+        self.assertIsNone(self.nmcli(0, "garbage").check_available())
+
+        def missing(argv, **kw):
+            raise FileNotFoundError(argv[0])
+        self.assertIsNone(Nmcli("nmcli", run=missing).check_available())
+
+
 class NetworkTests:
     """The tests, for either NetworkManager (setUp makes self.nm)."""
 
@@ -102,8 +124,10 @@ class NetworkTests:
         network.CHECK_S = 1.5  # NetworkManager's check, given less time than for real
         self.addCleanup(setattr, network, "CHECK_S", old)
         self.logged = []
-        self.make(w or world())
-        self.net = Network(self.nm, self.log, scan_wait=0)
+        self.w = w or world()
+        self.make(self.w)
+        self.probes = 0
+        self.net = Network(self.nm, self.log, scan_wait=0, probe=self.truth)
         self.net.start()
         self.addCleanup(self.net.stop)
         self.wait(lambda: self.net.st["available"] is not None and self.jobs_idle())
@@ -139,6 +163,18 @@ class NetworkTests:
         self.wait(self.jobs_idle)
         time.sleep(0.05)
         return self.net.wire()
+
+    def truth(self):
+        """The probe of the internet: what the network up reaches, by the
+        world (nmcli says which network that is)."""
+        self.probes += 1
+        rows, _ = self.nm.rows("-t", "-f", "UUID,TYPE,STATE", "con", "show", "--active")
+        for r in rows or []:
+            if len(r) >= 3 and r[1] == "802-11-wireless" and r[2] == "activated":
+                ssid = self.nm("-t", "-g", "802-11-wireless.ssid", "con", "show", "uuid", r[0])[1].strip()
+                a = next((a for a in self.w["aps"] if a["ssid"] == ssid), {})
+                return "full" if a.get("internet") else "portal" if a.get("portal") else "limited"
+        return "none"
 
     def names(self):
         return sorted(r[0] for r in self.nm.rows("-t", "-f", "NAME,TYPE", "con", "show")[0]
@@ -280,6 +316,32 @@ class NetworkTests:
         self.assertNotIn("first secret!", text)
         self.assertNotIn(UP_PW, text)
 
+    def test_no_check_a_network_without_internet_goes_back(self):
+        """The Pi's NetworkManager has no connectivity check: it says full for
+        any network that's up. Our probe decides, so a network with no way
+        out isn't kept over the one that had it (milestone 018's review)."""
+        net = self.start(world(check=False))
+        self.assertEqual(self.nm("networking", "connectivity")[1].strip(), "full")
+        self.assertFalse(net.check_on)
+        self.assertEqual(net.wire()["connectivity"], "full", "Couchmix Home, probed")
+        n, _ = net.join(PRINTER, PRINTER_PW)
+        j = self.done(n)
+        self.assertEqual((j["result"], j["error"], j["back_to"]), ("fell_back", "no_internet", HOME))
+        st = self.settled()
+        self.assertEqual((st["wifi"]["ssid"], st["saved"]), (HOME, [HOME]))
+        n, _ = net.join(UP, UP_PW)
+        self.assertEqual(self.done(n)["result"], "joined")
+        self.assertEqual(self.settled()["wifi"]["ssid"], UP)
+
+    def test_no_check_the_network_in_use_without_internet_says_so(self):
+        """Nothing before it, a network with no way out is kept (no worse
+        off), and its status says it has no internet, not full."""
+        net = self.start(world(check=False, active={"wlan0": None, "eth0": None}))
+        n, _ = net.join(PRINTER, PRINTER_PW)
+        self.assertEqual(self.done(n)["error"], "no_internet")
+        self.assertEqual(self.settled()["connectivity"], "limited")
+        self.assertFalse(net.online())
+
     def test_what_it_refuses(self):
         net = self.start()
         self.assertEqual(net.join("", "12345678")[1], "bad_ssid")
@@ -342,6 +404,63 @@ class Fake(NetworkTests, unittest.TestCase):
         self.wait(lambda: UP in self.names())
         self.assertEqual(self.names(), sorted(["netplan-wlan0-" + HOME, UP]))
 
+    def test_a_trial_still_connecting_or_without_internet_at_start_goes(self):
+        """A restart mid-join (a deploy, a crash): a trial still connecting
+        isn't kept as the network before anyone knows its password works,
+        and nor is one that's up with no internet (milestone 018's review)."""
+        for ssid, psk, how in ((UP, UP_PW, "activating"), (PRINTER, PRINTER_PW, "activated")):
+            w = world()
+            trial = {"id": network.TRIAL + ssid, "uuid": "11111111-2222-3333-4444-555555555555", "ssid": ssid,
+                     "psk": psk, "key_mgmt": "wpa-psk", "autoconnect": False}
+            w["profiles"].append(trial)
+            if how == "activating":
+                w["active"]["wlan0"] = None
+                w["activating"] = {"wlan0": [trial["uuid"], time.monotonic() + 3600]}
+            else:
+                w["active"]["wlan0"] = trial["uuid"]
+            self.start(w)
+            self.wait(lambda: self.names() == ["netplan-wlan0-" + HOME])
+            rec = self.wait(lambda: next((r for r in self.logged if r["kind"] == "network_trial_cleared"), None))
+            self.assertEqual(rec["state"], how)
+            self.net.stop()
+
+    def test_a_check_that_never_answers_isnt_a_yes(self):
+        """NetworkManager's check on a network that drops what it's sent
+        doesn't answer: that's not internet, and it goes back."""
+        net = self.start(world(check_hangs=True))
+        n, _ = net.join(PRINTER, PRINTER_PW)
+        j = self.done(n)
+        self.assertEqual((j["result"], j["error"], j["back_to"]), ("fell_back", "no_internet", HOME))
+        rec = next(r for r in self.logged if r["kind"] == "network_join")
+        self.assertEqual(rec["connectivity"], "unknown")
+
+    def test_a_check_that_never_answers_keeps_a_network_when_there_was_none(self):
+        net = self.start(world(check_hangs=True, active={"wlan0": None, "eth0": None}))
+        n, _ = net.join(UP, UP_PW)
+        self.assertEqual(self.done(n)["result"], "joined", "no worse off")
+
+    def test_the_way_back_is_networkmanagers_own(self):
+        """A failed join: NetworkManager autoconnects the old network, which
+        takes a few seconds on a real one. That's waited for: a con up over
+        it would start it over, another drop and association."""
+        net = self.start(world(back_s=0.8))
+        n, _ = net.join(UP, "not the password")
+        j = self.done(n)
+        self.assertEqual((j["result"], j["error"], j["back_to"]), ("fell_back", "wrong_password", HOME))
+        ups = [c for c in self.fake.calls if "up" in c]
+        self.assertEqual(len(ups), 1, f"only the trial's: {ups}")
+        self.assertTrue([r for r in self.logged if r["kind"] == "network_came_back"])
+        self.assertEqual(self.settled()["wifi"]["ssid"], HOME)
+
+    def test_the_way_back_brought_up_when_networkmanager_doesnt(self):
+        net = self.start(world(autoconnect_back=False))
+        old, network.BACK_START_S = network.BACK_START_S, 0.3
+        self.addCleanup(setattr, network, "BACK_START_S", old)
+        n, _ = net.join(UP, "not the password")
+        j = self.done(n)
+        self.assertEqual(j["result"], "fell_back")
+        self.assertIn(["-w", "45", "con", "up", "uuid", HOME_UUID], self.fake.calls)
+
 
 @unittest.skipUnless(dbusmock and shutil.which("nmcli"), "needs python-dbusmock and nmcli (system/sim/nm)")
 class Dbusmock(NetworkTests, dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
@@ -360,11 +479,11 @@ class Dbusmock(NetworkTests, dbusmock.DBusTestCase if dbusmock else unittest.Tes
     def make(self, w):
         from dbusmock.templates import networkmanager as t
         self.proc, obj = self.spawn_server_template("networkmanager", {}, stdout=subprocess.DEVNULL)
+        M = dbusmock.MOCK_IFACE
         mock = nm_mock.install(self.dbus_con)
         mock.SetWorld(json.dumps({a["ssid"]: {"psk": a.get("psk") if a.get("security") else None,
                                               "internet": a.get("internet", False), "portal": a.get("portal", False)}
-                                  for a in w["aps"]}), bool(w.get("autoconnect_back")))
-        M = dbusmock.MOCK_IFACE
+                                  for a in w["aps"]}), bool(w.get("autoconnect_back")), w.get("check", True))
         wlan = obj.AddWiFiDevice("wlan0", "wlan0", t.DeviceState.DISCONNECTED, dbus_interface=M)
         # Which network is in use, for nmcli's IN-USE: the template has none.
         dbus.Interface(self.dbus_con.get_object(nm_mock.NM, wlan), M).AddProperty(
@@ -395,10 +514,15 @@ class Dbusmock(NetworkTests, dbusmock.DBusTestCase if dbusmock else unittest.Tes
         if up:
             a = next((a for a in w["aps"] if a["ssid"] == next(p["ssid"] for p in w["profiles"]
                                                                 if p["uuid"] == up)), {})
-            obj.SetConnectivity(dbus.UInt32(4 if a.get("internet") else 3), dbus_interface=M)
+            full = a.get("internet") or not w.get("check", True)
+            obj.SetConnectivity(dbus.UInt32(4 if full else 3), dbus_interface=M)
         else:
             obj.SetConnectivity(dbus.UInt32(1), dbus_interface=M)
         self.nm = Nmcli("nmcli")
+        # ConnectivityCheckAvailable: a property added to the mock shows to
+        # python-dbus but not to dbus-send, so it's the world's here; the
+        # dbus-send answer is read in Pure, as the Pi gives it.
+        self.nm.check_available = lambda: w.get("check", True)
 
 
 if __name__ == "__main__":
