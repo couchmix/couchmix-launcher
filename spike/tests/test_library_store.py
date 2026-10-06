@@ -328,7 +328,7 @@ class WriterTest(unittest.TestCase):
         self.disk.gate.set()
         self.assertTrue(self.lib.writer.flush(10))
         self.assertEqual(len(self.disk.replaces(self.lib.record_path(a))), 1, self.disk.log)
-        self.assertEqual(self.on_disk(a)["play_count"], 0)
+        self.assertNotIn("play_count", self.on_disk(a), "the old record's")
         self.assertEqual(sorted(os.listdir(self.lib.root)), sorted([a, b]))  # the trash emptied
         self.assertEqual(self.sup.events.kinds("record_write_failed"), [])
 

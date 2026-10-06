@@ -509,6 +509,14 @@ class Supervisor:
         with open(os.path.join(self.dirs["library"], gid, "game.json")) as f:
             return json.load(f)
 
+    def played(self, gid, profile="default"):
+        """A profile's history in the record on disk: {} for none."""
+        return self.record(gid).get("played", {}).get(profile, {})
+
+    def profiles(self):
+        with open(os.path.join(self.root, "profiles.json")) as f:
+            return json.load(f)
+
     def cart_path(self, gid):
         return os.path.join(self.dirs["library"], gid, "cart.wasc")
 

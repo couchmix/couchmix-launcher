@@ -1722,7 +1722,7 @@ class CancelLaunch(Base):
         m = self.launching(game=gid)
         self.assertTrue(self.c.call("sync")["ok"])
         rec = self.sup.record(gid)
-        self.assertEqual((rec["launch_pending"], rec["play_count"]), (True, 2))
+        self.assertEqual((rec["launch_pending"], rec["played"]["default"]["play_count"]), (True, 2))
         term = self.cancelled(m)
         self.assertEqual((term["reason"], term["detail"], term["restart"]),
                          ("cancelled", "cancelled while starting", False))
@@ -1732,8 +1732,9 @@ class CancelLaunch(Base):
         self.assertEqual((g["state"], g["unplayable"], g["failures"], g["last_played"], g["play_count"]), want)
         self.assertTrue(self.c.call("sync")["ok"])
         rec = self.sup.record(gid)
-        self.assertEqual((rec["state"], rec["unplayable"], rec["failures"], rec["last_played"], rec["play_count"]),
-                         want)
+        played = rec["played"]["default"]
+        self.assertEqual((rec["state"], rec["unplayable"], rec["failures"], played["last_played"],
+                          played["play_count"]), want)
         self.assertFalse(rec["launch_pending"])
         evs = self.sup.events()
         self.assertEqual([e["game"] for e in evs if e["kind"] == "cancel"], [gid])
@@ -1867,7 +1868,7 @@ class Playtime(Base):
         self.assertAlmostEqual(p, self.front_time(gid)[0], delta=0.15)
         self.assertLess(p, 3.0, "the second paused isn't in it")
         self.assertTrue(self.c.call("sync")["ok"])
-        self.assertEqual(self.sup.record(gid)["playtime_s"], p)
+        self.assertEqual(self.sup.played(gid)["playtime_s"], p)
         self.assertEqual([g["playtime_s"] for g in self.c.call("library")["games"]], [p])
 
     def test_not_while_a_restart_launches(self):
@@ -1889,10 +1890,10 @@ class Playtime(Base):
 
     def test_right_to_the_step_across_a_supervisor_kill(self):
         gid = self.install("/game.wasc")
-        # A record from before playtime has none: 0.
+        # A record from before playtime (and profiles) has none: 0.
         self.sup.kill()
         rec = self.sup.record(gid)
-        del rec["playtime_s"]
+        del rec["played"]
         with open(os.path.join(self.sup.dirs["library"], gid, "game.json"), "w") as f:
             json.dump(rec, f)
         self.c = self.sup.start()
@@ -1906,7 +1907,7 @@ class Playtime(Base):
         played = time.monotonic() - since
         self.assertTrue(self.c.call("sync")["ok"])
         self.sup.kill()  # SIGKILL, with the game running
-        stored = self.sup.record(gid)["playtime_s"]
+        stored = self.sup.played(gid)["playtime_s"]
         self.assertEqual(int(stored), int(played), (stored, played))
         self.assertLessEqual(stored, time.monotonic() - since)
         self.c = self.sup.start()  # the game is reaped, its last part-step gone
@@ -1923,7 +1924,7 @@ class Playtime(Base):
         time.sleep(max(0.0, since + 1.5 - time.monotonic()))
         self.sup.kill(signal.SIGTERM)
         played = time.monotonic() - since
-        stored = self.sup.record(gid)["playtime_s"]
+        stored = self.sup.played(gid)["playtime_s"]
         self.assertGreater(stored, 1.4)
         self.assertLessEqual(stored, played)
         self.c = self.sup.start()
@@ -2008,6 +2009,406 @@ class LaterSlots(Base):
         self.assertEqual((r["ok"], r.get("later")), (True, None))
         st = self.c.call("status")
         self.assertEqual((st["slots"], st["later_slots"]), (self.slots("pad-b", "pad-a"), None))
+
+
+class ProfileCase(Base):
+    """What the profile cases share."""
+
+    def argv_saves(self):
+        """Each launch's --save, in order."""
+        try:
+            with open(os.path.join(self.root, "fake-argv.jsonl")) as f:
+                argv = [json.loads(line) for line in f]
+        except FileNotFoundError:
+            return []
+        return [a[a.index("--save") + 1] for a in argv]
+
+    def add_profile(self, name, color=1):
+        r = self.c.call("add_profile", name=name, color=color)
+        self.assertTrue(r["ok"], r)
+        return r["id"]
+
+    def set_profile(self, pid):
+        r = self.c.call("set_profile", id=pid)
+        self.assertTrue(r["ok"], r)
+        return r
+
+    def error(self, cmd, **kw):
+        r = self.c.call(cmd, **kw)
+        self.assertFalse(r["ok"], r)
+        self.assertTrue(r.get("detail"), r)
+        return r["error"]
+
+    def order(self):
+        return [g["id"] for g in self.c.call("library")["games"]]
+
+    def ids(self):
+        return [p["id"] for p in self.c.call("profiles")["profiles"]]
+
+    def restart(self):
+        self.sup.kill()
+        self.c = self.sup.start()
+
+    def stamp(self, path, data):
+        """A save with these bytes and a known mtime -> (bytes, mtime_ns)."""
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+        os.utime(path, ns=(1_700_000_000_123_456_789,) * 2)
+        return self.on_disk(path)
+
+    def on_disk(self, path):
+        return self.read(path), os.stat(path).st_mtime_ns
+
+    def saves_dir(self, pid):
+        return os.path.join(self.sup.dirs["saves"], pid)
+
+
+class Profiles(ProfileCase):
+    """Local profiles (milestone 017): each one's saves in saves/<id>/, its
+    own history in each record, and the active one's in every reply. A
+    console from milestone 016 becomes the first profile's, with nothing on
+    disk moved."""
+
+    def test_a_milestone_016_console_moves_over_untouched(self):
+        a = self.install("/game.wasc")
+        b = self.install("/probe.wasc")
+        self.sup.kill()
+        os.remove(os.path.join(self.root, "profiles.json"))  # milestone 016 had none
+        history = {"last_played": 1767225600.1234567, "playtime_s": 3725.37, "play_count": 7}
+        for gid, fields in ((a, history), (b, {"last_played": None, "playtime_s": 0, "play_count": 0})):
+            rec = self.sup.record(gid)
+            del rec["played"]
+            rec.update(fields)
+            with open(os.path.join(self.sup.dirs["library"], gid, "game.json"), "w") as f:
+                json.dump(rec, f)
+        save = self.stamp(self.sup.save_path(a), b"milestone 16 progress")
+        self.c = self.sup.start()
+        for _ in range(2):  # and again after another restart
+            g = self.game(a)
+            self.assertEqual({k: g[k] for k in history}, history)
+            self.assertEqual((g["has_save"], g["save"]["bytes"], g["profile"]), (True, len(save[0]), "default"))
+            games = self.c.call("library")["games"]
+            self.assertEqual([x["id"] for x in games], [a, b])
+            self.assertEqual({k: games[0][k] for k in history}, history)
+            self.assertEqual([games[1][k] for k in history], [None, 0, 0])
+            self.assertTrue(self.c.call("sync")["ok"])
+            rec = self.sup.record(a)
+            self.assertFalse(set(history) & set(rec), "the history isn't at the top any more")
+            self.assertEqual(rec["played"], {"default": history})
+            self.assertEqual(self.sup.record(b)["played"], {})
+            self.assertEqual(self.on_disk(self.sup.save_path(a)), save)
+            self.assertEqual(os.listdir(self.sup.dirs["saves"]), ["default"])
+            p = self.c.call("profiles")
+            self.assertEqual((p["profiles"], p["active"]),
+                             ([{"id": "default", "name": "Player 1", "color": 0}], "default"))
+            self.restart()
+        evs = self.sup.events()
+        self.assertEqual(sorted(e["detail"] for e in evs if e["kind"] == "reconcile" and e["what"] == "history_moved"),
+                         sorted([a, b]), "moved once")
+        self.assertEqual(len([e for e in evs if e["kind"] == "profiles_created"]), 2)  # setUp's, and this one
+
+    def test_the_list_and_status(self):
+        p = self.c.call("profiles")
+        self.assertEqual({k: p[k] for k in ("profiles", "active", "max", "colors")},
+                         {"profiles": [{"id": "default", "name": "Player 1", "color": 0}], "active": "default",
+                          "max": 8, "colors": 8})
+        self.assertEqual(self.c.call("status")["profile"], "default")
+        self.assertTrue(self.c.call("sync")["ok"])
+        f = self.sup.profiles()
+        self.assertEqual((f["version"], f["active"], [(x["id"], x["name"], x["color"]) for x in f["profiles"]]),
+                         (1, "default", [("default", "Player 1", 0)]))
+        self.assertIsInstance(f["profiles"][0]["created"], float)
+
+    def test_add_and_edit(self):
+        m = self.c.mark()
+        sam = self.add_profile("  Sam ", 3)
+        self.assertRegex(sam, r"^p[0-9a-f]{8}$")
+        ev = self.c.wait_event("profiles", m)
+        self.assertEqual((ev["profiles"][1], ev["active"]), ({"id": sam, "name": "Sam", "color": 3}, "default"))
+        self.assertEqual(self.c.call("status")["profile"], "default", "adding doesn't switch")
+        self.assertFalse(os.path.exists(self.saves_dir(sam)), "its saves directory comes with its first launch")
+        for name in ("", "   ", "x" * 17, 5, None, "a\nb", "tab\there", "zero​width"):
+            self.assertEqual(self.error("add_profile", name=name, color=1), "bad_name", name)
+        for name in ("sam", " SAM", "player 1"):
+            self.assertEqual(self.error("add_profile", name=name, color=1), "name_taken", name)
+        for color in (-1, 8, "1", True, 1.0, None):
+            self.assertEqual(self.error("add_profile", name="Kim", color=color), "bad_color", color)
+        self.add_profile("x" * 16, 7)
+        self.assertTrue(self.c.call("edit_profile", id=sam, name="Samantha", color=5)["ok"])
+        self.assertTrue(self.c.call("edit_profile", id=sam, name="SAMANTHA")["ok"], "its own name, another case")
+        self.assertTrue(self.c.call("edit_profile", id="default", color=2)["ok"])
+        self.assertEqual(self.error("edit_profile", id=sam, name="player 1"), "name_taken")
+        self.assertEqual(self.error("edit_profile", id=sam, name="x" * 17), "bad_name")
+        self.assertEqual(self.error("edit_profile", id=sam, color=9), "bad_color")
+        self.assertEqual(self.error("edit_profile", id="nobody", name="Kim"), "no_such_profile")
+        self.assertEqual(self.c.call("profiles")["profiles"][:2],
+                         [{"id": "default", "name": "Player 1", "color": 2}, {"id": sam, "name": "SAMANTHA", "color": 5}])
+        n = 0
+        while len(self.ids()) < 8:
+            n += 1
+            self.add_profile(f"Kid {n}", n % 8)
+        self.assertEqual(self.error("add_profile", name="Ninth", color=0), "too_many")
+        ids = self.ids()
+        self.assertEqual(len(set(ids)), 8)
+        self.assertTrue(self.c.call("sync")["ok"])
+        self.assertEqual([x["id"] for x in self.sup.profiles()["profiles"]], ids)
+        self.restart()
+        self.assertEqual(self.ids(), ids)
+        evs = self.sup.events()
+        self.assertEqual(len([e for e in evs if e["kind"] == "profile_added"]), 7)
+        self.assertEqual(len([e for e in evs if e["kind"] == "profile_edited"]), 3)
+
+    def test_two_profiles_keep_their_own_saves_and_history(self):
+        a = self.install("/game.wasc")
+        b = self.install("/probe.wasc")
+        sam = self.add_profile("Sam")
+        mine = self.stamp(self.sup.save_path(a), b"player 1's progress")
+        hers = self.stamp(self.sup.save_path(a, sam), b"sam's")
+        self.assertEqual(self.order(), [b, a], "neither played: the newest first")
+        self.launch_and_quit(b, 0.3)  # Player 1
+        m = self.c.mark()
+        r = self.set_profile(sam)
+        self.assertEqual((r["active"], r["changed"]), (sam, True))
+        self.assertTrue(self.c.events("library_changed", m, id=None))
+        self.assertEqual(self.c.events("profiles", m)[-1]["active"], sam)
+        self.assertEqual(self.c.call("status")["profile"], sam)
+        g = self.game(b)
+        self.assertEqual((g["last_played"], g["play_count"], g["playtime_s"], g["has_save"], g["profile"]),
+                         (None, 0, 0, False, sam))
+        g = self.game(a)
+        self.assertEqual((g["has_save"], g["save"]["bytes"]), (True, len(hers[0])))
+        self.launch_and_quit(a, 0.3)  # Sam
+        self.assertEqual(self.order(), [a, b])
+        self.assertEqual(self.argv_saves(), [self.sup.save_path(b), self.sup.save_path(a, sam)])
+        self.assertEqual(self.read(self.sup.save_path(a, sam)), b"fakesave")
+        self.assertEqual(self.on_disk(self.sup.save_path(a)), mine, "Player 1's save of it untouched")
+        self.assertFalse(os.path.exists(self.sup.save_path(b, sam)))
+        g = self.game(a)
+        self.assertEqual(g["play_count"], 1)
+        self.assertTrue(g["last_played"])
+        self.assertGreater(g["playtime_s"], 0.2)
+        r = self.set_profile("default")
+        self.assertEqual(self.order(), [b, a])
+        g = self.game(a)
+        self.assertEqual((g["last_played"], g["play_count"], g["playtime_s"], g["save"]["bytes"]),
+                         (None, 0, 0, len(mine[0])))
+        g = self.game(b)
+        self.assertEqual(g["play_count"], 1)
+        self.assertGreater(g["playtime_s"], 0.2)
+        self.assertTrue(self.c.call("sync")["ok"])
+        self.assertEqual((set(self.sup.record(a)["played"]), set(self.sup.record(b)["played"])), ({sam}, {"default"}))
+        self.assertEqual([e["profile"] for e in self.sup.events() if e["kind"] == "launch"], ["default", sam])
+        self.assertEqual(self.set_profile("default")["changed"], False)
+
+    def test_no_switch_while_theres_a_game(self):
+        a = self.install("/game.wasc")
+        sam = self.add_profile("Sam")
+        set_fake_mode(self.root, "stall")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=a)["ok"])
+        self.assertIsNotNone(self.c.wait_event("loaded", m, 20), self.sup.output())
+        self.assertEqual(self.error("set_profile", id=sam), "game", "launching")
+        self.assertTrue(self.c.call("quit")["cancelled"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 15, state="idle"))
+        set_fake_mode(self.root, "run")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=a)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        r = self.c.call("set_profile", id=sam)
+        self.assertEqual((r["ok"], r["error"], r["detail"]), (False, "game", "close the game first"))
+        self.assertEqual(self.set_profile("default")["changed"], False)
+        time.sleep(0.3)
+        m = self.c.mark()
+        self.assertTrue(self.c.call("restart")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(0.3)
+        self.assertTrue(self.c.call("home")["ok"])
+        self.assertEqual(self.error("set_profile", id=sam), "game", "paused")
+        self.assertEqual(self.c.call("status")["profile"], "default")
+        m = self.c.mark()
+        self.c.call("quit")
+        self.assertIsNotNone(self.c.wait_event("state", m, 15, state="idle"))
+        self.assertEqual(self.set_profile(sam)["changed"], True)
+        # Everything the game did is Player 1's: three launches (a cancel,
+        # a launch and the restart's), two plays, its time and its save.
+        self.assertEqual(self.argv_saves(), [self.sup.save_path(a)] * 3)
+        self.assertEqual(self.read(self.sup.save_path(a)), b"fakesave")
+        self.assertFalse(os.path.exists(self.saves_dir(sam)))
+        g = self.game(a)
+        self.assertEqual((g["play_count"], g["playtime_s"], g["has_save"]), (0, 0, False))
+        self.assertTrue(self.c.call("sync")["ok"])
+        played = self.sup.record(a)["played"]
+        self.assertEqual(set(played), {"default"})
+        self.assertEqual(played["default"]["play_count"], 2)
+        self.assertGreater(played["default"]["playtime_s"], 0.4)
+
+    def test_delete(self):
+        a = self.install("/game.wasc")
+        self.assertEqual(self.error("delete_profile", id="default"), "last_profile")
+        sam, kim, lee = self.add_profile("Sam"), self.add_profile("Kim"), self.add_profile("Lee")
+        for pid in ("default", sam, kim):
+            self.set_profile(pid)
+            self.launch_and_quit(a, 0.2)
+        self.set_profile(sam)
+        self.stamp(os.path.join(self.saves_dir(sam), "dev-probe.sav"), b"a dev cart's")
+        self.assertTrue(self.c.call("sync")["ok"])
+        mine = self.on_disk(self.sup.save_path(a, "default"))
+        # Sam's game paused: Sam stays; another can go.
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=a)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        self.assertTrue(self.c.call("home")["ok"])
+        self.assertEqual(self.error("delete_profile", id=sam), "game")
+        r = self.c.call("delete_profile", id=kim)
+        self.assertEqual((r["ok"], r["active"], r["saves_removed"]), (True, sam, True))
+        r = self.c.call("delete_profile", id=lee)
+        self.assertEqual((r["ok"], r["active"], r["saves_removed"]), (True, sam, False), "it never played")
+        self.c.call("quit")
+        self.assertIsNotNone(self.c.wait_event("state", m, 15, state="idle"))
+        m = self.c.mark()
+        r = self.c.call("delete_profile", id=sam)
+        self.assertEqual((r["ok"], r["active"], r["saves_removed"]), (True, "default", True))
+        ev = self.c.wait_event("profiles", m)
+        self.assertEqual((ev["profiles"], ev["active"]), ([{"id": "default", "name": "Player 1", "color": 0}], "default"))
+        self.assertTrue(self.c.events("library_changed", m, id=None))
+        self.assertEqual(self.c.call("status")["profile"], "default")
+        self.assertTrue(self.c.call("sync")["ok"])
+        self.assertEqual(os.listdir(self.sup.dirs["saves"]), ["default"], "theirs gone, the trash emptied")
+        self.assertEqual(self.on_disk(self.sup.save_path(a)), mine)
+        self.assertEqual(set(self.sup.record(a)["played"]), {"default"})
+        self.assertEqual(self.game(a)["play_count"], 1)
+        self.assertEqual([x["id"] for x in self.sup.profiles()["profiles"]], ["default"])
+        for pid in (sam, "..", ".", "", "../default", "default/..", ".trash-x", None, 5, ["default"]):
+            self.assertEqual(self.error("delete_profile", id=pid), "no_such_profile", pid)
+        self.assertEqual(os.listdir(self.sup.dirs["saves"]), ["default"])
+        self.assertEqual(self.on_disk(self.sup.save_path(a)), mine)
+        self.assertEqual([(e["id"], e["saves_removed"]) for e in self.sup.events() if e["kind"] == "profile_deleted"],
+                         [(kim, True), (lee, False), (sam, True)])
+
+    def test_a_restart_keeps_the_list_and_the_active_one(self):
+        sam, kim = self.add_profile("Sam", 2), self.add_profile("Kim", 6)
+        self.assertTrue(self.c.call("edit_profile", id=sam, name="Samantha")["ok"])
+        self.set_profile(kim)
+        before = self.c.call("profiles")
+        self.assertTrue(self.c.call("sync")["ok"])  # profiles.json, like a record, follows the reply
+        self.restart()
+        after = self.c.call("profiles")
+        self.assertEqual((after["profiles"], after["active"]), (before["profiles"], kim))
+        self.assertEqual(self.c.call("status")["profile"], kim)
+        # Dev carts too: their saves are the active profile's.
+        with open(os.path.join(self.sup.dirs["carts"], "probe.wasc"), "wb") as f:
+            f.write(spike_cart("probe.wasc"))
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", cart="probe.wasc")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(0.3)
+        self.c.call("quit")
+        self.assertIsNotNone(self.c.wait_event("state", m, 15, state="idle"))
+        dev = os.path.join(self.saves_dir(kim), "dev-probe.sav")
+        self.assertEqual(self.argv_saves(), [dev])
+        self.assertEqual(self.read(dev), b"fakesave")
+
+    def test_a_list_that_cant_be_read_is_kept_and_made_again_from_the_saves(self):
+        a = self.install("/game.wasc")
+        sam = self.add_profile("Sam", 4)
+        self.set_profile(sam)
+        self.launch_and_quit(a, 0.2)
+        self.set_profile("default")
+        self.launch_and_quit(a, 0.2)
+        orphan = self.stamp(os.path.join(self.saves_dir("old-kid"), a + ".sav"), b"a profile the list forgot")
+        os.makedirs(os.path.join(self.saves_dir("not a profile id")))
+        self.assertTrue(self.c.call("sync")["ok"])
+        saves = {pid: self.on_disk(self.sup.save_path(a, pid)) for pid in ("default", sam)}
+        path = os.path.join(self.root, "profiles.json")
+        ids = ["default"] + sorted([sam, "old-kid"])
+        bad = (b'{"version": 1, "profi',
+               json.dumps({"version": 1, "active": "default",
+                           "profiles": [{"id": "../etc", "name": "X", "color": 0}]}).encode())
+        for n, junk in enumerate(bad, 1):
+            self.sup.kill()
+            with open(path, "wb") as f:
+                f.write(junk)
+            self.c = self.sup.start()
+            self.assertEqual(self.read(f"{path}.bad-{n}"), junk)
+            p = self.c.call("profiles")
+            self.assertEqual(p["profiles"], [{"id": pid, "name": f"Player {i + 1}", "color": i}
+                                             for i, pid in enumerate(ids)])
+            self.assertEqual(p["active"], "default")
+        self.restart()  # the list made again is a good one
+        self.assertEqual(self.ids(), ids)
+        self.assertFalse(os.path.exists(f"{path}.bad-3"))
+        for pid, save in saves.items():
+            self.assertEqual(self.on_disk(self.sup.save_path(a, pid)), save)
+        self.assertEqual(self.game(a)["play_count"], 1)
+        self.set_profile(sam)
+        g = self.game(a)
+        self.assertEqual((g["play_count"], g["has_save"]), (1, True), "Sam's history and save, under Player 2")
+        self.set_profile("old-kid")
+        self.assertEqual(self.game(a)["save"]["bytes"], len(orphan[0]))
+        rebuilt = [e for e in self.sup.events() if e["kind"] == "profiles_rebuilt"]
+        self.assertEqual([e["skipped"] for e in rebuilt], [["not a profile id"]] * 2)
+
+
+class ProfileCrash(ProfileCase):
+    """A profile deleted with the console going down part way: its saves
+    are back with it, or gone with it. COUCHMIX_TEST_FSYNC_GATE holds the
+    store's writer."""
+
+    def setUp(self):
+        self.srv.clear()
+        self.root = tempfile.mkdtemp(prefix="m3lib-prof-")
+        self.gate = os.path.join(self.root, "fsync-gate")
+        self.sup = Supervisor(self.root, runner=fake_runner(self.root), env={"COUCHMIX_TEST_FSYNC_GATE": self.gate})
+        self.c = self.sup.start()
+
+    def tearDown(self):
+        if os.path.exists(self.gate):
+            os.remove(self.gate)
+        super().tearDown()
+
+    def test_down_before_the_list_says_its_gone(self):
+        a = self.install("/game.wasc")
+        sam = self.add_profile("Sam")
+        self.set_profile(sam)
+        self.launch_and_quit(a, 0.2)
+        self.assertTrue(self.c.call("sync")["ok"])
+        hers = self.on_disk(self.sup.save_path(a, sam))
+        open(self.gate, "w").close()
+        r = self.c.call("delete_profile", id=sam)
+        self.assertEqual((r["ok"], r["active"], r["saves_removed"]), (True, "default", True))
+        self.assertFalse(os.path.exists(self.saves_dir(sam)), "renamed aside at once")
+        self.sup.kill()
+        os.remove(self.gate)
+        self.c = self.sup.start()
+        self.assertEqual(self.ids(), ["default", sam])
+        self.assertEqual(self.c.call("status")["profile"], sam)
+        self.assertEqual(self.on_disk(self.sup.save_path(a, sam)), hers)
+        self.assertEqual(sorted(os.listdir(self.sup.dirs["saves"])), sorted(["default", sam]))
+        self.assertEqual(self.game(a)["play_count"], 1)
+        self.assertEqual([e["what"] for e in self.sup.events() if e["kind"] == "reconcile"
+                          and e["what"].startswith("profile_")], ["profile_saves_restored"])
+
+    def test_down_before_the_saves_went(self):
+        a = self.install("/game.wasc")
+        self.sup.kill()
+        # A profile deleted, and profiles.json says so, but its saves not
+        # yet: reconcile finishes. And the runner's half-written saves go,
+        # in every profile's directory.
+        trash = os.path.join(self.sup.dirs["saves"], ".trash-p0123abcd-1700000000000000000")
+        self.stamp(os.path.join(trash, a + ".sav"), b"deleted")
+        temps = [self.sup.save_path(a) + ".tmp", os.path.join(self.saves_dir("old-kid"), a + ".sav.tmp")]
+        for t in temps:
+            self.stamp(t, b"half")
+        mine = self.stamp(self.sup.save_path(a), b"kept")
+        self.c = self.sup.start()
+        self.assertFalse(os.path.exists(trash))
+        for t in temps:
+            self.assertFalse(os.path.exists(t), t)
+        self.assertEqual(self.on_disk(self.sup.save_path(a)), mine)
+        self.assertEqual(self.ids(), ["default"])
+        notes = [(e["what"], e["detail"]) for e in self.sup.events() if e["kind"] == "reconcile"]
+        self.assertIn(("trash_emptied", "saves/" + os.path.basename(trash)), notes)
 
 
 class Logs(Base):
@@ -2289,7 +2690,7 @@ class SlowDisk(Base):
         self.c.wait_event("terminated", m, 15)
         self.c.call("sync")
         self.assertEqual(self.sup.record(big)["state"], "installed")
-        self.assertEqual(self.sup.record(gid)["play_count"], 1)
+        self.assertEqual(self.sup.played(gid)["play_count"], 1)
         print(f"\n  {self.STALL:.0f} s fsync stall: {len(took)} replies, slowest {max(took) * 1000:.0f} ms; "
               f"{len(pings)} watchdog pings, longest gap {max(gaps):.2f} s", file=sys.stderr)
 
@@ -2320,7 +2721,7 @@ class SlowDisk(Base):
         os.remove(self.gate)
         self.assertEqual(self.sup.proc.wait(timeout=10), 0)
         self.assertTrue(os.path.exists(save + ".cleared-1"))
-        self.assertTrue(self.sup.record(gid)["save_cleared_at"])
+        self.assertTrue(self.sup.played(gid)["save_cleared_at"])
         self.assertEqual(self.sup.record(big)["state"], "downloading")
         # Stopping, it started no worker for the download it had queued.
         self.assertFalse([e for e in self.sup.events() if e["kind"] == "download_start" and e["id"] == big])

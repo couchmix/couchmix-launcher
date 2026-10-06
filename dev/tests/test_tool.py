@@ -127,7 +127,7 @@ class Offline(unittest.TestCase):
         p = cmdev.find_project(os.path.join(self.dir, "src"))
         self.assertEqual(p.dir, self.dir)
         self.assertEqual((p.name, p.console_cart, p.save), (os.path.basename(self.dir), p.name + ".wasc",
-                                                            f"saves/default/dev-{p.name}.sav"))
+                                                            f"dev-{p.name}.sav"))
         self.assertIsNone(cmdev.find_project("/"))
 
     def test_the_watched_files_but_not_the_cart(self):
@@ -260,11 +260,14 @@ class FakeSupervisor:
     """Just enough of the supervisor's socket for couchmix-dev's cycle:
     status, launch and restart of dev carts (in front at once), quit,
     reset_failures and carts_changed. A game's quit or restart writes its
-    save, as the runner does on SIGTERM. .cmds is what it was asked, and
-    .played the bytes of each cart it started."""
+    save, as the runner does on SIGTERM, in .saves. .cmds is what it was
+    asked, and .played the bytes of each cart it started. .profile is the
+    active one's id in status, or None for a supervisor from before
+    profiles, which says none (its saves are saves/default/)."""
 
     def __init__(self, home):
         self.carts = os.path.join(home, "couchmix", "carts")
+        self.profile = None
         self.saves = os.path.join(home, "couchmix", "saves", "default")
         self.state, self.cart, self.runs = "idle", None, 0
         self.cmds, self.played, self.clients = [], [], []
@@ -336,6 +339,8 @@ class FakeSupervisor:
             r, after = {"ok": True}, None
             if cmd == "status":
                 r.update(state=self.state, cart=self.cart, pid=self.runs or None)
+                if self.profile:
+                    r["profile"] = self.profile
             elif cmd == "launch":
                 if self.state != "idle":
                     r = {"ok": False, "error": "a game is already running"}
@@ -447,6 +452,24 @@ class Cycle(unittest.TestCase):
         self.assertEqual(self.save(".reset"), b"progress", "set aside, as asked, once the build worked")
         self.assertEqual(self.sup.played, [b"good"])
         self.assertIsNone(self.save(), "and the game started without it")
+
+    def test_reset_save_is_the_active_profiles(self):
+        default = os.path.join(self.home, "couchmix", "saves", "default", "dev-g.sav")
+        os.makedirs(os.path.dirname(default))
+        with open(default, "wb") as f:
+            f.write(b"player 1's")
+        self.sup.profile = "p0123abcd"
+        self.sup.saves = os.path.join(self.home, "couchmix", "saves", self.sup.profile)
+        os.makedirs(self.sup.saves)
+        with open(os.path.join(self.sup.saves, "dev-g.sav"), "wb") as f:
+            f.write(b"sam's")
+        p = self.project("cp src/x g.wasc", "good")
+        ok, last, reset = cmdev.cycle(self.agent(), p, None, reset_save=True)
+        self.assertEqual((ok, reset), (True, False))
+        self.assertEqual(self.save(".reset"), b"sam's")
+        self.assertIn("the old save is saves/p0123abcd/dev-g.sav.reset now", self.lines)
+        with open(default, "rb") as f:
+            self.assertEqual(f.read(), b"player 1's", "another profile's save stays")
 
     def test_a_failed_build_leaves_the_game_alone(self):
         p = self.project("grep -q good src/x && cp src/x g.wasc", "good 1")
