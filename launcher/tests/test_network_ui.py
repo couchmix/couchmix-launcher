@@ -246,6 +246,40 @@ class Network(Driver, unittest.TestCase):
         self.assertEqual(la.screen, "settings")
         self.assertNotIn("not the password", open(os.path.join(self.tmp, "system.jsonl")).read())
 
+    def test_a_slow_way_back(self):
+        """The hands-on finding of 2026-10-06: after a wrong password the
+        old network's access point refused the console for a while. The
+        title says the join failed at once, the line how the way back goes,
+        B leaves meanwhile, and a toast says when it's back."""
+        from couchmix_system import network as sysnet
+        for name, v in (("BACK_SLOW_S", 1.0), ("BACK_LONG_S", 2.5)):
+            self.addCleanup(setattr, sysnet, name, getattr(sysnet, name))
+            setattr(sysnet, name, v)
+        la = self.ready(self.world(refuse_s=6))
+        self.to_network()
+        self.tap("a")
+        self.on_row("Upstairs")
+        self.tap("a")
+        self.backend.wrap(la.type_text)("not the password")
+        self.tap("start")
+        self.assertTrue(self.pump(lambda: self.backend.views["wifijoin"].get("title") == "Couldn't join Upstairs",
+                                  timeout=10))
+        v = self.backend.views["wifijoin"]
+        self.assertEqual((v["line"], v["done"]), ("That password didn't work. Going back to Couchmix Home...", False))
+        self.assertEqual(self.backend.views["hints"], [["B", "Back"]])
+        self.both("wifi-going-back", lambda m: (self.on_screen("joinPage"), self.readable("joinPage", self.panel_fill)))
+        self.assertTrue(self.pump(lambda: "Still trying" in self.backend.views["wifijoin"].get("line", ""), timeout=10))
+        self.both("wifi-still-trying", lambda m: self.readable("joinPage", self.panel_fill))
+        self.assertTrue(self.pump(lambda: "restarting the router" in self.backend.views["wifijoin"].get("line", ""),
+                                  timeout=10))
+        self.both("wifi-way-back-long", lambda m: (self.on_screen("joinPage"),
+                                                   self.readable("joinPage", self.panel_fill)))
+        self.tap("b")
+        self.assertEqual(la.screen, "settings")
+        self.assertTrue(self.pump(lambda: "Back on Couchmix Home." in la.toasts_said, timeout=15))
+        self.assertEqual(la.net["wifi"]["ssid"], "Couchmix Home")
+        self.assertFalse([t for t in la.toasts_said if "didn't come back" in t])
+
     def test_forgetting_the_network_in_use(self):
         la = self.ready()
         self.to_network()
