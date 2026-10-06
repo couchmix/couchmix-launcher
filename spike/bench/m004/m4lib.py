@@ -327,6 +327,17 @@ class Tail:
                 return []
             self.f = open(self.path)
         data = self.f.read()
+        try:
+            rotated = os.stat(self.path).st_ino != os.fstat(self.f.fileno()).st_ino
+        except OSError:
+            rotated = False
+        if rotated:
+            # The service's log passed 8 MB and became <path>.1 (its JsonLog):
+            # what's left of the old file, then the new one from its start.
+            # Milestone 015's measurement lost every launch record to this.
+            self.f.close()
+            self.f = open(self.path)
+            data += self.f.read()
         if not data:
             return []
         self.buf += data

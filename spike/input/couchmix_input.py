@@ -56,8 +56,12 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
   {"cmd": "pads"}                        -> "pads": [...]
   {"cmd": "status"}                      -> "state", "supervisor", "slots", "pads"
   {"cmd": "set_slots", "slots": {"0": key, ...}}
-                                         renumber the library's players;
-                                         refused while a game owns them
+                                         renumber the library's players (the
+                                         launcher's Change player order);
+                                         refused while a game is in front.
+                                         With one suspended it's kept for when
+                                         that game ends ("later": true), and the
+                                         LEDs show it meanwhile
   {"cmd": "set_leds", "key": key, "slot": n}
                                          show slot n on that pad's LEDs
   {"cmd": "rumble", "key": key, "strength": 0.5, "ms": 250}
@@ -831,6 +835,10 @@ class Service:
         self.pads = {}  # SDL instance id -> Pad, in connection order
         self.slots = Slots()
         self.game_slots = {}  # slot -> {"key", "connected"}: the runner's, while a game runs
+        # A player order set while a game was suspended (the launcher's
+        # Change player order): the library's numbering from when that game
+        # ends, rather than the game's.
+        self.ordered = False
         self.state = None  # the supervisor's, None while it isn't connected
         self.sup = None  # Conn to the supervisor
         self.synced = False  # its status reply is in: slots can go out
@@ -919,12 +927,26 @@ class Service:
         self.show_leds()
 
     def show_leds(self):
-        """Light each connected pad's LEDs for its current slot."""
+        """Light each connected pad's LEDs for its current slot: with a game
+        suspended and a player order set meanwhile, the new order's."""
+        slot_of = self.slots.of if self.ordered and self.state == "paused" else self.slot_of
         for p in self.pads.values():
-            slot = self.slot_of(p.key)
+            slot = slot_of(p.key)
             if slot is not None and p.shown != slot and set_pad_leds(p.node, slot):
                 p.shown = slot
                 self.log("pad_leds", key=p.key, slot=slot)
+
+    def order_for_later(self):
+        """A player order set while a game is suspended (milestone 015): the
+        game keeps the numbering it has (the runner's sticky slots) until
+        it's started again, and this becomes the library's numbering, and
+        so the next game's (COUCHMIX_PAD_SLOTS), once it ends. The pads'
+        LEDs show the new order meanwhile, so each lights as it's pressed;
+        a resume puts the game's back."""
+        self.ordered = True
+        self.log("slots", slots=self.slots.wire(), later=True, state=self.state)
+        self.show_leds()
+        return {"ok": True, "slots": self.slots.wire(), "later": True}
 
     # ── pads ──
     def pump(self, now):
@@ -1122,8 +1144,11 @@ class Service:
             else:
                 # A restarted service picks the numbering up from the
                 # supervisor, which kept it; a restarted supervisor gets ours.
-                if theirs:
+                # An order set while a game was suspended is newer than
+                # what the supervisor kept (it refuses set_pads during a game).
+                if theirs and not self.ordered:
                     self.slots.adopt(theirs, self.connected_keys())
+                self.ordered = False
                 for key in self.connected_keys():
                     self.slots.assign(key)
                 self.push_slots()
@@ -1137,19 +1162,25 @@ class Service:
                 self.actions.stop_repeats()
             if self.state == "idle" and prev in GAME_OWNS_SLOTS:
                 # Back in the library: keep the game's numbering for the pads
-                # still here, and number any it didn't.
-                if self.game_slots:
+                # still here, and number any it didn't; or the order the
+                # player set while it was suspended.
+                if self.ordered:
+                    self.slots.adopt(self.slots.wire(), self.connected_keys())
+                elif self.game_slots:
                     self.slots.adopt({s: v["key"] for s, v in self.game_slots.items()},
                                      self.connected_keys())
                 else:
                     for key in self.connected_keys():
                         self.slots.assign(key)
+                self.ordered = False
                 self.game_slots = {}
                 self.push_slots()
             elif self.state in GAME_OWNS_SLOTS and prev not in GAME_OWNS_SLOTS:
                 # The runner starts from the library's numbering, and says
                 # when it changes.
                 self.game_slots = {s: {"key": k, "connected": True} for s, k in self.slots.by_slot.items()}
+            elif self.state in GAME_OWNS_INPUT and self.ordered:
+                self.show_leds()  # resumed: the game's numbering on the LEDs again
             self.publish_pads()
         elif ev == "slots":
             self.game_slots = {int(s): v for s, v in (msg.get("slots") or {}).items() if isinstance(v, dict)}
@@ -1191,7 +1222,7 @@ class Service:
             return {"ok": True, "state": self.state, "supervisor": self.sup is not None,
                     "slots": self.slots.wire(), "pads": self.pad_list()}
         if cmd == "set_slots":
-            if self.state in GAME_OWNS_SLOTS:
+            if self.state in GAME_OWNS_INPUT:
                 return {"ok": False, "error": "the game owns the slots while it runs"}
             slots = msg.get("slots")
             if not isinstance(slots, dict):
@@ -1202,7 +1233,12 @@ class Service:
                 return {"ok": False, "error": "slots must be {slot: key}"}
             if any(not 0 <= s < MAX_SLOTS for s in new) or len(set(new.values())) != len(new):
                 return {"ok": False, "error": f"slots are 0 to {MAX_SLOTS - 1}, one key each"}
-            self.slots.by_slot = new
+            # Only pads that are here, and every pad here numbered: one that
+            # went or came after the launcher looked would otherwise hold a
+            # slot it can't use, or have none.
+            self.slots.adopt(new, self.connected_keys())
+            if self.state in GAME_OWNS_SLOTS:
+                return self.order_for_later()
             self.push_slots()
             self.publish_pads()
             return {"ok": True, "slots": self.slots.wire()}

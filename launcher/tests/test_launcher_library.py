@@ -6,8 +6,8 @@ sends them (driver.py).
 
 Pad presses type a cart's URL on the on-screen keyboard (the presses
 osk.plan() works out), the cart downloads from the fault server, plays in
-the real runner, is uninstalled and downloaded again, and plays on from its
-save; then it's removed and added again, and the save is back. Also: what
+the real runner, is deleted (milestone 015: the game and its cart go, the
+save stays) and added again, and plays on from its save. Also: what
 Game info says for a 404, an ABI 3 cart, a cart the runner can't run,
 an address that doesn't resolve, and a second download while one is going.
 
@@ -281,7 +281,7 @@ class Play(Base, unittest.TestCase):
         self.assertEqual(la.screen, "home")
         self.on_tile(gid)
 
-    def test_add_play_uninstall_reinstall_remove_readd(self):
+    def test_add_play_delete_readd_and_play_on(self):
         la = self.la
         url = self.srv.url("/savecart.wasc")
 
@@ -309,47 +309,45 @@ class Play(Base, unittest.TestCase):
         self.assertGreater(first, 10)
         self.assertTrue(lib.save_text(la.game_rec(gid)).startswith("Save data, last written"))
 
-        # Uninstall, from its Options (it asks first): the save stays.
+        # Delete, from its Options: it asks, on Cancel (A there keeps it);
+        # left and A take the game and its cart, and the save stays.
+        n = len(la.toasts_said)
         self.tap("start")
-        self.assertEqual(self.backend.views["options"]["items"], ["Game info", "Uninstall", "Remove from library"])
+        self.assertEqual(self.backend.views["options"]["items"], ["Game info", "Delete"])
         self.tap("down")
         self.tap("a")
-        self.assertEqual(la.confirm["cmd"], "uninstall")
+        self.assertEqual((la.confirm["cmd"], self.backend.views["dialog"]["focus"]), ("remove", "no"))
         self.tap("a")
-        self.assertTrue(self.pump(lambda: la.game_rec(gid).get("state") == "not_installed"))
-        self.assertTrue(self.said("Its save data is kept"))
-        self.assertTrue(lib.has_save(la.game_rec(gid)))
-        self.assertEqual(self.counter(gid), first)
+        self.assertIsNone(la.confirm)
+        self.assertIn(gid, [g["id"] for g in la.games], "A on Cancel kept it")
+        self.tap("start")
+        self.tap("down")
+        self.tap("a")
+        self.tap("left")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: gid not in [g["id"] for g in la.games]))
+        self.assertTrue(self.pump(lambda: any("Its save data is kept" in t for t in la.toasts_said[n:])))
         self.assertFalse(os.path.exists(self.sup.cart_path(gid)))
+        self.assertTrue(os.path.exists(self.sup.save_path(gid)))
+        self.assertEqual(self.counter(gid), first)
 
-        # A downloads it again, and it plays on from the save.
-        self.tap("a")
-        la.open_game(gid)
+        # Added again: the same game, its save back, and it plays on.
+        self.add_by_pasting("/savecart.wasc")
+        self.assertEqual(la.page, gid)
         self.assertEqual(self.settle()[1], "Ready to play.")
+        self.assertTrue(lib.has_save(la.page_rec))
         self.tap("b")
         self.play_and_quit(gid)
         second = self.counter(gid)
         self.assertGreater(second, first)
 
-        # Remove it from the library: the save stays, and adding the same
-        # address again finds it.
-        n = len(la.toasts_said)
-        self.tap("start")
-        self.tap("down", 2)
-        self.tap("a")
-        self.tap("a")
-        self.assertTrue(self.pump(lambda: la.screen == "all" and gid not in [g["id"] for g in la.games]))
-        self.assertTrue(self.pump(lambda: any("Its save data is kept" in t for t in la.toasts_said[n:])))
-        self.assertEqual(self.counter(gid), second)
-        self.add_by_pasting("/savecart.wasc")
-        self.assertEqual(la.page, gid)
-        self.assertEqual(self.settle()[1], "Ready to play.")
-        self.assertTrue(lib.has_save(la.page_rec))
-
-        # Clear save data, in Game info (it asks first), moves it aside; the
-        # page says so.
+        # Clear save data, in Game info (it asks first, on Cancel), moves it
+        # aside; the page says so.
+        la.open_game(gid)
+        self.assertTrue(self.pump(lambda: "save" in (la.page_rec or {})))
         self.tap_to("Clear save data")
         self.tap("a")
+        self.tap("left")
         self.tap("a")
         self.assertTrue(self.pump(lambda: lib.save_text(la.page_rec) == "Cleared"))
         self.assertFalse(os.path.exists(self.sup.save_path(gid)))

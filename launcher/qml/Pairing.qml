@@ -6,9 +6,9 @@
 // spinner turning while a session runs, or what's wrong. It stays until
 // B, or Done (its one button, so it always has the focus).
 //
-// Centred, 960 px wide: the title, what to do, the pads (104 px rows; 80
-// px from three on, with less room around them, and less again for five),
-// then Done. It moves up to fit, but Done stays 32 px clear of the hints'
+// Centred, 960 px wide: the title, what to do, the pads and the line that's
+// looking (104 px rows; 80 px from three on, with less room around them,
+// and less again for five), then Done. It moves up to fit, but Done stays 32 px clear of the hints'
 // band (milestone 014's review).
 import QtQuick
 
@@ -200,10 +200,13 @@ Fader {
                     }
                 }
 
+                // As tall as a pad's row (milestone 015; the mockup had it
+                // 80 px under 104 px pads), and taller only for a status
+                // that takes two lines.
                 Item {
                     objectName: "pairLooking"
                     width: parent.width
-                    height: Math.max(80 * pair.u, looking.height + 32 * pair.u)
+                    height: Math.max(pair.rowH, looking.height + 32 * pair.u)
 
                     Rectangle {
                         visible: pair.pads.length > 0

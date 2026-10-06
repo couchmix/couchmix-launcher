@@ -69,6 +69,14 @@ def first():
     s.change(volume=60)
     expect("a volume change unmutes", w.volume(s.sink.id), (60, False))
     expect("nothing left to do", s.sync("HDMI-A-1"), False)
+    # The volume's tick (milestone 015): pw-play on the HDMI sink, by name.
+    expect("a tick plays", s.tick(), True)
+    expect("not a second over it", s.tick(), False)
+    try:
+        code = s.ticking.wait(5)
+    except subprocess.TimeoutExpired:
+        code = "still playing after 5 s"
+    expect("pw-play played tick.wav on the sink", code, 0)
     p = w.monitor()
     os.set_blocking(p.stdout.fileno(), False)
     expect("monitor's first dump", drain(p, 2.0)[0] > 0, True)

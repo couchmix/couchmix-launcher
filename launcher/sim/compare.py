@@ -15,6 +15,9 @@ right. From the repo root, after those three runs:
 It also writes README.md there, with how much of each mocked-up screen
 differs and how its words' weight compares (the design run's
 summary.json).
+
+`compare.py pi DIR` lays the Pi's grim shots (spike/bench/pi_shots.py's,
+copied into DIR) out light beside dark at half size, in docs/design/pi/.
 """
 
 import json
@@ -40,7 +43,7 @@ MOCKED = [("home", "home", "Home"), ("all-games", "all", "AllGames"), ("suspende
 # (name, the screens run's shot, what it is): light beside dark.
 SCREENS = [
     ("home-end", "02-home-end", "Home: the row's end, All games"),
-    ("home-gear", "03-home-gear", "Home: the top bar's gear focused"),
+    ("home-gear", "03-home-gear", "Home: the top bar's gear focused, the tile back to its size"),
     ("all-games-end", "05-all-games-end", "All games: scrolled to Add a game"),
     ("options-game", "06-options", "The Options menu on a game that isn't suspended"),
     ("game-info", "07-game-info", "Game info: an installed game with a save"),
@@ -48,16 +51,19 @@ SCREENS = [
     ("game-info-failed", "10-game-info-failed", "Game info: a download that failed"),
     ("game-info-unplayable", "11-game-info-unplayable", "Game info: a game this console can't play"),
     ("game-info-long-name", "12-game-info-long-name", "Game info: a long name, the network and plain http"),
-    ("game-info-not-installed", "13-game-info-not-installed", "Game info: uninstalled, its save kept"),
+    ("game-info-not-installed", "13-game-info-not-installed", "Game info: not installed, its save kept"),
     ("game-info-network", "14-game-info-network", "Game info: a game that wants the network"),
     ("game-info-blocked", "16-game-info-blocked", "Game info: blocked after failing again and again"),
     ("add", "17-add", "Add a game"),
     ("add-typed", "18-add-typed", "Add a game: an address typed on the pad"),
     ("add-refused", "20-add-refused", "Add a game: an address it refuses"),
     ("settings-display", "21-settings-display", "Settings: Display, on a 4K30 TV"),
-    ("settings-display-in", "29-settings-display-in", "Settings: among Display's modes"),
+    ("settings-display-picker", "28-settings-display-picker", "Settings: the TV mode's picker"),
+    ("settings-display-in", "29-settings-display-in", "Settings: in Display, on the TV mode"),
     ("settings-sound", "30-settings-sound", "Settings: Sound"),
     ("settings-controllers", "22-settings-controllers", "Settings: Controllers"),
+    ("order", "27-order", "Change player order"),
+    ("order-pressed", "27-order-pressed", "Change player order: A on the second pad"),
     ("settings-storage", "31-settings-storage", "Settings: Storage"),
     ("settings-about", "32-settings-about", "Settings: About"),
     ("settings-power", "33-settings-power", "Settings: Power"),
@@ -71,7 +77,7 @@ SCREENS = [
     ("dialog-switch", "42-dialog-switch", "Dialog: another game while one is suspended"),
     ("dialog-network", "44-dialog-network", "Dialog: the network question"),
     ("dialog-clear-save", "08-dialog-clear-save", "Dialog: Clear save data"),
-    ("dialog-uninstall", "15-dialog-uninstall", "Dialog: Uninstall"),
+    ("dialog-delete", "15-dialog-delete", "Dialog: Delete, on Cancel"),
     ("dialog-bluez-prompt", "26-dialog-bluez-prompt", "Dialog: a BlueZ prompt, over pairing"),
     ("dialog-forget", "27-dialog-forget", "Dialog: Forget a pad"),
     ("dialog-keep-mode", "28-dialog-keep-mode", "Dialog: keep a display mode"),
@@ -173,6 +179,10 @@ def readme(rows):
                      f"| {'' if ink is None else f'{ink:.0%}'} |")
     lines += ["", "A pixel differs when a channel is off by more than 40 of 255, every",
               "second pixel each way, the clock left out (`drive.py`'s `differs`).",
+              "Milestone 015 changed two of them on purpose, and those parts are left",
+              "out too: Settings' Display pane (the TV mode is one row now, its",
+              "modes in a picker, with Appearance under it) and the pairing screen's",
+              "looking row, as tall as a pad's, which moves Done down.",
               "That can't see a whole weight's change, so the ink of the words on the",
               "ground is weighed too (`drive.py`'s `ink`): 100% is the mockup's.", "",
               "| Image | Screen |", "|---|---|"]
@@ -181,5 +191,30 @@ def readme(rows):
         f.write("\n".join(lines) + "\n")
 
 
+def pi(shots):
+    """The Pi's grim shots (spike/bench/pi_shots.py's <screen>-light.png
+    and -dark.png, copied from the Pi into shots), light beside dark at
+    half size, into docs/design/pi/<screen>.jpg."""
+    QGuiApplication(sys.argv)
+    out = os.path.join(REPO, "docs", "design", "pi")
+    os.makedirs(out, exist_ok=True)
+    names = sorted({f[:-len("-light.png")] for f in os.listdir(shots) if f.endswith("-light.png")})
+    for name in names:
+        light, dark = (QImage(os.path.join(shots, f"{name}-{m}.png")) for m in ("light", "dark"))
+        img = QImage(1920, 540, QImage.Format.Format_RGB32)
+        img.fill(QColor("#ffffff"))
+        p = QPainter(img)
+        for k, half in enumerate((light, dark)):
+            if not half.isNull():
+                p.drawImage(QRect(k * 960, 0, 960, 540), half.scaled(
+                    960, 540, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        p.end()
+        img.save(os.path.join(out, name + ".jpg"), "JPG", 85)
+    print(f"wrote {len(names)} images to {out}")
+    return 0
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    # compare.py: the sim's runs into docs/design/compare/; compare.py pi
+    # DIR: the Pi's grim shots in DIR into docs/design/pi/.
+    sys.exit(pi(sys.argv[2]) if sys.argv[1:2] == ["pi"] else main())

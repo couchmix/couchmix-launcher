@@ -38,7 +38,7 @@ ERRORS = {
     "too_many_redirects": "That address redirects too many times.",
     "not_a_cart": "This address is a web page, not a cartridge.",
     "too_large": "This game is bigger than this console allows.",
-    "no_space": "Not enough free space. Uninstall a game to make room.",
+    "no_space": "Not enough free space. Delete a game to make room.",
     "interrupted": "The download was cut off. Resume picks up where it stopped.",
     "invalid_cart": "This file isn't a cartridge this console can play.",
 }
@@ -106,14 +106,13 @@ NET_ASK = ("Let {name} use the network?",
            "It wants to connect to {domains}. Not now plays it offline. "
            "You can change this in its Game info.")
 
+# Delete is the supervisor's "remove": the game and its cart go, its save
+# stays (milestone 015: one Delete for Uninstall and Remove from library).
 CONFIRM = {
     "clear_save": ("Clear the save data for {name}?",
                    "The game will start over the next time you play it.", "Clear save data"),
-    "uninstall": ("Uninstall {name}?",
-                  "It stays in your library with its save data, and you can download it again.",
-                  "Uninstall"),
-    "remove": ("Remove {name} from your library?",
-               "Its save data is kept, so adding it again picks up where you left off.", "Remove"),
+    "remove": ("Delete {name}?",
+               "Its save data is kept, so adding it again picks up where you left off.", "Delete"),
 }
 
 
@@ -543,7 +542,9 @@ def resumable(rec):
 def actions(rec, dl=None):
     """The old game page's buttons, in order: [(label, command)]. Since
     milestone 014 they're spread over A on a tile, its Options menu and Game
-    info (console.py's option_items and page_actions)."""
+    info (console.py's option_items and page_actions). Delete (the
+    supervisor's remove: the game and its cart, not its save) took the place
+    of Uninstall and Remove from library in milestone 015."""
     st = state_of(rec, dl)
     out = []
     if st == "installed":
@@ -567,9 +568,7 @@ def actions(rec, dl=None):
             out.append(("Allow network", "allow_network"))
         if network_choice(rec) != "deny":
             out.append(("Deny network", "deny_network"))
-    if st == "installed" or (st == "unplayable" and has_cart(rec)):
-        out.append(("Uninstall", "uninstall"))
-    out.append(("Remove from library", "remove"))
+    out.append(("Delete", "remove"))
     if has_save(rec):
         out.append(("Clear save data", "clear_save"))
     out.append(("Back", "back"))

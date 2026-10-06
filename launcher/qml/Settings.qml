@@ -226,7 +226,8 @@ Fader {
                 anchors.verticalCenter: parent.verticalCenter
                 width: Math.min(implicitWidth, parent.width - (inline.visible ? inline.implicitWidth + 20 * set.u : 0)
                                 - (right.visible ? right.implicitWidth + 24 * set.u : 0)
-                                - (tick.visible ? tick.width + 20 * set.u : 0) - player.implicitWidth)
+                                - (tick.visible ? tick.width + 20 * set.u : 0)
+                                - (chevron.visible ? chevron.width + 20 * set.u : 0) - player.implicitWidth)
                 elide: Text.ElideRight
                 text: r.row.label || ""
                 color: Theme.text
@@ -245,12 +246,14 @@ Fader {
                 font: label.font
             }
             // A choice's detail follows its name: "Automatic  1920 × 1080".
+            // So does the TV mode's, the one row that opens a picker.
             Text {
                 id: inline
-                visible: r.kind === "choice" && text !== ""
+                readonly property bool mine: r.kind === "choice" || r.kind === "picker"
+                visible: mine && text !== ""
                 x: label.width + 20 * set.u
                 anchors.verticalCenter: parent.verticalCenter
-                text: r.kind === "choice" ? r.row.detail || "" : ""
+                text: mine ? r.row.detail || "" : ""
                 color: set.panelInk("muted", r.focused)
                 font.family: Theme.sans
                 font.weight: Theme.medium
@@ -260,13 +263,13 @@ Fader {
             Text {
                 id: right
                 objectName: "setRowDetail"
-                visible: r.kind !== "choice" && text !== ""
+                visible: !inline.mine && text !== ""
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 width: Math.min(implicitWidth, parent.width * 0.6)
                 horizontalAlignment: Text.AlignRight
                 elide: Text.ElideRight
-                text: r.kind !== "choice" ? r.row.detail || "" : ""
+                text: !inline.mine ? r.row.detail || "" : ""
                 color: set.panelInk(r.row.tone || "muted", r.focused)
                 font.family: Theme.sans
                 font.weight: Theme.medium
@@ -282,6 +285,19 @@ Fader {
                 height: width
                 path: Theme.icons.check
                 color: Theme.text
+                stroke: 2
+            }
+            // The TV mode: A opens the list of modes.
+            Icon {
+                id: chevron
+                objectName: "setChevron"
+                visible: r.kind === "picker"
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                width: 32 * set.u
+                height: width
+                path: Theme.icons.chevron
+                color: set.panelInk("muted", r.focused)
                 stroke: 2
             }
             // The volume, between its name and its level.

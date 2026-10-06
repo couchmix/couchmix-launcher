@@ -313,7 +313,7 @@ class Headless(Driver, unittest.TestCase):
                       "reserve": 256 << 20, "carts_bytes": 28_000_000_000, "saves_bytes": 40_000_000})
         self.shot("settings-storage-low")
         self.assertEqual(la.settings_view()["groups"][0]["note"],
-                         "Storage is almost full. Uninstall a game to make room.")
+                         "Storage is almost full. Delete a game to make room.")
 
     def test_without_couchmix_system(self):
         la = self.ready(system=False)

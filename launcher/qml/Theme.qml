@@ -50,6 +50,10 @@ QtObject {
         busy: "M12 4v11M7.5 10.5 12 15l4.5-4.5M5 20h14",
         pause: "M9 6v12M15 6v12",
         bad: "M12 7v6M12 17h.01M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18z",
+        // Change player order: a list, and an arrow down its side.
+        order: "M4 7h10M4 12h10M4 17h10M19 5v13M16 15l3 3 3-3",
+        // A row that opens a list to choose from (the TV mode).
+        chevron: "M9 5.5l6.5 6.5-6.5 6.5",
         // The buttons that aren't letters: the Menu/Options button's lines
         // and a PlayStation pad's symbols.
         menu: "M5 7h14M5 12h14M5 17h14",

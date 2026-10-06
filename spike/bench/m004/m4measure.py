@@ -563,6 +563,7 @@ class Run:
         self.ensure_idle()
         rec, r = self.launch(cart, ["--uncapped"])
         if not rec:
+            self.ensure_idle()  # it may be running without its record found: not left in front
             return {"error": str(r)}
         up = self.active()
         a = m4lib.cpu_snapshot(self.unit) if up else None

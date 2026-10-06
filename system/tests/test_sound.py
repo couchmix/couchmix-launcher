@@ -12,7 +12,8 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from couchmix_system.sound import AudioError, Sink, Sound, Wpctl, clamp, hdmi_port, pick_sink  # noqa: E402
+from couchmix_system.sound import (TICK, TICK_EVERY_S, TICK_STUCK_S, AudioError, Sink, Sound, Wpctl, clamp,  # noqa: E402
+                                   hdmi_port, pick_sink)
 
 # A Pi 5: one ALSA card per HDMI port.
 HDMI0 = Sink(57, "alsa_output.platform-107c701400.hdmi.hdmi-stereo", "Built-in Audio Digital Stereo (HDMI)",
@@ -32,6 +33,31 @@ class FakeAudio:
         self.levels = {s.id: [40, False] for s in self.sinks}
         self.calls = []
         self.down = False
+        self.played = []  # (sink name, path) for each sound played
+        self.playing = None  # the last one's process: None while it plays, else its exit code
+        self.no_player = False
+
+    def play(self, sink_name, path):
+        if self.no_player:
+            raise AudioError("pw-play isn't installed")
+        self.played.append((sink_name, path))
+        audio = self
+
+        class Proc:
+            killed = False
+
+            def poll(self):
+                return audio.playing
+
+            def kill(self):
+                self.killed = True
+                audio.playing = -9
+
+            def wait(self, timeout=None):
+                return audio.playing
+        self.playing = None
+        self.proc = Proc()
+        return self.proc
 
     def state(self):
         if self.down:
@@ -166,6 +192,97 @@ class Keeping(unittest.TestCase):
         s.sync("HDMI-A-1")
         self.assertEqual((s.wire()["output"], s.wire()["error"]), (None, "No HDMI sound output."))
         self.assertEqual(audio.calls, [])
+
+
+class Ticking(unittest.TestCase):
+    """A tick at the new level on each step of the volume, on the HDMI sink
+    (milestone 015), rate-limited so a held left or right doesn't stack
+    them."""
+
+    def setUp(self):
+        self.audio = FakeAudio([HDMI0, HDMI1], default=HDMI1.name)
+        self.settings = FakeSettings()
+        self.logged = []
+        self.t = 100.0
+        self.s = Sound(self.audio, self.settings, lambda kind, **f: self.logged.append((kind, f)),
+                       clock=lambda: self.t)
+        self.s.sync("HDMI-A-1")
+
+    def test_on_the_hdmi_sink(self):
+        self.assertTrue(self.s.tick())
+        self.assertEqual(self.audio.played, [(HDMI0.name, TICK)])
+
+    def test_the_sound_itself(self):
+        """Short and quiet: 40 ms at 48 kHz, stereo, peaking about -10 dBFS."""
+        import array
+        import wave
+        with wave.open(TICK) as w:
+            self.assertEqual((w.getnchannels(), w.getsampwidth(), w.getframerate()), (2, 2, 48000))
+            self.assertLessEqual(w.getnframes() / w.getframerate(), 0.05)
+            frames = array.array("h", w.readframes(w.getnframes()))
+        peak = max(abs(x) for x in frames) / 32767
+        self.assertTrue(0.2 < peak < 0.4, peak)
+        self.assertLess(max(abs(x) for x in frames[-20:]), 400, "it fades out: no click at its end")
+
+    def test_a_held_direction_doesnt_stack_them(self):
+        """couchmix-input repeats a held button every 80 ms."""
+        played = []
+        for i in range(10):
+            self.audio.playing = 0  # each has ended by the next step
+            played.append(self.s.tick())
+            self.t += 0.08
+        self.assertEqual(played, [True, False, True, False, True, False, True, False, True, False])
+        self.assertGreaterEqual(TICK_EVERY_S, 0.08)
+
+    def test_not_over_one_still_playing(self):
+        self.assertTrue(self.s.tick())
+        self.t += 0.5
+        self.assertFalse(self.s.tick(), "pw-play hasn't finished the last")
+        self.audio.playing = 0
+        self.assertTrue(self.s.tick())
+
+    def test_a_stuck_pw_play_doesnt_hold_every_tick_back(self):
+        """PipeWire not answering, or the sink gone under it: the 40 ms
+        tick's pw-play would never end, and no tick would play again."""
+        self.assertTrue(self.s.tick())
+        stuck = self.audio.proc
+        self.t += TICK_STUCK_S - 0.1
+        self.assertFalse(self.s.tick())
+        self.assertFalse(stuck.killed)
+        self.t += 0.2
+        self.assertTrue(self.s.tick())
+        self.assertTrue(stuck.killed)
+        self.assertEqual(len(self.audio.played), 2)
+        self.assertEqual([k for k, _ in self.logged if k == "tick_stuck"], ["tick_stuck"])
+
+    def test_not_muted_nor_without_a_sink(self):
+        self.s.change(muted=True)
+        self.assertFalse(self.s.tick())
+        self.s.change(muted=False)
+        self.s.sink = None
+        self.assertFalse(self.s.tick())
+        self.assertEqual(self.audio.played, [])
+
+    def test_without_pw_play_it_says_so_once(self):
+        self.audio.no_player = True
+        for _ in range(3):
+            self.t += 1
+            self.assertFalse(self.s.tick())
+        self.assertEqual([k for k, _ in self.logged if k == "tick_error"], ["tick_error"])
+
+    def test_pw_play_is_asked_for_the_sink_by_name(self):
+        runs = []
+
+        class Popen:
+            def __init__(self, args, **kw):
+                runs.append(args)
+        import couchmix_system.sound as sound
+        real, sound.subprocess.Popen = sound.subprocess.Popen, Popen
+        try:
+            Wpctl().play(HDMI0.name, TICK)
+        finally:
+            sound.subprocess.Popen = real
+        self.assertEqual(runs, [["pw-play", "--target", HDMI0.name, TICK]])
 
 
 # What pw-dump prints on a Pi 5 under PipeWire 1.4, cut down to the objects

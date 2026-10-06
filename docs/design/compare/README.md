@@ -18,20 +18,24 @@ the sim's.
 | [suspended](suspended.jpg) | dark | 0.37% | 91% |
 | [options](options.jpg) | light | 0.44% |  |
 | [options](options.jpg) | dark | 0.45% |  |
-| [settings](settings.jpg) | light | 0.74% | 100% |
-| [settings](settings.jpg) | dark | 0.74% | 94% |
-| [pairing](pairing.jpg) | light | 0.87% | 100% |
+| [settings](settings.jpg) | light | 0.55% | 100% |
+| [settings](settings.jpg) | dark | 0.54% | 94% |
+| [pairing](pairing.jpg) | light | 0.88% | 100% |
 | [pairing](pairing.jpg) | dark | 0.88% | 97% |
 
 A pixel differs when a channel is off by more than 40 of 255, every
 second pixel each way, the clock left out (`drive.py`'s `differs`).
+Milestone 015 changed two of them on purpose, and those parts are left
+out too: Settings' Display pane (the TV mode is one row now, its
+modes in a picker, with Appearance under it) and the pairing screen's
+looking row, as tall as a pad's, which moves Done down.
 That can't see a whole weight's change, so the ink of the words on the
 ground is weighed too (`drive.py`'s `ink`): 100% is the mockup's.
 
 | Image | Screen |
 |---|---|
 | [home-end](home-end.jpg) | Home: the row's end, All games |
-| [home-gear](home-gear.jpg) | Home: the top bar's gear focused |
+| [home-gear](home-gear.jpg) | Home: the top bar's gear focused, the tile back to its size |
 | [all-games-end](all-games-end.jpg) | All games: scrolled to Add a game |
 | [options-game](options-game.jpg) | The Options menu on a game that isn't suspended |
 | [game-info](game-info.jpg) | Game info: an installed game with a save |
@@ -39,16 +43,19 @@ ground is weighed too (`drive.py`'s `ink`): 100% is the mockup's.
 | [game-info-failed](game-info-failed.jpg) | Game info: a download that failed |
 | [game-info-unplayable](game-info-unplayable.jpg) | Game info: a game this console can't play |
 | [game-info-long-name](game-info-long-name.jpg) | Game info: a long name, the network and plain http |
-| [game-info-not-installed](game-info-not-installed.jpg) | Game info: uninstalled, its save kept |
+| [game-info-not-installed](game-info-not-installed.jpg) | Game info: not installed, its save kept |
 | [game-info-network](game-info-network.jpg) | Game info: a game that wants the network |
 | [game-info-blocked](game-info-blocked.jpg) | Game info: blocked after failing again and again |
 | [add](add.jpg) | Add a game |
 | [add-typed](add-typed.jpg) | Add a game: an address typed on the pad |
 | [add-refused](add-refused.jpg) | Add a game: an address it refuses |
 | [settings-display](settings-display.jpg) | Settings: Display, on a 4K30 TV |
-| [settings-display-in](settings-display-in.jpg) | Settings: among Display's modes |
+| [settings-display-picker](settings-display-picker.jpg) | Settings: the TV mode's picker |
+| [settings-display-in](settings-display-in.jpg) | Settings: in Display, on the TV mode |
 | [settings-sound](settings-sound.jpg) | Settings: Sound |
 | [settings-controllers](settings-controllers.jpg) | Settings: Controllers |
+| [order](order.jpg) | Change player order |
+| [order-pressed](order-pressed.jpg) | Change player order: A on the second pad |
 | [settings-storage](settings-storage.jpg) | Settings: Storage |
 | [settings-about](settings-about.jpg) | Settings: About |
 | [settings-power](settings-power.jpg) | Settings: Power |
@@ -61,7 +68,7 @@ ground is weighed too (`drive.py`'s `ink`): 100% is the mockup's.
 | [dialog-switch](dialog-switch.jpg) | Dialog: another game while one is suspended |
 | [dialog-network](dialog-network.jpg) | Dialog: the network question |
 | [dialog-clear-save](dialog-clear-save.jpg) | Dialog: Clear save data |
-| [dialog-uninstall](dialog-uninstall.jpg) | Dialog: Uninstall |
+| [dialog-delete](dialog-delete.jpg) | Dialog: Delete, on Cancel |
 | [dialog-bluez-prompt](dialog-bluez-prompt.jpg) | Dialog: a BlueZ prompt, over pairing |
 | [dialog-forget](dialog-forget.jpg) | Dialog: Forget a pad |
 | [dialog-keep-mode](dialog-keep-mode.jpg) | Dialog: keep a display mode |

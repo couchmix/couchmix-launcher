@@ -8,6 +8,10 @@
 //
 // Options on a game dims everything but its tile under the ground's scrim
 // and opens its menu beside it, at its top.
+//
+// Up to the top bar's avatar or gear, the selected tile goes back to the
+// others' size, with no ring: only what A presses is highlighted. Down
+// again, it grows back (milestone 015).
 import QtQuick
 
 Fader {
@@ -16,11 +20,13 @@ Fader {
     readonly property real u: root.u
     readonly property int sel: backend.home.focus || 0
     readonly property bool ringOn: backend.home.ring === true
+    readonly property bool barOn: (backend.home.bar || "") !== ""
     readonly property var opts: backend.options
     readonly property bool menuOpen: opts.on === "home"
     readonly property bool animate: active && root.live
     readonly property real big: 520 * u
     readonly property real small: 368 * u
+    readonly property real lead: barOn ? small : big  // the selected tile's side now
     readonly property real gap: 40 * u
     readonly property real edge: 120 * u
     readonly property real mid: 548 * u
@@ -29,7 +35,7 @@ Fader {
         if (i === sel)
             return edge
         if (i > sel)
-            return edge + big + gap + (i - sel - 1) * (small + gap)
+            return edge + lead + gap + (i - sel - 1) * (small + gap)
         return edge - (sel - i) * (small + gap)
     }
 
@@ -53,7 +59,7 @@ Fader {
             icon: model.icon
             progress: model.progress
             cover: model.cover
-            target: selected ? home.big : home.small
+            target: selected ? home.lead : home.small
             side: home.big
             x: home.tileX(index)
             y: home.mid - size / 2

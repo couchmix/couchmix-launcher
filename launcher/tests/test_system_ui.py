@@ -155,20 +155,23 @@ class Screens(Driver, unittest.TestCase):
 
     # ── against the mockups ──
     def test_settings_and_pairing_match_their_mockups(self):
-        """Settings on Display (TV mode, Appearance) and Connect a
-        controller with the Pro Controller connected, in light and dark,
-        each within 1% of its mockup."""
+        """Settings on Display and Connect a controller with the Pro
+        Controller connected, in light and dark, each within 1% of its
+        mockup, but for what milestone 015 changed on purpose: Display's
+        TV mode is one row now, with Appearance under it (the pane at the
+        right is left out), and the pairing screen's looking row is as tall
+        as a pad's, which moves Done down."""
         la = self.ready()
         self.open_settings()
         v = la.settings_view()
-        self.assertEqual([r["label"] for r in v["groups"][0]["rows"]],
-                         ["Automatic", "1920 × 1080 at 50 Hz", "1280 × 720 at 60 Hz", "3840 × 2160 at 30 Hz"])
-        self.assertEqual(v["groups"][0]["rows"][0]["detail"], "1920 × 1080 at 60 Hz")
+        self.assertEqual([(r["label"], r["detail"]) for r in v["groups"][0]["rows"]],
+                         [("Automatic", "1920 × 1080 at 60 Hz")])
         self.assertEqual(v["sections"][3]["detail"], "41.2 GB free")
         self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["A", "Select"]])
+        pane = (700, 250, 1920, 960)
         for mode in ("light", "dark"):
             self.look(mode)
-            self.matches(f"G-Settings-{mode}", f"design-settings-{mode}")
+            self.matches(f"G-Settings-{mode}", f"design-settings-{mode}", skip=(pane,))
         self.look("light")
         self.to_section("controllers")
         self.tap("a")  # among its settings: Pair a controller
@@ -179,11 +182,14 @@ class Screens(Driver, unittest.TestCase):
                          [{"label": "Pro Controller", "player": "Player 1", "status": "", "tone": "ok"}])
         self.assertEqual(self.backend.views["hints"], [["B", "Done"]])
         self.assertIn("pairing", self.backend.anims, "the spinner turns while it looks")
-        spinner = self.box(self.item("pairLooking"))
-        spinner = (spinner[0], spinner[1], spinner[0] + 90, spinner[3])
+        looking = self.box(self.item("pairLooking"))
+        rows = [self.box(it) for it in self.item("pairRows").childItems() if it.objectName() == "pairRow"]
+        self.assertEqual(round(looking[3] - looking[1]), round(rows[0][3] - rows[0][1]),
+                         "the looking row is as tall as a pad's")
+        moved = (looking[0], looking[1] - 2, looking[2], self.box(self.item("pairDone"))[3] + 32)
         for mode in ("light", "dark"):
             self.look(mode)
-            self.matches(f"G-Pairing-{mode}", f"design-pairing-{mode}", skip=(spinner,))
+            self.matches(f"G-Pairing-{mode}", f"design-pairing-{mode}", skip=(moved,))
         self.look("light")
         self.tap("b")
         self.assertEqual((la.screen, la.section(), la.pane), ("settings", "controllers", True))
@@ -199,10 +205,12 @@ class Screens(Driver, unittest.TestCase):
                                                "battery": None, "has_home": True, "silent": False}]})
         self.open_settings()
         self.both("settings-display")
-        self.tap("a")  # in among them: on the mode in use, Automatic
-        self.assertEqual(la.pane_key, ("mode", "auto"))
+        self.tap("a")  # in among them: on the TV mode
+        self.assertEqual(la.pane_key, ("modes",))
+        self.assertTrue([it for it, _ in self.drawn(self.item("setPane")) if it.objectName() == "setChevron"],
+                        "A opens a list")
         self.both("settings-display-in", lambda m: (self.clear_of_hints("setPane"), self.readable("setPane")))
-        self.tap("down", 4)  # past the modes to Light
+        self.tap("down")  # Appearance, the next row down
         self.assertEqual(la.pane_key, ("look", "light"))
         self.tap("down")
         self.tap("a")  # Dark, at once
@@ -229,11 +237,12 @@ class Screens(Driver, unittest.TestCase):
         self.to_section("controllers")
         self.assertTrue(self.pump(lambda: len(la.bt_pads) == 2))
         rows = [(r["label"] + (" · " + r["player"] if r["player"] else ""), r["detail"]) for g in la.settings_view()["groups"] for r in g["rows"]]
-        self.assertEqual(rows, [("Pair a controller", ""), ("Pro Controller · Player 1", "Battery 80%"),
+        self.assertEqual(rows, [("Pair a controller", ""), ("Change player order", ""),
+                                ("Pro Controller · Player 1", "Battery 80%"),
                                 ("Xbox 360 Controller · Player 2", "Wired"), ("Wireless Controller", "Not connected")])
         self.both("settings-controllers")
         self.tap("a")
-        self.tap("down")
+        self.tap("down", 2)
         self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["A", "Forget"]])
         self.both("settings-controllers-in", lambda m: (self.clear_of_hints("setPane"), self.readable("setPane")))
         self.tap("b")
@@ -254,46 +263,87 @@ class Screens(Driver, unittest.TestCase):
         self.tap("b")
         self.assertEqual((la.screen, la.bar), ("home", "gear"), "back where it came from")
 
-    def test_a_long_list_of_modes_scrolls(self):
-        """A TV with 39 modes: four in view at a time, scrolled to the
-        focus, and how far it has gone at the label's right."""
+    def test_the_picker_with_a_long_list_of_modes(self):
+        """A TV with 39 modes: the picker shows seven at a time, scrolled
+        to the focus, and how far it has gone at the title's right;
+        Appearance stays in reach under the one TV mode row."""
         la = self.ready(tv="samsung-4k30")
         self.assertGreater(len(la.output()["modes"]), 30)
         self.open_settings()
-        g = la.settings_view()["groups"][0]
-        self.assertEqual((len(g["rows"]), g["more"]), (4, f"1–4 of {len(la.output()['modes'])}"))
+        self.assertEqual([g["label"] for g in la.settings_view()["groups"]], ["TV mode", "Appearance"])
+        self.on_screen("setPane")
         self.tap("a")
-        self.tap("down", 6)
-        g = la.settings_view()["groups"][0]
-        self.assertEqual([r["focused"] for r in g["rows"]], [False, False, False, True])
-        self.assertTrue(g["more"].startswith("4–7 of"))
-        self.both("settings-display-scrolled", lambda m: self.clear_of_hints("setPane"))
+        self.tap("a")  # the picker
+        self.assertTrue(self.item("picker").isVisible())
+        v = self.backend.views["picker"]
+        self.assertEqual((len(v["rows"]), v["more"]), (7, f"1–7 of {len(la.output()['modes'])}"))
+        self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["A", "Select"]])
+        self.assertFalse(self.item("hints").isVisible(), "the picker's own, over its scrim")
+        self.both("settings-display-picker", lambda m: (self.inside("picker"), self.readable("picker"),
+                                                        self.above("picker", "pickerHints")))
+        self.tap("down", 9)
+        v = self.backend.views["picker"]
+        self.assertEqual([r["focused"] for r in v["rows"]], [False] * 6 + [True])
+        self.assertTrue(v["more"].startswith("4–10 of"))
+        self.both("settings-display-picker-scrolled", lambda m: self.readable("picker"))
+        self.tap("b")
+        self.assertFalse(self.item("picker").isVisible())
+        self.assertEqual((la.screen, la.pane_key), ("settings", ("modes",)))
 
     def test_a_display_mode_tried_kept_and_undone(self):
         la = self.ready()
         self.open_settings()
         self.tap("a")
+        self.tap("a")  # the picker, on Automatic
         self.tap("down")  # 1920 × 1080 at 50 Hz
         self.tap("a")
         self.assertTrue(self.pump(lambda: self.backend.views["dialog"].get("kind") == "keep"))
         self.assertTrue(self.backend.views["dialog"]["body"].startswith("1920 × 1080 at 50 Hz. If you don't answer"))
+        self.assertEqual(self.backend.views["dialog"]["focus"], "yes")
         self.both("dialog-keep-mode")
         self.tap("b")  # Go back
         self.assertTrue(self.pump(lambda: la.output()["mode"]["id"] == "1920x1080@60000"
                                   and not la.sys["display"]["trial"]))
-        self.tap("down")
+        self.tap("a")
+        self.tap("down", 2)
         self.tap("a")  # 1280 × 720, kept
         self.assertTrue(self.pump(lambda: self.backend.views["dialog"].get("kind") == "keep"))
         time.sleep(console.KEEP_AFTER_S)
         self.tap("a")
         self.assertTrue(self.pump(lambda: (la.output()["override"] or {}).get("id") == "1280x720@60000"))
-        ticks = [r["label"] for r in la.settings_view()["groups"][0]["rows"] if r["check"]]
-        self.assertEqual(ticks, ["1280 × 720 at 60 Hz"])
+        rows = [(r["label"], r["detail"]) for r in la.settings_view()["groups"][0]["rows"]]
+        self.assertEqual(rows, [("1280 × 720 at 60 Hz", "")], "the row says the mode in use")
         self.shot("settings-display-yours")
+        self.tap("a")  # the picker, on it, ticked
+        self.assertEqual([r["label"] for r in self.backend.views["picker"]["rows"] if r["check"]],
+                         ["1280 × 720 at 60 Hz"])
         self.tap("up", 2)
         self.tap("a")  # Automatic again
         self.assertTrue(self.pump(lambda: la.output()["override"] is None))
         self.assertEqual(self.backend.views["dialog"], {}, "automatic needs no keeping")
+
+    def test_player_order_in_both_modes(self):
+        """Settings > Controllers > Change player order (milestone 015),
+        with two pads: A on the second makes it player 1."""
+        la = self.ready()
+        xbox = {"key": "usb-045e-028e", "slot": 1, "name": "Xbox 360 Controller", "battery": None,
+                "has_home": True, "silent": False, "layout": "xbox"}
+        self.input({"event": "pads", "pads": [self.pro(), xbox]})
+        self.open_settings()
+        self.to_section("controllers")
+        self.tap("a")
+        self.tap("down")
+        self.tap("a")
+        self.assertEqual(la.screen, "order")
+        self.assertEqual(self.backend.views["hints"], [["B", "Done"]])
+        self.both("order", lambda m: (self.above_the_hints("orderPage"), self.readable("orderPage"),
+                                      self.fits_under_the_bar("orderPage")))
+        self.input({"event": "press", "action": "confirm", "slot": 1, "key": xbox["key"], "repeat": False})
+        self.assertEqual([(r["label"], r["player"], r["status"]) for r in self.backend.views["order"]["pads"]],
+                         [("Xbox 360 Controller", "Player 1", ""), ("Pro Controller", "Player 2", "Press A")])
+        self.both("order-one-pressed", lambda m: self.readable("orderPage"))
+        self.tap("b")
+        self.assertEqual((la.screen, la.pane_key), ("settings", ("order",)))
 
     def test_without_couchmix_system(self):
         la = self.ready(system=False)
@@ -311,21 +361,24 @@ class Screens(Driver, unittest.TestCase):
         self.open_settings()
         self.to_section("controllers")
         self.tap("a")
-        self.tap("down")
+        self.tap("down", 2)
         self.tap("a")
         self.assertEqual(self.backend.views["dialog"]["title"], "Forget Pro Controller?")
-        self.assertFalse(self.item("dialogHints").isVisible(), "A and B are on its buttons")
-        self.both("dialog-forget", lambda m: (self.inside("dialogBox"), self.balanced("dialogBody", 928)))
+        self.assertTrue(self.item("dialogHints").isVisible(), "every dialog's hints: A selects, B cancels")
+        self.assertEqual(self.backend.views["hints"], [["B", "Cancel"], ["A", "Select"]])
+        self.assertEqual(self.backend.views["dialog"]["focus"], "no")
+        self.both("dialog-forget", lambda m: (self.inside("dialogBox"), self.balanced("dialogBody", 928),
+                                              self.left_of("dialogYes", "dialogNo")))
         self.tap("b")
         self.assertEqual(self.bt.sent("forget"), [])
-        # Restart, from Power: on Cancel, and the hints say A presses it.
+        # Restart, from Power: on Cancel.
         self.to_section("power")
         self.tap("a")
         self.tap("a")
         self.assertEqual(self.backend.views["dialog"]["focus"], "no")
         self.assertTrue(self.item("dialogHints").isVisible())
         self.both("dialog-restart", lambda m: self.balanced("dialogBody", 928))
-        self.tap("right")
+        self.tap("left")
         self.assertEqual(self.backend.views["dialog"]["focus"], "yes")
         self.shot("dialog-restart-yes-light")
         self.tap("b")
@@ -336,16 +389,18 @@ class Screens(Driver, unittest.TestCase):
         # A controller asking BlueZ.
         self.bt.prompt(PRO, "Pro Controller", "authorize_service")
         self.assertTrue(self.pump(lambda: self.backend.views["dialog"].get("kind") == "prompt"))
+        self.assertEqual(self.backend.views["dialog"]["focus"], "yes")
         self.both("dialog-prompt")
         self.tap("a")
         self.assertTrue(self.pump(lambda: self.bt.sent("answer")))
-        # Uninstall, from a tile's Options.
+        # Delete, from a tile's Options: on Cancel.
         self.tap("start")
-        self.assertEqual(self.backend.views["options"]["items"][1], "Uninstall")
+        self.assertEqual(self.backend.views["options"]["items"][1], "Delete")
         self.tap("down")
         self.tap("a")
-        self.assertEqual(self.backend.views["dialog"]["title"], "Uninstall Breakout?")
-        self.both("dialog-uninstall", lambda m: (self.inside("dialogBox"), self.balanced("dialogBody", 928)))
+        self.assertEqual((self.backend.views["dialog"]["title"], self.backend.views["dialog"]["focus"]),
+                         ("Delete Breakout?", "no"))
+        self.both("dialog-delete", lambda m: (self.inside("dialogBox"), self.balanced("dialogBody", 928)))
         self.tap("b")
         # The network question, before a game's first play.
         gid = la.games[0]["id"]
@@ -364,6 +419,7 @@ class Screens(Driver, unittest.TestCase):
         self.tap("right")
         self.tap("a")  # Breakout
         self.assertEqual(self.backend.views["dialog"]["title"], "Close Planetoid and start Breakout?")
+        self.assertEqual(self.backend.views["dialog"]["focus"], "yes", "on the action")
         self.both("dialog-switch", lambda m: (self.inside("dialogBox"), self.balanced("dialogBody", 928)))
         self.tap("b")
         self.fake_quit()
@@ -378,9 +434,9 @@ class Screens(Driver, unittest.TestCase):
         seen = []
 
         def walk(it, fill):
-            if it.objectName() == "setRow":
+            if it.objectName() in ("setRow", "pickerRow"):
                 fill = t["raised2"] if it.property("focused") else t["raised"]
-            elif it.objectName() in ("pairRow", "pairLooking"):
+            elif it.objectName() in ("pairRow", "pairLooking", "orderRow", "picker"):
                 fill = t["raised"]
             if not it.isVisible():
                 return
@@ -423,6 +479,16 @@ class Screens(Driver, unittest.TestCase):
         top = self.box(self.item("hints"))[1]
         for it, (left, t, right, bottom) in self.drawn(self.item(name)):
             self.assertLessEqual(bottom, top, f"{it.objectName() or type(it).__name__} reaches the hints at {top}")
+
+    def above(self, name, other):
+        """What item name draws ends above where item other starts."""
+        top = self.box(self.item(other))[1]
+        for it, (left, t, right, bottom) in self.drawn(self.item(name)):
+            self.assertLessEqual(bottom, top, f"{it.objectName() or type(it).__name__} reaches {other} at {top}")
+
+    def left_of(self, a, b):
+        """The action at the left, Cancel at the right (milestone 015)."""
+        self.assertLess(self.box(self.item(a))[2], self.box(self.item(b))[0])
 
     def inside(self, name):
         """What item name draws is inside it: no text spills out."""

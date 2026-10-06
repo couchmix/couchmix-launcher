@@ -199,17 +199,23 @@ class Headless(Driver, unittest.TestCase):
         self.assertIsNone(la.confirm)
         self.assertEqual(la.screen, "game")
         self.tap("a")
+        self.assertEqual(self.backend.views["dialog"]["focus"], "no", "on Cancel: it can't be taken back")
+        self.tap("a")
+        self.assertIsNone(la.confirm, "A on Cancel")
+        self.tap("a")
+        self.tap("left")
         self.tap("a")
         self.assertTrue(self.pump(lambda: lib.save_text(la.page_rec) == "Cleared"))
         self.assertNotIn("Clear save data", [a[0] for a in la.page_actions()])
 
-        # Remove from library, from its Options: back in All games without it.
+        # Delete, from its Options: back in All games without it.
         self.tap("b")
         self.tap("start")
-        self.assertEqual(self.backend.views["options"]["items"][-1], "Remove from library")
-        self.tap("down", 2)
+        self.assertEqual(self.backend.views["options"]["items"], ["Game info", "Delete"])
+        self.tap("down")
         self.tap("a")
         self.assertEqual(la.confirm["cmd"], "remove")
+        self.tap("left")
         self.tap("a")
         self.assertTrue(self.pump(lambda: la.screen == "all" and gid not in [g["id"] for g in la.games]))
         self.assertTrue(self.logged("remove_press"))
@@ -259,19 +265,20 @@ class Headless(Driver, unittest.TestCase):
 
     def test_a_held_key_repeats_only_where_a_pad_would(self):
         """A held key that repeats on a pad (the arrows) repeats; one that
-        doesn't (Enter, Options) doesn't: a held Enter must not press Remove
+        doesn't (Enter, Options) doesn't: a held Enter must not press Delete
         in the confirm its first press opened, nor a held Options close the
         menu it opened."""
         la = self.ready()
         self.key(Qt.Key_F3)  # Options
-        self.assertEqual(self.backend.views["options"]["items"], ["Game info", "Uninstall", "Remove from library"])
+        self.assertEqual(self.backend.views["options"]["items"], ["Game info", "Delete"])
         self.key(Qt.Key_F3, repeat=True)
         self.assertIsNotNone(la.opts, "the held key didn't close it again")
         self.key(Qt.Key_Down)
         self.key(Qt.Key_Down, repeat=True)
-        self.assertEqual(self.backend.views["options"]["focus"], 2)
+        self.assertEqual(self.backend.views["options"]["focus"], 1)
         self.key(Qt.Key_Return)
         self.assertEqual(la.confirm["cmd"], "remove")
+        self.key(Qt.Key_Left)  # onto Delete
         for _ in range(5):
             self.key(Qt.Key_Return, repeat=True)
         self.assertIsNotNone(la.confirm, "the held Enter didn't answer the question")
@@ -642,6 +649,38 @@ class Headless(Driver, unittest.TestCase):
         self.shot("library-toast")
         self.assertTrue(self.pump(lambda: self.backend.views.get("toast") == "", timeout=6))
 
+    def test_up_to_the_top_bar_the_tile_goes_back_to_its_size(self):
+        """With the avatar or gear focused, the selected game tile is the
+        others' size and has no ring: only what A presses is highlighted.
+        Down again, it grows back (milestone 015)."""
+        la = self.ready()
+        home = self.item("homeRow").parentItem()
+
+        def first():
+            tiles = sorted((t for t in home.childItems() if t.objectName() == "homeTile"),
+                           key=lambda t: t.property("x"))
+            return next(t for t in tiles if t.property("x") >= 119)
+
+        self.draw()
+        self.assertEqual((round(first().property("size")), first().property("ring")), (520, True))
+        self.tap("up")
+        self.assertEqual(la.bar, "avatar")
+        self.draw()
+        t = first()
+        self.assertEqual((round(t.property("size")), t.property("ring")), (368, False))
+        second = sorted((x for x in home.childItems() if x.objectName() == "homeTile"),
+                        key=lambda x: x.property("x"))
+        xs = [round(x.property("x")) for x in second if x.property("x") >= 119][:2]
+        self.assertEqual(xs, [120, 120 + 368 + 40], "the row closes up behind it")
+        self.shot("home-avatar")
+        self.tap("right")
+        self.assertEqual(la.bar, "gear")
+        self.assertEqual(round(first().property("size")), 368)
+        self.shot("home-gear")
+        self.tap("down")
+        self.draw()
+        self.assertEqual((round(first().property("size")), first().property("ring")), (520, True))
+
     def test_repeats_and_the_players_line(self):
         la = self.ready()
         self.tap("right")
@@ -763,10 +802,11 @@ class Headless(Driver, unittest.TestCase):
         self.pump(timeout=0.3)
         self.assertEqual(len(bt.sessions), 1, "nothing scans once it's closed")
         self.assertTrue(self.pump(lambda: len(la.bt_pads) == 2))
-        self.tap("down", 2)  # past the test's pad (by cable, player 1) to the Pro Controller
+        self.tap("down", 3)  # past Change player order and the test's pad (by cable, player 1)
         self.tap("a")  # Forget it?
         self.assertEqual(self.backend.views["dialog"]["title"], "Forget Pro Controller?")
         self.shot("dialog-forget")
+        self.tap("left")
         self.tap("a")
         self.assertEqual(self.logged("forget_press")[-1]["address"], "E4:17:D8:00:00:01")
         self.assertTrue(self.pump(lambda: bt.sent("forget")))
@@ -840,8 +880,9 @@ class Headless(Driver, unittest.TestCase):
         la.open_settings("controllers")
         self.assertTrue(self.pump(lambda: la.bt_pads))
         self.tap("a")
-        self.tap("down")
+        self.tap("down", 2)
         self.tap("a")
+        self.tap("left")
         self.tap("a")  # Forget Pro Controller: it disconnects
         self.assertTrue(self.pump(lambda: bt.sent("forget")))
         self.input({"event": "pads", "pads": []})
@@ -984,17 +1025,17 @@ class Headless(Driver, unittest.TestCase):
 
         # The most buttons Game info has: Play anyway (blocked), Allow and
         # Deny (a game that asks for the network, with no answer yet),
-        # Uninstall, Remove from library and Clear save data.
+        # Delete and Clear save data.
         la.page_rec = dict(la.page_rec, state="installed", error=None, network=None)
         la.blocked.add(la.page)
-        self.assertEqual(len(la.page_actions()), 6)
-        la.page_idx, la.page_sel = 5, None
+        self.assertEqual(len(la.page_actions()), 5)
+        la.page_idx, la.page_sel = 4, None
         buttons = clear_of_hints("buttons")
         labels = [it.property("text") for it, _ in buttons if it.property("text")]
         self.assertEqual(labels, [a[0] for a in la.page_actions()])
         boxes = sorted((self.box(it) for it in self.item("buttons").childItems()
                         if it.objectName() == "pageButton"), key=lambda b: b[1])
-        self.assertEqual(len(boxes), 6)
+        self.assertEqual(len(boxes), 5)
         self.assertTrue(all(a[3] <= b[1] for a, b in zip(boxes, boxes[1:])), f"buttons overlap: {boxes}")
         self.shot("game-most-buttons")
 
