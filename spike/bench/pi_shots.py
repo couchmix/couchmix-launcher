@@ -338,8 +338,10 @@ class Shots:
         before = (system.call("status").get("display") or {}).get("screen") or {}
         try:
             t = self.tap("left", 0.2)  # the timer counts from a press
-            system.call("set_screen_off", seconds=60, dim_seconds=4)
-            if self.wait("frozen", t, 8.0, why="sleep"):
+            r = system.call("set_screen_off", seconds=60, dim_seconds=5)  # 5 s is the least it takes
+            if not r.get("ok"):
+                self.note(f"set_screen_off: {r}")
+            if self.wait("frozen", t, 9.0, why="sleep"):
                 self.grim(f"dim-{mode}", 0.3)
             else:
                 self.note("home didn't dim")
