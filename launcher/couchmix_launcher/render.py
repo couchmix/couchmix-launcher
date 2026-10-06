@@ -125,6 +125,8 @@ class Frames:
         self.sync_look = None
         self.sync_seq = 0
         self.launch_seq = None  # the look_seq whose starting screen was logged
+        self.sync_sleep = 0  # the backend's sleep_done at the sync: a veil whose fade is over
+        self.sleep_said = 0  # the last of those reported out
         self.paint = None
         self.rendered = None  # when the frame being swapped was rendered
         self.restart = False  # set by the GUI thread when the gate opens
@@ -141,6 +143,7 @@ class Frames:
         self.sync_frozen = b.gate.closed
         self.sync_look = b.look_
         self.sync_seq = b.look_seq
+        self.sync_sleep = b.sleep_done
         self.sync_anims = bool(b.anims)
         self.sync_ui = any(n not in b.LOOPS for n in b.anims)
         self.names.update(b.anims)
@@ -180,7 +183,12 @@ class Frames:
             self.b.clearDrawn.emit(self.sync_seq)
             if self.b.console.launch_cmd:
                 self.b.cleared.emit()
-        elif self.sync_look == "launching" and self.launch_seq != self.sync_seq:
+        if self.sync_sleep != self.sleep_said:
+            # The screen's veil at its end (dim, or black before the output
+            # goes off): the backend freezes on this frame.
+            self.sleep_said = self.sync_sleep
+            self.b.sleepDrawn.emit(self.sync_sleep)
+        if self.sync_look == "launching" and self.launch_seq != self.sync_seq:
             self.launch_seq = self.sync_seq
             self.log("launch_shown", t=t, state=self.b.console.state)
             self.b.launchDrawn.emit()

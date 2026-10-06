@@ -54,6 +54,8 @@ QtObject {
         order: "M4 7h10M4 12h10M4 17h10M19 5v13M16 15l3 3 3-3",
         // A row that opens a list to choose from (the TV mode).
         chevron: "M9 5.5l6.5 6.5-6.5 6.5",
+        // A d-pad key on the controller test (turned for each direction).
+        arrow: "M6 14.5 12 8.5l6 6",
         // The buttons that aren't letters: the Menu/Options button's lines
         // and a PlayStation pad's symbols.
         menu: "M5 7h14M5 12h14M5 17h14",

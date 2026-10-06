@@ -168,6 +168,40 @@ def plural(n, word):
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
+def playtime_text(rec):
+    """Game info's Played (milestone 016): the supervisor's playtime_s, the
+    time the game has been in front, in hours and minutes ("3 h 20 min");
+    None for a game never played, and the fact is left out."""
+    s = rec.get("playtime_s")
+    if isinstance(s, bool) or not isinstance(s, (int, float)) or not 0 < s < float("inf"):
+        return None
+    m = int(s // 60)
+    if m < 1:
+        return "Less than a minute"
+    h, m = divmod(m, 60)
+    return f"{h} h {m} min" if h and m else f"{h} h" if h else f"{m} min"
+
+
+def last_played_text(rec, now=None):
+    """Game info's Last played: Today, Yesterday, or the date ("Oct 3", with
+    the year if it isn't this one). None if it's never been started."""
+    t = to_epoch(rec.get("last_played"))
+    if t is None or t <= 0:
+        return None
+    now = time.time() if now is None else now
+    try:
+        then, today = datetime.date.fromtimestamp(t), datetime.date.fromtimestamp(now)
+    except (OverflowError, OSError, ValueError):
+        return None
+    days = (today - then).days
+    if days <= 0:
+        return "Today"
+    if days == 1:
+        return "Yesterday"
+    text = f"{then.strftime('%b')} {then.day}"
+    return text if then.year == today.year else f"{text}, {then.year}"
+
+
 # ── a game's facts ──
 
 def manifest(rec):

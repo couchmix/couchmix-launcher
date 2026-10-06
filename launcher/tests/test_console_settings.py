@@ -106,7 +106,7 @@ class SettingsScreen(SystemBase):
         self.assertEqual([(s["label"], s["detail"]) for s in v["sections"]],
                          [("Display", ""), ("Sound", ""), ("Controllers", ""), ("Storage", "41.2 GB free"),
                           ("About", ""), ("Power", "")])
-        modes, looks = v["groups"]
+        modes, looks, screen = v["groups"]
         self.assertEqual((modes["label"], looks["label"]), ("TV mode", "Appearance"))
         self.assertEqual([(r["kind"], r["label"], r["detail"], r["check"]) for r in modes["rows"]],
                          [("picker", "Automatic", "1920 × 1080 at 60 Hz", False)])
@@ -285,7 +285,7 @@ class DisplayModes(SystemBase):
         c = self.settings()
         self.press("confirm", "down")
         self.assertEqual(self.focused(), "Light")
-        self.assertEqual([g["label"] for g in c.settings_view()["groups"]], ["TV mode", "Appearance"])
+        self.assertEqual([g["label"] for g in c.settings_view()["groups"]], ["TV mode", "Appearance", "Screen off after"])
 
     def test_choose_then_keep(self):
         c = self.settings()
@@ -851,7 +851,7 @@ class Place(Base):
         for _ in range(4):
             self.press("right")
             c.home_view()
-        self.assertEqual(len(self.timers), 1 + 1, "one save booked (and the start-up timer)")
+        self.assertEqual(len(self.timers), 1 + 2, "one save booked (and the start-up and sleep timers)")
         self.advance(PLACE_SAVE_S)
         self.assertEqual(read_place(self.path)["index"], 4)
 

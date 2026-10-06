@@ -243,7 +243,7 @@ class Screens(Driver, unittest.TestCase):
         self.both("settings-controllers")
         self.tap("a")
         self.tap("down", 2)
-        self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["A", "Forget"]])
+        self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["A", "Select"]], "Test and Forget")
         self.both("settings-controllers-in", lambda m: (self.clear_of_hints("setPane"), self.readable("setPane")))
         self.tap("b")
         self.to_section("storage")
@@ -270,7 +270,8 @@ class Screens(Driver, unittest.TestCase):
         la = self.ready(tv="samsung-4k30")
         self.assertGreater(len(la.output()["modes"]), 30)
         self.open_settings()
-        self.assertEqual([g["label"] for g in la.settings_view()["groups"]], ["TV mode", "Appearance"])
+        self.assertEqual([g["label"] for g in la.settings_view()["groups"]],
+                         ["TV mode", "Appearance", "Screen off after"])
         self.on_screen("setPane")
         self.tap("a")
         self.tap("a")  # the picker
@@ -362,6 +363,8 @@ class Screens(Driver, unittest.TestCase):
         self.to_section("controllers")
         self.tap("a")
         self.tap("down", 2)
+        self.tap("a")  # Test and Forget
+        self.tap("down")
         self.tap("a")
         self.assertEqual(self.backend.views["dialog"]["title"], "Forget Pro Controller?")
         self.assertTrue(self.item("dialogHints").isVisible(), "every dialog's hints: A selects, B cancels")
@@ -436,8 +439,12 @@ class Screens(Driver, unittest.TestCase):
         def walk(it, fill):
             if it.objectName() in ("setRow", "pickerRow"):
                 fill = t["raised2"] if it.property("focused") else t["raised"]
-            elif it.objectName() in ("pairRow", "pairLooking", "orderRow", "picker"):
+            elif it.objectName() in ("pairRow", "pairLooking", "orderRow", "picker", "testPad"):
                 fill = t["raised"]
+            elif it.objectName() == "testKey":  # the test screen's buttons: lit while held
+                fill = t["accent"] if it.property("on") else t["raised2"]
+            elif it.objectName() == "testTrigger":
+                fill = t["accent"] if it.property("level") > 0.5 else t["ground"]
             if not it.isVisible():
                 return
             if fill and it.inherits("QQuickText") and it.property("text"):
@@ -600,9 +607,98 @@ class Screens(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: self.backend.look_ == "launching", timeout=4))
         self.assertEqual(self.item("launchTitle").property("text"), "Starting Breakout...")
         self.assertTrue(self.item("launchCover").isVisible())
-        self.both("starting")
+        self.assertEqual(self.backend.views["hints"], [["B", "Cancel"]])
+        self.both("starting", lambda m: self.on_screen("launchHints"))
         self.assertTrue(self.pump(lambda: la.state == "running" and self.backend.frozen_, timeout=6))
         self.fake_quit()
+
+    # ── milestone 016 ──
+    def test_cancel_on_the_starting_screen(self):
+        """B on the starting screen: the launch stops, and home is back,
+        on the same tile."""
+        la = self.ready(launch_seconds=6.0)
+        self.tap("right")
+        self.tap("a")  # the second game, slow to start
+        self.assertTrue(self.pump(lambda: self.backend.look_ == "launching", timeout=4))
+        self.tap("b")
+        self.assertTrue(self.pump(lambda: la.state == "idle" and self.backend.look_ == "content", timeout=3))
+        self.assertEqual((la.screen, la.row_index(), la.toast_queue, la.toast), ("home", 1, [], None))
+        self.assertEqual(self.logged("launch_cancel")[-1]["state"], "launching")
+        self.assertFalse(self.fake.running)
+        self.shot("cancelled-home")
+
+    def test_screen_off_after(self):
+        la = self.ready()
+        self.open_settings()
+        self.tap("a")
+        self.tap("down", 3)  # past the TV mode and Appearance's two
+        self.assertEqual(la.pane_key, ("screen_off",))
+        self.both("settings-display-screen-off", lambda m: (self.clear_of_hints("setPane"),
+                                                            self.readable("setPane")))
+        self.tap("a")
+        v = self.backend.views["picker"]
+        self.assertEqual((v["title"], [r["label"] for r in v["rows"] if r["check"]]),
+                         ("Screen off after", ["15 minutes"]))
+        self.both("settings-screen-off-picker", lambda m: (self.inside("picker"), self.readable("picker"),
+                                                           self.above("picker", "pickerHints")))
+        self.tap("up")
+        self.tap("a")  # 5 minutes
+        self.assertTrue(self.pump(lambda: la.screen_setting()[0] == 300))
+        self.assertEqual(la.settings_view()["groups"][-1]["rows"][0]["label"], "5 minutes")
+        self.assertEqual(la.sleep_times(), (120, 300))
+
+    def test_a_pads_test_and_forget(self):
+        """A on a connected pad's row offers Test beside Forget; the test
+        screen shows what's held, the sticks and the triggers."""
+        la = self.ready()
+        self.open_settings()
+        self.to_section("controllers")
+        self.tap("a")
+        self.tap("down", 2)  # the Pro Controller
+        self.tap("a")
+        v = self.backend.views["picker"]
+        self.assertEqual((v["title"], [r["label"] for r in v["rows"]]), ("Pro Controller", ["Test", "Forget"]))
+        self.both("settings-pad-menu", lambda m: (self.inside("picker"), self.readable("picker")))
+        self.tap("a")
+        self.assertEqual(la.screen, "padtest")
+        self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["A", "Rumble"]])
+        self.both("padtest", lambda m: (self.above_the_hints("testPage"), self.readable("testPage"),
+                                        self.fits_under_the_bar("testPage")))
+        self.input({"event": "pad_state", "key": PRO.lower(), "buttons": ["b", "lb", "up", "ls"],
+                    "axes": {"lx": -24000, "ly": -20000, "rx": 30000, "ry": 0, "lt": 16000, "rt": 32767}})
+        self.assertEqual(self.backend.views["padtest"]["held"], ["b", "lb", "ls", "up"])
+        self.both("padtest-held", lambda m: self.readable("testPage"))
+        self.tap("home")  # shown, not acted on
+        self.tap("start")
+        self.assertEqual(la.screen, "padtest")
+        self.tap("b")
+        self.assertEqual((la.screen, la.pane_key), ("settings", ("padmenu", PRO, PRO.lower())))
+
+    def test_dim_then_off_then_awake(self):
+        """Dimmed, the window freezes on the veil's last frame and draws
+        nothing more; off, black; any press wakes it and does nothing else."""
+        la = self.ready()
+        self.no_toasts()
+        for mode in ("dark", "light"):  # the appearance first: nothing changes on screen while it's dim
+            self.look(mode)
+            self.backend.wrap(la.go_dark)("dim", 300)
+            self.assertTrue(self.pump(lambda: self.backend.frozen_, timeout=3))
+            self.assertEqual(self.logged("frozen")[-1]["why"], "sleep")
+            self.shot(f"dim-{mode}")
+            if mode == "dark":
+                self.tap("left")  # wakes it, and does nothing else
+                self.assertTrue(self.pump(lambda: not self.backend.frozen_))
+        swaps = self.backend.frames.count
+        self.backend.wrap(la.say)("Breakout is ready to play.")
+        self.pump(timeout=0.5)
+        self.assertEqual(self.backend.frames.count, swaps, "no frame while it's dim")
+        self.assertEqual(self.logged("hidden_frame"), [])
+        self.backend.wrap(la.go_dark)("off", 900)
+        self.assertTrue(self.pump(lambda: self.backend.frozen_ and la.dark_sent, timeout=3))
+        self.tap("right")
+        self.assertTrue(self.pump(lambda: not self.backend.frozen_))
+        self.assertEqual((la.sleep, la.row_index()), ("awake", 0))
+        self.assertTrue(self.pump(lambda: self.backend.views.get("toast") == "Breakout is ready to play."))
 
 
 if __name__ == "__main__":

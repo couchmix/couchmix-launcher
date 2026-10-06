@@ -1612,12 +1612,15 @@ class Controllers(Base):
         self.assertEqual(c.toasts_said[-1], "Bluetooth isn't running, so pairing and forgetting don't work right now.")
 
     def test_a_pad_by_cable_has_nothing_to_forget(self):
+        """Its A opens Test straight away (milestone 016): there's no
+        Forget to offer beside it."""
         c = self.open()
         c.on_bt({"reply_to": "list", "ok": True, "pads": []})
         self.press("confirm", "down", "down")
-        self.assertEqual(c.hints(), [("B", "Back")])
+        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Test")])
         self.press("confirm")
-        self.assertEqual(c.dialog_view(), {})
+        self.assertEqual((c.dialog_view(), c.picker_view(), c.screen), ({}, {}, "padtest"))
+        self.assertEqual(self.inp.last("test_pad"), {"cmd": "test_pad", "key": "p0"})
 
     def test_without_bluetooth(self):
         c = self.open()

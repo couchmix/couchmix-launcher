@@ -46,7 +46,7 @@ Item {
             visible: root.screen === "home" || root.screen === "all"
                      || root.screen === "game" || root.screen === "add"
                      || root.screen === "pairing" || root.screen === "settings"
-                     || root.screen === "order"
+                     || root.screen === "order" || root.screen === "padtest"
             focused: root.screen === "home" ? (backend.home.bar || "") : ""
         }
 
@@ -57,6 +57,7 @@ Item {
         Pairing { anchors.fill: parent; active: root.screen === "pairing" }
         Settings { anchors.fill: parent; active: root.screen === "settings" }
         Order { anchors.fill: parent; active: root.screen === "order" }
+        PadTest { anchors.fill: parent; active: root.screen === "padtest" }
 
         // Over the scrim: the Options menu's hints are its own.
         Hints {
@@ -96,5 +97,27 @@ Item {
 
     Toast {
         shown: root.screens
+    }
+
+    // The screen dimming with nobody using it, then going black before
+    // couchmix-system turns the output off (milestone 016): a veil over
+    // everything, faded in (SLEEP_FADE_MS in backend.py), and quickly out
+    // on the press that wakes it. Once it's at its end the window freezes,
+    // and nothing more is drawn until then.
+    Rectangle {
+        id: veil
+        objectName: "veil"
+        readonly property string level: backend.sleep
+        anchors.fill: parent
+        color: "black"
+        visible: opacity > 0
+        opacity: level === "dim" ? 0.7 : level === "off" ? 1 : 0
+        Behavior on opacity {
+            NumberAnimation {
+                duration: veil.level === "dim" ? 800 : veil.level === "off" ? 400 : 150
+                easing.type: Easing.InOutQuad
+                onRunningChanged: backend.anim("sleep", running)
+            }
+        }
     }
 }
