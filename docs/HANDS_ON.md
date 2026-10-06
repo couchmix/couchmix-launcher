@@ -64,13 +64,16 @@ with your own password), and the setup is undone at its step 3.
 6. **A wrong password falls back.** On Azule-guest (or any network you
    know isn't yours to join), A, type a wrong password (8 characters at
    least; the hints say which button is Shift, and the Show key shows
-   what you typed), Join. It says Connecting..., then "That password
-   didn't work. Back on Azule." The Pi leaves Azule while it tries and
-   goes back to it by itself: a wrong password should be under half a
-   minute offline. A network out of range, or one that joins but has no
-   internet, can take up to about two minutes before it's back on Azule,
-   which isn't a failure. B (Done) leaves. ssh works again after. How
-   long did it take, and did the sentence read right?
+   what you typed), Join. It says Connecting..., then, as soon as the
+   password fails, "Couldn't join Azule-guest" over "That password didn't
+   work. Going back to Azule...", and "Back on Azule." once it is. The Pi
+   leaves Azule while it tries and goes back to it by itself. On 10-06
+   Azule's router refused the Pi for about two minutes after the wrong
+   password; if it does again, the line says "Still trying to get back
+   on Azule..." and the Pi keeps at it until it's back. It must never say
+   Azule didn't come back. B leaves at any time, and a toast says "Back
+   on Azule." when it is. Don't rejoin Azule by hand this time. ssh works
+   again after. How long did it take, and did the sentences read right?
 7. **Rejoin Azule, typing its password.** A on Azule (the network in use)
    > Enter password: type the real password and Join. "Connected to
    Azule". The Pi keeps the Imager's connection too (two saved for

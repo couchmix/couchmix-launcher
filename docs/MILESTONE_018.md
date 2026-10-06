@@ -665,3 +665,161 @@ services. Nothing was joined, forgotten, typed or paired.
   light, the screen awake, Screen off after at 15 minutes, the pairing
   screen closed (Escape through `wtype`; it had opened for no controller
   after the restarts and the bench), Player 1 active and Chris there.
+
+## Hands-on: the way back after a wrong password
+
+Branch `wifi-fallback-fix`, from `cb4b298`. In the hands-on session of
+2026-10-06, step 6 (a wrong password on Azule-guest) left the console
+offline for about two minutes. The join screen said Azule hadn't come
+back while NetworkManager was still bringing it back. "Never cut off"
+failed. This section replaces the review's `came_back` (started within
+3 s, activated within 20) and its "worst case about two minutes".
+
+### What happened
+
+From NetworkManager's and wpa_supplicant's journal, the launcher's log and
+a ping from the Mac every second:
+- At 15:49:24, 14.7 s after Join, the trial's handshake failed.
+  couchmix-system deleted it, and NetworkManager autoconnected Azule by
+  itself 2.8 s later.
+- Azule's access point is the same radio as Azule-guest's (the BSSIDs
+  differ in one bit). It refused every association
+  (`ASSOC-REJECT status_code=16`, BSSID all zeros) until 15:51:12, 108 s
+  after the bad key. wpa_supplicant tried every 10-13 s.
+- Our way back gave NetworkManager's autoconnect 20 s. Then it ran
+  `nmcli -w 45 con up` over it, which started NetworkManager's attempt
+  over. At 15:50:30 nmcli's 45 s ran out and couchmix-system said
+  `fallback_failed`: "Azule didn't come back either". NetworkManager was
+  still activating Azule, since nmcli's timeout doesn't stop it.
+- The user joined Azule by hand at 15:50:57, which started it over again.
+  It was up at 15:51:13. It would most likely have been up then anyway.
+- The join screen read "Joining Azule-guest" over "Going back to
+  Azule...".
+
+**The cause in our code:** the way back went by nmcli's exit code and a
+fixed 20 + 45 s, then stopped. When the access point refused the console
+for longer than that, it reported a failure while NetworkManager was still
+trying. If NetworkManager's attempt had run out of tries (about 75 s of
+"association took too long"), the attempt would have ended with "no
+secrets". NetworkManager then blocks the connection from autoconnect until
+a secret agent registers. Nothing of ours would have asked again, and the
+console would have stayed off.
+
+### The fix
+
+**couchmix-system** (`network.py`):
+- The way back follows NetworkManager's state of the old connection
+  (`con show --active`) until it's activated, however long that takes.
+- While NetworkManager is activating it, it's left alone. When nothing is,
+  couchmix-system asks with `nmcli -w 0 con up`. Each time, nmcli registers
+  a secret agent, which clears a "no secrets" block.
+- It ends only when:
+  - the old network is back;
+  - the Wi-Fi is up on another saved network NetworkManager chose;
+  - the old connection is gone (deleted from elsewhere: the only
+    `fallback_failed` left);
+  - a new join or forget takes over;
+  - or the service stops. Then it asks once more, so NetworkManager isn't
+    left blocked.
+- Meanwhile the job is `falling_back`, with its error at once and
+  `following` true. It holds nothing up: another join or forget takes over.
+  A join of the network on its way back follows it, not starting it over
+  (the user's rejoin on 10-06). `slow`, `long` and `in_range` (its name in
+  the last scan) are there for the words.
+
+**The launcher** (`netsetup.py`):
+- When the trial fails, the title says "Couldn't join Azule-guest". The
+  line says "That password didn't work. Going back to Azule...", with the
+  spinner, then "Still trying to get back on Azule..." past 20 s.
+- Past 3 minutes the line says what to do: "Still trying to get back on
+  Azule. If it isn't back in a few minutes, try restarting the router. To
+  use another network, press B and choose it." If Azule isn't in the scan,
+  it says "Azule isn't in range. The console joins it by itself when it is."
+- Nothing says it failed while anything is still trying.
+- B leaves at any time. A toast then says "Back on Azule." when it is, and
+  the long sentence once, if it gets that far. Settings > Network shows
+  "Azule, Connecting..." meanwhile.
+
+**The timings:**
+
+| What | When | Why |
+|---|---|---|
+| A look at NetworkManager | every 1 s; every 5 s past 3 minutes | one `nmcli` call, 20-50 ms on the Pi, so a router left off for hours costs little |
+| The first `con up` | 5 s after the trial goes, if nothing's activating | the Pi's own autoconnect started in 2.8 s |
+| The next ones | 10, 20, 40, then every 60 s after each of NetworkManager's attempts ends | NetworkManager usually tries again by itself within seconds, unless it's blocked |
+| "Still trying" | 20 s | a way back usually takes 3-10 s |
+| What to do | 3 minutes | the refusal on 10-06 lasted 108 s |
+
+On the 10-06 timeline, NetworkManager's attempt from 15:49:27 would have
+run out of tries at about 15:50:42. couchmix-system would have asked again
+5 s later, and Azule would have been back when the access point let it in,
+15:51:12, with nobody touching anything.
+
+### Tests
+
+- `fake_nmcli` and `nm_mock` have two new settings:
+  - `refuse_s`: every association is refused for that long after a wrong
+    password;
+  - `give_up_s`: NetworkManager gives up on an activation after that long
+    and doesn't autoconnect it again.
+
+  An activation that outlasts nmcli's `-w` is "Error: Timeout expired", rc
+  3, and goes on: `fake_nmcli` does this itself, and against `nm_mock` the
+  real `nmcli` does. Both count activations that a `con up` started over.
+- `test_network` has 9 new tests, 13 runs:
+  - against both fakes: the 10-06 case; nmcli's wait running out while
+    NetworkManager keeps at it; joining the network on its way back;
+    another join during it;
+  - against the fake only: Join on a network NetworkManager is bringing
+    up; stopping mid-way; forgetting the old network on the way; its
+    connection deleted meanwhile; "long" and in range.
+
+  `test_the_way_back_brought_up_when_networkmanager_doesnt` now expects
+  `-w 0`.
+- The launcher has 5 new tests (`Words.test_the_way_back` and `WayBack`),
+  and two old ones changed to the new words. `test_network_ui` has
+  `test_a_slow_way_back`, which shoots going back, still trying and long,
+  in both modes, with contrast checks.
+
+Against `cb4b298`'s code, 12 of `test_network`'s 13 new runs fail (the
+four shared tests fail against both fakes), and so do 4 of the 5 new
+launcher tests and the changed ones. The 10-06 case fails just as on the
+Pi: `fallback_failed` after nmcli's "Timeout expired", against the real
+`nmcli` too. The two that pass there are guards: "its connection deleted
+meanwhile" and "left before it failed, the toast says it all".
+
+| Suite | Where | Result |
+|---|---|---|
+| couchmix-system (`test_network` 58: 13 new) | the Mac; `m5-sim` | 179, 21 skipped; 179, 19 skipped |
+| `test_network`, the real `nmcli` against python-dbusmock | `m18-nm-test` | 58 |
+| Launcher logic (`test_console_network` 44: 5 new) | the Mac | 489 |
+| Headless UI, the eight suites (`test_network_ui` 1 new) | `m5-sim` | 98 |
+
+### Not done
+
+- **A different MAC for trials** (`wifi.cloned-mac-address`): not done.
+  It would help only if the access point holds a failed handshake against
+  the console's MAC. That isn't known yet: the same rejections came for a
+  few seconds before any wrong password (on Azule-guest, 15:49:16-17), and
+  brcmfmac reports any failure to connect as status 16. The cost is real:
+  "Enter password" on the network in use would show the router a new
+  device, with a new lease and no DHCP reservation, a network that
+  allow-lists MACs would refuse the trial, and a kept trial would need its
+  MAC put back and one more association. Test first (below).
+
+### Left for the Pi and the user
+
+- **Step 6 again**, with this branch deployed: a wrong password on
+  Azule-guest. The title should change to "Couldn't join Azule-guest" as
+  soon as it fails, and the console should come back to Azule by itself,
+  however long the router holds it off, never saying it didn't. If it
+  takes long, B leaves and a toast says "Back on Azule" when it is. Note
+  how long it took (`network_came_back` in `system.jsonl` has `waited_s`
+  and `ups`).
+- **Whether it's the router or the Pi's Wi-Fi chip:**
+  - try a wrong guest password from a phone: is the phone refused on Azule
+    for about 2 minutes after it?
+  - or, during the Pi's refusal, a phone's hotspot (the Pi's real MAC on
+    another access point), or a connection for Azule with a random MAC.
+  - A Mac's Wireless Diagnostics sniffer on channel 149 would show whether
+    the Pi's authentication frames go unanswered.
