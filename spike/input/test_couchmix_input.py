@@ -311,6 +311,8 @@ class FakeSDL:
     def __init__(self):
         self.queue = []
         self.devices = {}  # device index -> (instance id, name, (type, vendor, product))
+        self.held = {}  # instance id -> SDL buttons held, for a snapshot
+        self.axes = {}  # instance id -> {axis: value}
 
     def plug(self, index, iid, name, ctype=0, vendor=0, product=0):
         self.devices[index] = (iid, name, (ctype, vendor, product))
@@ -336,6 +338,12 @@ class FakeSDL:
     def remapped(self, gc):
         return 8, True
 
+    def button(self, gc, b):
+        return b in self.held.get(int(gc[2:]), ())
+
+    def axis(self, gc, a):
+        return self.axes.get(int(gc[2:]), {}).get(a, 0)
+
     def close(self, gc):
         pass
 
@@ -349,6 +357,7 @@ class FakeSupervisor:
 
     def __init__(self, path, state="idle", slots=None):
         self.state, self.slots = state, dict(slots or {})
+        self.later = None  # set_pads with later: the slots once the game ends
         self.cmds = []
         self.conn = None
         self.lock = threading.Lock()
@@ -371,6 +380,7 @@ class FakeSupervisor:
                 except OSError:
                     data = b""
                 if not data:
+                    conn.close()  # and wait for the service again
                     break
                 buf += data
                 while b"\n" in buf:
@@ -383,9 +393,12 @@ class FakeSupervisor:
         cmd = msg["cmd"]
         r = {"reply_to": cmd, "ok": True}
         if cmd == "status":
-            r.update(state=self.state, slots=self.slots)
+            r.update(state=self.state, slots=self.slots, later_slots=self.later)
+        elif cmd == "set_pads" and msg.get("later"):
+            self.later = msg["pads"]
         elif cmd == "set_pads":
             self.slots = {s: {"key": k, "connected": True} for s, k in msg["pads"].items()}
+            self.later = None
         self.send(r)
         if cmd == "home" and self.state == "running":
             self.set_state("paused")
@@ -393,6 +406,9 @@ class FakeSupervisor:
             self.set_state("running")
 
     def set_state(self, state):
+        if state == "idle" and self.later is not None:
+            self.slots = {s: {"key": k, "connected": True} for s, k in self.later.items()}
+            self.later = None
         self.state = state
         self.send({"event": "state", "state": state, "cart": "x.wasc", "game": None})
 
@@ -663,8 +679,10 @@ class ServiceTest(unittest.TestCase):
             r = [m for m in self.ui.msgs if m.get("reply_to") == "set_slots"][-1]
             self.assertEqual((r["ok"], r["later"]), (True, True))
             self.assertEqual(sorted(shown), [0, 1], "each pad's LEDs show its new number")
-            self.assertEqual(self.sup.sent("set_pads")[-1]["pads"], {"0": "pad-a", "1": "pad-b"},
-                             "nothing more to the supervisor while the game has it")
+            self.until(lambda: self.sup.later)
+            self.assertEqual(self.sup.later, {"0": "pad-b", "1": "pad-a"}, "kept for after the game")
+            self.assertEqual([c["pads"] for c in self.sup.sent("set_pads") if not c.get("later")][-1],
+                             {"0": "pad-a", "1": "pad-b"}, "the game's numbering isn't touched")
             self.assertEqual({p["key"]: p["slot"] for p in self.ui.events("pads")[-1]["pads"]},
                              {"pad-a": 0, "pad-b": 1}, "the game's numbering while it's suspended")
             # A pad arriving, or the runner renumbering, while it's still
@@ -853,6 +871,228 @@ class ServiceTest(unittest.TestCase):
         self.settle(0.1)
         self.assertEqual(self.svc.clients, [])
 
+    def ask(self, ui=None, **msg):
+        ui = ui or self.ui
+        n = len([m for m in ui.msgs if m.get("reply_to") == msg["cmd"]])
+        ui.send(**msg)
+        self.until(lambda: ui.read() or len([m for m in ui.msgs if m.get("reply_to") == msg["cmd"]]) > n)
+        return [m for m in ui.msgs if m.get("reply_to") == msg["cmd"]][-1]
+
+    def test_back_cancels_a_launch_and_nothing_else_goes_out(self):
+        """The starting screen's B (milestone 016): back, press and release,
+        reaches the launcher while a game launches. Everything else is the
+        game's, and once it's running so is back."""
+        self.start()
+        self.add_pad(10, "pad-a")
+        self.sup.set_state("launching")
+        self.until(lambda: self.svc.state == "launching")
+        for action in ("confirm", "back", "down", "start", "x"):
+            self.tap(10, action)
+        self.until(lambda: self.ui.events("release"))
+        self.settle(0.05)
+        self.assertEqual(self.ui.presses(), ["back"])
+        self.assertEqual([(r["action"], r["slot"]) for r in self.ui.events("release")], [("back", 0)])
+        self.sup.set_state("running")
+        self.until(lambda: self.svc.state == "running")
+        self.tap(10, "back")
+        self.settle(0.05)
+        self.assertEqual(self.ui.presses(), ["back"], "a running game has back too")
+
+    def fake_pad(self, state="idle"):
+        """A pad through the fake SDL (key sdl-10, Home on raw button 8),
+        so pump() reads its events."""
+        sdl = self.svc.sdl = FakeSDL()
+        self.start(state=state)
+        sdl.plug(0, 10, "Pad")
+        self.svc.pump(time.monotonic())  # as /dev/input changing would
+        self.until(lambda: self.ui.events("pads")[-1]["pads"])
+        return sdl
+
+    def states(self, ui=None):
+        return (ui or self.ui).events("pad_state")
+
+    def test_a_pad_test_starts_with_a_snapshot_and_follows_every_input(self):
+        S = ci.SDL
+        sdl = self.fake_pad()
+        sdl.held[10] = {0, 9}  # A and LB, held from before the test
+        sdl.axes[10] = {ci.AXIS_LEFTY: -32768, 4: 32767}
+        r = self.ask(cmd="test_pad", key="sdl-10")
+        self.assertTrue(r["ok"], r)
+        self.until(self.states)
+        snap = self.states()[0]
+        self.assertLess(self.ui.msgs.index(r), self.ui.msgs.index(snap), "the reply, then the snapshot")
+        self.assertEqual({k: snap[k] for k in ("key", "layout", "buttons", "axes")},
+                         {"key": "sdl-10", "layout": "generic", "buttons": ["a", "lb"],
+                          "axes": {"lx": 0, "ly": -32768, "rx": 0, "ry": 0, "lt": 32767, "rt": 0}})
+        self.assertIsInstance(snap["t"], float)
+        # Every button, not only those that press (ls and misc aren't
+        # actions); Home from its raw button, and not from SDL's Guide,
+        # whose release SDL holds; and every axis.
+        sdl.queue += [(S.CBUTTONUP, 10, 0, 0), (S.CBUTTONDOWN, 10, 7, 1), (S.CBUTTONDOWN, 10, 15, 1),
+                      (S.JOYBUTTONDOWN, 10, 8, 1), (S.CBUTTONDOWN, 10, ci.GUIDE, 1),
+                      (S.CAXIS, 10, 2, -20000), (S.CAXIS, 10, 5, 1000)]
+        self.until(lambda: self.states()[-1]["axes"]["rt"] == 1000)
+        last = self.states()[-1]
+        self.assertEqual(last["buttons"], ["guide", "ls", "lb", "misc"])
+        self.assertEqual(last["axes"], {"lx": 0, "ly": -32768, "rx": -20000, "ry": 0, "lt": 32767, "rt": 1000})
+        sdl.queue += [(S.JOYBUTTONUP, 10, 8, 0)]  # SDL's Guide still down: the raw button counts
+        self.until(lambda: "guide" not in self.states()[-1]["buttons"])
+        # Unchanged input sends nothing.
+        n = len(self.states())
+        sdl.queue += [(S.CAXIS, 10, 2, -20000), (S.CBUTTONDOWN, 10, 7, 1)]
+        self.settle(0.1)
+        self.assertEqual(len(self.states()), n)
+        self.assertEqual(self.ask(cmd="test_pad", key="nope"), {"reply_to": "test_pad", "ok": False,
+                                                                 "error": "no such pad"})
+
+    def test_a_pad_test_sends_at_most_60_a_second_and_always_the_latest(self):
+        S = ci.SDL
+        sdl = self.fake_pad()
+        self.ask(cmd="test_pad", key="sdl-10")
+        self.until(self.states)
+        n = len(self.states())
+        p = self.svc.pads[10]
+        for v in range(1, 21):  # a stick swept faster than 60 Hz
+            sdl.queue.append((S.CAXIS, 10, ci.AXIS_LEFTX, v * 1000))
+            self.svc.pump(time.monotonic())
+            self.svc.send_states(time.monotonic())
+        if p.state_due:  # the trailing one is a timer
+            self.svc.pumped = time.monotonic() + 60
+            self.assertAlmostEqual(self.svc.timers(time.monotonic()), p.state_sent + ci.TEST_EVERY_S)
+            self.svc.pumped = time.monotonic()
+        self.until(lambda: self.states()[-1]["axes"]["lx"] == 20000)
+        sent = self.states()[n - 1:]
+        self.assertLessEqual(len(sent), 3, "the snapshot, maybe one at once, and the latest")
+        gaps = [b["t"] - a["t"] for a, b in zip(sent, sent[1:])]
+        self.assertTrue(all(g >= ci.TEST_EVERY_S for g in gaps), gaps)
+        # Stopped, nothing more.
+        self.assertTrue(self.ask(cmd="test_pad", key=None)["ok"])
+        n = len(self.states())
+        sdl.queue.append((S.CAXIS, 10, ci.AXIS_LEFTX, 0))
+        self.settle(0.1)
+        self.assertEqual(len(self.states()), n)
+        self.assertEqual(self.svc.testing, {})
+
+    def test_a_pad_test_ends_when_the_pad_goes(self):
+        sdl = self.fake_pad()
+        self.ask(cmd="test_pad", key="sdl-10")
+        self.until(self.states)
+        sdl.queue.append((ci.SDL.CREMOVED, 10, None, None))
+        self.until(lambda: self.states()[-1].get("gone"))
+        self.assertEqual({k: v for k, v in self.states()[-1].items() if k != "t"},
+                         {"event": "pad_state", "key": "sdl-10", "gone": True})
+        self.assertEqual(self.svc.testing, {})
+
+    def test_home_during_a_pad_test_is_only_shown(self):
+        """On the test screen every press is shown, not acted on: Home
+        would resume the suspended game behind it. Never kept from a game
+        that's playing, though."""
+        S = ci.SDL
+        sdl = self.fake_pad(state="paused")
+        self.ask(cmd="test_pad", key="sdl-10")
+        sdl.queue += [(S.JOYBUTTONDOWN, 10, 8, 1)]
+        self.until(lambda: "home" in self.ui.presses())
+        self.until(lambda: "guide" in self.states()[-1]["buttons"])
+        sdl.queue += [(S.JOYBUTTONUP, 10, 8, 0)]
+        self.until(lambda: self.ui.events("release"))
+        self.assertIsNone(self.ui.events("press")[-1]["sent"])
+        self.assertEqual(self.sup.sent("resume"), [])
+        self.assertEqual(self.svc.state, "paused")
+        home = [r for r in self.logged() if r["kind"] == "home_press"][-1]
+        self.assertEqual((home["sent"], home["kept"]), (None, "pad_test"))
+        self.ask(cmd="test_pad", key=None)
+        sdl.queue += [(S.JOYBUTTONDOWN, 10, 8, 1), (S.JOYBUTTONUP, 10, 8, 0)]
+        self.until(lambda: self.svc.state == "running")
+        self.ask(cmd="test_pad", key="sdl-10")
+        sdl.queue += [(S.JOYBUTTONDOWN, 10, 8, 1), (S.JOYBUTTONUP, 10, 8, 0)]
+        self.until(lambda: self.svc.state == "paused")
+        self.assertEqual([p["sent"] for p in self.ui.events("press")], [None, "resume", "home"])
+
+    def test_asleep_home_only_wakes_the_screen(self):
+        """The screen off (milestone 016): the press that wakes it does
+        nothing else, so Home doesn't resume the suspended game. Any press
+        wakes it, and still goes out: the launcher drops it."""
+        self.start(state="paused")
+        self.add_pad(10, "pad-a")
+        self.assertEqual(self.ask(cmd="screen", asleep=True), {"reply_to": "screen", "ok": True, "asleep": True})
+        self.tap(10, "home")
+        self.until(lambda: self.ui.events("release"))
+        self.assertIsNone(self.ui.events("press")[-1]["sent"])
+        self.assertIsNone(self.svc.asleep, "the press woke it")
+        self.assertEqual(self.sup.sent("resume"), [])
+        self.tap(10, "home")
+        self.until(lambda: self.svc.state == "running")
+        self.sup.set_state("idle")
+        self.until(lambda: self.svc.state == "idle")
+        self.ask(cmd="screen", asleep=True)
+        self.tap(10, "down")
+        self.until(lambda: "down" in self.ui.presses())
+        self.assertIsNone(self.svc.asleep)
+        self.ask(cmd="screen", asleep=True)
+        self.assertEqual(self.ask(cmd="screen", asleep=False)["asleep"], False)
+        self.assertIsNone(self.svc.asleep)
+        self.assertFalse(self.ask(cmd="screen", asleep="yes")["ok"])
+        screen = [(r["asleep"], r.get("why")) for r in self.logged() if r["kind"] == "screen"]
+        self.assertEqual(screen, [(True, None), (False, "press"), (True, None), (False, "press"),
+                                  (True, None), (False, None)])
+
+    def test_asleep_and_a_pad_test_end_with_their_client(self):
+        self.start(state="paused")
+        self.add_pad(10, "pad-a")
+        other = UI(self.args.listen)
+        self.ask(other, cmd="screen", asleep=True)
+        self.ask(other, cmd="test_pad", key="pad-a")
+        self.until(lambda: other.read() or other.events("pad_state"))
+        self.assertEqual(other.events("pad_state")[0]["buttons"], [], "a pad without SDL: what's been seen")
+        self.ask(cmd="screen", asleep=False)  # another client can say it's awake
+        self.ask(other, cmd="screen", asleep=True)
+        other.sock.close()
+        self.until(lambda: self.svc.asleep is None and not self.svc.testing)
+        self.tap(10, "home")
+        self.until(lambda: self.svc.state == "running")
+        self.assertEqual([r.get("why") for r in self.logged() if r["kind"] == "screen" and not r["asleep"]],
+                         [None, "client gone"])
+
+    def test_a_player_order_survives_a_restart_of_this_service(self):
+        """Set while a game is suspended (milestone 015's review): the
+        supervisor keeps it too, so a restarted couchmix-input picks it up
+        from status as if it had been set here: on the LEDs, and the
+        numbering once the game ends."""
+        self.start()
+        self.add_pad(10, "pad-a")
+        self.add_pad(11, "pad-b")
+        self.sup.set_state("launching")
+        self.sup.set_state("running")
+        self.sup.set_state("paused")
+        self.until(lambda: self.svc.state == "paused")
+        self.ask(cmd="set_slots", slots={"0": "pad-b", "1": "pad-a"})
+        self.until(lambda: self.sup.later)
+        later = self.sup.sent("set_pads")[-1]
+        self.assertEqual((later["pads"], later["later"]), ({"0": "pad-b", "1": "pad-a"}, True))
+        self.svc.close()
+        self.ui.sock.close()
+        self.ui = None
+        shown = {}
+        orig = ci.set_pad_leds
+        ci.set_pad_leds = lambda node, slot: shown.__setitem__(node, slot) or True
+        self.addCleanup(setattr, ci, "set_pad_leds", orig)
+        self.svc = ci.Service(self.args)
+        self.svc.listen()
+        self.svc.pad_added(ci.Pad(10, None, "pad-a", "event-a", "Pad a", 8, True))
+        self.svc.pad_added(ci.Pad(11, None, "pad-b", "event-b", "Pad b", 8, True))
+        self.until(lambda: self.svc.synced)
+        self.assertTrue(self.svc.ordered)
+        self.assertEqual(self.svc.slots.wire(), {"0": "pad-b", "1": "pad-a"})
+        self.assertEqual(shown, {"event-a": 1, "event-b": 0}, "the new order on the LEDs")
+        self.assertEqual({p["key"]: p["slot"] for p in self.svc.pad_list()}, {"pad-a": 0, "pad-b": 1},
+                         "the game's numbering while it's suspended")
+        self.sup.set_state("idle")
+        self.until(lambda: self.svc.state == "idle")
+        self.until(lambda: not self.sup.sent("set_pads")[-1].get("later"))
+        self.assertEqual(self.sup.sent("set_pads")[-1]["pads"], {"0": "pad-b", "1": "pad-a"})
+        self.assertEqual(self.svc.slots.wire(), {"0": "pad-b", "1": "pad-a"})
+        self.assertFalse(self.svc.ordered)
+
 
 # ── the real thing, with a uinput pad ──
 
@@ -996,6 +1236,40 @@ class UinputTest(unittest.TestCase):
         with open(os.path.join(self.tmp, "input.jsonl")) as f:
             logged = [json.loads(line) for line in f]
         self.assertEqual(len([r for r in logged if r["kind"] == "home_press"]), 2)
+
+    def test_a_pad_test_sees_a_button_a_stick_and_a_trigger(self):
+        """The launcher's controller test (milestone 016), on SDL's own
+        state: a snapshot, then each change, and gone when the pad goes."""
+        e = self.e
+        self.sup.set_state("paused")
+        self.ui.send(cmd="test_pad", key="m4in-test/pad0")
+        self.wait(lambda: self.ui.events("pad_state"))
+        snap = self.ui.events("pad_state")[0]
+        self.assertEqual((snap["layout"], snap["buttons"], snap["axes"]["lt"], snap["axes"]["rt"]),
+                         ("xbox", [], 0, 0))
+
+        def last():
+            return self.ui.events("pad_state")[-1]
+
+        self.write(e.EV_KEY, e.BTN_A, 1)
+        self.write(e.EV_KEY, e.BTN_THUMBR, 1)
+        self.wait(lambda: last()["buttons"] == ["a", "rs"])
+        self.write(e.EV_ABS, e.ABS_RX, 30000)
+        self.wait(lambda: last()["axes"]["rx"] > 25000)
+        self.write(e.EV_ABS, e.ABS_Z, 255)  # the left trigger, all the way
+        self.wait(lambda: last()["axes"]["lt"] == 32767)
+        self.write(e.EV_KEY, e.BTN_MODE, 1)  # Home, from its raw button: shown, not sent
+        self.wait(lambda: "guide" in last()["buttons"])
+        for typ, code in ((e.EV_KEY, e.BTN_A), (e.EV_KEY, e.BTN_THUMBR), (e.EV_KEY, e.BTN_MODE),
+                          (e.EV_ABS, e.ABS_RX), (e.EV_ABS, e.ABS_Z)):
+            self.write(typ, code, 0)
+        self.wait(lambda: last()["buttons"] == [] and last()["axes"]["rx"] == 0 and last()["axes"]["lt"] == 0)
+        self.assertEqual([p["sent"] for p in self.ui.events("press") if p["action"] == "home"], [None])
+        self.assertEqual(self.sup.state, "paused")
+        sent = self.ui.events("pad_state")
+        self.assertTrue(all(b["t"] - a["t"] >= ci.TEST_EVERY_S for a, b in zip(sent, sent[1:])))
+        self.pad.close()
+        self.wait(lambda: last().get("gone"))
 
 
 class LogFile(unittest.TestCase):
