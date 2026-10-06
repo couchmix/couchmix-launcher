@@ -21,8 +21,14 @@ Item {
     readonly property bool frozen: backend.frozen
     readonly property string look: backend.look
     readonly property string screen: backend.screen
-    // Content is on screen and may animate.
-    readonly property bool live: look === "content" && !frozen
+    // The screen is dim or off with nobody using it (milestone 016).
+    readonly property bool asleep: backend.sleep !== "awake"
+    // Content is on screen and may animate. Not while it sleeps: the
+    // window freezes once the veil is down, and a render-thread animator
+    // (the pairing screen's spinner) only stops at a sync, which a frozen
+    // window never has, so it would go on drawing behind the veil. Stopped
+    // as the veil comes down, it's still by the freeze.
+    readonly property bool live: look === "content" && !frozen && !asleep
     // Something to choose is on screen: dialogs, the power menu and toasts
     // go only over it.
     readonly property bool screens: look === "content"
