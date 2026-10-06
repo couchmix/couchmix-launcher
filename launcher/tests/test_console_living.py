@@ -483,6 +483,29 @@ class PadTest(LivingBase):
         self.assertEqual(c.screen, "settings")
         self.assertEqual(self.kinds("test_close")[-1]["why"], "gone")
 
+    def test_a_drifting_stick_doesnt_keep_it_awake(self):
+        """A pad's sticks can wander a count or two at rest, and each
+        change is a pad_state: only what the screen shows changing counts
+        as someone there (review)."""
+        c = self.open()
+        self.press("confirm")
+
+        def state(lx=0, lt=0):
+            c.on_input({"event": "pad_state", "key": "aa:00", "buttons": [],
+                        "axes": {"lx": lx, "ly": 0, "rx": 0, "ry": 0, "lt": lt, "rt": 0}})
+
+        for i in range(200):
+            state(lx=i % 3)
+            self.advance(1)
+        state(lt=30000)  # a trigger pulled is someone using it
+        state()
+        for i in range(299):
+            state(lx=i % 3)
+            self.advance(1)
+        self.assertEqual(c.sleep, "awake")
+        self.advance(2)
+        self.assertEqual((c.sleep, c.screen), ("dim", "padtest"))
+
     def test_a_pad_by_cable_opens_it_straight_away(self):
         c = self.connect()
         c.on_input({"event": "pads", "pads": [{"key": "usb-1", "slot": 0, "name": "Xbox 360 Pad",

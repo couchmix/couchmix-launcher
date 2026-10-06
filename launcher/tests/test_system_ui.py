@@ -695,9 +695,15 @@ class Screens(Driver, unittest.TestCase):
         self.assertEqual(self.logged("hidden_frame"), [])
         self.backend.wrap(la.go_dark)("off", 900)
         self.assertTrue(self.pump(lambda: self.backend.frozen_ and la.dark_sent, timeout=3))
+        # The clock stood still while it slept: as if minutes went by, it
+        # says the time it froze at. Awake, it's right in the first frame.
+        clock = self.item("clock")
+        clock.setProperty("text", "0:00 AM")
+        before = time.strftime("%-I:%M %p")
         self.tap("right")
         self.assertTrue(self.pump(lambda: not self.backend.frozen_))
         self.assertEqual((la.sleep, la.row_index()), ("awake", 0))
+        self.assertIn(clock.property("text"), (before, time.strftime("%-I:%M %p")), "the clock caught up")
         self.assertTrue(self.pump(lambda: self.backend.views.get("toast") == "Breakout is ready to play."))
 
 

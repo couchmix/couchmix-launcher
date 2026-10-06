@@ -1967,8 +1967,10 @@ class Console:
         if shown != self.test.get("shown"):
             self.test["shown"] = shown
             self.log("test_input", key=self.test["key"], **shown)
-        # A stick moving is someone using it, though it isn't a press.
-        self.active_at = self.clock()
+            # A stick or trigger moved well is someone using it, though it
+            # isn't a press. Not any change: a pad's sticks can drift by a
+            # count or two at rest, and the screen would never sleep.
+            self.active_at = self.clock()
 
     def padtest_view(self):
         """The test screen: the pad, what's held (by SDL's positions: a is
