@@ -37,9 +37,11 @@ card.
   - no Imager seed files on the boot partition;
   - cloud-init removed or disabled;
   - no Wi-Fi networks or passwords;
-  - no build caches, apt lists or bench-only packages (iperf3, hid-tools,
-    evtest) in the household image;
+  - no build caches or apt lists;
   - the first-time setup's marker written, so the console boots into it.
+- **Laid out for updates later:** Couchmix's own code where the console's
+  user can replace it, apart from the OS. Auto-update itself (signed
+  bundles, rollback, when to apply) is a later milestone.
 
 ## First boot, for a household
 
@@ -49,19 +51,49 @@ TV and power plugged in, no keyboard, no network, no computer:
    within a time we measure and write down.
 2. Wi-Fi (step 2).
    - **The Wi-Fi country:** Raspberry Pi OS keeps Wi-Fi blocked until a
-     regulatory country is set. The step asks for it (US first, the rest
-     in a list), sets it without a password through a narrow root helper,
-     and then shows networks.
-   - Settings > Network can change it later.
+     regulatory country is set, and there's no IP to look up before Wi-Fi.
+     So the console starts Wi-Fi in the world regulatory domain (the most
+     restrictive), scans, and takes the country nearby access points
+     announce in their beacons (the country IE, which Linux already reads:
+     `REGDOM-CHANGE init=COUNTRY_IE`).
+   - A narrow root helper sets it, with no password.
+   - Only if no access point announces one does the step ask, US first
+     and the rest in a list.
+   - Not in Settings: a console that moves takes the new country the same
+     way.
 3. Who's playing, then the TV check, then home, as in milestone 018.
 
-## Two variants from the same build
+## One image, and a developer mode
 
-- **household:** no SSH. The console's user can't sudo. Only what playing
-  needs is installed.
-- **dev:** SSH on with only the keys in a local file the build reads (never
-  committed), and the bench's extras installed. Otherwise identical, so
-  what the bench proves holds for the household image.
+Every console runs the same image. By default it has no SSH, and the
+console's user can't sudo. Nothing at runtime needs root:
+- couchmix-system works through polkit and logind;
+- `couchmix-lsto` uses a capability;
+- the Wi-Fi country goes through its helper.
+
+**Developer mode** (decided 2026-10-07) turns a console into today's dev
+Pi, and back:
+- **Turning it on:** press A on the version line in Settings > About 7
+  times, and a Developer mode screen appears. Turning it on starts SSH,
+  accepting keys only, and shows a 6-digit code on the TV, valid for a few
+  minutes.
+- **Enrolling a key:** on the Mac, `couchmix-dev enroll <code>` finds the
+  console over mDNS and sends the user's SSH public key with the code. The
+  console installs that key only.
+- **What it gives:** passwordless sudo for the console's user, so
+  `deploy.sh`, `setup.sh` and the bench work as now. The bench's extras
+  (iperf3, hid-tools, evtest, the uhid rule) are installed then too.
+- **Who can turn it on:** only someone holding the controller in front of
+  the TV, since the code is only on the screen.
+- **Turning it off:** removes the keys, the sudo rule and the extras, and
+  stops SSH.
+- **Settings > About** says when it's on.
+- **Recovery:** a public key in a file on the card's boot partition turns
+  developer mode on at boot, with that key. This covers a console that
+  can't reach the screen.
+
+Root work is done by a narrow root helper that couchmix-system starts
+through polkit, never by the console's user.
 
 ## Tests
 
@@ -75,7 +107,7 @@ TV and power plugged in, no keyboard, no network, no computer:
 - **First boot without hardware,** as far as Docker allows: the first-boot
   unit run in a container (systemd-nspawn or a systemd container), checking
   what it changes and that it disables itself.
-- **On hardware, with the user and a spare card** (the console's own card
+- **On hardware, with the user and a spare card** (none yet on 2026-10-07, so everything else comes first; the console's own card
   isn't touched):
   - flash with Imager's "Use custom", boot the Pi from it, and time power
     to "Connect a controller";
@@ -85,18 +117,19 @@ TV and power plugged in, no keyboard, no network, no computer:
   - reboot, and the setup doesn't come back;
   - then put the console's own card back.
 
-## Open decisions (for the user, before building)
+## Decided (2026-10-07)
 
-- SSH off in the household image, as above?
-- The console's user without sudo in the household image? That costs
-  nothing at runtime: couchmix-system uses polkit and logind, and
-  `couchmix-lsto` uses a capability. Check this.
-- The Wi-Fi country asked in the setup, as above, or a fixed default?
+- One image: SSH off and no sudo by default, and developer mode as above.
+- Auto-update: a later milestone.
+- The Wi-Fi country from access points' beacons, a picker only if none,
+  not in Settings.
+- The hardware boot test waits for a spare card.
 
 ## Success criteria
 
-- One command builds both variants from the repo.
+- One command builds the image from the repo.
 - A freshly flashed household card boots a Pi 5 into the first-time setup,
   and gets to home with only a pad and the household's Wi-Fi password.
 - The image holds no secrets, no Imager leftovers and no per-device state.
-- The dev variant passes the bench like the current dev Pi.
+- With developer mode on and a key enrolled, the bench runs against it as
+  it does against the current dev Pi. With it off, no SSH and no sudo.
