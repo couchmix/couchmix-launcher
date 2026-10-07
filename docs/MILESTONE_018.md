@@ -1070,3 +1070,36 @@ and no password was typed.
   its focus, even when it comes back after the pairing screen with the
   focus where it was left. A log fix only, left.
 
+
+## Hands-on, 2026-10-06
+
+With the user at the sofa and the 8BitDo, on `cb4b298` and then
+`ed6af86`.
+
+- **First session (`cb4b298`):** steps 1-5, 7 and 8 passed.
+  - Re-pairing: the stale pairing was seen 2 s after the pairing screen
+    opened, removed, and the pad paired fresh 1.4 s later, with no
+    retries.
+  - The test screen's trigger rumble went through `/dev/hidraw0`.
+  - Step 7 was done as Forget then a fresh join (connected in 1.4 s, about
+    20 s offline). The new `Azule` came back by itself after a restart.
+  - The setup's Wi-Fi step was skipped, the Pi being online, as designed.
+    The user re-paired the pad from its first step.
+  - Two failures, fixed above:
+    - **The TV turned on with the screen off zoomed the launcher.**
+    - **Step 6's way back gave up after 45 s**, and the user rejoined by
+      hand.
+- **Second session (`ed6af86`):**
+  - Step 6 passed: the wrong password failed in 10 s, and Azule was back
+    5 s later by itself, about 15 s offline. The router didn't hold the
+    Pi off this time, so the long way back was only tested in the sim.
+  - Step 9 passed. Turning the TV on at the start of the session gave the
+    real case: the output at 4K, 1080p again from couchmix-system, and
+    `window_fit` 3840x2160 to 1920x1080 at the wake. Home from Planetoid
+    fitted twice more: labwc still asked for 4K at each focus change, and
+    the launcher put it back in about 20 ms each time, with nothing seen
+    on the TV. The TV off and on again with the remote, during the test,
+    didn't reach the Pi as a hotplug.
+- **Not done:** the phone test of whether the router or the Pi's chip
+  refuses a client after a wrong password. The refusal lasted 108 s once
+  and didn't happen the second time.
