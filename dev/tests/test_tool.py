@@ -41,6 +41,7 @@ import argparse
 import importlib.machinery
 import importlib.util
 import hashlib
+import io
 import json
 import os
 import re
@@ -209,6 +210,105 @@ class Offline(unittest.TestCase):
             a.put("carts/game.wasc", src=src, reserve=free["free"])
         self.assertEqual(a.op("ls", path="carts")["names"], ["game.wasc"])
         self.assertEqual(cmdev.file_digest(src), hashlib.sha256(data).hexdigest())
+
+    def tmp_files(self):
+        d = os.path.join(self.dir, "couchmix", "carts")
+        return [n for n in os.listdir(d) if n.endswith(".couchmix-dev-tmp")] if os.path.isdir(d) else []
+
+    def test_a_push_cut_short_leaves_no_temp_file(self):
+        # ^C here, or a dropped ssh connection: the agent sees its input
+        # end. The temp file used to stay, gigabytes for a big cart that
+        # nothing removed or counted.
+        p = subprocess.Popen(Here(self.dir).python(cmdev.AGENT), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        p.stdin.write(json.dumps({"op": "put", "id": 1, "path": "carts/big.wasc", "size": 10 << 20}).encode()
+                      + b"\n" + os.urandom(3 << 20))
+        p.stdin.close()
+        reply = json.loads(p.stdout.readline())
+        self.assertEqual(p.wait(10), 0)
+        p.stdout.close()
+        self.assertEqual((reply["ok"], reply["error"]), (False, "the cart was cut short"))
+        self.assertEqual(self.tmp_files(), [])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "couchmix", "carts", "big.wasc")))
+
+    def test_the_reserve_is_kept_as_it_writes(self):
+        # Checked once up front, a push alongside a console download took
+        # the card to 0 bytes free. The agent checks every 4 MiB, as the
+        # downloads do, and stops short of the reserve.
+        ns = agent_namespace()
+        ns["CM"] = os.path.join(self.dir, "couchmix")
+        frees = iter([300 << 20, 100 << 20])
+        ns["free_at"] = lambda d: next(frees)
+        data = os.urandom(12 << 20)
+        end = json.dumps({"sha256": hashlib.sha256(data).hexdigest(), "keep": True}).encode() + b"\n"
+        with self.assertRaisesRegex(ns["Desync"], "went under the 256 MiB it keeps"):
+            ns["op_put"]({"path": "carts/g.wasc", "size": len(data), "reserve": 256 << 20},
+                         io.BytesIO(data + end))
+        self.assertEqual(self.tmp_files(), [])
+        # With room all along it's put in, and says what it got.
+        ns["free_at"] = lambda d: 1 << 40
+        r = ns["op_put"]({"path": "carts/g.wasc", "size": len(data), "reserve": 256 << 20}, io.BytesIO(data + end))
+        self.assertEqual(r, {"ok": True, "sha256": hashlib.sha256(data).hexdigest()})
+
+    def sending(self, a, src, then):
+        """A put of src during which then() runs, once the first MiB has
+        gone (a builder writing the cart in place meanwhile)."""
+        real, done = a.p.stdin.write, []
+
+        def write(b):
+            n = real(b)
+            if len(b) == 1 << 20 and not done:
+                done.append(1)
+                then()
+            return n
+        a.p.stdin.write = write
+        try:
+            return a.put("carts/game.wasc", src=src)
+        finally:
+            if not a.p.stdin.closed:
+                a.p.stdin.write = real
+
+    def test_a_cart_that_shrinks_while_its_sent(self):
+        # The agent was left counting bytes that would never come, and
+        # read every later command as cart data: a watch timed out on
+        # every cycle until couchmix-dev was restarted.
+        a = self.agent()
+        src = os.path.join(self.dir, "game.wasc")
+        with open(src, "wb") as f:
+            f.write(os.urandom(8 << 20))
+
+        def shrink():
+            with open(src, "wb") as f:
+                f.write(os.urandom(3 << 20))
+        with self.assertRaisesRegex(cmdev.Fail, "got shorter while it was sent"):
+            self.sending(a, src, shrink)
+        self.assertTrue(a.closed)
+        a.ensure()
+        self.assertEqual(a.op("ls", path="carts", timeout=5)["names"], [])
+        self.assertEqual(self.tmp_files(), [])
+
+    def test_a_cart_rewritten_while_its_sent_isnt_put_in(self):
+        # The same size, other bytes: a torn cart. Not renamed in, and the
+        # agent stays in step.
+        a = self.agent()
+        src = os.path.join(self.dir, "game.wasc")
+        old = os.urandom(8 << 20)
+        with open(src, "wb") as f:
+            f.write(old)
+        a.put("carts/game.wasc", src=src)
+
+        def rewrite():
+            with open(src, "r+b") as f:
+                f.write(os.urandom(8 << 20))
+            os.utime(src, ns=(time.time_ns(), time.time_ns() + 10**9))
+        with self.assertRaisesRegex(cmdev.Fail, "changed while it was sent; nothing was replaced"):
+            self.sending(a, src, rewrite)
+        self.assertFalse(a.closed)
+        with open(os.path.join(self.dir, "couchmix", "carts", "game.wasc"), "rb") as f:
+            self.assertEqual(f.read(), old)
+        self.assertEqual(self.tmp_files(), [])
+        with open(src, "rb") as f:
+            new = f.read()
+        self.assertEqual(a.put("carts/game.wasc", src=src)["sha256"], hashlib.sha256(new).hexdigest())
 
     def test_no_supervisor_is_said(self):
         with self.assertRaisesRegex(cmdev.Fail, "no supervisor at"):

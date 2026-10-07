@@ -92,11 +92,13 @@ def stamp():
 
 # The agent: one per command, holding the supervisor's socket, so a watch
 # loop pays for docker exec or an ssh login once, not per restart. JSON
-# lines in and out; "put" is followed by its bytes. Every supervisor
-# message is passed on as {"sup": ...}, and every op is answered with
-# {"r": id, "ok": ...}.
+# lines in and out; "put" is followed by its bytes and then a line,
+# {"sha256", "keep"}: the hash of what was sent, and whether the sender
+# still stands by it (the file didn't change while it was read). Every
+# supervisor message is passed on as {"sup": ...}, and every op is
+# answered with {"r": id, "ok": ...}.
 AGENT = r'''
-import json, os, re, socket, sys, threading, time
+import hashlib, json, os, re, socket, sys, threading, time
 
 CM = os.path.expanduser("~/couchmix")
 RUN = re.compile(r"^(\d+)-(.+)\.(log|frames)$")
@@ -232,46 +234,87 @@ def op_stats(m):
     return out
 
 
+TMP = ".couchmix-dev-tmp"
+
+
+class Desync(Exception):
+    """A put that ended before its bytes did: what's still coming can't be
+    told from commands, so the agent says why and ends."""
+
+
+def free_at(d):
+    st = os.statvfs(d)
+    return st.f_bavail * st.f_frsize
+
+
 def op_space(m):
-    """What's free where path is going, and the size of what's there now."""
+    """What's free where path is going, the size of what's there now, and
+    of a put's temp file left there (the next put to path reuses it)."""
     path = inside(m["path"])
     d = os.path.dirname(path)
     while not os.path.isdir(d):
         d = os.path.dirname(d)
-    st = os.statvfs(d)
-    try:
-        there = os.path.getsize(path)
-    except OSError:
-        there = 0
-    return {"ok": True, "free": st.f_bavail * st.f_frsize, "there": there}
+    sizes = []
+    for p in (path, path + TMP):
+        try:
+            sizes.append(os.path.getsize(p))
+        except OSError:
+            sizes.append(0)
+    return {"ok": True, "free": free_at(d), "there": sizes[0], "tmp": sizes[1]}
 
 
 def op_put(m, inp):
+    """The bytes into path + TMP, then renamed over path if the sender's
+    closing line has the same hash and still stands by them. Whatever
+    else happens the temp file goes: an ssh connection dropped mid-push
+    left gigabytes of it. Free space is checked as it's written, every
+    4 MiB, against reserve (the console's own downloads keep the same):
+    a push alongside a download filled the card to 0."""
     path = inside(m["path"])
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".couchmix-dev-tmp"
+    tmp = path + TMP
     left = int(m["size"])
+    reserve = int(m.get("reserve") or 0)
+    h = hashlib.sha256()
     # Pushed to the disk every 4 MiB, as the console's downloads are: on
     # the Pi's SD card a save's fsync waits for every dirty page.
     sync = getattr(os, "fdatasync", os.fsync)
     since = 0
-    with open(tmp, "wb") as f:
-        while left:
-            chunk = inp.read(min(left, 1 << 20))
-            if not chunk:
-                raise EOFError("the cart was cut short")
-            f.write(chunk)
-            left -= len(chunk)
-            since += len(chunk)
-            if since >= 4 << 20:
-                f.flush()
-                sync(f.fileno())
-                since = 0
-        f.flush()
-        os.fsync(f.fileno())
-    # A rename: a runner still playing the old cart keeps its file.
-    os.replace(tmp, path)
-    return {"ok": True}
+    try:
+        with open(tmp, "wb") as f:
+            while left:
+                chunk = inp.read(min(left, 1 << 20))
+                if not chunk:
+                    raise Desync("the cart was cut short")
+                f.write(chunk)
+                h.update(chunk)
+                left -= len(chunk)
+                since += len(chunk)
+                if since >= 4 << 20:
+                    f.flush()
+                    sync(f.fileno())
+                    since = 0
+                    free = free_at(os.path.dirname(path))
+                    if free < reserve:
+                        raise Desync("the console's free space went under the %d MiB it keeps (%d MiB "
+                                     "is free) while the cart was sent" % (reserve >> 20, free >> 20))
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            end = json.loads(inp.readline() or b"null")
+        except ValueError:
+            end = None
+        if not isinstance(end, dict) or end.get("sha256") != h.hexdigest() or not end.get("keep"):
+            raise ValueError("the cart changed while it was sent; nothing was replaced")
+        # A rename: a runner still playing the old cart keeps its file.
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return {"ok": True, "sha256": h.hexdigest()}
 
 
 def op_aside(m):
@@ -335,6 +378,9 @@ def main():
                 r = op_tail(m)
             else:
                 r = {"ok": False, "error": "unknown op %r" % op}
+        except Desync as e:
+            emit({"ok": False, "error": str(e), "r": m.get("id")})
+            return
         except Exception as e:
             r = {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
         r["r"] = m.get("id")
@@ -545,30 +591,17 @@ class Agent:
             self.cv.notify_all()
 
     def op(self, name, data=None, timeout=30, src=None, **kw):
-        """data, or the file at src, follows the message."""
+        """data, or the file at src, follows the message (send_bytes)."""
         with self.cv:
             self.next_id += 1
             i = self.next_id
         msg = dict(kw, op=name, id=i)
-        if data is not None:
-            msg["size"] = len(data)
         try:
             with self.wlock:
-                if src is not None:
-                    with open(src, "rb") as f:
-                        msg["size"] = os.fstat(f.fileno()).st_size
-                        self.p.stdin.write((json.dumps(msg) + "\n").encode())
-                        left = msg["size"]
-                        while left:
-                            chunk = f.read(min(left, 1 << 20))
-                            if not chunk:
-                                raise Fail(f"{src} got shorter while it was sent")
-                            self.p.stdin.write(chunk)
-                            left -= len(chunk)
-                else:
+                if data is None and src is None:
                     self.p.stdin.write((json.dumps(msg) + "\n").encode())
-                    if data is not None:
-                        self.p.stdin.write(data)
+                else:
+                    self.send_bytes(msg, data, src)
                 self.p.stdin.flush()
         except OSError:
             pass  # gone: said below
@@ -584,6 +617,64 @@ class Agent:
         if not r.get("ok"):
             raise Fail(f"{self.target}: {r.get('error')}")
         return r
+
+    def send_bytes(self, msg, data, src):
+        """The message, the bytes (data, or the file at src, read as it
+        goes), then the line that says what they hash to and whether src
+        stayed the same file meanwhile (a builder rewriting it in place
+        would make a torn cart, which the far end then drops). If src runs
+        short, or anything but the pipe fails mid-way, the far end is left
+        counting bytes that won't come: this agent is ended, and ensure()
+        starts another."""
+        try:
+            f = open(src, "rb") if src is not None else None
+        except OSError as e:
+            raise Fail(f"can't read {src}: {e.strerror}") from None
+        try:
+            st = os.fstat(f.fileno()) if f else None
+            msg["size"] = st.st_size if f else len(data)
+            self.p.stdin.write((json.dumps(msg) + "\n").encode())
+            h = hashlib.sha256()
+            try:
+                if f:
+                    left = msg["size"]
+                    while left:
+                        chunk = f.read(min(left, 1 << 20))
+                        if not chunk:
+                            raise Fail(f"{src} got shorter while it was sent")
+                        h.update(chunk)
+                        self.p.stdin.write(chunk)
+                        left -= len(chunk)
+                    now = os.fstat(f.fileno())
+                    keep = (now.st_size, now.st_mtime_ns) == (st.st_size, st.st_mtime_ns)
+                else:
+                    h.update(data)
+                    self.p.stdin.write(data)
+                    keep = True
+            except OSError as e:
+                if e.filename is None and isinstance(e, (BrokenPipeError, ConnectionError)):
+                    raise  # the pipe: the far end is gone already
+                self.abandon()
+                raise Fail(f"can't read {src}: {e}") from None
+            except BaseException:
+                self.abandon()
+                raise
+            self.p.stdin.write((json.dumps({"sha256": h.hexdigest(), "keep": keep}) + "\n").encode())
+        finally:
+            if f:
+                f.close()
+
+    def abandon(self):
+        """End the agent: its input is out of step (a put cut short). Its
+        input ends here, so the far end finds the cart cut short, removes
+        its temp file and goes; ensure() starts another."""
+        try:
+            self.p.stdin.close()
+        except OSError:
+            pass
+        with self.cv:
+            self.closed = self.said_closed = True
+            self.cv.notify_all()
 
     def mark(self):
         with self.cv:
@@ -619,14 +710,18 @@ class Agent:
     def put(self, path, data=None, src=None, reserve=RESERVE):
         """data, or the file at src (read as it goes, not into memory), to
         path there. Refused before a byte goes if it wouldn't leave reserve
-        free: the old file's space only comes back once the new one is in."""
+        free: the old file's space only comes back once the new one is in.
+        The far end checks again as it writes. Returns the reply, whose
+        sha256 is what went over."""
         size = len(data) if src is None else os.path.getsize(src)
         sp = self.op("space", path=path)
-        if size + reserve > sp["free"]:
+        # A temp file a put left there is written over.
+        free = sp["free"] + (sp.get("tmp") or 0)
+        if size + reserve > free:
             gb = lambda n: f"{n / 1e9:.1f} GB" if n >= 1e9 else mb(n)  # noqa: E731
             raise Fail(f"not enough space on {self.target}: {os.path.basename(path)} is {gb(size)}, "
-                       f"{gb(sp['free'])} is free, and the console keeps {gb(reserve)} free")
-        return self.op("put", data=data, src=src, path=path, timeout=60 + size / 1e6)
+                       f"{gb(free)} is free, and the console keeps {gb(reserve)} free")
+        return self.op("put", data=data, src=src, path=path, reserve=reserve, timeout=60 + size / 1e6)
 
     def close(self):
         try:
@@ -1030,7 +1125,9 @@ def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, 
             if st.get("cart") == project.console_cart and st.get("state") != "idle":
                 say(f"{stamp()} {built}the same cart, so the game carries on")
                 return True, last, False
-        agent.put("carts/" + project.console_cart, src=project.cart)
+        # What went over, which a cart rewritten meanwhile makes different
+        # from what was read for the comparison above.
+        digest = agent.put("carts/" + project.console_cart, src=project.cart).get("sha256") or digest
         try:
             agent.sup("carts_changed")
         except Fail:
