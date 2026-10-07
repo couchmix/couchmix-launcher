@@ -1099,6 +1099,8 @@ class Console(netsetup.NetSetup):
         elif self.screen == "profile":
             self.log("profile_form_close", why="home")
         elif self.screen in ("wifipass", "wifijoin", "setupwifi", "setuptv"):
+            if self.screen == "wifijoin":
+                self.join_screen_closed()
             self.wifi = None
         self.pform = None
         self.page = self.page_rec = None
@@ -3498,6 +3500,7 @@ class Console(netsetup.NetSetup):
         if old == "off" and self.at_screens() and self.look() in SCREENS and len(self.profiles) >= 2:
             # Back from off, it may be someone else on the sofa (milestone 017).
             self.open_whos("wake")
+        self.join_screen_seen()
         if old != "awake":
             self.scan_now()  # a list of networks up: none were asked for in the dark
         self.check_sleep()

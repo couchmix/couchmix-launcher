@@ -149,7 +149,7 @@ class Words(unittest.TestCase):
         back failed: it's still trying, then what to do."""
         def w(**j):
             return join_words({"ssid": "Upstairs", "back_to": "Home", "state": "falling_back",
-                               "error": "wrong_password", "following": True, **j})[:2]
+                               "error": "wrong_password", "following": True, **j}, b="B")[:2]
         self.assertEqual(w(), ("Couldn't join Upstairs", "That password didn't work. Going back to Home..."))
         self.assertEqual(w(slow=True), ("Couldn't join Upstairs",
                                         "That password didn't work. Still trying to get back on Home..."))
@@ -163,6 +163,31 @@ class Words(unittest.TestCase):
         # A join of the network NetworkManager is bringing up already.
         self.assertEqual(join_words({"ssid": "Home", "state": "connecting", "following": True, "slow": True})[:2],
                          ("Joining Home", "Still trying to join Home..."))
+        # Away from the join screen (a toast) there's no B to press.
+        self.assertTrue(join_words({"ssid": "Upstairs", "back_to": "Home", "state": "falling_back", "long": True,
+                                    "in_range": True})[1].endswith("try restarting the router."))
+
+    def test_the_network_in_use_with_a_wrong_password(self):
+        """Enter password on the network in use, mistyped (HANDS_ON step 7):
+        the way back is to the same network, with its saved password, which
+        "Couldn't join Home ... Going back to Home..." didn't say (the review
+        of the hands-on fixes)."""
+        def w(**j):
+            return join_words({"ssid": "Home", "back_to": "Home", "state": "falling_back",
+                               "error": "wrong_password", "following": True, **j})[:2]
+        self.assertEqual(w(), ("Couldn't join Home", "That password didn't work. Going back to the saved password..."))
+        self.assertEqual(w(slow=True)[1],
+                         "That password didn't work. Still trying to get back on Home with the saved password...")
+        self.assertEqual(w(state="done", result="fell_back")[1],
+                         "That password didn't work. Back on Home with the saved password.")
+
+    def test_a_restart_after_it_failed(self):
+        """couchmix-system restarting mid-way back: the join had failed
+        already, so the title doesn't go back to "Joining"."""
+        self.assertEqual(join_words({"ssid": "Upstairs", "state": "done", "result": "failed", "error": "lost",
+                                     "failed": "wrong_password"})[:2],
+                         ("Couldn't join Upstairs", "That password didn't work. Settings > Network shows the network "
+                                                    "the console is on."))
 
 
 class NetworkSection(NetBase):
@@ -532,6 +557,130 @@ class WayBack(NetBase):
         self.assertEqual(c.wifijoin_view()["line"], "Still trying to join Couchmix Home...")
         self.sys(network(job=self.job(6, ssid=HOME, result="joined")))
         self.assertEqual(c.wifijoin_view()["title"], "Connected to Couchmix Home")
+
+
+    # ── the review of the hands-on fixes: what's said about the way back,
+    # away from the join screen and on it ──
+    def test_the_advice_on_screen_isnt_toasted_again(self):
+        c = self.wrong()
+        self.back()
+        self.back(slow=True, long=True, in_range=True)
+        self.assertIn("try restarting the router", c.wifijoin_view()["line"])
+        self.press("back")
+        n = len(c.toasts_said)
+        self.back(slow=True, long=True, in_range=True)
+        self.assertEqual(c.toasts_said[n:], [], "read on the screen a moment ago")
+
+    def test_held_toasts_go_once_its_back(self):
+        """A toast waits while the screen's off or a game's in front. The
+        advice for a long way back, waiting, is out of date once it's back."""
+        c = self.wrong()
+        self.back()
+        self.press("back")
+        c.sleep = "off"
+        self.back(slow=True, long=True, in_range=True)
+        self.assertIn("try restarting the router", c.toast_queue[-1])
+        self.sys(network(job=self.job(5, result="fell_back", error="wrong_password", back_to=HOME, slow=True,
+                                      long=True, in_range=True)))
+        self.assertEqual([t for t in c.toast_queue if "Couchmix Home" in t], ["Back on Couchmix Home."])
+
+    def test_left_early_a_slow_way_back_says_the_join_failed(self):
+        """B while it connected: a quick way back says it all at its end,
+        but a slow one (it has no end in time) says the join failed at 20 s,
+        and the end is then only "Back on X"; held unseen, it's taken back
+        and the end says it all."""
+        c = self.wrong()
+        self.press("back")
+        self.back()
+        n = len(c.toasts_said)
+        self.back(slow=True)
+        self.assertEqual(c.toasts_said[n:], ["Couldn't join Upstairs. That password didn't work. Still trying to "
+                                             "get back on Couchmix Home..."])
+        self.back(slow=True, long=True, in_range=True)
+        self.assertEqual(c.toasts_said[-1], "Still trying to get back on Couchmix Home. If it isn't back in a few "
+                                            "minutes, try restarting the router.")
+        c.next_toast()
+        c.next_toast()  # both seen
+        self.sys(network(job=self.job(5, result="fell_back", error="wrong_password", back_to=HOME)))
+        self.assertEqual(c.toasts_said[-1], "Back on Couchmix Home.")
+        # Held, unseen: the end says it all.
+        c = self.c = Console(self.sup, self.inp, self.bt, self.log, self.timer, clock=self.clock, system=self.system)
+        c = self.wrong()
+        self.press("back")
+        c.sleep = "off"
+        self.back(slow=True)
+        self.sys(network(job=self.job(5, result="fell_back", error="wrong_password", back_to=HOME)))
+        self.assertEqual(c.toast_queue, ["Couldn't join Upstairs. That password didn't work. Back on Couchmix Home."])
+
+    def test_the_pads_own_b(self):
+        c = self.wrong()
+        c.on_input({"event": "pads", "pads": [{"key": "p0", "slot": 0, "name": "DualSense", "layout": "playstation"}]})
+        self.back(slow=True, long=True, in_range=True)
+        self.assertTrue(c.wifijoin_view()["line"].endswith("To use another network, press ○ and choose it."))
+        self.assertEqual(c.hints(), [("○", "Back")])
+
+    def test_a_result_in_the_dark_is_said_if_waking_closes_the_screen(self):
+        """The way back can outlast the screen's timer. With two profiles,
+        waking from off opens Who's playing, which closed the join screen
+        and its result, never seen."""
+        from test_console_profiles import TWO
+        for profiles, said in ((TWO, True), (ONE, False)):
+            self.c = c = Console(self.sup, self.inp, self.bt, self.log, self.timer, clock=self.clock,
+                                 system=self.system)
+            self.connect()
+            self.sys()
+            c.on_sup(profiles_msg(profiles))
+            if c.screen == "whos":
+                self.press("confirm")
+            self.press("up", "right", "confirm", "down", "down", "down")
+            self.press("confirm", "down", "confirm")  # Upstairs
+            c.type_text("not it at all")
+            self.press("start")
+            c.on_system({"reply_to": "wifi_join", "ok": True, "n": 5})
+            self.back()
+            self.assertEqual(c.screen, "wifijoin")
+            c.go_dark("off", 900)
+            n = len(c.toasts_said)
+            self.sys(network(job=self.job(5, result="fell_back", error="wrong_password", back_to=HOME)))
+            self.assertEqual(c.toasts_said[n:], [], "on the join screen, in the dark")
+            self.pad("confirm")
+            if said:
+                self.assertEqual(c.screen, "whos")
+                self.assertEqual(c.toasts_said[n:], ["Back on Couchmix Home."])
+            else:
+                self.assertEqual((c.screen, c.toasts_said[n:]), ("wifijoin", []), "seen there")
+                self.press("back")
+                self.assertEqual(c.toasts_said[n:], [])
+
+    def test_a_forget_of_another_network_shows_the_way_back_going_on(self):
+        c = self.wrong()
+        self.back()
+        self.press("back")
+        self.sys(network(in_use=None, saved=(HOME, NEIGH), back=HOME,
+                         job=self.job(5, state="falling_back", error="wrong_password", back_to=HOME, following=True)))
+        self.on_row(NEIGH)
+        self.press("confirm")
+        self.assertEqual([r["label"] for r in c.picker_view()["rows"]], ["Join", "Enter password", "Forget"])
+        self.press("down", "down", "confirm")
+        self.press("left", "confirm")  # Forget
+        self.assertEqual(self.system.last("wifi_forget"), {"cmd": "wifi_forget", "ssid": NEIGH})
+        c.on_system({"reply_to": "wifi_forget", "ok": True, "n": 6})
+        self.sys(network(in_use=None, saved=(HOME,), back=HOME, job=self.job(6, kind="forget", ssid=NEIGH,
+                                                                             result="forgotten")))
+        self.assertEqual(c.toasts_said[-1], "Forgot Neighbours 5G.")
+        cur = self.groups()["Wi-Fi"]["rows"][0]
+        self.assertEqual((cur["label"], cur["detail"]), (HOME, "Connecting..."), "still on its way back")
+
+    def test_a_restart_of_couchmix_system_mid_way_back(self):
+        c = self.wrong()
+        self.back()
+        self.assertEqual(c.wifijoin_view()["title"], "Couldn't join Upstairs")
+        c.on_system_down()
+        self.sys(network(in_use=None, job=None, back=HOME))
+        v = c.wifijoin_view()
+        self.assertEqual((v["title"], v["line"], v["done"]),
+                         ("Couldn't join Upstairs", "That password didn't work. Settings > Network shows the network "
+                                                    "the console is on.", True))
 
 
 class Setup(NetBase):
