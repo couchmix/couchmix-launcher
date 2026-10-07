@@ -73,7 +73,9 @@ Library commands (milestone 003; see library/store.py):
                                        save and history at the top are the
                                        active profile's, played has everyone's
   {"cmd": "download", "id": ...}       download, retry or resume
-  {"cmd": "cancel_download", "id": ...}
+  {"cmd": "cancel_download", "id": ...}   stops it; what it got is kept, to resume
+  {"cmd": "discard_download", "id": ...}  deletes what a stopped download kept
+                                       -> {freed}; refused while it downloads
   {"cmd": "uninstall", "id": ...}      removes the cart; keeps the record, saves
   {"cmd": "remove", "id": ...}         removes the record too; keeps the saves
                                        (save_kept: any profile has one)
@@ -219,7 +221,8 @@ import traceback
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library import store, validate  # noqa: E402
 
-LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "uninstall", "remove",
+LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "discard_download",
+                    "uninstall", "remove",
                     "clear_save", "set_network", "storage", "profiles", "add_profile", "edit_profile",
                     "set_profile", "delete_profile")
 
@@ -624,6 +627,8 @@ class Supervisor:
         if state != "launching":
             self.raise_hold = False
         self.state = state
+        # A download's verifying goes slow while a game loads or plays.
+        self.library.set_front(state in ("launching", "running"))
         cart = self.game.cart if self.game else None
         gid = self.game.game_id if self.game else None
         self.events.write("state", state=state, cart=cart, game=gid)
@@ -722,7 +727,8 @@ class Supervisor:
         if not res["ok"]:
             # The reasons the milestone 001/002 bench knows, kept.
             reason = {"memory_over_budget": "memory_over_budget", "abi_unsupported": "abi_unsupported",
-                      "abi_too_new": "abi_too_new", "too_large": "cart_too_large"}.get(res["reason"], "malformed")
+                      "abi_too_new": "abi_too_new", "too_large": "cart_too_large",
+                      "file_too_large": "cart_too_large"}.get(res["reason"], "malformed")
             return info, (reason, res["detail"])
         return info, None
 

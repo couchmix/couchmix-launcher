@@ -367,9 +367,10 @@ class Failures(Base):
 
 
 class Cancel(Base):
-    def test_cancel_gives_the_space_back(self):
-        # A big cart's part is gigabytes: a cancel deletes it, and the next
-        # Download starts over. (An interrupted download keeps it, to resume.)
+    def test_cancel_then_resume(self):
+        # Cancel is the console's pause: what it got stays, and the next
+        # Download picks it up. With a 16 GiB cart over the Pi's Wi-Fi that's
+        # hours, which two presses of A used to throw away.
         self.srv.always("/big.wasc", {"rate": MiB})
         m = self.c.mark()
         gid = self.add("/big.wasc")["id"]
@@ -380,15 +381,41 @@ class Cancel(Base):
         ev = self.wait_download(gid, m)
         self.assertEqual(ev["state"], "cancelled")
         g = self.game(gid)
-        self.assertEqual((g["state"], g["partial"]), ("not_installed", None))
-        self.assertEqual(os.listdir(self.sup.dirs["downloads"]), [])
-        self.assertEqual(self.c.call("storage")["downloads_bytes"], 0)
+        self.assertEqual(g["state"], "not_installed")
+        self.assertGreater(g["partial"]["got"], 200_000)
+        self.assertEqual(g["partial"]["total"], len(self.big))
+        lib = [x for x in self.c.call("library")["games"] if x["id"] == gid][0]
+        self.assertEqual(lib["partial"], g["partial"], "the tile's Options say how much")
+        self.assertEqual(self.c.call("storage")["downloads_bytes"], g["partial"]["got"] + os.path.getsize(
+            os.path.join(self.sup.dirs["downloads"], gid + ".json")))
         self.assertFalse(self.c.call("cancel_download", id=gid)["ok"])
         self.srv.always("/big.wasc", None)
         m = self.c.mark()
         self.c.call("download", id=gid)
         self.assertEqual(self.wait_download(gid, m)["state"], "installed")
-        self.assertIsNone(self.srv.requests("/big.wasc")[-1]["range"])
+        self.assertEqual(self.srv.requests("/big.wasc")[-1]["range"], f"bytes={g['partial']['got']}-")
+
+    def test_discard_download_gives_the_space_back(self):
+        self.srv.always("/big.wasc", {"rate": MiB})
+        m = self.c.mark()
+        gid = self.add("/big.wasc")["id"]
+        self.assertIsNotNone(self.c.wait(lambda e: e.get("event") == "download" and e.get("state") == "downloading"
+                                         and e.get("got", 0) > 200_000, m, 15))
+        self.assertEqual(self.c.call("discard_download", id=gid)["error"], "downloading")
+        self.c.call("cancel_download", id=gid)
+        self.wait_download(gid, m)
+        got = self.game(gid)["partial"]["got"]
+        r = self.c.call("discard_download", id=gid)
+        self.assertEqual((r["ok"], r["freed"]), (True, got))
+        self.assertEqual(os.listdir(self.sup.dirs["downloads"]), [])
+        self.assertEqual(self.c.call("storage")["downloads_bytes"], 0)
+        g = self.game(gid)
+        self.assertEqual((g["state"], g["partial"]), ("not_installed", None))
+        self.srv.always("/big.wasc", None)
+        m = self.c.mark()
+        self.c.call("download", id=gid)
+        self.assertEqual(self.wait_download(gid, m)["state"], "installed")
+        self.assertIsNone(self.srv.requests("/big.wasc")[-1]["range"], "it starts over")
 
     def test_verifying_says_how_far_it_has_got(self):
         m = self.c.mark()
@@ -413,6 +440,35 @@ class Cancel(Base):
         self.assertEqual(os.listdir(self.sup.dirs["downloads"]), [])
         time.sleep(0.5)
         self.assertEqual(self.game(gid)["state"], "not_installed")
+
+
+class GameFront(Base):
+    """A flag in the runtime directory while a game launches or is in
+    front: a download's verifying is slowed meanwhile (fetch.py)."""
+
+    extra = ("--pause", "sigstop")  # the fake runner has no handler for coop's SIGUSR1
+
+    def test_the_flag_follows_the_game(self):
+        flag = os.path.join(self.sup.dirs["run"], "couchmix-game-front")
+        gid = self.install("/game.wasc")
+        self.assertFalse(os.path.exists(flag))
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertTrue(os.path.exists(flag), "from the launch")
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        self.assertTrue(os.path.exists(flag))
+        m = self.c.mark()
+        self.assertTrue(self.c.call("home")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 10, state="paused"))
+        self.assertFalse(os.path.exists(flag), "home is in front")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("resume")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 10, state="running"))
+        self.assertTrue(os.path.exists(flag))
+        m = self.c.mark()
+        self.c.call("quit")
+        self.assertIsNotNone(self.c.wait_event("state", m, 15, state="idle"))
+        self.assertFalse(os.path.exists(flag))
 
 
 class KeepsSaves(Base):
@@ -2729,6 +2785,32 @@ class SlowDisk(Base):
         self.assertEqual(self.sup.played(gid)["play_count"], 1)
         print(f"\n  {self.STALL:.0f} s fsync stall: {len(took)} replies, slowest {max(took) * 1000:.0f} ms; "
               f"{len(pings)} watchdog pings, longest gap {max(gaps):.2f} s", file=sys.stderr)
+
+    def test_reading_an_adopted_cart_pushes_the_start_timeout_back(self):
+        # A cart the record doesn't know, with no hash from its worker:
+        # reconcile reads it before READY=1, ~3 minutes for 16 GiB on the
+        # Pi, past systemd's 90 s start timeout (a restart that does the
+        # same, again and again). Every 32 MiB read asks for another
+        # minute; after READY=1 there's only the watchdog's ping.
+        data = big(70 * MiB, seed=b"adopted")
+        self.srv.put("/huge.wasc", data)
+        gid = self.install("/huge.wasc")
+        self.sup.kill()
+        rec = self.sup.record(gid)
+        rec.update(state="downloading", sha256=None, cart_id=None)  # died before writing "installed"
+        with open(os.path.join(self.sup.dirs["library"], gid, "game.json"), "w") as f:
+            json.dump(rec, f)
+        self.assertFalse(os.path.exists(os.path.join(self.sup.dirs["downloads"], gid + ".json")))
+        self.notes.clear()
+        self.c = self.sup.start()
+        notes = [n for _, n in list(self.notes)]
+        ready = notes.index("READY=1")
+        extend = "WATCHDOG=1\nEXTEND_TIMEOUT_USEC=60000000"
+        self.assertEqual(notes[:ready].count(extend), 2, notes[:ready])
+        self.assertNotIn(extend, notes[ready:])
+        self.assertTrue(self.c.call("sync")["ok"])
+        rec = self.sup.record(gid)
+        self.assertEqual((rec["state"], rec["sha256"]), ("installed", hashlib.sha256(data).hexdigest()))
 
     def test_reconcile_is_on_disk_before_the_first_reply(self):
         gid = self.install("/game.wasc")

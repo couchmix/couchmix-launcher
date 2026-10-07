@@ -246,7 +246,7 @@ class Fake:
 
     def summary(self, g):
         keep = ("id", "url", "name", "state", "size", "added", "error", "unplayable",
-                "net_domains", "network")
+                "net_domains", "network", "partial")
         out = {k: g[k] for k in keep if k in g}
         p = self.mine(g)
         out.update({k: p[k] for k in ("last_played", "playtime_s") if k in p})
@@ -317,19 +317,22 @@ class Fake:
         stop_at = size * 0.6 if fail in ("no_space", "interrupted") else None
         while got < size:
             if cancel.wait(0.25):
-                g.pop("_got", None)  # as the store does: a cancel deletes the part
+                self.keep_part(g, got, total)  # as the store does: Resume picks it up
                 return self.finish(gid, "cancelled")
             got = min(size, got + p["speed"] // 4)
             self.emit(gid, "downloading", got, total, p["speed"])
             if stop_at and got >= stop_at:
-                g["_got"] = got if fail == "interrupted" else 0
+                if fail == "interrupted":
+                    self.keep_part(g, got, total)
+                else:
+                    g["_got"] = 0
                 return self.finish(gid, "interrupted" if fail == "interrupted" else "failed", fail)
         # The check reads the whole file: checked of to_check, as the
         # worker says it.
         for checked in (0, got // 2, got):
             self.emit(gid, "verifying", got, total, checked=checked, to_check=got)
             if cancel.wait(0.27):
-                g.pop("_got", None)
+                self.keep_part(g, got, total)
                 return self.finish(gid, "cancelled")
         if "v3" in g["url"] or fail == "invalid_cart":
             g.update(state="unplayable", size=got, has_cart=False,
@@ -349,7 +352,14 @@ class Fake:
         g.setdefault("net_domains", [])
         g["manifest"] = {"name": g["name"], "version": g["version"], "players": g["players"]}
         g.pop("_got", None)
+        g["partial"] = None
         self.finish(gid, "installed", total=got)
+
+    @staticmethod
+    def keep_part(g, got, total):
+        """What a stopped download kept, to resume (the store's partial)."""
+        g["_got"] = got
+        g["partial"] = {"got": got, "total": total}
 
     def finish(self, gid, state, kind=None, keep_state=False, total=None, error=None):
         g = self.games.get(gid)
@@ -509,8 +519,8 @@ class Fake:
             self.start_download(nid)
             self.changed()
             return {"ok": True, "id": nid, "duplicate": False}
-        if cmd in ("game", "download", "cancel_download", "uninstall", "remove", "clear_save",
-                   "set_network") and not g:
+        if cmd in ("game", "download", "cancel_download", "discard_download", "uninstall", "remove",
+                   "clear_save", "set_network") and not g:
             return {"ok": False, "error": "no_such_game", "detail": "That game isn't in the library."}
         busy = self.running and self.running[0] == gid
         if cmd == "game":
@@ -529,10 +539,21 @@ class Fake:
                 return {"ok": False, "error": "not_downloading", "detail": "It isn't downloading."}
             ev.set()
             return {"ok": True}
+        if cmd == "discard_download":
+            if gid in self.cancels:
+                return {"ok": False, "error": "downloading", "detail": "cancel the download first"}
+            freed = (g.get("partial") or {}).get("got") or 0
+            g.pop("_got", None)
+            g["partial"] = None
+            if (g.get("error") or {}).get("kind") == "interrupted":
+                g.update(state="not_installed", error=None)
+            self.changed()
+            return {"ok": True, "freed": freed}
         if cmd in ("uninstall", "clear_save", "remove", "set_network") and busy:
             return {"ok": False, "error": "running", "detail": "Quit the game first."}
         if cmd == "uninstall":
-            g.update(state="not_installed", has_cart=False)
+            g.update(state="not_installed", has_cart=False, partial=None)
+            g.pop("_got", None)
             g.pop("error", None)
             g.pop("unplayable", None)
             self.changed()

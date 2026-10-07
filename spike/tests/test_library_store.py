@@ -3,9 +3,11 @@
 supervisor's lock and the library commands don't wait for the disk, the
 newest version of a record wins, directory syncs are coalesced and ordered,
 and a fetch worker starts only once its record is on disk. And what a big
-cart needs of the store: no read of the whole file at launch or when a
-cart is adopted, the supervisor's caps, and a cancel that gives the space
-back.
+cart needs of the store: no read of the whole file at launch (a copy with
+its times included) or when a cart is adopted, the supervisor's caps; a
+download stopped part way that keeps what it got, however it was stopped,
+until Discard download; the worker's sidecar kept until the record of
+its install is down; and verifying slowed while a game is in front.
 
   python3 tests/test_library_store.py -v     (from spike/; stdlib only)
 """
@@ -14,6 +16,7 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import stat
 import sys
 import tempfile
@@ -39,6 +42,49 @@ try:
 except OSError:
     seen = "missing"
 print(json.dumps({"state": "failed", "error": {"kind": "offline", "retryable": True, "detail": seen}}))
+"""
+
+# Stands in for fetch.py for what a download that runs a while does
+# (FAKE_MODE): "hold" keeps a part and its sidecar and runs until SIGTERM
+# ("cancelled", as the real one says for any SIGTERM); "install" waits for
+# <id>.go in downloads/, then installs a cart as the real one does,
+# sidecar left. FAKE_LOG gets its --front-flag.
+HOLD_WORKER = """#!/usr/bin/env python3
+import hashlib, json, os, signal, sys, time
+a = sys.argv
+lib, dl, gid = (a[a.index(k) + 1] for k in ("--library", "--downloads", "--id"))
+mode, log = os.environ["FAKE_MODE"], os.environ["FAKE_LOG"]
+def note(what):
+    with open(log, "a") as f:
+        f.write(what + "\\n")
+note(a[a.index("--front-flag") + 1] if "--front-flag" in a else "none")
+def term(*_):
+    print(json.dumps({"state": "cancelled", "got": 1000, "total": 5000}), flush=True)
+    sys.exit(3)
+signal.signal(signal.SIGTERM, term)
+part, side = os.path.join(dl, gid + ".part"), os.path.join(dl, gid + ".json")
+with open(part, "wb") as f:
+    f.write(b"x" * 1000)
+with open(side, "w") as f:
+    json.dump({"url": "u", "etag": '"e"', "total": 5000}, f)
+print(json.dumps({"state": "downloading", "got": 1000, "total": 5000}), flush=True)
+if mode == "install":
+    while not os.path.exists(os.path.join(dl, gid + ".go")):
+        time.sleep(0.02)
+    with open(os.environ["FAKE_CART"], "rb") as f:
+        data = f.read()
+    with open(part, "wb") as f:
+        f.write(data)
+    sha = hashlib.sha256(data).hexdigest()
+    with open(side, "w") as f:
+        json.dump({"url": "u", "etag": '"e"', "total": len(data), "size": len(data), "sha256": sha}, f)
+    os.rename(part, os.path.join(lib, gid, "cart.wasc"))
+    os.unlink(os.path.join(dl, gid + ".go"))
+    print(json.dumps({"state": "installed", "size": len(data), "sha256": sha, "etag": '"e"',
+                      "validation": {"ok": True, "meta": {}, "wasm": {}}}), flush=True)
+    sys.exit(0)
+while True:
+    time.sleep(0.05)
 """
 
 
@@ -122,7 +168,7 @@ class SlowDisk:
         return [i for i, e in enumerate(self.log) if e == ("replace", path)]
 
 
-class WriterTest(unittest.TestCase):
+class StoreCase(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="m3lib-store-")
         worker = os.path.join(self.root, "fake-fetch")
@@ -197,6 +243,9 @@ class WriterTest(unittest.TestCase):
             time.sleep(0.02)
         return False
 
+
+
+class WriterTest(StoreCase):
     def test_the_lock_and_commands_dont_wait_for_a_10s_fsync_stall(self):
         a = self.game("a", "installed", cart=True)
         save = self.lib.save_path(a)
@@ -353,19 +402,21 @@ class WriterTest(unittest.TestCase):
         self.assertEqual(self.sup.events.kinds("download_start"), [])
         self.assertEqual(self.on_disk(b)["state"], "not_installed")
 
-    def test_a_cancel_gives_the_space_back(self):
-        # A part from an earlier try is there; the cancel deletes it.
+    def test_a_cancel_before_the_worker_starts_keeps_an_earlier_part(self):
+        # A part from an earlier try is there: Cancel is a pause, and
+        # Resume picks it up. Discard download is what deletes it.
         self.disk.gate.clear()
         r, _ = self.cmd("add", url=self.url("c"))
         c = r["id"]
-        for path in (self.lib.part(c), self.lib.sidecar(c)):
-            with open(path, "w") as f:
-                f.write("x" * 100)
+        with open(self.lib.part(c), "w") as f:
+            f.write("x" * 100)
+        with open(self.lib.sidecar(c), "w") as f:
+            json.dump({"url": "u", "etag": '"e"', "total": 400}, f)
         r, _ = self.cmd("cancel_download", id=c)
         self.assertTrue(r["ok"])
         with self.sup.lock:
-            self.assertIsNone(self.lib.games[c]["partial"])
-        self.assertEqual(os.listdir(self.lib.downloads), [])
+            self.assertEqual(self.lib.games[c]["partial"], {"got": 100, "total": 400})
+        self.assertEqual(sorted(os.listdir(self.lib.downloads)), sorted([c + ".part", c + ".json"]))
         self.disk.gate.set()
 
     def test_a_failed_write_is_logged_and_the_writer_goes_on(self):
@@ -384,6 +435,160 @@ class WriterTest(unittest.TestCase):
         self.assertEqual([e["id"] for e in self.sup.events.kinds("record_write_failed")], [a])
         self.assertEqual(self.on_disk(b)["play_count"], 7)
 
+
+
+class KeptDownloads(StoreCase):
+    """A download stopped part way keeps what it got, whoever stopped it:
+    the player's Cancel is the console's pause, and a shutdown stops the
+    worker's scope alongside the supervisor. Discard download, after a
+    question, is what deletes it. The worker's sidecar outlives the
+    install until the record says so, and verifying is slowed while a
+    game is in front."""
+
+    def setUp(self):
+        super().setUp()
+        worker = os.path.join(self.root, "hold-fetch")
+        with open(worker, "w") as f:
+            f.write(HOLD_WORKER)
+        os.chmod(worker, 0o755)
+        self.sup.args.fetch_python = worker
+        self.log = os.path.join(self.root, "worker.log")
+        self.env = dict(FAKE_MODE="hold", FAKE_LOG=self.log)
+        self.old_env = {k: os.environ.get(k) for k in ("FAKE_MODE", "FAKE_LOG", "FAKE_CART")}
+
+    def tearDown(self):
+        for k, v in self.old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        super().tearDown()
+
+    def start(self, name, mode="hold"):
+        os.environ.update(self.env, FAKE_MODE=mode)
+        r, _ = self.cmd("add", url=self.url(name))
+        gid = r["id"]
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            with self.sup.lock:
+                if self.lib.dl and self.lib.dl.state == "downloading":
+                    return gid, self.lib.dl
+            time.sleep(0.02)
+        self.fail("the worker didn't start")
+
+    def worker_log(self):
+        try:
+            with open(self.log) as f:
+                return f.read().split()
+        except FileNotFoundError:
+            return []
+
+    def test_cancel_keeps_the_part_to_resume(self):
+        c, _ = self.start("c")
+        r, _ = self.cmd("cancel_download", id=c)
+        self.assertTrue(r["ok"])
+        self.assertTrue(self.wait_download_end())
+        with self.sup.lock:
+            rec = self.lib.games[c]
+            self.assertEqual((rec["state"], rec["error"], rec["partial"]),
+                             ("not_installed", None, {"got": 1000, "total": 5000}))
+        self.assertTrue(os.path.exists(self.lib.part(c)))
+
+    def test_a_worker_stopped_by_anything_else_keeps_its_part_too(self):
+        # A shutdown or a reboot: the user manager stops the worker's scope
+        # and the supervisor in parallel, and the worker says "cancelled"
+        # for any SIGTERM. The power menu promises Resume picks it up.
+        c, dl = self.start("c")
+        os.kill(dl.proc.pid, signal.SIGTERM)
+        self.assertTrue(self.wait_download_end())
+        with self.sup.lock:
+            self.assertFalse(dl.cancelled)
+            self.assertEqual(self.lib.games[c]["partial"], {"got": 1000, "total": 5000})
+        self.assertTrue(os.path.exists(self.lib.part(c)))
+        self.assertTrue(os.path.exists(self.lib.sidecar(c)))
+
+    def test_discard_download(self):
+        c, _ = self.start("c")
+        r, _ = self.cmd("discard_download", id=c)
+        self.assertEqual(r["error"], "downloading", "not while it downloads")
+        self.cmd("cancel_download", id=c)
+        self.assertTrue(self.wait_download_end())
+        r, _ = self.cmd("discard_download", id=c)
+        self.assertEqual(r, {"ok": True, "freed": 1000})
+        self.assertEqual(os.listdir(self.lib.downloads), [])
+        with self.sup.lock:
+            rec = self.lib.games[c]
+            self.assertEqual((rec["state"], rec["partial"]), ("not_installed", None))
+        self.assertEqual(self.sup.events.kinds("download_discarded")[0]["freed"], 1000)
+        self.assertTrue(self.lib.writer.flush(10))
+        self.assertIsNone(self.on_disk(c)["partial"])
+        # An interrupted one's: then it's a game to download, not a
+        # download that was cut off.
+        d = self.game("d", state="failed")
+        with open(self.lib.part(d), "w") as f:
+            f.write("x" * 10)
+        with self.sup.lock:
+            self.lib.games[d].update(partial={"got": 10, "total": None}, error={
+                "kind": "interrupted", "retryable": True, "detail": "the console restarted"})
+        r, _ = self.cmd("discard_download", id=d)
+        self.assertTrue(r["ok"])
+        with self.sup.lock:
+            self.assertEqual((self.lib.games[d]["state"], self.lib.games[d]["error"]), ("not_installed", None))
+        e = self.game("e", state="installed", cart=True)
+        self.assertEqual(self.cmd("discard_download", id=e)[0]["error"], "installed")
+        self.assertEqual(self.cmd("discard_download", id="nope")[0]["error"], "no_such_game")
+
+    def test_the_sidecar_stays_until_the_record_of_the_install_is_down(self):
+        # The worker's sidecar has the cart's hash. Deleted before the
+        # record that says "installed" is on disk, a crash in between left
+        # a restart to read the whole cart (minutes for a big one).
+        self.env["FAKE_CART"] = os.path.join(self.root, "cart.wasc")
+        with open(self.env["FAKE_CART"], "wb") as f:
+            f.write(cart())
+        c, _ = self.start("c", mode="install")
+        self.disk.gate.clear()  # the record's write waits on the card
+        open(os.path.join(self.lib.downloads, c + ".go"), "w").close()
+        self.assertTrue(self.wait_download_end())
+        with self.sup.lock:
+            self.assertEqual(self.lib.games[c]["state"], "installed")
+        time.sleep(0.2)
+        self.assertEqual(self.on_disk(c)["state"], "downloading")
+        self.assertTrue(os.path.exists(self.lib.sidecar(c)), "deleted with the record not yet down")
+        self.disk.gate.set()
+        self.assertTrue(self.lib.writer.flush(10))
+        self.assertEqual(self.on_disk(c)["state"], "installed")
+        self.assertFalse(os.path.exists(self.lib.sidecar(c)))
+
+    def test_reconcile_drops_an_installed_games_sidecar(self):
+        c = self.game("c", state="installed", cart=True)
+        with open(self.lib.sidecar(c), "w") as f:
+            json.dump({"size": 4, "sha256": "0" * 64}, f)
+        notes = self.lib.reconcile()
+        self.assertIn(("sidecar_removed", c + ".json"), notes)
+        self.assertTrue(self.lib.writer.flush(10))
+        self.assertEqual(os.listdir(self.lib.downloads), [])
+
+    def test_verifying_is_slowed_while_a_game_is_in_front(self):
+        # The worker is given a flag file in the runtime directory, there
+        # while a game launches or plays (the supervisor's set_state); it
+        # paces its reads while it is (test_library_fetch.Verifying).
+        flag = self.lib.front_flag()
+        self.assertEqual(os.path.dirname(flag), self.sup.args.runtime_dir, "a tmpfs on the Pi")
+        c, _ = self.start("c")
+        self.assertEqual(self.worker_log(), [flag])
+        with self.sup.lock:
+            self.lib.set_front(True)
+        self.assertTrue(os.path.exists(flag))
+        with self.sup.lock:
+            self.lib.set_front(False)
+        self.assertFalse(os.path.exists(flag))
+        with self.sup.lock:
+            self.lib.set_front(True)
+        # One left by a supervisor that died with a game in front.
+        store.Library(self.sup)
+        self.assertFalse(os.path.exists(flag))
+        self.cmd("cancel_download", id=c)
+        self.assertTrue(self.wait_download_end())
 
 
 class BigCarts(unittest.TestCase):
@@ -463,6 +668,23 @@ class BigCarts(unittest.TestCase):
         self.assertFalse(os.path.exists(path))
         self.assertEqual((rec["state"], rec["cart_id"]), ("failed", None))
 
+    def test_a_cart_copied_with_its_times_isnt_read(self):
+        # The home copied to a bigger card (rsync -a, cp -a) or put back
+        # from a backup: a new inode and ctime, the same size and mtime.
+        # It was hashed under the lock, about 3 minutes for 16 GiB.
+        gid, rec = self.put("h", cart())
+        path = self.lib.cart(gid)
+        rec["cart_id"] = validate.cart_id(os.stat(path))
+        time.sleep(0.05)
+        shutil.copy2(path, path + ".copy")
+        os.replace(path + ".copy", path)
+        st = os.stat(path)
+        self.assertNotEqual(validate.cart_id(st), rec["cart_id"])
+        self.assertIsNone(self.lib.check_installed(gid))
+        self.assertEqual(self.hashed, [])
+        self.assertEqual(rec["cart_id"], validate.cart_id(st), "the new identity kept")
+        self.assertEqual(self.sup.events.kinds("cart_moved")[0]["id"], gid)
+
     def test_an_adopted_cart_takes_its_workers_hash(self):
         # The worker renamed it in and died before its last line: its
         # sidecar has the hash it computed as it downloaded.
@@ -475,7 +697,20 @@ class BigCarts(unittest.TestCase):
         self.assertEqual((rec["state"], rec["sha256"], rec["etag"]), ("installed", sha, '"e"'))
         self.assertEqual(rec["cart_id"], validate.cart_id(os.stat(self.lib.cart(gid))))
         self.assertEqual(self.hashed, [])
+        # Kept until the record that has its hash is down: reconcile
+        # writes it, and drops the sidecar after.
+        self.assertTrue(os.path.exists(self.lib.sidecar(gid)))
+        rec["state"] = "downloading"
+        with open(self.lib.record_path(gid), "w") as f:
+            json.dump(rec, f)
+        self.lib.games.clear()
+        notes = self.lib.reconcile()
+        self.assertIn(("cart_adopted", gid), notes)
+        self.assertTrue(self.lib.writer.flush(10))
+        with open(self.lib.record_path(gid)) as f:
+            self.assertEqual(json.load(f)["sha256"], sha)
         self.assertFalse(os.path.exists(self.lib.sidecar(gid)))
+        self.assertEqual(self.hashed, [])
 
     def test_without_the_workers_hash_an_adopted_cart_is_read(self):
         gid, rec = self.put("e", cart(), state="downloading")
@@ -493,7 +728,7 @@ class BigCarts(unittest.TestCase):
         gid, rec = self.put("f", cart(files=files), state="downloading")
         self.sup.caps = {**validate.CAPS, "entry_bytes": 1000}
         self.lib.reconcile_one(rec, [])
-        self.assertEqual((rec["state"], rec["unplayable"]["reason"]), ("unplayable", "too_large"))
+        self.assertEqual((rec["state"], rec["unplayable"]["reason"]), ("unplayable", "file_too_large"))
         gid, rec = self.put("g", cart(files=files), state="downloading")
         self.sup.caps = {**validate.CAPS, "entry_bytes": 8192}
         self.lib.reconcile_one(rec, [])

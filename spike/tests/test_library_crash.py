@@ -62,6 +62,17 @@ def big(size):
     return buf.getvalue()
 
 
+def read_if_there(path, mode="rb"):
+    """The file's contents, or None if it went between the listing and
+    the open: the orphaned worker of a killed supervisor keeps going until
+    the next one reaps it, and renames its part and unlinks its sidecar."""
+    try:
+        with open(path, mode) as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
 def check_disk(lib, dl, source, after_restart, records=None):
     """Violations of the invariants, as strings. source: the bytes served."""
     bad = []
@@ -70,17 +81,16 @@ def check_disk(lib, dl, source, after_restart, records=None):
         if name.startswith(".trash-") or not os.path.isdir(d):
             continue
         cart = os.path.join(d, "cart.wasc")
-        if os.path.exists(cart):
-            with open(cart, "rb") as f:
-                if f.read() != source:
-                    bad.append(f"{name}: a cart that isn't what was served")
+        data = read_if_there(cart)
+        if data is not None and data != source:
+            bad.append(f"{name}: a cart that isn't what was served")
         rec_path = os.path.join(d, "game.json")
         if after_restart:
-            if not os.path.exists(rec_path):
+            raw = read_if_there(rec_path, "r")
+            if raw is None:
                 bad.append(f"{name}: a directory with no record after reconcile")
                 continue
-            with open(rec_path) as f:
-                rec = json.load(f)
+            rec = json.loads(raw)
             if rec["state"] == "downloading":
                 bad.append(f"{name}: still 'downloading' with no worker")
             if rec["state"] == "installed" and not os.path.exists(cart):
@@ -93,14 +103,14 @@ def check_disk(lib, dl, source, after_restart, records=None):
         for f in os.listdir(dl):
             p = os.path.join(dl, f)
             if f.endswith(".part"):
-                with open(p, "rb") as fh:
-                    part = fh.read()
-                if source[:len(part)] != part:
+                part = read_if_there(p)
+                if part is not None and source[:len(part)] != part:
                     bad.append(f"{f}: not a prefix of the file")
             elif f.endswith(".json"):
+                raw = read_if_there(p, "r")
                 try:
-                    with open(p) as fh:
-                        json.load(fh)
+                    if raw is not None:
+                        json.loads(raw)
                 except ValueError:
                     bad.append(f"{f}: a torn sidecar")
     return bad
@@ -159,15 +169,16 @@ class Crash(unittest.TestCase):
                 self.assertEqual(last["state"], "installed", last)
             else:
                 outcomes["already"] = outcomes.get("already", 0) + 1
-                # Killed between the rename and removing the sidecar: the
-                # sidecar is what's left, and reconcile deletes it.
-                left = os.listdir(dl)
-                self.assertIn(left, ([], [gid + ".json"]))
-                for f in left:
-                    os.remove(os.path.join(dl, f))
+            # Installed: the sidecar is what's left, with the cart's hash.
+            # The supervisor deletes it once its record says installed (or
+            # reconcile does, after a crash); there's none here.
+            left = os.listdir(dl)
+            self.assertEqual(left, [gid + ".json"])
+            with open(os.path.join(dl, left[0])) as f:
+                self.assertEqual(json.load(f)["sha256"], hashlib.sha256(self.data).hexdigest())
+            os.remove(os.path.join(dl, left[0]))
             with open(os.path.join(lib, gid, "cart.wasc"), "rb") as f:
                 self.assertEqual(f.read(), self.data)
-            self.assertEqual(os.listdir(dl), [])
         hit = [o for o in offsets if o is not None]
         mid = [o for o in hit if 0 < o < len(self.data)]
         print(f"\n  worker: {n} loops, {len(offsets)} kills; {len(mid)} mid-body, "

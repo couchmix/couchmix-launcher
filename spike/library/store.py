@@ -342,6 +342,8 @@ class Library:
         self.zero_cache = {}  # save path -> ((size, mtime_ns, inode), all zero)
         self.writer = Writer(self.write_failed)
         self.closing = False  # shutting down: start no more workers
+        self.game_front = False  # a game is launching or in front: verifying goes slow (set_front)
+        unlink(self.front_flag())  # a supervisor before us may have left it
         self.load_profiles()
 
     # ── paths ──
@@ -370,6 +372,12 @@ class Library:
 
     def sidecar(self, gid):
         return os.path.join(self.downloads, gid + ".json")
+
+    def front_flag(self):
+        """There while a game is launching or in front: the fetch worker
+        paces its verifying while it is (set_front). In the runtime
+        directory, a tmpfs: no write to the card."""
+        return os.path.join(self.sup.args.runtime_dir, "couchmix-game-front")
 
     def pidfile(self):
         return os.path.join(self.sup.args.runtime_dir, "couchmix-fetch.pid")
@@ -483,7 +491,10 @@ class Library:
                "last_played": played.get("last_played"), "playtime_s": self.playtime(gid),
                "play_count": played.get("play_count") or 0, "added": rec["added"],
                "error": rec["error"], "unplayable": rec["unplayable"],
-               "domains": rec["domains"], "network": rec["network"]}
+               "domains": rec["domains"], "network": rec["network"],
+               # What a stopped download kept: its tile's Options offer
+               # Resume and Discard download, with the size.
+               "partial": rec["partial"]}
         if self.dl and self.dl.gid == gid:
             out["download"] = self.download_view(self.dl)
         return out
@@ -574,6 +585,31 @@ class Library:
         with self.sup.lock:
             if self.dl is dl:
                 self.signal_worker(dl, signal.SIGKILL)
+
+    def cmd_discard_download(self, msg):
+        """Discard download: what a download that stopped part way kept to
+        resume from (a cancel's, an interrupted one's), gigabytes for a big
+        game, goes. The game stays in the library, not installed."""
+        gid = msg.get("id")
+        rec = self.games.get(gid)
+        if not rec:
+            return {"ok": False, "error": "no_such_game"}
+        if self.dl and self.dl.gid == gid:
+            return {"ok": False, "error": "downloading", "detail": "cancel the download first"}
+        if rec["state"] in ("installed", "unplayable"):
+            return {"ok": False, "error": "installed"}
+        freed = (self.partial(gid) or {}).get("got") or 0
+        unlink(self.part(gid))
+        unlink(self.sidecar(gid))
+        self.writer.dirty(self.downloads)
+        # The part was what Resume would have picked up: without it, it's a
+        # game to download, not a download that was cut off.
+        interrupted = (rec.get("error") or {}).get("kind") == "interrupted"
+        rec.update(partial=None, **({"state": "not_installed", "error": None} if interrupted else {}))
+        self.write(rec)
+        self.sup.events.write("download_discarded", id=gid, freed=freed)
+        self.changed(gid)
+        return {"ok": True, "freed": freed}
 
     def cmd_uninstall(self, msg):
         gid = msg.get("id")
@@ -934,6 +970,7 @@ class Library:
                    "--stall", str(a.download_stall), "--reserve", str(a.download_reserve),
                    "--caps", json.dumps(self.sup.caps, sort_keys=True),
                    "--memory-budget", str(self.sup.mem_budget)]
+            cmd += ["--front-flag", self.front_flag()]
             unit = None
             self.seq += 1
             if a.scope:
@@ -977,6 +1014,24 @@ class Library:
             os.kill(dl.proc.pid, sig)
         except ProcessLookupError:
             pass
+
+    def set_front(self, front):
+        """A game is launching or in front (the supervisor's state), or
+        not: a download's verifying goes at fetch's --slow-rate meanwhile,
+        so a big cart's pass over the card doesn't starve the game's own
+        reads (docs/MILESTONE_003.md). Said with front_flag, which the
+        worker looks at as it reads: signals for this could arrive in the
+        wrong order, or before the worker had a handler."""
+        if front == self.game_front:
+            return
+        self.game_front = front
+        try:
+            if front:
+                open(self.front_flag(), "w").close()
+            else:
+                unlink(self.front_flag())
+        except OSError as e:
+            self.sup.events.write("front_flag_failed", error=str(e))
 
     def drop_download(self, gid):
         """Kill this game's download outright, and forget it: its outcome
@@ -1047,6 +1102,7 @@ class Library:
         if dl.unit:
             subprocess.run(["systemctl", "--user", "reset-failed", dl.unit + ".scope"], capture_output=True)
         msg = dl.final
+        drop_sidecar = False
         if msg is None:
             # Killed before it could say: SIGKILL after a cancel, the OOM
             # killer, a crash. The part is still there to resume from.
@@ -1068,6 +1124,10 @@ class Library:
                        final_url=msg.get("final_url"), redirects=msg.get("redirects") or [],
                        insecure=bool(msg.get("insecure")), installed_at=time.time(), error=None,
                        unplayable=None, partial=None, cart_id=self.cart_id_of(dl.gid, msg.get("size")))
+            # The worker leaves its sidecar, with the cart's hash: until
+            # this record is on disk it's what spares a restart from
+            # reading the whole cart (reconcile_one).
+            drop_sidecar = True
         elif os.path.exists(self.cart(dl.gid)):
             # A cart in place, but no "installed" from the worker: it was
             # killed between its rename and its last line (the SIGKILL after
@@ -1078,17 +1138,16 @@ class Library:
             if rec["state"] == "installed":
                 state, err = "installed", None
                 dl.state = state
+                drop_sidecar = True
         elif state == "installed":
             # Says installed, but there's no cart: removed underneath it.
             rec.update(state="not_installed", error=None)
         elif state == "cancelled":
-            # The player stopped it: the space comes back now (a big cart's
-            # part is gigabytes), and the next Download starts over. The
-            # worker is gone, or never started.
-            unlink(self.part(dl.gid))
-            unlink(self.sidecar(dl.gid))
-            self.writer.dirty(self.downloads)
-            rec.update(state="not_installed", error=None, partial=None)
+            # The player's Cancel, or anything else that stopped the worker
+            # (a shutdown stops its scope too): what it got stays, and
+            # Resume picks it up. Discard download (cmd_discard_download)
+            # is what gives the space back, after a question.
+            rec.update(state="not_installed", error=None, partial=self.partial(dl.gid))
         elif err and err.get("kind") == "invalid_cart":
             if msg.get("validation"):
                 self.apply_validation(rec, msg["validation"])
@@ -1099,8 +1158,17 @@ class Library:
         else:
             rec.update(state="failed", error=err, partial=self.partial(dl.gid))
         self.write(rec)
+        if drop_sidecar:
+            self.drop_when_durable(self.sidecar(dl.gid))
         self.event(dl, state, err)
         self.changed(dl.gid)
+
+    def drop_when_durable(self, path):
+        """Unlink path once everything queued before is on disk: a sidecar
+        whose hash the record now has (one that comes back after a power
+        cut, reconcile removes). Its game can't download again before then:
+        the writer runs a spawn after this, in order."""
+        self.writer.after(lambda: unlink(path))
 
     def partial(self, gid):
         try:
@@ -1233,10 +1301,14 @@ class Library:
     def check_installed(self, gid):
         """Launch-time check, under the lock: that the cart is the file that
         was installed, by its size and identity (validate.cart_id), without
-        reading it. A big cart's hash is minutes on the Pi's card. Only a
-        cart installed before the record kept its identity, or one whose
-        file was touched since, is hashed, once. Returns None, or (reason,
-        detail) to refuse with."""
+        reading it. A big cart's hash is minutes on the Pi's card. The same
+        size and modification time with a new inode and ctime is the same
+        file copied with its times (the home moved to a new card with
+        rsync -a or cp -a, a backup put back): taken as it is, the new
+        identity kept. Only a cart installed before the record kept its
+        identity, or one whose contents may have changed (its mtime did),
+        is hashed, once, under the lock (the watchdog kept fed meanwhile).
+        Returns None, or (reason, detail) to refuse with."""
         rec = self.games[gid]
         path = self.cart(gid)
         try:
@@ -1246,7 +1318,13 @@ class Library:
             self.write(rec)
             self.changed(gid)
             return "not_installed", "the cartridge file is missing; download it again"
-        if st.st_size == rec["size"] and rec.get("cart_id") == validate.cart_id(st):
+        cid, kept = validate.cart_id(st), rec.get("cart_id")
+        if st.st_size == rec["size"] and kept == cid:
+            return None
+        if st.st_size == rec["size"] and validate.same_contents(kept, cid):
+            self.sup.events.write("cart_moved", id=gid, was=kept, now=cid)
+            rec["cart_id"] = cid
+            self.write(rec)
             return None
         if st.st_size != rec["size"] or validate.sha256_file(path, self.sup.keepalive) != rec["sha256"]:
             self.discard_changed_cart(rec)
@@ -1371,6 +1449,13 @@ class Library:
             if gid not in self.games or ".tmp" in f:
                 unlink(os.path.join(self.downloads, f))
                 notes.append(("download_removed", f))
+            elif self.games[gid]["state"] == "installed" and f == gid + ".json":
+                # An install's sidecar: its hash is in the record once the
+                # writes queued above are down (a cart adopted just now, or
+                # a supervisor stopped before its unlink, or a power cut
+                # that brought it back).
+                self.drop_when_durable(os.path.join(self.downloads, f))
+                notes.append(("sidecar_removed", f))
         for name in sorted(os.listdir(self.saves_root)):
             path = os.path.join(self.saves_root, name)
             if name.startswith(".trash-"):
@@ -1471,7 +1556,8 @@ class Library:
                            cart_id=self.cart_id_of(gid, res["size"]),
                            error=None, unplayable=None, partial=None)
                 unlink(self.part(gid))
-                unlink(self.sidecar(gid))
+                # The sidecar goes once the record with its hash is down,
+                # which the caller writes next: reconcile, or on_exit.
                 notes.append(("cart_adopted", gid))
             else:
                 unlink(cart)
