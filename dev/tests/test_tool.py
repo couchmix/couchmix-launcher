@@ -40,6 +40,7 @@ both are removed after.
 import argparse
 import importlib.machinery
 import importlib.util
+import hashlib
 import json
 import os
 import re
@@ -190,6 +191,24 @@ class Offline(unittest.TestCase):
         self.assertEqual(a.op("ls", path="carts")["names"], [])
         with self.assertRaises(cmdev.Fail):
             a.put("../outside", b"x")
+
+    def test_a_cart_is_sent_from_its_file_if_theres_room(self):
+        # A big cart isn't read into memory, and one that wouldn't leave
+        # the console's reserve free isn't sent at all.
+        a = self.agent()
+        src = os.path.join(self.dir, "game.wasc")
+        data = os.urandom(9 << 20)
+        with open(src, "wb") as f:
+            f.write(data)
+        a.put("carts/game.wasc", src=src)
+        with open(os.path.join(self.dir, "couchmix", "carts", "game.wasc"), "rb") as f:
+            self.assertEqual(f.read(), data)
+        free = a.op("space", path="carts/game.wasc")
+        self.assertEqual(free["there"], len(data))
+        with self.assertRaisesRegex(cmdev.Fail, "not enough space on here: game.wasc is 9.4 MB"):
+            a.put("carts/game.wasc", src=src, reserve=free["free"])
+        self.assertEqual(a.op("ls", path="carts")["names"], ["game.wasc"])
+        self.assertEqual(cmdev.file_digest(src), hashlib.sha256(data).hexdigest())
 
     def test_no_supervisor_is_said(self):
         with self.assertRaisesRegex(cmdev.Fail, "no supervisor at"):
@@ -448,7 +467,7 @@ class Cycle(unittest.TestCase):
         self.assertEqual(self.save(), b"progress")
         self.write("src/x", "good")
         ok, last, reset = cmdev.cycle(a, p, last, reset)
-        self.assertEqual((ok, last, reset), (True, b"good", False))
+        self.assertEqual((ok, last, reset), (True, hashlib.sha256(b"good").hexdigest(), False))
         self.assertEqual(self.save(".reset"), b"progress", "set aside, as asked, once the build worked")
         self.assertEqual(self.sup.played, [b"good"])
         self.assertIsNone(self.save(), "and the game started without it")
@@ -482,7 +501,7 @@ class Cycle(unittest.TestCase):
         self.assertEqual(self.sup.cmds[n:], [])
         self.assertEqual(self.sup.state, "running")
         self.write("src/x", "good 2")
-        self.assertEqual(cmdev.cycle(a, p, last)[:2], (True, b"good 2"))
+        self.assertEqual(cmdev.cycle(a, p, last)[:2], (True, hashlib.sha256(b"good 2").hexdigest()))
         self.assertIn("restart", self.sup.cmds[n:])
         self.assertEqual(self.save(), b"saved by run 1", "the restart wrote the save first")
         self.assertEqual(self.sup.played, [b"good 1", b"good 2"])

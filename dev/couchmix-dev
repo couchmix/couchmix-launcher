@@ -41,6 +41,7 @@ extra ssh arguments for the Pi (say "-F ~/.ssh/couchmix_config").
 
 import argparse
 import glob
+import hashlib
 import json
 import os
 import re
@@ -67,6 +68,7 @@ BASE_IMAGES = [
 CHECKS = "malformed,hang,home_resume_coop"
 CHECK_CARTS = ("probe.wasc", "hang.wasc")
 LAUNCH_WAIT = 25.0  # the supervisor's launch deadline (15 s) and some
+RESERVE = 256 << 20  # what a cart pushed must leave free: the supervisor's --download-reserve
 POLL = 0.2          # seconds between looks at the watched files
 
 
@@ -230,11 +232,29 @@ def op_stats(m):
     return out
 
 
+def op_space(m):
+    """What's free where path is going, and the size of what's there now."""
+    path = inside(m["path"])
+    d = os.path.dirname(path)
+    while not os.path.isdir(d):
+        d = os.path.dirname(d)
+    st = os.statvfs(d)
+    try:
+        there = os.path.getsize(path)
+    except OSError:
+        there = 0
+    return {"ok": True, "free": st.f_bavail * st.f_frsize, "there": there}
+
+
 def op_put(m, inp):
     path = inside(m["path"])
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".couchmix-dev-tmp"
     left = int(m["size"])
+    # Pushed to the disk every 4 MiB, as the console's downloads are: on
+    # the Pi's SD card a save's fsync waits for every dirty page.
+    sync = getattr(os, "fdatasync", os.fsync)
+    since = 0
     with open(tmp, "wb") as f:
         while left:
             chunk = inp.read(min(left, 1 << 20))
@@ -242,6 +262,11 @@ def op_put(m, inp):
                 raise EOFError("the cart was cut short")
             f.write(chunk)
             left -= len(chunk)
+            since += len(chunk)
+            if since >= 4 << 20:
+                f.flush()
+                sync(f.fileno())
+                since = 0
         f.flush()
         os.fsync(f.fileno())
     # A rename: a runner still playing the old cart keeps its file.
@@ -294,6 +319,8 @@ def main():
                      "python": sys.version.split()[0]}
             elif op == "aside":
                 r = op_aside(m)
+            elif op == "space":
+                r = op_space(m)
             elif op == "rm":
                 path = inside(m["path"])
                 if os.path.exists(path):
@@ -517,7 +544,8 @@ class Agent:
             self.closed = True
             self.cv.notify_all()
 
-    def op(self, name, data=None, timeout=30, **kw):
+    def op(self, name, data=None, timeout=30, src=None, **kw):
+        """data, or the file at src, follows the message."""
         with self.cv:
             self.next_id += 1
             i = self.next_id
@@ -526,9 +554,21 @@ class Agent:
             msg["size"] = len(data)
         try:
             with self.wlock:
-                self.p.stdin.write((json.dumps(msg) + "\n").encode())
-                if data is not None:
-                    self.p.stdin.write(data)
+                if src is not None:
+                    with open(src, "rb") as f:
+                        msg["size"] = os.fstat(f.fileno()).st_size
+                        self.p.stdin.write((json.dumps(msg) + "\n").encode())
+                        left = msg["size"]
+                        while left:
+                            chunk = f.read(min(left, 1 << 20))
+                            if not chunk:
+                                raise Fail(f"{src} got shorter while it was sent")
+                            self.p.stdin.write(chunk)
+                            left -= len(chunk)
+                else:
+                    self.p.stdin.write((json.dumps(msg) + "\n").encode())
+                    if data is not None:
+                        self.p.stdin.write(data)
                 self.p.stdin.flush()
         except OSError:
             pass  # gone: said below
@@ -576,8 +616,17 @@ class Agent:
             raise Fail(f"the supervisor on {self.target} didn't answer {cmd}")
         return reply
 
-    def put(self, path, data):
-        return self.op("put", data=data, path=path, timeout=60 + len(data) / 1e6)
+    def put(self, path, data=None, src=None, reserve=RESERVE):
+        """data, or the file at src (read as it goes, not into memory), to
+        path there. Refused before a byte goes if it wouldn't leave reserve
+        free: the old file's space only comes back once the new one is in."""
+        size = len(data) if src is None else os.path.getsize(src)
+        sp = self.op("space", path=path)
+        if size + reserve > sp["free"]:
+            gb = lambda n: f"{n / 1e9:.1f} GB" if n >= 1e9 else mb(n)  # noqa: E731
+            raise Fail(f"not enough space on {self.target}: {os.path.basename(path)} is {gb(size)}, "
+                       f"{gb(sp['free'])} is free, and the console keeps {gb(reserve)} free")
+        return self.op("put", data=data, src=src, path=path, timeout=60 + size / 1e6)
 
     def close(self):
         try:
@@ -970,19 +1019,18 @@ def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, 
         say(out.rstrip())
     built = f"built in {took:.2f} s, " if project.build_cmd else ""
     try:
-        with open(project.cart, "rb") as f:
-            data = f.read()
+        digest = file_digest(project.cart)
     except OSError as e:  # gone since the build looked (something else makes it)
         say(f"{stamp()} can't read the cart: {e}{keeps}")
         return False, last, reset_save
     try:
         agent.ensure()
-        if data == last and not reset_save:
+        if digest == last and not reset_save:
             st = agent.sup("status")
             if st.get("cart") == project.console_cart and st.get("state") != "idle":
                 say(f"{stamp()} {built}the same cart, so the game carries on")
                 return True, last, False
-        agent.put("carts/" + project.console_cart, data)
+        agent.put("carts/" + project.console_cart, src=project.cart)
         try:
             agent.sup("carts_changed")
         except Fail:
@@ -996,7 +1044,17 @@ def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, 
         return False, None, reset_save
     after = f", {time.monotonic() - t_change:.2f} s after the change" if t_change else ""
     say(f"{stamp()} {project.console_cart} {how} on {agent.target}: {built}first frame {start:.2f} s later{after}")
-    return True, data, False
+    return True, digest, False
+
+
+def file_digest(path):
+    """A cart's SHA-256: what says it's the one on the console already,
+    without keeping a big one in memory."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def watch(agent, project, last, base=None, reset_save=False, verbose=False):
@@ -1059,19 +1117,18 @@ def report(agent, project, mark):
 def cmd_push(args, target, project):
     target.ready()
     try:
-        with open(args.cart, "rb") as f:
-            data = f.read()
+        size = os.path.getsize(args.cart)
     except OSError as e:
         raise Fail(str(e))
     name = os.path.basename(args.cart)
     agent = Agent(target)
     try:
-        agent.put("carts/" + name, data)
+        agent.put("carts/" + name, src=args.cart)
         try:
             agent.sup("carts_changed")
         except Fail:
             pass
-        say(f"pushed {name} ({len(data)} bytes) to {target}")
+        say(f"pushed {name} ({size} bytes) to {target}")
         if args.launch:
             how, took = play(agent, name)
             say(f"{name} {how}: first frame {took:.2f} s later")
