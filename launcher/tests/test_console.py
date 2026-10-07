@@ -395,6 +395,19 @@ class Options(Base):
         self.assertNotIn(("game", "a1"), keys(c.row_items()))
         self.assertEqual(c.toasts_said[-1], "Deleted Alpha. Its save data is kept.")
 
+    def test_discard_a_kept_download_from_its_tile(self):
+        """The library's records carry partial: a game whose download was
+        cancelled or cut off offers Discard download, which asks first."""
+        rel = GAMES + [game("p5", "Pi", state="not_installed", partial={"got": 2_400_000_000, "total": None})]
+        c = self.open("p5", games=rel)
+        self.assertEqual(self.menu(), ["Game info", "Download", "Discard download", "Delete"])
+        self.press("down", "down", "confirm")
+        d = c.dialog_view()
+        self.assertEqual((d["title"], d["focus"]), ("Discard the download of Pi?", "no"))
+        self.assertTrue(d["body"].startswith("It's 2.4 GB so far."))
+        self.press("left", "confirm")
+        self.assertEqual(self.sup.last("discard_download"), {"cmd": "discard_download", "id": "p5"})
+
     def test_delete_one_that_isnt_installed(self):
         c = self.open("b2")
         self.press("down", "down", "confirm", "left", "confirm")
@@ -644,6 +657,35 @@ class GameInfo(Base):
         self.assertEqual((c.page_view()["actions"], c.toasts_said[-1]), (["Play", "Delete"], "Save data cleared."))
         self.assertEqual({f["label"]: f["value"] for f in c.page_view()["facts"]}["Save data"], "Cleared")
         self.assertEqual(self.focused(), "Delete", "the focus stays where it was")
+
+    def test_cancel_keeps_it_and_discard_asks_first(self):
+        """Cancel download is a pause: two presses of A on a downloading
+        tile land on it, and used to throw away hours of a big game's
+        download. Now the part is kept, Resume download picks it up, and
+        Discard download asks, saying how much goes, focus on Cancel."""
+        c = self.open("c3")
+        c.on_sup({"event": "download", "id": "c3", "state": "downloading", "got": 9, "total": 16})
+        self.assertEqual(self.focused(), "Cancel download")
+        self.press("confirm")
+        self.assertEqual(self.sup.last("cancel_download"), {"cmd": "cancel_download", "id": "c3"})
+        self.assertEqual(c.dialog_view(), {}, "nothing to ask: it's kept")
+        c.on_sup({"event": "download", "id": "c3", "state": "cancelled", "got": 9, "total": 16})
+        part = {"got": 9_800_000_000, "total": 16_000_000_000}
+        c.on_sup({"reply_to": "game", "ok": True, "game": game("c3", "Gamma", state="not_installed",
+                                                               partial=part)})
+        self.assertEqual(self.labels(), ["Resume download", "Discard download", "Delete"])
+        self.press("down", "confirm")
+        d = c.dialog_view()
+        self.assertEqual((d["title"], d["body"], d["yes"], d["focus"]),
+                         ("Discard the download of Gamma?",
+                          "It's 9.8 GB so far. Downloading it again starts from the beginning.", "Discard", "no"))
+        self.press("confirm")
+        self.assertNotIn("discard_download", self.sup.cmds(), "A on Cancel keeps it")
+        self.press("confirm", "left", "confirm")
+        self.assertEqual(self.sup.last("discard_download"), {"cmd": "discard_download", "id": "c3"})
+        c.on_sup({"reply_to": "discard_download", "ok": True, "freed": part["got"]})
+        self.assertEqual(c.toasts_said[-1], "Discarded the download of Gamma.")
+        self.assertEqual(self.labels(), ["Download", "Delete"])
 
     def test_delete_asks_first_then_closes_it(self):
         c = self.open("a1")

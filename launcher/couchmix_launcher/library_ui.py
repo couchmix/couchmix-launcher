@@ -59,6 +59,10 @@ UNPLAYABLE = {
     "invalid_cart": ERRORS["invalid_cart"],
     "memory_over_budget": "This game needs more memory than this console has.",
     "too_large": ERRORS["too_large"],
+    # One file over its cap (an asset over 256 MiB, cart.wasm over 128 MiB):
+    # with the caps raised (2026-10-07), the usual one, and not the same as
+    # a game that's too big, which a small cart can't be.
+    "file_too_large": "A file in this game is too big for this console to load.",
     "bad_net_domains": "This game asks to connect to network addresses that aren't allowed.",
     "wasm_frame_yield": _UNSUPPORTED,
     "wasm_bad_import": _UNSUPPORTED,
@@ -98,6 +102,7 @@ COMMAND_ERRORS = {
     "already_installed": "It's already installed.",
     "installed": "It's already installed.",
     "not_downloading": "It isn't downloading anymore.",
+    "downloading": "It's downloading. Cancel the download first.",
     "no_such_game": "That game isn't in the library anymore.",
     "disk_error": "The console couldn't write to its storage.",
 }
@@ -111,12 +116,17 @@ NET_ASK = ("Let {name} use the network?",
 
 # Delete is the supervisor's "remove": the game and its cart go, its save
 # stays (milestone 015: one Delete for Uninstall and Remove from library).
+# Discard download deletes what a stopped download kept to resume from;
+# {size} is how much (the console's words, DISCARD_SIZE).
 CONFIRM = {
     "clear_save": ("Clear the save data for {name}?",
                    "The game will start over the next time you play it.", "Clear save data"),
     "remove": ("Delete {name}?",
                "Its save data is kept, so adding it again picks up where you left off.", "Delete"),
+    "discard_download": ("Discard the download of {name}?",
+                         "{size}Downloading it again starts from the beginning.", "Discard"),
 }
+DISCARD_SIZE = "It's {size} so far. "
 
 
 # ── small formatters ──
@@ -603,11 +613,17 @@ def status(rec, dl=None, now=None):
 
 
 def resumable(rec):
-    """Part of an interrupted download is kept to resume from. A cancelled
-    one's isn't, since the store deletes it (supervisors from before that
-    kept it)."""
+    """Part of a cancelled or interrupted download is kept to resume from:
+    partial {got, total}, bytes."""
     p = rec.get("partial")
-    return isinstance(p, dict) and isinstance(p.get("got"), int) and p["got"] > 0
+    return isinstance(p, dict) and isinstance(p.get("got"), int) and not isinstance(p["got"], bool) \
+        and p["got"] > 0
+
+
+def kept_size(rec):
+    """How much a stopped download kept, for Discard download's question,
+    or None."""
+    return fmt_size(rec["partial"]["got"]) if resumable(rec) else None
 
 
 def actions(rec, dl=None):
@@ -615,7 +631,8 @@ def actions(rec, dl=None):
     milestone 014 they're spread over A on a tile, its Options menu and Game
     info (console.py's option_items and page_actions). Delete (the
     supervisor's remove: the game and its cart, not its save) took the place
-    of Uninstall and Remove from library in milestone 015."""
+    of Uninstall and Remove from library in milestone 015. Discard download
+    deletes what a stopped download kept: a Cancel keeps it, to resume."""
     st = state_of(rec, dl)
     out = []
     if st == "installed":
@@ -633,6 +650,8 @@ def actions(rec, dl=None):
             out.append(("Resume download", "download"))
         else:
             out.append(("Download", "download"))
+    if st in ("failed", "not_installed") and resumable(rec):
+        out.append(("Discard download", "discard_download"))
     if wants_network(rec):
         # The one that changes the answer; both until there is one.
         if network_choice(rec) != "allow":

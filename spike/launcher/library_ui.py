@@ -57,6 +57,7 @@ UNPLAYABLE = {
     "invalid_cart": ERRORS["invalid_cart"],
     "memory_over_budget": "This game needs more memory than this console has.",
     "too_large": ERRORS["too_large"],
+    "file_too_large": "A file in this game is too big for this console to load.",
     "bad_net_domains": "This game asks to connect to network addresses that aren't allowed.",
     "wasm_frame_yield": _UNSUPPORTED,
     "wasm_bad_import": _UNSUPPORTED,

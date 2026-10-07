@@ -160,10 +160,34 @@ class Actions(unittest.TestCase):
         cmds = dict(lib.actions({"state": "installed", "has_save": True}))
         self.assertEqual(cmds, {"Play": "play", "Delete": "remove", "Clear save data": "clear_save", "Back": "back"})
         self.assertEqual(dict(lib.actions({"state": "failed"}))["Retry"], "download")
-        self.assertEqual(sorted(lib.CONFIRM), ["clear_save", "remove"])
+        self.assertEqual(sorted(lib.CONFIRM), ["clear_save", "discard_download", "remove"])
         title, body, yes = lib.CONFIRM["remove"]
         self.assertEqual((title.format(name="Alpha"), yes), ("Delete Alpha?", "Delete"))
         self.assertIn("save data is kept", body)
+
+    def test_a_kept_part_can_be_resumed_or_discarded(self):
+        """Cancel keeps what a download got (partial, from the store), to
+        resume: a big game's is hours of Wi-Fi. Discard download deletes
+        it, after a question that says how much."""
+        part = {"got": 9_800_000_000, "total": 16_000_000_000}
+        self.assertEqual(self.labels({"state": "not_installed", "partial": part}),
+                         ["Resume download", "Discard download", "Delete", "Back"])
+        self.assertEqual(self.labels({"state": "failed", "error": {"kind": "interrupted"}, "partial": part}),
+                         ["Resume download", "Discard download", "Delete", "Back"])
+        self.assertEqual(self.labels({"state": "failed", "error": {"kind": "no_space"}, "partial": part}),
+                         ["Retry", "Discard download", "Delete", "Back"])
+        self.assertEqual(self.labels({"state": "downloading", "partial": part}),
+                         ["Cancel download", "Delete", "Back"], "not while it downloads")
+        self.assertEqual(self.labels({"state": "not_installed", "partial": {"got": 0, "total": 9}}),
+                         ["Download", "Delete", "Back"])
+        self.assertEqual(dict(lib.actions({"state": "not_installed", "partial": part}))["Discard download"],
+                         "discard_download")
+        self.assertEqual(lib.kept_size({"partial": part}), "9.8 GB")
+        self.assertIsNone(lib.kept_size({"partial": None}))
+        title, body, yes = lib.CONFIRM["discard_download"]
+        self.assertEqual((title.format(name="Alpha"), yes), ("Discard the download of Alpha?", "Discard"))
+        self.assertEqual(body.replace("{size}", lib.DISCARD_SIZE.format(size="9.8 GB")),
+                         "It's 9.8 GB so far. Downloading it again starts from the beginning.")
 
 
 class Network(unittest.TestCase):
@@ -353,6 +377,20 @@ class StoreRecords(unittest.TestCase):
         for reason in ("wasm_frame_yield", "zip_ambiguous", "bad_net_domains", "manifest_damaged"):
             rec = store_record(state="unplayable", unplayable={"reason": reason, "detail": "x"})
             self.assertNotEqual(lib.status(rec)[1], lib.UNPLAYABLE_DEFAULT, reason)
+
+    def test_one_file_too_big_isnt_a_game_too_big(self):
+        # With the caps raised (2026-10-07), a 16 GB game installs; what's
+        # usually refused is one asset over 256 MiB, which a 0.3 MB cart of
+        # deflated zeros can have. "Bigger than this console allows" was
+        # wrong for that.
+        detail = "'video.bin' unpacks to 286 MiB; the limit is 256 MiB"
+        rec = store_record(state="unplayable", unplayable={"reason": "file_too_large", "detail": detail,
+                                                           "source": "validation"},
+                           error={"kind": "invalid_cart", "reason": "file_too_large", "detail": detail})
+        self.assertEqual(lib.status(rec)[1:3],
+                         ("A file in this game is too big for this console to load.", detail))
+        self.assertNotEqual(lib.UNPLAYABLE["file_too_large"], lib.UNPLAYABLE["too_large"])
+        self.assertEqual(lib.error_sentence(rec["error"]), lib.UNPLAYABLE["file_too_large"])
 
     def test_a_cart_that_changed_on_disk(self):
         rec = store_record(state="failed", error={"kind": "invalid_cart", "retryable": False,

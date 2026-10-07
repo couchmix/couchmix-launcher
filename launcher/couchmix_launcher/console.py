@@ -218,7 +218,7 @@ POWER_HINTS = [("B", "Cancel"), ("A", "Select")]
 # taken back: then on Cancel, and A takes a move left first (milestone 015;
 # Restart and Shut down since milestone 012). Forget is one: the pad has to
 # be paired again.
-DESTRUCTIVE = ("remove", "clear_save", "forget", "delete_profile", "forget_net")
+DESTRUCTIVE = ("remove", "clear_save", "forget", "delete_profile", "forget_net", "discard_download")
 POWER_WORDS = {"reboot": ("Restart", "Restarting..."), "poweroff": ("Shut down", "Shutting down...")}
 # The hints on a Settings row whose A isn't Select, by what the row does.
 SETTING_HINTS = {"volume": [("B", "Back"), ("←→", "Volume")], "forget": [("B", "Back"), ("A", "Forget")],
@@ -1280,6 +1280,8 @@ class Console(netsetup.NetSetup):
                 items.append(("Cancel download", "cancel_download"))
             elif "download" in cmds:
                 items.append(("Download", "download"))  # Retry and Resume download too
+            if "discard_download" in cmds:
+                items.append(("Discard download", "discard_download"))
             items.append(("Delete", "remove"))
         return items
 
@@ -1334,8 +1336,7 @@ class Console(netsetup.NetSetup):
                 if not self.send_game_cmd("cancel_download", key[1]):
                     self.say(NOT_ANSWERING)
             elif cmd in lib.CONFIRM:
-                self.confirm = {"cmd": cmd, "id": key[1], "name": self.name_of(key[1])}
-                self.log("confirm_open", cmd=cmd, id=key[1])
+                self.ask_confirm(cmd, key[1])
 
     # ── All games ──
     def open_all(self):
@@ -1507,8 +1508,15 @@ class Console(netsetup.NetSetup):
             else:
                 self.say(NOT_ANSWERING)
         elif cmd in lib.CONFIRM:
-            self.confirm = {"cmd": cmd, "id": gid, "name": self.name_of(gid)}
-            self.log("confirm_open", cmd=cmd, id=gid)
+            self.ask_confirm(cmd, gid)
+
+    def ask_confirm(self, cmd, gid):
+        """Delete, Clear save data or Discard download asks first; Discard
+        download says how much goes (a big game's is gigabytes)."""
+        self.confirm = {"cmd": cmd, "id": gid, "name": self.name_of(gid)}
+        if cmd == "discard_download":
+            self.confirm["size"] = lib.kept_size(self.game_rec(gid) or {})
+        self.log("confirm_open", cmd=cmd, id=gid)
 
     def start_play(self, gid):
         """Play: Play anyway resets a block, and a game that wants the
@@ -2788,7 +2796,7 @@ class Console(netsetup.NetSetup):
             if msg.get("ok"):
                 self.storage = msg
                 self.check_storage()
-        elif rt in ("download", "cancel_download", "uninstall", "remove", "clear_save"):
+        elif rt in ("download", "cancel_download", "discard_download", "uninstall", "remove", "clear_save"):
             self.on_done(msg)
         elif rt == "set_network":
             self.on_network(msg)
@@ -2961,6 +2969,11 @@ class Console(netsetup.NetSetup):
             if rec:
                 rec.update(has_save=False, save={"state": "cleared"})
             self.say("Save data cleared.")
+        elif cmd == "discard_download":
+            for r in (self.game_rec(gid), self.page_rec if self.page == gid else None):
+                if r:
+                    r["partial"] = None
+            self.say(f"Discarded the download of {name}.")
         self.refresh_library()
 
     def on_download(self, msg):
@@ -3296,6 +3309,8 @@ class Console(netsetup.NetSetup):
                     "body": "To play with it again, pair it again.", "yes": "Forget", "no": "Cancel"}
         if self.confirm and self.at_screens():
             title, body, yes = lib.CONFIRM[self.confirm["cmd"]]
+            size = self.confirm.get("size")
+            body = body.replace("{size}", lib.DISCARD_SIZE.format(size=size) if size else "")
             return {"kind": "confirm", "title": safe(title.format(name=self.confirm["name"]), 300),
                     "body": body, "yes": yes, "no": "Cancel"}
         return {}
@@ -4195,7 +4210,8 @@ class Console(netsetup.NetSetup):
         rows += [R("info", k, v or "Not known", tone="" if v else "muted") for k, v in (
             ("Games", size(st.get("carts_bytes"))), ("Saves", size(st.get("saves_bytes"))))]
         # Downloads that stopped part way keep what they got, to resume:
-        # with big games that's gigabytes. Delete takes it with the game.
+        # with big games that's gigabytes. The game's Discard download
+        # gives it back, and Delete takes it with the game.
         parts = number(st.get("downloads_bytes"))
         if parts:
             rows.append(R("info", "Unfinished downloads", size(parts)))
