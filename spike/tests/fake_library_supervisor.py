@@ -69,8 +69,8 @@ DETAILS = {
     "secure_connection_failed": "certificate verify failed",
     "too_many_redirects": "more than 5 redirects",
     "not_a_cart": "the server sent text/html",
-    "too_large": "312 MB is over the 256 MB cap",
-    "no_space": "needs 48 MB plus the 256 MB reserve",
+    "too_large": "the cartridge is 20 GiB; the limit is 16 GiB",
+    "no_space": "needs 2.4 GiB more and 256 MiB kept free; 1.9 GiB is free",
     "interrupted": "the connection closed early",
     "invalid_cart": "built for wasmcart ABI 3; this console plays ABI 4",
 }
@@ -285,9 +285,9 @@ class Fake:
         p["got"] = max(p["got"], g.get("_got", 0))  # resume after an interruption
         return p
 
-    def emit(self, gid, state, got=0, total=None, rate=None, error=None):
+    def emit(self, gid, state, got=0, total=None, rate=None, error=None, **more):
         ev = {"event": "download", "id": gid, "state": state, "got": got, "total": total,
-              "rate": rate, "error": error}
+              "rate": rate, "error": error, **more}
         with self.lock:
             self.progress[gid] = ev
         self.broadcast(ev)
@@ -317,16 +317,20 @@ class Fake:
         stop_at = size * 0.6 if fail in ("no_space", "interrupted") else None
         while got < size:
             if cancel.wait(0.25):
-                g["_got"] = got
+                g.pop("_got", None)  # as the store does: a cancel deletes the part
                 return self.finish(gid, "cancelled")
             got = min(size, got + p["speed"] // 4)
             self.emit(gid, "downloading", got, total, p["speed"])
             if stop_at and got >= stop_at:
                 g["_got"] = got if fail == "interrupted" else 0
                 return self.finish(gid, "interrupted" if fail == "interrupted" else "failed", fail)
-        self.emit(gid, "verifying", got, total)
-        if cancel.wait(0.8):
-            return self.finish(gid, "cancelled")
+        # The check reads the whole file: checked of to_check, as the
+        # worker says it.
+        for checked in (0, got // 2, got):
+            self.emit(gid, "verifying", got, total, checked=checked, to_check=got)
+            if cancel.wait(0.27):
+                g.pop("_got", None)
+                return self.finish(gid, "cancelled")
         if "v3" in g["url"] or fail == "invalid_cart":
             g.update(state="unplayable", size=got, has_cart=False,
                      manifest={"name": g.get("name") or pretty(g["url"]), "abi": 3})
@@ -352,6 +356,8 @@ class Fake:
         self.cancels.pop(gid, None)
         if kind and not error:
             error = {"kind": kind, "retryable": kind in RETRYABLE, "detail": DETAILS.get(kind)}
+            if kind == "no_space":  # what the worker adds: bytes still to come plus the reserve, and free
+                error.update(need=2_840_000_000, free=2_040_000_000)
         if g and not keep_state:
             if state in ("failed", "interrupted"):
                 g["state"] = "failed"

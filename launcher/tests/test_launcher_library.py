@@ -235,7 +235,8 @@ class Errors(Base, unittest.TestCase):
         self.tap("b")
         self.tap("a")  # A on it: Download
         self.assertTrue(self.said("is downloading. Wait for it to finish, or cancel it first."))
-        # Cancel the big one from its Options: it keeps the part to resume.
+        # Cancel the big one from its Options: what it got is deleted (a big
+        # game's part is gigabytes), and the next Download starts over.
         self.on_tile(big)
         self.tap("start")
         self.assertEqual(self.backend.views["options"]["items"][1], "Cancel download")
@@ -244,7 +245,9 @@ class Errors(Base, unittest.TestCase):
         la.open_game(big)
         self.assertTrue(self.pump(lambda: la.page_rec.get("state") == "not_installed", 10))
         self.pump(timeout=0.3)
-        self.assertTrue(lib.resumable(la.page_rec))
+        self.assertFalse(lib.resumable(la.page_rec))
+        self.assertEqual(lib.actions(la.page_rec)[0], ("Download", "download"))
+        self.assertEqual(os.listdir(self.sup.dirs["downloads"]), [])
 
 
 @unittest.skipIf(RUNNER is None, "needs wasmcart-run (the couchmix-sim image has it)")

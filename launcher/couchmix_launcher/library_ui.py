@@ -6,7 +6,10 @@ full record) replies carry: id, url, name, state, size, has_save,
 last_played, and on the full record the manifest, network domains, save
 details, the last error and notes. Fields can be missing, since a game that
 was never downloaded has no manifest. A download event ({id, state, got,
-total, rate, error}) is newer than the record it belongs to while it lasts.
+total, rate, error}, and while verifying how far the check has got:
+checked of to_check, bytes) is newer than the record it belongs to while
+it lasts. A no_space error says what the download needs and what's free
+(need, free, in bytes) when it knows.
 
 The supervisor's library (library/store.py) flattens the manifest into the
 record: version, players and domains are None or empty until a download
@@ -455,15 +458,35 @@ def _codes(e):
     return [e] if isinstance(e, str) else []
 
 
+def _space(e):
+    """(need, free) as sizes, for a no_space error that says them."""
+    if not isinstance(e, dict) or e.get("kind") != "no_space":
+        return None
+    need, free = fmt_size(e.get("need")), fmt_size(e.get("free"))
+    return (need, free) if need and free and e["need"] > e["free"] else None
+
+
 def error_sentence(e):
     """For a failed download: e is the error, or just its kind."""
     codes = _codes(e)
     if codes and codes[-1] == "invalid_cart" and codes[0] in UNPLAYABLE:
         return UNPLAYABLE[codes[0]]
+    space = _space(e)
+    if space:
+        return f"Not enough free space: it needs {space[0]}, and {space[1]} is free. Delete a game to make room."
     for k in reversed(codes):
         if k in ERRORS:
             return ERRORS[k]
     return ERROR_DEFAULT
+
+
+def error_detail(e):
+    """The line under the sentence: the error's own words, unless the
+    sentence already has what they say (the sizes of a no_space, which
+    the worker gives in other units)."""
+    if not isinstance(e, dict) or _space(e):
+        return None
+    return e.get("detail")
 
 
 def unplayable_sentence(e):
@@ -499,6 +522,14 @@ def has_cart(rec):
     return bool(rec.get("installed_at"))
 
 
+def checked_percent(dl):
+    """How far verifying has got, 0 to 100, or None when it doesn't say."""
+    done, total = (dl or {}).get("checked"), (dl or {}).get("to_check")
+    if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in (done, total)) or not total > 0:
+        return None
+    return max(0, min(100, int(100 * done / total)))
+
+
 def progress(dl):
     """(fraction or None, text) for a download in progress."""
     st = (dl or {}).get("state")
@@ -506,7 +537,10 @@ def progress(dl):
     if st == "connecting":
         return None, "Connecting..."
     if st == "verifying":
-        return 1.0, "Checking the cartridge..."
+        pct = checked_percent(dl)
+        if pct is None:
+            return 1.0, "Checking the cartridge..."
+        return pct / 100, f"Checking the cartridge... {pct}%"
     if st == "downloading":
         rate = (dl or {}).get("rate")
         tail = f"  ·  {fmt_size(rate)}/s" if fmt_size(rate) and rate else ""
@@ -525,7 +559,8 @@ def row_status(rec, dl=None):
             pct = max(0, min(100, int(100 * (d.get("got") or 0) / d["total"])))
             return f"Downloading {pct}%", "busy"
         if d.get("state") == "verifying":
-            return "Checking...", "busy"
+            pct = checked_percent(d)
+            return ("Checking..." if pct is None else f"Checking {pct}%"), "busy"
         if d.get("state") == "connecting":
             return "Connecting...", "busy"
         return "Downloading", "busy"
@@ -551,7 +586,7 @@ def status(rec, dl=None, now=None):
         return "ok", "Ready to play.", None, None
     if st == "failed":
         e = error_of(rec, dl) or {}
-        return "bad", error_sentence(e), e.get("detail"), None
+        return "bad", error_sentence(e), error_detail(e), None
     if st == "unplayable":
         e = error_of(rec, dl) or {}
         return "bad", unplayable_sentence(e), e.get("detail"), None
@@ -561,14 +596,16 @@ def status(rec, dl=None, now=None):
     if e and e.get("kind"):
         # Not installed, with a reason: the store files a game added while
         # offline here rather than under failed.
-        return "bad", error_sentence(e), e.get("detail"), None
+        return "bad", error_sentence(e), error_detail(e), None
     if has_save(rec):
         return "dim", "Not installed. Its save data is kept for when you download it again.", None, None
     return "dim", "Not installed. Download it to play.", None, None
 
 
 def resumable(rec):
-    """Part of a cancelled download is kept to resume from."""
+    """Part of an interrupted download is kept to resume from. A cancelled
+    one's isn't, since the store deletes it (supervisors from before that
+    kept it)."""
     p = rec.get("partial")
     return isinstance(p, dict) and isinstance(p.get("got"), int) and p["got"] > 0
 

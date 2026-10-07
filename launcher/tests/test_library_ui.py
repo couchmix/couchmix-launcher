@@ -52,6 +52,9 @@ class States(unittest.TestCase):
              ("Downloading 42%", "busy")),
             ({"state": "downloading"}, {"state": "downloading", "got": 5}, ("Downloading", "busy")),
             ({"state": "downloading"}, {"state": "verifying"}, ("Checking...", "busy")),
+            ({"state": "downloading"}, {"state": "verifying", "checked": 3 << 30, "to_check": 8 << 30},
+             ("Checking 37%", "busy")),
+            ({"state": "downloading"}, {"state": "verifying", "checked": 5, "to_check": 0}, ("Checking...", "busy")),
             # A newer event wins over the record until the record catches up.
             ({"state": "failed"}, {"state": "connecting"}, ("Connecting...", "busy")),
             ({"state": "downloading"}, {"state": "installed"}, ("Installed", "ok")),
@@ -99,9 +102,35 @@ class States(unittest.TestCase):
         self.assertEqual((tone, frac), ("busy", 0.25))
         self.assertEqual(text, "Downloading 1.5 MB of 6.0 MB  ·  2.0 MB/s")
         self.assertEqual(lib.status({"state": "downloading"}, {"state": "connecting"})[3], -1.0)
+        # Checking a big cart is minutes on the Pi: how far it's got.
+        tone, text, _, frac = lib.status({"state": "downloading"},
+                                         {"state": "verifying", "checked": 1 << 30, "to_check": 4 << 30})
+        self.assertEqual((tone, text, frac), ("busy", "Checking the cartridge... 25%", 0.25))
+        self.assertEqual(lib.status({"state": "downloading"}, {"state": "verifying"})[1:4:2],
+                         ("Checking the cartridge...", 1.0), "a worker that doesn't say")
         self.assertIn("save data is kept", lib.status({"state": "not_installed", "has_save": True})[1])
         self.assertEqual(lib.status({"state": "unplayable", "error": {"kind": "abi_unsupported"}})[1],
                          lib.UNPLAYABLE["abi_unsupported"])
+
+
+class NoSpace(unittest.TestCase):
+    def test_says_what_it_needs_and_whats_free(self):
+        e = {"kind": "no_space", "retryable": True, "need": 17_400_000_000, "free": 4_100_000_000,
+             "detail": "needs 16 GiB more and 256 MiB kept free; 3.8 GiB is free"}
+        tone, text, detail, _ = lib.status({"state": "failed", "error": e})
+        self.assertEqual(text, "Not enough free space: it needs 17.4 GB, and 4.1 GB is free. "
+                               "Delete a game to make room.")
+        self.assertIsNone(detail, "the sizes are in the sentence, in the units Storage uses")
+        self.assertEqual(lib.status({"state": "not_installed", "error": e})[1], text)
+
+    def test_without_sizes_the_plain_sentence(self):
+        # A disk that filled up with no size known (no Content-Length).
+        e = {"kind": "no_space", "free": 100, "detail": "the disk filled up"}
+        self.assertEqual(lib.status({"state": "failed", "error": e})[1:3],
+                         (lib.ERRORS["no_space"], "the disk filled up"))
+        self.assertEqual(lib.error_sentence("no_space"), lib.ERRORS["no_space"])
+        self.assertEqual(lib.error_sentence({"kind": "no_space", "need": True, "free": 1}),
+                         lib.ERRORS["no_space"])
 
 
 class Actions(unittest.TestCase):

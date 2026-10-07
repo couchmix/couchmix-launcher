@@ -2623,6 +2623,8 @@ class Toasts(Base):
         c.on_sup({"event": "download", "id": "b2", "state": "failed", "error": {"kind": "offline"}})
         c.on_sup({"event": "download", "id": "b2", "state": "failed", "error": {"kind": "offline"}})
         self.assertEqual(c.toasts_said, ["Gamma is ready to play.", "Beta didn't download."])
+        c.on_sup({"event": "download", "id": "c3", "state": "failed", "error": {"kind": "no_space"}})
+        self.assertEqual(c.toasts_said[-1], "Gamma didn't download: there isn't enough free space.")
 
     def test_not_on_its_own_page(self):
         c = self.connect()

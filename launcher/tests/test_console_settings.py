@@ -220,6 +220,12 @@ class SettingsScreen(SystemBase):
         g = c.settings_view()["groups"][0]
         self.assertAlmostEqual(g["rows"][0]["level"], 1 - 41.2 / 63)
         self.assertEqual((g["note"], g["rows"][0]["tone"]), ("", ""))
+        # Downloads that stopped part way, kept to resume: with big games,
+        # gigabytes, so they're shown when there are any.
+        c.on_sup({"reply_to": "storage", "ok": True, "free": 41_200_000_000, "total": 63_000_000_000,
+                  "reserve": 256 << 20, "carts_bytes": 1_300_000_000, "saves_bytes": 12_288,
+                  "downloads_bytes": 9_800_000_000})
+        self.assertEqual(list(self.rows().items())[3], ("Unfinished downloads", "9.8 GB"))
 
     def test_power(self):
         c = self.settings()

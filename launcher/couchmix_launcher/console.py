@@ -315,6 +315,7 @@ def clean_download(d, gid):
     err = d.get("error")
     return {**d, "id": gid, "state": string(d.get("state")), "got": number(d.get("got")),
             "total": number(d.get("total")), "rate": number(d.get("rate")),
+            "checked": number(d.get("checked")), "to_check": number(d.get("to_check")),
             "error": err if isinstance(err, dict) else None}
 
 
@@ -2983,6 +2984,8 @@ class Console(netsetup.NetSetup):
                 name = self.name_of(gid)
                 if st == "installed":
                     self.say(f"{name} is ready to play.")
+                elif err.get("kind") == "no_space":
+                    self.say(f"{name} didn't download: there isn't enough free space.")
                 elif st != "cancelled":
                     self.say(f"{name} didn't download.")
 
@@ -4190,8 +4193,14 @@ class Console(netsetup.NetSetup):
         rows = [R("bar", f"{size(free)} free", f"of {size(total)}" if total else "",
                   level=1 - free / total if total else -1.0, tone="coral" if low else "")]
         rows += [R("info", k, v or "Not known", tone="" if v else "muted") for k, v in (
-            ("Games", size(st.get("carts_bytes"))), ("Saves", size(st.get("saves_bytes"))),
-            ("Kept free", f"{reserve}, for saves and logs" if reserve else None))]
+            ("Games", size(st.get("carts_bytes"))), ("Saves", size(st.get("saves_bytes"))))]
+        # Downloads that stopped part way keep what they got, to resume:
+        # with big games that's gigabytes. Delete takes it with the game.
+        parts = number(st.get("downloads_bytes"))
+        if parts:
+            rows.append(R("info", "Unfinished downloads", size(parts)))
+        rows.append(R("info", "Kept free", f"{reserve}, for saves and logs" if reserve else "Not known",
+                      tone="" if reserve else "muted"))
         return [G(rows=rows, note="Storage is almost full. Delete a game to make room." if low else "",
                   tone="bad")]
 
