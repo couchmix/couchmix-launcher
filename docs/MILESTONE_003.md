@@ -100,7 +100,8 @@ section.
   - no duplicate or case-colliding names;
   - stored or deflate only, no encryption;
   - declared sizes under the caps before anything is read: `.wasc` 256 MiB,
-    `cart.wasm` 128 MiB, total 1 GiB, 10,000 entries.
+    `cart.wasm` 128 MiB, total 1 GiB, 10,000 entries. (Raised on
+    2026-10-07: see the caps under Decisions.)
 - **The manifest:** absent is fine (defaults apply); present but not a JSON
   object means a damaged cart. An `abi` above 3 is refused: "made for a newer
   wasmcart".
@@ -418,13 +419,35 @@ On the game's thread the same save would have stalled it for seconds.
   - `saves/<profile>/<id>.sav`, outside the library.
 - **Identity:** the ID is the first 16 hex digits of the SHA-256 of the
   normalized URL.
-- **Caps:**
-  - `.wasc` 256 MiB;
-  - `cart.wasm` 128 MiB;
-  - one entry 256 MiB, total 1 GiB;
-  - 100,000 entries;
+- **Caps** (`validate.CAPS`), as raised on 2026-10-07 for much bigger
+  games:
+  - `.wasc` 16 GiB (was 256 MiB), and 64 GiB unpacked (was 1 GiB). The
+    runner reads only the central directory to open a cart, and an asset
+    only when the cart asks for it: a 6 GiB cart reached its first frame
+    as fast as a 17 KB one on the Pi. What a big cart costs is every pass
+    over the file, at the SD card's ~90 MiB/s: the install's check (now
+    with progress, in the fetch worker), never the launch.
+  - `cart.wasm` 128 MiB: the runner and V8 each keep a copy for the
+    cart's life, and V8 its compiled code. In the sim under a 1 GiB limit,
+    a 128 MiB module (all code, all called, or one data segment) peaked at
+    540-620 MiB before the cart did anything, and a 256 MiB one filled the
+    game's 1 GiB. V8's own limit is 1 GiB.
+  - one entry 256 MiB: an asset is loaded whole into the cart's memory
+    (the ABI has no offset), under the game's 1 GiB `MemoryMax`. A cold
+    256 MiB load stalls the cart ~4 s on the Pi, past the 2 s heartbeat
+    once the warm-up is over; from a WASI thread the runner holds two or
+    three copies; the reference host drops assets over 256 MiB; and the
+    runner's int32 sizes stop at 2 GiB whatever the caps say. A bigger
+    game is more entries, not bigger ones.
+  - 100,000 entries, the reference host's limit: the quick check under the
+    supervisor's lock costs what the entry count does.
   - save region 4 MiB;
-  - a 256 MiB free-space reserve.
+  - a 256 MiB free-space reserve, on top of what's still to download.
+  - Over 4 GiB a cart is zip64. The runner's miniz refuses an entry whose
+    offset is only in its zip64 field (as Python's zipfile writes past
+    2 GiB) unless the archive reaches 4 GiB past it, so the validator
+    refuses those too, until the fork's fix (`zip64-local-header-offset`)
+    is in the pinned runner.
 - **Saves:** written every 10 s if changed, on a writer thread, and on
   suspend and exit. None after a trap. A save of the wrong size is kept
   aside; the cart starts fresh and the player is told.

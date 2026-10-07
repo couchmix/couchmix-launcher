@@ -7,7 +7,7 @@ Runs against the live supervisor (and launcher) on the Pi:
      and find its save under saves/, outside the library.
   2. Validate a GL cart (apitest, a 4 MB Defold example) the way an install
      does (every entry inflated once for its CRC) and time it.
-  3. Play it while a 200 MB download (the cart cap is 256 MiB) runs at the worker's low
+  3. Play it while a 200 MB download (near the old 256 MiB cart cap) runs at the worker's low
      CPU weight, and compare its frame rate with the same cart alone.
 
 Before ABI v4 the GL cart was the 16 MB Godot platformer, which is v3.
