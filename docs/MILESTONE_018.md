@@ -823,3 +823,177 @@ meanwhile" and "left before it failed, the toast says it all".
     another access point), or a connection for Azule with a random MAC.
   - A Mac's Wireless Diagnostics sniffer on channel 149 would show whether
     the Pi's authentication frames go unanswered.
+
+## Review of the hands-on fixes
+
+Branch `m18-fixes`, from `5e79541` (`cb4b298` with the zoom fix and the
+way back above). The review looked through four lenses: the way back in
+couchmix-system, the join screen's words, regressions, and the zoom fix
+under labwc. It confirmed 19 findings. Some were found through two
+lenses, so there are 15 problems. One was major: the zoom fix didn't hold. This
+branch fixes all 15. Every fix that changes behaviour has a test that
+fails against `5e79541`. The test gaps are fixed by adding the tests. A
+few claims were narrowed in verification (below).
+
+### Fixed
+
+**The zoom** (major). The wake's fit didn't reach labwc. When the frozen
+launcher missed its 100 ms for the 4K configure, labwc 0.20.2 reset its
+own pending size. It didn't reset the size wlroots keeps for the next
+configure (`toplevel->scheduled`, still 3840x2160). labwc only puts that
+right when a frame comes at a size other than the one it has, and the
+fit's 1080p is the one it has. So its next configure for anything else
+said 4K again. On Home from a game that's the focus change a few
+milliseconds after the gate opens (the Pi's `launcher.jsonl` has
+`focus_gained` 2-48 ms after `paused`). Qt applied it and the launcher
+zoomed, as before the fix. The Pi's logs have the rest: the Samsung drops
+HPD, and couchmix-system sets 1080p 0.6 s after it comes back at 4K.
+- Now the gate also fits on any resize to a size other than the screen's
+  while it's open, and when the screen changes size. That resize isn't
+  passed on, so the UI is never laid out at 4K. Qt's one frame at the
+  stale size shows the 1080p UI at 1:1 in its top-left. A 1080p frame
+  follows within about 20 ms, and labwc takes it and its kept size with
+  it. Its later configures say 1080p.
+- Checked in Docker (`zoom-labwc20`: labwc and wlroots 0.20.2, Qt 6.8.2,
+  as on the Pi) with the review's harness. A game in front, 4K and back,
+  Home, then the focus to the launcher, to the game and back: 1920x1080
+  throughout, and the root never laid out at 4K. Before, it ended
+  3840x2160. Also the 10-06 path (off, 4K, 1080p, wake, a game, Home,
+  focus) and 15 more scenarios (hotplugs, mode flips awake, asleep and
+  dimmed, a busy GUI thread, Home mid-flip): all end at 1920x1080.
+- Test: `Headless.test_a_stale_configure_while_awake_is_fitted_too`. The
+  offscreen platform has no compositor, so it resizes the window as labwc's
+  configure would.
+
+**The way back** (couchmix-system, `network.py`)
+- **A join that failed early dropped the way back** (found twice). A join
+  during a way back took it over first thing. One that ended before
+  bringing anything up left nothing asking for the old network: a saved
+  WEP or 802.1X network (the launcher sends those as a plain Join),
+  needing a password, its connection not made, or a bug. With
+  NetworkManager's autoconnect blocked, the console stayed offline. Now
+  it's taken over only when the join brings a connection up, and put back
+  if the join raises. Test: `test_a_join_that_fails_before_bringing_anything_up_leaves_the_way_back_going`
+  (unsupported, `con add` failing, a bug).
+- **A join following NetworkManager never ended** (found twice). Join on
+  a saved network NetworkManager was activating followed it. With a saved
+  password that's wrong now (the router's changed), that meant asking
+  every 60 s for ever. The screen said "Still trying to join X", then to
+  restart the router, never "That password didn't work" with Enter
+  password, as `cb4b298` did. Now it follows NetworkManager's one attempt.
+  If that ends without the network (5 s with nothing activating), the join
+  tries itself with `nmcli -w 45 con up`, as any join does, and says why it
+  failed. A way back it took over, to another network, goes on if that
+  fails. Following the network on its own way back is as it was: that's
+  the way back, which goes on until it's back. Tests:
+  `test_joining_a_saved_network_networkmanager_is_trying_with_a_wrong_password`,
+  `test_following_networkmanager_keeps_the_way_back_it_took_over`.
+- **Another connection for the same name** read as "Couldn't join
+  Azule ... On Azule now". Enter password on the network in use leaves two
+  ("Azule 2"), and NetworkManager picks between them. Now another
+  connection for the same name coming up is being back on it: "Back on
+  Azule", and a join of it is joined. Test:
+  `test_another_connection_for_the_same_name_is_being_back`.
+- **Stopping mid-way back took over NetworkManager's choice.** At a stop
+  couchmix-system asked for the old network whenever it wasn't active,
+  even with NetworkManager activating, or just up on, another saved
+  network. The way back itself leaves that alone. Now the stop does too.
+  It asks for the old one only when nothing on the device is under way
+  (or only the join's own failed connection is). Test:
+  `test_stopping_leaves_networkmanager_at_another_network`.
+- **Stopping while NetworkManager was activating the old network** asked
+  nothing, and this doc said it "asks once more". If that attempt then
+  ended in "no secrets", the restarted couchmix-system didn't know there
+  had been a way back. Now the stop writes it down
+  (`$XDG_RUNTIME_DIR/couchmix-system-way-back.json`, `--way-back`). The
+  service started again carries on with it while the Wi-Fi is down and
+  the connection is still saved. A reboot clears both the file and
+  NetworkManager's block. Test: `test_a_way_back_goes_on_after_a_restart`.
+- **A forget of another network hid the way back** (both sides). The
+  way back went on, rightly, but as no job's. Settings said "Not
+  connected" while Azule came back. The state now has `back`, the network
+  on its way back whichever job is the state's, and Settings shows it
+  Connecting... Ending the way back was the other option: with autoconnect
+  blocked that's the console offline, the failure this branch is about.
+  The docstrings now say a forget of another network leaves it going. The
+  "Back on Azule" toast isn't said then: the forget's toast is. Tests:
+  `test_forgetting_another_network_leaves_the_way_back_going`, and
+  `test_a_forget_of_another_network_shows_the_way_back_going_on` in the
+  launcher.
+- **Tests that weren't there** (found twice). These cover the end where
+  NetworkManager brings up another saved network, a saved network's join
+  outlasting nmcli's wait (the old network brought up at once), and
+  NetworkManager's own retries in the gaps (not started over). The code
+  was right. Tests: `test_networkmanager_choosing_another_saved_network`,
+  `test_a_saved_networks_join_outlasting_nmclis_wait`,
+  `test_networkmanagers_own_tries_arent_started_over`.
+
+**The join screen's words** (the launcher, `netsetup.py`)
+- **Left before the join failed, nothing said it had** until the end, and
+  the way back has no end in time now. A slow way back (20 s) says
+  "Couldn't join Upstairs. That password didn't work. Still trying to get
+  back on Couchmix Home...". The end is then "Back on Couchmix Home." A
+  quick one still says it all at its end in one toast. Test:
+  `test_left_early_a_slow_way_back_says_the_join_failed`.
+- **The 3-minute advice came twice:** on the screen, then as a toast
+  after B. It isn't toasted when the screen showed the same sentence.
+  Test: `test_the_advice_on_screen_isnt_toasted_again`.
+- **A held toast went stale.** With the screen off or a game in front,
+  "try restarting the router" waited and was shown after the network was
+  back. The way back's waiting toasts are taken back when it ends, and if
+  the one saying the join failed goes, the last says it all. Test:
+  `test_held_toasts_go_once_its_back`.
+- **"press B"** is the pad's own button now: ○ on a DualSense, as the
+  hints say. Test: `test_the_pads_own_b`.
+- **A result that came in the dark was lost.** The way back can outlast
+  Screen off after. With two profiles, waking opens Who's playing, which
+  closed the join screen and its result unseen. That result is now said
+  as a toast. With one profile the join screen is still there and shows
+  it. Test: `test_a_result_in_the_dark_is_said_if_waking_closes_the_screen`.
+- **Enter password on the network in use, mistyped,** read "Couldn't
+  join Azule. That password didn't work. Going back to Azule...". Now
+  it's "Going back to the saved password...", "Still trying to get back on
+  Azule with the saved password...", and "Back on Azule with the saved
+  password." Test: `Words.test_the_network_in_use_with_a_wrong_password`.
+- **couchmix-system restarting after the join failed** put the title back
+  to "Joining Upstairs" with "The console lost track of it". Now it's
+  "Couldn't join Upstairs", with why and where to look. Tests:
+  `Words.test_a_restart_after_it_failed`,
+  `test_a_restart_of_couchmix_system_mid_way_back`.
+
+### Narrowed in verification
+
+- **The zoom "every time behind a game":** it heals at the next fit
+  after a zoomed 4K frame, so it's one zoomed Home per TV flap. Still the
+  symptom the fix was for, and still major.
+- **A following join's retries locking the console out like 10-06's:**
+  not known. It isn't known that the wrong password caused 10-06's
+  refusal. The never-ending join was enough to fix.
+- **Ending the way back on any forget** (one fix offered): not taken,
+  above.
+- **`con up` at a stop while NetworkManager is activating:** that would
+  start its attempt over, and couldn't stop a block that comes later. The
+  gap was the restart forgetting the way back, now written down.
+- **The early-failing join's triggers** are narrow on this Pi. Its only
+  saved Wi-Fi connection is Azule (wpa-psk), so a saved WEP network would
+  need adding over ssh, and "needs a password" needs a race. Fixed all the
+  same, since the result was the console offline.
+
+### Tests
+
+| Suite | Where | Result |
+|---|---|---|
+| couchmix-system (`test_network` 68: 10 new) | the Mac; `m5-sim` | 189, 21 skipped; 189, 19 skipped |
+| `test_network`, the real `nmcli` against python-dbusmock | `m18-nm-test` | 68 |
+| Launcher logic (`test_console_network` 53: 9 new, 1 changed) | the Mac | 498 |
+| Headless UI, the eight suites (`test_launcher_ui` 1 new) | `m5-sim` | 100 |
+| `test_launcher_library` | `m5-sim`, no network | 12 |
+| The zoom harness: 17 scenarios | `zoom-labwc20` | all end at 1920x1080 |
+
+Against `5e79541`'s code, 7 of the 10 new `test_network` tests fail. The
+three that pass cover code that was already right: NetworkManager choosing
+another network, a join outlasting nmcli's wait, and NetworkManager's own
+retries. All 9 new launcher tests, the changed one and the new zoom test
+fail there too. The 10 new `test_network` tests are Fake-only: each sets
+up NetworkManager's state by hand, and `nm_mock` has no way to start in
+the middle of an activation.
