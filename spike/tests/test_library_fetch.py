@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """The fetch worker against the fault server: every error kind, progress,
 cancel, resume, the size cap, a full disk and a zip bomb; the caps it's
-given, and how far verifying has got.
+given, and how far verifying has got; a big cart checked from its server
+before its body (the precheck), and verifying slowed while a game is in
+front.
 
   python3 tests/test_library_fetch.py -v        (from spike/; stdlib only)
 
@@ -30,7 +32,7 @@ import time
 import unittest
 import zipfile
 
-from test_library_kit import DEFAULT_MANIFEST, SPIKE, MiB, bomb_cart, cart, fixture, wasm
+from test_library_kit import DEFAULT_MANIFEST, SPIKE, MiB, big_zip, bomb_cart, cart, fixture, wasm
 
 from fault_server import FaultServer
 from library import fetch, urls, validate
@@ -211,7 +213,11 @@ class FetchBase(unittest.TestCase):
         self.assertTrue(r.last["validation"]["ok"])
         self.assertEqual(os.stat(self.dest()).st_mode & 0o777, 0o444)
         self.assertFalse(os.path.exists(self.part()))
-        self.assertFalse(os.path.exists(self.sidecar()))
+        # The sidecar stays, with the cart's hash, for the supervisor to
+        # delete once its record of the install is down.
+        with open(self.sidecar()) as f:
+            sc = json.load(f)
+        self.assertEqual((sc["size"], sc["sha256"]), (len(data), r.last["sha256"]))
 
     def assertFailed(self, r, kind, state="failed"):
         self.assertEqual((r.state, r.kind), (state, kind), r)
@@ -437,7 +443,7 @@ class Invalid(FetchBase):
         t = time.monotonic()
         r = self.run_worker(self.srv.url("/bomb.wasc"))
         self.assertFailed(r, "invalid_cart")
-        self.assertEqual(r.error["reason"], "too_large")
+        self.assertEqual(r.error["reason"], "file_too_large")
         self.assertLess(time.monotonic() - t, 5)
         self.assertFalse(os.path.exists(self.part()))
 
@@ -480,7 +486,7 @@ class Caps(FetchBase):
         self.srv.put("/caps.wasc", data)
         r = self.run_worker(self.srv.url("/caps.wasc"), extra=["--caps", json.dumps({"entry_bytes": 1000})])
         self.assertFailed(r, "invalid_cart")
-        self.assertEqual(r.error["reason"], "too_large")
+        self.assertEqual(r.error["reason"], "file_too_large")
         self.assertIn("the limit is 1000 bytes", r.error["detail"])
         self.assertFalse(os.path.exists(self.part()))
         caps = {"entry_bytes": 8192, "wasc_bytes": len(data)}
@@ -532,6 +538,134 @@ class Verifying(FetchBase):
         with open(self.sidecar()) as f:
             sc = json.load(f)
         self.assertEqual((sc["size"], sc["sha256"]), (len(self.big), hashlib.sha256(self.big).hexdigest()))
+
+
+    def test_paced_while_a_game_is_in_front(self):
+        # At the card's full speed the check made a game's own small reads
+        # ~6x slower on the Pi, enough for a level's assets to miss the
+        # heartbeat. While the supervisor's flag is there, at --slow-rate.
+        flag = os.path.join(self.root, "game-front")
+        open(flag, "w").close()
+        slow = ["--front-flag", flag, "--slow-rate", str(MiB)]
+        t = {}
+
+        def on_line(p, msg):
+            if msg["state"] == "verifying":
+                t.setdefault("start", time.monotonic())
+
+        r = self.run_worker(self.srv.url("/big.wasc"), extra=slow, on_line=on_line)
+        self.assertInstalled(r, self.big)
+        took = time.monotonic() - t["start"]
+        self.assertGreater(took, 3.0, "4 MiB at 1 MiB/s")
+        # The game goes: full speed from the next look at the flag.
+        shutil.rmtree(os.path.join(self.lib, self.gid))
+        os.unlink(self.sidecar())
+        t.clear()
+
+        def gone(p, msg):
+            if msg["state"] == "verifying" and "start" not in t:
+                t["start"] = time.monotonic()
+                threading.Timer(0.5, os.unlink, args=(flag,)).start()
+
+        r = self.run_worker(self.srv.url("/big.wasc"), extra=["--front-flag", flag, "--slow-rate", str(MiB // 4)],
+                            on_line=gone)
+        self.assertInstalled(r, self.big)
+        self.assertLess(time.monotonic() - t["start"], 2.5, "16 s at the slow rate")
+
+
+class Precheck(FetchBase):
+    """A big cart is checked from its server before its body comes: the
+    directory, the manifest and the start of cart.wasm, a few Range
+    requests. A refusal on the cart's own rules comes before hours of
+    downloading (a 10 GB cart made for a newer ABI was refused after it
+    had all come). --precheck-from 0 makes the test carts big enough."""
+
+    PRE = ["--precheck-from", "0"]
+
+    def newer(self, size=4 * MiB):
+        return cart(manifest={**DEFAULT_MANIFEST, "abi": 5}, files=[("assets/blob.bin", os.urandom(size))],
+                    compression=zipfile.ZIP_STORED)
+
+    def ranges(self, path):
+        return [q["range"] for q in self.srv.requests(path)]
+
+    def test_refused_before_its_body(self):
+        self.srv.put("/newer.wasc", self.newer())
+        self.srv.always("/newer.wasc", {"rate": MiB})  # the whole of it: 4 s
+        r = self.run_worker(self.srv.url("/newer.wasc"), extra=self.PRE)
+        self.assertFailed(r, "invalid_cart")
+        self.assertEqual((r.error["reason"], r.error["detail"]),
+                         ("abi_too_new", "built for wasmcart ABI 5; this console plays ABI 4"))
+        self.assertEqual(r.last["validation"]["meta"]["abi"], 5)
+        self.assertLess(r.took, 2.0)
+        self.assertNotIn("downloading", r.states())
+        rs = self.ranges("/newer.wasc")
+        self.assertIsNone(rs[0], "the first answer says the size and that ranges work")
+        self.assertTrue(rs[1:] and all(re.fullmatch(r"bytes=\d+-\d+", x) for x in rs[1:]), rs)
+        self.assertLess(len(rs), 8)
+        etag = self.srv.files["/newer.wasc"]["etag"]
+        self.assertTrue(all(q["if_range"] == etag for q in self.srv.requests("/newer.wasc")[1:]))
+        self.assertEqual(os.listdir(self.dl) if os.path.isdir(self.dl) else [], [])
+        self.assertIn("precheck: abi_too_new", r.stderr)
+
+    def test_a_good_one_is_then_downloaded(self):
+        r = self.run_worker(self.srv.url("/big.wasc"), extra=self.PRE)
+        self.assertInstalled(r, self.big)
+        rs = self.ranges("/big.wasc")
+        self.assertIsNone(rs[0])
+        self.assertIsNone(rs[-1], "then the body, asked for again")
+        self.assertGreater(len(rs), 2)
+        self.assertIn("precheck: ok", r.stderr)
+
+    def test_python_zip64_offsets_before_their_body(self):
+        # What this console's runner can't open (validate._count_entries):
+        # a 2.75 GiB cart packed by Python's zipfile was downloaded whole,
+        # then refused. A small one built the same way.
+        path = big_zip(os.path.join(self.root, "z.wasc"), [("assets/a.bin", 100)], zip64_limit=150, late=False)
+        with open(path, "rb") as f:
+            self.srv.put("/z64.wasc", f.read())
+        r = self.run_worker(self.srv.url("/z64.wasc"), extra=self.PRE)
+        self.assertEqual((r.kind, r.error["reason"]), ("invalid_cart", "zip_unsupported"))
+        self.assertIn("publisher", r.error["detail"])
+        self.assertNotIn("downloading", r.states())
+
+    def test_damage_is_left_to_verify(self):
+        # A server whose ranges and whole body differ is the one way to see
+        # damage before the download: that's verify's, on the file itself.
+        data = bytearray(self.big)
+        cd = data.rfind(b"PK\x01\x02")
+        data[cd:cd + 4] = b"PK\x09\x09"
+        self.srv.put("/damaged.wasc", bytes(data))
+        r = self.run_worker(self.srv.url("/damaged.wasc"), extra=self.PRE)
+        self.assertEqual((r.kind, r.error["reason"]), ("invalid_cart", "zip_damaged"))
+        self.assertIn("downloading", r.states())
+        self.assertIn("precheck: zip_damaged", r.stderr)
+
+    def test_without_ranges_its_all_downloaded(self):
+        self.srv.put("/newer.wasc", self.newer(MiB))
+        self.srv.always("/newer.wasc", {"no_range": True})
+        r = self.run_worker(self.srv.url("/newer.wasc"), extra=self.PRE)
+        self.assertEqual((r.kind, r.error["reason"]), ("invalid_cart", "abi_too_new"))
+        self.assertIn("downloading", r.states())
+        self.assertEqual(self.ranges("/newer.wasc"), [None])
+
+    def test_a_range_answered_wrongly_skips_it(self):
+        # The second request (the precheck's first range) is answered with
+        # the whole file, as a server that ignores Range would: skipped,
+        # and the cart downloaded and checked as before.
+        self.srv.put("/newer.wasc", self.newer(MiB))
+        self.srv.script("/newer.wasc", {}, {"no_range": True})
+        r = self.run_worker(self.srv.url("/newer.wasc"), extra=self.PRE)
+        self.assertEqual((r.kind, r.error["reason"]), ("invalid_cart", "abi_too_new"))
+        self.assertIn("downloading", r.states())
+        self.assertIn("precheck skipped", r.stderr)
+
+    def test_small_carts_arent_prechecked(self):
+        self.assertEqual(fetch.PRECHECK_FROM, 32 * MiB)
+        self.srv.put("/newer.wasc", self.newer(MiB))
+        r = self.run_worker(self.srv.url("/newer.wasc"))
+        self.assertEqual(r.error["reason"], "abi_too_new")
+        self.assertEqual(self.ranges("/newer.wasc"), [None])
 
 
 class Space(FetchBase):
@@ -798,9 +932,8 @@ class Interrupted(FetchBase):
 
 class Cancel(FetchBase):
     def test_cancel_mid_download_keeps_the_part(self):
-        # The worker leaves the part as it is; the supervisor deletes it
-        # (a cancel gives the space back), and a worker that was killed or
-        # crashed leaves it to resume.
+        # The worker leaves the part as it is, to resume from: the
+        # supervisor keeps it too (Discard download deletes it).
         self.srv.always("/big.wasc", {"rate": MiB})
         sent = []
 

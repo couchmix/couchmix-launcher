@@ -21,22 +21,36 @@ what's needed to resume it (the URL, the validator, the total). The part is
 validated where it is, fsynced, and renamed to library/<id>/cart.wasc, so
 the library never holds a cart that's half written or wasn't validated.
 Just before the rename the sidecar gets the cart's size and SHA-256, so a
-supervisor that has to adopt the cart after a crash needn't read it again.
+supervisor that has to adopt the cart after a crash needn't read it again,
+and the sidecar stays: the supervisor deletes it once its record of the
+install is on disk (a crash before that would otherwise find neither).
 library/<id>/ must already exist: the supervisor makes it when the game is
 added, and a game removed mid-download has no directory to install into.
+
+A big cart (--precheck-from) from a server that takes Range requests is
+checked before its body comes: validate's quick check, reading only the
+archive's directory, its manifest and the start of cart.wasm from the
+server (precheck). A refusal on the cart's own rules (made for a newer
+ABI, a file over its cap, ...) then comes before hours of downloading,
+not after. Damage is left to verify, which reads the real file.
 
 Verifying is a pass over the whole file (two for a resumed download, whose
 hash starts there): on the Pi's SD card ~90 MiB/s, so minutes for a big
 cart. It reports how far it's got as checked of to_check (bytes read), and
 the stall deadline doesn't apply to it. --caps are the validator's caps
 (validate.CAPS, with the supervisor's --max-cart-bytes as wasc_bytes).
+While a game is in front (--front-flag exists: the supervisor keeps it
+in its runtime directory) its reads are paced to --slow-rate: at full
+speed it made a game's own small reads from the card ~6x slower, enough to
+miss the heartbeat on a level's assets.
 
 Every hop is http or https, at most 5 redirects. Resume always asks the
 original URL again, with Range and If-Range (a strong ETag, else
 Last-Modified, else no resume). A whole-download stall deadline is kept by
 a watchdog thread, which also covers DNS lookups, where socket timeouts
-don't apply. Cancel is SIGTERM; the part is left where it is, and the
-supervisor deletes it (a cancel gives the space back).
+don't apply. Cancel is SIGTERM; the part is left where it is, to resume
+from (Discard download, the supervisor's discard_download, gives the space
+back).
 
 Free space: the size still to come plus --reserve must be free once the
 server says the size, and the reserve all along. Short of that it's
@@ -53,6 +67,7 @@ import errno
 import fcntl
 import hashlib
 import http.client
+import io
 import json
 import os
 import signal
@@ -95,6 +110,30 @@ RETRYABLE = {
 # Errors after which the part is worthless or in the way.
 DISCARD_PART = {"not_a_cart", "too_large", "invalid_cart", "no_space"}
 
+# The precheck (Fetch.precheck): carts from this size on, when the server
+# takes Range requests. It reads at most PRECHECK_MAX in PRECHECK_REQUESTS
+# requests (the directory is at most validate.CAPS' 64 MiB; a cart's is a
+# few MiB), else the cart is just downloaded.
+PRECHECK_FROM = 32 * MiB
+PRECHECK_MAX = 96 * MiB
+PRECHECK_REQUESTS = 64
+PRECHECK_BLOCK = 256 * 1024
+# What the precheck refuses a cart for: its own rules. Not damage
+# (zip_damaged, wasm_damaged, a manifest that isn't JSON, ...): a server
+# whose ranges and whole body differ is the one way to see that before
+# the download, and verify decides it on the file itself.
+PRECHECK_REFUSES = {
+    "too_large", "file_too_large", "zip_ambiguous", "zip_unsupported", "abi_too_new", "abi_unsupported",
+    "bad_net_domains", "no_wasm", "wasm_missing_export", "wasm_bad_import", "wasm_frame_yield",
+    "wasm_memory", "memory_over_budget",
+}
+
+# Verifying's pace while a game is in front (--slow-rate's default): see
+# docs/MILESTONE_003.md, measured on the Pi. Whether one is, is looked at
+# this often (seconds).
+SLOW_RATE = 8 * MiB
+PACE_LOOK = 0.25
+
 
 class Fail(Exception):
     def __init__(self, kind, detail, keep_part=False, **extra):
@@ -113,6 +152,13 @@ class Cancelled(BaseException):
 
 class Restart(Exception):
     """The server's copy changed or it ignored our Range: start over."""
+
+
+class PrecheckSkipped(BaseException):
+    """The precheck can't go on (the server didn't answer a range as asked,
+    a network error, more to read than it's worth): the download goes ahead
+    and verify does the checking. Not an Exception, so validate() doesn't
+    take it for a damaged cart."""
 
 
 class RedirectRefused(urllib.error.URLError):
@@ -278,6 +324,95 @@ def unlink(path):
         pass
 
 
+# ─── the cart on its server, for the precheck ─────────────────────────────
+
+class RangeSource:
+    """What validate() reads a cart from (as validate._File): here, the
+    server, a range at a time, each kept. Reads start at PRECHECK_BLOCK
+    and double, so a directory of many MiB is a few requests."""
+
+    def __init__(self, fx, size, validator):
+        self.fx, self.size, self.validator = fx, size, validator
+        self.spans = []  # (start, bytes), as fetched
+        self.fetched = 0
+        self.requests = 0
+        self.ahead = PRECHECK_BLOCK
+
+    def open(self):
+        return RangeFile(self)
+
+    def for_zipfile(self):
+        return RangeFile(self)
+
+    def read_at(self, pos, n):
+        out = bytearray()
+        while n > 0 and pos < self.size:
+            span = next(((s, d) for s, d in self.spans if s <= pos < s + len(d)), None)
+            if span is None:
+                later = min((s for s, _ in self.spans if s > pos), default=self.size)
+                end = min(self.size, pos + max(n, self.ahead), later)
+                self.ahead = min(self.ahead * 2, 16 * MiB)
+                span = (pos, self.fetch(pos, end))
+                self.spans.append(span)
+            s, d = span
+            k = min(n, s + len(d) - pos)
+            out += d[pos - s:pos - s + k]
+            pos += k
+            n -= k
+        return bytes(out)
+
+    def fetch(self, start, end):
+        self.requests += 1
+        if self.requests > PRECHECK_REQUESTS or self.fetched + end - start > PRECHECK_MAX:
+            raise PrecheckSkipped(f"it would take more than {PRECHECK_REQUESTS} requests "
+                                  f"or {validate.mib(PRECHECK_MAX)}")
+        data = self.fx.fetch_range(start, end, self.validator, self.size)
+        self.fetched += len(data)
+        return data
+
+
+class RangeFile(io.RawIOBase):
+    """A seekable file over a RangeSource, for zipfile."""
+
+    def __init__(self, src):
+        super().__init__()
+        self.src = src
+        self.pos = 0
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def tell(self):
+        return self.pos
+
+    def seek(self, off, whence=io.SEEK_SET):
+        base = {io.SEEK_SET: 0, io.SEEK_CUR: self.pos, io.SEEK_END: self.src.size}[whence]
+        if base + off < 0:
+            raise OSError(errno.EINVAL, "a seek before the start")
+        self.pos = base + off
+        return self.pos
+
+    def readinto(self, b):
+        data = self.src.read_at(self.pos, len(b))
+        b[:len(data)] = data
+        self.pos += len(data)
+        return len(data)
+
+
+def content_range(value):
+    """(start, end, total) from a Content-Range header, or None."""
+    try:
+        unit, _, rng = (value or "").strip().partition(" ")
+        span, _, tot = rng.partition("/")
+        a, _, b = span.partition("-")
+        return (int(a), int(b), int(tot)) if unit == "bytes" else None
+    except ValueError:
+        return None
+
+
 # ─── the download ─────────────────────────────────────────────────────────
 
 class Fetch:
@@ -308,6 +443,12 @@ class Fetch:
         self.etag = self.last_modified = None
         self.final_url = a.url
         self.hops = []
+        self.prechecked = False
+        # Verifying's pace: whether a game is in front (--front-flag), looked
+        # at every PACE_LOOK s, and pace_mark (when, bytes read) as pacing began.
+        self.slow = False
+        self.slow_seen = None
+        self.pace_mark = None
 
     # progress, the stall clock and the rate all hang off this
     def progress(self, force=False):
@@ -385,6 +526,59 @@ class Fetch:
             raise classify_os(reason, self.current_host(), False) from None
         except (OSError, http.client.HTTPException) as e:
             raise classify_os(e, self.current_host(), False) from None
+
+    def fetch_range(self, start, end, validator, size):
+        """Bytes start to end of the cart, for the precheck: a 206 with
+        exactly that range of a file of size, or PrecheckSkipped. Always the
+        original URL (as a resume asks), with If-Range, so a file changed
+        meanwhile answers 200 and isn't mixed in."""
+        self.last_progress = time.monotonic()
+        headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity", "Accept": "*/*",
+                   "Range": f"bytes={start}-{end - 1}", "If-Range": validator}
+        req = urllib.request.Request(self.url, headers=headers)
+        try:
+            resp = build_opener([]).open(req, timeout=self.a.stall)
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+            raise PrecheckSkipped(f"a range request failed ({describe(e)})") from None
+        data = bytearray()
+        try:
+            code = getattr(resp, "status", None) or resp.getcode()
+            cr = resp.headers.get("Content-Range")
+            if code != 206 or content_range(cr) != (start, end - 1, size):
+                raise PrecheckSkipped(f"asked for bytes {start}-{end - 1}/{size}, got HTTP {code} ({cr})")
+            while len(data) < end - start:
+                chunk = resp.read1(min(CHUNK, end - start - len(data)))
+                if not chunk:
+                    break
+                data += chunk
+                self.last_progress = time.monotonic()
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            raise PrecheckSkipped(f"a range broke off ({describe(e)})") from None
+        finally:
+            resp.close()
+        if len(data) != end - start:
+            raise PrecheckSkipped(f"bytes {start}-{end - 1} came {len(data)} long")
+        return bytes(data)
+
+    def precheck(self):
+        """validate's quick check of the cart before its body comes, read
+        from the server a range at a time (RangeSource): the directory, the
+        manifest and cart.wasm up to its exports, a few requests. A refusal
+        on the cart's own rules (PRECHECK_REFUSES) fails the download now,
+        not after hours of it. Anything else, the server not answering a
+        range as asked included, and the download goes ahead."""
+        src = RangeSource(self, self.total, self.etag or self.last_modified)
+        t0 = time.monotonic()
+        try:
+            res = validate.validate(None, url=self.url, memory_budget=self.a.memory_budget, caps=self.caps,
+                                    full=False, source=src)
+        except PrecheckSkipped as e:
+            print(f"precheck skipped after {src.requests} requests: {e}", file=sys.stderr, flush=True)
+            return
+        print(f"precheck: {res['reason'] or 'ok'} in {time.monotonic() - t0:.2f} s, {src.requests} requests, "
+              f"{src.fetched} bytes", file=sys.stderr, flush=True)
+        if not res["ok"] and res["reason"] in PRECHECK_REFUSES:
+            raise Fail("invalid_cart", res["detail"], reason=res["reason"], validation=res)
 
     def run(self):
         os.makedirs(self.a.downloads, exist_ok=True)
@@ -485,6 +679,16 @@ class Fetch:
                        size=self.total)
         self.check_space((self.total - have) if self.total is not None else None)
 
+        if (code == 200 and not self.prechecked and self.total is not None
+                and self.total >= self.a.precheck_from and (self.etag or self.last_modified)
+                and "bytes" in (h.get("Accept-Ranges") or "").lower()):
+            # A big cart: checked from the server before its body comes,
+            # then asked for again (this answer's body is left unread).
+            resp.close()
+            self.prechecked = True
+            self.precheck()
+            return self.transfer(0, None)
+
         if not have:
             write_json_atomic(self.side, {"url": self.url, "etag": self.etag, "last_modified": self.last_modified,
                                           "total": self.total, "final_url": self.final_url, "started": time.time()})
@@ -564,10 +768,31 @@ class Fetch:
         raise Fail("not_a_cart", "this address isn't a cartridge")
 
     def check_progress(self, checked, to_check, force=False):
+        self.pace(checked)
         now = time.monotonic()
         if force or now - self.last_check >= self.a.progress_every:
             self.last_check = now
             emit(state="verifying", got=self.got, total=self.total, checked=checked, to_check=to_check)
+
+    def pace(self, done):
+        """Verifying's reads, done bytes so far: at most --slow-rate a
+        second while a game is in front, full speed otherwise. Called at
+        each MiB read."""
+        now = time.monotonic()
+        flag = getattr(self.a, "front_flag", None)
+        if flag and (self.slow_seen is None or now - self.slow_seen >= PACE_LOOK):
+            self.slow_seen = now
+            self.slow = os.path.exists(flag)
+        if not self.slow:
+            self.pace_mark = None
+            return
+        if self.pace_mark is None or done < self.pace_mark[1]:
+            self.pace_mark = (now, done)
+            return
+        t0, d0 = self.pace_mark
+        ahead = (done - d0) / self.a.slow_rate - (now - t0)
+        if ahead > 0:
+            time.sleep(min(ahead, 1.0))
 
     def verify(self, sha):
         """sha is None when the download didn't hash it as it came (a
@@ -591,7 +816,9 @@ class Fetch:
         self.check_progress(to_check, to_check, force=True)
         try:
             # For a supervisor that adopts the cart after a crash (the
-            # rename done, the outcome line not read): no need to hash it.
+            # rename done, the outcome line not read, or read and its
+            # record not yet on disk): no need to hash it. The supervisor
+            # deletes it once the record is down.
             sc = self.load_sidecar() or {"url": self.url}
             write_json_atomic(self.side, {**sc, "size": size, "sha256": sha}, sync=True)
         except OSError:
@@ -615,7 +842,6 @@ class Fetch:
             if e.errno == errno.ENOSPC:
                 raise Fail("no_space", "the disk filled up while installing") from None
             raise
-        unlink(self.side)
         finish("installed", size=self.got, sha256=sha, etag=self.etag, last_modified=self.last_modified,
                final_url=self.final_url, redirects=list(self.hops), insecure=self.insecure(),
                validation=res)
@@ -643,6 +869,10 @@ def main():
                    help="free space to leave for saves and logs")
     p.add_argument("--memory-budget", type=int, default=validate.DEFAULT_MEMORY_BUDGET)
     p.add_argument("--progress-every", type=float, default=0.25)
+    p.add_argument("--precheck-from", type=int, default=PRECHECK_FROM,
+                   help="check a cart this big from its server before downloading it (see precheck)")
+    p.add_argument("--front-flag", help="a file that's there while a game is in front: verify at --slow-rate")
+    p.add_argument("--slow-rate", type=int, default=SLOW_RATE, help="bytes a second")
     a = p.parse_args()
     if urls.normalize(a.url) != a.url or urls.game_id(a.url) != a.id:
         p.error("--url must be normalized and --id must be its id")
