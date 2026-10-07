@@ -1467,6 +1467,141 @@ class HangThreads(Base):
         self.assertEqual(len(kill["threads"]["running"]), 1, kill)
 
 
+class LongLoad(Base):
+    """A long asset load (milestone 019). While wc_load_asset holds the
+    game's thread the runner sends "A <load> <us> <done> <total>" instead of
+    frames. That's life while the bytes move; a load whose bytes stop, or
+    never move, is a hang at the usual deadline, and a cart stuck in its own
+    code is ended as before. The fake's load starts after 30 frames (about
+    0.5 s) and takes 3 s, three times the deadline here."""
+    extra = ("--heartbeat-deadline", "1.0", "--warmup", "0")
+
+    def start(self, mode):
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, mode)
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, timeout=20, state="running"), self.sup.output())
+        return m
+
+    def frames(self):
+        """The run's frames as (frame, runner seconds)."""
+        d = os.path.join(self.sup.dirs["results"], "runs")
+        out = []
+        for name in sorted(n for n in os.listdir(d) if n.endswith(".frames")):
+            with open(os.path.join(d, name)) as f:
+                out += [(int(a), int(b) / 1e6) for a, b in (line.split() for line in f)]
+        return out
+
+    def loading(self):
+        return [e for e in self.sup.events() if e["kind"] == "loading"]
+
+    def hung(self, m):
+        """The hang's kill record, and how long after the last frame it came
+        (the fake's clock is the supervisor's: CLOCK_MONOTONIC)."""
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertIsNotNone(term, self.sup.output())
+        self.assertEqual(term["reason"], "hang", term)
+        kill = [e for e in self.sup.events() if e["kind"] == "kill"][-1]
+        return kill, kill["t"] - self.frames()[-1][1]
+
+    def test_a_load_that_moves_is_alive(self):
+        m = self.start("load")
+        time.sleep(4.5)
+        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
+        self.assertEqual(self.c.call("status")["state"], "running")
+        gaps = [b[1] - a[1] for a, b in zip(self.frames(), self.frames()[1:])]
+        self.assertGreater(max(gaps), 2.8)  # the load: three deadlines without a frame
+        ev = self.loading()
+        # About a line a second of the twelve, and the end.
+        self.assertTrue(3 <= len(ev) <= 5, ev)
+        self.assertEqual({(e["load"], e["total"]) for e in ev}, {(1, 256 << 20)})
+        self.assertEqual([e["done"] for e in ev], sorted(e["done"] for e in ev))
+        self.assertEqual(ev[-1]["done"], 256 << 20)
+        self.assertTrue(all(b["t"] - a["t"] >= 0.95 for a, b in zip(ev, ev[1:-1])), ev)
+        self.assertEqual(self.c.call("quit")["ok"], True)
+        self.assertEqual(self.c.wait_event("terminated", m, 10)["reason"], "quit")
+
+    def test_two_loads_back_to_back(self):
+        m = self.start("load_twice")
+        time.sleep(5.5)
+        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
+        gaps = [b[1] - a[1] for a, b in zip(self.frames(), self.frames()[1:])]
+        self.assertGreater(max(gaps), 4.3)
+        self.assertEqual({e["load"] for e in self.loading()}, {1, 2})
+
+    def test_a_load_whose_bytes_stop_is_a_hang(self):
+        # Moving for 1 s, then the same line four times a second.
+        m = self.start("load_stall")
+        kill, after_frame = self.hung(m)
+        self.assertTrue(kill["detail"].startswith("no frame for "), kill)
+        self.assertIn("loading stopped at 85 of 256 MiB", kill["detail"])
+        self.assertTrue(1.95 <= after_frame <= 2.6, after_frame)  # 1 s of progress, then the deadline
+
+    def test_a_load_whose_lines_stop_is_a_hang(self):
+        m = self.start("load_quiet")
+        kill, after_frame = self.hung(m)
+        self.assertIn("loading stopped at 85 of 256 MiB", kill["detail"])
+        self.assertTrue(1.95 <= after_frame <= 2.6, after_frame)
+
+    def test_progress_that_never_moves_is_no_life(self):
+        # Lines from the start of the load, every one at 0 bytes: the game
+        # is ended as if they weren't there.
+        m = self.start("load_flat")
+        kill, after_frame = self.hung(m)
+        self.assertTrue(kill["detail"].startswith("no frame for "), kill)
+        self.assertNotIn("loading", kill["detail"])
+        self.assertTrue(0.95 <= after_frame <= 1.6, after_frame)
+        self.assertEqual(self.loading(), [])
+
+    def test_a_cart_stuck_in_its_own_code_as_before(self):
+        m = self.start("spin")
+        kill, after_frame = self.hung(m)
+        self.assertTrue(kill["detail"].startswith("no frame for "), kill)
+        self.assertNotIn("loading", kill["detail"])
+        self.assertTrue(0.95 <= after_frame <= 1.6, after_frame)
+
+    def test_home_during_a_load(self):
+        # The load goes on under the menu (the fake, like the runner,
+        # suspends once its frame ends), and its progress keeps the paused
+        # game alive past the deadline.
+        m = self.start("load")
+        deadline = time.monotonic() + 5
+        while not self.loading() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(self.c.call("home")["ok"])
+        t_home = time.monotonic()
+        sus = self.c.wait(lambda e: e.get("event") == "state" and e.get("state") == "paused", m, 5)
+        self.assertIsNotNone(sus)
+        deadline = time.monotonic() + 6
+        while not [e for e in self.sup.events() if e["kind"] == "runner_suspended"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        evs = self.sup.events()
+        s = [e for e in evs if e["kind"] == "runner_suspended"]
+        self.assertTrue(s, self.sup.output())
+        self.assertGreater(s[0]["t"] - t_home, 2.0)  # suspended once the load was done
+        self.assertEqual(self.loading()[-1]["done"], 256 << 20)
+        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
+        time.sleep(1.5)  # P lines now
+        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
+        self.assertTrue(self.c.call("resume")["ok"])
+        time.sleep(1.5)
+        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
+        self.assertTrue([e for e in self.sup.events() if e["kind"] == "runner_resumed"])
+
+    def test_home_during_a_stalled_load(self):
+        m = self.start("load_stall")
+        deadline = time.monotonic() + 5
+        while not self.loading() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(self.c.call("home")["ok"])
+        term = self.c.wait_event("terminated", m, 10)
+        self.assertIsNotNone(term, self.sup.output())
+        self.assertEqual(term["reason"], "hang")
+        self.assertTrue(term["detail"].startswith("no heartbeat while paused for "), term)
+        self.assertIn("loading stopped at 85 of 256 MiB", term["detail"])
+
+
 class ThreadsOf(unittest.TestCase):
     def test_gone_already(self):
         spec = importlib.util.spec_from_file_location("couchmix_supervisor", SUPERVISOR)

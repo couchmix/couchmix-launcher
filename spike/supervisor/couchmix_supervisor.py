@@ -171,6 +171,19 @@ and its crash, hang or exit becomes tasks_max with what happened in the
 detail. terminated carries tasks_peak (the scope's pids.peak) and
 tasks_refused; a game's record keeps tasks_peak_max.
 
+Hangs: a running game is ended (reason hang) after --heartbeat-deadline
+seconds without a sign of life on its heartbeat fd, or a paused one in
+coop mode; the launch deadline still applies for --warmup seconds after
+the first frame. A frame is one; so is a long asset load's progress
+(milestone 019): while wc_load_asset holds the game's thread, the runner
+sends "A <load> <us> <done> <total>" about four times a second instead of
+frames, and a line counts only when its bytes have moved on from the last
+(more of the same load, or a new load with some in). A load whose bytes
+stop is ended at the same deadline as a cart stuck in its own code, which
+sends nothing, and the hang's detail says where the load stopped. The
+progress goes to events.jsonl as "loading" (load, done, total, runner_us),
+at most once a second, and the end of a load whose start was logged.
+
 Repeated failures: --max-failures abnormal exits in a row (a crash, trap,
 hang, OOM kill, tasks_max, launch timeout or force quit; not the runner's
 refusals, which make a game unplayable) and the game or dev cart is
@@ -476,6 +489,12 @@ class Game:
         self.started = time.monotonic()
         self.first_frame = None
         self.last_beat = None
+        # A long asset load's progress (load_progress): the last A line
+        # whose bytes moved, as (load, done, total); whether the last sign
+        # of life was one; and what was last written to events.jsonl.
+        self.load = None
+        self.in_load = False
+        self.load_logged = (None, 0.0)  # (load, when)
         self.paused = False
         self.raise_pending = False  # first frame out, held below the launcher
         self.kill_reason = None  # set when the supervisor decides to kill
@@ -968,6 +987,13 @@ class Supervisor:
             if len(parts) == 5 and parts[0] == "L":
                 self.slot_changed(game, int(parts[1]), parts[3] == "1", parts[4], int(parts[2]))
                 continue
+            if len(parts) == 5 and parts[0] == "A":
+                try:
+                    load, us, done, total = (int(x) for x in parts[1:])
+                except ValueError:
+                    continue
+                self.load_progress(game, load, us, done, total)
+                continue
             # Save lines: W a save is on disk, E a save write failed, I what
             # the runner learned at load. Not heartbeats: a save may be
             # written off the render thread, so it says nothing about frames.
@@ -982,6 +1008,7 @@ class Supervisor:
             kind, frame, us = parts[0], int(parts[1]), int(parts[2])
             now = time.monotonic()
             game.last_beat = now
+            game.in_load = False
             if kind == "F":
                 game.frames.write_line(f"{frame} {us}\n")
                 if game.first_frame is None:
@@ -1041,6 +1068,36 @@ class Supervisor:
             if game.game_id:
                 with self.lock:
                     self.library.record_info(game.game_id, abi, save_size)
+
+    def load_progress(self, game, load, us, done, total):
+        """An A line: the runner's thread is in wc_load_asset, sending
+        progress instead of frames. Life only if the bytes moved: more of
+        the same load, or a new load with some in. One that doesn't move
+        leaves last_beat alone, so a load that stalls (or a runner that
+        sends the same line forever) is a hang at the usual deadline."""
+        last = game.load
+        if last is None or load != last[0]:
+            moved = done > 0
+        else:
+            moved = done > last[1]
+        if not moved:
+            return
+        now = time.monotonic()
+        game.last_beat = now
+        game.in_load = True
+        game.load = (load, done, total)
+        logged, when = game.load_logged
+        if now - when >= 1.0 or (done >= total and logged == load):
+            game.load_logged = (load, now)
+            self.events.write("loading", cart=game.cart, game=game.game_id, load=load, done=done,
+                              total=total, runner_us=us)
+
+    def hang_detail(self, game, what, now):
+        detail = f"{what} for {now - game.last_beat:.1f}s"
+        if game.in_load and game.load and game.load[1] < game.load[2]:
+            _, done, total = game.load
+            detail += f"; loading stopped at {done >> 20} of {total >> 20} MiB"
+        return detail
 
     def slot_changed(self, game, slot, connected, key, us):
         """The runner gave a pad a slot, or saw the pad in a slot leave."""
@@ -1632,10 +1689,10 @@ class Supervisor:
                 if self.state == "launching" and now - game.started > a.launch_deadline:
                     self.kill_game("launch_timeout", f"no frame within {a.launch_deadline}s")
                 elif self.state == "running" and game.last_beat and now - game.last_beat > self.deadline(game, now):
-                    self.kill_game("hang", f"no frame for {now - game.last_beat:.1f}s")
+                    self.kill_game("hang", self.hang_detail(game, "no frame", now))
                 elif (self.state == "paused" and a.pause == "coop" and game.last_beat
                       and now - game.last_beat > a.heartbeat_deadline):
-                    self.kill_game("hang", f"no heartbeat while paused for {now - game.last_beat:.1f}s")
+                    self.kill_game("hang", self.hang_detail(game, "no heartbeat while paused", now))
 
     def deadline(self, game, now):
         """Heartbeat deadline for a running game. Engines compile shaders and

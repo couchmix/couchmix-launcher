@@ -698,6 +698,30 @@ while not stop:
         sys.exit(0)
     if mode == "chatty":
         print(f"chatty {frame} " + "x" * 2000, flush=True)
+    if frame == 30 and mode.startswith("load"):
+        # A long asset load on the game's thread, as the runner reports it
+        # (wasmcart-native's "A <load> <us> <done> <total>"): 3 s without
+        # a frame, the bytes moving four times a second, then frames again.
+        # SIGUSR1 meanwhile waits for the load, as the real one does.
+        # load_stall's bytes stop after 1 s but its lines go on; load_flat's
+        # never move off 0; load_quiet's lines stop after 1 s, as a read
+        # stuck on the card would; load_twice has two loads, back to back.
+        loads = [(1, 256 << 20, 12)] + ([(2, 128 << 20, 6)] if mode == "load_twice" else [])
+        for n, size, steps in loads:
+            for i in range(1, steps + 1):
+                time.sleep(0.25)
+                if mode == "load_quiet" and i > 4:
+                    while True:
+                        time.sleep(1)
+                done = size * i // steps
+                if mode == "load_stall":
+                    done = min(done, size // 3)
+                if mode == "load_flat":
+                    done = 0
+                hb.write(f"A {n} {us()} {done} {size}\n")
+        while mode in ("load_stall", "load_flat"):
+            time.sleep(0.25)
+            hb.write(f"A 1 {us()} {done} {size}\n")
     if frame == 30 and mode == "spin":
         # A cart that loops forever inside wc_render, on the main thread.
         while True:
