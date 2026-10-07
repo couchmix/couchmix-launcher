@@ -830,10 +830,10 @@ Branch `m18-fixes`, from `5e79541` (`cb4b298` with the zoom fix and the
 way back above). The review looked through four lenses: the way back in
 couchmix-system, the join screen's words, regressions, and the zoom fix
 under labwc. It confirmed 19 findings. Some were found through two
-lenses, so there are 15 problems. One was major: the zoom fix didn't hold. This
-branch fixes all 15. Every fix that changes behaviour has a test that
-fails against `5e79541`. The test gaps are fixed by adding the tests. A
-few claims were narrowed in verification (below).
+lenses, so there are 15 problems. One was major: the zoom fix didn't
+hold. This branch fixes all 15. Every fix that changes behaviour has a
+test that fails against `5e79541`. The test gaps are fixed by adding the
+tests. A few claims were narrowed in verification (below).
 
 ### Fixed
 
@@ -850,8 +850,8 @@ zoomed, as before the fix. The Pi's logs have the rest: the Samsung drops
 HPD, and couchmix-system sets 1080p 0.6 s after it comes back at 4K.
 - Now the gate also fits on any resize to a size other than the screen's
   while it's open, and when the screen changes size. That resize isn't
-  passed on, so the UI is never laid out at 4K. Qt's one frame at the
-  stale size shows the 1080p UI at 1:1 in its top-left. A 1080p frame
+  passed on, so the UI is never laid out at 4K. Qt's frame or two at the
+  stale size show the 1080p UI at 1:1 in their top-left. A 1080p frame
   follows within about 20 ms, and labwc takes it and its kept size with
   it. Its later configures say 1080p.
 - Checked in Docker (`zoom-labwc20`: labwc and wlroots 0.20.2, Qt 6.8.2,
@@ -873,8 +873,8 @@ HPD, and couchmix-system sets 1080p 0.6 s after it comes back at 4K.
   needing a password, its connection not made, or a bug. With
   NetworkManager's autoconnect blocked, the console stayed offline. Now
   it's taken over only when the join brings a connection up, and put back
-  if the join raises. Test: `test_a_join_that_fails_before_bringing_anything_up_leaves_the_way_back_going`
-  (unsupported, `con add` failing, a bug).
+  if the join raises. Test (unsupported, `con add` failing, a bug):
+  `test_a_join_that_fails_before_bringing_anything_up_leaves_the_way_back_going`.
 - **A join following NetworkManager never ended** (found twice). Join on
   a saved network NetworkManager was activating followed it. With a saved
   password that's wrong now (the router's changed), that meant asking
@@ -989,6 +989,7 @@ HPD, and couchmix-system sets 1080p 0.6 s after it comes back at 4K.
 | Headless UI, the eight suites (`test_launcher_ui` 1 new) | `m5-sim` | 100 |
 | `test_launcher_library` | `m5-sim`, no network | 12 |
 | The zoom harness: 17 scenarios | `zoom-labwc20` | all end at 1920x1080 |
+| `run.sh screens` light, dark | `m5-sim` | 121 and 122 checks pass |
 
 Against `5e79541`'s code, 7 of the 10 new `test_network` tests fail. The
 three that pass cover code that was already right: NetworkManager choosing
@@ -997,3 +998,75 @@ retries. All 9 new launcher tests, the changed one and the new zoom test
 fail there too. The 10 new `test_network` tests are Fake-only: each sets
 up NetworkManager's state by hand, and `nm_mock` has no way to start in
 the middle of an activation.
+
+No screen in `run.sh screens` changed its words (its wrong password is
+Neighbours 5G back to Upstairs, read as before), so the compare sheets
+are as they were.
+
+### On the Pi
+
+Before deploying I saved the connections, the keyfiles and netplan
+files with their sha256s, the empty `conf.d`, the polkit rule's sha256,
+the Bluetooth pairings, the profiles, the settings and the setup marker
+(none), read-only. I deployed `ed6af86` with `deploy.sh` and restarted
+the five services. Nothing was joined, forgotten, brought up or paired,
+and no password was typed.
+- **couchmix-system:** `system_start` has `ed6af8658fca` for itself, the
+  launcher and the spike. The state says Azule, connectivity full, no
+  job, `back` null, and there's no way-back file.
+- **The launcher:** `launcher_start` at 1920x1080, and grim's screenshots
+  are 1920x1080, not zoomed. No `window_fit` was logged: nothing was
+  ever the wrong size.
+- **The bench** (`--pad uinput`, `bench-20261006-174112`):
+  `network_screen`, `pad_test`, `no_discovery`, `home_resume_sigstop`,
+  `home_resume_coop` and `home_library_resume` pass. `pad_test`: every
+  input shown, the triggers drove the motors, gone at 2.02 s of B held.
+  Home p95 was 40.2 ms (SIGSTOP) and 19.5 ms (cooperative) over the 10
+  cycles just after the restart. Run again with 20 cycles
+  (`bench-20261006-174512`): 18.1 and 21.9 ms.
+- **`screen_sleep` failed on its last step only.** It dimmed at 8.1 s and
+  went off at 20.1 s, with no CPU dimmed, no hidden frames, and DPMS off,
+  then on. The press that woke it moved nothing. But with two profiles,
+  waking from off opens Who's playing (milestone 017), focused on Chris,
+  the last avatar, so the bench's next "right" had nowhere to go. In the
+  review's run the active profile was Player 1, the first. Not this
+  branch's doing.
+- **A slip of mine, put right:** closing the pairing screen the bench's
+  pad left (Escape through `wtype`) brought back Who's playing. Its
+  focus was still on Player 1, where the bench had moved it, though its
+  log line names the active profile. My Enter made Player 1 active. I
+  switched back to Chris through the avatar menu at once. No game was
+  running.
+- **Nothing changed:** after everything, the connections (names, uuids,
+  autoconnect), the keyfile and netplan file and their sha256s, the
+  empty `conf.d`, the polkit rule, the Bluetooth pairing (the Pro
+  Controller), `profiles.json` (Chris active), `settings.json` and the
+  missing setup marker are the same as before. No `couchmix-trial-`
+  connection was made.
+- **Left running:** `ed6af86`'s code, all five services active, home in
+  light, the screen awake, Chris active.
+
+### Left for the Pi and the user
+
+- **Step 6 again** (HANDS_ON.md), with this branch: a wrong password on
+  Azule-guest. "Couldn't join Azule-guest" as soon as it fails, and back
+  on Azule by itself however long the router holds it off. Note how long
+  (`network_came_back`'s `waited_s` and `ups` in `system.jsonl`).
+- **The TV off and on** (HANDS_ON.md step 9): with the screen off, and
+  with a game in front then Home. The harness's labwc is the Pi's, but
+  the Samsung's own timing isn't.
+- **Whether it's the router or the Pi's Wi-Fi chip** that refuses the
+  console after a wrong password, as above: a phone's wrong guest
+  password, then Azule on the phone; or the Pi on a phone's hotspot
+  during a refusal.
+- **The kept connection's file keeps its trial name.** After this
+  morning's Forget and a fresh join, Azule's connection is `Azule` in
+  `/etc/NetworkManager/system-connections/couchmix-trial-Azule.nmconnection`:
+  NetworkManager doesn't rename the file when the id changes. It
+  autoconnects and came back after a reboot, and couchmix-system goes by
+  the id (`couchmix-trial-` ones are cleared at start), so nothing
+  mistakes it for a trial. Left as it is.
+- **Who's playing's `whos_open` log line** names the active profile as
+  its focus, even when it comes back after the pairing screen with the
+  focus where it was left. A log fix only, left.
+
