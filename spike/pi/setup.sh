@@ -387,6 +387,18 @@ else
   echo "no ~/couchmix-launcher: the stand-in launcher stays"
 fi
 
+say "services on the new code"
+# The launcher's install restarts it. The others run the code they started
+# with until they're restarted, so a deploy changed nothing in them until
+# the next boot: on 2026-10-07 the supervisor still had the day before's
+# 256 MiB cart cap after a deploy that raised it. A game that's running is
+# ended. try-restart leaves a stopped service stopped.
+systemctl --user try-restart couchmix-system.service couchmix-bt.service couchmix-input.service \
+  couchmix-supervisor.service
+for u in couchmix-system couchmix-bt couchmix-input couchmix-supervisor; do
+  echo "$u: $(systemctl --user is-active "$u.service")"
+done
+
 say "done"
 if [ "$need_reboot" = 1 ]; then
   echo "REBOOT NEEDED: sudo reboot"
