@@ -83,7 +83,8 @@ uses only the standard library:
 - free space (`statvfs`'s `f_bavail`) checked against the size plus a
   256 MiB reserve, before and during the download.
 
-Then it validates, fsyncs and renames into the library. Cancel is SIGTERM.
+Then it validates, fsyncs and renames into the library. Cancel is SIGTERM,
+and keeps what was downloaded, for Resume; Discard download deletes it.
 A failed download ends as one of a short list of kinds the launcher can
 explain:
 - `offline`, `host_not_found`, `publisher_unavailable`;
@@ -92,16 +93,21 @@ explain:
 - `no_space`, `interrupted` (resumable), `invalid_cart`.
 
 **Validation** happens once, at install, with the result stored in
-`game.json`; launch only checks the file's size and hash. It is standard
-library only and never inflates more than the wasm prefix up to the code
-section.
+`game.json`. A launch only checks that the file is the one installed: its
+size and identity (inode, mtime, ctime), without reading it. A copy that
+kept its times (a new inode and ctime) is taken as it is; only a cart from
+before identities were kept, or one whose mtime changed, is hashed, once,
+under the lock. Validation is standard library only and never inflates
+more than the wasm prefix up to the code section.
 - **The zip:**
   - `PK\x03\x04` at offset 0;
   - no duplicate or case-colliding names;
   - stored or deflate only, no encryption;
-  - declared sizes under the caps before anything is read: `.wasc` 256 MiB,
-    `cart.wasm` 128 MiB, total 1 GiB, 10,000 entries. (Raised on
-    2026-10-07: see the caps under Decisions.)
+  - declared sizes under the caps before anything is read: `.wasc` 16 GiB,
+    64 GiB unpacked, one entry 256 MiB, `cart.wasm` 128 MiB, 100,000
+    entries, a 64 MiB central directory (see the caps under Decisions).
+    One file over its cap is `file_too_large` ("A file in this game is too
+    big for this console to load."), the whole cart `too_large`.
 - **The manifest:** absent is fine (defaults apply); present but not a JSON
   object means a damaged cart. An `abi` above 3 is refused: "made for a newer
   wasmcart".
@@ -140,7 +146,8 @@ launcher stays a thin client):
 | `library` | every game: id, name, state, size, has_save, last_played |
 | `game {id}` | the full record for the game page |
 | `download {id}` | download, retry or resume |
-| `cancel_download {id}` | |
+| `cancel_download {id}` | stops it; what it got is kept, and Resume picks it up |
+| `discard_download {id}` | deletes what a stopped download kept; `{freed}` |
 | `uninstall {id}` | removes the cart, keeps the record and the saves |
 | `remove {id}` | removes the record too; still keeps the saves |
 | `clear_save {id}` | moves the save aside (never deletes it outright) |
@@ -426,7 +433,9 @@ On the game's thread the same save would have stalled it for seconds.
     only when the cart asks for it: a 6 GiB cart reached its first frame
     as fast as a 17 KB one on the Pi. What a big cart costs is every pass
     over the file, at the SD card's ~90 MiB/s: the install's check (now
-    with progress, in the fetch worker), never the launch.
+    with progress, in the fetch worker). A launch reads it only if the
+    file's mtime changed underneath it (one hash, under the lock); a copy
+    that kept its times isn't read.
   - `cart.wasm` 128 MiB: the runner and V8 each keep a copy for the
     cart's life, and V8 its compiled code. In the sim under a 1 GiB limit,
     a 128 MiB module (all code, all called, or one data segment) peaked at
@@ -441,13 +450,59 @@ On the game's thread the same save would have stalled it for seconds.
     game is more entries, not bigger ones.
   - 100,000 entries, the reference host's limit: the quick check under the
     supervisor's lock costs what the entry count does.
+  - a 64 MiB central directory. zipfile reads the directory whole and
+    keeps each entry's comment and extra field, so the entry count alone
+    didn't bound the check's memory: 2,000 entries with 64 KiB comments
+    took 299 MiB, and bigger ones were killed by the fetch worker's 512M
+    `MemoryMax`, again on every Retry. 100,000 entries with 255-byte names
+    and zip64 fields are 33 MiB.
+  - One file over its cap is `file_too_large`, with its own sentence: with
+    the caps raised it's the usual refusal, and a small cart with one
+    300 MB video was told it was "bigger than this console allows".
   - save region 4 MiB;
   - a 256 MiB free-space reserve, on top of what's still to download.
   - Over 4 GiB a cart is zip64. The runner's miniz refuses an entry whose
     offset is only in its zip64 field (as Python's zipfile writes past
     2 GiB) unless the archive reaches 4 GiB past it, so the validator
     refuses those too, until the fork's fix (`zip64-local-header-offset`)
-    is in the pinned runner.
+    is in the pinned runner. Info-ZIP, Go, Java and wasmcart's own packer
+    (yazl) use zip64 only past 4 GiB, which the runner reads.
+- **Big downloads** (2026-10-07, after the caps):
+  - A cart from 32 MiB up, from a server that takes Range requests, is
+    checked before its body: the quick check, reading the directory, the
+    manifest and `cart.wasm` to its exports from the server, a few
+    requests (`fetch.py`'s precheck). A refusal on the cart's own rules
+    (a newer ABI, a file over its cap, a zip64 layout the runner can't
+    open) comes before the download, not after hours of it. Damage, and
+    anything odd from the server, is left to the check after.
+  - Cancel keeps what was downloaded, and Resume picks it up: it's the
+    console's pause. Deleting it made two presses of A on a downloading
+    tile throw away up to 16 GiB, and so did a reboot, which stops the
+    worker's scope beside the supervisor. Discard download, from Game
+    info or the tile's Options, deletes it after a question that says how
+    much. Settings > Storage shows unfinished downloads.
+  - The worker's sidecar keeps the cart's hash until the supervisor's
+    record of the install is on disk, so a crash between the two doesn't
+    leave a restart to read the whole cart.
+  - While a game launches or plays, the check after a download reads at
+    8 MiB/s (a flag in the runtime directory that the worker looks at);
+    at Home it goes full speed. On the Pi, cold 64 KiB reads of a
+    deflated asset (as miniz inflates one, on the cart's thread):
+
+    | Beside them | 75 MiB | 150 MiB |
+    |---|---|---|
+    | nothing | 0.96 s | 1.92 s |
+    | a verify at full speed (~79 MiB/s) | 6.0 s | 11.9 s |
+    | paced to 32 MiB/s | 1.50 s | 3.0 s |
+    | paced to 16 MiB/s | 1.16 s | 2.34 s |
+    | paced to 8 MiB/s | 1.07 s | 2.12 s |
+
+    A stored 150 MiB asset (one read) took 1.69 s alone and 1.75-1.82 s
+    beside any of them. Unpaced, a level's 24 MiB of deflated assets could
+    miss the 2 s heartbeat. `IOWeight=` wouldn't help: the Pi's user
+    manager has no io controller, and mq-deadline ignores weights. A
+    16 GiB cart checked with a game in front the whole time takes ~35
+    minutes (twice that after a resume, which reads it twice).
 - **Saves:** written every 10 s if changed, on a writer thread, and on
   suspend and exit. None after a trap. A save of the wrong size is kept
   aside; the cart starts fresh and the player is told.
