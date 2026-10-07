@@ -295,6 +295,32 @@ if ! sudo cmp -s "$tmp" "$rules"; then
 fi
 rm -f "$tmp"
 
+say "Wi-Fi power saving off"
+# On 2026-10-07 the console dropped off the home network for over an hour
+# with its screen off: Wi-Fi stayed associated and NetworkManager saw
+# nothing, the Pi still reached out, but nothing on the network could reach
+# it (no ping, ssh or mDNS) until it joined again. The CYW43455's power
+# saving with a mesh router is the likely cause, and a console on mains
+# power gains nothing from it. NetworkManager applies this to every Wi-Fi
+# connection as it comes up; iw turns it off on the one up now.
+# Undo: sudo rm /etc/NetworkManager/conf.d/50-couchmix-wifi-powersave.conf
+conf=/etc/NetworkManager/conf.d/50-couchmix-wifi-powersave.conf
+tmp=$(mktemp)
+cat > "$tmp" <<CONF
+# Made by couchmix-spike/pi/setup.sh: no Wi-Fi power saving (2 = disable).
+[connection]
+wifi.powersave = 2
+CONF
+if ! sudo cmp -s "$tmp" "$conf"; then
+  sudo install -o root -g root -m 644 "$tmp" "$conf"
+  sudo nmcli general reload conf
+  echo "installed $conf"
+fi
+rm -f "$tmp"
+if [ -e /sys/class/net/wlan0 ]; then
+  sudo /usr/sbin/iw dev wlan0 set power_save off
+fi
+
 say "a pad's link supervision timeout (couchmix-lsto)"
 # couchmix-bt sets each gamepad's link supervision timeout to 5 s once it
 # connects (milestone 015): Linux leaves the spec's 20 s, and a pad that
