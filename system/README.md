@@ -47,8 +47,11 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
   network gets a connection of its own, autoconnect off until it works;
   then it's named as the network and used from then on, after a reboot
   too. A join that fails (a wrong password, out of range, no internet when
-  the console was online) deletes it and waits for NetworkManager to bring
-  back the network that was in use, or brings it up itself. Whether
+  the console was online) deletes it and follows NetworkManager bringing
+  back the network that was in use, asking for it itself when nothing is,
+  however long that takes (the way back; a restart of this service mid-way
+  carries on with it, from `$XDG_RUNTIME_DIR/couchmix-system-way-back.json`).
+  Whether
   there's internet is NetworkManager's connectivity check where it has
   one; the Pi's has none (no `[connectivity]` in its configuration, so it
   says full for any network that's up), and there couchmix-system fetches

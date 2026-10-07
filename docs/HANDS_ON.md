@@ -31,7 +31,7 @@ The look at milestone 014's launcher was done on 2026-10-05: light and
 dark "look fantastic", the type weight is right, and the session's ten
 findings are MILESTONE_015.md, which changed them.
 
-## Milestone 018: the fixes, Wi-Fi and the first-time setup (about 20 minutes)
+## Milestone 018: the fixes, Wi-Fi and the first-time setup (about 25 minutes)
 
 From the sofa, with the 8BitDo. Nothing below changes the console for
 good unless you choose it: the network ends where it was (or re-joined
@@ -72,8 +72,10 @@ with your own password), and the setup is undone at its step 3.
    password; if it does again, the line says "Still trying to get back
    on Azule..." and the Pi keeps at it until it's back. It must never say
    Azule didn't come back. B leaves at any time, and a toast says "Back
-   on Azule." when it is. Don't rejoin Azule by hand this time. ssh works
-   again after. How long did it take, and did the sentences read right?
+   on Azule." when it is (left before the password failed, a toast says
+   so at 20 s if it's still going back). Don't rejoin Azule by hand this
+   time. ssh works again after. How long did it take, and did the
+   sentences read right?
 7. **Rejoin Azule, typing its password.** A on Azule (the network in use)
    > Enter password: type the real password and Join. "Connected to
    Azule". The Pi keeps the Imager's connection too (two saved for
@@ -92,6 +94,17 @@ with your own password), and the setup is undone at its step 3.
    4. "Does this look right?": Keep. Choose another opens the TV modes;
       B gets out of it without changing anything.
    It ends on home, and doesn't come back after a restart.
+9. **The TV off and on.** On 10-06 the launcher came back zoomed (only the
+   top-left quarter on the TV) after the TV was turned on with the
+   console's screen off: the TV comes back at its own 4K and the console
+   sets 1080p again a moment later. Two ways, each with the TV's own
+   power button:
+   - Leave the pad until the screen goes off (Settings > Display >
+     Screen off after: 5 minutes, then back to 15), turn the TV off and
+     on, then press A: home at its normal size.
+   - Start a game, turn the TV off and on, then Home: home at its normal
+     size, and still after Resume and Home once more.
+   If it's ever zoomed, tell me the time.
 
 ## Milestone 017: profiles (about 10 minutes)
 
