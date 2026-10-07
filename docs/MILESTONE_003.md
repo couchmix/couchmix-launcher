@@ -503,6 +503,22 @@ On the game's thread the same save would have stalled it for seconds.
     manager has no io controller, and mq-deadline ignores weights. A
     16 GiB cart checked with a game in front the whole time takes ~35
     minutes (twice that after a resume, which reads it twice).
+  - On the Pi (2026-10-07, runner `02efd2f`): a 6.17 GB zip64 cart served
+    from the Pi itself, through the console's own download.
+    - Downloaded in 333 s, at 12-21 MiB/s: the card read and wrote at
+      once.
+    - Checked in 84 s at full speed. While the probe game was in front
+      it went at the paced rate (2% in 20 s).
+    - Installed at 417 s. Launch replied in 3 ms and was running at
+      3.96 s: its `wc_init` loads a 256 MiB asset cold, checked byte for
+      byte.
+    - It played at 60 fps with the game's memory peaking at 603 MB of
+      1 GiB, and Delete freed 5.75 GiB.
+    - A cancel at 1.08 GB kept the part, Download resumed it with Range,
+      and Discard freed 1.25 GiB.
+    - A cart that wouldn't leave the reserve free was refused in 0.17 s,
+      with nothing downloaded.
+    - Logs: `results/bigcart-20261007.log` on the Pi.
 - **Saves:** written every 10 s if changed, on a writer thread, and on
   suspend and exit. None after a trap. A save of the wrong size is kept
   aside; the cart starts fresh and the player is told.
