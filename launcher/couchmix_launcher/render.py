@@ -30,7 +30,7 @@ posting, never sending.
 import threading
 import time
 
-from PySide6.QtCore import QEvent, QObject, QSize
+from PySide6.QtCore import QEvent, QObject, QSize, QTimer
 from PySide6.QtGui import QExposeEvent, QGuiApplication, QRegion, QResizeEvent, QWindow
 
 FRAMES_EVERY_S = 3.0
@@ -47,7 +47,7 @@ def pct(xs, p):
 class Gate(QObject):
     """Closed while a game is in front: the window gets no update requests,
     exposes or resizes. Also hands key presses and focus changes to the
-    backend.
+    backend, and keeps a fullscreen window its screen's size (fit).
 
     Still while a Resume is on its way: update requests pass, so the clear
     frame is drawn, but exposes and resizes are held. The supervisor puts
@@ -67,6 +67,10 @@ class Gate(QObject):
         self.closed = False
         self.still = False
         self.held = set()
+        self.fit_due = False
+        self.screen = None
+        view.screenChanged.connect(lambda s: (self.watch_screen(s), self.fit_soon()))
+        self.watch_screen(view.screen())
 
     def eventFilter(self, obj, ev):
         t = ev.type()
@@ -77,7 +81,40 @@ class Gate(QObject):
         if (self.closed and t in self.HELD) or (self.still and t in self.HELD_STILL):
             self.held.add(t)
             return True
+        if t == QEvent.Type.Resize and self.misfit(ev.size()):
+            # A configure with a size labwc kept from before (fit): not
+            # laid out at it, so nothing is drawn zoomed meanwhile.
+            self.fit_soon()
+            return True
         return False
+
+    def watch_screen(self, screen):
+        """The window's screen changing size (a mode set), or another
+        screen: fitted to it, for a configure that came before Qt knew the
+        screen's new size."""
+        if self.screen is not None:
+            try:
+                self.screen.geometryChanged.disconnect(self.screen_changed)
+            except (RuntimeError, TypeError):
+                pass
+        self.screen = screen
+        if screen is not None:
+            screen.geometryChanged.connect(self.screen_changed)
+
+    def screen_changed(self, *_):
+        self.fit_soon()
+
+    def fit_soon(self):
+        """fit, once this event is through: posted, never from inside Qt's
+        own resize."""
+        if not self.fit_due:
+            self.fit_due = True
+            QTimer.singleShot(0, self.fit_now)
+
+    def fit_now(self):
+        self.fit_due = False
+        if not self.closed and not self.still:
+            self.fit()
 
     def close(self):
         self.closed = True
@@ -93,6 +130,13 @@ class Gate(QObject):
             self.held.discard(QEvent.Type.Resize)  # the fit's own comes with the new size
         self.replay()
 
+    def misfit(self, size):
+        """Fullscreen at a size other than its screen's (not the empty one
+        Qt has while no output is connected)."""
+        screen = self.view.screen()
+        want = screen.size() if screen else QSize()
+        return self.view.visibility() == QWindow.Visibility.FullScreen and not want.isEmpty() and size != want
+
     def fit(self):
         """Fullscreen, the window takes its screen's size if it has another.
         labwc waits 100 ms for a frame at the size it configures, then
@@ -103,11 +147,19 @@ class Gate(QObject):
         nothing for a size it thought we had. The launcher woke at 4K on a
         1080p screen, its top-left quarter on the TV. Drawn at the screen's
         size, labwc takes that. Not to the empty screen Qt has while no
-        output is connected."""
-        screen = self.view.screen()
-        size = screen.size() if screen else QSize()
-        if self.view.visibility() != QWindow.Visibility.FullScreen or size.isEmpty() or self.view.size() == size:
+        output is connected.
+
+        That isn't the end of it (the review of the hands-on fixes):
+        wlroots keeps the 4K labwc asked for, and labwc only puts it right
+        when a frame comes at a size other than the one it has, which 1080p
+        isn't. So its next configure for anything else (focus, when Home
+        comes back from a game) says 4K again. Any resize while the gate is
+        open is checked too (eventFilter), and so is the screen's size
+        changing: the 4K frame Qt draws for it is followed by one at the
+        screen's size, which labwc takes, and its kept size with it."""
+        if not self.misfit(self.view.size()):
             return False
+        size = self.view.screen().size()
         self.backend.log("window_fit", was=[self.view.width(), self.view.height()], size=[size.width(), size.height()])
         self.view.resize(size)
         return True

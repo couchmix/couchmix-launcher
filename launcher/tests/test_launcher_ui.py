@@ -1271,6 +1271,33 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual((root.width(), root.height()), (size.width(), size.height()))
         self.assertEqual(self.logged("window_fit")[-1]["was"], [3840, 2160])
 
+    def test_a_stale_configure_while_awake_is_fitted_too(self):
+        """The fit at waking isn't the end of it (the review of the hands-on
+        fixes): wlroots kept labwc's 4K, and labwc's next configure for
+        anything else (focus, as Home comes back from a game) said 4K
+        again, on a 1080p screen. Any size other than the screen's is
+        fitted, and the UI is never laid out at it meanwhile."""
+        from PySide6.QtGui import QWindow
+        la = self.ready()
+        b = self.backend
+        self.view.visibility = lambda: QWindow.Visibility.FullScreen
+        b.wrap(la.go_dark)("off", 900)
+        self.assertTrue(self.pump(lambda: b.frozen_))
+        self.view.resize(3840, 2160)
+        self.tap("right")
+        self.assertTrue(self.pump(lambda: not b.frozen_))
+        self.pump(timeout=0.2)
+        size = self.view.screen().size()
+        root = self.view.rootObject()
+        widths = []
+        root.widthChanged.connect(lambda: widths.append(root.width()))
+        self.view.resize(3840, 2160)  # labwc's focus configure, with the size wlroots kept
+        self.pump(timeout=0.3)
+        self.assertEqual(self.view.size(), size)
+        self.assertEqual((root.width(), root.height()), (size.width(), size.height()))
+        self.assertEqual(widths, [], "never laid out at 4K")
+        self.assertEqual([r["was"] for r in self.logged("window_fit")], [[3840, 2160], [3840, 2160]])
+
     def test_hours_of_play_level_off(self):
         """What the soak does for hours, in cycles: a launch, Home and
         Resume, Home and along the row and its Options and Resume, Close
