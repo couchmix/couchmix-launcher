@@ -134,7 +134,7 @@ class NetworkTests:
         self.w = w or world()
         self.make(self.w)
         self.probes = 0
-        self.net = Network(self.nm, self.log, scan_wait=0, probe=self.truth)
+        self.net = Network(self.nm, self.log, scan_wait=0, probe=self.truth, back_file=getattr(self, "back_file", None))
         self.net.start()
         self.addCleanup(self.net.stop)
         self.wait(lambda: self.net.st["available"] is not None and self.jobs_idle())
@@ -621,6 +621,244 @@ class Fake(NetworkTests, unittest.TestCase):
         net.refresh()
         self.wait(lambda: net.wire()["job"]["in_range"] is False)
         self.assertEqual(net.wire()["job"]["state"], "falling_back", "not given up on")
+
+
+    # ── the review of the hands-on fixes ──
+    @staticmethod
+    def also_saved(w, ssid, uuid, psk=None, key_mgmt="wpa-psk", name=None):
+        w["profiles"].append({"id": name or ssid, "uuid": uuid, "ssid": ssid, "psk": psk, "key_mgmt": key_mgmt,
+                              "autoconnect": True})
+
+    def ups_of(self, uuid):
+        return [c for c in self.fake.calls if c[-2:] == ["uuid", uuid] and "up" in c]
+
+    def test_a_join_that_fails_before_bringing_anything_up_leaves_the_way_back_going(self):
+        """A join during a way back took it over at once, so one that ended
+        before bringing anything up (a saved WEP network, which the launcher
+        sends without a password; its connection not made; a bug) left
+        nothing asking for the old network, and with NetworkManager's
+        autoconnect blocked the console stayed offline."""
+        for how in ("unsupported", "add", "bug"):
+            self.quick(again=(0.3, 0.3))
+            w = world(autoconnect_back=False, refuse_s=1.5, give_up_s=0.3)
+            self.also_saved(w, GARAGE, "aaaaaaaa-1111-2222-3333-444444444444", psk="12345", key_mgmt="none")
+            net = self.start(w)
+            net.join(UP, "not the password")
+            self.falling_back()
+            self.wait(self.fallbacks)
+            if how == "add":
+                run = self.nm.run
+                self.nm.run = lambda argv, **kw: subprocess.CompletedProcess(argv, 4, "", "Error: failed.") \
+                    if argv[1:3] == ["con", "add"] else run(argv, **kw)
+                n2, _ = net.join(NEIGH, "not yours!")
+            elif how == "bug":
+                net.add_trial = lambda *a: 1 / 0
+                n2, _ = net.join(NEIGH, "not yours!")
+            else:
+                n2, _ = net.join(GARAGE)
+            j = self.done(n2)
+            self.assertEqual((j["result"], j["error"]), ("failed", "unsupported" if how == "unsupported" else "failed"))
+            self.assertEqual(net.wire()["back"], HOME, how)
+            self.wait(lambda: self.settled()["wifi"]["connected"], timeout=10)
+            self.assertEqual(net.wire()["wifi"]["ssid"], HOME, how)
+            self.assertIsNone(net.wire()["back"])
+            net.stop()
+
+    def test_joining_a_saved_network_networkmanager_is_trying_with_a_wrong_password(self):
+        """Offline, NetworkManager trying Couchmix Home with a saved password
+        that's wrong now (the router's changed), and Join on it: its attempt
+        was followed, and asked for again every minute for ever, "Still
+        trying" and never "That password didn't work". Only its attempt is
+        followed: then the join tries itself, and says why."""
+        self.quick(again=(0.3, 0.3))
+        w = world(active={"wlan0": None, "eth0": None})
+        w["profiles"][0]["psk"] = "the old password"
+        w["activating"] = {"wlan0": {"uuid": HOME_UUID, "until": time.monotonic() + 0.5, "give_up": None,
+                                     "fail": "Secrets were required, but not provided"}}
+        net = self.start(w)
+        n, _ = net.join(HOME)
+        self.wait(lambda: net.wire()["job"]["following"])
+        j = self.done(n, timeout=10)
+        self.assertEqual((j["result"], j["error"], j["following"]), ("failed", "wrong_password", False))
+        self.assertEqual(self.restarts(), 0, "NetworkManager's attempt wasn't started over")
+        self.assertEqual(len(self.ups_of(HOME_UUID)), 1, "tried once, by the join")
+        self.assertIsNone(net.back)
+
+    def test_following_networkmanager_keeps_the_way_back_it_took_over(self):
+        """A join of a network NetworkManager is bringing up, during another
+        network's way back: if it doesn't come up, the way back goes on."""
+        self.quick(again=(0.3, 0.3))
+        up_uuid = "cccccccc-1111-2222-3333-444444444444"
+        w = world(autoconnect_back=False, refuse_s=1.0)
+        self.also_saved(w, UP, up_uuid, psk="an old password")
+        net = self.start(w)
+        net.join(NEIGH, "not this one")
+        self.falling_back()
+        self.fake.w["activating"] = {"wlan0": {"uuid": up_uuid, "until": time.monotonic() + 0.3, "give_up": None,
+                                               "fail": "Secrets were required, but not provided"}}
+        n2, _ = net.join(UP)
+        j = self.wait(lambda: (lambda j: j if j["n"] == n2 and j["state"] in ("falling_back", "done") else None)(
+            net.wire()["job"]), timeout=10)
+        self.assertEqual((j["error"], j["back_to"]), ("wrong_password", HOME))
+        j = self.done(n2, timeout=10)
+        self.assertEqual((j["result"], j["back_to"]), ("fell_back", HOME))
+        self.assertEqual(self.settled()["wifi"]["ssid"], HOME)
+
+    def test_another_connection_for_the_same_name_is_being_back(self):
+        """Enter password on the network in use keeps the trial as "X 2":
+        two connections for one name. NetworkManager bringing up the other
+        one is being back on it (a join of it: joined), not "Couldn't join X
+        ... On X now"."""
+        home2 = "bbbbbbbb-1111-2222-3333-444444444444"
+        # A join of Couchmix Home following NetworkManager's attempt at one
+        # connection, and the other comes up.
+        self.quick(again=(30,))
+        w = world(active={"wlan0": None, "eth0": None})
+        self.also_saved(w, HOME, home2, psk=HOME_PW, name=HOME + " 2")
+        w["activating"] = {"wlan0": {"uuid": home2, "until": time.monotonic() + 0.3, "give_up": None,
+                                     "fail": "x"}}
+        net = self.start(w)
+        n, _ = net.join(HOME)
+        self.wait(lambda: net.back is not None)
+        self.fake.w["active"]["wlan0"] = HOME_UUID
+        j = self.done(n)
+        self.assertEqual((j["result"], j["error"], j["instead"]), ("joined", None, False))
+        net.stop()
+        # The way back to one, and the other comes up.
+        self.quick(again=(600,))
+        w = world(autoconnect_back=False)
+        self.also_saved(w, HOME, home2, psk=HOME_PW, name=HOME + " 2")
+        net = self.start(w)
+        n, _ = net.join(UP, "not the password")
+        self.falling_back()
+        self.fake.w["active"]["wlan0"] = home2
+        j = self.done(n)
+        self.assertEqual((j["result"], j["error"], j["back_to"], j["instead"]),
+                         ("fell_back", "wrong_password", HOME, False))
+
+    def test_networkmanager_choosing_another_saved_network(self):
+        """The way back's other end: while the old network's access point
+        refuses the console, NetworkManager brings up another saved one.
+        That's left to it, and it's the end: online, on that one."""
+        self.quick(again=(0.3, 0.3))
+        up_uuid = "cccccccc-1111-2222-3333-444444444444"
+        w = world(autoconnect_back=False, refuse_s=600)
+        self.also_saved(w, UP, up_uuid, psk=UP_PW)
+        net = self.start(w)
+        n, _ = net.join(NEIGH, "not this one")
+        self.falling_back()
+        self.wait(self.fallbacks)
+        ups = len(self.fallbacks())
+        self.fake.w["active"]["wlan0"] = None
+        self.fake.w["activating"] = {"wlan0": {"uuid": up_uuid, "until": time.monotonic() + 0.8, "give_up": None,
+                                               "fail": None}}
+        time.sleep(0.5)
+        self.assertEqual(len(self.fallbacks()), ups, "NetworkManager at another network: left to it")
+        self.fake.w["refused_until"] = 0
+        j = self.done(n)
+        self.assertEqual((j["result"], j["error"], j["back_to"], j["instead"]),
+                         ("fell_back", "wrong_password", UP, True))
+        self.assertEqual(self.restarts(), 0)
+
+    def test_a_saved_networks_join_outlasting_nmclis_wait(self):
+        """A join of a saved network whose activation outlasts nmcli's wait
+        (rc 3), NetworkManager still at it: the way back brings the old
+        network up at once, not after a quiet spell, since that activation
+        is the join's own."""
+        self.quick(again=(30,))
+        up_uuid = "cccccccc-1111-2222-3333-444444444444"
+        w = world()
+        self.also_saved(w, UP, up_uuid, psk=UP_PW)
+        net = self.start(w)
+        self.fake.w["refused_until"] = time.monotonic() + 3
+        n, _ = net.join(UP)
+        j = self.done(n, timeout=10)
+        self.assertEqual((j["result"], j["error"], j["back_to"]), ("fell_back", "out_of_range", HOME))
+        self.assertEqual(len(self.ups_of(HOME_UUID)), 1)
+        self.assertEqual(self.restarts(), 1, "the join's own attempt, taken down for the old network")
+
+    def test_networkmanagers_own_tries_arent_started_over(self):
+        """NetworkManager tries again by itself after a failed attempt (a
+        second or so later). The way back waits out a quiet spell before it
+        asks, so it doesn't start those over."""
+        self.quick(again=(2,))
+        net = self.start(world(refuse_s=1.5, give_up_s=0.4))
+        n, _ = net.join(UP, "not the password")
+        self.falling_back()
+        # NetworkManager's autoconnect of Couchmix Home gives up, then tries
+        # again 0.5 s later, and that one comes up once the refusal is over.
+        self.wait(lambda: not self.fake.w.get("activating") and not self.fake.w["active"]["wlan0"])
+        time.sleep(0.5)
+        self.fake.w["activating"] = {"wlan0": {"uuid": HOME_UUID, "until": time.monotonic() + 0.2, "give_up": None,
+                                               "fail": None}}
+        j = self.done(n)
+        self.assertEqual((j["result"], j["back_to"]), ("fell_back", HOME))
+        self.assertEqual((self.fallbacks(), self.restarts()), ([], 0))
+
+    def test_stopping_leaves_networkmanager_at_another_network(self):
+        """Mid-way back, NetworkManager activating another saved network,
+        and the service stops (a deploy): that's left to it, as the way back
+        leaves it, not replaced with the old network."""
+        self.quick(again=(600,))
+        up_uuid = "cccccccc-1111-2222-3333-444444444444"
+        w = world(autoconnect_back=False)
+        self.also_saved(w, UP, up_uuid, psk=UP_PW)
+        net = self.start(w)
+        net.join(NEIGH, "not this one")
+        self.falling_back()
+        self.fake.w["activating"] = {"wlan0": {"uuid": up_uuid, "until": time.monotonic() + 3, "give_up": None,
+                                               "fail": None}}
+        time.sleep(0.3)
+        net.stop()
+        self.assertEqual(self.restarts(), 0)
+        self.assertEqual(self.ups_of(HOME_UUID), [])
+
+    def test_a_way_back_goes_on_after_a_restart(self):
+        """The service restarting mid-way back (a deploy, a crash) while
+        NetworkManager was at the old network: nothing was asked for at the
+        stop, then NetworkManager gave up on it, and the console stayed
+        offline. The way back is written down and carried on."""
+        import tempfile
+        tmp = tempfile.mkdtemp(prefix="m18-back-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        path = self.back_file = os.path.join(tmp, "way-back.json")
+        self.quick(again=(0.3, 0.3))
+        net = self.start(world(refuse_s=2.5, give_up_s=1.0))
+        net.join(UP, "not the password")
+        self.falling_back()
+        self.wait(lambda: self.fake.activating("wlan0") == HOME_UUID)
+        net.stop()
+        rec = [r for r in self.logged if r["kind"] == "network_back_ended"][-1]
+        self.assertEqual((rec["state"], rec["up"], rec["kept"]), ("activating", None, True))
+        self.assertTrue(os.path.exists(path))
+        # NetworkManager gives up meanwhile; a new couchmix-system carries on.
+        self.wait(lambda: (self.fake.settle(), not self.fake.activating("wlan0"))[1])
+        self.assertFalse(self.fake.w["active"]["wlan0"])
+        self.logged = []
+        self.net = Network(self.nm, self.log, scan_wait=0, probe=self.truth, back_file=path)
+        self.net.start()
+        self.addCleanup(self.net.stop)
+        self.wait(lambda: self.net.wire()["back"] == HOME)
+        self.wait(lambda: self.settled()["wifi"]["connected"], timeout=10)
+        self.assertEqual(self.net.wire()["wifi"]["ssid"], HOME)
+        self.assertFalse(os.path.exists(path))
+        self.assertTrue([r for r in self.logged if r["kind"] == "network_back_resumed" and r["ok"]])
+
+    def test_forgetting_another_network_leaves_the_way_back_going(self):
+        """A forget of another network during a way back is the state's job,
+        so the way back's own job isn't: back says what's coming back."""
+        self.quick(again=(0.3, 0.3))
+        w = world(autoconnect_back=False, refuse_s=1.5)
+        self.also_saved(w, UP, "cccccccc-1111-2222-3333-444444444444", psk=UP_PW)
+        net = self.start(w)
+        net.join(NEIGH, "not this one")
+        self.falling_back()
+        self.assertEqual(net.wire()["back"], HOME)
+        n2, _ = net.forget(UP)
+        self.assertEqual(self.done(n2)["result"], "forgotten")
+        self.assertEqual(net.wire()["back"], HOME, "still going")
+        self.wait(lambda: self.settled()["wifi"]["connected"], timeout=10)
+        self.assertIsNone(net.wire()["back"])
 
 
 @unittest.skipUnless(dbusmock and shutil.which("nmcli"), "needs python-dbusmock and nmcli (system/sim/nm)")

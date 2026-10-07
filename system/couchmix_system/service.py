@@ -30,7 +30,8 @@ whenever something in them changes:
                               "error": null | "wrong_password|out_of_range|no_internet|portal|needs_password|
                                                unsupported|no_wifi|failed", "back_to": ssid | null,
                               "following": bool, "slow": bool, "long": bool, "in_range": bool | null,
-                              "instead": bool}},
+                              "instead": bool},
+               "back": ssid | null},
    "setup": {"wanted": bool}}
   MODE: {"id": "1920x1080@60000", "width", "height", "hz", "label"}. The
   first output is the one the launcher shows. failed and dry_run are said
@@ -40,8 +41,12 @@ whenever something in them changes:
   another saved network) however long that takes; fallback_failed only
   if its connection is gone. following: couchmix-system only follows
   NetworkManager (the way back, or a join of a network it's bringing up
-  already), and a new join or forget takes over. slow past 20 s, long
+  already), and a new join or forget may start. slow past 20 s, long
   past 3 minutes, in_range: its name in the last scan (network.py).
+  back: the network a way back is bringing back, while it runs, whichever
+  job is the state's (a forget of another network leaves it going, and
+  so does a join that fails before it brings anything up), and after a
+  restart of this service mid-way back (--way-back).
   screen: the setting (milestone 016; settings.py) and whether the outputs
   are on, as wlopm last left them or said at start. The launcher runs the
   idle timer, as it sees the presses; this service turns the outputs off
@@ -280,7 +285,7 @@ class Service:
         os.set_blocking(self.wake_r, False)
         os.set_blocking(self.wake_w, False)
         self.network = network.Network(network.Nmcli(getattr(args, "nmcli", None) or "nmcli", run), self.log,
-                                       self.net_changed)
+                                       self.net_changed, back_file=getattr(args, "way_back", None))
         self.nm_monitor = None
         self.nm_retry = MONITOR_RETRY_S[0]
         self.net_due = False
@@ -906,6 +911,9 @@ def main(argv=None):
     p.add_argument("--wlopm", default="wlopm", help="the wlopm command, to turn the outputs off and on")
     p.add_argument("--drm", default="/sys/class/drm", help="where the DRM connectors are, to notice hotplugs")
     p.add_argument("--nmcli", default="nmcli", help="the nmcli command, for Wi-Fi (NetworkManager)")
+    p.add_argument("--way-back", default=os.path.join(rt, "couchmix-system-way-back.json"),
+                   help="a way back to the network in use after a failed join, kept here while the service "
+                        "restarts (network.py)")
     p.add_argument("--setup-marker", default=os.path.join(home, "couchmix", "first-setup"),
                    help="while this file is there the launcher runs the first-time setup")
     p.add_argument("--kernel-cmdline", default="/proc/cmdline",
