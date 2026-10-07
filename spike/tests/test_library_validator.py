@@ -12,7 +12,7 @@ import time
 import unittest
 import zipfile
 
-from test_library_kit import (DEFAULT_MANIFEST, MiB, bomb_cart, cart, deflate, fixture, imp_func,
+from test_library_kit import (DEFAULT_MANIFEST, MiB, big_zip, bomb_cart, cart, deflate, fixture, imp_func,
                               imp_global, imp_mem, imp_table, imp_tag, name, patch_declared_size,
                               raw_zip, section, spike_cart, wasm, write)
 
@@ -97,6 +97,14 @@ class ZipRules(Base):
         self.accepted(data, caps={"wasc_bytes": len(data)})
         self.refused(data, "too_large", caps={"wasc_bytes": len(data) - 1})
 
+    def test_the_caps(self):
+        # Raised on 2026-10-07 for much bigger games (docs/MILESTONE_003.md):
+        # the archive and its total, not what one entry or cart.wasm may be.
+        GiB = 1 << 30
+        self.assertEqual(validate.CAPS, {"wasc_bytes": 16 * GiB, "wasm_bytes": 128 * MiB,
+                                         "entry_bytes": 256 * MiB, "total_bytes": 64 * GiB,
+                                         "entries": 100_000, "manifest_bytes": MiB})
+
     def test_wasm_declared_size_cap(self):
         # Declares 129 MiB, holds a few hundred bytes: refused on the
         # declaration alone, before anything is inflated.
@@ -105,15 +113,30 @@ class ZipRules(Base):
 
     def test_single_entry_cap(self):
         data = cart(files=[("assets/big.bin", b"x")], compression=zipfile.ZIP_STORED)
-        self.refused(patch_declared_size(data, "assets/big.bin", 257 * MiB), "too_large")
+        r = self.refused(patch_declared_size(data, "assets/big.bin", 257 * MiB), "too_large")
+        self.assertEqual(r["detail"], "'assets/big.bin' unpacks to 257 MiB; the limit is 256 MiB")
+        self.accepted(patch_declared_size(data, "assets/big.bin", 256 * MiB), full=False)
+
+    def test_no_entry_the_runner_cant_size(self):
+        # The runner gives an asset's size as an int32: whatever the caps
+        # say, 2 GiB or more is refused.
+        data = cart(files=[("assets/big.bin", b"x")], compression=zipfile.ZIP_STORED)
+        caps = {"entry_bytes": 4 << 30}
+        self.accepted(patch_declared_size(data, "assets/big.bin", (1 << 31) - 1), caps=caps, full=False)
+        r = self.refused(patch_declared_size(data, "assets/big.bin", 1 << 31), "too_large", caps=caps)
+        self.assertIn("the limit is 2 GiB", r["detail"])
 
     def test_total_unpacked_cap(self):
-        files = [(f"assets/{i}.bin", b"x") for i in range(5)]
-        data = cart(files=files, compression=zipfile.ZIP_STORED)
-        for n, _ in files:
-            data = patch_declared_size(data, n, 250 * MiB)  # 5 x 250 MiB > 1 GiB
-        r = self.refused(data, "too_large")
-        self.assertIn("unpacks to", r["detail"])
+        # 255 assets of 256 MiB are 63.75 GiB: in. 257 are over 64 GiB.
+        def assets(n):
+            return raw_zip([{"name": "manifest.json", "data": json.dumps(DEFAULT_MANIFEST).encode()},
+                            {"name": "cart.wasm", "data": wasm()}]
+                           + [{"name": f"assets/{i}.bin", "data": b"x", "usize": 256 * MiB} for i in range(n)])
+        r = self.accepted(assets(255), full=False)
+        self.assertEqual(r["wasm"]["unpacked_total"] >> 20, 255 * 256)
+        r = self.refused(assets(257), "too_large")
+        self.assertIn("unpacks to 64.3 GiB; the limit is 64 GiB", r["detail"])
+        self.refused(assets(255), "too_large", caps={"total_bytes": 1 << 30})
 
     def test_entry_count_cap(self):
         self.assertEqual(validate.CAPS["entries"], 100_000)  # the reference host's limit
@@ -142,6 +165,21 @@ class ZipRules(Base):
         self.accepted(data)
         self.refused(data, "too_large", caps={"entries": 69_999})
         self.refused(b"PK\x03\x04" + b"\0" * 60 + data, "zip_ambiguous")
+
+    def test_progress_follows_the_full_pass(self):
+        data = cart(files=[(f"assets/{i}.bin", os.urandom(300_000)) for i in range(4)],
+                    compression=zipfile.ZIP_STORED)
+        seen = []
+        r = self.accepted(data, progress=lambda done, total: seen.append((done, total)))
+        total = seen[-1][1]
+        self.assertEqual(seen[-1], (total, total))
+        self.assertGreater(total, 1_200_000)
+        self.assertEqual([d for d, _ in seen], sorted(d for d, _ in seen))
+        self.assertGreater(len(seen), 4)
+        self.assertTrue(r["full"])
+        seen.clear()
+        self.accepted(data, full=False, progress=lambda *a: seen.append(a))
+        self.assertEqual(seen, [], "the quick check reads no entry")
 
     def test_zip_bomb_declared_honestly(self):
         # 300 MiB of zeros that packs to ~300 KB: refused from the
@@ -174,6 +212,61 @@ class ZipRules(Base):
         self.assertTrue(r["full"])
         self.assertTrue(self.check(bytes(bad), full=False)["ok"])
         self.accepted(good)
+
+
+class Zip64(Base):
+    """Carts over 4 GiB, which are zip64, built as files of holes so they
+    cost nothing on disk. Assets are 256 MiB, the most one may be."""
+
+    def big(self, n, **kw):
+        return big_zip(os.path.join(self.dir, "big.wasc"), [(f"assets/{i:02}.bin", 256 * MiB) for i in range(n)],
+                       **kw)
+
+    def test_over_4_gib(self):
+        # 20 x 256 MiB: 5 GiB, its last entries and its directory past
+        # 4 GiB, written by Python's zipfile (zip64 offsets from 2 GiB on,
+        # but in an archive big enough for miniz's check of them).
+        path = self.big(20)
+        self.assertGreater(os.path.getsize(path), 5 << 30)
+        with zipfile.ZipFile(path) as z:
+            self.assertGreater(z.getinfo("late.txt").header_offset, 1 << 32)
+        r = validate.validate(path, full=False)
+        self.assertTrue(r["ok"], r["detail"])
+        self.assertEqual(r["wasm"]["unpacked_total"] >> 20, 20 * 256)
+        r = validate.validate(path)
+        self.assertTrue((r["ok"], r["full"]), r["detail"])
+
+    def test_zip64_offsets_the_runner_cant_read_are_refused(self):
+        # 11 x 256 MiB: 2.75 GiB. Python's zipfile gives the offsets past
+        # 2 GiB only in their zip64 field, and the runner's miniz checks the
+        # 32-bit one first (0xFFFFFFFF + the entry > the file): "failed to
+        # open ZIP" at launch. Refused here instead.
+        r = validate.validate(self.big(11), full=False)
+        self.assertEqual(r["reason"], "zip_unsupported", r["detail"])
+        self.assertIn("'assets/08.bin'", r["detail"])
+        # The same cart with zip64 only where a field can't hold the value
+        # (Info-ZIP, Go, Java) is fine.
+        r = validate.validate(self.big(11, zip64_limit=0xFFFFFFFE), full=False)
+        self.assertTrue(r["ok"], r["detail"])
+
+    def test_a_small_cart_with_a_zip64_offset(self):
+        # What the runner refuses, small: one entry's offset only in its
+        # zip64 field, with 32-bit sizes, in an archive of a few hundred
+        # bytes (checked against the runner itself in
+        # test_library_supervisor.RunnerAgrees).
+        path = big_zip(os.path.join(self.dir, "z.wasc"), [("assets/a.bin", 100)], zip64_limit=150, late=False)
+        with zipfile.ZipFile(path) as z:
+            self.assertGreater(z.getinfo("assets/a.bin").header_offset, 150)
+        r = validate.validate(path)
+        self.assertEqual(r["reason"], "zip_unsupported", r["detail"])
+        self.assertTrue(validate.validate(big_zip(path, [("assets/a.bin", 100)]))["ok"])
+
+    def test_an_offset_past_the_end_is_damage(self):
+        data = bytearray(cart(files=[("assets/a.bin", b"a" * 50)], compression=zipfile.ZIP_STORED))
+        cd = data.rfind(b"PK\x01\x02")
+        data[cd + 42:cd + 46] = (len(data) - 40).to_bytes(4, "little")
+        r = self.refused(bytes(data), "zip_damaged")
+        self.assertIn("past its end", r["detail"])
 
 
 class ManifestRules(Base):

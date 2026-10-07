@@ -300,6 +300,46 @@ def bomb_cart(unpacked, declared=None, head=None):
     ])
 
 
+class _Holes(io.FileIO):
+    """A file whose runs of zeros are skipped (holes), so a cart of
+    gigabytes costs nothing on disk."""
+
+    def write(self, b):
+        if len(b) >= 65536 and bytes(b).count(0) == len(b):
+            self.seek(len(b), io.SEEK_CUR)
+            return len(b)
+        return super().write(b)
+
+
+def big_zip(path, assets, zip64_limit=None, late=True):
+    """A cart at path with these assets ((name, size) of zeros, stored, in
+    holes), then late.txt when late. zip64_limit: where zipfile starts
+    giving offsets and sizes in their zip64 field (its own is 2 GiB - 1;
+    0xFFFFFFFE gives them there only when the field can't hold them, as
+    Info-ZIP, Go and Java do). Returns path."""
+    old = zipfile.ZIP64_LIMIT
+    if zip64_limit is not None:
+        zipfile.ZIP64_LIMIT = zip64_limit
+    zero = bytes(64 * MiB)
+    try:
+        with _Holes(path, "w+b") as fo, zipfile.ZipFile(fo, "w") as z:
+            z.writestr("manifest.json", json.dumps(DEFAULT_MANIFEST))
+            z.writestr("cart.wasm", wasm())
+            for nm, size in assets:
+                zi = zipfile.ZipInfo(nm, date_time=(2026, 10, 7, 0, 0, 0))
+                with z.open(zi, "w", force_zip64=size > (1 << 31)) as f:
+                    left = size
+                    while left:
+                        k = min(left, len(zero))
+                        f.write(zero[:k])
+                        left -= k
+            if late:
+                z.writestr("late.txt", b"past the big ones\n" * 20)
+    finally:
+        zipfile.ZIP64_LIMIT = old
+    return path
+
+
 def patch_declared_size(data, entry, size):
     """Rewrite an entry's uncompressed size in both its local header and the
     central directory, leaving everything else alone."""

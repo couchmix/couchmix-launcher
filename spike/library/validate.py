@@ -1,10 +1,11 @@
 """Install-time cart validation.
 
 A cart is validated once, when it's downloaded, and the result goes into
-the game's record; a launch only checks the file's size and hash. Standard
-library only. Every declared size is checked against the caps before a
-byte is inflated, so a zip bomb costs nothing; the structural checks read
-the manifest and the wasm only up to its export section.
+the game's record; a launch only checks that the file is the one that was
+installed. Standard library only. Every declared size is checked against
+the caps before a byte is inflated, so a zip bomb costs nothing; the
+structural checks read the manifest and the wasm only up to its export
+section.
 
 What's checked, and why (see docs/MILESTONE_003.md):
 
@@ -13,7 +14,10 @@ What's checked, and why (see docs/MILESTONE_003.md):
   prepended data, duplicate names, names that differ only in case (miniz
   looks files up case-insensitively). Stored and deflate only, nothing
   encrypted, every declared size under the caps, and the entry count
-  checked before zipfile builds an object per entry. With full=True (the
+  checked before zipfile builds an object per entry. Archives over 4 GiB
+  are zip64, which both read; an entry whose offset only its zip64 field
+  gives, in an archive too small for miniz's check of it, is refused, as
+  the runner can't open it (see _count_entries). With full=True (the
   install), every entry is then inflated once, output discarded, so a
   damaged or badly spliced download fails its CRC here and not mid-game.
 
@@ -62,16 +66,40 @@ if __package__ in (None, ""):
 from library import urls  # noqa: E402
 
 MiB = 1 << 20
+GiB = 1 << 30
+# What a cart may be (docs/MILESTONE_003.md, raised on 2026-10-07). The
+# runner reads only an archive's central directory to open it, and an
+# asset only when the cart asks for it, so the archive's own size costs
+# nothing at launch: the download and the unpacked total are bounded by
+# the card (and by how long a pass over the file takes: ~90 MiB/s on the
+# Pi's SD card, at install only). What one entry may be is the runner's:
+# an asset is loaded whole into the cart's memory, under the game's 1 GiB
+# MemoryMax.
 CAPS = {
-    "wasc_bytes": 256 * MiB,      # the download
-    "wasm_bytes": 128 * MiB,      # cart.wasm, uncompressed
-    "entry_bytes": 256 * MiB,     # any other single entry (assets load whole)
-    "total_bytes": 1024 * MiB,    # everything, uncompressed
+    "wasc_bytes": 16 * GiB,       # the download
+    # cart.wasm, uncompressed. The runner keeps it for the cart's life, V8
+    # keeps its own copy and the code it compiles, and a data segment is
+    # copied into the cart's memory: in the sim, under a 1 GiB limit, a
+    # 128 MiB module peaked at 540-620 MiB before the cart did anything,
+    # and a 256 MiB one at the limit. V8's own limit is 1 GiB.
+    "wasm_bytes": 128 * MiB,
+    # Any other single entry. Loaded whole into the cart's memory (the
+    # ABI has no offset), on the main thread in one go: a cold 256 MiB
+    # stalls the cart ~4 s on the Pi. From a WASI thread the runner holds
+    # it twice over (thrice for deflate). The reference host drops assets
+    # over 256 MiB, so a bigger one isn't a portable cart either.
+    "entry_bytes": 256 * MiB,
+    "total_bytes": 64 * GiB,      # everything, uncompressed
     # The reference host's MAX_ARCHIVE_ENTRIES: a cart it runs isn't
-    # refused here for having many small assets.
+    # refused here for having many small assets. The quick check runs
+    # under the supervisor's lock, and its cost is the entry count's.
     "entries": 100_000,
     "manifest_bytes": 1 * MiB,
 }
+# Whatever the caps say: the runner's wc_asset_size and wc_load_asset give
+# sizes as int32 (wasmcart-native src/asset_loader.c), so a bigger entry
+# reports a wrong size and can't be loaded.
+RUNNER_ENTRY_MAX = (1 << 31) - 1
 DEFAULT_MEMORY_BUDGET = 1024 * MiB
 # The one cart ABI the runner plays (wasmcart-native's couchmix-v4:
 # WC_MIN_ABI_VERSION and WC_ABI_VERSION are both 4).
@@ -112,6 +140,9 @@ class Refused(Exception):
 
 
 def mib(n):
+    """A size for a detail line: bytes, MiB, or GiB from 1 GiB up."""
+    if n >= GiB:
+        return f"{n / GiB:.1f}".removesuffix(".0") + " GiB"
     return f"{n / MiB:.0f} MiB" if n >= MiB else f"{n} bytes"
 
 
@@ -447,11 +478,25 @@ def abi_refusal(abi):
 
 # ─── the whole cart ───────────────────────────────────────────────────────
 
+# miniz (the runner's zip reader, 3.0.x) checks each entry's 32-bit local
+# header offset before it looks in the zip64 field, so an entry whose
+# offset is only there (0xFFFFFFFF), with sizes that aren't, fails that
+# check unless the archive reaches past 4 GiB + 30 + its compressed size:
+# "failed to open ZIP". Python's zipfile writes offsets that way from
+# 2 GiB on; Info-ZIP, Go and Java only past 4 GiB. Fixed on the fork's
+# zip64-local-header-offset branch; until the console's runner has it,
+# such a cart is refused here rather than at launch.
+_ZIP32_MAX = 0xFFFFFFFF
+_LOCAL_HEADER = 30
+
+
 def _count_entries(path, caps):
     """Walk the central directory's headers and count them, before zipfile
     builds an object for each. zipfile's own loop runs to the directory's
-    size, whatever count the archive claims, and a 256 MiB cart of 46-byte
-    headers would be gigabytes of ZipInfo."""
+    size, whatever count the archive claims, and a big cart of 46-byte
+    headers would be gigabytes of ZipInfo. Each is checked the way miniz
+    checks it on the way, too."""
+    archive = os.path.getsize(path)
     with open(path, "rb") as f:
         try:
             end = zipfile._EndRecData(f)
@@ -481,9 +526,19 @@ def _count_entries(path, caps):
             hdr = f.read(46)
             if len(hdr) < 46 or hdr[:4] != b"PK\x01\x02":
                 raise Refused("zip_damaged", "the cartridge's archive is damaged (bad central directory)")
-            skip = sum(struct.unpack_from("<HHH", hdr, 28))  # name, extra, comment
-            f.seek(skip, os.SEEK_CUR)
-            pos += 46 + skip
+            name_len, extra_len, comment_len = struct.unpack_from("<HHH", hdr, 28)
+            comp, = struct.unpack_from("<I", hdr, 20)
+            local, = struct.unpack_from("<I", hdr, 42)
+            if comp != _ZIP32_MAX and local + _LOCAL_HEADER + comp > archive:
+                nm = f.read(name_len).decode("utf-8", "replace")
+                if local == _ZIP32_MAX:
+                    raise Refused("zip_unsupported",
+                                  f"{nm!r} is placed with a zip64 offset this console's runner can't read "
+                                  "(as Python's zipfile writes past 2 GiB); repack the cartridge with zip64 "
+                                  "only past 4 GiB")
+                raise Refused("zip_damaged", f"the cartridge's archive is damaged ({nm!r} is past its end)")
+            f.seek(name_len + extra_len + comment_len, os.SEEK_CUR)
+            pos += 46 + name_len + extra_len + comment_len
             n += 1
             if n > caps["entries"]:
                 raise Refused("too_large", f"the cartridge has more than {caps['entries']} files")
@@ -526,8 +581,9 @@ def _check_entries(infos, caps):
         if i.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
             raise Refused("zip_unsupported",
                           f"{i.filename!r} uses compression method {i.compress_type}; only stored and deflate are supported")
-        if i.file_size > caps["entry_bytes"]:
-            raise Refused("too_large", f"{i.filename!r} unpacks to {mib(i.file_size)}; the limit is {mib(caps['entry_bytes'])}")
+        limit = min(caps["entry_bytes"], RUNNER_ENTRY_MAX)
+        if i.file_size > limit:
+            raise Refused("too_large", f"{i.filename!r} unpacks to {mib(i.file_size)}; the limit is {mib(limit)}")
         total += i.file_size
     if total > caps["total_bytes"]:
         raise Refused("too_large", f"the cartridge unpacks to {mib(total)}; the limit is {mib(caps['total_bytes'])}")
@@ -585,26 +641,39 @@ def _entry_name(manifest):
     return entry
 
 
-def _inflate_all(z):
+def _inflate_all(z, progress=None):
     """Read every entry to its end, output thrown away: zipfile checks each
-    CRC there. Bounded by the declared sizes, which are under the caps."""
-    for i in z.infolist():
+    CRC there. Bounded by the declared sizes, which are under the caps.
+    progress(done, total) is called as it goes, in bytes of the archive
+    read, so its pace is the card's."""
+    infos = z.infolist()
+    total = sum(i.compress_size for i in infos)
+    done = 0
+    for i in infos:
         try:
             with z.open(i) as f:
-                while f.read(MiB):
-                    pass
+                got = 0
+                while chunk := f.read(MiB):
+                    got += len(chunk)
+                    if progress:
+                        progress(done + i.compress_size * got // max(i.file_size, 1), total)
         except (zipfile.BadZipFile, OSError, EOFError, ValueError, zlib.error) as e:
             raise Refused("zip_damaged", f"{i.filename!r} in the cartridge is damaged ({e})") from None
+        done += i.compress_size
+    if progress:
+        progress(total, total)
 
 
-def validate(path, url=None, memory_budget=DEFAULT_MEMORY_BUDGET, caps=None, full=True):
+def validate(path, url=None, memory_budget=DEFAULT_MEMORY_BUDGET, caps=None, full=True, progress=None):
     """Validate a .wasc. Never raises for a bad cart: returns a dict with
     ok, reason, detail, size, meta (for the game page), wasm facts, the raw
     manifest and took_s.
 
     full=False skips inflating every entry (the CRC check), for a caller
-    holding the supervisor's lock that can't spend seconds on a 1 GiB cart.
-    Everything else is the same, and cheap."""
+    holding the supervisor's lock: that's a pass over the whole file, a
+    minute and a half per 8 GiB on the Pi. Everything else is the same, and
+    costs what the entry count does. progress(done, total) follows the full
+    pass (see _inflate_all)."""
     caps = {**CAPS, **(caps or {})}
     t0 = time.monotonic()
     res = {"ok": False, "reason": None, "detail": None, "size": None, "meta": None,
@@ -663,7 +732,7 @@ def validate(path, url=None, memory_budget=DEFAULT_MEMORY_BUDGET, caps=None, ful
                        "prefix_bytes": facts["prefix_bytes"], "imports": len(facts["imports"]),
                        "unpacked_total": total, **mem}
         if full:
-            _inflate_all(z)
+            _inflate_all(z, progress)
         res["ok"] = True
     except Refused as r:
         res["reason"], res["detail"] = r.reason, r.detail
@@ -683,19 +752,30 @@ def validate(path, url=None, memory_budget=DEFAULT_MEMORY_BUDGET, caps=None, ful
     return res
 
 
-def sha256_file(path, tick=None):
+def sha256_file(path, tick=None, progress=None):
     """The file's SHA-256. tick() is called every 32 MiB, for a caller that
-    has to show it's alive meanwhile (a 256 MiB cart read cold from an SD
-    card takes seconds)."""
+    has to show it's alive meanwhile (a cart read cold from the Pi's SD
+    card goes at ~90 MiB/s). progress(done, total) every MiB, in bytes."""
     h = hashlib.sha256()
     n = 0
+    total = os.path.getsize(path) if progress else 0
     with open(path, "rb") as f:
         while chunk := f.read(MiB):
             h.update(chunk)
             n += 1
             if tick and n % 32 == 0:
                 tick()
+            if progress:
+                progress(min(n * MiB, total), total)
     return h.hexdigest()
+
+
+def cart_id(st):
+    """What says an installed cart is the file that was validated, without
+    reading it: the fetch worker renames it in read-only and nothing
+    rewrites it, so a change of contents is a change of these. A list, as
+    it's kept in JSON."""
+    return [st.st_size, st.st_ino, st.st_mtime_ns, st.st_ctime_ns]
 
 
 # GL functions the runner implements: gl_table in src/gl_imports.cpp on
