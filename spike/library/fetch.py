@@ -6,7 +6,7 @@ CPU weight and a memory cap, and reads its stdout: one JSON object per line.
 
   {"state": "connecting"}
   {"state": "downloading", "got": N, "total": N|null, "rate": bytes/s}   <= ~4/s
-  {"state": "verifying", "got": N, "total": N}
+  {"state": "verifying", "got": N, "total": N, "checked": N, "to_check": N}   <= ~4/s
   {"state": "installed", "size", "sha256", "etag", "last_modified", "final_url", "redirects",
    "insecure" (any hop was plain http), "validation"}
   {"state": "failed"|"interrupted", "error": {"kind", "retryable", "detail", ...}, "got", "total"}
@@ -20,14 +20,29 @@ Files: downloads/<id>.part is the download so far and downloads/<id>.json
 what's needed to resume it (the URL, the validator, the total). The part is
 validated where it is, fsynced, and renamed to library/<id>/cart.wasc, so
 the library never holds a cart that's half written or wasn't validated.
+Just before the rename the sidecar gets the cart's size and SHA-256, so a
+supervisor that has to adopt the cart after a crash needn't read it again.
 library/<id>/ must already exist: the supervisor makes it when the game is
 added, and a game removed mid-download has no directory to install into.
+
+Verifying is a pass over the whole file (two for a resumed download, whose
+hash starts there): on the Pi's SD card ~90 MiB/s, so minutes for a big
+cart. It reports how far it's got as checked of to_check (bytes read), and
+the stall deadline doesn't apply to it. --caps are the validator's caps
+(validate.CAPS, with the supervisor's --max-cart-bytes as wasc_bytes).
 
 Every hop is http or https, at most 5 redirects. Resume always asks the
 original URL again, with Range and If-Range (a strong ETag, else
 Last-Modified, else no resume). A whole-download stall deadline is kept by
 a watchdog thread, which also covers DNS lookups, where socket timeouts
-don't apply. Cancel is SIGTERM; the part is kept for the next try.
+don't apply. Cancel is SIGTERM; the part is left where it is, and the
+supervisor deletes it (a cancel gives the space back).
+
+Free space: the size still to come plus --reserve must be free once the
+server says the size, and the reserve all along. Short of that it's
+no_space, with need and free in the error. A part already there stays when
+the server's answer is what didn't fit (making room and resuming is
+cheaper than starting over); a disk that filled up mid-download loses it.
 
   fetch.py --url URL --id ID --library DIR --downloads DIR [options]
 """
@@ -82,10 +97,11 @@ DISCARD_PART = {"not_a_cart", "too_large", "invalid_cart", "no_space"}
 
 
 class Fail(Exception):
-    def __init__(self, kind, detail, **extra):
+    def __init__(self, kind, detail, keep_part=False, **extra):
         super().__init__(detail)
         self.kind = kind
         self.detail = detail
+        self.keep_part = keep_part  # a kind in DISCARD_PART, but this part stays
         self.extra = extra
 
 
@@ -245,10 +261,13 @@ def fsync_dir(path):
         os.close(fd)
 
 
-def write_json_atomic(path, obj):
+def write_json_atomic(path, obj, sync=False):
     tmp = f"{path}.tmp-{os.getpid()}"
     with open(tmp, "w") as f:
         json.dump(obj, f)
+        if sync:
+            f.flush()
+            os.fsync(f.fileno())
     os.replace(tmp, path)
 
 
@@ -270,8 +289,13 @@ class Fetch:
         self.side = os.path.join(a.downloads, a.id + ".json")
         self.dest_dir = os.path.join(a.library, a.id)
         self.dest = os.path.join(self.dest_dir, "cart.wasc")
+        self.caps = {**validate.CAPS, **(getattr(a, "caps", None) or {})}
+        if getattr(a, "max_bytes", None) is not None:
+            self.caps["wasc_bytes"] = a.max_bytes
+        self.max_bytes = self.caps["wasc_bytes"]
         self.got = 0
         self.total = None
+        self.last_check = 0.0
         # resolving, connecting, body, verifying, committing: what the
         # watchdog blames a stall on, and whether it should watch at all.
         self.phase = "resolving"
@@ -310,12 +334,20 @@ class Fetch:
         unlink(self.part)
         unlink(self.side)
 
-    def check_space(self, more):
-        """Room for `more` bytes plus the reserve, or no_space."""
+    def check_space(self, more=None):
+        """Room for `more` bytes plus the reserve (the reserve alone while
+        the size isn't known), or no_space. Nothing new has been written
+        yet, so a part from before stays: room can be made and the download
+        resumed."""
         free = free_bytes(self.a.downloads)
-        if free < more + self.a.reserve:
-            raise Fail("no_space", f"needs {more / MiB:.0f} MiB plus a {self.a.reserve / MiB:.0f} MiB reserve; "
-                                   f"{free / MiB:.0f} MiB free", free=free, need=more + self.a.reserve)
+        mib = validate.mib
+        if more is None:
+            if free < self.a.reserve:
+                raise Fail("no_space", f"{mib(free)} is free, under the {mib(self.a.reserve)} kept free",
+                           keep_part=True, free=free)
+        elif free < more + self.a.reserve:
+            raise Fail("no_space", f"needs {mib(more)} more and {mib(self.a.reserve)} kept free; {mib(free)} is free",
+                       keep_part=True, free=free, need=more + self.a.reserve)
 
     def current_host(self):
         return urllib.parse.urlsplit(self.hops[-1]).hostname if self.hops else self.host
@@ -373,7 +405,7 @@ class Fetch:
             if f.startswith(self.a.id + ".json.tmp-"):
                 unlink(os.path.join(self.a.downloads, f))
         emit(state="connecting")
-        self.check_space(0)
+        self.check_space()
         self.resolve()
 
         sc = self.load_sidecar()
@@ -447,20 +479,20 @@ class Fetch:
             resp.close()
             raise classify_http(code, h, host)
 
-        if self.total is not None and self.total > self.a.max_bytes:
+        if self.total is not None and self.total > self.max_bytes:
             resp.close()
-            raise Fail("too_large", f"the cartridge is {self.total / MiB:.0f} MiB; the limit is {self.a.max_bytes / MiB:.0f} MiB",
+            raise Fail("too_large", f"the cartridge is {validate.mib(self.total)}; the limit is {validate.mib(self.max_bytes)}",
                        size=self.total)
-        self.check_space((self.total - have) if self.total is not None else 0)
+        self.check_space((self.total - have) if self.total is not None else None)
 
         if not have:
             write_json_atomic(self.side, {"url": self.url, "etag": self.etag, "last_modified": self.last_modified,
                                           "total": self.total, "final_url": self.final_url, "started": time.time()})
-        hasher = hashlib.sha256()
-        if have:
-            with open(self.part, "rb") as f:
-                while chunk := f.read(MiB):
-                    hasher.update(chunk)
+        # A resumed download is hashed whole at verify instead: hashing the
+        # part here, with the server's answer waiting and nothing for the
+        # stall deadline to see, took longer than the deadline from ~2.7 GiB
+        # on the Pi, and every retry started over.
+        hasher = None if have else hashlib.sha256()
         ctype = (h.get("Content-Type") or "").lower()
         return self.body(resp, have, hasher, ctype)
 
@@ -483,14 +515,15 @@ class Fetch:
                         if len(sniff) >= 4:
                             self.sniff(sniff, ctype)
                             sniff = None
-                    if self.got + len(chunk) > self.a.max_bytes:
-                        raise Fail("too_large", f"the cartridge is over the {self.a.max_bytes / MiB:.0f} MiB limit")
+                    if self.got + len(chunk) > self.max_bytes:
+                        raise Fail("too_large", f"the cartridge is over the {validate.mib(self.max_bytes)} limit")
                     if self.total is not None and self.got + len(chunk) > self.total:
                         # More than the Content-Range total said (a chunked
                         # 206): whatever this is, it isn't that file.
                         raise Restart()
                     f.write(chunk)
-                    hasher.update(chunk)
+                    if hasher:
+                        hasher.update(chunk)
                     self.got += len(chunk)
                     since_space += len(chunk)
                     since_sync += len(chunk)
@@ -499,8 +532,11 @@ class Fetch:
                         fdatasync(f.fileno())
                     if since_space >= SPACE_CHECK_EVERY:
                         since_space = 0
-                        if free_bytes(self.a.downloads) < self.a.reserve:
-                            raise Fail("no_space", "the disk is nearly full")
+                        free = free_bytes(self.a.downloads)
+                        if free < self.a.reserve:
+                            extra = {"need": self.total - self.got + self.a.reserve} if self.total else {}
+                            raise Fail("no_space", f"the disk filled up: {validate.mib(free)} is free, and "
+                                                   f"{validate.mib(self.a.reserve)} is kept free", free=free, **extra)
                     self.progress()
             except (Fail, Cancelled):
                 raise
@@ -516,7 +552,7 @@ class Fetch:
             os.fsync(f.fileno())
         if self.total is None:
             self.total = self.got
-        return self.verify(hasher.hexdigest())
+        return self.verify(hasher.hexdigest() if hasher else None)
 
     def sniff(self, head, ctype):
         if head[:4] == validate.ZIP_MAGIC:
@@ -527,14 +563,39 @@ class Fetch:
             raise Fail("not_a_cart", "this is a bare .wasm file, not a .wasc cartridge")
         raise Fail("not_a_cart", "this address isn't a cartridge")
 
+    def check_progress(self, checked, to_check, force=False):
+        now = time.monotonic()
+        if force or now - self.last_check >= self.a.progress_every:
+            self.last_check = now
+            emit(state="verifying", got=self.got, total=self.total, checked=checked, to_check=to_check)
+
     def verify(self, sha):
+        """sha is None when the download didn't hash it as it came (a
+        resume, or a part that was already whole): a pass to hash it, then
+        the validator's."""
         self.phase = "verifying"
-        emit(state="verifying", got=self.got, total=self.total)
+        size = os.path.getsize(self.part)
+        hashed = size if sha is None else 0
+        to_check = hashed + size
+        self.check_progress(0, to_check, force=True)
         if sha is None:
-            sha = validate.sha256_file(self.part)
-        res = validate.validate(self.part, url=self.url, memory_budget=self.a.memory_budget)
+            sha = validate.sha256_file(self.part, progress=lambda done, _: self.check_progress(done, to_check))
+
+        def checked(done, total):
+            self.check_progress(hashed + (done * size // total if total else size), to_check)
+
+        res = validate.validate(self.part, url=self.url, memory_budget=self.a.memory_budget, caps=self.caps,
+                                progress=checked)
         if not res["ok"]:
             raise Fail("invalid_cart", res["detail"], reason=res["reason"], validation=res)
+        self.check_progress(to_check, to_check, force=True)
+        try:
+            # For a supervisor that adopts the cart after a crash (the
+            # rename done, the outcome line not read): no need to hash it.
+            sc = self.load_sidecar() or {"url": self.url}
+            write_json_atomic(self.side, {**sc, "size": size, "sha256": sha}, sync=True)
+        except OSError:
+            pass  # then it's hashed there
         # From here the install either happens or it doesn't: a SIGTERM now
         # is noted and ignored, so "cancelled" never describes an installed cart.
         self.committing = True
@@ -574,7 +635,10 @@ def main():
     p.add_argument("--downloads", required=True)
     p.add_argument("--stall", type=float, default=30.0,
                    help="give up after this many seconds without progress, DNS included")
-    p.add_argument("--max-bytes", type=int, default=validate.CAPS["wasc_bytes"])
+    p.add_argument("--max-bytes", type=int, default=None,
+                   help="the largest cart to download (default: --caps' wasc_bytes)")
+    p.add_argument("--caps", type=json.loads, default={},
+                   help="the validator's caps, as JSON: validate.CAPS's keys, any of them")
     p.add_argument("--reserve", type=int, default=256 * MiB,
                    help="free space to leave for saves and logs")
     p.add_argument("--memory-budget", type=int, default=validate.DEFAULT_MEMORY_BUDGET)
@@ -634,7 +698,7 @@ def main():
         sys.exit(EXIT["cancelled"])
     except Fail as f:
         fx.reporting = True
-        if f.kind in DISCARD_PART:
+        if f.kind in DISCARD_PART and not f.keep_part:
             fx.discard()
         state = "interrupted" if f.kind == "interrupted" else "failed"
         extra = dict(f.extra)

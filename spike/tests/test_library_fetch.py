@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The fetch worker against the fault server: every error kind, progress,
-cancel, resume, the size cap, a full disk and a zip bomb.
+cancel, resume, the size cap, a full disk and a zip bomb; the caps it's
+given, and how far verifying has got.
 
   python3 tests/test_library_fetch.py -v        (from spike/; stdlib only)
 
@@ -32,7 +33,7 @@ import zipfile
 from test_library_kit import DEFAULT_MANIFEST, SPIKE, MiB, bomb_cart, cart, fixture, wasm
 
 from fault_server import FaultServer
-from library import fetch, urls
+from library import fetch, urls, validate
 
 WORKER = os.path.join(SPIKE, "library", "fetch.py")
 DNS = os.environ.get("COUCHMIX_TEST_DNS") == "1"
@@ -52,9 +53,9 @@ import sys, time
 sys.path.insert(0, {SPIKE!r})
 from library import validate
 real = validate._inflate_all
-def slow(z):
+def slow(*a):
     time.sleep(5)
-    return real(z)
+    return real(*a)
 validate._inflate_all = slow
 """ + _RUN_WORKER
 # Counts fdatasync calls and says how many on stderr at exit.
@@ -67,6 +68,31 @@ def counted(fd):
     return real(fd)
 os.fdatasync = counted
 atexit.register(lambda: sys.stderr.write(f"syncs {len(calls)}\\n"))
+""" + _RUN_WORKER
+# Hashing at 2 MiB/s, as a big part read from the Pi's SD card goes
+# against a short stall deadline.
+SLOW_HASH = """
+import hashlib, time
+real = hashlib.sha256
+class Slow:
+    def __init__(self, *a):
+        self.h = real(*a)
+    def update(self, b):
+        time.sleep(len(b) / (2 << 20))
+        self.h.update(b)
+    def hexdigest(self):
+        return self.h.hexdigest()
+hashlib.sha256 = Slow
+""" + _RUN_WORKER
+# The worker dies right after it renames the cart in, before it can say so.
+DIES_AFTER_THE_RENAME = """
+import os
+real = os.rename
+def rename(src, dst):
+    real(src, dst)
+    if dst.endswith("cart.wasc"):
+        os._exit(9)
+os.rename = rename
 """ + _RUN_WORKER
 
 
@@ -445,7 +471,84 @@ class TooLarge(FetchBase):
         self.assertFalse(os.path.exists(self.part()))
 
 
+class Caps(FetchBase):
+    def test_the_caps_given_are_the_validators(self):
+        # The supervisor's caps reach the check after the download: with
+        # only the defaults there, a cart its --max-cart-bytes allowed was
+        # downloaded whole and then refused.
+        data = cart(files=[("assets/a.bin", os.urandom(4096))], compression=zipfile.ZIP_STORED)
+        self.srv.put("/caps.wasc", data)
+        r = self.run_worker(self.srv.url("/caps.wasc"), extra=["--caps", json.dumps({"entry_bytes": 1000})])
+        self.assertFailed(r, "invalid_cart")
+        self.assertEqual(r.error["reason"], "too_large")
+        self.assertIn("the limit is 1000 bytes", r.error["detail"])
+        self.assertFalse(os.path.exists(self.part()))
+        caps = {"entry_bytes": 8192, "wasc_bytes": len(data)}
+        r = self.run_worker(self.srv.url("/caps.wasc"), extra=["--caps", json.dumps(caps)])
+        self.assertInstalled(r, data)
+        self.assertEqual(r.last["validation"]["wasm"]["unpacked_total"], 4096 + 158)
+
+    def test_max_bytes_is_the_downloads_and_the_validators(self):
+        r = self.run_worker(self.srv.url("/big.wasc"), extra=["--caps", json.dumps({"wasc_bytes": MiB})])
+        self.assertFailed(r, "too_large")
+        self.assertEqual(r.error["detail"], f"the cartridge is {validate.mib(len(self.big))}; the limit is 1 MiB")
+        r = self.run_worker(self.srv.url("/big.wasc"), extra=["--caps", json.dumps({"wasc_bytes": MiB}),
+                                                              "--max-bytes", str(len(self.big))])
+        self.assertInstalled(r, self.big)
+
+
+class Verifying(FetchBase):
+    def test_says_how_far_it_has_got(self):
+        r = self.run_worker(self.srv.url("/big.wasc"), extra=["--progress-every", "0"])
+        self.assertInstalled(r, self.big)
+        lines = [ln for ln in r.lines if ln["state"] == "verifying"]
+        self.assertGreater(len(lines), 3)
+        self.assertEqual((lines[0]["checked"], lines[-1]["checked"]), (0, len(self.big)))
+        self.assertTrue(all(ln["to_check"] == len(self.big) for ln in lines))
+        self.assertEqual([ln["checked"] for ln in lines], sorted(ln["checked"] for ln in lines))
+        self.assertTrue(all((ln["got"], ln["total"]) == (len(self.big),) * 2 for ln in lines))
+
+    def test_a_resume_is_hashed_while_verifying(self):
+        # Hashing the part before asking for the rest stalled the download
+        # (no progress, "connecting"): past ~2.7 GiB on the Pi it outlasted
+        # the deadline, and every retry did the same. Now the whole file is
+        # hashed at verify, where the deadline doesn't apply, and said.
+        self.srv.script("/big.wasc", {"kind": "short", "after": 3_000_000})
+        r = self.run_worker(self.srv.url("/big.wasc"))
+        self.assertEqual(r.kind, "interrupted")
+        r = self.run_worker(self.srv.url("/big.wasc"), stall=1.0, wrapper=SLOW_HASH)
+        self.assertInstalled(r, self.big)
+        self.assertGreater(r.took, 2.0)
+        self.assertEqual(self.srv.requests("/big.wasc")[-1]["range"], "bytes=3000000-")
+        lines = [ln for ln in r.lines if ln["state"] == "verifying"]
+        self.assertEqual(lines[-1]["checked"], lines[-1]["to_check"])
+        self.assertEqual(lines[-1]["to_check"], 2 * len(self.big), "a pass to hash it, then the check")
+
+    def test_the_hash_is_written_down_before_the_rename(self):
+        # For a supervisor that has to adopt the cart: no need to read it.
+        r = self.run_worker(self.srv.url("/big.wasc"), wrapper=DIES_AFTER_THE_RENAME)
+        self.assertEqual(r.rc, 9)
+        self.assertTrue(os.path.exists(self.dest()))
+        with open(self.sidecar()) as f:
+            sc = json.load(f)
+        self.assertEqual((sc["size"], sc["sha256"]), (len(self.big), hashlib.sha256(self.big).hexdigest()))
+
+
 class Space(FetchBase):
+    def quiet_disk(self):
+        """The library and downloads on a disk nothing else writes to, when
+        there's one (the container's small tmpfs): the checks below leave a
+        margin of a MiB or two, and a busy disk's free space moves more than
+        that between the test's look and the worker's."""
+        if not SMALLFS:
+            return self.dl
+        d = tempfile.mkdtemp(dir=SMALLFS)
+        self.addCleanup(shutil.rmtree, d, True)
+        self.lib, self.dl = os.path.join(d, "library"), os.path.join(d, "downloads")
+        os.makedirs(self.lib)
+        os.makedirs(self.dl)
+        return self.dl
+
     def test_reserve_checked_before_download(self):
         free = fetch.free_bytes(self.root)
         r = self.run_worker(self.srv.url("/game.wasc"), reserve=free + 100 * MiB)
@@ -454,12 +557,31 @@ class Space(FetchBase):
         self.assertEqual(self.srv.requests("/game.wasc"), [])
 
     def test_size_plus_reserve_checked_once_known(self):
-        free = fetch.free_bytes(self.root)
+        dl = self.quiet_disk()
+        free = fetch.free_bytes(dl if os.path.isdir(dl) else self.root)
         # Room for the reserve but not the cart on top of it.
-        r = self.run_worker(self.srv.url("/big.wasc"), reserve=free - 2 * MiB)
+        r = self.run_worker(self.srv.url("/big.wasc"), reserve=free - 2 * MiB, downloads=dl)
         self.assertFailed(r, "no_space")
         self.assertEqual(r.last["got"], 0)
         self.assertEqual(len(self.srv.requests("/big.wasc")), 1)
+        # What the launcher says: what it needs, and what's free.
+        self.assertEqual(r.error["need"], len(self.big) + free - 2 * MiB)
+        self.assertLess(abs(r.error["free"] - free), 64 * MiB)
+
+    def test_a_resume_that_doesnt_fit_keeps_its_part(self):
+        # Making room and resuming is cheaper than starting over.
+        dl = self.quiet_disk()
+        self.srv.script("/big.wasc", {"kind": "short", "after": 1_000_000})
+        self.run_worker(self.srv.url("/big.wasc"), downloads=dl)
+        free = fetch.free_bytes(dl)
+        r = self.run_worker(self.srv.url("/big.wasc"), reserve=free - MiB, downloads=dl)
+        self.assertFailed(r, "no_space")
+        self.assertEqual(r.error["need"], len(self.big) - 1_000_000 + free - MiB)
+        self.assertEqual(os.path.getsize(self.part()), 1_000_000)
+        self.assertTrue(os.path.exists(self.sidecar()))
+        r = self.run_worker(self.srv.url("/big.wasc"), downloads=dl)
+        self.assertInstalled(r, self.big)
+        self.assertEqual(self.srv.requests("/big.wasc")[-1]["range"], "bytes=1000000-")
 
     @unittest.skipUnless(SMALLFS, "needs a small tmpfs (COUCHMIX_TEST_SMALLFS)")
     def test_disk_fills_up(self):
@@ -676,6 +798,9 @@ class Interrupted(FetchBase):
 
 class Cancel(FetchBase):
     def test_cancel_mid_download_keeps_the_part(self):
+        # The worker leaves the part as it is; the supervisor deletes it
+        # (a cancel gives the space back), and a worker that was killed or
+        # crashed leaves it to resume.
         self.srv.always("/big.wasc", {"rate": MiB})
         sent = []
 
