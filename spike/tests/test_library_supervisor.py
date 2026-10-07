@@ -34,10 +34,11 @@ import unittest
 import zipfile
 
 from test_library_kit import (DEFAULT_MANIFEST, SPIKE, SUPERVISOR, MiB, Supervisor, cart, fake_runner, fixture,
-                              old_cart, peer_cart, set_fake_mode, spike_cart, stall_cart, wasm)
+                              old_cart, patch_declared_size, peer_cart, set_fake_mode, spike_cart, stall_cart,
+                              wasm)
 
 from fault_server import FaultServer
-from library import store, urls
+from library import store, urls, validate
 
 RUNNER = shutil.which("wasmcart-run")
 DNS = os.environ.get("COUCHMIX_TEST_DNS") == "1"
@@ -366,7 +367,9 @@ class Failures(Base):
 
 
 class Cancel(Base):
-    def test_cancel_then_resume(self):
+    def test_cancel_gives_the_space_back(self):
+        # A big cart's part is gigabytes: a cancel deletes it, and the next
+        # Download starts over. (An interrupted download keeps it, to resume.)
         self.srv.always("/big.wasc", {"rate": MiB})
         m = self.c.mark()
         gid = self.add("/big.wasc")["id"]
@@ -377,14 +380,27 @@ class Cancel(Base):
         ev = self.wait_download(gid, m)
         self.assertEqual(ev["state"], "cancelled")
         g = self.game(gid)
-        self.assertEqual(g["state"], "not_installed")
-        self.assertGreater(g["partial"]["got"], 200_000)
+        self.assertEqual((g["state"], g["partial"]), ("not_installed", None))
+        self.assertEqual(os.listdir(self.sup.dirs["downloads"]), [])
+        self.assertEqual(self.c.call("storage")["downloads_bytes"], 0)
         self.assertFalse(self.c.call("cancel_download", id=gid)["ok"])
         self.srv.always("/big.wasc", None)
         m = self.c.mark()
         self.c.call("download", id=gid)
         self.assertEqual(self.wait_download(gid, m)["state"], "installed")
-        self.assertTrue(self.srv.requests("/big.wasc")[-1]["range"])
+        self.assertIsNone(self.srv.requests("/big.wasc")[-1]["range"])
+
+    def test_verifying_says_how_far_it_has_got(self):
+        m = self.c.mark()
+        gid = self.add("/big.wasc")["id"]
+        self.assertEqual(self.wait_download(gid, m)["state"], "installed")
+        evs = [e for e in self.c.events("download", m, id=gid) if e["state"] == "verifying"]
+        self.assertTrue(evs)
+        self.assertEqual(evs[0]["to_check"], len(self.big))
+        self.assertTrue(all(0 <= e["checked"] <= e["to_check"] for e in evs))
+        # One line in the log for the state, not one per step.
+        logged = [e for e in self.sup.events() if e["kind"] == "download" and e.get("state") == "verifying"]
+        self.assertEqual(len(logged), 1)
 
     def test_uninstall_during_download(self):
         self.srv.always("/big.wasc", {"rate": MiB})
@@ -3107,6 +3123,15 @@ class RealRunner(Base):
         with open(os.path.join(self.sup.dirs["carts"], "zz-malformed.wasc"), "wb") as f:
             f.write(cart(manifest={"name": "malformed"}, wasm_bytes=b"this is not wasm"))
         self.assertEqual(self.c.call("launch", cart="zz-malformed.wasc")["reason"], "malformed")
+        # An asset over the caps is too large, not malformed: the
+        # supervisor's caps, all of them, and not just the archive's.
+        big = cart(files=[("assets/big.bin", b"x")], compression=zipfile.ZIP_STORED)
+        with open(os.path.join(self.sup.dirs["carts"], "zz-big.wasc"), "wb") as f:
+            f.write(patch_declared_size(big, "assets/big.bin", 257 * MiB))
+        r = self.c.call("launch", cart="zz-big.wasc")
+        self.assertEqual((r["reason"], r["detail"]),
+                         ("cart_too_large", "'assets/big.bin' unpacks to 257 MiB; the limit is 256 MiB"))
+        os.unlink(os.path.join(self.sup.dirs["carts"], "zz-big.wasc"))
         self.assertEqual(self.c.call("list")["carts"], ["crash.wasc", "probe.wasc", "zz-malformed.wasc"])
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", cart="probe.wasc")["ok"])
@@ -3115,6 +3140,50 @@ class RealRunner(Base):
         self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "quit")
         launch = [e for e in self.sup.events() if e["kind"] == "launch"][-1]
         self.assertIn(os.path.join(self.sup.dirs["saves"], "default", "dev-probe.sav"), launch["cmd"])
+
+    def test_the_validator_refuses_the_zip64_offsets_the_runner_cant_open(self):
+        """savecart, repacked so its last entry's offset is only in its
+        zip64 field and its sizes aren't, as Python's zipfile writes an
+        entry past 2 GiB: the runner (miniz) can't open the archive, and
+        the validator says so before a download is installed. The same
+        cart with an ordinary offset opens."""
+        with zipfile.ZipFile(io.BytesIO(fixture("savecart.wasc"))) as src:
+            entries = [(n, src.read(n)) for n in src.namelist()] + [("assets/pad.bin", b"p" * 16)]
+        # Stored, so no size is over the biggest entry: past it, only
+        # offsets (pad.bin's) go in zip64 fields.
+        biggest = max(len(data) for _, data in entries)
+
+        def repack(path, limit):
+            old = zipfile.ZIP64_LIMIT
+            zipfile.ZIP64_LIMIT = limit
+            try:
+                with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as z:
+                    for n, data in entries:
+                        z.writestr(n, data)
+            finally:
+                zipfile.ZIP64_LIMIT = old
+            return path
+
+        def opens(path):
+            env = {**os.environ, "SDL_VIDEODRIVER": "offscreen", "SDL_AUDIODRIVER": "dummy"}
+            p = subprocess.Popen([RUNNER, path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+            try:
+                out, _ = p.communicate(timeout=3)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                out, _ = p.communicate()
+            return b"failed to open ZIP" not in out, out.decode(errors="replace")[-600:]
+
+        bad = repack(os.path.join(self.root, "zip64.wasc"), biggest)
+        with zipfile.ZipFile(bad) as z:
+            self.assertGreater(z.getinfo("assets/pad.bin").header_offset, biggest)
+        self.assertEqual(validate.validate(bad)["reason"], "zip_unsupported")
+        ok, out = opens(bad)
+        self.assertFalse(ok, out)
+        good = repack(os.path.join(self.root, "zip32.wasc"), 0xFFFFFFFE)
+        self.assertTrue(validate.validate(good)["ok"])
+        ok, out = opens(good)
+        self.assertTrue(ok, out)
 
     @unittest.skipUnless(DNS, "needs the fake DNS server (run-library-tests.sh), for a name that isn't an IP")
     def test_the_runner_refuses_the_network_until_its_allowed(self):

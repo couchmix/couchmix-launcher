@@ -316,6 +316,8 @@ class Download:
         self.got = 0
         self.total = None
         self.rate = 0
+        self.checked = None   # while verifying: bytes read of to_check
+        self.to_check = None
         self.final = None        # the worker's outcome line
         self.cancelled = False   # cancel_download asked for it
         self.dropped = False     # uninstall/remove killed it; ignore its outcome
@@ -409,7 +411,7 @@ class Library:
                 "creator": None, "description": None, "cover": None,
                 "size": None, "sha256": None, "etag": None, "last_modified": None,
                 "final_url": None, "redirects": [], "insecure": url.startswith("http:"),
-                "installed_at": None, "validation": None, "error": None,
+                "installed_at": None, "cart_id": None, "validation": None, "error": None,
                 "unplayable": None, "partial": None, "played": {},
                 "last_run": None, "memory_peak_max": None, "tasks_peak_max": None, "runner_abi": None,
                 "save_size": None, "save_locked": None,
@@ -483,9 +485,13 @@ class Library:
                "error": rec["error"], "unplayable": rec["unplayable"],
                "domains": rec["domains"], "network": rec["network"]}
         if self.dl and self.dl.gid == gid:
-            out["download"] = {"state": self.dl.state, "got": self.dl.got, "total": self.dl.total,
-                               "rate": self.dl.rate}
+            out["download"] = self.download_view(self.dl)
         return out
+
+    @staticmethod
+    def download_view(dl):
+        return {"state": dl.state, "got": dl.got, "total": dl.total, "rate": dl.rate,
+                "checked": dl.checked, "to_check": dl.to_check}
 
     # ── commands ──
     def cmd_add(self, msg):
@@ -537,8 +543,7 @@ class Library:
         game["playtime_s"] = self.playtime(gid)
         game["download"] = None
         if self.dl and self.dl.gid == gid:
-            game["download"] = {"state": self.dl.state, "got": self.dl.got, "total": self.dl.total,
-                                "rate": self.dl.rate}
+            game["download"] = self.download_view(self.dl)
         return {"ok": True, "game": game}
 
     def cmd_download(self, msg):
@@ -587,7 +592,7 @@ class Library:
         removed = unlink(self.cart(gid))
         self.writer.dirty(self.dir(gid))
         rec.update(state="not_installed", error=None, partial=None, unplayable=None,
-                   installed_at=None)
+                   installed_at=None, cart_id=None)
         self.write(rec)
         self.sup.events.write("uninstalled", id=gid, removed_cart=removed)
         self.changed(gid)
@@ -668,7 +673,11 @@ class Library:
     def cmd_storage(self, msg):
         st = os.statvfs(self.root)
         carts = sum(os.path.getsize(self.cart(g)) for g in self.games if os.path.exists(self.cart(g)))
-        return {"ok": True, "free": st.f_bavail * st.f_frsize, "total": st.f_blocks * st.f_frsize,
+        # The total is what's used plus what's free to use: not the blocks
+        # ext4 keeps for root (5%, about 6 GB of the Pi's card), which no
+        # game can ever have.
+        used = st.f_blocks - st.f_bfree
+        return {"ok": True, "free": st.f_bavail * st.f_frsize, "total": (used + st.f_bavail) * st.f_frsize,
                 "reserve": self.sup.args.download_reserve, "carts_bytes": carts,
                 "saves_bytes": du(self.saves_root), "downloads_bytes": du(self.downloads),
                 "games": len(self.games)}
@@ -923,7 +932,8 @@ class Library:
             cmd = [a.fetch_python, FETCH, "--url", self.games[gid]["normalized_url"], "--id", gid,
                    "--library", self.root, "--downloads", self.downloads,
                    "--stall", str(a.download_stall), "--reserve", str(a.download_reserve),
-                   "--max-bytes", str(self.sup.max_cart), "--memory-budget", str(self.sup.mem_budget)]
+                   "--caps", json.dumps(self.sup.caps, sort_keys=True),
+                   "--memory-budget", str(self.sup.mem_budget)]
             unit = None
             self.seq += 1
             if a.scope:
@@ -986,14 +996,15 @@ class Library:
         self.sup.events.write("download_dropped", id=gid)
         self.event(dl, "cancelled")
 
-    def event(self, dl, state, error=None):
+    def event(self, dl, state, error=None, progress=False):
+        """progress: the same state as the last event, further on."""
         dl.last_event = time.monotonic()
         msg = {"event": "download", "id": dl.gid, "state": state, "got": dl.got, "total": dl.total,
-               "rate": dl.rate, "error": error}
+               "rate": dl.rate, "checked": dl.checked, "to_check": dl.to_check, "error": error}
         # Progress can be skipped for a client that's behind; the next one
         # says the same and more. State changes can't.
-        self.sup.broadcast(msg, droppable=state == "downloading")
-        if state != "downloading":
+        self.sup.broadcast(msg, droppable=state == "downloading" or progress)
+        if state != "downloading" and not progress:
             self.sup.events.write("download", **{k: v for k, v in msg.items() if k != "event"})
 
     def read_worker(self, dl):
@@ -1016,13 +1027,15 @@ class Library:
         dl.got = msg.get("got", dl.got)
         dl.total = msg.get("total", dl.total)
         dl.rate = msg.get("rate", dl.rate)
+        dl.checked = msg.get("checked", dl.checked)
+        dl.to_check = msg.get("to_check", dl.to_check)
         if state in ("installed", "failed", "interrupted", "cancelled"):
             dl.final = msg
             return
         changed = state != dl.state
         dl.state = state
         if changed or time.monotonic() - dl.last_event >= PROGRESS_EVERY:
-            self.event(dl, state)
+            self.event(dl, state, progress=not changed)
 
     def on_exit(self, dl, rc):
         if self.dl is dl:
@@ -1054,7 +1067,7 @@ class Library:
                        etag=msg.get("etag"), last_modified=msg.get("last_modified"),
                        final_url=msg.get("final_url"), redirects=msg.get("redirects") or [],
                        insecure=bool(msg.get("insecure")), installed_at=time.time(), error=None,
-                       unplayable=None, partial=None)
+                       unplayable=None, partial=None, cart_id=self.cart_id_of(dl.gid, msg.get("size")))
         elif os.path.exists(self.cart(dl.gid)):
             # A cart in place, but no "installed" from the worker: it was
             # killed between its rename and its last line (the SIGKILL after
@@ -1069,7 +1082,13 @@ class Library:
             # Says installed, but there's no cart: removed underneath it.
             rec.update(state="not_installed", error=None)
         elif state == "cancelled":
-            rec.update(state="not_installed", error=None, partial=self.partial(dl.gid))
+            # The player stopped it: the space comes back now (a big cart's
+            # part is gigabytes), and the next Download starts over. The
+            # worker is gone, or never started.
+            unlink(self.part(dl.gid))
+            unlink(self.sidecar(dl.gid))
+            self.writer.dirty(self.downloads)
+            rec.update(state="not_installed", error=None, partial=None)
         elif err and err.get("kind") == "invalid_cart":
             if msg.get("validation"):
                 self.apply_validation(rec, msg["validation"])
@@ -1202,23 +1221,40 @@ class Library:
             self.played_entry(rec, profile)["playtime_s"] = total
             self.write(rec)
 
+    def cart_id_of(self, gid, size):
+        """The installed cart's identity (validate.cart_id), or None if it
+        isn't the size it should be."""
+        try:
+            st = os.stat(self.cart(gid))
+        except OSError:
+            return None
+        return validate.cart_id(st) if st.st_size == size else None
+
     def check_installed(self, gid):
-        """Launch-time check: the file's size and hash, nothing more.
-        Returns None, or (reason, detail) to refuse with."""
+        """Launch-time check, under the lock: that the cart is the file that
+        was installed, by its size and identity (validate.cart_id), without
+        reading it. A big cart's hash is minutes on the Pi's card. Only a
+        cart installed before the record kept its identity, or one whose
+        file was touched since, is hashed, once. Returns None, or (reason,
+        detail) to refuse with."""
         rec = self.games[gid]
         path = self.cart(gid)
         try:
-            size = os.path.getsize(path)
+            st = os.stat(path)
         except OSError:
-            rec.update(state="not_installed", installed_at=None)
+            rec.update(state="not_installed", installed_at=None, cart_id=None)
             self.write(rec)
             self.changed(gid)
             return "not_installed", "the cartridge file is missing; download it again"
-        if size != rec["size"] or validate.sha256_file(path, self.sup.keepalive) != rec["sha256"]:
+        if st.st_size == rec["size"] and rec.get("cart_id") == validate.cart_id(st):
+            return None
+        if st.st_size != rec["size"] or validate.sha256_file(path, self.sup.keepalive) != rec["sha256"]:
             self.discard_changed_cart(rec)
             self.write(rec)
             self.changed(gid)
             return "cart_changed", CART_CHANGED
+        rec["cart_id"] = validate.cart_id(st)
+        self.write(rec)
         return None
 
     def discard_changed_cart(self, rec):
@@ -1226,7 +1262,7 @@ class Library:
         library. Downloading it again is the fix."""
         unlink(self.cart(rec["id"]))
         self.writer.dirty(self.dir(rec["id"]))  # synced before the record's rename
-        rec.update(state="failed", installed_at=None, error={
+        rec.update(state="failed", installed_at=None, cart_id=None, error={
             "kind": "invalid_cart", "retryable": False, "reason": "cart_changed", "detail": CART_CHANGED})
 
     # ── startup ──
@@ -1407,22 +1443,32 @@ class Library:
             # the supervisor died before writing the record, or the record
             # is out of date. Revalidate rather than trust either. Only the
             # worker renames carts in, after its own full check, so the
-            # quick one does here, under the lock.
+            # quick one does here, under the lock, with the caps the worker
+            # had.
             res = validate.validate(cart, url=rec["normalized_url"], memory_budget=self.sup.mem_budget,
-                                    full=False)
+                                    caps=self.sup.caps, full=False)
             if res["ok"]:
                 side = {}
                 try:
                     with open(self.sidecar(gid)) as f:
                         side = json.load(f)
+                    if not isinstance(side, dict):
+                        side = {}
                 except (OSError, ValueError):
                     pass
+                # The worker writes the cart's hash there before its rename.
+                # Without it (a worker from before that), the cart is read:
+                # minutes for a big one, before the supervisor is ready, so
+                # the tick also asks systemd for more time.
+                sha = side.get("sha256") if side.get("size") == res["size"] else None
+                if not isinstance(sha, str):
+                    sha = validate.sha256_file(cart, self.sup.keepalive)
                 self.apply_validation(rec, res)
-                rec.update(state="installed", size=res["size"],
-                           sha256=validate.sha256_file(cart, self.sup.keepalive),
+                rec.update(state="installed", size=res["size"], sha256=sha,
                            etag=side.get("etag", rec.get("etag")),
                            last_modified=side.get("last_modified", rec.get("last_modified")),
                            installed_at=rec.get("installed_at") or os.path.getmtime(cart),
+                           cart_id=self.cart_id_of(gid, res["size"]),
                            error=None, unplayable=None, partial=None)
                 unlink(self.part(gid))
                 unlink(self.sidecar(gid))
@@ -1432,7 +1478,7 @@ class Library:
                 self.writer.dirty(self.dir(gid))
                 self.apply_validation(rec, res)
                 self.set_unplayable(rec, res["reason"], res["detail"], "validation")
-                rec["installed_at"] = None
+                rec.update(installed_at=None, cart_id=None)
                 notes.append(("invalid_cart_removed", f"{gid}: {res['reason']}"))
             return
         u = rec.get("unplayable") or {}
@@ -1449,7 +1495,7 @@ class Library:
                     rec["error"] = {**rec["error"], "reason": refusal[0], "detail": refusal[1]}
             return
         if rec["state"] == "installed" or (rec["state"] == "unplayable" and u.get("source") == "runner"):
-            rec.update(state="not_installed", installed_at=None, unplayable=None)
+            rec.update(state="not_installed", installed_at=None, unplayable=None, cart_id=None)
             notes.append(("cart_missing", gid))
 
 

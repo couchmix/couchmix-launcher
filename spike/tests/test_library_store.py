@@ -2,7 +2,10 @@
 """The store's writer thread, in process, with os.fsync made slow: the
 supervisor's lock and the library commands don't wait for the disk, the
 newest version of a record wins, directory syncs are coalesced and ordered,
-and a fetch worker starts only once its record is on disk.
+and a fetch worker starts only once its record is on disk. And what a big
+cart needs of the store: no read of the whole file at launch or when a
+cart is adopted, the supervisor's caps, and a cancel that gives the space
+back.
 
   python3 tests/test_library_store.py -v     (from spike/; stdlib only)
 """
@@ -18,9 +21,9 @@ import threading
 import time
 import unittest
 
-from test_library_kit import MiB
+from test_library_kit import MiB, cart
 
-from library import store, urls
+from library import store, urls, validate
 
 STALL = 10.0
 
@@ -68,7 +71,8 @@ class FakeSupervisor:
         self.events = Events()
         self.sent = []
         self.failures = {}
-        self.max_cart = 256 * MiB
+        self.caps = dict(validate.CAPS)
+        self.max_cart = self.caps["wasc_bytes"]
         self.mem_budget = 1024 * MiB
 
     def broadcast(self, msg, droppable=False):
@@ -349,6 +353,21 @@ class WriterTest(unittest.TestCase):
         self.assertEqual(self.sup.events.kinds("download_start"), [])
         self.assertEqual(self.on_disk(b)["state"], "not_installed")
 
+    def test_a_cancel_gives_the_space_back(self):
+        # A part from an earlier try is there; the cancel deletes it.
+        self.disk.gate.clear()
+        r, _ = self.cmd("add", url=self.url("c"))
+        c = r["id"]
+        for path in (self.lib.part(c), self.lib.sidecar(c)):
+            with open(path, "w") as f:
+                f.write("x" * 100)
+        r, _ = self.cmd("cancel_download", id=c)
+        self.assertTrue(r["ok"])
+        with self.sup.lock:
+            self.assertIsNone(self.lib.games[c]["partial"])
+        self.assertEqual(os.listdir(self.lib.downloads), [])
+        self.disk.gate.set()
+
     def test_a_failed_write_is_logged_and_the_writer_goes_on(self):
         a, b = self.game("a"), self.game("b")
         os.chmod(self.lib.dir(a), 0o500)
@@ -364,6 +383,128 @@ class WriterTest(unittest.TestCase):
             os.chmod(self.lib.dir(a), 0o755)
         self.assertEqual([e["id"] for e in self.sup.events.kinds("record_write_failed")], [a])
         self.assertEqual(self.on_disk(b)["play_count"], 7)
+
+
+
+class BigCarts(unittest.TestCase):
+    """Nothing reads a whole installed cart under the lock, where a big
+    one would hold the supervisor for minutes (~90 MiB/s on the Pi's card):
+    launch checks the file's identity, and a cart adopted after a crash
+    takes the hash its worker wrote down."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="m3lib-big-")
+        self.sup = FakeSupervisor(self.root, sys.executable)
+        self.lib = store.Library(self.sup)
+        self.hashed = []
+        self.real_sha = validate.sha256_file
+
+        def counted(path, *a, **kw):
+            self.hashed.append(path)
+            return self.real_sha(path, *a, **kw)
+        validate.sha256_file = counted
+
+    def tearDown(self):
+        validate.sha256_file = self.real_sha
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def put(self, gid, data, state="installed", **fields):
+        """A game whose cart is data, installed as the fetch worker would."""
+        url = f"http://127.0.0.1:9/{gid}.wasc"
+        gid = urls.game_id(urls.normalize(url))
+        os.makedirs(self.lib.dir(gid))
+        path = self.lib.cart(gid)
+        with open(path, "wb") as f:
+            f.write(data)
+        os.chmod(path, 0o444)
+        rec = self.lib.new_record(url, urls.normalize(url), gid)
+        rec.update(state=state, size=len(data), sha256=validate.sha256_file(path), **fields)
+        self.lib.games[gid] = rec
+        self.hashed.clear()
+        return gid, rec
+
+    def test_launch_checks_the_files_identity_not_its_bytes(self):
+        gid, rec = self.put("a", cart())
+        rec["cart_id"] = validate.cart_id(os.stat(self.lib.cart(gid)))
+        self.assertIsNone(self.lib.check_installed(gid))
+        self.assertEqual(self.hashed, [])
+
+    def test_a_cart_from_before_identities_is_hashed_once(self):
+        gid, rec = self.put("b", cart())
+        self.assertIsNone(rec["cart_id"])
+        self.assertIsNone(self.lib.check_installed(gid))
+        self.assertEqual(len(self.hashed), 1)
+        self.assertEqual(rec["cart_id"], validate.cart_id(os.stat(self.lib.cart(gid))))
+        self.assertIsNone(self.lib.check_installed(gid))
+        self.assertEqual(len(self.hashed), 1)
+
+    def test_a_touched_cart_is_hashed_and_a_changed_one_taken_out(self):
+        gid, rec = self.put("c", cart())
+        path = self.lib.cart(gid)
+        rec["cart_id"] = validate.cart_id(os.stat(path))
+        # The same bytes, another file (a new inode, or the old one's number
+        # with new times): read, and kept. A file's times move by the
+        # kernel's tick, so the test waits one out before each change.
+        with open(path, "rb") as f:
+            data = f.read()
+        time.sleep(0.05)
+        os.unlink(path)
+        with open(path, "wb") as f:
+            f.write(data)
+        self.assertIsNone(self.lib.check_installed(gid))
+        self.assertEqual(len(self.hashed), 1)
+        # Other bytes, the same size: taken out.
+        time.sleep(0.05)
+        os.chmod(path, 0o644)
+        with open(path, "r+b") as f:
+            f.seek(len(data) - 30)
+            f.write(b"\xff")
+        self.assertEqual(self.lib.check_installed(gid)[0], "cart_changed")
+        self.assertFalse(os.path.exists(path))
+        self.assertEqual((rec["state"], rec["cart_id"]), ("failed", None))
+
+    def test_an_adopted_cart_takes_its_workers_hash(self):
+        # The worker renamed it in and died before its last line: its
+        # sidecar has the hash it computed as it downloaded.
+        gid, rec = self.put("d", cart(), state="downloading")
+        with open(self.lib.sidecar(gid), "w") as f:
+            json.dump({"url": rec["normalized_url"], "etag": '"e"', "size": rec["size"],
+                       "sha256": rec["sha256"]}, f)
+        sha, rec["sha256"] = rec["sha256"], None
+        self.lib.reconcile_one(rec, [])
+        self.assertEqual((rec["state"], rec["sha256"], rec["etag"]), ("installed", sha, '"e"'))
+        self.assertEqual(rec["cart_id"], validate.cart_id(os.stat(self.lib.cart(gid))))
+        self.assertEqual(self.hashed, [])
+        self.assertFalse(os.path.exists(self.lib.sidecar(gid)))
+
+    def test_without_the_workers_hash_an_adopted_cart_is_read(self):
+        gid, rec = self.put("e", cart(), state="downloading")
+        with open(self.lib.sidecar(gid), "w") as f:
+            json.dump({"url": rec["normalized_url"], "size": rec["size"] + 1, "sha256": "0" * 64}, f)
+        sha, rec["sha256"] = rec["sha256"], None
+        self.lib.reconcile_one(rec, [])
+        self.assertEqual((rec["state"], rec["sha256"]), ("installed", sha))
+        self.assertEqual(self.hashed, [self.lib.cart(gid)])
+
+    def test_an_adopted_cart_is_judged_by_the_supervisors_caps(self):
+        # A worker installed it under the supervisor's caps; the record
+        # wasn't written. Judged by the defaults instead, it was deleted.
+        files = [("assets/a.bin", os.urandom(4096))]
+        gid, rec = self.put("f", cart(files=files), state="downloading")
+        self.sup.caps = {**validate.CAPS, "entry_bytes": 1000}
+        self.lib.reconcile_one(rec, [])
+        self.assertEqual((rec["state"], rec["unplayable"]["reason"]), ("unplayable", "too_large"))
+        gid, rec = self.put("g", cart(files=files), state="downloading")
+        self.sup.caps = {**validate.CAPS, "entry_bytes": 8192}
+        self.lib.reconcile_one(rec, [])
+        self.assertEqual(rec["state"], "installed")
+        self.assertTrue(os.path.exists(self.lib.cart(gid)))
+
+    def test_storage_leaves_out_roots_blocks(self):
+        st = os.statvfs(self.lib.root)
+        r = self.lib.cmd_storage({})
+        self.assertEqual(r["total"], (st.f_blocks - st.f_bfree + st.f_bavail) * st.f_frsize)
+        self.assertLessEqual(r["free"], r["total"])
 
 
 if __name__ == "__main__":

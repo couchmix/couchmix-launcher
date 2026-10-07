@@ -532,8 +532,12 @@ class Supervisor:
         self.launch_seq = self.last_run()
         self.mem_max = parse_bytes(args.memory_max)
         self.mem_budget = parse_bytes(args.memory_budget or args.memory_max)
-        self.max_cart = parse_bytes(args.max_cart_bytes)
+        self.max_cart = parse_bytes(args.max_cart_bytes) if args.max_cart_bytes else validate.CAPS["wasc_bytes"]
+        # One set of caps for every check of a cart: the download's, a cart
+        # adopted after a crash, a dev cart.
+        self.caps = {**validate.CAPS, "wasc_bytes": self.max_cart}
         args.download_reserve = parse_bytes(args.download_reserve)
+        self.ready = False  # READY=1 sent
         self.library = store.Library(self)
         self.dev_checks = {}  # dev cart path -> ((size, mtime_ns), validation)
         # Wakes the serve loop when a client has output waiting.
@@ -546,8 +550,10 @@ class Supervisor:
 
     def keepalive(self):
         """For long work under the lock, which keeps the watchdog thread
-        from pinging systemd: this is progress, not a hang."""
-        sd_notify("WATCHDOG=1")
+        from pinging systemd: this is progress, not a hang. Before READY=1
+        (reconcile reading a cart it adopts), it's the start timeout that
+        would end us, so that's pushed back too."""
+        sd_notify("WATCHDOG=1" if self.ready else "WATCHDOG=1\nEXTEND_TIMEOUT_USEC=60000000")
 
     # ── client I/O ──
     #
@@ -707,8 +713,7 @@ class Supervisor:
         else:
             # Under the lock, so not the full CRC pass: a dev cart is
             # copied here by hand, not downloaded.
-            res = validate.validate(path, memory_budget=self.mem_budget,
-                                    caps={"wasc_bytes": self.max_cart}, full=False)
+            res = validate.validate(path, memory_budget=self.mem_budget, caps=self.caps, full=False)
             self.dev_checks[path] = (key, res)
         info = {"bytes": res["size"], "gl": res["meta"].get("gl"),
                 "mem_min_bytes": (res["wasm"] or {}).get("mem_min_bytes"),
@@ -717,9 +722,7 @@ class Supervisor:
         if not res["ok"]:
             # The reasons the milestone 001/002 bench knows, kept.
             reason = {"memory_over_budget": "memory_over_budget", "abi_unsupported": "abi_unsupported",
-                      "abi_too_new": "abi_too_new"}.get(res["reason"], "malformed")
-            if res["size"] and res["size"] > self.max_cart:
-                reason = "cart_too_large"
+                      "abi_too_new": "abi_too_new", "too_large": "cart_too_large"}.get(res["reason"], "malformed")
             return info, (reason, res["detail"])
         return info, None
 
@@ -1776,6 +1779,7 @@ class Supervisor:
         threading.Thread(target=self.watchdog, daemon=True).start()
         self.events.write("supervisor_start", pid=os.getpid(), args=vars(self.args))
         sd_notify("READY=1")
+        self.ready = True
         print(f"couchmix-supervisor: listening on {path}", flush=True)
         while True:
             # Ask for writability only where output is waiting.
@@ -1895,7 +1899,9 @@ def main():
                    help="largest declared wasm memory allowed (default: --memory-max)")
     p.add_argument("--reject-declared-max", action=argparse.BooleanOptionalAction, default=False,
                    help="also reject carts whose declared (or absent) memory maximum is over budget")
-    p.add_argument("--max-cart-bytes", default="256M")
+    p.add_argument("--max-cart-bytes", default=None,
+                   help="the largest cart to download or launch (default: the validator's, "
+                        f"{validate.CAPS['wasc_bytes'] >> 30}G)")
     p.add_argument("--tasks-max", type=int, default=64,
                    help="each game scope's TasksMax: every v4 cart peaked at 11 tasks on the Pi, and "
                         "a network lookup adds libuv's 4 workers (milestone 011)")
