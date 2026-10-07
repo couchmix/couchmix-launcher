@@ -182,7 +182,9 @@ frames, and a line counts only when its bytes have moved on from the last
 stop is ended at the same deadline as a cart stuck in its own code, which
 sends nothing, and the hang's detail says where the load stopped. The
 progress goes to events.jsonl as "loading" (load, done, total, runner_us),
-at most once a second, and the end of a load whose start was logged.
+at most once a second, and the end of a load whose start was logged. A
+quit (or restart) waits for a load as the runner does: --quit-grace runs
+from the SIGTERM or the load's last progress, whichever is later.
 
 Repeated failures: --max-failures abnormal exits in a row (a crash, trap,
 hang, OOM kill, tasks_max, launch timeout or force quit; not the runner's
@@ -494,6 +496,7 @@ class Game:
         # of life was one; and what was last written to events.jsonl.
         self.load = None
         self.in_load = False
+        self.load_at = None  # when its bytes last moved
         self.load_logged = (None, 0.0)  # (load, when)
         self.paused = False
         self.raise_pending = False  # first frame out, held below the launcher
@@ -1083,7 +1086,7 @@ class Supervisor:
         if not moved:
             return
         now = time.monotonic()
-        game.last_beat = now
+        game.last_beat = game.load_at = now
         game.in_load = True
         game.load = (load, done, total)
         logged, when = game.load_logged
@@ -1093,7 +1096,11 @@ class Supervisor:
                               total=total, runner_us=us)
 
     def hang_detail(self, game, what, now):
-        detail = f"{what} for {now - game.last_beat:.1f}s"
+        return self.load_stopped(game, f"{what} for {now - game.last_beat:.1f}s")
+
+    @staticmethod
+    def load_stopped(game, detail):
+        """detail, and where the load stopped if the game was in one."""
         if game.in_load and game.load and game.load[1] < game.load[2]:
             _, done, total = game.load
             detail += f"; loading stopped at {done >> 20} of {total >> 20} MiB"
@@ -1636,12 +1643,23 @@ class Supervisor:
         with self.lock:
             if self.game is not game:
                 return
+            # A long asset load when the SIGTERM came: the runner quits, and
+            # saves, once the frame it's in ends, after the load. So the
+            # grace runs from the load's last progress, and Close game
+            # mid-load isn't a quit_timeout while its bytes move; one that
+            # stalls is ended --quit-grace after its last.
+            if game.load_at is not None:
+                left = game.load_at + self.args.quit_grace - time.monotonic()
+                if left > 0:
+                    later(left, self._quit_timeout, game)
+                    return
             if game.kill_reason == "cancelled":
                 # Still cancelled: a slow exit isn't the game's failure here.
                 self.kill_game("cancelled", f"cancelled while starting; did not exit within "
                                             f"{self.args.quit_grace}s of SIGTERM")
             else:
-                self.kill_game("quit_timeout", f"did not exit within {self.args.quit_grace}s of SIGTERM")
+                self.kill_game("quit_timeout", self.load_stopped(
+                    game, f"did not exit within {self.args.quit_grace}s of SIGTERM"))
 
     def tasks_max_hit(self, game, now):
         """The runner was refused a thread. On the Pi it then waits forever

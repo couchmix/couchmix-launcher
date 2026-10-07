@@ -1474,7 +1474,7 @@ class LongLoad(Base):
     never move, is a hang at the usual deadline, and a cart stuck in its own
     code is ended as before. The fake's load starts after 30 frames (about
     0.5 s) and takes 3 s, three times the deadline here."""
-    extra = ("--heartbeat-deadline", "1.0", "--warmup", "0")
+    extra = ("--heartbeat-deadline", "1.0", "--warmup", "0", "--quit-grace", "1.5")
 
     def start(self, mode):
         gid = self.install("/game.wasc")
@@ -1588,6 +1588,35 @@ class LongLoad(Base):
         time.sleep(1.5)
         self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
         self.assertTrue([e for e in self.sup.events() if e["kind"] == "runner_resumed"])
+
+    def test_quit_during_a_load(self):
+        # Close game a quarter of the way in: the fake, like the runner,
+        # quits once the load and its frame are done, 2.25 s later, past
+        # the grace of 1.5 s. The grace runs from the load's progress.
+        m = self.start("load")
+        deadline = time.monotonic() + 5
+        while not self.loading() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.5)
+        self.assertTrue(self.c.call("quit")["ok"])
+        term = self.c.wait_event("terminated", m, 10)
+        self.assertIsNotNone(term, self.sup.output())
+        self.assertEqual(term["reason"], "quit", term)
+        self.assertEqual(self.loading()[-1]["done"], 256 << 20)
+
+    def test_quit_during_a_stalled_load(self):
+        # The bytes stop 1 s in: the grace runs out 1.5 s after the last.
+        m = self.start("load_stall")
+        deadline = time.monotonic() + 5
+        while not self.loading() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(self.c.call("quit")["ok"])
+        term = self.c.wait_event("terminated", m, 10)
+        self.assertIsNotNone(term, self.sup.output())
+        self.assertEqual(term["reason"], "quit_timeout", term)
+        self.assertIn("loading stopped at 85 of 256 MiB", term["detail"])
+        kill = [e for e in self.sup.events() if e["kind"] == "kill"][-1]
+        self.assertTrue(1.45 + 1.0 <= kill["t"] - self.frames()[-1][1] <= 1.5 + 1.0 + 0.6, kill)
 
     def test_home_during_a_stalled_load(self):
         m = self.start("load_stall")
