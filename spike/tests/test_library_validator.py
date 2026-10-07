@@ -4,11 +4,13 @@
   python3 tests/test_library_validator.py -v        (from spike/; stdlib only)
 """
 
+import io
 import json
 import os
 import shutil
 import tempfile
 import time
+import tracemalloc
 import unittest
 import zipfile
 
@@ -103,17 +105,20 @@ class ZipRules(Base):
         GiB = 1 << 30
         self.assertEqual(validate.CAPS, {"wasc_bytes": 16 * GiB, "wasm_bytes": 128 * MiB,
                                          "entry_bytes": 256 * MiB, "total_bytes": 64 * GiB,
-                                         "entries": 100_000, "manifest_bytes": MiB})
+                                         "entries": 100_000, "directory_bytes": 64 * MiB,
+                                         "manifest_bytes": MiB})
 
     def test_wasm_declared_size_cap(self):
         # Declares 129 MiB, holds a few hundred bytes: refused on the
         # declaration alone, before anything is inflated.
         self.refused(patch_declared_size(cart(compression=zipfile.ZIP_STORED), "cart.wasm", 129 * MiB),
-                     "too_large")
+                     "file_too_large")
 
     def test_single_entry_cap(self):
         data = cart(files=[("assets/big.bin", b"x")], compression=zipfile.ZIP_STORED)
-        r = self.refused(patch_declared_size(data, "assets/big.bin", 257 * MiB), "too_large")
+        # One file over its cap: file_too_large, which the launcher says
+        # apart from a game that's too big.
+        r = self.refused(patch_declared_size(data, "assets/big.bin", 257 * MiB), "file_too_large")
         self.assertEqual(r["detail"], "'assets/big.bin' unpacks to 257 MiB; the limit is 256 MiB")
         self.accepted(patch_declared_size(data, "assets/big.bin", 256 * MiB), full=False)
 
@@ -123,7 +128,7 @@ class ZipRules(Base):
         data = cart(files=[("assets/big.bin", b"x")], compression=zipfile.ZIP_STORED)
         caps = {"entry_bytes": 4 << 30}
         self.accepted(patch_declared_size(data, "assets/big.bin", (1 << 31) - 1), caps=caps, full=False)
-        r = self.refused(patch_declared_size(data, "assets/big.bin", 1 << 31), "too_large", caps=caps)
+        r = self.refused(patch_declared_size(data, "assets/big.bin", 1 << 31), "file_too_large", caps=caps)
         self.assertIn("the limit is 2 GiB", r["detail"])
 
     def test_total_unpacked_cap(self):
@@ -166,6 +171,39 @@ class ZipRules(Base):
         self.refused(data, "too_large", caps={"entries": 69_999})
         self.refused(b"PK\x03\x04" + b"\0" * 60 + data, "zip_ambiguous")
 
+    def test_directory_size_cap(self):
+        # Entries with 64 KiB comments: zipfile reads the directory whole
+        # and keeps every comment, so it's the directory's size that the
+        # check costs, whatever the entry count. A 125 MiB cart of 2,000
+        # took 299 MiB to check, and a bigger one was killed by the fetch
+        # worker's 512M MemoryMax, again on every Retry.
+        def commented(n):
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as z:
+                z.writestr("manifest.json", json.dumps(DEFAULT_MANIFEST))
+                z.writestr("cart.wasm", wasm())
+                for i in range(n):
+                    zi = zipfile.ZipInfo(f"a/{i}")
+                    zi.comment = b"c" * 65535
+                    z.writestr(zi, b"")
+            return buf.getvalue()
+
+        data = commented(40)  # 2.5 MiB of directory
+        self.accepted(data)
+        r = self.refused(data, "too_large", caps={"directory_bytes": MiB})
+        self.assertIn("directory is", r["detail"])
+        # Over the 64 MiB cap: refused before the directory is read.
+        path = write(os.path.join(self.dir, "c.wasc"), commented(1100))
+        tracemalloc.start()
+        try:
+            r = validate.validate(path, url=URL)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertEqual((r["reason"], r["detail"]),
+                         ("too_large", "the cartridge's directory is 69 MiB; the limit is 64 MiB"))
+        self.assertLess(peak, 4 * MiB)
+
     def test_progress_follows_the_full_pass(self):
         data = cart(files=[(f"assets/{i}.bin", os.urandom(300_000)) for i in range(4)],
                     compression=zipfile.ZIP_STORED)
@@ -187,7 +225,7 @@ class ZipRules(Base):
         data = bomb_cart(300 * MiB)
         self.assertLess(len(data), 2 * MiB)
         t = time.monotonic()
-        self.refused(data, "too_large")
+        self.refused(data, "file_too_large")
         self.assertLess(time.monotonic() - t, 1.0)
 
     def test_zip_bomb_lying_about_its_size(self):
@@ -244,6 +282,10 @@ class Zip64(Base):
         r = validate.validate(self.big(11), full=False)
         self.assertEqual(r["reason"], "zip_unsupported", r["detail"])
         self.assertIn("'assets/08.bin'", r["detail"])
+        # The player reads this: it says who could fix it, and asks
+        # nothing of them.
+        self.assertIn("only the game's publisher can pack it another way", r["detail"])
+        self.assertNotIn("repack", r["detail"])
         # The same cart with zip64 only where a field can't hold the value
         # (Info-ZIP, Go, Java) is fine.
         r = validate.validate(self.big(11, zip64_limit=0xFFFFFFFE), full=False)

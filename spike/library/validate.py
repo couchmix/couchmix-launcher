@@ -13,8 +13,10 @@ What's checked, and why (see docs/MILESTONE_003.md):
   in the archive, so anything they could read differently is refused:
   prepended data, duplicate names, names that differ only in case (miniz
   looks files up case-insensitively). Stored and deflate only, nothing
-  encrypted, every declared size under the caps, and the entry count
-  checked before zipfile builds an object per entry. Archives over 4 GiB
+  encrypted, every declared size under the caps, and the entry count and
+  the directory's size checked before zipfile builds an object per entry.
+  One file over its cap is file_too_large; the whole cart over one of
+  its caps, too_large. Archives over 4 GiB
   are zip64, which both read; an entry whose offset only its zip64 field
   gives, in an archive too small for miniz's check of it, is refused, as
   the runner can't open it (see _count_entries). With full=True (the
@@ -94,6 +96,12 @@ CAPS = {
     # refused here for having many small assets. The quick check runs
     # under the supervisor's lock, and its cost is the entry count's.
     "entries": 100_000,
+    # The central directory. zipfile reads it whole and keeps each entry's
+    # extra field and comment, so its size is what the check costs in
+    # memory, about twice over: the entry count alone doesn't bound it
+    # (64 KiB comments). 100,000 entries with 255-byte names and zip64
+    # fields are 33 MiB.
+    "directory_bytes": 64 * MiB,
     "manifest_bytes": 1 * MiB,
 }
 # Whatever the caps say: the runner's wc_asset_size and wc_load_asset give
@@ -483,21 +491,23 @@ def abi_refusal(abi):
 # offset is only there (0xFFFFFFFF), with sizes that aren't, fails that
 # check unless the archive reaches past 4 GiB + 30 + its compressed size:
 # "failed to open ZIP". Python's zipfile writes offsets that way from
-# 2 GiB on; Info-ZIP, Go and Java only past 4 GiB. Fixed on the fork's
-# zip64-local-header-offset branch; until the console's runner has it,
-# such a cart is refused here rather than at launch.
+# 2 GiB on; Info-ZIP, Go, Java and wasmcart's own packer (yazl) only past
+# 4 GiB. Fixed on the fork's zip64-local-header-offset branch; until the
+# console's runner has it, such a cart is refused here rather than at
+# launch (and before its download, when the server takes Range requests:
+# fetch.py's precheck).
 _ZIP32_MAX = 0xFFFFFFFF
 _LOCAL_HEADER = 30
 
 
-def _count_entries(path, caps):
+def _count_entries(src, caps):
     """Walk the central directory's headers and count them, before zipfile
     builds an object for each. zipfile's own loop runs to the directory's
     size, whatever count the archive claims, and a big cart of 46-byte
     headers would be gigabytes of ZipInfo. Each is checked the way miniz
     checks it on the way, too."""
-    archive = os.path.getsize(path)
-    with open(path, "rb") as f:
+    archive = src.size
+    with src.open() as f:
         try:
             end = zipfile._EndRecData(f)
         except OSError:
@@ -505,6 +515,9 @@ def _count_entries(path, caps):
         if not end:
             raise Refused("zip_damaged", "the cartridge's archive is damaged (no central directory)")
         size_cd, offset_cd = end[zipfile._ECD_SIZE], end[zipfile._ECD_OFFSET]
+        if size_cd > caps["directory_bytes"]:
+            raise Refused("too_large", f"the cartridge's directory is {mib(size_cd)}; "
+                                       f"the limit is {mib(caps['directory_bytes'])}")
         if end[zipfile._ECD_SIGNATURE] == zipfile.stringEndArchive64:
             # Where a zip64 end record says it is moved between 3.13
             # releases (Debian's 3.13.5 and 3.13.7 differ), so trust the
@@ -532,10 +545,11 @@ def _count_entries(path, caps):
             if comp != _ZIP32_MAX and local + _LOCAL_HEADER + comp > archive:
                 nm = f.read(name_len).decode("utf-8", "replace")
                 if local == _ZIP32_MAX:
+                    # Said to a player, who can't repack anything.
                     raise Refused("zip_unsupported",
-                                  f"{nm!r} is placed with a zip64 offset this console's runner can't read "
-                                  "(as Python's zipfile writes past 2 GiB); repack the cartridge with zip64 "
-                                  "only past 4 GiB")
+                                  f"{nm!r} is placed with a zip64 offset, as Python's zipfile writes past "
+                                  "2 GiB, which this console's runner can't read yet; only the game's "
+                                  "publisher can pack it another way")
                 raise Refused("zip_damaged", f"the cartridge's archive is damaged ({nm!r} is past its end)")
             f.seek(name_len + extra_len + comment_len, os.SEEK_CUR)
             pos += 46 + name_len + extra_len + comment_len
@@ -544,13 +558,29 @@ def _count_entries(path, caps):
                 raise Refused("too_large", f"the cartridge has more than {caps['entries']} files")
 
 
-def _check_zip(path, caps):
-    with open(path, "rb") as f:
+class _File:
+    """A cart on disk. The fetch worker's precheck passes validate()
+    something else with the same three: the cart on its server, read with
+    Range requests (fetch.RangeSource)."""
+
+    def __init__(self, path):
+        self.path = path
+        self.size = os.path.getsize(path)
+
+    def open(self):
+        return open(self.path, "rb")
+
+    def for_zipfile(self):
+        return self.path
+
+
+def _check_zip(src, caps):
+    with src.open() as f:
         if f.read(4) != ZIP_MAGIC:
             raise Refused("not_a_zip", "this isn't a cartridge (it isn't a zip archive)")
-    _count_entries(path, caps)
+    _count_entries(src, caps)
     try:
-        z = zipfile.ZipFile(path)
+        z = zipfile.ZipFile(src.for_zipfile())
     except (zipfile.BadZipFile, OSError, ValueError, EOFError) as e:
         raise Refused("zip_damaged", f"the cartridge's archive is damaged ({e})") from None
     try:
@@ -583,7 +613,10 @@ def _check_entries(infos, caps):
                           f"{i.filename!r} uses compression method {i.compress_type}; only stored and deflate are supported")
         limit = min(caps["entry_bytes"], RUNNER_ENTRY_MAX)
         if i.file_size > limit:
-            raise Refused("too_large", f"{i.filename!r} unpacks to {mib(i.file_size)}; the limit is {mib(limit)}")
+            # One file, not the game: file_too_large, which the launcher
+            # says apart from a game that's too big.
+            raise Refused("file_too_large",
+                          f"{i.filename!r} unpacks to {mib(i.file_size)}; the limit is {mib(limit)}")
         total += i.file_size
     if total > caps["total_bytes"]:
         raise Refused("too_large", f"the cartridge unpacks to {mib(total)}; the limit is {mib(caps['total_bytes'])}")
@@ -664,7 +697,8 @@ def _inflate_all(z, progress=None):
         progress(total, total)
 
 
-def validate(path, url=None, memory_budget=DEFAULT_MEMORY_BUDGET, caps=None, full=True, progress=None):
+def validate(path, url=None, memory_budget=DEFAULT_MEMORY_BUDGET, caps=None, full=True, progress=None,
+             source=None):
     """Validate a .wasc. Never raises for a bad cart: returns a dict with
     ok, reason, detail, size, meta (for the game page), wasm facts, the raw
     manifest and took_s.
@@ -673,7 +707,9 @@ def validate(path, url=None, memory_budget=DEFAULT_MEMORY_BUDGET, caps=None, ful
     holding the supervisor's lock: that's a pass over the whole file, a
     minute and a half per 8 GiB on the Pi. Everything else is the same, and
     costs what the entry count does. progress(done, total) follows the full
-    pass (see _inflate_all)."""
+    pass (see _inflate_all). source, in place of path: where else the cart
+    is read from (see _File); a BaseException it raises isn't a refusal,
+    and passes through."""
     caps = {**CAPS, **(caps or {})}
     t0 = time.monotonic()
     res = {"ok": False, "reason": None, "detail": None, "size": None, "meta": None,
@@ -681,13 +717,14 @@ def validate(path, url=None, memory_budget=DEFAULT_MEMORY_BUDGET, caps=None, ful
     z = None
     try:
         try:
-            size = os.path.getsize(path)
+            src = source or _File(path)
         except OSError as e:
             raise Refused("missing", f"can't read the cartridge ({e.strerror})") from None
+        size = src.size
         res["size"] = size
         if size > caps["wasc_bytes"]:
             raise Refused("too_large", f"the cartridge is {mib(size)}; the limit is {mib(caps['wasc_bytes'])}")
-        z, by_fold, total = _check_zip(path, caps)
+        z, by_fold, total = _check_zip(src, caps)
         manifest = _read_manifest(z, by_fold, caps)
         res["manifest"] = manifest
         meta = page_meta(manifest, url)
@@ -714,7 +751,8 @@ def validate(path, url=None, memory_budget=DEFAULT_MEMORY_BUDGET, caps=None, ful
         if info is None:
             raise Refused("no_wasm", f"the cartridge has no {entry}")
         if info.file_size > caps["wasm_bytes"]:
-            raise Refused("too_large", f"{entry} unpacks to {mib(info.file_size)}; the limit is {mib(caps['wasm_bytes'])}")
+            raise Refused("file_too_large",
+                          f"{entry} unpacks to {mib(info.file_size)}; the limit is {mib(caps['wasm_bytes'])}")
         try:
             with z.open(info) as f:
                 facts = parse_wasm_prefix(f, info.file_size)
@@ -776,6 +814,15 @@ def cart_id(st):
     rewrites it, so a change of contents is a change of these. A list, as
     it's kept in JSON."""
     return [st.st_size, st.st_ino, st.st_mtime_ns, st.st_ctime_ns]
+
+
+def same_contents(kept, now):
+    """Two cart_ids of the same contents, as far as can be told without
+    reading them: the size and the modification time. A copy that keeps
+    its times (cp -a, rsync -a, a restore) has a new inode and ctime, as
+    rsync's own quick check assumes. A write changes the mtime."""
+    return (isinstance(kept, list) and len(kept) == 4 and isinstance(now, list) and len(now) == 4
+            and kept[0] == now[0] and kept[2] == now[2])
 
 
 # GL functions the runner implements: gl_table in src/gl_imports.cpp on
