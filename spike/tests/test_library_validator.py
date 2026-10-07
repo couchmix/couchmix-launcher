@@ -274,33 +274,29 @@ class Zip64(Base):
         r = validate.validate(path)
         self.assertTrue((r["ok"], r["full"]), r["detail"])
 
-    def test_zip64_offsets_the_runner_cant_read_are_refused(self):
+    def test_zip64_offsets_from_2_gib(self):
         # 11 x 256 MiB: 2.75 GiB. Python's zipfile gives the offsets past
-        # 2 GiB only in their zip64 field, and the runner's miniz checks the
-        # 32-bit one first (0xFFFFFFFF + the entry > the file): "failed to
-        # open ZIP" at launch. Refused here instead.
-        r = validate.validate(self.big(11), full=False)
-        self.assertEqual(r["reason"], "zip_unsupported", r["detail"])
-        self.assertIn("'assets/08.bin'", r["detail"])
-        # The player reads this: it says who could fix it, and asks
-        # nothing of them.
-        self.assertIn("only the game's publisher can pack it another way", r["detail"])
-        self.assertNotIn("repack", r["detail"])
-        # The same cart with zip64 only where a field can't hold the value
-        # (Info-ZIP, Go, Java) is fine.
+        # 2 GiB only in their zip64 field, which the runner reads since the
+        # fork's zip64-local-header-offset fix; so does this.
+        path = self.big(11)
+        with zipfile.ZipFile(path) as z:
+            self.assertGreater(z.getinfo("assets/08.bin").header_offset, 1 << 31)
+        r = validate.validate(path, full=False)
+        self.assertTrue(r["ok"], r["detail"])
+        # As with zip64 only where a field can't hold the value (Info-ZIP,
+        # Go, Java).
         r = validate.validate(self.big(11, zip64_limit=0xFFFFFFFE), full=False)
         self.assertTrue(r["ok"], r["detail"])
 
     def test_a_small_cart_with_a_zip64_offset(self):
-        # What the runner refuses, small: one entry's offset only in its
-        # zip64 field, with 32-bit sizes, in an archive of a few hundred
-        # bytes (checked against the runner itself in
-        # test_library_supervisor.RunnerAgrees).
+        # The same, small: one entry's offset only in its zip64 field, with
+        # 32-bit sizes, in an archive of a few hundred bytes (checked
+        # against the runner itself in test_library_supervisor).
         path = big_zip(os.path.join(self.dir, "z.wasc"), [("assets/a.bin", 100)], zip64_limit=150, late=False)
         with zipfile.ZipFile(path) as z:
             self.assertGreater(z.getinfo("assets/a.bin").header_offset, 150)
         r = validate.validate(path)
-        self.assertEqual(r["reason"], "zip_unsupported", r["detail"])
+        self.assertTrue((r["ok"], r["full"]), r["detail"])
         self.assertTrue(validate.validate(big_zip(path, [("assets/a.bin", 100)]))["ok"])
 
     def test_an_offset_past_the_end_is_damage(self):

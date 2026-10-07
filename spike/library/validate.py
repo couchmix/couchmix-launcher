@@ -17,9 +17,9 @@ What's checked, and why (see docs/MILESTONE_003.md):
   the directory's size checked before zipfile builds an object per entry.
   One file over its cap is file_too_large; the whole cart over one of
   its caps, too_large. Archives over 4 GiB
-  are zip64, which both read; an entry whose offset only its zip64 field
-  gives, in an archive too small for miniz's check of it, is refused, as
-  the runner can't open it (see _count_entries). With full=True (the
+  are zip64, which both read, and so are entries whose offset only their
+  zip64 field gives (Python's zipfile writes them from 2 GiB on). With
+  full=True (the
   install), every entry is then inflated once, output discarded, so a
   damaged or badly spliced download fails its CRC here and not mid-game.
 
@@ -486,16 +486,12 @@ def abi_refusal(abi):
 
 # ─── the whole cart ───────────────────────────────────────────────────────
 
-# miniz (the runner's zip reader, 3.0.x) checks each entry's 32-bit local
-# header offset before it looks in the zip64 field, so an entry whose
-# offset is only there (0xFFFFFFFF), with sizes that aren't, fails that
-# check unless the archive reaches past 4 GiB + 30 + its compressed size:
-# "failed to open ZIP". Python's zipfile writes offsets that way from
-# 2 GiB on; Info-ZIP, Go, Java and wasmcart's own packer (yazl) only past
-# 4 GiB. Fixed on the fork's zip64-local-header-offset branch; until the
-# console's runner has it, such a cart is refused here rather than at
-# launch (and before its download, when the server takes Range requests:
-# fetch.py's precheck).
+# An entry's 32-bit local header offset is checked against the archive's
+# size the way miniz (the runner's zip reader) checks it. 0xFFFFFFFF means
+# the offset is in the entry's zip64 field, which zipfile reads later:
+# Python's zipfile writes offsets that way from 2 GiB on. The runner reads
+# them since the fork's zip64-local-header-offset fix (couchmix 02efd2f);
+# before it, miniz checked the sentinel itself and failed to open the zip.
 _ZIP32_MAX = 0xFFFFFFFF
 _LOCAL_HEADER = 30
 
@@ -542,14 +538,8 @@ def _count_entries(src, caps):
             name_len, extra_len, comment_len = struct.unpack_from("<HHH", hdr, 28)
             comp, = struct.unpack_from("<I", hdr, 20)
             local, = struct.unpack_from("<I", hdr, 42)
-            if comp != _ZIP32_MAX and local + _LOCAL_HEADER + comp > archive:
+            if comp != _ZIP32_MAX and local != _ZIP32_MAX and local + _LOCAL_HEADER + comp > archive:
                 nm = f.read(name_len).decode("utf-8", "replace")
-                if local == _ZIP32_MAX:
-                    # Said to a player, who can't repack anything.
-                    raise Refused("zip_unsupported",
-                                  f"{nm!r} is placed with a zip64 offset, as Python's zipfile writes past "
-                                  "2 GiB, which this console's runner can't read yet; only the game's "
-                                  "publisher can pack it another way")
                 raise Refused("zip_damaged", f"the cartridge's archive is damaged ({nm!r} is past its end)")
             f.seek(name_len + extra_len + comment_len, os.SEEK_CUR)
             pos += 46 + name_len + extra_len + comment_len

@@ -11,7 +11,7 @@ LIBNODE_VERSION=v26.3.0-jsg9
 # main, afce86b, with our fixes and Couchmix's hooks replayed on it), pinned.
 # It runs v4 carts only.
 WASMCART_NATIVE_REPO=https://github.com/criccomini/wasmcart-native.git
-WASMCART_NATIVE_REV=3b3b8dbc943ab3acd432b95bc7b075f4bc196977
+WASMCART_NATIVE_REV=02efd2f9c1cdf24248c54cb1c8575db92f82f70d
 need_reboot=0
 
 say() { printf '\n== %s\n' "$*"; }

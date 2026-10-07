@@ -3223,12 +3223,12 @@ class RealRunner(Base):
         launch = [e for e in self.sup.events() if e["kind"] == "launch"][-1]
         self.assertIn(os.path.join(self.sup.dirs["saves"], "default", "dev-probe.sav"), launch["cmd"])
 
-    def test_the_validator_refuses_the_zip64_offsets_the_runner_cant_open(self):
+    def test_the_validator_and_the_runner_agree_on_zip64_offsets(self):
         """savecart, repacked so its last entry's offset is only in its
         zip64 field and its sizes aren't, as Python's zipfile writes an
-        entry past 2 GiB: the runner (miniz) can't open the archive, and
-        the validator says so before a download is installed. The same
-        cart with an ordinary offset opens."""
+        entry past 2 GiB. The runner (miniz) opens it since the fork's
+        zip64-local-header-offset fix, and the validator takes it. The
+        same cart with an ordinary offset opens too."""
         with zipfile.ZipFile(io.BytesIO(fixture("savecart.wasc"))) as src:
             entries = [(n, src.read(n)) for n in src.namelist()] + [("assets/pad.bin", b"p" * 16)]
         # Stored, so no size is over the biggest entry: past it, only
@@ -3259,9 +3259,9 @@ class RealRunner(Base):
         bad = repack(os.path.join(self.root, "zip64.wasc"), biggest)
         with zipfile.ZipFile(bad) as z:
             self.assertGreater(z.getinfo("assets/pad.bin").header_offset, biggest)
-        self.assertEqual(validate.validate(bad)["reason"], "zip_unsupported")
+        self.assertTrue(validate.validate(bad)["ok"])
         ok, out = opens(bad)
-        self.assertFalse(ok, out)
+        self.assertTrue(ok, out)
         good = repack(os.path.join(self.root, "zip32.wasc"), 0xFFFFFFFE)
         self.assertTrue(validate.validate(good)["ok"])
         ok, out = opens(good)

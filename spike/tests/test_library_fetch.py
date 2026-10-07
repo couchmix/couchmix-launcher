@@ -617,17 +617,16 @@ class Precheck(FetchBase):
         self.assertGreater(len(rs), 2)
         self.assertIn("precheck: ok", r.stderr)
 
-    def test_python_zip64_offsets_before_their_body(self):
-        # What this console's runner can't open (validate._count_entries):
-        # a 2.75 GiB cart packed by Python's zipfile was downloaded whole,
-        # then refused. A small one built the same way.
+    def test_python_zip64_offsets_pass_the_precheck(self):
+        # Offsets only in their zip64 field, as Python's zipfile packs a
+        # cart past 2 GiB: the precheck reads them as the runner does, and
+        # the cart is downloaded and installed. A small one built that way.
         path = big_zip(os.path.join(self.root, "z.wasc"), [("assets/a.bin", 100)], zip64_limit=150, late=False)
         with open(path, "rb") as f:
-            self.srv.put("/z64.wasc", f.read())
+            data = f.read()
+        self.srv.put("/z64.wasc", data)
         r = self.run_worker(self.srv.url("/z64.wasc"), extra=self.PRE)
-        self.assertEqual((r.kind, r.error["reason"]), ("invalid_cart", "zip_unsupported"))
-        self.assertIn("publisher", r.error["detail"])
-        self.assertNotIn("downloading", r.states())
+        self.assertInstalled(r, data)
 
     def test_damage_is_left_to_verify(self):
         # A server whose ranges and whole body differ is the one way to see

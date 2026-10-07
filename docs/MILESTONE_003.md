@@ -461,19 +461,19 @@ On the game's thread the same save would have stalled it for seconds.
     300 MB video was told it was "bigger than this console allows".
   - save region 4 MiB;
   - a 256 MiB free-space reserve, on top of what's still to download.
-  - Over 4 GiB a cart is zip64. The runner's miniz refuses an entry whose
+  - Over 4 GiB a cart is zip64. The runner's miniz refused an entry whose
     offset is only in its zip64 field (as Python's zipfile writes past
-    2 GiB) unless the archive reaches 4 GiB past it, so the validator
-    refuses those too, until the fork's fix (`zip64-local-header-offset`)
-    is in the pinned runner. Info-ZIP, Go, Java and wasmcart's own packer
-    (yazl) use zip64 only past 4 GiB, which the runner reads.
+    2 GiB) unless the archive reached 4 GiB past it. The fork's fix
+    (`zip64-local-header-offset`) is in the pinned runner since `02efd2f`,
+    and the validator, which refused those carts until then, takes them.
+    Info-ZIP, Go, Java and wasmcart's own packer (yazl) use zip64 only
+    past 4 GiB.
 - **Big downloads** (2026-10-07, after the caps):
   - A cart from 32 MiB up, from a server that takes Range requests, is
     checked before its body: the quick check, reading the directory, the
     manifest and `cart.wasm` to its exports from the server, a few
     requests (`fetch.py`'s precheck). A refusal on the cart's own rules
-    (a newer ABI, a file over its cap, a zip64 layout the runner can't
-    open) comes before the download, not after hours of it. Damage, and
+    (a newer ABI, a file over its cap) comes before the download, not after hours of it. Damage, and
     anything odd from the server, is left to the check after.
   - Cancel keeps what was downloaded, and Resume picks it up: it's the
     console's pause. Deleting it made two presses of A on a downloading

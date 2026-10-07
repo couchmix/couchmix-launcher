@@ -12,7 +12,7 @@ ARG LIBNODE_VERSION=v26.3.0-jsg9
 # main, afce86b, with our fixes and Couchmix's hooks replayed on it), pinned.
 # It runs v4 carts only.
 ARG WASMCART_NATIVE_REPO=https://github.com/criccomini/wasmcart-native.git
-ARG WASMCART_NATIVE_REV=3b3b8dbc943ab3acd432b95bc7b075f4bc196977
+ARG WASMCART_NATIVE_REV=02efd2f9c1cdf24248c54cb1c8575db92f82f70d
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl git cmake g++ make pkg-config \
