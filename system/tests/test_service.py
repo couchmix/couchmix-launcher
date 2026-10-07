@@ -380,6 +380,17 @@ class Display(Base):
         self.assertEqual(self.audio.levels[57], [35, False])
         self.assertEqual(first["display"]["outputs"][0]["mode"]["id"], "1280x720@50000")
 
+    def test_a_corrupt_settings_file_starts_on_the_defaults(self):
+        """The load logs what was wrong with the file, so the log has to be
+        ready before the settings are read."""
+        with open(self.args().settings, "w") as f:
+            f.write("{not json")
+        first = self.start().wait(lambda m: m.get("event") == "system")
+        self.assertEqual(first["sound"]["volume"], 80)
+        with open(os.path.join(self.tmp, "system.jsonl")) as f:
+            kinds = [json.loads(line)["kind"] for line in f]
+        self.assertIn("settings_unreadable", kinds)
+
 
 class Sound(Base):
     def test_pipewire_restarting_is_noticed(self):

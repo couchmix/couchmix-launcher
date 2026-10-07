@@ -254,6 +254,9 @@ class Service:
         self.run = run
         os.makedirs(args.results, exist_ok=True)
         self.log_f = JsonLog(os.path.join(args.results, "system.jsonl"))
+        # Before anything logs: the settings' load does, for a file it can't
+        # read, and so does the network's thread later.
+        self.log_lock = threading.Lock()
         self.settings = Settings(args.settings, self.log)
         cmdline = edid.read_cmdline(args.kernel_cmdline)
         self.display = Display(randr or Randr(args.wlr_randr, run), self.settings, self.log, time.monotonic,
@@ -280,7 +283,6 @@ class Service:
         self.running = True
         # The network (milestone 018): its work runs on a thread of its own,
         # which wakes this loop through a pipe when there's news.
-        self.log_lock = threading.Lock()
         self.wake_r, self.wake_w = os.pipe()
         os.set_blocking(self.wake_r, False)
         os.set_blocking(self.wake_w, False)
