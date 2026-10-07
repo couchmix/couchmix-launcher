@@ -220,6 +220,17 @@ class WhosPlaying(ProfileBase):
         self.assertEqual(c.screen, "whos", "still to say who's playing")
         self.assertEqual(self.kinds("whos_open")[-1]["why"], "boot")
 
+    def test_back_over_the_pairing_screen_its_log_names_the_focus(self):
+        c = self.connect()
+        c.on_input({"event": "pads", "pads": []})
+        c.on_sup(profiles_msg(TWO))
+        self.press("right")  # off the one playing
+        self.advance(3.1)
+        self.assertEqual(c.screen, "pairing")
+        self.press("back")
+        self.assertEqual((c.screen, c.whos_view()["focus"], c.profile), ("whos", 1, "default"))
+        self.assertEqual(self.kinds("whos_open")[-1]["focus"], "p1", "the avatar focused, not the one playing")
+
     def test_home_leaves_it_as_the_one_playing(self):
         c = self.join(TWO)
         c.press("home", "keyboard")

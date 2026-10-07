@@ -2069,6 +2069,28 @@ def leave_pairing_screen(ctx):
     return bool(ctx.wait_launcher("screen", t, timeout=3, screen="home"))
 
 
+def leave_whos(ctx):
+    """Who's playing, if it's up, left as the profile playing: the focus
+    to the first avatar, along to the one playing, then A. Its focus isn't
+    always on the one playing (back over the pairing screen it's where it
+    was left), and A on another would switch profiles."""
+    screens = [e for e in ctx.launcher_log.recent() if e["kind"] in ("screen", "launcher_start")]
+    if not ctx.pad or not screens or screens[-1].get("screen") != "whos":
+        return False
+    ids = [p["id"] for p in ctx.sup.call("profiles").get("profiles") or []]
+    active = ctx.sup.call("status").get("profile")
+    if active not in ids:
+        return False
+    for _ in ids:
+        ctx.pad.tap("left")
+        time.sleep(0.15)
+    for _ in range(ids.index(active)):
+        ctx.pad.tap("right")
+        time.sleep(0.15)
+    t = ctx.pad.tap("a")
+    return bool(ctx.wait_launcher("screen", t, timeout=3, screen="home"))
+
+
 def launcher_pid(ctx):
     starts = [e for e in read_jsonl(ctx.launcher_log.path) if e["kind"] == "launcher_start"]
     return starts[-1].get("pid") if starts else None
@@ -2126,6 +2148,7 @@ def sc_screen_sleep(ctx):
     ctx.ensure_idle()
     wake_screen(ctx)
     leave_pairing_screen(ctx)
+    leave_whos(ctx)
     out, pid = {}, launcher_pid(ctx)
     try:
         # On home's row, not at its right end, so the right after the
@@ -2165,9 +2188,23 @@ def sc_screen_sleep(ctx):
         out["slept"] = [{"s": e["seconds"], "frames": e["frames"], "drawn": e["drawn"]} for e in slept]
         out["hidden_frames"] = len([e for e in ctx.launcher_events(t) if e["kind"] == "hidden_frame"])
         ctx.screenshot("screen-awake")
-        t_next = ctx.pad.tap("right")
+        # With two profiles or more, waking from off brings up Who's
+        # playing, focused on the one playing: the next press moves along
+        # the avatars, whichever way there's room.
+        whos = ctx.wait_launcher("whos_open", t_wake, timeout=0.5, why="wake")
+        out["woke_to_whos"] = bool(whos)
+        step = "right"
+        if whos:
+            ids = [p["id"] for p in ctx.sup.call("profiles").get("profiles") or []]
+            active = ctx.sup.call("status").get("profile")
+            if active in ids and ids.index(active) == len(ids) - 1:
+                step = "left"
+        t_next = ctx.pad.tap(step)
         out["next_press_acts"] = bool(ctx.wait_launcher("focus_moved", t_next, timeout=2))
-        ctx.pad.tap("left")
+        if whos:
+            leave_whos(ctx)
+        else:
+            ctx.pad.tap("left")
     finally:
         system.call("set_screen_off", seconds=before.get("off_s", 900), dim_seconds=before.get("dim_s"))
     power_ok = (out["dpms_off"] and all(v == "Off" for v in out["dpms_off"].values())
@@ -2540,8 +2577,10 @@ def to_home_row(ctx):
         screens = [e for e in ctx.launcher_log.recent() if e["kind"] in ("screen", "launcher_start")]
         if not screens or screens[-1].get("screen") in (None, "home"):
             break
-        # Who's playing takes only A: the profile playing, focused.
-        ctx.pad.tap("a" if screens[-1].get("screen") == "whos" else "b")
+        if screens[-1].get("screen") == "whos":
+            leave_whos(ctx)  # it takes only A
+        else:
+            ctx.pad.tap("b")
         time.sleep(0.3)
     ctx.pad.tap("down")
     time.sleep(0.3)

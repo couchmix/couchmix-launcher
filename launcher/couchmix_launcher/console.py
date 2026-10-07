@@ -2125,7 +2125,9 @@ class Console(netsetup.NetSetup):
             self.set_screen("settings")  # on Controllers, where it was
         elif back == "whos" and self.whos and why != "home":
             self.set_screen("whos")
-            self.log("whos_open", why=self.whos["why"], profiles=len(self.profiles), focus=self.profile)
+            i = max(0, min(self.whos["idx"], len(self.profiles) - 1))
+            focus = self.profiles[i]["id"] if self.profiles else None
+            self.log("whos_open", why=self.whos["why"], profiles=len(self.profiles), focus=focus)
         else:
             self.set_screen("home")
         self.sync_pairing()  # the scanning stops first
