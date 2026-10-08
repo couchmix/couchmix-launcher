@@ -33,9 +33,9 @@ import types
 import unittest
 import zipfile
 
-from test_library_kit import (DEFAULT_MANIFEST, SPIKE, SUPERVISOR, MiB, Supervisor, cart, fake_runner, fixture,
-                              old_cart, patch_declared_size, peer_cart, set_fake_mode, spike_cart, stall_cart,
-                              wasm)
+from test_library_kit import (DEFAULT_MANIFEST, SPIKE, SUPERVISOR, THREAD_LINES, MiB, Supervisor, cart,
+                              fake_runner, fixture, old_cart, patch_declared_size, peer_cart, set_fake_mode,
+                              spike_cart, stall_cart, thread_cart, wasm)
 
 from fault_server import FaultServer
 from library import store, urls, validate
@@ -1879,23 +1879,145 @@ class LoadLoopRealRunner(Base):
 
 
 class EntryCap(Base):
-    """--max-entry-bytes moves the validator's one-file cap (256 MiB): the
-    bench's big_loads check loads a 600 MiB asset."""
-    extra = ("--max-entry-bytes", "300M")
+    """The validator's one-file cap, 512 MiB since 2026-10-08 (256 MiB
+    before), is the supervisor's unless --max-entry-bytes moves it."""
+    size, limit = 512 * MiB, 512 * MiB
 
-    def test_a_file_over_256_mib_launches_and_the_new_cap_holds(self):
-        for name, size in (("zz-257.wasc", 257 * MiB), ("zz-301.wasc", 301 * MiB)):
+    def test_a_file_at_the_cap_launches_and_one_past_it_doesnt(self):
+        for name, size in (("zz-at.wasc", self.size), ("zz-past.wasc", self.limit + MiB)):
             big = cart(files=[("assets/big.bin", b"x")], compression=zipfile.ZIP_STORED)
             with open(os.path.join(self.sup.dirs["carts"], name), "wb") as f:
                 f.write(patch_declared_size(big, "assets/big.bin", size))
         m = self.c.mark()
-        self.assertTrue(self.c.call("launch", cart="zz-257.wasc")["ok"])
+        self.assertTrue(self.c.call("launch", cart="zz-at.wasc")["ok"])
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"))
         self.c.call("quit")
         self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "quit")
-        r = self.c.call("launch", cart="zz-301.wasc")
+        r = self.c.call("launch", cart="zz-past.wasc")
+        past, limit = (self.limit + MiB) >> 20, self.limit >> 20
         self.assertEqual((r["reason"], r["detail"]),
-                         ("cart_too_large", "'assets/big.bin' unpacks to 301 MiB; the limit is 300 MiB"))
+                         ("cart_too_large", f"'assets/big.bin' unpacks to {past} MiB; the limit is {limit} MiB"))
+
+
+class EntryCapMoved(EntryCap):
+    """--max-entry-bytes: the bench's big_loads check loads a 600 MiB asset
+    with 600M."""
+    extra = ("--max-entry-bytes", "600M")
+    size, limit = 513 * MiB, 600 * MiB
+
+
+class ThreadsBudget(Base):
+    """A threaded cart's memory maximum counts against the budget, at the
+    install and at a launch, as its start does: one installed under the
+    default budget is refused at launch under a smaller one."""
+
+    def test_a_smaller_budget_after_the_install(self):
+        self.srv.put("/threads.wasc", thread_cart("Threads", memory=(1, 16384, 0x02)))
+        gid = self.install("/threads.wasc")
+        self.assertTrue(self.sup.record(gid)["validation"]["wasm"]["mem_imported"])
+        self.assertEqual(self.launch_and_quit(gid, run_for=0.2)["reason"], "quit")
+        with open(os.path.join(self.sup.dirs["carts"], "zz-threads.wasc"), "wb") as f:
+            f.write(thread_cart("Threads", memory=(1, 16384, 0x02)))
+        self.assertTrue(self.c.call("sync")["ok"])
+        self.sup.kill()
+        self.sup.cmd += ["--memory-budget", "512M"]
+        self.c = self.sup.start()
+        r = self.c.call("launch", game=gid)
+        self.assertEqual((r.get("reason"), r.get("detail")),
+                         ("memory_over_budget", "its memory can grow to 1024 MiB > budget 512 MiB"))
+        # A dev cart is validated at launch, under the supervisor's budget.
+        r = self.c.call("launch", cart="zz-threads.wasc")
+        self.assertEqual((r.get("reason"), r.get("detail")),
+                         ("memory_over_budget", "the cart's memory can grow to 1024 MiB; the limit is 512 MiB"))
+
+
+@unittest.skipUnless(RUNNER, "needs wasmcart-run (the sim)")
+class ThreadsRealRunner(Base):
+    """Threaded carts and the real runner. thread_cart's thread runs as a
+    node worker on the shared memory and sets a flag that the main thread
+    sees. A cart the validator takes installs and plays; one it refuses for
+    its threads or its memory, the runner can't run either: it stops at the
+    load, for its own reason or V8's compile error. But for a memory
+    imported without threads, which the runner runs and the console
+    refuses (library/validate.py says why)."""
+    runner = RUNNER
+
+    def run_directly(self, data, secs=3.0):
+        """The runner on its own, offscreen: (exit code or None if it was
+        still running after secs, what it printed)."""
+        path = os.path.join(self.root, "direct.wasc")
+        with open(path, "wb") as f:
+            f.write(data)
+        env = {**os.environ, "SDL_VIDEODRIVER": "offscreen", "SDL_AUDIODRIVER": "dummy"}
+        p = subprocess.Popen([RUNNER, path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+        try:
+            out, _ = p.communicate(timeout=secs)
+            rc = p.returncode
+        except subprocess.TimeoutExpired:
+            p.kill()
+            out, _ = p.communicate()
+            rc = None
+        return rc, out.decode(errors="replace")
+
+    def validated(self, data):
+        path = os.path.join(self.root, "check.wasc")
+        with open(path, "wb") as f:
+            f.write(data)
+        return validate.validate(path)
+
+    def test_a_threaded_cart_installs_and_plays(self):
+        self.srv.put("/threads.wasc", thread_cart("Threads"))
+        gid = self.install("/threads.wasc")
+        wasm_facts = self.sup.record(gid)["validation"]["wasm"]
+        self.assertEqual((wasm_facts["threads"], wasm_facts["mem_imported"]), (True, True))
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        log = [e for e in self.sup.events() if e["kind"] == "launch"][-1]["log"]
+        deadline, text = time.monotonic() + 10, ""
+        while THREAD_LINES[-1] not in text and time.monotonic() < deadline:
+            time.sleep(0.1)
+            with open(log) as f:
+                text = f.read()
+        self.assertIn("threaded cart (wasi.thread-spawn)", text)
+        self.assertIn(f"[cart t1]: {THREAD_LINES[1]}", text)  # from the worker
+        for line in THREAD_LINES:
+            self.assertIn(line, text)
+        time.sleep(2.5)  # past the heartbeat deadline: it plays on
+        self.c.call("quit")
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertEqual(term["reason"], "quit", self.sup.output())
+
+    def test_what_the_validator_refuses_the_runner_cant_run(self):
+        cases = {
+            "memory not shared": (dict(memory=(1, 16, 0)), "must import a SHARED memory"),
+            "64-bit memory": (dict(memory=(1, 16, 0x06)), "memory64"),
+            "shared, no maximum": (dict(memory=(1, None, 0x02)), "shared memory must have a maximum"),
+            "starts past its maximum": (dict(memory=(17, 16, 0x02)), "is less than initial"),
+            "maximum past 4 GiB": (dict(memory=(1, 65537, 0x02)), "larger than implementation limit"),
+            "thread-spawn alone": (dict(start=False), "does not export wasi_thread_start"),
+            "wasi_thread_start alone": (dict(spawn=False), "does not import wasi.thread-spawn"),
+            "memory defined": (dict(imported=False), "must import a shared memory"),
+        }
+        for what, (kw, says) in cases.items():
+            with self.subTest(what):
+                data = thread_cart(**kw)
+                r = self.validated(data)
+                self.assertFalse(r["ok"], r)
+                self.assertIn(r["reason"], ("wasm_memory", "wasm_bad_import", "wasm_missing_export"))
+                rc, out = self.run_directly(data)
+                self.assertEqual(rc, 1, out[-800:])
+                self.assertIn(says, out)
+                self.assertIn("failed to load", out)
+
+    def test_a_memory_imported_without_threads_runs_but_isnt_taken(self):
+        for memory in ((1, 16, 0), (1, 16, 0x02)):
+            data = thread_cart(memory=memory, spawn=False, start=False)
+            self.assertEqual(self.validated(data)["reason"], "wasm_memory")
+            rc, out = self.run_directly(data)
+            self.assertIsNone(rc, out[-800:])
+            self.assertIn("imported memory env.memory", out)
+            self.assertIn(THREAD_LINES[0], out)
 
 
 class ThreadsOf(unittest.TestCase):
@@ -3659,10 +3781,10 @@ class RealRunner(Base):
         # supervisor's caps, all of them, and not just the archive's.
         big = cart(files=[("assets/big.bin", b"x")], compression=zipfile.ZIP_STORED)
         with open(os.path.join(self.sup.dirs["carts"], "zz-big.wasc"), "wb") as f:
-            f.write(patch_declared_size(big, "assets/big.bin", 257 * MiB))
+            f.write(patch_declared_size(big, "assets/big.bin", 513 * MiB))
         r = self.c.call("launch", cart="zz-big.wasc")
         self.assertEqual((r["reason"], r["detail"]),
-                         ("cart_too_large", "'assets/big.bin' unpacks to 257 MiB; the limit is 256 MiB"))
+                         ("cart_too_large", "'assets/big.bin' unpacks to 513 MiB; the limit is 512 MiB"))
         os.unlink(os.path.join(self.sup.dirs["carts"], "zz-big.wasc"))
         self.assertEqual(self.c.call("list")["carts"], ["crash.wasc", "probe.wasc", "zz-malformed.wasc"])
         m = self.c.mark()

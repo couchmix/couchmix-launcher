@@ -32,7 +32,8 @@ import time
 import unittest
 import zipfile
 
-from test_library_kit import DEFAULT_MANIFEST, SPIKE, MiB, big_zip, bomb_cart, cart, fixture, wasm
+from test_library_kit import (DEFAULT_MANIFEST, SPIKE, MiB, big_zip, bomb_cart, cart, fixture,
+                              patch_declared_size, thread_cart, wasm)
 
 from fault_server import FaultServer
 from library import fetch, urls, validate
@@ -658,6 +659,39 @@ class Precheck(FetchBase):
         self.assertEqual((r.kind, r.error["reason"]), ("invalid_cart", "abi_too_new"))
         self.assertIn("downloading", r.states())
         self.assertIn("precheck skipped", r.stderr)
+
+    def test_the_one_file_cap(self):
+        # 512 MiB since 2026-10-08. A file declared over it is refused
+        # before the body comes; one at it passes the precheck and is
+        # downloaded.
+        data = cart(files=[("assets/big.bin", b"x")], compression=zipfile.ZIP_STORED)
+        self.srv.put("/over.wasc", patch_declared_size(data, "assets/big.bin", 513 * MiB))
+        r = self.run_worker(self.srv.url("/over.wasc"), extra=self.PRE)
+        self.assertEqual((r.kind, r.error["reason"], r.error["detail"]),
+                         ("invalid_cart", "file_too_large", "'assets/big.bin' unpacks to 513 MiB; the limit is 512 MiB"))
+        self.assertNotIn("downloading", r.states())
+        self.srv.put("/at.wasc", patch_declared_size(data, "assets/big.bin", 512 * MiB))
+        r = self.run_worker(self.srv.url("/at.wasc"), extra=self.PRE)
+        self.assertIn("precheck: ok", r.stderr)
+        self.assertIn("downloading", r.states())
+
+    def test_threaded_carts(self):
+        # Taken since 2026-10-08: one installs. What the runner can't run
+        # (a memory that isn't shared) and one whose memory can grow past
+        # the budget are refused before the body.
+        data = thread_cart()
+        self.srv.put("/threads.wasc", data)
+        r = self.run_worker(self.srv.url("/threads.wasc"), extra=self.PRE)
+        self.assertInstalled(r, data)
+        self.assertIn("precheck: ok", r.stderr)
+        self.assertTrue(r.last["validation"]["wasm"]["threads"])
+        for path, kw, reason in (("/unshared.wasc", dict(memory=(1, 16, 0)), "wasm_memory"),
+                                 ("/4gib.wasc", dict(memory=(1, 65536, 0x02)), "memory_over_budget")):
+            self.srv.put(path, thread_cart(**kw))
+            r = self.run_worker(self.srv.url(path), extra=self.PRE)
+            self.assertEqual((r.kind, r.error["reason"]), ("invalid_cart", reason))
+            self.assertNotIn("downloading", r.states())
+            self.assertIn(f"precheck: {reason}", r.stderr)
 
     def test_small_carts_arent_prechecked(self):
         self.assertEqual(fetch.PRECHECK_FROM, 32 * MiB)

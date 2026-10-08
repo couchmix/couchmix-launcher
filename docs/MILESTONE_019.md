@@ -369,9 +369,13 @@ settings and the free space.
 - **The one-file cap** stays 256 MiB. The plan's 600 MiB criterion holds
   only on a supervisor started with `--max-entry-bytes 600M`; raising the
   cap is the user's call (milestone 003's reason for it, the reference
-  host dropping bigger assets, still stands).
+  host dropping bigger assets, still stands). The user raised it to
+  512 MiB on 2026-10-08 (MILESTONE_003's Decisions), and `big_loads`'
+  second asset is a deflated 512 MiB one on the console as shipped.
 - **Threaded carts** are refused by the validator, so the worker fixes
-  wait for that to change. Worker loads send no A lines.
+  wait for that to change. Worker loads send no A lines. Since
+  2026-10-08 the validator takes them (MILESTONE_003's Decisions); worker
+  loads still send none.
 - **Close game on a stuck game** still shows Closing for up to 30 s:
   the launcher has no Force quit (milestone 014).
 

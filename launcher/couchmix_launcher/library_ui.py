@@ -59,7 +59,7 @@ UNPLAYABLE = {
     "invalid_cart": ERRORS["invalid_cart"],
     "memory_over_budget": "This game needs more memory than this console has.",
     "too_large": ERRORS["too_large"],
-    # One file over its cap (an asset over 256 MiB, cart.wasm over 128 MiB):
+    # One file over its cap (an asset over 512 MiB, cart.wasm over 128 MiB):
     # with the caps raised (2026-10-07), the usual one, and not the same as
     # a game that's too big, which a small cart can't be.
     "file_too_large": "A file in this game is too big for this console to load.",

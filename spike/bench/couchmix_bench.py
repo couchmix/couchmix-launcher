@@ -1132,16 +1132,21 @@ MiB = 1 << 20
 BIG_ASSETS = (("a256.bin", 256 * MiB, False), ("b600.bin", 600 * MiB, True))
 # The load_loop cart's one asset: a small one, loaded over and over.
 LOOP_ASSETS = (("s1.bin", 1 * MiB, False),)
+# The validator's one-file cap (library/validate.py's CAPS["entry_bytes"],
+# 512 MiB since 2026-10-08), which the supervisor's is unless it has
+# --max-entry-bytes.
+ENTRY_CAP = 512 * MiB
 
 
 def bigload_main_assets(entry_cap):
     """BIG_ASSETS as the console takes them: its validator refuses a file
-    over entry_cap (256 MiB unless the supervisor has --max-entry-bytes), so
-    the deflated one is 256 MiB there, which is still past the heartbeat
-    deadline on the Pi from a cold card."""
+    over entry_cap, so the deflated one is as big as that allows (512 MiB
+    as shipped), which is still past the heartbeat deadline on the Pi from
+    a cold card."""
     if entry_cap >= BIG_ASSETS[1][1]:
         return BIG_ASSETS
-    return BIG_ASSETS[0], ("b256.bin", min(256 * MiB, entry_cap), True)
+    size = min(BIG_ASSETS[1][1], entry_cap)
+    return BIG_ASSETS[0], (f"b{size >> 20}.bin", size, True)
 BL_INFO, BL_TIME, BL_STEP, BL_NEXT, BL_FLAG, BL_STRS, BL_FB = 0x400, 0x500, 0x600, 0x608, 0x610, 0x800, 0x1000
 BL_DEST = 1 * MiB
 
@@ -1428,9 +1433,9 @@ def big_loads_main(ctx, sa, mem_max):
     deadline = float(sa.get("heartbeat_deadline", ctx.args.heartbeat_deadline))
     cart = "zz-bigload.wasc"
     path = os.path.join(ctx.args.carts, cart)
-    # The validator's one-file cap (library/validate.py's CAPS), unless the
-    # supervisor was started with another.
-    cap = parse_size(sa.get("max_entry_bytes") or "256M")
+    # The validator's one-file cap, unless the supervisor was started with
+    # another.
+    cap = parse_size(sa.get("max_entry_bytes")) if sa.get("max_entry_bytes") else ENTRY_CAP
     assets = bigload_main_assets(cap)
     (a_name, a_total, _), (b_name, b_total, _) = assets
     a_label, b_label = a_name.split(".")[0], b_name.split(".")[0]
@@ -1677,13 +1682,13 @@ def sc_big_loads(ctx):
     finishes a load before it suspends), with no frames until Resume and a
     frame within 1 s of it; and the runner's peak RSS stays under the
     game's MemoryMax. The 600 MiB asset is over the validator's one-file
-    cap (256 MiB), so on a supervisor without --max-entry-bytes 600M (or
-    more) the second asset is a deflated 256 MiB one instead.
+    cap (512 MiB), so on a supervisor without --max-entry-bytes 600M (or
+    more) the second asset is a deflated 512 MiB one instead.
 
-    From a WASI thread: the console refuses threaded carts (the validator
-    wants the memory exported, not imported, and no "wasi" imports), so the
-    runner runs zz-bigload-threads.wasc itself, offscreen, in a scope with
-    MemoryMax where there are user scopes. Its thread makes the same two
+    From a WASI thread: the runner runs zz-bigload-threads.wasc itself
+    (the console has taken threaded carts since 2026-10-08, but not its
+    600 MiB asset), offscreen, in a scope with MemoryMax where there are
+    user scopes. Its thread makes the same two
     loads while wc_render goes on. Passes if both load, frames keep coming within the
     heartbeat deadline, and the peak RSS stays under MemoryMax.
 

@@ -58,19 +58,24 @@ class BigLoadCart(unittest.TestCase):
                 if deflated:
                     self.assertLess(info.compress_size, size * 0.7)
 
-    def test_the_console_takes_the_main_thread_cart_and_refuses_the_threaded_one(self):
+    def test_the_console_takes_both(self):
         res = validate.validate(self.build(False))
         self.assertTrue(res["ok"], res)
         self.assertFalse(res["wasm"]["mem_shared"])
+        # Threaded carts since 2026-10-08: a shared memory imported, not
+        # exported, with wasi.thread-spawn.
         res = validate.validate(self.build(True))
-        self.assertFalse(res["ok"])
+        self.assertTrue(res["ok"], res)
+        self.assertEqual((res["wasm"]["threads"], res["wasm"]["mem_imported"]), (True, True))
 
-    def test_under_the_consoles_cap_the_second_is_256_mib(self):
+    def test_under_the_consoles_cap_the_second_is_512_mib(self):
         bench.BIG_ASSETS = self.real
+        self.assertEqual(bench.ENTRY_CAP, validate.CAPS["entry_bytes"])  # the bench's default for it
         self.assertEqual(bench.bigload_main_assets(600 * MiB), self.real)
-        self.assertEqual(bench.bigload_main_assets(validate.CAPS["entry_bytes"]),
-                         (("a256.bin", 256 * MiB, False), ("b256.bin", 256 * MiB, True)))
-        self.assertEqual(validate.CAPS["entry_bytes"], 256 * MiB)  # the bench's default for it
+        self.assertEqual(bench.bigload_main_assets(bench.ENTRY_CAP),
+                         (("a256.bin", 256 * MiB, False), ("b512.bin", 512 * MiB, True)))
+        self.assertEqual(bench.bigload_main_assets(300 * MiB),
+                         (("a256.bin", 256 * MiB, False), ("b300.bin", 300 * MiB, True)))
 
     def test_the_loop_cart(self):
         path = os.path.join(self.tmp, "loop.wasc")

@@ -764,9 +764,9 @@ class Supervisor:
             # copied here by hand, not downloaded.
             res = validate.validate(path, memory_budget=self.mem_budget, caps=self.caps, full=False)
             self.dev_checks[path] = (key, res)
-        info = {"bytes": res["size"], "gl": res["meta"].get("gl"),
-                "mem_min_bytes": (res["wasm"] or {}).get("mem_min_bytes"),
-                "mem_max_bytes": (res["wasm"] or {}).get("mem_max_bytes"),
+        wasm = res["wasm"] or {}
+        info = {"bytes": res["size"], "gl": res["meta"].get("gl"), "mem_min_bytes": wasm.get("mem_min_bytes"),
+                "mem_max_bytes": wasm.get("mem_max_bytes"), "mem_imported": wasm.get("mem_imported"),
                 "validation": {"reason": res["reason"], "took_s": res["took_s"]}}
         if not res["ok"]:
             # The reasons the milestone 001/002 bench knows, kept.
@@ -792,7 +792,7 @@ class Supervisor:
             return rec, None, problem
         wasm = (rec.get("validation") or {}).get("wasm") or {}
         info = {"bytes": rec["size"], "gl": rec.get("gl"), "mem_min_bytes": wasm.get("mem_min_bytes"),
-                "mem_max_bytes": wasm.get("mem_max_bytes")}
+                "mem_max_bytes": wasm.get("mem_max_bytes"), "mem_imported": wasm.get("mem_imported")}
         return rec, info, None
 
     def precheck_limits(self, key, info):
@@ -801,6 +801,13 @@ class Supervisor:
         if mem_min > self.mem_budget:
             return ("memory_over_budget",
                     f"needs {mem_min >> 20} MiB at start > budget {self.mem_budget >> 20} MiB")
+        # A threaded cart's imported, shared memory declares the most its
+        # threads may grow it to, and the validator counts it: so does a
+        # launch, under this supervisor's budget.
+        mem_max = info.get("mem_max_bytes")
+        if info.get("mem_imported") and mem_max is not None and mem_max > self.mem_budget:
+            return ("memory_over_budget",
+                    f"its memory can grow to {mem_max >> 20} MiB > budget {self.mem_budget >> 20} MiB")
         # Most carts declare no memory maximum, so the declared maximum can't
         # gate launches; the cgroup's MemoryMax is the real limit.
         if self.args.reject_declared_max:
@@ -2075,7 +2082,8 @@ def main():
                         f"{validate.CAPS['wasc_bytes'] >> 30}G)")
     p.add_argument("--max-entry-bytes", default=None,
                    help="the largest file in a cart (default: the validator's, "
-                        f"{validate.CAPS['entry_bytes'] >> 20}M; the bench's big_loads check needs 600M)")
+                        f"{validate.CAPS['entry_bytes'] >> 20}M; the bench's big_loads check loads 600 MiB "
+                        "with 600M)")
     p.add_argument("--tasks-max", type=int, default=64,
                    help="each game scope's TasksMax: every v4 cart peaked at 11 tasks on the Pi, and "
                         "a network lookup adds libuv's 4 workers (milestone 011)")

@@ -104,7 +104,7 @@ more than the wasm prefix up to the code section.
   - no duplicate or case-colliding names;
   - stored or deflate only, no encryption;
   - declared sizes under the caps before anything is read: `.wasc` 16 GiB,
-    64 GiB unpacked, one entry 256 MiB, `cart.wasm` 128 MiB, 100,000
+    64 GiB unpacked, one entry 512 MiB, `cart.wasm` 128 MiB, 100,000
     entries, a 64 MiB central directory (see the caps under Decisions).
     One file over its cap is `file_too_large` ("A file in this game is too
     big for this console to load."), the whole cart `too_large`.
@@ -112,11 +112,14 @@ more than the wasm prefix up to the code section.
   object means a damaged cart. An `abi` above 3 is refused: "made for a newer
   wasmcart".
 - **The wasm:**
-  - exports `wc_get_info`, `wc_render` and `memory`;
+  - exports `wc_get_info`, `wc_render` and `memory` (a threaded cart may
+    import its memory instead);
   - imports only from `env`, `gl`, `wasi_snapshot_preview1` and
-    `wasi_unstable`;
-  - no `wc_frame_yield`, no imported, shared or 64-bit memory;
-  - initial memory within the budget.
+    `wasi_unstable`, and `wasi.thread-spawn`;
+  - no `wc_frame_yield` with asyncify, no 64-bit memory, no memory limits
+    V8 won't compile, and an imported memory only for a threaded cart
+    (Decisions);
+  - initial memory within the budget, and a threaded cart's maximum too.
 
   GL functions the runner only stubs are noted on the game page, not
   rejected.
@@ -441,13 +444,19 @@ On the game's thread the same save would have stalled it for seconds.
     a 128 MiB module (all code, all called, or one data segment) peaked at
     540-620 MiB before the cart did anything, and a 256 MiB one filled the
     game's 1 GiB. V8's own limit is 1 GiB.
-  - one entry 256 MiB: an asset is loaded whole into the cart's memory
-    (the ABI has no offset), under the game's 1 GiB `MemoryMax`. A cold
-    256 MiB load stalls the cart ~4 s on the Pi, past the 2 s heartbeat
-    once the warm-up is over; from a WASI thread the runner holds two or
-    three copies; the reference host drops assets over 256 MiB; and the
-    runner's int32 sizes stop at 2 GiB whatever the caps say. A bigger
-    game is more entries, not bigger ones.
+  - one entry 512 MiB (256 MiB until 2026-10-08): an asset is loaded
+    whole into the cart's memory (the ABI has no offset), under the
+    game's 1 GiB `MemoryMax`. At 256 MiB a cold load already stalled the
+    cart past the 2 s heartbeat on the Pi, and a WASI thread held two or
+    three copies. Milestone 019 fixed both: a load sends progress on the
+    heartbeat fd, which the supervisor takes as life up to
+    `--load-deadline` (30 s), and a thread's load goes straight into the
+    shared memory. So the cap went up: a cold 512 MiB load takes about
+    6.5 s on the Pi and leaves about 350 MiB of the game's 1 GiB. The
+    reference host drops assets over 256 MiB, so a cart with a bigger one
+    plays here and not there; and the runner's int32 sizes stop at 2 GiB
+    whatever the caps say. A bigger game is more entries, not bigger
+    ones. `--max-entry-bytes` moves the cap.
   - 100,000 entries, the reference host's limit: the quick check under the
     supervisor's lock costs what the entry count does.
   - a 64 MiB central directory. zipfile reads the directory whole and
@@ -468,6 +477,32 @@ On the game's thread the same save would have stalled it for seconds.
     and the validator, which refused those carts until then, takes them.
     Info-ZIP, Go, Java and wasmcart's own packer (yazl) use zip64 only
     past 4 GiB.
+- **Threaded carts** (2026-10-08): taken, exactly as the runner runs them
+  (the fork's `cart_host.cpp`, from upstream `b18d5f4`: each thread a node
+  worker on one shared memory). Until then the validator refused any cart
+  that imported its memory or anything from `wasi`, so the milestone 019
+  worker fixes didn't reach the console. A threaded cart:
+  - imports `wasi.thread-spawn` and exports `wasi_thread_start` (one
+    without the other is refused, as the runner refuses it);
+  - imports its memory as `env.memory`, shared, as its only memory, and
+    needn't export it;
+  - has a maximum within the budget, as well as its start: a shared memory
+    has to declare one, and it's what all the threads may grow it to
+    (Rust's wasip1-threads target links with 1 GiB, which fits). A launch
+    checks it again under the supervisor's budget.
+
+  Still refused, each a cart the runner can't run (checked against it in
+  `ThreadsRealRunner`): a thread memory that isn't shared, a 64-bit one, a
+  shared one with no maximum, one that starts past its maximum or goes
+  past 4 GiB, and a threaded cart that defines its memory. Refused too,
+  though the runner would run it: a memory imported by a cart without
+  threads, shared or not. The reference host builds an imported memory
+  only for a threaded cart, and threads were what was asked for.
+
+  A thread's asset load sends no progress lines (milestone 019), so a
+  main thread that waits on a long one is a hang at 2 s. Each thread is
+  one more task under the game's `TasksMax` (64; a cart without threads
+  peaks at 11 on the Pi) and, in the sim, about 9 MiB.
 - **Big downloads** (2026-10-07, after the caps):
   - A cart from 32 MiB up, from a server that takes Range requests, is
     checked before its body: the quick check, reading the directory, the

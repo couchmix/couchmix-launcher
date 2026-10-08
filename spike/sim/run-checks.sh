@@ -32,8 +32,9 @@
 # Add -v "$PWD/../system":/system -e COUCHMIX_SYSTEM=/system.
 #
 # COUCHMIX_SUPERVISOR_ARGS adds to the supervisor's arguments: the
-# big_loads check needs -e COUCHMIX_SUPERVISOR_ARGS="--max-entry-bytes 600M",
-# since its 600 MiB asset is over the validator's one-file cap.
+# big_loads check loads its 600 MiB asset with
+# -e COUCHMIX_SUPERVISOR_ARGS="--max-entry-bytes 600M", since that's over the
+# validator's one-file cap (512 MiB); without it, a 512 MiB one.
 set -e
 export SPIKE=/spike
 . "$SPIKE/sim/start-labwc.sh"

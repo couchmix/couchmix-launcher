@@ -380,10 +380,10 @@ class StoreRecords(unittest.TestCase):
 
     def test_one_file_too_big_isnt_a_game_too_big(self):
         # With the caps raised (2026-10-07), a 16 GB game installs; what's
-        # usually refused is one asset over 256 MiB, which a 0.3 MB cart of
+        # usually refused is one asset over 512 MiB, which a 0.6 MB cart of
         # deflated zeros can have. "Bigger than this console allows" was
         # wrong for that.
-        detail = "'video.bin' unpacks to 286 MiB; the limit is 256 MiB"
+        detail = "'video.bin' unpacks to 600 MiB; the limit is 512 MiB"
         rec = store_record(state="unplayable", unplayable={"reason": "file_too_large", "detail": detail,
                                                            "source": "validation"},
                            error={"kind": "invalid_cart", "reason": "file_too_large", "detail": detail})

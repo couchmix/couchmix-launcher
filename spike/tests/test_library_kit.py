@@ -238,6 +238,88 @@ def slow_cart(count, title="Slow Cart"):
     return init_cart(title, b"\x03\x40" + step + b"\x0b", locals_=b"\x01\x01\x7f")
 
 
+# What thread_cart logs, in order, when its thread runs.
+THREAD_LINES = ("thread cart: spawning", "thread cart: thread running", "thread cart: the main thread saw it")
+
+
+def thread_cart_wasm(memory=(1, 16, 0x02), imported=True, spawn=True, start=True, export_memory=True):
+    """A WASI-threads module, as wasm32-wasip1-threads builds them: it
+    imports env.memory (shared) and wasi.thread-spawn, and exports
+    wasi_thread_start. wc_init logs THREAD_LINES[0] and spawns a thread,
+    which logs THREAD_LINES[1] and sets a flag with an atomic store;
+    wc_render logs THREAD_LINES[2] once it sees the flag. An 8x8 screen it
+    never draws on.
+
+    memory: (min pages, max pages or None, flags), 0x02 shared, 0x04
+    64-bit (the addresses are then i64). imported: env.memory, else the
+    module defines it. spawn: import wasi.thread-spawn (else wc_init only
+    logs); start: export wasi_thread_start."""
+    INFO, FB, FLAG, TEXT = 1024, 4096, 8192, 12288
+    lo, hi, flags = memory
+    wide = bool(flags & 0x04)
+
+    def addr(n):  # an address, i64 in a 64-bit memory
+        return (b"\x42" if wide else b"\x41") + sleb(n)
+
+    def vec(items):
+        return leb(len(items)) + b"".join(items)
+
+    def body(code):
+        b = b"\x00" + code + b"\x0b"
+        return leb(len(b)) + b
+
+    texts, at = [], TEXT
+    for t in THREAD_LINES + ("thread cart: spawn failed",):
+        texts.append((at, t.encode()))
+        at += len(t) + 1
+    log_fn = 0
+    spawn_fn = 1 if spawn else None
+    first = 1 + int(spawn)  # the first defined function: after wc_log and thread-spawn
+
+    def log(k):
+        p, b = texts[k]
+        return b"\x41" + sleb(p) + b"\x41" + sleb(len(b)) + b"\x10" + leb(log_fn)
+
+    # Types: 0 () -> i32, 1 () -> (), 2 (i32, i32) -> () for wc_log and
+    # wasi_thread_start, 3 (i32) -> i32 for thread-spawn.
+    types = vec([b"\x60\x00\x01\x7f", b"\x60\x00\x00", b"\x60\x02\x7f\x7f\x00", b"\x60\x01\x7f\x01\x7f"])
+    imports = [name("env") + name("wc_log") + b"\x00" + leb(2)]
+    if spawn:
+        imports.append(name("wasi") + name("thread-spawn") + b"\x00" + leb(3))
+    if imported:
+        imports.append(name("env") + name("memory") + b"\x02" + limits(lo, hi, flags))
+    store, load = b"\xfe\x17\x02\x00", b"\xfe\x10\x02\x00"  # i32.atomic.store / load
+    init = log(0)
+    if spawn:
+        # i32.const 0, call thread-spawn, i32.const 0, i32.lt_s, if: log it failed
+        init += b"\x41\x00\x10" + leb(spawn_fn) + b"\x41\x00\x48\x04\x40" + log(3) + b"\x0b"
+    thread = log(1) + addr(FLAG) + b"\x41\x01" + store
+    render = (addr(FLAG) + load + b"\x41\x01\x46\x04\x40"           # flag == 1?
+              + addr(FLAG) + b"\x41\x02" + store + log(2) + b"\x0b")  # then 2, and say so once
+    funcs = [leb(0), leb(1), leb(1)] + ([leb(2)] if start else [])
+    codes = [body(b"\x41" + sleb(INFO)), body(init), body(render)] + ([body(thread)] if start else [])
+    exports = [name("wc_get_info") + b"\x00" + leb(first), name("wc_init") + b"\x00" + leb(first + 1),
+               name("wc_render") + b"\x00" + leb(first + 2)]
+    if start:
+        exports.append(name("wasi_thread_start") + b"\x00" + leb(first + 3))
+    if export_memory:
+        exports.append(name("memory") + b"\x02\x00")
+    info = struct.pack("<13I", ABI, 8, 8, FB, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    segs = [(INFO, info)] + texts
+    return (b"\0asm\x01\x00\x00\x00" + section(1, types) + section(2, vec(imports)) + section(3, vec(funcs))
+            + (b"" if imported else section(5, vec([limits(lo, hi, flags)])))
+            + section(7, vec(exports)) + section(10, vec(codes))
+            # Active segments: each thread's instance writes them again, the
+            # same bytes. (wasm-ld makes a shared memory's passive, and
+            # writes them once.)
+            + section(11, vec([b"\x00" + addr(a) + b"\x0b" + leb(len(d)) + d for a, d in segs])))
+
+
+def thread_cart(title="Thread Cart", **kw):
+    """A threaded cart (thread_cart_wasm, with kw) zipped with a manifest."""
+    return cart(manifest={"name": title, "version": "1.0", "abi": ABI}, wasm_bytes=thread_cart_wasm(**kw))
+
+
 def write(path, data):
     with open(path, "wb") as f:
         f.write(data)

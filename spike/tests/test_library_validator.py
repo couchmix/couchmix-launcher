@@ -16,7 +16,7 @@ import zipfile
 
 from test_library_kit import (DEFAULT_MANIFEST, MiB, big_zip, bomb_cart, cart, deflate, fixture, imp_func,
                               imp_global, imp_mem, imp_table, imp_tag, name, patch_declared_size,
-                              raw_zip, section, spike_cart, wasm, write)
+                              raw_zip, section, spike_cart, thread_cart, wasm, write)
 
 from library import validate
 
@@ -101,10 +101,11 @@ class ZipRules(Base):
 
     def test_the_caps(self):
         # Raised on 2026-10-07 for much bigger games (docs/MILESTONE_003.md):
-        # the archive and its total, not what one entry or cart.wasm may be.
+        # the archive and its total, not what cart.wasm may be. One entry
+        # went from 256 MiB to 512 MiB on 2026-10-08.
         GiB = 1 << 30
         self.assertEqual(validate.CAPS, {"wasc_bytes": 16 * GiB, "wasm_bytes": 128 * MiB,
-                                         "entry_bytes": 256 * MiB, "total_bytes": 64 * GiB,
+                                         "entry_bytes": 512 * MiB, "total_bytes": 64 * GiB,
                                          "entries": 100_000, "directory_bytes": 64 * MiB,
                                          "manifest_bytes": MiB})
 
@@ -118,9 +119,10 @@ class ZipRules(Base):
         data = cart(files=[("assets/big.bin", b"x")], compression=zipfile.ZIP_STORED)
         # One file over its cap: file_too_large, which the launcher says
         # apart from a game that's too big.
-        r = self.refused(patch_declared_size(data, "assets/big.bin", 257 * MiB), "file_too_large")
-        self.assertEqual(r["detail"], "'assets/big.bin' unpacks to 257 MiB; the limit is 256 MiB")
-        self.accepted(patch_declared_size(data, "assets/big.bin", 256 * MiB), full=False)
+        r = self.refused(patch_declared_size(data, "assets/big.bin", 513 * MiB), "file_too_large")
+        self.assertEqual(r["detail"], "'assets/big.bin' unpacks to 513 MiB; the limit is 512 MiB")
+        self.accepted(patch_declared_size(data, "assets/big.bin", 512 * MiB), full=False)
+        self.accepted(patch_declared_size(data, "assets/big.bin", 300 * MiB), full=False)
 
     def test_no_entry_the_runner_cant_size(self):
         # The runner gives an asset's size as an int32: whatever the caps
@@ -254,7 +256,7 @@ class ZipRules(Base):
 
 class Zip64(Base):
     """Carts over 4 GiB, which are zip64, built as files of holes so they
-    cost nothing on disk. Assets are 256 MiB, the most one may be."""
+    cost nothing on disk. Assets are 256 MiB."""
 
     def big(self, n, **kw):
         return big_zip(os.path.join(self.dir, "big.wasc"), [(f"assets/{i:02}.bin", 256 * MiB) for i in range(n)],
@@ -525,6 +527,9 @@ class WasmRules(Base):
         self.accepted(cart(wasm_bytes=wasm(imports=ok)))
         for mod in ("wasi", "js", "GL", "env2", ""):
             self.refused(cart(wasm_bytes=wasm(imports=[imp_func(mod, "x")])), "wasm_bad_import")
+        # From "wasi", thread-spawn only (Threads).
+        r = self.refused(cart(wasm_bytes=wasm(imports=[imp_func("wasi", "thread_spawn")])), "wasm_bad_import")
+        self.assertIn("only the function thread-spawn", r["detail"])
 
     def test_frame_yield(self):
         # Refused only with asyncify, where the stub never resumes the cart.
@@ -538,14 +543,30 @@ class WasmRules(Base):
         self.accepted(cart(wasm_bytes=wasm(imports=yielding)))
 
     def test_imported_memory(self):
-        self.refused(cart(wasm_bytes=wasm(imports=[imp_mem()], memory=None, export_memory=True)), "wasm_memory")
+        # Only a threaded cart may import its memory (Threads).
+        r = self.refused(cart(wasm_bytes=wasm(imports=[imp_mem()], memory=None, export_memory=True)),
+                         "wasm_memory")
+        self.assertIn("only a threaded cart", r["detail"])
 
     def test_shared_and_64bit_memory(self):
         # Shared memory the cart defines loads; 64-bit memory doesn't.
         r = self.accepted(cart(wasm_bytes=wasm(memory=(1, 10, 0x02))))
         self.assertTrue(r["wasm"]["mem_shared"])
+        self.assertFalse(r["wasm"]["mem_imported"])
+        self.assertFalse(r["wasm"]["threads"])
         r = self.refused(cart(wasm_bytes=wasm(memory=(1, None, 0x04))), "wasm_memory")
         self.assertIn("64-bit", r["detail"])
+
+    def test_limits_v8_wont_compile(self):
+        # The runner's compile errors, checked against it in
+        # test_library_supervisor's ThreadsRealRunner.
+        for memory, why in (((1, None, 0x02), "shared but has no maximum"),
+                            ((17, 16, 0), "starts at 17 pages, more than its maximum of 16"),
+                            ((1, 65537, 0), "goes up to 65537 pages; WebAssembly's limit is 65536 (4 GiB)"),
+                            ((65537, None, 0), "goes up to 65537 pages")):
+            r = self.refused(cart(wasm_bytes=wasm(memory=memory)), "wasm_memory", memory_budget=8 << 30)
+            self.assertIn(why, r["detail"])
+        self.accepted(cart(wasm_bytes=wasm(memory=(16, 16, 0x02))))
 
     def test_sjlj_fixture(self):
         # A real cart with a shared memory of its own and wasm exceptions.
@@ -640,6 +661,93 @@ class WasmRules(Base):
                                                         imp_func("gl", "glGetShaderSource")])))
         self.assertEqual(r["meta"]["stubbed_gl"], ["glGetShaderSource", "glVertexAttrib4f"])
         self.assertTrue(any("stubs" in n for n in r["meta"]["notes"]))
+
+
+class Threads(Base):
+    """WASI threads, as wasm32-wasip1-threads builds them: wasi.thread-spawn
+    imported, wasi_thread_start exported, and env.memory imported, shared.
+    Taken since 2026-10-08, as the runner runs them (cart_host.cpp, 3b).
+    Each refusal is a cart the runner can't run either, checked against it
+    in test_library_supervisor's ThreadsRealRunner."""
+
+    def threaded(self, mem_imports, memory=None):
+        """A threaded module with these memory imports, and memory defined."""
+        return cart(wasm_bytes=wasm(imports=[imp_func("wasi", "thread-spawn")] + mem_imports, memory=memory,
+                                    export_memory=False, exports=[("wasi_thread_start", 0, 1)]))
+
+    def test_a_threaded_cart(self):
+        w = self.accepted(thread_cart())["wasm"]
+        self.assertEqual((w["threads"], w["mem_imported"], w["mem_shared"]), (True, True, True))
+        self.assertEqual((w["mem_min_bytes"], w["mem_max_bytes"]), (64 * 1024, MiB))
+        # The memory needn't be exported too: the runner takes the import.
+        self.assertTrue(self.accepted(thread_cart(export_memory=False))["wasm"]["threads"])
+        self.accepted(self.threaded([imp_mem(1, 16, 0x02)]))
+
+    def test_spawn_and_start_come_in_pairs(self):
+        r = self.refused(thread_cart(start=False), "wasm_missing_export")
+        self.assertIn("doesn't export wasi_thread_start", r["detail"])
+        r = self.refused(thread_cart(spawn=False), "wasm_bad_import")
+        self.assertIn("doesn't import wasi.thread-spawn", r["detail"])
+        # A thread-spawn that isn't a function, or a wasi_thread_start.
+        w = wasm(imports=[imp_global("wasi", "thread-spawn", mutable=True), imp_mem(1, 16, 0x02)], memory=None,
+                 export_memory=False, exports=[("wasi_thread_start", 0, 0)])
+        self.refused(cart(wasm_bytes=w), "wasm_bad_import")
+        w = wasm(imports=[imp_func("wasi", "thread-spawn"), imp_mem(1, 16, 0x02)], memory=None,
+                 export_memory=False, exports=[("wasi_thread_start", 2, 0)])
+        self.refused(cart(wasm_bytes=w), "wasm_missing_export")
+
+    def test_its_memory_is_imported(self):
+        r = self.refused(thread_cart(imported=False), "wasm_memory")
+        self.assertIn("uses WASI threads but defines its memory", r["detail"])
+
+    def test_its_memory_is_shared(self):
+        r = self.refused(thread_cart(memory=(1, 16, 0)), "wasm_memory")
+        self.assertIn("isn't shared", r["detail"])
+
+    def test_only_a_threaded_cart_imports_its_memory(self):
+        # The runner would run these two (it builds any imported memory to
+        # its limits), but the reference host builds one only for a
+        # threaded cart, and what was allowed is threaded carts.
+        for memory in ((1, 16, 0), (1, 16, 0x02)):
+            r = self.refused(thread_cart(memory=memory, spawn=False, start=False), "wasm_memory")
+            self.assertIn("only a threaded cart", r["detail"])
+
+    def test_no_64_bit_memory(self):
+        r = self.refused(thread_cart(memory=(1, 16, 0x06)), "wasm_memory")
+        self.assertIn("64-bit", r["detail"])
+
+    def test_limits_v8_wont_compile(self):
+        for memory, why in (((1, None, 0x02), "shared but has no maximum"),
+                            ((17, 16, 0x02), "starts at 17 pages, more than its maximum of 16"),
+                            ((1, 65537, 0x02), "goes up to 65537 pages")):
+            r = self.refused(thread_cart(memory=memory), "wasm_memory", memory_budget=8 << 30)
+            self.assertIn(why, r["detail"])
+        # 4 GiB is the most there is, and in under a budget that big.
+        self.accepted(thread_cart(memory=(1, 65536, 0x02)), memory_budget=4 << 30)
+
+    def test_one_memory_and_its_env_memory(self):
+        for mem in (("env", "mem", imp_mem(1, 16, 0x02)[2]), ("gl", "memory", imp_mem(1, 16, 0x02)[2])):
+            r = self.refused(self.threaded([mem]), "wasm_memory")
+            self.assertIn(f"as {mem[0]}.{mem[1]}", r["detail"])
+        r = self.refused(self.threaded([imp_mem(1, 16, 0x02), imp_mem(1, 16, 0x02)]), "wasm_memory")
+        self.assertIn("more than one memory", r["detail"])
+        r = self.refused(self.threaded([imp_mem(1, 16, 0x02)], memory=(1, 16, 0x02)), "wasm_memory")
+        self.assertIn("more than one memory", r["detail"])
+
+    def test_the_budget_counts_its_maximum(self):
+        gib = 16384  # pages: 1 GiB, Rust's wasip1-threads default
+        r = self.accepted(thread_cart(memory=(1, gib, 0x02)))
+        self.assertEqual(r["wasm"]["mem_max_bytes"], 1 << 30)
+        r = self.refused(thread_cart(memory=(1, gib + 1, 0x02)), "memory_over_budget")
+        self.assertEqual(r["detail"], "the cart's memory can grow to 1025 MiB; the limit is 1024 MiB")
+        r = self.refused(thread_cart(memory=(1, 65536, 0x02)), "memory_over_budget")
+        self.assertIn("can grow to 4096 MiB", r["detail"])
+        self.refused(thread_cart(memory=(1, 16, 0x02)), "memory_over_budget", memory_budget=512 * 1024)
+        # Its start, as for any cart.
+        r = self.refused(thread_cart(memory=(gib + 1, gib + 1, 0x02)), "memory_over_budget")
+        self.assertIn("to start", r["detail"])
+        # A maximum the cart defines for itself still isn't counted.
+        self.accepted(cart(wasm_bytes=wasm(memory=(1, 65536, 0x02))))
 
 
 class RealCarts(Base):
