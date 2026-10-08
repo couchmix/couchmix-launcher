@@ -173,3 +173,33 @@ class TheList(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "PR_SET_PDEATHSIG is Linux's")
+class RecorderDiesWithTheSweep(unittest.TestCase):
+    def test_a_killed_sweep_takes_its_child_with_it(self):
+        """The recorder is started with die_with_parent: a sweep that's
+        killed, which skips its finally, mustn't leave it running."""
+        import signal
+        import subprocess
+        import time
+        bench = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bench")
+        parent = subprocess.Popen([sys.executable, "-c", (
+            "import subprocess, sys, time; sys.path.insert(0, %r); import cart_sweep as cs; "
+            "p = subprocess.Popen(['sleep', '60'], preexec_fn=cs.die_with_parent); "
+            "print(p.pid, flush=True); time.sleep(60)") % bench], stdout=subprocess.PIPE, text=True)
+        child = int(parent.stdout.readline())
+        parent.send_signal(signal.SIGKILL)
+        parent.wait()
+        for _ in range(50):
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                break
+            with open(f"/proc/{child}/stat") as f:
+                if f.read().split()[2] == "Z":
+                    break
+            time.sleep(0.1)
+        else:
+            os.kill(child, signal.SIGKILL)
+            self.fail("the child outlived its killed parent")

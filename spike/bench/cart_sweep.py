@@ -65,6 +65,7 @@ import json
 import math
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -82,6 +83,16 @@ SILENCE_RMS = 1e-3  # -60 dBFS: below it a 100 ms block is silence
 # Snowline reads only the left stick.
 PRESSES = ["start", "a", "right", "down", "left", "up", "x", "y", "b", "lstick_left", "lstick_right"]
 
+
+
+def die_with_parent():
+    """In a child, before it runs: SIGTERM when the sweep goes, however it
+    goes. A kill skips the finally that stops the recorder: on 2026-10-07 a
+    sweep stopped early left pw-record writing a 4 GB file for six hours.
+    Linux only (PR_SET_PDEATHSIG); elsewhere a no-op."""
+    if sys.platform.startswith("linux"):
+        import ctypes
+        ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
 
 def now():
     return time.monotonic()
@@ -372,7 +383,8 @@ class Sweep:
         if a.sound == "pipewire" and shutil.which("pw-record"):
             rec_proc = subprocess.Popen(["pw-record", "-P", "{ stream.capture.sink=true }", "--rate", "48000",
                                          "--channels", "2", "--format", "s16", wav],
-                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                        preexec_fn=die_with_parent)
         try:
             self.play(cart, res, launch)
         finally:
