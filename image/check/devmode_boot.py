@@ -139,7 +139,8 @@ def enroll_on_tv(con, code, key, accept=True):
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     pending = None
     try:
-        pending = con.wait_dev(lambda d: (d["enroll"] or {}).get("pending"), 60, "a key on the TV")["enroll"]["pending"]
+        d = con.wait_dev(lambda d: (d["enroll"] or {}).get("pending"), 60, "a key on the TV")
+        pending = d["enroll"]["pending"]
         con.ask({"cmd": "devmode_enroll", "accept": accept})
     finally:
         out, err = p.communicate(timeout=180)
