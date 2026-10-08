@@ -51,6 +51,9 @@ frame times; saves written and failed; unit restarts; OOM kills (the user
 manager's memory.events and the supervisor's terminated reasons); and any
 line couchmix-reboot@ adds to results/reboot.log.
 
+run and clean wait while someone else holds the Pi's claim
+(pi/claim.py): --who is yours, --no-wait gives up (exit 75).
+
 A run writes <results>/soak-<time>/: run.json, samples.jsonl,
 actions.jsonl, failures.jsonl, soak.log, and soak.md at the end (see
 summarize). Standard library only, but the pad needs python3-evdev.
@@ -82,7 +85,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SPIKE = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, SPIKE)
-from couchmix_bench import Pad, Sup, read_jsonl  # noqa: E402
+from couchmix_bench import Pad, Sup, claim, read_jsonl  # noqa: E402
 from library import urls  # noqa: E402
 
 # The carts that read a pad (milestone 009's sweep): the bench's probe, and
@@ -2565,6 +2568,7 @@ def main(argv=None):
     r.add_argument("--logs-bound", type=int, default=LOGS_BOUND)
     r.add_argument("--home-limit-ms", type=float, default=30.0)
     r.add_argument("--out", help="the run's directory (default <results>/soak-<time>)")
+    claim.add_args(r)
     s = sub.add_parser("summarize", help="write <dir>/soak.md")
     s.add_argument("dir")
     f = sub.add_parser("fetch", help="fill the cart cache")
@@ -2575,6 +2579,7 @@ def main(argv=None):
     c = sub.add_parser("clean", help="remove the soak's games from the library (saves stay)")
     c.add_argument("--port", type=int, default=DEFAULT_PORT)
     c.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
+    claim.add_args(c)
     k = sub.add_parser("leak", help="a process that only grows")
     k.add_argument("--mb-per-min", type=float, default=1.0)
     k.add_argument("--every", type=float, default=1.0)
@@ -2594,6 +2599,7 @@ def main(argv=None):
     if a.cmd == "leak":
         leak_main(a)
         return 0
+    claim.require(a)  # run and clean drive the console
     if a.cmd == "clean":
         return clean_main(a)
     lo, _, hi = a.play.partition(",")

@@ -45,6 +45,9 @@ each cart in the list (bench/carts.json):
                --save-every), on Home, and on Quit. Each write is reported
                with which of those it came in.
 
+It waits while someone else holds the Pi's claim (pi/claim.py): --who is
+yours, --no-wait gives up (exit 75).
+
 A cart the list expects to be refused must be refused for the reason the
 list names, with a sentence, and the console must be idle after.
 
@@ -71,7 +74,7 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from couchmix_bench import Log, Pad, Sup, ms, pct, read_frames  # noqa: E402
+from couchmix_bench import Log, Pad, Sup, claim, ms, pct, read_frames  # noqa: E402
 
 PAD_KEY = "couchmix-sweep/pad0"
 MASK_PAIRS, NOISE_PAIRS = 6, 3  # input: shot pairs that learn the picture, then measure it
@@ -789,6 +792,7 @@ def main():
     p.add_argument("--saves", default=os.path.expanduser("~/couchmix/saves"))
     p.add_argument("--cache", default=os.path.expanduser("~/couchmix/sweep-cache"),
                    help="--source file: where carts are fetched to")
+    claim.add_args(p)
     args = p.parse_args()
     args.sound, _, args.sound_file = args.sound.partition(":")
     if args.sound not in ("disk", "pipewire", "none"):
@@ -799,6 +803,7 @@ def main():
     only = set(filter(None, args.only.split(",")))
     carts = [c for c in carts if not only or c["name"] in only]
 
+    claim.require(args)
     sweep = Sweep(args)
     results = []
     for cart in carts:

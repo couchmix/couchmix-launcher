@@ -8,6 +8,9 @@
 
 Writes <results>/bench-<time>/summary.{json,md}. Timestamps everywhere are
 CLOCK_MONOTONIC, shared by the supervisor, launcher, runner, and this script.
+
+All but perf-file wait while someone else holds the Pi's claim
+(pi/claim.py): --who is yours, --no-wait gives up (exit 75).
 """
 
 import argparse
@@ -29,6 +32,9 @@ import time
 import wave
 import zipfile
 import zlib
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pi"))
+import claim  # noqa: E402  (pi/claim.py: who's using the Pi)
 
 # ─── supervisor client ────────────────────────────────────────────────────
 
@@ -3645,6 +3651,7 @@ def main():
     p.add_argument("--runner-arg", action="append", default=[], help="perf: extra runner arg")
     p.add_argument("--seconds", type=float, default=20)
     p.add_argument("--pause-mode", choices=["sigstop", "coop"], default="sigstop")
+    claim.add_args(p)
     args = p.parse_args()
 
     if args.command == "perf-file":
@@ -3652,6 +3659,7 @@ def main():
             print(f, json.dumps(frame_stats(read_frames(f)), indent=2))
         return
 
+    claim.require(args)
     ctx = Ctx(args)
     if args.command == "checks":
         ready = ctx.launcher_ready()

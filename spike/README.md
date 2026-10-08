@@ -17,7 +17,7 @@ What survives is the measurements, the decisions, the carts, and the Pi config.
 | `bench/task_count.py` | Milestone 011's TasksMax check: `measure` plays each v4 cart through launch, play, Home, Restart and Quit and samples the runner's threads and its scope's `pids.peak` every 5 ms; `limit --tasks-max N` launches one cart through a second supervisor at a low limit and says how it ended. |
 | `bench/boot_time.py` | Milestone 011's boot profile: `profile`, run on the Pi after a boot, lists when each stage was reached (systemd's units, the autologin, labwc, each couchmix service, the launcher's first frame), from the kernel's start, and the time before it when the restart was pressed with `system/pi/check_restart.py press`. |
 | `carts/` | Test carts in Zig (`probe`, `hang`, `crash`, `memhog`); packed carts in `carts/out/`. |
-| `pi/` | Pi setup, deploy, labwc config, systemd user units, the full run script, and the bare-KMS baseline. |
+| `pi/` | Pi setup, deploy, the claim that keeps sessions from running on the Pi at once (`claim.sh`), labwc config, systemd user units, the full run script, and the bare-KMS baseline. |
 | `sim/` | Docker images that stand in for the Pi: headless labwc, software GL, and optionally systemd. |
 
 ## On a Pi 5
@@ -68,6 +68,29 @@ where a boot's time went:
 ```sh
 ssh pi@couchmix.local python3 couchmix-spike/bench/boot_time.py profile
 ```
+
+## Sharing the Pi
+
+Several sessions, people's and Claude's, use the same Pi. Claim it before
+you deploy to it or run tests on it, and release it after:
+
+```sh
+pi/claim.sh couchmix@couchmix.local "<who>" "<what>" <minutes>   # take it, or renew yours
+pi/claim.sh couchmix@couchmix.local release "<who>"
+pi/claim.sh couchmix@couchmix.local                              # who holds it
+```
+
+The claim is `~/couchmix/claim.json` on the Pi: who, what, and until when
+(epoch seconds, by the Pi's clock). An expired claim counts as none. While
+someone else holds one, `claim.sh`, `pi/deploy.sh`, the bench, the soak
+(`run` and `clean`) and the cart sweep say who and what and wait;
+`--no-wait` gives up instead, with exit 75. They go ahead under your own
+claim when they know your name: `--who "<who>"`, or `COUCHMIX_WHO` in
+their environment (on the Pi's side of an ssh, for the bench, the soak and
+the sweep). `claim.sh` and `deploy.sh` wait on the Mac, one short ssh call
+every 15 s (`COUCHMIX_CLAIM_POLL`), so stopping them leaves nothing on the
+Pi that would take it later. `pi/claim.py` has the rest, and
+`tests/test_pi_claim.py` tries it all against a fake ssh.
 
 ## In Docker (no Pi)
 

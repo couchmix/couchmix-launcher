@@ -1,10 +1,25 @@
 #!/bin/sh
 # From the Mac: copy the spike, the launcher and couchmix-system (the repo's
 # launcher/ and system/) to the Pi and run setup there.
-#   pi/deploy.sh pi@couchmix.local          (from spike/)
+#   pi/deploy.sh [--who WHO] [--no-wait] pi@couchmix.local    (from spike/)
+# It waits while someone else holds the Pi's claim (pi/claim.sh); --who, or
+# $COUCHMIX_WHO, is your name on it, and --no-wait gives up instead (exit 75).
 set -eu
-HOST=${1:?usage: pi/deploy.sh user@host}
+usage="usage: pi/deploy.sh [--who WHO] [--no-wait] user@host"
+WHO=${COUCHMIX_WHO:-}
+NOWAIT=
+HOST=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --who) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; WHO=$2; shift 2 ;;
+    --no-wait) NOWAIT=--no-wait; shift ;;
+    -*) echo "$usage" >&2; exit 2 ;;
+    *) [ -z "$HOST" ] || { echo "$usage" >&2; exit 2; }; HOST=$1; shift ;;
+  esac
+done
+[ -n "$HOST" ] || { echo "$usage" >&2; exit 2; }
 cd "$(dirname "$0")/.."
+pi/claim.sh "$HOST" wait ${WHO:+"$WHO"} $NOWAIT
 rsync -az --delete \
   --exclude results/ --exclude 'carts/.zig-cache/' --exclude 'carts/zig-out/' \
   --exclude 'carts/thirdparty/' --exclude '__pycache__/' \
