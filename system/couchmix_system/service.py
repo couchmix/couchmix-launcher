@@ -32,7 +32,9 @@ whenever something in them changes:
                               "following": bool, "slow": bool, "long": bool, "in_range": bool | null,
                               "instead": bool},
                "back": ssid | null},
-   "setup": {"wanted": bool}}
+   "setup": {"wanted": bool},
+   "devmode": {"available", "on", "locked", "busy", "ssh", "keys", "extras", "error",
+               "enroll": null | {"code", "for_s", "tries_left", "ended", "key", ...}, ...}}
   MODE: {"id": "1920x1080@60000", "width", "height", "hz", "label"}. The
   first output is the one the launcher shows. failed and dry_run are said
   once; power is null again after them.
@@ -97,7 +99,18 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                         (a hidden way in, for testing), and the launcher
                                         runs it when it sees setup.wanted
   {"cmd": "setup", "done": true}        the launcher has run it: the marker goes
-  A password is never logged.
+  {"cmd": "devmode"}                    -> devmode, read again first
+  {"cmd": "devmode", "on": true | false}
+                                        developer mode on or off (milestone 020;
+                                        devmode.py): the root helper's unit, started
+                                        through polkit; busy in the state until it's
+                                        done. Off is refused ("locked") on a console
+                                        setup.sh set up
+  {"cmd": "devmode_enroll", "start": true | "stop": true}
+                                        a 6-digit code (in devmode.enroll) and a
+                                        listener for a public key sent with it
+                                        (couchmix-dev enroll), or the end of it
+  A password is never logged, nor an enrolling code.
 
 The first-time setup (milestone 018) runs on a console with the marker
 file (--setup-marker, ~/couchmix/first-setup). An image made for a new
@@ -123,6 +136,7 @@ import json
 import os
 import re
 import selectors
+import shlex
 import signal
 import socket
 import subprocess
@@ -131,7 +145,7 @@ import threading
 import time
 import traceback
 
-from . import display, edid, info, network
+from . import devhelper, devmode, display, edid, info, network
 from .display import TRIAL_S, Display, Randr, Wlopm
 from .settings import Settings, dim_ok, screen_off_ok
 from .sound import STEP, Sound, Wpctl
@@ -302,6 +316,17 @@ class Service:
         self.nm_retry = MONITOR_RETRY_S[0]
         self.net_due = False
         self.setup_marker = getattr(args, "setup_marker", None)
+        # Developer mode (milestone 020): its jobs run on a thread of their
+        # own, and wake this loop as the network's do.
+        root = getattr(args, "devmode_root", None) or "/"
+        port = getattr(args, "devmode_port", None)
+        self.devmode = devmode.DevMode(
+            run, self.log, self.net_changed, self.sel, self.after, paths=devhelper.Paths(root),
+            helper=getattr(args, "devmode_helper", None) or devmode.HELPER,
+            port=devmode.PORT if port is None else port,  # 0: any (tests)
+            publish=shlex.split(getattr(args, "mdns_publish", None) or "") or None,
+            keys_path=getattr(args, "devmode_keys", None),
+            groups=getattr(args, "devmode_groups", None))  # the sudo group's members: tests only
 
     def log(self, kind, **fields):
         line = json.dumps({"t": time.monotonic(), "kind": kind, **fields}) + "\n"
@@ -319,7 +344,8 @@ class Service:
         screen = {"off_s": d["screen_off_s"], "dim_s": d["dim_s"], "power": self.screen_power}
         return {"display": {**self.display.wire(), "screen": screen}, "sound": self.sound.wire(),
                 "power": {k: p[k] for k in ("action", "state", "detail")} if p else None,
-                "network": self.network.wire(), "setup": {"wanted": self.setup_wanted()}}
+                "network": self.network.wire(), "setup": {"wanted": self.setup_wanted()},
+                "devmode": self.devmode.wire()}
 
     def publish(self):
         st = self.state()
@@ -446,7 +472,8 @@ class Service:
 
     # ── the network (milestone 018) ──
     def net_changed(self):
-        """From the network's thread: wake the loop, which publishes."""
+        """From the network's thread (and developer mode's): wake the
+        loop, which publishes."""
         try:
             os.write(self.wake_w, b"n")
         except (BlockingIOError, OSError):
@@ -756,6 +783,18 @@ class Service:
             return {"ok": False, "error": err} if err else {"ok": True, "n": n}
         if cmd == "setup":
             return self.setup_cmd(msg)
+        if cmd == "devmode":
+            on = msg.get("on")
+            if on is None:
+                self.devmode.read()
+                return {"ok": True, "devmode": self.devmode.wire()}
+            if not isinstance(on, bool):
+                return {"ok": False, "error": "on is true or false"}
+            ok, err = self.devmode.turn(on)
+            return {"ok": True} if ok else {"ok": False, "error": err}
+        if cmd == "devmode_enroll":
+            ok, err = self.devmode.enroll(msg.get("start") is True)
+            return {"ok": True} if ok else {"ok": False, "error": err}
         return {"ok": False, "error": f"unknown command {cmd!r}"}
 
     def accept(self):
@@ -833,6 +872,7 @@ class Service:
         self.start_monitor()
         self.watch_drm()
         self.sel.register(self.wake_r, selectors.EVENT_READ, ("wake", None))
+        self.devmode.read()
         self.network.start()
         self.after(NETWORK_EVERY_S, self.network_poll)
         self.start_nm_monitor()
@@ -857,6 +897,8 @@ class Service:
                 self.nm_monitor_io(obj)
             elif kind == "wake":
                 self.woken()
+            elif kind == "dev":
+                obj(mask)  # developer mode's enrolling: its listener and connections
         now = time.monotonic()
         while self.timers and self.timers[0][0] <= now:
             _, _, fn = heapq.heappop(self.timers)
@@ -886,6 +928,7 @@ class Service:
             self.nm_monitor.wait()
             self.nm_monitor.stdout.close()
         self.network.stop()
+        self.devmode.close()
         if self.listener:
             self.listener.close()
             try:
@@ -950,6 +993,14 @@ def main(argv=None):
                    help="while this file is there the launcher runs the first-time setup")
     p.add_argument("--kernel-cmdline", default="/proc/cmdline",
                    help="its video= mode is checked against the TV's EDID (see edid.py)")
+    p.add_argument("--devmode-port", type=int, default=devmode.PORT,
+                   help="developer mode's enrolling listens here while it shows a code")
+    p.add_argument("--devmode-root", default="/", help="where developer mode's files are (a sim's own)")
+    p.add_argument("--devmode-helper", default=devmode.HELPER,
+                   help="the root helper, installed (it's there: developer mode is available)")
+    p.add_argument("--mdns-publish", default=None,
+                   help="what advertises the enrolling listener over mDNS, taking avahi-publish's arguments "
+                        "(default: mdns.py, through avahi-daemon's D-Bus)")
     p.add_argument("--power-dry-run", action="store_true",
                    help="Restart and Shut down only ask logind whether they could")
     p.add_argument("--launcher-dir", default=os.path.join(home, "couchmix-launcher"))

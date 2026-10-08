@@ -18,7 +18,7 @@ WASMCART_NATIVE_REV=da27a38a7f3fc544b2b4d29d6f67e907379ca3ab
 STEPS=$(cd "$(dirname "$0")" && pwd)/steps
 CM_MODE=device
 . "$STEPS/lib.sh"
-for f in packages boot runner session devices network dev; do
+for f in packages boot runner session devices network helpers dev; do
   . "$STEPS/$f.sh"
 done
 cd "$HOME"
@@ -36,6 +36,8 @@ step_pad_touchpads
 step_pad_leds
 step_switch_hidraw
 step_wifi_polkit
+step_wifi_country_helper
+step_devmode
 step_wifi_powersave
 step_lsto
 step_bench_extras

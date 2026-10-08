@@ -204,8 +204,13 @@ class SettingsScreen(SystemBase):
         self.assertEqual(lines["Temperature"], "57 °C")
         self.assertEqual(lines["Throttled"], "Not now. Since it started: under-voltage, throttled")
         self.assertEqual(c.hints(), [("B", "Back")], "nothing to choose")
+        # A goes in, on the version line: developer mode's hidden way in
+        # (milestone 020, test_console_devmode), so its A isn't a hint.
         self.press("confirm")
-        self.assertFalse(c.pane)
+        self.assertEqual((c.pane, self.focused()), (True, "Launcher"))
+        self.assertEqual(c.hints(), [("B", "Back")])
+        self.press("down")
+        self.assertEqual(self.focused(), "Launcher", "the only row that takes the focus")
         self.assertEqual(Console.throttle_text({"now": ["under-voltage"], "since_boot": []}), "Yes: under-voltage")
         self.assertEqual(Console.throttle_text({"now": [], "since_boot": []}), "No")
 

@@ -56,6 +56,7 @@ Item {
                      || root.screen === "profile" || root.screen === "whos"
                      || root.screen === "wifipass" || root.screen === "wifijoin"
                      || root.screen === "setupwifi" || root.screen === "setuptv"
+                     || root.screen === "devmode"
             focused: root.screen === "home" ? (backend.home.bar || "") : ""
             buttons: root.screen !== "whos"
         }
@@ -75,6 +76,8 @@ Item {
         WifiJoin { anchors.fill: parent; active: root.screen === "wifijoin" }
         SetupWifi { anchors.fill: parent; active: root.screen === "setupwifi" }
         SetupTv { anchors.fill: parent; active: root.screen === "setuptv" }
+        // Milestone 020: developer mode, from Settings > About.
+        DevMode { anchors.fill: parent; active: root.screen === "devmode" }
 
         // The profile menu, under the avatar (milestone 017).
         ProfileMenu { anchors.fill: parent; shown: root.screen === "home" }

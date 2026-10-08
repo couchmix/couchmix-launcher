@@ -256,7 +256,8 @@ class Base(unittest.TestCase):
             return [r for r in map(json.loads, f) if r["kind"] == kind]
 
     def systemctl(self):
-        return [(t, a) for t, a in self.ran if a[0] == "systemctl"]
+        """Power's: not developer mode's look at whether SSH is up."""
+        return [(t, a) for t, a in self.ran if a[0] == "systemctl" and a[1:2] != ["is-active"]]
 
 
 class Basics(Base):

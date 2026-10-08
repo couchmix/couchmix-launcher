@@ -1,0 +1,18 @@
+[Unit]
+Description=Couchmix developer mode from a key on the boot partition
+Documentation=file:///usr/local/libexec/couchmix-devmode
+# Recovery, for a console that can't reach its screen: a public key in
+# couchmix-dev.pub on the card's boot partition goes into the console
+# user's authorized_keys and turns developer mode on. The file is then
+# renamed couchmix-dev.pub.used (or .bad), so this runs once.
+ConditionPathExists=/boot/firmware/couchmix-dev.pub
+RequiresMountsFor=/boot/firmware
+# Raspberry Pi OS makes the host keys on a card's first boot.
+After=regenerate_ssh_host_keys.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/couchmix-devmode boot
+
+[Install]
+WantedBy=multi-user.target
