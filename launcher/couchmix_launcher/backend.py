@@ -129,7 +129,7 @@ def view_property(name, kind):
 class Backend(QObject):
     # Animations that run on their own rather than in answer to a press:
     # the frame records' ui_* figures leave them out.
-    LOOPS = ("progress", "pairing", "joining")
+    LOOPS = ("progress", "pairing", "joining", "devmode")
 
     firstFrame = Signal()
     cleared = Signal()  # a frame with nothing on it was swapped (render thread)
@@ -159,6 +159,8 @@ class Backend(QObject):
     wifijoinChanged, wifijoin = view_property("wifijoin", "QVariantMap")
     setupwifiChanged, setupwifi = view_property("setupwifi", "QVariantMap")
     setuptvChanged, setuptv = view_property("setuptv", "QVariantMap")
+    # Milestone 020: developer mode's screen.
+    devmodeChanged, devmode = view_property("devmode", "QVariantMap")
     sleepChanged, sleep = view_property("sleep", str)
     pickerChanged, picker = view_property("picker", "QVariantMap")
     dialogChanged, dialog = view_property("dialog", "QVariantMap")
@@ -191,6 +193,7 @@ class Backend(QObject):
         "wifijoin": Console.wifijoin_view,
         "setupwifi": Console.setupwifi_view,
         "setuptv": Console.setuptv_view,
+        "devmode": Console.devmode_view,
         "sleep": Console.sleep_view,
         "picker": Console.picker_view,
         "dialog": Console.dialog_view,
@@ -260,6 +263,7 @@ class Backend(QObject):
         self.toast_timer.setInterval(TOAST_MS)
         self.toast_timer.timeout.connect(self.toast_done)
         self.toast_gap = False
+        self.toast_timed = None  # the toast the timer runs for
         self.sup = LineSocket(args.socket, self.wrap(self.on_sup), self.wrap(self.on_sup_up),
                               self.wrap(lambda: self.console.on_sup_down()), parent=self)
         self.inp = LineSocket(args.input_socket, self.wrap(lambda m: self.console.on_input(m)),
@@ -599,7 +603,10 @@ class Backend(QObject):
         if c.toast is None and c.toast_queue and not self.toast_gap:
             c.next_toast()
             self.push()
-        if c.toast is not None and not self.toast_timer.isActive():
+        if c.toast is not None and (not self.toast_timer.isActive() or c.toast != self.toast_timed):
+            # A toast that took another's place (developer mode's count-down)
+            # gets its whole time.
+            self.toast_timed = c.toast
             self.toast_timer.start()
 
     def toast_done(self):

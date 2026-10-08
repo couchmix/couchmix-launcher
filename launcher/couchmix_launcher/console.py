@@ -68,6 +68,9 @@ Wi-Fi and the first-time setup (milestone 018) are netsetup.py's, mixed in:
 Settings > Network, the password keyboard (wifipass), the join screen
 (wifijoin), and the setup's own steps (setupwifi, setuptv) around the
 pairing screen and the profile form.
+
+Developer mode (milestone 020) is devmode.py's, mixed in too: A pressed 7
+times on Settings > About's version line opens its screen (devmode).
 """
 
 import json
@@ -77,6 +80,7 @@ import time
 
 from . import covers
 from . import library_ui as lib
+from . import devmode
 from . import netsetup
 from . import osk
 from . import profiles as prof
@@ -218,7 +222,7 @@ POWER_HINTS = [("B", "Cancel"), ("A", "Select")]
 # taken back: then on Cancel, and A takes a move left first (milestone 015;
 # Restart and Shut down since milestone 012). Forget is one: the pad has to
 # be paired again.
-DESTRUCTIVE = ("remove", "clear_save", "forget", "delete_profile", "forget_net", "discard_download")
+DESTRUCTIVE = ("remove", "clear_save", "forget", "delete_profile", "forget_net", "discard_download", "devmode_off")
 POWER_WORDS = {"reboot": ("Restart", "Restarting..."), "poweroff": ("Shut down", "Shutting down...")}
 # The hints on a Settings row whose A isn't Select, by what the row does.
 SETTING_HINTS = {"volume": [("B", "Back"), ("←→", "Volume")], "forget": [("B", "Back"), ("A", "Forget")],
@@ -417,7 +421,7 @@ def write_place(path, place):
         raise
 
 
-class Console(netsetup.NetSetup):
+class Console(netsetup.NetSetup, devmode.DevModeScreen):
     NO_SYSTEM = NO_SYSTEM
     safe_text = staticmethod(safe)
 
@@ -605,6 +609,7 @@ class Console(netsetup.NetSetup):
         self.boot_checked = False
         self.places = {}  # profile -> home's place, for the profiles not in use
         self.init_netsetup()
+        self.init_devmode()
         self.restore_place()
         timer(STATE_WAIT_S, self.state_timeout)
 
@@ -633,6 +638,8 @@ class Console(netsetup.NetSetup):
     def set_screen(self, name):
         if name != "settings":
             self.picker = None
+        if self.screen == "devmode" and name != "devmode":
+            self.devmode_left()  # a code on it goes with it
         if name != self.screen:
             if "wifipass" in (name, self.screen):
                 # The password keyboard: couchmix-input logs presses unnamed
@@ -786,7 +793,7 @@ class Console(netsetup.NetSetup):
                    "padtest": self.press_padtest, "whos": self.press_whos,
                    "profile": self.press_pform, "wifipass": self.press_wifipass,
                    "wifijoin": self.press_wifijoin, "setupwifi": self.press_setupwifi,
-                   "setuptv": self.press_setuptv}.get(self.screen, self.press_home)
+                   "setuptv": self.press_setuptv, "devmode": self.press_devmode}.get(self.screen, self.press_home)
         handler(action)
 
     # ── dialogs (milestone 015) ──
@@ -877,6 +884,8 @@ class Console(netsetup.NetSetup):
             return self.start_switch()
         if cmd == "forget_net":
             return self.forget_net_answered(c)
+        if cmd == "devmode_off":
+            return self.devmode_off_answered()
         self.confirm = None
         if cmd == "delete_profile":
             self.log("delete_profile_press", id=c["id"])
@@ -3305,6 +3314,8 @@ class Console(netsetup.NetSetup):
                     "yes": "Delete", "no": "Cancel"}
         if self.confirm and self.at_screens() and self.confirm["cmd"] == "forget_net":
             return self.forget_net_words(self.confirm)
+        if self.confirm and self.at_screens() and self.confirm["cmd"] == "devmode_off":
+            return self.devmode_off_words()
         if self.confirm and self.at_screens() and self.confirm["cmd"] == "forget":
             return {"kind": "confirm", "title": safe(f"Forget {self.confirm['name']}?", 300),
                     "body": "To play with it again, pair it again.", "yes": "Forget", "no": "Cancel"}
@@ -3389,6 +3400,8 @@ class Console(netsetup.NetSetup):
             return [("A", v["button"])]
         if self.screen in ("setupwifi", "setuptv"):
             return [("B", "Back"), ("A", "Select")]
+        if self.screen == "devmode" and self.devscreen is not None:
+            return self.devmode_hints()
         if self.setup_first_step():
             return [("A", "Next")]
         if self.screen == "home":
@@ -3583,6 +3596,7 @@ class Console(netsetup.NetSetup):
 
     def on_system_down(self):
         self.sys = {}
+        self.dev = {}  # developer mode: not known until it's back
         self.trial_until = self.trial_id = None
         # A restart takes the service down with everything else, so the
         # screen stays as it is; if the service comes back instead, its
@@ -3603,6 +3617,7 @@ class Console(netsetup.NetSetup):
             self.check_sleep()  # Screen off after may have changed
             self.on_net_state(msg.get("network"))
             self.on_setup_state(msg.get("setup"))
+            self.on_dev_state(msg.get("devmode"))
         elif rt == "info" and msg.get("ok"):
             self.sys_info = msg
         elif rt == "screen_power":
@@ -3611,6 +3626,8 @@ class Console(netsetup.NetSetup):
             self.on_net_reply(rt, msg)
         elif rt == "setup":
             self.on_setup_reply(msg)
+        elif rt in ("devmode", "devmode_enroll"):
+            self.on_dev_reply(rt, msg)
         elif rt == "set_screen_off" and not msg.get("ok"):
             self.log("system_refused", cmd=rt, error=msg.get("error"), detail=msg.get("detail"))
             self.say(safe(msg.get("error") or "That didn't work.", 200))
@@ -3844,6 +3861,7 @@ class Console(netsetup.NetSetup):
     # back to the gear.
     def open_settings(self, section="display"):
         self.set_sel = [s for s, _ in SECTIONS].index(section)
+        self.dev_taps = 0  # the version line's count starts again
         self.pane = False
         self.pane_key, self.pane_idx = None, 0
         self.rows_first = 0
@@ -3938,6 +3956,8 @@ class Console(netsetup.NetSetup):
             self.ask_power(act[1])
         elif what == "netmenu":
             self.open_picker("net", ssid=act[1])
+        elif what == "version":
+            self.version_press()  # developer mode's way in (devmode.py)
         elif what == "netjoin":
             x = self.network_of(act[1])
             if x and x["saved"]:
@@ -4233,8 +4253,12 @@ class Console(netsetup.NetSetup):
                  ("labwc", v.get("labwc")), ("Uptime", fmt_uptime(i.get("uptime_s"))),
                  ("Temperature", None if temp is None else f"{temp:.0f} °C"),
                  ("Throttled", self.throttle_text(i.get("throttled")))]
+        # The first, the launcher's version, is the version line: A on it 7
+        # times opens developer mode (milestone 020), as a phone's build
+        # number does. Nothing says so.
         return [G(rows=[R("info", k, safe(val, 200) if isinstance(val, str) and val else "Not known",
-                          tone="" if isinstance(val, str) and val else "muted") for k, val in facts])]
+                          act=("version",) if i == 0 else None, tone="" if isinstance(val, str) and val else "muted")
+                        for i, (k, val) in enumerate(facts)])]
 
     def power_groups(self):
         R, G = self.setting_row, self.setting_group
@@ -4268,15 +4292,21 @@ class Console(netsetup.NetSetup):
                 g["rows"] = g["rows"][first:first + w]
                 g["more"] = f"{first + 1}–{first + w} of {n}"
         free = lib.fmt_size((self.storage or {}).get("free"))
+        # Developer mode on says so beside About (milestone 020).
+        detail = {"storage": f"{free} free" if free else "",
+                  "about": "Developer mode on" if self.dev.get("on") else ""}
         return {"title": "Settings", "focus": self.set_sel, "pane": pane, "groups": groups,
-                "sections": [{"label": label, "detail": f"{free} free" if s == "storage" and free else ""}
-                             for s, label in SECTIONS]}
+                "sections": [{"label": label, "detail": detail.get(s, "")} for s, label in SECTIONS]}
 
     def settings_hints(self):
         acts = self.setting_acts()
+        if self.section() == "about" and not self.dev.get("on"):
+            return [("B", "Back")]  # the version line's A isn't one to show
         if not (self.pane and acts):
             return [("B", "Back"), ("A", "Select")] if acts else [("B", "Back")]
         act = acts[self.setting_index(acts)]
+        if act[0] == "version":
+            return [("B", "Back"), ("A", "Developer mode")]
         if act[0] == "netjoin":
             x = self.network_of(act[1])
             return [("B", "Back"), ("A", "Select" if x and x["saved"] else "Join")]

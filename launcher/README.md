@@ -12,6 +12,7 @@ in `spike/launcher/`, which stays as the fallback.
 | `couchmix_launcher/app.py` | The window: native Wayland, app_id `couchmix-launcher`, fullscreen from the first frame. |
 | `couchmix_launcher/osk.py`, `library_ui.py` | The on-screen keyboards (a URL, a profile's name, a Wi-Fi password) and every sentence the UI says, moved over from the spike. |
 | `couchmix_launcher/netsetup.py` | Settings > Network, joining and forgetting Wi-Fi, and the first-time setup (milestone 018), mixed into the Console. |
+| `couchmix_launcher/devmode.py` | Developer mode (milestone 020): the version line's presses, its screen, and Turn off's question, mixed into the Console. |
 | `couchmix_launcher/theme.py`, `covers.py` | The colours, light and dark, and each game's cover: the milestone 014 mockups' `theme()` and `cover()` ([docs/design](../docs/design)), ported. |
 | `couchmix_launcher/brand.py` | The wordmark (`assets/`, the user's SVGs), drawn at the size it's shown. |
 | `qml/` | The screens: home, All games, Game info, Add a game, Settings and its pickers (the TV mode, Screen off after, a pad's Test and Forget), pairing, Change player order, the controller test, the Options menu, the power menu, dialogs, toasts, the starting screen and the veil a sleeping screen dims under. `Theme.qml` has the colours and type. |
@@ -26,8 +27,13 @@ The unit tests need only Python:
 
 ```sh
 cd launcher && python3 -m unittest tests.test_console tests.test_console_settings tests.test_console_living \
-  tests.test_console_profiles tests.test_console_network tests.test_osk tests.test_library_ui tests.test_theme
+  tests.test_console_profiles tests.test_console_network tests.test_console_devmode tests.test_osk \
+  tests.test_library_ui tests.test_theme
 ```
+
+`test_console_devmode` is milestone 020's (developer mode), and
+`test_devmode_ui` draws its screens headless, in both modes, against the
+real couchmix-system over a pretend root, a key sent to it over TCP.
 
 `test_console_living` is milestone 016's: the screen dimming and going
 off, B on the starting screen, playtime in Game info, and the controller
@@ -57,6 +63,7 @@ docker build -t m5-sim -f launcher/sim/Dockerfile launcher
 docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_launcher_ui
 docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_settings_ui
 docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_system_ui
+docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_devmode_ui
 docker run --rm --network none -v "$PWD":/repo -w /repo/launcher m5-sim \
   python3 -m unittest tests.test_launcher_library
 ```
@@ -175,6 +182,33 @@ leaves, with a ring filling round "Hold B to leave" (milestone 018). The
 triggers drive the pad's motors, ZL the left and ZR the right, as hard as
 they're pulled (couchmix-input does that, through a Switch pad's hidraw
 node as the runner does).
+
+## Developer mode
+
+Hidden, as a phone's is (milestone 020): in Settings > About, A on the
+version line (its first row, the launcher's version) 7 times, a toast
+counting down from the third ("Press A 4 more times for developer
+mode."), each taking the last one's place. Presses 4 s apart start again.
+The Developer mode screen, laid out as the pairing screen:
+
+- **Off:** what it does, Turn on and Cancel, the focus on Cancel (so the
+  presses that got there don't turn it on). Turning on shows the pairing
+  screen's spinner, then a code at once.
+- **The code:** six digits, big, and `dev/couchmix-dev enroll 482913`
+  under them; it works for 5 minutes, and says when a wrong code has been
+  sent. A key coming in is ticked ("Added me@mac's key.", its
+  fingerprint), a code run out or too many wrong ones say so, with New
+  code. Done, B, Home or anything else that leaves the screen ends the
+  code: it's only good while it's on the TV.
+- **On:** developer mode, SSH (`couchmix@couchmix.local`), the keys and
+  the bench's tools, with Add a key and Turn off, which asks first, on
+  Cancel.
+- **Set up by setup.sh** (the dev Pi): "On, set up by setup.sh", and no
+  Turn off.
+
+With it on, Settings says so beside About ("Developer mode on"), and one
+A on the version line opens the screen. couchmix-system does the work
+(its `devmode.py`).
 
 ## Wi-Fi and the first-time setup
 
