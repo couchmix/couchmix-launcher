@@ -1,0 +1,14 @@
+// Made by couchmix-system's root/install.sh (milestone 020): @USER@, the
+// console's user, may start couchmix-wifi-country@<XX|world>.service, the
+// Wi-Fi country's root helper, without a password, so couchmix-system can
+// set the country the access points announce (or the household picks).
+// Starting that unit only: not stopping or restarting it, nor any other
+// unit, and no other user. The helper checks the country itself.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" &&
+        subject.user == "@USER@" &&
+        action.lookup("verb") == "start" &&
+        /^couchmix-wifi-country@([A-Z][A-Z]|world)\.service$/.test(action.lookup("unit"))) {
+        return polkit.Result.YES;
+    }
+});

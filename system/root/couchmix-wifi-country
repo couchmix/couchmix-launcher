@@ -1,0 +1,216 @@
+#!/usr/bin/python3 -I
+"""couchmix-wifi-country: the Wi-Fi country's root helper (milestone 020).
+
+  couchmix-wifi-country XX      set the regulatory country XX, for good
+  couchmix-wifi-country world   unblock Wi-Fi in the world domain, while
+                                no country is set
+
+Installed as /usr/local/libexec/couchmix-wifi-country, root's, by
+system/root/install.sh, and run only as couchmix-wifi-country@<XX|world>
+.service, a oneshot system unit: polkit lets the console's user start that
+unit and nothing more (50-couchmix-wifi-country.rules), so couchmix-system
+(wificountry.py) sets the country with no password and no sudo.
+
+XX does what raspi-config's do_wifi_country (raspi-config 20260730, on
+trixie) does on a running Pi with NetworkManager, no more:
+  - cfg80211.ieee80211_regdom=XX on the boot partition's cmdline.txt,
+    replacing any there, so the kernel has it from the next boot;
+  - iw reg set XX, for this boot;
+  - Wi-Fi unblocked: nmcli radio wifi on (raspi-config's way with
+    NetworkManager running), and rfkill unblock wifi too (its way
+    without), which is harmless when NetworkManager has done it;
+  - every /var/lib/systemd/rfkill/*:wlan set to 0, so systemd-rfkill
+    unblocks it at boot (raspberrypi-sys-mods' rfkill default_state=0
+    blocks every radio until it's told otherwise).
+It leaves out what doesn't apply to a Couchmix console: /etc/default/crda
+(not in trixie) and wpa_cli (only with dhcpcd, not NetworkManager).
+XX must be a country both tzdata's iso3166.tab (raspi-config's check) and
+the regulatory database know.
+
+world is for a console with no country yet: it refuses one with a
+country on its cmdline.txt, or in the kernel's global domain (an Imager
+setting, a netplan regulatory-domain, an earlier XX), and otherwise sets
+the world domain (00, the most restrictive, the kernel's own while none
+is set) and unblocks Wi-Fi, so the access points' beacons can be heard.
+It sets no country and leaves cmdline.txt and the saved rfkill states
+alone (systemd-rfkill may remember the unblock itself, which is fine in
+the world domain).
+
+Prints what it did as one JSON line (the journal keeps it). Exits 0, 1
+when a step failed (the rest are still done), 2 for an argument it
+doesn't take, 3 when it refuses world.
+"""
+
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+
+ISO3166 = "/usr/share/zoneinfo/iso3166.tab"
+REGDB = "/lib/firmware/regulatory.db"
+CMDLINE = "/boot/firmware/cmdline.txt"
+RFKILL_STATE = "/var/lib/systemd/rfkill"
+NM_STATE = "/var/lib/NetworkManager/NetworkManager.state"
+IW = "/usr/sbin/iw"
+RFKILL = "/usr/sbin/rfkill"
+NMCLI = "/usr/bin/nmcli"
+SYSTEMCTL = "/usr/bin/systemctl"
+REGDOM = re.compile(r"\s*cfg80211\.ieee80211_regdom=\S*")
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"}
+
+did, failed = [], []
+
+
+def run(args):
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=30, env=ENV)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, str(e)
+    return r.returncode, (r.stdout + r.stderr).strip()
+
+
+def step(name, args):
+    rc, out = run(args)
+    (did if rc == 0 else failed).append(name if rc == 0 else f"{name}: {rc} {out[:200]}")
+    return rc == 0
+
+
+def known(code):
+    """In tzdata's list, and in the regulatory database when it can be read
+    (its countries: 4-byte entries after an 8-byte header, up to a zero one)."""
+    try:
+        with open(ISO3166, encoding="utf-8") as f:
+            if not any(line.split("\t", 1)[0] == code for line in f if not line.startswith("#")):
+                return False
+    except OSError:
+        return False
+    try:
+        with open(REGDB, "rb") as f:
+            db = f.read(1 << 20)
+    except OSError:
+        return True
+    if db[:4] != b"RGDB":
+        return True
+    for o in range(8, len(db) - 3, 4):
+        a = db[o:o + 2]
+        if a == b"\0\0":
+            break
+        if a == code.encode():
+            return True
+    return False
+
+
+def boot_country():
+    try:
+        with open(CMDLINE, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return None
+    m = re.findall(r"(?:^|\s)cfg80211\.ieee80211_regdom=(\S*)", text)
+    return m[-1] if m and m[-1] and m[-1] != "00" else None
+
+
+def kernel_country():
+    rc, out = run([IW, "reg", "get"])
+    if rc != 0:
+        return None
+    lines = out.splitlines()
+    if "global" in lines:
+        for line in lines[lines.index("global") + 1:]:
+            m = re.match(r"country (\S+):", line)
+            if m:
+                return m.group(1)
+            if line.startswith("phy#"):
+                break
+    return None
+
+
+def write_cmdline(code):
+    """raspi-config's sed: any cfg80211.ieee80211_regdom= out, then it
+    appended to the line. Written beside it and renamed over it."""
+    try:
+        with open(CMDLINE, encoding="utf-8") as f:
+            text = f.read()
+    except OSError as e:
+        failed.append(f"cmdline: {e}")
+        return
+    lines = text.split("\n")
+    lines[0] = REGDOM.sub("", lines[0]).rstrip() + f" cfg80211.ieee80211_regdom={code}"
+    new = "\n".join(lines)
+    if new == text:
+        did.append("cmdline: as it was")
+        return
+    tmp = CMDLINE + ".couchmix-new"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(new)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, CMDLINE)
+        d = os.open(os.path.dirname(CMDLINE), os.O_RDONLY)
+        try:
+            os.fsync(d)
+        finally:
+            os.close(d)
+        did.append("cmdline")
+    except OSError as e:
+        failed.append(f"cmdline: {e}")
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def unblock():
+    step("rfkill unblock wifi", [RFKILL, "unblock", "wifi"])
+    rc, _ = run([SYSTEMCTL, "-q", "is-active", "NetworkManager"])
+    if rc == 0:
+        step("nmcli radio wifi on", [NMCLI, "radio", "wifi", "on"])
+    elif os.path.exists(NM_STATE):
+        try:
+            with open(NM_STATE, encoding="utf-8") as f:
+                text = f.read()
+            new = re.sub(r"(?m)^WirelessEnabled=.*$", "WirelessEnabled=true", text)
+            if new != text:
+                with open(NM_STATE, "w", encoding="utf-8") as f:
+                    f.write(new)
+                did.append("NetworkManager.state")
+        except OSError as e:
+            failed.append(f"NetworkManager.state: {e}")
+
+
+def keep_unblocked():
+    for path in sorted(glob.glob(os.path.join(RFKILL_STATE, "*:wlan"))):
+        try:
+            with open(path, "w") as f:
+                f.write("0\n")
+            did.append(f"rfkill state {os.path.basename(path)}")
+        except OSError as e:
+            failed.append(f"rfkill state {os.path.basename(path)}: {e}")
+
+
+def main(argv):
+    arg = argv[1] if len(argv) == 2 else ""
+    if arg == "world":
+        for where, code in (("cmdline.txt", boot_country()), ("the kernel", kernel_country())):
+            if code and code != "00":
+                print(json.dumps({"ok": False, "arg": arg, "refused": f"a country is set already: {code} ({where})"}))
+                return 3
+        step("iw reg set 00", [IW, "reg", "set", "00"])
+        unblock()
+    elif re.fullmatch(r"[A-Z]{2}", arg) and known(arg):
+        write_cmdline(arg)
+        step(f"iw reg set {arg}", [IW, "reg", "set", arg])
+        unblock()
+        keep_unblocked()
+    else:
+        print(json.dumps({"ok": False, "arg": arg[:20], "error": "usage: couchmix-wifi-country XX | world"}))
+        return 2
+    print(json.dumps({"ok": not failed, "arg": arg, "did": did, "failed": failed}))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

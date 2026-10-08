@@ -11,7 +11,7 @@ in `spike/launcher/`, which stays as the fallback.
 | `couchmix_launcher/render.py` | Draws nothing while a game is in front (the gate), and the `painted`, `first_frame` and `frames` records the bench reads. |
 | `couchmix_launcher/app.py` | The window: native Wayland, app_id `couchmix-launcher`, fullscreen from the first frame. |
 | `couchmix_launcher/osk.py`, `library_ui.py` | The on-screen keyboards (a URL, a profile's name, a Wi-Fi password) and every sentence the UI says, moved over from the spike. |
-| `couchmix_launcher/netsetup.py` | Settings > Network, joining and forgetting Wi-Fi, and the first-time setup (milestone 018), mixed into the Console. |
+| `couchmix_launcher/netsetup.py` | Settings > Network, joining and forgetting Wi-Fi, and the first-time setup (milestone 018), with its Wi-Fi country ("Finding Wi-Fi...", and the country list when no network says it: milestone 020), mixed into the Console. |
 | `couchmix_launcher/theme.py`, `covers.py` | The colours, light and dark, and each game's cover: the milestone 014 mockups' `theme()` and `cover()` ([docs/design](../docs/design)), ported. |
 | `couchmix_launcher/brand.py` | The wordmark (`assets/`, the user's SVGs), drawn at the size it's shown. |
 | `qml/` | The screens: home, All games, Game info, Add a game, Settings and its pickers (the TV mode, Screen off after, a pad's Test and Forget), pairing, Change player order, the controller test, the Options menu, the power menu, dialogs, toasts, the starting screen and the veil a sleeping screen dims under. `Theme.qml` has the colours and type. |
@@ -34,8 +34,10 @@ off, B on the starting screen, playtime in Game info, and the controller
 test. `test_console_profiles` is milestone 017's (profiles), and
 `test_profiles_ui` draws its screens headless, in both modes.
 `test_console_network` is milestone 018's (Wi-Fi and the first-time
-setup), and `test_network_ui` draws them against the real couchmix-system
-with the sim's pretend nmcli. `test_console_settings` and
+setup, and milestone 020's Wi-Fi country in it), and `test_network_ui`
+draws them against the real couchmix-system with the sim's pretend nmcli
+(and its pretend iw and country helper: the setup with a country
+announced, and with none, picked). `test_console_settings` and
 `test_settings_ui` (milestone 006: Settings, the power menu, home's place)
 use the real couchmix-system from `../system`. `test_theme` checks the
 colours and covers against the

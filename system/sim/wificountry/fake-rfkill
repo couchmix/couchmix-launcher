@@ -1,0 +1,7 @@
+#!/bin/sh
+# rfkill, pretended for check.py: what it's asked goes to the journal.
+logger -t fake-rfkill -- "$*"
+case "$*" in
+  "unblock wifi") ;;
+  *) echo "fake rfkill: not pretended: $*" >&2; exit 1 ;;
+esac

@@ -32,6 +32,10 @@ whenever something in them changes:
                               "following": bool, "slow": bool, "long": bool, "in_range": bool | null,
                               "instead": bool},
                "back": ssid | null},
+   "wifi_country": {"state": "unknown|set|unset|finding|pick|setting|failed",
+                    "country": "US" | null, "name": "United States" | null,
+                    "how": null | "announced|picked|moved", "announced": {"US": {"aps", "best"}},
+                    "aps": n | null, "error": null | "no_helper|denied|failed|not_set|..."},
    "setup": {"wanted": bool}}
   MODE: {"id": "1920x1080@60000", "width", "height", "hz", "label"}. The
   first output is the one the launcher shows. failed and dry_run are said
@@ -47,6 +51,14 @@ whenever something in them changes:
   job is the state's (a forget of another network leaves it going, and
   so does a join that fails before it brings anything up), and after a
   restart of this service mid-way back (--way-back).
+  wifi_country (milestone 020, wificountry.py): the regulatory country.
+  unknown: no iw or no Wi-Fi, nothing to wait for. unset, finding: none
+  set, and the access points' beacons are being listened to; pick: none
+  announces one, so the setup asks; setting: the root helper is at it;
+  failed: it couldn't (error). how: how this service set it, since it
+  started (announced, picked, moved: a console that's offline among
+  access points announcing another country). announced: what the last
+  look heard, per country (access points, the strongest's dBm).
   screen: the setting (milestone 016; settings.py) and whether the outputs
   are on, as wlopm last left them or said at start. The launcher runs the
   idle timer, as it sees the presses; this service turns the outputs off
@@ -97,6 +109,14 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                         (a hidden way in, for testing), and the launcher
                                         runs it when it sees setup.wanted
   {"cmd": "setup", "done": true}        the launcher has run it: the marker goes
+  {"cmd": "wifi_country"}               -> wifi_country, and countries: [[code, name], ...],
+                                        the United States first, then by name (the
+                                        setup's picker)
+  {"cmd": "wifi_country", "set": "XX"}  the household's pick, only while none is set
+                                        (refused: set_already, unknown_country, busy,
+                                        no_wifi)
+  {"cmd": "wifi_country", "find": true} listen for an announced country again, while
+                                        none is set (refused the same way)
   A password is never logged.
 
 The first-time setup (milestone 018) runs on a console with the marker
@@ -131,7 +151,7 @@ import threading
 import time
 import traceback
 
-from . import display, edid, info, network
+from . import display, edid, info, network, wificountry
 from .display import TRIAL_S, Display, Randr, Wlopm
 from .settings import Settings, dim_ok, screen_off_ok
 from .sound import STEP, Sound, Wpctl
@@ -297,7 +317,16 @@ class Service:
         os.set_blocking(self.wake_r, False)
         os.set_blocking(self.wake_w, False)
         self.network = network.Network(network.Nmcli(getattr(args, "nmcli", None) or "nmcli", run), self.log,
-                                       self.net_changed, back_file=getattr(args, "way_back", None))
+                                       self.net_changed, back_file=getattr(args, "way_back", None),
+                                       scanned=lambda: self.country.after_scan())
+        # The Wi-Fi country (milestone 020): a thread of its own too.
+        self.country = wificountry.WifiCountry(
+            run, self.log, self.net_changed, nm=self.network.nm, net_state=self.network.wire,
+            scanned=self.network.scan, iw=getattr(args, "iw", None) or "iw",
+            systemctl=getattr(args, "systemctl", None) or "systemctl",
+            boot_cmdline=getattr(args, "boot_cmdline", None) or wificountry.BOOT_CMDLINE,
+            iso_path=getattr(args, "iso3166", None) or wificountry.ISO3166,
+            regdb_path=getattr(args, "regdb", None) or wificountry.REGDB)
         self.nm_monitor = None
         self.nm_retry = MONITOR_RETRY_S[0]
         self.net_due = False
@@ -319,7 +348,8 @@ class Service:
         screen = {"off_s": d["screen_off_s"], "dim_s": d["dim_s"], "power": self.screen_power}
         return {"display": {**self.display.wire(), "screen": screen}, "sound": self.sound.wire(),
                 "power": {k: p[k] for k in ("action", "state", "detail")} if p else None,
-                "network": self.network.wire(), "setup": {"wanted": self.setup_wanted()}}
+                "network": self.network.wire(), "wifi_country": self.country.wire(),
+                "setup": {"wanted": self.setup_wanted()}}
 
     def publish(self):
         st = self.state()
@@ -756,7 +786,21 @@ class Service:
             return {"ok": False, "error": err} if err else {"ok": True, "n": n}
         if cmd == "setup":
             return self.setup_cmd(msg)
+        if cmd == "wifi_country":
+            return self.country_cmd(msg)
         return {"ok": False, "error": f"unknown command {cmd!r}"}
+
+    def country_cmd(self, msg):
+        """The Wi-Fi country (milestone 020): a pick, a look again, or the
+        state and the picker's list."""
+        if "set" in msg:
+            ok, err = self.country.pick(msg.get("set"))
+            return {"ok": True} if ok else {"ok": False, "error": err}
+        if msg.get("find") is True:
+            ok, err = self.country.find()
+            return {"ok": True} if ok else {"ok": False, "error": err}
+        return {"ok": True, "wifi_country": self.country.wire(),
+                "countries": [list(c) for c in self.country.list()]}
 
     def accept(self):
         try:
@@ -834,6 +878,7 @@ class Service:
         self.watch_drm()
         self.sel.register(self.wake_r, selectors.EVENT_READ, ("wake", None))
         self.network.start()
+        self.country.start()
         self.after(NETWORK_EVERY_S, self.network_poll)
         self.start_nm_monitor()
         self.sup_connect()
@@ -886,6 +931,7 @@ class Service:
             self.nm_monitor.wait()
             self.nm_monitor.stdout.close()
         self.network.stop()
+        self.country.stop()
         if self.listener:
             self.listener.close()
             try:
@@ -948,6 +994,9 @@ def main(argv=None):
                         "restarts (network.py)")
     p.add_argument("--setup-marker", default=os.path.join(home, "couchmix", "first-setup"),
                    help="while this file is there the launcher runs the first-time setup")
+    p.add_argument("--iw", default="iw", help="the iw command, for the Wi-Fi country (wificountry.py)")
+    p.add_argument("--boot-cmdline", default=wificountry.BOOT_CMDLINE,
+                   help="the boot partition's cmdline.txt, where the Wi-Fi country is kept")
     p.add_argument("--kernel-cmdline", default="/proc/cmdline",
                    help="its video= mode is checked against the TV's EDID (see edid.py)")
     p.add_argument("--power-dry-run", action="store_true",

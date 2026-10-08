@@ -1,0 +1,18 @@
+#!/bin/sh
+# iw, pretended for check.py (there's no Wi-Fi in a container): what it's
+# asked goes to the journal (fake-iw), and it answers as the Pi's iw does
+# (system/tests/iw/): the global domain is /etc/fake-iw/reg's (00 if none),
+# and the scan is the file /etc/fake-iw/dump names. iw reg set changes
+# nothing here: the helper's sandbox can't write where this keeps its state.
+logger -t fake-iw -- "$*"
+IW=/system/tests/iw
+reg=$(cat /etc/fake-iw/reg 2>/dev/null || echo 00)
+case "$*" in
+  "reg get")
+    if [ "$reg" = 00 ]; then cat $IW/world-reg-get.txt
+    else sed "s/^country US:/country $reg:/" $IW/pi5-reg-get-us.txt; fi ;;
+  "reg set "??) ;;
+  dev) cat $IW/pi5-iw-dev.txt ;;
+  "dev wlan0 scan dump") cat "$(cat /etc/fake-iw/dump 2>/dev/null || echo /dev/null)" ;;
+  *) echo "fake iw: not pretended: $*" >&2; exit 1 ;;
+esac

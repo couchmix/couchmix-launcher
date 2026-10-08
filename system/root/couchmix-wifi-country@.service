@@ -1,0 +1,39 @@
+# The Wi-Fi country's root helper (milestone 020): couchmix-wifi-country@US
+# sets the country, couchmix-wifi-country@world unblocks Wi-Fi in the world
+# domain while none is set. couchmix-system starts it (systemctl start), and
+# polkit lets the console's user do that and nothing more
+# (50-couchmix-wifi-country.rules). Installed by system/root/install.sh;
+# never enabled: it only runs when it's started.
+[Unit]
+Description=Couchmix: the Wi-Fi country (%i)
+After=NetworkManager.service systemd-rfkill.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/couchmix-wifi-country %i
+TimeoutStartSec=45
+# What it writes: cmdline.txt, systemd-rfkill's saved states, and
+# NetworkManager's when NetworkManager isn't running. Everything else is
+# read-only, and the one capability it keeps is CAP_NET_ADMIN, for iw reg
+# set (rfkill writes /dev/rfkill, and nmcli asks NetworkManager).
+ProtectSystem=strict
+ReadWritePaths=/boot/firmware -/var/lib/systemd/rfkill -/var/lib/NetworkManager
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0022

@@ -299,6 +299,20 @@ if ! sudo cmp -s "$tmp" "$rules"; then
 fi
 rm -f "$tmp"
 
+say "the Wi-Fi country's root helper (polkit)"
+# Milestone 020: a console from the image has no Wi-Fi country, and
+# couchmix-system sets the one the access points nearby announce (or the
+# household picks in the setup) through couchmix-wifi-country@XX.service,
+# a narrow root helper this user may start and nothing more. It never
+# runs on a console that has a country (an Imager setting: this one's
+# cmdline.txt), so here it only waits. The image's build installs the
+# same files with the same script. Undo: see system/root/install.sh.
+if [ -f "$HOME/couchmix-system/root/install.sh" ]; then
+  sudo sh "$HOME/couchmix-system/root/install.sh" "$USER"
+else
+  echo "WARNING: no ~/couchmix-system/root: a console without a Wi-Fi country can't set one"
+fi
+
 say "Wi-Fi power saving off"
 # On 2026-10-07 the console dropped off the home network for over an hour
 # with its screen off: Wi-Fi stayed associated and NetworkManager saw
