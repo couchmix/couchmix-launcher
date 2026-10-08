@@ -147,7 +147,11 @@ if [ "$(cat "$CM/bin/wasmcart-run.stamp" 2>/dev/null)" != "$stamp" ]; then
   mkdir -p build && cd build
   cmake .. -DCMAKE_BUILD_TYPE=Release -DLIBNODE_DIR="$libnode" > /dev/null
   make -j"$(nproc)" 2>&1 | tail -3
-  cp wasmcart-run "$CM/bin/wasmcart-run"
+  # Beside it, then renamed over it: a game running the old one keeps it
+  # busy, and cp onto it fails ("Text file busy"), which stopped a deploy
+  # on 2026-10-07. The game goes on with the old one until it's restarted.
+  cp wasmcart-run "$CM/bin/wasmcart-run.new"
+  mv -f "$CM/bin/wasmcart-run.new" "$CM/bin/wasmcart-run"
   echo "$stamp" > "$CM/bin/wasmcart-run.stamp"
   cd "$HOME"
 else
