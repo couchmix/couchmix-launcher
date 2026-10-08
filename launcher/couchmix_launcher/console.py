@@ -3398,6 +3398,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen):
             if v["button"] in ("Try again", "Enter password"):
                 return [("B", "Done"), ("A", v["button"])]
             return [("A", v["button"])]
+        if self.screen == "setupwifi" and self.setup and self.setup_wifi_mode() == "pick":
+            return [("B", "Back"), ("LB/RB", "Letters"), ("A", "Select")]
         if self.screen in ("setupwifi", "setuptv"):
             return [("B", "Back"), ("A", "Select")]
         if self.screen == "devmode" and self.devscreen is not None:
@@ -3615,6 +3617,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen):
             self.power_changed()
             self.screen_power_seen()
             self.check_sleep()  # Screen off after may have changed
+            self.on_country_state(msg.get("wifi_country"))
             self.on_net_state(msg.get("network"))
             self.on_setup_state(msg.get("setup"))
             self.on_dev_state(msg.get("devmode"))
@@ -3628,6 +3631,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen):
             self.on_setup_reply(msg)
         elif rt in ("devmode", "devmode_enroll"):
             self.on_dev_reply(rt, msg)
+        elif rt == "wifi_country":
+            self.on_country_reply(msg)
         elif rt == "set_screen_off" and not msg.get("ok"):
             self.log("system_refused", cmd=rt, error=msg.get("error"), detail=msg.get("detail"))
             self.say(safe(msg.get("error") or "That didn't work.", 200))

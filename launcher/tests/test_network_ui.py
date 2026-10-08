@@ -35,6 +35,7 @@ if qt:
     from couchmix_launcher import console, osk, theme
     from test_settings_ui import System
     from test_system_ui import design_tv
+    import fake_iw
     import fake_nmcli
 
 PRO = "E4:17:D8:00:00:01"
@@ -42,17 +43,39 @@ PRO = "E4:17:D8:00:00:01"
 
 class NetSystem(System if qt else object):
     """couchmix-system in a thread, as test_settings_ui's, with NetworkManager
-    the pretend nmcli's world, and the setup's marker in tmp."""
+    the pretend nmcli's world, and the setup's marker in tmp. With radio
+    (milestone 020: the Wi-Fi country), iw and the country's root helper
+    are fake_iw's, over a cmdline.txt in tmp with no country, and the
+    countries tzdata's (the sim image has it)."""
 
-    def __init__(self, tmp, sup_sock, world, setup=False):
+    def __init__(self, tmp, sup_sock, world, setup=False, radio=None):
         self.nm = fake_nmcli.Fake(world)
         self.marker = os.path.join(tmp, "first-setup")
         if setup:
             open(self.marker, "w").close()
-        super().__init__(tmp, sup_sock, outs=design_tv(), nmcli="nmcli", setup_marker=self.marker)
+        self.boot = os.path.join(tmp, "cmdline.txt")
+        with open(self.boot, "w") as f:
+            f.write("console=tty1 root=PARTUUID=8b185d7a-02 rootwait quiet\n")
+        self.radio = fake_iw.Fake(self.boot, radio) if radio is not None else None
+        if self.radio:
+            self.radio.hold = threading.Event()  # finding, until the test lets it go on
+        super().__init__(tmp, sup_sock, outs=design_tv(), nmcli="nmcli", setup_marker=self.marker,
+                         boot_cmdline=self.boot, regdb=os.path.join(tmp, "no-regdb"))
         self.svc.network.scan_wait = 0  # the pretend radio's scan is done at once
 
+    def go_on(self):
+        """The country's finding goes on, its scans done at once."""
+        self.svc.country.scan_wait = 0
+        self.radio.hold.set()
+
+    def close(self):
+        if self.radio:
+            self.radio.hold.set()  # its thread, let go, ends with the service
+        super().close()
+
     def run(self, args, **kw):
+        if self.radio and (args[0] == "iw" or (args[0] == "systemctl" and "start" in args)):
+            return self.radio.run(args)
         if args[0] == "nmcli":
             return self.nm.run(args)
         return System.run(args, **kw)
@@ -72,7 +95,7 @@ class Network(Driver, unittest.TestCase):
         w.update(join_s=0.4, **changes)
         return w
 
-    def ready(self, world=None, setup=False, pads=True):
+    def ready(self, world=None, setup=False, pads=True, radio=None):
         import fake_bt
         import fake_library_supervisor as fls
         self.bt = fake_bt.FakeBt(os.path.join(self.tmp, "bt.sock"))
@@ -85,7 +108,7 @@ class Network(Driver, unittest.TestCase):
             if os.path.exists(self.sock):
                 break
             time.sleep(0.02)
-        self.netsys = NetSystem(self.tmp, self.sock, world or self.world(), setup)
+        self.netsys = NetSystem(self.tmp, self.sock, world or self.world(), setup, radio)
         self.addCleanup(self.netsys.close)
         la = self.launcher(bt_socket=self.bt.path, system_socket=self.netsys.path)
         if pads:
@@ -357,6 +380,80 @@ class Network(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.screen == "home" and not la.setup))
         self.assertTrue(self.pump(lambda: not os.path.exists(self.netsys.marker)))
         self.assertTrue(self.item("gear").isVisible())
+
+    # ── the Wi-Fi country (milestone 020) ──
+    def setup_offline(self, aps):
+        """The setup on a console from the image: no country, Wi-Fi blocked,
+        these access points nearby; on to step 2, where it's finding."""
+        la = self.ready(self.world(active={"wlan0": None, "eth0": None}), setup=True,
+                        radio={"aps": aps, "blocked": True})
+        self.assertTrue(self.pump(lambda: la.setup and la.screen == "pairing"))
+        self.assertTrue(self.pump(lambda: la.wcountry.get("state") == "finding"))
+        self.tap("a")
+        self.assertEqual(la.screen, "setupwifi")
+        return la
+
+    def rows(self):
+        return [r["label"] for r in self.backend.views["setupwifi"]["rows"]]
+
+    def test_setup_with_an_announced_country(self):
+        """The Pi's own scan (all US): "Finding Wi-Fi...", then the networks,
+        and the country is on cmdline.txt."""
+        la = self.setup_offline(fake_iw.recorded("pi5-scan-dump.txt"))
+        v = self.backend.views["setupwifi"]
+        self.assertEqual((v["status"], v["mode"], self.rows()), ("Finding Wi-Fi...", "finding", ["Set up Wi-Fi later"]))
+        self.assertEqual(self.item("setupWifiStatus").property("text"), "Finding Wi-Fi...")
+        self.both("setup-2-finding", lambda m: (self.clear_of_hints("setupWifiPage"),
+                                                self.readable("setupWifiPage", self.panel_fill)))
+        self.netsys.go_on()
+        self.assertTrue(self.pump(lambda: la.wcountry.get("state") == "set", timeout=10))
+        self.assertEqual((la.wcountry["country"], la.wcountry["how"]), ("US", "announced"))
+        self.assertTrue(self.pump(lambda: self.backend.views["setupwifi"].get("mode") == "list"
+                                  and len(self.rows()) > 1))
+        self.assertEqual(self.rows()[0], "Couchmix Home")
+        self.assertFalse(self.item("setupWifiStatus").isVisible())
+        with open(self.netsys.boot) as f:
+            self.assertIn("cfg80211.ieee80211_regdom=US", f.read())
+        self.assertEqual(self.netsys.radio.helper_runs, ["world", "US"])
+
+    def test_setup_with_no_country_announced(self):
+        """No access point says: "Choose your country", the United States
+        first; Canada chosen, set, and the networks."""
+        la = self.setup_offline([fake_iw.ap(1, "Couchmix Home", -50, country=None),
+                                 fake_iw.ap(2, "Upstairs", -61, country=None)])
+        self.netsys.go_on()
+        self.assertTrue(self.pump(lambda: self.backend.views["setupwifi"].get("mode") == "pick", timeout=10))
+        v = self.backend.views["setupwifi"]
+        self.assertEqual(v["title"], "Choose your country")
+        self.assertEqual(self.rows()[0], "United States")
+        self.assertEqual(self.rows()[-1], "Set up Wi-Fi later")
+        self.assertEqual(len(self.rows()), 5)
+        self.assertRegex(v["more"], r"^1–4 of \d+ countries$")
+        self.assertEqual(self.item("setupWifiTitle").property("text"), "Choose your country")
+        hints = [h[1] for h in self.backend.views["hints"]]
+        self.assertIn("Letters", hints)
+        self.both("setup-2-country", lambda m: (self.clear_of_hints("setupWifiPage"),
+                                                self.readable("setupWifiPage", self.panel_fill)))
+        # RB to the Cs, then down to Canada.
+        self.tap("rb", 3)
+        self.assertTrue(next(r for r in self.backend.views["setupwifi"]["rows"] if r["focused"])["label"]
+                        .startswith("C"))
+        for _ in range(12):
+            if next(r for r in self.backend.views["setupwifi"]["rows"] if r["focused"])["label"] == "Canada":
+                break
+            self.tap("down")
+        self.both("setup-2-country-c")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.wcountry.get("state") == "set", timeout=10))
+        self.assertEqual((la.wcountry["country"], la.wcountry["how"]), ("CA", "picked"))
+        self.assertTrue(self.pump(lambda: self.backend.views["setupwifi"].get("mode") == "list"
+                                  and len(self.rows()) > 1))
+        self.assertEqual(self.backend.views["setupwifi"]["title"], "Connect to Wi-Fi")
+        with open(self.netsys.boot) as f:
+            self.assertIn("cfg80211.ieee80211_regdom=CA", f.read())
+        self.tap("a")  # Couchmix Home: saved, joined straight away
+        self.assertTrue(self.pump(lambda: self.backend.views["wifijoin"].get("done"), timeout=10))
+        self.assertEqual(self.backend.views["wifijoin"]["button"], "Next")
 
 
 if __name__ == "__main__":

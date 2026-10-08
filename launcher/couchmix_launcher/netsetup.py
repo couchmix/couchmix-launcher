@@ -41,9 +41,21 @@ online already; its list's focus kept by network, Set up Wi-Fi later
 always in view); Who's playing, the Add profile screen renaming the first
 profile; and the TV check, "Does this look right?", Keep or the mode
 picker. It ends on home, and couchmix-system takes the marker away.
+
+The Wi-Fi country (milestone 020): a console from the image has none, and
+couchmix-system listens for the one the access points nearby announce
+(its state's wifi_country). While it does, the Wi-Fi step says "Finding
+Wi-Fi..." (for FINDING_MAX_S at most: then the networks, whatever it's
+doing), with Set up Wi-Fi later in view. If no access point announces one,
+the step asks first, "Choose your country": the United States, then the
+rest by name, LB and RB a letter at a time, laid out as the networks are.
+The choice goes to couchmix-system, "Finding Wi-Fi..." again until it's
+set, and then the networks. Not in Settings (decided 2026-10-07): a
+console that moves takes the new country the same way, by itself.
 """
 
 import time
+import unicodedata
 
 from . import osk
 from . import profiles as prof
@@ -59,6 +71,43 @@ PASSWORD_MIN = 8
 NO_NM = "NetworkManager isn't answering, so Wi-Fi can't be set up here."
 JOINING = {"starting": "Connecting...", "connecting": "Connecting...", "checking": "Checking the internet...",
            "forgetting": "Forgetting..."}
+# The Wi-Fi country (milestone 020).
+FINDING = "Finding Wi-Fi..."
+FINDING_MAX_S = 60.0  # the Wi-Fi step waits this long for the country at most, then shows the networks
+COUNTRIES_AGAIN_S = 5.0  # the picker's list, asked again this often until couchmix-system answers
+COUNTRY_STATES = ("unknown", "set", "unset", "finding", "pick", "setting", "failed")
+COUNTRY_WAITING = ("unset", "finding", "setting")
+COUNTRY_FAILED = "The console couldn't set its Wi-Fi country."
+
+
+def initial(name):
+    """A country's letter, accents aside (Åland under A), as couchmix-system
+    sorts them."""
+    plain = unicodedata.normalize("NFKD", name or "")
+    return next((ch.upper() for ch in plain if not unicodedata.combining(ch)), "")
+
+
+def clean_country(c, safe):
+    """couchmix-system's wifi_country, every field the views read checked."""
+    if not isinstance(c, dict) or c.get("state") not in COUNTRY_STATES:
+        return {}
+    code = c.get("country")
+    code = code if isinstance(code, str) and len(code) == 2 and code.isascii() and code.isupper() else None
+    name = c.get("name")
+    return {"state": c["state"], "country": code, "name": safe(name, 80) if isinstance(name, str) else None,
+            "how": c.get("how") if c.get("how") in ("announced", "picked", "moved") else None,
+            "error": safe(c.get("error"), 40) if isinstance(c.get("error"), str) else None}
+
+
+def clean_countries(rows, safe):
+    """The picker's list from couchmix-system: [(code, name)], in its order."""
+    out, seen = [], set()
+    for r in rows if isinstance(rows, list) else []:
+        if (isinstance(r, list) and len(r) == 2 and isinstance(r[0], str) and len(r[0]) == 2 and r[0].isascii()
+                and r[0].isupper() and isinstance(r[1], str) and r[1] and r[0] not in seen):
+            seen.add(r[0])
+            out.append((r[0], safe(r[1], 80)))
+    return out[:300] or None
 
 
 def signal_bars(signal):
@@ -223,6 +272,17 @@ class NetSetup:
         # When the marker's removal was last asked, until a state says it's
         # gone: asked again if couchmix-system wasn't there or refused.
         self.setup_done_asked = None
+        # The Wi-Fi country (milestone 020): couchmix-system's, cleaned; the
+        # picker's list once it's sent it, and when it was asked for; the
+        # household's pick, until couchmix-system has set it (or failed);
+        # when the Wi-Fi step began waiting for it; and what the step shows
+        # (list, finding, pick), so a change of it starts the focus afresh.
+        self.wcountry = {}
+        self.countries = None
+        self.countries_asked = None
+        self.country_picked = None
+        self.finding_since = None
+        self.setup_mode = None
 
     # ── couchmix-system's news ──
     def on_net_state(self, n):
@@ -358,6 +418,74 @@ class NetSetup:
         self.log("setup_reply", ok=msg.get("ok"), wanted=msg.get("wanted"), error=msg.get("error"))
         if msg.get("ok") and msg.get("wanted") is False:
             self.setup_done_asked = None
+
+    # ── the Wi-Fi country (milestone 020) ──
+    def on_country_state(self, c):
+        was = self.wcountry
+        self.wcountry = clean_country(c, self.safe_text)
+        st = self.wcountry.get("state")
+        if (st, self.wcountry.get("country")) != (was.get("state"), was.get("country")):
+            self.log("wifi_country", state=st, country=self.wcountry.get("country"), how=self.wcountry.get("how"),
+                     error=self.wcountry.get("error"))
+        if st == "pick" and self.countries is None and self.setup:
+            self.ask_countries()
+        if st not in COUNTRY_WAITING and st != "pick":
+            self.finding_since = None
+        if st in ("set", "failed", "unknown", None) and self.country_picked:
+            self.log("country_pick_over", country=self.country_picked, state=st)
+            self.country_picked = None
+        if st == "failed" and was.get("state") != "failed" and self.setup and self.screen == "setupwifi":
+            self.say(COUNTRY_FAILED)
+
+    def ask_countries(self):
+        now = self.clock()
+        if self.countries_asked is not None and now - self.countries_asked < COUNTRIES_AGAIN_S:
+            return
+        self.countries_asked = now
+        self.log("countries_ask", sent=self.system.send(cmd="wifi_country"))
+        self.timer(COUNTRIES_AGAIN_S + 0.05, self.countries_due)
+
+    def countries_due(self):
+        if self.countries is None and self.wcountry.get("state") == "pick" and self.setup:
+            self.ask_countries()
+
+    def on_country_reply(self, msg):
+        if "countries" in msg:
+            got = clean_countries(msg.get("countries"), self.safe_text)
+            if got and self.countries is None:
+                self.log("countries", n=len(got))
+            self.countries = got or self.countries
+            return
+        if not msg.get("ok"):
+            # The pick refused: set already (announced at the last moment),
+            # or a country couchmix-system doesn't know.
+            self.log("system_refused", cmd="wifi_country", error=msg.get("error"))
+            picked, self.country_picked = self.country_picked, None
+            if picked and msg.get("error") != "set_already":
+                self.say(COUNTRY_FAILED)
+
+    def setup_wifi_mode(self):
+        """What the setup's Wi-Fi step shows: finding (the country's being
+        found or set), pick (none announced: the household chooses) or list
+        (the networks). Finding lasts FINDING_MAX_S at most."""
+        st = self.wcountry.get("state")
+        waiting = st in COUNTRY_WAITING or (st == "pick" and (self.country_picked or not self.countries))
+        if waiting:
+            if self.finding_since is None:
+                self.finding_since = self.clock()
+                self.timer(FINDING_MAX_S + 0.05, lambda: None)  # the screen looked at again then
+            if self.clock() - self.finding_since < FINDING_MAX_S:
+                return "finding"
+            return "list"
+        return "pick" if st == "pick" else "list"
+
+    def pick_country(self, code):
+        self.log("country_pick", country=code)
+        if not self.system.send(cmd="wifi_country", set=code):
+            self.say(self.NO_SYSTEM)
+            return
+        self.country_picked = code
+        self.finding_since = None  # a fresh wait for it to be set
 
     # ── scanning, while a list of networks is up ──
     def scanning_wanted(self):
@@ -765,6 +893,9 @@ class NetSetup:
             self.setup_sel, self.setup_first, self.setup_key = 0, 0, None
             self.set_screen("setupwifi")
             self.scan_now()
+            if self.wcountry.get("state") == "pick" and self.countries is None:
+                self.ask_countries()
+            self.setup_wifi_items()  # what it shows, from now: finding's clock starts
         elif s["step"] == 3:
             # On the first profile, renamed. Before the supervisor's list is
             # in there's none yet: the form waits for it (setup_profiles).
@@ -816,6 +947,19 @@ class NetSetup:
 
     # Step 2: Wi-Fi.
     def setup_wifi_items(self):
+        """The step's rows for what it shows (setup_wifi_mode): the networks,
+        the countries, or, while the country's being found, only Set up
+        Wi-Fi later. A change of what it shows starts the focus afresh."""
+        mode = self.setup_wifi_mode()
+        if mode != self.setup_mode:
+            if self.setup_mode is not None:
+                self.log("setup_wifi_mode", mode=mode, **{"from": self.setup_mode})
+            self.setup_mode = mode
+            self.setup_sel, self.setup_first, self.setup_key = 0, 0, None
+        if mode == "finding":
+            return [("later", None)]
+        if mode == "pick":
+            return [("country", c) for c in self.countries or []] + [("later", None)]
         nets = [("net", x) for x in (self.net or {}).get("networks") or []]
         return nets + [("later", None)]
 
@@ -824,41 +968,62 @@ class NetSetup:
         where it is: a scan reorders the list under it, and A mustn't land
         on a network nobody chose (milestone 018's review). Gone, the focus
         stays where it was."""
-        keys = ["later" if kind == "later" else x["ssid"] for kind, x in items]
+        keys = ["later" if kind == "later" else "country " + x[0] if kind == "country" else x["ssid"]
+                for kind, x in items]
         i = keys.index(self.setup_key) if self.setup_key in keys else max(0, min(self.setup_sel, len(items) - 1))
         self.setup_sel, self.setup_key = i, keys[i]
         return i
 
+    def letter_jump(self, items, i, step):
+        """LB and RB on the countries: to the first of the previous or next
+        letter (the United States, first, is a letter of its own). From
+        within a letter, LB goes to its first."""
+        names = [initial(x[1]) if kind == "country" else None for kind, x in items]
+        starts = [k for k in range(len(items)) if names[k] is not None and (k == 0 or names[k] != names[k - 1])]
+        if not starts:
+            return i
+        if step > 0:
+            return next((k for k in starts if k > i), i)
+        return next((k for k in reversed(starts) if k < i), i)
+
     def press_setupwifi(self, action):
-        """Up and down the list; Up from the first network goes round to
-        Set up Wi-Fi later, which is always in view at the bottom."""
+        """Up and down the list; Up from the first row goes round to Set up
+        Wi-Fi later, which is always in view at the bottom. On the
+        countries, LB and RB go a letter at a time."""
         items = self.setup_wifi_items()
         i = self.setup_index(items)
+        last = len(items) - 1
+        j = i
         if action in ("up", "down"):
-            last = len(items) - 1
             j = last if action == "up" and i == 0 else max(0, min(last, i + (1 if action == "down" else -1)))
-            if j != i:
-                self.setup_sel, self.setup_key = j, None
-                self.setup_index(items)
-                self.log("focus_moved", screen="setupwifi", **{"from": i, "to": j})
+        elif action in ("lb", "rb") and self.setup_mode == "pick":
+            j = self.letter_jump(items, i, 1 if action == "rb" else -1)
         elif action == "back":
             self.setup_back()
         elif action == "confirm":
             kind, x = items[i]
             if kind == "later":
-                self.log("setup_wifi_later")
+                self.log("setup_wifi_later", mode=self.setup_mode)
                 self.setup["wifi_later"] = True
                 self.setup_go(3)  # shown, not skipped: B comes back to it
+            elif kind == "country":
+                self.pick_country(x[0])
             else:
                 self.choose_network(x["ssid"], "setup")
+        if j != i:
+            self.setup_sel, self.setup_key = j, None
+            self.setup_index(items)
+            self.log("focus_moved", screen="setupwifi", **{"from": i, "to": j})
 
     def setupwifi_view(self):
-        """The networks, a window of them around the focus, and Set up
-        Wi-Fi later always as the last row."""
+        """A window of rows around the focus, and Set up Wi-Fi later always
+        as the last row: the networks, the countries, or (finding) that
+        alone."""
         if self.screen != "setupwifi" or not self.setup:
             return {}
         items = self.setup_wifi_items()
-        n = len(items) - 1  # networks
+        mode = self.setup_mode
+        n = len(items) - 1  # networks, or countries
         i = self.setup_index(items)
         shown = SETUP_NETS_SHOWN - 1
         first = max(0, min(self.setup_first, n - shown))
@@ -869,21 +1034,36 @@ class NetSetup:
         for k, (kind, x) in list(enumerate(items[:n]))[first:first + shown] + [(n, items[n])]:
             if kind == "later":
                 rows.append({"label": "Set up Wi-Fi later", "detail": "", "signal": -1, "lock": False,
-                             "focused": k == i, "later": True})
+                             "focused": k == i, "later": True, "plain": True})
+            elif kind == "country":
+                rows.append({"label": x[1], "detail": "", "signal": -1, "lock": False, "focused": k == i,
+                             "later": False, "plain": True})
             else:
                 rows.append({"label": x["ssid"], "detail": "Saved" if x["saved"] else "", "signal": signal_bars(
-                    x["signal"]), "lock": x["secure"], "focused": k == i, "later": False})
+                    x["signal"]), "lock": x["secure"], "focused": k == i, "later": False, "plain": False})
         net = self.net or {}
         if not self.system.up:
             status, tone = self.NO_SYSTEM, "bad"
+        elif mode == "finding":
+            status, tone = FINDING, "busy"
+        elif mode == "pick":
+            status, tone = "", ""
         elif net.get("available") is False:
             status, tone = NO_NM, "bad"
+        elif n == 0 and self.wcountry.get("state") == "failed":
+            status, tone = COUNTRY_FAILED, "bad"  # Wi-Fi may well be blocked: no networks to wait for
         elif n == 0:
             status, tone = "Looking for networks...", "busy"
         else:
             status, tone = "", ""
+        if mode == "pick":
+            return {"title": "Choose your country",
+                    "line": "Wi-Fi uses the channels your country allows, and no network nearby says which it is.",
+                    "rows": rows, "status": status, "tone": tone, "mode": mode,
+                    "more": f"{first + 1}–{min(n, first + shown)} of {n} countries" if n > shown else "",
+                    "step": self.step_text()}
         return {"title": "Connect to Wi-Fi", "line": "Choose your network. You can change it later in Settings.",
-                "rows": rows, "status": status, "tone": tone,
+                "rows": rows, "status": status, "tone": tone, "mode": mode,
                 "more": f"{first + 1}–{min(n, first + shown)} of {n} networks" if n > shown else "",
                 "step": self.step_text()}
 

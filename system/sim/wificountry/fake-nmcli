@@ -1,0 +1,9 @@
+#!/bin/sh
+# nmcli, pretended for check.py: what it's asked goes to the journal, as
+# the user who asked (the helper's radio wifi on is root's, the scan is
+# couchmix-system's).
+logger -t fake-nmcli -- "$(id -un): $*"
+case "$*" in
+  "radio wifi on"|"dev wifi rescan ifname wlan0") ;;
+  *) echo "fake nmcli: not pretended: $*" >&2; exit 1 ;;
+esac

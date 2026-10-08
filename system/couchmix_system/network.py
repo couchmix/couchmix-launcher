@@ -255,10 +255,12 @@ class Network:
     """The state, and a thread that does the work. changed() is called (on
     that thread) whenever wire() has something new."""
 
-    def __init__(self, nmcli, log, changed=lambda: None, scan_wait=SCAN_WAIT_S, probe=probe, back_file=None):
+    def __init__(self, nmcli, log, changed=lambda: None, scan_wait=SCAN_WAIT_S, probe=probe, back_file=None,
+                 scanned=lambda: None):
         self.nm = nmcli
         self.log = log
         self.changed = changed
+        self.scanned = scanned  # after each scan asked for: the Wi-Fi country looks at it (wificountry.py)
         self.scan_wait = scan_wait
         self.probe = probe
         self.check_on = None  # NetworkManager's ConnectivityCheckAvailable, as last read
@@ -454,6 +456,7 @@ class Network:
             self.st["scanning"] = False
             self.st["scanned"] = True
         self.changed()
+        self.scanned()
 
     # ── reading ──
     def read(self, why):

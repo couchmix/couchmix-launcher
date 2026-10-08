@@ -47,10 +47,12 @@ class NetBase(Base):
         self.system = Sock()
         self.c = Console(self.sup, self.inp, self.bt, self.log, self.timer, clock=self.clock, system=self.system)
 
-    def sys(self, net=None, setup=False):
+    def sys(self, net=None, setup=False, country=None):
         msg = system_state()
         msg["network"] = network() if net is None else net
         msg["setup"] = {"wanted": setup}
+        if country is not None:
+            msg["wifi_country"] = country
         self.c.on_system(msg)
 
     def to_network(self, net=None):
@@ -948,6 +950,194 @@ class Setup(NetBase):
         self.assertEqual(c.screen, "pairing")
         c.open_whos("wake")
         self.assertIsNone(c.whos)
+
+
+def country(state, code=None, how=None, error=None):
+    """couchmix-system's wifi_country (milestone 020), as wificountry.py sends it."""
+    names = {"US": "United States", "CA": "Canada", "DE": "Germany", "FR": "France"}
+    return {"state": state, "country": code, "name": names.get(code), "how": how, "announced": {}, "aps": None,
+            "error": error}
+
+
+# As couchmix-system lists them: the United States, then by name.
+COUNTRIES = [["US", "United States"], ["AX", "Åland Islands"], ["AL", "Albania"], ["AR", "Argentina"],
+             ["AU", "Australia"], ["BE", "Belgium"], ["BR", "Brazil"], ["CA", "Canada"], ["CL", "Chile"],
+             ["FR", "France"], ["DE", "Germany"], ["GB", "United Kingdom"], ["UY", "Uruguay"]]
+
+
+class Country(NetBase):
+    """The Wi-Fi country in the setup's Wi-Fi step (milestone 020): "Finding
+    Wi-Fi..." while couchmix-system listens for it, the networks once it's
+    set, and the countries to choose from when no network says it."""
+
+    def start(self, state="finding"):
+        c = self.connect()
+        c.on_sup(profiles_msg(ONE))
+        self.sys(network(in_use=None), setup=True, country=country(state))
+        self.press("confirm")  # step 1's Next
+        self.assertEqual((c.screen, c.step_text()), ("setupwifi", "Step 2 of 4"))
+        return c
+
+    def state(self, st, code=None, how=None, error=None, **net):
+        self.sys(network(in_use=None, **net), setup=True, country=country(st, code, how, error))
+
+    def labels(self):
+        return [r["label"] for r in self.c.setupwifi_view()["rows"]]
+
+    def focused(self):
+        return next(r["label"] for r in self.c.setupwifi_view()["rows"] if r["focused"])
+
+    def test_announced(self):
+        """Finding, then the access points' country is set: the networks."""
+        c = self.start("finding")
+        v = c.setupwifi_view()
+        self.assertEqual((v["title"], v["status"], v["tone"], v["mode"]),
+                         ("Connect to Wi-Fi", "Finding Wi-Fi...", "busy", "finding"))
+        self.assertEqual(self.labels(), ["Set up Wi-Fi later"], "later, in view all along")
+        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
+        self.state("setting")
+        self.assertEqual(c.setupwifi_view()["status"], "Finding Wi-Fi...")
+        self.state("set", "US", "announced")
+        v = c.setupwifi_view()
+        self.assertEqual((v["mode"], v["status"]), ("list", ""))
+        self.assertEqual(self.labels(), [HOME, UP, NEIGH, CAFE, "Set up Wi-Fi later"])
+        self.assertEqual(self.focused(), HOME, "the focus starts afresh on the networks")
+        self.assertIsNone(self.system.last("wifi_country"), "no list asked for")
+        self.assertEqual([(r["state"], r["country"]) for r in self.kinds("wifi_country")],
+                         [("finding", None), ("setting", None), ("set", "US")])
+
+    def test_none_announced_the_household_picks(self):
+        c = self.start("pick")
+        self.assertEqual(self.system.last("wifi_country"), {"cmd": "wifi_country"}, "the list, asked for")
+        self.assertEqual(c.setupwifi_view()["status"], "Finding Wi-Fi...", "until it comes")
+        c.on_system({"reply_to": "wifi_country", "ok": True, "wifi_country": country("pick"),
+                     "countries": COUNTRIES})
+        v = c.setupwifi_view()
+        self.assertEqual((v["title"], v["mode"], v["status"], v["more"]),
+                         ("Choose your country", "pick", "", "1–4 of 13 countries"))
+        self.assertEqual(v["line"], "Wi-Fi uses the channels your country allows, and no network nearby says "
+                                    "which it is.")
+        self.assertEqual(self.labels(), ["United States", "Åland Islands", "Albania", "Argentina",
+                                         "Set up Wi-Fi later"])
+        self.assertTrue(all(r["plain"] and not r["lock"] and r["signal"] == -1 for r in v["rows"]))
+        self.assertEqual(self.focused(), "United States", "first, focused")
+        self.assertEqual(c.hints(), [("B", "Back"), ("LB/RB", "Letters"), ("A", "Select")])
+        # A letter at a time: the United States is one of its own, Åland is an A.
+        self.press("rb")
+        self.assertEqual(self.focused(), "Åland Islands")
+        self.press("rb")
+        self.assertEqual(self.focused(), "Belgium")
+        self.press("down", "lb")
+        self.assertEqual(self.focused(), "Belgium", "LB from within a letter: its first")
+        self.press("lb")
+        self.assertEqual(self.focused(), "Åland Islands")
+        self.press("rb", "rb", "rb", "rb", "rb", "rb")
+        self.assertEqual(self.focused(), "United Kingdom")
+        self.press("rb")
+        self.assertEqual(self.focused(), "United Kingdom", "UY is a U too: the last letter")
+        self.press("up")
+        self.assertEqual(self.focused(), "Germany")
+        self.assertEqual(c.setupwifi_view()["more"], "9–12 of 13 countries")
+        self.assertEqual(self.labels(), ["Chile", "France", "Germany", "United Kingdom", "Set up Wi-Fi later"])
+        self.press("confirm")
+        self.assertEqual(self.system.last("wifi_country"), {"cmd": "wifi_country", "set": "DE"})
+        self.assertEqual(c.setupwifi_view()["status"], "Finding Wi-Fi...", "until it's set")
+        self.assertEqual(self.kinds("country_pick")[-1]["country"], "DE")
+        self.state("setting")
+        self.state("set", "DE", "picked")
+        self.assertEqual((c.setupwifi_view()["mode"], self.focused()), ("list", HOME))
+        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
+
+    def test_later_from_the_countries(self):
+        c = self.start("pick")
+        c.on_system({"reply_to": "wifi_country", "ok": True, "countries": COUNTRIES})
+        self.press("up")
+        self.assertEqual(self.focused(), "Set up Wi-Fi later")
+        self.press("confirm")
+        self.assertEqual((c.screen, c.step_text()), ("profile", "Step 3 of 4"))
+        self.assertIsNone(self.system.last("wifi_country").get("set"), "no country set")
+        self.press("back")
+        self.assertEqual((c.screen, c.setupwifi_view()["mode"]), ("setupwifi", "pick"), "back to the countries")
+
+    def test_finding_gives_way_after_a_minute(self):
+        """couchmix-system still at it (or stuck): the networks, whatever
+        they are, rather than "Finding Wi-Fi..." for ever."""
+        c = self.start("finding")
+        self.advance(59)
+        self.assertEqual(c.setupwifi_view()["mode"], "finding")
+        self.advance(1.1)
+        self.assertEqual(c.setupwifi_view()["mode"], "list")
+        self.assertEqual(self.labels()[0], HOME)
+
+    def test_a_country_that_couldnt_be_set(self):
+        """The helper failed (not installed, say): said, and the networks."""
+        c = self.start("pick")
+        c.on_system({"reply_to": "wifi_country", "ok": True, "countries": COUNTRIES})
+        self.press("confirm")  # the United States
+        c.on_system({"reply_to": "wifi_country", "ok": True})
+        self.state("setting")
+        self.state("failed", error="no_helper")
+        self.assertIn("The console couldn't set its Wi-Fi country.", c.toasts_said)
+        self.assertEqual(c.setupwifi_view()["mode"], "list")
+        self.assertIsNone(c.country_picked)
+        # No networks (Wi-Fi blocked still): said there, not "Looking...".
+        self.sys(dict(network(in_use=None), networks=[]), setup=True, country=country("failed", error="no_helper"))
+        v = c.setupwifi_view()
+        self.assertEqual((v["status"], v["tone"], self.labels()), ("The console couldn't set its Wi-Fi country.",
+                                                                   "bad", ["Set up Wi-Fi later"]))
+
+    def test_a_pick_refused(self):
+        c = self.start("pick")
+        c.on_system({"reply_to": "wifi_country", "ok": True, "countries": COUNTRIES})
+        self.press("confirm")
+        self.assertEqual(c.setupwifi_view()["mode"], "finding")
+        c.on_system({"reply_to": "wifi_country", "ok": False, "error": "busy"})
+        self.assertIn("The console couldn't set its Wi-Fi country.", c.toasts_said)
+        self.assertEqual(c.setupwifi_view()["mode"], "pick", "it can be chosen again")
+        # Set meanwhile, by an access point heard at the last moment: no word.
+        self.press("confirm")
+        n = len(c.toasts_said)
+        c.on_system({"reply_to": "wifi_country", "ok": False, "error": "set_already"})
+        self.state("set", "CA", "announced")
+        self.assertEqual((len(c.toasts_said), c.setupwifi_view()["mode"]), (n, "list"))
+
+    def test_heard_while_choosing(self):
+        """Choosing, and a scan hears a country: the networks."""
+        c = self.start("pick")
+        c.on_system({"reply_to": "wifi_country", "ok": True, "countries": COUNTRIES})
+        self.press("down", "down")
+        self.state("set", "FR", "announced")
+        self.assertEqual((c.setupwifi_view()["mode"], self.focused()), ("list", HOME))
+
+    def test_the_list_is_asked_for_again(self):
+        c = self.start("pick")
+        n = self.system.cmds().count("wifi_country")
+        self.advance(5.1)
+        self.assertEqual(self.system.cmds().count("wifi_country"), n + 1)
+        c.on_system({"reply_to": "wifi_country", "ok": True, "countries": COUNTRIES})
+        self.advance(5.1)
+        self.assertEqual(self.system.cmds().count("wifi_country"), n + 1)
+        self.assertEqual(c.setupwifi_view()["mode"], "pick")
+
+    def test_nothing_to_wait_for(self):
+        """A country set already (a console from a computer), no Wi-Fi to
+        set one for (unknown), or a couchmix-system from before milestone
+        020 that doesn't say: the networks at once."""
+        for st in (country("set", "US"), country("unknown"), None):
+            self.setUp()
+            c = self.connect()
+            c.on_sup(profiles_msg(ONE))
+            self.sys(network(in_use=None), setup=True, country=st)
+            self.press("confirm")
+            self.assertEqual((c.setupwifi_view()["mode"], self.labels()[0]), ("list", HOME), st)
+            self.assertIsNone(self.system.last("wifi_country"))
+
+    def test_not_in_settings(self):
+        c = self.to_network()
+        self.sys(network(), country=country("pick"))
+        text = str(c.settings_view())
+        self.assertNotIn("ountry", text)
+        self.assertIsNone(self.system.last("wifi_country"), "the list is the setup's alone")
 
 
 if __name__ == "__main__":

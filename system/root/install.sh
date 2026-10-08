@@ -1,0 +1,52 @@
+#!/bin/sh
+# The Wi-Fi country's root helper (milestone 020), installed for USER, the
+# console's user. Run as root, on the console (spike/pi/setup.sh runs it
+# with sudo) or in the image's chroot:
+#
+#   sh install.sh USER
+#
+#   /usr/local/libexec/couchmix-wifi-country       the helper, root's
+#   /etc/systemd/system/couchmix-wifi-country@.service
+#   /etc/polkit-1/rules.d/50-couchmix-wifi-country.rules
+#                                                  USER may start that unit
+#
+# The helper is root's and outside Couchmix's own code on purpose: that
+# code is the console's user's to replace (updates, later), and anything
+# that user can rewrite mustn't run as root. Safe to run again: it says
+# what it changed. Undo:
+#   rm /usr/local/libexec/couchmix-wifi-country \
+#      /etc/systemd/system/couchmix-wifi-country@.service \
+#      /etc/polkit-1/rules.d/50-couchmix-wifi-country.rules
+set -eu
+U=${1:?usage: install.sh USER}
+HERE=$(cd "$(dirname "$0")" && pwd)
+# The name goes into the polkit rule's JavaScript: a user name, nothing else.
+if ! printf %s "$U" | grep -Eq '^[a-z_][a-z0-9_-]{0,31}$' || ! getent passwd "$U" > /dev/null; then
+  echo "install.sh: no such user: $U" >&2
+  exit 2
+fi
+
+put() {  # put SRC DEST OWNER GROUP MODE
+  if cmp -s "$1" "$2" && [ "$(stat -c '%U:%G %a' "$2")" = "$3:$4 $5" ]; then
+    return 1
+  fi
+  install -D -o "$3" -g "$4" -m "$5" "$1" "$2"
+  echo "installed $2"
+}
+
+put "$HERE/couchmix-wifi-country" /usr/local/libexec/couchmix-wifi-country root root 755 || true
+unit_changed=0
+put "$HERE/couchmix-wifi-country@.service" /etc/systemd/system/couchmix-wifi-country@.service root root 644 \
+  && unit_changed=1
+tmp=$(mktemp)
+sed "s/@USER@/$U/g" "$HERE/50-couchmix-wifi-country.rules.in" > "$tmp"
+# polkitd reads its rules as its own group (Debian's polkitd package).
+group=root
+getent group polkitd > /dev/null && group=polkitd
+mkdir -p /etc/polkit-1/rules.d
+put "$tmp" /etc/polkit-1/rules.d/50-couchmix-wifi-country.rules root "$group" 640 || true
+rm -f "$tmp"
+# Running systemd (not a chroot) reads the unit now.
+if [ "$unit_changed" = 1 ] && [ -d /run/systemd/system ]; then
+  systemctl daemon-reload
+fi

@@ -19,9 +19,11 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 | `couchmix_system/devhelper.py` | Developer mode's root helper, installed as root's own copy (`/usr/local/libexec/couchmix-devmode`): SSH for keys only, the sudo rule, the bench's extras, off, and the boot partition's key. Also the public key checks `devmode.py` uses. |
 | `couchmix_system/mdns.py` | Advertises the enrolling listener over mDNS through avahi's D-Bus API (avahi-publish's arguments; Raspberry Pi OS Lite has no avahi-utils). |
 | `devmode/` | `install.sh USER [--setup-sh] [--root DIR]`, the helper's units and the polkit rule: what an image (and `spike/pi/setup.sh`) installs. |
+| `couchmix_system/wificountry.py` | The Wi-Fi country (milestone 020): on a console with none, the one the access points nearby announce, else the household's pick in the setup, set through the root helper. |
+| `root/` | The Wi-Fi country's root helper (`couchmix-wifi-country`), its oneshot system unit and the polkit rule that lets the console's user start it and nothing more; `install.sh USER` puts them in place, as root (setup.sh, the image's build). |
 | `systemd/couchmix-system.service` | The user unit, in `couchmix.target`, ordered before the launcher. |
-| `sim/` | Stand-ins for wlr-randr (a recorded TV), wlopm, nmcli (`fake_nmcli.py`: a few Wi-Fi networks, wrong passwords and all) and PipeWire (`pw-dump`, `wpctl`) for the Docker sims; `sim/nm/`, the image that runs the Wi-Fi tests against the real nmcli; `sim/pipewire/`, a check against the real PipeWire; `sim/edid/`, the EDID reading checked against edid-decode over real displays' EDIDs. |
-| `tests/` | Unit tests, and `wlr-randr/`: what wlr-randr prints for four kinds of TV and the sim's headless output. |
+| `sim/` | Stand-ins for wlr-randr (a recorded TV), wlopm, nmcli (`fake_nmcli.py`: a few Wi-Fi networks, wrong passwords and all) and PipeWire (`pw-dump`, `wpctl`) for the Docker sims; `sim/nm/`, the image that runs the Wi-Fi tests against the real nmcli; `sim/pipewire/`, a check against the real PipeWire; `sim/edid/`, the EDID reading checked against edid-decode over real displays' EDIDs; `fake_iw.py`, iw and the country's helper pretended; `sim/wificountry/`, the helper itself in a systemd container, through polkit. |
+| `tests/` | Unit tests, `wlr-randr/`: what wlr-randr prints for four kinds of TV and the sim's headless output, and `iw/`: the Pi's iw (a scan, its domain, its devices; names and addresses changed). |
 | `pi/` | Checks that need the real Pi: `check_sound.py` (volume and mute against a PipeWire recording of the HDMI sink) and `check_restart.py` (a real Restart over a game with a save, timed). |
 
 ## Defaults
@@ -67,6 +69,32 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 - **First-time setup:** while `~/couchmix/first-setup` exists the launcher
   runs it (`setup` in the state); it asks for the marker's removal when
   it's done. `{"cmd": "setup", "run": true}` makes it again.
+- **Wi-Fi country (milestone 020):** Raspberry Pi OS keeps Wi-Fi blocked
+  until a country is set (raspberrypi-sys-mods' `rfkill default_state=0`).
+  A console with one (the Imager's `cfg80211.ieee80211_regdom=` on
+  `cmdline.txt`, or a country in the kernel's global domain) is left
+  alone. One with none (the image) has the root helper unblock Wi-Fi in
+  the world domain, asks NetworkManager to scan, and reads the Country
+  element of each access point's beacon from the kernel (`iw dev wlan0
+  scan dump`, no privilege needed): the country most of them announce
+  (the strongest's among a tie) is set, up to four scans in. None
+  announced: the setup's Wi-Fi step asks (`wifi_country` in the state is
+  pick), and every scan after is looked at again. A console that's
+  offline, with none of its saved networks nearby, takes the country at
+  least two access points and most of those nearby announce (moved).
+  Never in Settings.
+- **The root helper:** `/usr/local/libexec/couchmix-wifi-country`, run
+  only as `couchmix-wifi-country@<XX|world>.service`, a sandboxed oneshot
+  that polkit lets the console's user start, no other verb, unit or user.
+  XX does what `raspi-config nonint do_wifi_country XX` does on trixie
+  with NetworkManager: the country on `cmdline.txt`, `iw reg set`, Wi-Fi
+  unblocked (`nmcli radio wifi on`, and `rfkill unblock wifi`), and
+  systemd-rfkill's saved Wi-Fi state unblocked. world refuses a console
+  with a country, and otherwise only unblocks Wi-Fi in the world domain,
+  setting no country and leaving `cmdline.txt` alone. It's root's, apart
+  from Couchmix's own code, which the console's user may replace.
+  `root/install.sh USER` installs it; setup.sh runs that, and so can the
+  image's build.
 
 ## Developer mode
 
@@ -170,6 +198,22 @@ repo root:
 python3 system/sim/devmode/run.py
 ```
 
+The Wi-Fi country (`tests/test_wificountry.py`) runs with the rest: the
+Pi's recorded scan read, the choice, and the flow against a pretend radio
+and helper (`sim/fake_iw.py`). The root helper itself, installed by
+`root/install.sh` in a trixie container with systemd and polkit, by hand
+(what it writes, what it refuses) and as couchmix-system starts it, as
+the console's user (its sandbox, and what polkit refuses), with
+couchmix-system's side against it; iw, rfkill and nmcli are stand-ins
+there:
+
+```sh
+docker build -t m20-country system/sim/wificountry
+docker run -d --name m20-country --privileged --cgroupns=private -v "$PWD/system":/system:ro m20-country
+docker exec m20-country python3 /system/sim/wificountry/check.py
+docker rm -f m20-country
+```
+
 ## Running it
 
 On the Pi, `spike/pi/deploy.sh` copies this directory to `~/couchmix-system`
@@ -184,6 +228,7 @@ python3 -m couchmix_system --send '{"cmd": "power", "action": "reboot"}' --follo
 python3 -m couchmix_system --send '{"cmd": "screen_power", "on": false}'   # the TV loses signal
 python3 -m couchmix_system --send '{"cmd": "set_screen_off", "seconds": 60, "dim_seconds": 20}'
 python3 -m couchmix_system --send '{"cmd": "devmode"}'                  # developer mode, as it is
+python3 -m couchmix_system --send '{"cmd": "wifi_country"}'       # the country, and the setup's list
 ```
 
 The checks in `pi/`, on the Pi:

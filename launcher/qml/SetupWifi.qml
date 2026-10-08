@@ -6,6 +6,11 @@
 // show at a time, scrolling past that and saying which, and the last row
 // is always Set up Wi-Fi later (milestone 018's review). The focused row
 // has the ring Settings' rows have. The top bar says the step.
+//
+// The Wi-Fi country (milestone 020) uses the same page: while it's being
+// found, only Set up Wi-Fi later, and "Finding Wi-Fi..." under it; when no
+// network says it, "Choose your country" over the countries, plain rows
+// (no signal, no lock) four at a time, as the networks are.
 import QtQuick
 
 Fader {
@@ -102,7 +107,8 @@ Fader {
                         id: row
                         required property int index
                         required property var modelData
-                        readonly property bool later: modelData.later === true
+                        // No signal or lock: Set up Wi-Fi later, and a country.
+                        readonly property bool plain: modelData.later === true || modelData.plain === true
                         objectName: "setupWifiRow"
                         width: list.width
                         height: sw.rowH
@@ -119,7 +125,7 @@ Fader {
                             color: Theme.ground
                         }
                         Icon {
-                            visible: !row.later
+                            visible: !row.plain
                             x: fan.x
                             y: fan.y
                             width: fan.width
@@ -131,7 +137,7 @@ Fader {
                         }
                         Icon {
                             id: fan
-                            visible: !row.later && row.modelData.signal > 0
+                            visible: !row.plain && row.modelData.signal > 0
                             x: 32 * sw.u
                             anchors.verticalCenter: parent.verticalCenter
                             width: 44 * sw.u
@@ -142,7 +148,7 @@ Fader {
                         }
                         Text {
                             id: name
-                            x: row.later ? 32 * sw.u : fan.x + fan.width + 20 * sw.u
+                            x: row.plain ? 32 * sw.u : fan.x + fan.width + 20 * sw.u
                             anchors.verticalCenter: parent.verticalCenter
                             width: Math.min(implicitWidth, row.width - x - 32 * sw.u - detail.implicitWidth
                                             - 24 * sw.u - (lock.visible ? lock.width + 14 * sw.u : 0))
