@@ -299,6 +299,22 @@ if ! sudo cmp -s "$tmp" "$rules"; then
 fi
 rm -f "$tmp"
 
+say "developer mode (on for good here)"
+# Milestone 020: every console runs one image, with SSH off and no sudo for
+# its user, and developer mode turns both on and off (couchmix-system's
+# devmode.py, through the root helper couchmix_system/devhelper.py, which a
+# polkit rule lets this user start). A console set up by this script is a
+# dev console: install.sh marks it before anything else, so developer mode
+# reads as on, the helper leaves this SSH and sudo as they are, and off is
+# refused, from the controller or anywhere. Installing it changes nothing
+# of SSH or sudo. Undo the mark only on purpose, by hand:
+#   sudo rm /etc/couchmix/devmode-setup-sh
+if [ -f "$HOME/couchmix-system/devmode/install.sh" ]; then
+  sudo sh "$HOME/couchmix-system/devmode/install.sh" "$USER" --setup-sh
+else
+  echo "WARNING: no ~/couchmix-system/devmode: developer mode isn't installed"
+fi
+
 say "Wi-Fi power saving off"
 # On 2026-10-07 the console dropped off the home network for over an hour
 # with its screen off: Wi-Fi stayed associated and NetworkManager saw

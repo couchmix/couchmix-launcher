@@ -1,0 +1,13 @@
+// Made by couchmix-system's devmode/install.sh (milestone 020): @USER@, the
+// console's user, may start developer mode's root helper, on or off, with
+// no password, so couchmix-system can do it from the controller. Those two
+// units and that verb only: nothing else of systemd's.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" && subject.user == "@USER@") {
+        var unit = action.lookup("unit");
+        if (action.lookup("verb") == "start" &&
+            (unit == "couchmix-devmode@on.service" || unit == "couchmix-devmode@off.service")) {
+            return polkit.Result.YES;
+        }
+    }
+});

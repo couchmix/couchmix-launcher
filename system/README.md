@@ -15,6 +15,10 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 | `couchmix_system/settings.py` | `~/couchmix/settings.json`, written atomically on a thread of its own. |
 | `couchmix_system/info.py` | Versions, uptime, temperature, throttling. |
 | `couchmix_system/network.py` | Wi-Fi and Ethernet through NetworkManager's `nmcli` (milestone 018): the network in use and what's nearby, joining (the network in use kept until the new one works, and brought back if it doesn't), forgetting. |
+| `couchmix_system/devmode.py` | Developer mode (milestone 020): its state, turning it on and off through the root helper, and enrolling a key with the code on the TV. |
+| `couchmix_system/devhelper.py` | Developer mode's root helper, installed as root's own copy (`/usr/local/libexec/couchmix-devmode`): SSH for keys only, the sudo rule, the bench's extras, off, and the boot partition's key. Also the public key checks `devmode.py` uses. |
+| `couchmix_system/mdns.py` | Advertises the enrolling listener over mDNS through avahi's D-Bus API (avahi-publish's arguments; Raspberry Pi OS Lite has no avahi-utils). |
+| `devmode/` | `install.sh USER [--setup-sh] [--root DIR]`, the helper's units and the polkit rule: what an image (and `spike/pi/setup.sh`) installs. |
 | `systemd/couchmix-system.service` | The user unit, in `couchmix.target`, ordered before the launcher. |
 | `sim/` | Stand-ins for wlr-randr (a recorded TV), wlopm, nmcli (`fake_nmcli.py`: a few Wi-Fi networks, wrong passwords and all) and PipeWire (`pw-dump`, `wpctl`) for the Docker sims; `sim/nm/`, the image that runs the Wi-Fi tests against the real nmcli; `sim/pipewire/`, a check against the real PipeWire; `sim/edid/`, the EDID reading checked against edid-decode over real displays' EDIDs. |
 | `tests/` | Unit tests, and `wlr-randr/`: what wlr-randr prints for four kinds of TV and the sim's headless output. |
@@ -64,6 +68,55 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
   runs it (`setup` in the state); it asks for the marker's removal when
   it's done. `{"cmd": "setup", "run": true}` makes it again.
 
+## Developer mode
+
+Every console runs the same image: SSH off, and the console's user can't
+sudo. Developer mode (milestone 020) turns both on, for working on
+Couchmix, and off again. In the launcher it's hidden: Settings > About, A
+pressed 7 times on the version line (the first row), then Turn on.
+
+- **Root work** is the helper's alone (`devhelper.py`), run as
+  `couchmix-devmode@on.service` and `@off.service`. The polkit rule
+  `devmode/install.sh` writes lets the console's user start those two
+  units, and nothing else of systemd's. The helper takes no input from
+  the user: the verb is the unit's, the user's name is in
+  `/etc/couchmix/devmode.conf`.
+- **On:** a drop-in, `/etc/ssh/sshd_config.d/00-couchmix-dev.conf`
+  (passwords off, `AllowUsers` the console's user, root refused), checked
+  with `sshd -t`, and SSH enabled and started; `/etc/sudoers.d/couchmix-dev`
+  (NOPASSWD), checked with `visudo -cf` before it's put in place. Half on
+  is rolled back. Then, in the background, the bench's extras: iperf3,
+  evtest and python3-venv from apt, the uhid and uinput rules, and
+  hid-tools in `~/couchmix/venv` (made as the user), only what wasn't
+  there, and written down.
+- **Enrolling:** the launcher asks for a code. couchmix-system listens on
+  TCP 7979, advertised as `_couchmix-dev._tcp`, for
+  `{"code", "key"}`. The right code with a public key (ed25519, ECDSA or
+  RSA of 2048 bits or more, no options) adds that key to
+  `~/.ssh/authorized_keys`, written again from what was parsed. A code
+  lasts 5 minutes; 3 wrong tries bring a new one, 4 codes spent that way
+  stop it; one try a second, from anyone. `dev/couchmix-dev enroll CODE`
+  on the Mac finds the console and sends `~/.ssh/id_ed25519.pub`.
+- **Off:** the keys first (couchmix-system, as the user), then the helper:
+  the sudo rule, SSH stopped and disabled with its sessions ended, the
+  drop-in, and the extras it installed.
+- **Recovery:** a public key in `couchmix-dev.pub` on the card's boot
+  partition: at boot, `couchmix-devmode-boot.service` adds it and turns
+  developer mode on, and renames the file `couchmix-dev.pub.used` (`.bad`
+  without a key).
+- **A dev console** (set up by `spike/pi/setup.sh`, which runs
+  `install.sh --setup-sh`, or whose user is in the sudo group, as the
+  Imager's first user is): developer mode reads as on, for good. The
+  helper changes nothing of SSH or sudo there and refuses off;
+  couchmix-system refuses off; the launcher has no Turn off. To turn it
+  off anyway, `/etc/couchmix/devmode-setup-sh` goes first, by hand.
+
+An image needs: `install.sh USER` (run in its chroot, or `--root DIR`),
+openssh-server installed and disabled, avahi-daemon and python3-dbus-fast
+(for the mDNS record), a console user who isn't in the sudo group, and
+`~/couchmix` the user's own. The helper is part of the OS, root's: an
+update of Couchmix's own code doesn't replace it.
+
 ## Tests
 
 Standard library only:
@@ -105,6 +158,18 @@ docker build -t m6-edid system/sim/edid
 docker run --rm -v "$PWD/system":/system:ro m6-edid python3 /system/sim/edid/check.py
 ```
 
+Developer mode: `tests/test_devhelper.py` (the keys it takes, the sudo
+rule through visudo, on, off, the extras and the boot key over a pretend
+root) and `tests/test_devmode.py` (over the socket, with enrolling over
+real TCP) run with the rest. End to end, as root, in a systemd container
+that stands in for a household console, with another container as the
+Mac (about a minute; it fetches the extras from the network), from the
+repo root:
+
+```sh
+python3 system/sim/devmode/run.py
+```
+
 ## Running it
 
 On the Pi, `spike/pi/deploy.sh` copies this directory to `~/couchmix-system`
@@ -118,6 +183,7 @@ python3 -m couchmix_system --send '{"cmd": "set_mode", "mode": "1280x720@60000",
 python3 -m couchmix_system --send '{"cmd": "power", "action": "reboot"}' --follow 15
 python3 -m couchmix_system --send '{"cmd": "screen_power", "on": false}'   # the TV loses signal
 python3 -m couchmix_system --send '{"cmd": "set_screen_off", "seconds": 60, "dim_seconds": 20}'
+python3 -m couchmix_system --send '{"cmd": "devmode"}'                  # developer mode, as it is
 ```
 
 The checks in `pi/`, on the Pi:

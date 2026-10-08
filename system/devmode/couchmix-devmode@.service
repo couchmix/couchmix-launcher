@@ -1,0 +1,13 @@
+[Unit]
+Description=Couchmix developer mode: %i
+Documentation=file:///usr/local/libexec/couchmix-devmode
+# on, off and extras (and status). couchmix-system starts @on and @off as
+# the console's user, which polkit allows for these two and nothing else
+# (50-couchmix-devmode.rules); @on starts @extras itself. The helper takes
+# a lock, so an on and an off never overlap.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/couchmix-devmode %i
+# The extras fetch packages and hid-tools over the network.
+TimeoutStartSec=20min
