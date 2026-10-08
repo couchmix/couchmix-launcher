@@ -728,3 +728,153 @@ Imager, the 8BitDo, the TV, and Azule's password.
 12. **Put the console's own card back:** off, swap the cards back, power
     on. Then from the Mac `ssh couchmix@couchmix.local 'sudo -n true &&
     echo ok'` should say ok, as before.
+
+## Decided after the review (2026-10-08)
+
+Three of the questions the review left, as the user answered them:
+
+1. **The time zone is looked up once, and chosen in Settings.** After
+   Wi-Fi joins (connectivity full), one request to a public
+   time-zone-by-IP service over HTTPS, nothing else sent; set without
+   sudo, through systemd-timedated and a polkit rule for that action
+   only; shown at the setup's last step; Settings gets a Time zone row,
+   a region then a city. Only while the zone has never been chosen: a
+   console the household set, or one set up by setup.sh (the dev Pi,
+   America/Los_Angeles), is never changed by itself.
+2. **A real reboot fallback on consoles from the image**: a launcher that
+   keeps crashing reboots the console. The dev Pi keeps the dry run
+   (setup.sh's `~/.config/couchmix/reboot-dry-run`).
+3. **`rpi-connect-lite` out of the image**, with anything only it pulls
+   in.
+
+### What changed
+
+- **couchmix-system's `timezone.py`.** The zone is the one `/etc/localtime`
+  points to. While `~/couchmix/time-zone-auto` is there (the image's
+  `customize.sh` writes it; setup.sh doesn't) and NetworkManager says
+  full, it's looked up: one GET of `https://ipapi.co/timezone/`, which
+  answers with the zone as plain text. Free, no key, the system's
+  certificates checked; the only headers are Host, User-Agent `couchmix`,
+  Accept and Connection. worldtimeapi.org, the other one suggested, reset
+  the connection when we tried it. An answer counts only if it's a zone
+  this console has (a name tzdata has a TZif file for), and it's set with
+  `timedatectl --no-ask-password set-timezone`; then the marker goes, so
+  it's never looked up again, after a restart either. A look that fails,
+  or that timedated refuses, is tried again 1, 5 and 30 minutes later,
+  then hourly, while online: one request each time. The household's
+  choice goes the same way and takes the marker away too; one made while
+  a look is out wins.
+- **The polkit rule** (`spike/pi/steps/time.sh`, `step_timezone_polkit`,
+  after the Wi-Fi rule, in setup.sh and the image):
+  `org.freedesktop.timedate1.set-timezone` for the console's user,
+  whatever its session. Not the time, NTP or the RTC's local time.
+- **The launcher's `timezone.py`.** Settings has a Time zone section
+  between Storage and About (the left column says the city): one row,
+  "Los Angeles  United States", and under it how it came to be ("Looked
+  up from where the console's internet connection is", or that it will
+  be once online). A opens the regions over Settings, as the TV's modes
+  are (tzdata's, as people say them: Americas, Indian Ocean), the one in
+  use ticked; A on one its cities from `zone.tab`, each with its country
+  ("Knox, Indiana  United States"), seven at a time, LB and RB a letter
+  at a time; B goes back a level. The setup's TV check says the zone
+  under its buttons ("Time zone: Los Angeles, United States. You can
+  change it in Settings.", or what it is until it's looked up). The top
+  bar's clock is drawn again when the zone changes: Qt reads
+  `/etc/localtime` afresh (checked in m5-sim: Qt 6.8's `formatTime` and
+  JS `Date` follow a change at once), but the clock only ticked each
+  minute.
+- **The reboot fallback** needed no change: the image already had no
+  dry-run file. It's now checked: in the image (no file, the reboot unit
+  as the repo's, `OnFailure=` and the start limits on the launcher's and
+  supervisor's units) and in a container, below. Developer mode's extras
+  still put the dry-run file there while it's on, as the bench's
+  `reboot_fallback` check needs it; off takes it away.
+- **`rpi-connect-lite`** is purged by `customize.sh` right after the
+  upgrade. The build stops if purging it would take anything else; what
+  apt would then leave unneeded that only it needed goes too (nothing,
+  in the 2026-10-06 base), written to `NAME.records/removed-from-base.txt`.
+  The image has 837 packages, one fewer.
+- **check-rootfs.sh** checks the timedate rule (root:polkitd 0640, the
+  user's, `set-timezone` its only action), the marker (the user's), the
+  zone still Raspberry Pi OS's, no `rpi-connect*` package, file or unit,
+  and the reboot fallback as above. Against the dev Pi, a file both
+  should have that the image has and the Pi lacks (the timedate rule,
+  until the next `deploy.sh`) is a warning, not a failure: the image is
+  right and the Pi is behind. `rpi-connect-lite` on the Pi only is
+  explained.
+- **setup-calls**: the dev Pi's and the image's calls gain exactly one,
+  the timedate rule's install (dev Pi 51, image 44).
+
+### Tests
+
+- couchmix-system's `test_timezone` (16): tzdata's zones as the picker
+  lists them (against Debian's own tables where there are some), a zone
+  this console has (paths, rate-limit JSON and HTML refused), the look-up
+  against a server on localhost (one GET, those headers only; a
+  certificate nobody signed refused before anything is asked), and the
+  flow against a pretend timedated: looked up once online, never without
+  the marker, 60/300/1800/3600 s between failed looks, timedated saying
+  no, the household's choice, a choice made while a look is out. Then
+  over the socket.
+- The launcher's `test_console_timezone` (14), and `test_timezone_ui`
+  (2, headless): the setup from a console from the image, Wi-Fi joined at
+  step 2, the zone looked up from a stand-in on localhost then and said
+  under step 4's buttons; Settings > Time zone, the regions, the cities,
+  Tokyo chosen and the clock in Tokyo's time at once. Eight sections still
+  fit; everything readable in both modes.
+- `image/tests` (25): the rule names one action, only the image writes
+  the marker and nothing in the steps sets a zone, the purge's guard, and
+  the reboot fallback's dry run setup.sh's alone.
+- `test-firstboot.sh`, on the image itself: the marker after both boots;
+  `couchmix` sets the zone through the real timedated with no seat
+  session (systemd 257 lists the user manager as a session of class
+  manager, with no seat) and pkcheck refuses it the time, NTP and the RTC;
+  the image's couchmix-system says never chosen, lists tzdata's zones and
+  takes a choice, after which the marker is gone. The look-up itself
+  isn't run there (NetworkManager is masked). In a container of its own,
+  the launcher crash-looping (no display): with the dev Pi's dry-run file
+  `couchmix-reboot@` only logs, and without it, as the image is, it
+  reboots the console and the container stops. polkit lets a Pi's
+  autologin session reboot; the container has no seat, so a rule there
+  stands in for it. timedated runs without `CAP_SYS_TIME` in these
+  containers: setting a zone also tells the kernel its offset, which here
+  is the Docker VM's.
+
+### Results
+
+- **The image,** built from `8e684ab` in 415 s with the base downloaded
+  (xz took 240 s of it this time, 147 s before):
+  `couchmix-20261008-8e684ab46c59.img.xz`, 678,312,484 bytes (raw
+  4,030,726,144, 20 MiB less without `rpi-connect-lite`), sha256
+  `691323f9e8e124ae0f90f91ad1fd6550125d0b11007f0e605f537077a5219bc1`.
+- **`check-rootfs.sh`,** against the dev Pi read over ssh under the claim
+  (`repo-overview-648ee9/m20-tz-check`, released after): 162 checks, 160
+  pass, none fail, two warnings: GTK 3, libnotify and iperf3's libraries
+  on the Pi only, as before, and the timedate rule not on the Pi yet. Of
+  the 107 packages on the Pi only, 87 are explained, `rpi-connect-lite`
+  now among them; none in the image only. The code is git's 383 files at
+  `8e684ab`.
+- **`test-firstboot.sh`:** 83 checks, all pass: the two boots (23, three
+  new: the marker after each, the zone still London), the time zone (7),
+  developer mode (45, as before, setup.sh's run included), Imager 1's
+  `firstrun.sh` (5), and the reboot fallback (3: the stand-in rule in,
+  "would reboot" under the dry-run file with the container still up,
+  "rebooting" without it and the container stopped).
+- **The dev Pi** wasn't deployed to: it gets the timedate rule from the
+  next `deploy.sh` (setup.sh's one new call). Its zone, network,
+  pairings, profile, SSH and sudo weren't touched, and it wasn't
+  rebooted.
+
+| Suite | Where | Result |
+|---|---|---|
+| `image/tests` | Mac | 25 |
+| `image/check/setup-calls.sh` | trixie in Docker | as written down: dev Pi 51, image 44 (one new each, the timedate rule) |
+| couchmix-system | Mac | 295, 21 skipped (16 new: `test_timezone`) |
+| Developer mode end to end (`system/sim/devmode/run.py`) | Docker | 69 |
+| The Wi-Fi country's helper (`system/sim/wificountry`) | Docker | 11 |
+| Launcher logic | Mac | 556 (14 new: `test_console_timezone`) |
+| Launcher headless | m5-sim | 45, 12, 15, 4, 8, 5, 11, and 2 (`test_timezone_ui`); library 12; `test_power_real` 2 |
+
+`test_system_ui`'s comparison with the Settings mockup leaves out the
+sections from Network down, as before, now to 1010 px: an eighth section
+ends at 998.
