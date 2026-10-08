@@ -78,7 +78,9 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                         is launching or running
   {"cmd": "power", "action": "reboot" | "poweroff"}
       quits a game in front the way Quit does, so it saves; waits for it to
-      exit (up to 10 s); then calls logind through systemctl. With
+      exit (up to 10 s, or as long as the supervisor's reply says the quit
+      can take, which is longer while a game loads: at most 60 s); then
+      calls logind through systemctl. With
       --power-dry-run it asks logind whether it would (CanReboot,
       CanPowerOff) instead, and does nothing.
   {"cmd": "network"}                    -> network, read again first
@@ -137,7 +139,15 @@ from .sound import STEP, Sound, Wpctl
 GAME_STATES = ("launching", "running", "paused")
 FRONT_STATES = ("launching", "running")  # a game on the screen: the outputs go on
 LOG_MAX = 8 << 20  # system.jsonl rotates to system.jsonl.1 past this
-QUIT_WAIT_S = 10.0  # the supervisor kills a game 3 s after SIGTERM; this is margin
+# The wait for a game to quit before power goes. The supervisor kills a game
+# 3 s after SIGTERM, or, while a load's bytes move, up to its --load-deadline
+# (30 s) into the load (milestone 019); its quit reply says how long that can
+# be (within_s), and the wait is that plus QUIT_MARGIN_S. Without one, 10 s.
+# Never more than QUIT_WAIT_MAX_S: systemd gives the game's scope 90 s at
+# shutdown in any case.
+QUIT_WAIT_S = 10.0
+QUIT_MARGIN_S = 2.0
+QUIT_WAIT_MAX_S = 60.0
 SUP_RETRY_S = 1.0
 DRM_EVERY_S = 1.0
 HOTPLUG_CHECKS_S = (0.5, 2.0, 5.0)  # labwc takes a moment to bring an output up
@@ -534,10 +544,22 @@ class Service:
         self.power = {"action": action, "state": "quitting", "detail": None, "n": n}
         self.log("power", action=action, game_state=self.sup_state, dry_run=self.args.power_dry_run)
         if game and self.to_sup(cmd="quit"):
-            self.after(QUIT_WAIT_S, lambda: self.power_go(n, "quit_timeout"))
+            self.power["wait_until"] = time.monotonic() + QUIT_WAIT_S
+            self.after(QUIT_WAIT_S, lambda: self.power_wait(n))
         else:
             self.after(0, lambda: self.power_go(n, "no_game"))  # after the reply goes out
         return {"ok": True}
+
+    def power_wait(self, n):
+        """The wait for a quit is over, unless the supervisor said it could
+        take longer (handle_sup)."""
+        p = self.power
+        if not p or p["n"] != n or p["state"] != "quitting":
+            return
+        left = p.get("wait_until", 0.0) - time.monotonic()
+        if left > 0:
+            return self.after(left, lambda: self.power_wait(n))
+        self.power_go(n, "quit_timeout")
 
     def power_go(self, n, why):
         p = self.power
@@ -620,6 +642,14 @@ class Service:
             self.sup_state = msg.get("state")
         elif msg.get("event") == "state":
             self.sup_state = msg.get("state")
+        elif msg.get("reply_to") == "quit" and msg.get("ok"):
+            # How long the quit can take (the supervisor waits for a load).
+            within = msg.get("within_s")
+            p = self.power
+            if p and p["state"] == "quitting" and isinstance(within, (int, float)) and "wait_until" in p:
+                wait = min(max(within, 0) + QUIT_MARGIN_S, QUIT_WAIT_MAX_S)
+                p["wait_until"] = max(p["wait_until"], time.monotonic() + wait)
+                self.log("power_quit_wait", within_s=within, wait_s=round(wait, 1))
         elif msg.get("reply_to") == "quit" and not msg.get("ok"):
             # Nothing to quit: no game after all, or it had just ended.
             self.log("quit_refused", error=msg.get("error"))

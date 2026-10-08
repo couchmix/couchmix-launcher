@@ -94,9 +94,11 @@ class FakeSupervisor:
     """status, and quit: the game "saves" and exits after a moment (unless
     hang), then it's idle."""
 
-    def __init__(self, path, state="idle", hang=False, status_delay=0.0):
+    def __init__(self, path, state="idle", hang=False, status_delay=0.0, quit_s=0.3, within_s=None):
         self.state, self.hang = state, hang
         self.status_delay = status_delay  # a slow status reply, with a download event before it
+        self.quit_s = quit_s  # how long the game takes to go
+        self.within_s = within_s  # what the quit reply says it can take
         self.cmds = []
         self.conns = []
         self.idle_at = None
@@ -132,9 +134,9 @@ class FakeSupervisor:
                     time.sleep(self.status_delay)
                 reply = {"ok": True, "state": self.state}
             elif msg["cmd"] == "quit" and self.state != "idle":
-                reply = {"ok": True}
+                reply = {"ok": True, **({"within_s": self.within_s} if self.within_s is not None else {})}
                 if not self.hang:
-                    threading.Timer(0.3, self.quit_done).start()
+                    threading.Timer(self.quit_s, self.quit_done).start()
             else:
                 reply = {"ok": False, "error": "no game"}
             c.sendall((json.dumps({**reply, "reply_to": msg["cmd"]}) + "\n").encode())
@@ -225,9 +227,9 @@ class Base(unittest.TestCase):
     def cmdline_path(self):
         return os.path.join(self.tmp, "cmdline")
 
-    def start(self, dry_run=True, sup_state=None, hang=False, status_delay=0.0):
+    def start(self, dry_run=True, sup_state=None, hang=False, status_delay=0.0, **sup):
         if sup_state and not self.sup:
-            self.sup = FakeSupervisor(os.path.join(self.tmp, "sup.sock"), sup_state, hang, status_delay)
+            self.sup = FakeSupervisor(os.path.join(self.tmp, "sup.sock"), sup_state, hang, status_delay, **sup)
             self.addCleanup(self.sup.close)
         self.svc = Service(self.args(dry_run), randr=self.randr, audio=self.audio, run=self.run_cmd)
         self.svc.start()
@@ -627,6 +629,34 @@ class Power(Base):
         self.assertTrue(c.state(lambda m: (m["power"] or {}).get("state") == "going", timeout=3))
         self.assertEqual([a for _, a in self.systemctl()], [["systemctl", "--no-ask-password", "poweroff"]])
         self.assertEqual(self.logged("power_go")[0]["why"], "quit_timeout")
+
+    def test_a_quit_that_waits_for_a_load(self):
+        """The supervisor says the quit may take a while (a game mid-load,
+        which it lets finish): power waits that long, plus a margin."""
+        self.patch(service, "QUIT_WAIT_S", 0.3)
+        self.patch(service, "QUIT_MARGIN_S", 0.3)
+        c = self.start(dry_run=False, sup_state="running", quit_s=1.0, within_s=1.2)
+        time.sleep(0.2)
+        t0 = time.monotonic()
+        c.call("power", action="reboot")
+        self.assertTrue(c.state(lambda m: (m["power"] or {}).get("state") == "going", timeout=5))
+        self.assertEqual(self.logged("power_go")[0]["why"], "game_quit")
+        self.assertGreaterEqual(self.systemctl()[0][0], self.sup.idle_at, "logind after the game was gone")
+        self.assertEqual(self.logged("power_quit_wait")[0]["within_s"], 1.2)
+        self.assertGreater(self.sup.idle_at - t0, 0.9)
+
+    def test_but_not_for_ever(self):
+        self.patch(service, "QUIT_WAIT_S", 0.3)
+        self.patch(service, "QUIT_MARGIN_S", 0.3)
+        self.patch(service, "QUIT_WAIT_MAX_S", 1.0)
+        c = self.start(dry_run=False, sup_state="running", hang=True, within_s=30.0)
+        time.sleep(0.2)
+        t0 = time.monotonic()
+        c.call("power", action="poweroff")
+        self.assertTrue(c.state(lambda m: (m["power"] or {}).get("state") == "going", timeout=5))
+        self.assertEqual(self.logged("power_go")[0]["why"], "quit_timeout")
+        self.assertTrue(0.9 <= self.systemctl()[0][0] - t0 <= 1.6, self.systemctl()[0][0] - t0)
+        self.assertEqual(self.logged("power_quit_wait")[0]["wait_s"], 1.0)
 
     def test_a_game_is_quit_before_the_supervisors_status_is_back(self):
         """Asked straight after this service (or the supervisor) started:
