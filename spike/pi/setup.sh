@@ -7,11 +7,12 @@ set -euo pipefail
 SPIKE="$HOME/couchmix-spike"
 CM="$HOME/couchmix"
 LIBNODE_VERSION=v26.3.0-jsg9
-# The runner: the couchmix branch of the wasmcart-native fork (upstream's
-# main, afce86b, with our fixes and Couchmix's hooks replayed on it), pinned.
+# The runner: the couchmix-m019 branch of the wasmcart-native fork, pinned:
+# its couchmix branch (upstream's main, afce86b, with our fixes and
+# Couchmix's hooks replayed on it) plus milestone 019's big-asset fixes.
 # It runs v4 carts only.
 WASMCART_NATIVE_REPO=https://github.com/criccomini/wasmcart-native.git
-WASMCART_NATIVE_REV=02efd2f9c1cdf24248c54cb1c8575db92f82f70d
+WASMCART_NATIVE_REV=aed43371adb9bdb0aa9752387c04615fb156deaa
 need_reboot=0
 
 say() { printf '\n== %s\n' "$*"; }
@@ -126,7 +127,7 @@ if ! grep -qw quiet "$CMDLINE"; then
 fi
 sudo systemctl daemon-reload
 
-say "runner (wasmcart-native, couchmix branch)"
+say "runner (wasmcart-native, couchmix-m019 branch)"
 mkdir -p "$CM/bin" "$CM/carts" "$CM/results" "$CM/src"
 stamp="$WASMCART_NATIVE_REV"
 if [ "$(cat "$CM/bin/wasmcart-run.stamp" 2>/dev/null)" != "$stamp" ]; then

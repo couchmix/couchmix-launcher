@@ -8,11 +8,12 @@
 FROM debian:trixie
 
 ARG LIBNODE_VERSION=v26.3.0-jsg9
-# The runner: the couchmix branch of the wasmcart-native fork (upstream's
-# main, afce86b, with our fixes and Couchmix's hooks replayed on it), pinned.
+# The runner: the couchmix-m019 branch of the wasmcart-native fork, pinned:
+# its couchmix branch (upstream's main, afce86b, with our fixes and
+# Couchmix's hooks replayed on it) plus milestone 019's big-asset fixes.
 # It runs v4 carts only.
 ARG WASMCART_NATIVE_REPO=https://github.com/criccomini/wasmcart-native.git
-ARG WASMCART_NATIVE_REV=02efd2f9c1cdf24248c54cb1c8575db92f82f70d
+ARG WASMCART_NATIVE_REV=aed43371adb9bdb0aa9752387c04615fb156deaa
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl git cmake g++ make pkg-config \
