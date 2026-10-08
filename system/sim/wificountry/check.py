@@ -258,7 +258,7 @@ print(json.dumps({{"first": first, "last": c.wire(), "countries": len(c.list()),
         st = got["first"]
         self.assertEqual((st["state"], st["country"], st["how"], st["error"]), ("set", "US", "announced", None),
                          got["log"])
-        self.assertEqual(st["announced"], {"US": {"aps": 8, "best": -55.0}})
+        self.assertEqual(st["announced"], {"US": {"aps": 2, "best": -55.0}})  # routers: the recorded scan's two
         self.assertEqual(read(CMDLINE), FRESH[:-1] + " cfg80211.ieee80211_regdom=US\n")
         self.assertIn("couch: dev wifi rescan ifname wlan0", self.logged("fake-nmcli"))
         units = sh("journalctl", "-o", "cat", "-q", f"--after-cursor={self.cursor}", "-u",

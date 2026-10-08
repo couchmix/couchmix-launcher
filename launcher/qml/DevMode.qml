@@ -1,7 +1,8 @@
 // Developer mode (milestone 020), laid out as the pairing screen: centred,
 // 960 px wide, the title and a line under it, then what it is now. The
 // code is the screen's own: its six digits big on a raised panel, the
-// command that sends a key with it under them. Otherwise a row saying how
+// command that sends a key with it under them; a key that came with it,
+// its fingerprint whole, for Add key. Otherwise a row saying how
 // something went (the pairing screen's spinner while it turns on or off,
 // a tick for a key added, the mark for a code run out), and what's on, as
 // Settings' rows: a label, and what it is at the right. Then a note, and
@@ -19,6 +20,8 @@ Fader {
     readonly property var status: info.status || ({})
     readonly property bool hasStatus: (status.text || "") !== ""
     readonly property bool hasCode: (info.code || "") !== ""
+    readonly property var key: info.key || ({})
+    readonly property bool hasKey: (key.fingerprint || "") !== ""
     readonly property bool turning: status.icon === "busy" && dev.active && root.live
     readonly property string track: "M12 4a8 8 0 1 1 0 16a8 8 0 1 1 0-16z"
     readonly property string arcPath: "M12 4a8 8 0 0 1 8 8"
@@ -109,6 +112,59 @@ Fader {
                 font.family: Theme.sans
                 font.weight: Theme.medium
                 font.pixelSize: 30 * dev.u
+            }
+        }
+
+        // A key that came with the code, to compare with what couchmix-dev
+        // printed before it's added: its name, then its whole fingerprint,
+        // wrapped anywhere rather than cut, and where it came from.
+        Rectangle {
+            objectName: "devKey"
+            visible: dev.hasKey
+            width: parent.width
+            height: keyWords.height + 56 * dev.u
+            radius: 24 * dev.u
+            color: Theme.raised
+            Column {
+                id: keyWords
+                x: 40 * dev.u
+                y: 28 * dev.u
+                width: parent.width - 80 * dev.u
+                spacing: 10 * dev.u
+                Text {
+                    objectName: "devKeyComment"
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    elide: Text.ElideRight
+                    text: dev.key.comment || ""
+                    color: Theme.muted
+                    font.family: Theme.sans
+                    font.weight: Theme.semibold
+                    font.pixelSize: 30 * dev.u
+                }
+                Text {
+                    objectName: "devKeyFingerprint"
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WrapAnywhere
+                    text: dev.key.fingerprint || ""
+                    color: Theme.text
+                    font.family: Theme.sans
+                    font.weight: Theme.bold
+                    font.pixelSize: 40 * dev.u
+                    lineHeight: 1.15
+                }
+                Text {
+                    objectName: "devKeyPeer"
+                    visible: text !== ""
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    text: dev.key.peer || ""
+                    color: Theme.muted
+                    font.family: Theme.sans
+                    font.weight: Theme.medium
+                    font.pixelSize: 26 * dev.u
+                }
             }
         }
 

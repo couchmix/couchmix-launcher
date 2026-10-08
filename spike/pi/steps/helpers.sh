@@ -33,9 +33,15 @@ step_devmode() {
   # are, and off is refused, from the controller or anywhere. Installing it
   # changes nothing of SSH or sudo. Undo the mark only on purpose, by hand:
   #   sudo rm /etc/couchmix/devmode-setup-sh
+  # A console from the image isn't marked: setup.sh runs there in developer
+  # mode (deploy.sh to it), whose off still takes its SSH, keys and sudo
+  # away. (The mark is never taken away here: a console marked stays so.)
   local install="$CM_HOME/couchmix-system/devmode/install.sh"
   if [ -f "$install" ]; then
-    if live; then
+    if image_console; then
+      echo "a console from the image: developer mode stays as it is, and can be turned off"
+      sudo sh "$install" "$CM_USER"
+    elif live; then
       sudo sh "$install" "$CM_USER" --setup-sh
     else
       sh "$install" "$CM_USER"

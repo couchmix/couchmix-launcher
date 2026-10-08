@@ -1,5 +1,6 @@
 # The runner, wasmcart-native at the pin in setup.sh (see lib.sh). Needs
-# WASMCART_NATIVE_REPO, WASMCART_NATIVE_REV and LIBNODE_VERSION.
+# WASMCART_NATIVE_REPO, WASMCART_NATIVE_REV, LIBNODE_VERSION and
+# LIBNODE_SHA256.
 
 # The one file of the runner's source the console reads: couchmix-input
 # loads SDL's controller mappings from it (MAPPING_FILES).
@@ -16,12 +17,23 @@ step_runner() {
     git checkout -q "$WASMCART_NATIVE_REV"
     # libnode is 266 MB and only changes with LIBNODE_VERSION: fetch it once
     # per version, not on every runner rev (over the Pi's Wi-Fi it took 15+ min).
+    # It goes into the runner every image ships, and a release's files can
+    # be replaced under the same tag: only the one with LIBNODE_SHA256 is
+    # unpacked.
     local libnode="$CM/cache/libnode-$LIBNODE_VERSION"
     if [ ! -f "$libnode/.complete" ]; then
       rm -rf "$libnode" && mkdir -p "$libnode"
-      curl -sSL "https://github.com/wasmcart/build-libnode/releases/download/$LIBNODE_VERSION/libnode-linux-aarch64.tar.gz" \
-        | tar xz -C "$libnode"
-      touch "$libnode/.complete"
+      local tgz="$CM/cache/libnode-$LIBNODE_VERSION.tar.gz"
+      curl -fsSL --proto '=https' -o "$tgz" \
+        "https://github.com/wasmcart/build-libnode/releases/download/$LIBNODE_VERSION/libnode-linux-aarch64.tar.gz"
+      if [ "$(sha256sum "$tgz" | cut -d' ' -f1)" != "$LIBNODE_SHA256" ]; then
+        rm -f "$tgz"
+        echo "libnode $LIBNODE_VERSION isn't the pinned file (sha256 differs from $LIBNODE_SHA256): not used" >&2
+        return 1
+      fi
+      tar xzf "$tgz" -C "$libnode"
+      rm -f "$tgz"
+      echo "$LIBNODE_SHA256" > "$libnode/.complete"
     fi
     mkdir -p build && cd build
     cmake .. -DCMAKE_BUILD_TYPE=Release -DLIBNODE_DIR="$libnode" > /dev/null

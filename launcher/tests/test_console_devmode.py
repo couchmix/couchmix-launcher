@@ -31,9 +31,12 @@ def dev(on=False, busy=None, locked=None, enroll=None, available=True, keys=0, e
             "extras": extras, "extras_error": None, "error": error, "enroll": enroll}
 
 
-def code(c="482913", tries=3, ended=None, key=None):
+def code(c="482913", tries=3, ended=None, key=None, pending=None):
     return {"code": None if ended else c, "for_s": 300, "tries_left": tries, "port": 7979, "advertised": True,
-            "ended": ended, "error": None, "key": key}
+            "ended": ended, "error": None, "key": key, "pending": pending}
+
+
+THEIRS = "SHA256:Zk9q1H4m2ZPOoPoOK0mQ0w4FvN3oX1o5WJ0w7sYc7a8"
 
 
 class DevBase(SystemBase):
@@ -181,6 +184,50 @@ class Screen(DevBase):
                                      {"label": "Keys", "detail": "1", "tone": ""},
                                      {"label": "Bench tools", "detail": "Installed", "tone": ""}])
         self.assertEqual((v["buttons"], v["focus"]), (["Add a key", "Turn off"], 0))
+
+    def test_a_key_on_the_tv_is_added_only_with_add_key(self):
+        """The right code isn't enough: the TV shows the key's fingerprint,
+        and only Add key, chosen there, adds it."""
+        c = self.to_screen(on=True)
+        self.press("confirm")  # Add a key
+        self.state(on=True, enroll=code())
+        self.state(on=True, enroll=code(pending={"fingerprint": FP, "comment": "me@mac", "peer": "192.168.86.20"}))
+        v = self.view()
+        self.assertEqual(v["key"], {"comment": "me@mac", "fingerprint": FP, "peer": "Sent from 192.168.86.20"})
+        self.assertEqual((v["code"], v["buttons"], v["focus"]), ("", ["Add key", "Don't add"], 1))
+        self.assertIn("couchmix-dev shows", v["line"])
+        self.assertEqual(c.hints(), [("B", "Don't add"), ("A", "Select")])
+        n = len(self.sent("devmode_enroll"))
+        self.press("left", "confirm")  # a moment too soon: an A meant for Done mustn't add it
+        self.assertEqual(self.sent("devmode_enroll")[n:], [])
+        self.clock.t += devmode.CONFIRM_SETTLE_S
+        self.press("confirm")
+        self.assertEqual(self.sent("devmode_enroll")[n:], [{"cmd": "devmode_enroll", "accept": True}])
+        self.state(on=True, keys=1, enroll=code(ended="enrolled",
+                                                key={"fingerprint": FP, "comment": "me@mac", "added": True}))
+        self.assertEqual(self.view()["status"]["text"], "Added me@mac's key.")
+
+    def test_a_key_thats_not_yours(self):
+        c = self.to_screen(on=True)
+        self.press("confirm")
+        self.state(on=True, enroll=code(pending={"fingerprint": THEIRS, "comment": "me@mac", "peer": "192.168.86.66"}))
+        self.clock.t += devmode.CONFIRM_SETTLE_S
+        n = len(self.sent("devmode_enroll"))
+        self.press("confirm")  # Don't add, where the focus is
+        self.assertEqual(self.sent("devmode_enroll")[n:], [{"cmd": "devmode_enroll", "accept": False}])
+        self.state(on=True, enroll=code(ended="declined"))
+        v = self.view()
+        self.assertEqual((v["status"]["text"], v["buttons"]), ("The key wasn't added.", ["New code", "Done"]))
+        self.assertEqual(c.screen, "devmode")
+
+    def test_b_on_a_key_adds_nothing(self):
+        self.to_screen(on=True)
+        self.press("confirm")
+        self.state(on=True, enroll=code(pending={"fingerprint": FP, "comment": "", "peer": ""}))
+        self.assertEqual(self.view()["key"]["comment"], "A key with no name")
+        self.press("back")
+        self.assertEqual(self.sent("devmode_enroll")[-1], {"cmd": "devmode_enroll", "stop": True})
+        self.assertNotIn({"cmd": "devmode_enroll", "accept": True}, self.sent("devmode_enroll"))
 
     def test_a_code_run_out_and_too_many_wrong_codes(self):
         c = self.to_screen(on=True)

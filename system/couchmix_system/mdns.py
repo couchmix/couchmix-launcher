@@ -8,7 +8,12 @@ avahi-publish's, so either can be devmode's publisher:
   python3 mdns.py -s NAME TYPE PORT [TXT...]
 
 It prints "published" once avahi has the record, and withdraws it on
-SIGTERM or SIGINT.
+SIGTERM or SIGINT. If another host claims the same name (avahi finds a
+collision, and takes the record off the network), it's published again
+under avahi's next name for it ("Couchmix on couchmix #2"), as
+avahi-publish does, so nothing can take it away by naming itself the
+same; a group avahi gives up on ends this with an error, so the state
+doesn't say advertised when it isn't.
 """
 
 import asyncio
@@ -19,6 +24,9 @@ import sys
 
 AVAHI = "org.freedesktop.Avahi"
 UNSPEC = -1  # every interface, IPv4 and IPv6
+# avahi's EntryGroup states.
+UNCOMMITED, REGISTERING, ESTABLISHED, COLLISION, FAILURE = range(5)
+RENAMES_MAX = 10
 
 
 async def publish(name, kind, port, txt):
@@ -35,16 +43,65 @@ async def publish(name, kind, port, txt):
         return reply.body
 
     (group,) = await call("/", "Server", "EntryGroupNew")
-    await call(group, "EntryGroup", "AddService", "iiussssqaay",
-               [UNSPEC, UNSPEC, 0, name, kind, "", "", port, [t.encode() for t in txt]])
-    await call(group, "EntryGroup", "Commit")
+    states = asyncio.Queue()
+
+    def on_signal(msg):
+        if msg.message_type == MessageType.SIGNAL and msg.path == group and msg.member == "StateChanged":
+            states.put_nowait(msg.body[0])
+    bus.add_message_handler(on_signal)
+    await bus.call(Message(destination="org.freedesktop.DBus", path="/org/freedesktop/DBus",
+                           interface="org.freedesktop.DBus", member="AddMatch", signature="s",
+                           body=[f"type='signal',sender='{AVAHI}',path='{group}',"
+                                 f"interface='{AVAHI}.EntryGroup',member='StateChanged'"]))
+
+    async def add(name):
+        """The service under name, or avahi's next name for it while that
+        one's taken here already. The name it went out under."""
+        for _ in range(RENAMES_MAX):
+            try:
+                await call(group, "EntryGroup", "AddService", "iiussssqaay",
+                           [UNSPEC, UNSPEC, 0, name, kind, "", "", port, [t.encode() for t in txt]])
+                await call(group, "EntryGroup", "Commit")
+                return name
+            except RuntimeError as e:
+                if "Collision" not in str(e):
+                    raise
+                name = await rename(name)
+        raise RuntimeError(f"no free name after {RENAMES_MAX} tries")
+
+    async def rename(old):
+        (new,) = await call("/", "Server", "GetAlternativeServiceName", "s", [old])
+        print(f"collision: {old!r} is taken, as {new!r} now", flush=True)
+        return new
+
+    name = await add(name)
     print("published", flush=True)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
-    await stop.wait()
+    renames = 0
     try:
+        while not stop.is_set():
+            waiter = asyncio.ensure_future(states.get())
+            stopper = asyncio.ensure_future(stop.wait())
+            done, _ = await asyncio.wait({waiter, stopper}, return_when=asyncio.FIRST_COMPLETED)
+            for f in (waiter, stopper):
+                if f not in done:
+                    f.cancel()
+            if waiter not in done:
+                break
+            state = waiter.result()
+            if state == COLLISION:
+                # Another host has the name: avahi has taken ours off the
+                # network. Back under the next name.
+                renames += 1
+                if renames > RENAMES_MAX:
+                    raise RuntimeError(f"collisions, {RENAMES_MAX} names running")
+                await call(group, "EntryGroup", "Reset")
+                name = await add(await rename(name))
+            elif state == FAILURE:
+                raise RuntimeError("avahi gave up on the record")
         await asyncio.wait_for(call(group, "EntryGroup", "Free"), 2)
     finally:
         bus.disconnect()

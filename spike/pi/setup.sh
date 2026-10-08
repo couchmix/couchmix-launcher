@@ -9,6 +9,9 @@
 set -euo pipefail
 
 LIBNODE_VERSION=v26.3.0-jsg9
+# Its release file's sha256 (GitHub's digest for libnode-linux-aarch64.tar.gz):
+# the runner every image ships is built with it.
+LIBNODE_SHA256=2cb2c1201efa838b01474000cdd554f48bb06cb029248d1306715c7029560c57
 # The runner: the couchmix branch of the wasmcart-native fork (upstream's
 # main, afce86b, with our fixes and Couchmix's hooks replayed on it, and
 # milestone 019's big-asset fixes), pinned. It runs v4 carts only.

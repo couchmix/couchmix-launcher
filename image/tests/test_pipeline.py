@@ -13,8 +13,10 @@ image/check-rootfs.sh and image/test-firstboot.sh.
 
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -83,17 +85,64 @@ class Steps(unittest.TestCase):
 
     def test_only_setup_sh_marks_a_dev_console(self):
         """setup.sh's console keeps developer mode on for good (the dev Pi
-        must never lose SSH or sudo); the image's can turn it off."""
+        must never lose SSH or sudo); the image's can turn it off, and so
+        can a console from the image that setup.sh runs on (deploy.sh, in
+        developer mode)."""
         text = read("spike", "pi", "steps", "helpers.sh")
-        self.assertRegex(text, r'if live; then\n\s+sudo sh "\$install" "\$CM_USER" --setup-sh\n'
+        self.assertRegex(text, r'if image_console; then\n(\s+echo .*\n)?\s+sudo sh "\$install" "\$CM_USER"\n'
+                               r'\s+elif live; then\n\s+sudo sh "\$install" "\$CM_USER" --setup-sh\n'
                                r'\s+else\n\s+sh "\$install" "\$CM_USER"\n')
         self.assertEqual(text.count("--setup-sh"), 2, "the call, and its comment")
+        lib = read("spike", "pi", "steps", "lib.sh")
+        self.assertIn("image_console() { live && [ -f /etc/couchmix-release ]; }", lib)
+        self.assertIn("cat > /etc/couchmix-release", read("image", "customize.sh"), "only the image writes it")
+        for f in self.files:
+            if f != "lib.sh":
+                self.assertNotIn("couchmix-release", read("spike", "pi", "steps", f), f"{f}: lib.sh says what it is")
+
+    def test_an_image_console_leaves_developer_modes_own_to_it(self):
+        """setup.sh there: the bench's packages, rules and venv, and the
+        reboot fallback's dry run, are developer mode's extras, which off
+        takes away."""
+        for f, why in (("packages.sh", "bench=()"), ("dev.sh", "if image_console; then"),
+                       ("session.sh", "if live && ! image_console; then")):
+            self.assertIn(why, read("spike", "pi", "steps", f), f)
+
+    def test_setup_waits_for_developer_modes_extras(self):
+        text = read("spike", "pi", "steps", "packages.sh")
+        body = text[text.index("step_packages() {"):]
+        self.assertLess(body.index("wait_for_devmode_extras"), body.index("apt-get"))
+        self.assertIn("systemctl is-active couchmix-devmode@extras.service", text)
+        self.assertEqual(len(re.findall(r'apt-get "\$\{APT_LOCK\[@\]\}"', body)), 2)
+
+    def test_the_calls_written_down(self):
+        """image/check/setup-calls.sh's (Docker) record: the dev Pi marked,
+        a console from the image not."""
+        devpi = read("image", "check", "setup-calls", "devpi.calls")
+        image = read("image", "check", "setup-calls", "image.calls")
+        self.assertIn("devmode/install.sh couchmix --setup-sh", devpi)
+        self.assertNotIn("--setup-sh", image)
+        self.assertIn("devmode/install.sh couchmix ", image)
+        self.assertTrue(devpi.rstrip().endswith("exit 0") and image.rstrip().endswith("exit 0"))
+        self.assertIn("60-couchmix-uinput.rules", devpi)
+        self.assertNotIn("60-couchmix-uinput.rules", image)
 
     def test_the_runner_pin_is_read_from_setup(self):
         setup = read("spike", "pi", "setup.sh")
         for var in ("LIBNODE_VERSION", "WASMCART_NATIVE_REPO", "WASMCART_NATIVE_REV"):
             self.assertRegex(setup, rf"\n{var}=\S+\n")
-        self.assertIn("LIBNODE_VERSION|WASMCART_NATIVE_REPO|WASMCART_NATIVE_REV", read("image", "customize.sh"))
+        self.assertRegex(setup, r"\nLIBNODE_SHA256=[0-9a-f]{64}\n")
+        custom = read("image", "customize.sh")
+        self.assertIn("LIBNODE_VERSION|LIBNODE_SHA256|WASMCART_NATIVE_REPO|WASMCART_NATIVE_REV", custom)
+        self.assertIn("LIBNODE_SHA256=$LIBNODE_SHA256", custom, "recorded in /etc/couchmix-release")
+
+    def test_libnode_is_checked_before_its_unpacked(self):
+        """It's built into the runner every image ships, and a release's
+        file can be replaced under its tag."""
+        text = read("spike", "pi", "steps", "runner.sh")
+        body = text[text.index('if [ ! -f "$libnode/.complete" ]'):]
+        self.assertNotRegex(body, r"curl[^\n]*\|\s*tar", "not piped straight into tar")
+        self.assertLess(body.index('!= "$LIBNODE_SHA256"'), body.index("tar xzf"))
 
 
 class Layout(unittest.TestCase):
@@ -109,6 +158,85 @@ class Layout(unittest.TestCase):
         # No sudo but through $SUDO, which --image empties.
         code = [l for l in text.splitlines() if not l.lstrip().startswith("#")]
         self.assertEqual([l for l in code if re.search(r"(^|\s)sudo\s", l)], [])
+
+
+class Build(unittest.TestCase):
+    def test_only_gits_files_go_in(self):
+        """Not the worktree: an untracked or ignored file lying in it (a key,
+        a scratch file) would ship under a clean revision's name."""
+        text = read("image", "build.sh")
+        self.assertIn("git archive", text)
+        self.assertIn("TREE=$(git stash create)", text, "changes not committed too, as -dirty says")
+        self.assertNotIn('"$REPO":/repo', text, "the checkout isn't mounted into the build")
+        inside = read("image", "inside.sh")
+        self.assertNotRegex(inside, r"(^|[\s\"])/repo\b", "nothing read from /repo")
+
+    @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_git_archive_leaves_untracked_and_ignored_files_out(self):
+        tmp = tempfile.mkdtemp(prefix="m20-archive-")
+        self.addCleanup(shutil.rmtree, tmp)
+        git = ["git", "-C", tmp, "-c", "user.email=t@t", "-c", "user.name=t"]
+        subprocess.run(["git", "init", "-q", tmp], check=True)
+        os.makedirs(os.path.join(tmp, "spike"))
+        for name, text in (("spike/kept.py", "x"), ("spike/.gitignore", "*.sav\n")):
+            with open(os.path.join(tmp, name), "w") as f:
+                f.write(text)
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", "x"], check=True)
+        for name in ("spike/stray.key", "spike/game.sav"):
+            with open(os.path.join(tmp, name), "w") as f:
+                f.write("secret")
+        with open(os.path.join(tmp, "spike/kept.py"), "w") as f:
+            f.write("changed")
+        tree = subprocess.run(git + ["stash", "create"], capture_output=True, text=True).stdout.strip() or "HEAD"
+        names = subprocess.run(git + ["archive", "--format=tar", tree, "spike"], capture_output=True).stdout
+        listed = subprocess.run(["tar", "-tf", "-"], input=names, capture_output=True).stdout.decode().split()
+        self.assertEqual(sorted(listed), ["spike/", "spike/.gitignore", "spike/kept.py"])
+        self.assertEqual(subprocess.run(git + ["stash", "list"], capture_output=True, text=True).stdout, "",
+                         "the stash isn't touched")
+
+
+class ImagerGuard(unittest.TestCase):
+    """image/firstboot/couchmix-no-firstrun: Imager 1's firstrun.sh, taken
+    off cmdline.txt and deleted unrun, then a boot again."""
+    LINE = ("console=serial0,115200 console=tty1 root=PARTUUID=4e639091-02 rootfstype=ext4 fsck.repair=yes rootwait "
+            "quiet cgroup_enable=memory video=HDMI-A-1:1920x1080@60")
+    IMAGER = " systemd.run=/boot/firmware/firstrun.sh systemd.run_success_action=reboot " \
+             "systemd.unit=kernel-command-line.target"
+
+    def run_it(self, line, firstrun=True):
+        tmp = tempfile.mkdtemp(prefix="m20-nofr-")
+        self.addCleanup(shutil.rmtree, tmp)
+        with open(os.path.join(tmp, "cmdline.txt"), "w") as f:
+            f.write(line + "\n")
+        if firstrun:
+            with open(os.path.join(tmp, "firstrun.sh"), "w") as f:
+                f.write("#!/bin/bash\n/usr/lib/userconf-pi/userconf 'me' '$y$hash'\n")
+        env = {"PATH": os.environ["PATH"], "CMDLINE": os.path.join(tmp, "cmdline.txt"), "BOOT": tmp,
+               "LOG": os.path.join(tmp, "log"), "REBOOT": "echo REBOOTING"}
+        r = subprocess.run(["bash", os.path.join(REPO, "image", "firstboot", "couchmix-no-firstrun")],
+                           capture_output=True, text=True, env=env)
+        with open(os.path.join(tmp, "cmdline.txt")) as f:
+            return r, f.read(), sorted(os.listdir(tmp))
+
+    def test_imagers_customisation_is_taken_away(self):
+        r, cmdline, files = self.run_it(self.LINE + self.IMAGER)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(cmdline, self.LINE + "\n", "the console's own line, nothing else changed")
+        self.assertEqual(files, ["cmdline.txt", "log"], "firstrun.sh deleted, unrun")
+        self.assertIn("REBOOTING", r.stdout)
+
+    def test_a_line_without_it_is_left_alone(self):
+        r, cmdline, files = self.run_it(self.LINE, firstrun=False)
+        self.assertEqual((r.returncode, cmdline), (0, self.LINE + "\n"))
+        self.assertNotIn("REBOOTING", r.stdout)
+
+    def test_the_unit_runs_first_and_only_then(self):
+        unit = read("image", "firstboot", "couchmix-no-firstrun.service")
+        for want in ("ConditionKernelCommandLine=systemd.run\n", "Before=sysinit.target kernel-command-line.service",
+                     "DefaultDependencies=no\n", "RequiresMountsFor=/boot/firmware\n", "WantedBy=sysinit.target\n"):
+            self.assertIn(want, unit)
+        self.assertIn("systemctl enable couchmix-no-firstrun.service", read("image", "customize.sh"))
 
 
 class Pins(unittest.TestCase):

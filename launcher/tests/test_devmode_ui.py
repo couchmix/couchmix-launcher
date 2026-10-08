@@ -2,7 +2,7 @@
 """Developer mode's screens in the launcher, headless (milestone 020; as
 test_network_ui): the version line's presses from the pad, the Developer
 mode screen off, turning on, showing a code, a key sent with it over TCP
-coming in, on, Turn off's question, a code run out, a console set up by
+on the TV with its fingerprint for Add key, then added, on, Turn off's question, a code run out, a console set up by
 setup.sh, and one without developer mode, in light and dark, each on the
 window, clear of the hints and readable; and Settings saying it's on.
 
@@ -159,7 +159,7 @@ class DevModeScreens(Driver, unittest.TestCase):
         seen = []
 
         def walk(it, fill):
-            if it.objectName() in ("devCode", "devStatus", "devRows") or it.objectName() == "devButton":
+            if it.objectName() in ("devCode", "devKey", "devStatus", "devRows") or it.objectName() == "devButton":
                 fill = t["raised"]
             if not it.isVisible():
                 return
@@ -195,11 +195,18 @@ class DevModeScreens(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.screen == "devmode"))
         self.assertTrue(self.pump(lambda: self.backend.views["devmode"].get("title") == "Developer mode"))
 
-    def send_key(self, code, key=ED):
+    def send_key(self, code, key=ED, keep=False):
+        """One try from "the Mac": its first reply (and, keep, the
+        connection, for the last once the TV has answered)."""
         port = self.dsys.svc.devmode.enroller.port
-        with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
-            s.sendall((json.dumps({"code": code, "key": key}) + "\n").encode())
-            return json.loads(s.makefile("rb").readline())
+        s = socket.create_connection(("127.0.0.1", port), timeout=10)
+        s.sendall((json.dumps({"code": code, "key": key}) + "\n").encode())
+        f = s.makefile("rb")
+        first = json.loads(f.readline())
+        if keep:
+            return first, s, f
+        s.close()
+        return first
 
     def test_from_off_to_a_key_and_back_off(self):
         la = self.ready()
@@ -228,8 +235,23 @@ class DevModeScreens(Driver, unittest.TestCase):
         self.assertEqual(self.send_key("000000" if code != "000000" else "111111")["error"], "wrong_code")
         self.assertTrue(self.pump(lambda: "2 tries left" in self.backend.views["devmode"]["note"]))
         time.sleep(1.05)
-        r = self.send_key(code)
-        self.assertTrue(r["ok"], r)
+        r, conn, reply = self.send_key(code, keep=True)
+        self.addCleanup(conn.close)
+        self.assertEqual(r, {"ok": True, "pending": True, "fingerprint": devhelper.parse_key(ED).fingerprint()})
+        # On the TV: the key's fingerprint, whole, and nothing added until Add key.
+        self.assertTrue(self.pump(lambda: self.backend.views["devmode"].get("key", {}).get("fingerprint")))
+        v = self.backend.views["devmode"]
+        self.assertEqual((v["key"]["fingerprint"], v["buttons"], v["focus"]),
+                         (devhelper.parse_key(ED).fingerprint(), ["Add key", "Don't add"], 1))
+        self.assertFalse(os.path.exists(self.dsys.keys))
+        self.checked("devmode-key-on-tv")
+        fp = self.item("devKeyFingerprint")
+        self.assertEqual(fp.property("text"), devhelper.parse_key(ED).fingerprint())
+        self.assertLessEqual(fp.property("contentWidth"), fp.property("width") + 0.5, "whole, not cut")
+        self.tap("left")
+        time.sleep(devmode.CONFIRM_SETTLE_S)
+        self.tap("a")  # Add key
+        self.assertTrue(json.loads(reply.readline())["ok"])
         self.assertTrue(self.pump(lambda: (la.dev.get("enroll") or {}).get("ended") == "enrolled"))
         self.assertEqual(self.backend.views["devmode"]["status"]["detail"], devhelper.parse_key(ED).fingerprint())
         self.checked("devmode-key-added")

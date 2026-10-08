@@ -1,7 +1,8 @@
 #!/bin/bash
 # The image build inside its container: image/build.sh runs it, privileged
-# for the loop devices, with the checkout at /repo (read-only), the base
-# image in /cache, the output in /out and a scratch volume at /work.
+# for the loop devices, with git's files of the checkout at /work/repo (from
+# git archive: nothing untracked or ignored), the base image in /cache, the
+# output in /out and a scratch volume at /work.
 #
 # Decompresses the base image, grows its root filesystem for the build,
 # runs image/customize.sh in an arm64 chroot of it, then shrinks the root
@@ -14,7 +15,8 @@ SLACK_MIB=${SLACK_MIB:-256}  # free space left in the image's root filesystem
 IMG=/work/$OUT_NAME.img
 MNT=/mnt/image
 RECORD=/var/lib/couchmix-image   # in the image: what customize.sh leaves for /out
-. /repo/image/loop.sh
+REPO=/work/repo
+. "$REPO/image/loop.sh"
 trap detach_all EXIT
 
 step() { printf '\n### %s (%d s)\n' "$*" "$SECONDS"; }
@@ -51,7 +53,7 @@ mnt -t sysfs sysfs "$MNT/sys"
 mnt -t tmpfs tmpfs "$MNT/run"
 mnt -t tmpfs tmpfs "$MNT/tmp"
 mkdir -p "$MNT/tmp/couchmix-repo"
-mnt --bind /repo "$MNT/tmp/couchmix-repo"
+mnt --bind "$REPO" "$MNT/tmp/couchmix-repo"
 mount -o remount,bind,ro "$MNT/tmp/couchmix-repo"
 # The build's own name service and no services started by packages; both
 # undone below.
@@ -72,6 +74,7 @@ rm -f "$MNT/usr/sbin/policy-rc.d"
 cp --remove-destination /work/resolv.conf.image "$MNT/etc/resolv.conf"
 mkdir -p "/out/$OUT_NAME.records"
 cp -a "$MNT$RECORD/." "/out/$OUT_NAME.records/"
+(cd "$REPO" && find spike launcher system -type f | sort) > "/out/$OUT_NAME.records/couchmix-files.txt"
 rm -rf "${MNT:?}$RECORD"
 df -h "$MNT" "$MNT/boot/firmware"
 # Whatever the build started in the chroot (gpg's agents, say) goes first:

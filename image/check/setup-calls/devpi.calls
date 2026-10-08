@@ -1,0 +1,51 @@
+systemctl is-active couchmix-devmode@extras.service
+sudo apt-get -o DPkg::Lock::Timeout=600 update -qq
+sudo apt-get -o DPkg::Lock::Timeout=600 install -y -qq --no-install-recommends curl ca-certificates rsync labwc xwayland wlrctl wlr-randr wlopm grim wtype wayland-utils python3 python3-pygame python3-evdev python3-dbus-fast fonts-dejavu-core pipewire pipewire-pulse wireplumber pipewire-bin bluez mesa-utils-bin git cmake g++ make pkg-config libsdl2-dev libegl-dev libgles-dev libasound2-dev libpulse-dev libsamplerate0-dev libx11-dev libxext-dev libxcursor-dev libxi-dev libxfixes-dev libxrandr-dev libxss-dev libwayland-dev libxkbcommon-dev libdecor-0-dev libdrm-dev libgbm-dev evtest iperf3 python3-venv
+sudo install -D -m 644 ~/couchmix-spike/pi/boot/getty-tty1.conf /etc/systemd/system/getty@tty1.service.d/couchmix-boot.conf <69b417e440fa>
+sudo install -m 644 TMP /etc/systemd/system/systemd-user-sessions.service <42d8314a2e91>
+sudo systemctl daemon-reload
+curl -sSL -o ~/couchmix/carts/blocks4-wat.wasc.part https://github.com/wasmcart/blocks4-wat/raw/b04ce19349ccdbbb7e0741fd1fc6e27a78d97850/blocks4-wat.wasc
+curl -sSL -o ~/couchmix/carts/apitest.wasc.part https://github.com/wasmcart/wasmcart-defold-examples/releases/download/v0.5.0/apitest.wasc
+pkill -HUP -x -u 1000 labwc
+sudo raspi-config nonint do_boot_behaviour B2
+sudo loginctl enable-linger couchmix
+systemctl --user daemon-reload
+sudo tee /etc/udev/rules.d/61-couchmix-pad-touchpad.rules <0b4a0f06b0f1>
+sudo udevadm control --reload
+sudo tee /etc/udev/rules.d/62-couchmix-pad-leds.rules <4338b4bf37dd>
+sudo udevadm control --reload
+sudo tee /etc/udev/rules.d/63-couchmix-switch-hidraw.rules <7fa3eef8fa97>
+sudo udevadm control --reload
+sudo udevadm trigger --action=change --subsystem-match=hidraw
+sudo install -o root -g polkitd -m 640 TMP /etc/polkit-1/rules.d/50-couchmix-network.rules <6f4d818c214a>
+sudo sh ~/couchmix-system/root/install.sh couchmix <3be1cda4c5e1>
+sudo sh ~/couchmix-system/devmode/install.sh couchmix --setup-sh <c961ed2dc3e8>
+sudo install -o root -g root -m 644 TMP /etc/NetworkManager/conf.d/50-couchmix-wifi-powersave.conf <530b64667fe7>
+sudo nmcli general reload conf
+gcc -O2 -Wall -Wextra -o TMP ~/couchmix-spike/bt/couchmix_lsto.c
+sudo install -D -o root -g couchmix -m 750 TMP /usr/local/libexec/couchmix-lsto <0c8b1a7e0135>
+sudo python3 -c <f74d49d8e298> /usr/local/libexec/couchmix-lsto
+sudo tee /etc/udev/rules.d/60-couchmix-uinput.rules <85abd3fb5c03>
+sudo tee /etc/udev/rules.d/60-couchmix-uhid.rules <dd6c51cee6c3>
+sudo udevadm control --reload
+sudo udevadm trigger /dev/uinput
+sudo udevadm trigger /dev/uhid
+python3 -m venv --system-site-packages ~/couchmix/venv
+~/couchmix/venv/bin/pip install -q hid-tools==0.12 pyudev
+sudo mkdir -p /etc/systemd/system.conf.d
+sudo tee /etc/systemd/system.conf.d/couchmix-watchdog.conf <2b67e1447066>
+sudo apt-get -o DPkg::Lock::Timeout=600 update -qq
+sudo apt-get -o DPkg::Lock::Timeout=600 install -y -qq --no-install-recommends python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtnetwork python3-pyside6.qtqml python3-pyside6.qtquick qml6-module-qtqml qml6-module-qtqml-models qml6-module-qtqml-workerscript qml6-module-qtquick qml6-module-qtquick-window qt6-wayland fonts-dejavu-core python3-evdev
+python3 -c <0aac15026c8a>
+systemctl --user daemon-reload
+systemctl --user show -P Description couchmix-launcher.service
+systemctl --user is-active -q couchmix.target
+systemctl --user restart couchmix-launcher.service
+systemctl --user is-active -q couchmix-launcher.service
+systemctl --user show -P MainPID couchmix-launcher.service
+systemctl --user try-restart couchmix-system.service couchmix-bt.service couchmix-input.service couchmix-supervisor.service
+systemctl --user is-active couchmix-system.service
+systemctl --user is-active couchmix-bt.service
+systemctl --user is-active couchmix-input.service
+systemctl --user is-active couchmix-supervisor.service
+exit 0

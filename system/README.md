@@ -113,22 +113,34 @@ pressed 7 times on the version line (the first row), then Turn on.
   (passwords off, `AllowUsers` the console's user, root refused), checked
   with `sshd -t`, and SSH enabled and started; `/etc/sudoers.d/couchmix-dev`
   (NOPASSWD), checked with `visudo -cf` before it's put in place. Half on
-  is rolled back. Then, in the background, the bench's extras: iperf3,
-  evtest and python3-venv from apt, the uhid and uinput rules, hid-tools
-  in `~/couchmix/venv` (made as the user) and the reboot fallback's dry
-  run (`~/.config/couchmix/reboot-dry-run`), only what wasn't there, and
-  written down.
+  is rolled back. Then, in the background, the bench's extras: the reboot
+  fallback's dry run (`~/.config/couchmix/reboot-dry-run`), the user in
+  `systemd-journal` (the bench reads the journal), iperf3, evtest and
+  python3-venv from apt with what apt brings for them, the uhid and uinput
+  rules, and hid-tools in `~/couchmix/venv` (made as the user): only what
+  wasn't there, each written down before it's made, so an install stopped
+  part way leaves nothing off doesn't take.
 - **Enrolling:** the launcher asks for a code. couchmix-system listens on
-  TCP 7979, advertised as `_couchmix-dev._tcp`, for
-  `{"code", "key"}`. The right code with a public key (ed25519, ECDSA or
-  RSA of 2048 bits or more, no options) adds that key to
-  `~/.ssh/authorized_keys`, written again from what was parsed. A code
-  lasts 5 minutes; 3 wrong tries bring a new one, 4 codes spent that way
-  stop it; one try a second, from anyone. `dev/couchmix-dev enroll CODE`
-  on the Mac finds the console and sends `~/.ssh/id_ed25519.pub`.
-- **Off:** the keys first (couchmix-system, as the user), then the helper:
-  the sudo rule, SSH stopped and disabled with its sessions ended, the
-  drop-in, and the extras it installed.
+  TCP 7979, advertised as `_couchmix-dev._tcp` (`mdns.py` takes avahi's
+  next name if another host claims this one), for `{"code", "key"}`, only
+  from a private (RFC 1918), unique local, link-local or loopback address
+  or one of the console's own networks. The right code with a public key
+  (ed25519, ECDSA or RSA of 2048 bits or more, no options) puts the key's
+  fingerprint on the TV, and only Add key there adds it to
+  `~/.ssh/authorized_keys`, written again from what was parsed: the code
+  goes over the network in the clear, and anything on it can answer
+  couchmix-dev's mDNS question, so the code alone can't say whose key
+  came. Don't add, B, leaving the screen or 2 minutes without an answer
+  add nothing and end the code. A code lasts 5 minutes; 3 wrong tries
+  bring a new one, 4 codes spent that way stop it; one try a second, from
+  anyone. `dev/couchmix-dev enroll CODE` on the Mac finds the console,
+  sends `~/.ssh/id_ed25519.pub` and prints its fingerprint to compare.
+- **Off:** the keys first (couchmix-system, as the user;
+  `authorized_keys2` too, though the drop-in has sshd read
+  `authorized_keys` only), then the helper: the sudo rule, SSH stopped and
+  disabled with its sessions ended, the drop-in, and the extras it
+  installed, with `/dev/uinput` and `/dev/uhid` given back to root alone
+  (a udev reload leaves a node's group and mode as they were).
 - **Recovery:** a public key in `couchmix-dev.pub` on the card's boot
   partition: at boot, `couchmix-devmode-boot.service` adds it and turns
   developer mode on, and renames the file `couchmix-dev.pub.used` (`.bad`
@@ -139,6 +151,9 @@ pressed 7 times on the version line (the first row), then Turn on.
   helper changes nothing of SSH or sudo there and refuses off;
   couchmix-system refuses off; the launcher has no Turn off. To turn it
   off anyway, `/etc/couchmix/devmode-setup-sh` goes first, by hand.
+  setup.sh doesn't mark a console made from the image (it has
+  `/etc/couchmix-release`): `deploy.sh` to one in developer mode leaves it
+  as it was, and off still takes its SSH, keys, sudo and extras away.
 
 An image needs: `install.sh USER` (run in its chroot, or `--root DIR`),
 openssh-server installed and disabled, avahi-daemon and python3-dbus-fast

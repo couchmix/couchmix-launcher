@@ -1,0 +1,20 @@
+# Raspberry Pi Imager's OS customisation, ignored (image/firstboot/
+# couchmix-no-firstrun): only on a boot whose command line has systemd.run=
+# (Imager 1's firstrun.sh), and before kernel-command-line.service runs it.
+# image/customize.sh installs and enables it.
+[Unit]
+Description=Couchmix: ignore Raspberry Pi Imager's OS customisation
+Documentation=file:///usr/local/libexec/couchmix-no-firstrun
+ConditionKernelCommandLine=systemd.run
+DefaultDependencies=no
+RequiresMountsFor=/boot/firmware
+After=local-fs.target
+Before=sysinit.target kernel-command-line.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/couchmix-no-firstrun
+
+[Install]
+WantedBy=sysinit.target

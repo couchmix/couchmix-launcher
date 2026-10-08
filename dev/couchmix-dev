@@ -13,7 +13,10 @@
   couchmix-dev push CART [--launch]        copy any cart over, and play it
   couchmix-dev enroll CODE [--key PUB] [--host HOST]
                                        your SSH key to a console in developer
-                                       mode, with the code on its TV
+                                       mode, with the code on its TV; the TV
+                                       then shows the key it got, to compare
+                                       with the fingerprint printed here and
+                                       add there
 
 Every command takes --target sim|pi (default: the project's "target", else
 sim) and --pi USER@HOST (default: the project's "pi", else
@@ -43,6 +46,7 @@ extra ssh arguments for the Pi (say "-F ~/.ssh/couchmix_config").
 """
 
 import argparse
+import base64
 import glob
 import hashlib
 import json
@@ -1338,7 +1342,11 @@ def cmd_check(args, target, project):
 # times, Turn on. The console starts SSH for keys only and shows a 6-digit
 # code, and while it shows it, it listens for a public key sent with that
 # code (system/couchmix_system/devmode.py), advertised over mDNS as a
-# _couchmix-dev._tcp service. One JSON line each way.
+# _couchmix-dev._tcp service. One JSON line each way, and with the right
+# code a second one back: the TV shows the key it got, and adds it only when
+# someone there chooses Add key. The network can't be trusted with the code
+# (anything on it can answer the mDNS question and pass the code on with a
+# key of its own), so the fingerprint printed here is what to compare.
 
 DEV_SERVICE = "_couchmix-dev._tcp.local"
 ENROLL_PORT = 7979
@@ -1353,7 +1361,10 @@ ENROLL_ERRORS = {
     "not_enrolling": "The console isn't showing a code any more: choose Add a key on its Developer mode screen",
     "write_failed": "The console couldn't write the key",
     "not_nearby": "The console only takes a key from a computer on its own network",
+    "declined": "The key wasn't added on the TV (Don't add, or no answer in time). For another try, choose "
+                "Add a key on its Developer mode screen",
 }
+CONFIRM_WAIT_S = 180.0  # for Add key on the TV (the console waits 120 s)
 
 
 def dns_name(name):
@@ -1431,15 +1442,19 @@ def dns_records(data):
 
 def browse(service=DEV_SERVICE, seconds=2.0, dest=MDNS):
     """The consoles enrolling on this network: [{"name", "host", "port",
-    "addrs", "txt"}]. One-shot mDNS queries from a port of our own, which
-    responders answer straight back to (RFC 6762's legacy unicast), so
-    nothing needs port 5353 here; asked again for whatever the answers
-    left out."""
+    "addrs", "txt"}], and "conflict": [(host, port), ...] when more than one
+    machine answered for the same name. One-shot mDNS queries from a port
+    of our own, which responders answer straight back to (RFC 6762's legacy
+    unicast), so nothing needs port 5353 here; asked again for whatever the
+    answers left out. It listens for the whole of seconds, not just for the
+    first answer: anything on the network can answer, and the first to
+    isn't the console for that."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
     s.bind(("", 0))
     qid = int.from_bytes(os.urandom(2), "big")
     ptr, srv, txt, addrs = set(), {}, {}, {}
+    srv_all = {}  # every (host, port) any machine gave for a name
     deadline = time.monotonic() + seconds
     asks = [0.0, 0.4, 1.0]
     start = time.monotonic()
@@ -1448,13 +1463,14 @@ def browse(service=DEV_SERVICE, seconds=2.0, dest=MDNS):
             now = time.monotonic()
             if asks and now - start >= asks[0]:
                 asks.pop(0)
-                qs = [(service, 12)]
-                qs += [(n, 33) for n in ptr if n not in srv]
-                qs += [(h, 1) for h, _ in srv.values() if h not in addrs]
-                try:
-                    s.sendto(dns_query(qid, qs[:8]), dest)
-                except OSError:
-                    pass
+                if not (ptr and all(n in srv and srv[n][0] in addrs for n in ptr)):
+                    qs = [(service, 12)]
+                    qs += [(n, 33) for n in ptr if n not in srv]
+                    qs += [(h, 1) for h, _ in srv.values() if h not in addrs]
+                    try:
+                        s.sendto(dns_query(qid, qs[:8]), dest)
+                    except OSError:
+                        pass
             left = deadline - now
             if left <= 0:
                 break
@@ -1470,14 +1486,13 @@ def browse(service=DEV_SERVICE, seconds=2.0, dest=MDNS):
                     ptr.add(value.lower())
                 elif rtype == 33:
                     srv[name] = (value[0].lower().rstrip("."), value[1])
+                    srv_all.setdefault(name, set()).add(srv[name])
                 elif rtype == 16:
                     txt[name] = value
                 elif rtype in (1, 28):
                     addrs.setdefault(name, [])
                     if value not in addrs[name]:
                         addrs[name].append(value)
-            if ptr and all(n in srv and srv[n][0] in addrs for n in ptr):
-                break  # all there
     finally:
         s.close()
     found = []
@@ -1486,6 +1501,8 @@ def browse(service=DEV_SERVICE, seconds=2.0, dest=MDNS):
             host, port = srv[n]
             found.append({"name": n[:-len(service) - 1] if n.endswith("." + service) else n, "host": host,
                           "port": port, "addrs": addrs.get(host, []), "txt": txt.get(n, {})})
+            if len(srv_all.get(n, ())) > 1:
+                found[-1]["conflict"] = sorted(srv_all[n])
     return found
 
 
@@ -1504,14 +1521,34 @@ def read_public_key(path):
     return line
 
 
-def enroll_send(host, port, code, key, timeout=10.0):
-    """One try: the console's reply."""
+def key_fingerprint(line):
+    """A public key line's fingerprint, as ssh-keygen -l prints it
+    (SHA256:...), computed here: never taken from the console's reply,
+    which anything on the network could write."""
+    blob = base64.b64decode(line.split()[1], validate=True)
+    return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+
+
+def enroll_send(host, port, code, key, timeout=10.0, pending=None):
+    """One try: the console's last reply. With the right code its first
+    says the key is on the TV (pending(reply) is told), and the last comes
+    once someone there chooses."""
     with socket.create_connection((host, port), timeout=timeout) as s:
         s.sendall((json.dumps({"code": code, "key": key}) + "\n").encode())
-        line = s.makefile("rb").readline()
-    if not line:
-        raise Fail(f"{host} closed the connection without a word")
-    return json.loads(line)
+        f = s.makefile("rb")
+        line = f.readline()
+        if not line:
+            raise Fail(f"{host} closed the connection without a word")
+        r = json.loads(line)
+        if r.get("ok") and r.get("pending"):
+            if pending:
+                pending(r)
+            s.settimeout(CONFIRM_WAIT_S)
+            line = f.readline()
+            if not line:
+                raise Fail(f"{host} closed the connection before the TV answered")
+            r = json.loads(line)
+    return r
 
 
 def cmd_enroll(args):
@@ -1523,10 +1560,19 @@ def cmd_enroll(args):
         raise Fail("no key in ~/.ssh (id_ed25519.pub, id_ecdsa.pub or id_rsa.pub): make one with "
                    "ssh-keygen -t ed25519, or give one with --key")
     key = read_public_key(path)
+    try:
+        fp = key_fingerprint(key)
+    except (ValueError, IndexError):
+        raise Fail(f"{path} isn't a public key")
     if args.host:
         targets = [{"host": args.host, "port": args.port, "addrs": [], "name": args.host}]
     else:
         targets = browse(seconds=args.wait)
+        odd = [t for t in targets if t.get("conflict")]
+        if odd:
+            hosts = ", ".join(f"{h}:{p}" for h, p in odd[0]["conflict"])
+            raise Fail(f"more than one machine answered as {odd[0]['name']} ({hosts}): one of them isn't the "
+                       f"console. Say which with --host")
         if len(targets) > 1:
             names = ", ".join(f"{t['host']} ({t['name']})" for t in targets)
             raise Fail(f"more than one console is showing a code: {names}. Say which with --host")
@@ -1538,10 +1584,14 @@ def cmd_enroll(args):
     # answers gets the one try.
     wheres = sorted(t["addrs"], key=lambda a: ":" in a) + [t["host"]]
     r, err = None, None
+
+    def on_tv(_):
+        say(f"\nOn the TV: check the key it shows is {fp}, then choose Add key there.")
+        say("If it shows another fingerprint, choose Don't add: something else on this network has the code.")
     for where in wheres:
-        say(f"sending {os.path.basename(path)} to {t['host']} ({where}, port {t['port']})")
+        say(f"sending {os.path.basename(path)} ({fp}) to {t['host']} ({where}, port {t['port']})")
         try:
-            r = enroll_send(where, t["port"], code, key)
+            r = enroll_send(where, t["port"], code, key, pending=on_tv)
             if r.get("error") == "not_nearby" and where != wheres[-1]:
                 r = None  # an address it doesn't take as this network's: the next
                 continue
@@ -1556,7 +1606,10 @@ def cmd_enroll(args):
         raise Fail(f"couldn't reach {t['host']}: {err}")
     if r.get("ok"):
         user, host = r.get("user") or "couchmix", t["host"] if "." in t["host"] else f"{t['host']}.local"
-        say(f"{'added' if r.get('added', True) else 'already there'}: {r.get('fingerprint')}, for {user} on "
+        if r.get("fingerprint") != fp:
+            raise Fail(f"the console says it added {r.get('fingerprint')}, not this key ({fp}): something else "
+                       f"on this network answered. Turn developer mode off on the console")
+        say(f"{'added' if r.get('added', True) else 'already there'}: {fp}, for {user} on "
             f"{r.get('host') or host}")
         say(f"  ssh {user}@{host}")
         return 0

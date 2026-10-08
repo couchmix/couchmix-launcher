@@ -38,7 +38,7 @@ whenever something in them changes:
                     "aps": n | null, "error": null | "no_helper|denied|failed|not_set|..."},
    "setup": {"wanted": bool},
    "devmode": {"available", "on", "locked", "busy", "ssh", "keys", "extras", "error",
-               "enroll": null | {"code", "for_s", "tries_left", "ended", "key", ...}, ...}}
+               "enroll": null | {"code", "for_s", "tries_left", "ended", "key", "pending", ...}, ...}}
   MODE: {"id": "1920x1080@60000", "width", "height", "hz", "label"}. The
   first output is the one the launcher shows. failed and dry_run are said
   once; power is null again after them.
@@ -114,7 +114,8 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
   {"cmd": "wifi_country"}               -> wifi_country, and countries: [[code, name], ...],
                                         the United States first, then by name (the
                                         setup's picker)
-  {"cmd": "wifi_country", "set": "XX"}  the household's pick, only while none is set
+  {"cmd": "wifi_country", "set": "XX"}  the household's pick, only while none is set, or
+                                        while the first-time setup runs and it was picked
                                         (refused: set_already, unknown_country, busy,
                                         no_wifi)
   {"cmd": "wifi_country", "find": true} listen for an announced country again, while
@@ -130,6 +131,10 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                         a 6-digit code (in devmode.enroll) and a
                                         listener for a public key sent with it
                                         (couchmix-dev enroll), or the end of it
+  {"cmd": "devmode_enroll", "accept": true | false}
+                                        Add key or Don't add, on the TV, for the key
+                                        that came with the right code (enroll.pending):
+                                        only then is it added (refused: not_pending)
   A password is never logged, nor an enrolling code.
 
 The first-time setup (milestone 018) runs on a console with the marker
@@ -340,7 +345,8 @@ class Service:
             systemctl=getattr(args, "systemctl", None) or "systemctl",
             boot_cmdline=getattr(args, "boot_cmdline", None) or wificountry.BOOT_CMDLINE,
             iso_path=getattr(args, "iso3166", None) or wificountry.ISO3166,
-            regdb_path=getattr(args, "regdb", None) or wificountry.REGDB)
+            regdb_path=getattr(args, "regdb", None) or wificountry.REGDB,
+            setup_running=lambda: self.setup_wanted())
         self.nm_monitor = None
         self.nm_retry = MONITOR_RETRY_S[0]
         self.net_due = False
@@ -823,7 +829,12 @@ class Service:
             ok, err = self.devmode.turn(on)
             return {"ok": True} if ok else {"ok": False, "error": err}
         if cmd == "devmode_enroll":
-            ok, err = self.devmode.enroll(msg.get("start") is True)
+            if "accept" in msg:
+                if not isinstance(msg["accept"], bool):
+                    return {"ok": False, "error": "accept is true or false"}
+                ok, err = self.devmode.answer(msg["accept"])
+            else:
+                ok, err = self.devmode.enroll(msg.get("start") is True)
             return {"ok": True} if ok else {"ok": False, "error": err}
         if cmd == "wifi_country":
             return self.country_cmd(msg)

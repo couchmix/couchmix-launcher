@@ -67,10 +67,12 @@ FIND_SCANS = 4  # scans while finding, before asking
 SCAN_WAIT_S = 5.0  # a scan in the world domain listens on each 5 GHz channel: it takes a few seconds
 HELPER_S = 60.0  # systemctl start of the helper's oneshot
 CALL_S = 10.0
-MOVED_MIN_APS = 2
+MOVED_MIN_APS = 2  # routers (router())
 DEVICE_TRIES = 4  # no Wi-Fi device at start: looked for this many times,
 DEVICE_WAIT_S = 5.0  # this far apart
 FAILED_AGAIN_S = 300.0  # after the helper failed, an announced country is tried again this long after
+FIND_AGAIN_S = 30.0  # the world helper again, after it failed for a passing reason
+FOR_GOOD = ("no_helper", "denied", "no_systemctl")  # failures trying again won't mend
 CODE = re.compile(r"[A-Z]{2}")
 REGDOM_ARG = re.compile(r"(?:^|\s)cfg80211\.ieee80211_regdom=(\S*)")
 
@@ -202,21 +204,39 @@ def parse_scan(text):
     return out
 
 
+def router(bssid):
+    """The router a BSSID is likely one network of: the same but for the
+    first octet (a locally administered address, for a guest network, sets
+    bits there) and the last octet's lowest three bits (a radio's next
+    networks, the other band's). A heuristic: vendors differ."""
+    o = bssid.lower().split(":")
+    if len(o) != 6:
+        return bssid
+    try:
+        last = int(o[5], 16) & 0xF8
+    except ValueError:
+        return bssid
+    return ":".join(o[1:5]) + f"/{last:02x}"
+
+
 def tally(aps, known=None):
     """{code: {"aps": n, "best": strongest dBm}} for the countries the
-    access points announce, each access point (BSSID) once. Only a known
+    access points announce, each router (router()) once. Only a known
     country counts (known: {code: name}, or None for any two capitals)."""
     out, seen = {}, set()
     for ap in aps:
         c = ap.get("country")
-        if ap["bssid"] in seen or not isinstance(c, str) or not CODE.fullmatch(c) or (known and c not in known):
+        if not isinstance(c, str) or not CODE.fullmatch(c) or (known and c not in known):
             continue
-        seen.add(ap["bssid"])
-        t = out.setdefault(c, {"aps": 0, "best": None})
-        t["aps"] += 1
+        r = router(ap["bssid"])
         s = ap.get("signal")
+        t = out.setdefault(c, {"aps": 0, "best": None})
         if s is not None and (t["best"] is None or s > t["best"]):
             t["best"] = s
+        if (r, c) in seen:
+            continue
+        seen.add((r, c))
+        t["aps"] += 1
     return out
 
 
@@ -247,8 +267,9 @@ class WifiCountry:
 
     def __init__(self, run, log, changed=lambda: None, nm=None, net_state=lambda: {}, scanned=lambda: None,
                  iw=IW, systemctl="systemctl", boot_cmdline=BOOT_CMDLINE, iso_path=ISO3166, regdb_path=REGDB,
-                 scan_wait=SCAN_WAIT_S, sleep=None):
+                 scan_wait=SCAN_WAIT_S, sleep=None, setup_running=lambda: False):
         self.run, self.log, self.changed = run, log, changed
+        self.setup_running = setup_running
         self.nm, self.net_state, self.scanned = nm, net_state, scanned
         self.iw, self.systemctl, self.boot_cmdline = iw, systemctl, boot_cmdline
         self.iso_path, self.regdb_path = iso_path, regdb_path
@@ -303,13 +324,21 @@ class WifiCountry:
         if self.thread:
             self.thread.join(5)
 
+    def repick(self):
+        """A pick can be changed for another while the first-time setup
+        runs: the household's choice, not one A that landed on a row."""
+        with self.lock:
+            st = dict(self.st)
+        return st["state"] == "set" and st["how"] == "picked" and bool(self.setup_running())
+
     def pick(self, code):
-        """The household's choice, while none is set. (ok, error)."""
+        """The household's choice, while none is set (or picked in this
+        setup). (ok, error)."""
         if not isinstance(code, str) or code not in (self.known or {}):
             return False, "unknown_country"
         with self.lock:
             state = self.st["state"]
-        if state not in ("unset", "pick", "failed", "finding"):
+        if state not in ("unset", "pick", "failed", "finding") and not self.repick():
             return False, "set_already" if state == "set" else "busy" if state == "setting" else "no_wifi"
         self.jobs.put(("pick", {"code": code}))
         return True, None
@@ -407,15 +436,22 @@ class WifiCountry:
             # country could be set however it was found. Said, not asked.
             self.failed_at = time.monotonic()
             return self.set(state="failed", error=err)
-        aps, t = [], {}
+        # Every look, not the first that hears a country: the more access
+        # points heard, the less one stray router decides.
+        heard = {}
         for _ in range(FIND_SCANS):
             if not self.running:
                 return
-            aps, t = self.look(scan=True)
-            w = winner(t)
-            if w:
-                return self.apply(w, "announced", t, len(aps))
-        self.set(state="pick", announced=t, aps=len(aps))
+            aps, _ = self.look(scan=True)
+            heard.update((a["bssid"], a) for a in aps)
+        aps = list(heard.values())
+        t = tally(aps, self.known)
+        w = winner(t)
+        if w:
+            return self.apply(w, "announced", t, len(aps))
+        # Nothing heard at all (a radio slow to come up, or no Wi-Fi here):
+        # not asked yet. The launcher's scans look again.
+        self.set(state="pick" if aps else "unset", announced=t, aps=len(aps))
 
     def look(self, scan):
         """A scan (NetworkManager's: the console's user may ask for one),
@@ -438,7 +474,7 @@ class WifiCountry:
     def do_pick(self, code):
         with self.lock:
             state, t, aps = self.st["state"], dict(self.st["announced"]), self.st["aps"]
-        if state not in ("unset", "pick", "failed", "finding"):
+        if state not in ("unset", "pick", "failed", "finding") and not self.repick():
             return  # set meanwhile (announced, at the last moment)
         self.apply(code, "picked", t, aps)
 
@@ -447,15 +483,26 @@ class WifiCountry:
             state, current = self.st["state"], self.st["country"]
         if state == "unknown":
             return self.do_start(tries=1)  # a Wi-Fi device that came up late
-        if state == "failed" and self.failed_at and time.monotonic() - self.failed_at < FAILED_AGAIN_S:
-            return  # the helper isn't asked again at every scan
+        if state == "failed":
+            with self.lock:
+                error = self.st["error"]
+            since = time.monotonic() - self.failed_at if self.failed_at else FAILED_AGAIN_S
+            if error not in FOR_GOOD:
+                # A passing failure (a busy boot's timeout, D-Bus): the world
+                # helper again, now and then. Wi-Fi may still be blocked, and
+                # nothing else would unblock it.
+                if since >= FIND_AGAIN_S:
+                    self.do_find()
+                return
+            if since < FAILED_AGAIN_S:
+                return  # the helper isn't asked again at every scan
         if state in ("unset", "pick", "failed"):
             aps, t = self.look(scan=False)  # the launcher's scan, just done
             w = winner(t)
             if w:
                 return self.apply(w, "announced", t, len(aps))
             if aps:
-                self.set(announced=t, aps=len(aps))
+                self.set(announced=t, aps=len(aps), **({"state": "pick"} if state == "unset" else {}))
             return
         if state != "set":
             return

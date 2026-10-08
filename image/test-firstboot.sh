@@ -6,8 +6,11 @@
 # that Raspberry Pi OS makes the per-device state the image leaves out.
 # Then developer mode, on the image as it is (check/devmode_boot.py): on
 # from a key on the boot partition, a key enrolled with the code over the
-# container network, the bench's extras, and off. The image file isn't
-# written: the container's changes go with it.
+# container network (added with Add key, as the TV would), the bench's
+# extras, setup.sh run on it as deploy.sh does, and off. Then Raspberry Pi
+# Imager's OS customisation (Imager 1's firstrun.sh through systemd.run=),
+# booted in a container of its own: ignored. The image file isn't
+# written: the containers' changes go with them.
 #
 #   image/test-firstboot.sh IMAGE.img.xz
 #
@@ -133,8 +136,56 @@ check "the user manager is up at boot (linger)" 'systemctl is-active user@1000.s
 check "SSH still off" '! systemctl is-active -q ssh.service && ! systemctl is-active -q ssh.socket'
 
 echo "== developer mode"
+# The boot partition's cmdline.txt and config.txt, for setup.sh's run.
+docker run --rm --privileged --platform linux/arm64 -v "$REPO":/repo:ro -v "$DIR":/img:ro -v "$VOL":/work \
+  couchmix-image-builder bash /repo/image/check/rootfs-tar.sh "$NAME" boot \
+  | docker exec -i "$C" sh -c 'mkdir -p /boot/firmware.stand-in && tar -xf - -C /boot/firmware.stand-in'
 python3 image/check/devmode_boot.py --container "$C" --network "$NET" --image "$TAG" --keys "$KEYS" --repo "$REPO" \
   || fails=$((fails + 1))
+
+echo "== Raspberry Pi Imager's OS customisation (Imager 1's firstrun.sh)"
+# A boot as Imager 1 leaves the card: its words on cmdline.txt, its
+# firstrun.sh beside it (renaming the user, SSH on, as Imager's does, and
+# leaving a mark if it runs). In a container systemd takes PID 1's own
+# command line as the kernel's, so they go there too.
+IC=couchmix-image-imager-$$
+imager="systemd.run=/boot/firmware/firstrun.sh systemd.run_success_action=reboot systemd.unit=kernel-command-line.target"
+docker create --name "$IC" --hostname couchmix --network "$NET" --privileged --cgroupns=private --platform linux/arm64 \
+  --tmpfs /run --tmpfs /run/lock --stop-signal SIGRTMIN+3 "$TAG" /bin/sh -c ": > /etc/fstab; mkdir -p /run/systemd/system;
+    for u in $(echo $host_units); do ln -s /dev/null /run/systemd/system/\$u; done; exec /sbin/init $imager" > /dev/null
+trap 'docker rm -f "$C" "$IC" > /dev/null 2>&1; docker rmi -f "$TAG" > /dev/null 2>&1;
+  docker volume rm -f "$VOL" "$KEYS" > /dev/null 2>&1; docker network rm "$NET" > /dev/null 2>&1; true' EXIT
+stage=$(mktemp -d "${TMPDIR:-/tmp}/couchmix-imager.XXXXXX")
+docker cp "$C":/boot/firmware.stand-in/cmdline.txt "$stage/cmdline.txt" > /dev/null
+printf '%s %s\n' "$(head -n 1 "$stage/cmdline.txt")" "$imager" > "$stage/cmdline.txt.imager"
+printf '#!/bin/bash\n# As Imager 1 writes it (its user and SSH parts).\ntouch /root/firstrun-ran\n/usr/lib/userconf-pi/userconf imageruser %s\n/usr/lib/raspberrypi-sys-mods/imager_custom enable_ssh\nrm -f /boot/firmware/firstrun.sh\nsed -i "s| systemd.run.*||g" /boot/firmware/cmdline.txt\nexit 0\n' \
+  "'\$5\$x\$y'" > "$stage/firstrun.sh"
+chmod 755 "$stage/firstrun.sh"
+docker cp "$stage/cmdline.txt.imager" "$IC":/boot/firmware/cmdline.txt > /dev/null
+docker cp "$stage/firstrun.sh" "$IC":/boot/firmware/firstrun.sh > /dev/null
+rm -rf "$stage"
+docker start "$IC" > /dev/null
+for i in $(seq 1 240); do
+  [ "$(docker inspect -f '{{.State.Running}}' "$IC")" = false ] && break
+  sleep 0.5
+done
+ic() {  # a file from the stopped container, or nothing
+  docker cp "$IC:$1" - 2> /dev/null | tar -xOf - 2> /dev/null || true
+}
+check_ic() {
+  if [ "$2" = 0 ]; then echo "PASS $1${3:+: $3}"; else echo "FAIL $1${3:+: $3}"; fails=$((fails + 1)); fi
+}
+running=$(docker inspect -f '{{.State.Running}}' "$IC")
+check_ic "it booted again (systemd rebooted: the container stopped)" "$([ "$running" = false ]; echo $?)"
+line=$(ic /boot/firmware/cmdline.txt)
+check_ic "Imager's words off cmdline.txt, the rest as it was" \
+  "$([ "$line" = "$(docker exec "$C" head -n 1 /boot/firmware.stand-in/cmdline.txt)" ]; echo $?)" "$line"
+check_ic "firstrun.sh deleted" "$([ -z "$(ic /boot/firmware/firstrun.sh)" ]; echo $?)"
+check_ic "firstrun.sh didn't run (no mark, no rename)" \
+  "$([ -z "$(docker cp "$IC":/root/firstrun-ran - 2> /dev/null)" ] && ic /etc/passwd | grep -q '^couchmix:x:1000:'; echo $?)"
+log=$(ic /var/log/couchmix-firstboot.log | grep couchmix-no-firstrun | tr '\n' ' ')
+check_ic "it said so" "$(echo "$log" | grep -q 'booting again'; echo $?)" "$log"
+docker rm -f "$IC" > /dev/null
 
 echo
 if [ "$fails" -gt 0 ]; then

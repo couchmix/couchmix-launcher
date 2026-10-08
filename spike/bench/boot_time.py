@@ -21,6 +21,13 @@ pressed in), the time from the press to the kernel's start is the wall
 clock's (the Pi keeps it across a restart). With a persistent journal, the
 previous boot's last entry splits that into the shutdown and what follows
 it: the reset, the firmware, and loading the kernel and initramfs.
+
+The journal: Raspberry Pi OS keeps it in memory, one file for everyone,
+which root, adm and systemd-journal may read. The dev Pi's user is in adm;
+a console from the image in developer mode has systemd-journal (its
+extras), from the next login, and sudo. Unreadable, it's read with sudo -n,
+and if that can't either, the profile says so rather than leaving the
+user units' marks out without a word.
 """
 
 import argparse
@@ -100,9 +107,33 @@ def this_boot(records, uptime):
     return recs if recs and recs[0].get("t", 1e18) <= uptime else []
 
 
+JOURNAL_NOTES = []  # why the journal couldn't be read, said in the profile
+
+
 def journal(args):
+    """journalctl's entries for args, as dicts. Through sudo -n when the
+    journal is the system's to read (not this user's groups')."""
+    cmd = ["journalctl", "--no-pager", "-o", "json"] + args
     out = []
-    for line in run(["journalctl", "--no-pager", "-o", "json"] + args, timeout=60).splitlines():
+
+    def call(c):
+        try:
+            return subprocess.run(c, capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return subprocess.CompletedProcess(c, 1, "", str(e))
+    r = call(cmd)
+    text = r.stdout
+    if "insufficient permissions" in (r.stderr or ""):
+        r = call(["sudo", "-n"] + cmd)
+        if r.returncode == 0:
+            text = r.stdout
+            note = "read with sudo"
+        else:
+            text = ""
+            note = "the journal is unreadable here (%s): no user units' marks" % (r.stderr or "").strip()[:160]
+        if note not in JOURNAL_NOTES:
+            JOURNAL_NOTES.append(note)
+    for line in text.splitlines():
         try:
             out.append(json.loads(line))
         except ValueError:
@@ -290,6 +321,7 @@ def profile(args):
         "before_kernel": before,
         "press_to_first_frame_s": round(before["press_to_kernel_s"] + first_t, 3)
         if first_t and "press_to_kernel_s" in before else None,
+        "journal": JOURNAL_NOTES or None,
         "revision": open(os.path.join(HOME, "couchmix-spike", "REVISION")).read().strip()
         if os.path.exists(os.path.join(HOME, "couchmix-spike", "REVISION")) else None,
     }
@@ -310,6 +342,10 @@ def profile(args):
         lines.append("| %.3f | %+.3f | %s |" % (t, t - prev, what))
         prev = t
     lines += ["", "Kernel to the launcher's first frame: %s s" % summary["kernel_to_first_frame_s"]]
+    for note in JOURNAL_NOTES:
+        lines.append("Journal: %s" % note)
+        if "unreadable" in note:
+            print("WARNING: " + note, file=sys.stderr)
     if before:
         lines.append("Before the kernel: %s" % json.dumps(before))
     if summary["press_to_first_frame_s"]:

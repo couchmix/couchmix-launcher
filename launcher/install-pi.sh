@@ -62,8 +62,10 @@ if [ $PACKAGES = 1 ] && [ $STANDIN = 0 ]; then
     echo "seeding apt's cache with $(find "$DEBS" -maxdepth 1 -name '*.deb' | wc -l) .debs from $DEBS"
     $SUDO cp "$DEBS"/*.deb /var/cache/apt/archives/
   fi
-  $SUDO apt-get update -qq
-  $SUDO apt-get install -y -qq --no-install-recommends "${PKGS[@]}"
+  # Waits for apt's lock rather than failing: developer mode's extras may
+  # be installing.
+  $SUDO apt-get -o DPkg::Lock::Timeout=600 update -qq
+  $SUDO apt-get -o DPkg::Lock::Timeout=600 install -y -qq --no-install-recommends "${PKGS[@]}"
   python3 -c 'from PySide6 import QtCore, QtQuick, QtNetwork; print("PySide6 on Qt", QtCore.qVersion())'
 fi
 

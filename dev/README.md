@@ -108,14 +108,26 @@ couchmix-dev enroll 482913
 ```
 
 It finds the console over mDNS and sends `~/.ssh/id_ed25519.pub` (or
-`--key some.pub`) with the code, and the console takes that key and no
-other. Then `ssh couchmix@couchmix.local` works, sudo needs no password,
-and `spike/pi/deploy.sh` and the bench work as on the dev Pi. If mDNS
-doesn't find it, `--host` names it (`couchmix.local`, or its address). A
-code works for 5 minutes; three wrong tries bring a new one. Turning
-developer mode off on the console takes the keys, sudo and SSH away. A
-console that can't reach its screen: put the public key on the card's boot
-partition as `couchmix-dev.pub`, and it's on at the next boot.
+`--key some.pub`) with the code, and prints that key's fingerprint. The
+TV then shows the fingerprint of the key it got: if it's the same, choose
+Add key there, and the console takes that key and no other. If it isn't,
+choose Don't add: something else on your network answered for the console
+and has the code (anything on the network can, so the code alone can't be
+trusted to bring your key). Then `ssh couchmix@couchmix.local` works, sudo
+needs no password, and `spike/pi/deploy.sh` works as on the dev Pi; after
+a deploy (which installs the test carts) the bench does too. setup.sh
+waits for developer mode's extras if they're still installing. A deploy
+doesn't keep developer mode on for good there, as it does on a console
+set up from Raspberry Pi OS: on a console from the image, setup.sh
+leaves the bench's packages, rules and the reboot fallback's dry run to
+developer mode, and turning it off still takes them away. If mDNS doesn't
+find it, `--host` names it (`couchmix.local`, or its address). A code
+works for 5 minutes; three wrong tries bring a new one, and the TV waits
+2 minutes for Add key. Turning developer mode off on the console takes
+the keys, sudo and SSH away (and the bench's extras, not what setup.sh
+built: the runner's build packages stay). A console that can't reach its
+screen: put the public key on the card's boot partition as
+`couchmix-dev.pub`, and it's on at the next boot.
 
 ## Tests
 

@@ -32,7 +32,7 @@ sys.path.insert(0, os.path.join(SPIKE, "tests"))
 sys.path.insert(0, os.path.join(os.path.dirname(SPIKE), "system", "sim"))
 
 if qt:
-    from couchmix_launcher import console, osk, theme
+    from couchmix_launcher import console, netsetup, osk, theme
     from test_settings_ui import System
     from test_system_ui import design_tv
     import fake_iw
@@ -353,6 +353,7 @@ class Network(Driver, unittest.TestCase):
         self.assertEqual((len(rows), rows[-1]["label"]), (5, "Set up Wi-Fi later"), "later always in view")
         self.both("setup-2-wifi", lambda m: (self.clear_of_hints("setupWifiPage"),
                                              self.readable("setupWifiPage", self.panel_fill)))
+        time.sleep(netsetup.SETTLE_S)  # no A taken just as the step opens
         self.tap("a")  # Couchmix Home: saved, joined straight away
         self.assertTrue(self.pump(lambda: self.backend.views["wifijoin"].get("done"), timeout=10))
         self.assertEqual(self.backend.views["wifijoin"]["button"], "Next")
@@ -427,6 +428,8 @@ class Network(Driver, unittest.TestCase):
         self.assertEqual(v["title"], "Choose your country")
         self.assertEqual(self.rows()[0], "United States")
         self.assertEqual(self.rows()[-1], "Set up Wi-Fi later")
+        focused = lambda: next(r for r in self.backend.views["setupwifi"]["rows"] if r["focused"])["label"]  # noqa
+        self.assertEqual(focused(), "Set up Wi-Fi later", "where it was while finding")
         self.assertEqual(len(self.rows()), 5)
         self.assertRegex(v["more"], r"^1–4 of \d+ countries$")
         self.assertEqual(self.item("setupWifiTitle").property("text"), "Choose your country")
@@ -434,7 +437,9 @@ class Network(Driver, unittest.TestCase):
         self.assertIn("Letters", hints)
         self.both("setup-2-country", lambda m: (self.clear_of_hints("setupWifiPage"),
                                                 self.readable("setupWifiPage", self.panel_fill)))
-        # RB to the Cs, then down to Canada.
+        # Round to the United States, RB to the Cs, then down to Canada.
+        self.tap("down")
+        self.assertEqual(focused(), "United States")
         self.tap("rb", 3)
         self.assertTrue(next(r for r in self.backend.views["setupwifi"]["rows"] if r["focused"])["label"]
                         .startswith("C"))
@@ -443,14 +448,18 @@ class Network(Driver, unittest.TestCase):
                 break
             self.tap("down")
         self.both("setup-2-country-c")
+        time.sleep(netsetup.SETTLE_S)
         self.tap("a")
         self.assertTrue(self.pump(lambda: la.wcountry.get("state") == "set", timeout=10))
         self.assertEqual((la.wcountry["country"], la.wcountry["how"]), ("CA", "picked"))
         self.assertTrue(self.pump(lambda: self.backend.views["setupwifi"].get("mode") == "list"
                                   and len(self.rows()) > 1))
         self.assertEqual(self.backend.views["setupwifi"]["title"], "Connect to Wi-Fi")
+        self.assertEqual(self.rows()[-2:], ["Wi-Fi country", "Set up Wi-Fi later"], "picked: it can be chosen again")
+        self.both("setup-2-picked")
         with open(self.netsys.boot) as f:
             self.assertIn("cfg80211.ieee80211_regdom=CA", f.read())
+        time.sleep(netsetup.SETTLE_S)
         self.tap("a")  # Couchmix Home: saved, joined straight away
         self.assertTrue(self.pump(lambda: self.backend.views["wifijoin"].get("done"), timeout=10))
         self.assertEqual(self.backend.views["wifijoin"]["button"], "Next")

@@ -9,8 +9,11 @@
 #
 # --out (image/out by default) gets couchmix-<date>-<rev>.img.xz, its
 # .sha256, the build's log, an .info with the time and sizes, and the
-# records (the package list, what was installed for the build only).
-# --cache (image/cache) keeps the base image between builds. Flash the
+# records (the package list, what was installed for the build only, the
+# files of Couchmix's it took). --cache (image/cache) keeps the base image
+# between builds. Only git's files go in, as the checkout has them (changes
+# not committed too, and the name then says -dirty): never an untracked or
+# ignored file lying in the worktree. Flash the
 # .img.xz with Raspberry Pi Imager, "Use custom", with no OS customisation;
 # check it first with image/check-rootfs.sh.
 set -euo pipefail
@@ -61,6 +64,13 @@ REV=$(git describe --always --dirty --abbrev=12)
 case $REV in
   *-dirty) echo "WARNING: the checkout has changes that aren't committed: the image says $REV" ;;
 esac
+# What goes in: git's files, as they are in the checkout. git stash create
+# makes a commit of the changes not committed, if there are any, without
+# touching the stash or the checkout; untracked and ignored files aren't in
+# it either way.
+TREE=$(git stash create)
+TREE=${TREE:-HEAD}
+SRC=(spike launcher system image)
 NAME=couchmix-$(date -u +%Y%m%d)-$REV
 
 echo "== builder"
@@ -70,11 +80,12 @@ VOL=couchmix-image-work-$$
 docker volume create "$VOL" > /dev/null
 trap 'docker volume rm -f "$VOL" > /dev/null 2>&1 || true' EXIT
 started=$(date +%s)
-docker run --rm --privileged --platform linux/arm64 --name "$VOL" \
-  -v "$REPO":/repo:ro -v "$CACHE":/cache:ro -v "$OUT":/out -v "$VOL":/work \
+git archive --format=tar "$TREE" "${SRC[@]}" | docker run -i --rm --privileged --platform linux/arm64 --name "$VOL" \
+  -v "$CACHE":/cache:ro -v "$OUT":/out -v "$VOL":/work \
   -e BASE_XZ="$BASE_XZ" -e BASE_SHA256="$BASE_SHA256" -e BASE_URL="$BASE_URL" \
   -e OUT_NAME="$NAME" -e CM_REVISION="$REV" \
-  couchmix-image-builder bash /repo/image/inside.sh 2>&1 | tee "$OUT/$NAME.log"
+  couchmix-image-builder bash -c 'mkdir -p /work/repo && tar -xf - -C /work/repo && exec bash /work/repo/image/inside.sh' \
+  2>&1 | tee "$OUT/$NAME.log"
 took=$(($(date +%s) - started))
 
 size=$(wc -c < "$OUT/$NAME.img.xz" | tr -d ' ')

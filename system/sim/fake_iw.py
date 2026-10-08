@@ -27,9 +27,11 @@ def recorded(name):
         return f.read()
 
 
-def ap(n, ssid, signal, freq=2412.0, country="US"):
-    """An access point: n makes its BSSID."""
-    return {"bssid": "02:00:00:00:%02x:%02x" % (n >> 8, n & 0xff), "ssid": ssid, "signal": float(signal),
+def ap(n, ssid, signal, freq=2412.0, country="US", bss=0):
+    """An access point: n makes its router's BSSID, and bss (0-7) the
+    router's other networks' (a guest network, the other band), as
+    routers number them: the next addresses."""
+    return {"bssid": "02:00:00:%02x:%02x:%02x" % (n >> 8, n & 0xff, bss), "ssid": ssid, "signal": float(signal),
             "freq": float(freq), "country": country}
 
 
@@ -121,6 +123,9 @@ class Fake:
                                                             "not found.\n")
         if how == "denied":
             return subprocess.CompletedProcess(args, 4, "", f"Failed to start {unit}: Access denied\n")
+        if how == "fail_once":  # a passing failure: a timeout in a busy boot, say
+            self.w["helper"] = "ok"
+            return subprocess.CompletedProcess(args, 1, "", f"Job for {unit} failed because a timeout was exceeded.\n")
         if arg == "world":
             if self.hold is not None:
                 self.hold.wait(30)

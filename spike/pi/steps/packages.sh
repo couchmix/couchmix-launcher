@@ -27,11 +27,37 @@ installed_packages() {
   dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' | awk '$1 == "ii" { print $2 }' | sort
 }
 
+# Developer mode's extras install from apt in the background as it's
+# turned on (couchmix-devmode@extras.service, a oneshot: "activating" while
+# it runs), and apt takes one at a time: setup.sh run just after enrolling
+# (deploy.sh) waits for them rather than failing on apt's lock.
+wait_for_devmode_extras() {
+  local i state
+  for i in $(seq 1 180); do
+    state=$(systemctl is-active couchmix-devmode@extras.service 2>/dev/null || true)
+    case $state in
+      activating|active|reloading) ;;
+      *) return 0 ;;
+    esac
+    [ "$i" = 1 ] && echo "waiting for developer mode's extras to finish installing (couchmix-devmode@extras)"
+    sleep 5
+  done
+  echo "WARNING: developer mode's extras are still installing after 15 minutes: going on"
+}
+
 step_packages() {
   say "packages"
-  sudo apt-get update -qq
   if live; then
-    sudo apt-get install -y -qq --no-install-recommends "${PKGS_CONSOLE[@]}" "${PKGS_BUILD[@]}" "${PKGS_BENCH[@]}"
+    wait_for_devmode_extras
+  fi
+  sudo apt-get "${APT_LOCK[@]}" update -qq
+  if live; then
+    local bench=("${PKGS_BENCH[@]}")
+    if image_console; then
+      bench=()  # developer mode's extras, which off takes away
+    fi
+    sudo apt-get "${APT_LOCK[@]}" install -y -qq --no-install-recommends "${PKGS_CONSOLE[@]}" "${PKGS_BUILD[@]}" \
+      "${bench[@]}"
     return
   fi
   apt-get install -y -qq --no-install-recommends "${PKGS_CONSOLE[@]}"

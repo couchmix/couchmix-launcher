@@ -54,10 +54,11 @@ for d in couchmix-spike couchmix-launcher couchmix-system; do
 done
 
 say "the runner's pin, from setup.sh"
-eval "$(grep -E '^(LIBNODE_VERSION|WASMCART_NATIVE_REPO|WASMCART_NATIVE_REV)=' "$CM_HOME/couchmix-spike/pi/setup.sh")"
+eval "$(grep -E '^(LIBNODE_VERSION|LIBNODE_SHA256|WASMCART_NATIVE_REPO|WASMCART_NATIVE_REV)=' "$CM_HOME/couchmix-spike/pi/setup.sh")"
 [[ ${WASMCART_NATIVE_REV:-} =~ ^[0-9a-f]{40}$ ]] || { echo "no runner pin in setup.sh" >&2; exit 1; }
 [[ ${WASMCART_NATIVE_REPO:-} == https://* && -n ${LIBNODE_VERSION:-} ]] || { echo "no runner repo or libnode in setup.sh" >&2; exit 1; }
-echo "$WASMCART_NATIVE_REPO at $WASMCART_NATIVE_REV, libnode $LIBNODE_VERSION"
+[[ ${LIBNODE_SHA256:-} =~ ^[0-9a-f]{64}$ ]] || { echo "no libnode sha256 in setup.sh" >&2; exit 1; }
+echo "$WASMCART_NATIVE_REPO at $WASMCART_NATIVE_REV, libnode $LIBNODE_VERSION ($LIBNODE_SHA256)"
 
 say "up to date"
 apt-get update -qq
@@ -97,6 +98,8 @@ cat > /etc/couchmix-release <<EOF
 IMAGE=$CM_IMAGE_NAME
 REVISION=$CM_REVISION
 RUNNER=$WASMCART_NATIVE_REV
+LIBNODE=$LIBNODE_VERSION
+LIBNODE_SHA256=$LIBNODE_SHA256
 BASE=${BASE_URL:-}
 BASE_SHA256=${BASE_SHA256:-}
 EOF
@@ -112,6 +115,19 @@ install -m 755 "$CM_REPO/image/firstboot/couchmix-firstboot" /usr/local/libexec/
 sed "s/@USER@/$CM_USER/" "$CM_REPO/image/firstboot/couchmix-firstboot.service" \
   > /etc/systemd/system/couchmix-firstboot.service
 systemctl enable couchmix-firstboot.service
+
+say "Raspberry Pi Imager's OS customisation ignored"
+# The card is flashed with no OS customisation (image/README.md). Imager 2
+# writes none for a custom image, but Imager 1 can (its remembered settings
+# are one click): a firstrun.sh on the boot partition, run as root at boot
+# through systemd.run= on cmdline.txt, renames the user (and with it drops
+# the autologin), turns SSH on, sets passwords and Wi-Fi. This unit, early
+# in that boot, takes it off cmdline.txt, deletes it unrun (it may hold a
+# password hash and a Wi-Fi password, on a partition everyone can read) and
+# boots again into the console as it was made.
+install -m 755 "$CM_REPO/image/firstboot/couchmix-no-firstrun" /usr/local/libexec/couchmix-no-firstrun
+install -m 644 "$CM_REPO/image/firstboot/couchmix-no-firstrun.service" /etc/systemd/system/couchmix-no-firstrun.service
+systemctl enable couchmix-no-firstrun.service
 
 say "SSH off"
 # Off in Raspberry Pi OS until Imager or a file named ssh on the boot
@@ -206,6 +222,12 @@ rm -f /var/lib/dbus/machine-id /etc/ssh/ssh_host_* /var/lib/systemd/random-seed 
 # seeds on the boot partition: cloud-init is off (step_boot_time), and the
 # card is flashed with no OS customisation.
 rm -f /etc/NetworkManager/system-connections/*
+# NetworkManager here is built with netplan: a network joined through it
+# is kept as /etc/netplan/90-NM-*.yaml, password and all.
+rm -f /etc/netplan/90-NM-*.yaml
+# Nor anything another device paired or made: Bluetooth's pairing keys,
+# NetworkManager's secret key.
+rm -rf /var/lib/bluetooth/* /var/lib/NetworkManager/secret_key
 rm -rf /var/lib/cloud/*
 for f in user-data meta-data network-config firstrun.sh userconf userconf.txt ssh ssh.txt \
     wpa_supplicant.conf custom.toml; do

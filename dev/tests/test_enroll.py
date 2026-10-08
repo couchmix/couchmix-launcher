@@ -13,6 +13,7 @@ import contextlib
 import importlib.machinery
 import importlib.util
 import io
+import json
 import os
 import selectors
 import shutil
@@ -119,6 +120,36 @@ class Dns(unittest.TestCase):
                                   "addrs": ["192.168.1.40"], "txt": {"user": "couchmix", "v": "1"}}])
         self.assertEqual(len(r.questions), 1, "everything in the first answer: no more asked")
 
+    def test_not_only_the_first_to_answer(self):
+        """Anything on the network can answer: browse hears them all, and
+        two machines giving one name different places is said."""
+        first = Responder([{"name": "Couchmix on couchmix", "host": "spoof.local", "addr": "10.0.0.66", "port": 7979}])
+        second = Responder([{"name": "Couchmix on couchmix", "host": "couchmix.local", "addr": "10.0.0.7",
+                             "port": 7979}])
+        self.addCleanup(first.close)
+        self.addCleanup(second.close)
+        relay = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)  # the query goes to both, as multicast does
+        relay.bind(("127.0.0.1", 0))
+        self.addCleanup(relay.close)
+
+        def fan():
+            while True:
+                try:
+                    data, peer = relay.recvfrom(9000)
+                except OSError:
+                    return
+                for r in (first, second):
+                    fwd = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    fwd.bind(("127.0.0.1", 0))
+                    fwd.sendto(data, r.addr)
+                    resp, _ = fwd.recvfrom(9000)
+                    relay.sendto(resp, peer)
+                    fwd.close()
+        threading.Thread(target=fan, daemon=True).start()
+        found = cd.browse(seconds=0.8, dest=relay.getsockname())
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["conflict"], [("couchmix.local", 7979), ("spoof.local", 7979)])
+
     def test_the_rest_asked_for(self):
         r = Responder([{"name": "Couchmix on den", "host": "den.local", "addr": "10.0.0.7", "port": 7979}],
                       only_ptr=True)
@@ -139,14 +170,18 @@ class Dns(unittest.TestCase):
 
 class Console:
     """The console's enrolling listener (devmode.Enroller), on its own
-    loop in a thread, adding keys to a temporary authorized_keys."""
+    loop in a thread, adding keys to a temporary authorized_keys. answer:
+    what the TV says to a key that came with the right code (Add key, Don't
+    add, or None: nothing), and shown: the fingerprints it showed."""
 
-    def __init__(self, tmp):
+    def __init__(self, tmp, answer=True):
         self.keys = os.path.join(tmp, "authorized_keys")
         self.sel = selectors.DefaultSelector()
         self.timers = []
         self.lock = threading.Lock()
-        self.en = devmode.Enroller(self.sel, self.after, lambda k: devhelper.add_key(self.keys, k), lambda: None,
+        self.answer = answer
+        self.shown = []
+        self.en = devmode.Enroller(self.sel, self.after, lambda k: devhelper.add_key(self.keys, k), self.changed,
                                    lambda *a, **k: None, "couchmix", "couchmix", port=0, publish=["true"],
                                    bind="127.0.0.1")
         ok, err = self.en.start()
@@ -157,6 +192,13 @@ class Console:
 
     def after(self, s, fn):
         self.timers.append((time.monotonic() + s, fn))
+
+    def changed(self):
+        p = self.en.pending
+        if p and (not self.shown or self.shown[-1] != p["key"].fingerprint()):
+            self.shown.append(p["key"].fingerprint())
+            if self.answer is not None:
+                self.after(0.05, lambda: self.en.decide(self.answer))
 
     def loop(self):
         while self.running:
@@ -197,10 +239,43 @@ class Enroll(unittest.TestCase):
         rc, said = self.enroll(self.con.en.code, "--key", self.pub, "--host", "127.0.0.1",
                                "--port", str(self.con.en.port))
         self.assertEqual(rc, 0, said)
-        self.assertIn(devhelper.parse_key(ED).fingerprint(), said)
+        fp = devhelper.parse_key(ED).fingerprint()
+        self.assertEqual(cd.key_fingerprint(ED), fp)
+        self.assertIn(f"On the TV: check the key it shows is {fp}, then choose Add key there.", said)
+        self.assertEqual(self.con.shown, [fp], "what the TV showed is what was printed")
         self.assertIn("ssh couchmix@127.0.0.1", said)
         with open(self.con.keys) as f:
             self.assertEqual(f.read(), ED + "\n")
+
+    def test_not_added_on_the_tv(self):
+        self.con.answer = False
+        rc, said = self.enroll(self.con.en.code, "--key", self.pub, "--host", "127.0.0.1",
+                               "--port", str(self.con.en.port))
+        self.assertEqual(rc, 1)
+        self.assertIn("The key wasn't added on the TV", said)
+        self.assertFalse(os.path.exists(self.con.keys))
+
+    def test_an_answer_for_another_key(self):
+        """Something on the network took the code, sent its own key, and
+        says ok with that key's fingerprint: couchmix-dev compares with the
+        one it worked out itself."""
+        srv = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(srv.close)
+
+        def serve():
+            c, _ = srv.accept()
+            with c:
+                c.makefile("rb").readline()
+                for msg in ({"ok": True, "pending": True, "fingerprint": "SHA256:theirs"},
+                            {"ok": True, "user": "couchmix", "host": "couchmix", "fingerprint": "SHA256:theirs",
+                             "added": True}):
+                    c.sendall((json.dumps(msg) + "\n").encode())
+        threading.Thread(target=serve, daemon=True).start()
+        rc, said = self.enroll("123456", "--key", self.pub, "--host", "127.0.0.1", "--port",
+                               str(srv.getsockname()[1]))
+        self.assertEqual(rc, 1)
+        self.assertIn("not this key", said)
+        self.assertIn(cd.key_fingerprint(ED), said)
 
     def test_found_over_mdns(self):
         r = Responder([{"name": "Couchmix on couchmix", "host": "couchmix.local", "addr": "127.0.0.1",
@@ -225,6 +300,17 @@ class Enroll(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("a.local", said)
         self.assertIn("--host", said)
+
+    def test_two_machines_answering_as_one_console(self):
+        real = cd.browse
+        cd.browse = lambda seconds=2.0: [{"name": "couchmix on couchmix", "host": "spoof.local", "port": 7979,
+                                          "addrs": ["10.0.0.66"], "txt": {},
+                                          "conflict": [("couchmix.local", 7979), ("spoof.local", 7979)]}]
+        self.addCleanup(setattr, cd, "browse", real)
+        rc, said = self.enroll(self.con.en.code, "--key", self.pub)
+        self.assertEqual(rc, 1)
+        self.assertIn("more than one machine answered as couchmix on couchmix", said)
+        self.assertEqual(self.con.en.tries, 3, "nothing sent")
 
     def test_a_wrong_code_says_how_many_tries_are_left(self):
         wrong = f"{(int(self.con.en.code) + 1) % 1_000_000:06d}"

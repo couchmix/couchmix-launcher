@@ -47,3 +47,12 @@ need_reboot=0
 say() { printf '\n== %s\n' "$*"; }
 # True on a running console; false while building the image.
 live() { [ "$CM_MODE" = device ]; }
+# True on a running console made from the image (image/customize.sh writes
+# /etc/couchmix-release; the dev Pi, set up from Raspberry Pi OS by
+# setup.sh, has none). setup.sh runs there only in developer mode, and
+# leaves developer mode's own to it, so turning it off still takes them
+# away: the mark that keeps it on, the bench's packages and rules, the
+# reboot fallback's dry run.
+image_console() { live && [ -f /etc/couchmix-release ]; }
+# apt and dpkg wait for each other's locks rather than failing at once.
+APT_LOCK=(-o DPkg::Lock::Timeout=600)

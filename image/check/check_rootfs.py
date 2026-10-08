@@ -3,12 +3,14 @@
 mounts them in Docker and runs this there). Standard library only.
 
   check_rootfs.py --root R --boot B --repo REPO [--records DIR]
-                  [--devpi-packages F] [--devpi-files F]
+                  [--devpi-packages F] [--devpi-files F] [--git-files F]
 
 Each check prints PASS, FAIL or WARN with what it saw; any FAIL exits 1.
 The dev Pi's lists (from check-rootfs.sh, over ssh, read-only) add a
 comparison: packages there and not in the image, and the other way round,
-and Couchmix's files on each.
+and Couchmix's files on each. --git-files (git's list of the files at the
+image's revision, from check-rootfs.sh) checks Couchmix's code in the image
+is exactly that.
 """
 
 import argparse
@@ -72,6 +74,8 @@ COUCHMIX_FILES = [
     ("/etc/polkit-1/rules.d/50-couchmix-wifi-country.rules", "both"),
     ("/usr/local/libexec/couchmix-firstboot", "image"),
     ("/etc/systemd/system/couchmix-firstboot.service", "image"),
+    ("/usr/local/libexec/couchmix-no-firstrun", "image"),
+    ("/etc/systemd/system/couchmix-no-firstrun.service", "image"),
     ("/etc/couchmix-release", "image"),
     (f"/var/lib/systemd/linger/{USER}", "devpi"),
     (f"{HOME}/couchmix/first-setup", "image"),
@@ -220,6 +224,12 @@ def check_units(img):
     fbs = img.p("/usr/local/libexec/couchmix-firstboot")
     check("couchmix-firstboot root's", os.path.exists(fbs) and os.stat(fbs).st_uid == 0
           and stat.S_IMODE(os.stat(fbs).st_mode) == 0o755)
+    nf = img.wanted("couchmix-no-firstrun.service")
+    check("couchmix-no-firstrun enabled (Imager's OS customisation ignored)",
+          nf == ["sysinit.target.wants/couchmix-no-firstrun.service"], ", ".join(nf))
+    unit = img.read("/etc/systemd/system/couchmix-no-firstrun.service", "")
+    check("couchmix-no-firstrun: only with systemd.run, before it runs",
+          "ConditionKernelCommandLine=systemd.run\n" in unit and "Before=sysinit.target kernel-command-line.service" in unit)
     for u in ("ssh.service", "sshd.service", "ssh.socket"):
         check(f"{u} not enabled", not img.wanted(u), ", ".join(img.wanted(u)))
     check("sshswitch masked", img.link("/etc/systemd/system/sshswitch.service") == "/dev/null",
@@ -270,6 +280,11 @@ def check_code(img, repo):
     release = img.read("/etc/couchmix-release", "")
     check("/etc/couchmix-release", f"REVISION={revs['couchmix-spike']}\n" in release,
           release.replace("\n", " | ").strip())
+    setup_text = open(os.path.join(repo, "spike/pi/setup.sh")).read()
+    for var in ("LIBNODE", "LIBNODE_SHA256"):
+        want = shell_var(setup_text, "LIBNODE_VERSION" if var == "LIBNODE" else var)
+        check(f"/etc/couchmix-release {var} as setup.sh pins it", bool(want) and f"\n{var}={want}\n" in release,
+              f"setup.sh {want}")
     not_users, caches = [], []
     for top in (HOME,):
         for dirpath, dirnames, filenames in os.walk(img.p(top)):
@@ -294,6 +309,16 @@ def check_code(img, repo):
     r = img.run("ldd", f"{HOME}/couchmix/bin/wasmcart-run")
     missing = [l.strip() for l in r.stdout.splitlines() if "not found" in l]
     check("runner's libraries all there", r.returncode == 0 and not missing, "; ".join(missing) or r.stderr.strip())
+    for path, src in (("/usr/local/libexec/couchmix-no-firstrun", "image/firstboot/couchmix-no-firstrun"),
+                      ("/etc/systemd/system/couchmix-no-firstrun.service",
+                       "image/firstboot/couchmix-no-firstrun.service")):
+        try:
+            st = os.stat(img.p(path))
+            same = open(img.p(path), "rb").read() == open(os.path.join(repo, src), "rb").read()
+            check(f"{path} root's, as in {src}", st.st_uid == 0 and same and (
+                stat.S_IMODE(st.st_mode) == (0o755 if "libexec" in path else 0o644)))
+        except OSError as e:
+            check(path, False, str(e))
     lsto = img.p("/usr/local/libexec/couchmix-lsto")
     try:
         st = os.stat(lsto)
@@ -358,6 +383,15 @@ def check_system(img, repo):
     check("watchdog", "RuntimeWatchdogSec=15s" in img.read("/etc/systemd/system.conf.d/couchmix-watchdog.conf", ""))
     conns = os.listdir(img.p("/etc/NetworkManager/system-connections"))
     check("no NetworkManager connections", not conns, ", ".join(conns))
+    # NetworkManager here keeps what it joins as netplan files (90-NM-*).
+    netplan = sorted(glob.glob(img.p("/etc/netplan/*")))
+    nets = [os.path.basename(f) for f in netplan if "NM-" in os.path.basename(f)
+            or re.search(r"\b(wifis|access-points|password|auth)\b", open(f, errors="replace").read())]
+    check("no netplan networks (NetworkManager's 90-NM-*)", not nets,
+          ", ".join(nets) or f"/etc/netplan: {', '.join(os.path.basename(f) for f in netplan) or 'empty'}")
+    bt = os.listdir(img.p("/var/lib/bluetooth")) if os.path.isdir(img.p("/var/lib/bluetooth")) else []
+    check("no Bluetooth adapters or pairings", not bt, ", ".join(bt))
+    check("no NetworkManager secret key", not img.exists("/var/lib/NetworkManager/secret_key"))
     wpa = [f for f in glob.glob(img.p("/etc/wpa_supplicant/*.conf")) if "network={" in open(f).read()]
     check("no wpa_supplicant networks", not wpa, ", ".join(wpa))
     state = img.read("/var/lib/NetworkManager/NetworkManager.state", "")
@@ -439,6 +473,28 @@ def check_packages(img, repo, records, devpi_packages):
     check("every console package the dev Pi has is in the image", not needed, " ".join(needed))
 
 
+def check_git_files(img, git_files):
+    """Couchmix's code in the image is git's files at its revision, no
+    more and no fewer (each tree's REVISION aside, and __pycache__ gone)."""
+    if not git_files:
+        return
+    want = set(open(git_files).read().split("\n")) - {""}
+    trees = {"spike": "couchmix-spike", "launcher": "couchmix-launcher", "system": "couchmix-system"}
+    have = set()
+    for src, dest in trees.items():
+        top = img.p(f"{HOME}/{dest}")
+        for d, _, fs in os.walk(top):
+            for f in fs:
+                rel = os.path.relpath(os.path.join(d, f), top)
+                if rel != "REVISION":
+                    have.add(f"{src}/{rel}")
+    want = {w for w in want if w.split("/", 1)[0] in trees}
+    extra, missing = sorted(have - want), sorted(want - have)
+    check("Couchmix's code is git's files at its revision", not extra and not missing,
+          f"{len(have)} files" if not extra and not missing else
+          f"not git's: {' '.join(extra[:8])}; missing: {' '.join(missing[:8])}")
+
+
 def check_devpi_files(img, devpi_files):
     if not devpi_files:
         return
@@ -464,6 +520,7 @@ def main():
     ap.add_argument("--records")
     ap.add_argument("--devpi-packages")
     ap.add_argument("--devpi-files")
+    ap.add_argument("--git-files")
     a = ap.parse_args()
     if a.paths:
         print("\n".join(p for p, _ in COUCHMIX_FILES))
@@ -474,7 +531,7 @@ def main():
     print("-- user"); check_user(img)
     print("-- units"); check_units(img)
     print("-- session"); check_session(img, a.repo)
-    print("-- code"); check_code(img, a.repo)
+    print("-- code"); check_code(img, a.repo); check_git_files(img, a.git_files)
     print("-- system"); check_system(img, a.repo)
     print("-- packages"); check_packages(img, a.repo, a.records, a.devpi_packages)
     check_devpi_files(img, a.devpi_files)

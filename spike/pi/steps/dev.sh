@@ -34,7 +34,14 @@ step_bench_extras() {
   # and nothing but the bench and the tests needs them: a console from the
   # image gets these rules only in developer mode (its extras), as any
   # process in the input group could make a keyboard with uinput.
-  # (evtest and iperf3 are in PKGS_BENCH.)
+  # (evtest and iperf3 are in PKGS_BENCH.) On a console from the image
+  # they're developer mode's extras already, and left to it, so turning it
+  # off takes them away.
+  if image_console; then
+    echo "a console from the image: developer mode's extras have these ($(/usr/local/libexec/couchmix-devmode status \
+      2>/dev/null | sed -n 's/.*"state": "\([a-z]*\)".*/\1/p' | head -n 1 || true))"
+    return
+  fi
   echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' \
     | sudo tee /etc/udev/rules.d/60-couchmix-uinput.rules > /dev/null
   echo 'KERNEL=="uhid", GROUP="input", MODE="0660"' \

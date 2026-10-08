@@ -33,7 +33,15 @@ NAME=$(basename "$IMAGE" .img.xz)
 cd "$(dirname "$0")/.."
 REPO=$(pwd)
 
-rm -f "$DIR/$NAME.devpi-packages.txt" "$DIR/$NAME.devpi-files.txt"
+rm -f "$DIR/$NAME.devpi-packages.txt" "$DIR/$NAME.devpi-files.txt" "$DIR/$NAME.git-files.txt"
+# git's files at the image's revision (couchmix-<date>-<rev>), for the code
+# in it: when that revision is a commit here and the image wasn't -dirty.
+rev=${NAME##*-}
+if [[ $rev =~ ^[0-9a-f]{12}$ ]] && git cat-file -e "$rev^{commit}" 2> /dev/null; then
+  git ls-tree -r --name-only "$rev" spike launcher system > "$DIR/$NAME.git-files.txt"
+else
+  echo "== $NAME isn't a commit here (or was -dirty): its code isn't compared with git's"
+fi
 if [ -n "$DEVPI" ]; then
   echo "== the dev Pi ($DEVPI): its packages, and which of Couchmix's files it has (read-only)"
   ssh -o BatchMode=yes -o ConnectTimeout=15 "$DEVPI" \

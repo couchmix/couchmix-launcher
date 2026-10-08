@@ -103,12 +103,31 @@ class DevBase(Base):
         self.assertTrue(r["ok"], r)
         return self.dev(lambda d: d["enroll"] and d["enroll"]["code"])["enroll"]
 
-    def send(self, port, msg, raw=None):
-        with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+    def send(self, port, msg, raw=None, host="127.0.0.1"):
+        with socket.create_connection((host, port), timeout=5) as s:
             s.sendall(raw if raw is not None else (json.dumps(msg) + "\n").encode())
             f = s.makefile("rb")
             line = f.readline()
         return json.loads(line) if line else None
+
+    def send_key(self, port, msg, accept=True):
+        """The right code and a key: the first reply (it's on the TV), then
+        Add key (accept) or Don't add, as the launcher asks for it, and the
+        last reply. (first, last, the state while it waited)."""
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+            s.sendall((json.dumps(msg) + "\n").encode())
+            f = s.makefile("rb")
+            first = json.loads(f.readline())
+            waiting = None
+            if first.get("pending"):
+                waiting = self.dev(lambda d: d["enroll"] and d["enroll"]["pending"])
+                if accept is not None:
+                    self.assertTrue(self.c.call("devmode_enroll", accept=accept)["ok"])
+                line = f.readline()
+                last = json.loads(line) if line else None
+            else:
+                last = first
+        return first, last, waiting
 
     def logged_text(self):
         with open(os.path.join(self.tmp, "system.jsonl")) as f:
@@ -183,7 +202,7 @@ class OnAndOff(DevBase):
         self.assertEqual(devhelper.count_keys(self.keys), 1)
         # A key can still be added there.
         e = self.enroll()
-        r = self.send(e["port"], {"code": e["code"], "key": ED})
+        _, r, _ = self.send_key(e["port"], {"code": e["code"], "key": ED})
         self.assertTrue(r["ok"], r)
         self.assertEqual(devhelper.count_keys(self.keys), 2)
 
@@ -218,8 +237,11 @@ class Enrolling(DevBase):
             self.assertEqual(eval(f.read()), ["-s", f"Couchmix on {self.svc.devmode.host}", "_couchmix-dev._tcp",
                                               str(e["port"]), f"user={self.svc.devmode.user}", "v=1"])
         self.assertTrue(self.c.call("devmode")["devmode"]["enroll"]["advertised"])
-        r = self.send(e["port"], {"code": e["code"][:3] + " " + e["code"][3:], "key": ECDSA + "\n"})
         fp = devhelper.parse_key(ECDSA).fingerprint()
+        first, r, waiting = self.send_key(e["port"], {"code": e["code"][:3] + " " + e["code"][3:], "key": ECDSA + "\n"})
+        self.assertEqual(first, {"ok": True, "pending": True, "fingerprint": fp})
+        self.assertEqual(waiting["enroll"]["pending"], {"fingerprint": fp, "comment": "me@mac", "peer": "127.0.0.1"})
+        self.assertEqual(waiting["keys"], 0, "not added before Add key")
         self.assertEqual(r, {"ok": True, "user": self.svc.devmode.user, "host": self.svc.devmode.host,
                              "fingerprint": fp, "added": True})
         with open(self.keys) as f:
@@ -270,7 +292,7 @@ class Enrolling(DevBase):
         self.assertEqual((d["enroll"]["code"], d["enroll"]["tries_left"]), (e["code"], 3))
         self.assertFalse(os.path.exists(self.keys))
         time.sleep(0.06)
-        self.assertTrue(self.send(e["port"], {"code": e["code"], "key": RSA})["ok"])
+        self.assertTrue(self.send_key(e["port"], {"code": e["code"], "key": RSA})[1]["ok"])
 
     def test_one_try_a_moment(self):
         self.patch(devmode, "TRY_GAP_S", 0.5)
@@ -281,7 +303,20 @@ class Enrolling(DevBase):
         self.assertEqual(self.send(e["port"], {"code": e["code"], "key": ED}), {"ok": False, "error": "slow_down"})
         self.assertEqual(self.c.call("devmode")["devmode"]["enroll"]["tries_left"], 2, "not counted")
         time.sleep(0.55)
-        self.assertTrue(self.send(e["port"], {"code": e["code"], "key": ED})["ok"])
+        self.assertTrue(self.send_key(e["port"], {"code": e["code"], "key": ED})[1]["ok"])
+
+    def test_tries_are_everyones(self):
+        """One gap and one count for every address: more addresses don't
+        buy more guesses (a host on the network can use them up instead,
+        and Add a key on the TV starts again)."""
+        if not socket.has_dualstack_ipv6():
+            self.skipTest("no IPv6 loopback to try from")
+        self.patch(devmode, "TRY_GAP_S", 0.5)
+        self.start()
+        self.turn_on()
+        e = self.enroll()
+        self.assertEqual(self.send(e["port"], {"code": "000000x", "key": ED})["error"], "wrong_code")
+        self.assertEqual(self.send(e["port"], {"code": e["code"], "key": ED}, host="::1")["error"], "slow_down")
 
     def test_the_code_runs_out(self):
         self.patch(devmode, "CODE_S", 0.4)
@@ -322,6 +357,63 @@ class Enrolling(DevBase):
         d = self.c.call("devmode")["devmode"]
         self.assertEqual((d["enroll"]["code"], d["enroll"]["tries_left"]), (e["code"], 3))
 
+    def test_a_key_the_tv_doesnt_add(self):
+        """Someone on the network answered couchmix-dev's mDNS question,
+        took the code, and sent it with a key of their own: the TV shows
+        that key's fingerprint, not the developer's, and Don't add ends it
+        with nothing written."""
+        self.start()
+        self.turn_on()
+        e = self.enroll()
+        theirs = devhelper.parse_key(RSA).fingerprint()
+        first, last, waiting = self.send_key(e["port"], {"code": e["code"], "key": RSA}, accept=False)
+        self.assertEqual(waiting["enroll"]["pending"]["fingerprint"], theirs)
+        self.assertNotEqual(theirs, devhelper.parse_key(ED).fingerprint())
+        self.assertEqual(last, {"ok": False, "error": "declined"})
+        self.assertFalse(os.path.exists(self.keys))
+        d = self.dev(lambda d: d["enroll"] and d["enroll"]["ended"] == "declined")
+        self.assertIsNone(d["enroll"]["code"], "the code's spent: whoever sent it knew it")
+        with self.assertRaises(OSError):
+            self.send(e["port"], {"code": e["code"], "key": ED})
+        self.assertEqual(self.c.call("devmode_enroll", accept=True)["error"], "not_pending")
+
+    def test_one_key_on_the_tv_at_a_time(self):
+        self.start()
+        self.turn_on()
+        e = self.enroll()
+        with socket.create_connection(("127.0.0.1", e["port"]), timeout=5) as s:
+            s.sendall((json.dumps({"code": e["code"], "key": ED}) + "\n").encode())
+            f = s.makefile("rb")
+            self.assertTrue(json.loads(f.readline())["pending"])
+            time.sleep(0.06)
+            self.assertEqual(self.send(e["port"], {"code": e["code"], "key": RSA}), {"ok": False, "error": "busy"})
+            self.assertTrue(self.c.call("devmode_enroll", accept=True)["ok"])
+            self.assertTrue(json.loads(f.readline())["ok"])
+        with open(self.keys) as f:
+            self.assertEqual(f.read(), ED + "\n")
+
+    def test_the_tv_waits_only_so_long(self):
+        self.patch(devmode, "CONFIRM_S", 0.3)
+        self.start()
+        self.turn_on()
+        e = self.enroll()
+        first, last, _ = self.send_key(e["port"], {"code": e["code"], "key": ED}, accept=None)
+        self.assertEqual(last, {"ok": False, "error": "declined"})
+        self.assertEqual(self.dev(lambda d: d["enroll"] and d["enroll"]["ended"])["enroll"]["ended"], "declined")
+        self.assertFalse(os.path.exists(self.keys))
+
+    def test_leaving_the_screen_adds_nothing(self):
+        self.start()
+        self.turn_on()
+        e = self.enroll()
+        with socket.create_connection(("127.0.0.1", e["port"]), timeout=5) as s:
+            s.sendall((json.dumps({"code": e["code"], "key": ED}) + "\n").encode())
+            f = s.makefile("rb")
+            self.assertTrue(json.loads(f.readline())["pending"])
+            self.assertTrue(self.c.call("devmode_enroll", stop=True)["ok"])
+            self.assertEqual(json.loads(f.readline()), {"ok": False, "error": "declined"})
+        self.assertFalse(os.path.exists(self.keys))
+
     def test_off_ends_it(self):
         self.start()
         self.turn_on()
@@ -351,9 +443,17 @@ class Nearby(unittest.TestCase):
 
     def test_private_link_local_and_loopback(self):
         for a in ("192.168.86.20", "10.1.2.3", "172.18.0.4", "127.0.0.1", "::1", "fe80::1c2b:3aff:fe00:1%wlan0",
-                  "fd64:cfe8:d039:46d6::5", "::ffff:192.168.1.5"):
+                  "fd64:cfe8:d039:46d6::5", "::ffff:192.168.1.5", "169.254.10.20"):
             self.assertTrue(devmode.nearby(a), a)
         for a in ("8.8.8.8", "2001:4860:4860::8888", "::ffff:8.8.8.8", "not an address"):
+            self.assertFalse(devmode.nearby(a), a)
+
+    def test_not_what_python_calls_private_but_is_the_internet(self):
+        """ipaddress's is_private takes these; Teredo and 6to4 addresses
+        are real ones on the internet, reached through relays."""
+        for a in ("2001:0:4136:e378:8000:63bf:3fff:fdd2", "2002:c000:204::1", "2001:db8::1", "2001:2::1",
+                  "64:ff9b:1::1", "100::1", "198.18.0.5", "192.0.2.1", "203.0.113.5", "240.0.0.1",
+                  "::ffff:198.18.0.1", "100.64.1.1"):
             self.assertFalse(devmode.nearby(a), a)
 
     def test_a_network_the_console_is_on(self):

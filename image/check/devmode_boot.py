@@ -14,8 +14,15 @@ Checked, in order:
   - enrolling: couchmix-system (the image's, its user unit, as the
     console's user) shows a code, and couchmix-dev enroll on "the Mac"
     finds the console over mDNS (the image's avahi) and sends a second key
-    with it: a wrong code refused, the right one taken, ssh in with it;
-  - the bench's extras installed from the network;
+    with it: a wrong code refused, the right one put on the TV with the
+    fingerprint couchmix-dev printed, and taken only with Add key (as the
+    launcher asks for it); ssh in with it;
+  - the bench's extras installed from the network, the user in
+    systemd-journal and reading the journal;
+  - setup.sh run on it over ssh, as deploy.sh does (with the image's own
+    cmdline.txt and config.txt standing in for the boot partition): it
+    works, installs the test carts, and doesn't mark the console, so
+    developer mode can still be turned off;
   - off, from couchmix-system: no SSH, no keys, no sudo rule, no extras,
     and still none after another boot.
 
@@ -23,6 +30,8 @@ The keys are made in the VOLUME, in Docker, for the run.
 """
 
 import argparse
+import base64
+import hashlib
 import json
 import shlex
 import subprocess
@@ -115,6 +124,28 @@ def check(name, ok, detail=""):
     return ok
 
 
+def fingerprint(pub):
+    blob = base64.b64decode(pub.split()[1])
+    return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+
+
+def enroll_on_tv(con, code, key, accept=True):
+    """couchmix-dev enroll with the right code from "the Mac", left running
+    while the TV shows the key; then Add key (accept) or Don't add, as the
+    launcher asks for it. (the TV's pending key, the command's result)."""
+    p = subprocess.Popen(["docker", "run", "--rm", "--network", con.net, "--platform", "linux/arm64",
+                          "-v", f"{con.repo}:/repo:ro", "-v", f"{con.keys}:/keys", con.tag, "/bin/bash", "-c",
+                          f"python3 /repo/dev/couchmix-dev enroll {code} --key /keys/{key}.pub"],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    pending = None
+    try:
+        pending = con.wait_dev(lambda d: (d["enroll"] or {}).get("pending"), 60, "a key on the TV")["enroll"]["pending"]
+        con.ask({"cmd": "devmode_enroll", "accept": accept})
+    finally:
+        out, err = p.communicate(timeout=180)
+    return pending, subprocess.CompletedProcess(p.args, p.returncode, out, err)
+
+
 def ssh_works(con, key, cmd="true"):
     r = con.mac(f"install -m 600 /keys/{key} /tmp/k && ssh {SSH_OPTS} -i /tmp/k {USER}@{con.ip()} {cmd}")
     return r
@@ -180,10 +211,14 @@ def run(con):
     wrong = f"{(int(code) + 1) % 1000000:06d}"
     r = con.mac(f"python3 /repo/dev/couchmix-dev enroll {wrong} --key /keys/mac.pub")
     check("a wrong code refused", r.returncode == 1 and "2 tries left" in r.stderr, r.stdout + r.stderr)
-    check("the console found over mDNS", "sending mac.pub to couchmix.local" in r.stdout, r.stdout + r.stderr)
+    check("the console found over mDNS", "sending mac.pub (" in r.stdout and ") to couchmix.local" in r.stdout,
+          r.stdout + r.stderr)
     time.sleep(1.1)
-    r = con.mac(f"python3 /repo/dev/couchmix-dev enroll {code} --key /keys/mac.pub")
-    check("the right code takes the key", r.returncode == 0 and f"ssh {USER}@couchmix.local" in r.stdout,
+    pending, r = enroll_on_tv(con, code, "mac")
+    check("the TV shows the key sent, with the fingerprint couchmix-dev printed",
+          (pending or {}).get("fingerprint") == fingerprint(mac_pub) and fingerprint(mac_pub) in r.stdout,
+          json.dumps(pending) + r.stdout)
+    check("Add key on the TV takes it", r.returncode == 0 and f"ssh {USER}@couchmix.local" in r.stdout,
           r.stdout + r.stderr)
     keys = con.out(f"cat {HOME}/.ssh/authorized_keys").splitlines()
     check("authorized_keys: the boot key and the enrolled one", keys == [boot_pub, mac_pub], "\n".join(keys))
@@ -199,6 +234,32 @@ def run(con):
                                              "test -f /etc/udev/rules.d/60-couchmix-uinput.rules").returncode == 0)
     check("hid-tools in ~/couchmix/venv", con.user(f"{HOME}/couchmix/venv/bin/python -c 'import hidtools'").returncode == 0)
     check("the reboot fallback in dry run", con.x(f"test -f {HOME}/.config/couchmix/reboot-dry-run").returncode == 0)
+    check("the user in systemd-journal", "systemd-journal" in con.out(f"id -nG {USER}").split())
+    r = ssh_works(con, "mac", "journalctl -b -n 1 --no-pager -q")
+    check("the user reads the journal (the bench's boot_time.py does)", r.returncode == 0
+          and "insufficient permissions" not in r.stderr, r.stderr)
+
+    print("== setup.sh on it, as deploy.sh runs it", flush=True)
+    con.x("cp /boot/firmware.stand-in/cmdline.txt /boot/firmware.stand-in/config.txt /boot/firmware/", check=True)
+    r = con.mac(f"install -m 600 /keys/mac /tmp/k && ssh {SSH_OPTS} -i /tmp/k {USER}@{con.ip()} "
+                "bash couchmix-spike/pi/setup.sh", timeout=1800)
+    con.x("rm -f /boot/firmware/cmdline.txt /boot/firmware/config.txt")
+    for _ in range(60):  # setup.sh restarted couchmix-system
+        if con.user(f"test -S {RUN}/couchmix-system.sock").returncode == 0 and con.user(
+                f"PYTHONPATH={HOME}/couchmix-system python3 -m couchmix_system --send "
+                + shlex.quote(json.dumps({"cmd": "devmode"}))).returncode == 0:
+            break
+        time.sleep(1)
+    tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-12:])
+    check("setup.sh works on a console from the image in developer mode", r.returncode == 0, tail)
+    check("setup.sh: a console from the image isn't marked", con.x("test -e /etc/couchmix/devmode-setup-sh")
+          .returncode != 0, tail)
+    d = con.devmode()
+    check("setup.sh: developer mode still on, and not locked on", d["on"] and d["locked"] is None, json.dumps(d))
+    check("setup.sh: the bench's test carts installed", con.x(
+        f"test -f {HOME}/couchmix/carts/probe.wasc && test -f {HOME}/couchmix/carts/hang.wasc").returncode == 0,
+        con.out(f"ls {HOME}/couchmix/carts"))
+    check("setup.sh: the bench's extras still developer mode's", d["extras"] == "installed", json.dumps(d))
 
     print("== off, from couchmix-system", flush=True)
     r = con.ask({"cmd": "devmode", "on": False})
@@ -219,6 +280,8 @@ def run(con):
     left += [f for f in ("/etc/udev/rules.d/60-couchmix-uhid.rules", "/etc/udev/rules.d/60-couchmix-uinput.rules",
                          f"{HOME}/couchmix/venv", f"{HOME}/.config/couchmix/reboot-dry-run")
              if con.x(f"test -e {f}").returncode == 0]
+    if "systemd-journal" in con.out(f"id -nG {USER}").split():
+        left.append("systemd-journal")
     check(f"off: no extras (the image had {', '.join(sorted(had)) or 'none of them'}: kept)", not left,
           ", ".join(left))
     check("off: enrolling refused", con.ask({"cmd": "devmode_enroll", "start": True}).get("error") == "not_on")

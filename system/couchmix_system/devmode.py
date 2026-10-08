@@ -11,17 +11,28 @@ code, this listens on TCP port PORT, advertised over mDNS as a
 _couchmix-dev._tcp service (mdns.py, while it lasts), for one line
 of JSON: {"code": "123456", "key": "ssh-ed25519 AAAA... me@mac"}. The
 right code with a public key (ed25519, ECDSA or RSA, checked by
-devhelper.parse_key and written as parsed, never as sent) adds it to this
-user's ~/.ssh/authorized_keys, and that's the end of the code. Nothing
-else is taken. A code lasts CODE_S; a wrong one costs a try, and after
-CODE_TRIES a new code comes up on the screen; after CODES_MAX of those it
-stops ("too_many"). Tries come at most one a second, from anyone, a
-connection has CONN_S to say its line, and CONNS_MAX are open at once;
-only from this network (nearby: a private or link-local address, or one
-on a network the console is on). The reply: {"ok": true, "user", "host",
-"fingerprint", "added"} or {"ok": false, "error": "wrong_code" (with
-tries_left) | "bad_key" (with detail) | "bad_request" | "slow_down" |
-"busy" | "not_nearby"}. The code is never logged.
+devhelper.parse_key) doesn't add it yet: the TV shows the key's
+fingerprint (enroll.pending) and the connection gets {"ok": true,
+"pending": true, "fingerprint"}, and only someone with the controller,
+choosing Add key once it matches what couchmix-dev printed, adds it to
+this user's ~/.ssh/authorized_keys ({"cmd": "devmode_enroll", "accept":
+true}; written as parsed, never as sent). The code alone isn't enough: the
+network can't be trusted with it (anyone on it can answer couchmix-dev's
+mDNS question, take the code and the key, and send the code with a key of
+their own), and 10^6 codes are too few to bind a key to. Either way that's
+the end of the code: the connection gets {"ok": true, "user", "host",
+"fingerprint", "added"} or {"ok": false, "error": "declined"}. Nothing
+else is taken. A code lasts CODE_S, and the TV waits CONFIRM_S for its
+answer; a wrong one costs a try, and after CODE_TRIES a new code comes up
+on the screen; after CODES_MAX of those it stops ("too_many"). Tries come
+at most one a second, from anyone (shared, so more addresses don't buy
+more guesses; anyone on the network can use them up, and Add a key on the
+TV starts again), a connection has CONN_S to say its line, and CONNS_MAX
+are open at once; only from this network (nearby: a private (RFC 1918),
+unique local, link-local or loopback address, or one on a network the
+console is on). The other replies: {"ok": false, "error": "wrong_code"
+(with tries_left) | "bad_key" (with detail) | "bad_request" | "slow_down"
+| "busy" | "not_nearby"}. The code is never logged.
 
 Who can turn it on: someone with the controller, in front of the TV, and
 anything running as the console's user, which polkit lets start the
@@ -68,6 +79,7 @@ CODES_MAX = 4  # codes spent on wrong tries before enrolling stops
 CONN_S = 10.0  # a connection's time to send its line
 CONNS_MAX = 4
 TRY_GAP_S = 1.0  # one try a second, from anyone
+CONFIRM_S = 120.0  # the TV's wait for Add key or Don't add
 LINE_MAX = devhelper.KEY_LINE_MAX + 512
 POLL_S = 2.0  # the state read again this often while something's under way
 JOB_S = 600.0  # systemctl start's wait for the helper (on, and off with its purge; the extras go on after on)
@@ -108,18 +120,27 @@ def local_networks(if_inet6="/proc/net/if_inet6", run=subprocess.run):
     return nets
 
 
+# A home network's own addresses, named rather than ipaddress's is_private:
+# that also takes Teredo (2001::/32) and 6to4 (2002::/16), which are on the
+# internet, and the documentation and benchmarking ranges.
+HOME_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",  # RFC 1918
+    "169.254.0.0/16", "127.0.0.0/8",  # link-local, loopback
+    "fc00::/7", "fe80::/10", "::1/128"))  # unique local, link-local, loopback
+
+
 def nearby(addr, networks=()):
-    """A computer on this network: a private, link-local or loopback
-    address (IPv4 inside IPv6 too), or one on a network this console is
-    on. A router forwarding the port from the internet doesn't make one."""
+    """A computer on this network: a private (RFC 1918), unique local,
+    link-local or loopback address (IPv4 inside IPv6 too), or one on a
+    network this console is on. A router forwarding the port from the
+    internet doesn't make one."""
     try:
         ip = ipaddress.ip_address(addr.split("%", 1)[0])
     except ValueError:
         return False
     if ip.version == 6 and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
-    return ip.is_private or ip.is_link_local or ip.is_loopback or any(
-        ip.version == n.version and ip in n for n in networks)
+    return any(ip.version == n.version and ip in n for n in (*HOME_NETS, *networks))
 
 
 class Enroller:
@@ -146,6 +167,7 @@ class Enroller:
         self.ended = None
         self.error = None
         self.key = None
+        self.pending = None  # a key with the right code, on the TV: {"sock", "key", "peer", "n"}
         self.networks = []  # the console's own, read as a code comes up (nearby)
 
     @property
@@ -155,9 +177,11 @@ class Enroller:
     def wire(self):
         if self.code is None and self.ended is None:
             return None
+        p = self.pending
         return {"code": self.code, "for_s": int(CODE_S), "tries_left": self.tries, "port": self.port,
                 "advertised": bool(self.mdns and self.mdns.poll() is None), "ended": self.ended, "error": self.error,
-                "key": self.key}
+                "key": self.key, "pending": {"fingerprint": p["key"].fingerprint(), "comment": p["key"].comment,
+                                             "peer": p["peer"]} if p else None}
 
     def start(self):
         """A code, and the listener for it. (ok, error)."""
@@ -222,6 +246,10 @@ class Enroller:
         was = self.live
         self.code = None
         self.until = None
+        if self.pending:
+            # A key waiting on the TV that nobody added: not added.
+            p, self.pending = self.pending, None
+            self.reply_and_close(p["sock"], {"ok": False, "error": "declined"})
         if self.listener:
             try:
                 self.sel.unregister(self.listener)
@@ -254,7 +282,7 @@ class Enroller:
             self.log("devmode_enroll_try", peer=peer[0], result="not_nearby")
             self.reply_and_close(s, {"ok": False, "error": "not_nearby"})
             return
-        if len(self.conns) >= CONNS_MAX:
+        if len(self.conns) >= CONNS_MAX or self.pending:
             self.reply_and_close(s, {"ok": False, "error": "busy"})
             return
         self.conn_n += 1
@@ -311,13 +339,19 @@ class Enroller:
             pass
         if b"\n" not in c["buf"]:
             return self.reply_and_close(s, {"ok": False, "error": "bad_request", "detail": "too long"})
-        self.reply_and_close(s, self.attempt(c["buf"].split(b"\n", 1)[0], c["peer"]))
+        reply = self.attempt(c["buf"].split(b"\n", 1)[0], c["peer"], s)
+        if reply is not None:
+            self.reply_and_close(s, reply)
 
-    def attempt(self, line, peer):
-        """One try: the reply. The code first, then the key."""
+    def attempt(self, line, peer, sock=None):
+        """One try: the reply, or None when the key is on the TV, waiting
+        for Add key (its connection kept for the answer). The code first,
+        then the key."""
         now = self.clock()
         if not self.live:
             return {"ok": False, "error": "not_enrolling"}
+        if self.pending:
+            return {"ok": False, "error": "busy"}
         if self.last_try is not None and now - self.last_try < TRY_GAP_S:
             self.log("devmode_enroll_try", peer=peer, result="slow_down")
             return {"ok": False, "error": "slow_down"}
@@ -347,18 +381,64 @@ class Enroller:
         except ValueError as e:
             self.log("devmode_enroll_try", peer=peer, result="bad_key", detail=str(e)[:200])
             return {"ok": False, "error": "bad_key", "detail": str(e)[:200]}
+        # The right code: the key goes on the TV, to be added there.
+        self.log("devmode_enroll_try", peer=peer, result="pending", fingerprint=key.fingerprint(),
+                 comment=key.comment)
+        where = peer.split("%", 1)[0].removeprefix("::ffff:")
+        self.pending = {"sock": sock, "key": key, "peer": where, "n": self.n}
+        if sock is not None:
+            try:
+                sock.setblocking(True)
+                sock.settimeout(1.0)
+                sock.sendall((json.dumps({"ok": True, "pending": True, "fingerprint": key.fingerprint()}) + "\n")
+                             .encode())
+            except OSError:
+                pass
+        n = self.n
+        self.after(CONFIRM_S, lambda: self.confirm_timeout(n))
+        self.changed()
+        return None
+
+    def confirm_timeout(self, n):
+        if self.pending and self.pending["n"] == n:
+            self.log("devmode_enroll_answer", accept=False, why="timeout")
+            self.decide(False)
+
+    def decide(self, accept):
+        """Add key (accept) or Don't add, on the TV: the key waiting there
+        added or not, and the end of the code either way (whoever sent it
+        knew it). (ok, error)."""
+        p = self.pending
+        if not p:
+            return False, "not_pending"
+        self.pending = None
+        key = p["key"]
+        if not accept:
+            self.log("devmode_enroll_answer", accept=False, fingerprint=key.fingerprint())
+            if p["sock"] is not None:
+                self.reply_and_close(p["sock"], {"ok": False, "error": "declined"})
+            self.stop("declined")
+            self.changed()
+            return True, None
         try:
             added = self.on_key(key)
         except OSError as e:
-            self.log("devmode_enroll_try", peer=peer, result="write_failed", error=str(e)[:200])
-            return {"ok": False, "error": "write_failed", "detail": str(e)[:200]}
+            self.log("devmode_enroll_try", peer=p["peer"], result="write_failed", error=str(e)[:200])
+            if p["sock"] is not None:
+                self.reply_and_close(p["sock"], {"ok": False, "error": "write_failed", "detail": str(e)[:200]})
+            self.error = "write_failed"
+            self.stop("error")
+            self.changed()
+            return True, None
         self.key = {"fingerprint": key.fingerprint(), "comment": key.comment, "added": added}
-        self.log("devmode_enroll_try", peer=peer, result="enrolled", fingerprint=self.key["fingerprint"],
+        self.log("devmode_enroll_answer", accept=True, peer=p["peer"], fingerprint=self.key["fingerprint"],
                  comment=key.comment, added=added)
+        if p["sock"] is not None:
+            self.reply_and_close(p["sock"], {"ok": True, "user": self.user, "host": self.host,
+                                             "fingerprint": self.key["fingerprint"], "added": added})
         self.stop("enrolled")
         self.changed()
-        return {"ok": True, "user": self.user, "host": self.host, "fingerprint": self.key["fingerprint"],
-                "added": added}
+        return True, None
 
 
 class DevMode:
@@ -459,10 +539,11 @@ class DevMode:
                     raise Locked()  # marked since: nothing goes
                 # The keys go first, as this user: whatever the helper
                 # manages after, nobody new gets in.
-                try:
-                    os.remove(self.keys_path)
-                except FileNotFoundError:
-                    pass
+                for p in (self.keys_path, self.keys_path + "2"):
+                    try:
+                        os.remove(p)
+                    except FileNotFoundError:
+                        pass
             r = self.run(["systemctl", "--no-ask-password", "start", UNIT.format("on" if on else "off")],
                          capture_output=True, text=True, timeout=JOB_S)
             if r.returncode != 0:
@@ -491,6 +572,10 @@ class DevMode:
         self.changed()
 
     # ── enrolling ──
+    def answer(self, accept):
+        """Add key or Don't add, for a key waiting on the TV."""
+        return self.enroller.decide(accept)
+
     def enroll(self, start):
         if not start:
             self.enroller.stop(None)

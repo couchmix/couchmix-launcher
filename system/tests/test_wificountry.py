@@ -60,7 +60,8 @@ class Parsing(unittest.TestCase):
     def test_the_pis_scan(self):
         """`iw dev wlan0 scan dump` on the Pi, after NetworkManager's scan:
         a mesh of four access points, each with a guest network, all
-        announcing US (names and addresses changed)."""
+        announcing US (names and addresses changed: as changed, two
+        routers' worth, 02:00:00:00:01:0x and :02:0x)."""
         aps = wc.parse_scan(fake_iw.recorded("pi5-scan-dump.txt"))
         self.assertEqual(len(aps), 8)
         self.assertEqual([a["country"] for a in aps], ["US"] * 8)
@@ -69,7 +70,7 @@ class Parsing(unittest.TestCase):
         self.assertEqual(sum(a["associated"] for a in aps), 1)
         self.assertEqual(sorted({a["freq"] for a in aps}), [2412.0, 2462.0, 5745.0])
         t = wc.tally(aps)
-        self.assertEqual(t, {"US": {"aps": 8, "best": -55.0}})
+        self.assertEqual(t, {"US": {"aps": 2, "best": -55.0}}, "routers, not each network they send")
         self.assertEqual(wc.winner(t), "US")
 
     def test_iw_reg_get_and_iw_dev(self):
@@ -107,12 +108,31 @@ class Parsing(unittest.TestCase):
         self.assertEqual(wc.winner(wc.tally(aps)), "DE", "a tie: the strongest's")
         self.assertIsNone(wc.winner(wc.tally([fake_iw.ap(1, "a", -50, country=None)])))
 
+    def test_a_router_counts_once(self):
+        """Its guest network and its other band aren't more votes: BSSIDs
+        that differ in the first octet (locally administered) or the last
+        octet's lowest bits are one router."""
+        home = [{"bssid": "a4:2b:b0:11:22:30", "country": "US", "signal": -50.0},
+                {"bssid": "a4:2b:b0:11:22:31", "country": "US", "signal": -52.0},  # 5 GHz
+                {"bssid": "a6:2b:b0:11:22:30", "country": "US", "signal": -51.0},  # guest, locally administered
+                {"bssid": "a4:2b:b0:11:22:37", "country": "US", "signal": -60.0}]
+        self.assertEqual(wc.tally(home), {"US": {"aps": 1, "best": -50.0}})
+        self.assertEqual(len({wc.router(a["bssid"]) for a in home}), 1)
+        others = [{"bssid": "a4:2b:b0:11:22:38", "country": "US", "signal": -70.0},  # the next block: another
+                  {"bssid": "a4:2b:b0:11:23:30", "country": "US", "signal": -70.0},
+                  {"bssid": "b8:27:eb:11:22:30", "country": "US", "signal": -70.0}]
+        self.assertEqual(wc.tally(home + others)["US"]["aps"], 4)
+        self.assertEqual(wc.router("not a bssid"), "not a bssid")
+
     def test_moved_needs_a_clear_majority(self):
         t = wc.tally([fake_iw.ap(1, "a", -50, country="CA"), fake_iw.ap(2, "b", -60, country="CA"),
                       fake_iw.ap(3, "c", -40, country="US")])
         self.assertEqual(wc.moved_to(t, "US"), "CA")
         self.assertIsNone(wc.moved_to(t, "CA"))
         self.assertIsNone(wc.moved_to(wc.tally([fake_iw.ap(1, "a", -50, country="CA")]), "US"), "one isn't enough")
+        one = wc.tally([fake_iw.ap(1, "a", -50, country="CA"), fake_iw.ap(1, "a-guest", -51, country="CA", bss=1),
+                        fake_iw.ap(1, "a-5G", -55, country="CA", bss=2)])
+        self.assertIsNone(wc.moved_to(one, "US"), "nor one router's three networks")
         even = wc.tally([fake_iw.ap(i, "x", -50, country=c) for i, c in enumerate(["CA", "CA", "US", "US"])])
         self.assertIsNone(wc.moved_to(even, "US"))
 
@@ -202,15 +222,15 @@ class Radio(unittest.TestCase):
     def test_announced(self):
         """A fresh image: world, unblocked, scanned, and the country the
         access points announce set for good."""
-        aps = [fake_iw.ap(1, "Home", -50, country="CA"), fake_iw.ap(2, "Home-guest", -51, country="CA"),
-               fake_iw.ap(3, "Neighbour", -80, country="US")]
+        aps = [fake_iw.ap(1, "Home", -50, country="CA"), fake_iw.ap(1, "Home-guest", -51, country="CA", bss=1),
+               fake_iw.ap(2, "Cafe", -70, country="CA"), fake_iw.ap(3, "Neighbour", -80, country="US")]
         c = self.make(aps=aps)
         c.do_start()
         st = c.wire()
         self.assertEqual((st["state"], st["country"], st["how"], st["error"]), ("set", "CA", "announced", None))
         self.assertEqual(st["announced"], {"CA": {"aps": 2, "best": -50.0}, "US": {"aps": 1, "best": -80.0}})
         self.assertEqual(self.radio.helper_runs, ["world", "CA"])
-        self.assertEqual(self.radio.rescans, 1, "NetworkManager asked to scan")
+        self.assertEqual(self.radio.rescans, wc.FIND_SCANS, "NetworkManager asked to scan, every look")
         self.assertTrue(self.cmdline().endswith(" cfg80211.ieee80211_regdom=CA\n"))
         self.assertEqual(self.rescanned, 1, "the networks read again with it")
         self.assertEqual([r["state"] for r in self.logged if r["kind"] == "wifi_country"],
@@ -233,13 +253,100 @@ class Radio(unittest.TestCase):
 
     def test_heard_later(self):
         """Asking (pick), a scan of the launcher's hears a country: taken."""
-        c = self.make()
+        c = self.make(aps=[fake_iw.ap(1, "Old router", -60, country=None)])
         c.do_start()
         self.assertEqual(c.wire()["state"], "pick")
         self.radio.w["aps"] = [fake_iw.ap(1, "Cafe", -70, country="FR")]
         c.after_scan()
         self.jobs()
         self.assertEqual((c.wire()["state"], c.wire()["country"], c.wire()["how"]), ("set", "FR", "announced"))
+
+    def test_heard_nothing_isnt_asked_yet(self):
+        """A radio that heard nothing in its looks (slow to come up, say)
+        doesn't put the picker up: unset, and the launcher's scans look
+        again, asking only once something's heard with no country."""
+        c = self.make(aps=[])
+        c.do_start()
+        self.assertEqual((c.wire()["state"], c.wire()["aps"]), ("unset", 0))
+        self.radio.w["aps"] = [fake_iw.ap(1, "Old router", -60, country=None)]
+        c.after_scan()
+        self.jobs()
+        self.assertEqual((c.wire()["state"], c.wire()["aps"]), ("pick", 1))
+        self.assertEqual(self.radio.helper_runs, ["world"])
+
+    def test_every_look_counts(self):
+        """Not the first look that hears a country: all of them. The first
+        heard one router announcing US; the next ones, the household's two."""
+        c = self.make(aps=[fake_iw.ap(9, "Imported", -45, country="US")])
+        real = self.radio.run
+
+        def run(args, **kw):
+            r = real(args, **kw)
+            if args[:4] == ["nmcli", "dev", "wifi", "rescan"] and self.radio.rescans == 2:
+                self.radio.w["aps"] = [fake_iw.ap(1, "Thuis", -60, country="NL"),
+                                       fake_iw.ap(2, "Buren", -75, country="NL")]
+            return r
+        c.run = run
+        c.nm = lambda *a, **kw: run(["nmcli", *a])
+        c.do_start()
+        st = c.wire()
+        self.assertEqual((st["state"], st["country"]), ("set", "NL"))
+        self.assertEqual(st["announced"], {"NL": {"aps": 2, "best": -60.0}, "US": {"aps": 1, "best": -45.0}})
+
+    def test_one_router_doesnt_outvote_the_household(self):
+        """A European home whose router is on channel 13, beside an imported
+        router announcing US on three networks: one router each, and the
+        stronger, the household's own, wins. (US would have turned channel 13
+        off, and the home network would never be heard again.)"""
+        aps = [fake_iw.ap(1, "Zuhause", -48, freq=2472.0, country="DE"),
+               fake_iw.ap(2, "Imported", -70, country="US"), fake_iw.ap(2, "Imported-guest", -71, country="US", bss=1),
+               fake_iw.ap(2, "Imported-5G", -74, freq=5180.0, country="US", bss=2)]
+        c = self.make(aps=aps)
+        c.do_start()
+        self.assertEqual((c.wire()["country"], c.wire()["announced"]),
+                         ("DE", {"DE": {"aps": 1, "best": -48.0}, "US": {"aps": 1, "best": -70.0}}))
+
+    def test_a_pick_can_be_changed_while_the_setup_runs(self):
+        """One A that landed on the United States mustn't be for good: while
+        the first-time setup runs, another pick takes its place."""
+        setup = [True]
+        c = self.make(aps=[fake_iw.ap(1, "Old router", -60, country=None)])
+        c.setup_running = lambda: setup[0]
+        c.do_start()
+        self.assertEqual(c.pick("US"), (True, None))
+        self.jobs()
+        self.assertEqual((c.wire()["state"], c.wire()["country"], c.wire()["how"]), ("set", "US", "picked"))
+        self.assertEqual(c.pick("GB"), (True, None))
+        self.jobs()
+        self.assertEqual((c.wire()["country"], c.wire()["how"]), ("GB", "picked"))
+        self.assertIn("cfg80211.ieee80211_regdom=GB", self.cmdline())
+        self.assertNotIn("regdom=US", self.cmdline())
+        setup[0] = False
+        self.assertEqual(c.pick("FR"), (False, "set_already"), "the setup's over: for good")
+        self.assertEqual(self.radio.helper_runs, ["world", "US", "GB"])
+
+    def test_an_announced_country_isnt_picked_over(self):
+        c = self.make(aps=[fake_iw.ap(1, "Home", -50, country="CA")])
+        c.setup_running = lambda: True
+        c.do_start()
+        self.assertEqual(c.pick("US"), (False, "set_already"))
+
+    def test_a_passing_failure_tries_again(self):
+        """The world helper failed for a passing reason (a busy boot's
+        timeout, D-Bus): Wi-Fi stays blocked, so nothing else would mend
+        it. The launcher's scans try it again, FIND_AGAIN_S apart."""
+        c = self.make(aps=[fake_iw.ap(1, "Home", -50, country="FR")])
+        self.radio.w["helper"] = "fail_once"
+        c.do_start()
+        self.assertEqual((c.wire()["state"], c.wire()["error"]), ("failed", "failed"))
+        c.after_scan()
+        self.jobs()
+        self.assertEqual(self.radio.helper_runs, ["world"], "not at every scan")
+        c.failed_at -= wc.FIND_AGAIN_S
+        c.after_scan()
+        self.jobs()
+        self.assertEqual((c.wire()["state"], c.wire()["country"]), ("set", "FR"))
+        self.assertEqual(self.radio.helper_runs, ["world", "world", "FR"])
 
     def test_no_helper(self):
         """A console without system/root/install.sh: Wi-Fi stays blocked and
@@ -306,7 +413,8 @@ class Radio(unittest.TestCase):
     def test_moved(self):
         """Set to US, then offline among access points announcing Canada,
         none of its own networks nearby: Canada."""
-        canada = [fake_iw.ap(1, "Chalet", -50, country="CA"), fake_iw.ap(2, "Chalet-guest", -51, country="CA"),
+        canada = [fake_iw.ap(1, "Chalet", -50, country="CA"),
+                  fake_iw.ap(1, "Chalet-guest", -51, country="CA", bss=1),
                   fake_iw.ap(3, "Voisin", -75, country="CA")]
         c = self.make("console=tty1 cfg80211.ieee80211_regdom=US quiet", reg="US", blocked=False, aps=canada)
         c.do_start()

@@ -17,8 +17,13 @@ mode screen (devmode) says whether it's on, and:
 - the code: 6 digits, big, and the command that sends a key with it
   (couchmix-dev enroll, on a computer on this network). It works for
   5 minutes; three wrong tries bring a new one, and too many stop it.
-  A key coming in says so ("Added me@mac's key"). Done ends it, and so
-  does leaving the screen: the code is only good while it's on the TV.
+  Done ends it, and so does leaving the screen: the code is only good
+  while it's on the TV.
+- a key with the right code: its fingerprint, to compare with the one
+  couchmix-dev printed, and Add key or Don't add (focus on Don't add, and
+  no A taken for a moment as it appears: a press meant for Done mustn't
+  add it). Only Add key adds it ("Added me@mac's key"); the network can't
+  be trusted with the code, so this is what keeps another key out.
 - on: SSH, keys, the bench's tools; Add a key (a new code) and Turn off,
   which asks first, on Cancel.
 - on a console set up by spike/pi/setup.sh (the dev Pi, or one whose user
@@ -29,6 +34,7 @@ and one A on the version line opens the screen.
 """
 
 VERSION_TAPS = 7
+CONFIRM_SETTLE_S = 0.6  # A on a key that's just come up isn't taken before this
 TAPS_SHOWN = 3  # the count-down's toast from this press on
 TAP_GAP_S = 4.0  # presses further apart than this start again
 TITLE = "Developer mode"
@@ -60,12 +66,18 @@ def clean_devmode(d, safe):
         code = e.get("code") if isinstance(e.get("code"), str) and e["code"].isdigit() and len(e["code"]) == 6 \
             else None
         key = e.get("key") if isinstance(e.get("key"), dict) else None
+        pending = e.get("pending") if isinstance(e.get("pending"), dict) else None
+        if pending and not s(pending.get("fingerprint"), 80):
+            pending = None
         e = {"code": code, "for_s": e["for_s"] if isinstance(e.get("for_s"), int) else 300,
              "tries_left": e["tries_left"] if isinstance(e.get("tries_left"), int) else 3,
-             "ended": e.get("ended") if e.get("ended") in ("enrolled", "expired", "too_many", "error") else None,
+             "ended": e.get("ended") if e.get("ended") in ("enrolled", "expired", "too_many", "declined", "error")
+             else None,
              "error": s(e.get("error"), 40),
              "key": {"fingerprint": s(key.get("fingerprint"), 80) or "", "comment": s(key.get("comment"), 100) or "",
-                     "added": key.get("added") is not False} if key else None}
+                     "added": key.get("added") is not False} if key else None,
+             "pending": {"fingerprint": s(pending.get("fingerprint"), 80), "comment": s(pending.get("comment"), 100)
+                         or "", "peer": s(pending.get("peer"), 64) or ""} if pending else None}
     keys = d.get("keys")
     return {"available": d.get("available") is True, "on": d.get("on") is True,
             "locked": s(d.get("locked"), 20), "busy": d.get("busy") if d.get("busy") in ("on", "off") else None,
@@ -107,6 +119,11 @@ class DevModeScreen:
                 self.dev_stopped = code  # asked once for each
                 self.dev_enroll(False, "not_on_screen")  # nobody can see it
             return
+        pending = (self.dev.get("enroll") or {}).get("pending")
+        if pending and pending["fingerprint"] != ds.get("pending_fp"):
+            # A key on the TV: no A taken for a moment, and the focus on Don't add.
+            ds["pending_fp"], ds["pending_at"] = pending["fingerprint"], self.clock()
+            self.log("devmode_key_shown", fingerprint=pending["fingerprint"], peer=pending["peer"])
         if ds.get("want_code") and self.dev.get("on") and not self.dev.get("busy"):
             # On, as Turn on asked: the code at once.
             ds["want_code"] = False
@@ -185,7 +202,7 @@ class DevModeScreen:
 
     def devmode_state(self):
         """What the screen shows: "nosystem", "unavailable", "busy",
-        "code", "ended", "on" or "off"."""
+        "confirm" (a key on the TV), "code", "ended", "on" or "off"."""
         d = self.dev
         if not self.system.up or not d:
             return "nosystem"
@@ -194,6 +211,8 @@ class DevModeScreen:
         if d.get("busy"):
             return "busy"
         e = d.get("enroll") or {}
+        if d.get("on") and e.get("code") and e.get("pending"):
+            return "confirm"
         if d.get("on") and e.get("code"):
             return "code"
         if d.get("on") and e.get("ended"):
@@ -207,6 +226,8 @@ class DevModeScreen:
             return [("back", "Back")], "back"
         if st == "busy":
             return [], None
+        if st == "confirm":
+            return [("add", "Add key"), ("decline", "Don't add")], "decline"
         if st == "code":
             return [("done", "Done")], "done"
         if st == "ended":
@@ -245,6 +266,9 @@ class DevModeScreen:
         if action != "confirm" or not buttons:
             return
         what = buttons[i][0]
+        if self.devmode_state() == "confirm" and self.clock() - (ds.get("pending_at") or 0) < CONFIRM_SETTLE_S:
+            self.log("devmode_press_early", button=what)
+            return
         self.log("devmode_press", button=what, state=self.devmode_state())
         ds["error"] = None
         if what == "back":
@@ -256,6 +280,9 @@ class DevModeScreen:
                 ds["want_code"] = True
         elif what == "code":
             self.dev_enroll(True, "asked")
+        elif what in ("add", "decline"):
+            self.log("devmode_key_answer", accept=what == "add")
+            self.system.send(cmd="devmode_enroll", accept=what == "add")
         elif what == "off":
             self.confirm = {"cmd": "devmode_off", "id": "devmode", "name": TITLE}
             self.log("confirm_open", cmd="devmode_off")
@@ -287,7 +314,8 @@ class DevModeScreen:
         d, st = self.dev, self.devmode_state()
         buttons, _ = self.devmode_buttons()
         v = {"title": TITLE, "line": "", "tone": "muted", "code": "", "command": "", "status": {}, "rows": [],
-             "note": "", "buttons": [label for _, label in buttons], "focus": self.devmode_focus() if buttons else -1}
+             "key": {}, "note": "", "buttons": [label for _, label in buttons],
+             "focus": self.devmode_focus() if buttons else -1}
         err = self.devscreen.get("error") or (d.get("error") if st in ("off", "on") else None)
         if st == "nosystem":
             v["line"] = self.NO_SYSTEM
@@ -297,6 +325,12 @@ class DevModeScreen:
             v["line"] = OFF_LINE if d["busy"] == "on" else ""
             v["status"] = {"icon": "busy", "text": "Turning on..." if d["busy"] == "on" else "Turning off...",
                            "tone": "busy"}
+        elif st == "confirm":
+            p = d["enroll"]["pending"]
+            v["line"] = "A computer sent a key with the code. Add it only if it's the one couchmix-dev shows."
+            v["key"] = {"comment": p["comment"] or "A key with no name", "fingerprint": p["fingerprint"],
+                        "peer": f"Sent from {p['peer']}" if p["peer"] else ""}
+            v["note"] = "If it isn't, choose Don't add: something else on this network has the code."
         elif st == "code":
             e = d["enroll"]
             v["line"] = "On a computer on this network, in a Couchmix checkout:"
@@ -320,6 +354,7 @@ class DevModeScreen:
                 v["status"] = {"icon": "bad", "tone": "bad", "detail": "Choose New code for another.",
                                "text": {"expired": "The code ran out.",
                                         "too_many": "Too many wrong codes, so it stopped.",
+                                        "declined": "The key wasn't added.",
                                         "error": ERRORS.get(e.get("error") or "", "It couldn't listen for a key.")}
                                [e["ended"]]}
         elif st == "off":
@@ -327,7 +362,7 @@ class DevModeScreen:
         else:
             v["line"] = self.dev_on_line()
             v["rows"] = self.dev_rows()
-        if err and st in ("off", "on", "code", "ended"):
+        if err and st in ("off", "on", "code", "confirm", "ended"):
             v["note"], v["tone"] = ERRORS.get(err, ERRORS["failed"]), "bad"
         return v
 
@@ -353,6 +388,8 @@ class DevModeScreen:
     def devmode_hints(self):
         st = self.devmode_state()
         buttons, _ = self.devmode_buttons()
+        if st == "confirm":
+            return [("B", "Don't add"), ("A", "Select")]
         if st in ("code", "ended"):
             return [("B", "Done"), ("A", "Select")] if len(buttons) > 1 else [("A", "Done")]
         if not buttons:

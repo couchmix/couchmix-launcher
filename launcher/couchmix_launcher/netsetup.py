@@ -50,8 +50,13 @@ doing), with Set up Wi-Fi later in view. If no access point announces one,
 the step asks first, "Choose your country": the United States, then the
 rest by name, LB and RB a letter at a time, laid out as the networks are.
 The choice goes to couchmix-system, "Finding Wi-Fi..." again until it's
-set, and then the networks. Not in Settings (decided 2026-10-07): a
-console that moves takes the new country the same way, by itself.
+set, and then the networks, with "Wi-Fi country" among them to choose
+again while the setup runs. A press can't choose by accident: no A is
+taken for SETTLE_S after the step opens or what it shows changes (a
+second A on step 1's Next, or one meant for Set up Wi-Fi later as the
+countries replace "Finding Wi-Fi...", where the focus stays). Not in
+Settings (decided 2026-10-07): a console that moves takes the new country
+the same way, by itself.
 """
 
 import time
@@ -78,6 +83,7 @@ COUNTRIES_AGAIN_S = 5.0  # the picker's list, asked again this often until couch
 COUNTRY_STATES = ("unknown", "set", "unset", "finding", "pick", "setting", "failed")
 COUNTRY_WAITING = ("unset", "finding", "setting")
 COUNTRY_FAILED = "The console couldn't set its Wi-Fi country."
+SETTLE_S = 0.6  # no A taken on the Wi-Fi step for this long after it opens, or what it shows changes
 
 
 def initial(name):
@@ -283,6 +289,9 @@ class NetSetup:
         self.country_picked = None
         self.finding_since = None
         self.setup_mode = None
+        self.setup_settle_at = None  # when the Wi-Fi step opened, or what it shows changed (SETTLE_S)
+        self.country_repick = False  # the countries again, from the step's Wi-Fi country row
+        self.setup_focus_next = None  # the row the focus goes to as what the step shows changes
 
     # ── couchmix-system's news ──
     def on_net_state(self, n):
@@ -427,13 +436,19 @@ class NetSetup:
         if (st, self.wcountry.get("country")) != (was.get("state"), was.get("country")):
             self.log("wifi_country", state=st, country=self.wcountry.get("country"), how=self.wcountry.get("how"),
                      error=self.wcountry.get("error"))
-        if st == "pick" and self.countries is None and self.setup:
-            self.ask_countries()
+        if self.countries is None and self.setup and (
+                st == "pick" or st == "set" and self.wcountry.get("how") == "picked"):
+            self.ask_countries()  # the picker's list (or, picked already, to choose again: a launcher restarted)
         if st not in COUNTRY_WAITING and st != "pick":
             self.finding_since = None
-        if st in ("set", "failed", "unknown", None) and self.country_picked:
+        if self.country_picked and (st in ("failed", "unknown", None) or st == "set" and (
+                self.wcountry.get("country") == self.country_picked or self.wcountry.get("how") != "picked")):
+            # Over (a pick that's still the old one's, set already, is the
+            # one being changed: not yet).
             self.log("country_pick_over", country=self.country_picked, state=st)
             self.country_picked = None
+        if st != "set" or self.wcountry.get("how") != "picked":
+            self.country_repick = False
         if st == "failed" and was.get("state") != "failed" and self.setup and self.screen == "setupwifi":
             self.say(COUNTRY_FAILED)
 
@@ -463,13 +478,18 @@ class NetSetup:
             picked, self.country_picked = self.country_picked, None
             if picked and msg.get("error") != "set_already":
                 self.say(COUNTRY_FAILED)
+                self.setup_focus_next = "country " + picked  # back on it, to choose it again
 
     def setup_wifi_mode(self):
         """What the setup's Wi-Fi step shows: finding (the country's being
         found or set), pick (none announced: the household chooses) or list
         (the networks). Finding lasts FINDING_MAX_S at most."""
         st = self.wcountry.get("state")
-        waiting = st in COUNTRY_WAITING or (st == "pick" and (self.country_picked or not self.countries))
+        picked = self.country_picked
+        waiting = st in COUNTRY_WAITING or (st == "pick" and (picked or not self.countries)) or (
+            st == "set" and bool(picked))  # a pick changed, until it's set
+        if self.country_repick and not waiting and self.countries:
+            return "pick"
         if waiting:
             if self.finding_since is None:
                 self.finding_since = self.clock()
@@ -485,6 +505,7 @@ class NetSetup:
             self.say(self.NO_SYSTEM)
             return
         self.country_picked = code
+        self.country_repick = False
         self.finding_since = None  # a fresh wait for it to be set
 
     # ── scanning, while a list of networks is up ──
@@ -891,6 +912,8 @@ class NetSetup:
             self.pair_why = "setup"
         elif s["step"] == 2:
             self.setup_sel, self.setup_first, self.setup_key = 0, 0, None
+            self.setup_settle_at = self.clock()
+            self.country_repick = False
             self.set_screen("setupwifi")
             self.scan_now()
             if self.wcountry.get("state") == "pick" and self.countries is None:
@@ -952,15 +975,26 @@ class NetSetup:
         Wi-Fi later. A change of what it shows starts the focus afresh."""
         mode = self.setup_wifi_mode()
         if mode != self.setup_mode:
-            if self.setup_mode is not None:
-                self.log("setup_wifi_mode", mode=mode, **{"from": self.setup_mode})
+            was = self.setup_mode
+            if was is not None:
+                self.log("setup_wifi_mode", mode=mode, **{"from": was})
             self.setup_mode = mode
             self.setup_sel, self.setup_first, self.setup_key = 0, 0, None
+            self.setup_settle_at = self.clock()
+            if self.setup_focus_next:
+                self.setup_key, self.setup_focus_next = self.setup_focus_next, None
+            elif mode == "pick" and was == "finding":
+                # The countries in place of "Finding Wi-Fi...": the focus
+                # stays on Set up Wi-Fi later, where a press meant for it lands.
+                self.setup_key = "later"
         if mode == "finding":
             return [("later", None)]
         if mode == "pick":
             return [("country", c) for c in self.countries or []] + [("later", None)]
         nets = [("net", x) for x in (self.net or {}).get("networks") or []]
+        c = self.wcountry
+        if c.get("state") == "set" and c.get("how") == "picked" and self.countries:
+            nets.append(("repick", c))  # chosen in this setup: it can be chosen again
         return nets + [("later", None)]
 
     def setup_index(self, items):
@@ -968,8 +1002,8 @@ class NetSetup:
         where it is: a scan reorders the list under it, and A mustn't land
         on a network nobody chose (milestone 018's review). Gone, the focus
         stays where it was."""
-        keys = ["later" if kind == "later" else "country " + x[0] if kind == "country" else x["ssid"]
-                for kind, x in items]
+        keys = ["later" if kind == "later" else "repick" if kind == "repick" else
+                "country " + x[0] if kind == "country" else x["ssid"] for kind, x in items]
         i = keys.index(self.setup_key) if self.setup_key in keys else max(0, min(self.setup_sel, len(items) - 1))
         self.setup_sel, self.setup_key = i, keys[i]
         return i
@@ -996,13 +1030,26 @@ class NetSetup:
         j = i
         if action in ("up", "down"):
             j = last if action == "up" and i == 0 else max(0, min(last, i + (1 if action == "down" else -1)))
+            if action == "down" and i == last and self.setup_mode == "pick":
+                j = 0  # round to the first country, from Set up Wi-Fi later
         elif action in ("lb", "rb") and self.setup_mode == "pick":
             j = self.letter_jump(items, i, 1 if action == "rb" else -1)
         elif action == "back":
-            self.setup_back()
+            if self.country_repick:
+                self.log("country_repick", cancel=True)
+                self.country_repick = False
+                self.setup_focus_next = "repick"
+            else:
+                self.setup_back()
+        elif action == "confirm" and self.clock() - (self.setup_settle_at or 0) < SETTLE_S:
+            self.log("setup_wifi_press_early", mode=self.setup_mode, row=self.setup_key)
         elif action == "confirm":
             kind, x = items[i]
-            if kind == "later":
+            if kind == "repick":
+                self.log("country_repick", country=x.get("country"))
+                self.country_repick = True
+                self.setup_focus_next = "country " + x["country"] if x.get("country") else None
+            elif kind == "later":
                 self.log("setup_wifi_later", mode=self.setup_mode)
                 self.setup["wifi_later"] = True
                 self.setup_go(3)  # shown, not skipped: B comes back to it
@@ -1017,27 +1064,33 @@ class NetSetup:
 
     def setupwifi_view(self):
         """A window of rows around the focus, and Set up Wi-Fi later always
-        as the last row: the networks, the countries, or (finding) that
-        alone."""
+        as the last row (the Wi-Fi country's above it, once one was
+        picked): the networks, the countries, or (finding) that alone."""
         if self.screen != "setupwifi" or not self.setup:
             return {}
         items = self.setup_wifi_items()
         mode = self.setup_mode
-        n = len(items) - 1  # networks, or countries
+        # The networks or countries scroll; the Wi-Fi country row (once one
+        # was picked) and Set up Wi-Fi later stay in view below them.
+        tail = sum(1 for kind, _ in items if kind in ("repick", "later"))
+        n = len(items) - tail  # networks, or countries
         i = self.setup_index(items)
-        shown = SETUP_NETS_SHOWN - 1
+        shown = SETUP_NETS_SHOWN - tail
         first = max(0, min(self.setup_first, n - shown))
         if i < n:
             first = i if i < first else i - shown + 1 if i >= first + shown else first
         self.setup_first = first
         rows = []
-        for k, (kind, x) in list(enumerate(items[:n]))[first:first + shown] + [(n, items[n])]:
+        for k, (kind, x) in list(enumerate(items[:n]))[first:first + shown] + list(enumerate(items))[n:]:
             if kind == "later":
                 rows.append({"label": "Set up Wi-Fi later", "detail": "", "signal": -1, "lock": False,
                              "focused": k == i, "later": True, "plain": True})
             elif kind == "country":
                 rows.append({"label": x[1], "detail": "", "signal": -1, "lock": False, "focused": k == i,
                              "later": False, "plain": True})
+            elif kind == "repick":
+                rows.append({"label": "Wi-Fi country", "detail": x.get("name") or x.get("country") or "",
+                             "signal": -1, "lock": False, "focused": k == i, "later": False, "plain": True})
             else:
                 rows.append({"label": x["ssid"], "detail": "Saved" if x["saved"] else "", "signal": signal_bars(
                     x["signal"]), "lock": x["secure"], "focused": k == i, "later": False, "plain": False})

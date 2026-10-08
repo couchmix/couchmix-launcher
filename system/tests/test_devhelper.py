@@ -165,20 +165,43 @@ class Run:
         self.replies = {}
         self.dpkg = set(installed)
         self.apt_brings = {"iperf3": ["iperf3", "libiperf0"], "evtest": ["evtest"], "python3-venv": ["python3-venv"]}
+        self.meanwhile = set()  # what someone else installs while apt-get install runs
+        self.hooks = {}  # {first words: fn(args)}: run before the command is answered
+
+    @staticmethod
+    def packages(args):
+        """The package names in an apt-get command: its words after the
+        verb, but options and their values."""
+        out, skip = [], False
+        for w in args[2:]:
+            if skip:
+                skip = False
+            elif w == "-o":
+                skip = True
+            elif not w.startswith("-"):
+                out.append(w)
+        return out
 
     def __call__(self, args, **kw):
         self.calls.append(list(args))
+        for n in (3, 2, 1):
+            if tuple(args[:n]) in self.hooks:
+                self.hooks[tuple(args[:n])](args)
         for n in (3, 2, 1):
             if tuple(args[:n]) in self.replies:
                 rc, out, err = self.replies[tuple(args[:n])]
                 return subprocess.CompletedProcess(args, rc, out, err)
         if args[0] == "dpkg-query":
             return subprocess.CompletedProcess(args, 0, "".join(f"{p} ii \n" for p in sorted(self.dpkg)), "")
+        if args[:2] == ["apt-get", "install"] and "-s" in args:
+            brings = [b for p in self.packages(args) for b in self.apt_brings.get(p, [p]) if b not in self.dpkg]
+            return subprocess.CompletedProcess(args, 0, "".join(f"Inst {b} (1.0 Debian:13)\n" for b in brings), "")
         if args[:2] == ["apt-get", "install"]:
-            for p in args[2:]:
-                self.dpkg.update(self.apt_brings.get(p, [p]) if not p.startswith("-") else [])
+            for p in self.packages(args):
+                self.dpkg.update(self.apt_brings.get(p, [p]))
+            self.dpkg |= self.meanwhile
         if args[:2] == ["apt-get", "purge"]:
-            self.dpkg -= set(args[2:])
+            self.dpkg -= set(self.packages(args))
         return subprocess.CompletedProcess(args, 0, "", "")
 
     def ran(self, *prefix):
@@ -196,12 +219,14 @@ class HelperBase(unittest.TestCase):
         self.run = Run()
         self.said = []
         self.groups = []  # the sudo group's members
+        self.journal = []  # systemd-journal's
 
     def helper(self):
         self.slept = []
         h = Helper(self.paths, run=self.run, user=self.me, as_user=lambda fn: fn(), groups=self.groups,
                    out=self.said.append, clock=lambda: 1_790_000_000, sleep=self.slept.append)
         h.home = lambda: self.home
+        h.group_members = lambda name: self.journal if name == "systemd-journal" else None
         return h
 
     def keys(self):
@@ -228,7 +253,7 @@ class On(HelperBase):
         for want in ("PasswordAuthentication no", "KbdInteractiveAuthentication no", "PermitRootLogin no",
                      f"AllowUsers {self.me}", "AuthenticationMethods publickey"):
             self.assertIn(want + "\n", conf)
-        self.assertNotIn("AuthorizedKeysFile", conf, "as usual")
+        self.assertIn("AuthorizedKeysFile .ssh/authorized_keys\n", conf, "not authorized_keys2 too, as by default")
         self.assertTrue(os.path.basename(self.paths.sshd_conf).startswith("00-"), "first, so its values win")
         with open(self.paths.sudoers) as f:
             self.assertIn(f"{self.me} ALL=(ALL:ALL) NOPASSWD: ALL\n", f.read())
@@ -302,13 +327,17 @@ class Extras(HelperBase):
         self.helper().on()
         self.assertEqual(self.helper().extras(), "installed")
         install = self.run.ran("apt-get", "install")
-        self.assertEqual(install, [["apt-get", "install", "-y", "-qq", "--no-install-recommends", "iperf3",
-                                    "python3-venv"]])
-        self.assertLess(self.run.calls.index(["apt-get", "update", "-qq"]), self.run.calls.index(install[0]),
-                        "an image's apt lists are gone")
+        self.assertEqual(install, [["apt-get", "install", "-s", "--no-install-recommends", "iperf3", "python3-venv"],
+                                   ["apt-get", "install", "-o", "DPkg::Lock::Timeout=600", "-y", "-qq",
+                                    "--no-install-recommends", "iperf3", "python3-venv"]])
+        self.assertLess(self.run.calls.index(["apt-get", "update", "-qq", "-o", "DPkg::Lock::Timeout=600"]),
+                        self.run.calls.index(install[0]), "an image's apt lists are gone")
         x = self.state()["extras"]
         self.assertEqual((x["state"], x["packages"], x["rules"]), ("installed", ["iperf3", "libiperf0", "python3-venv"],
                                                                    ["uhid"]))
+        self.assertEqual(x["groups"], ["systemd-journal"], "the bench reads the journal")
+        self.assertIn(["gpasswd", "-a", self.me, "systemd-journal"], self.run.calls)
+        self.assertIn(["udevadm", "trigger", os.path.join(self.root, "dev", "uhid")], self.run.calls)
         with open(self.paths.rules["uhid"]) as f:
             self.assertIn('KERNEL=="uhid", GROUP="input", MODE="0660"', f.read())
         with open(self.paths.rules["uinput"]) as f:
@@ -363,6 +392,51 @@ class Extras(HelperBase):
         self.assertEqual(self.helper().extras(), "not on")
         self.assertEqual(self.run.calls, [])
 
+    def test_a_journal_reader_already_isnt_added_or_taken_out(self):
+        self.journal.append(self.me)
+        self.helper().on()
+        self.helper().extras()
+        self.assertNotIn("groups", self.state()["extras"])
+        self.helper().off()
+        self.assertEqual(self.run.ran("gpasswd"), [])
+
+    def test_whats_written_down_comes_before_its_made(self):
+        """Stopped at any point (off stops the extras' unit; a power cut),
+        what was made is in the state already: each rule, the venv, the
+        dry run, the group and the packages asked for."""
+        self.helper().on()
+        seen = {}
+
+        def at(what):
+            def look(args):
+                if what not in seen:
+                    seen[what] = json.loads(json.dumps(self.state()["extras"]))
+            return look
+        self.run.hooks[("gpasswd", "-a")] = at("group")
+        self.run.hooks[("apt-get", "update")] = at("update")
+        self.run.hooks[("apt-get", "install", "-o")] = at("install")
+        self.run.hooks[("python3", "-m", "venv")] = at("venv")
+        self.helper().extras()
+        self.assertTrue(seen["group"]["dry_run"])
+        self.assertEqual(seen["group"]["groups"], ["systemd-journal"])
+        self.assertEqual(seen["update"]["pending"], ["evtest", "iperf3", "python3-venv"])
+        self.assertEqual(seen["install"]["pending"], ["evtest", "iperf3", "libiperf0", "python3-venv"],
+                         "and what apt said it would bring")
+        self.assertEqual(seen["venv"]["rules"], ["uhid", "uinput"])
+        self.assertTrue(seen["venv"]["venv"])
+
+    def test_others_installed_meanwhile_arent_the_extras(self):
+        """The console's user has sudo as soon as on returns: what it
+        installs while the extras do isn't theirs, and off leaves it."""
+        self.helper().on()
+        self.run.meanwhile = {"vim", "vim-runtime"}
+        self.helper().extras()
+        x = self.state()["extras"]
+        self.assertEqual(x["packages"], ["evtest", "iperf3", "libiperf0", "python3-venv"])
+        self.helper().off()
+        self.assertEqual(self.run.ran("apt-get", "purge")[0][-4:], ["evtest", "iperf3", "libiperf0", "python3-venv"])
+        self.assertTrue({"vim", "vim-runtime"} <= self.run.dpkg)
+
 
 class Off(HelperBase):
     def on_with_everything(self):
@@ -386,10 +460,40 @@ class Off(HelperBase):
         self.assertEqual(self.run.calls[0], ["systemctl", "stop", "couchmix-devmode@extras.service"],
                          "an install still going is stopped first")
         purge = self.run.ran("apt-get", "purge")
-        self.assertEqual(purge, [["apt-get", "purge", "-y", "-qq", "evtest", "iperf3", "libiperf0", "python3-venv"]])
+        self.assertEqual(purge, [["apt-get", "purge", "-o", "DPkg::Lock::Timeout=600", "-y", "-qq", "evtest", "iperf3",
+                                  "libiperf0", "python3-venv"]])
+        self.assertIn(["gpasswd", "-d", self.me, "systemd-journal"], self.run.calls)
         self.assertIn("vim", self.run.dpkg)
         s = self.state()
         self.assertEqual((s["on"], s["extras"]), (False, {"state": "none"}))
+
+    def test_extras_stopped_part_way_are_taken_away_too(self):
+        """The audit's uinput rule mustn't outlive developer mode: off
+        during the extras (or a power cut) took away only the packages,
+        and the rules and the venv stayed for good."""
+        self.helper().on()
+        venv = os.path.join(self.home, "couchmix", "venv")
+
+        def killed(args):  # couchmix-devmode@extras.service stopped, as the venv is made
+            os.makedirs(os.path.join(venv, "bin"))
+            open(os.path.join(venv, "bin", "python"), "w").close()  # no pip yet
+            raise SystemExit("SIGTERM")
+        self.run.hooks[("python3", "-m", "venv")] = killed
+        with self.assertRaises(SystemExit):
+            self.helper().extras()
+        self.assertEqual(self.state()["extras"]["state"], "installing")
+        self.run.calls.clear()
+        self.helper().off()
+        dry = os.path.join(self.home, ".config", "couchmix", "reboot-dry-run")
+        for p in (self.paths.rules["uhid"], self.paths.rules["uinput"], venv, dry):
+            self.assertFalse(self.exists(p), p)
+        self.assertEqual(self.run.ran("apt-get", "purge")[0][-4:], ["evtest", "iperf3", "libiperf0", "python3-venv"])
+        self.assertIn(["gpasswd", "-d", self.me, "systemd-journal"], self.run.calls)
+        # And a later on starts afresh: the rules are made, and written down, again.
+        self.run.hooks.clear()
+        self.helper().on()
+        self.helper().extras()
+        self.assertEqual(self.state()["extras"]["rules"], ["uhid", "uinput"])
 
     def test_an_install_stopped_part_way_is_taken_away_too(self):
         self.helper().on()
@@ -398,8 +502,31 @@ class Off(HelperBase):
         self.helper().save(s)
         self.run.dpkg.add("iperf3")  # it got that far
         self.helper().off()
-        self.assertEqual(self.run.ran("apt-get", "purge"), [["apt-get", "purge", "-y", "-qq", "iperf3"]])
+        self.assertEqual(self.run.ran("apt-get", "purge"), [["apt-get", "purge", "-o", "DPkg::Lock::Timeout=600", "-y",
+                                                             "-qq", "iperf3"]])
         self.assertIn(["dpkg", "--configure", "-a"], self.run.calls)
+
+    def test_off_gives_the_nodes_back_to_root(self):
+        """A reload doesn't change /dev/uinput's group or mode, so the
+        input group could make keyboards until the next boot."""
+        self.on_with_everything()
+        self.helper().off()
+        for name in ("uhid", "uinput"):
+            node = os.path.join(self.root, "dev", name)
+            chown = self.run.calls.index(["chown", "root:root", node])
+            chmod = self.run.calls.index(["chmod", "0600", node])
+            self.assertLess(self.run.calls.index(["udevadm", "control", "--reload"]), chown)
+            self.assertLess(chown, chmod)
+            self.assertLess(chmod, self.run.calls.index(["udevadm", "trigger", node]))
+
+    def test_authorized_keys2_goes_too(self):
+        """sshd reads it unless told not to; the drop-in tells it, and off
+        takes it away anyway, so no key outlives off for the next on."""
+        self.on_with_everything()
+        with open(self.keys() + "2", "w") as f:
+            f.write(RSA + "\n")
+        self.helper().off()
+        self.assertFalse(self.exists(self.keys() + "2"))
 
     def test_a_setup_sh_console_refuses_and_nothing_happens(self):
         self.on_with_everything()

@@ -13,7 +13,14 @@ python3 -m unittest discover -s image/tests                     # the scripts, n
 ```
 
 Flash the `.img.xz` with Raspberry Pi Imager: "Use custom", and no OS
-customisation (it would be ignored: cloud-init is off).
+customisation: the console sets itself up. Imager 2 writes none for a
+custom image anyway. Imager 1 does, if asked or if its remembered settings
+are taken: a `firstrun.sh` on the boot partition, run as root through
+`systemd.run=` on `cmdline.txt`, which would rename the console's user (and
+lose its autologin), turn SSH on and set passwords. The image ignores it:
+`couchmix-no-firstrun.service` (`firstboot/`) takes Imager's words off
+`cmdline.txt` early in that boot, deletes `firstrun.sh` unrun, and boots
+again. cloud-init's seeds would be ignored too: it's off.
 
 ## How it's built
 
@@ -23,7 +30,12 @@ by URL and sha256, and runs `inside.sh` in a privileged arm64 container
 and runs `customize.sh`, then shrinks it back, zeroes its free space and
 compresses it. The output directory gets the `.img.xz`, its `.sha256`, an
 `.info` (time, sizes), the log and `NAME.records/` (every package and
-version, and what was installed for the build only).
+version, what was installed for the build only, and Couchmix's files that
+went in). Only git's files go in: `build.sh` sends `git archive` of the
+checkout (with `git stash create` for changes not committed, which the
+name then says with `-dirty`) into the container, never the worktree, so
+an untracked or ignored file can't ship. `check-rootfs.sh` compares the
+code in the image with `git ls-tree` at its revision.
 
 `customize.sh` runs `spike/pi/setup.sh`'s own steps (`spike/pi/steps`,
 with `CM_MODE=image`), in setup.sh's order, without the development
