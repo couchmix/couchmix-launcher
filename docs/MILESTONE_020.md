@@ -133,3 +133,165 @@ through polkit, never by the console's user.
 - The image holds no secrets, no Imager leftovers and no per-device state.
 - With developer mode on and a key enrolled, the bench runs against it as
   it does against the current dev Pi. With it off, no SSH and no sudo.
+
+## The image pipeline (2026-10-08)
+
+One command builds the image from the repo, in Docker on the Mac:
+
+```sh
+image/build.sh [--out DIR] [--cache DIR]
+image/check-rootfs.sh DIR/couchmix-<date>-<rev>.img.xz     # read-only; compares with the dev Pi
+image/test-firstboot.sh DIR/couchmix-<date>-<rev>.img.xz   # its first boot, in a container
+python3 -m unittest discover -s image/tests                # the scripts, no Docker
+```
+
+`image/README.md` has the details. The base is Raspberry Pi OS Lite
+trixie arm64 of 2026-10-06 (kernel 6.18.50), pinned in `build.sh` by its
+URL on downloads.raspberrypi.com and its sha256. The build grows the root
+filesystem, customizes it in an arm64 chroot, shrinks it back to what it
+holds plus 256 MiB (Raspberry Pi OS grows it to the card on first boot),
+zeroes the free blocks and compresses it with xz. Packages come from the
+live apt archives, upgraded at build time; every package and version goes
+into the output's records.
+
+### setup.sh's steps, shared
+
+`setup.sh`'s sections are now functions in `spike/pi/steps/*.sh`.
+`setup.sh` sources them and calls them in its old order; the image's
+`customize.sh` calls the same ones with `CM_MODE=image`, in the same order,
+leaving out the development console's own (`steps/dev.sh`: the test carts,
+the bench's extras, restarting services). In image mode a step writes its
+files and skips what needs the running console (udev reloads, `systemctl
+--user`, `nmcli`, `iw`, `couchmix-lsto --check`); linger goes to the
+first-boot unit.
+The packages split three ways (`steps/packages.sh`): the console's, the
+build's (removed after the runner is built, its libraries kept) and the
+bench's (developer mode's). `install-pi.sh` has an `--image` mode for the
+same reason. Image mode refuses to run anywhere but as root in a chroot.
+
+On the dev Pi nothing changes. Under stubs that log every privileged or
+networked command, the old and new `setup.sh` make the same 58 calls in
+the same order (only the apt package list is in a different order). No
+step touches SSH or sudo, and `image/tests` checks that they don't.
+
+### What's only the image's (`image/customize.sh`)
+
+- **The user:** `couchmix`, uid 1000, made by renaming Raspberry Pi OS's
+  placeholder `pi` with its own `userconf` (which also turns its rename
+  wizard off). No password, not in `sudo`, no SSH keys.
+- **SSH off:** `ssh.service` and `ssh.socket` disabled, `sshswitch` (a
+  file named `ssh` on the boot partition) masked. `openssh-server` stays
+  installed for developer mode; the host keys are made on the first boot.
+- **The first boot enables nothing by preset**
+  (`/etc/systemd/system-preset/00-couchmix.preset`, `disable *`): see
+  below.
+- **The Wi-Fi radio on with no country:** Raspberry Pi OS ships
+  NetworkManager's Wi-Fi off (`WirelessEnabled=false`) until a country is
+  set; the image turns it on, so it starts in the world regulatory domain.
+  No country in `cmdline.txt`, no connections.
+- **The first-time setup's marker** (`~/couchmix/first-setup`) and
+  `/etc/couchmix-release` (the image's name, revision, runner and base).
+- **`couchmix-firstboot.service`:** on the first boot it turns linger on
+  for the user, logs to `/var/log/couchmix-firstboot.log` and disables
+  itself. The machine ID, SSH host keys, the disk ID and growing the root
+  filesystem are Raspberry Pi OS's own first-boot work, left as they are.
+- **Hooks:** `image/hooks/*.sh` run after all of that and before the
+  cleanup. Developer mode's part of the image goes there
+  (`image/hooks/README.md`).
+- **Clean:** the build's packages removed, no apt lists or caches, the
+  build's logs emptied, no Imager or cloud-init seed files on the boot
+  partition (cloud-init stays installed and off, as on the dev Pi), no
+  machine ID, host keys, random seed or linger.
+
+### The layout, for updates later
+
+Couchmix's code is the console user's, in its home, laid out as
+`deploy.sh` lays out the dev Pi: `~/couchmix-spike`, `~/couchmix-launcher`
+and `~/couchmix-system` (each with a `REVISION`), the runner in
+`~/couchmix/bin` with its stamp, and the runner's pad mappings at
+`~/couchmix/src/wasmcart-native/deps/gamecontrollerdb.txt` (couchmix-input
+reads them; the rest of the source and libnode are dropped). State is in
+`~/couchmix` and `~/.config`. The user can replace all of it without root,
+so an update can write a new tree beside the old one and swap it in. What's
+root's changes only with the image: the udev and polkit rules,
+`couchmix-lsto` and its capability, the getty and systemd drop-ins, the
+watchdog and NetworkManager config, the first-boot unit.
+
+### Results
+
+Built from `c011f55` (`couchmix-20261008-c011f550a044.img.xz`) on the
+Mac (Apple silicon, Docker Desktop 4.83), in 200 s with the base image
+already downloaded:
+
+| | |
+|---|---|
+| `.img.xz` | 683,455,308 bytes (652 MiB) |
+| raw | 4,051,697,664 bytes (boot 512 MiB, root 3.3 GiB with 2.2 GiB used) |
+| sha256 | `1765f231c913f07c88ee00ace1b67ab59269884f9b1a4b7b1af42f3a6bc85de1` |
+| packages | 838; of the 85 the build brought in, all but `libarchive13t64` (which systemd and e2fsprogs ask for) removed |
+
+- `check-rootfs.sh`: 117 checks pass, one warning. Against the dev Pi
+  (read over ssh, under the claim): no package in the image that the Pi
+  lacks; of the 106 on the Pi only, 86 are the build's, the bench's or
+  `-dev`, and the warning lists the other 20 (see Left). Couchmix's files
+  match but for the expected ones: the uhid rule, the bench's venv, the
+  libnode cache, linger and the SSH key on the Pi only; the first-boot
+  unit, `/etc/couchmix-release` and the setup's marker in the image only.
+- `test-firstboot.sh`, the root filesystem booted twice under systemd in a
+  container: the first boot ran `couchmix-firstboot` once (linger on, the
+  user manager up, the unit disabled), enabled nothing and disabled only
+  its own unit and Raspberry Pi OS's `rpi-resize`; SSH stayed off with
+  nothing on port 22, host keys and a machine ID were made, the rename
+  wizard didn't run, the marker stayed, `sudo` didn't work for `couchmix`.
+  The second boot ran nothing again. All 17 checks pass. Units that would
+  reach the Docker VM's kernel from a privileged container (swap, sysctls,
+  modules, AppArmor, the clock, consoles) are masked for the run.
+- `image/tests`: 12 pass. `test_boot` (with a new test that image mode
+  makes the same files) and `test_couchmix_lsto` pass in the sim.
+
+### Found on the way
+
+- **systemd's first boot would have turned SSH on.** With the machine ID
+  `uninitialized` (Raspberry Pi OS keeps it so, for its own first-boot
+  units), systemd enables every unit its presets allow, and Debian's allow
+  anything they don't name. In the container that enabled `ssh.service`,
+  `ssh.socket`, `userconfig.service` (the rename wizard, which would have
+  asked for a user name on the TV) and `systemd-networkd` beside
+  NetworkManager. On the dev Pi those are disabled, so a real boot likely
+  skips it (its root is still read-only at that point), but the image
+  doesn't depend on that: the preset file allows nothing.
+- systemd's ssh generator binds sshd to a local socket,
+  `/run/ssh-unix-local/socket`, whenever `openssh-server` is installed.
+  It isn't on the network, and with no password or keys nobody gets in.
+  The dev Pi has the same.
+- `systemd-firstboot` fails in the container for want of a console. On a
+  Pi it runs as on any Raspberry Pi OS first boot, with nothing to ask
+  (locale, keymap and timezone are set).
+
+### For developer mode and the Wi-Fi country
+
+- Developer mode's image part goes in `image/hooks/*.sh`. Anything a root
+  helper runs must be root's, never from `~/couchmix-*`, which the user
+  can change.
+- SSH is installed and disabled, with `sshswitch` masked; developer mode
+  enables and starts `ssh` itself. With the preset, a service a package
+  brings in later isn't enabled by itself either.
+- Wi-Fi starts on, in the world domain, with nothing saved.
+
+### Left
+
+- **The reboot fallback is in dry run in the image too**, as `setup.sh`
+  leaves it (MVP_STATUS: the user's call). A household console whose
+  launcher keeps crashing logs "would reboot" and stays on a blank screen.
+- **Timezone and locale** are Raspberry Pi OS's defaults, Europe/London
+  and en_GB (the dev Pi is America/Los_Angeles). Nothing sets the
+  household's timezone yet.
+- **Every console is `couchmix.local`.** avahi makes a second one on the
+  same network `couchmix-2.local`.
+- **`rpi-connect-lite`** comes with Raspberry Pi OS Lite. It's not signed
+  in and its service isn't enabled; it could be removed.
+- **The dev Pi has packages the image doesn't** besides the build's and
+  the bench's: GTK 3 and libnotify, installed there by hand, what they
+  pulled in, and iperf3's two libraries (`check-rootfs.sh` lists the 20
+  as a warning).
+- **The hardware boot test** waits for a spare card.
