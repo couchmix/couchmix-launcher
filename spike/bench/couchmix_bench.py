@@ -1439,7 +1439,7 @@ def big_loads_main(ctx, sa, mem_max):
     # Home mid-load is the runner's own suspend: SIGSTOP would stop the
     # load wherever it was.
     ctx.sup.call("set_pause_mode", mode="coop")
-    t_home = t_res = susp = launch = resumed = None
+    t_home = t_res = susp = launch = resumed = a_num = None
     try:
         out["page_cache_dropped"] = drop_caches()
         r, ev = ctx.launch(cart, timeout=float(sa.get("launch_deadline", 15.0)) + 5)
@@ -1456,11 +1456,18 @@ def big_loads_main(ctx, sa, mem_max):
                 break
             bigload_seen(seen, read_text(launch["log"]), big_load_keys(assets))
             b_done = any(k.startswith(f"bigload {b_label}") for k in seen)
+            if a_num is None and any(k.startswith(f"bigload {a_label}") for k in seen):
+                # The first asset is in (its log line comes straight after
+                # the load): its load number, or none if it sent no
+                # progress. The second's are past it, which tells the two
+                # apart when they're the same size.
+                a_num = max((e["load"] for e in evs if e["kind"] == "loading" and e["total"] == a_total),
+                            default=0)
             if t_home is None:
                 if b_done:
                     break  # over before Home could go in: reported below
-                if any(e["kind"] == "loading" and e["total"] == b_total and e["done"] < e["total"]
-                       for e in evs):
+                if a_num is not None and any(e["kind"] == "loading" and e["total"] == b_total
+                                             and e["load"] > a_num and e["done"] < e["total"] for e in evs):
                     t_home = ctx.press_home()
             elif t_res is None:
                 susp = next((e for e in evs if e["kind"] == "runner_suspended"
@@ -1497,8 +1504,10 @@ def big_loads_main(ctx, sa, mem_max):
     loads = [e for e in evs if e["kind"] == "loading"]
     frames = [f[1] for f in read_frames(launch["frames"])]
 
-    def facts(label, total):
-        ls = [e for e in loads if e["total"] == total]
+    def facts(label, second, total):
+        # The second asset's loads are numbered past the first's (a_num).
+        ls = [e for e in loads if e["total"] == total
+              and (a_num is None or (e["load"] > a_num) == second)]
         mid = [e for e in ls if e["done"] < total]
         end = next((e["runner_us"] / 1e6 for e in ls if e["done"] >= total), None)
         start = [t for t in frames if mid and t < mid[0]["runner_us"] / 1e6]
@@ -1508,8 +1517,8 @@ def big_loads_main(ctx, sa, mem_max):
                 "load_s": round(end - start[-1], 2) if end and start else None,
                 "load_end_to_frame_s": round(after[0] - end, 3) if after else None}, end
 
-    out["a_stored"], _ = facts(a_label, a_total)
-    out["b_deflated"], b_end = facts(b_label, b_total)
+    out["a_stored"], _ = facts(a_label, False, a_total)
+    out["b_deflated"], b_end = facts(b_label, True, b_total)
     s_at = susp and susp["runner_us"] / 1e6
     home = {"pressed_mid_load": bool(t_home and b_end and t_home < b_end),
             "home_to_load_end_s": round(b_end - t_home, 2) if t_home and b_end else None,
