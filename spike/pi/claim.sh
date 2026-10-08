@@ -1,7 +1,8 @@
 #!/bin/sh
 # The Pi's claim, from the Mac: who is using the Pi for tests, and until
 # when (pi/claim.py has the details). Claim it before you deploy or run the
-# bench, the soak or the cart sweep on it, and release it after:
+# bench, the soak or the cart sweep on it, and release it after. WHO is
+# yours alone (your branch or worktree plus your task):
 #
 #   pi/claim.sh HOST WHO WHAT MINUTES [--no-wait]   take it, or renew your own
 #   pi/claim.sh HOST release WHO [--force]

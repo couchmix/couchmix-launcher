@@ -103,8 +103,12 @@ puts this unit in place of the stand-in's. To update only the launcher,
 from the Mac:
 
 ```sh
-launcher/deploy.sh pi@couchmix.local [--units-only]
+launcher/deploy.sh --who "<who>" pi@couchmix.local [--units-only]
 ```
+
+It restarts the launcher, so it waits while someone else holds the Pi's
+claim (`spike/pi/claim.sh`, the repo's `CLAUDE.md`); `--who` is your name
+on yours.
 
 The pygame stand-in is the fallback. On the Pi, switch to it and back:
 

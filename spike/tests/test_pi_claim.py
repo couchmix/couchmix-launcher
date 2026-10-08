@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The Pi's claim (pi/claim.py, pi/claim.sh) and the tools that wait for it
-(pi/deploy.sh, bench/couchmix_bench.py, bench/soak.py, bench/cart_sweep.py),
+(pi/deploy.sh, launcher/deploy.sh, system/deploy.sh, pi/run-milestone.sh,
+bench/couchmix_bench.py, bench/soak.py, bench/cart_sweep.py),
 with no Pi: a fake ssh runs claim.py's commands here, against a claim in a
 temporary home, and notes the rest without running them; a fake rsync only
 notes that it ran.
@@ -31,6 +32,9 @@ import soak  # noqa: E402
 
 CLAIM_SH = os.path.join(SPIKE, "pi", "claim.sh")
 DEPLOY_SH = os.path.join(SPIKE, "pi", "deploy.sh")
+LAUNCHER_DEPLOY_SH = os.path.join(os.path.dirname(SPIKE), "launcher", "deploy.sh")
+SYSTEM_DEPLOY_SH = os.path.join(os.path.dirname(SPIKE), "system", "deploy.sh")
+RUN_MILESTONE_SH = os.path.join(SPIKE, "pi", "run-milestone.sh")
 
 FAKE_SSH = """#!/bin/sh
 printf 'ssh %s\\n' "$*" >> "$FAKE_LOG"
@@ -299,6 +303,115 @@ class Shell(Home):
             r = self.sh(DEPLOY_SH, *args)
             self.assertEqual(r.returncode, 2, args)
         self.assertEqual(self.calls(), [])
+
+    # The launcher's and couchmix-system's own deploys restart their
+    # services, so they wait too.
+    # (script, how its last call, the restart, ends)
+    OTHER_DEPLOYS = ((LAUNCHER_DEPLOY_SH, "ssh -t pi@host bash couchmix-launcher/install-pi.sh"),
+                     (SYSTEM_DEPLOY_SH, "systemctl --user restart couchmix-system.service"))
+
+    def test_the_other_deploys_wait_for_someone_elses_claim(self):
+        for script, _ in self.OTHER_DEPLOYS:
+            self.put("session-b", "8 h soak")
+            open(self.log, "w").close()
+            r = self.sh(script, "--who", "session-a", "--no-wait", "pi@host")
+            self.assertEqual(r.returncode, 75, (script, r.stderr))
+            self.assertIn("claimed by 'session-b' for '8 h soak'", r.stdout)
+            self.assertFalse([c for c in self.calls() if not c.startswith("ssh pi@host python3 -")], script)
+
+            self.put("session-b", "8 h soak", left=1.0)
+            open(self.log, "w").close()
+            r = self.sh(script, "--who", "session-a", "pi@host")
+            self.assertEqual(r.returncode, 0, (script, r.stderr))
+            self.assertIn("Waiting; --no-wait gives up instead.", r.stdout)
+            self.assertIn("The Pi's claim is gone; going on.", r.stdout)
+            self.assertTrue(any(c.startswith("rsync ") for c in self.calls()), script)
+
+    def test_the_other_deploys_run_on_your_own_claim_or_none(self):
+        for script, last in self.OTHER_DEPLOYS:
+            for args, env, who in ((["--who", "session a"], {}, "session a"),
+                                   ([], {"COUCHMIX_WHO": "session a"}, "session a"),
+                                   ([], {}, None)):
+                if who:
+                    self.put(who)
+                elif os.path.exists(self.path):
+                    os.unlink(self.path)
+                open(self.log, "w").close()
+                r = self.sh(script, *args, "pi@host", **env)
+                self.assertEqual(r.returncode, 0, (script, r.stderr))
+                calls = self.calls()
+                self.assertEqual(sum(c.startswith("rsync ") for c in calls), 1, calls)
+                self.assertTrue("\n".join(calls).endswith(last), calls)
+        # install-pi.sh's own arguments still go through.
+        open(self.log, "w").close()
+        r = self.sh(LAUNCHER_DEPLOY_SH, "pi@host", "--units-only")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.calls()[-1], "ssh -t pi@host bash couchmix-launcher/install-pi.sh --units-only")
+
+    def test_the_other_deploys_usage(self):
+        for script, _ in self.OTHER_DEPLOYS:
+            for args in ([], ["--who"], ["--bogus", "pi@host"]):
+                self.assertEqual(self.sh(script, *args).returncode, 2, (script, args))
+        self.assertEqual(self.sh(SYSTEM_DEPLOY_SH, "a@host", "b@host").returncode, 2)
+        self.assertEqual(self.calls(), [])
+
+
+class RunMilestone(Home):
+    """pi/run-milestone.sh, run as on the Pi with a stand-in bench and KMS
+    baseline that note how they were called. Run detached (systemd-run),
+    it has no COUCHMIX_WHO but what --who gives it."""
+
+    def setUp(self):
+        super().setUp()
+        spike = os.path.join(self.home, "couchmix-spike")
+        for d in ("pi", "bench"):
+            os.makedirs(os.path.join(spike, d))
+        os.makedirs(os.path.join(self.home, "couchmix", "results"))
+        os.symlink(os.path.join(SPIKE, "pi", "claim.py"), os.path.join(spike, "pi", "claim.py"))
+        self.log = os.path.join(self.home, "calls.log")
+        with open(os.path.join(spike, "bench", "couchmix_bench.py"), "w") as f:
+            f.write("import os, sys\n"
+                    f"open({self.log!r}, 'a').write('bench %s who=%s\\n' % "
+                    "(' '.join(sys.argv[1:]), os.environ.get('COUCHMIX_WHO')))\n")
+        with open(os.path.join(spike, "pi", "kms-baseline.sh"), "w") as f:
+            f.write(f"echo kms >> {self.log}\n")
+
+    def run_it(self, *args):
+        open(self.log, "a").close()
+        r = subprocess.run(["bash", RUN_MILESTONE_SH, *args], capture_output=True, text=True, timeout=60,
+                           env={k: v for k, v in os.environ.items() if k != "COUCHMIX_WHO"})
+        with open(self.log) as f:
+            calls = f.read().splitlines()
+        os.unlink(self.log)
+        return r, calls
+
+    def test_your_name_lets_it_run_and_goes_to_the_bench(self):
+        self.put("me", "milestone 001 run")
+        r, calls = self.run_it("--who", "me", "--no-wait")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        bench = [c for c in calls if c.startswith("bench ")]
+        self.assertEqual(len(bench), 4, calls)
+        self.assertTrue(all(c.endswith(" who=me") and "--no-wait" in c for c in bench), bench)
+        self.assertEqual(calls[-1], "kms")
+
+    def test_someone_elses_claim_stops_it_before_anything(self):
+        self.put("session-b", "8 h soak")
+        r, calls = self.run_it("--who", "me", "--no-wait")
+        self.assertEqual(r.returncode, 75)
+        self.assertIn("claimed by 'session-b' for '8 h soak'", r.stdout)
+        self.assertEqual(calls, [])
+        # Without a name, your own claim stops it too, and it says so.
+        self.put("me")
+        r, calls = self.run_it("--no-wait")
+        self.assertEqual(r.returncode, 75)
+        self.assertIn("If that's you, pass your name", r.stdout)
+        self.assertEqual(calls, [])
+
+    def test_usage(self):
+        for args in (["--who"], ["--bogus"]):
+            r, calls = self.run_it(*args)
+            self.assertEqual(r.returncode, 2, args)
+            self.assertEqual(calls, [])
 
 
 class Reached(Exception):

@@ -1933,12 +1933,13 @@ class ThreadsBudget(Base):
 
 @unittest.skipUnless(RUNNER, "needs wasmcart-run (the sim)")
 class ThreadsRealRunner(Base):
-    """Threaded carts and the real runner. thread_cart's thread runs as a
-    node worker on the shared memory and sets a flag that the main thread
-    sees. A cart the validator takes installs and plays; one it refuses for
-    its threads or its memory, the runner can't run either: it stops at the
-    load, for its own reason or V8's compile error. But for a memory
-    imported without threads, which the runner runs and the console
+    """Threaded carts, imported memories and the real runner. thread_cart's
+    thread runs as a node worker on the shared memory and sets a flag that
+    the main thread sees. A cart the validator takes installs and plays,
+    and so does each memory setup it takes; one it refuses for its threads
+    or its memory, the runner can't run either: it stops at the load, for
+    its own reason, V8's compile error or a link error. But for a second
+    memory beside an imported one, which the runner runs and the console
     refuses (library/validate.py says why)."""
     runner = RUNNER
 
@@ -1998,6 +1999,9 @@ class ThreadsRealRunner(Base):
             "thread-spawn alone": (dict(start=False), "does not export wasi_thread_start"),
             "wasi_thread_start alone": (dict(spawn=False), "does not import wasi.thread-spawn"),
             "memory defined": (dict(imported=False), "must import a shared memory"),
+            # The runner gives a threaded cart's "wasi" thread-spawn alone,
+            # so the memory isn't there to link.
+            "memory from wasi": (dict(memory_import=("wasi", "memory")), 'Import #2 "wasi" "memory"'),
         }
         for what, (kw, says) in cases.items():
             with self.subTest(what):
@@ -2010,14 +2014,43 @@ class ThreadsRealRunner(Base):
                 self.assertIn(says, out)
                 self.assertIn("failed to load", out)
 
-    def test_a_memory_imported_without_threads_runs_but_isnt_taken(self):
-        for memory in ((1, 16, 0), (1, 16, 0x02)):
-            data = thread_cart(memory=memory, spawn=False, start=False)
-            self.assertEqual(self.validated(data)["reason"], "wasm_memory")
+    def test_what_the_validator_takes_the_runner_runs(self):
+        # Under any name, and without threads too. Each is still running
+        # after 3 s, past its first frames.
+        cases = {
+            "threaded, env.mem": (dict(memory_import=("env", "mem")), "env.mem", True),
+            "threaded, js.mem, not exported": (dict(memory_import=("js", "mem"), export_memory=False),
+                                               "js.mem", True),
+            "no threads, shared": (dict(spawn=False, start=False), "env.memory", False),
+            "no threads, not shared": (dict(memory=(1, 16, 0), spawn=False, start=False), "env.memory", False),
+            "no threads, no maximum, not exported": (dict(memory=(1, None, 0), spawn=False, start=False,
+                                                          export_memory=False), "env.memory", False),
+            "no threads, wasi.memory": (dict(memory=(1, 16, 0), spawn=False, start=False,
+                                             memory_import=("wasi", "memory")), "wasi.memory", False),
+        }
+        for what, (kw, where, threads) in cases.items():
+            with self.subTest(what):
+                data = thread_cart(**kw)
+                r = self.validated(data)
+                self.assertTrue(r["ok"], r)
+                self.assertEqual((r["wasm"]["mem_imported"], r["wasm"]["threads"]), (True, threads))
+                rc, out = self.run_directly(data)
+                self.assertIsNone(rc, out[-800:])
+                self.assertIn(f"imported memory {where}", out)
+                for line in THREAD_LINES if threads else THREAD_LINES[:1]:
+                    self.assertIn(line, out)
+
+    def test_a_second_memory_runs_but_isnt_taken(self):
+        # V8 has multi-memory: the runner builds the import and the cart
+        # runs. The console refuses it so the budget counts one memory.
+        for kw, threads in ((dict(also_define=(1, 16, 0x02)), True),
+                            (dict(memory=(1, 16, 0), spawn=False, start=False, also_define=(1, 16, 0)), False)):
+            data = thread_cart(**kw)
+            r = self.validated(data)
+            self.assertEqual((r["reason"], r["detail"]), ("wasm_memory", "cart.wasm has more than one memory"))
             rc, out = self.run_directly(data)
             self.assertIsNone(rc, out[-800:])
-            self.assertIn("imported memory env.memory", out)
-            self.assertIn(THREAD_LINES[0], out)
+            self.assertIn(THREAD_LINES[-1] if threads else THREAD_LINES[0], out)
 
 
 class ThreadsOf(unittest.TestCase):
@@ -3590,6 +3623,45 @@ class Restart(Base):
                          ("unplayable", "abi_too_new", now))
         self.assertEqual((g["error"]["kind"], g["error"]["reason"], g["error"]["detail"]),
                          ("invalid_cart", "abi_too_new", now))
+
+    def refused_then(self, name, reason, detail, data=None):
+        """A game refused at its download (no cart kept), for this reason."""
+        self.srv.put(f"/{name}.wasc", data or cart(manifest={**DEFAULT_MANIFEST, "name": name}))
+        gid = self.install(f"/{name}.wasc")
+        os.remove(self.sup.cart_path(gid))
+        self.rewrite(gid, state="unplayable", installed_at=None, size=None, sha256=None, cart_id=None,
+                     unplayable={"reason": reason, "detail": detail, "source": "validation", "at": 1},
+                     error={"kind": "invalid_cart", "retryable": False, "reason": reason, "detail": detail})
+        return gid
+
+    def test_a_cart_refused_by_an_old_rule_can_be_downloaded_now(self):
+        # Refused before 2026-10-08 for an asset over 256 MiB, or for its
+        # threads: Download, not only Delete, and it's judged again.
+        lifted = [self.refused_then(f"lifted{i}", reason, detail) for i, (reason, detail) in enumerate((
+            ("file_too_large", "'assets/video.bin' unpacks to 300 MiB; the limit is 256 MiB"),
+            ("wasm_bad_import", "cart.wasm imports from 'wasi', which this console doesn't provide")))]
+        threaded = self.refused_then("threads", "wasm_memory", "cart.wasm imports its memory instead of defining it",
+                                     data=thread_cart("Threads"))
+        # Refused by today's rules too: left as they are.
+        kept = {self.refused_then(f"kept{i}", reason, detail): detail for i, (reason, detail) in enumerate((
+            ("file_too_large", "'assets/video.bin' unpacks to 600 MiB; the limit is 256 MiB"),
+            ("file_too_large", "'assets/video.bin' unpacks to 513 MiB; the limit is 512 MiB"),
+            ("wasm_memory", "cart.wasm uses WASI threads but its memory isn't shared; "
+                            "a threaded cart's must be (--shared-memory)")))}
+        self.restart()
+        for gid in lifted + [threaded]:
+            g = self.game(gid)
+            self.assertEqual((g["state"], g["unplayable"], g["error"]), ("not_installed", None, None), gid)
+        for gid, detail in kept.items():
+            g = self.game(gid)
+            self.assertEqual((g["state"], g["unplayable"]["detail"], g["error"]["detail"]),
+                             ("unplayable", detail, detail))
+        notes = [(e["what"], e["detail"]) for e in self.sup.events() if e["kind"] == "reconcile"]
+        self.assertIn(("refusal_lifted", f"{threaded}: wasm_memory"), notes)
+        m = self.c.mark()
+        self.assertTrue(self.c.call("download", id=threaded)["ok"])
+        self.assertEqual(self.wait_download(threaded, m)["state"], "installed")
+        self.assertTrue(self.game(threaded)["validation"]["wasm"]["threads"])
 
     def test_the_runners_abi_refusal_survives_a_restart(self):
         # A v3 cart whose manifest doesn't say (Chromium B.S.U.): the

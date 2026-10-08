@@ -801,9 +801,9 @@ class Supervisor:
         if mem_min > self.mem_budget:
             return ("memory_over_budget",
                     f"needs {mem_min >> 20} MiB at start > budget {self.mem_budget >> 20} MiB")
-        # A threaded cart's imported, shared memory declares the most its
-        # threads may grow it to, and the validator counts it: so does a
-        # launch, under this supervisor's budget.
+        # An imported memory's maximum (a threaded cart's: the most its
+        # threads may grow it to) counts at install: at a launch too, under
+        # this supervisor's budget.
         mem_max = info.get("mem_max_bytes")
         if info.get("mem_imported") and mem_max is not None and mem_max > self.mem_budget:
             return ("memory_over_budget",

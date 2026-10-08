@@ -108,8 +108,9 @@ docker run --rm -v "$PWD/system":/system:ro m6-edid python3 /system/sim/edid/che
 ## Running it
 
 On the Pi, `spike/pi/deploy.sh` copies this directory to `~/couchmix-system`
-and `pi/setup.sh` installs the unit; `system/deploy.sh pi@couchmix.local`
-updates just this. To ask it things over SSH:
+and `pi/setup.sh` installs the unit; `system/deploy.sh --who "<who>"
+pi@couchmix.local` updates just this, waiting while someone else holds
+the Pi's claim (`spike/pi/claim.sh`). To ask it things over SSH:
 
 ```sh
 python3 -m couchmix_system --send '{"cmd": "status"}'             # from ~/couchmix-system

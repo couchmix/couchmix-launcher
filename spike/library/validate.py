@@ -33,8 +33,8 @@ What's checked, and why (see docs/MILESTONE_003.md):
   it optional), is the runner's to judge: it checks the version the cart
   reports in wc_info_t and refuses a wrong one at load.
 
-  The wasm. It must export wc_get_info, wc_render and memory (but for a
-  threaded cart, below); import only from modules the runner provides; not
+  The wasm. It must export wc_get_info, wc_render and memory (or import
+  it, below); import only from modules the runner provides; not
   import wc_frame_yield while built with asyncify (the runner's stub never
   resumes it, so the cart hangs on its first frame); not import tags, a
   table it needs entries in, or a global the runner's stub (a mutable i32)
@@ -45,16 +45,21 @@ What's checked, and why (see docs/MILESTONE_003.md):
   GL functions the runner only stubs are listed as a note for the game
   page, not refused.
 
+  An imported memory (since 2026-10-08), as the runner takes it: it builds
+  the memory to the cart's own limits under whatever name the cart
+  imports it, and takes it when the cart doesn't export one. Its maximum,
+  if it has one, counts against the budget too. Only one memory then: the
+  runner builds only the first imported one, and though it would run one
+  beside memories the module defines, the budget is counted for one.
+
   Threaded carts (WASI threads, as wasm32-wasip1-threads builds them; the
   runner runs each thread as a node worker on the one memory): imported
-  wasi.thread-spawn, exported wasi_thread_start, and the memory imported
-  as env.memory, shared, as the cart's only memory, which the runner
-  builds to the cart's own limits. Its maximum counts against the budget
-  too: a shared memory has to declare one, and it's what all the threads
-  may grow it to. Exporting the memory is optional then. A cart without
-  threads that imports its memory is still refused, though the runner
-  would build that one too: the reference host builds an imported memory
-  only for a threaded cart.
+  wasi.thread-spawn and exported wasi_thread_start, both or neither, and
+  an imported memory that's shared (so it has a maximum, which is what
+  all the threads may grow it to), and not from "wasi", whose imports
+  the runner makes thread-spawn alone for a threaded cart. The runner
+  refuses a threaded cart that breaks any of these. Anything else from
+  "wasi" is refused as any module the runner only stubs is.
 
   Network domains, as the spec says: no wildcards, raw IPs (in any spelling
   the resolver would take as one), localhost, ports or schemes, and at most
@@ -359,7 +364,7 @@ def check_wasm(facts, budget):
             raise Refused("wasm_missing_export", f"cart.wasm doesn't export the function {fn}")
     mem_imports = [(mod, name, desc) for mod, name, kind, desc in facts["imports"] if kind == 2]
     # The runner takes the exported memory, else the one it built for the
-    # import: a threaded cart needn't export it.
+    # import: a cart that imports it needn't export it.
     if ex.get("memory", 2) != 2 or ("memory" not in ex and not mem_imports):
         raise Refused("wasm_missing_export", "cart.wasm doesn't export its memory")
     # wc_frame_yield only matters to a cart built with asyncify: the stub
@@ -370,6 +375,12 @@ def check_wasm(facts, budget):
     for mod, name, kind, desc in facts["imports"]:
         if (mod, name) == THREAD_SPAWN and kind == 0:
             threaded = True
+            continue
+        if kind == 2:
+            # A memory, under whatever module and name: the runner builds
+            # it there, to its own limits (below). From "gl" it makes the
+            # cart a GL cart, as any import from "gl" does.
+            gl = gl or is_gl_import(mod, name, kind)
             continue
         if mod == THREAD_SPAWN[0]:
             raise Refused("wasm_bad_import", f"cart.wasm imports {mod}.{name}; from {mod!r} this console "
@@ -396,9 +407,8 @@ def check_wasm(facts, budget):
             gl = True
             if kind == 0 and name not in RUNNER_GL:
                 stubbed.append(name)
-    # The runner's own checks (cart_host.cpp, 3b), and the reference
-    # host's: the two come in pairs, and the threads share an imported
-    # memory.
+    # The runner's own checks (cart_host.cpp, 3b): the two come in pairs,
+    # and the threads share an imported memory.
     started = ex.get(THREAD_START) == 0
     if threaded and not started:
         raise Refused("wasm_missing_export", f"cart.wasm imports wasi.thread-spawn but doesn't export "
@@ -407,15 +417,18 @@ def check_wasm(facts, budget):
         raise Refused("wasm_bad_import", f"cart.wasm exports {THREAD_START} but doesn't import "
                                          "wasi.thread-spawn; WASI threads need both")
     if mem_imports:
+        # One memory. The runner builds only the first memory import (a
+        # second gets a one-page stub). It would run one beside memories
+        # the module defines (V8 has multi-memory), but the budget is
+        # counted for one: there, a policy refusal, not the runner's.
         if len(mem_imports) > 1 or facts["memories"]:
             raise Refused("wasm_memory", "cart.wasm has more than one memory")
         mod, name, (flags, lo, hi) = mem_imports[0]
-        if (mod, name) != ("env", "memory"):
-            raise Refused("wasm_memory", f"cart.wasm imports its memory as {mod}.{name}; "
-                                         "a threaded cart's is env.memory")
-        if not threaded:
-            raise Refused("wasm_memory", "cart.wasm imports its memory instead of defining it, "
-                                         "and only a threaded cart (WASI threads) may")
+        if threaded and mod == THREAD_SPAWN[0]:
+            # The runner gives a threaded cart's "wasi" imports thread-spawn
+            # alone, so this memory isn't there when the cart links.
+            raise Refused("wasm_memory", f"cart.wasm imports its memory as {mod}.{name}; a threaded cart's "
+                                         f"imports from {mod!r} are thread-spawn alone")
     elif threaded:
         raise Refused("wasm_memory", "cart.wasm uses WASI threads but defines its memory; a threaded "
                                      "cart imports it, shared (--import-memory --shared-memory)")
@@ -426,8 +439,8 @@ def check_wasm(facts, budget):
     if flags & 0x04:
         raise Refused("wasm_memory", "cart.wasm uses 64-bit memory")
     shared = bool(flags & 0x02)
-    if mem_imports and not shared:
-        raise Refused("wasm_memory", "cart.wasm imports a memory that isn't shared; "
+    if threaded and not shared:
+        raise Refused("wasm_memory", "cart.wasm uses WASI threads but its memory isn't shared; "
                                      "a threaded cart's must be (--shared-memory)")
     check_limits(lo, hi, shared)
     mem = {"mem_min_bytes": lo * PAGE, "mem_max_bytes": None if hi is None else hi * PAGE,
@@ -435,11 +448,12 @@ def check_wasm(facts, budget):
     if lo * PAGE > budget:
         raise Refused("memory_over_budget",
                       f"the cart needs {mib(lo * PAGE)} of memory to start; the limit is {mib(budget)}")
-    # A threaded cart's memory is shared, so it declares a maximum (a
+    # An imported memory's maximum counts too (the user's call,
+    # 2026-10-08). A threaded cart's is shared, so it declares one (a
     # shared memory must; Rust's wasip1-threads target links with 1 GiB):
     # a figure chosen for it, unlike the 4 GiB most carts leave, and what
     # all its threads may grow it to.
-    if mem_imports and hi * PAGE > budget:
+    if mem_imports and hi is not None and hi * PAGE > budget:
         raise Refused("memory_over_budget",
                       f"the cart's memory can grow to {-(-hi * PAGE // MiB)} MiB; the limit is {budget >> 20} MiB")
     return gl, sorted(set(stubbed)), mem
@@ -557,6 +571,49 @@ def abi_refusal(abi):
     if abi < 1:
         return "abi_unsupported", f"the cart gives ABI {abi}, which isn't a wasmcart version; this console plays ABI {ABI}"
     return "abi_unsupported", f"built for wasmcart ABI {abi}; this console plays ABI {ABI}"
+
+
+# A size in a detail line, as mib() writes it.
+_SIZE = r"(\d+(?:\.\d+)?) (bytes|MiB|GiB)"
+_OVER_CAP = re.compile(rf"^(.+?) (is|unpacks to) {_SIZE}; the limit is {_SIZE}$")
+_UNITS = {"bytes": 1, "MiB": MiB, "GiB": GiB}
+# What only the rules before 2026-10-08 said, when a cart imported its
+# memory or anything from "wasi" (517c05a), or imported it under another
+# name than env.memory, or without threads (578fd6d): (reason, prefix,
+# suffix). Nothing says these now.
+_GONE_RULES = (
+    ("wasm_memory", "cart.wasm imports its memory instead of defining it", ""),
+    ("wasm_memory", "cart.wasm imports its memory as ", "; a threaded cart's is env.memory"),
+    ("wasm_bad_import", "cart.wasm imports from 'wasi', which this console doesn't provide", ""),
+)
+
+
+def refusal_lifted(reason, detail, caps=None):
+    """Whether a cart refused for (reason, detail) may be taken by today's
+    rules (caps: the supervisor's): one file or the whole cart over a cap
+    that's higher now, and not over today's, or a rule about an imported
+    memory or WASI threads that's gone. Downloaded again, it's judged in
+    full. A refusal by today's rules is never lifted, so a game refused
+    again stays refused."""
+    caps = {**CAPS, **(caps or {})}
+    if not isinstance(detail, str):
+        return False
+    if reason in ("file_too_large", "too_large"):
+        m = _OVER_CAP.match(detail)
+        if not m:
+            return False
+        what, verb = m.group(1), m.group(2)
+        size = float(m.group(3)) * _UNITS[m.group(4)]
+        limit = float(m.group(5)) * _UNITS[m.group(6)]
+        if reason == "file_too_large":
+            # An asset is named with its quotes, cart.wasm without.
+            cap = min(caps["entry_bytes"], RUNNER_ENTRY_MAX) if what[:1] in "'\"" else caps["wasm_bytes"]
+        else:
+            # The download, or everything unpacked; not the directory.
+            cap = {("the cartridge", "is"): caps["wasc_bytes"],
+                   ("the cartridge", "unpacks to"): caps["total_bytes"]}.get((what, verb))
+        return cap is not None and limit < cap and size <= cap
+    return any(reason == r and detail.startswith(pre) and detail.endswith(suf) for r, pre, suf in _GONE_RULES)
 
 
 # ─── the whole cart ───────────────────────────────────────────────────────

@@ -242,7 +242,8 @@ def slow_cart(count, title="Slow Cart"):
 THREAD_LINES = ("thread cart: spawning", "thread cart: thread running", "thread cart: the main thread saw it")
 
 
-def thread_cart_wasm(memory=(1, 16, 0x02), imported=True, spawn=True, start=True, export_memory=True):
+def thread_cart_wasm(memory=(1, 16, 0x02), imported=True, spawn=True, start=True, export_memory=True,
+                     memory_import=("env", "memory"), also_define=None):
     """A WASI-threads module, as wasm32-wasip1-threads builds them: it
     imports env.memory (shared) and wasi.thread-spawn, and exports
     wasi_thread_start. wc_init logs THREAD_LINES[0] and spawns a thread,
@@ -251,9 +252,11 @@ def thread_cart_wasm(memory=(1, 16, 0x02), imported=True, spawn=True, start=True
     never draws on.
 
     memory: (min pages, max pages or None, flags), 0x02 shared, 0x04
-    64-bit (the addresses are then i64). imported: env.memory, else the
-    module defines it. spawn: import wasi.thread-spawn (else wc_init only
-    logs); start: export wasi_thread_start."""
+    64-bit (the addresses are then i64). imported: the memory is imported
+    as memory_import (module, name), else the module defines it. spawn:
+    import wasi.thread-spawn (else wc_init only logs); start: export
+    wasi_thread_start. also_define: a second memory's (min, max, flags),
+    defined after the first."""
     INFO, FB, FLAG, TEXT = 1024, 4096, 8192, 12288
     lo, hi, flags = memory
     wide = bool(flags & 0x04)
@@ -287,7 +290,7 @@ def thread_cart_wasm(memory=(1, 16, 0x02), imported=True, spawn=True, start=True
     if spawn:
         imports.append(name("wasi") + name("thread-spawn") + b"\x00" + leb(3))
     if imported:
-        imports.append(name("env") + name("memory") + b"\x02" + limits(lo, hi, flags))
+        imports.append(name(memory_import[0]) + name(memory_import[1]) + b"\x02" + limits(lo, hi, flags))
     store, load = b"\xfe\x17\x02\x00", b"\xfe\x10\x02\x00"  # i32.atomic.store / load
     init = log(0)
     if spawn:
@@ -306,8 +309,9 @@ def thread_cart_wasm(memory=(1, 16, 0x02), imported=True, spawn=True, start=True
         exports.append(name("memory") + b"\x02\x00")
     info = struct.pack("<13I", ABI, 8, 8, FB, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     segs = [(INFO, info)] + texts
+    defined = ([] if imported else [limits(lo, hi, flags)]) + ([limits(*also_define)] if also_define else [])
     return (b"\0asm\x01\x00\x00\x00" + section(1, types) + section(2, vec(imports)) + section(3, vec(funcs))
-            + (b"" if imported else section(5, vec([limits(lo, hi, flags)])))
+            + (section(5, vec(defined)) if defined else b"")
             + section(7, vec(exports)) + section(10, vec(codes))
             # Active segments: each thread's instance writes them again, the
             # same bytes. (wasm-ld makes a shared memory's passive, and

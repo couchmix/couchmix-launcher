@@ -8,10 +8,13 @@ the Pi:
 
   {"who": "<who>", "what": "<what>", "until": <epoch s>, "since": <epoch s>}
 
-couchmix_bench.py, soak.py, cart_sweep.py and pi/deploy.sh wait while
-someone else holds an unexpired claim, and say who and what; --no-wait
-gives up instead (exit 75). An expired claim counts as none. --who (or
-$COUCHMIX_WHO) is your own name on it, so your claim doesn't stop you.
+couchmix_bench.py, soak.py, cart_sweep.py, pi/run-milestone.sh and the
+deploy scripts (pi/deploy.sh, launcher/deploy.sh, system/deploy.sh) wait
+while someone else holds an unexpired claim, and say who and what;
+--no-wait gives up instead (exit 75). An expired claim counts as none.
+--who (or $COUCHMIX_WHO) is your own name on it, so your claim doesn't
+stop you. A name is one session's or agent's alone: under the same name,
+two don't wait for each other.
 
 On the Pi (pi/claim.sh runs it there over ssh, with --no-wait, and does
 the waiting on the Mac, so an interrupted claim.sh leaves nothing behind

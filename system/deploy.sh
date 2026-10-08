@@ -1,10 +1,26 @@
 #!/bin/sh
 # From the Mac: copy couchmix-system to the Pi and restart it there, without
 # the rest of spike/pi/deploy.sh (which copies it too).
-#   system/deploy.sh pi@couchmix.local
+#   system/deploy.sh [--who WHO] [--no-wait] pi@couchmix.local
+# It restarts couchmix-system, so it waits while someone else holds the
+# Pi's claim (spike/pi/claim.sh); --who, or $COUCHMIX_WHO, is your name on
+# it, and --no-wait gives up instead (exit 75).
 set -eu
-HOST=${1:?usage: system/deploy.sh user@host}
+usage="usage: system/deploy.sh [--who WHO] [--no-wait] user@host"
+WHO=${COUCHMIX_WHO:-}
+NOWAIT=
+HOST=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --who) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; WHO=$2; shift 2 ;;
+    --no-wait) NOWAIT=--no-wait; shift ;;
+    -*) echo "$usage" >&2; exit 2 ;;
+    *) [ -z "$HOST" ] || { echo "$usage" >&2; exit 2; }; HOST=$1; shift ;;
+  esac
+done
+[ -n "$HOST" ] || { echo "$usage" >&2; exit 2; }
 cd "$(dirname "$0")"
+../spike/pi/claim.sh "$HOST" wait ${WHO:+"$WHO"} $NOWAIT
 rsync -az --delete --exclude '__pycache__/' ./ "$HOST:couchmix-system/"
 # The copy on the Pi has no .git: Settings > About reads this.
 git describe --always --dirty --abbrev=12 | ssh "$HOST" 'cat > couchmix-system/REVISION'

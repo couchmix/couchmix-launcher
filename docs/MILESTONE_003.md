@@ -112,14 +112,15 @@ more than the wasm prefix up to the code section.
   object means a damaged cart. An `abi` above 3 is refused: "made for a newer
   wasmcart".
 - **The wasm:**
-  - exports `wc_get_info`, `wc_render` and `memory` (a threaded cart may
-    import its memory instead);
+  - exports `wc_get_info`, `wc_render` and `memory` (or imports its
+    memory instead);
   - imports only from `env`, `gl`, `wasi_snapshot_preview1` and
-    `wasi_unstable`, and `wasi.thread-spawn`;
+    `wasi_unstable`, and `wasi.thread-spawn`; an imported memory may come
+    from anywhere (Decisions);
   - no `wc_frame_yield` with asyncify, no 64-bit memory, no memory limits
-    V8 won't compile, and an imported memory only for a threaded cart
-    (Decisions);
-  - initial memory within the budget, and a threaded cart's maximum too.
+    V8 won't compile, and one memory if it's imported;
+  - initial memory within the budget, and an imported memory's maximum
+    too.
 
   GL functions the runner only stubs are noted on the game page, not
   rejected.
@@ -484,20 +485,44 @@ On the game's thread the same save would have stalled it for seconds.
   worker fixes didn't reach the console. A threaded cart:
   - imports `wasi.thread-spawn` and exports `wasi_thread_start` (one
     without the other is refused, as the runner refuses it);
-  - imports its memory as `env.memory`, shared, as its only memory, and
-    needn't export it;
+  - imports its memory, shared, and needn't export it;
   - has a maximum within the budget, as well as its start: a shared memory
     has to declare one, and it's what all the threads may grow it to
     (Rust's wasip1-threads target links with 1 GiB, which fits). A launch
     checks it again under the supervisor's budget.
 
+  A cart without threads may import its memory too, shared or not (a
+  wasm32-wasip1-threads build that never spawns a thread does), and its
+  maximum, if it has one, counts the same way. The memory may be imported
+  under any name: the runner builds it wherever the cart asks, and its
+  workers pass it to every memory import. Not from `wasi` in a threaded
+  cart, though: the runner gives that one `thread-spawn` alone, so the
+  memory isn't there to link.
+
   Still refused, each a cart the runner can't run (checked against it in
   `ThreadsRealRunner`): a thread memory that isn't shared, a 64-bit one, a
   shared one with no maximum, one that starts past its maximum or goes
-  past 4 GiB, and a threaded cart that defines its memory. Refused too,
-  though the runner would run it: a memory imported by a cart without
-  threads, shared or not. The reference host builds an imported memory
-  only for a threaded cart, and threads were what was asked for.
+  past 4 GiB, and a threaded cart that defines its memory or imports it
+  from `wasi`. A second memory beside an imported one is refused too,
+  the console's own rule: the runner builds only the first imported
+  memory (a second gets a one-page stub), and though it runs one beside
+  memories the module defines (V8 has multi-memory), the budget is
+  counted for one. No toolchain makes such a cart. Anything from `wasi`
+  but `thread-spawn` is refused as imports from any module the runner
+  only stubs are.
+
+  The first version of this (`578fd6d`) took only `env.memory`, and only
+  in a threaded cart; the review found the runner takes more, and that
+  is what the user asked for. A cart that uses the rest plays here and
+  not on the reference host (`CartHost.js`), which builds an imported
+  memory only for a threaded cart, as `env.memory`.
+
+  Games refused before this for their threads, or for an asset between
+  256 and 512 MiB, aren't stuck: at start the supervisor puts a game
+  refused by a rule since dropped or a cap since raised back to Download
+  (`validate.refusal_lifted`, the way milestone 009 judged ABI refusals
+  again), and the download judges it in full. One refused by today's
+  rules stays refused.
 
   A thread's asset load sends no progress lines (milestone 019), so a
   main thread that waits on a long one is a hang at 2 s. Each thread is

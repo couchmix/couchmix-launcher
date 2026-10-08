@@ -1397,9 +1397,11 @@ class Library:
         stale temp files go, a cart the record doesn't know is revalidated
         (and removed if it isn't valid), a record whose cart is missing is
         no longer installed. Carts installed or refused for their ABI by a
-        console that played another one are judged by today's rule.
-        Records from before profiles are moved over (migrate), and a
-        deleted profile's saves go."""
+        console that played another one are judged by today's rule, and
+        a cart refused by a rule since dropped or a cap since raised can be
+        downloaded again (validate.refusal_lifted). Records from before
+        profiles are moved over (migrate), and a deleted profile's saves
+        go."""
         for d in (self.root, self.downloads, self.saves_root):
             os.makedirs(d, exist_ok=True)
         notes = []
@@ -1579,6 +1581,14 @@ class Library:
                 self.set_unplayable(rec, *refusal, "validation")
                 if isinstance(rec.get("error"), dict):
                     rec["error"] = {**rec["error"], "reason": refusal[0], "detail": refusal[1]}
+            return
+        if (rec["state"] == "unplayable" and u.get("source") == "validation"
+                and validate.refusal_lifted(u.get("reason"), u.get("detail"), self.sup.caps)):
+            # Refused by a rule that's gone or a cap that's higher now (a
+            # file over 256 MiB, or a threaded cart, before 2026-10-08), and
+            # not by today's: Download judges it again, in full.
+            rec.update(state="not_installed", error=None, unplayable=None, partial=None)
+            notes.append(("refusal_lifted", f"{gid}: {u.get('reason')}"))
             return
         if rec["state"] == "installed" or (rec["state"] == "unplayable" and u.get("source") == "runner"):
             rec.update(state="not_installed", installed_at=None, unplayable=None, cart_id=None)

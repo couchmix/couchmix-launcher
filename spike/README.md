@@ -45,12 +45,18 @@ What survives is the measurements, the decisions, the carts, and the Pi config.
    `bash ~/couchmix-launcher/install-pi.sh --standin` on the Pi.
 4. Pair a Bluetooth controller (`bluetoothctl`, then press the pad's pair button).
 5. Run everything (about 15 minutes; the console blanks for the KMS baseline).
-   Run it detached so a dropped SSH connection doesn't kill it:
+   Claim the Pi first (Sharing the Pi, below), and run it detached so a
+   dropped SSH connection doesn't kill it. A detached run doesn't see your
+   shell's `COUCHMIX_WHO`, so give it `--who`, or it waits for your own
+   claim to run out:
 
    ```sh
+   pi/claim.sh pi@couchmix.local "<who>" "milestone 001 run" 30
    ssh pi@couchmix.local 'systemd-run --user --unit=couchmix-milestone --collect \
-     -p StandardOutput=file:$HOME/couchmix/results/milestone.log bash couchmix-spike/pi/run-milestone.sh'
+     -p StandardOutput=file:$HOME/couchmix/results/milestone.log \
+     bash couchmix-spike/pi/run-milestone.sh --who "<who>"'
    pi/collect.sh pi@couchmix.local    # once milestone.log ends with "done"
+   pi/claim.sh pi@couchmix.local release "<who>"
    ```
 
    couchmix-system (`system/` at the repo root, which `pi/deploy.sh`
@@ -82,14 +88,21 @@ pi/claim.sh couchmix@couchmix.local                              # who holds it
 
 The claim is `~/couchmix/claim.json` on the Pi: who, what, and until when
 (epoch seconds, by the Pi's clock). An expired claim counts as none. While
-someone else holds one, `claim.sh`, `pi/deploy.sh`, the bench, the soak
-(`run` and `clean`) and the cart sweep say who and what and wait;
-`--no-wait` gives up instead, with exit 75. They go ahead under your own
-claim when they know your name: `--who "<who>"`, or `COUCHMIX_WHO` in
-their environment (on the Pi's side of an ssh, for the bench, the soak and
-the sweep). `claim.sh` and `deploy.sh` wait on the Mac, one short ssh call
+someone else holds one, `claim.sh`, the three deploy scripts
+(`pi/deploy.sh`, `../launcher/deploy.sh`, `../system/deploy.sh`), the
+bench, the soak (`run` and `clean`), the cart sweep and
+`pi/run-milestone.sh` say who and what and wait; `--no-wait` gives up
+instead, with exit 75. They go ahead under your own claim when they know
+your name: `--who "<who>"`, or `COUCHMIX_WHO` in their environment (on
+the Pi's side of an ssh, for the bench, the soak and the sweep; a
+`systemd-run` unit doesn't get your shell's, so put `--who` on its command
+line). `<who>` has to be yours alone: two agents under one name don't
+wait for each other, and either one's release ends the claim for both.
+`claim.sh` and the deploy scripts wait on the Mac, one short ssh call
 every 15 s (`COUCHMIX_CLAIM_POLL`), so stopping them leaves nothing on the
-Pi that would take it later. `pi/claim.py` has the rest, and
+Pi that would take it later. `task_count.py`, `pi_shots.py` and
+`system/pi/check_restart.py` (which restarts the Pi) don't look at the
+claim: hold yours while you run them. `pi/claim.py` has the rest, and
 `tests/test_pi_claim.py` tries it all against a fake ssh.
 
 ## In Docker (no Pi)
