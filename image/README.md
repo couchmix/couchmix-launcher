@@ -49,9 +49,10 @@ restarts). Around them, only what's the image's:
   `/etc/couchmix-release`;
 - the time zone's never-chosen marker (`~/couchmix/time-zone-auto`):
   couchmix-system looks the zone up once, the first time the console is
-  online, and sets it (decided 2026-10-08). Until then it's Raspberry Pi
-  OS's, Europe/London. setup.sh writes no marker, so the dev Pi's zone is
-  never changed by itself;
+  online (one HTTPS request to GeoJS, 8 at most if it keeps failing), and
+  sets it (decided 2026-10-08). Until then it's Raspberry Pi OS's,
+  Europe/London. setup.sh writes no marker, so the dev Pi's zone is never
+  changed by itself;
 - `rpi-connect-lite` purged (Raspberry Pi Connect's remote shell, not
   signed in or enabled in the base), with anything only it brought: none,
   in the 2026-10-06 base. The build stops if purging it would take
@@ -89,7 +90,7 @@ Couchmix's code is the console user's, in its home, as on the dev Pi:
 | `~/couchmix-spike`, `~/couchmix-launcher`, `~/couchmix-system` | the code, each with a `REVISION` |
 | `~/couchmix/bin/wasmcart-run` (+ `.stamp`) | the runner at the pin |
 | `~/couchmix/src/wasmcart-native/deps/gamecontrollerdb.txt` | the runner's pad mappings, which couchmix-input reads |
-| `~/couchmix/` (carts, library, saves, results, `first-setup`, `time-zone-auto`) | state |
+| `~/couchmix/` (carts, library, saves, results, `first-setup`, `time-zone-auto`, later `time-zone.json`) | state |
 | `~/.config/systemd/user`, `~/.config/labwc`, `~/.bash_profile` | the session |
 
 The user can replace any of it without root, so an update (a later

@@ -38,10 +38,10 @@ ZONES = [["America/Argentina/Buenos_Aires", "Americas", "Buenos Aires", "Argenti
          ["Europe/London", "Europe", "London", "United Kingdom"]]
 
 
-def tz(zone="Europe/London", auto=True, busy=None, how=None, error=None):
+def tz(zone="Europe/London", auto=True, busy=None, how=None, error=None, gave_up=False):
     z = next((x for x in ZONES if x[0] == zone), [zone, "", zone.split("/")[-1], ""])
     return {"zone": zone, "region": z[1], "city": z[2], "country": z[3], "auto": auto, "busy": busy, "how": how,
-            "error": error}
+            "error": error, "gave_up": gave_up}
 
 
 class TzBase(SystemBase):
@@ -95,6 +95,13 @@ class Section(TzBase):
         self.state(net=network(), auto=True)
         self.assertEqual(c.settings_view()["groups"][0]["note"], "Looking up the time zone where the console is...",
                          "online and never chosen: it's on its way")
+        self.state(net=network(), auto=True, error="lookup_failed", gave_up=True)
+        self.assertEqual(c.settings_view()["groups"][0]["note"],
+                         "The console couldn't look up its time zone. You can choose it here.", "given up")
+        self.state(net=network(in_use=None, ethernet={"connected": True}, connectivity="limited"), auto=True)
+        self.assertEqual(c.settings_view()["groups"][0]["note"], "The console looks up its time zone the first "
+                         "time it's online, or you can choose it here.",
+                         "Ethernet with no way out: couchmix-system doesn't look it up, so it isn't said to")
 
     def test_without_couchmix_system(self):
         c = self.to_tz()
@@ -229,10 +236,30 @@ class SetupsLastStep(NetBase):
         self.assertEqual(c.setuptv_view()["zone"],
                          "Time zone: London, United Kingdom for now. Looking up the one where the console is...")
 
-    def test_offline_or_failed(self):
+    def test_online_and_failed(self):
+        """Wi-Fi joined at step 2 and the first look failed (a refusal, a
+        timeout): online, and tried again later."""
         c = self.to_step_4(error="lookup_failed")
-        self.assertEqual(c.setuptv_view()["zone"], "Time zone: London, United Kingdom, until the console is online "
-                                                   "and looks up its own. You can choose it in Settings.")
+        self.assertEqual(c.setuptv_view()["zone"], "Time zone: London, United Kingdom for now. The console couldn't "
+                                                   "look up its own yet and tries again later. You can choose it in "
+                                                   "Settings.")
+
+    def test_offline(self):
+        c = self.to_step_4()
+        for net in (network(in_use=None, connectivity="none"),
+                    network(in_use=None, ethernet={"connected": True}, connectivity="limited")):
+            for error in (None, "lookup_failed"):
+                msg = system_state()
+                msg.update(network=net, setup={"wanted": True}, time_zone=tz(error=error))
+                c.on_system(msg)
+                self.assertEqual(c.setuptv_view()["zone"], "Time zone: London, United Kingdom, until the console is "
+                                                           "online and looks up its own. You can choose it in "
+                                                           "Settings.", (net["connectivity"], error))
+
+    def test_given_up(self):
+        c = self.to_step_4(error="lookup_failed", gave_up=True)
+        self.assertEqual(c.setuptv_view()["zone"], "Time zone: London, United Kingdom. The console couldn't look up "
+                                                   "its own: you can choose it in Settings.")
 
 
 if __name__ == "__main__":

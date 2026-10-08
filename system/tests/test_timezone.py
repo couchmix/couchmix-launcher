@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """The time zone (decided 2026-10-08, timezone.py): tzdata's zones as the
 picker lists them, the zone in use read from /etc/localtime, the look-up
-(one GET, answered with a zone), and the flow against a pretend timedated
-and look-up: looked up once online on a console never chosen, never on one
-set up from a computer (no marker), tried again later when it fails, and
-the household's choice, which ends the looking for good. Then the same
-over couchmix-system's socket. Standard library only:
+(one GET to GeoJS, its answer's time zone and nothing else of it), and the
+flow against a pretend timedated and look-up: looked up once online on a
+console never chosen, never on one set up from a computer (no marker),
+only one of the picker's zones taken, tried again later when it fails but
+LOOKS times at most, a restart neither hurrying nor forgetting that, an
+answer timedated refused set again without asking again, how the zone was
+set kept, and the household's choice, which ends the looking for good.
+Then the same over couchmix-system's socket. Standard library only:
 
   python3 -m unittest tests.test_timezone      (from system/)
 
@@ -14,6 +17,7 @@ timedated, is checked on the image itself (image/test-firstboot.sh).
 """
 
 import http.server
+import json
 import os
 import shutil
 import ssl
@@ -56,7 +60,18 @@ NL\tNetherlands
 US\tUnited States
 """
 ZONES = ["America/Argentina/Buenos_Aires", "Europe/London", "Asia/Tokyo", "Europe/Amsterdam", "America/New_York",
-         "America/Indiana/Knox", "America/Los_Angeles", "Asia/Kolkata", "Indian/Chagos", "Etc/UTC"]
+         "America/Indiana/Knox", "America/Los_Angeles", "Asia/Kolkata", "Indian/Chagos", "Etc/UTC", "Factory"]
+
+
+def geojs(zone="America/Los_Angeles", **more):
+    """GeoJS's answer for an address (get.geojs.io/v1/ip/geo.json), as it
+    sends it: where the address is thought to be, the zone among it."""
+    d = {"organization_name": "Example ISP", "region": "California", "accuracy": 20, "asn": 64500,
+         "organization": "AS64500 Example ISP", "timezone": zone, "longitude": "-122.4194", "country_code3": "USA",
+         "area_code": "0", "ip": "203.0.113.7", "city": "Somewhere Town", "country": "United States",
+         "continent_code": "NA", "country_code": "US", "latitude": "37.7749"}
+    d.update(more)
+    return json.dumps(d)
 
 
 def zoneinfo(tmp):
@@ -73,6 +88,11 @@ def zoneinfo(tmp):
         f.write(ISO)
     with open(os.path.join(root, "not-a-zone"), "w") as f:
         f.write("hello")
+    # tzdata's links that aren't zones (trixie's): one out to /etc/localtime
+    # (here, tmp's), one in to New York.
+    os.symlink(os.path.join(tmp, "localtime"), os.path.join(root, "localtime"))
+    os.symlink("America/New_York", os.path.join(root, "posixrules"))
+    os.symlink("Etc/UTC", os.path.join(root, "UTC"))
     return root
 
 
@@ -135,12 +155,30 @@ class Parsing(unittest.TestCase):
         self.assertIn(("Europe/London", "Europe", "London", "United Kingdom"), zones)
 
     def test_a_zone_this_console_has(self):
+        Timedated(self.tmp, self.root)  # tmp's /etc/localtime, at London
         for good in ("Europe/London", "America/Argentina/Buenos_Aires", "Etc/UTC"):
             self.assertTrue(tz.zone_ok(good, self.root), good)
         for bad in ("Mars/Olympus", "../../etc/passwd", "Europe/../../x", "/etc/passwd", "not-a-zone", "", None,
                     "Europe/London\n", "<html>", "Europe/London; rm", "posix/Europe/London", 42,
-                    '{"error": true, "reason": "RateLimited"}'):
+                    '{"error": true, "reason": "RateLimited"}', "localtime"):
             self.assertFalse(tz.zone_ok(bad, self.root), repr(bad))
+
+    def test_only_the_pickers_zones(self):
+        """An answer counts only if it's one of the picker's zones: not
+        tzdata's "localtime" (set, it would point /etc/localtime at itself),
+        "Factory", "posixrules", UTC or Etc's."""
+        Timedated(self.tmp, self.root)
+        t = tz.TimeZone(None, lambda *a, **k: None, zoneinfo=self.root)
+        self.assertTrue(t.known("America/Los_Angeles"))
+        for bad in ("localtime", "Factory", "posixrules", "UTC", "Etc/UTC", "Mars/Olympus", None, 42):
+            self.assertFalse(t.known(bad), repr(bad))
+
+    def test_what_an_answer_says(self):
+        self.assertEqual(tz.said_zone(geojs()), "America/Los_Angeles")
+        self.assertEqual(tz.said_zone(geojs(" Asia/Tokyo ")), "Asia/Tokyo")
+        self.assertEqual(tz.said_zone("Europe/London"), "Europe/London", "a service answering with the zone alone")
+        for none in (geojs(None), json.dumps({"ip": "203.0.113.7"}), "[1, 2]", "{not json", '{"timezone": 7}', None):
+            self.assertIsNone(tz.said_zone(none), repr(none))
 
     def test_the_zone_in_use(self):
         td = Timedated(self.tmp, self.root, "America/Los_Angeles")
@@ -164,12 +202,17 @@ class Parsing(unittest.TestCase):
     def test_the_lookup_is_https(self):
         self.assertTrue(tz.LOOKUP_URL.startswith("https://"), tz.LOOKUP_URL)
 
+    def test_the_service(self):
+        """GeoJS, whose terms allow a console's one request; not ipapi.co,
+        whose keyless tier is a trial "not meant for use in production"."""
+        self.assertEqual(tz.LOOKUP_URL, "https://get.geojs.io/v1/ip/geo.json")
+
 
 class Server:
     """A look-up service on localhost: answers with body (and status), and
     keeps what each request sent."""
 
-    def __init__(self, body=b"America/Los_Angeles\n", status=200, tls=None):
+    def __init__(self, body=geojs().encode(), status=200, tls=None):
         self.body, self.status, self.seen = body, status, []
         outer = self
 
@@ -206,15 +249,17 @@ class Server:
 
 class Lookup(unittest.TestCase):
     def test_one_get_and_nothing_else(self):
+        """No User-Agent: nothing says a Couchmix console is asking."""
         s = Server()
         self.addCleanup(s.close)
-        self.assertEqual(tz.lookup(s.url), ("America/Los_Angeles", None))
+        body, err = tz.lookup(s.url)
+        self.assertIsNone(err)
+        self.assertEqual(tz.said_zone(body), "America/Los_Angeles")
         self.assertEqual(len(s.seen), 1)
         req = s.seen[0]
         self.assertEqual((req["method"], req["path"], req["body"]), ("GET", "/timezone/", b""))
-        self.assertEqual(sorted(k.lower() for k in req["headers"]),
-                         ["accept", "accept-encoding", "connection", "host", "user-agent"])
-        self.assertEqual(req["headers"]["User-Agent"], "couchmix")
+        self.assertEqual(sorted(k.lower() for k in req["headers"]), ["accept", "accept-encoding", "connection", "host"])
+        self.assertEqual(req["headers"]["Accept-Encoding"], "identity")
 
     def test_a_refusal_or_no_answer(self):
         s = Server(b'{"error": true, "reason": "RateLimited"}', status=429)
@@ -259,6 +304,7 @@ class Flow(unittest.TestCase):
         self.root = zoneinfo(self.tmp)
         self.td = Timedated(self.tmp, self.root)
         self.marker = os.path.join(self.tmp, "time-zone-auto")
+        self.how_file = os.path.join(self.tmp, "time-zone.json")
         self.logs = []
         self.answers = []  # what the look-up says, in turn
         self.asked = 0
@@ -266,14 +312,24 @@ class Flow(unittest.TestCase):
         self.clock = Clock()
 
     def make(self, marked=True):
+        """couchmix-system's TimeZone, started afresh: called again, a
+        restart (the marker and the how-file as the last one left them)."""
         if marked:
             with open(self.marker, "w") as f:
-                f.write("a new console\n")
+                f.write("never chosen (couchmix-20261008-test): looked up once the console is online\n")
         t = tz.TimeZone(self.td.run, lambda kind, **f: self.logs.append((kind, f)), marker=self.marker,
                         online=lambda: self.is_online, localtime=self.td.localtime, zoneinfo=self.root,
-                        fetch=self.fetch, clock=self.clock)
+                        fetch=self.fetch, clock=self.clock, how_file=self.how_file)
         self.addCleanup(t.stop)
         return t
+
+    def restart(self, t):
+        t.stop()
+        return self.make(marked=False)
+
+    def kept(self):
+        with open(self.marker) as f:
+            return json.load(f)
 
     def fetch(self):
         self.asked += 1
@@ -289,7 +345,7 @@ class Flow(unittest.TestCase):
 
     def test_looked_up_once_online(self):
         t = self.make()
-        self.answers = [("America/Los_Angeles", None)]
+        self.answers = [(geojs("America/Los_Angeles"), None)]
         self.is_online = False
         t.start()
         st = t.wire()
@@ -307,6 +363,9 @@ class Flow(unittest.TestCase):
         self.clock.t += 100000
         self.assertFalse(t.poke())
         self.assertEqual(self.asked, 1, "one request")
+        logged = json.dumps(self.logs)
+        for where in ("37.7749", "-122.4194", "Somewhere Town", "203.0.113.7", "Example ISP", "California"):
+            self.assertNotIn(where, logged, "nothing of the answer but the zone")
 
     def test_never_on_a_console_set_up_from_a_computer(self):
         """setup.sh writes no marker: the dev Pi's America/Los_Angeles stays,
@@ -325,8 +384,8 @@ class Flow(unittest.TestCase):
 
     def test_tried_again_later(self):
         t = self.make()
-        self.answers = [(None, "ConnectionRefusedError"), (None, "http_429"), ("Mars/Olympus", None),
-                        ("<html>", None), ("Asia/Tokyo", None)]
+        self.answers = [(None, "ConnectionRefusedError"), (None, "http_429"), (geojs("Mars/Olympus"), None),
+                        ("<html>", None), (geojs("Asia/Tokyo"), None)]
         t.start()
         waits = []
         for _ in range(4):
@@ -348,21 +407,126 @@ class Flow(unittest.TestCase):
         self.assertEqual(len(self.td.calls), 1, "only a zone is ever set")
         errors = [f["error"] for k, f in self.logs if k == "time_zone_look_failed"]
         self.assertEqual(errors, ["lookup_failed", "lookup_failed", "bad_answer", "bad_answer"])
+        self.assertEqual([f.get("answer") for k, f in self.logs if k == "time_zone_look_failed"][2:],
+                         ["Mars/Olympus", "<html>"], "only what it said the zone was")
+
+    def test_not_for_ever(self):
+        """A service that never answers is asked LOOKS times, no more:
+        then never again, and Settings > Time zone is the way."""
+        t = self.make()
+        t.start()
+        waits = []
+        while t.poke():
+            self.settle(t)
+            if t.wire()["gave_up"]:
+                break
+            waits.append(t.next_look - self.clock.t)
+            self.clock.t = t.next_look
+        self.assertEqual(waits, [60.0, 300.0, 1800.0, 3600.0, 3600.0, 3600.0, 3600.0])
+        self.assertEqual(self.asked, tz.LOOKS)
+        for _ in range(48):
+            self.clock.t += 3600
+            self.assertFalse(t.poke())
+        st = t.wire()
+        self.assertEqual((st["zone"], st["auto"], st["gave_up"], st["error"]),
+                         ("Europe/London", True, True, "lookup_failed"))
+        self.assertEqual(self.asked, 8, "8 requests in all")
+        t = self.restart(t)
+        t.start()
+        self.clock.t += 100000
+        self.assertFalse(t.poke(), "after a restart too")
+        self.assertTrue(t.wire()["gave_up"])
+        self.assertEqual(self.asked, 8)
+        self.assertTrue(t.choose("Asia/Tokyo")[0], "chosen in Settings instead")
+        st = self.settle(t)
+        self.assertEqual((st["zone"], st["auto"], st["gave_up"], st["how"]), ("Asia/Tokyo", False, False, "chosen"))
+
+    def test_a_restart_neither_hurries_nor_forgets(self):
+        """The failures are kept in the marker: couchmix-system starting
+        again (a crash, a reboot) waits as the last failure said, and goes
+        on counting."""
+        t = self.make()
+        t.start()
+        t.poke()
+        self.settle(t)
+        self.clock.t += 60
+        t.poke()
+        self.settle(t)
+        self.assertEqual(self.asked, 2)
+        self.assertEqual(self.kept(), {"failures": 2, "error": "lookup_failed", "zone": None})
+        for _ in range(5):  # restarts in a row, online all along
+            t = self.restart(t)
+            t.start()
+            self.assertEqual(t.wire()["error"], "lookup_failed")
+            self.assertFalse(t.poke(), "not straight away")
+            self.clock.t += 10
+        self.assertEqual(self.asked, 2, "no request for a restart")
+        self.clock.t += 300
+        self.answers = [(geojs("Asia/Tokyo"), None)]
+        self.assertTrue(t.poke())
+        st = self.settle(t)
+        self.assertEqual((st["zone"], st["how"], st["auto"]), ("Asia/Tokyo", "looked_up", False))
+        self.assertEqual(self.asked, 3)
+
+    def test_how_its_set_after_a_restart(self):
+        t = self.make()
+        self.answers = [(geojs("America/Los_Angeles"), None)]
+        t.start()
+        t.poke()
+        self.assertEqual(self.settle(t)["how"], "looked_up")
+        t = self.restart(t)
+        t.start()
+        self.assertEqual((t.wire()["zone"], t.wire()["how"]), ("America/Los_Angeles", "looked_up"))
+        self.assertTrue(t.choose("Asia/Tokyo")[0])
+        self.settle(t)
+        t = self.restart(t)
+        t.start()
+        self.assertEqual((t.wire()["zone"], t.wire()["how"]), ("Asia/Tokyo", "chosen"))
+        self.td.point("Europe/Amsterdam")  # set by something else (sudo timedatectl, say)
+        t = self.restart(t)
+        t.start()
+        self.assertEqual((t.wire()["zone"], t.wire()["how"]), ("Europe/Amsterdam", None), "not said of another")
+
+    def test_only_one_of_the_pickers_zones(self):
+        """tzdata's names that aren't the picker's zones are bad answers:
+        "localtime" would point /etc/localtime at itself."""
+        t = self.make()
+        self.answers = [(geojs(z), None) for z in ("localtime", "Factory", "posixrules", "UTC", "Etc/UTC")]
+        t.start()
+        for _ in range(5):
+            self.assertTrue(t.poke())
+            st = self.settle(t)
+            self.assertEqual((st["zone"], st["error"], st["auto"]), ("Europe/London", "bad_answer", True))
+            self.clock.t = t.next_look
+        self.assertEqual(self.td.calls, [], "nothing set")
+        self.assertTrue(os.path.exists(self.marker))
 
     def test_timedated_saying_no(self):
+        """The answer's kept, in the marker too, and only the setting is
+        tried again: online or not, after a restart too, and never another
+        request."""
         t = self.make()
         self.td.deny = True
-        self.answers = [("Asia/Tokyo", None), ("Asia/Tokyo", None)]
+        self.answers = [(geojs("Asia/Tokyo"), None), (geojs("Europe/Amsterdam"), None)]
         t.start()
         t.poke()
         st = self.settle(t)
         self.assertEqual((st["zone"], st["auto"], st["error"]), ("Europe/London", True, "denied"))
         self.assertTrue(os.path.exists(self.marker), "still never chosen")
-        self.td.deny = False
+        self.assertEqual(self.kept(), {"failures": 1, "error": "denied", "zone": "Asia/Tokyo"})
+        self.is_online = False
         self.clock.t += 60
-        self.assertTrue(t.poke())
+        self.assertTrue(t.poke(), "offline: nothing's asked of anyone")
         st = self.settle(t)
-        self.assertEqual((st["zone"], st["auto"], st["error"]), ("Asia/Tokyo", False, None))
+        self.assertEqual((st["zone"], st["error"]), ("Europe/London", "denied"))
+        t = self.restart(t)
+        t.start()
+        self.td.deny = False
+        self.assertTrue(t.poke(), "straight away after a restart: no request")
+        st = self.settle(t)
+        self.assertEqual((st["zone"], st["auto"], st["error"], st["how"]), ("Asia/Tokyo", False, None, "looked_up"))
+        self.assertEqual(self.asked, 1, "one request")
+        self.assertEqual([c[-1] for c in self.td.calls], ["Asia/Tokyo"] * 3)
 
     def test_the_households_choice(self):
         t = self.make()

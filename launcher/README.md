@@ -188,7 +188,9 @@ it opens Test.
 
 Time zone (decided 2026-10-08) is one row, the zone in use ("Los Angeles
 United States"), and under it how it came to be: on a console from the
-image couchmix-system looks it up the first time it's online. A opens the
+image couchmix-system looks it up the first time it's online (connectivity
+full), and says so after a restart too; if it couldn't, choose it here. A
+console set up from a computer says nothing there. A opens the
 regions as tzdata names them (Americas, Europe, ...), and A on one its
 cities, each with its country, seven at a time, LB and RB a letter at a
 time, the zone in use ticked; B goes back a level. A city chosen is set

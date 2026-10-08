@@ -105,7 +105,7 @@ class TimeZone(Driver, unittest.TestCase):
     def ready(self, world, setup, marked):
         import fake_bt
         import fake_library_supervisor as fls
-        self.server = Server(b"America/Los_Angeles\n")
+        self.server = Server()  # GeoJS's answer, Los Angeles in it
         self.addCleanup(self.server.close)
         self.bt = fake_bt.FakeBt(os.path.join(self.tmp, "bt.sock"))
         self.addCleanup(self.bt.close)

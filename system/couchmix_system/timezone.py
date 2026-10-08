@@ -9,16 +9,25 @@ online. So, once:
     set up from a computer, the dev Pi, is never changed by itself) and the
     console is online (NetworkManager's connectivity full, network.py),
     the zone is looked up: one HTTPS GET of LOOKUP_URL, which answers with
-    the time zone of the address the request comes from. Nothing else is
-    sent: no cookie, no identifier, only the request line and its headers.
-  - A zone this console has (tzdata's file) is set through
-    systemd-timedated (`timedatectl set-timezone`), which polkit lets the
-    console's user do and nothing else of timedated's (the rule
-    spike/pi/steps/time.sh writes). Then the marker goes: it's never looked
-    up again, here or after a restart.
-  - A look that fails (no answer, a refusal, an answer that isn't a zone,
-    timedated saying no) is tried again later, while still online:
-    RETRY_S after the first failure, longer after each, then every hour.
+    what it makes of the address the request comes from, its time zone
+    among it. Nothing else is sent: no cookie, no identifier, no
+    User-Agent; the request line, Host, Accept, Accept-Encoding
+    (http.client's "identity") and Connection. Only the time zone is read
+    from the answer; nothing else of it is kept or logged.
+  - The answer counts only if it's one of the picker's zones (tzdata's
+    zone.tab) with its TZif file here. It's set through systemd-timedated
+    (`timedatectl set-timezone`), which polkit lets the console's user do
+    and nothing else of timedated's (the rule spike/pi/steps/time.sh
+    writes). Then the marker goes: it's never looked up again, here or
+    after a restart. The how-file (~/couchmix/time-zone.json) says it was
+    looked up, so Settings can say so after a restart too.
+  - A look that fails (no answer, a refusal, an answer that isn't one of
+    the zones) is tried again later, while still online: RETRY_S after the
+    first failure, longer after each, then every hour, LOOKS requests at
+    most; then never again, and Settings > Time zone is the way. The
+    failures are kept in the marker, so a restart neither starts the count
+    again nor looks before the wait is over. An answer timedated refused is
+    kept there too, and only the setting is tried again: no second request.
   - The household's choice (Settings > Time zone: a region, then a city,
     from tzdata's zone.tab) is set the same way and takes the marker away
     too. A zone someone chose is never changed by itself.
@@ -30,6 +39,7 @@ service's loop.
 """
 
 import http.client
+import json
 import os
 import queue
 import re
@@ -44,25 +54,39 @@ from .wificountry import NAMES, iso3166, read_text, sort_key
 ZONEINFO = "/usr/share/zoneinfo"
 LOCALTIME = "/etc/localtime"
 TIMEDATECTL = "timedatectl"
-# ipapi.co: free, no key, HTTPS, and the zone alone as plain text
-# ("America/Los_Angeles"). worldtimeapi.org/api/ip reset the connection
-# when this was written (2026-10-08).
-LOOKUP_URL = "https://ipapi.co/timezone/"
+# GeoJS (geojs.io): free, no key, HTTPS only. Its terms ask only that
+# nobody makes an excessive number of requests (a console makes one, LOOKS
+# at most, ever), and its privacy policy says it keeps no access logs. It
+# answers with JSON about the address (a few hundred bytes), the zone in
+# "timezone". Not ipapi.co: its keyless tier is a trial, "not meant for use
+# in production or deployments" (its pricing page, 2026-10-08).
+# worldtimeapi.org/api/ip reset the connection that day.
+LOOKUP_URL = "https://get.geojs.io/v1/ip/geo.json"
 LOOKUP_S = 10.0  # the request's timeout; the whole look (a name lookup can hang) gets a few more
 RETRY_S = (60.0, 300.0, 1800.0, 3600.0)  # after the 1st, 2nd, 3rd failure; then the last, each time
+LOOKS = 8  # failures, and then no more looks: 8 requests at most, over about 5 hours online
 CALL_S = 20.0
-ANSWER_MAX = 256  # bytes of the answer read
+ANSWER_MAX = 4096  # bytes of the answer read
 # The regions of tzdata's names, as the picker says them.
 REGION_NAMES = {"America": "Americas", "Indian": "Indian Ocean"}
 ZONE = re.compile(r"[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){0,2}")
+ERRORS = ("lookup_failed", "bad_answer", "denied", "no_timedatectl", "not_set", "failed")
+HOWS = ("looked_up", "chosen")
 
 
 def zone_ok(name, zoneinfo=ZONEINFO):
-    """A time zone this console has: a tzdata name with its TZif file."""
+    """A time zone this console has: a tzdata name with its TZif file,
+    and not a link out of zoneinfo (tzdata's "localtime" is one, to
+    /etc/localtime)."""
     if not isinstance(name, str) or not ZONE.fullmatch(name) or name.split("/")[0] in ("posix", "right"):
         return False
+    path = os.path.join(zoneinfo, name)
     try:
-        with open(os.path.join(zoneinfo, name), "rb") as f:
+        if os.path.islink(path) and os.path.isabs(os.readlink(path)):
+            return False
+        if not os.path.realpath(path).startswith(os.path.realpath(zoneinfo) + os.sep):
+            return False
+        with open(path, "rb") as f:
             return f.read(4) == b"TZif"
     except OSError:
         return False
@@ -111,10 +135,27 @@ def zone_of_link(target, zoneinfo=ZONEINFO):
     return None
 
 
+def said_zone(body):
+    """The zone an answer names: GeoJS's JSON's "timezone", or the whole
+    answer when it's text (a service answering with the zone alone). None
+    when there's none."""
+    if not isinstance(body, str):
+        return None
+    said = body
+    if body.lstrip()[:1] in ("{", "["):
+        try:
+            d = json.loads(body)
+        except ValueError:
+            return None
+        said = d.get("timezone") if isinstance(d, dict) else None
+    return said.strip() if isinstance(said, str) else None
+
+
 def lookup(url=LOOKUP_URL, timeout=LOOKUP_S):
     """One GET of url: (what it answered, None) or (None, why not). HTTPS
     with the system's certificates, checked. Only the request line and its
-    headers go."""
+    headers go: Host and Accept-Encoding (http.client's), Accept and
+    Connection; no User-Agent."""
     u = urllib.parse.urlsplit(url)
     try:
         if u.scheme == "https":
@@ -125,7 +166,7 @@ def lookup(url=LOOKUP_URL, timeout=LOOKUP_S):
         else:
             return None, "bad_url"
         try:
-            c.request("GET", u.path or "/", headers={"User-Agent": "couchmix", "Accept": "text/plain",
+            c.request("GET", u.path or "/", headers={"Accept": "application/json, text/plain",
                                                      "Connection": "close"})
             r = c.getresponse()
             body = r.read(ANSWER_MAX)
@@ -135,19 +176,21 @@ def lookup(url=LOOKUP_URL, timeout=LOOKUP_S):
         return None, type(e).__name__
     if r.status != 200:
         return None, f"http_{r.status}"
-    return body.decode("ascii", "replace").strip(), None
+    return body.decode("utf-8", "replace").strip(), None
 
 
 class TimeZone:
     """The state, and a thread that does the work. online: whether the
     console is online now (the network's connectivity full). marker: the
-    never-chosen marker's path, or None (never looked up)."""
+    never-chosen marker's path, or None (never looked up). how_file: where
+    how the zone was set is kept, or None."""
 
     def __init__(self, run, log, changed=lambda: None, marker=None, online=lambda: False, localtime=LOCALTIME,
-                 zoneinfo=ZONEINFO, timedatectl=TIMEDATECTL, url=LOOKUP_URL, fetch=None, clock=time.monotonic):
+                 zoneinfo=ZONEINFO, timedatectl=TIMEDATECTL, url=LOOKUP_URL, fetch=None, clock=time.monotonic,
+                 how_file=None):
         self.run, self.log, self.changed, self.online = run, log, changed, online
         self.marker, self.localtime, self.zoneinfo = marker, localtime, zoneinfo
-        self.timedatectl, self.url, self.clock = timedatectl, url, clock
+        self.timedatectl, self.url, self.clock, self.how_file = timedatectl, url, clock, how_file
         self.fetch = fetch or (lambda: self.fetch_within(LOOKUP_S + 5))
         self.lock = threading.Lock()
         self.jobs = queue.Queue()
@@ -155,10 +198,11 @@ class TimeZone:
         self.running = False
         self.zones = None  # [(zone, region, city, country)], read once
         self.looking = False  # a look queued or under way
-        self.failures = 0
+        self.failures = 0  # in a row, kept in the marker
+        self.kept = None  # a looked-up zone timedated hasn't set yet: set again, not looked up again
         self.next_look = 0.0  # clock(): no look before
         self.st = {"zone": None, "region": "", "city": "", "country": "", "auto": False, "busy": None,
-                   "how": None, "error": None}
+                   "how": None, "error": None, "gave_up": False}
 
     # ── what goes out ──
     def wire(self):
@@ -166,6 +210,7 @@ class TimeZone:
             return dict(self.st)
 
     def set(self, **kw):
+        told = ("zone", "auto", "how", "error", "gave_up")
         with self.lock:
             before = dict(self.st)
             self.st.update(kw)
@@ -176,9 +221,8 @@ class TimeZone:
                                country=z[3] if z else "")
             after = dict(self.st)
         if before != after:
-            if {k: before[k] for k in ("zone", "auto", "how", "error")} != \
-                    {k: after[k] for k in ("zone", "auto", "how", "error")}:
-                self.log("time_zone", **{k: after[k] for k in ("zone", "auto", "how", "error")})
+            if {k: before[k] for k in told} != {k: after[k] for k in told}:
+                self.log("time_zone", **{k: after[k] for k in told})
             self.changed()
 
     def list(self):
@@ -189,9 +233,17 @@ class TimeZone:
             self.zones = zone_tab(read_text(os.path.join(self.zoneinfo, "zone.tab")), countries)
         return self.zones
 
+    def known(self, zone):
+        """One of the picker's zones, with its file here."""
+        return isinstance(zone, str) and zone in {z[0] for z in self.list()} and zone_ok(zone, self.zoneinfo)
+
     def auto(self):
         """Never chosen: the marker's there."""
         return bool(self.marker) and os.path.exists(self.marker)
+
+    def gave_up(self):
+        """Looked up LOOKS times and never answered: Settings is the way."""
+        return self.kept is None and self.failures >= LOOKS and self.auto()
 
     def read(self):
         """The zone in use: /etc/localtime's, else Debian's /etc/timezone."""
@@ -203,10 +255,54 @@ class TimeZone:
             z = (read_text(os.path.join(os.path.dirname(self.localtime), "timezone")) or "").strip() or None
         return z if z and ZONE.fullmatch(z) else None
 
+    # ── what's kept: the marker's failures, and how the zone was set ──
+    def read_json(self, path):
+        try:
+            d = json.loads(read_text(path) or "")
+        except ValueError:
+            return {}
+        return d if isinstance(d, dict) else {}
+
+    def write_json(self, path, d, what):
+        """Written whole, or not at all."""
+        tmp = os.path.join(os.path.dirname(path), "." + os.path.basename(path) + ".new")
+        try:
+            with open(tmp, "w") as f:
+                json.dump(d, f)
+                f.write("\n")
+            os.replace(tmp, path)
+        except OSError as e:
+            self.log("time_zone_" + what, ok=False, error=str(e)[:200])
+
+    def save_marker(self):
+        """The failures so far, and an answer still to be set, in the marker
+        (customize.sh's line of text before the first)."""
+        if self.auto():
+            self.write_json(self.marker, {"failures": self.failures, "error": self.wire()["error"],
+                                          "zone": self.kept}, "marker")
+
+    def read_how(self, zone):
+        d = self.read_json(self.how_file) if self.how_file else {}
+        return d.get("how") if d.get("how") in HOWS and zone and d.get("zone") == zone else None
+
+    def write_how(self, how, zone):
+        if self.how_file:
+            self.write_json(self.how_file, {"how": how, "zone": zone}, "how")
+
     # ── asks, from the service's loop ──
     def start(self):
         self.list()
-        self.set(zone=self.read(), auto=self.auto())
+        zone, auto = self.read(), self.auto()
+        m = self.read_json(self.marker) if auto else {}
+        f = m.get("failures")
+        self.failures = min(f, LOOKS) if isinstance(f, int) and not isinstance(f, bool) and f > 0 else 0
+        self.kept = m.get("zone") if self.known(m.get("zone")) else None
+        error = m.get("error") if m.get("error") in ERRORS else "lookup_failed" if self.failures else None
+        if self.failures and self.kept is None:
+            # A restart waits as the last failure said, and doesn't count again.
+            self.next_look = self.clock() + RETRY_S[min(self.failures, len(RETRY_S)) - 1]
+        self.set(zone=zone, auto=auto, how=None if auto else self.read_how(zone), error=error if auto else None,
+                 gave_up=self.gave_up())
         self.running = True
         self.thread = threading.Thread(target=self.work, name="time-zone", daemon=True)
         self.thread.start()
@@ -219,10 +315,14 @@ class TimeZone:
 
     def poke(self):
         """The network changed, or a while went by: a look, if one's due
-        (never chosen, online, not too soon after the last that failed)."""
+        (never chosen, online, not too soon after the last that failed, not
+        given up), or the setting of an answer timedated refused (online or
+        not: nothing's asked of anyone)."""
         if not self.running or self.looking or not self.auto():
             return False
-        if not self.online() or self.clock() < self.next_look:
+        if self.kept is None and (self.failures >= LOOKS or not self.online()):
+            return False
+        if self.clock() < self.next_look:
             return False
         self.looking = True
         self.jobs.put(("look", {}))
@@ -230,7 +330,7 @@ class TimeZone:
 
     def choose(self, zone):
         """The household's choice. (ok, error)."""
-        if not isinstance(zone, str) or zone not in {z[0] for z in self.list()} or not zone_ok(zone, self.zoneinfo):
+        if not self.known(zone):
             return False, "unknown_zone"
         self.jobs.put(("choose", {"zone": zone}))
         return True, None
@@ -266,39 +366,54 @@ class TimeZone:
         self.failures += 1
         wait = RETRY_S[min(self.failures, len(RETRY_S)) - 1]
         self.next_look = self.clock() + wait
-        self.log("time_zone_look_failed", error=error, again_s=wait, failures=self.failures, **more)
-        self.set(busy=None, error=error, zone=self.read(), auto=self.auto())
+        self.set(busy=None, error=error, zone=self.read(), auto=self.auto(), gave_up=self.gave_up())
+        self.log("time_zone_look_failed", error=error, again_s=None if self.gave_up() else wait,
+                 failures=self.failures, kept=self.kept, **more)
+        self.save_marker()
 
     def do_look(self):
         if not self.auto():
-            return self.set(zone=self.read(), auto=False)
-        self.set(busy="looking")
-        t0 = self.clock()
-        answer, err = self.fetch()
-        took = round((self.clock() - t0) * 1000)
-        if err:
-            return self.failed("lookup_failed", detail=err, took_ms=took)
-        if not zone_ok(answer, self.zoneinfo):
-            return self.failed("bad_answer", answer=(answer or "")[:64], took_ms=took)
-        if not self.auto():
-            # Chosen while the look was out: the choice stands.
-            self.log("time_zone_looked_up", zone=answer, took_ms=took, used=False)
-            return self.set(busy=None, zone=self.read(), auto=False)
-        self.log("time_zone_looked_up", zone=answer, took_ms=took, used=True)
+            return self.set(zone=self.read(), auto=False, gave_up=False)
+        answer = self.kept
+        if answer is None:
+            if self.failures >= LOOKS:
+                return None
+            self.set(busy="looking")
+            t0 = self.clock()
+            body, err = self.fetch()
+            took = round((self.clock() - t0) * 1000)
+            if err:
+                return self.failed("lookup_failed", detail=err, took_ms=took)
+            said = said_zone(body)
+            if not self.known(said):
+                # Only what it said the zone was, never the rest of the answer.
+                return self.failed("bad_answer", answer=None if said is None else said[:64], took_ms=took)
+            answer = said
+            if not self.auto():
+                # Chosen while the look was out: the choice stands.
+                self.log("time_zone_looked_up", zone=answer, took_ms=took, used=False)
+                return self.set(busy=None, zone=self.read(), auto=False)
+            self.log("time_zone_looked_up", zone=answer, took_ms=took, used=True)
+        else:
+            self.set(busy="setting")
         ok, err = self.apply(answer)
         if not ok:
+            self.kept = answer  # set again later; never looked up again
             return self.failed(err, zone_wanted=answer)
-        self.failures = 0
+        self.failures, self.kept = 0, None
         self.unmark()
-        self.set(busy=None, zone=self.read(), auto=self.auto(), how="looked_up", error=None)
+        self.write_how("looked_up", answer)
+        self.set(busy=None, zone=self.read(), auto=self.auto(), how="looked_up", error=None, gave_up=False)
 
     def do_choose(self, zone):
         self.set(busy="setting")
         ok, err = self.apply(zone)
         if ok:
+            self.failures, self.kept = 0, None
             self.unmark()
+            self.write_how("chosen", zone)
         self.set(busy=None, zone=self.read(), auto=self.auto(), how="chosen" if ok else self.wire()["how"],
-                 error=None if ok else err)
+                 error=None if ok else err, gave_up=self.gave_up())
 
     def unmark(self):
         if not self.marker:

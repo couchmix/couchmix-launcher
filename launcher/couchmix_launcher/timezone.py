@@ -9,7 +9,8 @@ household's choice:
 
 - Settings > Time zone: one row saying the zone in use ("Los Angeles
   United States"), and under it how it came to be (looked up, or to be
-  looked up once the console is online). A opens the regions as tzdata
+  looked up once the console is online, or that it couldn't be: choose it
+  here). A opens the regions as tzdata
   has them (Africa, Americas, Antarctica, ...), the one in use ticked, over
   Settings as the TV's modes are; A on a region opens its cities, each
   with its country, seven at a time, LB and RB a letter at a time, the
@@ -17,6 +18,8 @@ household's choice:
   and B there back to Settings.
 - The first-time setup's last step (the TV check) says the zone under its
   buttons, and where to change it.
+- "Online" here is what couchmix-system looks it up at: connectivity full
+  (Ethernet plugged in, with no way out, isn't).
 - The top bar's clock is drawn again as soon as the zone changes (the
   header's zone), not at the next minute.
 """
@@ -42,7 +45,7 @@ def clean_tz(d, safe):
     return {"zone": zone, "region": s(d.get("region")), "city": s(d.get("city")), "country": s(d.get("country"), 80),
             "auto": d.get("auto") is True, "busy": d.get("busy") if d.get("busy") in ("looking", "setting") else None,
             "how": d.get("how") if d.get("how") in ("looked_up", "chosen") else None,
-            "error": s(d.get("error"), 30) or None}
+            "error": s(d.get("error"), 30) or None, "gave_up": d.get("gave_up") is True}
 
 
 def clean_zones(rows, safe):
@@ -126,11 +129,24 @@ class TimeZoneScreens:
         row = R("picker", t.get("city") or t["zone"], t.get("country") or t.get("region") or "", ("tz",))
         return [G(rows=[row], note=self.tz_note())]
 
+    def tz_online(self):
+        """Online as couchmix-system looks the zone up: connectivity full."""
+        return (self.net or {}).get("connectivity") == "full"
+
+    def tz_looking(self):
+        """A look under way, or about to be: never chosen, online, and
+        nothing failed yet."""
+        t = self.tz
+        return t.get("busy") == "looking" or bool(t.get("auto") and self.tz_online() and not t.get("error")
+                                                  and not t.get("gave_up"))
+
     def tz_note(self):
         """How the zone came to be, under its row."""
         t = self.tz
-        if t.get("busy") == "looking" or (t.get("auto") and self.online() and not t.get("error")):
+        if self.tz_looking():
             return "Looking up the time zone where the console is..."
+        if t.get("auto") and t.get("gave_up"):
+            return "The console couldn't look up its time zone. You can choose it here."
         if t.get("auto") and t.get("error"):
             return ("The console couldn't look up its time zone. It tries again later, or you can choose it "
                     "here.")
@@ -197,8 +213,13 @@ class TimeZoneScreens:
             return ""
         where = self.tz_where()
         t = self.tz
-        if t.get("auto") and (t.get("busy") == "looking" or self.online() and not t.get("error")):
+        if t.get("auto") and self.tz_looking():
             return f"Time zone: {where} for now. Looking up the one where the console is..."
+        if t.get("auto") and t.get("gave_up"):
+            return f"Time zone: {where}. The console couldn't look up its own: you can choose it in Settings."
+        if t.get("auto") and t.get("error") and self.tz_online():
+            return (f"Time zone: {where} for now. The console couldn't look up its own yet and tries again later. "
+                    "You can choose it in Settings.")
         if t.get("auto"):
             return (f"Time zone: {where}, until the console is online and looks up its own. You can choose it in "
                     "Settings.")

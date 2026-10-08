@@ -21,6 +21,8 @@ restarted as at boot); the test profile is deleted after each round.
 Milestone 018's: Settings > Network as the Pi has it (its scan is real;
 no network row is ever pressed: nothing is joined or forgotten), and the
 test screen with B held, the ring filling (it leaves at 2 s).
+Milestone 020's: Settings > Time zone, between Storage and About (no A
+on it: the zone isn't touched).
 Nothing else is answered yes: every other dialog is cancelled, and no
 order is pressed. Writes DIR/<screen>-<mode>.png and DIR/shots.json.
 """
@@ -239,7 +241,7 @@ class Shots:
                 self.note("Screen off after's choices didn't open")
             self.tap("b", 0.4)  # nothing chosen
             self.tap("b", 0.4)
-            for sec in ("sound", "controllers", "network", "storage", "about", "power"):
+            for sec in ("sound", "controllers", "network", "storage", "timezone", "about", "power"):
                 self.tap("down", 0.5)
                 if sec == "network":
                     # The real network and a scan's list (milestone 018).
@@ -254,12 +256,14 @@ class Shots:
             t = self.tap("a", 0.5)
             if self.wait("power_ask", t, 2.0, action="reboot"):
                 self.grim(f"dialog-restart-{mode}")
+            else:
+                self.note("the Restart dialog didn't open")
             self.tap("b", 0.4)  # Cancel: the focus is on it, and B cancels
             # The pairing screen, from Controllers' Pair a controller: a
             # few seconds of real scanning, then Done.
             self.tap("b", 0.3)
-            for _ in range(4):
-                self.tap("up", 0.2)  # Controllers, from Power (Network between, milestone 018)
+            for _ in range(5):
+                self.tap("up", 0.2)  # Controllers, from Power (Network, Storage, Time zone and About between)
             self.tap("a", 0.3)  # in, on Pair a controller
             t = self.tap("a", 0.2)
             if self.wait("pair_open", t, 3.0, why="menu"):

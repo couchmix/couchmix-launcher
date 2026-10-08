@@ -88,15 +88,24 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
   to. While `~/couchmix/time-zone-auto` is there (the image writes it;
   `spike/pi/setup.sh` doesn't, so the dev Pi keeps America/Los_Angeles)
   it has never been chosen, and once the console is online (connectivity
-  full) it's looked up: one HTTPS GET of `https://ipapi.co/timezone/`
-  (free, no key; the answer is the zone as text, checked against
-  tzdata's files), nothing else sent. It's set with `timedatectl
-  set-timezone`, which polkit lets the console's user do and nothing
-  else of timedated's (`spike/pi/steps/time.sh`), and the marker goes:
-  never looked up again. A look that fails, or that timedated refuses,
-  is tried again 1, 5 and 30 minutes later, then hourly, while online.
+  full) it's looked up: one HTTPS GET of GeoJS's
+  `https://get.geojs.io/v1/ip/geo.json` (free, no key, and its terms
+  allow it; ipapi.co's keyless tier is a trial, not for devices). Only
+  Host, Accept, Accept-Encoding and Connection go with it: no
+  User-Agent, nothing else. Only the answer's `timezone` is read, and it
+  counts only if it's one of the picker's zones (tzdata's `zone.tab`).
+  It's set with `timedatectl set-timezone`, which polkit lets the
+  console's user do and nothing else of timedated's
+  (`spike/pi/steps/time.sh`), and the marker goes: never looked up
+  again. A look that fails is tried again 1, 5 and 30 minutes later,
+  then hourly, while online, 8 requests at most; then Settings is the
+  way. The failures are kept in the marker, so a restart neither hurries
+  the next look nor starts the count again. An answer timedated refused
+  is kept there too, and only the setting is tried again.
   Settings > Time zone (a region, then a city, from tzdata's `zone.tab`)
   sets it the same way and takes the marker away too.
+  `~/couchmix/time-zone.json` keeps how the zone in use was set (looked
+  up or chosen), for Settings' note after a restart.
 - **The root helper:** `/usr/local/libexec/couchmix-wifi-country`, run
   only as `couchmix-wifi-country@<XX|world>.service`, a sandboxed oneshot
   that polkit lets the console's user start, no other verb, unit or user.
@@ -231,8 +240,11 @@ python3 system/sim/devmode/run.py
 The time zone (`tests/test_timezone.py`) runs with the rest: tzdata's
 zones as the picker lists them, the look-up against a server on
 localhost (one GET, nothing else sent; a certificate nobody signed
-refused), and the flow against a pretend timedated: looked up once online,
-never without the marker, tried again later, the household's choice.
+refused; only the answer's zone read), and the flow against a pretend
+timedated: looked up once online, never without the marker, only the
+picker's zones taken, tried again later but 8 times at most, a restart
+neither hurrying nor forgetting that, a refused answer set again without
+asking again, how it was set kept, the household's choice.
 The polkit rule against the real timedated is checked on the image
 (`image/test-firstboot.sh`).
 

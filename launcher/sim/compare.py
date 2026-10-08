@@ -65,6 +65,7 @@ SCREENS = [
     ("order", "27-order", "Change player order"),
     ("order-pressed", "27-order-pressed", "Change player order: A on the second pad"),
     ("settings-storage", "31-settings-storage", "Settings: Storage"),
+    ("settings-timezone", "31-settings-timezone", "Settings: Time zone"),
     ("settings-about", "32-settings-about", "Settings: About"),
     ("settings-power", "33-settings-power", "Settings: Power"),
     ("pairing-two", "25-paired-two", "Pairing: two pads paired, a third connecting"),

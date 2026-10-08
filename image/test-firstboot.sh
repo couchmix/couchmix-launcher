@@ -198,6 +198,18 @@ check_tz "set through timedated as the user: never looked up after" \
   'r["time_zone"]["zone"] == "Asia/Tokyo" and r["time_zone"]["how"] == "chosen" and not r["time_zone"]["auto"]'
 check "the zone in use, and the marker gone" \
   'readlink /etc/localtime | grep "/Asia/Tokyo$" && test ! -e /home/couchmix/couchmix/time-zone-auto'
+check "how it was set kept, the user's" \
+  'test "$(stat -c %U /home/couchmix/couchmix/time-zone.json)" = couchmix && cat /home/couchmix/couchmix/time-zone.json'
+in_c runuser -u couchmix -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user restart couchmix-system.service \
+  || true
+tz=
+for i in $(seq 1 60); do
+  tz=$(tz_ask '{"cmd": "time_zone"}' 2> /dev/null || true)
+  [ -n "$tz" ] && break
+  sleep 0.5
+done
+check_tz "couchmix-system started again: still chosen, and said so (Settings' note)" \
+  'r["time_zone"]["zone"] == "Asia/Tokyo" and r["time_zone"]["how"] == "chosen" and not r["time_zone"]["auto"]'
 
 echo "== developer mode"
 # The boot partition's cmdline.txt and config.txt, for setup.sh's run.

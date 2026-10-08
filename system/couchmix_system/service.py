@@ -40,7 +40,7 @@ whenever something in them changes:
    "time_zone": {"zone": "Europe/London" | null, "region": "Europe", "city": "London",
                  "country": "United Kingdom" | "", "auto": bool, "busy": null | "looking" | "setting",
                  "how": null | "looked_up" | "chosen", "error": null | "lookup_failed" | "bad_answer" |
-                 "denied" | "no_timedatectl" | "not_set" | "failed"},
+                 "denied" | "no_timedatectl" | "not_set" | "failed", "gave_up": bool},
    "devmode": {"available", "on", "locked", "busy", "ssh", "keys", "extras", "error",
                "enroll": null | {"code", "for_s", "tries_left", "ended", "key", "pending", ...}, ...}}
   MODE: {"id": "1920x1080@60000", "width", "height", "hz", "label"}. The
@@ -68,8 +68,11 @@ whenever something in them changes:
   time_zone (timezone.py): the zone in use (/etc/localtime's) and what the
   picker calls it. auto: never chosen (the image's marker), so it's looked
   up once the console is online; busy: a look or a choice under way; how:
-  how this service set it since it started; error: the last look's or
-  choice's failure (a look is tried again later).
+  how it was set, while it's still that zone (kept in
+  ~/couchmix/time-zone.json; null on a console nobody set it on, the dev
+  Pi); error: the last look's or choice's failure (a look is tried again
+  later); gave_up: never chosen, and looked up timezone.LOOKS times
+  without an answer: not looked up again, Settings is the way.
   screen: the setting (milestone 016; settings.py) and whether the outputs
   are on, as wlopm last left them or said at start. The launcher runs the
   idle timer, as it sees the presses; this service turns the outputs off
@@ -370,7 +373,8 @@ class Service:
             online=self.network.online, localtime=getattr(args, "localtime", None) or timezone.LOCALTIME,
             zoneinfo=getattr(args, "zoneinfo", None) or timezone.ZONEINFO,
             timedatectl=getattr(args, "timedatectl", None) or timezone.TIMEDATECTL,
-            url=getattr(args, "time_zone_url", None) or timezone.LOOKUP_URL)
+            url=getattr(args, "time_zone_url", None) or timezone.LOOKUP_URL,
+            how_file=getattr(args, "time_zone_how", None))
         self.nm_monitor = None
         self.nm_retry = MONITOR_RETRY_S[0]
         self.net_due = False
@@ -1095,8 +1099,11 @@ def main(argv=None):
     p.add_argument("--time-zone-marker", default=os.path.join(home, "couchmix", "time-zone-auto"),
                    help="while this file is there the time zone was never chosen, and it's looked up once "
                         "the console is online (timezone.py); the image writes it, setup.sh doesn't")
+    p.add_argument("--time-zone-how", default=os.path.join(home, "couchmix", "time-zone.json"),
+                   help="how the time zone in use was set (looked up or chosen), kept for Settings")
     p.add_argument("--time-zone-url", default=timezone.LOOKUP_URL,
-                   help="where the time zone is looked up: one GET, answered with the zone as text")
+                   help="where the time zone is looked up: one GET, answered with JSON whose \"timezone\" "
+                        "is the zone, or the zone as text")
     p.add_argument("--timedatectl", default=timezone.TIMEDATECTL, help="the timedatectl command")
     p.add_argument("--kernel-cmdline", default="/proc/cmdline",
                    help="its video= mode is checked against the TV's EDID (see edid.py)")

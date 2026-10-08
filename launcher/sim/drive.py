@@ -575,9 +575,13 @@ def screens(ctx):
     pad.press("down", 0.1)  # Network (milestone 018: network_part has its shots)
     pad.press("down", 0.5)  # Storage
     ctx.shot("31-settings-storage")
+    t = pad.press("down", 0.5)  # Time zone (decided 2026-10-08)
+    ctx.check("time_zone_section", ctx.wait_log("focus_moved", t, timeout=2, screen="settings", to=5))
+    ctx.shot("31-settings-timezone")
     pad.press("down", 0.5)  # About
     ctx.shot("32-settings-about")
-    pad.press("down", 0.3)  # Power
+    t = pad.press("down", 0.3)  # Power
+    ctx.check("power_section", ctx.wait_log("focus_moved", t, timeout=2, screen="settings", to=7))
     ctx.shot("33-settings-power")
     pad.press("confirm", 0.2)  # in, on Restart
     t = pad.press("confirm", 0.4)
