@@ -820,6 +820,15 @@ class TasksMax(Base):
         gid, term, tterm, kills, launch = self.ended("threads_abort")
         self.assert_tasks_max(gid, term, tterm, kills)
 
+    def test_one_refused_mid_load_saves_after_the_load(self):
+        # Refused a thread with a 3 s load still to go in its frame: the
+        # SIGKILL waits for the load as a quit's does, so it saves and goes.
+        gid, term, tterm, kills, launch = self.ended("threads_load")
+        self.assert_tasks_max(gid, term, tterm, kills)
+        self.assertEqual([(k["reason"], k["sig"]) for k in kills], [("tasks_max", "SIGTERM")])
+        self.assertEqual(tterm["rc"], 0)
+        self.assertGreater(tterm["t"] - kills[0]["t"], 2.5)
+
     def test_refused_before_its_first_frame(self):
         # Gone within milliseconds of the refusal, often before the
         # watchdog has read the scope: the scope's parent still counts it.
@@ -1473,8 +1482,10 @@ class LongLoad(Base):
     frames. That's life while the bytes move; a load whose bytes stop, or
     never move, is a hang at the usual deadline, and a cart stuck in its own
     code is ended as before. The fake's load starts after 30 frames (about
-    0.5 s) and takes 3 s, three times the deadline here."""
-    extra = ("--heartbeat-deadline", "1.0", "--warmup", "0", "--quit-grace", "1.5")
+    0.5 s) and takes 3 s, three times the deadline here. Loads that never
+    end (a new load number four times a second) are life for no more than
+    --load-deadline, 6 s here, from the last frame."""
+    extra = ("--heartbeat-deadline", "1.0", "--warmup", "0", "--quit-grace", "1.5", "--load-deadline", "6")
 
     def start(self, mode):
         gid = self.install("/game.wasc")
@@ -1504,6 +1515,22 @@ class LongLoad(Base):
         self.assertEqual(term["reason"], "hang", term)
         kill = [e for e in self.sup.events() if e["kind"] == "kill"][-1]
         return kill, kill["t"] - self.frames()[-1][1]
+
+    def until_loading(self):
+        deadline = time.monotonic() + 5
+        while not self.loading() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(self.loading(), self.sup.output())
+
+    def quit_timed_out(self, m):
+        """A quit_timeout's terminated event, and how long after the last
+        frame its SIGKILL came."""
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertIsNotNone(term, self.sup.output())
+        self.assertEqual(term["reason"], "quit_timeout", term)
+        kills = [e for e in self.sup.events() if e["kind"] == "kill"]
+        self.assertEqual([k["sig"] for k in kills], ["SIGTERM", "SIGKILL"], kills)
+        return term, kills[-1]["t"] - self.frames()[-1][1]
 
     def test_a_load_that_moves_is_alive(self):
         m = self.start("load")
@@ -1629,6 +1656,226 @@ class LongLoad(Base):
         self.assertEqual(term["reason"], "hang")
         self.assertTrue(term["detail"].startswith("no heartbeat while paused for "), term)
         self.assertIn("loading stopped at 85 of 256 MiB", term["detail"])
+
+    def test_loads_that_never_end_are_a_hang_at_the_load_deadline(self):
+        # A cart stuck in a loop around wc_load_asset inside one frame: a
+        # new load four times a second, all its bytes in, never a frame.
+        # Each line is life, but no more than --load-deadline of them.
+        m = self.start("load_endless")
+        kill, after_frame = self.hung(m)
+        self.assertEqual(kill["detail"][:12], "loading for ", kill)
+        self.assertIn("s without a frame (--load-deadline 6.0s)", kill["detail"])
+        self.assertTrue(6.0 <= after_frame <= 6.6, after_frame)
+        self.assertGreater(max(e["load"] for e in self.loading()), 12)
+
+    def test_close_game_while_loads_never_end(self):
+        # The quit waits for the load as ever, but no longer than the load
+        # deadline: then SIGKILL, as quit_timeout, which counts.
+        m = self.start("load_endless")
+        self.until_loading()
+        r = self.c.call("quit")
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(1.5 <= r["within_s"] <= 6.0, r)
+        term, after_frame = self.quit_timed_out(m)
+        self.assertTrue(term["detail"].startswith("did not exit within 1.5s of SIGTERM; loading for "), term)
+        self.assertTrue(6.0 <= after_frame <= 6.6, after_frame)
+        self.assertEqual(self.game(self.c.events("terminated", m)[0]["game"])["failures"], 1)
+
+    def test_home_then_close_game_while_loads_never_end(self):
+        m = self.start("load_endless")
+        self.until_loading()
+        self.assertTrue(self.c.call("home")["ok"])
+        time.sleep(1.0)
+        self.assertEqual(self.c.call("status")["state"], "paused")
+        self.assertTrue(self.c.call("quit")["ok"])
+        term, after_frame = self.quit_timed_out(m)
+        self.assertIn("loading for ", term["detail"])
+        self.assertTrue(6.0 <= after_frame <= 6.6, after_frame)
+        # It never got to the end of its frame to suspend.
+        self.assertEqual([e for e in self.sup.events() if e["kind"] == "runner_suspended"], [])
+
+    def test_paused_while_loads_never_end_is_a_hang(self):
+        m = self.start("load_endless")
+        self.until_loading()
+        self.assertTrue(self.c.call("home")["ok"])
+        kill, after_frame = self.hung(m)
+        self.assertEqual(kill["detail"][:12], "loading for ", kill)
+        self.assertTrue(kill["detail"].endswith(" while paused"), kill)
+        self.assertTrue(6.0 <= after_frame <= 6.6, after_frame)
+
+    def test_restart_during_a_load(self):
+        # The old game saves and goes once its load and frame are done,
+        # past the grace; then it starts again.
+        m = self.start("load")
+        self.until_loading()
+        self.assertTrue(self.c.call("restart")["ok"])
+        term = self.c.wait_event("terminated", m, 10)
+        self.assertIsNotNone(term, self.sup.output())
+        self.assertEqual((term["reason"], term["restart"]), ("quit", True), term)
+        self.assertEqual(self.loading()[-1]["done"], 256 << 20)
+        kills = [e for e in self.sup.events() if e["kind"] == "kill"]
+        self.assertEqual([(k["reason"], k["sig"]) for k in kills], [("quit", "SIGTERM")])
+        since = self.c.msgs.index(term)
+        self.assertIsNotNone(self.c.wait_event("state", since, 10, state="running"), self.sup.output())
+
+    def test_resume_before_the_load_ends(self):
+        # Home, then Resume while the load is still going: the runner hasn't
+        # got to the end of its frame, so it never suspends, and plays on
+        # once the load is done.
+        m = self.start("load")
+        self.until_loading()
+        self.assertTrue(self.c.call("home")["ok"])
+        time.sleep(0.3)
+        self.assertTrue(self.c.call("resume")["ok"])
+        time.sleep(4.0)
+        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
+        self.assertEqual(self.c.call("status")["state"], "running")
+        kinds = {e["kind"] for e in self.sup.events()}
+        self.assertNotIn("runner_suspended", kinds)
+        self.assertEqual(self.loading()[-1]["done"], 256 << 20)
+        self.assertLess(time.monotonic() - self.frames()[-1][1], 0.5)  # frames again
+
+
+class LongLoadSigstop(Base):
+    """Home with --pause sigstop stops a load where it is: the time it's
+    stopped isn't time without a frame."""
+    extra = LongLoad.extra + ("--pause", "sigstop")
+    start, frames, loading, until_loading = LongLoad.start, LongLoad.frames, LongLoad.loading, LongLoad.until_loading
+
+    def test_a_pause_longer_than_the_load_deadline(self):
+        m = self.start("load")
+        self.until_loading()
+        self.assertTrue(self.c.call("home")["ok"])
+        time.sleep(7.0)  # past --load-deadline
+        self.assertTrue(self.c.call("resume")["ok"])
+        time.sleep(4.0)  # the rest of the load
+        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
+        self.assertEqual(self.c.call("status")["state"], "running")
+        self.assertEqual(self.loading()[-1]["done"], 256 << 20)
+        self.assertLess(time.monotonic() - self.frames()[-1][1], 0.5)
+
+    def test_close_game_from_a_long_pause_mid_load(self):
+        # SIGTERM, SIGCONT: the load goes on from where it stopped, and the
+        # quit waits for it.
+        m = self.start("load")
+        self.until_loading()
+        self.assertTrue(self.c.call("home")["ok"])
+        time.sleep(7.0)
+        self.assertTrue(self.c.call("quit")["ok"])
+        term = self.c.wait_event("terminated", m, 10)
+        self.assertIsNotNone(term, self.sup.output())
+        self.assertEqual(term["reason"], "quit", term)
+        self.assertEqual(self.loading()[-1]["done"], 256 << 20)
+
+
+class LaunchLoad(Base):
+    """Loads before the first frame (wc_init's, which the runner reports
+    too): moving bytes hold off --launch-deadline (1.5 s here), up to
+    --load-deadline (5 s) from the launch. The fake's load_first is a 3 s
+    load before anything else."""
+    extra = ("--launch-deadline", "1.5", "--heartbeat-deadline", "1.0", "--quit-grace", "1.5",
+             "--load-deadline", "5")
+
+    def launch(self, mode):
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, mode)
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        return gid, m
+
+    def test_a_launch_that_loads_past_the_deadline(self):
+        gid, m = self.launch("load_first")
+        self.assertIsNotNone(self.c.wait_event("state", m, 10, state="running"), self.sup.output())
+        evs = self.sup.events()
+        first = [e for e in evs if e["kind"] == "first_frame"][-1]
+        self.assertGreater(first["launch_s"], 2.9)
+        loads = [e for e in evs if e["kind"] == "loading"]
+        self.assertTrue(loads and all(e["t"] < first["t"] for e in loads), loads)
+        self.assertEqual(loads[-1]["done"], 256 << 20)
+        self.assertTrue(self.c.call("quit")["ok"])
+        self.assertEqual(self.c.wait_event("terminated", m, 10)["reason"], "quit")
+
+    def test_a_launch_whose_loads_never_end(self):
+        gid, m = self.launch("load_first_endless")
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertIsNotNone(term, self.sup.output())
+        self.assertEqual((term["reason"], term["detail"]),
+                         ("launch_timeout", "no frame within 5.0s; still loading (--load-deadline 5.0s)"))
+        evs = self.sup.events()
+        launch = [e for e in evs if e["kind"] == "launch"][-1]
+        kill = [e for e in evs if e["kind"] == "kill"][-1]
+        self.assertTrue(5.0 <= kill["t"] - launch["t"] <= 5.6, kill)
+        self.assertEqual(self.game(gid)["failures"], 1)
+
+    def test_cancel_during_a_launch_load(self):
+        # B on the starting screen mid-load: SIGTERM, and the runner goes
+        # once its load is done, past the grace. Cancelled, not a failure.
+        gid, m = self.launch("load_first")
+        deadline = time.monotonic() + 5
+        while not [e for e in self.sup.events() if e["kind"] == "loading"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        r = self.c.call("quit")
+        self.assertTrue(r.get("cancelled"), r)
+        term = self.c.wait_event("terminated", m, 10)
+        self.assertIsNotNone(term, self.sup.output())
+        self.assertEqual(term["reason"], "cancelled", term)
+        kills = [e for e in self.sup.events() if e["kind"] == "kill"]
+        self.assertEqual([k["sig"] for k in kills], ["SIGTERM"], kills)
+        self.assertEqual(self.game(gid)["failures"], 0)
+
+
+@unittest.skipUnless(RUNNER, "needs wasmcart-run")
+class LoadLoopRealRunner(Base):
+    """The real runner on a cart stuck in a loop of 1 MiB loads inside one
+    frame (the bench's load_loop cart): its A lines, a new load number four
+    times a second, keep it alive only up to --load-deadline (5 s here)
+    after its last frame. Then it's a hang; and Close game meanwhile is a
+    quit_timeout there, not a wait for ever."""
+    runner = RUNNER
+    extra = ("--heartbeat-deadline", "2", "--warmup", "0", "--quit-grace", "1.5", "--load-deadline", "5")
+
+    def launch_loop(self):
+        sys.path.insert(0, os.path.join(SPIKE, "bench"))
+        import couchmix_bench as bench
+        path = os.path.join(self.sup.dirs["carts"], "zz-loadloop.wasc")
+        bench.bigload_cart(path, False, 500, assets=bench.LOOP_ASSETS, loop=True)
+        m = self.c.mark()
+        r = self.c.call("launch", cart="zz-loadloop.wasc")
+        self.assertTrue(r["ok"], r)
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        return m
+
+    def ended(self, m, reason):
+        """The terminated event, the kill's time after the last frame, and
+        the loading records."""
+        term = self.c.wait_event("terminated", m, 20)
+        self.assertIsNotNone(term, self.sup.output())
+        self.assertEqual(term["reason"], reason, term)
+        evs = self.sup.events()
+        launch = [e for e in evs if e["kind"] == "launch"][-1]
+        with open(launch["frames"]) as f:
+            last = int(f.read().split()[-1]) / 1e6
+        kill = [e for e in evs if e["kind"] == "kill"][-1]
+        self.assertEqual(kill["sig"], "SIGKILL", kill)
+        return term, kill["t"] - last, [e for e in evs if e["kind"] == "loading"]
+
+    def test_a_hang_at_the_load_deadline(self):
+        m = self.launch_loop()
+        term, after, loads = self.ended(m, "hang")
+        self.assertTrue(term["detail"].startswith("loading for "), term)
+        self.assertTrue(5.0 <= after <= 5.7, after)
+        self.assertGreater(max(e["load"] for e in loads), 10)
+
+    def test_close_game_meanwhile(self):
+        m = self.launch_loop()
+        deadline = time.monotonic() + 10
+        while not [e for e in self.sup.events() if e["kind"] == "loading"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        r = self.c.call("quit")
+        self.assertTrue(r["ok"], r)
+        term, after, _ = self.ended(m, "quit_timeout")
+        self.assertIn("loading for ", term["detail"])
+        self.assertTrue(5.0 <= after <= 5.7, after)
 
 
 class EntryCap(Base):
@@ -2771,6 +3018,25 @@ class Logs(Base):
         self.assertLess(len(log), 100 * 1024 + 130 * 1024 + 64 * 1024)
         self.assertTrue([e for e in self.sup.events() if e["kind"] == "run_log_cut"])
         self.assertEqual(self.game(gid)["last_run"]["reason"], "quit")
+
+    def test_cut_during_a_long_load(self):
+        # 64 KB every quarter second of a 3 s load, and no frame meanwhile:
+        # the log is cut on the load's progress as on frames.
+        gid = self.install("/game.wasc")
+        set_fake_mode(self.root, "load_log")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        deadline = time.monotonic() + 5
+        while not [e for e in self.sup.events() if e["kind"] == "loading"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        time.sleep(2.0)  # still loading
+        evs = self.sup.events()
+        loads = [e for e in evs if e["kind"] == "loading"]
+        self.assertTrue(loads and loads[-1]["done"] < loads[-1]["total"], loads)
+        self.assertTrue([e for e in evs if e["kind"] == "run_log_cut"], self.sup.output())
+        self.assertTrue(self.c.call("quit")["ok"])
+        self.assertEqual(self.c.wait_event("terminated", m, 10)["reason"], "quit")
 
 
 class Network(Base):

@@ -1124,6 +1124,18 @@ MiB = 1 << 20
 # bytes, as baked art that's compressed already is, and text-like bytes
 # that deflate takes to about half. Both are loaded into one buffer.
 BIG_ASSETS = (("a256.bin", 256 * MiB, False), ("b600.bin", 600 * MiB, True))
+# The load_loop cart's one asset: a small one, loaded over and over.
+LOOP_ASSETS = (("s1.bin", 1 * MiB, False),)
+
+
+def bigload_main_assets(entry_cap):
+    """BIG_ASSETS as the console takes them: its validator refuses a file
+    over entry_cap (256 MiB unless the supervisor has --max-entry-bytes), so
+    the deflated one is 256 MiB there, which is still past the heartbeat
+    deadline on the Pi from a cold card."""
+    if entry_cap >= BIG_ASSETS[1][1]:
+        return BIG_ASSETS
+    return BIG_ASSETS[0], ("b256.bin", min(256 * MiB, entry_cap), True)
 BL_INFO, BL_TIME, BL_STEP, BL_NEXT, BL_FLAG, BL_STRS, BL_FB = 0x400, 0x500, 0x600, 0x608, 0x610, 0x800, 0x1000
 BL_DEST = 1 * MiB
 
@@ -1135,18 +1147,22 @@ def bigload_marks(k):
     return head, head ^ 0xFFFFFFFF
 
 
-def bigload_wasm(threaded, start_ms, gap_ms=2000.0):
+def bigload_wasm(threaded, start_ms, gap_ms=2000.0, assets=None, loop=False):
     """The big_loads cart's module, ABI 4, 8x8, byte by byte like
-    init_cart. wc_render waits until the cart's time_ms reaches start_ms,
-    then loads a256.bin and, gap_ms of game time later, b600.bin, both into
-    the buffer at BL_DEST, and logs "bigload a256 ok" (or BAD) when the
-    size and both planted words are right; the same for b600. Game time
+    init_cart. assets: BIG_ASSETS unless given. wc_render waits until the
+    cart's time_ms reaches start_ms,
+    then loads the first asset (a256.bin) and, gap_ms of game time later,
+    the second (b600.bin), both into the buffer at BL_DEST, and logs
+    "bigload a256 ok" (or BAD) when the size and both planted words are
+    right; the same for the second. Game time
     leaves out a long load past its first 250 ms (the runner's clamp), so
     the gap comes after the load. threaded: a WASI-threads cart instead
     (shared memory, imported as the runner's threads need), whose wc_render
     logs "bigload worker start" at start_ms, spawns a thread that makes the
     same two loads, and logs "bigload worker done" once it has, rendering
-    all the while."""
+    all the while. loop: at start_ms wc_render loads the first asset over
+    and over and never returns, as a cart stuck in a retry loop would."""
+    assets = assets or BIG_ASSETS
     def leb(n):
         out = bytearray()
         while True:
@@ -1198,7 +1214,7 @@ def bigload_wasm(threaded, start_ms, gap_ms=2000.0):
                 name("env") + name("wc_load_asset") + b"\x00" + leb(3)]
     spawn, log_fn, load_fn = 0, len(imports) - 2, len(imports) - 1
     get_info = len(imports)
-    region = max(size for _, size, _ in BIG_ASSETS)
+    region = max(size for _, size, _ in assets)
     pages = (BL_DEST + region) // 65536 + 1
 
     def call(f):
@@ -1209,7 +1225,7 @@ def bigload_wasm(threaded, start_ms, gap_ms=2000.0):
         return i32(p) + i32(n) + call(log_fn)
 
     def load(k, local):
-        nm, size, _ = BIG_ASSETS[k]
+        nm, size, _ = assets[k]
         head, tail = bigload_marks(k)
         p, n = s(nm)
         label = nm.split(".")[0]
@@ -1235,6 +1251,11 @@ def bigload_wasm(threaded, start_ms, gap_ms=2000.0):
                        + if_ + log("bigload worker BAD spawn") + end + then(1), timed)
                   + step(1, log("bigload worker done") + then(2), flagged))
         thread = load(0, 2) + load(1, 2) + i32(BL_FLAG) + i32(1) + b"\xfe\x17\x02\x00"
+    elif loop:
+        p, n = s(assets[0][0])
+        spin = (b"\x03\x40" + i32(p) + i32(n) + i32(BL_DEST) + i32(region) + call(load_fn) + b"\x1a"
+                + b"\x0c\x00" + end)  # loop: wc_load_asset, drop, br 0
+        render = step(0, log("bigload loop start") + spin, timed)
     else:
         render = step(0, load(0, 0) + then(1), timed) + step(1, load(1, 0) + then(2), timed)
     init = i32(BL_NEXT) + f64(float(start_ms)) + store64
@@ -1264,10 +1285,10 @@ def bigload_wasm(threaded, start_ms, gap_ms=2000.0):
             + sec(11, vec([b"\x00" + i32(a) + end + leb(len(d)) + d for a, d in segs])))
 
 
-def bigload_cart(path, threaded, start_ms):
+def bigload_cart(path, threaded, start_ms, assets=None, loop=False):
     """Writes the big_loads cart to path, a chunk at a time (it's about
-    560 MB): manifest.json, cart.wasm (bigload_wasm) and BIG_ASSETS, each
-    with its marks planted at its start and end. A zip of its own making,
+    560 MB): manifest.json, cart.wasm (bigload_wasm) and assets (BIG_ASSETS
+    unless given), each with its marks planted at its start and end. A zip of its own making,
     under 4 GiB, so no zip64, and deflated at level 1 to be quick on the
     Pi. Returns the seconds it took."""
     t0 = time.monotonic()
@@ -1280,8 +1301,10 @@ def bigload_cart(path, threaded, start_ms):
         text += r.choice(words) + b" "
     text = bytes(text[:chunk])
 
+    assets = assets or BIG_ASSETS
+
     def pieces(k):
-        _, size, deflated = BIG_ASSETS[k]
+        _, size, deflated = assets[k]
         head, tail = bigload_marks(k)
         for at in range(0, size, chunk):
             b = bytearray(text if deflated else os.urandom(chunk))[:size - at]
@@ -1294,8 +1317,8 @@ def bigload_cart(path, threaded, start_ms):
     manifest = json.dumps({"name": "Big Loads" + (" (threads)" if threaded else ""), "version": "1.0",
                            "abi": 4}).encode()
     files = [("manifest.json", False, [manifest]),
-             ("cart.wasm", False, [bigload_wasm(threaded, start_ms)])]
-    files += [(nm, deflated, pieces(k)) for k, (nm, _, deflated) in enumerate(BIG_ASSETS)]
+             ("cart.wasm", False, [bigload_wasm(threaded, start_ms, assets=assets, loop=loop)])]
+    files += [(nm, deflated, pieces(k)) for k, (nm, _, deflated) in enumerate(assets)]
     entries = []
     with open(path, "wb") as f:
         for nm, deflated, chunks in files:
@@ -1388,7 +1411,8 @@ def bigload_seen(seen, text, keys):
             seen[k] = time.monotonic()
 
 
-BIG_LOAD_KEYS = [f"bigload {nm.split('.')[0]} {r}" for nm, _, _ in BIG_ASSETS for r in ("ok", "BAD")]
+def big_load_keys(assets):
+    return [f"bigload {nm.split('.')[0]} {r}" for nm, _, _ in assets for r in ("ok", "BAD")]
 
 
 def big_loads_main(ctx, sa, mem_max):
@@ -1398,9 +1422,15 @@ def big_loads_main(ctx, sa, mem_max):
     deadline = float(sa.get("heartbeat_deadline", ctx.args.heartbeat_deadline))
     cart = "zz-bigload.wasc"
     path = os.path.join(ctx.args.carts, cart)
-    a_total, b_total = BIG_ASSETS[0][1], BIG_ASSETS[1][1]
+    # The validator's one-file cap (library/validate.py's CAPS), unless the
+    # supervisor was started with another.
+    cap = parse_size(sa.get("max_entry_bytes") or "256M")
+    assets = bigload_main_assets(cap)
+    (a_name, a_total, _), (b_name, b_total, _) = assets
+    a_label, b_label = a_name.split(".")[0], b_name.split(".")[0]
     ctx.ensure_idle()
-    out = {"cart_build_s": round(bigload_cart(path, False, (warmup + 2) * 1000), 1)}
+    out = {"entry_cap_mib": cap >> 20, "assets_mib": [a_total >> 20, b_total >> 20],
+           "cart_build_s": round(bigload_cart(path, False, (warmup + 2) * 1000, assets=assets), 1)}
     # The launcher lists it again, as after a couchmix-dev push: Home then
     # shows its tile first and focused, and A on it resumes.
     ctx.sup.call("carts_changed")
@@ -1414,10 +1444,6 @@ def big_loads_main(ctx, sa, mem_max):
         out["page_cache_dropped"] = drop_caches()
         r, ev = ctx.launch(cart, timeout=float(sa.get("launch_deadline", 15.0)) + 5)
         if not r.get("ok"):
-            if r.get("reason") == "cart_too_large" and "unpacks to" in (r.get("detail") or ""):
-                return False, {**out, "error": f"the console refuses the cart: {r['detail']} (the "
-                                              "validator's one-file cap; start the supervisor with "
-                                              "--max-entry-bytes 600M or more)"}
             return False, {**out, "error": f"refused: {r}"}
         if not ev:
             return False, {**out, "error": "the cart never drew its first frame"}
@@ -1428,8 +1454,8 @@ def big_loads_main(ctx, sa, mem_max):
             evs = ctx.sup_events(launch["t"])
             if any(e["kind"] == "terminated" for e in evs):
                 break
-            bigload_seen(seen, read_text(launch["log"]), BIG_LOAD_KEYS)
-            b_done = any(k.startswith("bigload b600") for k in seen)
+            bigload_seen(seen, read_text(launch["log"]), big_load_keys(assets))
+            b_done = any(k.startswith(f"bigload {b_label}") for k in seen)
             if t_home is None:
                 if b_done:
                     break  # over before Home could go in: reported below
@@ -1482,8 +1508,8 @@ def big_loads_main(ctx, sa, mem_max):
                 "load_s": round(end - start[-1], 2) if end and start else None,
                 "load_end_to_frame_s": round(after[0] - end, 3) if after else None}, end
 
-    out["a256_stored"], _ = facts("a256", a_total)
-    out["b600_deflated"], b_end = facts("b600", b_total)
+    out["a_stored"], _ = facts(a_label, a_total)
+    out["b_deflated"], b_end = facts(b_label, b_total)
     s_at = susp and susp["runner_us"] / 1e6
     home = {"pressed_mid_load": bool(t_home and b_end and t_home < b_end),
             "home_to_load_end_s": round(b_end - t_home, 2) if t_home and b_end else None,
@@ -1497,7 +1523,7 @@ def big_loads_main(ctx, sa, mem_max):
     out["reason"] = term and term.get("reason")
     out["detail"] = term and term.get("detail")
     out["scope_memory_peak_mib"] = term and term.get("memory_peak") and term["memory_peak"] >> 20
-    a, b = out["a256_stored"], out["b600_deflated"]
+    a, b = out["a_stored"], out["b_deflated"]
     ok = (out["reason"] == "quit" and a["loaded"] and b["loaded"]
           and all(x["seen_mid_load"] and x["seen_at_end"] for x in (a, b))
           and a["load_end_to_frame_s"] is not None and a["load_end_to_frame_s"] < 0.5
@@ -1506,7 +1532,7 @@ def big_loads_main(ctx, sa, mem_max):
           and home["resume_to_frame_s"] is not None and home["resume_to_frame_s"] < 1.0
           and 0 < out["vm_hwm_mib"] << 20 < mem_max)
     if not home["pressed_mid_load"] and b["loaded"]:
-        out["error"] = "the 600 MiB load was over before Home went in"
+        out["error"] = f"the {b_total >> 20} MiB load was over before Home went in"
     out["heartbeat_deadline_s"] = deadline
     return ok, out
 
@@ -1519,7 +1545,7 @@ def big_loads_worker(ctx, sa, mem_max):
     runner = sa.get("runner") or "wasmcart-run"
     path = os.path.join(ctx.out_dir, "zz-bigload-threads.wasc")
     out = {"cart_build_s": round(bigload_cart(path, True, 1000), 1)}
-    keys = ["bigload worker start", "bigload worker done", "bigload worker BAD"] + BIG_LOAD_KEYS
+    keys = ["bigload worker start", "bigload worker done", "bigload worker BAD"] + big_load_keys(BIG_ASSETS)
     frames, seen, hwm = [], {}, 0
     proc = None
     try:
@@ -1580,6 +1606,47 @@ def big_loads_worker(ctx, sa, mem_max):
     return ok, out
 
 
+def big_loads_loop(ctx, sa):
+    """A cart stuck in a loop around wc_load_asset inside one frame (a
+    retry of a load that keeps failing, say): the runner's progress lines
+    keep it alive, but only up to the supervisor's --load-deadline from its
+    last frame; then it's a hang."""
+    load_deadline = float(sa.get("load_deadline") or 30.0)
+    cart = "zz-loadloop.wasc"
+    path = os.path.join(ctx.args.carts, cart)
+    ctx.ensure_idle()
+    bigload_cart(path, False, 1000, assets=LOOP_ASSETS, loop=True)
+    ctx.sup.call("carts_changed")
+    launch = term = None
+    try:
+        m = ctx.sup.mark()
+        r, ev = ctx.launch(cart)
+        if not ev:
+            return False, {"error": f"the loop cart never drew its first frame: {r}"}
+        launch = ctx.last_launch()
+        term = ctx.sup.wait_terminated(m, load_deadline + 30)
+        ctx.sup.wait_state("idle", m, 5)
+    finally:
+        if launch and ctx.sup.call("status").get("state") != "idle":
+            ctx.ensure_idle()
+        os.remove(path)
+        ctx.sup.call("carts_changed")
+        ctx.sup.call("reset_failures", cart=cart)
+    evs = ctx.sup_events(launch["t"])
+    kills = [e for e in evs if e["kind"] == "kill"]
+    loads = [e for e in evs if e["kind"] == "loading"]
+    frames = read_frames(launch["frames"])
+    last = frames[-1][1] if frames else None
+    out = {"load_deadline_s": load_deadline, "reason": term and term.get("reason"),
+           "detail": term and term.get("detail"), "loading_records": len(loads),
+           "last_load_number": max((e["load"] for e in loads), default=None),
+           "kill_after_last_frame_s": round(kills[0]["t"] - last, 2) if kills and last else None}
+    after = out["kill_after_last_frame_s"]
+    ok = (out["reason"] == "hang" and (out["detail"] or "").startswith("loading for ")
+          and after is not None and load_deadline <= after < load_deadline + 1.0)
+    return ok, out
+
+
 def sc_big_loads(ctx):
     """Milestone 019: a game that loads a big asset mid-game, from a cold
     page cache, isn't ended. Each part's page cache is dropped first, as
@@ -1595,8 +1662,8 @@ def sc_big_loads(ctx):
     finishes a load before it suspends), with no frames until Resume and a
     frame within 1 s of it; and the runner's peak RSS stays under the
     game's MemoryMax. The 600 MiB asset is over the validator's one-file
-    cap (256 MiB), so this needs a supervisor started with
-    --max-entry-bytes 600M or more.
+    cap (256 MiB), so on a supervisor without --max-entry-bytes 600M (or
+    more) the second asset is a deflated 256 MiB one instead.
 
     From a WASI thread: the console refuses threaded carts (the validator
     wants the memory exported, not imported, and no "wasi" imports), so the
@@ -1606,7 +1673,10 @@ def sc_big_loads(ctx):
     heartbeat deadline, and the peak RSS stays under MemoryMax.
 
     Then the hang check: a cart spinning in wc_render is still ended at
-    the deadline (detected within half a second past it)."""
+    the deadline (detected within half a second past it). And a cart stuck
+    in a loop of 1 MiB loads inside one frame, sending progress for ever,
+    is ended as a hang at the supervisor's --load-deadline after its last
+    frame (within a second past it)."""
     sa = sup_args(ctx)
     mem_max = parse_size(sa.get("memory_max", "1G"))
     deadline = float(sa.get("heartbeat_deadline", ctx.args.heartbeat_deadline))
@@ -1615,9 +1685,10 @@ def sc_big_loads(ctx):
     hang = sc_hang(ctx)
     detect = (hang.get("metrics") or {}).get("detect_s")
     hang_ok = bool(hang.get("passed")) and detect is not None and detect < deadline + 0.5
-    return {"passed": main_ok and worker_ok and hang_ok, "metrics": {
+    loop_ok, loop = big_loads_loop(ctx, sa)
+    return {"passed": main_ok and worker_ok and hang_ok and loop_ok, "metrics": {
         "memory_max_mib": mem_max >> 20, "main_thread": main, "worker_thread": worker,
-        "hang": hang.get("metrics") or hang}}
+        "hang": hang.get("metrics") or hang, "load_loop": loop}}
 
 
 def sc_gl(ctx):

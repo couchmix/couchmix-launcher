@@ -65,6 +65,50 @@ class BigLoadCart(unittest.TestCase):
         res = validate.validate(self.build(True))
         self.assertFalse(res["ok"])
 
+    def test_under_the_consoles_cap_the_second_is_256_mib(self):
+        bench.BIG_ASSETS = self.real
+        self.assertEqual(bench.bigload_main_assets(600 * MiB), self.real)
+        self.assertEqual(bench.bigload_main_assets(validate.CAPS["entry_bytes"]),
+                         (("a256.bin", 256 * MiB, False), ("b256.bin", 256 * MiB, True)))
+        self.assertEqual(validate.CAPS["entry_bytes"], 256 * MiB)  # the bench's default for it
+
+    def test_the_loop_cart(self):
+        path = os.path.join(self.tmp, "loop.wasc")
+        bench.bigload_cart(path, False, 300, assets=bench.LOOP_ASSETS, loop=True)
+        res = validate.validate(path)
+        self.assertTrue(res["ok"], res)
+        if not shutil.which("wasmcart-run"):
+            return
+        # Its frames stop at 300 ms, and the A lines go on, a new load each.
+        r, w = os.pipe()
+        env = {**os.environ, "SDL_VIDEODRIVER": "offscreen", "SDL_RENDER_DRIVER": "software",
+               "SDL_AUDIODRIVER": "dummy", "COUCHMIX_HEARTBEAT_FD": str(w)}
+        p = subprocess.Popen(["wasmcart-run", path], env=env, pass_fds=(w,), stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        os.close(w)
+        lines = []
+        try:
+            deadline = time.monotonic() + 4
+            buf = b""
+            os.set_blocking(r, False)
+            while time.monotonic() < deadline:
+                try:
+                    buf += os.read(r, 65536)
+                except BlockingIOError:
+                    time.sleep(0.05)
+        finally:
+            p.kill()
+            p.wait(10)
+            os.close(r)
+        lines = [ln.split() for ln in buf.decode().splitlines()]
+        kinds = [ln[0] for ln in lines if ln]
+        last_f = len(kinds) - 1 - kinds[::-1].index("F")
+        a = [ln for ln in lines[last_f:] if ln[0] == "A"]
+        self.assertGreater(len(a), 8, kinds[-20:])
+        loads = [int(x[1]) for x in a]
+        self.assertEqual(loads, sorted(set(loads)), "a new load number each line")
+        self.assertTrue(all(int(x[3]) == int(x[4]) == MiB for x in a), a[:3])
+
     @unittest.skipUnless(shutil.which("wasmcart-run"), "needs wasmcart-run (the sim)")
     def test_the_runner_loads_both(self):
         env = {**os.environ, "SDL_VIDEODRIVER": "offscreen", "SDL_RENDER_DRIVER": "software",

@@ -666,6 +666,30 @@ signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
 held = []  # suspended by the supervisor
 signal.signal(signal.SIGUSR1, lambda *_: held.append(1))
 signal.signal(signal.SIGUSR2, lambda *_: held.clear())
+def big_load(n=1, size=256 << 20, steps=12):
+    """One long asset load, as the runner reports it (wasmcart-native's
+    "A <load> <us> <done> <total>"): 3 s, the bytes moving four times a
+    second. SIGTERM and SIGUSR1 wait for it, as in the real one."""
+    for i in range(1, steps + 1):
+        time.sleep(0.25)
+        if mode == "load_log":
+            print(f"load {n} step {i} " + "x" * 65536, flush=True)
+        hb.write(f"A {n} {us()} {size * i // steps} {size}\n")
+def endless_loads():
+    """A cart stuck in a loop that loads a 1 MiB asset inside one frame (a
+    retry of a load that fails its CRC, say): a new load number, all its
+    bytes in, four times a second, for ever."""
+    n = 1
+    while True:
+        time.sleep(0.25)
+        hb.write(f"A {n} {us()} {1 << 20} {1 << 20}\n")
+        n += 1
+# The loads in wc_init, before the cart is loaded (the runner reports
+# those too): load_first's take 3 s, load_first_endless's never end.
+if mode == "load_first":
+    big_load()
+if mode == "load_first_endless":
+    endless_loads()
 hb.write(f"I 4 8 {us()}\n")
 frame = 0
 suspended = False
@@ -698,11 +722,11 @@ while not stop:
         sys.exit(0)
     if mode == "chatty":
         print(f"chatty {frame} " + "x" * 2000, flush=True)
-    if frame == 30 and mode.startswith("load"):
-        # A long asset load on the game's thread, as the runner reports it
-        # (wasmcart-native's "A <load> <us> <done> <total>"): 3 s without
-        # a frame, the bytes moving four times a second, then frames again.
-        # SIGUSR1 meanwhile waits for the load, as the real one does.
+    if frame == 30 and mode == "load_endless":
+        endless_loads()
+    if frame == 30 and mode in ("load", "load_log"):
+        big_load()  # 3 s without a frame, then frames again
+    if frame == 30 and mode in ("load_twice", "load_stall", "load_flat", "load_quiet"):
         # load_stall's bytes stop after 1 s but its lines go on; load_flat's
         # never move off 0; load_quiet's lines stop after 1 s, as a read
         # stuck on the card would; load_twice has two loads, back to back.
@@ -733,6 +757,8 @@ while not stop:
         spawn_until_refused()
         if mode == "threads_abort":
             os.abort()
+        if mode == "threads_load":
+            big_load()  # refused mid-frame, with a long load still to go in it
         while mode == "threads_hang":
             time.sleep(1)
     time.sleep(1 / 60)

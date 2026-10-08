@@ -692,7 +692,8 @@ class Console(netsetup.NetSetup):
     def quitting(self):
         """The suspended game is closing (Close game, or Yes to closing it
         for another): it saves and exits, which can take up to the
-        supervisor's --quit-grace. Until it's gone there's nothing to
+        supervisor's --quit-grace, or, for a game in a long asset load, up
+        to its --load-deadline (30 s). Until it's gone there's nothing to
         choose, and nothing resumes it: the supervisor refuses that too."""
         return bool(self.switch or self.closing)
 

@@ -30,7 +30,9 @@ Commands (client -> supervisor):
   {"cmd": "home", "t": <monotonic>}    pause the game and raise the launcher
   {"cmd": "resume", "t": <monotonic>}  raise the game and continue it
   {"cmd": "quit"}                      SIGTERM the game (it saves), then SIGKILL
-                                       after --quit-grace. While it's launching
+                                       after --quit-grace, or later for a load
+                                       under way (see Hangs) -> {within_s: the
+                                       longest that can take}. While it's launching
                                        and has had no first frame, it's a cancel
                                        (B on the starting screen): the same, with
                                        reason "cancelled", -> {cancelled: true}.
@@ -183,8 +185,21 @@ stop is ended at the same deadline as a cart stuck in its own code, which
 sends nothing, and the hang's detail says where the load stopped. The
 progress goes to events.jsonl as "loading" (load, done, total, runner_us),
 at most once a second, and the end of a load whose start was logged. A
-quit (or restart) waits for a load as the runner does: --quit-grace runs
-from the SIGTERM or the load's last progress, whichever is later.
+quit (or restart, cancel, tasks_max) waits for a load as the runner does:
+--quit-grace runs from the SIGTERM or the load's last progress, whichever
+is later.
+
+Moving loads extend things only so far: --load-deadline (30 s) is the
+longest a game may go without a frame while it loads, counted from its
+last frame (or other line from between frames, or its start). Past it the
+game is a hang ("loading for N s without a frame"), and a quit is a
+quit_timeout. A cart stuck in a loop that loads inside one frame (one that
+retries a load failing its CRC, say) sends progress with a new load number
+four times a second for ever; it's ended there. 30 s is about 1.9 GiB at
+the Pi's cold rate, twice a game's memory. Time stopped under a SIGSTOP
+pause doesn't count. A launch whose loads move (the runner reports
+wc_init's too) may go past --launch-deadline up to --load-deadline from its
+start. The run's log is cut (--run-log-max) during loads as during frames.
 
 Repeated failures: --max-failures abnormal exits in a row (a crash, trap,
 hang, OOM kill, tasks_max, launch timeout or force quit; not the runner's
@@ -498,6 +513,12 @@ class Game:
         self.in_load = False
         self.load_at = None  # when its bytes last moved
         self.load_logged = (None, 0.0)  # (load, when)
+        # The last sign of life from between frames (F, S, R, P or L), from
+        # which --load-deadline counts; when a SIGSTOP pause began; when the
+        # game was sent SIGTERM.
+        self.frame_beat = None
+        self.stopped_at = None
+        self.term_at = None
         self.paused = False
         self.raise_pending = False  # first frame out, held below the launcher
         self.kill_reason = None  # set when the supervisor decides to kill
@@ -985,6 +1006,11 @@ class Supervisor:
         except OSError:
             pass
 
+    def check_log(self, game, now):
+        if now - game.log_checked > 1.0:  # a stat a second, off the loop
+            game.log_checked = now
+            self.cut_run_log(game)
+
     def read_heartbeat(self, game):
         for line in game.hb:
             parts = line.split()
@@ -997,6 +1023,7 @@ class Supervisor:
                 except ValueError:
                     continue
                 self.load_progress(game, load, us, done, total)
+                self.check_log(game, time.monotonic())
                 continue
             # Save lines: W a save is on disk, E a save write failed, I what
             # the runner learned at load. Not heartbeats: a save may be
@@ -1011,7 +1038,7 @@ class Supervisor:
                 continue
             kind, frame, us = parts[0], int(parts[1]), int(parts[2])
             now = time.monotonic()
-            game.last_beat = now
+            game.last_beat = game.frame_beat = now
             game.in_load = False
             if kind == "F":
                 game.frames.write_line(f"{frame} {us}\n")
@@ -1032,9 +1059,7 @@ class Supervisor:
                                 later(self.args.raise_hold, self.raise_game, game, "timeout")
                             else:
                                 self.raise_window(game)
-                if now - game.log_checked > 1.0:  # a stat a second, off the loop
-                    game.log_checked = now
-                    self.cut_run_log(game)
+                self.check_log(game, now)
             elif kind in "SR":
                 self.events.write("runner_" + {"S": "suspended", "R": "resumed"}[kind],
                                   frame=frame, runner_us=us)
@@ -1100,6 +1125,51 @@ class Supervisor:
         return self.load_stopped(game, f"{what} for {now - game.last_beat:.1f}s")
 
     @staticmethod
+    def frameless_since(game):
+        """When the game last showed life from between frames: the start of
+        the stretch a load is in."""
+        return game.frame_beat or game.started
+
+    def load_overrun(self, game, now):
+        """A game whose loads have kept it alive past --load-deadline without
+        a frame: the detail, or None."""
+        long = now - self.frameless_since(game)
+        if game.in_load and long > self.args.load_deadline:
+            return f"loading for {long:.1f}s without a frame (--load-deadline {self.args.load_deadline}s)"
+        return None
+
+    def quit_by(self, game):
+        """When a game sent SIGTERM (a quit, restart, cancel or tasks_max)
+        gets SIGKILL: --quit-grace after the SIGTERM; or, in a load whose
+        bytes move (the runner quits, and saves, once the frame it's in
+        ends), --quit-grace after their last move, but no later than
+        --load-deadline into the stretch without a frame."""
+        a = self.args
+        by = (game.term_at or time.monotonic()) + a.quit_grace
+        if game.in_load and game.load_at is not None:
+            by = max(by, min(game.load_at + a.quit_grace, self.frameless_since(game) + a.load_deadline))
+        return by
+
+    def quit_within(self, game):
+        """The longest a quit sent now can take: the runner may yet start a
+        load in the frame it's in."""
+        a = self.args
+        return round(max(a.quit_grace, self.frameless_since(game) + a.load_deadline - time.monotonic()), 1)
+
+    def late_detail(self, game, detail, now):
+        """detail, and why a load didn't let it end in time."""
+        over = self.load_overrun(game, now)
+        return f"{detail}; {over}" if over else self.load_stopped(game, detail)
+
+    def continued(self, game):
+        """A game SIGSTOPped for a pause goes on: the time it was stopped
+        isn't time without a frame."""
+        if game.stopped_at is not None:
+            if game.frame_beat is not None:
+                game.frame_beat += time.monotonic() - game.stopped_at
+            game.stopped_at = None
+
+    @staticmethod
     def load_stopped(game, detail):
         """detail, and where the load stopped if the game was in one."""
         if game.in_load and game.load and game.load[1] < game.load[2]:
@@ -1109,7 +1179,7 @@ class Supervisor:
 
     def slot_changed(self, game, slot, connected, key, us):
         """The runner gave a pad a slot, or saw the pad in a slot leave."""
-        game.last_beat = time.monotonic()
+        game.last_beat = game.frame_beat = time.monotonic()
         with self.lock:
             self.slots[str(slot)] = {"key": key, "connected": connected}
             self.events.write("slot", cart=game.cart, slot=slot, key=key,
@@ -1533,10 +1603,13 @@ class Supervisor:
             # threads_of).
             extra["threads"] = threads_of(game.pid)
         self.events.write("kill", cart=game.cart, reason=reason, detail=detail, sig=sig.name, **extra)
+        if sig == signal.SIGTERM and game.term_at is None:
+            game.term_at = time.monotonic()
         try:
             os.kill(game.pid, sig)
             if game.paused and sig != signal.SIGKILL:
                 os.kill(game.pid, signal.SIGCONT)
+                self.continued(game)
         except ProcessLookupError:
             pass
 
@@ -1548,6 +1621,8 @@ class Supervisor:
             t0 = time.monotonic()
             os.kill(game.pid, signal.SIGSTOP if self.args.pause == "sigstop" else signal.SIGUSR1)
             game.paused = True
+            if self.args.pause == "sigstop":
+                game.stopped_at = time.monotonic()
             played = self.behind(game)
             self.events.write("pause", mode=self.args.pause, t_press=t_press)
             self.set_state("paused")
@@ -1574,6 +1649,7 @@ class Supervisor:
                 return {"ok": False, "error": f"the game is closing ({game.kill_reason})"}
             self.focus("couchmix-game")
             os.kill(game.pid, signal.SIGCONT if self.args.pause == "sigstop" else signal.SIGUSR2)
+            self.continued(game)
             game.paused = False
             game.last_beat = time.monotonic()  # the watchdog restarts from now
             self.events.write("resume", mode=self.args.pause, t_press=t_press)
@@ -1600,14 +1676,14 @@ class Supervisor:
                 if force:
                     self.game.kill_by = None
                     self.kill_game("tasks_max", self.game.kill_detail)
-                return {"ok": True}
+                    return {"ok": True}
+                return {"ok": True, "within_s": self.quit_within(game)}
             if force:
                 self.kill_game("force_quit", "force quit from the Home menu")
-            else:
-                self.kill_game("quit", None, signal.SIGTERM)
-                game = self.game
-                later(self.args.quit_grace, self._quit_timeout, game)
-            return {"ok": True}
+                return {"ok": True}
+            self.kill_game("quit", None, signal.SIGTERM)
+            later(self.args.quit_grace, self._quit_timeout, game)
+            return {"ok": True, "within_s": self.quit_within(game)}
 
     def restart(self):
         """Quit with a save, then launch the same game again (wait_game
@@ -1638,29 +1714,28 @@ class Supervisor:
                               waited=time.monotonic() - game.started)
             self.kill_game("cancelled", "cancelled while starting", signal.SIGTERM)
             later(self.args.quit_grace, self._quit_timeout, game)
-        return {"ok": True, "cancelled": True}
+        return {"ok": True, "cancelled": True, "within_s": self.quit_within(game)}
 
     def _quit_timeout(self, game):
         with self.lock:
             if self.game is not game:
                 return
             # A long asset load when the SIGTERM came: the runner quits, and
-            # saves, once the frame it's in ends, after the load. So the
-            # grace runs from the load's last progress, and Close game
-            # mid-load isn't a quit_timeout while its bytes move; one that
-            # stalls is ended --quit-grace after its last.
-            if game.load_at is not None:
-                left = game.load_at + self.args.quit_grace - time.monotonic()
-                if left > 0:
-                    later(left, self._quit_timeout, game)
-                    return
+            # saves, once the frame it's in ends, after the load. So Close
+            # game mid-load isn't a quit_timeout while its bytes move, up to
+            # --load-deadline (quit_by); one that stalls is ended
+            # --quit-grace after its last progress.
+            now = time.monotonic()
+            left = self.quit_by(game) - now
+            if left > 0:
+                later(left, self._quit_timeout, game)
+                return
+            detail = self.late_detail(game, f"did not exit within {self.args.quit_grace}s of SIGTERM", now)
             if game.kill_reason == "cancelled":
                 # Still cancelled: a slow exit isn't the game's failure here.
-                self.kill_game("cancelled", f"cancelled while starting; did not exit within "
-                                            f"{self.args.quit_grace}s of SIGTERM")
+                self.kill_game("cancelled", f"cancelled while starting; {detail}")
             else:
-                self.kill_game("quit_timeout", self.load_stopped(
-                    game, f"did not exit within {self.args.quit_grace}s of SIGTERM"))
+                self.kill_game("quit_timeout", detail)
 
     def tasks_max_hit(self, game, now):
         """The runner was refused a thread. On the Pi it then waits forever
@@ -1670,7 +1745,8 @@ class Supervisor:
         game uses, so it's in trouble. End it now, with the reason, not at
         the launch deadline or the heartbeat's as a hang. SIGTERM first, so
         it saves if it can, as Quit does; the watchdog sends SIGKILL after
-        --quit-grace, keeping the reason. No timer thread: without a scope
+        --quit-grace, or as a quit waits for a load (quit_by), keeping the
+        reason. No timer thread: without a scope
         the game's cgroup is ours, and it may have no room for one."""
         self.kill_game("tasks_max", self.tasks_detail(game), signal.SIGTERM)
         game.kill_by = now + self.args.quit_grace
@@ -1686,10 +1762,10 @@ class Supervisor:
                 last_ping = time.monotonic()
             with self.lock:
                 game = self.game
-                if game and game.kill_by and time.monotonic() > game.kill_by:
+                if game and game.kill_by and time.monotonic() > max(game.kill_by, self.quit_by(game)):
                     game.kill_by = None
-                    self.kill_game("tasks_max", f"{game.kill_detail}; still running "
-                                                f"{a.quit_grace}s after SIGTERM")
+                    still = f"{game.kill_detail}; still running {a.quit_grace}s after SIGTERM"
+                    self.kill_game("tasks_max", self.late_detail(game, still, time.monotonic()))
                 if game and game.front_since is not None:
                     self.playtime_tick(game, time.monotonic())
                 if not game or game.kill_reason:
@@ -1705,10 +1781,23 @@ class Supervisor:
                     continue
                 if game.pending and game.first_frame and now - game.first_frame >= a.launched_after:
                     self.launched(game, now)
-                if self.state == "launching" and now - game.started > a.launch_deadline:
-                    self.kill_game("launch_timeout", f"no frame within {a.launch_deadline}s")
+                if self.state == "launching":
+                    # Loads whose bytes move (wc_init's, or the first
+                    # frame's) hold it off, up to --load-deadline.
+                    limit = a.launch_deadline
+                    if game.in_load and now - game.last_beat <= a.heartbeat_deadline:
+                        limit = max(limit, a.load_deadline)
+                    if now - game.started > limit:
+                        detail = f"no frame within {limit}s"
+                        if game.in_load and now - game.last_beat <= a.heartbeat_deadline:
+                            detail += f"; still loading (--load-deadline {a.load_deadline}s)"
+                        self.kill_game("launch_timeout", self.load_stopped(game, detail))
+                elif self.state == "running" and self.load_overrun(game, now):
+                    self.kill_game("hang", self.load_overrun(game, now))
                 elif self.state == "running" and game.last_beat and now - game.last_beat > self.deadline(game, now):
                     self.kill_game("hang", self.hang_detail(game, "no frame", now))
+                elif self.state == "paused" and a.pause == "coop" and self.load_overrun(game, now):
+                    self.kill_game("hang", self.load_overrun(game, now) + " while paused")
                 elif (self.state == "paused" and a.pause == "coop" and game.last_beat
                       and now - game.last_beat > a.heartbeat_deadline):
                     self.kill_game("hang", self.hang_detail(game, "no heartbeat while paused", now))
@@ -1996,6 +2085,9 @@ def main():
     p.add_argument("--warmup", type=float, default=10.0,
                    help="seconds after the first frame during which the launch deadline still applies")
     p.add_argument("--quit-grace", type=float, default=3.0)
+    p.add_argument("--load-deadline", type=float, default=30.0,
+                   help="the longest a game may go without a frame while its loads' bytes move: past it, "
+                        "a hang; a quit waits for a load no longer (milestone 019)")
     p.add_argument("--max-failures", type=int, default=3,
                    help="abnormal exits in a row before a game is refused until reset_failures")
     p.add_argument("--launched-after", type=float, default=10.0,
