@@ -1166,5 +1166,8 @@ class NetSetup:
             line = f"The TV is showing {name}."
         else:
             line = f"The TV is showing {name}, picked automatically."
+        # The time zone (decided 2026-10-08), under the buttons: looked up
+        # by now if Wi-Fi joined at step 2 (timezone.py).
         return {"title": "Does this look right?", "line": self.safe_text(line, 300),
-                "buttons": list(self.TV_BUTTONS), "focus": self.setup_sel, "step": self.step_text()}
+                "buttons": list(self.TV_BUTTONS), "focus": self.setup_sel, "step": self.step_text(),
+                "zone": self.safe_text(self.tz_setup_line(), 300)}

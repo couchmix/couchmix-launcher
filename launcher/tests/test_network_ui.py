@@ -48,7 +48,7 @@ class NetSystem(System if qt else object):
     are fake_iw's, over a cmdline.txt in tmp with no country, and the
     countries tzdata's (the sim image has it)."""
 
-    def __init__(self, tmp, sup_sock, world, setup=False, radio=None):
+    def __init__(self, tmp, sup_sock, world, setup=False, radio=None, **more):
         self.nm = fake_nmcli.Fake(world)
         self.marker = os.path.join(tmp, "first-setup")
         if setup:
@@ -60,7 +60,7 @@ class NetSystem(System if qt else object):
         if self.radio:
             self.radio.hold = threading.Event()  # finding, until the test lets it go on
         super().__init__(tmp, sup_sock, outs=design_tv(), nmcli="nmcli", setup_marker=self.marker,
-                         boot_cmdline=self.boot, regdb=os.path.join(tmp, "no-regdb"))
+                         boot_cmdline=self.boot, regdb=os.path.join(tmp, "no-regdb"), **more)
         self.svc.network.scan_wait = 0  # the pretend radio's scan is done at once
 
     def go_on(self):

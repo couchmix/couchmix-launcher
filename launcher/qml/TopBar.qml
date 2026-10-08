@@ -12,7 +12,12 @@ Item {
     property string focused: ""  // "avatar", "gear" or ""
     property bool buttons: true
     readonly property string step: backend.header.step || ""
+    // The console's time zone: the clock is drawn again as soon as it
+    // changes (Qt reads /etc/localtime afresh), not at the next minute.
+    readonly property string zone: backend.header.zone || ""
     readonly property real u: root.u
+
+    onZoneChanged: clock.tick()
 
     x: 120 * u
     y: 56 * u

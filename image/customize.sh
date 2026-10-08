@@ -4,7 +4,8 @@
 # at $CM_REPO. The console's own steps are setup.sh's (spike/pi/steps, in
 # image mode); what's here is only the image's: its user, Couchmix's code,
 # SSH off and no sudo, the first-boot unit, the first-time setup's marker,
-# and leaving nothing behind (caches, seed files, per-device state).
+# the time zone's never-chosen marker, rpi-connect-lite out, and leaving
+# nothing behind (caches, seed files, per-device state).
 set -euo pipefail
 : "${CM_REPO:?}" "${CM_REVISION:?}" "${CM_IMAGE_NAME:?}"
 if ! ischroot; then
@@ -64,12 +65,34 @@ say "up to date"
 apt-get update -qq
 apt-get full-upgrade -y -qq
 
+say "rpi-connect-lite out, with what only it brought"
+# Raspberry Pi Connect's remote shell comes with Raspberry Pi OS Lite, not
+# signed in and not enabled. A household's console has no use for a way in
+# from Raspberry Pi's servers (decided 2026-10-08): it goes, and what
+# apt would leave behind that only it needed. Nothing else may go with it.
+takes=$(apt-get -s purge rpi-connect-lite | awk '$1 == "Purg" { print $2 }')
+if [ "$takes" != rpi-connect-lite ]; then
+  echo "purging rpi-connect-lite would take: $(echo $takes)" >&2
+  exit 1
+fi
+unneeded() { apt-get -s autoremove | awk '$1 == "Remv" { print $2 }' | sort; }
+before=$(unneeded)
+apt-get purge -y -qq rpi-connect-lite
+only=$(comm -13 <(echo "$before") <(unneeded) | grep . || true)
+if [ -n "$only" ]; then
+  # shellcheck disable=SC2086 # package names, one word each
+  apt-get purge -y -qq $only
+fi
+mkdir -p "$RECORD"
+printf '%s\n' rpi-connect-lite $only > "$RECORD/removed-from-base.txt"
+echo "removed: rpi-connect-lite $(echo $only)"
+
 # setup.sh's steps, in its order, without the development console's own
 # (pi/steps/dev.sh: test carts, the bench's extras, restarting services).
 STEPS="$CM_HOME/couchmix-spike/pi/steps"
 CM_MODE=image
 . "$STEPS/lib.sh"
-for f in packages boot runner session devices network helpers; do
+for f in packages boot runner session devices network time helpers; do
   . "$STEPS/$f.sh"
 done
 cd "$CM_HOME"
@@ -85,6 +108,7 @@ step_pad_touchpads
 step_pad_leds
 step_switch_hidraw
 step_wifi_polkit
+step_timezone_polkit
 step_wifi_country_helper
 step_devmode
 step_wifi_powersave
@@ -109,6 +133,14 @@ say "the first-time setup on the first boot"
 # Milestone 018: couchmix-system runs it while this marker is there, and
 # the launcher has it removed at the end.
 echo "a new console ($CM_IMAGE_NAME)" > "$CM/first-setup"
+
+say "the time zone, never chosen"
+# Raspberry Pi OS's (Europe/London) until the console is first online:
+# while this marker is there, couchmix-system looks the zone up then, once
+# (one HTTPS request; system/couchmix_system/timezone.py), sets it and
+# takes the marker away. A zone chosen in Settings takes it away too.
+# setup.sh writes none: a console set up from a computer keeps its own.
+echo "never chosen ($CM_IMAGE_NAME): looked up once the console is online" > "$CM/time-zone-auto"
 
 say "the first-boot unit"
 install -m 755 "$CM_REPO/image/firstboot/couchmix-firstboot" /usr/local/libexec/couchmix-firstboot

@@ -18,6 +18,7 @@ sudo tee /etc/udev/rules.d/63-couchmix-switch-hidraw.rules <7fa3eef8fa97>
 sudo udevadm control --reload
 sudo udevadm trigger --action=change --subsystem-match=hidraw
 sudo install -o root -g polkitd -m 640 TMP /etc/polkit-1/rules.d/50-couchmix-network.rules <6f4d818c214a>
+sudo install -o root -g polkitd -m 640 TMP /etc/polkit-1/rules.d/50-couchmix-timedate.rules <4132188cb672>
 sudo sh ~/couchmix-system/root/install.sh couchmix <3be1cda4c5e1>
 sudo sh ~/couchmix-system/devmode/install.sh couchmix <c961ed2dc3e8>
 sudo install -o root -g root -m 644 TMP /etc/NetworkManager/conf.d/50-couchmix-wifi-powersave.conf <530b64667fe7>

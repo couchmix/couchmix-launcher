@@ -37,6 +37,10 @@ whenever something in them changes:
                     "how": null | "announced|picked|moved", "announced": {"US": {"aps", "best"}},
                     "aps": n | null, "error": null | "no_helper|denied|failed|not_set|..."},
    "setup": {"wanted": bool},
+   "time_zone": {"zone": "Europe/London" | null, "region": "Europe", "city": "London",
+                 "country": "United Kingdom" | "", "auto": bool, "busy": null | "looking" | "setting",
+                 "how": null | "looked_up" | "chosen", "error": null | "lookup_failed" | "bad_answer" |
+                 "denied" | "no_timedatectl" | "not_set" | "failed"},
    "devmode": {"available", "on", "locked", "busy", "ssh", "keys", "extras", "error",
                "enroll": null | {"code", "for_s", "tries_left", "ended", "key", "pending", ...}, ...}}
   MODE: {"id": "1920x1080@60000", "width", "height", "hz", "label"}. The
@@ -61,6 +65,11 @@ whenever something in them changes:
   started (announced, picked, moved: a console that's offline among
   access points announcing another country). announced: what the last
   look heard, per country (access points, the strongest's dBm).
+  time_zone (timezone.py): the zone in use (/etc/localtime's) and what the
+  picker calls it. auto: never chosen (the image's marker), so it's looked
+  up once the console is online; busy: a look or a choice under way; how:
+  how this service set it since it started; error: the last look's or
+  choice's failure (a look is tried again later).
   screen: the setting (milestone 016; settings.py) and whether the outputs
   are on, as wlopm last left them or said at start. The launcher runs the
   idle timer, as it sees the presses; this service turns the outputs off
@@ -120,6 +129,12 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                         no_wifi)
   {"cmd": "wifi_country", "find": true} listen for an announced country again, while
                                         none is set (refused the same way)
+  {"cmd": "time_zone"}                  -> time_zone, and zones: [[zone, region, city, country],
+                                        ...] by region then city (the picker's, from
+                                        tzdata's zone.tab)
+  {"cmd": "time_zone", "set": zone}     the household's choice, one of zones: set through
+                                        timedated, and never looked up after (refused:
+                                        unknown_zone)
   {"cmd": "devmode"}                    -> devmode, read again first
   {"cmd": "devmode", "on": true | false}
                                         developer mode on or off (milestone 020;
@@ -170,7 +185,7 @@ import threading
 import time
 import traceback
 
-from . import devhelper, devmode, display, edid, info, network, wificountry
+from . import devhelper, devmode, display, edid, info, network, timezone, wificountry
 from .display import TRIAL_S, Display, Randr, Wlopm
 from .settings import Settings, dim_ok, screen_off_ok
 from .sound import STEP, Sound, Wpctl
@@ -196,6 +211,7 @@ SOUND_SETTLE_S = 1.0  # PipeWire changes come in bursts
 MONITOR_RETRY_S = (5.0, 60.0)  # PipeWire away: look again after 5 s, then less often
 NETWORK_EVERY_S = 60.0  # the network read again this often, besides what nmcli monitor says
 NETWORK_SETTLE_S = 0.5  # nmcli monitor's lines come in bursts
+TIME_ZONE_EVERY_S = 30.0  # a look at whether the time zone's look-up is due, besides the network's news
 CLIENT_BACKLOG = 1 << 20
 
 
@@ -347,6 +363,14 @@ class Service:
             iso_path=getattr(args, "iso3166", None) or wificountry.ISO3166,
             regdb_path=getattr(args, "regdb", None) or wificountry.REGDB,
             setup_running=lambda: self.setup_wanted())
+        # The time zone (decided 2026-10-08): looked up once online, while
+        # it's never been chosen; a thread of its own too.
+        self.tz = timezone.TimeZone(
+            run, self.log, self.net_changed, marker=getattr(args, "time_zone_marker", None),
+            online=self.network.online, localtime=getattr(args, "localtime", None) or timezone.LOCALTIME,
+            zoneinfo=getattr(args, "zoneinfo", None) or timezone.ZONEINFO,
+            timedatectl=getattr(args, "timedatectl", None) or timezone.TIMEDATECTL,
+            url=getattr(args, "time_zone_url", None) or timezone.LOOKUP_URL)
         self.nm_monitor = None
         self.nm_retry = MONITOR_RETRY_S[0]
         self.net_due = False
@@ -380,7 +404,7 @@ class Service:
         return {"display": {**self.display.wire(), "screen": screen}, "sound": self.sound.wire(),
                 "power": {k: p[k] for k in ("action", "state", "detail")} if p else None,
                 "network": self.network.wire(), "wifi_country": self.country.wire(),
-                "setup": {"wanted": self.setup_wanted()},
+                "setup": {"wanted": self.setup_wanted()}, "time_zone": self.tz.wire(),
                 "devmode": self.devmode.wire()}
 
     def publish(self):
@@ -521,7 +545,12 @@ class Service:
                 pass
         except (BlockingIOError, OSError):
             pass
+        self.tz.poke()  # online now, perhaps: the time zone's look-up
         self.publish()
+
+    def time_zone_poll(self):
+        self.tz.poke()
+        self.after(TIME_ZONE_EVERY_S, self.time_zone_poll)
 
     def network_poll(self):
         """The network read again, but not over a game in front: nmcli
@@ -838,7 +867,16 @@ class Service:
             return {"ok": True} if ok else {"ok": False, "error": err}
         if cmd == "wifi_country":
             return self.country_cmd(msg)
+        if cmd == "time_zone":
+            return self.time_zone_cmd(msg)
         return {"ok": False, "error": f"unknown command {cmd!r}"}
+
+    def time_zone_cmd(self, msg):
+        """The household's choice, or the state and the picker's list."""
+        if "set" in msg:
+            ok, err = self.tz.choose(msg.get("set"))
+            return {"ok": True} if ok else {"ok": False, "error": err}
+        return {"ok": True, "time_zone": self.tz.wire(), "zones": [list(z) for z in self.tz.list()]}
 
     def country_cmd(self, msg):
         """The Wi-Fi country (milestone 020): a pick, a look again, or the
@@ -930,6 +968,8 @@ class Service:
         self.devmode.read()
         self.network.start()
         self.country.start()
+        self.tz.start()
+        self.time_zone_poll()
         self.after(NETWORK_EVERY_S, self.network_poll)
         self.start_nm_monitor()
         self.sup_connect()
@@ -986,6 +1026,7 @@ class Service:
         self.network.stop()
         self.devmode.close()
         self.country.stop()
+        self.tz.stop()
         if self.listener:
             self.listener.close()
             try:
@@ -1051,6 +1092,12 @@ def main(argv=None):
     p.add_argument("--iw", default=wificountry.IW, help="the iw command, for the Wi-Fi country (wificountry.py)")
     p.add_argument("--boot-cmdline", default=wificountry.BOOT_CMDLINE,
                    help="the boot partition's cmdline.txt, where the Wi-Fi country is kept")
+    p.add_argument("--time-zone-marker", default=os.path.join(home, "couchmix", "time-zone-auto"),
+                   help="while this file is there the time zone was never chosen, and it's looked up once "
+                        "the console is online (timezone.py); the image writes it, setup.sh doesn't")
+    p.add_argument("--time-zone-url", default=timezone.LOOKUP_URL,
+                   help="where the time zone is looked up: one GET, answered with the zone as text")
+    p.add_argument("--timedatectl", default=timezone.TIMEDATECTL, help="the timedatectl command")
     p.add_argument("--kernel-cmdline", default="/proc/cmdline",
                    help="its video= mode is checked against the TV's EDID (see edid.py)")
     p.add_argument("--devmode-port", type=int, default=devmode.PORT,

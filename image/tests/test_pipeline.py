@@ -126,6 +126,51 @@ class Steps(unittest.TestCase):
         self.assertTrue(devpi.rstrip().endswith("exit 0") and image.rstrip().endswith("exit 0"))
         self.assertIn("60-couchmix-uinput.rules", devpi)
         self.assertNotIn("60-couchmix-uinput.rules", image)
+        for calls in (devpi, image):
+            self.assertIn("/etc/polkit-1/rules.d/50-couchmix-timedate.rules", calls, "the time zone's rule, on both")
+            self.assertNotRegex(calls, r"timedatectl|/etc/localtime|time-zone-auto", "no zone set, no marker")
+
+    def test_the_time_zone(self):
+        """Decided 2026-10-08: the console's user may set the time zone
+        through timedated (polkit) and nothing else of timedated's; only
+        the image marks it never chosen, so setup.sh's console (the dev
+        Pi) is never changed by itself."""
+        text = read("spike", "pi", "steps", "time.sh")
+        self.assertEqual(sorted(set(re.findall(r'"(org\.freedesktop\.[\w.-]+)"', text))),
+                         ["org.freedesktop.timedate1.set-timezone"])
+        self.assertIn('subject.user == "$CM_USER"', text)
+        custom = read("image", "customize.sh")
+        self.assertIn('> "$CM/time-zone-auto"', custom)
+        for f in self.files + ["lib.sh"]:
+            self.assertNotIn("time-zone-auto", read("spike", "pi", "steps", f), f)
+            self.assertNotRegex(read("spike", "pi", "steps", f), r"timedatectl\s+set|/etc/localtime", f)
+        self.assertNotIn("time-zone-auto", read("spike", "pi", "setup.sh"))
+        self.assertIn('"time-zone-auto"', read("system", "couchmix_system", "service.py"),
+                      "couchmix-system's default marker is the one the image writes")
+
+    def test_rpi_connect_out_of_the_image_only(self):
+        """Decided 2026-10-08: purged from the image, with what only it
+        brought, and nothing else may go with it; the dev Pi's is left."""
+        custom = read("image", "customize.sh")
+        self.assertIn("apt-get -s purge rpi-connect-lite", custom)
+        self.assertIn('if [ "$takes" != rpi-connect-lite ]; then', custom)
+        self.assertIn("apt-get purge -y -qq rpi-connect-lite", custom)
+        self.assertIn("removed-from-base.txt", custom)
+        for f in self.files + ["lib.sh"]:
+            self.assertNotIn("rpi-connect", read("spike", "pi", "steps", f), f)
+
+    def test_the_reboot_fallback(self):
+        """Decided 2026-10-08: real on a console from the image; the dev
+        Pi keeps the dry run setup.sh's file makes."""
+        unit = read("spike", "pi", "systemd", "couchmix-reboot@.service")
+        self.assertIn("reboot-dry-run", unit)
+        self.assertIn("systemctl reboot", unit)
+        session = read("spike", "pi", "steps", "session.sh")
+        self.assertRegex(session, r'if live && ! image_console; then\n\s+touch "\$CM_HOME/\.config/couchmix/'
+                                  r'reboot-dry-run"')
+        self.assertNotIn("reboot-dry-run", read("image", "customize.sh"))
+        for name in ("launcher/systemd/couchmix-launcher.service", "spike/pi/systemd/couchmix-supervisor.service"):
+            self.assertIn("OnFailure=couchmix-reboot@%n.service", read(*name.split("/")), name)
 
     def test_the_runner_pin_is_read_from_setup(self):
         setup = read("spike", "pi", "setup.sh")

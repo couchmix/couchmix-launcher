@@ -70,7 +70,9 @@ Settings > Network, the password keyboard (wifipass), the join screen
 pairing screen and the profile form.
 
 Developer mode (milestone 020) is devmode.py's, mixed in too: A pressed 7
-times on Settings > About's version line opens its screen (devmode).
+times on Settings > About's version line opens its screen (devmode). And
+the time zone (decided 2026-10-08) is timezone.py's: Settings > Time zone,
+its region and city pickers, and the zone on the setup's last step.
 """
 
 import json
@@ -84,6 +86,7 @@ from . import devmode
 from . import netsetup
 from . import osk
 from . import profiles as prof
+from . import timezone
 from .theme import THEMES
 
 GAME_FRONT = ("launching", "running")
@@ -211,7 +214,7 @@ NO_SYSTEM = "The console's system service isn't running, so this isn't available
 # Settings, as the milestone 014 mockup draws it: these sections at the
 # left, the focused one's settings at the right.
 SECTIONS = [("display", "Display"), ("sound", "Sound"), ("controllers", "Controllers"), ("network", "Network"),
-            ("storage", "Storage"), ("about", "About"), ("power", "Power")]
+            ("storage", "Storage"), ("timezone", "Time zone"), ("about", "About"), ("power", "Power")]
 # Rows in view at once, where a list can run long: it scrolls past them.
 PICKER_SHOWN = 7  # the TV's modes, in their picker (a TV can offer 44)
 PADS_SHOWN = 4  # the pads in Controllers, under Pair a controller and Change player order
@@ -421,7 +424,7 @@ def write_place(path, place):
         raise
 
 
-class Console(netsetup.NetSetup, devmode.DevModeScreen):
+class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens):
     NO_SYSTEM = NO_SYSTEM
     safe_text = staticmethod(safe)
 
@@ -610,6 +613,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen):
         self.places = {}  # profile -> home's place, for the profiles not in use
         self.init_netsetup()
         self.init_devmode()
+        self.init_tz()
         self.restore_place()
         timer(STATE_WAIT_S, self.state_timeout)
 
@@ -3114,8 +3118,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen):
         colour (fill, and ink for the letter); before the supervisor says
         (or from one without profiles), the mockups' "C" on the panel."""
         p = self.current()
-        # The first-time setup: "Step 2 of 4" where the buttons are.
+        # The first-time setup: "Step 2 of 4" where the buttons are. The
+        # zone: the clock is drawn again as soon as it changes.
         step = {"step": self.step_text()} if self.setup else {}
+        if self.tz.get("zone"):
+            step["zone"] = self.tz["zone"]
         if not p:
             return {"initial": PROFILE_INITIAL, **step}
         a = prof.avatar(p)
@@ -3599,6 +3606,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen):
     def on_system_down(self):
         self.sys = {}
         self.dev = {}  # developer mode: not known until it's back
+        self.tz = {}
         self.trial_until = self.trial_id = None
         # A restart takes the service down with everything else, so the
         # screen stays as it is; if the service comes back instead, its
@@ -3621,6 +3629,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen):
             self.on_net_state(msg.get("network"))
             self.on_setup_state(msg.get("setup"))
             self.on_dev_state(msg.get("devmode"))
+            self.on_tz_state(msg.get("time_zone"))
         elif rt == "info" and msg.get("ok"):
             self.sys_info = msg
         elif rt == "screen_power":
@@ -3633,6 +3642,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen):
             self.on_dev_reply(rt, msg)
         elif rt == "wifi_country":
             self.on_country_reply(msg)
+        elif rt == "time_zone":
+            self.on_tz_reply(msg)
         elif rt == "set_screen_off" and not msg.get("ok"):
             self.log("system_refused", cmd=rt, error=msg.get("error"), detail=msg.get("detail"))
             self.say(safe(msg.get("error") or "That didn't work.", 200))
@@ -3842,6 +3853,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen):
         if self.power_menu or self.powering:
             return []  # the power menu shows its own
         if self.screen == "settings" and self.at_screens() and not self.confirm:
+            if self.picker and self.picker.get("kind") == "tzcity":
+                return timezone.TZ_HINTS  # LB and RB a letter at a time, as the setup's countries
             return HINTS["picker"] if self.picker else self.settings_hints()
         if self.screen == "setuptv" and self.picker and self.at_screens():
             return HINTS["picker"]
@@ -3891,6 +3904,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen):
             self.sup.send(cmd="storage")
         elif what == "network":
             self.scan_now()
+        elif what == "timezone":
+            self.ask_zones()  # the pickers' list, before A asks for it
 
     def send_system(self, cmd, **kw):
         self.log("system_cmd", cmd=cmd, **kw)
@@ -3963,6 +3978,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen):
             self.open_picker("net", ssid=act[1])
         elif what == "version":
             self.version_press()  # developer mode's way in (devmode.py)
+        elif what == "tz":
+            self.open_tz()  # the regions, then the cities (timezone.py)
         elif what == "netjoin":
             x = self.network_of(act[1])
             if x and x["saved"]:
@@ -3991,6 +4008,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen):
             return items + [("forget", "Forget", "")]
         if kind == "net":
             return self.net_picker_items((self.picker or {}).get("ssid"))
+        if kind in ("tzregion", "tzcity"):
+            return self.tz_items(kind, (self.picker or {}).get("region"))
         o = self.output()
         if not o or not o["modes"]:
             return []
@@ -4008,6 +4027,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen):
             return self.screen_setting()[0]
         if kind in ("pad", "net"):
             return None
+        if kind in ("tzregion", "tzcity"):
+            return self.tz_chosen(kind)
         o = self.output() or {}
         return (o.get("override") or {}).get("id") or "auto"
 
@@ -4031,11 +4052,17 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen):
             self.picker = None
             return
         i = max(0, min(self.picker["idx"], len(items) - 1))
-        if action in ("up", "down"):
-            j = max(0, min(len(items) - 1, i + (1 if action == "down" else -1)))
+        if action in ("up", "down") or (action in ("lb", "rb") and self.picker["kind"] == "tzcity"):
+            if action in ("up", "down"):
+                j = max(0, min(len(items) - 1, i + (1 if action == "down" else -1)))
+            else:
+                j = self.tz_letter(items, i, 1 if action == "rb" else -1)
             if j != i:
                 self.picker["idx"] = j
                 self.log("focus_moved", screen="picker", **{"from": i, "to": j})
+        elif action == "back" and self.picker["kind"] == "tzcity":
+            self.log("picker_close", why="back", list="tzcity")
+            self.tz_back(self.picker.get("region"))  # to the regions, on this one
         elif action == "back":
             self.picker = None
             self.log("picker_close", why="back")
@@ -4047,6 +4074,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen):
                 self.send_system("set_screen_off", seconds=chosen)
             elif p["kind"] == "pad" and chosen == "test":
                 self.open_padtest(p["key"])
+            elif p["kind"] == "tzregion":
+                self.open_picker("tzcity", region=chosen)
+            elif p["kind"] == "tzcity":
+                self.choose_tz(chosen)
             elif p["kind"] == "net" and chosen == "join":
                 self.start_join(p["ssid"], None, "settings")
             elif p["kind"] == "net" and chosen == "password":
@@ -4067,6 +4098,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen):
             return self.bt_name(p.get("address"))
         if p.get("kind") == "net":
             return safe(p.get("ssid") or "", 64)
+        if p.get("kind") == "tzregion":
+            return "Time zone"
+        if p.get("kind") == "tzcity":
+            return safe(p.get("region") or "", 40)
         return "TV mode"
 
     def picker_view(self):
@@ -4120,8 +4155,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen):
     def setting_groups(self, what=None):
         what = what or self.section()
         return {"display": self.display_groups, "sound": self.sound_groups, "controllers": self.controller_groups,
-                "network": self.network_groups, "storage": self.storage_groups, "about": self.about_groups,
-                "power": self.power_groups}[what]()
+                "network": self.network_groups, "storage": self.storage_groups, "timezone": self.tz_groups,
+                "about": self.about_groups, "power": self.power_groups}[what]()
 
     def setting_acts(self):
         return [r["act"] for g in self.setting_groups() for r in g["rows"] if r["act"]]
@@ -4298,7 +4333,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen):
                 g["more"] = f"{first + 1}–{first + w} of {n}"
         free = lib.fmt_size((self.storage or {}).get("free"))
         # Developer mode on says so beside About (milestone 020).
-        detail = {"storage": f"{free} free" if free else "",
+        detail = {"storage": f"{free} free" if free else "", "timezone": self.tz.get("city") or "",
                   "about": "Developer mode on" if self.dev.get("on") else ""}
         return {"title": "Settings", "focus": self.set_sel, "pane": pane, "groups": groups,
                 "sections": [{"label": label, "detail": detail.get(s, "")} for s, label in SECTIONS]}

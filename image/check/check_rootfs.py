@@ -47,7 +47,11 @@ POLKIT_RULES = {
     "50-couchmix-network.rules": None,
     "50-couchmix-devmode.rules": "system/devmode/50-couchmix-devmode.rules.in",
     "50-couchmix-wifi-country.rules": "system/root/50-couchmix-wifi-country.rules.in",
+    "50-couchmix-timedate.rules": None,
 }
+# Out of the base image on purpose (image/customize.sh), with what only it
+# brought (the build's removed-from-base.txt).
+REMOVED_FROM_BASE = ("rpi-connect-lite",)
 # Couchmix's own files outside the user's code, on the dev Pi and in the
 # image: (path, where it's expected) with "both", "image" or "devpi".
 COUCHMIX_FILES = [
@@ -72,6 +76,7 @@ COUCHMIX_FILES = [
     ("/usr/local/libexec/couchmix-wifi-country", "both"),
     ("/etc/systemd/system/couchmix-wifi-country@.service", "both"),
     ("/etc/polkit-1/rules.d/50-couchmix-wifi-country.rules", "both"),
+    ("/etc/polkit-1/rules.d/50-couchmix-timedate.rules", "both"),
     ("/usr/local/libexec/couchmix-firstboot", "image"),
     ("/etc/systemd/system/couchmix-firstboot.service", "image"),
     ("/usr/local/libexec/couchmix-no-firstrun", "image"),
@@ -79,6 +84,7 @@ COUCHMIX_FILES = [
     ("/etc/couchmix-release", "image"),
     (f"/var/lib/systemd/linger/{USER}", "devpi"),
     (f"{HOME}/couchmix/first-setup", "image"),
+    (f"{HOME}/couchmix/time-zone-auto", "image"),
     (f"{HOME}/couchmix/bin/wasmcart-run", "both"),
     (f"{HOME}/couchmix/bin/wasmcart-run.stamp", "both"),
     (f"{HOME}/couchmix/src/wasmcart-native/deps/gamecontrollerdb.txt", "both"),
@@ -265,10 +271,28 @@ def check_session(img, repo):
     ours = img.read("/etc/systemd/system/systemd-user-sessions.service", "")
     check("systemd-user-sessions without network.target", ours.startswith("# Made by couchmix-spike/pi/setup.sh")
           and "network.target" not in ours.split("\n", 1)[-1])
-    check("reboot fallback not in dry run (setup.sh's, and developer mode's)",
+    # The reboot fallback (decided 2026-10-08): real here, a dry run only on
+    # the dev Pi (setup.sh's file) and in developer mode (its extras').
+    check("no reboot-dry-run file: a crash-looping launcher reboots the console",
           not img.exists(f"{HOME}/.config/couchmix/reboot-dry-run"))
+    with open(os.path.join(repo, "spike/pi/systemd/couchmix-reboot@.service")) as f:
+        reboot = f.read()
+    check("couchmix-reboot@ as in the repo: systemctl reboot unless the dry-run file is there",
+          img.read(f"{units}/couchmix-reboot@.service", "") == reboot and "systemctl reboot" in reboot
+          and "reboot-dry-run" in reboot)
+    for u in ("couchmix-launcher.service", "couchmix-supervisor.service"):
+        text = img.read(f"{units}/{u}", "")
+        check(f"{u}: the reboot when restarting stops working", "OnFailure=couchmix-reboot@%n.service" in text
+              and "RestartMode=direct" in text and "StartLimitBurst=" in text)
     marker = img.p(f"{HOME}/couchmix/first-setup")
     check("first-time setup marker", os.path.exists(marker) and os.stat(marker).st_uid == UID)
+    # The time zone (decided 2026-10-08): Raspberry Pi OS's until it's
+    # looked up, once the console is online, while this marker is there.
+    marker = img.p(f"{HOME}/couchmix/time-zone-auto")
+    check("the time zone's never-chosen marker, the user's", os.path.isfile(marker)
+          and os.stat(marker).st_uid == UID)
+    zone = img.link("/etc/localtime") or ""
+    check("the time zone Raspberry Pi OS's own (none baked in)", zone.endswith("/zoneinfo/Europe/London"), zone)
 
 
 def check_code(img, repo):
@@ -366,6 +390,10 @@ def check_system(img, repo):
                   f"{st.st_uid}:{st.st_gid} {oct(stat.S_IMODE(st.st_mode))}{'' if same else ', differs'}")
         except OSError as e:
             check(path, False, str(e))
+    rule = img.read("/etc/polkit-1/rules.d/50-couchmix-timedate.rules", "")
+    actions = sorted(set(re.findall(r'"(org\.freedesktop\.[\w.-]+)"', rule)))
+    check("polkit 50-couchmix-timedate.rules: the time zone only",
+          actions == ["org.freedesktop.timedate1.set-timezone"] and "polkit.Result.YES" in rule, ", ".join(actions))
     conf = img.read("/etc/couchmix/devmode.conf", "")
     check("developer mode's user", f"\nuser={USER}\n" in "\n" + conf, conf.strip().replace("\n", " | "))
     check("developer mode off: no setup.sh mark", not img.exists("/etc/couchmix/devmode-setup-sh"))
@@ -453,6 +481,17 @@ def check_packages(img, repo, records, devpi_packages):
     check("openssh-server installed (developer mode starts it)", "openssh-server" in have)
     for p in ("sudo", "iw", "avahi-daemon", "polkitd", "tzdata", "wireless-regdb"):
         check(f"{p} installed", p in have)
+    removed = list(REMOVED_FROM_BASE)
+    if records and os.path.exists(os.path.join(records, "removed-from-base.txt")):
+        removed = sorted(set(removed) | set(open(os.path.join(records, "removed-from-base.txt")).read().split()))
+    left = [p for p in removed + ["rpi-connect"] if p in have]
+    check("no Raspberry Pi Connect (rpi-connect-lite out, and what only it brought)", not left,
+          ", ".join(left) or "removed: " + " ".join(removed))
+    found = []
+    for top in ("/usr/bin", "/usr/sbin", "/usr/lib/systemd", "/etc/systemd", "/etc/xdg", "/usr/share/doc"):
+        for d, dirs, files in os.walk(img.p(top)):
+            found += [os.path.relpath(os.path.join(d, n), img.root) for n in dirs + files if "rpi-connect" in n]
+    check("no rpi-connect files or units left", not found, ", ".join(found[:8]))
     if not devpi_packages:
         return
     pi = set(open(devpi_packages).read().split())
@@ -462,12 +501,12 @@ def check_packages(img, repo, records, devpi_packages):
     mine = set(have)
     only_pi = sorted(pi - mine)
     only_img = sorted(mine - pi)
-    explained = set(build_only) | set(build) | set(bench)
+    explained = set(build_only) | set(build) | set(bench) | set(removed)
     other = [p for p in only_pi if p not in explained and not p.startswith("linux-") and "-dev" not in p]
     print(f"\n-- packages: {len(mine)} in the image, {len(pi)} on the dev Pi")
     print(f"   on the dev Pi only ({len(only_pi)}): {' '.join(only_pi)}")
     print(f"   in the image only ({len(only_img)}): {' '.join(only_img)}")
-    check("on the dev Pi only: the build's, the bench's, kernels or -dev", not other,
+    check("on the dev Pi only: the build's, the bench's, rpi-connect-lite's, kernels or -dev", not other,
           f"{len(only_pi) - len(other)} explained; not: {' '.join(other)}", warn=True)
     needed = [p for p in console + launcher if p in pi and p not in mine]
     check("every console package the dev Pi has is in the image", not needed, " ".join(needed))
@@ -500,15 +539,23 @@ def check_devpi_files(img, devpi_files):
         return
     pi = set(open(devpi_files).read().split())
     print("\n-- Couchmix's files: dev Pi | image | expected")
-    bad = []
+    bad, behind = [], []
     for path, where in COUCHMIX_FILES:
         on_pi, in_img = path in pi, img.exists(path)
         want_pi, want_img = where in ("both", "devpi"), where in ("both", "image")
         flag = "" if (on_pi, in_img) == (want_pi, want_img) else "  <- not as expected"
-        if flag and not (path.endswith("authorized_keys") or "linger" in path):
+        if flag and where == "both" and in_img and not on_pi:
+            # The image is right; the dev Pi hasn't had the setup.sh that
+            # makes it yet (deploy.sh brings it).
+            behind.append(path)
+            flag = "  <- not on the dev Pi yet"
+        elif flag and not (path.endswith("authorized_keys") or "linger" in path):
             bad.append(path)
         print(f"   {'yes' if on_pi else 'no ':3} | {'yes' if in_img else 'no ':3} | {where:5} {path}{flag}")
     check("Couchmix's files as on the dev Pi, but the image's own and the bench's", not bad, " ".join(bad))
+    if behind:
+        check("the dev Pi has every file both should", False, "not deployed there yet: " + " ".join(behind),
+              warn=True)
 
 
 def main():
