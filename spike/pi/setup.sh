@@ -12,7 +12,7 @@ LIBNODE_VERSION=v26.3.0-jsg9
 # Couchmix's hooks replayed on it) plus milestone 019's big-asset fixes.
 # It runs v4 carts only.
 WASMCART_NATIVE_REPO=https://github.com/criccomini/wasmcart-native.git
-WASMCART_NATIVE_REV=aed43371adb9bdb0aa9752387c04615fb156deaa
+WASMCART_NATIVE_REV=da27a38a7f3fc544b2b4d29d6f67e907379ca3ab
 need_reboot=0
 
 say() { printf '\n== %s\n' "$*"; }
