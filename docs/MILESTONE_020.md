@@ -475,18 +475,32 @@ profile stayed Chris's, and the Pi wasn't rebooted.
 
 ### Left
 
+As of the review below (the ones it changed are marked):
 - **Developer mode is a path to root from the console's user.** Anything
   running as that user can start the helper through polkit, as the
   launcher does, and get sudo; the code on the TV keeps out the network,
   not code already running on the console.
-- **Enrolling is plain JSON on the home network:** someone who can
-  intercept traffic there during the 5 minutes could swap in their key.
-- **setup.sh on a console from the image** (`deploy.sh` to one in
-  developer mode) marks it a dev console, for good, until
-  `/etc/couchmix/devmode-setup-sh` is removed by hand. That's the rule
-  that keeps the dev Pi's SSH and sudo; it's also a one-way door.
+- **Enrolling is plain JSON on the home network** (changed): the code
+  alone no longer adds a key. The TV shows the fingerprint of the key it
+  got and adds it only with Add key, and `couchmix-dev enroll` prints the
+  fingerprint of the key it sent; a key swapped on the way (by anything
+  that answers its mDNS question) shows as a different fingerprint, for
+  someone who compares them.
+- **Anyone on the home network can stop enrolling** (new): the tries are
+  shared (one a second, 3 a code, 4 codes: about 12 s of wrong codes ends
+  it), and 4 idle connections make the rest wait. Add a key on the TV
+  starts again. Per-address limits would let more addresses buy more
+  guesses at the code, so they stay shared.
+- **setup.sh on a console from the image** (changed): `deploy.sh` to one
+  in developer mode no longer marks it. Off still takes its SSH, keys,
+  sudo and extras away; what setup.sh built stays (the runner's build
+  packages, the test carts in `~/couchmix/carts`).
 - **Whether the Pi's Wi-Fi hears access points' countries in the world
   domain** on a fresh card is for the hardware test.
+- **Imager 1's OS customisation** is ignored by `couchmix-no-firstrun`
+  (new), checked in a container where systemd takes its own command line
+  for the kernel's; on a Pi, the initramfs's `imager_fixup` runs first,
+  for the hardware test if anyone has Imager 1.
 - **Timezone and locale** are Raspberry Pi OS's, Europe/London and en_GB;
   nothing sets the household's yet.
 - **Every console is `couchmix.local`**; avahi makes a second
@@ -495,4 +509,220 @@ profile stayed Chris's, and the Pi wasn't rebooted.
   it could go.
 - **The dev Pi has packages the image doesn't:** GTK 3 and libnotify, by
   hand, what they pulled in, and iperf3's libraries (the warning).
+- **The image and the dev Pi are compared by package name**, not version:
+  the image is upgraded at build time, the dev Pi when someone does it.
+  `NAME.records/packages.tsv` has every version in the image.
 - **The hardware boot test** waits for a spare card.
+
+## Review (2026-10-08)
+
+A review of the merged branch found 21 things, all minor once checked.
+19 are fixed, one is fixed in part and one is left as it was, on purpose.
+Each fix has a test that fails without it, where one could be written.
+
+### Developer mode
+
+- **A host on the home network could enroll its own key** (fixed). It
+  answers `couchmix-dev enroll`'s mDNS question, gets the code and the
+  developer's key, and sends the code with a key of its own. A 6-digit code
+  can't bind a key (10^6 tries offline), so the TV now does: the right code
+  puts the key's fingerprint on the screen ("Add it only if it's the one
+  couchmix-dev shows"), focus on Don't add, no A taken for 0.6 s, and only
+  Add key adds it. `couchmix-dev enroll` prints the fingerprint of the key
+  it sent, worked out itself, and waits for the TV's answer. Don't add, B,
+  leaving the screen or 2 minutes with no answer add nothing and end the
+  code. It also listens for every mDNS answer rather than the first, and
+  refuses when two machines answer for one console. `mdns.py` now follows
+  avahi's group state: another host claiming "Couchmix on couchmix" used to
+  take the console's record off the network while the state said
+  advertised; now it's published again under avahi's next name. The sim
+  checks that against a host answering avahi's probes (`spoof_mdns.py`).
+- **Off during the extras left the uinput and uhid rules for good**
+  (fixed). The rules, the venv and the dry run were written down only at
+  the end. Each is now written down before it's made, so an extras run
+  stopped part way (off, a power cut) leaves nothing off doesn't take. The
+  dry run goes first.
+- **deploy.sh to a console from the image kept developer mode on for
+  good** (fixed, two findings; `dev/README.md` says what a deploy leaves
+  now). setup.sh marks a console only if it has no
+  `/etc/couchmix-release` (only the image writes it). On a console from
+  the image, setup.sh also leaves the bench's packages, the uinput and uhid
+  rules, the venv and the reboot fallback's dry run to developer mode's
+  extras, so off still takes them away. The dev Pi stays marked: it has no
+  release file, it's marked already (nothing removes a mark), and its user
+  is in sudo.
+- **Keys in `authorized_keys2` survived off** (fixed): the sshd drop-in
+  says `AuthorizedKeysFile .ssh/authorized_keys`, and off removes
+  `authorized_keys2` too.
+- **`/dev/uinput` and `/dev/uhid` stayed the input group's after off**
+  (fixed): off sets them back to root:root 0600, then a change event for
+  any other rule. The suggested `udevadm trigger` alone wouldn't have.
+- **Off purged anything installed while the extras ran** (fixed): only
+  what `apt-get -s install` says the extras bring is written down.
+- **The "only from this network" check took Teredo and 6to4** (fixed):
+  RFC 1918, unique local, link-local and loopback named, not `is_private`.
+- **The image's user couldn't read the journal in developer mode** (fixed,
+  two findings): the extras add the user to `systemd-journal` (off takes
+  it out), and `boot_time.py` reads it with `sudo -n` if it can't, and says
+  so if neither works.
+- **deploy.sh just after enrolling failed on apt's lock** (fixed):
+  setup.sh waits while `couchmix-devmode@extras` runs, and its apt calls,
+  install-pi.sh's and the helper's wait for the lock.
+- **Anyone on the network can use up the tries** (left as it is): the
+  verifier was right that the shared limit protects the code; per-address
+  limits would let more addresses buy more guesses. Now under Left, and a
+  test says the limit is everyone's.
+
+### The image
+
+- **Imager 1's OS customisation still ran** (fixed). Imager 2 writes none
+  for a custom image, but Imager 1 writes `firstrun.sh` and `systemd.run=`
+  on `cmdline.txt`, which would rename the user (losing the autologin) and
+  turn SSH on. `couchmix-no-firstrun.service` runs early on such a boot
+  only: it takes Imager's words off `cmdline.txt`, deletes `firstrun.sh`
+  unrun and boots again. The README's reason was wrong and is fixed.
+- **libnode had no checksum** (fixed): `LIBNODE_SHA256` in setup.sh,
+  checked before it's unpacked, and in `/etc/couchmix-release`.
+- **The image took the working tree** (fixed): `build.sh` sends
+  `git archive` into the container (with `git stash create` for changes
+  not committed), so untracked and ignored files can't ship;
+  `check-rootfs.sh` compares the code in the image with `git ls-tree`.
+- **The bench needed setup.sh** (fixed with deploy.sh): the bench's carts
+  come with setup.sh, which a console from the image can now run without
+  being marked. The container test runs setup.sh on the image in developer
+  mode; the bench itself needs a Pi.
+- **check-rootfs missed netplan** (fixed in part): no
+  `/etc/netplan/90-NM-*` or networks there, no Bluetooth pairings, no
+  NetworkManager secret key, and `customize.sh` clears them. Comparing
+  package versions with the dev Pi's isn't a defect (it's upgraded at
+  build time, and the records have every version): left, under Left.
+
+### The Wi-Fi country
+
+- **One A could pick the United States for good** (fixed): no A taken on
+  the Wi-Fi step for 0.6 s after it opens or changes; the focus stays on
+  Set up Wi-Fi later when the countries replace "Finding Wi-Fi..." (Down
+  goes round to the United States); a country picked in this setup can be
+  picked again ("Wi-Fi country" above Set up Wi-Fi later), and
+  couchmix-system takes a new pick while the setup's marker is there; a
+  radio that heard nothing doesn't put the picker up.
+- **The vote counted networks, not routers** (fixed): a router's guest
+  network and other band count once, and the find takes all four looks
+  before choosing.
+- **A passing helper failure left Wi-Fi blocked for the boot** (fixed):
+  the world helper is tried again at the launcher's scans, 30 s apart;
+  "no helper" and "denied", which trying again won't mend, aren't. (The
+  other way the finding gave, the picker in failed, wasn't needed.)
+
+### Tests
+
+- **Nothing checked that setup.sh still sets up the dev Pi the same way**
+  (fixed): `image/check/setup-calls.sh` runs setup.sh from the checkout
+  under stubs in a container, as the dev Pi and as a console from the
+  image, and compares every privileged or networked call (with a hash of
+  what it writes) with `image/check/setup-calls/{devpi,image}.calls`.
+  Against the branch before the review, the dev Pi's calls differ only by
+  the extras check and apt's lock option. And `test-firstboot.sh` runs
+  setup.sh on the image in developer mode, as `deploy.sh` would.
+
+### The review's results
+
+- **The image,** built from `b4c1a1b` in 189 s with the base downloaded:
+  `couchmix-20261008-b4c1a1b75bfc.img.xz`, 684,648,316 bytes (raw
+  4,051,697,664), sha256
+  `eeb57dc7742b6ed876251fa776a17459d02b8b85411545a295b245b45a5c005e`.
+  Its libnode is the pinned file: the build checked it.
+- **`check-rootfs.sh`,** against the dev Pi read over ssh under the
+  claim: 152 checks, 151 pass, none fail, and the one warning as before
+  (GTK 3, libnotify and iperf3's libraries, on the Pi only). New ones: the
+  code is git's 377 files at `b4c1a1b` exactly, `/etc/couchmix-release`
+  has libnode's version and sha256, `couchmix-no-firstrun` is enabled, and
+  `/etc/netplan`, `/var/lib/bluetooth` and NetworkManager's secret key are
+  empty or absent.
+- **`test-firstboot.sh`:** 70 checks, all pass.
+  - The two boots, as before (20).
+  - Developer mode on the image (45): now the key is added only by Add key,
+    the TV showing the fingerprint `couchmix-dev` printed; the user is in
+    `systemd-journal` and reads the journal; and setup.sh, run over ssh as
+    `deploy.sh` runs it, works, installs the test carts and leaves the
+    console unmarked. Off then takes SSH, the keys, sudo, the extras and
+    the group away.
+  - Imager 1's `firstrun.sh` (5): a container booted with Imager's words
+    as its command line deleted it unrun, took the words off `cmdline.txt`
+    and booted again, its user still `couchmix`.
+  - A first run stopped before the Imager part, on a temporary directory
+    given to the script that didn't exist; the second is the one above.
+- **The dev Pi** is on `7dc3833` through `deploy.sh` (`b4c1a1b` after it
+  only wraps a line in `image/check`), under the claim
+  (`repo-overview-648ee9/m20-review`), released after. setup.sh kept its
+  mark (it has no `/etc/couchmix-release`). Groups, `sudo -n`,
+  `/etc/sudoers.d` (the same files, the same hashes), SSH (active,
+  enabled), the one key, no `authorized_keys2`, and `sshd_config.d` are as
+  they were before. couchmix-system says developer mode on, locked
+  `setup.sh`, SSH active, 1 key; the helper's copy is the repo's; the
+  Wi-Fi country is set, US, and nothing was started. Not rebooted; the
+  network, pairings and profile untouched.
+
+| Suite | Where | Result |
+|---|---|---|
+| `image/tests` | Mac | 22 |
+| `image/check/setup-calls.sh` | trixie in Docker | both consoles' calls as written down (dev Pi 50, image 43) |
+| couchmix-system | Mac | 279, 21 skipped |
+| Developer mode end to end (`system/sim/devmode/run.py`) | trixie, systemd, polkit, avahi in Docker | 69 (new: another host claiming the console's mDNS name, Don't add and Add key, `authorized_keys2`, `systemd-journal`, `/dev/uinput` after off) |
+| The Wi-Fi country's helper (`system/sim/wificountry`) | trixie, systemd, polkit in Docker | 11 |
+| Launcher logic | Mac | 542 |
+| Launcher headless | m5-sim | 45, 12, 15, 4 (`test_devmode_ui`: the key on the TV), 8 (`test_network_ui`: the country row), 5, 11; library 12; `test_power_real` 2 |
+| Library | couchmix-sim | 396, 9 skipped |
+| Scope (`test_boot`) | couchmix-sim-systemd | 23 (TasksMax and `test_boot`) |
+| `spike/tests/test_boot_time` | Mac | 3 |
+| couchmix-dev | Mac, Docker | 89, 4 skipped (`COUCHMIX_DEV_PI`) |
+
+Every new test was run against the code before its fix, and fails there.
+
+### The hardware test, step by step (when there's a spare card)
+
+The console's own card isn't touched: it comes out first and goes back
+last. You need the spare card (8 GB or more), the Mac with Raspberry Pi
+Imager, the 8BitDo, the TV, and Azule's password.
+
+1. **Flash.** Imager, "Use custom", the image's `.img.xz`; pick the spare
+   card. When Imager asks about OS customisation, choose No (Imager 2 for a
+   custom image doesn't ask). Check the card against the `.sha256` beside
+   the image if Imager offers to verify.
+2. **Swap the cards.** Turn the console off from Settings (or hold the
+   power button), take its card out and keep it aside, put the spare one in.
+3. **Time the first boot.** Start a stopwatch (or film the TV with the
+   clock in frame) as you plug the power in; stop it at "Connect a
+   controller" (Step 1 of 4). Raspberry Pi OS reboots once on a first
+   boot to grow the filesystem: count from the power to the screen, both
+   boots in. Write the time down.
+4. **The setup.** Pair the 8BitDo (it shows the pairing screen's steps).
+   Step 2: note whether it went straight to the networks (an access point
+   said the country: the open question above) or showed "Choose your
+   country". If it asks, Down goes to the United States, then A. Join
+   Azule and type the password on the on-screen keyboard. Step 3: name the
+   profile. Step 4: keep the TV mode. You should reach home.
+5. **A cart from a URL.** Install one from its URL in the library and
+   play it.
+6. **Reboot** (Settings > restart): home again, not the setup.
+7. **Developer mode.** Settings > About, A on the version line 7 times
+   (a toast counts down from the third), Turn on. On the Mac, in the
+   checkout: `dev/couchmix-dev enroll <the 6 digits>`. It prints your
+   key's fingerprint; the TV shows the one it got. If they're the same,
+   choose Add key. Then `ssh couchmix@couchmix.local`, and there
+   `sudo -n true && echo sudo`.
+8. **The Wi-Fi country, from there:** `iw reg get | head -3`, and
+   `cd ~/couchmix-system && python3 -m couchmix_system --send
+   '{"cmd": "wifi_country"}'`: its `how` says announced or picked.
+9. **The boot's profile:** `sudo reboot`, wait for home, ssh in again and
+   run `python3 ~/couchmix-spike/bench/boot_time.py profile`; keep its
+   `profile.md`.
+10. **Off again.** Settings > About, Developer mode, Turn off, then Turn
+    off. `ssh couchmix@couchmix.local` from the Mac should be refused.
+11. **Only if Imager 1 is at hand** (optional): flash the spare card again
+    with Imager 1 and OS customisation set (a user, SSH, Wi-Fi). The
+    console should boot once more by itself and come up in the setup as
+    in step 3, with no SSH: Imager's settings ignored.
+12. **Put the console's own card back:** off, swap the cards back, power
+    on. Then from the Mac `ssh couchmix@couchmix.local 'sudo -n true &&
+    echo ok'` should say ok, as before.
