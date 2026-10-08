@@ -195,9 +195,6 @@ step touches SSH or sudo, and `image/tests` checks that they don't.
   for the user, logs to `/var/log/couchmix-firstboot.log` and disables
   itself. The machine ID, SSH host keys, the disk ID and growing the root
   filesystem are Raspberry Pi OS's own first-boot work, left as they are.
-- **Hooks:** `image/hooks/*.sh` run after all of that and before the
-  cleanup. Developer mode's part of the image goes there
-  (`image/hooks/README.md`).
 - **Clean:** the build's packages removed, no apt lists or caches, the
   build's logs emptied, no Imager or cloud-init seed files on the boot
   partition (cloud-init stays installed and off, as on the dev Pi), no
@@ -217,7 +214,7 @@ root's changes only with the image: the udev and polkit rules,
 `couchmix-lsto` and its capability, the getty and systemd drop-ins, the
 watchdog and NetworkManager config, the first-boot unit.
 
-### Results
+### First build
 
 Built from `c011f55` (`couchmix-20261008-c011f550a044.img.xz`) on the
 Mac (Apple silicon, Docker Desktop 4.83), in 200 s with the base image
@@ -268,21 +265,8 @@ already downloaded:
   Pi it runs as on any Raspberry Pi OS first boot, with nothing to ask
   (locale, keymap and timezone are set).
 
-### For developer mode and the Wi-Fi country
+### Left after the first build
 
-- Developer mode's image part goes in `image/hooks/*.sh`. Anything a root
-  helper runs must be root's, never from `~/couchmix-*`, which the user
-  can change.
-- SSH is installed and disabled, with `sshswitch` masked; developer mode
-  enables and starts `ssh` itself. With the preset, a service a package
-  brings in later isn't enabled by itself either.
-- Wi-Fi starts on, in the world domain, with nothing saved.
-
-### Left
-
-- **The reboot fallback is in dry run in the image too**, as `setup.sh`
-  leaves it (MVP_STATUS: the user's call). A household console whose
-  launcher keeps crashing logs "would reboot" and stays on a blank screen.
 - **Timezone and locale** are Raspberry Pi OS's defaults, Europe/London
   and en_GB (the dev Pi is America/Los_Angeles). Nothing sets the
   household's timezone yet.

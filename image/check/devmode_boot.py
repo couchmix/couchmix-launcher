@@ -128,6 +128,10 @@ def run(con):
     boot_pub = con.mac("cat /keys/boot.pub", check=True).stdout.strip()
     mac_pub = con.mac("cat /keys/mac.pub", check=True).stdout.strip()
 
+    # What the extras would install that the image has already: not theirs to take away.
+    had = set(con.out("dpkg-query -W -f '${db:Status-Abbrev} ${Package}\\n' iperf3 evtest python3-venv "
+                      "2> /dev/null | awk '$1 ~ /^ii/ { print $2 }'").split())
+
     print("== developer mode from a key on the boot partition (a third boot)", flush=True)
     check("off before: no sudo, SSH not running", not con.can_sudo() and con.out("systemctl is-active ssh") != "active")
     sh("docker", "exec", "-i", con.c, "sh", "-c", "cat > /boot/firmware/couchmix-dev.pub", input=boot_pub + "\n")
@@ -210,12 +214,13 @@ def run(con):
     check("off: no sudo", not con.can_sudo())
     check("off: no sudo rule, no sshd drop-in",
           con.out("ls /etc/sudoers.d/couchmix-dev /etc/ssh/sshd_config.d/00-couchmix-dev.conf 2>/dev/null") == "")
-    check("off: no extras", con.x("dpkg -s iperf3 > /dev/null 2>&1 || dpkg -s evtest > /dev/null 2>&1 || "
-                                  "dpkg -s python3-venv > /dev/null 2>&1 || "
-                                  "test -e /etc/udev/rules.d/60-couchmix-uhid.rules || "
-                                  "test -e /etc/udev/rules.d/60-couchmix-uinput.rules || "
-                                  f"test -e {HOME}/couchmix/venv || "
-                                  f"test -e {HOME}/.config/couchmix/reboot-dry-run").returncode != 0)
+    left = [p for p in ("iperf3", "libiperf0", "evtest", "python3-venv") if p not in had and con.x(
+        f"dpkg-query -W -f '${{db:Status-Abbrev}}' {p} 2> /dev/null | grep -q '^ii'").returncode == 0]
+    left += [f for f in ("/etc/udev/rules.d/60-couchmix-uhid.rules", "/etc/udev/rules.d/60-couchmix-uinput.rules",
+                         f"{HOME}/couchmix/venv", f"{HOME}/.config/couchmix/reboot-dry-run")
+             if con.x(f"test -e {f}").returncode == 0]
+    check(f"off: no extras (the image had {', '.join(sorted(had)) or 'none of them'}: kept)", not left,
+          ", ".join(left))
     check("off: enrolling refused", con.ask({"cmd": "devmode_enroll", "start": True}).get("error") == "not_on")
 
     print("== off after another boot", flush=True)

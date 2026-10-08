@@ -74,7 +74,7 @@ class NetSystem(System if qt else object):
         super().close()
 
     def run(self, args, **kw):
-        if self.radio and (args[0] == "iw" or (args[0] == "systemctl" and "start" in args)):
+        if self.radio and (os.path.basename(args[0]) == "iw" or (args[0] == "systemctl" and "start" in args)):
             return self.radio.run(args)
         if args[0] == "nmcli":
             return self.nm.run(args)
