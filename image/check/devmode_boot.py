@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Developer mode on the image itself (milestone 020): image/test-firstboot.sh
+runs this once the image's root filesystem has booted twice in its
+container, with nothing of the repo's code in the console but what the
+image has. Standard library only; it drives Docker.
+
+  devmode_boot.py --container C --network NET --image TAG --keys VOLUME --repo REPO
+
+Checked, in order:
+  - recovery: a public key in couchmix-dev.pub on the boot partition and a
+    boot turn developer mode on with that key (the file renamed .used):
+    SSH for keys only, the key in, sudo without a password, from "the Mac"
+    (another container on the network) too;
+  - enrolling: couchmix-system (the image's, its user unit, as the
+    console's user) shows a code, and couchmix-dev enroll on "the Mac"
+    finds the console over mDNS (the image's avahi) and sends a second key
+    with it: a wrong code refused, the right one taken, ssh in with it;
+  - the bench's extras installed from the network;
+  - off, from couchmix-system: no SSH, no keys, no sudo rule, no extras,
+    and still none after another boot.
+
+The keys are made in the VOLUME, in Docker, for the run.
+"""
+
+import argparse
+import json
+import shlex
+import subprocess
+import sys
+import time
+
+USER = "couchmix"
+HOME = f"/home/{USER}"
+UID = 1000
+RUN = f"/run/user/{UID}"
+SSH_OPTS = "-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5"
+
+fails = []
+
+
+def sh(*args, check=True, timeout=900, input=None):
+    r = subprocess.run(list(args), capture_output=True, text=True, timeout=timeout, input=input)
+    if check and r.returncode != 0:
+        raise RuntimeError(f"{' '.join(args[:5])}... exited {r.returncode}: {(r.stderr or r.stdout)[-800:]}")
+    return r
+
+
+class Console:
+    def __init__(self, a):
+        self.c, self.net, self.tag, self.keys, self.repo = a.container, a.network, a.image, a.keys, a.repo
+
+    def x(self, cmd, check=False, timeout=900):
+        """A shell command in the console, as root."""
+        return sh("docker", "exec", self.c, "sh", "-c", cmd, check=check, timeout=timeout)
+
+    def user(self, cmd, check=False):
+        """As the console's user, with its user manager's runtime directory."""
+        return self.x(f"runuser -u {USER} -- env XDG_RUNTIME_DIR={RUN} sh -c {shlex.quote(cmd)}", check=check)
+
+    def out(self, cmd):
+        return self.x(cmd).stdout.strip()
+
+    def mac(self, cmd, check=False, timeout=180):
+        """A shell command on "the Mac": another container on the network,
+        from the same image, with the repo's couchmix-dev and the keys."""
+        return sh("docker", "run", "--rm", "--network", self.net, "--platform", "linux/arm64",
+                  "-v", f"{self.repo}:/repo:ro", "-v", f"{self.keys}:/keys", self.tag,
+                  "/bin/bash", "-c", cmd, check=check, timeout=timeout)
+
+    def ask(self, msg):
+        """One command to couchmix-system over its socket: the reply."""
+        r = self.user(f"PYTHONPATH={HOME}/couchmix-system python3 -m couchmix_system "
+                      f"--send {shlex.quote(json.dumps(msg))}", check=True)
+        return json.loads(r.stdout)
+
+    def devmode(self):
+        return self.ask({"cmd": "devmode"})["devmode"]
+
+    def wait_dev(self, pred, timeout, what):
+        deadline, d = time.monotonic() + timeout, None
+        while time.monotonic() < deadline:
+            d = self.devmode()
+            if pred(d):
+                return d
+            time.sleep(1)
+        raise RuntimeError(f"waited {timeout} s for {what}; last: {json.dumps(d)[:600]}")
+
+    def can_sudo(self):
+        return self.user("sudo -n true").returncode == 0
+
+    def ip(self):
+        return self.out("hostname -I").split()[0]
+
+    def booted(self):
+        for _ in range(240):
+            if self.x("test -S /run/systemd/private").returncode == 0:
+                break
+            time.sleep(0.5)
+        return self.out("timeout 300 systemctl is-system-running --wait")
+
+    def restart(self):
+        sh("docker", "restart", "-t", "20", self.c)
+        state = self.booted()
+        for _ in range(120):
+            if self.x(f"test -S {RUN}/bus").returncode == 0:
+                break
+            time.sleep(0.5)
+        return state
+
+
+def check(name, ok, detail=""):
+    print(f"{'PASS' if ok else 'FAIL'} {name}" + (f": {detail}" if detail and not ok else ""), flush=True)
+    if not ok:
+        fails.append(name)
+    return ok
+
+
+def ssh_works(con, key, cmd="true"):
+    r = con.mac(f"install -m 600 /keys/{key} /tmp/k && ssh {SSH_OPTS} -i /tmp/k {USER}@{con.ip()} {cmd}")
+    return r
+
+
+def run(con):
+    sh("docker", "run", "--rm", "-v", f"{con.keys}:/keys", "--platform", "linux/arm64", con.tag, "/bin/sh", "-c",
+       "rm -f /keys/boot /keys/boot.pub /keys/mac /keys/mac.pub && "
+       "ssh-keygen -q -t ed25519 -N '' -C boot@test -f /keys/boot && "
+       "ssh-keygen -q -t ed25519 -N '' -C mac@test -f /keys/mac && chmod 644 /keys/*.pub")
+    boot_pub = con.mac("cat /keys/boot.pub", check=True).stdout.strip()
+    mac_pub = con.mac("cat /keys/mac.pub", check=True).stdout.strip()
+
+    print("== developer mode from a key on the boot partition (a third boot)", flush=True)
+    check("off before: no sudo, SSH not running", not con.can_sudo() and con.out("systemctl is-active ssh") != "active")
+    sh("docker", "exec", "-i", con.c, "sh", "-c", "cat > /boot/firmware/couchmix-dev.pub", input=boot_pub + "\n")
+    print(f"booted: {con.restart()}", flush=True)
+    for _ in range(60):
+        if con.out("systemctl is-active ssh") == "active":
+            break
+        time.sleep(0.5)
+    check("couchmix-devmode-boot ran and succeeded",
+          con.out("systemctl show -P Result couchmix-devmode-boot.service") == "success",
+          con.out("journalctl -b -u couchmix-devmode-boot -o cat --no-pager | tail -5"))
+    check("the key file renamed .used", con.out("ls /boot/firmware") == "couchmix-dev.pub.used", con.out("ls /boot/firmware"))
+    check("SSH running and enabled", con.out("systemctl is-active ssh") == "active"
+          and con.out("systemctl is-enabled ssh") == "enabled")
+    conf = con.out(f"sshd -T -C user={USER},host=x,addr=10.0.0.1").lower()
+    check("sshd: keys only, the console's user only", all(w in conf for w in (
+        "passwordauthentication no", "kbdinteractiveauthentication no", "authenticationmethods publickey",
+        f"allowusers {USER}", "permitrootlogin no")), conf[:300])
+    check("authorized_keys holds that key only", con.out(f"cat {HOME}/.ssh/authorized_keys") == boot_pub)
+    check("sudo without a password", con.can_sudo())
+    r = ssh_works(con, "boot", "sudo -n id -u")
+    check("ssh in from the Mac with the boot key, and sudo", r.returncode == 0 and r.stdout.strip() == "0",
+          r.stdout + r.stderr)
+    r = con.mac(f"ssh {SSH_OPTS} -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive "
+                f"{USER}@{con.ip()} true")
+    check("no password offered", r.returncode != 0 and "permission denied (publickey)" in r.stderr.lower(), r.stderr)
+    r = con.mac(f"install -m 600 /keys/boot /tmp/k && ssh {SSH_OPTS} -i /tmp/k root@{con.ip()} true")
+    check("not root", r.returncode != 0, r.stderr)
+
+    print("== enrolling a key with the code, from couchmix-system", flush=True)
+    r = con.user("systemctl --user start couchmix-system.service")
+    check("couchmix-system's user unit started", r.returncode == 0, r.stderr)
+    for _ in range(60):
+        if con.user(f"test -S {RUN}/couchmix-system.sock").returncode == 0:
+            break
+        time.sleep(0.5)
+    d = con.devmode()
+    check("couchmix-system: on, from the boot key", d["available"] and d["on"] and d["how"] == "boot"
+          and d["locked"] is None and d["ssh"] == "active", json.dumps(d))
+    r = con.ask({"cmd": "devmode_enroll", "start": True})
+    check("a code asked for", r.get("ok"), json.dumps(r))
+    e = con.wait_dev(lambda d: (d["enroll"] or {}).get("code") and (d["enroll"] or {}).get("advertised"), 15,
+                     "a code, advertised")["enroll"]
+    code = e["code"]
+    time.sleep(1.5)  # avahi has the record out
+    wrong = f"{(int(code) + 1) % 1000000:06d}"
+    r = con.mac(f"python3 /repo/dev/couchmix-dev enroll {wrong} --key /keys/mac.pub")
+    check("a wrong code refused", r.returncode == 1 and "2 tries left" in r.stderr, r.stdout + r.stderr)
+    check("the console found over mDNS", "sending mac.pub to couchmix.local" in r.stdout, r.stdout + r.stderr)
+    time.sleep(1.1)
+    r = con.mac(f"python3 /repo/dev/couchmix-dev enroll {code} --key /keys/mac.pub")
+    check("the right code takes the key", r.returncode == 0 and f"ssh {USER}@couchmix.local" in r.stdout,
+          r.stdout + r.stderr)
+    keys = con.out(f"cat {HOME}/.ssh/authorized_keys").splitlines()
+    check("authorized_keys: the boot key and the enrolled one", keys == [boot_pub, mac_pub], "\n".join(keys))
+    check("the code is over", (con.devmode()["enroll"] or {}).get("ended") == "enrolled")
+    r = ssh_works(con, "mac", "sudo -n id -u")
+    check("ssh in with the enrolled key, and sudo", r.returncode == 0 and r.stdout.strip() == "0", r.stdout + r.stderr)
+
+    print("== the bench's extras, from the network", flush=True)
+    d = con.wait_dev(lambda d: d["extras"] in ("installed", "failed"), 900, "the extras")
+    check("extras installed", d["extras"] == "installed", d.get("extras_error") or "")
+    check("iperf3, evtest, python3-venv", con.x("dpkg -s iperf3 evtest python3-venv > /dev/null").returncode == 0)
+    check("the uhid and uinput rules", con.x("test -f /etc/udev/rules.d/60-couchmix-uhid.rules && "
+                                             "test -f /etc/udev/rules.d/60-couchmix-uinput.rules").returncode == 0)
+    check("hid-tools in ~/couchmix/venv", con.user(f"{HOME}/couchmix/venv/bin/python -c 'import hidtools'").returncode == 0)
+    check("the reboot fallback in dry run", con.x(f"test -f {HOME}/.config/couchmix/reboot-dry-run").returncode == 0)
+
+    print("== off, from couchmix-system", flush=True)
+    r = con.ask({"cmd": "devmode", "on": False})
+    check("off asked", r.get("ok"), json.dumps(r))
+    d = con.wait_dev(lambda d: not d["on"] and not d["busy"], 600, "off")
+    check("off: no error", d["error"] is None, json.dumps(d))
+    check("off: SSH stopped and disabled", con.out("systemctl is-active ssh") != "active"
+          and con.out("systemctl is-enabled ssh") == "disabled")
+    check("off: nothing on port 22", not con.out("ss -Hltn 'sport = :22'"))
+    r = ssh_works(con, "mac")
+    check("off: ssh refused", r.returncode != 0 and "refused" in r.stderr.lower(), r.stderr)
+    check("off: no keys", con.x(f"test -e {HOME}/.ssh/authorized_keys").returncode != 0)
+    check("off: no sudo", not con.can_sudo())
+    check("off: no sudo rule, no sshd drop-in",
+          con.out("ls /etc/sudoers.d/couchmix-dev /etc/ssh/sshd_config.d/00-couchmix-dev.conf 2>/dev/null") == "")
+    check("off: no extras", con.x("dpkg -s iperf3 > /dev/null 2>&1 || dpkg -s evtest > /dev/null 2>&1 || "
+                                  "dpkg -s python3-venv > /dev/null 2>&1 || "
+                                  "test -e /etc/udev/rules.d/60-couchmix-uhid.rules || "
+                                  "test -e /etc/udev/rules.d/60-couchmix-uinput.rules || "
+                                  f"test -e {HOME}/couchmix/venv || "
+                                  f"test -e {HOME}/.config/couchmix/reboot-dry-run").returncode != 0)
+    check("off: enrolling refused", con.ask({"cmd": "devmode_enroll", "start": True}).get("error") == "not_on")
+
+    print("== off after another boot", flush=True)
+    print(f"booted: {con.restart()}", flush=True)
+    check("still off: SSH not running, nothing on port 22", con.out("systemctl is-active ssh") != "active"
+          and not con.out("ss -Hltn 'sport = :22'"))
+    check("still off: no sudo", not con.can_sudo())
+    check("couchmix-devmode-boot didn't run (no key file)",
+          con.out("systemctl show -P ConditionResult couchmix-devmode-boot.service") == "no")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    for a in ("container", "network", "image", "keys", "repo"):
+        p.add_argument(f"--{a}", required=True)
+    con = Console(p.parse_args())
+    try:
+        run(con)
+    except Exception as e:  # noqa: BLE001
+        check("the run", False, str(e))
+        print(con.x("journalctl -u 'couchmix-devmode*' -n 40 --no-pager").stdout)
+    print(f"\ndeveloper mode: {len(fails)} failed" if fails else "\ndeveloper mode: all passed")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

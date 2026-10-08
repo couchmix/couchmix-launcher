@@ -28,10 +28,13 @@ systemctl set-default multi-user.target
 /usr/lib/userconf-pi/userconf "$CM_USER" ""
 # No sudo: the steps below run as root here, and on the console root work
 # goes through polkit, a capability or a narrow root helper. Developer mode
-# (image/hooks) gives sudo back while it's on.
-if id -nG "$CM_USER" | grep -qw sudo; then
-  gpasswd -d "$CM_USER" sudo
-fi
+# (step_devmode) gives sudo back while it's on. Not adm either: the system's
+# logs aren't the console's business.
+for g in sudo adm; do
+  if id -nG "$CM_USER" | grep -qw "$g"; then
+    gpasswd -d "$CM_USER" "$g"
+  fi
+done
 CM_HOME=$(getent passwd "$CM_USER" | cut -d: -f6)
 echo couchmix > /etc/hostname
 sed -i 's/\braspberrypi\b/couchmix/g' /etc/hosts
@@ -65,7 +68,7 @@ apt-get full-upgrade -y -qq
 STEPS="$CM_HOME/couchmix-spike/pi/steps"
 CM_MODE=image
 . "$STEPS/lib.sh"
-for f in packages boot runner session devices network; do
+for f in packages boot runner session devices network helpers; do
   . "$STEPS/$f.sh"
 done
 cd "$CM_HOME"
@@ -76,11 +79,13 @@ step_boot_time
 step_runner
 step_labwc_session
 step_user_units
-step_uinput
+step_input_group
 step_pad_touchpads
 step_pad_leds
 step_switch_hidraw
 step_wifi_polkit
+step_wifi_country_helper
+step_devmode
 step_wifi_powersave
 step_lsto
 step_watchdog
@@ -136,16 +141,6 @@ say "Wi-Fi radio on, in the world regulatory domain"
 # (MILESTONE_020, the Wi-Fi country).
 sed -i 's/^WirelessEnabled=false$/WirelessEnabled=true/' /var/lib/NetworkManager/NetworkManager.state
 cat /var/lib/NetworkManager/NetworkManager.state
-
-say "hooks"
-# image/hooks/*.sh, in order, here: after Couchmix and the defaults above,
-# before the build's packages go and the image is cleaned (image/hooks/README.md).
-export CM_USER CM_HOME CM_REPO CM_REVISION
-for hook in "$CM_REPO"/image/hooks/*.sh; do
-  [ -e "$hook" ] || continue
-  echo "-- $hook"
-  bash "$hook"
-done
 
 say "the build's packages out, the runner's libraries kept"
 runner_libs=$(ldd "$CM/bin/wasmcart-run" | awk '$2 == "=>" && $3 ~ /^\// { print $3 }')

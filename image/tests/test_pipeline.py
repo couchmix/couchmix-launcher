@@ -81,6 +81,14 @@ class Steps(unittest.TestCase):
                         r"\b(stop|disable|mask)\b.*\bssh", r"sudoers", r"gpasswd", r"deluser"):
                 self.assertIsNone(re.search(bad, code), f"{f}: {bad}")
 
+    def test_only_setup_sh_marks_a_dev_console(self):
+        """setup.sh's console keeps developer mode on for good (the dev Pi
+        must never lose SSH or sudo); the image's can turn it off."""
+        text = read("spike", "pi", "steps", "helpers.sh")
+        self.assertRegex(text, r'if live; then\n\s+sudo sh "\$install" "\$CM_USER" --setup-sh\n'
+                               r'\s+else\n\s+sh "\$install" "\$CM_USER"\n')
+        self.assertEqual(text.count("--setup-sh"), 2, "the call, and its comment")
+
     def test_the_runner_pin_is_read_from_setup(self):
         setup = read("spike", "pi", "setup.sh")
         for var in ("LIBNODE_VERSION", "WASMCART_NATIVE_REPO", "WASMCART_NATIVE_REV"):

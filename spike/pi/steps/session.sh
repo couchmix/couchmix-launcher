@@ -42,8 +42,12 @@ step_user_units() {
     echo "no $system in the image" >&2
     return 1
   fi
-  # The reboot fallback only logs until this file is removed.
-  touch "$CM_HOME/.config/couchmix/reboot-dry-run"
+  # On a development console the reboot fallback only logs until this file
+  # is removed. A household console's reboots: couchmix-reboot@ stays up
+  # within 5 minutes of boot, so a service broken at boot can't loop.
+  if live; then
+    touch "$CM_HOME/.config/couchmix/reboot-dry-run"
+  fi
   if ! live; then
     # Linger, and the rest of what needs the device: the image's first-boot
     # unit (image/firstboot).

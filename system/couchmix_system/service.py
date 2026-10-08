@@ -336,7 +336,7 @@ class Service:
         # The Wi-Fi country (milestone 020): a thread of its own too.
         self.country = wificountry.WifiCountry(
             run, self.log, self.net_changed, nm=self.network.nm, net_state=self.network.wire,
-            scanned=self.network.scan, iw=getattr(args, "iw", None) or "iw",
+            scanned=self.network.scan, iw=getattr(args, "iw", None) or wificountry.IW,
             systemctl=getattr(args, "systemctl", None) or "systemctl",
             boot_cmdline=getattr(args, "boot_cmdline", None) or wificountry.BOOT_CMDLINE,
             iso_path=getattr(args, "iso3166", None) or wificountry.ISO3166,
@@ -1037,7 +1037,7 @@ def main(argv=None):
                         "restarts (network.py)")
     p.add_argument("--setup-marker", default=os.path.join(home, "couchmix", "first-setup"),
                    help="while this file is there the launcher runs the first-time setup")
-    p.add_argument("--iw", default="iw", help="the iw command, for the Wi-Fi country (wificountry.py)")
+    p.add_argument("--iw", default=wificountry.IW, help="the iw command, for the Wi-Fi country (wificountry.py)")
     p.add_argument("--boot-cmdline", default=wificountry.BOOT_CMDLINE,
                    help="the boot partition's cmdline.txt, where the Wi-Fi country is kept")
     p.add_argument("--kernel-cmdline", default="/proc/cmdline",

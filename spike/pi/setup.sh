@@ -31,7 +31,7 @@ step_runner
 step_carts
 step_labwc_session
 step_user_units
-step_uinput
+step_input_group
 step_pad_touchpads
 step_pad_leds
 step_switch_hidraw

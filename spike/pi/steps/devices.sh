@@ -8,14 +8,12 @@ udev_reload() {
   fi
 }
 
-step_uinput() {
-  say "uinput for the bench's virtual gamepad"
-  echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' \
-    | sudo tee /etc/udev/rules.d/60-couchmix-uinput.rules > /dev/null
-  udev_reload
-  if live; then
-    sudo udevadm trigger /dev/uinput 2>/dev/null || true
-  fi
+step_input_group() {
+  say "the input group: pads, the power button, motion sensors"
+  # The supervisor, couchmix-input, the runner and the launcher read the
+  # pads' event nodes, and the launcher the power button's: root:input
+  # 0660, and uaccess covers only joysticks. The LED, hidraw and uinput
+  # rules give the input group their nodes too.
   if ! id -nG "$CM_USER" | grep -qw input; then
     sudo usermod -aG input "$CM_USER"
     need_reboot=1

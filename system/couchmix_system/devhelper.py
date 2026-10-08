@@ -15,9 +15,11 @@ user: the verb is in the unit's name, the user's name in a root-owned file.
           -cf before it's put in place); then the bench's extras, in the
           background (couchmix-devmode@extras.service).
   extras  what the bench needs: iperf3, evtest and python3-venv from apt,
-          the uhid and uinput rules, and hid-tools in ~/couchmix/venv (made
-          as the user). Only what wasn't there already, and that's written
-          down, so off takes away only what this put there.
+          the uhid and uinput rules, hid-tools in ~/couchmix/venv (made as
+          the user), and the reboot fallback in dry run, as on the dev Pi
+          (~/.config/couchmix/reboot-dry-run: the bench's checks kill
+          services until it fires). Only what wasn't there already, and
+          that's written down, so off takes away only what this put there.
   off     the user's authorized_keys, the sudo rule, SSH (stopped,
           disabled, its sessions ended) and the extras, all gone.
   boot    at boot, from couchmix-devmode-boot.service, when the card's
@@ -589,16 +591,23 @@ class Helper:
             venv_made = self.as_user(self.venv_fn())
         except Failed as e:
             errors.append(f"hid-tools: {e}")
+        dry_made = False
+        try:
+            dry_made = self.as_user(self.dry_run_fn())
+        except Failed as e:
+            errors.append(f"reboot dry run: {e}")
         with self.locked():
             s = self.state()
             x = s["extras"]
             x["packages"] = sorted(set(x.get("packages") or []) | set(new))
             x["rules"] = sorted(set(x.get("rules") or []) | set(made_rules))
             x["venv"] = bool(x.get("venv")) or bool(venv_made)
+            x["dry_run"] = bool(x.get("dry_run")) or bool(dry_made)
             x.pop("pending", None)
             x.update(state="failed" if errors else "installed", error="; ".join(errors)[:500] or None)
             self.save(s)
-        self.say(f"extras {x['state']}: packages {x['packages']}, rules {x['rules']}, venv {x['venv']}"
+        self.say(f"extras {x['state']}: packages {x['packages']}, rules {x['rules']}, venv {x['venv']}, "
+                 f"dry run {x['dry_run']}"
                  + (f" ({x['error']})" if x["error"] else ""))
         return x["state"]
 
@@ -624,6 +633,22 @@ class Helper:
             return made
         return venv
 
+    def dry_run_path(self):
+        """While it's there, couchmix-reboot@ logs a reboot instead."""
+        return os.path.join(self.home(), ".config", "couchmix", "reboot-dry-run")
+
+    def dry_run_fn(self):
+        path = self.dry_run_path()
+
+        def dry_run():
+            if os.path.lexists(path):
+                return False
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "x"):
+                pass
+            return True
+        return dry_run
+
     def extras_off(self, s):
         x = s.get("extras") or {}
         self.sh("dpkg", "--configure", "-a", check=False, timeout=600, env={})
@@ -639,6 +664,13 @@ class Helper:
         if x.get("venv"):
             v = self.venv_path()
             self.as_user(lambda: shutil.rmtree(v, ignore_errors=True))
+        if x.get("dry_run"):
+            dry = self.dry_run_path()
+
+            def undo():
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(dry)
+            self.as_user(undo)
         s["extras"] = {"state": "none"}
 
     def boot(self):

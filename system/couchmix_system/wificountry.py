@@ -56,6 +56,9 @@ import unicodedata
 ISO3166 = "/usr/share/zoneinfo/iso3166.tab"  # tzdata's: what raspi-config checks a country against
 REGDB = "/lib/firmware/regulatory.db"  # wireless-regdb's: the countries the kernel knows
 BOOT_CMDLINE = "/boot/firmware/cmdline.txt"
+# By its path: /usr/sbin isn't on a user's PATH on Debian, and this runs as
+# the console's user.
+IW = "/usr/sbin/iw"
 UNIT = "couchmix-wifi-country@{}.service"
 WORLD = "00"
 FIRST = "US"  # the picker's first country
@@ -243,7 +246,7 @@ class WifiCountry:
     country is set, so the list of networks is read again with it."""
 
     def __init__(self, run, log, changed=lambda: None, nm=None, net_state=lambda: {}, scanned=lambda: None,
-                 iw="iw", systemctl="systemctl", boot_cmdline=BOOT_CMDLINE, iso_path=ISO3166, regdb_path=REGDB,
+                 iw=IW, systemctl="systemctl", boot_cmdline=BOOT_CMDLINE, iso_path=ISO3166, regdb_path=REGDB,
                  scan_wait=SCAN_WAIT_S, sleep=None):
         self.run, self.log, self.changed = run, log, changed
         self.nm, self.net_state, self.scanned = nm, net_state, scanned

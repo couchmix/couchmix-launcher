@@ -8,7 +8,7 @@ is installed on the Mac and none of its disks is written.
 ```sh
 image/build.sh [--out DIR] [--cache DIR]       # image/out and image/cache by default
 image/check-rootfs.sh OUT/couchmix-<date>-<rev>.img.xz          # read-only, plus the dev Pi's lists
-image/test-firstboot.sh OUT/couchmix-<date>-<rev>.img.xz        # the first boot, in a container
+image/test-firstboot.sh OUT/couchmix-<date>-<rev>.img.xz        # the first boot and developer mode, in a container
 python3 -m unittest discover -s image/tests                     # the scripts, no Docker
 ```
 
@@ -30,16 +30,24 @@ with `CM_MODE=image`), in setup.sh's order, without the development
 console's (`steps/dev.sh`: test carts, the bench's extras, service
 restarts). Around them, only what's the image's:
 - the console's user, `couchmix` (Raspberry Pi OS's placeholder `pi`
-  renamed by its own `userconf`), with no password and not in `sudo`;
+  renamed by its own `userconf`), with no password and not in `sudo` or
+  `adm`;
 - Couchmix's code, copied as `deploy.sh` copies it;
 - the first-boot unit (`firstboot/`), the first-time setup's marker,
   `/etc/couchmix-release`;
 - SSH off (`sshswitch` masked too), the Wi-Fi radio on with no country
   (the world regulatory domain), and a preset that stops the first boot
   enabling anything (`00-couchmix.preset`);
-- `hooks/*.sh` (developer mode's part: see `hooks/README.md`);
 - the build's packages removed (the runner's libraries kept), and no
   caches, logs, seed files, Wi-Fi networks or per-device state left.
+
+Among setup.sh's steps are the two narrow root helpers couchmix-system
+starts through polkit (`steps/helpers.sh`): the Wi-Fi country's
+(`system/root/install.sh`) and developer mode's
+(`system/devmode/install.sh`, without setup.sh's `--setup-sh` mark, so
+it's off and can be turned on and off). The bench's own (the uinput and
+uhid rules, iperf3, evtest, hid-tools, the reboot fallback's dry run) are
+developer mode's extras, not the image's.
 
 What only the device can do runs once on the first boot,
 `couchmix-firstboot.service`, which then disables itself: linger for the
@@ -60,7 +68,11 @@ Couchmix's code is the console user's, in its home, as on the dev Pi:
 
 The user can replace any of it without root, so an update (a later
 milestone) can write a new tree beside the old and swap it in. What's
-root's, and changes only with the image: the udev rules, the polkit rule,
-`/usr/local/libexec/couchmix-lsto` (its capability), the getty and
-systemd drop-ins, the watchdog and NetworkManager config, the first-boot
-unit and `/etc/couchmix-release`.
+root's, and changes only with the image: the udev rules, the polkit rules,
+`/usr/local/libexec/couchmix-lsto` (its capability), the root helpers
+(`/usr/local/libexec/couchmix-devmode` and `couchmix-wifi-country`, their
+units, `/etc/couchmix/devmode.conf`), the getty and systemd drop-ins, the
+watchdog and NetworkManager config, the first-boot unit and
+`/etc/couchmix-release`. A root helper never runs anything from the
+user's directories: an update of Couchmix's code can't change what runs
+as root.

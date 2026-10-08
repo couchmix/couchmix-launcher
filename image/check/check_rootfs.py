@@ -31,12 +31,25 @@ SEEDS = ("user-data", "meta-data", "network-config", "firstrun.sh", "userconf", 
 USER_UNITS = ("couchmix.target", "couchmix-supervisor.service", "couchmix-input.service",
               "couchmix-bt.service", "couchmix-launcher.service", "couchmix-system.service",
               "couchmix-reboot@.service")
-UDEV_RULES = ("60-couchmix-uinput.rules", "61-couchmix-pad-touchpad.rules",
-              "62-couchmix-pad-leds.rules", "63-couchmix-switch-hidraw.rules")
+UDEV_RULES = ("61-couchmix-pad-touchpad.rules", "62-couchmix-pad-leds.rules", "63-couchmix-switch-hidraw.rules")
+# The narrow root helpers (system/devmode, system/root): (installed, source
+# in the repo, mode). Root's own copies, outside the user's code.
+HELPERS = [
+    ("/usr/local/libexec/couchmix-devmode", "system/couchmix_system/devhelper.py", 0o755),
+    ("/etc/systemd/system/couchmix-devmode@.service", "system/devmode/couchmix-devmode@.service", 0o644),
+    ("/etc/systemd/system/couchmix-devmode-boot.service", "system/devmode/couchmix-devmode-boot.service", 0o644),
+    ("/usr/local/libexec/couchmix-wifi-country", "system/root/couchmix-wifi-country", 0o755),
+    ("/etc/systemd/system/couchmix-wifi-country@.service", "system/root/couchmix-wifi-country@.service", 0o644),
+]
+POLKIT_RULES = {
+    "50-couchmix-network.rules": None,
+    "50-couchmix-devmode.rules": "system/devmode/50-couchmix-devmode.rules.in",
+    "50-couchmix-wifi-country.rules": "system/root/50-couchmix-wifi-country.rules.in",
+}
 # Couchmix's own files outside the user's code, on the dev Pi and in the
 # image: (path, where it's expected) with "both", "image" or "devpi".
 COUCHMIX_FILES = [
-    ("/etc/udev/rules.d/60-couchmix-uinput.rules", "both"),
+    ("/etc/udev/rules.d/60-couchmix-uinput.rules", "devpi"),
     ("/etc/udev/rules.d/61-couchmix-pad-touchpad.rules", "both"),
     ("/etc/udev/rules.d/62-couchmix-pad-leds.rules", "both"),
     ("/etc/udev/rules.d/63-couchmix-switch-hidraw.rules", "both"),
@@ -48,6 +61,15 @@ COUCHMIX_FILES = [
     ("/etc/systemd/system/systemd-user-sessions.service", "both"),
     ("/etc/cloud/cloud-init.disabled", "both"),
     ("/usr/local/libexec/couchmix-lsto", "both"),
+    ("/usr/local/libexec/couchmix-devmode", "both"),
+    ("/etc/systemd/system/couchmix-devmode@.service", "both"),
+    ("/etc/systemd/system/couchmix-devmode-boot.service", "both"),
+    ("/etc/polkit-1/rules.d/50-couchmix-devmode.rules", "both"),
+    ("/etc/couchmix/devmode.conf", "both"),
+    ("/etc/couchmix/devmode-setup-sh", "devpi"),
+    ("/usr/local/libexec/couchmix-wifi-country", "both"),
+    ("/etc/systemd/system/couchmix-wifi-country@.service", "both"),
+    ("/etc/polkit-1/rules.d/50-couchmix-wifi-country.rules", "both"),
     ("/usr/local/libexec/couchmix-firstboot", "image"),
     ("/etc/systemd/system/couchmix-firstboot.service", "image"),
     ("/etc/couchmix-release", "image"),
@@ -58,7 +80,7 @@ COUCHMIX_FILES = [
     (f"{HOME}/couchmix/src/wasmcart-native/deps/gamecontrollerdb.txt", "both"),
     (f"{HOME}/couchmix/venv", "devpi"),
     (f"{HOME}/couchmix/cache", "devpi"),
-    (f"{HOME}/.config/couchmix/reboot-dry-run", "both"),
+    (f"{HOME}/.config/couchmix/reboot-dry-run", "devpi"),
     (f"{HOME}/.config/labwc/rc.xml", "both"),
     (f"{HOME}/.config/labwc/autostart", "both"),
     (f"{HOME}/.config/labwc/environment", "both"),
@@ -163,6 +185,7 @@ def check_user(img):
     check("no password (locked)", pw.startswith("!") or pw.startswith("*"), f"shadow field {pw[:2]!r}...")
     member = sorted(g[0] for g in groups if USER in g[3].split(","))
     check("not in group sudo", "sudo" not in member, ", ".join(member))
+    check("not in group adm", "adm" not in member)
     for g in ("input", "video", "render", "audio", "netdev"):
         check(f"in group {g}", g in member)
     sudoers = [("/etc/sudoers", img.read("/etc/sudoers"))]
@@ -209,6 +232,11 @@ def check_units(img):
           "no 00-couchmix.preset" if not preset else "")
     for u in ("NetworkManager.service", "bluetooth.service", "avahi-daemon.service"):
         check(f"{u} enabled", bool(img.wanted(u)))
+    dm = img.wanted("couchmix-devmode-boot.service")
+    check("couchmix-devmode-boot enabled (a key on the boot partition)",
+          dm == ["multi-user.target.wants/couchmix-devmode-boot.service"], ", ".join(dm))
+    for u in ("couchmix-devmode@.service", "couchmix-wifi-country@.service"):
+        check(f"{u} not enabled (started through polkit only)", not img.wanted(u.replace("@", "@*")))
 
 
 def check_session(img, repo):
@@ -227,7 +255,8 @@ def check_session(img, repo):
     ours = img.read("/etc/systemd/system/systemd-user-sessions.service", "")
     check("systemd-user-sessions without network.target", ours.startswith("# Made by couchmix-spike/pi/setup.sh")
           and "network.target" not in ours.split("\n", 1)[-1])
-    check("reboot fallback in dry run, as setup.sh leaves it", img.exists(f"{HOME}/.config/couchmix/reboot-dry-run"))
+    check("reboot fallback not in dry run (setup.sh's, and developer mode's)",
+          not img.exists(f"{HOME}/.config/couchmix/reboot-dry-run"))
     marker = img.p(f"{HOME}/couchmix/first-setup")
     check("first-time setup marker", os.path.exists(marker) and os.stat(marker).st_uid == UID)
 
@@ -279,20 +308,51 @@ def check_code(img, repo):
     check("the launcher's and services' Python modules import", r.returncode == 0,
           (r.stdout.strip().splitlines() or [""])[-1] + r.stderr.strip()[-300:])
     check("SDL2 for couchmix-input", bool(glob.glob(img.p("/usr/lib/aarch64-linux-gnu/libSDL2-2.0.so.0"))))
+    r = img.run("python3", "-c", f"import sys; sys.path.insert(0, '{HOME}/couchmix-system'); "
+                "import couchmix_system.service, couchmix_system.devmode, couchmix_system.wificountry, "
+                "couchmix_system.mdns")
+    check("couchmix-system imports, developer mode's and the Wi-Fi country's parts too", r.returncode == 0,
+          r.stderr.strip()[-300:])
 
 
 def check_system(img, repo):
     for r in UDEV_RULES:
         check(f"udev {r}", img.exists(f"/etc/udev/rules.d/{r}"))
-    check("no uhid rule (developer mode's)", not img.exists("/etc/udev/rules.d/60-couchmix-uhid.rules"))
-    rule = "/etc/polkit-1/rules.d/50-couchmix-network.rules"
-    try:
-        st = os.stat(img.p(rule))
-        gid = {l.split(":")[0]: int(l.split(":")[2]) for l in img.read("/etc/group").splitlines() if l}
-        check("polkit rule root:polkitd 0640, for the user", st.st_uid == 0 and st.st_gid == gid.get("polkitd")
-              and stat.S_IMODE(st.st_mode) == 0o640 and f'subject.user == "{USER}"' in img.read(rule))
-    except OSError as e:
-        check("polkit rule", False, str(e))
+    for r in ("60-couchmix-uhid.rules", "60-couchmix-uinput.rules"):
+        check(f"no {r} (developer mode's)", not img.exists(f"/etc/udev/rules.d/{r}"))
+    gid = {l.split(":")[0]: int(l.split(":")[2]) for l in img.read("/etc/group").splitlines() if l}
+    for name, src in POLKIT_RULES.items():
+        rule = f"/etc/polkit-1/rules.d/{name}"
+        try:
+            st = os.stat(img.p(rule))
+            text = img.read(rule)
+            same = src is None or text == open(os.path.join(repo, src)).read().replace("@USER@", USER)
+            check(f"polkit {name} root:polkitd 0640, for the user", st.st_uid == 0 and st.st_gid == gid.get("polkitd")
+                  and stat.S_IMODE(st.st_mode) == 0o640 and f'subject.user == "{USER}"' in text and same)
+        except OSError as e:
+            check(f"polkit {name}", False, str(e))
+    for path, src, mode in HELPERS:
+        try:
+            st = os.stat(img.p(path))
+            with open(os.path.join(repo, src), "rb") as f:
+                same = f.read() == open(img.p(path), "rb").read()
+            check(f"{path} root's {oct(mode)}, as in {src}", st.st_uid == 0 and st.st_gid == 0
+                  and stat.S_IMODE(st.st_mode) == mode and same,
+                  f"{st.st_uid}:{st.st_gid} {oct(stat.S_IMODE(st.st_mode))}{'' if same else ', differs'}")
+        except OSError as e:
+            check(path, False, str(e))
+    conf = img.read("/etc/couchmix/devmode.conf", "")
+    check("developer mode's user", f"\nuser={USER}\n" in "\n" + conf, conf.strip().replace("\n", " | "))
+    check("developer mode off: no setup.sh mark", not img.exists("/etc/couchmix/devmode-setup-sh"))
+    check("developer mode off: no state", not img.exists("/var/lib/couchmix-devmode/state.json"))
+    check("developer mode off: no sudo rule, no sshd drop-in", not img.exists("/etc/sudoers.d/couchmix-dev")
+          and not img.exists("/etc/ssh/sshd_config.d/00-couchmix-dev.conf"))
+    rfkill = {os.path.basename(f): open(f).read().strip() for f in glob.glob(img.p("/var/lib/systemd/rfkill/*"))}
+    wlan = {k: v for k, v in rfkill.items() if k.endswith(":wlan")}
+    check("Wi-Fi not unblocked by a saved state (the country's helper does it)", all(v != "0" for v in wlan.values()),
+          ", ".join(f"{k}={v}" for k, v in wlan.items()))
+    bt = rfkill.get("platform-107d50c000.serial:bluetooth")
+    check("Bluetooth unblocked at boot on a Pi 5 (Raspberry Pi OS's saved state)", bt == "0", repr(bt))
     check("Wi-Fi power saving off", "wifi.powersave = 2" in img.read(
         "/etc/NetworkManager/conf.d/50-couchmix-wifi-powersave.conf", ""))
     check("watchdog", "RuntimeWatchdogSec=15s" in img.read("/etc/systemd/system.conf.d/couchmix-watchdog.conf", ""))
@@ -357,6 +417,8 @@ def check_packages(img, repo, records, devpi_packages):
     for p in ("evtest", "iperf3"):
         check(f"no {p} (developer mode's)", p not in have)
     check("openssh-server installed (developer mode starts it)", "openssh-server" in have)
+    for p in ("sudo", "iw", "avahi-daemon", "polkitd", "tzdata", "wireless-regdb"):
+        check(f"{p} installed", p in have)
     if not devpi_packages:
         return
     pi = set(open(devpi_packages).read().split())

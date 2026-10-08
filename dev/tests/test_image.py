@@ -14,11 +14,13 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 DOCKERFILE = os.path.join(REPO, "dev", "Dockerfile")
 IGNORE = os.path.join(REPO, "dev", "Dockerfile.dockerignore")
 
-# What deploy.sh sends to the Pi but the console doesn't run.
+# What deploy.sh sends to the Pi but the console doesn't run. system's
+# devmode/ and root/ are its root helpers' installs (milestone 020), which
+# setup.sh and the image put in place as root: not the dev console's.
 NOT_RUN = {
     "launcher": {"README.md", "deploy.sh", "install-pi.sh", "packages.txt", "sim", "systemd", "tests",
                  "results"},
-    "system": {"README.md", "deploy.sh", "pi", "systemd", "tests", "sim"},
+    "system": {"README.md", "deploy.sh", "pi", "systemd", "tests", "sim", "devmode", "root"},
 }
 
 

@@ -316,6 +316,8 @@ class Extras(HelperBase):
         venv = [c for c in self.run.calls if "venv" in c]
         self.assertEqual(venv[0][:4], ["python3", "-m", "venv", "--system-site-packages"])
         self.assertTrue(x["venv"])
+        self.assertTrue(x["dry_run"])
+        self.assertTrue(self.exists(os.path.join(self.home, ".config", "couchmix", "reboot-dry-run")))
         pip = [c for c in self.run.calls if c[0].endswith("/bin/pip")]
         self.assertEqual(pip[0][1:], ["install", "-q", "hid-tools==0.12", "pyudev"])
 
@@ -347,6 +349,16 @@ class Extras(HelperBase):
         self.assertEqual(h.extras(), "installed")
         self.assertEqual((len(calls), self.slept), (3, [10, 20]))
 
+    def test_a_dry_run_already_there_stays(self):
+        dry = os.path.join(self.home, ".config", "couchmix", "reboot-dry-run")
+        os.makedirs(os.path.dirname(dry))
+        open(dry, "w").close()
+        self.helper().on()
+        self.helper().extras()
+        self.assertFalse(self.state()["extras"]["dry_run"])
+        self.helper().off()
+        self.assertTrue(self.exists(dry), "not developer mode's to take away")
+
     def test_not_while_off(self):
         self.assertEqual(self.helper().extras(), "not on")
         self.assertEqual(self.run.calls, [])
@@ -367,7 +379,7 @@ class Off(HelperBase):
         venv = os.path.join(self.home, "couchmix", "venv")
         self.assertEqual(h.off(), "off")
         for p in (self.keys(), self.paths.sudoers, self.paths.sshd_conf, self.paths.rules["uhid"],
-                  self.paths.rules["uinput"], venv):
+                  self.paths.rules["uinput"], venv, os.path.join(self.home, ".config", "couchmix", "reboot-dry-run")):
             self.assertFalse(self.exists(p), p)
         self.assertIn(["systemctl", "disable", "--now", "ssh.service"], self.run.calls)
         self.assertIn(["pkill", "-x", "sshd-session"], self.run.calls)
