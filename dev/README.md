@@ -98,6 +98,25 @@ which also builds the runner the checkout pins). `COUCHMIX_DEV_SSH`
 passes ssh options, such as `-F` and a config file. `up` and `down` don't
 apply: the Pi's console starts at boot.
 
+A console from the Couchmix image has no SSH until you turn on developer
+mode: Settings > About, press A on the version line (the first row) 7
+times, then Turn on. The TV shows a 6-digit code; with the console on
+your network:
+
+```
+couchmix-dev enroll 482913
+```
+
+It finds the console over mDNS and sends `~/.ssh/id_ed25519.pub` (or
+`--key some.pub`) with the code, and the console takes that key and no
+other. Then `ssh couchmix@couchmix.local` works, sudo needs no password,
+and `spike/pi/deploy.sh` and the bench work as on the dev Pi. If mDNS
+doesn't find it, `--host` names it (`couchmix.local`, or its address). A
+code works for 5 minutes; three wrong tries bring a new one. Turning
+developer mode off on the console takes the keys, sudo and SSH away. A
+console that can't reach its screen: put the public key on the card's boot
+partition as `couchmix-dev.pub`, and it's on at the next boot.
+
 ## Tests
 
 ```
@@ -107,4 +126,7 @@ python3 -m unittest discover -s dev/tests -v
 The ones that need Docker skip without it. `test_tool.py` drives
 `couchmix-dev` with a scratch project whose build runs in Docker, and
 checks the screen over VNC; `COUCHMIX_DEV_PI=user@host` adds its checks
-against a real Pi.
+against a real Pi. `test_enroll.py` is `enroll`'s, against the console's
+real enrolling listener on this machine and a pretend mDNS responder;
+`system/sim/devmode/run.py` runs it against a console in Docker, avahi
+and all.

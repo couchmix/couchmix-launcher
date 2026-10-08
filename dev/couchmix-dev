@@ -11,6 +11,9 @@
   couchmix-dev stats [--once] [--json]     fps, frame time, memory, every second
   couchmix-dev check [--only NAMES]        the bench's malformed, hang, Home checks
   couchmix-dev push CART [--launch]        copy any cart over, and play it
+  couchmix-dev enroll CODE [--key PUB] [--host HOST]
+                                       your SSH key to a console in developer
+                                       mode, with the code on its TV
 
 Every command takes --target sim|pi (default: the project's "target", else
 sim) and --pi USER@HOST (default: the project's "pi", else
@@ -47,12 +50,13 @@ import os
 import re
 import shlex
 import socket
+import struct
 import subprocess
 import sys
 import threading
 import time
 
-REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+REPO =os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 PROJECT_FILE = "couchmix-dev.json"
 DEFAULT_PI = "couchmix@couchmix.local"
 IMAGE = os.environ.get("COUCHMIX_DEV_IMAGE", "couchmix-dev")
@@ -1328,6 +1332,244 @@ def cmd_check(args, target, project):
     sys.exit(rc)
 
 
+# ─── enroll: a key to a console in developer mode ─────────────────────────
+#
+# Developer mode (milestone 020): Settings > About, A on the version line 7
+# times, Turn on. The console starts SSH for keys only and shows a 6-digit
+# code, and while it shows it, it listens for a public key sent with that
+# code (system/couchmix_system/devmode.py), advertised over mDNS as a
+# _couchmix-dev._tcp service. One JSON line each way.
+
+DEV_SERVICE = "_couchmix-dev._tcp.local"
+ENROLL_PORT = 7979
+MDNS = ("224.0.0.251", 5353)
+KEY_TYPES = ("ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa")
+DEFAULT_KEYS = ("~/.ssh/id_ed25519.pub", "~/.ssh/id_ecdsa.pub", "~/.ssh/id_rsa.pub")
+ENROLL_ERRORS = {
+    "bad_key": "The console didn't take that key",
+    "bad_request": "The console didn't understand that",
+    "slow_down": "Too quick after the last try: try again in a moment",
+    "busy": "The console is busy with other tries: try again in a moment",
+    "not_enrolling": "The console isn't showing a code any more: choose Add a key on its Developer mode screen",
+    "write_failed": "The console couldn't write the key",
+    "not_nearby": "The console only takes a key from a computer on its own network",
+}
+
+
+def dns_name(name):
+    out = b""
+    for label in name.rstrip(".").split("."):
+        b = label.encode()
+        out += bytes([len(b)]) + b
+    return out + b"\0"
+
+
+def dns_query(qid, questions):
+    """A query (no flags) for [(name, type)]."""
+    body = b"".join(dns_name(n) + struct.pack("!HH", t, 1) for n, t in questions)
+    return struct.pack("!HHHHHH", qid, 0, len(questions), 0, 0, 0) + body
+
+
+def dns_read_name(data, i, depth=0):
+    """(name, the offset after it), following compression pointers."""
+    labels = []
+    while True:
+        if i >= len(data) or depth > 16:
+            raise ValueError("bad name")
+        n = data[i]
+        if n == 0:
+            return ".".join(labels), i + 1
+        if n & 0xC0 == 0xC0:
+            if i + 1 >= len(data):
+                raise ValueError("bad pointer")
+            rest, _ = dns_read_name(data, ((n & 0x3F) << 8) | data[i + 1], depth + 1)
+            return ".".join(labels + ([rest] if rest else [])), i + 2
+        labels.append(data[i + 1:i + 1 + n].decode("utf-8", "replace"))
+        i += 1 + n
+
+
+def dns_records(data):
+    """Every PTR, SRV, TXT, A and AAAA record in a response, as (name,
+    type, value); anything that isn't one is skipped."""
+    try:
+        _, flags, qd, an, ns, ar = struct.unpack("!HHHHHH", data[:12])
+        if not flags & 0x8000:
+            return []  # a query, not an answer
+        i = 12
+        for _ in range(qd):
+            _, i = dns_read_name(data, i)
+            i += 4
+        out = []
+        for _ in range(an + ns + ar):
+            name, i = dns_read_name(data, i)
+            rtype, _, _, rdlen = struct.unpack("!HHIH", data[i:i + 10])
+            i += 10
+            rd, i = i, i + rdlen
+            if rtype == 12:
+                value = dns_read_name(data, rd)[0]
+            elif rtype == 33:
+                value = (dns_read_name(data, rd + 6)[0], struct.unpack("!H", data[rd + 4:rd + 6])[0])
+            elif rtype == 16:
+                txt, j = {}, rd
+                while j < rd + rdlen:
+                    s = data[j + 1:j + 1 + data[j]].decode("utf-8", "replace")
+                    j += 1 + data[j]
+                    k, _, v = s.partition("=")
+                    txt[k] = v
+                value = txt
+            elif rtype == 1 and rdlen == 4:
+                value = socket.inet_ntoa(data[rd:rd + 4])
+            elif rtype == 28 and rdlen == 16:
+                value = socket.inet_ntop(socket.AF_INET6, data[rd:rd + 16])
+            else:
+                continue
+            out.append((name.lower().rstrip("."), rtype, value))
+        return out
+    except (ValueError, struct.error, IndexError):
+        return []
+
+
+def browse(service=DEV_SERVICE, seconds=2.0, dest=MDNS):
+    """The consoles enrolling on this network: [{"name", "host", "port",
+    "addrs", "txt"}]. One-shot mDNS queries from a port of our own, which
+    responders answer straight back to (RFC 6762's legacy unicast), so
+    nothing needs port 5353 here; asked again for whatever the answers
+    left out."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
+    s.bind(("", 0))
+    qid = int.from_bytes(os.urandom(2), "big")
+    ptr, srv, txt, addrs = set(), {}, {}, {}
+    deadline = time.monotonic() + seconds
+    asks = [0.0, 0.4, 1.0]
+    start = time.monotonic()
+    try:
+        while True:
+            now = time.monotonic()
+            if asks and now - start >= asks[0]:
+                asks.pop(0)
+                qs = [(service, 12)]
+                qs += [(n, 33) for n in ptr if n not in srv]
+                qs += [(h, 1) for h, _ in srv.values() if h not in addrs]
+                try:
+                    s.sendto(dns_query(qid, qs[:8]), dest)
+                except OSError:
+                    pass
+            left = deadline - now
+            if left <= 0:
+                break
+            s.settimeout(min(left, 0.1))
+            try:
+                data, _ = s.recvfrom(9000)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            for name, rtype, value in dns_records(data):
+                if rtype == 12 and name == service.lower():
+                    ptr.add(value.lower())
+                elif rtype == 33:
+                    srv[name] = (value[0].lower().rstrip("."), value[1])
+                elif rtype == 16:
+                    txt[name] = value
+                elif rtype in (1, 28):
+                    addrs.setdefault(name, [])
+                    if value not in addrs[name]:
+                        addrs[name].append(value)
+            if ptr and all(n in srv and srv[n][0] in addrs for n in ptr):
+                break  # all there
+    finally:
+        s.close()
+    found = []
+    for n in sorted(ptr):
+        if n in srv:
+            host, port = srv[n]
+            found.append({"name": n[:-len(service) - 1] if n.endswith("." + service) else n, "host": host,
+                          "port": port, "addrs": addrs.get(host, []), "txt": txt.get(n, {})})
+    return found
+
+
+def read_public_key(path):
+    """The first line of a .pub file, if it's a public key."""
+    try:
+        with open(os.path.expanduser(path)) as f:
+            text = f.read(65536)
+    except OSError as e:
+        raise Fail(f"can't read {path}: {e.strerror}")
+    if "PRIVATE KEY" in text:
+        raise Fail(f"{path} is a private key: give its .pub")
+    line = next((ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")), "")
+    if line.split(" ", 1)[0] not in KEY_TYPES or len(line.split()) < 2:
+        raise Fail(f"{path} isn't an ed25519, ECDSA or RSA public key")
+    return line
+
+
+def enroll_send(host, port, code, key, timeout=10.0):
+    """One try: the console's reply."""
+    with socket.create_connection((host, port), timeout=timeout) as s:
+        s.sendall((json.dumps({"code": code, "key": key}) + "\n").encode())
+        line = s.makefile("rb").readline()
+    if not line:
+        raise Fail(f"{host} closed the connection without a word")
+    return json.loads(line)
+
+
+def cmd_enroll(args):
+    code = re.sub(r"\s", "", args.code)
+    if not re.fullmatch(r"\d{6}", code):
+        raise Fail("the code is the 6 digits on the console's Developer mode screen")
+    path = args.key or next((p for p in DEFAULT_KEYS if os.path.exists(os.path.expanduser(p))), None)
+    if not path:
+        raise Fail("no key in ~/.ssh (id_ed25519.pub, id_ecdsa.pub or id_rsa.pub): make one with "
+                   "ssh-keygen -t ed25519, or give one with --key")
+    key = read_public_key(path)
+    if args.host:
+        targets = [{"host": args.host, "port": args.port, "addrs": [], "name": args.host}]
+    else:
+        targets = browse(seconds=args.wait)
+        if len(targets) > 1:
+            names = ", ".join(f"{t['host']} ({t['name']})" for t in targets)
+            raise Fail(f"more than one console is showing a code: {names}. Say which with --host")
+        if not targets:
+            say("no console answered over mDNS: trying couchmix.local")
+            targets = [{"host": "couchmix.local", "port": args.port, "addrs": [], "name": "couchmix"}]
+    t = targets[0]
+    # Its IPv4 addresses first, then IPv6, then its name: the first that
+    # answers gets the one try.
+    wheres = sorted(t["addrs"], key=lambda a: ":" in a) + [t["host"]]
+    r, err = None, None
+    for where in wheres:
+        say(f"sending {os.path.basename(path)} to {t['host']} ({where}, port {t['port']})")
+        try:
+            r = enroll_send(where, t["port"], code, key)
+            if r.get("error") == "not_nearby" and where != wheres[-1]:
+                r = None  # an address it doesn't take as this network's: the next
+                continue
+            break
+        except ConnectionRefusedError as e:
+            err = e
+        except (OSError, ValueError) as e:
+            err = e
+    if r is None:
+        if isinstance(err, ConnectionRefusedError):
+            raise Fail(f"nothing is listening on {t['host']}: is the code still on its screen?")
+        raise Fail(f"couldn't reach {t['host']}: {err}")
+    if r.get("ok"):
+        user, host = r.get("user") or "couchmix", t["host"] if "." in t["host"] else f"{t['host']}.local"
+        say(f"{'added' if r.get('added', True) else 'already there'}: {r.get('fingerprint')}, for {user} on "
+            f"{r.get('host') or host}")
+        say(f"  ssh {user}@{host}")
+        return 0
+    err = r.get("error")
+    if err == "wrong_code":
+        left = r.get("tries_left", 0)
+        raise Fail("that isn't the code on the screen. "
+                   + (f"{left} {'try' if left == 1 else 'tries'} left for it" if left else
+                      "The console shows a new code now"))
+    detail = f": {r['detail']}" if r.get("detail") else ""
+    raise Fail(ENROLL_ERRORS.get(err, f"the console said {err}") + detail)
+
+
 # ─── main ─────────────────────────────────────────────────────────────────
 
 
@@ -1387,6 +1629,14 @@ def main(argv=None):
     s.add_argument("--launch", action="store_true", help="and play it")
     s.set_defaults(fn=cmd_push)
 
+    s = sub.add_parser("enroll", help="your SSH key to a console in developer mode, with the code on its TV")
+    s.add_argument("code", help="the 6 digits on the console's Developer mode screen")
+    s.add_argument("--key", help=f"the public key to send (default: the first of {', '.join(DEFAULT_KEYS)})")
+    s.add_argument("--host", help="the console, if mDNS doesn't find it (say couchmix.local, or its address)")
+    s.add_argument("--port", type=int, default=ENROLL_PORT, help=argparse.SUPPRESS)
+    s.add_argument("--wait", type=float, default=2.0, help=argparse.SUPPRESS)
+    s.set_defaults(fn=cmd_enroll)
+
     args = p.parse_args(argv)
     args.target, args.pi = getattr(args, "target", None), getattr(args, "pi", None)
     try:
@@ -1394,6 +1644,8 @@ def main(argv=None):
             os.chdir(args.dir)
         if args.fn is cmd_init:
             return cmd_init(args, None)
+        if args.fn is cmd_enroll:
+            return cmd_enroll(args)
         project = find_project(".")
         cfg = project.cfg if project else {}
         args.target = args.target or cfg.get("target") or "sim"
