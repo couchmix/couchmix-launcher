@@ -752,8 +752,9 @@ Three of the questions the review left, as the user answered them:
 
 ### What changed
 
-- **couchmix-system's `timezone.py`.** The zone is the one `/etc/localtime`
-  points to. While `~/couchmix/time-zone-auto` is there (the image's
+- **couchmix-system's `timezone.py`.** (The service, the retries and the
+  answers it takes changed after the review: "Decisions built in", below.)
+  The zone is the one `/etc/localtime` points to. While `~/couchmix/time-zone-auto` is there (the image's
   `customize.sh` writes it; setup.sh doesn't) and NetworkManager says
   full, it's looked up: one GET of `https://ipapi.co/timezone/`, which
   answers with the zone as plain text. Free, no key, the system's
@@ -881,3 +882,80 @@ Three of the questions the review left, as the user answered them:
 `test_system_ui`'s comparison with the Settings mockup leaves out the
 sections from Network down, as before, now to 1010 px: an eighth section
 ends at 998.
+
+## Decisions built in (2026-10-08)
+
+The review of the build above found six things to fix, all fixed in
+`73faf9b`:
+
+- **The look-up's service.** ipapi.co's keyless tier is a trial that its
+  own pricing page says is "not meant for use in production or
+  deployments". The look-up now goes to GeoJS
+  (`https://get.geojs.io/v1/ip/geo.json`): free, no key, HTTPS only. Its
+  terms ask only that nobody makes excessive requests, and its privacy
+  policy says it keeps no access logs. It answers with JSON about the
+  address; only `timezone` is read, and nothing else of it is logged.
+  The request has no User-Agent now, so nothing says a Couchmix console is
+  asking: Host, Accept, Accept-Encoding (http.client's `identity`) and
+  Connection. GeoJS is still one person's free service, run "as is": a
+  release could point `LOOKUP_URL` (or `--time-zone-url`) at an endpoint
+  the project runs instead.
+- **Not for ever.** 8 requests at most (after 1, 5 and 30 minutes, then
+  hourly: about 5 hours online), then never again, and Settings says to
+  choose it there. The failures are kept in the marker (JSON in place of
+  customize.sh's line), so a restart neither hurries the next look nor
+  starts the count again. An answer timedated refused is kept there too,
+  and only the setting is tried again, online or not: no second request.
+- **Only the picker's zones.** An answer counts only if it's in
+  `zone.tab`. Trixie's tzdata has `localtime` (a link to
+  `/etc/localtime`, which, set, would point at itself), `Factory`,
+  `posixrules` and `UTC`, and the old check took them all. `zone_ok`
+  also refuses a link out of zoneinfo.
+- **The setup's last step** said "until the console is online" when it
+  was online and the first look had failed. Now it says the console
+  couldn't look it up yet and tries again later, or, once it has given
+  up, to choose it in Settings. "Online" there and in Settings' note is
+  connectivity full, which is when couchmix-system looks it up (Ethernet
+  with no way out isn't).
+- **How it was set survives a restart**, in `~/couchmix/time-zone.json`
+  (`{"how", "zone"}`), and is said only while that zone is still the one
+  in use. The dev Pi has none and Settings says nothing there, as before.
+- **The sim's screens run and `pi_shots.py`** counted Settings' sections
+  by presses and stopped one short of About and Power, so the Restart
+  dialog was never shot and the screens run failed. Both go through Time
+  zone now: the sim checks the focus on Time zone and Power by its log and
+  shoots `31-settings-timezone`, which `compare.py` lays out;
+  `pi_shots.py` goes up five to Controllers and notes it when the Restart
+  dialog doesn't open.
+
+### Results
+
+- couchmix-system: 302, 21 skipped (7 new in `test_timezone`). Launcher
+  logic: 558 (`test_console_timezone` 16). Each fix's test fails on the
+  code before it.
+- Launcher headless (m5-sim): 45, 12, 15, 4, 8, 5, 11 and 2; library 12;
+  `test_power_real` 2. The sim's screens run passes again, with the two
+  new section checks.
+- `image/tests` 25; `setup-calls.sh` as written down (dev Pi 51, image
+  44).
+- **The image,** built from `73faf9b` in 227 s (the base cached):
+  `couchmix-20261008-73faf9bffd96.img.xz`, 677,810,836 bytes (raw
+  4,030,726,144), sha256
+  `13f009c927bf5aba5f80ec1b70bd9257d3411b899835bcd9d6a39610805fd5a1`.
+- **`check-rootfs.sh`** against the dev Pi after its deploy: 161 checks,
+  160 pass, none fail, one warning (GTK 3, libnotify and iperf3's
+  libraries on the Pi only, as before). The timedate rule is on the Pi
+  now. Without the Pi: 158, all pass.
+- **`test-firstboot.sh`:** 85 checks, all pass. Two are new:
+  `time-zone.json` is the user's after the choice, and couchmix-system,
+  started again, still says the zone was chosen.
+- **The dev Pi** was deployed with `73faf9b` under the claim
+  (`repo-overview-648ee9/m20-tz-fixes`, released after), and setup.sh put
+  in the timedate rule, its one new call. The zone is still
+  America/Los_Angeles; couchmix-system says it was never looked up
+  (`auto` false: no marker, no `time-zone.json`) and made no request.
+  Settings > Time zone shows "Los Angeles  United States" with no note,
+  looked at with a uinput pad and nothing chosen. Sudo, sudoers, sshd's
+  config, the authorized keys, the Wi-Fi, the pairing, the profiles and
+  the en_GB locale are as they were, and the reboot fallback's dry-run
+  file is still there (setup.sh touched it). It wasn't rebooted.
