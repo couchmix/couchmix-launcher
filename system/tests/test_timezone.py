@@ -149,6 +149,11 @@ class Parsing(unittest.TestCase):
         self.assertEqual(tz.zone_of_link("../usr/share/zoneinfo/Europe/London"), "Europe/London")
         self.assertEqual(tz.zone_of_link("/usr/share/zoneinfo/Etc/UTC"), "Etc/UTC")
         self.assertIsNone(tz.zone_of_link("/somewhere/else"))
+        td.point("Etc/UTC")
+        t.start()
+        self.addCleanup(t.stop)
+        self.assertEqual({k: t.wire()[k] for k in ("zone", "region", "city", "country")},
+                         {"zone": "Etc/UTC", "region": "", "city": "UTC", "country": ""}, "in no region")
         os.remove(td.localtime)
         with open(td.localtime, "wb") as f:
             f.write(b"TZif2")  # a copy, not a link: Debian's /etc/timezone says

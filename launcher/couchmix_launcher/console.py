@@ -3873,10 +3873,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return {}
 
     # Settings (milestone 014's G-Settings), from the top bar's gear: the
-    # sections at the left (Display, Sound, Controllers, Storage, About,
-    # Power), the focused one's settings at the right. A or right goes in
-    # among them, B or left comes back out, and B from the sections goes
-    # back to the gear.
+    # sections at the left (Display, Sound, Controllers, Network, Storage,
+    # Time zone, About, Power), the focused one's settings at the right. A
+    # or right goes in among them, B or left comes back out, and B from
+    # the sections goes back to the gear.
     def open_settings(self, section="display"):
         self.set_sel = [s for s, _ in SECTIONS].index(section)
         self.dev_taps = 0  # the version line's count starts again

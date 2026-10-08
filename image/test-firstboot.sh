@@ -149,10 +149,11 @@ check "SSH still off" '! systemctl is-active -q ssh.service && ! systemctl is-ac
 check "the time zone's marker still there" 'test -f /home/couchmix/couchmix/time-zone-auto'
 
 echo "== the time zone"
-# As the console's user, outside any session (as couchmix-system runs, from
-# the user manager): polkit's rule, not a session's say-so.
-check "couchmix may set the time zone through timedated, with no session and no password" \
-  '! loginctl list-sessions --no-legend | grep -qw couchmix &&
+# As the console's user, outside any seat session (as couchmix-system runs,
+# from the user manager, whose own session, class manager, has no seat):
+# polkit's rule, not a session's say-so.
+check "couchmix may set the time zone through timedated, with no seat session and no password" \
+  'test -z "$(loginctl list-sessions --no-legend | grep -w couchmix | grep -vw manager)" &&
    runuser -u couchmix -- timedatectl --no-ask-password set-timezone America/New_York &&
    readlink /etc/localtime | grep "/America/New_York$"'
 check "and nothing else of timedated's (polkit, for a process of couchmix's)" \
@@ -267,7 +268,7 @@ rc_user() { rc_x runuser -u couchmix -- env XDG_RUNTIME_DIR=/run/user/1000 "$@";
 for i in $(seq 1 120); do rc_x test -S /run/systemd/private 2> /dev/null && break; sleep 0.5; done
 echo "booted: $(rc_x timeout 300 systemctl is-system-running --wait 2>&1 || true)"
 for i in $(seq 1 60); do rc_x test -S /run/user/1000/bus && break; sleep 0.5; done
-rc_x sh -c 'cat > /etc/polkit-1/rules.d/00-test-seat-session.rules' <<'RULE'
+docker exec -i "$RC" sh -c 'cat > /etc/polkit-1/rules.d/00-test-seat-session.rules' <<'RULE'
 // The test's (image/test-firstboot.sh), in this container only: what the
 // autologin's seat session gives the console's user on a Pi.
 polkit.addRule(function(action, subject) {
@@ -276,6 +277,7 @@ polkit.addRule(function(action, subject) {
     }
 });
 RULE
+check_ic "the stand-in rule in place" "$(rc_x grep -q login1.reboot /etc/polkit-1/rules.d/00-test-seat-session.rules; echo $?)"
 up=$(rc_x cut -d. -f1 /proc/uptime)
 if [ "$up" -lt 310 ]; then
   echo "(the Docker VM has been up $up s: waiting until the fallback's 5 minutes are past)"

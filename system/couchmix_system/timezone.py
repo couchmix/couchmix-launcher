@@ -69,8 +69,10 @@ def zone_ok(name, zoneinfo=ZONEINFO):
 
 
 def region_of(zone):
+    """The picker's region of a zone: "" for Etc's (UTC and the fixed
+    offsets), which belong to none."""
     first = (zone or "").split("/")[0]
-    return REGION_NAMES.get(first, first) if "/" in (zone or "") else ""
+    return REGION_NAMES.get(first, first) if "/" in (zone or "") and first != "Etc" else ""
 
 
 def city_of(zone, country=None):
@@ -295,7 +297,7 @@ class TimeZone:
         ok, err = self.apply(zone)
         if ok:
             self.unmark()
-        self.set(busy=None, zone=self.read(), auto=self.auto(), how="chosen" if ok else self.st["how"],
+        self.set(busy=None, zone=self.read(), auto=self.auto(), how="chosen" if ok else self.wire()["how"],
                  error=None if ok else err)
 
     def unmark(self):

@@ -47,6 +47,15 @@ restarts). Around them, only what's the image's:
 - Couchmix's code, copied as `deploy.sh` copies it;
 - the first-boot unit (`firstboot/`), the first-time setup's marker,
   `/etc/couchmix-release`;
+- the time zone's never-chosen marker (`~/couchmix/time-zone-auto`):
+  couchmix-system looks the zone up once, the first time the console is
+  online, and sets it (decided 2026-10-08). Until then it's Raspberry Pi
+  OS's, Europe/London. setup.sh writes no marker, so the dev Pi's zone is
+  never changed by itself;
+- `rpi-connect-lite` purged (Raspberry Pi Connect's remote shell, not
+  signed in or enabled in the base), with anything only it brought: none,
+  in the 2026-10-06 base. The build stops if purging it would take
+  anything else;
 - SSH off (`sshswitch` masked too), the Wi-Fi radio on with no country
   (the world regulatory domain), and a preset that stops the first boot
   enabling anything (`00-couchmix.preset`);
@@ -59,7 +68,12 @@ starts through polkit (`steps/helpers.sh`): the Wi-Fi country's
 (`system/devmode/install.sh`, without setup.sh's `--setup-sh` mark, so
 it's off and can be turned on and off). The bench's own (the uinput and
 uhid rules, iperf3, evtest, hid-tools, the reboot fallback's dry run) are
-developer mode's extras, not the image's.
+developer mode's extras, not the image's. So is the reboot fallback's dry
+run: on a console from the image a launcher or supervisor that keeps
+failing reboots it (after the first 5 minutes of a boot), where the dev Pi
+only logs it. The steps also write the polkit rule that lets the
+console's user set the time zone through timedated, and nothing else of
+timedated's (`steps/time.sh`).
 
 What only the device can do runs once on the first boot,
 `couchmix-firstboot.service`, which then disables itself: linger for the
@@ -75,7 +89,7 @@ Couchmix's code is the console user's, in its home, as on the dev Pi:
 | `~/couchmix-spike`, `~/couchmix-launcher`, `~/couchmix-system` | the code, each with a `REVISION` |
 | `~/couchmix/bin/wasmcart-run` (+ `.stamp`) | the runner at the pin |
 | `~/couchmix/src/wasmcart-native/deps/gamecontrollerdb.txt` | the runner's pad mappings, which couchmix-input reads |
-| `~/couchmix/` (carts, library, saves, results, `first-setup`) | state |
+| `~/couchmix/` (carts, library, saves, results, `first-setup`, `time-zone-auto`) | state |
 | `~/.config/systemd/user`, `~/.config/labwc`, `~/.bash_profile` | the session |
 
 The user can replace any of it without root, so an update (a later

@@ -13,6 +13,7 @@ in `spike/launcher/`, which stays as the fallback.
 | `couchmix_launcher/osk.py`, `library_ui.py` | The on-screen keyboards (a URL, a profile's name, a Wi-Fi password) and every sentence the UI says, moved over from the spike. |
 | `couchmix_launcher/netsetup.py` | Settings > Network, joining and forgetting Wi-Fi, and the first-time setup (milestone 018), with its Wi-Fi country ("Finding Wi-Fi...", and the country list when no network says it: milestone 020), mixed into the Console. |
 | `couchmix_launcher/devmode.py` | Developer mode (milestone 020): the version line's presses, its screen, and Turn off's question, mixed into the Console. |
+| `couchmix_launcher/timezone.py` | The time zone (decided 2026-10-08): Settings > Time zone, its regions and then its cities over Settings (LB and RB a letter at a time), the zone under the setup's last step, mixed into the Console. |
 | `couchmix_launcher/theme.py`, `covers.py` | The colours, light and dark, and each game's cover: the milestone 014 mockups' `theme()` and `cover()` ([docs/design](../docs/design)), ported. |
 | `couchmix_launcher/brand.py` | The wordmark (`assets/`, the user's SVGs), drawn at the size it's shown. |
 | `qml/` | The screens: home, All games, Game info, Add a game, Settings and its pickers (the TV mode, Screen off after, a pad's Test and Forget), pairing, Change player order, the controller test, the Options menu, the power menu, dialogs, toasts, the starting screen and the veil a sleeping screen dims under. `Theme.qml` has the colours and type. |
@@ -27,13 +28,20 @@ The unit tests need only Python:
 
 ```sh
 cd launcher && python3 -m unittest tests.test_console tests.test_console_settings tests.test_console_living \
-  tests.test_console_profiles tests.test_console_network tests.test_console_devmode tests.test_osk \
-  tests.test_library_ui tests.test_theme
+  tests.test_console_profiles tests.test_console_network tests.test_console_devmode tests.test_console_timezone \
+  tests.test_osk tests.test_library_ui tests.test_theme
 ```
 
 `test_console_devmode` is milestone 020's (developer mode), and
 `test_devmode_ui` draws its screens headless, in both modes, against the
 real couchmix-system over a pretend root, a key sent to it over TCP.
+
+`test_console_timezone` is the time zone's (decided 2026-10-08), and
+`test_timezone_ui` draws Settings > Time zone, its pickers and the
+setup's last step against the real couchmix-system, with the zone looked
+up from a stand-in on localhost during the setup and set through a
+pretend timedated, and checks the clock is drawn again in the new zone at
+once.
 
 `test_console_living` is milestone 016's: the screen dimming and going
 off, B on the starting screen, playtime in Game info, and the controller
@@ -66,6 +74,7 @@ docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tes
 docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_settings_ui
 docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_system_ui
 docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_devmode_ui
+docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_timezone_ui
 docker run --rm --network none -v "$PWD":/repo -w /repo/launcher m5-sim \
   python3 -m unittest tests.test_launcher_library
 ```
@@ -160,7 +169,8 @@ where it can't be taken back (Delete, Clear save data, Forget, Restart,
 Shut down), which start on Cancel.
 
 Settings has its sections at the left (Display, Sound, Controllers,
-Storage, About, Power) and the focused one's settings at the right; A or
+Network, Storage, Time zone, About, Power) and the focused one's settings
+at the right; A or
 right goes in among them, B or left comes back out. Display has the TV
 mode, one row saying what's in use ("Automatic  1920 × 1080 at 60 Hz"),
 whose A opens a picker with every mode the TV offers (Automatic first,
@@ -175,6 +185,16 @@ has Pair a controller, Change player order (with a pad connected) and the
 pads, by player number. A on a connected paired pad offers Test and
 Forget; on one that isn't connected it asks to forget it; on one by cable
 it opens Test.
+
+Time zone (decided 2026-10-08) is one row, the zone in use ("Los Angeles
+United States"), and under it how it came to be: on a console from the
+image couchmix-system looks it up the first time it's online. A opens the
+regions as tzdata names them (Americas, Europe, ...), and A on one its
+cities, each with its country, seven at a time, LB and RB a letter at a
+time, the zone in use ticked; B goes back a level. A city chosen is set
+through couchmix-system and never looked up after. The setup's last step
+says the zone under its buttons, and the top bar's clock is drawn again as
+soon as the zone changes.
 
 The test screen (milestone 016) draws the pad flat, its buttons, sticks
 and triggers live from couchmix-input's `test_pad` stream, named as the

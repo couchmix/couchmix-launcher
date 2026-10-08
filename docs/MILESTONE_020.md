@@ -502,11 +502,13 @@ As of the review below (the ones it changed are marked):
   for the kernel's; on a Pi, the initramfs's `imager_fixup` runs first,
   for the hardware test if anyone has Imager 1.
 - **Timezone and locale** are Raspberry Pi OS's, Europe/London and en_GB;
-  nothing sets the household's yet.
+  nothing sets the household's yet. (The time zone: changed, under
+  Decided after the review. The locale is still en_GB.)
 - **Every console is `couchmix.local`**; avahi makes a second
   `couchmix-2.local`.
 - **`rpi-connect-lite`** comes with the base, not signed in or enabled;
-  it could go.
+  it could go. (Changed: it's out of the image, under Decided after the
+  review.)
 - **The dev Pi has packages the image doesn't:** GTK 3 and libnotify, by
   hand, what they pulled in, and iperf3's libraries (the warning).
 - **The image and the dev Pi are compared by package name**, not version:

@@ -63,7 +63,10 @@ What survives is the measurements, the decisions, the carts, and the Pi config.
    copies too) picks the output mode: 1080p60 when the TV offers it. TVs
    often prefer 4K at 30 Hz.
 
-The reboot fallback only logs while `~/.config/couchmix/reboot-dry-run` exists.
+The reboot fallback only logs while `~/.config/couchmix/reboot-dry-run`
+exists: setup.sh makes it on the dev Pi. A console from the image has none
+(decided 2026-10-08), so a launcher or supervisor that keeps failing
+reboots it; developer mode's extras put the file there while it's on.
 
 Setup also trims the boot for a console (milestone 011): cloud-init off
 after the Imager's first boot, the autologin no longer waits for idle jobs

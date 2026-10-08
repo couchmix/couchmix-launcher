@@ -20,6 +20,7 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 | `couchmix_system/mdns.py` | Advertises the enrolling listener over mDNS through avahi's D-Bus API (avahi-publish's arguments; Raspberry Pi OS Lite has no avahi-utils). |
 | `devmode/` | `install.sh USER [--setup-sh] [--root DIR]`, the helper's units and the polkit rule: what an image (and `spike/pi/setup.sh`) installs. |
 | `couchmix_system/wificountry.py` | The Wi-Fi country (milestone 020): on a console with none, the one the access points nearby announce, else the household's pick in the setup, set through the root helper. |
+| `couchmix_system/timezone.py` | The time zone (decided 2026-10-08): looked up once, the first time a console from the image is online, and the household's choice from Settings, both set through timedated. |
 | `root/` | The Wi-Fi country's root helper (`couchmix-wifi-country`), its oneshot system unit and the polkit rule that lets the console's user start it and nothing more; `install.sh USER` puts them in place, as root (setup.sh, the image's build). |
 | `systemd/couchmix-system.service` | The user unit, in `couchmix.target`, ordered before the launcher. |
 | `sim/` | Stand-ins for wlr-randr (a recorded TV), wlopm, nmcli (`fake_nmcli.py`: a few Wi-Fi networks, wrong passwords and all) and PipeWire (`pw-dump`, `wpctl`) for the Docker sims; `sim/nm/`, the image that runs the Wi-Fi tests against the real nmcli; `sim/pipewire/`, a check against the real PipeWire; `sim/edid/`, the EDID reading checked against edid-decode over real displays' EDIDs; `fake_iw.py`, iw and the country's helper pretended; `sim/wificountry/`, the helper itself in a systemd container, through polkit. |
@@ -83,6 +84,19 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
   offline, with none of its saved networks nearby, takes the country at
   least two access points and most of those nearby announce (moved).
   Never in Settings.
+- **Time zone (decided 2026-10-08):** the one `/etc/localtime` points
+  to. While `~/couchmix/time-zone-auto` is there (the image writes it;
+  `spike/pi/setup.sh` doesn't, so the dev Pi keeps America/Los_Angeles)
+  it has never been chosen, and once the console is online (connectivity
+  full) it's looked up: one HTTPS GET of `https://ipapi.co/timezone/`
+  (free, no key; the answer is the zone as text, checked against
+  tzdata's files), nothing else sent. It's set with `timedatectl
+  set-timezone`, which polkit lets the console's user do and nothing
+  else of timedated's (`spike/pi/steps/time.sh`), and the marker goes:
+  never looked up again. A look that fails, or that timedated refuses,
+  is tried again 1, 5 and 30 minutes later, then hourly, while online.
+  Settings > Time zone (a region, then a city, from tzdata's `zone.tab`)
+  sets it the same way and takes the marker away too.
 - **The root helper:** `/usr/local/libexec/couchmix-wifi-country`, run
   only as `couchmix-wifi-country@<XX|world>.service`, a sandboxed oneshot
   that polkit lets the console's user start, no other verb, unit or user.
@@ -214,6 +228,14 @@ repo root:
 python3 system/sim/devmode/run.py
 ```
 
+The time zone (`tests/test_timezone.py`) runs with the rest: tzdata's
+zones as the picker lists them, the look-up against a server on
+localhost (one GET, nothing else sent; a certificate nobody signed
+refused), and the flow against a pretend timedated: looked up once online,
+never without the marker, tried again later, the household's choice.
+The polkit rule against the real timedated is checked on the image
+(`image/test-firstboot.sh`).
+
 The Wi-Fi country (`tests/test_wificountry.py`) runs with the rest: the
 Pi's recorded scan read, the choice, and the flow against a pretend radio
 and helper (`sim/fake_iw.py`). The root helper itself, installed by
@@ -245,6 +267,7 @@ python3 -m couchmix_system --send '{"cmd": "screen_power", "on": false}'   # the
 python3 -m couchmix_system --send '{"cmd": "set_screen_off", "seconds": 60, "dim_seconds": 20}'
 python3 -m couchmix_system --send '{"cmd": "devmode"}'                  # developer mode, as it is
 python3 -m couchmix_system --send '{"cmd": "wifi_country"}'       # the country, and the setup's list
+python3 -m couchmix_system --send '{"cmd": "time_zone"}'          # the zone, and the picker's list
 ```
 
 The checks in `pi/`, on the Pi:
