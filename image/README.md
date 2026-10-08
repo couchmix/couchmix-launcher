@@ -1,0 +1,66 @@
+# The Couchmix SD card image
+
+One image for every console (milestone 020): Raspberry Pi OS Lite (trixie,
+arm64) made into a Couchmix console that boots into the first-time setup,
+with SSH off and no sudo. Built in Docker on an Apple silicon Mac; nothing
+is installed on the Mac and none of its disks is written.
+
+```sh
+image/build.sh [--out DIR] [--cache DIR]       # image/out and image/cache by default
+image/check-rootfs.sh OUT/couchmix-<date>-<rev>.img.xz          # read-only, plus the dev Pi's lists
+image/test-firstboot.sh OUT/couchmix-<date>-<rev>.img.xz        # the first boot, in a container
+python3 -m unittest discover -s image/tests                     # the scripts, no Docker
+```
+
+Flash the `.img.xz` with Raspberry Pi Imager: "Use custom", and no OS
+customisation (it would be ignored: cloud-init is off).
+
+## How it's built
+
+`build.sh` downloads the base image from downloads.raspberrypi.com, pinned
+by URL and sha256, and runs `inside.sh` in a privileged arm64 container
+(`builder/Dockerfile`). That grows the root filesystem, chroots into it
+and runs `customize.sh`, then shrinks it back, zeroes its free space and
+compresses it. The output directory gets the `.img.xz`, its `.sha256`, an
+`.info` (time, sizes), the log and `NAME.records/` (every package and
+version, and what was installed for the build only).
+
+`customize.sh` runs `spike/pi/setup.sh`'s own steps (`spike/pi/steps`,
+with `CM_MODE=image`), in setup.sh's order, without the development
+console's (`steps/dev.sh`: test carts, the bench's extras, service
+restarts). Around them, only what's the image's:
+- the console's user, `couchmix` (Raspberry Pi OS's placeholder `pi`
+  renamed by its own `userconf`), with no password and not in `sudo`;
+- Couchmix's code, copied as `deploy.sh` copies it;
+- the first-boot unit (`firstboot/`), the first-time setup's marker,
+  `/etc/couchmix-release`;
+- SSH off (`sshswitch` masked too), the Wi-Fi radio on with no country
+  (the world regulatory domain), and a preset that stops the first boot
+  enabling anything (`00-couchmix.preset`);
+- `hooks/*.sh` (developer mode's part: see `hooks/README.md`);
+- the build's packages removed (the runner's libraries kept), and no
+  caches, logs, seed files, Wi-Fi networks or per-device state left.
+
+What only the device can do runs once on the first boot,
+`couchmix-firstboot.service`, which then disables itself: linger for the
+console's user. Raspberry Pi OS makes the machine ID, SSH host keys and
+disk ID and grows the root filesystem to the card itself.
+
+## The layout
+
+Couchmix's code is the console user's, in its home, as on the dev Pi:
+
+| Path | What |
+|---|---|
+| `~/couchmix-spike`, `~/couchmix-launcher`, `~/couchmix-system` | the code, each with a `REVISION` |
+| `~/couchmix/bin/wasmcart-run` (+ `.stamp`) | the runner at the pin |
+| `~/couchmix/src/wasmcart-native/deps/gamecontrollerdb.txt` | the runner's pad mappings, which couchmix-input reads |
+| `~/couchmix/` (carts, library, saves, results, `first-setup`) | state |
+| `~/.config/systemd/user`, `~/.config/labwc`, `~/.bash_profile` | the session |
+
+The user can replace any of it without root, so an update (a later
+milestone) can write a new tree beside the old and swap it in. What's
+root's, and changes only with the image: the udev rules, the polkit rule,
+`/usr/local/libexec/couchmix-lsto` (its capability), the getty and
+systemd drop-ins, the watchdog and NetworkManager config, the first-boot
+unit and `/etc/couchmix-release`.

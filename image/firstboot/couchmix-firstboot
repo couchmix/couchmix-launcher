@@ -1,0 +1,25 @@
+#!/bin/sh
+# couchmix-firstboot USER: the first boot of a console made from the
+# Couchmix image (image/build.sh). It does what setup.sh does on a running
+# console and the image's chroot couldn't, then disables its unit
+# (couchmix-firstboot.service). A first boot cut short runs it again.
+#
+# Machine ID, SSH host keys, the root filesystem grown to the card and the
+# disk ID are Raspberry Pi OS's own first-boot work, not this.
+set -eu
+user=${1:?usage: couchmix-firstboot USER}
+log=/var/log/couchmix-firstboot.log
+say() { echo "$(date -Is) $*" | tee -a "$log"; }
+
+say "first boot of $(cat /etc/couchmix-release 2> /dev/null | sed -n 's/^IMAGE=//p'), for $user"
+# Keep the user manager up when the console session stops, as setup.sh's
+# step_user_units does: runs started with systemd-run --user survive it.
+loginctl enable-linger "$user"
+say "linger on for $user"
+if grep -qw memory /sys/fs/cgroup/cgroup.controllers; then
+  say "memory controller on"
+else
+  say "WARNING: no memory controller: is cgroup_enable=memory in cmdline.txt?"
+fi
+systemctl disable couchmix-firstboot.service
+say "done: couchmix-firstboot.service disabled"

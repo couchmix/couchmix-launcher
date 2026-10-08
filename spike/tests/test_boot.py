@@ -3,8 +3,9 @@
 
   tests/run-scope-tests.sh test_boot          (from spike/: the systemd sim)
 
-SetupBoot runs setup.sh's "boot time" section against a fake root: it needs
-bash and GNU sed, so Linux. GettyRetries needs a systemd user manager: it
+SetupBoot runs setup.sh's "boot time" step (step_boot_time in
+pi/steps/boot.sh, which the SD card image runs too) against a fake root: it
+needs bash and GNU sed, so Linux. GettyRetries needs a systemd user manager: it
 starts a stand-in for getty@ with Debian's restart settings and the drop-in
 setup.sh installs on the Pi, and makes "labwc" fail until "vc4" appears, as
 it does when the autologin wins the race with the display's DRM device.
@@ -19,7 +20,7 @@ import time
 import unittest
 
 SPIKE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SETUP = os.path.join(SPIKE, "pi", "setup.sh")
+STEP = os.path.join(SPIKE, "pi", "steps", "boot.sh")
 DROPIN = os.path.join(SPIKE, "pi", "boot", "getty-tty1.conf")
 OLD_DROPIN = "[Service]\nType=simple\n"  # what m11-boot installed first
 
@@ -41,10 +42,11 @@ ExecStop={root}/lib/systemd-user-sessions stop
 
 
 def boot_section():
-    with open(SETUP) as f:
+    """step_boot_time's definition."""
+    with open(STEP) as f:
         text = f.read()
-    start = text.index('say "boot time"')
-    return text[start:text.index('say "runner', start)]
+    start = text.index("step_boot_time() {")
+    return text[start:text.index("\nstep_watchdog() {", start)]
 
 
 @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("bash"), "needs bash and GNU sed")
@@ -73,18 +75,19 @@ class SetupBoot(unittest.TestCase):
         with open(self.path(rel)) as f:
             return f.read()
 
-    def run_section(self):
-        """The section with its absolute paths under the fake root, sudo
-        running the command itself and systemctl doing nothing. -> (output,
-        need_reboot)."""
+    def run_section(self, live=True):
+        """The step with its absolute paths under the fake root, sudo
+        running the command itself and systemctl doing nothing; live=False
+        as the image's build runs it. -> (output, need_reboot)."""
         body = boot_section()
         for p in ("/usr/lib/systemd/system/", "/etc/"):
             body = body.replace(p, self.root + p)
         script = ("set -euo pipefail\n"
                   "say() { printf '== %s\\n' \"$*\"; }\n"
                   "sudo() { [ \"$1\" = systemctl ] || \"$@\"; }\n"
+                  f"live() {{ {'true' if live else 'false'}; }}\n"
                   f"SPIKE={SPIKE}\nCMDLINE={self.path('boot/cmdline.txt')}\nneed_reboot=0\n"
-                  + body + "\necho need_reboot=$need_reboot\n")
+                  + body + "\nstep_boot_time\necho need_reboot=$need_reboot\n")
         r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         out = r.stdout
@@ -111,6 +114,18 @@ class SetupBoot(unittest.TestCase):
         self.assertNotIn("WARNING", out)
         self.assertEqual({p: os.stat(p).st_mtime_ns for p in before}, before)
         self.assertEqual(self.read("boot/cmdline.txt").split().count("quiet"), 1)
+
+    def test_the_image_gets_the_same(self):
+        """In the image's chroot (live false) the step makes the same files,
+        so setup.sh on a console from the image has nothing to change."""
+        self.run_section(live=False)
+        made = {p: self.read(p) for p in ("etc/systemd/system/systemd-user-sessions.service",
+                                           "etc/systemd/system/getty@tty1.service.d/couchmix-boot.conf",
+                                           "boot/cmdline.txt")}
+        self.assertTrue(os.path.exists(self.path("etc/cloud/cloud-init.disabled")))
+        out, reboot = self.run_section()
+        self.assertFalse(reboot, out)
+        self.assertEqual({p: self.read(p) for p in made}, made)
 
     def test_the_first_drop_in_is_replaced(self):
         os.makedirs(os.path.dirname(self.dropin))

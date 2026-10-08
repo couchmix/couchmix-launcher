@@ -23,7 +23,8 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CC = shutil.which("cc") or shutil.which("gcc")
-SETUP = os.path.join(HERE, "..", "pi", "setup.sh")
+# setup.sh's lsto step, which the SD card image runs too.
+SETUP = os.path.join(HERE, "..", "pi", "steps", "devices.sh")
 CAP_NET_RAW = 1 << 13
 ROOT = hasattr(os, "geteuid") and os.geteuid() == 0
 # The fake controller's writes need CAP_NET_RAW, as the kernel's do: root's.
@@ -441,7 +442,7 @@ class Helper(unittest.TestCase):
         with open(SETUP) as f:
             text = f.read()
         snippet = re.search(r"sudo python3 -c '(import os, struct, sys; os.setxattr[^']*)' \"\$lsto\"", text)
-        self.assertTrue(snippet, "setup.sh's setxattr line")
+        self.assertTrue(snippet, "step_lsto's setxattr line")
         probe = os.path.join(self.tmp, "capprobe")
         self.build_source(CAPPROBE, probe)
         capped = os.path.join(self.tmp, "couchmix-lsto-capped")
