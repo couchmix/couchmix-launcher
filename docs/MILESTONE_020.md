@@ -703,10 +703,13 @@ Imager, the 8BitDo, the TV, and Azule's password.
    said the country: the open question above) or showed "Choose your
    country". If it asks, Down goes to the United States, then A. Join
    Azule and type the password on the on-screen keyboard. Step 3: name the
-   profile. Step 4: keep the TV mode. You should reach home.
+   profile. Step 4: keep the TV mode; under its buttons it should say
+   "Time zone: Los Angeles, United States" (looked up once Wi-Fi joined),
+   and the clock on home should be Pacific time. You should reach home.
 5. **A cart from a URL.** Install one from its URL in the library and
    play it.
-6. **Reboot** (Settings > restart): home again, not the setup.
+6. **Reboot** (Settings > restart): home again, not the setup, the zone
+   still Los Angeles (Settings > Time zone; it isn't looked up again).
 7. **Developer mode.** Settings > About, A on the version line 7 times
    (a toast counts down from the third), Turn on. On the Mac, in the
    checkout: `dev/couchmix-dev enroll <the 6 digits>`. It prints your
