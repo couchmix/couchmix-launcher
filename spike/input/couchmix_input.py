@@ -406,9 +406,23 @@ def write_sys(path, value):
         return False
 
 
-def node_key(node):
-    k = read_sys(f"/sys/class/input/{node}/device/uniq") or read_sys(f"/sys/class/input/{node}/device/phys")
+def node_key(node, root="/sys/class/input"):
+    k = read_sys(f"{root}/{node}/device/uniq") or read_sys(f"{root}/{node}/device/phys")
     return clean_key(k) if k else ""
+
+
+INPUT_PROP_ACCELEROMETER = 0x06
+
+
+def is_motion_sensor(node, root="/sys/class/input"):
+    """The node says it's an accelerometer (INPUT_PROP_ACCELEROMETER), as
+    hid-nintendo's and hid-playstation's motion-sensor nodes do. sysfs
+    prints the property bits as hex words, the lowest last."""
+    words = read_sys(f"{root}/{node}/device/properties").split()
+    try:
+        return bool(int(words[-1], 16) >> INPUT_PROP_ACCELEROMETER & 1)
+    except (IndexError, ValueError):
+        return False
 
 
 def battery(node):
@@ -506,54 +520,57 @@ class PadWatch:
 
     poll() runs every `every` seconds while any pad has a sensor node, and
     drains what's waiting rather than waking on every report.
+
+    The nodes are read raw (os.read), not through python-evdev: Debian
+    trixie's python3-evdev 1.9.1 leaks about 90 bytes for every event its
+    read_one() or read() returns, and a Pro Controller's sensor sends about
+    200 reports a second, 1,600 events. couchmix-input grew 8 MB a minute
+    while one was connected (MILESTONE_019's soak) and never gave it back.
     """
 
     def __init__(self, every=WATCH_EVERY_S):
         self.every = every
         self.polls = max(2, int(round(0.5 / every)))  # data in this many polls within 1 s: it streams
-        self.nodes = {}  # key -> [InputDevice]
+        self.nodes = {}  # key -> [fd of a sensor node]
         self.last = {}  # key -> monotonic of the last report
         self.streaming = {}  # key -> recent poll times that had data
         self.lost = set()
         self.reports = {}  # key -> input reports read from its sensor nodes
 
-    def watch(self, key, node, devs=None):
+    def watch(self, key, node, fds=None):
         """Start watching a pad's motion-sensor node, if it has one. Again
         for a pad with none yet: the sensor node can turn up after the pad's."""
         if self.nodes.get(key):
             return
-        if devs is None:
-            devs = self.sensor_nodes(key) if node else []
-        self.nodes[key] = devs
+        if fds is None:
+            fds = self.sensor_nodes(key) if node else []
+        self.nodes[key] = fds
         self.last.setdefault(key, time.monotonic())
         self.streaming.setdefault(key, [])
 
     @staticmethod
-    def sensor_nodes(key):
+    def sensor_nodes(key, root="/sys/class/input", dev="/dev/input"):
+        """Read-only fds on the pad's motion-sensor node: the event node that
+        shares its key and says it's an accelerometer, the one that streams
+        while nobody touches the pad."""
         try:
-            from evdev import InputDevice, ecodes
-        except ImportError:
+            names = sorted(os.listdir(root))
+        except OSError:
             return []
-        devs = []
-        for n in sorted(os.listdir("/sys/class/input")):
-            # Only the motion-sensor node, which shares the pad's key: that's
-            # the one that streams while nobody touches the pad.
-            if not n.startswith("event") or node_key(n) != key:
+        fds = []
+        for n in names:
+            if not n.startswith("event") or node_key(n, root) != key or not is_motion_sensor(n, root):
                 continue
             try:
-                d = InputDevice(f"/dev/input/{n}")
+                fds.append(os.open(f"{dev}/{n}", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC))
             except OSError:
-                continue
-            if ecodes.INPUT_PROP_ACCELEROMETER in d.input_props():
-                devs.append(d)
-            else:
-                d.close()
-        return devs
+                pass
+        return fds
 
     def forget(self, key):
-        for d in self.nodes.pop(key, []):
+        for fd in self.nodes.pop(key, []):
             try:
-                d.close()
+                os.close(fd)
             except OSError:
                 pass
         self.last.pop(key, None)
@@ -567,16 +584,15 @@ class PadWatch:
     def poll(self, now):
         """Read what's waiting. Returns ([newly lost keys], [keys back])."""
         lost, back = [], []
-        for key, devs in self.nodes.items():
+        for key, fds in self.nodes.items():
             got = False
             n = 0
-            for d in devs:
+            for fd in fds:
                 try:
-                    while (ev := d.read_one()) is not None:
+                    while data := os.read(fd, 256 * EVENT.size):
                         got = True
-                        if getattr(ev, "type", None) == EV_SYN and getattr(ev, "code", None) == SYN_REPORT:
-                            n += 1
-                except (BlockingIOError, OSError):
+                        n += syn_reports(data)
+                except OSError:  # nothing waiting (EAGAIN), or the pad went (ENODEV)
                     pass
             if n:
                 self.reports[key] = self.reports.get(key, 0) + n
@@ -1924,6 +1940,8 @@ class Service:
         for fd in [p.fd for p in self.pads.values() if p.fd is not None] + [self.inotify]:
             if fd is not None:
                 os.close(fd)
+        for key in list(self.watch.nodes):
+            self.watch.forget(key)
         self.sel.close()
         self.log_f.close()
 

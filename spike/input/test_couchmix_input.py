@@ -9,15 +9,18 @@ spike/, anywhere:
     python3 input/test_couchmix_input.py
 
 UinputTest runs the real service (SDL through ctypes) against a uinput
-Xbox 360 pad. It needs libSDL2, python3-evdev and a writable /dev/uinput,
-so it's skipped elsewhere. In the sim, from spike/ (it binds /dev):
+Xbox 360 pad, and SensorMemoryTest streams a uinput motion sensor through
+the silence watchdog. They need libSDL2, python3-evdev and a writable
+/dev/uinput, so they're skipped elsewhere. In the sim, from spike/ (it
+binds /dev):
 
     docker run --rm -u root --privileged -v /dev:/dev -v "$PWD":/spike -w /spike \\
-      couchmix-sim python3 input/test_couchmix_input.py UinputTest
+      couchmix-sim python3 input/test_couchmix_input.py UinputTest SensorMemoryTest
 """
 
 import json
 import os
+import shutil
 import socket
 import struct
 import subprocess
@@ -243,33 +246,27 @@ class ActionsTest(unittest.TestCase):
 
 
 class FakeSensor:
-    """Each report is two events, an axis and its SYN_REPORT."""
+    """A motion-sensor node, as a pipe: PadWatch reads the read end (fd)
+    and owns it. Each report is two events, an axis and its SYN_REPORT."""
 
-    def __init__(self):
-        self.queued = 0
-        self.half = False
+    def __init__(self, test):
+        self.fd, self.w = os.pipe()
+        os.set_blocking(self.fd, False)
+        test.addCleanup(os.close, self.w)
 
-    def read_one(self):
-        if self.queued:
-            self.half = not self.half
-            if self.half:
-                return types.SimpleNamespace(type=3, code=0)
-            self.queued -= 1
-            return types.SimpleNamespace(type=0, code=0)
-        return None
-
-    def close(self):
-        pass
+    def send(self, reports):
+        ev = ci.EVENT.pack
+        os.write(self.w, (ev(0, 0, 3, 0, 900) + ev(0, 0, 0, 0, 0)) * reports)
 
 
 class WatchTest(unittest.TestCase):
     def test_a_streaming_pad_that_goes_quiet_is_lost_then_back(self):
         w = ci.PadWatch(every=0.05)
-        sensor = FakeSensor()
-        w.watch("p", None, devs=[sensor])
+        sensor = FakeSensor(self)
+        w.watch("p", None, fds=[sensor.fd])
         t = 100.0
         for _ in range(20):  # a second of reports
-            sensor.queued = 3
+            sensor.send(3)
             t += 0.05
             self.assertEqual(w.poll(t), ([], []))
         self.assertTrue(w.streams("p"))
@@ -279,7 +276,7 @@ class WatchTest(unittest.TestCase):
         t += 0.1
         self.assertEqual(w.poll(t), (["p"], []))
         self.assertEqual(w.poll(t + 0.05), ([], []), "once")
-        sensor.queued = 1
+        sensor.send(1)
         self.assertEqual(w.poll(t + 0.1), ([], ["p"]))
         self.assertEqual(w.reports["p"], 61, "its reports are counted")
         w.forget("p")
@@ -287,21 +284,46 @@ class WatchTest(unittest.TestCase):
 
     def test_a_pad_that_doesnt_stream_is_never_lost(self):
         w = ci.PadWatch(every=0.05)
-        sensor = FakeSensor()
-        w.watch("p", None, devs=[sensor])
+        sensor = FakeSensor(self)
+        w.watch("p", None, fds=[sensor.fd])
         t = 100.0
         for i in range(60):  # a report now and then
-            sensor.queued = 1 if i % 6 == 0 else 0
+            sensor.send(1 if i % 6 == 0 else 0)
             t += 0.05
             self.assertEqual(w.poll(t), ([], []))
         self.assertFalse(w.streams("p"))
+        w.forget("p")
 
     def test_no_sensor_no_watching(self):
         w = ci.PadWatch()
-        w.watch("p", None, devs=[])
+        w.watch("p", None, fds=[])
         self.assertFalse(w.active())
         w.forget("p")
         self.assertEqual(w.nodes, {})
+
+    def test_the_sensor_node_is_the_accelerometer_with_the_pads_key(self):
+        # As hid-nintendo leaves sysfs: the pad's node and its IMU node share
+        # its MAC, and only the IMU node says it's an accelerometer.
+        tmp = tempfile.mkdtemp(prefix="m4in-sn-")
+        self.addCleanup(shutil.rmtree, tmp)
+        root, dev = os.path.join(tmp, "sys"), os.path.join(tmp, "dev")
+        os.makedirs(dev)
+        for node, uniq, props in (("event7", "E4:17:D8:C5:97:08", "0"), ("event8", "E4:17:D8:C5:97:08", "40"),
+                                  ("event9", "aa:bb:cc:00:15:01", "40"), ("input8", "E4:17:D8:C5:97:08", "40")):
+            os.makedirs(os.path.join(root, node, "device"))
+            for name, value in (("uniq", uniq), ("properties", props)):
+                with open(os.path.join(root, node, "device", name), "w") as f:
+                    f.write(value + "\n")
+            open(os.path.join(dev, node), "w").close()
+        self.assertEqual([ci.is_motion_sensor(n, root) for n in ("event7", "event8", "event5")],
+                         [False, True, False])
+        fds = ci.PadWatch.sensor_nodes("e4:17:d8:c5:97:08", root, dev)
+        try:
+            self.assertEqual([os.fstat(fd).st_ino for fd in fds], [os.stat(os.path.join(dev, "event8")).st_ino])
+        finally:
+            for fd in fds:
+                os.close(fd)
+        self.assertEqual(ci.PadWatch.sensor_nodes("e4:17:d8:c5:97:08", os.path.join(tmp, "none"), dev), [])
 
 
 class FakeSDL:
@@ -853,12 +875,12 @@ class ServiceTest(unittest.TestCase):
         # no sensor at all.
         self.start()
         self.add_pad(10, "silent")
-        self.svc.watch.watch("silent", None, devs=[FakeSensor()])
+        self.svc.watch.watch("silent", None, fds=[FakeSensor(self).fd])
         self.add_pad(11, "streaming")
-        streaming = FakeSensor()
-        self.svc.watch.watch("streaming", None, devs=[streaming])
+        streaming = FakeSensor(self)
+        self.svc.watch.watch("streaming", None, fds=[streaming.fd])
         self.add_pad(12, "xbox")  # no sensor node
-        streaming.queued = 4
+        streaming.send(4)
         self.svc.watch.poll(time.monotonic())
         for iid in (10, 11, 12):
             self.svc.pads[iid].added -= 5.01
@@ -1515,6 +1537,54 @@ class UinputTest(unittest.TestCase):
         self.assertTrue(all(b["t"] - a["t"] >= ci.TEST_EVERY_S for a, b in zip(sent, sent[1:])))
         self.pad.close()
         self.wait(lambda: last().get("gone"))
+
+
+def rss_kb():
+    with open("/proc/self/status") as f:
+        return next(int(line.split()[1]) for line in f if line.startswith("VmRSS:"))
+
+
+@unittest.skipUnless(sys.platform.startswith("linux") and can_uinput(),
+                     "needs Linux, python3-evdev and /dev/uinput (run it in the sim)")
+class SensorMemoryTest(unittest.TestCase):
+    """A Pro Controller's motion sensor streams about 200 reports a second
+    for as long as it's connected, and PadWatch reads them all. Through
+    python-evdev 1.9.1's read_one each event kept about 90 bytes:
+    couchmix-input grew 8 MB a minute with one connected (MILESTONE_019's
+    soak). Read raw, they keep nothing."""
+
+    def test_a_streaming_sensor_costs_no_memory(self):
+        from evdev import AbsInfo, UInput, ecodes as e
+        axes = (e.ABS_X, e.ABS_Y, e.ABS_Z, e.ABS_RX, e.ABS_RY, e.ABS_RZ)
+        acc = AbsInfo(0, -32767, 32767, 0, 0, 4096)
+        imu = UInput({e.EV_ABS: [(a, acc) for a in axes], e.EV_MSC: [e.MSC_TIMESTAMP]},
+                     name="Nintendo Switch Pro Controller IMU", vendor=0x057E, product=0x2009,
+                     bustype=e.BUS_BLUETOOTH, phys="m4in-test/imu", input_props=[e.INPUT_PROP_ACCELEROMETER])
+        self.addCleanup(imu.close)
+        w = ci.PadWatch()
+        w.watch("m4in-test/imu", os.path.basename(imu.device.path))
+        self.addCleanup(w.forget, "m4in-test/imu")
+        self.assertEqual(len(w.nodes["m4in-test/imu"]), 1, "its sensor node, found by its key")
+        k = 0
+
+        def stream(reports):
+            # Ten reports (80 events) between polls: the node's buffer holds 128.
+            nonlocal k
+            for _ in range(reports // 10):
+                for _ in range(10):
+                    k += 1
+                    for a in axes:
+                        imu.write(e.EV_ABS, a, k % 2000 - 1000 + a)
+                    imu.write(e.EV_MSC, e.MSC_TIMESTAMP, k * 5000 % (1 << 31))
+                    imu.syn()
+                w.poll(time.monotonic())
+
+        stream(1000)
+        before = rss_kb()
+        stream(10000)  # 80,000 events: 7 MB through read_one
+        grew = rss_kb() - before
+        self.assertEqual(w.reports["m4in-test/imu"], 11000)
+        self.assertLess(grew, 1024, f"RSS grew {grew} kB reading 80,000 events")
 
 
 class LogFile(unittest.TestCase):
