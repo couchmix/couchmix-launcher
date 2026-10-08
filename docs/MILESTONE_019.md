@@ -190,8 +190,9 @@ ends, the page cache dropped first.
   Items 2 and 4 matter once that changes. Worker loads send no A lines
   either, so a main thread that waits on a worker's long load would
   still be a hang.
-- Item 6 says "then into `couchmix` and the pin". The pin is on
-  `couchmix-m019`; moving the fork's `couchmix` waits for the user.
+- Item 6 says "then into `couchmix` and the pin". The pin was on
+  `couchmix-m019` until the user's OK on 2026-10-08, when the fork's
+  `couchmix` was fast-forwarded to `da27a38`.
 - The plan's index cost (40 MiB, plus about 60 MiB per worker) and
   `1cf6593`'s (133 MiB over a one-entry cart, with four workers) measure
   different things and weren't reconciled.
