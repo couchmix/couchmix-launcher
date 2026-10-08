@@ -558,9 +558,10 @@ class Supervisor:
         self.mem_max = parse_bytes(args.memory_max)
         self.mem_budget = parse_bytes(args.memory_budget or args.memory_max)
         self.max_cart = parse_bytes(args.max_cart_bytes) if args.max_cart_bytes else validate.CAPS["wasc_bytes"]
+        max_entry = parse_bytes(args.max_entry_bytes) if args.max_entry_bytes else validate.CAPS["entry_bytes"]
         # One set of caps for every check of a cart: the download's, a cart
         # adopted after a crash, a dev cart.
-        self.caps = {**validate.CAPS, "wasc_bytes": self.max_cart}
+        self.caps = {**validate.CAPS, "wasc_bytes": self.max_cart, "entry_bytes": max_entry}
         args.download_reserve = parse_bytes(args.download_reserve)
         self.ready = False  # READY=1 sent
         self.library = store.Library(self)
@@ -1983,6 +1984,9 @@ def main():
     p.add_argument("--max-cart-bytes", default=None,
                    help="the largest cart to download or launch (default: the validator's, "
                         f"{validate.CAPS['wasc_bytes'] >> 30}G)")
+    p.add_argument("--max-entry-bytes", default=None,
+                   help="the largest file in a cart (default: the validator's, "
+                        f"{validate.CAPS['entry_bytes'] >> 20}M; the bench's big_loads check needs 600M)")
     p.add_argument("--tasks-max", type=int, default=64,
                    help="each game scope's TasksMax: every v4 cart peaked at 11 tasks on the Pi, and "
                         "a network lookup adds libuv's 4 workers (milestone 011)")

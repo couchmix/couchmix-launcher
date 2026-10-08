@@ -1631,6 +1631,26 @@ class LongLoad(Base):
         self.assertIn("loading stopped at 85 of 256 MiB", term["detail"])
 
 
+class EntryCap(Base):
+    """--max-entry-bytes moves the validator's one-file cap (256 MiB): the
+    bench's big_loads check loads a 600 MiB asset."""
+    extra = ("--max-entry-bytes", "300M")
+
+    def test_a_file_over_256_mib_launches_and_the_new_cap_holds(self):
+        for name, size in (("zz-257.wasc", 257 * MiB), ("zz-301.wasc", 301 * MiB)):
+            big = cart(files=[("assets/big.bin", b"x")], compression=zipfile.ZIP_STORED)
+            with open(os.path.join(self.sup.dirs["carts"], name), "wb") as f:
+                f.write(patch_declared_size(big, "assets/big.bin", size))
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", cart="zz-257.wasc")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"))
+        self.c.call("quit")
+        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "quit")
+        r = self.c.call("launch", cart="zz-301.wasc")
+        self.assertEqual((r["reason"], r["detail"]),
+                         ("cart_too_large", "'assets/big.bin' unpacks to 301 MiB; the limit is 300 MiB"))
+
+
 class ThreadsOf(unittest.TestCase):
     def test_gone_already(self):
         spec = importlib.util.spec_from_file_location("couchmix_supervisor", SUPERVISOR)

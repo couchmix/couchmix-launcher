@@ -30,6 +30,10 @@
 # wlr-randr (couchmix-sim) or no PipeWire (either image), the stand-ins in
 # <dir>/sim/bin take their place: a recorded 4K30 TV and two HDMI sinks.
 # Add -v "$PWD/../system":/system -e COUCHMIX_SYSTEM=/system.
+#
+# COUCHMIX_SUPERVISOR_ARGS adds to the supervisor's arguments: the
+# big_loads check needs -e COUCHMIX_SUPERVISOR_ARGS="--max-entry-bytes 600M",
+# since its 600 MiB asset is over the validator's one-file cap.
 set -e
 export SPIKE=/spike
 . "$SPIKE/sim/start-labwc.sh"
@@ -49,9 +53,9 @@ SUP_AUDIO=""
 if [ "${1:-}" = sweep ]; then
   SUP_AUDIO="--game-env SDL_AUDIODRIVER=disk --game-env SDL_DISKAUDIOFILE=$GAME_AUDIO"
 fi
-# shellcheck disable=SC2086 # SUP_AUDIO is words, and its path has no spaces
+# shellcheck disable=SC2086 # SUP_AUDIO and COUCHMIX_SUPERVISOR_ARGS are words
 python3 "$SPIKE/supervisor/couchmix_supervisor.py" --no-scope \
-  --carts "$CARTS" --results "$RESULTS" --runner-arg=--fullscreen $SUP_AUDIO \
+  --carts "$CARTS" --results "$RESULTS" --runner-arg=--fullscreen $SUP_AUDIO ${COUCHMIX_SUPERVISOR_ARGS:-} \
   > "$RESULTS/supervisor.out" 2>&1 &
 python3 "$SPIKE/bt/couchmix_bt.py" --backend fake --results "$RESULTS" \
   > "$RESULTS/bt.out" 2>&1 &
