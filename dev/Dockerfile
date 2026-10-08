@@ -51,6 +51,8 @@ COPY --chown=couch:couch spike/supervisor couchmix-spike/supervisor
 COPY --chown=couch:couch spike/library couchmix-spike/library
 COPY --chown=couch:couch spike/input couchmix-spike/input
 COPY --chown=couch:couch spike/bench couchmix-spike/bench
+# The bench imports the Pi's claim (pi/claim.py) to wait for it.
+COPY --chown=couch:couch spike/pi/claim.py couchmix-spike/pi/claim.py
 COPY --chown=couch:couch spike/carts/out couchmix-spike/carts/out
 COPY --chown=couch:couch launcher/couchmix_launcher couchmix-launcher/couchmix_launcher
 COPY --chown=couch:couch launcher/qml couchmix-launcher/qml

@@ -178,7 +178,7 @@ step touches SSH or sudo, and `image/tests` checks that they don't.
 
 - **The user:** `couchmix`, uid 1000, made by renaming Raspberry Pi OS's
   placeholder `pi` with its own `userconf` (which also turns its rename
-  wizard off). No password, not in `sudo`, no SSH keys.
+  wizard off). No password, not in `sudo` or `adm`, no SSH keys.
 - **SSH off:** `ssh.service` and `ssh.socket` disabled, `sshswitch` (a
   file named `ssh` on the boot partition) masked. `openssh-server` stays
   installed for developer mode; the host keys are made on the first boot.
@@ -211,8 +211,12 @@ reads them; the rest of the source and libnode are dropped). State is in
 `~/couchmix` and `~/.config`. The user can replace all of it without root,
 so an update can write a new tree beside the old one and swap it in. What's
 root's changes only with the image: the udev and polkit rules,
-`couchmix-lsto` and its capability, the getty and systemd drop-ins, the
-watchdog and NetworkManager config, the first-boot unit.
+`couchmix-lsto` and its capability, the two root helpers
+(`/usr/local/libexec/couchmix-devmode` and `couchmix-wifi-country`, their
+units, `/etc/couchmix/devmode.conf`), the getty and systemd drop-ins, the
+watchdog and NetworkManager config, the first-boot unit. A root helper
+never runs anything from the user's directories, so replacing Couchmix's
+code can't change what runs as root.
 
 ### First build
 
@@ -265,17 +269,230 @@ already downloaded:
   Pi it runs as on any Raspberry Pi OS first boot, with nothing to ask
   (locale, keymap and timezone are set).
 
-### Left after the first build
+## Results (2026-10-08)
 
-- **Timezone and locale** are Raspberry Pi OS's defaults, Europe/London
-  and en_GB (the dev Pi is America/Los_Angeles). Nothing sets the
-  household's timezone yet.
-- **Every console is `couchmix.local`.** avahi makes a second one on the
-  same network `couchmix-2.local`.
-- **`rpi-connect-lite`** comes with Raspberry Pi OS Lite. It's not signed
-  in and its service isn't enabled; it could be removed.
-- **The dev Pi has packages the image doesn't** besides the build's and
-  the bench's: GTK 3 and libnotify, installed there by hand, what they
-  pulled in, and iperf3's two libraries (`check-rootfs.sh` lists the 20
-  as a warning).
+The image pipeline, developer mode and the Wi-Fi country were built side
+by side, with an audit of what at runtime still needs root, then merged
+on `claude/repo-overview-648ee9`, with the image using both helpers.
+
+In short:
+- `image/build.sh` makes the image in 189 s with the base downloaded:
+  `couchmix-20261008-2fe93ecf22c7.img.xz`, 684,272,304 bytes (raw
+  4,051,697,664), sha256
+  `17d869747bd9f3ec67be902016fedb28acf7abba49c06cb6b6ee0f5b2d2c6edc`.
+- Its check passes (141 of 142, the warning the dev Pi's hand-installed
+  GTK), and its root filesystem boots in a systemd container: the first
+  boot does its work and disables itself, no SSH, no sudo, the setup's
+  marker there. Then developer mode on the image itself: on from a key
+  on the boot partition, a second key enrolled from another container
+  that found the console over mDNS, the bench's extras, and off taking
+  it all away, still off after a boot. 57 checks, all pass.
+- The dev Pi is on `2fe93ec` through `deploy.sh`, with SSH and sudo as
+  before, and Settings > About says "Developer mode on"; its screen says
+  "On, set up by setup.sh", with no Turn off.
+- No hardware boot yet: no spare card.
+
+### What was built
+
+- **The image** (`image/`), as above under The image pipeline.
+- **Root helpers, one shared step:** `spike/pi/steps/helpers.sh` runs
+  each helper's own install script, in setup.sh and in the image, after
+  the Wi-Fi polkit rule. setup.sh installs developer mode with
+  `--setup-sh`, which marks its console a dev console before anything
+  else; the image installs it without, so it's off and can be turned on
+  and off. `image/tests` checks only setup.sh's call marks.
+- **Developer mode** (`system/devmode/`, `couchmix_system/devhelper.py`,
+  `devmode.py`, `mdns.py`; the launcher's `devmode.py` and `DevMode.qml`;
+  `couchmix-dev enroll`):
+  - Settings > About, A 7 times on the version line, a count-down toast
+    from the third press; once it's on, one A opens it, and About's entry
+    says "Developer mode on".
+  - The root helper is root's own copy (`/usr/local/libexec/couchmix-devmode`),
+    run as `couchmix-devmode@on.service` or `@off.service`; polkit lets
+    the console's user start those two and nothing else. The verb is the
+    unit's name and the user is in root's `/etc/couchmix/devmode.conf`:
+    the helper takes no input from the user.
+  - On: an sshd drop-in for keys only and the console's user only
+    (checked with `sshd -t`), SSH enabled and started, and
+    `/etc/sudoers.d/couchmix-dev` (checked with `visudo -cf`); half on is
+    rolled back. Then the bench's extras in the background: iperf3,
+    evtest and python3-venv from apt, the uinput and uhid rules, hid-tools
+    in `~/couchmix/venv`, and the reboot fallback's dry run, only what
+    wasn't there, written down. Off takes away the keys, the rule, SSH
+    (and its open sessions) and exactly those extras.
+  - Enrolling: a 6-digit code for 5 minutes, TCP 7979, advertised as
+    `_couchmix-dev._tcp` through avahi's D-Bus API. One key line, written
+    as parsed; 3 tries a code, 4 codes, one try a second, only from this
+    network; the code is never logged. `couchmix-dev enroll CODE` finds
+    the console with a one-shot mDNS query, else tries `couchmix.local`.
+  - Recovery: `couchmix-dev.pub` on the boot partition turns it on at
+    boot with that key (`couchmix-devmode-boot.service`), and is renamed
+    `.used` (`.bad` without a key).
+  - A console marked by setup.sh, or whose user is in `sudo`, counts as
+    on for good: the helper changes nothing of its SSH or sudo and
+    refuses off, couchmix-system refuses off, and the launcher has no
+    Turn off.
+- **The Wi-Fi country** (`couchmix_system/wificountry.py`, `system/root/`,
+  the launcher's `netsetup.py` and `SetupWifi.qml`):
+  - A console with a country (on `cmdline.txt`, or in the kernel's
+    domain) is left alone. With none, the helper unblocks Wi-Fi in the
+    world domain, NetworkManager scans, and the country most access
+    points announce (the strongest breaks a tie) is set, up to 4 scans.
+  - None announced: setup step 2 shows "Choose your country", US first,
+    then by name, four rows at a time, LB/RB a letter. "Finding Wi-Fi..."
+    shows for at most 60 s meanwhile. Nothing in Settings.
+  - A console that's offline, with none of its saved networks nearby,
+    takes a different country when at least 2 access points, and most
+    nearby, announce it. An online console is never changed.
+  - `couchmix-wifi-country@<XX|world>.service`: a sandboxed oneshot
+    (`ProtectSystem=strict`, only `CAP_NET_ADMIN`) doing what raspi-config's
+    `do_wifi_country` does; polkit lets the console's user start it for
+    two capital letters or `world`, nothing else. `world` refuses a
+    console with a country.
+
+### What the audit changed
+
+The audit walked every piece of root, group and capability work at
+runtime on the dev Pi (with `pkcheck` against the live services). Most of
+it was already narrow:
+
+| Work | With no sudo |
+|---|---|
+| Restart, shut down, the power button's inhibitor | logind and polkit, for the autologin's seat session |
+| Joining, forgetting and scanning Wi-Fi | the polkit rule, with the console's user's name in it |
+| The Wi-Fi country | its helper, through polkit |
+| Developer mode on and off | its helper, through polkit |
+| A pad's link supervision timeout | `couchmix-lsto`'s `cap_net_raw`, group the console's user's |
+| Pads, LEDs, Switch rumble, motion sensors, `vcgencmd` | the `input` and `video` groups and the udev rules |
+| Game scopes | the user manager, with `cgroup_enable=memory` on the image's cmdline unconditionally |
+| Linger | the first-boot unit, once, as root |
+
+What it changed:
+- **The uinput rule is the bench's**, and so developer mode's extras: with
+  it, any process in `input` can make a keyboard, and nothing but the
+  bench and the tests uses it. `step_uinput` is now `step_input_group`
+  (the group only); setup.sh writes the uinput rule with the uhid one in
+  `step_bench_extras`.
+- **The image's user isn't in `adm`** (the system's logs), nor `sudo`.
+- **The reboot fallback is real on the image**: `couchmix-reboot@` stays
+  up within 5 minutes of boot, so a unit broken at boot can't loop, and a
+  launcher that keeps failing later reboots the console instead of
+  leaving a blank screen. The dry run is setup.sh's, and developer mode's
+  extras put it back (the bench's `reboot_fallback` check refuses to run
+  without it).
+- **`iw` by its path**, `/usr/sbin/iw`: Debian's login PATH has no sbin.
+  The Pi's user manager's has, so this changed nothing there.
+- **Bluetooth at first boot:** `rfkill default_state=0` blocks every
+  radio, but Raspberry Pi OS ships saved unblocked states for its
+  Bluetooth adapters (`platform-107d50c000.serial:bluetooth` is 0 on a
+  Pi 5), so setup step 1 has Bluetooth. Wi-Fi has none, so it stays
+  blocked until the country's helper (or NetworkManager, whose Wi-Fi
+  switch the image leaves on) unblocks it, in the world domain.
+  `check-rootfs.sh` checks both.
+
+### Tests
+
+| Suite | Where | Result |
+|---|---|---|
+| `image/tests` (the scripts) | Mac | 13 |
+| `image/check-rootfs.sh` | builder container, the dev Pi's lists over ssh | 141, 1 warning |
+| `image/test-firstboot.sh` | the image's root filesystem under systemd in Docker | 57: 20 boots, 37 developer mode |
+| couchmix-system | Mac | 260, 21 skipped |
+| Developer mode end to end (`system/sim/devmode/run.py`) | trixie, systemd, polkit, avahi in Docker | 54 |
+| The Wi-Fi country's helper (`system/sim/wificountry`) | trixie, systemd, polkit in Docker | 11 |
+| Launcher logic | Mac | 535 |
+| Launcher headless | m5-sim | 45, 12, 15, 4 (`test_devmode_ui`), 8 (`test_network_ui`), 5, 11; library 12; `test_power_real` 2 |
+| Library | couchmix-sim | 396, 9 skipped |
+| Scope (`test_boot`) | couchmix-sim-systemd | 8 |
+| `test_couchmix_lsto` | couchmix-sim | 18, 1 skipped |
+| couchmix-dev | Mac, Docker | 85, 4 skipped (`COUCHMIX_DEV_PI`) |
+
+- `test_network_ui`'s stand-in knew `iw` by its name; with the path it
+  passed the helper's calls through, and the two setup tests failed until
+  it matched the base name.
+- couchmix-dev's tests found two things older than this milestone: the
+  `couchmix-dev-base` image was older than the runner's pin (built again),
+  and `dev/Dockerfile` didn't copy `spike/pi/claim.py`, which the bench
+  imports since `2906568`, so `couchmix-dev check` failed in the dev
+  console and on the fake Pi built from it (it copies it now; `FakePi`
+  passed run again on the new image).
+
+### The image in a container
+
+`test-firstboot.sh` imports the image's root filesystem into Docker and
+boots it under systemd, on a network of its own, as `couchmix`, with
+NetworkManager and what would reach the Docker VM's kernel masked:
+- **First boot:** `couchmix-firstboot` ran once (linger on, the user
+  manager up) and disabled itself; nothing else was enabled, only
+  `rpi-resize` disabled; host keys and a machine ID made; no SSH, nothing
+  on port 22; no sudo; the marker there; the five user units loaded, all
+  wanted by `couchmix.target`, which labwc's autostart starts on the
+  autologin; developer mode installed and off. The second boot ran
+  nothing again.
+- **The boot key:** with a key in `/boot/firmware/couchmix-dev.pub`, the
+  third boot turned developer mode on: the file renamed `.used`, sshd for
+  keys only and only `couchmix` (`sshd -T`), that key alone in
+  `authorized_keys`, `sudo -n` working, ssh from another container in
+  with sudo, no password offered, root refused.
+- **Enrolling:** the image's own couchmix-system, started as its user
+  unit, said on, `how` boot. A code; `couchmix-dev enroll` from the other
+  container found `couchmix.local` over mDNS, a wrong code cost a try, the
+  right one added the second key, and ssh with it worked.
+- **The extras** came from the network (Raspberry Pi OS Lite has
+  python3-venv already, so they left it alone).
+- **Off,** from couchmix-system: SSH stopped and disabled, refused from
+  the other container, no keys, no sudo rule or drop-in, no extras, and
+  enrolling refused. After another boot, still off.
+
+### On the Pi
+
+Under the claim (`repo-overview-648ee9/m20-integrate`), after other
+sessions' runs:
+- **Before:** `couchmix` in `sudo` and `adm`, `sudo -n` working,
+  `010-couchmix-nopasswd`, SSH active and enabled, one key; country US on
+  `cmdline.txt`; no `/etc/couchmix`.
+- **Deploy** (`spike/pi/deploy.sh`, `2fe93ec`): setup.sh marked the
+  console (`/etc/couchmix/devmode-setup-sh`), installed both helpers and
+  enabled `couchmix-devmode-boot`, rewrote the uinput and uhid rules in
+  the bench's step, and restarted the services; no reboot needed.
+- **After:** groups, `sudo -n`, `/etc/sudoers.d`, SSH (active, enabled),
+  the key and `sshd_config.d` all as before. couchmix-system says
+  developer mode on, locked `setup.sh`, SSH active, 1 key, extras none,
+  and the helper's status the same. The Wi-Fi country is `set`, US, and
+  nothing was started.
+- **Screens** (grim, through a uinput pad: B, the d-pad, A on the gear,
+  into About and on the version line, then B out; never A on the
+  Developer mode screen): About's entry says "Developer mode on", the
+  version line has the focus with "A Developer mode" in the hints, and
+  its screen says "This console was set up from a computer, so developer
+  mode stays on", "On, set up by setup.sh", SSH `couchmix@couchmix.local`,
+  Keys 1, Add a key and Done. The count-down toast only shows while it's
+  off, so not on this Pi; `test_devmode_ui` draws it.
+- **check-rootfs** read the Pi's packages and files there, read-only.
+
+Nothing was turned off, the network and the pairings weren't touched, the
+profile stayed Chris's, and the Pi wasn't rebooted.
+
+### Left
+
+- **Developer mode is a path to root from the console's user.** Anything
+  running as that user can start the helper through polkit, as the
+  launcher does, and get sudo; the code on the TV keeps out the network,
+  not code already running on the console.
+- **Enrolling is plain JSON on the home network:** someone who can
+  intercept traffic there during the 5 minutes could swap in their key.
+- **setup.sh on a console from the image** (`deploy.sh` to one in
+  developer mode) marks it a dev console, for good, until
+  `/etc/couchmix/devmode-setup-sh` is removed by hand. That's the rule
+  that keeps the dev Pi's SSH and sudo; it's also a one-way door.
+- **Whether the Pi's Wi-Fi hears access points' countries in the world
+  domain** on a fresh card is for the hardware test.
+- **Timezone and locale** are Raspberry Pi OS's, Europe/London and en_GB;
+  nothing sets the household's yet.
+- **Every console is `couchmix.local`**; avahi makes a second
+  `couchmix-2.local`.
+- **`rpi-connect-lite`** comes with the base, not signed in or enabled;
+  it could go.
+- **The dev Pi has packages the image doesn't:** GTK 3 and libnotify, by
+  hand, what they pulled in, and iperf3's libraries (the warning).
 - **The hardware boot test** waits for a spare card.

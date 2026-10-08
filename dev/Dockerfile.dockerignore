@@ -6,6 +6,7 @@
 !spike/bench
 !spike/carts/out
 !spike/pi/labwc/environment
+!spike/pi/claim.py
 !launcher/couchmix_launcher
 !launcher/qml
 !launcher/fonts

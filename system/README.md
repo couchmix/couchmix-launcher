@@ -114,9 +114,10 @@ pressed 7 times on the version line (the first row), then Turn on.
   with `sshd -t`, and SSH enabled and started; `/etc/sudoers.d/couchmix-dev`
   (NOPASSWD), checked with `visudo -cf` before it's put in place. Half on
   is rolled back. Then, in the background, the bench's extras: iperf3,
-  evtest and python3-venv from apt, the uhid and uinput rules, and
-  hid-tools in `~/couchmix/venv` (made as the user), only what wasn't
-  there, and written down.
+  evtest and python3-venv from apt, the uhid and uinput rules, hid-tools
+  in `~/couchmix/venv` (made as the user) and the reboot fallback's dry
+  run (`~/.config/couchmix/reboot-dry-run`), only what wasn't there, and
+  written down.
 - **Enrolling:** the launcher asks for a code. couchmix-system listens on
   TCP 7979, advertised as `_couchmix-dev._tcp`, for
   `{"code", "key"}`. The right code with a public key (ed25519, ECDSA or
