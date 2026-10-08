@@ -379,3 +379,139 @@ settings and the free space.
 - **Close game on a stuck game** still shows Closing for up to 30 s:
   the launcher has no Force quit (milestone 014).
 
+
+## Follow-ups, 2026-10-08
+
+The user's calls after this milestone, built on
+`claude/repo-overview-648ee9`:
+
+1. **One file in a cart may be 512 MiB** (256 until now): `validate.CAPS`,
+   and through it the supervisor's `--max-entry-bytes` default, the fetch
+   precheck and `big_loads`' second asset (`578fd6d`; MILESTONE_003's
+   Decisions).
+2. **Threaded carts are taken**, as the runner runs them (`578fd6d`, then
+   `8a7c65e` after the review): `wasi.thread-spawn` with
+   `wasi_thread_start`, and an imported memory that's shared, whose
+   maximum counts against the budget at install and at launch. A cart
+   without threads may import its memory too, under any name. What the
+   runner can't run is still refused, each case run against it in
+   `ThreadsRealRunner`; the one refusal that's the console's own is a
+   second memory beside an imported one.
+3. **A claim on the Pi** (`2906568`, `8a7c65e`): `spike/pi/claim.sh`
+   writes `~/couchmix/claim.json` (who, what, until). The deploy scripts,
+   the bench, the soak, the sweep and `run-milestone.sh` wait while
+   someone else holds one; `--who` is yours, `--no-wait` gives up. The
+   repo's `CLAUDE.md` tells sessions to claim it.
+4. **couchmix-input's memory was a leak** (`c14aa6e`): Debian trixie's
+   python3-evdev 1.9.1 keeps about 90 bytes of every event `read_one()`
+   returns, and the silence watchdog read every motion-sensor event, about
+   1,600 a second from a Pro Controller: 8 MB a minute, never given back.
+   It reads the sensor node with `os.read` now, and couchmix-input no
+   longer imports evdev, which also saves the 8 MB the import cost.
+
+### The review
+
+Five confirmed findings, all minor. Fixed, with tests that fail without
+them:
+- **The `env.memory` rule refused threaded carts the runner plays**, and
+  so did the rule that only a threaded cart may import its memory (a
+  wasm32-wasip1-threads build that never spawns a thread is one). The
+  runner builds an imported memory under any name, threads or not, so
+  both rules went. The runner on the sim, at `da27a38`: `env.mem`,
+  `js.mem` (not exported), and no threads (shared, not shared, no
+  maximum, from `wasi`) all play; a threaded cart's memory from `wasi`
+  fails to link, since the runner makes that `thread-spawn` alone, and
+  is refused. A memory beside one the module defines runs too (V8 has
+  multi-memory) and stays refused, as the console's rule.
+- **Games refused under the old rules stayed refused**, with the old
+  reason and only Delete. At start the supervisor now puts back to
+  Download a refusal today's rules may take (`validate.refusal_lifted`):
+  a file or cart over a cap that's higher now and under today's, or the
+  old texts about imported memory and `wasi`. One refused by today's
+  rules isn't, so a game refused again stays refused. None of the Pi's
+  20 games needed it.
+- **`launcher/deploy.sh` and `system/deploy.sh` didn't wait for a
+  claim**, though both restart services: they do now.
+- **The suggested `<who>` could be shared** by agents in one worktree,
+  who then don't wait for each other: `CLAUDE.md`, the README and
+  `claim.py` say it's one agent's alone (branch plus task). `try_take`
+  still lets a renewal shorten a claim: with a name of one's own, that's
+  yours to do.
+- **A detached run had no name**: `systemd-run` doesn't pass the shell's
+  `COUCHMIX_WHO`, so README step 5's `run-milestone.sh` would wait out its
+  own session's claim and then run unclaimed. `run-milestone.sh` takes
+  `--who`, waits before it starts and before the KMS baseline, and passes
+  the name to the bench; step 5 shows it. Without a name the tools still
+  wait rather than run, as asked.
+
+### Tests
+
+| Suite | Where | Result |
+|---|---|---|
+| Library | couchmix-sim | 396, 9 skipped (need systemd) |
+| Bench, soak, sweep, `test_bench_bigload` | couchmix-sim | 93 |
+| `test_pi_claim` | Mac | 27; in the sim 26, the spike's deploy needs git |
+| couchmix-input | sim and Mac | 69 on the Mac (5 sim-only skipped), the full suite 16 times in the sim (`c14aa6e`) |
+
+### On the Pi
+
+Claimed as `repo-overview-648ee9/m019-followups` from 04:09 to 04:26,
+then released. Before deploying I saved the Wi-Fi connections, the
+devices, the Bluetooth pairing, the profiles, the settings, the
+supervisor's status and the free space.
+
+- **Deploy** (04:13, `8a7c65e`): the runner was up to date (`da27a38`);
+  all five services restarted, and `system_start` says spike, launcher and
+  system `8a7c65e`. Reconcile lifted no refusal: the three unplayable
+  games are refused for their ABI.
+- **couchmix-input:** the old process was at 68 MB RSS, 59 MB PSS (the
+  soak's Pro Controller). The new one starts at 24 MB, without evdev
+  mapped. The bench's fake Switch pad (uhid through hid-nintendo, its IMU
+  streaming about 300 reports a second, more than the real pad's 210)
+  connected twice for 60 s: RSS 24,192 to 24,336 kB, where the old code
+  grew 8 MB a minute. After everything below, 24,384 kB.
+- **A threaded cart through the console:** served from 127.0.0.1, added
+  by URL, installed in 5.4 s (`threads`, imported shared memory, 1 GiB
+  maximum). Its spawned thread loaded a deflated 128 MiB asset through the
+  worker path: "LOAD OK" 1.0 s after the launch. Home painted in 20 ms,
+  Resume gave a frame in 19 ms, Quit ended it ("quit", peak 194 MiB, 11
+  tasks), and it was deleted with no save left.
+- **`big_loads` at the new cap** (`bench-20261008-041810`): the stored
+  256 MiB asset in 2.83 s and the deflated 512 MiB one in 6.68 s, both
+  cold, on the main thread; Home 6.4 s before the second ended, suspended
+  4 ms after it, Resume's frame in 19 ms; VmHWM 623 MiB of the 1 GiB. From
+  a WASI thread: 6.83 s, 450 frames meanwhile, longest gap 22 ms,
+  717 MiB. The hang cart ended 2.03 s after its last frame, the load-loop
+  one 30.04 s.
+- **The library and launch checks** (`bench-20261008-042058`, 19 of
+  them: Home and Resume both ways, Home over the library, Close game,
+  paused not hung, Quit, launch progress, Restart, force quit, hang, the
+  crash count and Play anyway, malformed, the launch deadline, OOM, GL,
+  cancel, playtime): all pass. Home to home painted p95 26.1 ms (SIGSTOP)
+  and 23.9 ms (coop), quit 178 ms, restart 387 ms, the hang 2.02 s.
+- **Not the console's alone:** another session launched its
+  `stackrobats.wasc` at 04:14, under the claim, and quit it at 04:16,
+  during the fake-pad run (which presses nothing). Sessions in other
+  worktrees don't have `CLAUDE.md` or the claim until this branch is
+  merged.
+- **Left as found:** the Wi-Fi connections, the devices, the Bluetooth
+  pairing (the Pro Controller), the profiles (Player 1 and Chris, Chris
+  active), the settings, the pause mode (coop) and the library's 20
+  games. The test cart, the bench's games and carts and my files in
+  `/tmp` are gone. Idle, the pairing screen over home as before (no
+  controller connected).
+- **Not cleaned up:** a `pw-record` left by 2026-10-07's first sweep try
+  (`sweep-20261007-223920`, stopped on its first cart) has been recording
+  since 22:39 into that directory's `apitest.wav`: 3.6 GB at 04:06, about
+  0.7 GB more an hour. Stopping it was refused to this session; it needs
+  `kill` on the Pi and the file deleted. `cart_sweep.py` stops its
+  recorder on an exception or Ctrl-C, not when it's killed (SIGTERM, or a
+  dropped ssh), which is how this one was left.
+
+### Left
+
+- The stray `pw-record` above, and `cart_sweep.py`'s recorder on a kill.
+- A thread's asset load still sends no A lines, so a main thread that
+  waits on a long one is a hang at 2 s.
+- The launcher's power button reader still reads through python-evdev's
+  `read_one()`: the same leak, a few events a press.
