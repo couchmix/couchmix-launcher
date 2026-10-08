@@ -1,0 +1,58 @@
+# Loop devices and mounts for the scripts that run in the builder container
+# (inside.sh, check/inside-check.sh, check/rootfs-tar.sh). Sourced. Needs
+# IMG, the image file.
+#
+# Loop devices belong to the Docker VM's kernel, not the container: one
+# left attached stays until the VM restarts, holding its image file's
+# space. Every device is detached on the way out (detach_all).
+
+loops=()
+mounts=()
+
+# part N -> "START SIZE" of the image's partition N, in 512-byte sectors.
+part() {
+  sfdisk -J "$IMG" | python3 -c '
+import json, sys
+p = json.load(sys.stdin)["partitiontable"]["partitions"][int(sys.argv[1]) - 1]
+print(p["start"], p["size"])' "$1"
+}
+
+# loop VAR START SIZE [losetup options]: a loop device over those sectors
+# of the image, in $VAR. (Not $(loop ...): the list of devices to detach
+# would stay in the subshell.)
+loop() {
+  local var=$1 start=$2 size=$3 dev try
+  shift 3
+  for try in 1 2 3 4 5; do
+    dev=$(losetup -f)
+    # The container's /dev is the VM's as it was when the container
+    # started: a loop device the kernel made since has no node here.
+    [ -b "$dev" ] || mknod "$dev" b 7 "${dev#/dev/loop}"
+    if losetup "$@" -o $((start * 512)) --sizelimit $((size * 512)) "$dev" "$IMG"; then
+      loops+=("$dev")
+      printf -v "$var" '%s' "$dev"
+      return 0
+    fi
+    sleep 0.2
+  done
+  echo "no loop device for $IMG" >&2
+  return 1
+}
+
+mnt() {  # mnt [mount options...] TARGET
+  mount "$@"
+  mounts+=("${!#}")
+}
+
+detach_all() {
+  local i
+  sync
+  for ((i = ${#mounts[@]} - 1; i >= 0; i--)); do
+    umount "${mounts[i]}" 2> /dev/null || umount -l "${mounts[i]}" || true
+  done
+  for i in "${loops[@]}"; do
+    losetup -d "$i" || echo "WARNING: $i stays attached" >&2
+  done
+  mounts=()
+  loops=()
+}
