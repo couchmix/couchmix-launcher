@@ -1,11 +1,15 @@
-# GPU profiling host pin proposal
+# GPU profiling host integration
 
-This undeployed proposal updates the native runner from
+This integration updates the native runner from
 `da27a38a7f3fc544b2b4d29d6f67e907379ca3ab` to
 `139619c1615e72e09fa649a8c7ca20798bfd140b` in the Pi setup and simulator
 Dockerfile, and matches the library's import metadata to that runner.
-The shared console still runs its current runner. Do not deploy this proposal during
-the building test's device claim.
+The shared Pi was updated through the standard deployment script on
+2026-10-11, after the building test released its claim and the supervisor
+was idle. Deployed Couchmix revision: `a63db2ac9260`. The runner was rebuilt
+on the Pi; its SHA-256 is
+`e41299d6ab94627ec852e7de8cf0aca8ea0201b57a2285327700ce5dce32ba4d`.
+All five console services were active afterward; no reboot was needed.
 
 The runner adds capability-gated timer query callbacks, including 16 newly
 registered core/EXT aliases. The validator recognizes registered imports;
@@ -39,14 +43,15 @@ accepted all 2,912 queried frames without losses, invalid values or disjoint
 samples. The controlled 0/1/8/32-pass workload measured GPU completion
 interval medians of 1.735/4.036/25.816/102.516 ms; process CPU overhead was
 64.65–79.38 µs per frame across two pairs. Its exact hashes, raw evidence,
-scope and limitations are recorded in the separate gamebox profiling
-checkout's `tools/gpu-profile/RESULTS.md`. The installed runner's hash and
-stamp remained unchanged. This validates the standalone candidate while
-this console integration remains undeployed.
-Record each Couchmix rebuild's own checksum with its evidence. Pi timing
-evidence and deployment validation remain separate from
-this static integration proposal. Rebuilding the simulator or installing
-the Pi runner requires the pinned fork revision to be available remotely.
+scope and limitations are recorded in
+`couchmix-gamebox/tools/gpu-profile/RESULTS.md`. The installed runner's hash
+and stamp remained unchanged during that predeployment campaign. The
+subsequent installed rebuild has its own verification recorded in
+`couchmix-gamebox/tools/gpu-profile/DEPLOYMENT.md`.
+Record each Couchmix rebuild's own checksum with its evidence. Keep
+predeployment timing evidence and installed rebuild validation distinct.
+Rebuilding the simulator or installing the Pi runner requires the pinned
+fork revision to be available remotely.
 
 ## Local validation
 
@@ -60,10 +65,10 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s image/tests -p test_pi
 bash -n spike/pi/setup.sh spike/pi/steps/runner.sh
 ```
 
-Before applying this proposal, compare `RUNNER_GL` against `gl_table` in
+Before changing this pin, compare `RUNNER_GL` against `gl_table` in
 `src/gl_imports.cpp` from the exact native pin. The expected table has 228
 entries, with no missing or extra validator names; the 16 additions should
 be the entire set difference against the old runner pin. Both build paths
-must still check out `WASMCART_NATIVE_REV`. This proposal changes neither
+must still check out `WASMCART_NATIVE_REV`. This integration changes neither
 their build flags nor the launcher command, so ordinary launches do not
 enable profiling.
