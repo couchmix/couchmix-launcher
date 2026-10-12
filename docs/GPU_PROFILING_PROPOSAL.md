@@ -3,7 +3,7 @@
 This undeployed proposal updates the native runner from
 `da27a38a7f3fc544b2b4d29d6f67e907379ca3ab` to
 `139619c1615e72e09fa649a8c7ca20798bfd140b` in the Pi setup and simulator
-Dockerfile, and matching the library's import metadata to that runner.
+Dockerfile, and matches the library's import metadata to that runner.
 The shared console still runs its current runner. Do not deploy this proposal during
 the building test's device claim.
 
@@ -34,6 +34,15 @@ same controlled workload to assess overhead.
 
 The test runner built from this source has SHA-256
 `a298e6ba74bba08179fb4bd20202439d32438722548f7abf1810ed31306d4ba1`.
+The isolated Pi campaign on 2026-10-11 completed off/on/off/on runs and
+accepted all 2,912 queried frames without losses, invalid values or disjoint
+samples. The controlled 0/1/8/32-pass workload measured GPU completion
+interval medians of 1.735/4.036/25.816/102.516 ms; process CPU overhead was
+64.65–79.38 µs per frame across two pairs. Its exact hashes, raw evidence,
+scope and limitations are recorded in the separate gamebox profiling
+checkout's `tools/gpu-profile/RESULTS.md`. The installed runner's hash and
+stamp remained unchanged. This validates the standalone candidate while
+this console integration remains undeployed.
 Record each Couchmix rebuild's own checksum with its evidence. Pi timing
 evidence and deployment validation remain separate from
 this static integration proposal. Rebuilding the simulator or installing
