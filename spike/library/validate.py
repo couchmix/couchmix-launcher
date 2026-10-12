@@ -947,12 +947,13 @@ def same_contents(kept, now):
             and kept[0] == now[0] and kept[2] == now[2])
 
 
-# GL functions the runner implements: gl_table in src/gl_imports.cpp on
-# wasmcart-native's couchmix-v4 branch (d127dc9; the same 212 as 171370a).
-# Any other GL import is stubbed and returns 0. Update this when the
-# runner's table grows.
+# GL imports registered by gl_table in src/gl_imports.cpp at the pinned
+# wasmcart-native 139619c (228 entries). Registration does not guarantee a
+# context capability: timer extensions and counter bits are checked at run
+# time, and unsupported timer calls report GL errors. Any other GL import
+# uses the runner's fallback stub. Update this when the runner's table grows.
 RUNNER_GL = frozenset("""
-glActiveTexture glAttachShader glBeginTransformFeedback glBindAttribLocation glBindBuffer
+glActiveTexture glAttachShader glBeginQuery glBeginQueryEXT glBeginTransformFeedback glBindAttribLocation glBindBuffer
 glBindBufferBase glBindBufferRange glBindFragDataLocation glBindFragDataLocationIndexed
 glBindFramebuffer glBindRenderbuffer glBindSampler glBindTexture glBindVertexArray
 glBlendBarrier glBlendBarrierKHR glBlendColor glBlendEquation glBlendEquationSeparate
@@ -963,28 +964,30 @@ glColorMask glCompileShader glCompressedTexImage2D glCompressedTexImage3D
 glCompressedTexSubImage2D glCompressedTexSubImage3D glCopyBufferSubData glCopyTexSubImage2D
 glCreateProgram glCreateShader glCullFace glDebugMessageCallback glDebugMessageCallbackKHR
 glDebugMessageControl glDebugMessageControlKHR glDebugMessageInsert glDebugMessageInsertKHR
-glDeleteBuffers glDeleteFramebuffers glDeleteProgram glDeleteQueries glDeleteRenderbuffers
+glDeleteBuffers glDeleteFramebuffers glDeleteProgram glDeleteQueries glDeleteQueriesEXT glDeleteRenderbuffers
 glDeleteSamplers glDeleteShader glDeleteSync glDeleteTextures glDeleteVertexArrays
 glDepthFunc glDepthMask glDepthRangef glDetachShader glDisable glDisableVertexAttribArray
 glDiscardFramebufferEXT glDrawArrays glDrawArraysIndirect glDrawArraysInstanced
 glDrawArraysInstancedBaseInstance glDrawArraysInstancedBaseInstanceEXT glDrawBuffers
 glDrawElements glDrawElementsIndirect glDrawElementsInstanced
 glDrawElementsInstancedBaseVertexBaseInstance glDrawElementsInstancedBaseVertexBaseInstanceEXT
-glEnable glEnableVertexAttribArray glEndTransformFeedback glFenceSync glFinish glFlush
+glEnable glEnableVertexAttribArray glEndQuery glEndQueryEXT glEndTransformFeedback glFenceSync glFinish glFlush
 glFramebufferRenderbuffer glFramebufferTexture2D glFramebufferTextureLayer glFrontFace
-glGenBuffers glGenFramebuffers glGenQueries glGenRenderbuffers glGenSamplers glGenTextures
+glGenBuffers glGenFramebuffers glGenQueries glGenQueriesEXT glGenRenderbuffers glGenSamplers glGenTextures
 glGenVertexArrays glGenerateMipmap glGetActiveAttrib glGetActiveUniform
 glGetActiveUniformBlockiv glGetActiveUniformsiv glGetAttribLocation glGetBooleanv
-glGetDebugMessageLog glGetDebugMessageLogKHR glGetError glGetFloatv glGetInteger64v
+glGetDebugMessageLog glGetDebugMessageLogKHR glGetError glGetFloatv glGetInteger64v glGetInteger64vEXT
 glGetIntegerv glGetInternalformativ glGetMultisamplefv glGetProgramInfoLog glGetProgramiv
-glGetQueryObjecti64v glGetQueryObjecti64vEXT glGetQueryObjectui64v glGetQueryObjectui64vEXT
+glGetQueryObjecti64v glGetQueryObjecti64vEXT glGetQueryObjectiv glGetQueryObjectivEXT
+glGetQueryObjectui64v glGetQueryObjectui64vEXT glGetQueryObjectuiv glGetQueryObjectuivEXT
+glGetQueryiv glGetQueryivEXT
 glGetShaderInfoLog glGetShaderiv glGetString glGetStringi glGetSynciv glGetTexLevelParameteriv
 glGetUniformBlockIndex glGetUniformLocation glHint glInvalidateFramebuffer glIsBuffer
-glIsEnabled glIsProgram glIsShader glIsTexture glLineWidth glLinkProgram glMapBufferOES
+glIsEnabled glIsProgram glIsQuery glIsQueryEXT glIsShader glIsTexture glLineWidth glLinkProgram glMapBufferOES
 glMapBufferRange glMemoryBarrier glMultiDrawArraysIndirect glMultiDrawArraysIndirectEXT
 glMultiDrawElementsIndirect glMultiDrawElementsIndirectEXT glObjectLabel glObjectLabelKHR
 glPatchParameteri glPixelStorei glPolygonOffset glPopDebugGroup glPopDebugGroupKHR
-glPushDebugGroup glPushDebugGroupKHR glQueryCounterEXT glReadBuffer glReadPixels
+glPushDebugGroup glPushDebugGroupKHR glQueryCounter glQueryCounterEXT glReadBuffer glReadPixels
 glRenderbufferStorage glRenderbufferStorageMultisample glSamplerParameterf glSamplerParameteri
 glScissor glShaderSource glStencilFunc glStencilFuncSeparate glStencilMask
 glStencilMaskSeparate glStencilOp glStencilOpSeparate glTexBuffer glTexBufferRange

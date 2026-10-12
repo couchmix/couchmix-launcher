@@ -14,9 +14,10 @@ LIBNODE_VERSION=v26.3.0-jsg9
 LIBNODE_SHA256=2cb2c1201efa838b01474000cdd554f48bb06cb029248d1306715c7029560c57
 # The runner: the couchmix branch of the wasmcart-native fork (upstream's
 # main, afce86b, with our fixes and Couchmix's hooks replayed on it, and
-# milestone 019's big-asset fixes), pinned. It runs v4 carts only.
+# milestone 019's big-asset fixes and opt-in GPU profiling), pinned. It runs
+# v4 carts only. See docs/GPU_PROFILING_PROPOSAL.md before deploying this pin.
 WASMCART_NATIVE_REPO=https://github.com/criccomini/wasmcart-native.git
-WASMCART_NATIVE_REV=da27a38a7f3fc544b2b4d29d6f67e907379ca3ab
+WASMCART_NATIVE_REV=139619c1615e72e09fa649a8c7ca20798bfd140b
 
 STEPS=$(cd "$(dirname "$0")" && pwd)/steps
 CM_MODE=device

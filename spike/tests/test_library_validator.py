@@ -662,6 +662,32 @@ class WasmRules(Base):
         self.assertEqual(r["meta"]["stubbed_gl"], ["glGetShaderSource", "glVertexAttrib4f"])
         self.assertTrue(any("stubs" in n for n in r["meta"]["notes"]))
 
+    def test_timer_query_core_and_ext_import_routes(self):
+        # The complete guest query interface in the pinned native gl_table.
+        # Both import modules reach the same callbacks; install metadata must
+        # not describe those calls as fallback stubs. Runtime capabilities
+        # remain the driver's decision, not the validator's.
+        queries = ["glGenQueries", "glDeleteQueries", "glIsQuery",
+                   "glBeginQuery", "glEndQuery", "glQueryCounter",
+                   "glGetQueryiv", "glGetQueryObjectiv", "glGetQueryObjectuiv",
+                   "glGetQueryObjecti64v", "glGetQueryObjectui64v", "glGetInteger64v"]
+        for module in ("gl", "env"):
+            with self.subTest(module=module):
+                names = [alias for query in queries for alias in (query, query + "EXT")]
+                r = self.accepted(cart(wasm_bytes=wasm(imports=[imp_func(module, n) for n in names])))
+                self.assertTrue(r["meta"]["gl"])
+                self.assertEqual(r["meta"]["stubbed_gl"], [])
+
+    def test_query_imports_outside_pinned_interface_remain_stubs(self):
+        # Do not broaden this to every GL query variant: these functions
+        # have no callback in the pinned native table.
+        names = ["glBeginQueryIndexed", "glQueryCounterARB", "glGetQueryObjectui64vNV"]
+        for module in ("gl", "env"):
+            with self.subTest(module=module):
+                r = self.accepted(cart(wasm_bytes=wasm(imports=[imp_func(module, n) for n in names])))
+                self.assertEqual(r["meta"]["stubbed_gl"], sorted(names))
+                self.assertTrue(any("stubs" in note for note in r["meta"]["notes"]))
+
 
 class Threads(Base):
     """WASI threads, as wasm32-wasip1-threads builds them: wasi.thread-spawn
