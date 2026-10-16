@@ -721,17 +721,17 @@ def load_list(path):
 
 
 def ensure_cache(cache, names, list_path, dev_carts, log=print):
-    """Every cart in names in cache as <name>.wasc. Ours (probe) come from
+    """Every cart in names in cache as <name>.cmx. Ours (probe) come from
     spike/carts/out or the dev carts; the rest are downloaded once from
     the list's URL and checked against its sha256."""
     listed = load_list(list_path)
     os.makedirs(cache, exist_ok=True)
     for name in names:
-        dst = os.path.join(cache, name + ".wasc")
+        dst = os.path.join(cache, name + ".cmx")
         if os.path.isfile(dst):
             continue
-        local = [p for p in (os.path.join(SPIKE, "carts", "out", name + ".wasc"),
-                             os.path.join(dev_carts, name + ".wasc")) if os.path.isfile(p)]
+        local = [p for p in (os.path.join(SPIKE, "carts", "out", name + ".cmx"),
+                             os.path.join(dev_carts, name + ".cmx")) if os.path.isfile(p)]
         if local:
             shutil.copyfile(local[0], dst + ".part")
         elif name in listed:
@@ -1338,13 +1338,13 @@ class Soak:
             self.hands.plug()
         self.games = {}
         for name in self.names:
-            self.games[name] = self.install(name, f"{self.server.base}/{name}.wasc")
+            self.games[name] = self.install(name, f"{self.server.base}/{name}.cmx")
             self.cart_names[self.games[name]] = name
             self.beat()
-        self.churn_url = f"{self.server.base}/churn/{CHURN_CART}.wasc"
+        self.churn_url = f"{self.server.base}/churn/{CHURN_CART}.cmx"
         self.churn_gid = urls.game_id(urls.normalize(self.churn_url))
         self.cart_names[self.churn_gid] = CHURN_CART + " (churn)"
-        self.churn_sha = sha256(os.path.join(a.cache, CHURN_CART + ".wasc"))
+        self.churn_sha = sha256(os.path.join(a.cache, CHURN_CART + ".cmx"))
         if a.plant_leak:
             self.plant_leak()
         self.write_run()
@@ -1912,7 +1912,7 @@ class Soak:
         rec = self.wait_game(self.churn_gid, ("not_installed",), until)
         if not rec:
             return {"ok": False, "reason": "still installed"}
-        if os.path.exists(os.path.join(self.a.library, self.churn_gid, "cart.wasc")):
+        if os.path.exists(os.path.join(self.a.library, self.churn_gid, "root")):
             return {"ok": False, "reason": "its cart is still on disk"}
         return {"latency_ms": ms(now() - t)}
 

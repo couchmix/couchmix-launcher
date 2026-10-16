@@ -295,8 +295,8 @@ class Disk(unittest.TestCase):
         put("results/runs/000001-abc.frames", 500)
         put("results/runs/000002-abc.log", 7)
         put("results/soak-1/samples.jsonl", 3000)
-        put("library/abc/cart.wasc", 4000)
-        put("saves/default/abc.sav", 64)
+        put("library/abc/root/bin/game", 4000)
+        put("saves/default/abc/game.sav", 64)
         d = soak.disk_sample(*(os.path.join(tmp.name, x) for x in ("results", "library", "downloads", "saves")))
         self.assertEqual(d["files"], {"events.jsonl": 100, "reboot.log": 10})
         self.assertEqual((d["runs"], d["runs_bytes"]), (2, 1507))
@@ -359,7 +359,7 @@ class Carts(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.src = os.path.join(self.tmp.name, "src.wasc")
+        self.src = os.path.join(self.tmp.name, "src.cmx")
         with open(self.src, "wb") as f:
             f.write(b"PK fake cart " * 100)
         self.sha = hashlib.sha256(read(self.src)).hexdigest()
@@ -373,7 +373,7 @@ class Carts(unittest.TestCase):
     def test_fetched_once_and_checked(self):
         cache = os.path.join(self.tmp.name, "cache")
         soak.ensure_cache(cache, ["fake"], self.write_list(self.sha), self.tmp.name, log=lambda m: None)
-        self.assertEqual(read(os.path.join(cache, "fake.wasc")), read(self.src))
+        self.assertEqual(read(os.path.join(cache, "fake.cmx")), read(self.src))
         os.remove(self.src)  # it's not fetched again
         soak.ensure_cache(cache, ["fake"], self.write_list(self.sha), self.tmp.name, log=lambda m: None)
 
@@ -386,22 +386,22 @@ class Carts(unittest.TestCase):
     def test_ours_come_from_the_dev_carts(self):
         cache, dev = os.path.join(self.tmp.name, "cache"), os.path.join(self.tmp.name, "dev")
         os.makedirs(dev)
-        with open(os.path.join(dev, "zz-ours.wasc"), "wb") as f:
+        with open(os.path.join(dev, "zz-ours.cmx"), "wb") as f:
             f.write(b"ours")
         soak.ensure_cache(cache, ["zz-ours"], self.write_list(self.sha), dev, log=lambda m: None)
-        self.assertEqual(read(os.path.join(cache, "zz-ours.wasc")), b"ours")
+        self.assertEqual(read(os.path.join(cache, "zz-ours.cmx")), b"ours")
 
     def test_the_server_serves_the_cache_and_the_churn_url(self):
         os.makedirs(os.path.join(self.tmp.name, "c"))
-        with open(os.path.join(self.tmp.name, "c", "x.wasc"), "wb") as f:
+        with open(os.path.join(self.tmp.name, "c", "x.cmx"), "wb") as f:
             f.write(b"cart bytes")
         srv = soak.CartServer(os.path.join(self.tmp.name, "c"), 0)
         self.addCleanup(srv.close)
         base = f"http://127.0.0.1:{srv.httpd.server_address[1]}"
-        self.assertEqual(fetch(base + "/x.wasc"), b"cart bytes")
-        self.assertEqual(fetch(base + "/churn/x.wasc"), b"cart bytes")
+        self.assertEqual(fetch(base + "/x.cmx"), b"cart bytes")
+        self.assertEqual(fetch(base + "/churn/x.cmx"), b"cart bytes")
         with self.assertRaises(urllib.error.HTTPError):
-            fetch(base + "/nope.wasc")
+            fetch(base + "/nope.cmx")
 
 
 def sample(t, services, game=False, **extra):
@@ -784,8 +784,8 @@ time.sleep(30)
     def test_clean_removes_the_soaks_games_only(self):
         path = os.path.join(self.tmp.name, "s.sock")
         sup = FakeSupervisor(path, state="idle", games={
-            "a": "http://127.0.0.1:8710/probe.wasc", "b": "http://127.0.0.1:8710/churn/columns-wat.wasc",
-            "c": "https://github.com/x/y/releases/download/v1/probe.wasc", "d": "http://127.0.0.1:9000/z.wasc"})
+            "a": "http://127.0.0.1:8710/probe.cmx", "b": f"http://127.0.0.1:8710/churn/{soak.CHURN_CART}.cmx",
+            "c": "https://github.com/x/y/releases/download/v1/probe.cmx", "d": "http://127.0.0.1:9000/z.cmx"})
         self.addCleanup(sup.close)
         with mock.patch("builtins.print"):
             soak.main(["clean", "--socket", path])
