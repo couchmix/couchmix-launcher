@@ -120,7 +120,7 @@ CAPS = {
 }
 # The loader a cart's program names: the Pi's glibc, which the jail binds
 # in from the host (/lib/ld-linux-aarch64.so.1 on trixie; no /lib64).
-INTERP = "/lib/ld-linux-aarch64.so.1"
+INTERP = mf.INTERP
 # A name the kernel takes: each part at most 255 bytes, the whole under PATH_MAX.
 NAME_PART_MAX = 255
 NAME_MAX = 4000

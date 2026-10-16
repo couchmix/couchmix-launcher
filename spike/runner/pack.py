@@ -62,6 +62,7 @@ def check(src):
             f.seek(off)
             return f.read(n)
         info = manifest.elf_info(read, size, f"the program {m.exec[0]}")
+    manifest.check_interp(info, f"the program {m.exec[0]}")
     manifest.check_present_libs(info, f"the program {m.exec[0]}")
     return m, info
 

@@ -139,6 +139,7 @@ def check_program(root, man):
         info = manifest.elf_info(lambda off, n: os.pread(pfd, n, off), st.st_size, f"the program {man.exec[0]}")
     finally:
         os.close(pfd)
+    manifest.check_interp(info, f"the program {man.exec[0]}")
     manifest.check_present_libs(info, f"the program {man.exec[0]}")
     return info
 

@@ -10,7 +10,8 @@ filesystem:
                                size and SHA-256, its validation); root/ with
                                it is an install, root/ without it half of one
   downloads/<id>.part          a download in progress, and .json to resume it
-  saves/<profile>/<id>.sav     the save; uninstall and remove never touch it
+  saves/<profile>/<id>/        the game's saves, its /save in the jail (milestone 021);
+                               uninstall and remove never touch it
   profiles.json                the profiles, beside saves/ (--profiles)
 
 The supervisor is the only writer of game.json, always through a temp file,
@@ -73,6 +74,22 @@ KILL_GRACE = 3.0
 PROFILE_MAX = 8
 PROFILE_COLORS = 8  # the theme's palette: a profile's colour is 0 to 7
 PROFILE_NAME_MAX = 16
+def save_files(path):
+    """(files, bytes, newest mtime) under a save directory; (0, 0, None)
+    for none."""
+    files, size, newest = 0, 0, None
+    for dirpath, _, names in os.walk(path):
+        for n in names:
+            try:
+                st = os.lstat(os.path.join(dirpath, n))
+            except OSError:
+                continue
+            files += 1
+            size += st.st_size
+            newest = st.st_mtime if newest is None else max(newest, st.st_mtime)
+    return files, size, newest
+
+
 # A profile's id names a directory under saves/: never ".", ".." or a path.
 PROFILE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 PLAYED = ("last_played", "playtime_s", "play_count")
@@ -349,7 +366,6 @@ class Library:
         self.games = {}
         self.dl = None
         self.seq = 0
-        self.zero_cache = {}  # save path -> ((size, mtime_ns, inode), all zero)
         self.writer = Writer(self.write_failed)
         self.closing = False  # shutting down: start no more workers
         self.game_front = False  # a game is launching or in front: verifying goes slow (set_front)
@@ -382,8 +398,11 @@ class Library:
     def profile_dir(self, pid):
         return os.path.join(self.saves_root, pid)
 
-    def save_path(self, gid, profile=None):
-        return os.path.join(self.profile_dir(profile or self.active), gid + ".sav")
+    def save_dir(self, gid, profile=None):
+        """The game's saves for a profile: a directory, the jail's /save."""
+        return os.path.join(self.profile_dir(profile or self.active), gid)
+
+    save_path = save_dir  # the name the game page and the bench know
 
     def part(self, gid):
         return os.path.join(self.downloads, gid + ".part")
@@ -462,41 +481,15 @@ class Library:
 
     def save_status(self, gid, profile=None):
         """saved, cleared or none, for a profile (the active one by
-        default). Cleared is a save moved aside here, or one the game
-        itself zeroed: the runner never writes an all-zero save where there
-        was none, so an all-zero file means the game had progress and
-        cleared it (the spec's "cleared", not "never saved")."""
+        default): saved is a save directory with a file in it; cleared, one
+        moved aside here (Clear save) and not saved again since."""
         played = self.played_by(self.games.get(gid) or {}, profile)
-        path = self.save_path(gid, profile)
-        try:
-            st = os.stat(path)
-            if st.st_size > 0:
-                if not self.all_zero(path, st):
-                    return {"state": "saved", "last_saved": st.st_mtime, "bytes": st.st_size}
-                return {"state": "cleared", "last_saved": st.st_mtime, "cleared_at": st.st_mtime,
-                        "bytes": st.st_size}
-        except OSError:
-            pass
+        files, size, newest = save_files(self.save_dir(gid, profile))
+        if files:
+            return {"state": "saved", "last_saved": newest, "bytes": size}
         if played.get("save_cleared_at"):
             return {"state": "cleared", "last_saved": None, "cleared_at": played["save_cleared_at"]}
         return {"state": "none", "last_saved": None}
-
-    def all_zero(self, path, st):
-        # Most saves are a few KiB: read them every time. A big one (up to
-        # the runner's 4 MiB) is remembered until it's replaced, which the
-        # runner always does by rename, so with a new inode.
-        key = (st.st_size, st.st_mtime_ns, st.st_ino)
-        cached = self.zero_cache.get(path)
-        if cached and cached[0] == key and st.st_size > 64 * 1024:
-            return cached[1]
-        zero = True
-        with open(path, "rb") as f:
-            while chunk := f.read(1 << 20):
-                if chunk.count(0) != len(chunk):
-                    zero = False
-                    break
-        self.zero_cache[path] = (key, zero)
-        return zero
 
     def summary(self, rec):
         """What the library's lists show: the save and the history are the
@@ -675,7 +668,7 @@ class Library:
         self.sup.failures.pop(gid, None)
         self.sup.events.write("removed", id=gid)
         self.changed(gid)
-        return {"ok": True, "save_kept": any(os.path.exists(self.save_path(gid, p["id"])) for p in self.profiles)}
+        return {"ok": True, "save_kept": any(save_files(self.save_dir(gid, p["id"]))[0] for p in self.profiles)}
 
     def cmd_clear_save(self, msg):
         gid = msg.get("id")
@@ -684,7 +677,7 @@ class Library:
             return {"ok": False, "error": "no_such_game"}
         if self.sup.running_game_id() == gid:
             return {"ok": False, "error": "running", "detail": "quit the game first"}
-        moved = self.move_save_aside(self.save_path(gid))
+        moved = self.move_save_aside(self.save_dir(gid))
         if moved:  # nothing to clear isn't "cleared"
             self.played_entry(rec, self.active)["save_cleared_at"] = time.time()
         self.write(rec)
@@ -711,8 +704,8 @@ class Library:
         return {"ok": True, "network": rec["network"]}
 
     def move_save_aside(self, path):
-        """Never delete a save: rename it to <save>.cleared-<n>."""
-        if not os.path.exists(path):
+        """Never delete a save: rename its directory to <save>.cleared-<n>."""
+        if not save_files(path)[0]:
             return None
         n = 1
         while os.path.exists(f"{path}.cleared-{n}"):
@@ -1523,13 +1516,6 @@ class Library:
                     shutil.rmtree(path, ignore_errors=True)
                     notes.append(("trash_emptied", "saves/" + name))
                 continue
-            if name.startswith(".") or not os.path.isdir(path):
-                continue
-            for f in sorted(os.listdir(path)):
-                if f.endswith(".sav.tmp"):
-                    # The runner's half-written save; the real one is untouched.
-                    unlink(os.path.join(path, f))
-                    notes.append(("save_temp_removed", f"{name}/{f}"))
         os.makedirs(self.saves, exist_ok=True)  # after: a trash put back can't find one in its way
         for what, detail in notes:
             self.sup.events.write("reconcile", what=what, detail=detail)

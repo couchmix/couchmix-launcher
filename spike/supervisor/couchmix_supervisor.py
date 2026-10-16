@@ -10,7 +10,8 @@ Commands (client -> supervisor):
                                        push): tells every client, so the launcher
                                        lists them again
   {"cmd": "launch", "game": id}        start a game from the library
-  {"cmd": "launch", "cart": "x.wasc"}  start a dev cart from --carts
+  {"cmd": "launch", "cart": "x.cmx"}   start a dev cart from --carts (a .cmx, or a
+                                       directory with a cart's tree in it)
   {"cmd": "pad_lost", "key": ..., "why": "silent|removed"}
                                        a pad in a slot dropped mid-game; the
                                        game is paused
@@ -61,7 +62,7 @@ Commands (client -> supervisor):
   {"cmd": "status"}                    -> state, cart, game, pid, pause_mode,
                                        slots, later_slots, profile (the active
                                        one's id)
-  {"cmd": "reset_failures", "cart": "x.wasc"} or {"game": id}
+  {"cmd": "reset_failures", "cart": "x.cmx"} or {"game": id}
   {"cmd": "mark", "name": "...", ...}  write a marker into the event log
   {"cmd": "set_pause_mode", "mode": "sigstop|coop"}  spike only
 
@@ -577,11 +578,11 @@ class Supervisor:
         self.dev_builds = {}  # dev cart -> [size, mtime_ns] of the file last launched (dev_build)
         self.launch_seq = self.last_run()
         self.mem_max = parse_bytes(args.memory_max)
-        self.max_cart = parse_bytes(args.max_cart_bytes) if args.max_cart_bytes else validate.CAPS["wasc_bytes"]
+        self.max_cart = parse_bytes(args.max_cart_bytes) if args.max_cart_bytes else validate.CAPS["cart_bytes"]
         max_entry = parse_bytes(args.max_entry_bytes) if args.max_entry_bytes else validate.CAPS["entry_bytes"]
         # One set of caps for every check of a cart: the download's, a cart
         # adopted after a crash, a dev cart.
-        self.caps = {**validate.CAPS, "wasc_bytes": self.max_cart, "entry_bytes": max_entry}
+        self.caps = {**validate.CAPS, "cart_bytes": self.max_cart, "entry_bytes": max_entry}
         args.download_reserve = parse_bytes(args.download_reserve)
         self.ready = False  # READY=1 sent
         self.library = store.Library(self)
@@ -1170,15 +1171,15 @@ class Supervisor:
                 with self.lock:
                     self.library.record_save_set_aside(game.game_id, game.profile)
         elif kind == "I" and len(parts) >= 4:
-            abi, save_size, us = int(parts[1]), int(parts[2]), int(parts[3])
-            self.events.write("runner_info", cart=game.cart, game=game.game_id, abi=abi,
+            fmt, save_size, us = int(parts[1]), int(parts[2]), int(parts[3])
+            self.events.write("runner_info", cart=game.cart, game=game.game_id, format=fmt,
                               save_size=save_size, runner_us=us)
             # The launcher clears its window on this, while it's still in
             # front: the game's window is about to cover it.
             self.broadcast({"event": "loaded", "cart": game.cart, "game": game.game_id})
             if game.game_id:
                 with self.lock:
-                    self.library.record_info(game.game_id, abi, save_size)
+                    self.library.record_info(game.game_id, save_size)
 
     def load_progress(self, game, load, us, done, total):
         """An A line: the runner's thread is in wc_load_asset, sending
@@ -1932,7 +1933,8 @@ class Supervisor:
         cmd = msg.get("cmd")
         self.events.write("cmd", **{k: v for k, v in msg.items() if k != "t"}, t_client=msg.get("t"))
         if cmd == "list":
-            carts = sorted(c for c in os.listdir(self.args.carts) if c.endswith((".wasc", ".wasm")))
+            carts = sorted(c for c in os.listdir(self.args.carts)
+                           if c.endswith(".cmx") or os.path.isfile(os.path.join(self.args.carts, c, "manifest.json")))
             return {"ok": True, "carts": carts, "failures": self.failures}
         if cmd == "carts_changed":
             # The launcher lists dev carts when it connects and after each
@@ -2106,7 +2108,7 @@ def main():
                    help="dev carts, launched by file name")
     p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))
     p.add_argument("--library", default=os.path.expanduser("~/couchmix/library"),
-                   help="installed games: <id>/game.json and <id>/cart.wasc")
+                   help="installed games: <id>/game.json and <id>/root/, the cart's tree")
     p.add_argument("--downloads", default=os.path.expanduser("~/couchmix/downloads"))
     p.add_argument("--saves", default=os.path.expanduser("~/couchmix/saves"),
                    help="saves, under <profile id>/; never touched by uninstall or remove")
@@ -2140,7 +2142,7 @@ def main():
     p.add_argument("--memory-max", default="1G")
     p.add_argument("--max-cart-bytes", default=None,
                    help="the largest cart to download or launch (default: the validator's, "
-                        f"{validate.CAPS['wasc_bytes'] >> 30}G)")
+                        f"{validate.CAPS['cart_bytes'] >> 30}G)")
     p.add_argument("--max-entry-bytes", default=None,
                    help="the largest file in a cart (default: the validator's, "
                         f"{validate.CAPS['entry_bytes'] >> 20}M; the bench's big_loads check loads 600 MiB "

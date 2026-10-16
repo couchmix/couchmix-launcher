@@ -29,6 +29,8 @@ MANIFEST_MAX = 64 * 1024
 # The ELF machine carts are built for: the Pi's. (The sim is aarch64 too.)
 EM_AARCH64 = 183
 MACHINE = EM_AARCH64
+# The runtime's dynamic loader, which a cart's program must name.
+INTERP = "/lib/ld-linux-aarch64.so.1"
 
 # What the runner sets itself, which a manifest's "env" may not.
 ENV_PREFIXES = ("LD_", "COUCHMIX_", "XDG_", "WAYLAND_", "PULSE_", "PIPEWIRE_", "DBUS_")
@@ -72,6 +74,8 @@ def loads(data):
         obj = json.loads(data.decode("utf-8"), object_pairs_hook=_no_dup_keys)
     except (UnicodeDecodeError, ValueError):
         raise Refused("manifest_damaged", "manifest.json isn't JSON") from None
+    except RecursionError:
+        raise Refused("manifest_damaged", "manifest.json is nested too deeply") from None
     if not isinstance(obj, dict):
         raise Refused("manifest_damaged", "manifest.json isn't a JSON object")
     return obj
@@ -223,6 +227,12 @@ def elf_info(read, size, what="the program"):
                     if 0 <= o < len(table) and end > o:
                         needed.append(table[o:end].decode("utf-8", "replace"))
     return {"machine": e_machine, "interp": interp, "needed": needed}
+
+
+def check_interp(info, what="the program"):
+    """Refused unless the program asks for the runtime's loader."""
+    if info["interp"] != INTERP:
+        raise Refused("bad_elf", f"{what} asks for the loader {info['interp'][:100]}; this console's is {INTERP}")
 
 
 def check_present_libs(info, what="the program"):

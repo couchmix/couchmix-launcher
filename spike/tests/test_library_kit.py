@@ -362,7 +362,9 @@ class Supervisor:
     scope=True runs each game in a systemd user scope, as on the Pi: that
     needs a user manager (the systemd sim, run-scope-tests.sh)."""
 
-    def __init__(self, root, runner="wasmcart-run", extra=(), save_every=1, env=None, scope=False):
+    def __init__(self, root, runner="bwrap", extra=(), env=None, scope=False):
+        """runner: the bwrap the supervisor runs (fake_runner's stand-in, or
+        the real one in the sim with user namespaces)."""
         self.root = root
         self.env = {**os.environ, **(env or {})}
         self.dirs = {k: os.path.join(root, k) for k in
@@ -374,9 +376,9 @@ class Supervisor:
                     "--socket", self.sock, "--runtime-dir", self.dirs["run"],
                     "--carts", self.dirs["carts"], "--results", self.dirs["results"],
                     "--library", self.dirs["library"], "--downloads", self.dirs["downloads"],
-                    "--saves", self.dirs["saves"], "--runner", runner,
+                    "--saves", self.dirs["saves"], "--bwrap", runner,
                     "--video-driver", "offscreen", "--game-env", "SDL_AUDIODRIVER=dummy",
-                    "--save-every", str(save_every), "--download-stall", "3",
+                    "--download-stall", "3",
                     "--download-reserve", "0", "--launch-deadline", "20", *extra]
         self.proc = None
         self.clients = []
@@ -462,217 +464,243 @@ class Supervisor:
             return json.load(f)
 
     def cart_path(self, gid):
-        return os.path.join(self.dirs["library"], gid, "cart.wasc")
+        """The installed cart: its tree."""
+        return os.path.join(self.dirs["library"], gid, "root")
 
     def save_path(self, gid, profile="default"):
-        return os.path.join(self.dirs["saves"], profile, gid + ".sav")
+        """The game's saves: a directory, its /save."""
+        return os.path.join(self.dirs["saves"], profile, gid)
 
 
 FAKE_RUNNER = r'''#!/usr/bin/env python3
-# A stand-in for wasmcart-run: does what <dir>/fake-mode says, writes
-# heartbeat lines like the real one, pauses on SIGUSR1 and resumes on
-# SIGUSR2 as the couchmix runner does, and records how it was started (its
-# arguments, and the player slots it was given).
-import json, os, signal, sys, time
+# A stand-in for bwrap and the game in its jail (milestone 021): reads the
+# arguments the supervisor gives bwrap, says the jail's first process on
+# --info-fd as bwrap does, and runs a fake game under a fake reaper there,
+# as bwrap's reaper runs the game. The game does what <dir>/fake-mode says:
+# the shim's heartbeat lines (I, F, S, P, R) on COUCHMIX_HEARTBEAT_FD, a
+# pause on S from COUCHMIX_CONTROL_FD until R, a save into the directory
+# bound at /save, and load progress (A) as a game may send it. Each start
+# is recorded in fake-argv.jsonl (bwrap's arguments).
+import ctypes, json, os, signal, sys, threading, time
 here = os.path.dirname(os.path.abspath(__file__))
 mpath = os.path.join(here, "fake-mode")
 mode = open(mpath).read().strip() if os.path.exists(mpath) else "run"
+argv = sys.argv[1:]
 with open(os.path.join(here, "fake-argv.jsonl"), "a") as f:
-    f.write(json.dumps(sys.argv[1:]) + "\n")
-with open(os.path.join(here, "fake-slots.jsonl"), "a") as f:
-    f.write(json.dumps(os.environ.get("COUCHMIX_PAD_SLOTS")) + "\n")
-fd = int(os.environ.get("COUCHMIX_HEARTBEAT_FD", "-1"))
-hb = os.fdopen(fd, "w", buffering=1) if fd >= 0 else open(os.devnull, "w")
+    f.write(json.dumps(argv) + "\n")
+ARITY = {"--setenv": 2, "--bind": 2, "--ro-bind": 2, "--ro-bind-try": 2, "--dev-bind": 2, "--dev-bind-try": 2,
+         "--symlink": 2, "--file": 2, "--perms": 1, "--size": 1, "--tmpfs": 1, "--dir": 1, "--proc": 1,
+         "--dev": 1, "--chdir": 1, "--hostname": 1, "--seccomp": 1, "--info-fd": 1, "--remount-ro": 1}
+env, binds, info_fd, cmd, i = {}, {}, None, [], 0
+while i < len(argv):
+    a = argv[i]
+    if a == "--":
+        cmd = argv[i + 1:]
+        break
+    n = ARITY.get(a, 0)
+    if a == "--setenv":
+        env[argv[i + 1]] = argv[i + 2]
+    elif a in ("--bind", "--ro-bind", "--dev-bind"):
+        binds[argv[i + 2]] = argv[i + 1]
+    elif a == "--info-fd":
+        info_fd = int(argv[i + 1])
+    i += 1 + n
+if mode == "jail_failed":
+    print("bwrap: Creating new namespace failed: Operation not permitted", file=sys.stderr, flush=True)
+    sys.exit(1)
+save_dir = binds.get("/save")
 us = lambda: int(time.monotonic() * 1e6)
-# The real runner's lines (wasmcart-native couchmix branch): a refusal fails
-# the load, and main() then says "failed to load". abi is a v3 cart, abi_new
-# one from a wasmcart newer than the runner.
-if mode in ("abi", "abi_new"):
-    print("wasmcart: loading cart", flush=True)
-    print(f"wasmcart: ABI version mismatch: cart={3 if mode == 'abi' else 5}, host supports 4-4. "
-          "Rebuild the cart against the current wasmcart.h.", flush=True)
-    print(f"wasmcart: failed to load {sys.argv[1]}", flush=True)
-    sys.exit(1)
-if mode == "save_too_large":
-    print("wasmcart: save region too large: 8388608 bytes, this host keeps at most 4194304", flush=True)
-    print(f"wasmcart: failed to load {sys.argv[1]}", flush=True)
-    sys.exit(1)
-if mode == "save_oob":
-    print("wasmcart: save region out of bounds: 64 bytes at 4294967200, memory is 65536 bytes", flush=True)
-    print(f"wasmcart: failed to load {sys.argv[1]}", flush=True)
-    sys.exit(1)
-if mode == "locked_then_crash":
-    # The check after wc_init: logged, the save locked, the load goes on;
-    # then the cart dies before its first frame for its own reasons.
-    print("wasmcart: save region out of bounds: 64 bytes at 4294967200, memory is 65536 bytes", flush=True)
-    print("wasmcart: loaded Test Cart (320x240, 2D, ABI v4)", flush=True)
-    sys.exit(1)
-if mode == "trap":
-    hb.write(f"F 1 {us()}\n")
-    print("wasmcart: cart trapped, exiting", flush=True)
-    sys.exit(1)
-def spawn_until_refused(limit=512):
-    """Threads that wait forever, until the kernel refuses one (a scope's
-    TasksMax): how many it started. Bounded, for a run without a limit."""
-    import threading
-    gate = threading.Event()
-    n = 0
-    while n < limit:
-        try:
-            threading.Thread(target=gate.wait, daemon=True).start()
-        except RuntimeError:
-            print(f"fake: thread {n + 1} refused", flush=True)
-            return n
-        n += 1
-    print(f"fake: {n} threads and none refused", flush=True)
-    return n
-if mode == "threads_at_start":
-    # Refused a thread as it starts, and gone at once, scope and all: the
-    # case the watchdog can miss. (The real runner waits for node's
-    # workers instead, and that hang is caught.)
-    print("wasmcart: loading cart", flush=True)
-    spawn_until_refused()
-    os.abort()
-if mode == "stall":
-    # Stuck in wc_init: loaded, but never a frame.
-    print("wasmcart: loading cart", flush=True)
-    hb.write(f"I 4 8 {us()}\n")
-    while True:
-        time.sleep(1)
-if mode == "stall_deaf":
-    # Stuck in wc_init, and deaf to SIGTERM there.
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    print("wasmcart: loading cart", flush=True)
-    while True:
-        time.sleep(1)
-if mode == "frame_after_term":
-    # Stuck in wc_init until a SIGTERM, then its first frames on the way out.
-    term = []
-    signal.signal(signal.SIGTERM, lambda *_: term.append(1))
-    print("wasmcart: loading cart", flush=True)
-    while not term:
-        time.sleep(0.02)
-    for frame in range(1, 6):
-        hb.write(f"F {frame} {us()}\n")
-        time.sleep(1 / 60)
-    time.sleep(0.3)
-    sys.exit(0)
-if mode == "slow_start":
-    time.sleep(1.0)  # a long wc_init that does end
-if mode == "chatty":
-    print("wasmcart: loading a chatty cart", flush=True)
-if mode == "moved":
-    print("wasmcart: save region moved during wc_init (8 bytes at 1024, then 8 at 2048): "
-          "not saving, so the save on disk survives", flush=True)
-save = sys.argv[sys.argv.index("--save") + 1] if "--save" in sys.argv and mode != "moved" else None
-stop = []
-signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
-held = []  # suspended by the supervisor
-signal.signal(signal.SIGUSR1, lambda *_: held.append(1))
-signal.signal(signal.SIGUSR2, lambda *_: held.clear())
-def big_load(n=1, size=256 << 20, steps=12):
-    """One long asset load, as the runner reports it (wasmcart-native's
-    "A <load> <us> <done> <total>"): 3 s, the bytes moving four times a
-    second. SIGTERM and SIGUSR1 wait for it, as in the real one."""
-    for i in range(1, steps + 1):
-        time.sleep(0.25)
-        if mode == "load_log":
-            print(f"load {n} step {i} " + "x" * 65536, flush=True)
-        hb.write(f"A {n} {us()} {size * i // steps} {size}\n")
-def endless_loads():
-    """A cart stuck in a loop that loads a 1 MiB asset inside one frame (a
-    retry of a load that fails its CRC, say): a new load number, all its
-    bytes in, four times a second, for ever."""
-    n = 1
-    while True:
-        time.sleep(0.25)
-        hb.write(f"A {n} {us()} {1 << 20} {1 << 20}\n")
-        n += 1
-# The loads in wc_init, before the cart is loaded (the runner reports
-# those too): load_first's take 3 s, load_first_endless's never end.
-if mode == "load_first":
-    big_load()
-if mode == "load_first_endless":
-    endless_loads()
-hb.write(f"I 4 8 {us()}\n")
-frame = 0
-suspended = False
-while not stop:
-    if held:
-        # No frames while suspended, but a heartbeat every 250 ms.
-        if not suspended:
-            suspended = True
-            hb.write(f"S {frame} {us()}\n")
-        hb.write(f"P {frame} {us()}\n")
-        time.sleep(0.25)
-        continue
-    if suspended:
-        suspended = False
-        hb.write(f"R {frame} {us()}\n")
-    frame += 1
-    hb.write(f"F {frame} {us()}\n")
-    if frame == 5 and save:
-        with open(save + ".tmp", "wb") as f:
-            f.write(b"fakesave")
-        os.replace(save + ".tmp", save)
-        hb.write(f"W {frame} {us()}\n")
-    if frame == 6:
-        hb.write(f"E 0 {us()} write_failed\n")
-    if frame == 7 and mode == "set_aside":
-        hb.write(f"E 0 {us()} save_set_aside\n")
-    if frame == 8 and mode == "locked":
-        print("wasmcart: save region out of bounds: 64 bytes at 4294967200, memory is 65536 bytes", flush=True)
-    if frame == 12 and mode == "locked":
-        sys.exit(0)
-    if mode == "chatty":
-        print(f"chatty {frame} " + "x" * 2000, flush=True)
-    if frame == 30 and mode == "load_endless":
-        endless_loads()
-    if frame == 30 and mode in ("load", "load_log"):
-        big_load()  # 3 s without a frame, then frames again
-    if frame == 30 and mode in ("load_twice", "load_stall", "load_flat", "load_quiet"):
-        # load_stall's bytes stop after 1 s but its lines go on; load_flat's
-        # never move off 0; load_quiet's lines stop after 1 s, as a read
-        # stuck on the card would; load_twice has two loads, back to back.
-        loads = [(1, 256 << 20, 12)] + ([(2, 128 << 20, 6)] if mode == "load_twice" else [])
-        for n, size, steps in loads:
-            for i in range(1, steps + 1):
-                time.sleep(0.25)
-                if mode == "load_quiet" and i > 4:
-                    while True:
-                        time.sleep(1)
-                done = size * i // steps
-                if mode == "load_stall":
-                    done = min(done, size // 3)
-                if mode == "load_flat":
-                    done = 0
-                hb.write(f"A {n} {us()} {done} {size}\n")
-        while mode in ("load_stall", "load_flat"):
-            time.sleep(0.25)
-            hb.write(f"A 1 {us()} {done} {size}\n")
-    if frame == 30 and mode == "spin":
-        # A cart that loops forever inside wc_render, on the main thread.
-        while True:
-            pass
-    if frame == 30 and mode.startswith("threads_"):
-        # A thread leak mid-game, until one is refused; then it aborts, or
-        # hangs as the real runner does (waiting for a thread that never
-        # started), or plays on as it does without SDL's audio thread.
+
+
+def die_with(sig=signal.SIGKILL):
+    # As the jail's processes die with its first: the kernel kills a pid
+    # namespace's processes when its init goes.
+    try:
+        ctypes.CDLL(None).prctl(1, int(sig), 0, 0, 0)  # PR_SET_PDEATHSIG
+    except (OSError, AttributeError):
+        pass
+
+
+def game():
+    die_with()
+    if mode == "missing_library":
+        print(f"{cmd[0]}: error while loading shared libraries: libfoo.so.1: cannot open shared object file: "
+              "No such file or directory", file=sys.stderr, flush=True)
+        os._exit(127)
+    fd = int(env.get("COUCHMIX_HEARTBEAT_FD", "-1"))
+    hb = os.fdopen(fd, "w", buffering=1) if fd >= 0 else open(os.devnull, "w")
+    ctl = int(env.get("COUCHMIX_CONTROL_FD", "-1"))
+    held, quitting = [], []
+
+    def control():
+        while ctl >= 0:
+            c = os.read(ctl, 1)
+            if not c:
+                return
+            if c == b"S":
+                held.append(1)
+            elif c == b"R":
+                held.clear()
+            elif c == b"Q":
+                held.clear()
+                quitting.append(1)
+    threading.Thread(target=control, daemon=True).start()
+
+    def spawn_until_refused(limit=512):
+        gate = threading.Event()
+        n = 0
+        while n < limit:
+            try:
+                threading.Thread(target=gate.wait, daemon=True).start()
+            except RuntimeError:
+                print(f"fake: thread {n + 1} refused", flush=True)
+                return n
+            n += 1
+        print(f"fake: {n} threads and none refused", flush=True)
+        return n
+    if mode == "threads_at_start":
+        print("fake: starting", flush=True)
         spawn_until_refused()
-        if mode == "threads_abort":
-            os.abort()
-        if mode == "threads_load":
-            big_load()  # refused mid-frame, with a long load still to go in it
-        while mode == "threads_hang":
+        os.abort()
+    if mode == "stall":
+        print("fake: starting", flush=True)
+        while True:
             time.sleep(1)
-    time.sleep(1 / 60)
-if mode == "stuck_exit":
-    # Saved, then stuck on the way out, as the real one was in node's
-    # platform teardown.
-    print("wasmcart: shutting down", flush=True)
-    while True:
-        time.sleep(1)
-sys.exit(0)
+    if mode == "stall_deaf":
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        print("fake: starting", flush=True)
+        while True:
+            time.sleep(1)
+    if mode == "frame_after_term":
+        term = []
+        signal.signal(signal.SIGTERM, lambda *_: term.append(1))
+        print("fake: starting", flush=True)
+        while not term:
+            time.sleep(0.02)
+        hb.write(f"I 1 {16 << 20} {us()}\n")
+        for frame in range(1, 6):
+            hb.write(f"F {frame} {us()}\n")
+            time.sleep(1 / 60)
+        time.sleep(0.3)
+        os._exit(0)
+    if mode == "slow_start":
+        time.sleep(1.0)
+    if mode == "chatty":
+        print("fake: a chatty game", flush=True)
+    stop = []
+    signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+
+    def big_load(n=1, size=256 << 20, steps=12):
+        for k in range(1, steps + 1):
+            time.sleep(0.25)
+            if mode == "load_log":
+                print(f"load {n} step {k} " + "x" * 65536, flush=True)
+            hb.write(f"A {n} {us()} {size * k // steps} {size}\n")
+
+    def endless_loads():
+        n = 1
+        while True:
+            time.sleep(0.25)
+            hb.write(f"A {n} {us()} {1 << 20} {1 << 20}\n")
+            n += 1
+    if mode == "load_first":
+        big_load()
+    if mode == "load_first_endless":
+        endless_loads()
+    hb.write(f"I 1 {int(env.get('COUCHMIX_SAVE_MAX', '0'))} {us()}\n")
+    frame = 0
+    suspended = False
+    while not stop:
+        if held:
+            # The shim: the frame loop stopped, a P every half second.
+            if not suspended:
+                suspended = True
+                hb.write(f"S {frame} {us()}\n")
+            hb.write(f"P {frame} {us()}\n")
+            time.sleep(0.25)
+            continue
+        if suspended:
+            suspended = False
+            if not quitting:
+                hb.write(f"R {frame} {us()}\n")
+        frame += 1
+        hb.write(f"F {frame} {us()}\n")
+        if frame == 1 and mode == "crash":
+            os.kill(os.getpid(), signal.SIGSEGV)
+        if frame == 5 and save_dir and mode != "no_save":
+            with open(os.path.join(save_dir, "save.tmp"), "wb") as f:
+                f.write(b"fakesave")
+            os.replace(os.path.join(save_dir, "save.tmp"), os.path.join(save_dir, "save.bin"))
+        if frame == 10 and save_dir and mode == "big_save":
+            with open(os.path.join(save_dir, "huge.bin"), "wb") as f:
+                f.truncate(int(env.get("COUCHMIX_SAVE_MAX", "0")) + 1)
+        if mode == "chatty":
+            print(f"chatty {frame} " + "x" * 2000, flush=True)
+        if frame == 30 and mode == "load_endless":
+            endless_loads()
+        if frame == 30 and mode in ("load", "load_log"):
+            big_load()
+        if frame == 30 and mode in ("load_twice", "load_stall", "load_flat", "load_quiet"):
+            loads = [(1, 256 << 20, 12)] + ([(2, 128 << 20, 6)] if mode == "load_twice" else [])
+            for n, size, steps in loads:
+                for k in range(1, steps + 1):
+                    time.sleep(0.25)
+                    if mode == "load_quiet" and k > 4:
+                        while True:
+                            time.sleep(1)
+                    done = size * k // steps
+                    if mode == "load_stall":
+                        done = min(done, size // 3)
+                    if mode == "load_flat":
+                        done = 0
+                    hb.write(f"A {n} {us()} {done} {size}\n")
+            while mode in ("load_stall", "load_flat"):
+                time.sleep(0.25)
+                hb.write(f"A 1 {us()} {done} {size}\n")
+        if frame == 30 and mode == "spin":
+            while True:
+                pass
+        if frame == 30 and mode.startswith("threads_"):
+            spawn_until_refused()
+            if mode == "threads_abort":
+                os.abort()
+            if mode == "threads_load":
+                big_load()
+            while mode == "threads_hang":
+                time.sleep(1)
+        if frame == 12 and mode == "exit_early":
+            os._exit(0)
+        time.sleep(1 / 60)
+    if mode == "stuck_exit":
+        print("fake: saved, and stuck on the way out", flush=True)
+        while True:
+            time.sleep(1)
+    os._exit(0)
+
+
+def status(st):
+    code = os.waitstatus_to_exitcode(st)
+    return 128 - code if code < 0 else code
+
+
+reaper = os.fork()
+if reaper == 0:
+    if "--die-with-parent" in argv:
+        die_with()
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)  # a pid namespace's init has no handler
+    pid = os.fork()
+    if pid == 0:
+        try:
+            game()
+        finally:
+            os._exit(1)
+    _, st = os.waitpid(pid, 0)
+    os._exit(status(st))
+if info_fd is not None:
+    os.write(info_fd, json.dumps({"child-pid": reaper}).encode())
+    os.close(info_fd)
+_, st = os.waitpid(reaper, 0)
+sys.exit(status(st))
 '''
 
 
