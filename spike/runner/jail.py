@@ -1,0 +1,419 @@
+"""The jail a game runs in (docs/MILESTONE_021.md, "The jail"): the bwrap
+command line, the seccomp filter, and finding the game's pid.
+
+    j = Jail(root, save_dir, manifest.Manifest(...), heartbeat_fd=w, control_fd=r)
+    argv, fds = j.build()        # run argv with pass_fds=fds, then j.close()
+    pid = j.game_pid(timeout)    # the game's pid outside, once bwrap has said
+
+bwrap runs the game as the only thing in new user, pid, network, ipc, uts
+and cgroup namespaces: /usr read-only, the cart's tree read-only at /app,
+its saves at /save, a tmpfs /tmp, the GPU's render node, /dev/input, the
+Wayland and PipeWire sockets, the shim, and nothing else. No capabilities,
+and a seccomp filter on top. Needs bubblewrap and python3-seccomp.
+"""
+
+import errno
+import json
+import os
+import pwd
+import select
+import stat
+import time
+
+try:
+    import seccomp
+except ImportError:  # the Mac's Python: build() needs it, the rest doesn't
+    seccomp = None
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BWRAP = "bwrap"
+JAIL_SHIM = "/run/couchmix/couchmix-shim.so"
+JAIL_DISK_AUDIO = "/run/couchmix/disk-audio.raw"
+TMP_BYTES = 256 << 20
+APP_ID = "couchmix-game"
+
+# Where the shim is looked for, first found wins.
+SHIM_PLACES = (
+    os.environ.get("COUCHMIX_SHIM") or "",
+    os.path.join(HERE, "couchmix-shim.so"),
+    os.path.expanduser("~/couchmix/lib/couchmix-shim.so"),
+    "/usr/local/lib/couchmix/couchmix-shim.so",
+)
+
+# Files from the host's /etc a game's libraries read.
+ETC = ("/etc/ld.so.cache", "/etc/localtime", "/etc/drirc", "/etc/fonts", "/etc/alsa",
+       "/etc/pipewire", "/etc/gai.conf")
+
+# What Mesa needs to find the GPU from its render node (libdrm reads the
+# device's sysfs entry). Read-only.
+SYSFS = ("/sys/dev/char", "/sys/devices", "/sys/class/drm", "/sys/bus/platform")
+
+# Passed on from the runner's own environment.
+PASS_PREFIXES = ("SDL_", "MESA_", "LIBGL_", "GALLIUM_", "EGL_", "LC_", "V3D_")
+PASS_KEYS = ("LANG", "LANGUAGE", "TZ")
+
+# The seccomp filter: allow by default, deny these (Flatpak's list, plus
+# io_uring, whose operations seccomp can't see). (syscall, errno, why)
+DENY = (
+    ("io_uring_setup", errno.ENOSYS, "io_uring bypasses seccomp"),
+    ("io_uring_enter", errno.ENOSYS, "io_uring bypasses seccomp"),
+    ("io_uring_register", errno.ENOSYS, "io_uring bypasses seccomp"),
+    ("clone3", errno.ENOSYS, "its flags are behind a pointer: glibc falls back to clone"),
+    ("ptrace", errno.EPERM, "another process's memory"),
+    ("process_vm_readv", errno.EPERM, "another process's memory"),
+    ("process_vm_writev", errno.EPERM, "another process's memory"),
+    ("mount", errno.EPERM, "mounts"),
+    ("umount2", errno.EPERM, "mounts"),
+    ("pivot_root", errno.EPERM, "mounts"),
+    ("chroot", errno.EPERM, "mounts"),
+    ("mount_setattr", errno.EPERM, "mounts"),
+    ("move_mount", errno.EPERM, "mounts"),
+    ("open_tree", errno.EPERM, "mounts"),
+    ("fsopen", errno.EPERM, "mounts"),
+    ("fsconfig", errno.EPERM, "mounts"),
+    ("fsmount", errno.EPERM, "mounts"),
+    ("fspick", errno.EPERM, "mounts"),
+    ("unshare", errno.EPERM, "new namespaces"),
+    ("setns", errno.EPERM, "other namespaces"),
+    ("keyctl", errno.EPERM, "the kernel keyring"),
+    ("add_key", errno.EPERM, "the kernel keyring"),
+    ("request_key", errno.EPERM, "the kernel keyring"),
+    ("userfaultfd", errno.EPERM, "a common exploit primitive"),
+    ("bpf", errno.EPERM, "kernel programs"),
+    ("perf_event_open", errno.EPERM, "kernel profiling"),
+    ("init_module", errno.EPERM, "kernel modules"),
+    ("finit_module", errno.EPERM, "kernel modules"),
+    ("delete_module", errno.EPERM, "kernel modules"),
+    ("kexec_load", errno.EPERM, "another kernel"),
+    ("kexec_file_load", errno.EPERM, "another kernel"),
+    ("reboot", errno.EPERM, "the machine"),
+    ("swapon", errno.EPERM, "the machine"),
+    ("swapoff", errno.EPERM, "the machine"),
+    ("quotactl", errno.EPERM, "the machine"),
+    ("settimeofday", errno.EPERM, "the clock"),
+    ("clock_settime", errno.EPERM, "the clock"),
+    ("clock_adjtime", errno.EPERM, "the clock"),
+    ("adjtimex", errno.EPERM, "the clock"),
+    ("syslog", errno.EPERM, "the kernel log"),
+    ("acct", errno.EPERM, "process accounting"),
+    ("vhangup", errno.EPERM, "terminals"),
+    ("open_by_handle_at", errno.EPERM, "files outside the jail"),
+    ("name_to_handle_at", errno.EPERM, "files outside the jail"),
+    ("fanotify_init", errno.EPERM, "watching the filesystem"),
+)
+CLONE_NEWUSER = 0x10000000
+TIOCSTI = 0x5412
+TIOCLINUX = 0x541C
+
+
+def check_program(root, man):
+    """The tree's program checked as the validator does: a regular file in
+    the tree (no symlink on the way), a dynamically linked aarch64 ELF that
+    links SDL or EGL. Refused if not; returns its ELF facts."""
+    from runner import manifest
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        parts = man.exec[0].split("/")
+        for part in parts[:-1]:
+            try:
+                nfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            except OSError:
+                raise manifest.Refused("bad_exec", f"the program {man.exec[0]} isn't in the cart") from None
+            os.close(fd)
+            fd = nfd
+        try:
+            pfd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+        except OSError:
+            raise manifest.Refused("bad_exec", f"the program {man.exec[0]} isn't in the cart") from None
+    finally:
+        os.close(fd)
+    try:
+        st = os.fstat(pfd)
+        if not stat.S_ISREG(st.st_mode):
+            raise manifest.Refused("bad_exec", f"the program {man.exec[0]} isn't a file")
+        info = manifest.elf_info(lambda off, n: os.pread(pfd, n, off), st.st_size, f"the program {man.exec[0]}")
+    finally:
+        os.close(pfd)
+    manifest.check_present_libs(info, f"the program {man.exec[0]}")
+    return info
+
+
+def find_shim():
+    for p in SHIM_PLACES:
+        if p and os.path.isfile(p):
+            return p
+    return None
+
+
+def render_node():
+    """The first DRM render node, or None (the sim has none: software GL)."""
+    try:
+        nodes = sorted(n for n in os.listdir("/dev/dri") if n.startswith("renderD"))
+    except OSError:
+        return None
+    return os.path.join("/dev/dri", nodes[0]) if nodes else None
+
+
+def seccomp_filter_fd():
+    """A memfd holding the filter's BPF program, at offset 0, inheritable."""
+    if seccomp is None:
+        raise RuntimeError("python3-seccomp isn't installed")
+    f = seccomp.SyscallFilter(defaction=seccomp.ALLOW)
+    for name, err, _ in DENY:
+        try:
+            f.add_rule(seccomp.ERRNO(err), name)
+        except (RuntimeError, ValueError, OSError):
+            pass  # not on this machine
+    # Only clone without CLONE_NEWUSER (bwrap's --disable-userns also says so).
+    f.add_rule(seccomp.ERRNO(errno.EPERM), "clone", seccomp.Arg(0, seccomp.MASKED_EQ, CLONE_NEWUSER, CLONE_NEWUSER))
+    # No pushing keys into a terminal.
+    for cmd in (TIOCSTI, TIOCLINUX):
+        f.add_rule(seccomp.ERRNO(errno.EPERM), "ioctl", seccomp.Arg(1, seccomp.MASKED_EQ, 0xFFFFFFFF, cmd))
+    # The default persona only (no ADDR_NO_RANDOMIZE, READ_IMPLIES_EXEC...).
+    f.add_rule(seccomp.ERRNO(errno.EPERM), "personality", seccomp.Arg(0, seccomp.NE, 0))
+    fd = os.memfd_create("couchmix-seccomp", 0)
+    with os.fdopen(os.dup(fd), "wb") as out:
+        f.export_bpf(out)
+    os.lseek(fd, 0, os.SEEK_SET)
+    return fd
+
+
+def _memfd(name, data):
+    fd = os.memfd_create(name, 0)
+    os.write(fd, data)
+    os.lseek(fd, 0, os.SEEK_SET)
+    return fd
+
+
+class Jail:
+    """One launch's jail. build() makes the fds bwrap reads and returns the
+    command; close() closes them once bwrap has started (or failed to)."""
+
+    def __init__(self, root, save_dir, man, *, heartbeat_fd=None, control_fd=None, fullscreen=False,
+                 environ=None, extra_env=None, input_dir="/dev/input", render=None, bwrap=BWRAP, shim=None):
+        self.root = os.path.abspath(root)
+        self.save_dir = os.path.abspath(save_dir)
+        self.man = man
+        self.heartbeat_fd = heartbeat_fd
+        self.control_fd = control_fd
+        self.fullscreen = fullscreen
+        self.environ = dict(os.environ if environ is None else environ)
+        self.extra_env = dict(extra_env or {})
+        self.input_dir = input_dir
+        self.render = render_node() if render is None else (render or None)
+        self.bwrap = bwrap
+        self.shim = shim or find_shim()
+        self.uid, self.gid = os.getuid(), os.getgid()
+        try:
+            self.user = pwd.getpwuid(self.uid).pw_name
+        except KeyError:
+            self.user = "couch"
+        self.fds = []
+        self.info_r = None
+        self.child_pid = None  # the jail's first process, outside: bwrap's reaper
+
+    def env(self):
+        """The game's whole environment."""
+        uid = self.uid
+        e = {}
+        for k, v in self.environ.items():
+            if k.startswith(PASS_PREFIXES) or k in PASS_KEYS:
+                e[k] = v
+        e.update({
+            "HOME": "/save", "PATH": "/usr/bin:/bin", "USER": self.user, "LOGNAME": self.user,
+            "TMPDIR": "/tmp", "XDG_RUNTIME_DIR": f"/run/user/{uid}",
+            "SDL_VIDEO_WAYLAND_WMCLASS": APP_ID, "SDL_VIDEO_X11_WMCLASS": APP_ID, "SDL_APP_ID": APP_ID,
+            "SDL_APP_NAME": APP_ID, "SDL_AUDIO_DEVICE_APP_NAME": APP_ID,
+            # Pads through evdev only: with hidraw, SDL's HIDAPI drivers
+            # and couchmix-input would each send pads their own commands.
+            "SDL_JOYSTICK_HIDAPI": "0",
+            # The bottom face button is A, whatever is printed on it.
+            "SDL_GAMECONTROLLER_USE_BUTTON_LABELS": "0",
+            # SDL drops pad input without keyboard focus otherwise.
+            "SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS": "1",
+            # No udev events cross the user namespace: SDL watches
+            # /dev/input with inotify instead.
+            "SDL_JOYSTICK_DISABLE_UDEV": "1",
+            "LD_LIBRARY_PATH": "/app/lib",
+            "COUCHMIX_SAVE_DIR": "/save", "COUCHMIX_SAVE_MAX": str(self.man.save_max),
+        })
+        if self.shim:
+            e["LD_PRELOAD"] = JAIL_SHIM
+        if self.wayland_socket():
+            e["WAYLAND_DISPLAY"] = "wayland-0"
+            e["XDG_SESSION_TYPE"] = "wayland"
+            e.setdefault("SDL_VIDEODRIVER", "wayland")
+        if self.heartbeat_fd is not None:
+            e["COUCHMIX_HEARTBEAT_FD"] = str(self.heartbeat_fd)
+        if self.control_fd is not None:
+            e["COUCHMIX_CONTROL_FD"] = str(self.control_fd)
+        if self.fullscreen:
+            e["COUCHMIX_FULLSCREEN"] = "1"
+        if self.disk_audio():
+            e["SDL_DISKAUDIOFILE"] = JAIL_DISK_AUDIO
+        e.update(self.extra_env)
+        e.update(self.man.env)  # the manifest can't set any key above
+        return e
+
+    def runtime_dir(self):
+        return self.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{self.uid}"
+
+    def wayland_socket(self):
+        d = self.environ.get("WAYLAND_DISPLAY")
+        if not d:
+            return None
+        p = d if d.startswith("/") else os.path.join(self.runtime_dir(), d)
+        return p if os.path.exists(p) else None
+
+    def disk_audio(self):
+        p = self.environ.get("SDL_DISKAUDIOFILE")
+        return p if p and self.environ.get("SDL_AUDIODRIVER") == "disk" else None
+
+    def argv(self, seccomp_fd, passwd_fd, group_fd, info_fd):
+        rt = f"/run/user/{self.uid}"
+        a = [self.bwrap,
+             "--unshare-user", "--unshare-pid", "--unshare-net", "--unshare-ipc", "--unshare-uts",
+             "--unshare-cgroup-try", "--disable-userns", "--assert-userns-disabled",
+             "--die-with-parent", "--hostname", "couchmix", "--clearenv",
+             "--ro-bind", "/usr", "/usr",
+             "--symlink", "usr/lib", "/lib", "--symlink", "usr/bin", "/bin", "--symlink", "usr/sbin", "/sbin"]
+        if os.path.isdir("/usr/lib64"):
+            a += ["--symlink", "usr/lib64", "/lib64"]
+        for p in ETC:
+            a += ["--ro-bind-try", p, p]
+        a += ["--file", str(passwd_fd), "/etc/passwd", "--file", str(group_fd), "/etc/group",
+              "--ro-bind", self.root, "/app", "--bind", self.save_dir, "/save",
+              "--size", str(TMP_BYTES), "--tmpfs", "/tmp",
+              "--proc", "/proc", "--dev", "/dev"]
+        if self.render:
+            a += ["--dev-bind", self.render, self.render]
+            for p in SYSFS:
+                a += ["--ro-bind-try", p, p]
+        if self.input_dir and os.path.isdir(self.input_dir):
+            a += ["--dev-bind", self.input_dir, "/dev/input"]
+        a += ["--tmpfs", "/run", "--perms", "0700", "--dir", rt]
+        way = self.wayland_socket()
+        if way:
+            a += ["--ro-bind", way, f"{rt}/wayland-0"]
+        a += ["--ro-bind-try", os.path.join(self.runtime_dir(), "pipewire-0"), f"{rt}/pipewire-0"]
+        if self.shim:
+            a += ["--ro-bind", self.shim, JAIL_SHIM]
+        audio = self.disk_audio()
+        if audio:
+            a += ["--bind", audio, JAIL_DISK_AUDIO]
+        # The jail's own root (where /etc's files and the mount points
+        # are) read-only too; /tmp, /save, /run and /dev stay writable.
+        a += ["--remount-ro", "/", "--chdir", "/app"]
+        for k, v in sorted(self.env().items()):
+            a += ["--setenv", k, v]
+        a += ["--seccomp", str(seccomp_fd), "--info-fd", str(info_fd),
+              "--", "/app/" + self.man.exec[0]] + self.man.exec[1:]
+        return a
+
+    def build(self):
+        """(argv, pass_fds): run argv with these fds inherited."""
+        audio = self.disk_audio()
+        if audio and not os.path.exists(audio):
+            open(audio, "ab").close()
+        passwd = (f"{self.user}:x:{self.uid}:{self.gid}:Couchmix game:/save:/usr/sbin/nologin\n"
+                  "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n").encode()
+        group = f"{self.user}:x:{self.gid}:\nnogroup:x:65534:\n".encode()
+        sec = seccomp_filter_fd()
+        pw = _memfd("couchmix-passwd", passwd)
+        gr = _memfd("couchmix-group", group)
+        self.info_r, info_w = os.pipe()
+        os.set_inheritable(info_w, True)
+        for fd in (sec, pw, gr):
+            os.set_inheritable(fd, True)
+        self.fds = [sec, pw, gr, info_w]
+        argv = self.argv(sec, pw, gr, info_w)
+        fds = list(self.fds)
+        for fd in (self.heartbeat_fd, self.control_fd):
+            if fd is not None:
+                os.set_inheritable(fd, True)
+                fds.append(fd)
+        return argv, fds
+
+    def close(self):
+        """Closes the fds bwrap was given (once it has been started)."""
+        for fd in self.fds:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        self.fds = []
+
+    def read_info(self, timeout):
+        """The jail's first process's pid outside it, from bwrap's info fd,
+        or None if it didn't say within timeout (it failed, or is slow)."""
+        if self.child_pid is not None or self.info_r is None:
+            return self.child_pid
+        deadline = time.monotonic() + timeout
+        buf = b""
+        while time.monotonic() < deadline:
+            r, _, _ = select.select([self.info_r], [], [], max(0.0, deadline - time.monotonic()))
+            if not r:
+                break
+            chunk = os.read(self.info_r, 4096)
+            if not chunk:
+                break
+            buf += chunk
+            try:
+                self.child_pid = int(json.loads(buf)["child-pid"])
+                break
+            except (ValueError, KeyError, TypeError):
+                continue
+        if self.child_pid is not None or not buf:
+            os.close(self.info_r)
+            self.info_r = None
+        return self.child_pid
+
+    def game_pid(self, timeout=2.0):
+        """The game's pid outside the jail: the only child of bwrap's
+        reaper. None if there's none within timeout."""
+        deadline = time.monotonic() + timeout
+        child = self.read_info(timeout)
+        if child is None:
+            return None
+        while True:
+            kids = children(child)
+            if kids:
+                return kids[0]
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.01)
+
+
+def children(pid):
+    """pid's children, from /proc (the kernel's list, else a scan)."""
+    try:
+        with open(f"/proc/{pid}/task/{pid}/children") as f:
+            return [int(x) for x in f.read().split()]
+    except OSError:
+        pass
+    out = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat") as f:
+                stat = f.read()
+        except OSError:
+            continue
+        # comm can hold spaces and parentheses: the fields start after the last ")".
+        fields = stat[stat.rfind(")") + 2:].split()
+        if len(fields) > 1 and fields[1] == str(pid):
+            out.append(int(name))
+    return sorted(out)
+
+
+def exit_reason(rc):
+    """bwrap's exit status as (signal number or None, exit code or None):
+    bwrap exits 128 + n for a game killed by signal n."""
+    if rc is None:
+        return None, None
+    if rc < 0:
+        return -rc, None
+    if 128 < rc < 128 + 65:
+        return rc - 128, None
+    return None, rc

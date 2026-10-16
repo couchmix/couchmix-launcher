@@ -1,0 +1,242 @@
+"""The runner's Python side: the manifest, the ELF reader, the jail's
+command line and environment, and (where bwrap and a user namespace work,
+as in the sim image with --privileged) the walls cart in a real jail.
+
+  python3 -m unittest discover -s spike/runner/tests       (the Mac: the walls test skips)
+  docker run --rm --privileged -v "$PWD":/repo -w /repo/spike couchmix-sim:m021 \\
+    sh -c 'make -s -C runner walls && python3 -m unittest discover -s runner/tests -v'
+"""
+
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SPIKE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, SPIKE)
+from runner import jail, manifest  # noqa: E402
+
+WALLS = os.path.join(SPIKE, "runner", "tests", "walls")
+
+
+def elf(machine=manifest.EM_AARCH64, interp=True, needed=("libSDL2-2.0.so.0",), elf_type=3):
+    """A minimal ELF64: a PT_LOAD covering the file, PT_INTERP, PT_DYNAMIC
+    with DT_NEEDED entries and their string table."""
+    strtab = b"\0" + b"".join(n.encode() + b"\0" for n in needed)
+    interp_s = b"/lib/ld-linux-aarch64.so.1\0"
+    phnum = 3 if interp else 2
+    phoff = 64
+    data = phoff + phnum * 56
+    interp_off = data
+    str_off = interp_off + len(interp_s)
+    dyn_off = (str_off + len(strtab) + 7) & ~7
+    offs, o = [], 1
+    for n in needed:
+        offs.append(o)
+        o += len(n) + 1
+    dyn = b"".join(struct.pack("<qQ", 1, x) for x in offs)
+    dyn += struct.pack("<qQ", 5, str_off) + struct.pack("<qQ", 10, len(strtab)) + struct.pack("<qQ", 0, 0)
+    size = dyn_off + len(dyn)
+    head = b"\x7fELF" + bytes([2, 1, 1, 0]) + bytes(8)
+    head += struct.pack("<HHIQQQIHHHHHH", elf_type, machine, 1, 0, phoff, 0, 0, 64, 56, phnum, 64, 0, 0)
+    ph = struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, size, size, 0x1000)
+    if interp:
+        ph += struct.pack("<IIQQQQQQ", 3, 4, interp_off, interp_off, interp_off, len(interp_s), len(interp_s), 1)
+    ph += struct.pack("<IIQQQQQQ", 2, 6, dyn_off, dyn_off, dyn_off, len(dyn), len(dyn), 8)
+    out = bytearray(size)
+    out[:64] = head
+    out[64:64 + len(ph)] = ph
+    out[interp_off:interp_off + len(interp_s)] = interp_s
+    out[str_off:str_off + len(strtab)] = strtab
+    out[dyn_off:dyn_off + len(dyn)] = dyn
+    return bytes(out)
+
+
+def info_of(b):
+    return manifest.elf_info(lambda off, n: b[off:off + n], len(b))
+
+
+class Manifest(unittest.TestCase):
+    def ok(self, **kw):
+        obj = {"couchmix": 1, "exec": ["bin/game"]}
+        obj.update(kw)
+        return manifest.Manifest(obj)
+
+    def refused(self, reason, obj):
+        with self.assertRaises(manifest.Refused) as c:
+            manifest.Manifest(obj)
+        self.assertEqual(c.exception.reason, reason, c.exception.detail)
+
+    def test_defaults(self):
+        m = self.ok()
+        self.assertEqual((m.exec, m.env, m.runtime, m.save_max, m.players),
+                         (["bin/game"], {}, "couchmix-1", 16 << 20, 1))
+
+    def test_format(self):
+        self.refused("manifest_damaged", {"exec": ["bin/game"]})
+        self.refused("manifest_damaged", {"couchmix": True, "exec": ["bin/game"]})
+        self.refused("format_unsupported", {"couchmix": 2, "exec": ["bin/game"]})
+
+    def test_runtime(self):
+        self.refused("runtime_unsupported", {"couchmix": 1, "exec": ["bin/game"], "runtime": "couchmix-2"})
+
+    def test_exec(self):
+        for bad in ([], ["/bin/sh"], ["../x"], ["a//b"], ["./a"], ["a/"], [1], "bin/game", ["x"] * 33):
+            self.refused("bad_exec", {"couchmix": 1, "exec": bad})
+
+    def test_env(self):
+        self.assertEqual(self.ok(env={"GAME_DATA": "/app/assets"}).env, {"GAME_DATA": "/app/assets"})
+        for k in ("LD_PRELOAD", "COUCHMIX_HEARTBEAT_FD", "HOME", "PATH", "SDL_VIDEODRIVER", "XDG_RUNTIME_DIR",
+                  "WAYLAND_DISPLAY", "1X", "A-B", ""):
+            self.refused("bad_env", {"couchmix": 1, "exec": ["bin/game"], "env": {k: "x"}})
+        self.refused("bad_env", {"couchmix": 1, "exec": ["bin/game"], "env": {"A": 1}})
+
+    def test_save(self):
+        self.assertEqual(self.ok(save={"max_bytes": 1024}).save_max, 1024)
+        self.refused("save_too_large", {"couchmix": 1, "exec": ["bin/game"], "save": {"max_bytes": 257 << 20}})
+        self.refused("manifest_damaged", {"couchmix": 1, "exec": ["bin/game"], "save": {"max_bytes": -1}})
+
+    def test_loads(self):
+        self.assertEqual(manifest.loads(b'{"a": 1}'), {"a": 1})
+        for bad in (b"[]", b"{", b'{"a": 1, "a": 2}', b"\xff", b" " * (65 * 1024)):
+            with self.assertRaises(manifest.Refused):
+                manifest.loads(bad)
+
+
+class Elf(unittest.TestCase):
+    def test_good(self):
+        i = info_of(elf(needed=("libSDL2-2.0.so.0", "libm.so.6")))
+        self.assertEqual(i["needed"], ["libSDL2-2.0.so.0", "libm.so.6"])
+        self.assertEqual(i["interp"], "/lib/ld-linux-aarch64.so.1")
+        manifest.check_present_libs(i)
+
+    def refused(self, reason, b):
+        with self.assertRaises(manifest.Refused) as c:
+            manifest.check_present_libs(info_of(b))
+        self.assertEqual(c.exception.reason, reason, c.exception.detail)
+
+    def test_refusals(self):
+        self.refused("bad_elf", b"#!/bin/sh\n" + bytes(100))
+        self.refused("bad_elf", elf(machine=62))
+        self.refused("bad_elf", elf(elf_type=1))
+        self.refused("static_binary", elf(interp=False))
+        self.refused("no_present", elf(needed=("libc.so.6",)))
+        self.refused("bad_elf", elf()[:80])
+
+    def test_egl_or_sdl3(self):
+        manifest.check_present_libs(info_of(elf(needed=("libEGL.so.1",))))
+        manifest.check_present_libs(info_of(elf(needed=("libSDL3.so.0",))))
+
+
+class Tree(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        os.makedirs(os.path.join(self.root, "bin"))
+        with open(os.path.join(self.root, "bin", "game"), "wb") as f:
+            f.write(elf())
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def test_program(self):
+        m = manifest.Manifest({"couchmix": 1, "exec": ["bin/game"]})
+        self.assertEqual(jail.check_program(self.root, m)["needed"], ["libSDL2-2.0.so.0"])
+
+    def test_symlinks(self):
+        os.symlink("game", os.path.join(self.root, "bin", "link"))
+        with self.assertRaises(manifest.Refused):
+            jail.check_program(self.root, manifest.Manifest({"couchmix": 1, "exec": ["bin/link"]}))
+        os.symlink("bin", os.path.join(self.root, "b2"))
+        with self.assertRaises(manifest.Refused):
+            jail.check_program(self.root, manifest.Manifest({"couchmix": 1, "exec": ["b2/game"]}))
+
+    def test_missing(self):
+        with self.assertRaises(manifest.Refused):
+            jail.check_program(self.root, manifest.Manifest({"couchmix": 1, "exec": ["bin/nope"]}))
+
+
+class Command(unittest.TestCase):
+    def jail(self, **kw):
+        m = manifest.Manifest({"couchmix": 1, "exec": ["bin/game", "--level", "1"], "env": {"GAME_X": "y"},
+                               "save": {"max_bytes": 4096}})
+        env = {"WAYLAND_DISPLAY": "wayland-9", "XDG_RUNTIME_DIR": "/nonexistent", "SDL_AUDIODRIVER": "dummy",
+               "LIBGL_ALWAYS_SOFTWARE": "1", "LD_PRELOAD": "/evil.so", "HOME": "/home/x", "SECRET": "s"}
+        return jail.Jail("/carts/x", "/saves/x", m, heartbeat_fd=7, control_fd=8, environ=env,
+                         render="/dev/dri/renderD128", shim="/opt/shim.so", **kw)
+
+    def test_env(self):
+        e = self.jail(fullscreen=True).env()
+        self.assertEqual(e["HOME"], "/save")
+        self.assertEqual(e["LD_PRELOAD"], jail.JAIL_SHIM)
+        self.assertEqual(e["LD_LIBRARY_PATH"], "/app/lib")
+        self.assertEqual((e["COUCHMIX_HEARTBEAT_FD"], e["COUCHMIX_CONTROL_FD"]), ("7", "8"))
+        self.assertEqual(e["COUCHMIX_SAVE_MAX"], "4096")
+        self.assertEqual(e["COUCHMIX_FULLSCREEN"], "1")
+        self.assertEqual((e["SDL_AUDIODRIVER"], e["LIBGL_ALWAYS_SOFTWARE"], e["GAME_X"]), ("dummy", "1", "y"))
+        self.assertNotIn("SECRET", e)
+        self.assertNotIn("WAYLAND_DISPLAY", e)  # its socket doesn't exist here
+        self.assertEqual(e["SDL_VIDEO_WAYLAND_WMCLASS"], "couchmix-game")
+
+    def test_argv(self):
+        j = self.jail()
+        a = j.argv(10, 11, 12, 13)
+        self.assertEqual(a[0], "bwrap")
+        for flag in ("--unshare-user", "--unshare-pid", "--unshare-net", "--unshare-ipc", "--disable-userns",
+                     "--die-with-parent", "--clearenv"):
+            self.assertIn(flag, a)
+        s = " ".join(a)
+        self.assertIn("--ro-bind /carts/x /app", s)
+        self.assertIn("--bind /saves/x /save", s)
+        self.assertIn("--dev-bind /dev/dri/renderD128 /dev/dri/renderD128", s)
+        self.assertIn("--ro-bind /opt/shim.so /run/couchmix/couchmix-shim.so", s)
+        self.assertIn("--seccomp 10 --info-fd 13", s)
+        self.assertIn("--file 11 /etc/passwd --file 12 /etc/group", s)
+        self.assertEqual(a[-4:], ["/app/bin/game", "--level", "1"][-4:] if False else a[-4:])
+        self.assertEqual(a[a.index("--") + 1:], ["/app/bin/game", "--level", "1"])
+        self.assertNotIn("/home", s)
+        # The game's environment is only what --setenv gives it.
+        setenv = {a[i + 1]: a[i + 2] for i, x in enumerate(a) if x == "--setenv"}
+        self.assertEqual(setenv, j.env())
+
+    def test_exit_reason(self):
+        self.assertEqual(jail.exit_reason(0), (None, 0))
+        self.assertEqual(jail.exit_reason(3), (None, 3))
+        self.assertEqual(jail.exit_reason(139), (11, None))
+        self.assertEqual(jail.exit_reason(-9), (9, None))
+
+
+def jail_works():
+    if not shutil.which("bwrap") or jail.seccomp is None or not os.path.isfile(os.path.join(WALLS, "bin", "walls")):
+        return False
+    r = subprocess.run(["bwrap", "--unshare-user", "--ro-bind", "/", "/", "true"], capture_output=True)
+    return r.returncode == 0
+
+
+@unittest.skipUnless(jail_works(), "needs bwrap, user namespaces, python3-seccomp and the walls cart "
+                                   "(make -C spike/runner walls), as in the sim image with --privileged")
+class Walls(unittest.TestCase):
+    def test_walls(self):
+        save = tempfile.mkdtemp()
+        hb_r, hb_w = os.pipe()
+        env = dict(os.environ, COUCHMIX_HEARTBEAT_FD=str(hb_w), SDL_VIDEODRIVER="offscreen")
+        r = subprocess.run([sys.executable, "-m", "runner.run", WALLS, "--save-dir", save], cwd=SPIKE, env=env,
+                           pass_fds=(hb_w,), capture_output=True, text=True, timeout=60)
+        os.close(hb_w)
+        beats = os.read(hb_r, 1 << 16).decode().splitlines()
+        os.close(hb_r)
+        lines = [line.split(" ", 3) for line in r.stdout.splitlines() if line.startswith("walls: ")]
+        opened = [" ".join(x[1:]) for x in lines if len(x) > 2 and x[2] == "OPEN" and x[1] != "input"]
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(opened, [], "walls that let it through")
+        self.assertIn("walls: done", r.stdout)
+        self.assertTrue(beats and beats[0].startswith("I 1 "), beats[:3])
+        self.assertTrue(any(b.startswith("F ") for b in beats), beats[:3])
+        shutil.rmtree(save)
+
+
+if __name__ == "__main__":
+    unittest.main()

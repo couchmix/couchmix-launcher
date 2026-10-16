@@ -20,7 +20,15 @@ tests/shim_test: tests/shim_test.c tests/libSDL2-stub.so
 test: couchmix-shim.so tests/shim_test
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_test
 
-clean:
-	rm -f couchmix-shim.so tests/libSDL2-stub.so tests/shim_test
+# The walls cart (tests/test_jail.py): needs libsdl2-dev.
+tests/walls/bin/walls: tests/walls.c
+	mkdir -p tests/walls/bin
+	$(CC) $(CFLAGS) -o $@ $< $$(pkg-config --cflags --libs sdl2)
+	printf '{"couchmix": 1, "name": "Walls", "exec": ["bin/walls"]}\n' > tests/walls/manifest.json
 
-.PHONY: all test clean
+walls: tests/walls/bin/walls
+
+clean:
+	rm -rf couchmix-shim.so tests/libSDL2-stub.so tests/shim_test tests/walls
+
+.PHONY: all test walls clean
