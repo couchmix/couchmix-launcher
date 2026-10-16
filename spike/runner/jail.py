@@ -7,7 +7,7 @@ command line, the seccomp filter, and finding the game's pid.
 
 bwrap runs the game as the only thing in new user, pid, network, ipc, uts
 and cgroup namespaces: /usr read-only, the cart's tree read-only at /app,
-its saves at /save, a tmpfs /tmp, the GPU's render node, its pads (the
+its saves at /save, a tmpfs /tmp, the GPU's nodes, its pads (the
 clones in /dev/couchmix-pads, as /dev/input), the Wayland and PipeWire
 sockets, the shim, and nothing else. No capabilities,
 and a seccomp filter on top. Needs bubblewrap and python3-seccomp.
@@ -20,6 +20,8 @@ import pwd
 import select
 import stat
 import time
+
+from runner import wayland
 
 try:
     import seccomp
@@ -151,13 +153,25 @@ def find_shim():
     return None
 
 
-def render_node():
-    """The first DRM render node, or None (the sim has none: software GL)."""
+def dri_nodes(sys_drm="/sys/class/drm"):
+    """The GPU's nodes a game needs (none in the sim: software GL): every
+    render node, and the card nodes that drive a display. On the Pi 5 Mesa
+    renders on v3d's render node through the display's card (vc4, kmsro);
+    without that card it falls back to llvmpipe (4 fps for 34 on the GPU,
+    2026-10-16). The compositor is that card's DRM master, and a client
+    that didn't open it first can't become master, so a game can't set
+    modes or take the screen. A card with no display (v3d's card0) has no
+    master, and a game could become it: it's left out."""
     try:
-        nodes = sorted(n for n in os.listdir("/dev/dri") if n.startswith("renderD"))
+        names = os.listdir("/dev/dri")
+        drm = os.listdir(sys_drm)
     except OSError:
-        return None
-    return os.path.join("/dev/dri", nodes[0]) if nodes else None
+        return []
+    out = []
+    for n in sorted(names):
+        if n.startswith("renderD") or (n.startswith("card") and any(d.startswith(n + "-") for d in drm)):
+            out.append(os.path.join("/dev/dri", n))
+    return out
 
 
 def seccomp_filter_fd():
@@ -196,7 +210,7 @@ class Jail:
     command; close() closes them once bwrap has started (or failed to)."""
 
     def __init__(self, root, save_dir, man, *, heartbeat_fd=None, control_fd=None, fullscreen=False,
-                 environ=None, extra_env=None, input_dir=PADS_DIR, render=None, bwrap=BWRAP, shim=None,
+                 environ=None, extra_env=None, input_dir=PADS_DIR, dri=None, bwrap=BWRAP, shim=None,
                  die_with_parent=True):
         self.root = os.path.abspath(root)
         self.save_dir = os.path.abspath(save_dir)
@@ -207,7 +221,7 @@ class Jail:
         self.environ = dict(os.environ if environ is None else environ)
         self.extra_env = dict(extra_env or {})
         self.input_dir = input_dir
-        self.render = render_node() if render is None else (render or None)
+        self.dri = dri_nodes() if dri is None else list(dri)
         self.bwrap = bwrap
         # The supervisor's jails outlive it, as the old runner did: the next
         # supervisor SIGTERMs a game left behind, so it saves (reap_stale).
@@ -219,6 +233,7 @@ class Jail:
         except KeyError:
             self.user = "couch"
         self.fds = []
+        self.wayland = None  # the game's security-context socket, until release()
         self.info_r = None
         self.child_pid = None  # the jail's first process, outside: bwrap's reaper
 
@@ -271,12 +286,21 @@ class Jail:
     def runtime_dir(self):
         return self.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{self.uid}"
 
-    def wayland_socket(self):
+    def display_socket(self):
+        """The compositor's own socket, or None."""
         d = self.environ.get("WAYLAND_DISPLAY")
         if not d:
             return None
         p = d if d.startswith("/") else os.path.join(self.runtime_dir(), d)
         return p if os.path.exists(p) else None
+
+    def wayland_socket(self):
+        """The socket the game gets as its wayland-0: its security context's
+        once build() has made it (labwc keeps screen capture, a virtual
+        keyboard and the like from clients on it)."""
+        if self.wayland is not None:
+            return self.wayland.path
+        return self.display_socket()
 
     def disk_audio(self):
         p = self.environ.get("SDL_DISKAUDIOFILE")
@@ -300,8 +324,9 @@ class Jail:
               "--ro-bind", self.root, "/app", "--bind", self.save_dir, "/save",
               "--size", str(TMP_BYTES), "--tmpfs", "/tmp",
               "--proc", "/proc", "--dev", "/dev"]
-        if self.render:
-            a += ["--dev-bind", self.render, self.render]
+        for node in self.dri:
+            a += ["--dev-bind", node, node]
+        if self.dri:
             for p in SYSFS:
                 a += ["--ro-bind-try", p, p]
         if self.input_dir and os.path.isdir(self.input_dir):
@@ -328,7 +353,14 @@ class Jail:
         return a
 
     def build(self):
-        """(argv, pass_fds): run argv with these fds inherited."""
+        """(argv, pass_fds): run argv with these fds inherited. With a
+        compositor, the game's Wayland socket is a security context made
+        here; release() ends it once the game has. Raises
+        wayland.WaylandError if the compositor won't make one."""
+        display = self.display_socket()
+        if display and self.wayland is None:
+            path = os.path.join(self.runtime_dir(), f"couchmix-game-{os.getpid()}-{id(self) & 0xFFFFFF:x}.wayland")
+            self.wayland = wayland.SecurityContext.open(display, path)
         audio = self.disk_audio()
         if audio and not os.path.exists(audio):
             open(audio, "ab").close()
@@ -350,6 +382,13 @@ class Jail:
                 os.set_inheritable(fd, True)
                 fds.append(fd)
         return argv, fds
+
+    def release(self):
+        """The game is over: its Wayland socket goes (and close())."""
+        self.close()
+        if self.wayland is not None:
+            self.wayland.close()
+            self.wayland = None
 
     def close(self):
         """Closes the fds bwrap was given (once it has been started)."""

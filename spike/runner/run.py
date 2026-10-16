@@ -80,10 +80,15 @@ def main(argv=None):
     ctl_r, ctl_w = os.pipe()
     j = jail.Jail(root, save, man, heartbeat_fd=int(hb) if hb else None, control_fd=ctl_r,
                   fullscreen=a.fullscreen)
-    args, fds = j.build()
+    try:
+        args, fds = j.build()
+    except RuntimeError as e:
+        print(f"couchmix-run: refused jail_failed: {e}", file=sys.stderr)
+        shutil.rmtree(tmp, ignore_errors=True)
+        return 64
     if a.print:
         print(" ".join(args))
-        j.close()
+        j.release()
         shutil.rmtree(tmp, ignore_errors=True)
         return 0
 
@@ -121,6 +126,7 @@ def main(argv=None):
             break
         except InterruptedError:
             continue
+    j.release()
     shutil.rmtree(tmp, ignore_errors=True)
     sig, code = jail.exit_reason(rc)
     if sig:

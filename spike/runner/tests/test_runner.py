@@ -4,7 +4,7 @@ as in the sim image with --privileged) the walls cart in a real jail.
 
   python3 -m unittest discover -s spike/runner/tests       (the Mac: the walls test skips)
   docker run --rm --privileged -v "$PWD":/repo -w /repo/spike couchmix-sim:m021 \\
-    sh -c 'make -s -C runner walls && python3 -m unittest discover -s runner/tests -v'
+    sh -c 'make -s -C runner walls && export SPIKE=$PWD && . sim/start-labwc.sh && python3 -m unittest discover -s runner/tests -v'
 """
 
 import json
@@ -166,7 +166,7 @@ class Command(unittest.TestCase):
         env = {"WAYLAND_DISPLAY": "wayland-9", "XDG_RUNTIME_DIR": "/nonexistent", "SDL_AUDIODRIVER": "dummy",
                "LIBGL_ALWAYS_SOFTWARE": "1", "LD_PRELOAD": "/evil.so", "HOME": "/home/x", "SECRET": "s"}
         return jail.Jail("/carts/x", "/saves/x", m, heartbeat_fd=7, control_fd=8, environ=env,
-                         render="/dev/dri/renderD128", shim="/opt/shim.so", **kw)
+                         dri=["/dev/dri/card1", "/dev/dri/renderD128"], shim="/opt/shim.so", **kw)
 
     def test_env(self):
         e = self.jail(fullscreen=True).env()
@@ -192,6 +192,7 @@ class Command(unittest.TestCase):
         self.assertIn("--ro-bind /carts/x /app", s)
         self.assertIn("--bind /saves/x /save", s)
         self.assertIn("--dev-bind /dev/dri/renderD128 /dev/dri/renderD128", s)
+        self.assertIn("--dev-bind /dev/dri/card1 /dev/dri/card1", s)
         self.assertIn("--ro-bind /opt/shim.so /run/couchmix/couchmix-shim.so", s)
         self.assertIn("--seccomp 10 --info-fd 13", s)
         self.assertIn("--file 11 /etc/passwd --file 12 /etc/group", s)
@@ -209,6 +210,34 @@ class Command(unittest.TestCase):
         self.assertEqual(jail.exit_reason(-9), (9, None))
 
 
+@unittest.skipUnless(os.environ.get("WAYLAND_DISPLAY") and os.environ.get("XDG_RUNTIME_DIR"),
+                     "needs a compositor (the sim's labwc: . sim/start-labwc.sh)")
+class SecurityContext(unittest.TestCase):
+    def test_the_game_gets_no_privileged_protocols(self):
+        """labwc keeps screen capture, a virtual keyboard and pointer, layer
+        shell and the like from a client on a security context's socket."""
+        from runner import wayland
+        display = os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"])
+        m = manifest.Manifest({"couchmix": 1, "exec": ["bin/game"]})
+        j = jail.Jail("/tmp", "/tmp", m, shim="/opt/shim.so")
+        argv, _ = j.build()
+        try:
+            self.assertNotEqual(j.wayland_socket(), display)
+            self.assertIn(f"--ro-bind {j.wayland_socket()} /run/user/{os.getuid()}/wayland-0", " ".join(argv))
+            plain = wayland.globals_of(wayland._Conn(display))
+            game = wayland.globals_of(wayland._Conn(j.wayland_socket()))
+        finally:
+            j.release()
+        for privileged in ("zwlr_screencopy_manager_v1", "zwp_virtual_keyboard_manager_v1", "zwlr_layer_shell_v1",
+                           "zwlr_virtual_pointer_manager_v1", "zwlr_foreign_toplevel_manager_v1",
+                           "zwlr_output_manager_v1", "zwlr_data_control_manager_v1"):
+            self.assertIn(privileged, plain)
+            self.assertNotIn(privileged, game)
+        for needed in ("wl_compositor", "xdg_wm_base", "wl_seat", "wl_output"):
+            self.assertIn(needed, game)
+        self.assertFalse(os.path.exists(j.wayland.path if j.wayland else "/nonexistent"))
+
+
 def jail_works():
     if not shutil.which("bwrap") or jail.seccomp is None or not os.path.isfile(os.path.join(WALLS, "bin", "walls")):
         return False
@@ -223,6 +252,7 @@ class Walls(unittest.TestCase):
         save = tempfile.mkdtemp()
         hb_r, hb_w = os.pipe()
         env = dict(os.environ, COUCHMIX_HEARTBEAT_FD=str(hb_w), SDL_VIDEODRIVER="offscreen")
+        env.pop("WAYLAND_DISPLAY", None)
         r = subprocess.run([sys.executable, "-m", "runner.run", WALLS, "--save-dir", save], cwd=SPIKE, env=env,
                            pass_fds=(hb_w,), capture_output=True, text=True, timeout=60)
         os.close(hb_w)

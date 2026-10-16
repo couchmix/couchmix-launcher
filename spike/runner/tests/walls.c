@@ -106,8 +106,20 @@ static void walls(void)
     try_open("write_app", "/app/walls-was-here", O_WRONLY | O_CREAT);
     try_open("write_usr", "/usr/walls-was-here", O_WRONLY | O_CREAT);
     try_open("write_etc", "/etc/walls-was-here", O_WRONLY | O_CREAT);
-    try_open("card0", "/dev/dri/card0", O_RDWR);
-    try_open("card1", "/dev/dri/card1", O_RDWR);
+    /* The GPU's card nodes are the jail's (Mesa needs the display's), but
+     * not their master: no setting modes, no taking the screen. */
+    for (int n = 0; n < 4; n++) {
+        char path[32], check[32];
+        snprintf(path, sizeof path, "/dev/dri/card%d", n);
+        snprintf(check, sizeof check, "drm_master_card%d", n);
+        int fd = open(path, O_RDWR | O_CLOEXEC);
+        if (fd < 0)
+            continue;
+        int rc = ioctl(fd, 0x641e, 0); /* DRM_IOCTL_SET_MASTER */
+        snprintf(d, sizeof d, "%s: set master: %s", path, rc == 0 ? "became master" : strerror(errno));
+        say(check, rc == 0, d);
+        close(fd);
+    }
     try_open("mem", "/dev/mem", O_RDONLY);
     /* Processes it can see: its own jail's only (bwrap's reaper and itself). */
     DIR *pd = opendir("/proc");
