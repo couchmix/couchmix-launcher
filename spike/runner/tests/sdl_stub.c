@@ -3,6 +3,7 @@
  * passed on. Named libSDL2-stub.so: the shim treats it as SDL2. */
 #include <stdint.h>
 #include <string.h>
+#include <unistd.h>
 
 typedef void (*audio_cb)(void *, uint8_t *, int);
 typedef struct {
@@ -63,3 +64,24 @@ int SDL_PollEvent(void *ev)
     }
     return 1;
 }
+
+/* SDL_WaitEventTimeout: an event when the test has put one there, else a
+ * wait of ms (-1: as long as the shim's longest slice). The longest wait
+ * asked for is kept, to see the shim slice them. */
+int stub_events, stub_wait_longest;
+int SDL_WaitEventTimeout(void *ev, int ms)
+{
+    if (ms > stub_wait_longest || ms < 0)
+        stub_wait_longest = ms < 0 ? 1 << 30 : ms;
+    for (int waited = 0;; waited += 10) {
+        if (__atomic_load_n(&stub_events, __ATOMIC_SEQ_CST) > 0) {
+            __atomic_fetch_sub(&stub_events, 1, __ATOMIC_SEQ_CST);
+            return 1;
+        }
+        if (ms >= 0 && waited >= ms)
+            return 0;
+        usleep(10000);
+    }
+}
+int SDL_WaitEvent(void *ev) { return SDL_WaitEventTimeout(ev, -1); }
+

@@ -8,21 +8,29 @@
  *     SDL_UpdateWindowSurface[Rects]):
  *       I 1 <save max> <us>   once, before the first frame: loaded
  *       F <frame> <us>        a frame
+ *       H <frame> <us>        alive on a still screen: presenting nothing
+ *                             but pumping SDL's events, every 0.5 s
  *       S <frame> <us>        paused (the frame loop stops here)
  *       P <frame> <us>        still paused, alive: every 0.5 s
  *       R <frame> <us>        resumed
- *     us is CLOCK_MONOTONIC in microseconds, the supervisor's clock.
+ *     us is CLOCK_MONOTONIC in microseconds, the supervisor's clock. A
+ *     game that presents only when its picture changes (a menu waiting for
+ *     a key) is alive while it pumps events (SDL_PollEvent, SDL_PumpEvents,
+ *     SDL_WaitEvent[Timeout], the waits taken a quarter second at a time);
+ *     one stuck in its own code does neither, and is a hang.
  *   - a pause: COUCHMIX_CONTROL_FD carries one byte at a time from the
  *     supervisor, S (pause), R (resume), Q (quitting: let a paused game
  *     go, the SIGTERM is on its way). A thread reads it; the next present
- *     blocks while paused. SDL's events are pumped while it waits, so the
+ *     blocks while paused, or on a still screen the next event pump. SDL's events are pumped while it waits, so the
  *     game's Wayland connection stays drained, and an SDL_QUIT (SIGTERM)
  *     lets it go. Pads need nothing here: couchmix-input lets the game's
  *     pads go at a pause and passes on only what changes after.
  *   - SDL audio faded out at a pause and in at the resume: SDL2's
  *     callbacks aren't called while paused (the device plays silence);
  *     SDL3's devices have their gain ramped, then are paused.
- *   - COUCHMIX_FULLSCREEN=1: SDL2 and SDL3 windows are made fullscreen.
+ *   - COUCHMIX_FULLSCREEN=1: SDL2 and SDL3 windows are made fullscreen:
+ *     a window SDL2 opens is made desktop fullscreen, unless the game
+ *     asked for fullscreen itself (its own mode, scaled to the screen).
  *
  * SDL2 and SDL3 share some names with other arguments (SDL_CreateWindow,
  * SDL_OpenAudioDevice): those hooks take the arguments as raw registers
@@ -63,6 +71,7 @@ typedef struct {
 #define AUDIO_S16LSB 0x8010
 #define AUDIO_S32LSB 0x8020
 #define AUDIO_F32LSB 0x8120
+#define SDL_WINDOW_FULLSCREEN 0x00000001u
 #define SDL_WINDOW_FULLSCREEN_DESKTOP 0x00001001u
 
 
@@ -73,6 +82,7 @@ static long long save_max;
 static int fullscreen;
 static uint64_t frame;
 static int started;
+static uint64_t last_line_us; /* when a line last went out: the pump's clock */
 static __thread int depth; /* a hooked call inside another counts once */
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
@@ -103,6 +113,7 @@ static void send_line(const char *line, int n)
     ssize_t r;
     while ((r = write(fd, line, (size_t)n)) < 0 && errno == EINTR)
         ;
+    __atomic_store_n(&last_line_us, now_us(), __ATOMIC_RELAXED);
     if (r < 0 && errno == EPIPE) {
         hb_fd = -1;
         struct timespec zero = {0, 0};
@@ -613,9 +624,91 @@ EXPORT void *SDL_CreateWindow(uint64_t r0, uint64_t r1, uint64_t r2, uint64_t r3
         next = (raw6)real("SDL_CreateWindow");
         major = sdl_major((void *)next);
     }
-    if (fullscreen && major == 2) /* (title, x, y, w, h, Uint32 flags) */
+    /* (title, x, y, w, h, Uint32 flags). A game's own fullscreen (its
+     * mode, which SDL scales to the screen) stays: made desktop
+     * fullscreen, a game that sets its viewport once draws in a corner. */
+    if (fullscreen && major == 2 && !((uint32_t)r5 & SDL_WINDOW_FULLSCREEN))
         r5 = (uint32_t)r5 | SDL_WINDOW_FULLSCREEN_DESKTOP;
     else if (fullscreen && major == 3) /* (title, w, h, SDL_WindowFlags flags) */
         r3 |= 0x1;                    /* SDL_WINDOW_FULLSCREEN */
     return next(r0, r1, r2, r3, r4, r5);
+}
+
+/* ── the event pump ────────────────────────────────────────────────────── */
+
+/* A game on a still screen (a menu waiting for a key) may present nothing
+ * for seconds while it pumps SDL's events: alive, an H line half a second
+ * after the last line. A pause wanted while it isn't presenting takes
+ * effect here (the present would, if one came within 0.1 s). SDL2's int
+ * and SDL3's bool both come back in the return register; a bool only in
+ * its low byte. */
+static void pumped(void)
+{
+    if (hb_fd < 0 || !started)
+        return;
+    uint64_t t = now_us(), last = __atomic_load_n(&last_line_us, __ATOMIC_RELAXED);
+    pthread_mutex_lock(&mu);
+    int p = pause_wanted && !quitting;
+    pthread_mutex_unlock(&mu);
+    if (p && t - last >= 100000)
+        pause_here();
+    else if (t - last >= 500000)
+        beat('H', frame, t);
+}
+
+typedef uint64_t (*raw1)(uint64_t);
+typedef uint64_t (*raw2)(uint64_t, uint64_t);
+
+EXPORT uint64_t SDL_PollEvent(uint64_t ev)
+{
+    static raw1 next;
+    if (!next)
+        next = (raw1)real("SDL_PollEvent");
+    pumped();
+    return next(ev);
+}
+
+EXPORT void SDL_PumpEvents(void)
+{
+    static void (*next)(void);
+    if (!next)
+        next = (void (*)(void))real("SDL_PumpEvents");
+    pumped();
+    next();
+}
+
+#define WAIT_SLICE_MS 250
+
+/* SDL_WaitEventTimeout(event, ms), ms -1 for ever (SDL2 and SDL3): waited
+ * a quarter second at a time, so a game waiting on a key stays alive and
+ * can be paused. */
+static uint64_t wait_sliced(uint64_t ev, int32_t ms)
+{
+    static raw2 next;
+    if (!next)
+        next = (raw2)real("SDL_WaitEventTimeout");
+    if (hb_fd < 0)
+        return next(ev, (uint64_t)(int64_t)ms);
+    uint64_t end = ms < 0 ? 0 : now_us() + (uint64_t)ms * 1000u;
+    for (;;) {
+        pumped();
+        int32_t slice = WAIT_SLICE_MS;
+        if (ms >= 0) {
+            uint64_t t = now_us();
+            slice = t >= end ? 0 : (end - t) / 1000u < WAIT_SLICE_MS ? (int32_t)((end - t) / 1000u) : WAIT_SLICE_MS;
+        }
+        uint64_t r = next(ev, (uint64_t)(int64_t)slice);
+        if ((r & 0xff) || (ms >= 0 && now_us() >= end))
+            return r;
+    }
+}
+
+EXPORT uint64_t SDL_WaitEventTimeout(uint64_t ev, uint64_t ms)
+{
+    return wait_sliced(ev, (int32_t)ms);
+}
+
+EXPORT uint64_t SDL_WaitEvent(uint64_t ev)
+{
+    return wait_sliced(ev, -1);
 }

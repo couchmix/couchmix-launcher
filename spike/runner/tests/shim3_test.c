@@ -13,6 +13,9 @@ uint32_t SDL_OpenAudioDevice(uint32_t devid, const void *spec);
 void *SDL_OpenAudioDeviceStream(uint32_t devid, const void *spec, void *cb, void *ud);
 _Bool SDL_GL_SwapWindow(void *w);
 _Bool SDL_PauseAudioDevice(uint32_t id);
+_Bool SDL_PollEvent(void *ev);
+_Bool SDL_WaitEventTimeout(void *ev, int32_t ms);
+extern int stub3_events;
 extern uint64_t stub3_window_flags;
 extern float stub3_gain[8];
 extern int stub3_paused[8], stub3_gain_sets;
@@ -60,6 +63,13 @@ int main(int argc, char **argv)
     pthread_join(t, NULL);
     CHECK(!stub3_paused[3] && stub3_gain[3] == 1.0f, "resumed at its gain: %d %g", stub3_paused[3], stub3_gain[3]);
     CHECK(stub3_paused[4], "still paused by the game");
+    /* SDL3's bool through the pump hooks: an event, then none. */
+    stub3_events = 1;
+    CHECK(SDL_PollEvent(NULL) == 1, "an event");
+    CHECK(SDL_PollEvent(NULL) == 0, "no event");
+    stub3_events = 1;
+    CHECK(SDL_WaitEventTimeout(NULL, 600) == 1, "waited for an event");
+    CHECK(SDL_WaitEventTimeout(NULL, 300) == 0, "a wait that ends with none");
     printf(fails ? "shim3 test: %d failed\n" : "shim3 test: ok\n", fails);
     return fails != 0;
 }

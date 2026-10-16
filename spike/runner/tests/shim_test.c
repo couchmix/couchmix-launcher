@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 typedef void (*audio_cb)(void *, uint8_t *, int);
@@ -28,7 +29,9 @@ uint32_t SDL_OpenAudioDevice(const char *d, int cap, const spec_t *want, spec_t 
 void *SDL_GameControllerOpen(int i);
 uint8_t SDL_GameControllerGetButton(void *gc, int b);
 int SDL_PollEvent(void *ev);
-extern int stub_swaps, stub_pumps, stub_flushes, stub_queue_up_a;
+int SDL_WaitEvent(void *ev);
+int SDL_WaitEventTimeout(void *ev, int ms);
+extern int stub_swaps, stub_pumps, stub_flushes, stub_queue_up_a, stub_events, stub_wait_longest;
 extern uint32_t stub_flush_lo, stub_flush_hi, stub_window_flags;
 extern audio_cb stub_cb;
 extern void *stub_userdata;
@@ -79,6 +82,19 @@ static void *swap_thread(void *arg)
     return NULL;
 }
 
+static void *poll_thread(void *arg)
+{
+    SDL_PollEvent(NULL);
+    return NULL;
+}
+
+static int waited;
+static void *wait_thread(void *arg)
+{
+    waited = SDL_WaitEvent(NULL);
+    return NULL;
+}
+
 static int game_cb_calls;
 static void game_cb(void *ud, uint8_t *stream, int len)
 {
@@ -123,9 +139,12 @@ int main(int argc, char **argv)
     CHECK(strncmp(l, "F 2 ", 4) == 0, "frame line %s", l);
     CHECK(stub_swaps == 2, "swaps passed on: %d", stub_swaps);
 
-    /* Fullscreen added to an SDL2 window. */
+    /* Fullscreen added to an SDL2 window; a game's own left alone (its
+     * mode, scaled to the screen). */
     SDL_CreateWindow("t", 0, 0, 640, 480, 0x2);
     CHECK(stub_window_flags == (0x2 | 0x1001), "window flags %#x", stub_window_flags);
+    SDL_CreateWindow("t", 0, 0, 800, 600, 0x2 | 0x1);
+    CHECK(stub_window_flags == (0x2 | 0x1), "the game's own fullscreen: %#x", stub_window_flags);
 
     /* Audio: the shim wraps the game's callback. */
     spec_t want = {.freq = 48000, .format = 0x8120, .channels = 2, .samples = 64, .callback = game_cb};
@@ -163,6 +182,50 @@ int main(int argc, char **argv)
     stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream);
     CHECK(game_cb_calls == 3 && stream[0] == 0.0f && stream[127] == 1.0f, "fading in: %g .. %g", stream[0],
           stream[127]);
+
+    /* A still screen: nothing presented, events pumped: alive. */
+    for (int i = 0; i < 60; i++) {
+        SDL_PollEvent(NULL);
+        usleep(20000);
+    }
+    l = line(300);
+    CHECK(strncmp(l, "H 3 ", 4) == 0, "alive on a still screen: %s", l);
+    l = line(300);
+    CHECK(strncmp(l, "H 3 ", 4) == 0, "and still: %s", l);
+    CHECK(stub_swaps == 3, "nothing presented for it: %d", stub_swaps);
+
+    /* A pause on a still screen takes effect in the pump. */
+    write(ctl, "S", 1);
+    usleep(150000);
+    pthread_create(&t, NULL, poll_thread, NULL);
+    l = line(1000);
+    CHECK(strncmp(l, "S 3 ", 4) == 0, "paused in the pump: %s", l);
+    l = line(1500);
+    CHECK(strncmp(l, "P 3 ", 4) == 0, "alive while paused: %s", l);
+    write(ctl, "R", 1);
+    pthread_join(t, NULL);
+    l = line(1000);
+    CHECK(strncmp(l, "R 3 ", 4) == 0, "resumed from the pump: %s", l);
+
+    /* Waiting for ever is a quarter second at a time, alive. */
+    pthread_create(&t, NULL, wait_thread, NULL);
+    l = line(1500);
+    CHECK(strncmp(l, "H 3 ", 4) == 0, "alive while it waits: %s", l);
+    __atomic_store_n(&stub_events, 1, __ATOMIC_SEQ_CST);
+    pthread_join(t, NULL);
+    CHECK(waited == 1, "the event it waited for: %d", waited);
+    CHECK(stub_wait_longest > 0 && stub_wait_longest <= 250, "waits of %d ms", stub_wait_longest);
+    /* A timed wait ends on time, with no event. */
+    stub_wait_longest = 0;
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int r = SDL_WaitEventTimeout(NULL, 700);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    long ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+    CHECK(r == 0 && ms >= 650 && ms < 1000, "a 700 ms wait: %d after %ld ms", r, ms);
+    CHECK(stub_wait_longest <= 250, "waits of %d ms", stub_wait_longest);
+    while (line(50)[0])
+        ; /* its H lines */
 
     /* A quit lets a paused game go, with no R. */
     write(ctl, "S", 1);
