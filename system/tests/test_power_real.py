@@ -1,33 +1,63 @@
 #!/usr/bin/env python3
 """Restart over a paused game, against the real supervisor and runner
-(spike/supervisor, wasmcart-run): couchmix-system has the supervisor quit
-the game the way Quit does, the runner writes its save on the way out,
-and only then is logind called. Needs wasmcart-run, so it runs in the sim
-image; from the repo root:
+(spike/supervisor running the native savecart in its jail): couchmix-system
+has the supervisor quit the game the way Quit does, the game writes its
+save on the way out, and only then is logind called. Needs bwrap with user
+namespaces, so it runs in the sim image with --privileged; from the repo
+root:
 
-  docker run --rm -v "$PWD":/repo -w /repo/system m5-sim python3 -m unittest tests.test_power_real
+  docker run --rm --privileged -v "$PWD":/repo -w /repo/system m5-sim:m021 sh -c \
+    'SPIKE=/repo/spike . /repo/spike/sim/start-labwc.sh && python3 -m unittest tests.test_power_real'
 """
 
+import json
 import os
 import shutil
 import struct
+import subprocess
 import sys
 import time
 import unittest
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HERE)), "spike", "tests"))
 
-from test_library_kit import Supervisor, fixture  # noqa: E402
+from test_library_kit import FIXTURES, Supervisor  # noqa: E402
+
+
+def fixture_path(name):
+    return os.path.join(FIXTURES, name)
 from test_service import Base  # noqa: E402
 
-RUNNER = shutil.which("wasmcart-run")
 SAVECART_MAGIC = 0x5A5EDA7A  # savecart's save: this, then a frame counter
 
 
-@unittest.skipIf(RUNNER is None, "needs wasmcart-run (the couchmix-sim image has it)")
+def jail_works():
+    if not shutil.which("bwrap"):
+        return False
+    return subprocess.run(["bwrap", "--unshare-user", "--ro-bind", "/", "/", "true"],
+                          capture_output=True).returncode == 0
+
+
+def savecart_saving_on_quit(path):
+    """The savecart fixture at path, run to save only as it quits."""
+    with zipfile.ZipFile(path + ".src", "w") as out, zipfile.ZipFile(fixture_path("savecart.cmx")) as z:
+        for info in z.infolist():
+            data = z.read(info)
+            if info.filename == "manifest.json":
+                m = json.loads(data)
+                m["exec"] = m["exec"][:1] + ["--save-every", "0"]
+                data = json.dumps(m).encode()
+            out.writestr(info, data)
+    os.replace(path + ".src", path)
+
+
+@unittest.skipUnless(jail_works() and os.environ.get("WAYLAND_DISPLAY"),
+                     "needs bwrap with user namespaces and a compositor (the sim image, --privileged, "
+                     "after spike/sim/start-labwc.sh)")
 class RestartOverAGame(Base):
     def run_cmd(self, args, **kw):
         if args[0] == "systemctl":
@@ -46,12 +76,14 @@ class RestartOverAGame(Base):
         # Milestone 017: the game is the profile's that launched it, and
         # its save on the way out is that profile's.
         self.restart_over_a_game("Sam")
-        self.assertFalse(os.path.exists(os.path.join(self.real.dirs["saves"], "default", "dev-savecart.sav")))
+        self.assertFalse(os.path.exists(os.path.join(self.real.dirs["saves"], "default", "dev-savecart")))
 
     def restart_over_a_game(self, profile):
-        real = self.real = Supervisor(os.path.join(self.tmp, "real"), runner=RUNNER, save_every=0)  # saves only on exit
-        with open(os.path.join(real.dirs["carts"], "savecart.wasc"), "wb") as f:
-            f.write(fixture("savecart.wasc"))
+        # The real bwrap; the game on the sim's headless labwc, as on the
+        # console (SDL's offscreen driver with Mesa's llvmpipe never
+        # finishes exiting, in the jail or out of it).
+        real = self.real = Supervisor(os.path.join(self.tmp, "real"), extra=("--video-driver", "wayland"))
+        savecart_saving_on_quit(os.path.join(real.dirs["carts"], "savecart.cmx"))
         self.save_at_logind = "not asked"
         sup = real.start()
         self.addCleanup(real.cleanup)
@@ -59,11 +91,11 @@ class RestartOverAGame(Base):
         if profile:
             pid = sup.call("add_profile", name=profile, color=2)["id"]
             self.assertTrue(sup.call("set_profile", id=pid)["ok"])
-        self.save = os.path.join(real.dirs["saves"], pid, "dev-savecart.sav")
+        self.save = os.path.join(real.dirs["saves"], pid, "dev-savecart", "savecart.sav")
         os.symlink(real.sock, os.path.join(self.tmp, "sup.sock"))  # where the service looks
 
         n = sup.mark()
-        self.assertTrue(sup.call("launch", cart="savecart.wasc")["ok"])
+        self.assertTrue(sup.call("launch", cart="savecart.cmx")["ok"])
         running = sup.wait(lambda m: m.get("event") == "state" and m.get("state") == "running", n, 20)
         self.assertTrue(running, real.output())
         time.sleep(1)  # some frames to count

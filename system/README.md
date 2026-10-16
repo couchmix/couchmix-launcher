@@ -214,7 +214,8 @@ save is on disk before logind is asked) needs bwrap and the native savecart, so 
 the sim image (skipped elsewhere):
 
 ```sh
-docker run --rm -v "$PWD":/repo -w /repo/system m5-sim python3 -m unittest tests.test_power_real
+docker run --rm --privileged -v "$PWD":/repo -w /repo/system m5-sim:m021 sh -c \
+  'SPIKE=/repo/spike . /repo/spike/sim/start-labwc.sh && python3 -m unittest tests.test_power_real'
 ```
 
 The EDID reading against edid-decode, over its corpus of real TVs' and
