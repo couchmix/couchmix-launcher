@@ -890,7 +890,7 @@ class Supervisor:
             except (OSError, RuntimeError) as e:
                 for fd in (r, w, ctl_r, ctl_w):
                     os.close(fd)
-                j.close()
+                j.release()
                 return self.reject(key, gid, "jail_failed", f"the jail couldn't be set up: {e}")
             cmd = jail_cmd
             unit = None
@@ -921,6 +921,7 @@ class Supervisor:
                 for fd in (r, w, ctl_r, ctl_w):
                     os.close(fd)
                 j.close()
+                j.release()
                 return self.reject(key, gid, "jail_failed", f"bwrap didn't start: {e}")
             os.close(w)
             os.close(ctl_r)
@@ -1409,6 +1410,7 @@ class Supervisor:
 
     def wait_game(self, game):
         rc = game.proc.wait()
+        game.jail.release()  # its Wayland socket goes with it
         if game.ctl_w is not None:
             try:
                 os.close(game.ctl_w)
