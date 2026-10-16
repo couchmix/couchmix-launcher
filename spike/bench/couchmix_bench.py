@@ -2548,10 +2548,18 @@ FIXTURES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 SAVECART_MAGIC = 0x5A5EDA7A  # savecart's save: this, then the frames it has counted
 
 
+SAVECART_FILE = "savecart.sav"  # in the game's save directory (milestone 021)
+
+
+def save_file(path):
+    """savecart's save: path itself, or its file in the save directory path."""
+    return path if not path or os.path.isfile(path) else os.path.join(path, SAVECART_FILE)
+
+
 def savecart_count(path):
     """The frames savecart's save at path has counted, or None (no save)."""
     try:
-        with open(path, "rb") as f:
+        with open(save_file(path), "rb") as f:
             data = f.read(8)
     except OSError:
         return None
@@ -2563,7 +2571,7 @@ def savecart_count(path):
 
 def file_bytes(path):
     try:
-        with open(path, "rb") as f:
+        with open(save_file(path), "rb") as f:
             return f.read()
     except OSError:
         return None
@@ -2705,8 +2713,8 @@ def drop_savecart(ctx, host, gid, save_dirs):
         ctx.sup.call("remove", id=gid)
         for d in save_dirs:
             for f in os.listdir(d) if d and os.path.isdir(d) else ():
-                if f.startswith(gid + ".sav"):
-                    os.remove(os.path.join(d, f))
+                if f == gid or f.startswith(gid + "."):  # its saves, and any moved aside
+                    shutil.rmtree(os.path.join(d, f), ignore_errors=True)
     host.close()
 
 
