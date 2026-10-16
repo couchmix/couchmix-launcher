@@ -24,10 +24,17 @@ runner uses, and:
   - streams one pad's buttons, sticks and triggers to a client that asks,
     for the launcher's controller test (milestone 016), and while it does,
     drives that pad's motors from its own triggers (milestone 018);
-  - rumbles a Switch pad (hid-nintendo's) by writing its hidraw node, as
-    the runner does since milestone 013: through the kernel each packet
-    waited about 5 s in hid-nintendo's rate limiter, and the 8BitDo felt
-    nothing. Other pads rumble through SDL.
+  - rumbles a Switch pad (hid-nintendo's) by writing its hidraw node
+    (milestone 013): through the kernel each packet waited about 5 s in
+    hid-nintendo's rate limiter, and the 8BitDo felt nothing. Other pads
+    rumble through SDL;
+  - gives a game its pads (milestone 021, virtualpad.py): one uinput pad
+    per player slot, "Couchmix Pad N", made as the game launches, fed from
+    the real pad in that slot while the game has the pads (launching,
+    running), let go at a pause, and gone when it ends. The game's jail
+    sees only these, never Home, and a game's rumble on one comes back to
+    the real pad's motors. A pad that drops keeps its slot and its virtual
+    pad, for when it comes back; a new one takes the next free slot.
 
 It sleeps until a pad's event node has input, /dev/input changes, or a timer
 is due (key repeat, the Start hold, the silence watchdog, a pad test's
@@ -140,6 +147,9 @@ import socket
 import struct
 import sys
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import virtualpad  # noqa: E402
 
 # Before SDL starts. With no window SDL doesn't drop pad input anyway; the
 # hint is for parity with the runner. HIDAPI off: evdev and the kernel
@@ -1064,7 +1074,9 @@ class Service:
         self.sel = selectors.DefaultSelector()
         self.pads = {}  # SDL instance id -> Pad, in connection order
         self.slots = Slots()
-        self.game_slots = {}  # slot -> {"key", "connected"}: the runner's, while a game runs
+        self.game_slots = {}  # slot -> {"key", "connected"}: the game's numbering, while a game runs
+        self.virtual = {}  # slot -> virtualpad.VirtualPad, while a game runs
+        self.ignored = set()  # SDL instance ids of our own virtual pads
         # A player order set while a game was suspended (the launcher's
         # Change player order): the library's numbering from when that game
         # ends, rather than the game's.
@@ -1198,6 +1210,7 @@ class Service:
             if typ in (S.JOYDEVICEADDED, S.CADDED):
                 rescan = True
             elif typ in (S.CREMOVED, S.JOYDEVICEREMOVED):
+                self.ignored.discard(which)
                 if which in self.pads:
                     self.pad_removed(which)
             elif typ == S.CREMAPPED and which in self.pads:
@@ -1213,6 +1226,7 @@ class Service:
                         self.emit(self.actions.button(which, "home", b == 1, time.monotonic()))
                 else:
                     self.pad_moved(p, button=a, down=b == 1)
+                    self.mirror(p, button=a, down=b == 1)
                     if a in p.buttons:
                         self.emit(self.actions.button(which, p.buttons[a], b == 1, time.monotonic(),
                                                       p.has_home))
@@ -1224,6 +1238,7 @@ class Service:
             elif typ == S.CAXIS:
                 if which in self.pads:
                     self.pad_moved(self.pads[which], axis=a, value=b)
+                    self.mirror(self.pads[which], axis=a, value=b)
                     self.emit(self.actions.axis(which, a, b, time.monotonic()))
         if rescan:
             self.rescan()
@@ -1237,12 +1252,16 @@ class Service:
 
     def rescan(self):
         for index, iid in self.sdl.controllers():
-            if iid in self.pads:
+            if iid in self.pads or iid in self.ignored:
                 continue
             opened = self.sdl.open(index)
             if not opened:
                 continue
             gc, name, node, guide, has_home = opened
+            if virtualpad.is_ours(name):  # a game's pad, which we feed
+                self.sdl.close(gc)
+                self.ignored.add(iid)
+                continue
             key = (node_key(node) if node else "") or f"sdl-{iid}"
             ctype, vendor, product = self.sdl.identity(gc)
             p = Pad(iid, gc, key, node, name, guide, has_home, layout_of(ctype, vendor))
@@ -1260,11 +1279,13 @@ class Service:
         p.battery = battery(p.node)
         self.watch.watch(p.key, p.node)
         slot = None
-        if self.state not in GAME_OWNS_SLOTS:  # the game numbers pads while it runs
+        if self.state not in GAME_OWNS_SLOTS:
             known = self.slots.of(p.key)
             slot = self.slots.assign(p.key)
             if slot != known:
                 self.push_slots()
+        else:
+            slot = self.game_pad_added(p.key)
         self.show_leds()
         self.log("pad_added", name=p.name, key=p.key, node=p.node, slot=slot, has_home=p.has_home,
                  guide=p.guide, layout=p.layout, **p.identity)
@@ -1300,6 +1321,8 @@ class Service:
             self.watch.forget(p.key)
             if self.state == "running":
                 self.to_sup(cmd="pad_lost", key=p.key, why="removed")
+            if self.state in GAME_OWNS_SLOTS:
+                self.game_pad_removed(p.key)
             if self.state not in GAME_OWNS_SLOTS and self.slots.release(p.key):
                 self.push_slots()
         # Inside its first 30 s: what it sent before it went.
@@ -1307,6 +1330,92 @@ class Service:
                  "presses": p.presses} if p.checks else {}
         self.log("pad_removed", name=p.name, key=p.key, **early)
         self.publish_pads()
+
+    # ── a game's pads (milestone 021) ──
+    def game_slot(self, key):
+        return next((s for s, v in self.game_slots.items() if v["key"] == key), None)
+
+    def make_virtual(self, slot):
+        if slot in self.virtual:
+            return self.virtual[slot]
+        try:
+            vp = virtualpad.VirtualPad(slot, pads_dir=getattr(self.args, "pads_dir", virtualpad.PADS_DIR))
+        except (OSError, TypeError) as e:  # no /dev/uinput, or no access to it
+            self.log("virtual_pad", slot=slot, error=str(e))
+            return None
+        self.virtual[slot] = vp
+        self.sel.register(vp.fd, selectors.EVENT_READ, ("vpad", vp))
+        self.log("virtual_pad", slot=slot, node=vp.node, published=vp.publish())
+        return vp
+
+    def drop_virtual(self):
+        for slot, vp in sorted(self.virtual.items()):
+            try:
+                self.sel.unregister(vp.fd)
+            except (KeyError, ValueError):
+                pass
+            vp.close()
+            self.log("virtual_pad", slot=slot, gone=True)
+        self.virtual = {}
+
+    def game_started(self):
+        """A game launches: the library's numbering is its, and each
+        slot's virtual pad is made, in slot order (the order the game's SDL
+        numbers them in)."""
+        self.game_slots = {s: {"key": k, "connected": True} for s, k in self.slots.by_slot.items()}
+        for slot in sorted(self.game_slots):
+            self.make_virtual(slot)
+
+    def game_pad_added(self, key):
+        """A pad during a game: back in its slot, or the next free one, with
+        a virtual pad for it. Its slot, or None with every slot taken."""
+        slot = self.game_slot(key)
+        if slot is None:
+            slot = next((s for s in range(self.slots.max) if s not in self.game_slots), None)
+            if slot is None:
+                return None
+        self.game_slots[slot] = {"key": key, "connected": True}
+        self.make_virtual(slot)
+        self.log("game_slot", key=key, slot=slot)
+        return slot
+
+    def game_pad_removed(self, key):
+        """A pad gone during a game: its slot and virtual pad wait for it,
+        let go meanwhile."""
+        slot = self.game_slot(key)
+        if slot is None:
+            return
+        self.game_slots[slot]["connected"] = False
+        if slot in self.virtual:
+            self.virtual[slot].zero()
+
+    def mirror(self, p, button=None, down=False, axis=None, value=0):
+        """A real pad's change, to its slot's virtual pad, while the game
+        has the pads."""
+        if self.state not in GAME_OWNS_INPUT:
+            return
+        vp = self.virtual.get(self.game_slot(p.key))
+        if vp is None:
+            return
+        try:
+            if button is not None:
+                vp.button(button, down)
+            elif axis is not None:
+                vp.axis(axis, value)
+        except OSError as e:
+            self.log("virtual_pad", slot=vp.slot, error=str(e))
+
+    def virtual_rumble(self, vp):
+        """The game's force feedback on a virtual pad: the real pad's
+        motors, for as long as the effect says (0: until it's stopped)."""
+        now = time.monotonic()
+        slot = self.game_slots.get(vp.slot)
+        p = next((q for q in self.pads.values() if slot and q.key == slot["key"]), None)
+        for strong, weak, ms in vp.read_ff():
+            if p is None:
+                continue
+            until = now + ms / 1000.0 if ms and (strong or weak) else None
+            self.set_motors(p, strong, weak, now, until=until)
 
     def drain(self, p):
         """Empty our handle on the pad's node: it wakes the loop, and over
@@ -1603,8 +1712,16 @@ class Service:
             theirs = {s: v.get("key") if isinstance(v, dict) else v for s, v in (msg.get("slots") or {}).items()}
             self.synced = True
             if self.state in GAME_OWNS_SLOTS:
+                # A restart of this service during a game: the numbering the
+                # supervisor has, and virtual pads for it again.
                 self.game_slots = {int(s): v for s, v in (msg.get("slots") or {}).items()
                                    if isinstance(v, dict)}
+                if not self.game_slots:
+                    for key in self.connected_keys():
+                        self.slots.assign(key)
+                    self.game_slots = {s: {"key": k, "connected": True} for s, k in self.slots.by_slot.items()}
+                for slot in sorted(self.game_slots):
+                    self.make_virtual(slot)
                 # An order set while the game was suspended, before this
                 # service restarted: the supervisor kept it for when the
                 # game ends. It's ours again, as if set here.
@@ -1635,6 +1752,11 @@ class Service:
                 self.actions.stop_repeats()
             if self.state in GAME_OWNS_INPUT and prev not in GAME_OWNS_INPUT:
                 self.game_took_pads()
+            if self.state not in GAME_OWNS_INPUT and prev in GAME_OWNS_INPUT:
+                for vp in self.virtual.values():  # paused or over: nothing held in the game
+                    vp.zero()
+            if self.state not in GAME_OWNS_SLOTS and prev in GAME_OWNS_SLOTS:
+                self.drop_virtual()
             if self.state == "idle" and prev in GAME_OWNS_SLOTS:
                 # Back in the library: keep the game's numbering for the pads
                 # still here, and number any it didn't; or the order the
@@ -1651,9 +1773,7 @@ class Service:
                 self.game_slots = {}
                 self.push_slots()
             elif self.state in GAME_OWNS_SLOTS and prev not in GAME_OWNS_SLOTS:
-                # The runner starts from the library's numbering, and says
-                # when it changes.
-                self.game_slots = {s: {"key": k, "connected": True} for s, k in self.slots.by_slot.items()}
+                self.game_started()
             elif self.state in GAME_OWNS_INPUT and self.ordered:
                 self.show_leds()  # resumed: the game's numbering on the LEDs again
             self.publish_pads()
@@ -1825,6 +1945,8 @@ class Service:
                 if obj.fd is not None:
                     self.drain(obj)
                 woke_pad = True
+            elif kind == "vpad":
+                self.virtual_rumble(obj)
             elif kind == "inotify":
                 changes = inotify_changes(self.inotify)
                 if changes & (IN_CREATE | IN_DELETE | IN_MOVED_TO):
@@ -1938,9 +2060,13 @@ class Service:
                 os.remove(self.args.listen)
             except OSError:
                 pass
+        self.drop_virtual()
         for fd in [p.fd for p in self.pads.values() if p.fd is not None] + [self.inotify]:
             if fd is not None:
-                os.close(fd)
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
         for key in list(self.watch.nodes):
             self.watch.forget(key)
         self.sel.close()
@@ -1956,6 +2082,8 @@ def main():
     p.add_argument("--mappings", default=None,
                    help="SDL mapping file (default: ~/couchmix/gamecontrollerdb.txt if there is one; "
                         "'' for SDL's built-in mappings only)")
+    p.add_argument("--pads-dir", default=virtualpad.PADS_DIR,
+                   help="where a game's jail finds its virtual pads' nodes (made here as root, else by udev)")
     args = p.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:

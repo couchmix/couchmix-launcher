@@ -1384,9 +1384,10 @@ class UinputTest(unittest.TestCase):
         self.sup = FakeSupervisor(os.path.join(self.tmp, "sup.sock"), "running")
         self.listen = os.path.join(self.tmp, "input.sock")
         env = dict(os.environ, SDL_JOYSTICK_DISABLE_UDEV="1")  # no udev in a container
+        self.pads_dir = os.path.join(self.tmp, "pads")
         self.proc = subprocess.Popen([sys.executable, os.path.join(HERE, "couchmix_input.py"),
                                       "--listen", self.listen, "--socket", self.sup.srv.getsockname(),
-                                      "--results", self.tmp], env=env)
+                                      "--results", self.tmp, "--pads-dir", self.pads_dir], env=env)
         stick = AbsInfo(0, -32768, 32767, 16, 128, 0)
         hat = AbsInfo(0, -1, 1, 0, 0, 0)
         caps = {e.EV_KEY: [e.BTN_A, e.BTN_B, e.BTN_X, e.BTN_Y, e.BTN_TL, e.BTN_TR, e.BTN_SELECT,
@@ -1481,6 +1482,103 @@ class UinputTest(unittest.TestCase):
             got.setdefault(p["key"][-4:], []).append(p["action"])
         self.assertEqual(got, {"pad0": ["confirm", "back", "x", "y"], "pad1": ["back", "confirm", "y", "x"]},
                          "an Xbox pad by position; a Nintendo one by its labels, B A Y X")
+
+    def virtual_events(self, dev, want, timeout=3.0):
+        """(type, code, value) from the virtual pad until want of them (SYN
+        aside), or the timeout."""
+        got, deadline = [], time.monotonic() + timeout
+        while len(got) < want and time.monotonic() < deadline:
+            try:
+                for ev in dev.read():
+                    if ev.type != self.e.EV_SYN:
+                        got.append((ev.type, ev.code, ev.value))
+            except BlockingIOError:
+                time.sleep(0.01)
+        return got
+
+    def test_a_game_gets_a_virtual_pad(self):
+        """Milestone 021: a game's pad is a uinput copy of the real one in
+        its slot, published where its jail looks, fed while the game has
+        the pads, never with Home, let go at a pause and gone at the end."""
+        from evdev import InputDevice
+        e = self.e
+        self.sup.set_state("idle")
+        time.sleep(0.3)
+        self.sup.set_state("launching")
+        node = None
+        for _ in range(200):
+            nodes = sorted(os.listdir(self.pads_dir)) if os.path.isdir(self.pads_dir) else []
+            if nodes:
+                node = nodes[0]
+                break
+            time.sleep(0.02)
+        self.assertIsNotNone(node, "a virtual pad's node in the pads directory")
+        dev = InputDevice(os.path.join(self.pads_dir, node))
+        self.addCleanup(dev.close)
+        self.assertEqual(dev.name, "Couchmix Pad 1")
+        os.set_blocking(dev.fd, False)
+        self.sup.set_state("running")
+        time.sleep(0.3)
+        self.write(e.EV_KEY, e.BTN_A, 1)
+        self.write(e.EV_KEY, e.BTN_A, 0)
+        self.write(e.EV_KEY, e.BTN_X, 1)  # xpad's left button
+        self.write(e.EV_KEY, e.BTN_X, 0)
+        self.write(e.EV_ABS, e.ABS_HAT0X, 1)
+        self.write(e.EV_ABS, e.ABS_HAT0X, 0)
+        self.write(e.EV_ABS, e.ABS_X, 20000)
+        self.assertEqual(self.virtual_events(dev, 7), [
+            (e.EV_KEY, e.BTN_SOUTH, 1), (e.EV_KEY, e.BTN_SOUTH, 0),
+            (e.EV_KEY, e.BTN_X, 1), (e.EV_KEY, e.BTN_X, 0),
+            (e.EV_ABS, e.ABS_HAT0X, 1), (e.EV_ABS, e.ABS_HAT0X, 0),
+            (e.EV_ABS, e.ABS_X, 20000)])
+        # Home is the console's: the supervisor gets it, the game nothing.
+        self.write(e.EV_KEY, e.BTN_B, 1)
+        self.assertEqual(self.virtual_events(dev, 1), [(e.EV_KEY, e.BTN_EAST, 1)])
+        self.write(e.EV_KEY, e.BTN_MODE, 1)
+        self.write(e.EV_KEY, e.BTN_MODE, 0)
+        self.wait(lambda: self.sup.state == "paused")
+        # Paused: B and the stick let go; then nothing reaches the game.
+        self.assertEqual(sorted(self.virtual_events(dev, 2)), [(e.EV_KEY, e.BTN_EAST, 0), (e.EV_ABS, e.ABS_X, 0)])
+        self.write(e.EV_KEY, e.BTN_A, 1)
+        self.write(e.EV_KEY, e.BTN_A, 0)
+        self.assertEqual(self.virtual_events(dev, 1, timeout=0.5), [])
+        self.sup.set_state("idle")
+        for _ in range(200):
+            if not os.listdir(self.pads_dir):
+                break
+            time.sleep(0.02)
+        self.assertEqual(os.listdir(self.pads_dir), [], "its node gone with the game")
+
+    def test_a_games_rumble_reaches_the_real_pad(self):
+        """Force feedback the game uploads and plays on its virtual pad
+        drives the real pad's motors, for the effect's length."""
+        from evdev import InputDevice, ecodes as e, ff
+        self.sup.set_state("idle")
+        time.sleep(0.3)
+        self.sup.set_state("running")
+        node = None
+        for _ in range(200):
+            nodes = sorted(os.listdir(self.pads_dir)) if os.path.isdir(self.pads_dir) else []
+            if nodes:
+                node = nodes[0]
+                break
+            time.sleep(0.02)
+        dev = InputDevice(os.path.join(self.pads_dir, node))
+        self.addCleanup(dev.close)
+        rumble = ff.Rumble(strong_magnitude=0xC000, weak_magnitude=0x4000)
+        effect = ff.Effect(e.FF_RUMBLE, -1, 0, ff.Trigger(0, 0), ff.Replay(300, 0), ff.EffectType(ff_rumble_effect=rumble))
+        eid = dev.upload_effect(effect)
+        dev.write(e.EV_FF, eid, 1)
+        motors = []
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and not any(m.get("on") is False for m in motors):
+            with open(os.path.join(self.tmp, "input.jsonl")) as f:
+                motors = [json.loads(line) for line in f if '"motors"' in line]
+            time.sleep(0.05)
+        self.assertTrue(motors and motors[0]["on"] and motors[0]["key"] == "m4in-test/pad0", motors)
+        self.assertEqual((motors[0]["low"], motors[0]["high"]), (0xC000, 0x4000))
+        self.assertTrue(any(m["on"] is False for m in motors), "stopped once its 300 ms were up")
+        dev.erase_effect(eid)
 
     def test_home_twice_inside_250_ms(self):
         """SDL's controller layer would drop the second press: it holds
