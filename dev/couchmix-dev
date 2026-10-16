@@ -79,6 +79,11 @@ BASE_IMAGES = [
     ("couchmix-dev-base", "launcher/sim/Dockerfile", "launcher"),
 ]
 CART_EXT = ".cmx"
+# What a container needs for bwrap's jail: user namespaces (Docker's seccomp
+# profile refuses them) and a /proc it may mount again (Docker masks paths in
+# its own). Narrower than --privileged: no host devices.
+JAIL_OPTS = ("--security-opt", "seccomp=unconfined", "--security-opt", "systempaths=unconfined",
+             "--security-opt", "apparmor=unconfined")
 # The bench's checks that need no pad, and the carts they launch.
 CHECKS = "malformed,hang,home_resume_coop"
 CHECK_CARTS = ("probe.cmx", "hang.cmx")
@@ -1144,7 +1149,9 @@ def cmd_up(args, target, project):
             say("it runs an older build of the console: couchmix-dev down, then up, to use this checkout's")
     else:
         subprocess.run(["docker", "rm", "-f", target.container], capture_output=True)
-        cmd = ["docker", "run", "-d", "--rm", "--name", target.container,
+        # Games run in bwrap's jail, which needs user namespaces (seccomp)
+        # and a fresh /proc (Docker's masked one refuses it): JAIL_OPTS.
+        cmd = ["docker", "run", "-d", "--rm", "--name", target.container, *JAIL_OPTS,
                "-p", f"127.0.0.1:{target.port}:5900", "-v", f"{target.volume}:/home/couch/couchmix"]
         if args.mode:
             cmd += ["-e", f"COUCHMIX_DEV_MODE={args.mode}"]

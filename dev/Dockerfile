@@ -2,8 +2,9 @@
 # (labwc, the supervisor, couchmix-input, couchmix-system, the Qt launcher
 # and the runner's jail) in one container, headless, with wayvnc so macOS
 # Screen Sharing shows it and the keyboard plays it. See console/start.
-# Games run in bwrap's jail, which needs user namespaces: couchmix-dev up
-# runs the container with --security-opt seccomp=unconfined.
+# Games run in bwrap's jail, which needs user namespaces and a /proc it
+# may mount again: couchmix-dev up runs the container with seccomp,
+# systempaths and apparmor unconfined (JAIL_OPTS there).
 #
 # couchmix-dev up builds and runs it (README.md); by hand, it's built on
 # the launcher's sim image, which is built on the spike's. From the repo
@@ -19,7 +20,8 @@
 # saves and logs across runs):
 #
 #   docker run -d --rm --name couchmix-dev -p 127.0.0.1:5901:5900 \
-#     --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+#     --security-opt seccomp=unconfined --security-opt systempaths=unconfined \
+#     --security-opt apparmor=unconfined \
 #     -v couchmix-dev-state:/home/couch/couchmix couchmix-dev
 #   open vnc://:any@localhost:5901
 #   docker stop couchmix-dev          # quits the game first, so it saves
