@@ -6,8 +6,9 @@
 step_carts() {
   say "carts"
   # The bench's and the sweep's dev carts. Carts from before milestone 021
-  # (.wasc) can't run any more.
-  rm -f "$CM"/carts/*.wasc
+  # (.wasc) can't run any more, and the old runner kept a dev cart's save
+  # beside it (.wasc.sav).
+  rm -f "$CM"/carts/*.wasc "$CM"/carts/*.wasc.sav
   cp "$SPIKE"/carts/out/*.cmx "$CM/carts/"
   ls -l "$CM/carts"
 }
