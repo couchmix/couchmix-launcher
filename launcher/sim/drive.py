@@ -7,7 +7,7 @@ checks it. Screenshots are grim's, of the whole 1920x1080 output.
            every screen, screenshotted, in light or dark (--appearance,
            which run.sh starts the launcher in).
   real     against the real supervisor, couchmix-input (no pads: no /dev)
-           and runner: start probe.wasc from home (keys through wtype),
+           and runner: start probe.cmx from home (keys through wtype),
            then Home and Resume (A on it, or through the supervisor
            socket), timing Home to the painted home screen and checking
            nothing is drawn while the game is in front; Close game from
@@ -426,7 +426,7 @@ def screens(ctx):
     t = pad.press("confirm", 0.4)
     ctx.check("add_opens", ctx.wait_log("screen", t, timeout=2, screen="add"))
     ctx.shot("17-add")
-    url = "https://github.com/example/rocket/releases/download/v1.0/rocket.wasc"
+    url = "https://github.com/example/rocket/releases/download/v1.0/rocket.cmx"
     for act in osk.plan(url)[:-1]:
         pad.press(act, 0.025)
     ctx.shot("18-add-typed")
@@ -438,7 +438,7 @@ def screens(ctx):
     ctx.check("b_goes_back_to_all_games", ctx.wait_log("screen", t, timeout=2, screen="all"))
     all_to(len(library()) + len(carts))
     pad.press("confirm", 0.4)
-    for act in osk.plan("ftp://example.com/x.wasc")[:-1]:
+    for act in osk.plan("ftp://example.com/x.cmx")[:-1]:
         pad.press(act, 0.025)
     t = pad.press("start", 0.1)
     ctx.check("refused_address_says_why", ctx.wait_log("add_refused", t, timeout=5))
@@ -1168,9 +1168,9 @@ def real(ctx):
     ctx.shot("r1-home-dev-carts")
     carts = (sup.call("list") or {}).get("carts") or []
     games = (sup.call("library") or {}).get("games") or []
-    if "probe.wasc" not in carts:
-        sys.exit(f"no probe.wasc in {carts}")
-    idx = len(games) + carts.index("probe.wasc")  # home's row: the games, then the dev carts
+    if "probe.cmx" not in carts:
+        sys.exit(f"no probe.cmx in {carts}")
+    idx = len(games) + carts.index("probe.cmx")  # home's row: the games, then the dev carts
     # wtype can drop a key, so each move is checked against focus_moved.
     at = 0
     for _ in range(4 * idx + 4):
@@ -1278,7 +1278,7 @@ def systemd(ctx):
               {"moved_to": moved[-1] if moved else None, "restored": back and back["index"]})
     sup = Client(a.socket)
     m = time.monotonic()
-    sup.call("launch", cart="probe.wasc")
+    sup.call("launch", cart="probe.cmx")
     ctx.check("probe_runs", sup.wait_state("running", m, 20))
     time.sleep(1)
     t = time.monotonic()
@@ -1326,9 +1326,9 @@ def quick_home_after_restart(ctx, sup):
     the game over it, so the menu was gone and the next Resume froze
     without a clear frame (milestone 010's soak). The supervisor does it
     now, and not once the game is paused."""
-    sup.call("reset_failures", cart="probe.wasc")  # the force quits before count as failures
+    sup.call("reset_failures", cart="probe.cmx")  # the force quits before count as failures
     m = time.monotonic()
-    sup.call("launch", cart="probe.wasc")
+    sup.call("launch", cart="probe.cmx")
     if not sup.wait_state("running", m, 20):
         return ctx.check("menu_kept_after_a_quick_home", False, "probe didn't run")
     time.sleep(1)

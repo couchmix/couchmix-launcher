@@ -15,8 +15,7 @@ NotifyAccess=main
 # disk, so 20 s is margin; still short enough to catch a real hang.
 WatchdogSec=20
 ExecStart=/usr/bin/python3 %h/couchmix-spike/supervisor/couchmix_supervisor.py \
-  --carts %h/couchmix/carts --results %h/couchmix/results \
-  --runner %h/couchmix/bin/wasmcart-run --runner-arg=--fullscreen
+  --carts %h/couchmix/carts --results %h/couchmix/results --runner-arg=--fullscreen
 Restart=on-failure
 RestartSec=1
 # Without this, OnFailure= (the reboot) fires on every crash, not only when

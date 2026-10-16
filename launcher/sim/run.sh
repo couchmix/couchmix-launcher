@@ -15,7 +15,7 @@
 # Settings and pairing in light and dark, each beside its mockup
 # (docs/design/shots).
 # real: the real supervisor, couchmix-input (no pads: nothing from /dev)
-# and the runner; probe.wasc started from home, Home and Resume timed,
+# and the runner; probe.cmx started from home, Home and Resume timed,
 # then the bench's home_resume checks with Home through the socket.
 # Results, logs and screenshots land in launcher/results/sim-<mode>/.
 # launcher/sim/compare.py lays the screens and design shots out beside the
@@ -39,7 +39,7 @@ OUT=$REPO/launcher/results/sim-$MODE
 rm -rf "$RESULTS" "$OUT" && mkdir -p "$RESULTS" "$OUT"
 CARTS=/tmp/couchmix-carts
 rm -rf "$CARTS" && mkdir -p "$CARTS"
-cp "$SPIKE"/carts/out/*.wasc "$CARTS"/
+cp "$SPIKE"/carts/out/*.cmx "$CARTS"/
 
 python3 "$SPIKE/bt/couchmix_bt.py" --backend fake --results "$RESULTS" > "$RESULTS/bt.out" 2>&1 &
 if [ "$MODE" = screens ]; then

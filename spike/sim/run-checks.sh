@@ -5,6 +5,8 @@
 #   docker run --rm -u root --privileged -v /dev:/dev --memory=1536m --memory-swap=1536m \
 #     -v "$PWD":/spike couchmix-sim sh /spike/sim/run-checks.sh [bench command and args]
 #
+# --privileged also lets bwrap make the games' jails (user namespaces).
+#
 # With no arguments it runs "checks --pad uinput".
 #
 # "sweep [args]" runs bench/cart_sweep.py over bench/carts.json instead,
@@ -45,8 +47,8 @@ RESULTS=/tmp/couchmix-results
 rm -rf "$RESULTS" && mkdir -p "$RESULTS"
 CARTS=/tmp/couchmix-carts
 rm -rf "$CARTS" && mkdir -p "$CARTS"
-cp "$SPIKE"/carts/out/*.wasc "$CARTS"/
-cp "$SPIKE"/carts/thirdparty/*.wasc "$CARTS"/ 2>/dev/null || true
+cp "$SPIKE"/carts/out/*.cmx "$CARTS"/
+cp "$SPIKE"/carts/thirdparty/*.cmx "$CARTS"/ 2>/dev/null || true
 
 # The sweep hears the games through SDL's disk driver (no sound server here).
 GAME_AUDIO=$RESULTS/game-audio.raw

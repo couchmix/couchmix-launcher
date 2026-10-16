@@ -1,6 +1,14 @@
 # Packages (see lib.sh). The launcher's own (PySide6, Qt Quick) are in
 # launcher/packages.txt, which its install-pi.sh installs.
 
+# The couchmix-1 runtime (docs/MILESTONE_021.md, "The runtime"): the
+# libraries a cart's program may take for granted, at trixie's versions.
+# Anything else it needs it ships in its lib/.
+PKGS_RUNTIME=(
+  libsdl2-2.0-0 libsdl2-image-2.0-0 libsdl2-mixer-2.0-0 libsdl2-ttf-2.0-0 libsdl2-net-2.0-0
+  libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libgbm1 libvulkan1 mesa-vulkan-drivers
+  libopenal1 libpipewire-0.3-0t64 libdecor-0-0 libwayland-egl1 libasound2t64 libpulse0
+)
 # What the console runs on. The image has these.
 PKGS_CONSOLE=(
   curl ca-certificates rsync
@@ -8,15 +16,12 @@ PKGS_CONSOLE=(
   python3 python3-pygame python3-evdev python3-dbus-fast fonts-dejavu-core
   pipewire pipewire-pulse wireplumber pipewire-bin
   bluez mesa-utils-bin
+  bubblewrap python3-seccomp
+  "${PKGS_RUNTIME[@]}"
 )
-# What the runner is built with. The image builds it, then removes what
-# these brought in (image/customize.sh) and keeps the runner's libraries.
-PKGS_BUILD=(
-  git cmake g++ make pkg-config
-  libsdl2-dev libegl-dev libgles-dev libasound2-dev libpulse-dev libsamplerate0-dev
-  libx11-dev libxext-dev libxcursor-dev libxi-dev libxfixes-dev libxrandr-dev libxss-dev
-  libwayland-dev libxkbcommon-dev libdecor-0-dev libdrm-dev libgbm-dev
-)
+# What the console builds: the runner's shim (spike/runner/shim.c). The
+# image builds it, then removes what these brought in (image/customize.sh).
+PKGS_BUILD=(make gcc libc6-dev)
 # The bench's: not in the image, where developer mode adds them.
 PKGS_BENCH=(evtest iperf3 python3-venv)
 

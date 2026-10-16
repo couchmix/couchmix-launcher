@@ -169,8 +169,9 @@ SUP_RETRY_S = 0.5
 CLIENT_BACKLOG = 1 << 20  # a client this far behind isn't reading: drop it
 GAME_OWNS_INPUT = ("launching", "running")
 GAME_OWNS_SLOTS = ("launching", "running", "paused")
-MAPPING_FILES = ("~/couchmix/src/wasmcart-native/deps/gamecontrollerdb.txt",
-                 "/build/wasmcart-native/deps/gamecontrollerdb.txt")
+# Extra SDL mappings, if a console has a file of them: by default SDL's own
+# (the games get only SDL's own, so the launcher sees pads as they do).
+MAPPING_FILES = ("~/couchmix/gamecontrollerdb.txt",)
 
 # SDL_GameControllerButton -> action. GUIDE is missing on purpose: Home
 # comes from the raw joystick button (see Pad.guide). SDL's buttons are
@@ -1953,7 +1954,7 @@ def main():
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"), help="the supervisor's")
     p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))
     p.add_argument("--mappings", default=None,
-                   help="SDL mapping file, the runner's (default: its gamecontrollerdb.txt if found; "
+                   help="SDL mapping file (default: ~/couchmix/gamecontrollerdb.txt if there is one; "
                         "'' for SDL's built-in mappings only)")
     args = p.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))

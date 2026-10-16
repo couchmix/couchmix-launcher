@@ -20,9 +20,8 @@ U=couch
 H=/home/$U
 UID_=$(id -u $U)
 
-install -d -o $U -g $U $H/couchmix $H/couchmix/bin $H/couchmix/results $H/.config/systemd/user $H/.config/couchmix $H/.config/labwc
+install -d -o $U -g $U $H/couchmix $H/couchmix/results $H/.config/systemd/user $H/.config/couchmix $H/.config/labwc
 ln -sfn /spike $H/couchmix-spike
-ln -sfn /usr/local/bin/wasmcart-run $H/couchmix/bin/wasmcart-run
 ln -sfn /spike/carts/out $H/couchmix/carts
 cp /spike/pi/systemd/* $H/.config/systemd/user/
 if [ -n "${COUCHMIX_LAUNCHER:-}" ]; then
