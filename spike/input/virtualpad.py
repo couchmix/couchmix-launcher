@@ -1,79 +1,88 @@
-"""The pads a game sees (milestone 021): one uinput gamepad per player
-slot, "Couchmix Pad N", which couchmix-input feeds from the real pad in
-that slot while the game has the pads.
+"""The pads a game sees (milestone 021): for each player slot, a uinput
+clone of the real pad in it, which couchmix-input feeds with the real
+pad's own input, Home taken out, while the game has the pads.
 
-A game reads only these. The jail's /dev/input is /dev/couchmix-pads, where
-each virtual pad's node is made as it appears (by the udev rule
+A clone has the real pad's name, bus, vendor, product and version and its
+buttons and axes, so a game's SDL takes it for that pad: the same mapping,
+the same type (and button pictures), the same name to show. Its phys,
+"couchmix/padN", is how couchmix-input knows its own.
+
+A game reads only clones. The jail's /dev/input is /dev/couchmix-pads,
+where each clone's node is made as it appears (by the udev rule
 71-couchmix-pads.rules on the console, or here when we're root, as in the
 sim); real pads and keyboards aren't there at all.
 
-A virtual pad follows the kernel's gamepad layout, which SDL maps by
-itself (SDL's positions: a b x y on BTN_SOUTH, BTN_EAST, BTN_X, BTN_Y), with
-both sticks, both triggers, the d-pad as a hat, and rumble. It has no Home:
-Home stays the console's. Rumble a game asks for (a force-feedback upload,
-then play) comes back here as a request for the real pad's motors.
+Rumble a game asks for (a force-feedback upload, then play) comes back here
+as a request for the real pad's motors.
 """
 
 import fcntl
 import os
 
 try:
-    from evdev import AbsInfo, UInput, ecodes as e
-except ImportError:  # the Mac's Python: the mapping is still testable
-    AbsInfo = UInput = e = None
+    from evdev import InputDevice, UInput
+except ImportError:  # the Mac's Python
+    InputDevice = UInput = None
 
-NAME = "Couchmix Pad"
-VENDOR, PRODUCT, VERSION = 0x1209, 0xC0C1, 1  # pid.codes' open range: ours alone on a console
+PHYS = "couchmix/pad"
 PADS_DIR = "/dev/couchmix-pads"
 UI_GET_SYSNAME = (2 << 30) | (64 << 16) | (ord("U") << 8) | 44
-
-# SDL_GameControllerButton -> evdev key, as SDL's own mapping of a gamepad
-# with these keys reads them back (checked in the sim: a b x y back start
-# leftstick rightstick leftshoulder rightshoulder).
-BTN_SOUTH, BTN_EAST, BTN_X, BTN_Y = 0x130, 0x131, 0x133, 0x134
-BTN_TL, BTN_TR, BTN_SELECT, BTN_START, BTN_THUMBL, BTN_THUMBR = 0x136, 0x137, 0x13A, 0x13B, 0x13D, 0x13E
-BUTTONS = {0: BTN_SOUTH, 1: BTN_EAST, 2: BTN_X, 3: BTN_Y, 4: BTN_SELECT, 6: BTN_START,
-           7: BTN_THUMBL, 8: BTN_THUMBR, 9: BTN_TL, 10: BTN_TR}
-DPAD = {11: ("y", -1), 12: ("y", 1), 13: ("x", -1), 14: ("x", 1)}  # SDL's up down left right
-EV_SYN, EV_KEY, EV_ABS, EV_FF, EV_UINPUT = 0, 1, 3, 0x15, 0x0101
-ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ, ABS_HAT0X, ABS_HAT0Y = 0, 1, 2, 3, 4, 5, 0x10, 0x11
-# SDL_GameControllerAxis -> evdev axis: left x/y, right x/y, then the triggers.
-AXES = {0: ABS_X, 1: ABS_Y, 2: ABS_RX, 3: ABS_RY, 4: ABS_Z, 5: ABS_RZ}
+EV_SYN, EV_KEY, EV_ABS, EV_MSC, EV_FF, EV_UINPUT = 0, 1, 3, 4, 0x15, 0x0101
+BTN_JOYSTICK, KEY_MAX = 0x120, 0x2FF
 UI_FF_UPLOAD, UI_FF_ERASE = 1, 2
 FF_RUMBLE = 0x50
 
 
-def capabilities():
-    stick = AbsInfo(0, -32768, 32767, 16, 128, 0)
-    trigger = AbsInfo(0, 0, 32767, 0, 0, 0)
-    hat = AbsInfo(0, -1, 1, 0, 0, 0)
-    return {e.EV_KEY: sorted(set(BUTTONS.values())),
-            e.EV_ABS: [(ABS_X, stick), (ABS_Y, stick), (ABS_RX, stick), (ABS_RY, stick),
-                       (ABS_Z, trigger), (ABS_RZ, trigger), (ABS_HAT0X, hat), (ABS_HAT0Y, hat)],
-            e.EV_FF: [FF_RUMBLE]}
+def is_ours(phys):
+    return bool(phys) and phys.startswith(PHYS)
 
 
-def is_ours(name):
-    return bool(name) and (name == NAME or name.startswith(NAME + " "))
+def sdl_button_codes(keys):
+    """The key code of each of SDL's raw joystick buttons, in its order:
+    BTN_JOYSTICK and up first, then the codes below it (SDL's Linux
+    joystick driver numbers them so)."""
+    keys = sorted(set(keys))
+    return [k for k in keys if BTN_JOYSTICK <= k < KEY_MAX] + [k for k in keys if k < BTN_JOYSTICK]
 
 
 class VirtualPad:
-    """One slot's virtual pad. button() and axis() take SDL's numbers and
-    values, as couchmix-input reads the real pad; zero() lets everything go
-    (a pause: the game sees nothing held while the launcher has the pads)."""
+    """One slot's clone of a real pad. forward() takes what was read from
+    the real pad's node; zero() lets everything go (a pause: the game sees
+    nothing held while the launcher has the pads)."""
 
-    def __init__(self, slot, uinput=None, pads_dir=PADS_DIR):
+    def __init__(self, slot, source, home_button=None, uinput=None, pads_dir=PADS_DIR):
+        """source: the real pad's event node (eventN). home_button: SDL's
+        raw button number for its Home, whose key is never passed on."""
         self.slot = slot
-        self.ui = uinput or UInput(capabilities(), name=f"{NAME} {slot + 1}", vendor=VENDOR, product=PRODUCT,
-                                   version=VERSION, bustype=0x03, phys=f"couchmix/pad{slot}", max_effects=16)
+        self.source = source
         self.pads_dir = pads_dir
-        self.node = None  # eventN
-        self.dev = None  # (major, minor)
-        self.published = None  # the node we made in pads_dir, if we did
-        self.held = set()  # evdev keys down
-        self.abs = {}  # evdev axis -> value
-        self.hat = {"x": {}, "y": {}}  # d-pad: direction -> held, per axis
+        self.node = None
+        self.dev = None
+        self.published = None
+        self.held = set()
+        self.abs = {}  # code -> (value now, resting value)
         self.effects = {}  # effect id -> (strong, weak, ms)
+        self.home = set()
+        if uinput is None:
+            real = InputDevice(f"/dev/input/{source}")
+            try:
+                caps = real.capabilities(absinfo=True)
+                info, name = real.info, real.name
+            finally:
+                real.close()
+            caps.pop(EV_SYN, None)
+            keys = caps.get(EV_KEY, [])
+            if home_button is not None:
+                codes = sdl_button_codes(keys)
+                if 0 <= home_button < len(codes):
+                    self.home.add(codes[home_button])
+            self.home.add(0x13C)  # BTN_MODE, whatever SDL calls it
+            for code, ai in caps.get(EV_ABS, []):
+                rest = 0 if ai.min < 0 < ai.max else ai.min
+                self.abs[code] = (rest, rest)
+            uinput = UInput(caps, name=name, vendor=info.vendor, product=info.product, version=info.version,
+                            bustype=info.bustype, phys=f"{PHYS}{slot}", max_effects=16 if EV_FF in caps else 0)
+        self.ui = uinput
         self.find_node()
 
     @property
@@ -84,7 +93,7 @@ class VirtualPad:
         buf = bytearray(64)
         try:
             fcntl.ioctl(self.ui.fd, UI_GET_SYSNAME, buf)
-        except OSError:
+        except (OSError, TypeError):
             return
         sysname = bytes(buf).split(b"\0")[0].decode()
         base = f"/sys/devices/virtual/input/{sysname}"
@@ -115,63 +124,46 @@ class VirtualPad:
         except OSError:
             return None
 
-    def write(self, typ, code, value):
-        self.ui.write(typ, code, value)
-
-    def syn(self):
-        self.ui.write(EV_SYN, 0, 0)
-
-    def button(self, sdl_button, down):
-        """A real pad's button, by SDL's number. False for one the game
-        doesn't get (Home, the extra buttons)."""
-        if sdl_button in DPAD:
-            axis, way = DPAD[sdl_button]
-            self.hat[axis][way] = down
-            held = [w for w, d in self.hat[axis].items() if d]
-            value = held[0] if len(held) == 1 else 0
-            code = ABS_HAT0X if axis == "x" else ABS_HAT0Y
-            if self.abs.get(code, 0) != value:
-                self.abs[code] = value
-                self.write(EV_ABS, code, value)
-                self.syn()
-            return True
-        code = BUTTONS.get(sdl_button)
-        if code is None:
-            return False
-        if (code in self.held) == down:
-            return True
-        (self.held.add if down else self.held.discard)(code)
-        self.write(EV_KEY, code, 1 if down else 0)
-        self.syn()
-        return True
-
-    def axis(self, sdl_axis, value):
-        code = AXES.get(sdl_axis)
-        if code is None:
-            return False
-        if code in (ABS_Z, ABS_RZ):
-            value = max(0, value)
-        if self.abs.get(code, 0) != value:
-            self.abs[code] = value
-            self.write(EV_ABS, code, value)
-            self.syn()
-        return True
+    def forward(self, events):
+        """The real pad's events, (type, code, value), as read: keys and
+        axes passed on (not Home), reports closed as the real pad closes
+        them."""
+        pending = False
+        for typ, code, value in events:
+            if typ == EV_KEY:
+                if code in self.home:
+                    continue
+                (self.held.add if value else self.held.discard)(code)
+            elif typ == EV_ABS:
+                if code not in self.abs:
+                    continue
+                self.abs[code] = (value, self.abs[code][1])
+            elif typ == EV_SYN:
+                if pending and code == 0:  # SYN_REPORT
+                    self.ui.write(EV_SYN, 0, 0)
+                    pending = False
+                continue
+            elif typ != EV_MSC:
+                continue
+            self.ui.write(typ, code, value)
+            pending = True
+        if pending:
+            self.ui.write(EV_SYN, 0, 0)
 
     def zero(self):
-        """Everything let go, the sticks centred."""
+        """Everything let go, every axis at rest."""
         changed = False
         for code in sorted(self.held):
-            self.write(EV_KEY, code, 0)
+            self.ui.write(EV_KEY, code, 0)
             changed = True
         self.held.clear()
-        for code, value in list(self.abs.items()):
-            if value:
-                self.write(EV_ABS, code, 0)
+        for code, (value, rest) in sorted(self.abs.items()):
+            if value != rest:
+                self.ui.write(EV_ABS, code, rest)
+                self.abs[code] = (rest, rest)
                 changed = True
-        self.abs = {}
-        self.hat = {"x": {}, "y": {}}
         if changed:
-            self.syn()
+            self.ui.write(EV_SYN, 0, 0)
 
     def read_ff(self):
         """The game's force-feedback traffic: uploads and erases answered,
@@ -200,10 +192,7 @@ class VirtualPad:
                 self.ui.end_erase(er)
             elif ev.type == EV_FF:
                 eff = self.effects.get(ev.code)
-                if eff and ev.value > 0:
-                    plays.append(eff)
-                else:
-                    plays.append((0, 0, 0))
+                plays.append(eff if eff and ev.value > 0 else (0, 0, 0))
         return plays
 
     def close(self):

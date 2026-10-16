@@ -354,6 +354,9 @@ class FakeSDL:
     def controllers(self):
         return [(i, d[0]) for i, d in sorted(self.devices.items())]
 
+    def node(self, index):
+        return self.nodes.get(index)
+
     def open(self, index):
         iid, name, _ = self.devices[index]
         return f"gc{iid}", name, self.nodes.get(index), 8, True
@@ -1515,7 +1518,9 @@ class UinputTest(unittest.TestCase):
         self.assertIsNotNone(node, "a virtual pad's node in the pads directory")
         dev = InputDevice(os.path.join(self.pads_dir, node))
         self.addCleanup(dev.close)
-        self.assertEqual(dev.name, "Couchmix Pad 1")
+        # A clone: the real pad's name and IDs, so the game's SDL maps it as that pad.
+        self.assertEqual((dev.name, dev.info.vendor, dev.info.product, dev.phys),
+                         ("Microsoft X-Box 360 pad", 0x045E, 0x028E, "couchmix/pad0"))
         os.set_blocking(dev.fd, False)
         self.sup.set_state("running")
         time.sleep(0.3)
@@ -1527,18 +1532,18 @@ class UinputTest(unittest.TestCase):
         self.write(e.EV_ABS, e.ABS_HAT0X, 0)
         self.write(e.EV_ABS, e.ABS_X, 20000)
         self.assertEqual(self.virtual_events(dev, 7), [
-            (e.EV_KEY, e.BTN_SOUTH, 1), (e.EV_KEY, e.BTN_SOUTH, 0),
+            (e.EV_KEY, e.BTN_A, 1), (e.EV_KEY, e.BTN_A, 0),
             (e.EV_KEY, e.BTN_X, 1), (e.EV_KEY, e.BTN_X, 0),
             (e.EV_ABS, e.ABS_HAT0X, 1), (e.EV_ABS, e.ABS_HAT0X, 0),
             (e.EV_ABS, e.ABS_X, 20000)])
         # Home is the console's: the supervisor gets it, the game nothing.
         self.write(e.EV_KEY, e.BTN_B, 1)
-        self.assertEqual(self.virtual_events(dev, 1), [(e.EV_KEY, e.BTN_EAST, 1)])
+        self.assertEqual(self.virtual_events(dev, 1), [(e.EV_KEY, e.BTN_B, 1)])
         self.write(e.EV_KEY, e.BTN_MODE, 1)
         self.write(e.EV_KEY, e.BTN_MODE, 0)
         self.wait(lambda: self.sup.state == "paused")
         # Paused: B and the stick let go; then nothing reaches the game.
-        self.assertEqual(sorted(self.virtual_events(dev, 2)), [(e.EV_KEY, e.BTN_EAST, 0), (e.EV_ABS, e.ABS_X, 0)])
+        self.assertEqual(sorted(self.virtual_events(dev, 2)), [(e.EV_KEY, e.BTN_B, 0), (e.EV_ABS, e.ABS_X, 0)])
         self.write(e.EV_KEY, e.BTN_A, 1)
         self.write(e.EV_KEY, e.BTN_A, 0)
         self.assertEqual(self.virtual_events(dev, 1, timeout=0.5), [])
@@ -1550,35 +1555,85 @@ class UinputTest(unittest.TestCase):
         self.assertEqual(os.listdir(self.pads_dir), [], "its node gone with the game")
 
     def test_a_games_rumble_reaches_the_real_pad(self):
-        """Force feedback the game uploads and plays on its virtual pad
-        drives the real pad's motors, for the effect's length."""
-        from evdev import InputDevice, ecodes as e, ff
+        """Force feedback the game uploads and plays on its clone drives the
+        real pad's motors: here a second uinput pad with rumble, whose
+        uploads a thread answers and records."""
+        import select
+        import threading
+        from evdev import AbsInfo, InputDevice, UInput, ecodes as e, ff
+        stick = AbsInfo(0, -32768, 32767, 16, 128, 0)
+        caps = {e.EV_KEY: [e.BTN_A, e.BTN_B, e.BTN_X, e.BTN_Y, e.BTN_TL, e.BTN_TR, e.BTN_SELECT, e.BTN_START,
+                           e.BTN_MODE, e.BTN_THUMBL, e.BTN_THUMBR],
+                e.EV_ABS: [(e.ABS_X, stick), (e.ABS_Y, stick), (e.ABS_RX, stick), (e.ABS_RY, stick),
+                           (e.ABS_Z, AbsInfo(0, 0, 255, 0, 0, 0)), (e.ABS_RZ, AbsInfo(0, 0, 255, 0, 0, 0)),
+                           (e.ABS_HAT0X, AbsInfo(0, -1, 1, 0, 0, 0)), (e.ABS_HAT0Y, AbsInfo(0, -1, 1, 0, 0, 0))],
+                e.EV_FF: [e.FF_RUMBLE]}
+        real = UInput(caps, name="Rumble pad", vendor=0x045E, product=0x028E, version=0x110,
+                      bustype=e.BUS_USB, phys="m4in-test/ffpad", max_effects=16)
+        got, stop = [], threading.Event()
+
+        def answer():
+            effects = {}
+            while not stop.is_set():
+                try:
+                    if not select.select([real.fd], [], [], 0.05)[0]:
+                        continue
+                    events = list(real.read())
+                except (OSError, ValueError):  # closed under it at the end
+                    return
+                for ev in events:
+                    if ev.type == e.EV_UINPUT and ev.code == e.UI_FF_UPLOAD:
+                        up = real.begin_upload(ev.value)
+                        r = up.effect.u.ff_rumble_effect
+                        effects[up.effect.id] = (r.strong_magnitude, r.weak_magnitude)
+                        up.retval = 0
+                        real.end_upload(up)
+                    elif ev.type == e.EV_UINPUT and ev.code == e.UI_FF_ERASE:
+                        er = real.begin_erase(ev.value)
+                        er.retval = 0
+                        real.end_erase(er)
+                    elif ev.type == e.EV_FF and ev.value:
+                        got.append(effects.get(ev.code))
+        t = threading.Thread(target=answer, daemon=True)
+        t.start()
+        self.addCleanup(real.close)
+        self.addCleanup(stop.set)
+        self.wait(lambda: any(p["key"] == "m4in-test/ffpad" for p in self.ui.events("pads")[-1]["pads"]))
         self.sup.set_state("idle")
         time.sleep(0.3)
         self.sup.set_state("running")
-        node = None
+        clone = None
         for _ in range(200):
-            nodes = sorted(os.listdir(self.pads_dir)) if os.path.isdir(self.pads_dir) else []
-            if nodes:
-                node = nodes[0]
+            for n in sorted(os.listdir(self.pads_dir)) if os.path.isdir(self.pads_dir) else []:
+                d = InputDevice(os.path.join(self.pads_dir, n))
+                name = d.name
+                d.close()
+                if name == "Rumble pad":
+                    clone = os.path.join(self.pads_dir, n)
+                    break
+            if clone:
                 break
             time.sleep(0.02)
-        dev = InputDevice(os.path.join(self.pads_dir, node))
-        self.addCleanup(dev.close)
-        rumble = ff.Rumble(strong_magnitude=0xC000, weak_magnitude=0x4000)
-        effect = ff.Effect(e.FF_RUMBLE, -1, 0, ff.Trigger(0, 0), ff.Replay(300, 0), ff.EffectType(ff_rumble_effect=rumble))
-        eid = dev.upload_effect(effect)
-        dev.write(e.EV_FF, eid, 1)
-        motors = []
+        self.assertIsNotNone(clone, "the rumble pad's clone")
+        # The game, in a process of its own as a game is: this one answers
+        # the real pad's uploads, which python-evdev's blocking upload
+        # (holding the GIL) would keep it from.
+        game = subprocess.run([sys.executable, "-c", f"""
+from evdev import InputDevice, ecodes as e, ff
+dev = InputDevice({clone!r})
+eff = ff.Effect(e.FF_RUMBLE, -1, 0, ff.Trigger(0, 0), ff.Replay(300, 0),
+                ff.EffectType(ff_rumble_effect=ff.Rumble(strong_magnitude=0xC000, weak_magnitude=0x4000)))
+eid = dev.upload_effect(eff)
+dev.write(e.EV_FF, eid, 1)
+import time; time.sleep(0.5)
+dev.erase_effect(eid)
+"""], capture_output=True, text=True, timeout=40)
+        self.assertEqual(game.returncode, 0, game.stderr)
         deadline = time.monotonic() + 3
-        while time.monotonic() < deadline and not any(m.get("on") is False for m in motors):
-            with open(os.path.join(self.tmp, "input.jsonl")) as f:
-                motors = [json.loads(line) for line in f if '"motors"' in line]
-            time.sleep(0.05)
-        self.assertTrue(motors and motors[0]["on"] and motors[0]["key"] == "m4in-test/pad0", motors)
-        self.assertEqual((motors[0]["low"], motors[0]["high"]), (0xC000, 0x4000))
-        self.assertTrue(any(m["on"] is False for m in motors), "stopped once its 300 ms were up")
-        dev.erase_effect(eid)
+        while time.monotonic() < deadline and not got:
+            time.sleep(0.02)
+        self.assertTrue(got, "the real pad was played")
+        self.assertEqual(got[0], (0xC000, 0x4000))
 
     def test_home_twice_inside_250_ms(self):
         """SDL's controller layer would drop the second press: it holds
