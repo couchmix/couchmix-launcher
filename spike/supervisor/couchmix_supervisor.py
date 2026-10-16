@@ -900,6 +900,9 @@ class Supervisor:
                        "-p", "MemorySwapMax=0",
                        "-p", f"TasksMax={self.args.tasks_max}",
                        "-p", f"CPUWeight={self.args.game_cpu_weight}",
+                       # A stale scope's stop (reap_stale): SIGTERM, then
+                       # SIGKILL this long after, not systemd's 90 s.
+                       "-p", f"TimeoutStopSec={max(1, round(self.args.quit_grace))}s",
                        "--"] + cmd
             # Without a scope the game shares our cgroup, whose OOM count
             # has every earlier game's kills in it: count from here.

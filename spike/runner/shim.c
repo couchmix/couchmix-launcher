@@ -29,6 +29,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -93,16 +94,39 @@ static uint64_t now_us(void)
     return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
 }
 
+/* One write of under PIPE_BUF bytes: atomic, so lines from the game's own
+ * load progress (A lines) can't interleave with ours. With the supervisor
+ * gone the pipe has no reader: SIGPIPE would kill the game before the next
+ * supervisor could SIGTERM it to save, so it's held off for the write and
+ * swallowed, and the heartbeat stops. */
+static void send_line(const char *line, int n)
+{
+    int fd = hb_fd;
+    if (fd < 0)
+        return;
+    sigset_t pipe_set, old;
+    sigemptyset(&pipe_set);
+    sigaddset(&pipe_set, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &pipe_set, &old);
+    ssize_t r;
+    while ((r = write(fd, line, (size_t)n)) < 0 && errno == EINTR)
+        ;
+    if (r < 0 && errno == EPIPE) {
+        hb_fd = -1;
+        struct timespec zero = {0, 0};
+        sigset_t pending;
+        sigpending(&pending);
+        if (sigismember(&pending, SIGPIPE) && !sigismember(&old, SIGPIPE))
+            sigtimedwait(&pipe_set, NULL, &zero);
+    }
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+}
+
 static void beat(char kind, unsigned long long a, unsigned long long b)
 {
-    if (hb_fd < 0)
-        return;
     char line[64];
     int n = snprintf(line, sizeof line, "%c %llu %llu\n", kind, a, b);
-    /* One write of under PIPE_BUF bytes: atomic, so lines from the game's
-     * own load progress (A lines) can't interleave with these. */
-    while (write(hb_fd, line, (size_t)n) < 0 && errno == EINTR)
-        ;
+    send_line(line, n);
 }
 
 static long envnum(const char *k, long dflt)
@@ -527,12 +551,9 @@ static void presented(void)
         return;
     if (!started) {
         started = 1;
-        if (hb_fd >= 0) {
-            char line[80];
-            int n = snprintf(line, sizeof line, "I 1 %lld %llu\n", save_max, (unsigned long long)now_us());
-            while (write(hb_fd, line, (size_t)n) < 0 && errno == EINTR)
-                ;
-        }
+        char line[80];
+        int n = snprintf(line, sizeof line, "I 1 %lld %llu\n", save_max, (unsigned long long)now_us());
+        send_line(line, n);
         if (ctl_fd >= 0) {
             pthread_t t;
             pthread_attr_t at;

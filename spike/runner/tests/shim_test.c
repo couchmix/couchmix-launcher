@@ -187,6 +187,13 @@ int main(int argc, char **argv)
     l = line(300);
     CHECK(l[0] == 0 || l[0] == 'P', "no R after a quit: %s", l);
 
+    /* The supervisor gone: no reader on the heartbeat. A present mustn't
+     * die of SIGPIPE (the next supervisor SIGTERMs the game to save it). */
+    close(hb);
+    SDL_GL_SwapWindow(NULL);
+    SDL_GL_SwapWindow(NULL);
+    CHECK(1, "unreachable if SIGPIPE killed it");
+
     printf(fails ? "shim test: %d failed\n" : "shim test: ok\n", fails);
     return fails != 0;
 }
