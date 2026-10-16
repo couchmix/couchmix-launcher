@@ -2,7 +2,7 @@
 """Milestone 001 checks, run against a live supervisor and launcher.
 
   couchmix_bench.py checks [--pad uinput|none] [--only name,name]
-  couchmix_bench.py perf --cart blocks4-wat.wasc --cart hello_gl.wasc
+  couchmix_bench.py perf --cart hello_gl.cmx --cart probe.cmx
   couchmix_bench.py perf-file runs/xyz.frames          (analyze any frames file)
   couchmix_bench.py audio [--pause-mode sigstop|coop]
 
@@ -416,7 +416,7 @@ def sc_home_resume(ctx, mode):
     a = ctx.args
     ctx.ensure_idle()
     ctx.sup.call("set_pause_mode", mode=mode)
-    r, ev = ctx.launch("probe.wasc")
+    r, ev = ctx.launch("probe.cmx")
     if not ev:
         return {"passed": False, "error": f"probe did not start: {r}"}
     time.sleep(1.0)
@@ -508,7 +508,7 @@ def sc_stale_input(ctx, mode):
         return {"skipped": "needs --pad uinput"}
     ctx.ensure_idle()
     ctx.sup.call("set_pause_mode", mode=mode)
-    r, ev = ctx.launch("probe.wasc")
+    r, ev = ctx.launch("probe.cmx")
     if not ev:
         return {"passed": False, "error": f"probe did not start: {r}"}
     pad = ctx.pad
@@ -565,7 +565,7 @@ def sc_home_library_resume(ctx):
         return {"skipped": "needs the Qt launcher (milestone 014's home; the stand-in keeps the old Home menu)"}
     ctx.ensure_idle()
     ctx.sup.call("set_pause_mode", mode="coop")
-    r, ev = ctx.launch("probe.wasc")
+    r, ev = ctx.launch("probe.cmx")
     if not ev:
         return {"passed": False, "error": f"probe did not start: {r}"}
     time.sleep(1.0)
@@ -621,7 +621,7 @@ def sc_options_close(ctx):
     if not ctx.qt_launcher():
         return {"skipped": "needs the Qt launcher (the stand-in keeps the old Home menu)"}
     ctx.ensure_idle()
-    r, ev = ctx.launch("probe.wasc")
+    r, ev = ctx.launch("probe.cmx")
     if not ev:
         return {"passed": False, "error": f"probe did not start: {r}"}
     time.sleep(1.0)
@@ -659,7 +659,7 @@ def sc_background_input(ctx):
     if not ctx.pad:
         return {"skipped": "needs --pad uinput"}
     ctx.ensure_idle()
-    r, ev = ctx.launch("probe.wasc")
+    r, ev = ctx.launch("probe.cmx")
     if not ev:
         return {"passed": False, "error": f"probe did not start: {r}"}
     time.sleep(1.0)
@@ -691,7 +691,7 @@ def sc_paused_not_hung(ctx, mode):
     """A paused game outlives the heartbeat deadline without being killed."""
     ctx.ensure_idle()
     ctx.sup.call("set_pause_mode", mode=mode)
-    r, ev = ctx.launch("probe.wasc")
+    r, ev = ctx.launch("probe.cmx")
     if not ev:
         return {"passed": False, "error": f"probe did not start: {r}"}
     time.sleep(0.5)
@@ -714,7 +714,7 @@ def sc_paused_not_hung(ctx, mode):
 def sc_quit(ctx):
     """Quit to library: SIGTERM, the runner exits cleanly, the scope is gone."""
     ctx.ensure_idle()
-    ctx.launch("probe.wasc")
+    ctx.launch("probe.cmx")
     time.sleep(0.5)
     unit = ctx.last_launch().get("unit")
     m = ctx.sup.mark()
@@ -739,7 +739,7 @@ def sc_quit(ctx):
 def sc_launch_progress(ctx):
     """The Qt launcher's starting screen. A fast cart (probe) gets none: the
     launcher freezes behind it on the clear frame it drew before the
-    launch. A slow one (zz-slow, a billion steps in wc_init) gets it from a
+    launch. A slow one (zz-slow, benchcart spinning 3 s first) gets it from a
     second in until its first frame. Either way the game's window maps
     below the launcher's (the labwc rule) and the supervisor raises it once
     the launcher, frozen on a clear frame, says "cleared" (hold_raise): so
@@ -796,16 +796,15 @@ def sc_launch_progress(ctx):
               and not out["fallback_freezes"] and not out["hidden_frames"] and out["game_active"] is not False)
         return out, bool(ok), shown, running, t
 
-    fast, fast_ok, fast_shown, _, _ = run("probe.wasc")
+    fast, fast_ok, fast_shown, _, _ = run("probe.cmx")
     m = ctx.sup.mark()
     t_quit = time.monotonic()
     ctx.sup.call("quit")
     ctx.sup.wait_state("idle", m, 10)
-    path = os.path.join(ctx.args.carts, "zz-slow.wasc")
-    with open(path, "wb") as f:
-        f.write(slow_cart())
+    path = os.path.join(ctx.args.carts, "zz-slow.cmx")
+    bench_cart(path, "Slow", "--slow-start", 3)
     try:
-        slow, slow_ok, slow_shown, running, t = run("zz-slow.wasc", after=t_quit)
+        slow, slow_ok, slow_shown, running, t = run("zz-slow.cmx", after=t_quit)
         ctx.screenshot("slow-cart-running")
         m = ctx.sup.mark()
         t_home = ctx.press_home()
@@ -832,7 +831,7 @@ def sc_restart_game(ctx):
     launcher's Restart game went with the Home menu in milestone 014; the
     command stays, and so does this check, at the supervisor."""
     ctx.ensure_idle()
-    r, ev = ctx.launch("probe.wasc")
+    r, ev = ctx.launch("probe.cmx")
     if not ev:
         return {"passed": False, "error": f"probe did not start: {r}"}
     time.sleep(0.5)
@@ -872,7 +871,7 @@ def sc_force_quit_paused(ctx):
     game falls back to when a game won't quit; the Home menu's Force quit
     went with it in milestone 014)."""
     ctx.ensure_idle()
-    ctx.launch("probe.wasc")
+    ctx.launch("probe.cmx")
     time.sleep(0.5)
     m = ctx.sup.mark()
     ctx.press_home()
@@ -889,10 +888,10 @@ def sc_force_quit_paused(ctx):
 
 
 def sc_hang(ctx):
-    """A cart that spins inside wc_render() is detected and killed."""
+    """A cart that stops drawing frames (spinning in its own code) is detected and killed."""
     ctx.ensure_idle()
     m = ctx.sup.mark()
-    r, ev = ctx.launch("hang.wasc")
+    r, ev = ctx.launch("hang.cmx")
     if not ev:
         return {"passed": False, "error": f"hang cart did not start: {r}"}
     term = ctx.sup.wait_terminated(m, 30)
@@ -916,16 +915,16 @@ def sc_hang(ctx):
 def sc_crash_repeated(ctx):
     """Three traps in a row block the cart until failures are reset."""
     ctx.ensure_idle()
-    ctx.sup.call("reset_failures", cart="crash.wasc")
+    ctx.sup.call("reset_failures", cart="crash.cmx")
     reasons = []
     for _ in range(3):
         m = ctx.sup.mark()
-        ctx.sup.call("launch", cart="crash.wasc")
+        ctx.sup.call("launch", cart="crash.cmx")
         term = ctx.sup.wait_terminated(m, 20)
         reasons.append(term and term.get("reason"))
         ctx.sup.wait_state("idle", m, 5)
-    fourth = ctx.sup.call("launch", cart="crash.wasc")
-    ctx.sup.call("reset_failures", cart="crash.wasc")
+    fourth = ctx.sup.call("launch", cart="crash.cmx")
+    ctx.sup.call("reset_failures", cart="crash.cmx")
     ok = reasons == ["trap"] * 3 and not fourth.get("ok") and fourth.get("reason") == "repeated_failures"
     return {"passed": ok, "metrics": {"reasons": reasons, "fourth_launch": fourth.get("reason")}}
 
@@ -957,20 +956,20 @@ def sc_crash_repeated_restart(ctx):
     if not ctx.systemd():
         return {"skipped": "needs the systemd user services"}
     ctx.ensure_idle()
-    ctx.sup.call("reset_failures", cart="crash.wasc")
+    ctx.sup.call("reset_failures", cart="crash.cmx")
     reasons, counts, back = [], [], []
     for _ in range(3):
         m = ctx.sup.mark()
-        ctx.sup.call("launch", cart="crash.wasc")
+        ctx.sup.call("launch", cart="crash.cmx")
         term = ctx.sup.wait_terminated(m, 20)
         reasons.append(term and term.get("reason"))
         ctx.sup.wait_state("idle", m, 5)
         back.append(round(kill_supervisor(ctx), 2))
-        counts.append(failures(ctx, "crash.wasc"))
-    fourth = ctx.sup.call("launch", cart="crash.wasc")
-    ctx.sup.call("reset_failures", cart="crash.wasc")
+        counts.append(failures(ctx, "crash.cmx"))
+    fourth = ctx.sup.call("launch", cart="crash.cmx")
+    ctx.sup.call("reset_failures", cart="crash.cmx")
     back.append(round(kill_supervisor(ctx), 2))
-    after_reset = failures(ctx, "crash.wasc")
+    after_reset = failures(ctx, "crash.cmx")
     ok = (reasons == ["trap"] * 3 and counts == [1, 2, 3] and not fourth.get("ok")
           and fourth.get("reason") == "repeated_failures" and after_reset == 0)
     return {"passed": ok, "metrics": {
@@ -980,93 +979,50 @@ def sc_crash_repeated_restart(ctx):
 
 
 def sc_malformed(ctx):
-    """A cart that isn't valid wasm is rejected before anything runs."""
+    """A cart whose program isn't there is rejected before anything runs."""
     ctx.ensure_idle()
-    path = os.path.join(ctx.args.carts, "zz-malformed.wasc")
+    path = os.path.join(ctx.args.carts, "zz-malformed.cmx")
     with zipfile.ZipFile(path, "w") as z:
-        z.writestr("manifest.json", json.dumps({"name": "malformed", "abi": 4}))
-        z.writestr("cart.wasm", b"this is not wasm")
+        z.writestr("manifest.json", json.dumps({"couchmix": 1, "name": "malformed", "exec": ["bin/game"]}))
+        z.writestr("bin/readme.txt", b"no program here")
     try:
-        r = ctx.sup.call("launch", cart="zz-malformed.wasc")
+        r = ctx.sup.call("launch", cart="zz-malformed.cmx")
     finally:
         os.remove(path)
     ok = not r.get("ok") and r.get("reason") == "malformed"
     return {"passed": ok, "metrics": {"reason": r.get("reason"), "detail": r.get("detail")}}
 
 
-def init_cart(name_, init, locals_=b"\x00"):
-    """A .wasc written byte by byte (no Zig needed), with init as the body
-    of its wc_init: wc_get_info returns a wc_info_t at 1024 (ABI 4, 8x8)
-    and wc_render does nothing. The same module as spike/tests'
-    test_library_kit.init_cart, which this bench mustn't depend on."""
-    def leb(n):
-        out = bytearray()
-        while True:
-            b, n = n & 0x7F, n >> 7
-            out.append(b | 0x80 if n else b)
-            if not n:
-                return bytes(out)
-
-    def vec(items):
-        return leb(len(items)) + b"".join(items)
-
-    def sec(sid, payload):
-        return bytes([sid]) + leb(len(payload)) + payload
-
-    def name(s):
-        return leb(len(s)) + s.encode()
-
-    def body(code, decl=b"\x00"):
-        return leb(len(decl) + len(code) + 1) + decl + code + b"\x0b"
-
-    info = b"".join(n.to_bytes(4, "little") for n in (4, 8, 8, 4096) + (0,) * 9)
-    module = (b"\0asm\x01\x00\x00\x00"
-              + sec(1, vec([b"\x60\x00\x01\x7f", b"\x60\x00\x00"]))
-              + sec(3, vec([b"\x00", b"\x01", b"\x01"])) + sec(5, vec([b"\x00\x01"]))
-              + sec(7, vec([name("memory") + b"\x02\x00", name("wc_get_info") + b"\x00\x00",
-                            name("wc_init") + b"\x00\x01", name("wc_render") + b"\x00\x02"]))
-              + sec(10, vec([body(b"\x41\x80\x08"), body(init, locals_), body(b"")]))
-              + sec(11, vec([b"\x00\x41\x80\x08\x0b" + leb(len(info)) + info])))
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("manifest.json", json.dumps({"name": name_, "version": "1.0", "abi": 4}))
-        z.writestr("cart.wasm", module)
-    return buf.getvalue()
+BENCHCART = os.path.join(os.path.dirname(os.path.abspath(__file__)), "benchcart", "benchcart.cmx")
 
 
-def stall_cart():
-    """wc_init spins forever: it loads, but never draws a frame."""
-    return init_cart("Stall", b"\x03\x40\x0c\x00\x0b")  # loop, br 0, end
-
-
-def slow_cart(count=10**9):
-    """wc_init counts to count (under 2**31), then the cart runs: a billion
-    took 2.2 s in the Docker sim, longer on the Pi."""
-    imm, n = bytearray(), count  # count as a signed LEB128
-    while True:
-        b, n = n & 0x7F, n >> 7
-        if n == 0 and not b & 0x40:
-            imm.append(b)
-            break
-        imm.append(b | 0x80)
-    # loop: local.get 0, i32.const 1, i32.add, local.tee 0, i32.const count, i32.lt_u, br_if 0
-    return init_cart("Slow", b"\x03\x40\x20\x00\x41\x01\x6a\x22\x00\x41" + bytes(imm)
-                     + b"\x49\x0d\x00\x0b", locals_=b"\x01\x01\x7f")
+def bench_cart(path, name, *args, **manifest):
+    """benchcart (bench/benchcart) as a cart at path: its program, run with
+    args, under a manifest named name (plus whatever else is given)."""
+    with zipfile.ZipFile(BENCHCART) as z:
+        files = [(i, z.read(i)) for i in z.infolist()]
+    with zipfile.ZipFile(path + ".part", "w", zipfile.ZIP_DEFLATED) as z:
+        for info, data in files:
+            if info.filename == "manifest.json":
+                m = json.loads(data)
+                m.update(name=name, exec=["bin/benchcart"] + [str(a) for a in args], **manifest)
+                data = json.dumps(m).encode()
+            z.writestr(info, data)
+    os.replace(path + ".part", path)
 
 
 def sc_launch_deadline(ctx):
-    """A cart stuck in wc_init is killed at the launch deadline, and the
+    """A cart that never draws a frame is killed at the launch deadline, and the
     launcher says it took too long to start (the Qt launcher's toast; the
     stand-in's message line isn't logged)."""
     ctx.ensure_idle()
     starts = [e for e in ctx.sup_events() if e["kind"] == "supervisor_start"]
     deadline = (starts[-1].get("args") or {}).get("launch_deadline", 15.0) if starts else 15.0
-    path = os.path.join(ctx.args.carts, "zz-stall.wasc")
-    with open(path, "wb") as f:
-        f.write(stall_cart())
+    path = os.path.join(ctx.args.carts, "zz-stall.cmx")
+    bench_cart(path, "Stall", "--stall")
     try:
         m = ctx.sup.mark()
-        r = ctx.sup.call("launch", cart="zz-stall.wasc")
+        r = ctx.sup.call("launch", cart="zz-stall.cmx")
         if not r.get("ok"):
             return {"passed": False, "error": f"stall cart refused: {r}"}
         launch = ctx.last_launch()
@@ -1074,7 +1030,7 @@ def sc_launch_deadline(ctx):
         ctx.sup.wait_state("idle", m, 5)
     finally:
         os.remove(path)
-        ctx.sup.call("reset_failures", cart="zz-stall.wasc")
+        ctx.sup.call("reset_failures", cart="zz-stall.cmx")
     kills = [e for e in ctx.sup_events(launch["t"]) if e["kind"] == "kill"]
     killed_after = kills[0]["t"] - launch["t"] if kills else None
     told = None
@@ -1099,7 +1055,7 @@ def sc_oom(ctx):
     """memhog grows until the cgroup's MemoryMax kills it; the launcher stays responsive."""
     ctx.ensure_idle()
     m = ctx.sup.mark()
-    r, ev = ctx.launch("memhog.wasc")
+    r, ev = ctx.launch("memhog.cmx")
     if not ev:
         return {"passed": False, "error": f"memhog did not start: {r}"}
     rtts = []
@@ -1123,277 +1079,7 @@ def sc_oom(ctx):
                                             "launcher_active": ctx.active("couchmix-launcher")}}
 
 
-# ─── big asset loads (milestone 019) ──────────────────────────────────────
-
-MiB = 1 << 20
-# The big_loads cart's two assets: (name, size, deflated). Stored random
-# bytes, as baked art that's compressed already is, and text-like bytes
-# that deflate takes to about half. Both are loaded into one buffer.
-BIG_ASSETS = (("a256.bin", 256 * MiB, False), ("b600.bin", 600 * MiB, True))
-# The load_loop cart's one asset: a small one, loaded over and over.
-LOOP_ASSETS = (("s1.bin", 1 * MiB, False),)
-# The validator's one-file cap (library/validate.py's CAPS["entry_bytes"],
-# 512 MiB since 2026-10-08), which the supervisor's is unless it has
-# --max-entry-bytes.
-ENTRY_CAP = 512 * MiB
-
-
-def bigload_main_assets(entry_cap):
-    """BIG_ASSETS as the console takes them: its validator refuses a file
-    over entry_cap, so the deflated one is as big as that allows (512 MiB
-    as shipped), which is still past the heartbeat deadline on the Pi from
-    a cold card."""
-    if entry_cap >= BIG_ASSETS[1][1]:
-        return BIG_ASSETS
-    size = min(BIG_ASSETS[1][1], entry_cap)
-    return BIG_ASSETS[0], (f"b{size >> 20}.bin", size, True)
-BL_INFO, BL_TIME, BL_STEP, BL_NEXT, BL_FLAG, BL_STRS, BL_FB = 0x400, 0x500, 0x600, 0x608, 0x610, 0x800, 0x1000
-BL_DEST = 1 * MiB
-
-
-def bigload_marks(k):
-    """The words planted at the start and end of asset k, which the cart
-    checks after loading it."""
-    head = 0x4C474942 + k  # "BIGL"
-    return head, head ^ 0xFFFFFFFF
-
-
-def bigload_wasm(threaded, start_ms, gap_ms=2000.0, assets=None, loop=False):
-    """The big_loads cart's module, ABI 4, 8x8, byte by byte like
-    init_cart. assets: BIG_ASSETS unless given. wc_render waits until the
-    cart's time_ms reaches start_ms,
-    then loads the first asset (a256.bin) and, gap_ms of game time later,
-    the second (b600.bin), both into the buffer at BL_DEST, and logs
-    "bigload a256 ok" (or BAD) when the size and both planted words are
-    right; the same for the second. Game time
-    leaves out a long load past its first 250 ms (the runner's clamp), so
-    the gap comes after the load. threaded: a WASI-threads cart instead
-    (shared memory, imported as the runner's threads need), whose wc_render
-    logs "bigload worker start" at start_ms, spawns a thread that makes the
-    same two loads, and logs "bigload worker done" once it has, rendering
-    all the while. loop: at start_ms wc_render loads the first asset over
-    and over and never returns, as a cart stuck in a retry loop would."""
-    assets = assets or BIG_ASSETS
-    def leb(n):
-        out = bytearray()
-        while True:
-            b, n = n & 0x7F, n >> 7
-            out.append(b | 0x80 if n else b)
-            if not n:
-                return bytes(out)
-
-    def sleb(n):
-        out = bytearray()
-        while True:
-            b, n = n & 0x7F, n >> 7
-            if (n == 0 and not b & 0x40) or (n == -1 and b & 0x40):
-                out.append(b)
-                return bytes(out)
-            out.append(b | 0x80)
-
-    def vec(items):
-        return leb(len(items)) + b"".join(items)
-
-    def sec(sid, payload):
-        return bytes([sid]) + leb(len(payload)) + payload
-
-    def name(s):
-        return leb(len(s)) + s.encode()
-
-    def i32(v):
-        return b"\x41" + sleb(v - (1 << 32) if v >= 1 << 31 else v)
-
-    def f64(v):
-        return b"\x44" + struct.pack("<d", v)
-
-    load32, store32 = b"\x28\x02\x00", b"\x36\x02\x00"
-    load64, store64 = b"\x2b\x03\x00", b"\x39\x03\x00"
-    eq, and_, if_, else_, end, ret = b"\x46", b"\x71", b"\x04\x40", b"\x05", b"\x0b", b"\x0f"
-
-    strs, data = {}, []
-
-    def s(text):
-        if text not in strs:
-            b = text.encode()
-            at = data[-1][0] + len(data[-1][1]) + 1 if data else BL_STRS
-            strs[text] = (at, len(b))
-            data.append((at, b))
-        return strs[text]
-
-    imports = [name("wasi") + name("thread-spawn") + b"\x00" + leb(4)] if threaded else []
-    imports += [name("env") + name("wc_log") + b"\x00" + leb(2),
-                name("env") + name("wc_load_asset") + b"\x00" + leb(3)]
-    spawn, log_fn, load_fn = 0, len(imports) - 2, len(imports) - 1
-    get_info = len(imports)
-    region = max(size for _, size, _ in assets)
-    pages = (BL_DEST + region) // 65536 + 1
-
-    def call(f):
-        return b"\x10" + leb(f)
-
-    def log(text):
-        p, n = s(text)
-        return i32(p) + i32(n) + call(log_fn)
-
-    def load(k, local):
-        nm, size, _ = assets[k]
-        head, tail = bigload_marks(k)
-        p, n = s(nm)
-        label = nm.split(".")[0]
-        return (i32(p) + i32(n) + i32(BL_DEST) + i32(region) + call(load_fn) + b"\x21" + leb(local)
-                + b"\x20" + leb(local) + i32(size) + eq
-                + i32(BL_DEST) + load32 + i32(head) + eq + and_
-                + i32(BL_DEST + size - 4) + load32 + i32(tail) + eq + and_
-                + if_ + log(f"bigload {label} ok") + else_ + log(f"bigload {label} BAD") + end)
-
-    time_ms = i32(BL_TIME) + load64
-    timed = time_ms + i32(BL_NEXT) + load64 + b"\x66" + and_       # && time_ms >= next
-    flagged = i32(BL_FLAG) + b"\xfe\x10\x02\x00" + and_               # && the thread's flag
-
-    def step(k, body, cond):
-        return i32(BL_STEP) + load32 + i32(k) + eq + cond + if_ + body + ret + end
-
-    def then(k):  # on to step k, gap_ms of game time from now
-        return (i32(BL_STEP) + i32(k) + store32
-                + i32(BL_NEXT) + time_ms + f64(gap_ms) + b"\xa0" + store64)
-
-    if threaded:
-        render = (step(0, log("bigload worker start") + i32(0) + call(spawn) + i32(0) + b"\x48"
-                       + if_ + log("bigload worker BAD spawn") + end + then(1), timed)
-                  + step(1, log("bigload worker done") + then(2), flagged))
-        thread = load(0, 2) + load(1, 2) + i32(BL_FLAG) + i32(1) + b"\xfe\x17\x02\x00"
-    elif loop:
-        p, n = s(assets[0][0])
-        spin = (b"\x03\x40" + i32(p) + i32(n) + i32(BL_DEST) + i32(region) + call(load_fn) + b"\x1a"
-                + b"\x0c\x00" + end)  # loop: wc_load_asset, drop, br 0
-        render = step(0, log("bigload loop start") + spin, timed)
-    else:
-        render = step(0, load(0, 0) + then(1), timed) + step(1, load(1, 0) + then(2), timed)
-    init = i32(BL_NEXT) + f64(float(start_ms)) + store64
-
-    def body(code, locals_=b"\x00"):
-        b = locals_ + code + end
-        return leb(len(b)) + b
-
-    funcs = [b"\x00", b"\x01", b"\x01"] + ([b"\x02"] if threaded else [])
-    codes = [body(i32(BL_INFO)), body(init), body(render, b"\x01\x01\x7f")]
-    exports = [name("wc_get_info") + b"\x00" + leb(get_info), name("wc_init") + b"\x00" + leb(get_info + 1),
-               name("wc_render") + b"\x00" + leb(get_info + 2)]
-    if threaded:
-        imports.append(name("env") + name("memory") + b"\x02\x03" + leb(pages) + leb(pages))
-        codes.append(body(thread, b"\x01\x01\x7f"))
-        exports.append(name("wasi_thread_start") + b"\x00" + leb(get_info + 3))
-        memory = b""
-    else:
-        memory = sec(5, vec([b"\x01" + leb(pages) + leb(pages)]))
-        exports.append(name("memory") + b"\x02\x00")
-    info = struct.pack("<18I", 4, 8, 8, BL_FB, 0, 0, 0, 0, 0, 0, BL_TIME, *([0] * 7))
-    segs = [(BL_INFO, info)] + data
-    types = [b"\x60\x00\x01\x7f", b"\x60\x00\x00", b"\x60\x02\x7f\x7f\x00",
-             b"\x60\x04\x7f\x7f\x7f\x7f\x01\x7f", b"\x60\x01\x7f\x01\x7f"]
-    return (b"\0asm\x01\x00\x00\x00" + sec(1, vec(types)) + sec(2, vec(imports)) + sec(3, vec(funcs))
-            + memory + sec(7, vec(exports)) + sec(10, vec(codes))
-            + sec(11, vec([b"\x00" + i32(a) + end + leb(len(d)) + d for a, d in segs])))
-
-
-def bigload_cart(path, threaded, start_ms, assets=None, loop=False):
-    """Writes the big_loads cart to path, a chunk at a time (it's about
-    560 MB): manifest.json, cart.wasm (bigload_wasm) and assets (BIG_ASSETS
-    unless given), each with its marks planted at its start and end. A zip of its own making,
-    under 4 GiB, so no zip64, and deflated at level 1 to be quick on the
-    Pi. Returns the seconds it took."""
-    t0 = time.monotonic()
-    date = (2026 - 1980) << 9 | 10 << 5 | 7
-    chunk = 4 * MiB
-    r = random.Random(19)
-    words = [bytes(r.choice(b"etaoinshrdlucmfwyp") for _ in range(r.randint(2, 9))) for _ in range(4000)]
-    text = bytearray()
-    while len(text) < chunk:
-        text += r.choice(words) + b" "
-    text = bytes(text[:chunk])
-
-    assets = assets or BIG_ASSETS
-
-    def pieces(k):
-        _, size, deflated = assets[k]
-        head, tail = bigload_marks(k)
-        for at in range(0, size, chunk):
-            b = bytearray(text if deflated else os.urandom(chunk))[:size - at]
-            if at == 0:
-                b[:4] = struct.pack("<I", head)
-            if at + len(b) == size:
-                b[-4:] = struct.pack("<I", tail)
-            yield bytes(b)
-
-    manifest = json.dumps({"name": "Big Loads" + (" (threads)" if threaded else ""), "version": "1.0",
-                           "abi": 4}).encode()
-    files = [("manifest.json", False, [manifest]),
-             ("cart.wasm", False, [bigload_wasm(threaded, start_ms, assets=assets, loop=loop)])]
-    files += [(nm, deflated, pieces(k)) for k, (nm, _, deflated) in enumerate(assets)]
-    entries = []
-    with open(path, "wb") as f:
-        for nm, deflated, chunks in files:
-            nb, ofs, method = nm.encode(), f.tell(), 8 if deflated else 0
-            f.write(bytes(30 + len(nb)))
-            z = zlib.compressobj(1, zlib.DEFLATED, -15) if deflated else None
-            crc = csize = usize = 0
-            for c in chunks:
-                crc, usize = zlib.crc32(c, crc), usize + len(c)
-                out = z.compress(c) if z else c
-                f.write(out)
-                csize += len(out)
-            if z:
-                out = z.flush()
-                f.write(out)
-                csize += len(out)
-            after = f.tell()
-            f.seek(ofs)
-            f.write(struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, 0, method, 0, date, crc, csize, usize,
-                                len(nb), 0) + nb)
-            f.seek(after)
-            entries.append((nb, method, crc, csize, usize, ofs))
-        cd = f.tell()
-        for nb, method, crc, csize, usize, ofs in entries:
-            f.write(struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, 0, method, 0, date, crc, csize,
-                                usize, len(nb), 0, 0, 0, 0, 0, ofs) + nb)
-        f.write(struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, len(entries), len(entries), f.tell() - cd, cd, 0))
-    return time.monotonic() - t0
-
-
-def drop_caches():
-    """Write back, then drop the page cache, so the next reads come off the
-    card as a game's first loads after a boot do. The Pi's console user has
-    sudo without a password; the sim's bench is root. False if neither
-    works (a container whose /proc/sys is read-only)."""
-    cmd = ["sh", "-c", "sync && echo 3 > /proc/sys/vm/drop_caches"]
-    if os.geteuid() != 0:
-        cmd = ["sudo", "-n"] + cmd
-    try:
-        return subprocess.run(cmd, capture_output=True, timeout=300).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-
-
-def vm_hwm(pid):
-    """A process's peak resident memory (VmHWM) in bytes, or None. Unlike
-    the scope's memory.peak, it leaves out the page cache, which a cold
-    load fills as fast as it reads and which the kernel takes back at
-    MemoryMax instead of killing anything."""
-    try:
-        with open(f"/proc/{pid}/status") as f:
-            for line in f:
-                if line.startswith("VmHWM:"):
-                    return int(line.split()[1]) * 1024
-    except (OSError, ValueError, IndexError):
-        pass
-    return None
-
-
-def parse_size(s):
-    """systemd's sizes as the supervisor takes them: 1G, 600M, 4096."""
-    s = str(s).strip().upper()
-    mult = {"K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}.get(s[-1:], 1)
-    return int(float(s[:-1] if mult > 1 else s) * mult)
+# ─── loads (milestone 019's protocol, sent by the game) ────────────────────
 
 
 def sup_args(ctx):
@@ -1407,314 +1093,109 @@ def sup_args(ctx):
     return {}
 
 
-def read_text(path):
-    try:
-        with open(path, errors="replace") as f:
-            return f.read()
-    except OSError:
-        return ""
-
-
-def bigload_seen(seen, text, keys):
-    """When each of keys first showed in a log the bench is polling."""
-    for k in keys:
-        if k not in seen and k in text:
-            seen[k] = time.monotonic()
-
-
-def big_load_keys(assets):
-    return [f"bigload {nm.split('.')[0]} {r}" for nm, _, _ in assets for r in ("ok", "BAD")]
-
-
-def big_loads_main(ctx, sa, mem_max):
-    """big_loads on the main thread, through the supervisor: see
-    sc_big_loads."""
-    warmup = float(sa.get("warmup", 10.0))
-    deadline = float(sa.get("heartbeat_deadline", ctx.args.heartbeat_deadline))
-    cart = "zz-bigload.wasc"
-    path = os.path.join(ctx.args.carts, cart)
-    # The validator's one-file cap, unless the supervisor was started with
-    # another.
-    cap = parse_size(sa.get("max_entry_bytes")) if sa.get("max_entry_bytes") else ENTRY_CAP
-    assets = bigload_main_assets(cap)
-    (a_name, a_total, _), (b_name, b_total, _) = assets
-    a_label, b_label = a_name.split(".")[0], b_name.split(".")[0]
+def loads_run(ctx, sa, name, *args, until=60, home_at=None):
+    """benchcart with args through the supervisor, in coop pause mode:
+    (terminated, the launch, its events, what Home found) once it ends or
+    until seconds pass (then it's quit). home_at: seconds after the first
+    frame to press Home, and Resume 1.5 s later."""
     ctx.ensure_idle()
-    out = {"entry_cap_mib": cap >> 20, "assets_mib": [a_total >> 20, b_total >> 20],
-           "cart_build_s": round(bigload_cart(path, False, (warmup + 2) * 1000, assets=assets), 1)}
-    # The launcher lists it again, as after a couchmix-dev push: Home then
-    # shows its tile first and focused, and A on it resumes.
-    ctx.sup.call("carts_changed")
-    time.sleep(1.0)
-    mode = ctx.sup.call("status").get("pause_mode")
-    # Home mid-load is the runner's own suspend: SIGSTOP would stop the
-    # load wherever it was.
     ctx.sup.call("set_pause_mode", mode="coop")
-    t_home = t_res = susp = launch = resumed = a_num = None
-    try:
-        out["page_cache_dropped"] = drop_caches()
-        r, ev = ctx.launch(cart, timeout=float(sa.get("launch_deadline", 15.0)) + 5)
-        if not r.get("ok"):
-            return False, {**out, "error": f"refused: {r}"}
-        if not ev:
-            return False, {**out, "error": "the cart never drew its first frame"}
-        launch = ctx.last_launch()
-        seen = {}
-        stop_by = time.monotonic() + warmup + 120
-        while time.monotonic() < stop_by:
-            evs = ctx.sup_events(launch["t"])
-            if any(e["kind"] == "terminated" for e in evs):
-                break
-            bigload_seen(seen, read_text(launch["log"]), big_load_keys(assets))
-            b_done = any(k.startswith(f"bigload {b_label}") for k in seen)
-            if a_num is None and any(k.startswith(f"bigload {a_label}") for k in seen):
-                # The first asset is in (its log line comes straight after
-                # the load): its load number, or none if it sent no
-                # progress. The second's are past it, which tells the two
-                # apart when they're the same size.
-                a_num = max((e["load"] for e in evs if e["kind"] == "loading" and e["total"] == a_total),
-                            default=0)
-            if t_home is None:
-                if b_done:
-                    break  # over before Home could go in: reported below
-                if a_num is not None and any(e["kind"] == "loading" and e["total"] == b_total
-                                             and e["load"] > a_num and e["done"] < e["total"] for e in evs):
-                    t_home = ctx.press_home()
-            elif t_res is None:
-                susp = next((e for e in evs if e["kind"] == "runner_suspended"
-                             and e["runner_us"] / 1e6 >= t_home), None)
-                if susp and time.monotonic() - susp["runner_us"] / 1e6 >= 1.0:
-                    m = ctx.sup.mark()
-                    if ctx.pad:
-                        t_res = ctx.pad.tap("a")  # the suspended game's tile
-                    else:
-                        t_res = time.monotonic()
-                        ctx.sup.call("resume", t=t_res)
-                    resumed = ctx.sup.wait_state("running", m, 3) is not None
-            elif b_done and time.monotonic() - t_res >= 1.5:
-                break
-            time.sleep(0.05)
-        out["vm_hwm_mib"] = (vm_hwm(launch["pid"]) or 0) >> 20
-        if ctx.sup.call("status").get("state") in ("running", "paused"):
-            ctx.sup.call("quit")
-        term = None
-        for _ in range(300):
-            term = next((e for e in ctx.sup_events(launch["t"]) if e["kind"] == "terminated"), None)
-            if term:
-                break
-            time.sleep(0.05)
-    finally:
-        if launch and ctx.sup.call("status").get("state") != "idle":
-            ctx.ensure_idle()
-        if mode:
-            ctx.sup.call("set_pause_mode", mode=mode)
-        os.remove(path)
-        ctx.sup.call("carts_changed")
-        ctx.sup.call("reset_failures", cart=cart)
-    evs = ctx.sup_events(launch["t"])
-    loads = [e for e in evs if e["kind"] == "loading"]
-    frames = [f[1] for f in read_frames(launch["frames"])]
-
-    def facts(label, second, total):
-        # The second asset's loads are numbered past the first's (a_num).
-        ls = [e for e in loads if e["total"] == total
-              and (a_num is None or (e["load"] > a_num) == second)]
-        mid = [e for e in ls if e["done"] < total]
-        end = next((e["runner_us"] / 1e6 for e in ls if e["done"] >= total), None)
-        start = [t for t in frames if mid and t < mid[0]["runner_us"] / 1e6]
-        after = [t for t in frames if end is not None and t > end]
-        return {"loaded": f"bigload {label} ok" in seen,
-                "progress_records": len(ls), "seen_mid_load": bool(mid), "seen_at_end": end is not None,
-                "load_s": round(end - start[-1], 2) if end and start else None,
-                "load_end_to_frame_s": round(after[0] - end, 3) if after else None}, end
-
-    out["a_stored"], _ = facts(a_label, False, a_total)
-    out["b_deflated"], b_end = facts(b_label, True, b_total)
-    s_at = susp and susp["runner_us"] / 1e6
-    home = {"pressed_mid_load": bool(t_home and b_end and t_home < b_end),
-            "home_to_load_end_s": round(b_end - t_home, 2) if t_home and b_end else None,
-            # The runner's bound: the suspend comes when the frame the load
-            # is in ends (wasmcart-native src/main.c).
-            "load_end_to_suspended_s": round(s_at - b_end, 3) if s_at and b_end else None,
-            "resumed": resumed,
-            "frames_while_paused": len([t for t in frames if s_at and t_res and s_at + 0.005 < t < t_res]),
-            "resume_to_frame_s": next((round(t - t_res, 3) for t in frames if t_res and t > t_res), None)}
-    out["home_mid_load"] = home
-    out["reason"] = term and term.get("reason")
-    out["detail"] = term and term.get("detail")
-    out["scope_memory_peak_mib"] = term and term.get("memory_peak") and term["memory_peak"] >> 20
-    a, b = out["a_stored"], out["b_deflated"]
-    ok = (out["reason"] == "quit" and a["loaded"] and b["loaded"]
-          and all(x["seen_mid_load"] and x["seen_at_end"] for x in (a, b))
-          and a["load_end_to_frame_s"] is not None and a["load_end_to_frame_s"] < 0.5
-          and home["pressed_mid_load"] and home["load_end_to_suspended_s"] is not None
-          and 0 <= home["load_end_to_suspended_s"] < 0.5 and home["frames_while_paused"] == 0
-          and home["resume_to_frame_s"] is not None and home["resume_to_frame_s"] < 1.0
-          and 0 < out["vm_hwm_mib"] << 20 < mem_max)
-    if not home["pressed_mid_load"] and b["loaded"]:
-        out["error"] = f"the {b_total >> 20} MiB load was over before Home went in"
-    out["heartbeat_deadline_s"] = deadline
-    return ok, out
-
-
-def big_loads_worker(ctx, sa, mem_max):
-    """big_loads from a WASI thread: see sc_big_loads. The runner directly,
-    offscreen, in a scope with the game's MemoryMax where there are user
-    scopes, with its heartbeat fd read here."""
-    deadline = float(sa.get("heartbeat_deadline", ctx.args.heartbeat_deadline))
-    runner = sa.get("runner") or "wasmcart-run"
-    path = os.path.join(ctx.out_dir, "zz-bigload-threads.wasc")
-    out = {"cart_build_s": round(bigload_cart(path, True, 1000), 1)}
-    keys = ["bigload worker start", "bigload worker done", "bigload worker BAD"] + big_load_keys(BIG_ASSETS)
-    frames, seen, hwm = [], {}, 0
-    proc = None
-    try:
-        out["page_cache_dropped"] = drop_caches()
-        r, w = os.pipe()
-        env = {**os.environ, "COUCHMIX_HEARTBEAT_FD": str(w), "SDL_VIDEODRIVER": "offscreen",
-               "SDL_RENDER_DRIVER": "software", "SDL_AUDIODRIVER": "dummy"}
-        cmd = [runner, path]
-        out["scope"] = bool(shutil.which("systemd-run") and ctx.systemd())
-        if out["scope"]:
-            cmd = ["systemd-run", "--user", "--scope", "--quiet", f"--unit=couchmix-bench-bigload-{os.getpid()}",
-                   "-p", f"MemoryMax={mem_max}", "-p", "MemorySwapMax=0", "--"] + cmd
-        log_path = os.path.join(ctx.out_dir, "bigload-threads.log")
-        with open(log_path, "wb") as lf:
-            proc = subprocess.Popen(cmd, env=env, pass_fds=(w,), stdout=lf, stderr=subprocess.STDOUT,
-                                    start_new_session=True)
-        os.close(w)
-
-        def beats():
-            with os.fdopen(r, "r") as f:
-                for line in f:
-                    p = line.split()
-                    if len(p) == 3 and p[0] == "F":
-                        frames.append(int(p[2]) / 1e6)
-        threading.Thread(target=beats, daemon=True).start()
-        stop_by = time.monotonic() + 180
-        while time.monotonic() < stop_by and proc.poll() is None:
-            bigload_seen(seen, read_text(log_path), keys)
-            hwm = max(hwm, vm_hwm(proc.pid) or 0)
-            if "bigload worker done" in seen or "bigload worker BAD" in seen:
-                time.sleep(1.0)  # frames after
-                break
-            time.sleep(0.05)
-        hwm = max(hwm, vm_hwm(proc.pid) or 0)
-        out["exited_early"] = proc.poll()
-        if proc.poll() is None:
-            proc.terminate()
-        try:
-            out["rc"] = proc.wait(10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            out["rc"] = proc.wait()
-    finally:
-        if proc and proc.poll() is None:
-            proc.kill()
-        os.remove(path)
-    t0, t1 = seen.get("bigload worker start"), seen.get("bigload worker done")
-    span = [t for t in frames if t0 and t1 and t0 - 0.2 <= t <= t1 + 0.2]
-    gaps = [b - a for a, b in zip(span, span[1:])]
-    out.update({"a256_stored_loaded": "bigload a256 ok" in seen, "b600_deflated_loaded": "bigload b600 ok" in seen,
-                "loads_s": round(t1 - t0, 2) if t0 and t1 else None,
-                "frames_during_loads": len(span),
-                "max_frame_gap_s": round(max(gaps), 3) if gaps else None,
-                "vm_hwm_mib": hwm >> 20})
-    ok = (out["a256_stored_loaded"] and out["b600_deflated_loaded"] and out["exited_early"] is None
-          and out["max_frame_gap_s"] is not None and out["max_frame_gap_s"] < deadline
-          and 0 < hwm < mem_max)
-    return ok, out
-
-
-def big_loads_loop(ctx, sa):
-    """A cart stuck in a loop around wc_load_asset inside one frame (a
-    retry of a load that keeps failing, say): the runner's progress lines
-    keep it alive, but only up to the supervisor's --load-deadline from its
-    last frame; then it's a hang."""
-    load_deadline = float(sa.get("load_deadline") or 30.0)
-    cart = "zz-loadloop.wasc"
+    cart = f"zz-{name}.cmx"
     path = os.path.join(ctx.args.carts, cart)
-    ctx.ensure_idle()
-    bigload_cart(path, False, 1000, assets=LOOP_ASSETS, loop=True)
-    ctx.sup.call("carts_changed")
-    launch = term = None
+    bench_cart(path, name.title(), *args)
+    home = {}
     try:
-        m = ctx.sup.mark()
-        r, ev = ctx.launch(cart)
-        if not ev:
-            return False, {"error": f"the loop cart never drew its first frame: {r}"}
-        launch = ctx.last_launch()
-        term = ctx.sup.wait_terminated(m, load_deadline + 30)
-        ctx.sup.wait_state("idle", m, 5)
-    finally:
-        if launch and ctx.sup.call("status").get("state") != "idle":
-            ctx.ensure_idle()
-        os.remove(path)
-        ctx.sup.call("carts_changed")
         ctx.sup.call("reset_failures", cart=cart)
-    evs = ctx.sup_events(launch["t"])
-    kills = [e for e in evs if e["kind"] == "kill"]
-    loads = [e for e in evs if e["kind"] == "loading"]
-    frames = read_frames(launch["frames"])
-    last = frames[-1][1] if frames else None
-    out = {"load_deadline_s": load_deadline, "reason": term and term.get("reason"),
-           "detail": term and term.get("detail"), "loading_records": len(loads),
-           "last_load_number": max((e["load"] for e in loads), default=None),
-           "kill_after_last_frame_s": round(kills[0]["t"] - last, 2) if kills and last else None}
-    after = out["kill_after_last_frame_s"]
-    ok = (out["reason"] == "hang" and (out["detail"] or "").startswith("loading for ")
-          and after is not None and load_deadline <= after < load_deadline + 1.0)
-    return ok, out
+        m = ctx.sup.mark()
+        r = ctx.sup.call("launch", cart=cart)
+        if not r.get("ok"):
+            return None, None, [], {"error": f"{cart} did not start: {r}"}
+        launch = ctx.last_launch()
+        if not ctx.sup.wait_state("running", m, 20):
+            return None, launch, [], {"error": "no first frame"}
+        t_first = time.monotonic()
+        if home_at is not None:
+            time.sleep(max(0.0, t_first + home_at - time.monotonic()))
+            home["t"] = ctx.press_home()
+            home["paused"] = bool(ctx.sup.wait_state("paused", m, 3))
+            time.sleep(1.5)
+            mr = ctx.sup.mark()
+            home["t_resume"] = time.monotonic()
+            ctx.sup.call("resume")
+            home["resumed"] = bool(ctx.sup.wait_state("running", mr, 3))
+        term = ctx.sup.wait_terminated(m, max(0.0, t_first + until - time.monotonic()))
+        if not term:
+            mq = ctx.sup.mark()
+            ctx.sup.call("quit")
+            term = ctx.sup.wait_terminated(mq, 10)
+        ctx.sup.wait_state("idle", m, 5)
+        return term, launch, ctx.sup_events(launch["t"]), home
+    finally:
+        os.remove(path)
+        ctx.sup.call("reset_failures", cart=cart)
 
 
-def sc_big_loads(ctx):
-    """Milestone 019: a game that loads a big asset mid-game, from a cold
-    page cache, isn't ended. Each part's page cache is dropped first, as
-    after a boot: a stored 256 MiB asset, then a deflated 600 MiB one.
+def sc_loads(ctx):
+    """A game's load progress (the A lines, milestone 019's protocol, which
+    a native game sends itself; docs/MILESTONE_021.md): a long load mid-game
+    with its bytes moving isn't a hang; one whose bytes stop is, at the
+    heartbeat deadline; and one that loads for ever without a frame is ended
+    at --load-deadline. benchcart does each, after the warm-up (so the
+    heartbeat deadline is the one that applies).
 
-    Main thread, through the supervisor: zz-bigload.wasc loads both once
-    the warm-up is over (the launch deadline would cover them before), in
-    coop pause mode. Home goes in during the 600 MiB load. Passes if the
-    game ends only at the bench's Quit; each load reports progress (the
-    supervisor's "loading" records, from the runner's A lines) mid-load and
-    at its end; frames come back within 0.5 s of the 256 MiB load's end;
-    the suspend comes within 0.5 s of the 600 MiB load's end (the runner
-    finishes a load before it suspends), with no frames until Resume and a
-    frame within 1 s of it; and the runner's peak RSS stays under the
-    game's MemoryMax. The 600 MiB asset is over the validator's one-file
-    cap (512 MiB), so on a supervisor without --max-entry-bytes 600M (or
-    more) the second asset is a deflated 512 MiB one instead.
-
-    From a WASI thread: the runner runs zz-bigload-threads.wasc itself
-    (the console has taken threaded carts since 2026-10-08, but not its
-    600 MiB asset), offscreen, in a scope with MemoryMax where there are
-    user scopes. Its thread makes the same two
-    loads while wc_render goes on. Passes if both load, frames keep coming within the
-    heartbeat deadline, and the peak RSS stays under MemoryMax.
-
-    Then the hang check: a cart spinning in wc_render is still ended at
-    the deadline (detected within half a second past it). And a cart stuck
-    in a loop of 1 MiB loads inside one frame, sending progress for ever,
-    is ended as a hang at the supervisor's --load-deadline after its last
-    frame (within a second past it)."""
+    Moving: 6 s of progress 11 s in, with Home pressed 2 s into it. Passes
+    if it ends only at the bench's Quit, the supervisor logged its loading,
+    the pause took effect only once the load was over (the shim pauses at
+    the next frame), and frames came back after Resume.
+    Stalled: its bytes stop 1 s into a 10 s load: a hang, with where the
+    load stopped in the detail, within the deadline plus a second.
+    Looping: a hang "loading for ..." at --load-deadline after its last
+    frame, within a second past it."""
     sa = sup_args(ctx)
-    mem_max = parse_size(sa.get("memory_max", "1G"))
     deadline = float(sa.get("heartbeat_deadline", ctx.args.heartbeat_deadline))
-    main_ok, main = big_loads_main(ctx, sa, mem_max)
-    worker_ok, worker = big_loads_worker(ctx, sa, mem_max)
-    hang = sc_hang(ctx)
-    detect = (hang.get("metrics") or {}).get("detect_s")
-    hang_ok = bool(hang.get("passed")) and detect is not None and detect < deadline + 0.5
-    loop_ok, loop = big_loads_loop(ctx, sa)
-    return {"passed": main_ok and worker_ok and hang_ok and loop_ok, "metrics": {
-        "memory_max_mib": mem_max >> 20, "main_thread": main, "worker_thread": worker,
-        "hang": hang.get("metrics") or hang, "load_loop": loop}}
+    load_deadline = float(sa.get("load_deadline", 30.0))
+    out = {}
+
+    term, launch, evs, home = loads_run(ctx, sa, "load", "--load-at", 11, "--load-seconds", 6,
+                                        until=22, home_at=13)
+    loading = [e for e in evs if e["kind"] == "loading"]
+    susp = next((e for e in evs if e["kind"] == "runner_suspended"), None)
+    load_end = max((e["t"] for e in loading if e.get("done") == e.get("total")), default=None)
+    frames_after = [f for f in read_frames(launch["frames"]) if home.get("t_resume") and f[1] > home["t_resume"]] \
+        if launch else []
+    out["moving"] = {"reason": term and term.get("reason"), "loading_records": len(loading),
+                     "paused": home.get("paused"), "resumed": home.get("resumed"),
+                     "suspend_after_load_end_s": round(susp["t"] - load_end, 2) if susp and load_end else None,
+                     "frames_after_resume": len(frames_after), **({"error": home["error"]} if "error" in home else {})}
+    moving_ok = (out["moving"]["reason"] == "quit" and loading and home.get("paused") and home.get("resumed")
+                 and susp and load_end and 0 <= susp["t"] - load_end < 0.5 and frames_after)
+
+    term, launch, evs, _ = loads_run(ctx, sa, "load-stall", "--load-at", 11, "--load-seconds", 10,
+                                     "--load-stall", 1, until=30)
+    kills = [e for e in evs if e["kind"] == "kill"]
+    moved = max((e["t"] for e in evs if e["kind"] == "loading"), default=None)
+    out["stalled"] = {"reason": term and term.get("reason"), "detail": term and term.get("detail"),
+                      "kill_after_last_move_s": round(kills[0]["t"] - moved, 2) if kills and moved else None}
+    stall_ok = (out["stalled"]["reason"] == "hang" and "loading stopped at" in (out["stalled"]["detail"] or "")
+                and kills and moved and kills[0]["t"] - moved < deadline + 1.5)
+
+    term, launch, evs, _ = loads_run(ctx, sa, "load-loop", "--load-at", 11, "--load-loop",
+                                     until=11 + load_deadline + 10)
+    kills = [e for e in evs if e["kind"] == "kill"]
+    frames = read_frames(launch["frames"]) if launch else []
+    last = frames[-1][1] if frames else None
+    out["looping"] = {"reason": term and term.get("reason"), "detail": term and term.get("detail"),
+                      "kill_after_last_frame_s": round(kills[0]["t"] - last, 2) if kills and last else None}
+    after = out["looping"]["kill_after_last_frame_s"]
+    loop_ok = (out["looping"]["reason"] == "hang" and (out["looping"]["detail"] or "").startswith("loading for ")
+               and after is not None and load_deadline <= after < load_deadline + 1.0)
+    return {"passed": bool(moving_ok and stall_ok and loop_ok), "metrics": out}
 
 
 def sc_gl(ctx):
     """A GL cart launches (through Xwayland) and survives Home and Resume."""
     ctx.ensure_idle()
-    r, ev = ctx.launch("hello_gl.wasc")
+    r, ev = ctx.launch("hello_gl.cmx")
     if not ev:
         return {"passed": False, "error": f"GL cart did not start: {r}"}
     launch = ctx.last_launch()
@@ -1749,7 +1230,7 @@ def sc_restart_supervisor(ctx):
     if not ctx.systemd():
         return {"skipped": "needs the systemd user services"}
     ctx.ensure_idle()
-    ctx.launch("probe.wasc")
+    ctx.launch("probe.cmx")
     time.sleep(0.5)
     game = ctx.last_launch()
     ctx.sup.call("sync", timeout=60)  # the launch, pending, is on disk
@@ -1765,9 +1246,9 @@ def sc_restart_supervisor(ctx):
     reaped = [e for e in ctx.sup_events(t) if e["kind"] == "reap_stale"]
     # Killed inside its first --launched-after (10 s): a launch the
     # supervisor didn't see the end of, which the next one counts.
-    launched = any(e["kind"] == "launched" and e.get("cart") == "probe.wasc" for e in ctx.sup_events(game["t"]))
-    counted = failures(ctx, "probe.wasc")
-    ctx.sup.call("reset_failures", cart="probe.wasc")
+    launched = any(e["kind"] == "launched" and e.get("cart") == "probe.cmx" for e in ctx.sup_events(game["t"]))
+    counted = failures(ctx, "probe.cmx")
+    ctx.sup.call("reset_failures", cart="probe.cmx")
     ok = st.get("state") == "idle" and r.stdout.strip() != "active" and reaped and counted == (0 if launched else 1)
     return {"passed": bool(ok), "metrics": {"supervisor_back_s": round(back - t, 2),
                                             "state": st.get("state"), "stale_game_reaped": bool(reaped),
@@ -1849,7 +1330,7 @@ def sc_pad_slots(ctx):
             return {"passed": False, "error": "launcher did not number both pads", **out}
 
         t_launch = time.monotonic()
-        r, ev = ctx.launch("probe4.wasc")
+        r, ev = ctx.launch("probe4.cmx")
         if not ev:
             return {"passed": False, "error": f"probe4 did not start: {r}", **out}
         time.sleep(1.0)
@@ -2170,7 +1651,7 @@ def sc_no_discovery(ctx):
     if session:  # open since before the bench's pad came: close it
         out["closed_first"] = bool(close_pairing(ctx, bt, session))
     out["library"] = nothing_scans(bt, 5.0)
-    r, ev = ctx.launch("probe.wasc")
+    r, ev = ctx.launch("probe.cmx")
     if not ev:
         return {"passed": False, "error": f"probe did not start: {r}", **out}
     out["game"] = nothing_scans(bt, 5.0)
@@ -2202,7 +1683,7 @@ class CartHost:
             for fn, data in files.items():
                 z.writestr(fn, data)
         body = buf.getvalue()
-        path = "/" + re.sub(r"[^a-z0-9]+", "-", name.lower()) + f"-{int(time.time() * 1000)}.wasc"
+        path = "/" + re.sub(r"[^a-z0-9]+", "-", name.lower()) + f"-{int(time.time() * 1000)}.cmx"
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802 -- the stdlib's name
@@ -2304,79 +1785,41 @@ def library_check(ctx):
     return None
 
 
-def sc_network_question(ctx):
-    """The network question, end to end (milestone 007, through milestone
-    014's screens): a game whose manifest asks for the network, added by
-    URL. A on its tile asks first; Not now (B) starts it with the runner's
-    networking off (--no-net) and keeps that answer; the next A asks
-    nothing. Allow network in its Game info (Options, Game info) starts the
-    one after with it on. The game is removed after."""
+def sc_network_none(ctx):
+    """No game gets the network in milestone 021 (the door that grants a
+    manifest's endpoints is the next milestone's): a game whose manifest
+    asks for an endpoint, added by URL. A on its tile starts it with no
+    question; its launch has no network, and its record no domains for the
+    launcher to ask about. The game is removed after."""
     why = library_check(ctx)
     if why:
         return {"skipped": why}
     ctx.ensure_idle()
-    host = CartHost(ctx, "Bench Network", "probe.wasc", net={"domains": ["peer.test"]})
-    gid, out = None, {}
+    host = CartHost(ctx, "Bench Network", "probe.cmx",
+                    net={"endpoints": [{"host": "peer.test", "port": 443, "proto": "tcp"}]})
+    gid, out, ok = None, {}, False
     try:
         gid, err = add_game(ctx, host)
         if err:
             return {"passed": False, "error": err}
-
-        def run(answer):
-            """A on the tile (and answer the question, if one's asked):
-            whether it asked, and the launch's runner command line."""
-            at = to_tile(ctx, gid)
-            if not at or at["at"] != at["index"]:
-                return None, None
-            m = ctx.sup.mark()
-            t = ctx.pad.tap("a")
-            asked = ctx.wait_launcher("confirm_open", t, timeout=1.5, cmd="network")
-            if asked:
-                time.sleep(0.3)
-                ctx.screenshot("network-question")
-                ctx.pad.tap(answer)
-            if not ctx.sup.wait_state("running", m, 20):
-                return bool(asked), None
-            launch = [e for e in ctx.sup_events(t) if e["kind"] == "launch"]
-            close_from_home(ctx)
-            return bool(asked), (launch[-1].get("cmd") if launch else None)
-
-        asked, cmd = run("b")  # Not now
-        out["first_start_asks"] = asked
-        out["not_now_plays_offline"] = bool(cmd and "--no-net" in cmd)
-        out["answer_kept"] = (ctx.sup.call("game", id=gid).get("game") or {}).get("network") == "deny"
-        asked, cmd = run("b")
-        out["asks_once"] = asked is False and bool(cmd and "--no-net" in cmd)
-        # Game info, from the tile's Options: Play, then Allow network.
         at = to_tile(ctx, gid)
-        ctx.pad.tap("start")
-        time.sleep(0.3)
-        t = ctx.pad.tap("a")  # Game info, first on a game that isn't suspended
-        opened = ctx.wait_launcher("game_open", t, timeout=2, id=gid)
-        time.sleep(0.3)
-        ctx.pad.tap("down")
-        time.sleep(0.2)
+        m = ctx.sup.mark()
         t = ctx.pad.tap("a")
-        allowed = ctx.wait_launcher("network_press", t, timeout=2, id=gid, allow=True)
-        time.sleep(0.5)
-        out["allowed_in_game_info"] = bool(at and opened and allowed) and (
-            ctx.sup.call("game", id=gid).get("game") or {}).get("network") == "allow"
-        ctx.pad.tap("b")  # back to All games
-        time.sleep(0.3)
-        ctx.pad.tap("b")  # home
-        time.sleep(0.3)
-        asked, cmd = run("b")
-        out["allowed_plays_online"] = asked is False and bool(cmd) and "--no-net" not in cmd
+        asked = ctx.wait_launcher("confirm_open", t, timeout=1.5, cmd="network")
+        running = ctx.sup.wait_state("running", m, 20)
+        launch = [e for e in ctx.sup_events(t) if e["kind"] == "launch"]
+        out = {"on_tile": bool(at and at["at"] == at["index"]), "asked": bool(asked), "running": bool(running),
+               "network": launch[-1].get("network") if launch else None,
+               "domains": game_rec(ctx, gid).get("domains")}
+        if running:
+            close_from_home(ctx)
+        ok = out["on_tile"] and not asked and running and out["network"] == "none" and not out["domains"]
     finally:
         ctx.ensure_idle()
         if gid:
             ctx.sup.call("remove", id=gid)
         host.close()
-        ctx.pad.tap("b")
-        time.sleep(0.2)
-        ctx.pad.tap("b")
-    out["passed"] = all(out.values())
-    return out
+    return {"passed": bool(ok), "metrics": out}
 
 
 def sc_play_anyway(ctx):
@@ -2390,7 +1833,7 @@ def sc_play_anyway(ctx):
     if why:
         return {"skipped": why}
     ctx.ensure_idle()
-    host = CartHost(ctx, "Bench Crash", "crash.wasc")
+    host = CartHost(ctx, "Bench Crash", "crash.cmx")
     gid, out = None, {}
     try:
         gid, err = add_game(ctx, host)
@@ -2462,7 +1905,7 @@ def sc_pad_lost_pairing(ctx):
     session = pairing_session(bt)
     if session:  # open since before the bench's pad came: close it
         close_pairing(ctx, bt, session)
-    r, ev = ctx.launch("probe.wasc")
+    r, ev = ctx.launch("probe.cmx")
     if not ev:
         return {"passed": False, "error": f"probe did not start: {r}"}
     time.sleep(1.0)
@@ -2580,7 +2023,7 @@ def sc_pad_silent_pairing(ctx):
             ctx.pad.close()
             ctx.pad = None
         time.sleep(1.0)
-        r, ev = ctx.launch("probe.wasc")
+        r, ev = ctx.launch("probe.cmx")
         if not ev:
             return {"passed": False, "error": f"probe did not start: {r}"}
         time.sleep(1.5)
@@ -2816,7 +2259,7 @@ def sc_screen_sleep(ctx):
 
 def sc_launch_cancel(ctx):
     """B on the starting screen cancels a slow launch (milestone 016): the
-    bench's slow cart, two billion steps in wc_init. The supervisor stops
+    bench's slow cart, spinning 30 s before its first frame. The supervisor stops
     it (SIGTERM, then a kill if it won't go), it never comes to the front, it ends "cancelled", its failure count
     doesn't move, and home is painted again."""
     if not ctx.pad:
@@ -2826,10 +2269,9 @@ def sc_launch_cancel(ctx):
     ctx.ensure_idle()
     wake_screen(ctx)
     time.sleep(1.0)
-    cart = "zz-slow-cancel.wasc"
+    cart = "zz-slow-cancel.cmx"
     path = os.path.join(ctx.args.carts, cart)
-    with open(path, "wb") as f:
-        f.write(slow_cart(2_000_000_000))
+    bench_cart(path, "Slow Cancel", "--slow-start", 30)
     out = {}
     try:
         ctx.sup.call("reset_failures", cart=cart)
@@ -3020,7 +2462,7 @@ def sc_playtime(ctx):
         return {"skipped": why}
     ctx.ensure_idle()
     wake_screen(ctx)
-    host = CartHost(ctx, "Bench Playtime", "probe.wasc")
+    host = CartHost(ctx, "Bench Playtime", "probe.cmx")
     gid, out = None, {}
     try:
         gid, err = add_game(ctx, host)
@@ -3243,7 +2685,7 @@ def game_rec(ctx, gid):
 
 
 def bench_savecart(ctx, name):
-    host = CartHost(ctx, name, os.path.join(FIXTURES, "savecart.wasc"))
+    host = CartHost(ctx, name, os.path.join(FIXTURES, "savecart.cmx"))
     gid, err = add_game(ctx, host)
     return host, gid, err
 
@@ -3479,7 +2921,7 @@ CHECKS = [
     ("paused_not_hung_coop", lambda c: sc_paused_not_hung(c, "coop")),
     ("quit", sc_quit),
     ("launch_progress", sc_launch_progress),
-    ("network_question", sc_network_question),
+    ("network_none", sc_network_none),
     ("restart_game", sc_restart_game),
     ("force_quit_paused", sc_force_quit_paused),
     ("hang", sc_hang),
@@ -3489,7 +2931,7 @@ CHECKS = [
     ("malformed", sc_malformed),
     ("launch_deadline", sc_launch_deadline),
     ("oom", sc_oom),
-    ("big_loads", sc_big_loads),
+    ("loads", sc_loads),
     ("gl", sc_gl),
     ("restart_launcher", sc_restart_launcher),
     ("restart_supervisor", sc_restart_supervisor),
@@ -3591,7 +3033,7 @@ def run_audio(ctx):
     rec = subprocess.Popen(["pw-record", "-P", "{ stream.capture.sink=true }", "--rate", "48000",
                             "--channels", "2", "--format", "s16", wav])
     time.sleep(1.0)
-    ctx.launch("probe.wasc")
+    ctx.launch("probe.cmx")
     time.sleep(2.0)
     pauses = 5
     for _ in range(pauses):
