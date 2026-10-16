@@ -143,7 +143,8 @@ def run(sup, out, big):
         sup.wait_state("idle")
         time.sleep(0.5)
         rec = sup.call("game", id=gid).get("game") or {}
-        save = os.path.join(CM, "saves", "default", gid, "savecart.sav")
+        # The game's save directory, under the profile that played it.
+        save = os.path.join(rec.get("save_path") or os.path.join(CM, "saves", "default", gid), "savecart.sav")
         out["save"] = {"exists": os.path.exists(save), "size": os.path.getsize(save) if os.path.exists(save) else None,
                        "has_save": rec.get("has_save"), "save": rec.get("save"),
                        "outside_library": not os.path.exists(os.path.join(CM, "library", gid, "root", "savecart.sav"))}
