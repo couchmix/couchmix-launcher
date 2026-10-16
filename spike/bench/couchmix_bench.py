@@ -913,7 +913,7 @@ def sc_hang(ctx):
 
 
 def sc_crash_repeated(ctx):
-    """Three traps in a row block the cart until failures are reset."""
+    """Three crashes in a row block the cart until failures are reset."""
     ctx.ensure_idle()
     ctx.sup.call("reset_failures", cart="crash.cmx")
     reasons = []
@@ -925,7 +925,7 @@ def sc_crash_repeated(ctx):
         ctx.sup.wait_state("idle", m, 5)
     fourth = ctx.sup.call("launch", cart="crash.cmx")
     ctx.sup.call("reset_failures", cart="crash.cmx")
-    ok = reasons == ["trap"] * 3 and not fourth.get("ok") and fourth.get("reason") == "repeated_failures"
+    ok = reasons == ["crashed"] * 3 and not fourth.get("ok") and fourth.get("reason") == "repeated_failures"
     return {"passed": ok, "metrics": {"reasons": reasons, "fourth_launch": fourth.get("reason")}}
 
 
@@ -970,7 +970,7 @@ def sc_crash_repeated_restart(ctx):
     ctx.sup.call("reset_failures", cart="crash.cmx")
     back.append(round(kill_supervisor(ctx), 2))
     after_reset = failures(ctx, "crash.cmx")
-    ok = (reasons == ["trap"] * 3 and counts == [1, 2, 3] and not fourth.get("ok")
+    ok = (reasons == ["crashed"] * 3 and counts == [1, 2, 3] and not fourth.get("ok")
           and fourth.get("reason") == "repeated_failures" and after_reset == 0)
     return {"passed": ok, "metrics": {
         "reasons": reasons, "count_after_each_restart": counts, "fourth_launch": fourth.get("reason"),
@@ -1093,11 +1093,12 @@ def sup_args(ctx):
     return {}
 
 
-def loads_run(ctx, sa, name, *args, until=60, home_at=None):
+def loads_run(ctx, sa, name, *args, until=60, home_at=None, resume_at=None):
     """benchcart with args through the supervisor, in coop pause mode:
     (terminated, the launch, its events, what Home found) once it ends or
     until seconds pass (then it's quit). home_at: seconds after the first
-    frame to press Home, and Resume 1.5 s later."""
+    frame to press Home; resume_at: when to Resume (1.5 s after Home if
+    not given)."""
     ctx.ensure_idle()
     ctx.sup.call("set_pause_mode", mode="coop")
     cart = f"zz-{name}.cmx"
@@ -1118,7 +1119,10 @@ def loads_run(ctx, sa, name, *args, until=60, home_at=None):
             time.sleep(max(0.0, t_first + home_at - time.monotonic()))
             home["t"] = ctx.press_home()
             home["paused"] = bool(ctx.sup.wait_state("paused", m, 3))
-            time.sleep(1.5)
+            if resume_at is None:
+                time.sleep(1.5)
+            else:
+                time.sleep(max(0.0, t_first + resume_at - time.monotonic()))
             mr = ctx.sup.mark()
             home["t_resume"] = time.monotonic()
             ctx.sup.call("resume")
@@ -1143,10 +1147,11 @@ def sc_loads(ctx):
     at --load-deadline. benchcart does each, after the warm-up (so the
     heartbeat deadline is the one that applies).
 
-    Moving: 6 s of progress 11 s in, with Home pressed 2 s into it. Passes
-    if it ends only at the bench's Quit, the supervisor logged its loading,
-    the pause took effect only once the load was over (the shim pauses at
-    the next frame), and frames came back after Resume.
+    Moving: 6 s of progress 11 s in, with Home pressed 2 s into it and
+    Resume 2 s after it's over. Passes if it ends only at the bench's Quit,
+    the supervisor logged its loading, the pause took effect only once the
+    load was over (the shim pauses at the next frame), and frames came back
+    after Resume.
     Stalled: its bytes stop 1 s into a 10 s load: a hang, with where the
     load stopped in the detail, within the deadline plus a second.
     Looping: a hang "loading for ..." at --load-deadline after its last
@@ -1157,7 +1162,7 @@ def sc_loads(ctx):
     out = {}
 
     term, launch, evs, home = loads_run(ctx, sa, "load", "--load-at", 11, "--load-seconds", 6,
-                                        until=22, home_at=13)
+                                        until=24, home_at=13, resume_at=19)
     loading = [e for e in evs if e["kind"] == "loading"]
     susp = next((e for e in evs if e["kind"] == "runner_suspended"), None)
     load_end = max((e["t"] for e in loading if e.get("done") == e.get("total")), default=None)
@@ -1193,7 +1198,7 @@ def sc_loads(ctx):
 
 
 def sc_gl(ctx):
-    """A GL cart launches (through Xwayland) and survives Home and Resume."""
+    """A GL cart launches (GL ES on Wayland, in the jail) and survives Home and Resume."""
     ctx.ensure_idle()
     r, ev = ctx.launch("hello_gl.cmx")
     if not ev:
@@ -1309,11 +1314,14 @@ def sc_reboot_fallback_launcher(ctx):
 
 
 def sc_pad_slots(ctx):
-    """Player slots through launcher, supervisor and runner (milestone 002).
+    """Player slots through launcher, couchmix-input and the game
+    (milestones 002 and 021).
 
-    The launcher numbers pads in connection order and hands the table over at
-    launch; the runner keeps a pad's slot across a disconnect; a new pad skips
-    the held slot; back in the library the numbering carries on.
+    The launcher numbers pads in connection order, and a game gets their
+    clones in that order; a pad keeps its slot (and its clone) across a
+    disconnect; a new pad skips the held slot; back in the library the
+    numbering carries on. A game's slots are couchmix-input's (its status,
+    game_slots).
     """
     if not ctx.pad:
         return {"skipped": "needs --pad uinput"}
@@ -1322,6 +1330,11 @@ def sc_pad_slots(ctx):
     b = Pad("couchmix-bench/pad1")
     out = {}
     c = None
+    inp = Sup(os.path.join(os.path.dirname(ctx.args.socket), "couchmix-input.sock"), timeout=5)
+
+    def game_slots():
+        return {int(s): (v["key"], v["connected"]) for s, v in
+                (inp.call("status").get("game_slots") or {}).items()}
     try:
         st = ctx.sup.call("status")
         lib = {v["key"]: int(k) for k, v in (st.get("slots") or {}).items()}
@@ -1329,17 +1342,11 @@ def sc_pad_slots(ctx):
         if lib.get(a.key) is None or lib.get(b.key) is None:
             return {"passed": False, "error": "launcher did not number both pads", **out}
 
-        t_launch = time.monotonic()
         r, ev = ctx.launch("probe4.cmx")
         if not ev:
             return {"passed": False, "error": f"probe4 did not start: {r}", **out}
         time.sleep(1.0)
-
-        def slot_events(since):
-            return [(e["slot"], e["connected"], e["key"]) for e in ctx.sup_events(since)
-                    if e["kind"] == "slot"]
-
-        game = {k: s for s, conn, k in slot_events(t_launch) if conn}
+        game = {k: s for s, (k, conn) in game_slots().items() if conn}
         out["game"] = game
         same = game.get(a.key) == lib[a.key] and game.get(b.key) == lib[b.key]
 
@@ -1353,17 +1360,17 @@ def sc_pad_slots(ctx):
         out["press_slots"] = edges
         pressed_ok = edges == [lib[b.key], lib[a.key]]
 
-        t_move = time.monotonic()
         b.close()
         time.sleep(1.5)
+        gone = game_slots()
+        held = gone.get(lib[b.key]) == (b.key, False)
         c = Pad("couchmix-bench/pad2")
         b = Pad("couchmix-bench/pad1")
         time.sleep(0.5)
-        moves = slot_events(t_move)
-        out["moves"] = moves
-        held = (lib[b.key], False, b.key) in moves
-        c_slot = next((s for s, conn, k in moves if k == c.key and conn), None)
-        b_back = (lib[b.key], True, b.key) in moves
+        moves = game_slots()
+        out["moves"] = {str(s): list(v) for s, v in moves.items()}
+        c_slot = next((s for s, (k, conn) in moves.items() if k == c.key and conn), None)
+        b_back = moves.get(lib[b.key]) == (b.key, True)
         skipped = c_slot is not None and c_slot not in (lib[a.key], lib[b.key])
 
         m = ctx.sup.mark()
@@ -1825,7 +1832,7 @@ def sc_network_none(ctx):
 def sc_play_anyway(ctx):
     """The failure block and Play anyway (milestone 011, through milestone
     014's screens): a library game that crashes at start, added by URL. A
-    on its tile three times: three traps, and the supervisor blocks it; the
+    on its tile three times: three crashes, and the supervisor blocks it; the
     fourth A is refused and the launcher says so. A on it then opens Game
     info, Play anyway first, which resets the count and starts it again.
     The game is removed after."""
@@ -1850,7 +1857,7 @@ def sc_play_anyway(ctx):
             reasons.append(term and term.get("reason"))
             ctx.sup.wait_state("idle", m, 5)
             time.sleep(1.0)  # All games, on its tile, painted again
-        out["three_traps"] = reasons == ["trap"] * 3
+        out["three_crashes"] = reasons == ["crashed"] * 3
         m = ctx.sup.mark()
         t = ctx.pad.tap("a")
         refused = ctx.sup.wait(lambda e: e.get("event") == "rejected" and e.get("game") == gid, m, 5)
@@ -1873,7 +1880,7 @@ def sc_play_anyway(ctx):
         launched = ctx.sup.wait(lambda e: e.get("event") == "state" and e.get("state") == "launching", m, 10)
         term = ctx.sup.wait_terminated(m, 20)
         out["play_anyway_starts_it"] = bool(play and play.get("anyway") and launched
-                                            and term and term.get("reason") == "trap")
+                                            and term and term.get("reason") == "crashed")
     finally:
         ctx.ensure_idle()
         if gid:

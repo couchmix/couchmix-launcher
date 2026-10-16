@@ -87,7 +87,9 @@ Events (service -> every client), one JSON object per line:
 
 Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
   {"cmd": "pads"}                        -> "pads": [...]
-  {"cmd": "status"}                      -> "state", "supervisor", "slots", "pads"
+  {"cmd": "status"}                      -> "state", "supervisor", "slots", "pads", "game_slots"
+                                         (during a game: {slot: {key, connected}}, its pads'
+                                         slots, a dropped pad's kept)
   {"cmd": "set_slots", "slots": {"0": key, ...}}
                                          renumber the library's players (the
                                          launcher's Change player order);
@@ -1851,7 +1853,8 @@ class Service:
             return {"ok": True, "pads": self.pad_list()}
         if cmd == "status":
             return {"ok": True, "state": self.state, "supervisor": self.sup is not None,
-                    "slots": self.slots.wire(), "pads": self.pad_list()}
+                    "slots": self.slots.wire(), "pads": self.pad_list(),
+                    "game_slots": {str(s): dict(v) for s, v in sorted(self.game_slots.items())}}
         if cmd == "set_slots":
             if self.state in GAME_OWNS_INPUT:
                 return {"ok": False, "error": "the game owns the slots while it runs"}
