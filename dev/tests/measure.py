@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""How the dev console runs probe.wasc: frames per second and frame times
+"""How the dev console runs probe.cmx: frames per second and frame times
 (p50, p99, max) from the run's .frames file, and the container's CPU, with
 nobody watching and with a VNC viewer pulling every update the way Screen
 Sharing does; then Home from F1, timed. Each output size gets a fresh
@@ -71,14 +71,14 @@ def measure(mode, seconds):
     con = Console("couchmix-dev-measure", "couchmix-dev-measure-state", mode=mode)
     con.kill()
     con.drop_volume()
-    con.seed("probe.wasc")
+    con.seed("probe.cmx")
     try:
         con.up()
         time.sleep(3)  # the launcher's first frames
         t0, c0 = con.clock(), cpu_usec(con)
         time.sleep(seconds / 2)
         print(f"  {'library, idle':<16} CPU {(cpu_usec(con) - c0) / 1e6 / (con.clock() - t0) * 100:4.0f}% of a core")
-        assert con.sup("launch", cart="probe.wasc")["ok"]
+        assert con.sup("launch", cart="probe.cmx")["ok"]
         time.sleep(3)
         run = [e for e in con.jsonl("events.jsonl") if e.get("kind") == "launch"][-1]
         window(con, run["frames"], seconds, "probe, no viewer")

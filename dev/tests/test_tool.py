@@ -9,8 +9,14 @@ a fake supervisor (Cycle): a failed build touches nothing on the console,
 --reset-save waits for a build that works, an edit saved during the first
 build is built, a crash is said and the watch carries on.
 
+Packing a tree (Offline and Cycle): a cart that's a directory is packed
+into a .cmx before each copy, the same bytes for the same tree, and one
+the console would refuse (a symlink, a program for another machine or
+statically linked) isn't sent; push packs a directory too.
+
 Against the dev console (Sim), with a scratch project (scratch.py) whose
-build packs its cart in Docker, and the screen read over VNC:
+build compiles its game in Docker into a tree, and the screen read over
+VNC:
   - up shows the launcher's library; up again says it's up;
   - run builds and plays the cart;
   - run --watch: an edit is on screen, with the save's counter carried
@@ -23,6 +29,8 @@ build packs its cart in Docker, and the screen read over VNC:
     leaves nothing running in the console;
   - stats reads fps, frame time and memory;
   - push lists a cart in the launcher at once, and push --launch plays it;
+    a cart for a newer format, or whose program needs a library the
+    console doesn't have, is refused and push says why;
   - check runs the bench's malformed, hang and Home checks;
   - a watch carries on through down and up, and the game through both
     with its save.
@@ -48,6 +56,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -75,6 +84,46 @@ def load_tool():
 
 
 cmdev = load_tool()
+
+
+def elf(machine=183, interp=True, needed=("libSDL2-2.0.so.0", "libc.so.6")):
+    """A program's ELF header, program headers and dynamic section, as
+    spike/runner/manifest.py reads them: enough for pack.py's checks, not
+    to run. 183 is aarch64, 62 x86-64; no interp is a static program."""
+    interp_s = b"/lib/ld-linux-aarch64.so.1\0"
+    strtab = b"\0" + b"".join(n.encode() + b"\0" for n in needed)
+    offs = [strtab.index(b"\0" + n.encode() + b"\0") + 1 for n in needed]
+    nph = 3 if interp else 2
+    interp_off = 64 + nph * 56
+    str_off = interp_off + len(interp_s)
+    dyn = b"".join(struct.pack("<qQ", 1, o) for o in offs)  # DT_NEEDED
+    dyn += struct.pack("<qQ", 5, str_off) + struct.pack("<qQ", 10, len(strtab)) + struct.pack("<qQ", 0, 0)
+    dyn_off = str_off + len(strtab)
+    size = dyn_off + len(dyn)
+    head = b"\x7fELF" + bytes([2, 1, 1]) + bytes(9)
+    head += struct.pack("<HHIQQQIHHHHHH", 3, machine, 1, 0, 64, 0, 0, 64, 56, nph, 0, 0, 0)
+    ph = struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, size, size, 0x1000)  # PT_LOAD: the whole file
+    if interp:
+        ph += struct.pack("<IIQQQQQQ", 3, 4, interp_off, interp_off, 0, len(interp_s), len(interp_s), 1)
+    ph += struct.pack("<IIQQQQQQ", 2, 6, dyn_off, dyn_off, 0, len(dyn), len(dyn), 8)
+    return head + ph + interp_s + strtab + dyn
+
+
+def make_tree(d, program=None, manifest=None, files=()):
+    """A cart's tree in d: manifest.json, bin/game (an executable) and
+    files, [(relative path, bytes)]."""
+    os.makedirs(os.path.join(d, "bin"), exist_ok=True)
+    with open(os.path.join(d, "manifest.json"), "w") as f:
+        json.dump(manifest or {"couchmix": 1, "name": "Tree Game", "exec": ["bin/game"]}, f)
+    prog = os.path.join(d, "bin", "game")
+    with open(prog, "wb") as f:
+        f.write(elf() if program is None else program)
+    os.chmod(prog, 0o755)
+    for rel, data in files:
+        os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
+        with open(os.path.join(d, rel), "wb") as f:
+            f.write(data)
+    return d
 
 
 def agent_namespace():
@@ -111,34 +160,46 @@ class Offline(unittest.TestCase):
     def test_init_writes_the_project(self):
         d = os.path.join(self.dir, "My Game")
         os.makedirs(os.path.join(d, "src"))
-        r = self.tool("init", "--build", "zig build", "--cart", "zig-out/game.wasc", cwd=d)
+        r = self.tool("init", "--build", "make", "--cart", "out/game", cwd=d)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(scratch.config(d), {"name": "My-Game", "build": "zig build",
-                                             "cart": "zig-out/game.wasc", "watch": ["src/**/*"]})
+        self.assertEqual(scratch.config(d), {"name": "My-Game", "build": "make",
+                                             "cart": "out/game", "watch": ["src/**/*"]})
+        self.assertIn("run packs it into My-Game.cmx each time", r.stdout)
         r = self.tool("init", "--build", "make", cwd=d)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("--force", r.stderr)
-        r = self.tool("init", "--cart", "game.wasc", "--target", "pi", "--pi", "me@pi.local", "--force", cwd=d)
+        r = self.tool("init", "--cart", "game.cmx", "--target", "pi", "--pi", "me@pi.local", "--force", cwd=d)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(scratch.config(d), {"name": "My-Game", "build": "", "cart": "game.wasc",
-                                             "watch": ["game.wasc"], "target": "pi", "pi": "me@pi.local"})
+        self.assertEqual(scratch.config(d), {"name": "My-Game", "build": "", "cart": "game.cmx",
+                                             "watch": ["game.cmx"], "target": "pi", "pi": "me@pi.local"})
+        # Built elsewhere, a tree: every file in it is watched.
+        r = self.tool("init", "--cart", "cart/", "--force", cwd=d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(scratch.config(d), {"name": "My-Game", "build": "", "cart": "cart/",
+                                             "watch": ["cart/**/*"]})
+        self.assertEqual(scratch.config(d)["cart"], "cart/")
+        # A file that isn't a .cmx is neither.
+        open(os.path.join(d, "game.zip"), "w").close()
+        r = self.tool("init", "--cart", "game.zip", "--force", cwd=d)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("game.zip is a file but not a .cmx", r.stderr)
 
     def test_the_project_is_found_from_inside_it(self):
         scratch.make(self.dir, "123456")
-        self.assertEqual(self.tool("init", "--build", "true", "--cart", "out/x.wasc").returncode, 0)
+        self.assertEqual(self.tool("init", "--build", "true", "--cart", "out/x.cmx").returncode, 0)
         p = cmdev.find_project(os.path.join(self.dir, "src"))
         self.assertEqual(p.dir, self.dir)
-        self.assertEqual((p.name, p.console_cart, p.save), (os.path.basename(self.dir), p.name + ".wasc",
-                                                            f"dev-{p.name}.sav"))
+        self.assertEqual((p.name, p.console_cart, p.save, p.tree),
+                         (os.path.basename(self.dir), p.name + ".cmx", f"dev-{p.name}", False))
         self.assertIsNone(cmdev.find_project("/"))
 
     def test_the_watched_files_but_not_the_cart(self):
         scratch.make(self.dir, "123456")
         path = os.path.join(self.dir, "couchmix-dev.json")
         with open(path, "w") as f:
-            json.dump({"build": "true", "cart": "out/x.wasc", "watch": ["**/*"]}, f)
+            json.dump({"build": "true", "cart": "out/x.cmx", "watch": ["**/*"]}, f)
         os.makedirs(os.path.join(self.dir, "out"))
-        open(os.path.join(self.dir, "out", "x.wasc"), "w").close()
+        open(os.path.join(self.dir, "out", "x.cmx"), "w").close()
         p = cmdev.Project(path)
         a = p.scan()
         self.assertEqual(sorted(a), ["build.py", "couchmix-dev.json", "src/game.cfg"])
@@ -146,24 +207,74 @@ class Offline(unittest.TestCase):
         scratch.set_color(self.dir, "654321")
         open(os.path.join(self.dir, "src", "new.txt"), "w").close()
         os.remove(os.path.join(self.dir, "build.py"))
-        with open(os.path.join(self.dir, "out", "x.wasc"), "w") as f:
+        with open(os.path.join(self.dir, "out", "x.cmx"), "w") as f:
             f.write("rebuilt")
         self.assertEqual(cmdev.changed(a, p.scan()), ["build.py", "src/game.cfg", "src/new.txt"])
         self.assertNotIn("src/game.cfg", p.scan(skip={"src/game.cfg"}))
 
+    def test_a_trees_program_isnt_watched_but_the_rest_of_it_is(self):
+        # The build writes the program; the manifest and the assets are
+        # the developer's, and an edit to one is a change.
+        make_tree(os.path.join(self.dir, "cart"), files=[("assets/level.txt", b"1")])
+        path = os.path.join(self.dir, "couchmix-dev.json")
+        with open(path, "w") as f:
+            json.dump({"build": "true", "cart": "cart", "watch": ["cart/**/*"]}, f)
+        p = cmdev.Project(path)
+        self.assertTrue(p.tree)
+        self.assertEqual(sorted(p.scan()), ["cart/assets/level.txt", "cart/manifest.json"])
+        # Built elsewhere, the program is a change too.
+        with open(path, "w") as f:
+            json.dump({"cart": "cart"}, f)
+        p = cmdev.Project(path)
+        self.assertEqual(p.watch, ["cart/**/*"])
+        self.assertEqual(sorted(p.scan()), ["cart/assets/level.txt", "cart/bin/game", "cart/manifest.json"])
+
     def test_a_failed_build_says_why(self):
         scratch.make(self.dir, "123456")
         with open(os.path.join(self.dir, "couchmix-dev.json"), "w") as f:
-            json.dump({"build": "echo half; echo broken >&2; exit 3", "cart": "x.wasc"}, f)
+            json.dump({"build": "echo half; echo broken >&2; exit 3", "cart": "x.cmx"}, f)
         ok, out, _ = cmdev.Project(os.path.join(self.dir, "couchmix-dev.json")).build()
         self.assertFalse(ok)
         self.assertEqual(out.split("\n")[:2], ["half", "broken"])
         self.assertIn("exit 3", out)
-        with open(os.path.join(self.dir, "couchmix-dev.json"), "w") as f:
-            json.dump({"build": "true", "cart": "x.wasc"}, f)
-        ok, out, _ = cmdev.Project(os.path.join(self.dir, "couchmix-dev.json")).build()
-        self.assertFalse(ok, "the build worked but made no cart")
-        self.assertIn("made no x.wasc", out)
+        for cart in ("x.cmx", "out/x"):
+            with open(os.path.join(self.dir, "couchmix-dev.json"), "w") as f:
+                json.dump({"build": "true", "cart": cart}, f)
+            ok, out, _ = cmdev.Project(os.path.join(self.dir, "couchmix-dev.json")).build()
+            self.assertFalse(ok, "the build worked but made no cart")
+            self.assertIn(f"made no {cart}", out)
+
+    def test_a_tree_is_packed_the_same_each_time(self):
+        tree = make_tree(os.path.join(self.dir, "cart"), files=[("assets/a.txt", b"a" * 1000)])
+        out, tmp = cmdev.pack_tree(tree, "g.cmx")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with zipfile.ZipFile(out) as z:
+            self.assertEqual(z.namelist(), ["assets/a.txt", "bin/game", "manifest.json"])
+            self.assertEqual(stat.S_IMODE(z.getinfo("bin/game").external_attr >> 16), 0o755)
+            self.assertEqual(z.read("bin/game"), elf())
+        time.sleep(0.01)
+        os.utime(os.path.join(tree, "bin", "game"))  # rebuilt, the same bytes
+        again, tmp2 = cmdev.pack_tree(tree, "g.cmx")
+        self.addCleanup(shutil.rmtree, tmp2, True)
+        self.assertEqual(cmdev.file_digest(again), cmdev.file_digest(out))
+
+    def test_a_tree_the_console_would_refuse_isnt_packed(self):
+        cases = [("static", dict(program=elf(interp=False)), "static_binary"),
+                 ("x86", dict(program=elf(machine=62)), "bad_elf"),
+                 ("no-sdl", dict(program=elf(needed=("libc.so.6",))), "no_present"),
+                 ("newer", dict(manifest={"couchmix": 2, "exec": ["bin/game"]}), "format_unsupported"),
+                 ("no-program", dict(manifest={"couchmix": 1, "exec": ["bin/nothere"]}), "bad_exec")]
+        for name, kw, reason in cases:
+            tree = make_tree(os.path.join(self.dir, name), **kw)
+            with self.assertRaisesRegex(cmdev.Fail, rf"^can't pack {name}: {reason} \(.+\)$"):
+                cmdev.pack_tree(tree, "g.cmx", name)
+        tree = make_tree(os.path.join(self.dir, "linked"))
+        os.symlink("/etc/passwd", os.path.join(tree, "passwd"))
+        with self.assertRaisesRegex(cmdev.Fail, r"can't pack linked: bad_tree \(passwd is a symlink\)"):
+            cmdev.pack_tree(tree, "g.cmx", "linked")
+        with self.assertRaisesRegex(cmdev.Fail, "can't pack empty: manifest_damaged"):
+            os.makedirs(os.path.join(self.dir, "empty"))
+            cmdev.pack_tree(os.path.join(self.dir, "empty"), "g.cmx", "empty")
 
     def agent(self):
         a = cmdev.Agent(Here(self.dir))
@@ -174,21 +285,34 @@ class Offline(unittest.TestCase):
         a = self.agent()
         self.assertEqual(a.hello["home"], self.dir)
         data = os.urandom(3 << 20)
-        a.put("carts/big.wasc", data)
-        with open(os.path.join(self.dir, "couchmix", "carts", "big.wasc"), "rb") as f:
+        a.put("carts/big.cmx", data)
+        with open(os.path.join(self.dir, "couchmix", "carts", "big.cmx"), "rb") as f:
             self.assertEqual(f.read(), data)
-        self.assertEqual(a.op("ls", path="carts")["names"], ["big.wasc"])
-        save = os.path.join(self.dir, "couchmix", "saves", "default", "dev-big.sav")
-        os.makedirs(os.path.dirname(save))
-        with open(save, "wb") as f:
-            f.write(b"progress")
-        r = a.op("aside", path="saves/default/dev-big.sav")
-        self.assertEqual((r["moved"], r["to"]), (True, "saves/default/dev-big.sav.reset"))
+        self.assertEqual(a.op("ls", path="carts")["names"], ["big.cmx"])
+        # A game's saves are a directory of its own files.
+        save = os.path.join(self.dir, "couchmix", "saves", "default", "dev-big")
+
+        def write(text):
+            os.makedirs(os.path.join(save, "slots"))
+            with open(os.path.join(save, "slots", "1"), "w") as f:
+                f.write(text)
+        write("progress")
+        r = a.op("aside", path="saves/default/dev-big")
+        self.assertEqual((r["moved"], r["to"]), (True, "saves/default/dev-big.reset"))
         self.assertFalse(os.path.exists(save))
-        with open(save + ".reset", "rb") as f:
-            self.assertEqual(f.read(), b"progress")
-        self.assertFalse(a.op("aside", path="saves/default/dev-big.sav")["moved"])
-        a.op("rm", path="carts/big.wasc")
+        with open(os.path.join(save + ".reset", "slots", "1")) as f:
+            self.assertEqual(f.read(), "progress")
+        self.assertFalse(a.op("aside", path="saves/default/dev-big")["moved"])
+        # Again: the one kept before goes.
+        write("more")
+        a.op("aside", path="saves/default/dev-big")
+        self.assertEqual(os.listdir(save + ".reset"), ["slots"])
+        with open(os.path.join(save + ".reset", "slots", "1")) as f:
+            self.assertEqual(f.read(), "more")
+        a.op("rm", path="saves/default/dev-big.reset")
+        self.assertEqual(os.listdir(os.path.dirname(save)), [])
+        a.op("rm", path="carts/big.cmx")
+        a.op("rm", path="carts/not-there.cmx")
         self.assertEqual(a.op("ls", path="carts")["names"], [])
         with self.assertRaises(cmdev.Fail):
             a.put("../outside", b"x")
@@ -197,18 +321,18 @@ class Offline(unittest.TestCase):
         # A big cart isn't read into memory, and one that wouldn't leave
         # the console's reserve free isn't sent at all.
         a = self.agent()
-        src = os.path.join(self.dir, "game.wasc")
+        src = os.path.join(self.dir, "game.cmx")
         data = os.urandom(9 << 20)
         with open(src, "wb") as f:
             f.write(data)
-        a.put("carts/game.wasc", src=src)
-        with open(os.path.join(self.dir, "couchmix", "carts", "game.wasc"), "rb") as f:
+        a.put("carts/game.cmx", src=src)
+        with open(os.path.join(self.dir, "couchmix", "carts", "game.cmx"), "rb") as f:
             self.assertEqual(f.read(), data)
-        free = a.op("space", path="carts/game.wasc")
+        free = a.op("space", path="carts/game.cmx")
         self.assertEqual(free["there"], len(data))
-        with self.assertRaisesRegex(cmdev.Fail, "not enough space on here: game.wasc is 9.4 MB"):
-            a.put("carts/game.wasc", src=src, reserve=free["free"])
-        self.assertEqual(a.op("ls", path="carts")["names"], ["game.wasc"])
+        with self.assertRaisesRegex(cmdev.Fail, "not enough space on here: game.cmx is 9.4 MB"):
+            a.put("carts/game.cmx", src=src, reserve=free["free"])
+        self.assertEqual(a.op("ls", path="carts")["names"], ["game.cmx"])
         self.assertEqual(cmdev.file_digest(src), hashlib.sha256(data).hexdigest())
 
     def tmp_files(self):
@@ -220,7 +344,7 @@ class Offline(unittest.TestCase):
         # end. The temp file used to stay, gigabytes for a big cart that
         # nothing removed or counted.
         p = subprocess.Popen(Here(self.dir).python(cmdev.AGENT), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        p.stdin.write(json.dumps({"op": "put", "id": 1, "path": "carts/big.wasc", "size": 10 << 20}).encode()
+        p.stdin.write(json.dumps({"op": "put", "id": 1, "path": "carts/big.cmx", "size": 10 << 20}).encode()
                       + b"\n" + os.urandom(3 << 20))
         p.stdin.close()
         reply = json.loads(p.stdout.readline())
@@ -228,7 +352,7 @@ class Offline(unittest.TestCase):
         p.stdout.close()
         self.assertEqual((reply["ok"], reply["error"]), (False, "the cart was cut short"))
         self.assertEqual(self.tmp_files(), [])
-        self.assertFalse(os.path.exists(os.path.join(self.dir, "couchmix", "carts", "big.wasc")))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "couchmix", "carts", "big.cmx")))
 
     def test_the_reserve_is_kept_as_it_writes(self):
         # Checked once up front, a push alongside a console download took
@@ -241,12 +365,12 @@ class Offline(unittest.TestCase):
         data = os.urandom(12 << 20)
         end = json.dumps({"sha256": hashlib.sha256(data).hexdigest(), "keep": True}).encode() + b"\n"
         with self.assertRaisesRegex(ns["Desync"], "went under the 256 MiB it keeps"):
-            ns["op_put"]({"path": "carts/g.wasc", "size": len(data), "reserve": 256 << 20},
+            ns["op_put"]({"path": "carts/g.cmx", "size": len(data), "reserve": 256 << 20},
                          io.BytesIO(data + end))
         self.assertEqual(self.tmp_files(), [])
         # With room all along it's put in, and says what it got.
         ns["free_at"] = lambda d: 1 << 40
-        r = ns["op_put"]({"path": "carts/g.wasc", "size": len(data), "reserve": 256 << 20}, io.BytesIO(data + end))
+        r = ns["op_put"]({"path": "carts/g.cmx", "size": len(data), "reserve": 256 << 20}, io.BytesIO(data + end))
         self.assertEqual(r, {"ok": True, "sha256": hashlib.sha256(data).hexdigest()})
 
     def sending(self, a, src, then):
@@ -262,7 +386,7 @@ class Offline(unittest.TestCase):
             return n
         a.p.stdin.write = write
         try:
-            return a.put("carts/game.wasc", src=src)
+            return a.put("carts/game.cmx", src=src)
         finally:
             if not a.p.stdin.closed:
                 a.p.stdin.write = real
@@ -272,7 +396,7 @@ class Offline(unittest.TestCase):
         # read every later command as cart data: a watch timed out on
         # every cycle until couchmix-dev was restarted.
         a = self.agent()
-        src = os.path.join(self.dir, "game.wasc")
+        src = os.path.join(self.dir, "game.cmx")
         with open(src, "wb") as f:
             f.write(os.urandom(8 << 20))
 
@@ -290,11 +414,11 @@ class Offline(unittest.TestCase):
         # The same size, other bytes: a torn cart. Not renamed in, and the
         # agent stays in step.
         a = self.agent()
-        src = os.path.join(self.dir, "game.wasc")
+        src = os.path.join(self.dir, "game.cmx")
         old = os.urandom(8 << 20)
         with open(src, "wb") as f:
             f.write(old)
-        a.put("carts/game.wasc", src=src)
+        a.put("carts/game.cmx", src=src)
 
         def rewrite():
             with open(src, "r+b") as f:
@@ -303,12 +427,12 @@ class Offline(unittest.TestCase):
         with self.assertRaisesRegex(cmdev.Fail, "changed while it was sent; nothing was replaced"):
             self.sending(a, src, rewrite)
         self.assertFalse(a.closed)
-        with open(os.path.join(self.dir, "couchmix", "carts", "game.wasc"), "rb") as f:
+        with open(os.path.join(self.dir, "couchmix", "carts", "game.cmx"), "rb") as f:
             self.assertEqual(f.read(), old)
         self.assertEqual(self.tmp_files(), [])
         with open(src, "rb") as f:
             new = f.read()
-        self.assertEqual(a.put("carts/game.wasc", src=src)["sha256"], hashlib.sha256(new).hexdigest())
+        self.assertEqual(a.put("carts/game.cmx", src=src)["sha256"], hashlib.sha256(new).hexdigest())
 
     def test_no_supervisor_is_said(self):
         with self.assertRaisesRegex(cmdev.Fail, "no supervisor at"):
@@ -347,31 +471,45 @@ class Offline(unittest.TestCase):
         with open(os.path.join(proc, "42", "cgroup"), "w") as f:
             f.write("0::" + scope + "\n")
         with open(os.path.join(proc, "42", "status"), "w") as f:
-            f.write("Name:\twasmcart-run\nVmHWM:\t  300000 kB\nVmRSS:\t  200000 kB\n")
+            f.write("Name:\tgame\nVmHWM:\t  300000 kB\nVmRSS:\t  200000 kB\n")
         self.assertEqual(game_memory(42, proc, cg), {"source": "scope", "current": 52428800, "peak": 62914560,
                                                      "max": 1073741824})
         with open(os.path.join(proc, "42", "cgroup"), "w") as f:
             f.write("0::/\n")  # no scope: the sim's --no-scope
         self.assertEqual(game_memory(42, proc, cg), {"source": "rss", "current": 200000 * 1024,
                                                      "peak": 300000 * 1024})
+        # 42 is the jail (bwrap), and the game is under it: theirs together.
+        for pid, ppid, rss in ((42, 1, 2000), (50, 42, 1000), (77, 50, 120000), (90, 1, 5)):
+            os.makedirs(os.path.join(proc, str(pid)), exist_ok=True)
+            with open(os.path.join(proc, str(pid), "stat"), "w") as f:
+                f.write(f"{pid} (a (b) c) S {ppid} 1 1 0\n")
+            with open(os.path.join(proc, str(pid), "status"), "w") as f:
+                f.write(f"Name:\tx\nVmHWM:\t  {rss * 2} kB\nVmRSS:\t  {rss} kB\n")
+        self.assertEqual(game_memory(42, proc, cg), {"source": "rss", "current": 123000 * 1024,
+                                                     "peak": 246000 * 1024})
         self.assertIsNone(game_memory(43, proc, cg))
 
-    def test_the_runner_pin_is_the_pis(self):
-        pin = cmdev.runner_pin()
-        self.assertRegex(pin, r"^[0-9a-f]{40}$")
-        with open(os.path.join(REPO, "spike", "pi", "setup.sh")) as f:
-            self.assertIn(f"\nWASMCART_NATIVE_REV={pin}\n", f.read(), "up compares the sim's runner to this")
+    def test_the_base_images_build_from_their_contexts(self):
+        # What up builds them with: every file their Dockerfiles copy is in
+        # the context (spike/sim's copies the shim's source from runner/,
+        # so its context is spike/).
+        for name, dockerfile, context in cmdev.BASE_IMAGES:
+            with open(os.path.join(REPO, dockerfile)) as f:
+                copies = re.findall(r"^COPY\s+(.+)\s+\S+$", f.read(), re.M)
+            self.assertTrue(copies, dockerfile)
+            for src in " ".join(copies).split():
+                self.assertTrue(os.path.exists(os.path.join(REPO, context, src)), f"{name}: no {src} in {context}")
 
     def test_stats_lines(self):
         line = cmdev.stats_line
         self.assertEqual(line({"state": "idle"}, {}), "idle: no game running")
-        self.assertEqual(line({"state": "paused", "cart": "g.wasc"}, {"window": 5.0, "fps": 0, "memory": None}),
-                         "g.wasc paused: no frames in the last 5 s")
+        self.assertEqual(line({"state": "paused", "cart": "g.cmx"}, {"window": 5.0, "fps": 0, "memory": None}),
+                         "g.cmx paused: no frames in the last 5 s")
         self.assertEqual(
-            line({"state": "running", "cart": "g.wasc"},
+            line({"state": "running", "cart": "g.cmx"},
                  {"window": 5.0, "fps": 59.94, "p50_ms": 16.68, "p99_ms": 17.2, "max_ms": 18.0,
                   "memory": {"source": "scope", "current": 52428800, "peak": 62914560}}),
-            "g.wasc running: 59.9 fps, frame time p50 16.7 ms, p99 17.2 ms, max 18.0 ms; "
+            "g.cmx running: 59.9 fps, frame time p50 16.7 ms, p99 17.2 ms, max 18.0 ms; "
             "memory 52.4 MB (scope, peak 62.9 MB)")
 
 
@@ -379,7 +517,8 @@ class FakeSupervisor:
     """Just enough of the supervisor's socket for couchmix-dev's cycle:
     status, launch and restart of dev carts (in front at once), quit,
     reset_failures and carts_changed. A game's quit or restart writes its
-    save, as the runner does on SIGTERM, in .saves. .cmds is what it was
+    save, as a game does on SIGTERM: the file counter in its directory,
+    dev-<name>, in .saves. .cmds is what it was
     asked, and .played the bytes of each cart it started. .profile is the
     active one's id in status, or None for a supervisor from before
     profiles, which says none (its saves are saves/default/)."""
@@ -439,8 +578,9 @@ class FakeSupervisor:
         self.set_state("running")
 
     def end(self, restart):
-        os.makedirs(self.saves, exist_ok=True)
-        with open(os.path.join(self.saves, f"dev-{os.path.splitext(self.cart)[0]}.sav"), "wb") as f:
+        d = os.path.join(self.saves, f"dev-{os.path.splitext(self.cart)[0]}")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "counter"), "wb") as f:
             f.write(b"saved by run %d" % self.runs)
         self.broadcast({"event": "terminated", "cart": self.cart, "reason": "quit", "restart": restart})
 
@@ -494,8 +634,8 @@ class FakeSupervisor:
 
     def crash(self):
         with self.lock:
-            self.broadcast({"event": "terminated", "cart": self.cart, "reason": "trap",
-                            "detail": "unreachable", "restart": False})
+            self.broadcast({"event": "terminated", "cart": self.cart, "reason": "crashed",
+                            "detail": "SIGSEGV", "restart": False})
             self.cart = None
             self.set_state("idle")
 
@@ -528,11 +668,11 @@ class Cycle(unittest.TestCase):
         say.start()
         self.addCleanup(say.stop)
 
-    def project(self, build, src):
-        """build fails unless src/x says good; it copies src/x to g.wasc."""
+    def project(self, build, src, cart="g.cmx", watch=("src/**/*",)):
+        """build fails unless src/x says good; it copies src/x to g.cmx."""
         self.write("src/x", src)
         with open(os.path.join(self.dir, "couchmix-dev.json"), "w") as f:
-            json.dump({"name": "g", "build": build, "cart": "g.wasc", "watch": ["src/**/*"]}, f)
+            json.dump({"name": "g", "build": build, "cart": cart, "watch": list(watch)}, f)
         return cmdev.Project(os.path.join(self.dir, "couchmix-dev.json"))
 
     def write(self, rel, text):
@@ -546,20 +686,23 @@ class Cycle(unittest.TestCase):
 
     def save(self, suffix=""):
         try:
-            with open(os.path.join(self.sup.saves, "dev-g.sav" + suffix), "rb") as f:
+            with open(os.path.join(self.sup.saves, "dev-g" + suffix, "counter"), "rb") as f:
                 return f.read()
         except FileNotFoundError:
             return None
+
+    def put_save(self, saves, text):
+        os.makedirs(os.path.join(saves, "dev-g"))
+        with open(os.path.join(saves, "dev-g", "counter"), "wb") as f:
+            f.write(text)
 
     def test_the_watched_files_are_found_in_a_directory_named_like_a_glob(self):
         p = self.project("true", "good")
         self.assertEqual(sorted(p.scan()), ["src/x"])
 
     def test_reset_save_waits_for_a_build_that_works(self):
-        os.makedirs(self.sup.saves)
-        with open(os.path.join(self.sup.saves, "dev-g.sav"), "wb") as f:
-            f.write(b"progress")
-        p = self.project("grep -q good src/x && cp src/x g.wasc", "bad")
+        self.put_save(self.sup.saves, b"progress")
+        p = self.project("grep -q good src/x && cp src/x g.cmx", "bad")
         a = self.agent()
         ok, last, reset = cmdev.cycle(a, p, None, reset_save=True)
         self.assertEqual((ok, last, reset), (False, None, True))
@@ -573,25 +716,21 @@ class Cycle(unittest.TestCase):
         self.assertIsNone(self.save(), "and the game started without it")
 
     def test_reset_save_is_the_active_profiles(self):
-        default = os.path.join(self.home, "couchmix", "saves", "default", "dev-g.sav")
-        os.makedirs(os.path.dirname(default))
-        with open(default, "wb") as f:
-            f.write(b"player 1's")
+        default = os.path.join(self.home, "couchmix", "saves", "default")
+        self.put_save(default, b"player 1's")
         self.sup.profile = "p0123abcd"
         self.sup.saves = os.path.join(self.home, "couchmix", "saves", self.sup.profile)
-        os.makedirs(self.sup.saves)
-        with open(os.path.join(self.sup.saves, "dev-g.sav"), "wb") as f:
-            f.write(b"sam's")
-        p = self.project("cp src/x g.wasc", "good")
+        self.put_save(self.sup.saves, b"sam's")
+        p = self.project("cp src/x g.cmx", "good")
         ok, last, reset = cmdev.cycle(self.agent(), p, None, reset_save=True)
         self.assertEqual((ok, reset), (True, False))
         self.assertEqual(self.save(".reset"), b"sam's")
-        self.assertIn("the old save is saves/p0123abcd/dev-g.sav.reset now", self.lines)
-        with open(default, "rb") as f:
+        self.assertIn("the old save is saves/p0123abcd/dev-g.reset now", self.lines)
+        with open(os.path.join(default, "dev-g", "counter"), "rb") as f:
             self.assertEqual(f.read(), b"player 1's", "another profile's save stays")
 
     def test_a_failed_build_leaves_the_game_alone(self):
-        p = self.project("grep -q good src/x && cp src/x g.wasc", "good 1")
+        p = self.project("grep -q good src/x && cp src/x g.cmx", "good 1")
         a = self.agent()
         ok, last, _ = cmdev.cycle(a, p, None)
         self.assertTrue(ok)
@@ -607,12 +746,61 @@ class Cycle(unittest.TestCase):
         self.assertEqual(self.sup.played, [b"good 1", b"good 2"])
 
     def test_no_build_and_no_cart_yet(self):
-        p = self.project("", "good")
-        ok, out, _ = p.build()
-        self.assertFalse(ok)
-        self.assertIn("there's no g.wasc", out)
-        self.assertEqual(cmdev.cycle(None, p, None), (False, None, False))
-        self.assertIn("there's no g.wasc", self.lines[-1])
+        for cart in ("g.cmx", "cart"):
+            p = self.project("", "good", cart)
+            ok, out, _ = p.build()
+            self.assertFalse(ok)
+            self.assertIn(f"there's no {cart}", out)
+            self.assertEqual(cmdev.cycle(None, p, None), (False, None, False))
+            self.assertIn(f"there's no {cart}", self.lines[-1])
+
+    def test_a_tree_is_packed_and_sent(self):
+        make_tree(os.path.join(self.dir, "cart"), files=[("assets/level.txt", b"level 1")])
+        p = self.project("", "good", "cart")
+        a = self.agent()
+        ok, last, _ = cmdev.cycle(a, p, None)
+        self.assertTrue(ok, self.lines)
+        self.assertEqual(self.sup.cmds[-1], "launch")
+        with zipfile.ZipFile(io.BytesIO(self.sup.played[0])) as z:
+            self.assertEqual(z.namelist(), ["assets/level.txt", "bin/game", "manifest.json"])
+            self.assertEqual(z.read("assets/level.txt"), b"level 1")
+        self.assertEqual(last, hashlib.sha256(self.sup.played[0]).hexdigest())
+        self.assertEqual(os.listdir(os.path.join(self.home, "couchmix", "carts")), ["g.cmx"])
+        # Packed again, unchanged: the same bytes, so the game carries on.
+        n = len(self.sup.cmds)
+        self.assertEqual(cmdev.cycle(a, p, last), (True, last, False))
+        self.assertIn("the same cart, so the game carries on", self.lines[-1])
+        self.assertNotIn("restart", self.sup.cmds[n:])
+        # An asset changed: packed, sent and restarted.
+        self.write("cart/assets/level.txt", "level 2")
+        ok, last2, _ = cmdev.cycle(a, p, last)
+        self.assertTrue(ok)
+        self.assertNotEqual(last2, last)
+        self.assertIn("restart", self.sup.cmds[n:])
+        with zipfile.ZipFile(io.BytesIO(self.sup.played[-1])) as z:
+            self.assertEqual(z.read("assets/level.txt"), b"level 2")
+
+    def test_a_tree_the_console_would_refuse_isnt_sent(self):
+        make_tree(os.path.join(self.dir, "cart"), program=elf(machine=62))
+        p = self.project("", "good", "cart")
+        self.assertEqual(cmdev.cycle(self.agent(), p, None), (False, None, False))
+        self.assertRegex(self.lines[-1], r"can't pack cart: bad_elf \(the program bin/game is built for another "
+                                         r"machine")
+        self.assertEqual(self.sup.cmds, [], "nothing reached the console")
+        self.assertEqual(os.listdir(os.path.join(self.home, "couchmix", "carts")), [])
+
+    def test_push_takes_a_cmx_or_a_tree(self):
+        tree = make_tree(os.path.join(self.dir, "My Tree"))
+        args = argparse.Namespace(cart=tree, launch=True)
+        cmdev.cmd_push(args, HereWithSup(self.home), None)
+        self.assertEqual(os.listdir(os.path.join(self.home, "couchmix", "carts")), ["My-Tree.cmx"])
+        self.assertIn("My-Tree.cmx launched: first frame", self.lines[-1])
+        with zipfile.ZipFile(io.BytesIO(self.sup.played[0])) as z:
+            self.assertEqual(z.namelist(), ["bin/game", "manifest.json"])
+        self.write("old.zip", "x")
+        with self.assertRaisesRegex(cmdev.Fail, r"old\.zip isn't a \.cmx: push takes a cart, or a directory"):
+            cmdev.cmd_push(argparse.Namespace(cart=os.path.join(self.dir, "old.zip"), launch=False),
+                           HereWithSup(self.home), None)
 
     def watch(self, p):
         """couchmix-dev run --watch in a thread, until the test ends (as
@@ -648,18 +836,18 @@ class Cycle(unittest.TestCase):
     def test_an_edit_saved_during_the_first_build_is_built(self):
         # The first build sees v1, and src/x changes before it ends, as if
         # saved meanwhile; the watch must build that too.
-        p = self.project("cp src/x g.wasc && if [ ! -e .edited ]; then touch .edited; "
+        p = self.project("cp src/x g.cmx && if [ ! -e .edited ]; then touch .edited; "
                          "echo 'good, edited' > src/x; fi", "good v1")
         self.watch(p)
         self.wait_until(lambda: len(self.sup.played) == 2)
         self.assertEqual(self.sup.played, [b"good v1", b"good, edited\n"])
 
     def test_a_crash_is_said_and_the_watch_carries_on(self):
-        p = self.project("cp src/x g.wasc", "v1")
+        p = self.project("cp src/x g.cmx", "v1")
         self.watch(p)
         self.wait_until(lambda: any(line.startswith("watching") for line in self.lines))
         self.sup.crash()
-        self.wait_until(lambda: any(line.endswith("g.wasc ended: trap (unreachable)") for line in self.lines))
+        self.wait_until(lambda: any(line.endswith("g.cmx ended: crashed (SIGSEGV)") for line in self.lines))
         self.write("src/x", "v2, fixed")
         self.wait_until(lambda: len(self.sup.played) == 2)
         self.assertEqual(self.sup.played[-1], b"v2, fixed")
@@ -754,7 +942,7 @@ class Sim(ToolCase):
         cls.dir = tempfile.mkdtemp(prefix="couchmix-dev-scratch-")
         scratch.make(cls.dir, "3050c0")
         r = cls.run_tool(["init", "--name", "scratch", "--build", scratch.build_command(IMAGE),
-                          "--cart", "out/scratch.wasc", "--watch", "src/**/*", "--watch", "build.py"])
+                          "--cart", "out/scratch", "--watch", "src/**/*", "--watch", "build.py"])
         assert r.returncode == 0, r.stderr
         t = time.monotonic()
         r = cls.run_tool(["up", "--no-open"], timeout=900)
@@ -803,16 +991,16 @@ class Sim(ToolCase):
         self.assertIsNotNone(self.vnc.wait(is_library, timeout=30), "the library isn't on screen")
         out = self.tool("up", "--no-open")
         self.assertIn("is up already", out)
-        self.assertNotIn("pins", out, "the console's runner is the one the checkout pins")
+        self.assertNotIn("before the runner's jail", out, "the console's base image has bubblewrap")
         sys.stderr.write(f"\n  up (image build included): {self.up_s:.1f} s ")
 
     def test_2_run_builds_and_plays(self):
         out = self.tool("run")
-        self.assertRegex(out, r"scratch\.wasc launched on the sim .*: built in [\d.]+ s, first frame [\d.]+ s later")
+        self.assertRegex(out, r"scratch\.cmx launched on the sim .*: built in [\d.]+ s, first frame [\d.]+ s later")
         f = self.scratch_on_screen("3050c0")
         time.sleep(0.5)
         self.assertGreater(self.counter_now(), scratch.counter(f), "the game is running")
-        self.assertEqual(self.sup("status")["cart"], "scratch.wasc")
+        self.assertEqual(self.sup("status")["cart"], "scratch.cmx")
 
     def test_3_watch_puts_each_edit_on_screen_with_the_save(self):
         w = self.bg("run", "--watch")
@@ -862,7 +1050,7 @@ class Sim(ToolCase):
         w.wait_for(r"watching")
         m = w.mark()
         scratch.set_color(self.dir, self.COLORS[-1])
-        w.wait_for(r"scratch\.wasc restarted on the sim", m)
+        w.wait_for(r"scratch\.cmx restarted on the sim", m)
         self.scratch_on_screen(self.COLORS[-1])
         pid = self.sup("status")["pid"]
         m = w.mark()
@@ -875,10 +1063,10 @@ class Sim(ToolCase):
         time.sleep(1.0)
         self.assertGreater(self.counter_now(), 120)
         out = self.tool("run", "--reset-save")
-        self.assertIn("the old save is saves/default/dev-scratch.sav.reset now", out)
+        self.assertIn("the old save is saves/default/dev-scratch.reset now", out)
         self.assertLess(self.counter_now(), 100, "the game started from no save")
         ls = docker("exec", self.name, "ls", "/home/couch/couchmix/saves/default").stdout.split()
-        self.assertIn("dev-scratch.sav.reset", ls)
+        self.assertIn("dev-scratch.reset", ls)
 
     def test_5_logs(self):
         out = self.tool("logs", "--no-follow", "-n", "50")
@@ -889,7 +1077,7 @@ class Sim(ToolCase):
         f.wait_for(r"== \d+-scratch\.log")
         scratch.set_color(self.dir, "123456")
         self.tool("run")
-        f.wait_for(r"wasmcart \[cart\]: scratch: color 123456")
+        f.wait_for(r"scratch: color 123456")
         self.assertEqual(len([line for line in f.lines if line.startswith("== ")]), 2, f.lines)
         f.interrupt()
         time.sleep(0.5)
@@ -899,19 +1087,19 @@ class Sim(ToolCase):
     def test_6_stats(self):
         time.sleep(1.0)
         s = json.loads(self.tool("stats", "--once", "--json"))
-        self.assertEqual((s["state"], s["cart"]), ("running", "scratch.wasc"))
+        self.assertEqual((s["state"], s["cart"]), ("running", "scratch.cmx"))
         self.assertGreater(s["fps"], 20)
         self.assertGreater(s["p99_ms"], s["p50_ms"] * 0.9)
         self.assertEqual(s["memory"]["source"], "rss")  # the sim runs games without a scope
         self.assertGreater(s["memory"]["current"], 10 << 20)
         out = self.tool("stats", "--once")
-        self.assertRegex(out, r"^scratch\.wasc running: [\d.]+ fps, frame time p50 [\d.]+ ms, p99 [\d.]+ ms")
+        self.assertRegex(out, r"^scratch\.cmx running: [\d.]+ fps, frame time p50 [\d.]+ ms, p99 [\d.]+ ms")
         sys.stderr.write(f"\n  stats: {out.strip()} ")
 
     def test_7_push(self):
         before = len(self.events())
-        out = self.tool("push", os.path.join(REPO, "spike", "carts", "out", "probe.wasc"))
-        self.assertIn("pushed probe.wasc", out)
+        out = self.tool("push", os.path.join(REPO, "spike", "carts", "out", "probe.cmx"))
+        self.assertIn("pushed probe.cmx", out)
         # The launcher heard, and listed the carts again.
         deadline = time.monotonic() + 5
         while True:
@@ -920,49 +1108,52 @@ class Sim(ToolCase):
                 break
             self.assertLess(time.monotonic(), deadline, cmds)
             time.sleep(0.1)
-        self.assertEqual(self.sup("status")["cart"], "scratch.wasc", "push alone doesn't launch")
-        out = self.tool("push", os.path.join(REPO, "spike", "carts", "out", "probe.wasc"), "--launch")
-        self.assertRegex(out, r"probe\.wasc launched: first frame")
+        self.assertEqual(self.sup("status")["cart"], "scratch.cmx", "push alone doesn't launch")
+        out = self.tool("push", os.path.join(REPO, "spike", "carts", "out", "probe.cmx"), "--launch")
+        self.assertRegex(out, r"probe\.cmx launched: first frame")
         self.assertIsNotNone(self.vnc.wait(is_probe, timeout=10))
 
-    def test_7b_push_an_abi_3_cart(self):
-        # Milestone 009: the console plays ABI 4 only. The v3 probe whose
-        # manifest says so is refused before it runs; a copy whose manifest
-        # doesn't say, by the runner. Either way push says why, and nothing
-        # is left running.
-        v3 = os.path.join(REPO, "spike", "tests", "fixtures", "probe-v3.wasc")
-        d = tempfile.mkdtemp(prefix="couchmix-dev-v3-")
+    def test_7b_push_carts_the_console_refuses(self):
+        # A cart for a newer format is refused before it runs; one whose
+        # program needs a library the console doesn't have, as it starts
+        # (the loader says so). Either way push says why, and nothing is
+        # left running.
+        d = tempfile.mkdtemp(prefix="couchmix-dev-refused-")
         self.addCleanup(shutil.rmtree, d, True)
-        quiet = os.path.join(d, "probe-v3-noabi.wasc")
-        with zipfile.ZipFile(v3) as src, zipfile.ZipFile(quiet, "w") as out:
-            for item in src.infolist():
-                data = src.read(item)
-                if item.filename == "manifest.json":
-                    manifest = json.loads(data)
-                    del manifest["abi"]
-                    data = json.dumps(manifest)
-                out.writestr(item.filename, data)
-        why = "abi_unsupported (built for wasmcart ABI 3; this console plays ABI 4)"
+        scratch.make(d, "3050c0")
+        subprocess.run(scratch.build_command(IMAGE, "--needs-missing"), shell=True, cwd=d, check=True,
+                       capture_output=True, timeout=120)
+        newer = os.path.join(d, "newer.cmx")
+        tree = os.path.join(self.dir, "out", "scratch")
+        with zipfile.ZipFile(newer, "w") as z:
+            for rel in ("manifest.json", "bin/game"):
+                with open(os.path.join(tree, rel), "rb") as f:
+                    data = f.read()
+                if rel == "manifest.json":
+                    data = json.dumps(dict(json.loads(data), couchmix=2))
+                z.writestr(rel, data)
         try:
-            for path, said in ((v3, "was refused"), (quiet, "ended before its first frame")):
+            for path, said in ((newer, r"was refused: format_unsupported \(made for cart format 2"),
+                               (os.path.join(d, "out", "missing"),
+                                r"(was refused|ended before its first frame): missing_library")):
                 r = self.run_tool(["push", path, "--launch"])
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-                self.assertIn(f"{os.path.basename(path)} {said}: {why}", r.stderr)
+                self.assertRegex(r.stderr, os.path.splitext(os.path.basename(path))[0] + r"\.cmx " + said)
                 self.assertEqual(self.sup("status")["state"], "idle")
         finally:
-            docker("exec", self.name, "rm", "-f", "/home/couch/couchmix/carts/probe-v3.wasc",
-                   "/home/couch/couchmix/carts/probe-v3-noabi.wasc", check=False)
+            docker("exec", self.name, "rm", "-f", "/home/couch/couchmix/carts/newer.cmx",
+                   "/home/couch/couchmix/carts/missing.cmx", check=False)
             # test_8 expects the probe running
-            self.tool("push", os.path.join(REPO, "spike", "carts", "out", "probe.wasc"), "--launch")
+            self.tool("push", os.path.join(REPO, "spike", "carts", "out", "probe.cmx"), "--launch")
 
     def test_8_check(self):
         r = self.run_tool(["check"], timeout=300)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         for name in ("malformed", "hang", "home_resume_coop"):
             self.assertRegex(r.stdout, rf"\| {name} \| PASS \|")
-        self.assertIn("quitting probe.wasc first", r.stdout)
+        self.assertIn("quitting probe.cmx first", r.stdout)
         carts = docker("exec", self.name, "ls", "/home/couch/couchmix/carts").stdout.split()
-        self.assertEqual(carts, ["probe.wasc", "scratch.wasc"], "hang.wasc was taken away again")
+        self.assertEqual(carts, ["probe.cmx", "scratch.cmx"], "hang.cmx was taken away again")
 
     def test_8b_check_puts_the_pause_mode_back(self):
         self.assertEqual(self.sup("status")["pause_mode"], "coop")
@@ -972,7 +1163,7 @@ class Sim(ToolCase):
 
     def test_9_a_watch_outlives_down_and_up(self):
         w = self.bg("run", "--watch")
-        w.wait_for(r"scratch\.wasc launched on the sim")
+        w.wait_for(r"scratch\.cmx launched on the sim")
         f = self.scratch_on_screen("123456")
         time.sleep(1.0)
         before = self.counter_now()
@@ -983,7 +1174,7 @@ class Sim(ToolCase):
         type(self).vnc = rfb.RFB(port=self.port)
         m = w.mark()
         scratch.set_color(self.dir, "3050c0")
-        w.wait_for(r"scratch\.wasc launched on the sim", m)
+        w.wait_for(r"scratch\.cmx launched on the sim", m)
         f = self.scratch_on_screen("3050c0")
         self.assertGreaterEqual(scratch.counter(f), before, "down saved it, and up kept it")
         self.assertEqual(w.interrupt(), 130)
@@ -1032,7 +1223,7 @@ class FakePi(ToolCase):
         cls.dir = os.path.join(cls.tmp, "game")
         scratch.make(cls.dir, "3050c0")
         r = cls.run_tool(["init", "--name", "scratch", "--build", scratch.build_command(IMAGE),
-                          "--cart", "out/scratch.wasc", "--watch", "src/**/*", "--target", "pi", "--pi", "fakepi"])
+                          "--cart", "out/scratch", "--watch", "src/**/*", "--target", "pi", "--pi", "fakepi"])
         assert r.returncode == 0, r.stderr
 
     @classmethod
@@ -1055,15 +1246,15 @@ class FakePi(ToolCase):
         self.assertIn("the Pi's console isn't stopped from here", r.stderr)
 
     def test_2_push_launch_the_probe(self):
-        probe = os.path.join(REPO, "spike", "carts", "out", "probe.wasc")
+        probe = os.path.join(REPO, "spike", "carts", "out", "probe.cmx")
         out = self.tool("push", probe, "--launch")
-        self.assertIn(f"pushed probe.wasc ({os.path.getsize(probe)} bytes) to the Pi (fakepi)", out)
-        self.assertRegex(out, r"probe\.wasc launched: first frame")
+        self.assertIn(f"pushed probe.cmx ({os.path.getsize(probe)} bytes) to the Pi (fakepi)", out)
+        self.assertRegex(out, r"probe\.cmx launched: first frame")
         self.assertIsNotNone(self.vnc.wait(is_probe, timeout=10))
 
     def test_3_run_watch(self):
         w = self.bg("run", "--watch")
-        w.wait_for(r"scratch\.wasc launched on the Pi \(fakepi\)")
+        w.wait_for(r"scratch\.cmx launched on the Pi \(fakepi\)")
         w.wait_for(r"watching src/\*\*/\* \(1 files\)")
         self.scratch_on_screen("3050c0")
         time.sleep(1.0)
@@ -1085,7 +1276,7 @@ class FakePi(ToolCase):
 
     def test_5_stats(self):
         s = json.loads(self.tool("stats", "--once", "--json"))
-        self.assertEqual((s["state"], s["cart"]), ("running", "scratch.wasc"))
+        self.assertEqual((s["state"], s["cart"]), ("running", "scratch.cmx"))
         self.assertGreater(s["fps"], 20)
         self.assertGreater(s["memory"]["current"], 10 << 20)
 
@@ -1122,7 +1313,7 @@ class OnThePi(ToolCase):
             cmdev.build_images(cmdev.Sim(image=IMAGE))
         cls.env = dict(os.environ)
         r = cls.run_tool(["init", "--name", "scratch", "--build", scratch.build_command(IMAGE),
-                          "--cart", "out/scratch.wasc", "--watch", "src/**/*", "--target", "pi", "--pi", PI])
+                          "--cart", "out/scratch", "--watch", "src/**/*", "--target", "pi", "--pi", PI])
         assert r.returncode == 0, r.stderr
 
     @classmethod
@@ -1131,8 +1322,7 @@ class OnThePi(ToolCase):
         try:
             if agent.sup("status").get("state") != "idle":
                 cmdev.stop_game(agent)
-            for path in ("carts/scratch.wasc", "saves/default/dev-scratch.sav",
-                         "saves/default/dev-scratch.sav.reset"):
+            for path in ("carts/scratch.cmx", "saves/default/dev-scratch", "saves/default/dev-scratch.reset"):
                 agent.op("rm", path=path)
             agent.sup("carts_changed")
         finally:
@@ -1141,26 +1331,25 @@ class OnThePi(ToolCase):
 
     def counter(self):
         """The scratch game's counter in its save on the Pi."""
-        r = subprocess.run(cmdev.Pi(PI).ssh() + [PI, "cat couchmix/saves/default/dev-scratch.sav"],
+        r = subprocess.run(cmdev.Pi(PI).ssh() + [PI, "cat couchmix/saves/default/dev-scratch/" + scratch.SAVE_FILE],
                            capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
-        self.assertEqual(len(r.stdout), 8, r.stderr)
-        magic, n = struct.unpack("<II", r.stdout)
-        self.assertEqual(magic, 0x5C7A7C40)
+        n = scratch.read_save(r.stdout)
+        self.assertIsNotNone(n, r.stderr)
         return n
 
     def test_1_push_launch_and_stats(self):
-        out = self.tool("push", os.path.join(REPO, "spike", "carts", "out", "probe.wasc"), "--launch")
-        self.assertRegex(out, r"probe\.wasc (launched|restarted): first frame")
+        out = self.tool("push", os.path.join(REPO, "spike", "carts", "out", "probe.cmx"), "--launch")
+        self.assertRegex(out, r"probe\.cmx (launched|restarted): first frame")
         time.sleep(4.0)
         s = json.loads(self.tool("stats", "--once", "--json"))
         sys.stderr.write(f"\n  probe on the Pi: {s} ")
-        self.assertEqual((s["state"], s["cart"]), ("running", "probe.wasc"))
+        self.assertEqual((s["state"], s["cart"]), ("running", "probe.cmx"))
         self.assertGreater(s["fps"], 20)
         self.assertEqual(s["memory"]["source"], "rss" if os.environ.get("COUCHMIX_DEV_PI_NO_SCOPE") else "scope")
 
     def test_2_run_watch_keeps_the_save(self):
         w = self.bg("run", "--watch", "--reset-save")
-        w.wait_for(r"scratch\.wasc launched on the Pi")
+        w.wait_for(r"scratch\.cmx launched on the Pi")
         w.wait_for(r"watching")
         time.sleep(3.0)
         m = w.mark()

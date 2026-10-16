@@ -10,7 +10,8 @@
   couchmix-dev logs [-n N] [--no-follow]   the game's log, followed
   couchmix-dev stats [--once] [--json]     fps, frame time, memory, every second
   couchmix-dev check [--only NAMES]        the bench's malformed, hang, Home checks
-  couchmix-dev push CART [--launch]        copy any cart over, and play it
+  couchmix-dev push CART [--launch]        copy any cart (a .cmx, or a tree to
+                                       pack) over, and play it
   couchmix-dev enroll CODE [--key PUB] [--host HOST]
                                        your SSH key to a console in developer
                                        mode, with the code on its TV; the TV
@@ -24,21 +25,24 @@ couchmix@couchmix.local), and -C DIR to run as if from DIR.
 
 A project is a directory with a couchmix-dev.json, which init writes:
 
-  {"name": "mygame", "build": "zig build", "cart": "zig-out/mygame.wasc",
-   "watch": ["src/**/*", "build.zig"]}
+  {"name": "mygame", "build": "./build.sh", "cart": "cart",
+   "watch": ["src/**/*", "build.sh"]}
 
 The build runs here on the Mac, in the project's directory, with the
-project's own toolchain. The cart becomes ~/couchmix/carts/<name>.wasc on the
-console and runs as a dev cart: its save is saves/<profile>/dev-<name>.sav,
-the active profile's (milestone 017), kept between runs unless --reset-save
-(which moves it to .sav.reset).
+project's own toolchain (for a native game, the sim image: README.md). The
+cart is a .cmx, or a directory with a manifest.json (a tree), which is
+packed into one as couchmix-pack does before each copy. It becomes
+~/couchmix/carts/<name>.cmx on the console and runs as a dev cart: its saves
+are saves/<profile>/dev-<name>/, the active profile's (milestone 017), kept
+between runs unless --reset-save (which moves them to dev-<name>.reset).
 
 The sim is a container (dev/Dockerfile: labwc, the supervisor, the launcher
 and the runner, as on the Pi) with VNC on the Mac's loopback; up opens it in
 Screen Sharing. The Pi is reached over ssh, as spike/pi/deploy.sh does; the
 console must already be deployed there.
 
-Standard library only, Python 3.9 or later: macOS's own python3 runs it.
+Standard library only, Python 3.9 or later: macOS's own python3 runs it. A
+tree is packed with this checkout's spike/runner/pack.py, which is too.
 Settings for the sim, from the environment: COUCHMIX_DEV_IMAGE (couchmix-dev),
 COUCHMIX_DEV_CONTAINER (couchmix-dev), COUCHMIX_DEV_VOLUME
 (couchmix-dev-state), COUCHMIX_DEV_PORT (5901). COUCHMIX_DEV_SSH holds
@@ -53,14 +57,16 @@ import json
 import os
 import re
 import shlex
+import shutil
 import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
-REPO =os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 PROJECT_FILE = "couchmix-dev.json"
 DEFAULT_PI = "couchmix@couchmix.local"
 IMAGE = os.environ.get("COUCHMIX_DEV_IMAGE", "couchmix-dev")
@@ -69,12 +75,13 @@ VOLUME = os.environ.get("COUCHMIX_DEV_VOLUME", "couchmix-dev-state")
 PORT = int(os.environ.get("COUCHMIX_DEV_PORT", "5901"))
 # What dev/Dockerfile builds on (its ARG BASE), and what that builds on.
 BASE_IMAGES = [
-    ("couchmix-sim", "spike/sim/Dockerfile", "spike/sim"),
+    ("couchmix-sim", "spike/sim/Dockerfile", "spike"),
     ("couchmix-dev-base", "launcher/sim/Dockerfile", "launcher"),
 ]
+CART_EXT = ".cmx"
 # The bench's checks that need no pad, and the carts they launch.
 CHECKS = "malformed,hang,home_resume_coop"
-CHECK_CARTS = ("probe.wasc", "hang.wasc")
+CHECK_CARTS = ("probe.cmx", "hang.cmx")
 LAUNCH_WAIT = 25.0  # the supervisor's launch deadline (15 s) and some
 RESERVE = 256 << 20  # what a cart pushed must leave free: the supervisor's --download-reserve
 POLL = 0.2          # seconds between looks at the watched files
@@ -106,7 +113,7 @@ def stamp():
 # supervisor message is passed on as {"sup": ...}, and every op is
 # answered with {"r": id, "ok": ...}.
 AGENT = r'''
-import hashlib, json, os, re, socket, sys, threading, time
+import hashlib, json, os, re, shutil, socket, sys, threading, time
 
 CM = os.path.expanduser("~/couchmix")
 RUN = re.compile(r"^(\d+)-(.+)\.(log|frames)$")
@@ -169,10 +176,33 @@ def pct(xs, p):
     return xs[min(len(xs) - 1, max(0, int(round(p / 100.0 * (len(xs) - 1)))))]
 
 
+def family(pid, proc="/proc"):
+    """pid and every process under it: the jail's and the game's."""
+    kids = {}
+    for name in os.listdir(proc):
+        if not name.isdigit():
+            continue
+        try:
+            with open("%s/%s/stat" % (proc, name)) as f:
+                ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        kids.setdefault(ppid, []).append(int(name))
+    out, todo = [], [pid]
+    while todo:
+        p = todo.pop()
+        if p in out:  # a pid reused while /proc was read
+            continue
+        out.append(p)
+        todo.extend(kids.get(p, ()))
+    return out
+
+
 def game_memory(pid, proc="/proc", cgroot="/sys/fs/cgroup"):
     """The game's memory. In a scope of its own (the Pi), the scope's
     memory.current, which is what MemoryMax holds it to; without one (the
-    sim runs --no-scope), the runner's resident set."""
+    sim runs --no-scope), the resident set of pid (the jail) and the
+    processes under it (the game)."""
     if not pid:
         return None
     rel = ""
@@ -192,17 +222,21 @@ def game_memory(pid, proc="/proc", cgroot="/sys/fs/cgroup"):
         cur = num("memory.current")
         if cur is not None:
             return {"source": "scope", "current": cur, "peak": num("memory.peak"), "max": num("memory.max")}
-    try:
-        with open("%s/%d/status" % (proc, pid)) as f:
-            st = dict(l.split(":", 1) for l in f if ":" in l)
-        kb = lambda k: int(st[k].split()[0]) * 1024 if k in st else None
-        return {"source": "rss", "current": kb("VmRSS"), "peak": kb("VmHWM")}
-    except (OSError, ValueError):
-        return None
+    total, seen = {"VmRSS": 0, "VmHWM": 0}, False
+    for p in family(pid, proc):
+        try:
+            with open("%s/%d/status" % (proc, p)) as f:
+                st = dict(l.split(":", 1) for l in f if ":" in l)
+            for k in total:
+                total[k] += int(st[k].split()[0]) * 1024 if k in st else 0
+            seen = True
+        except (OSError, ValueError):
+            continue
+    return {"source": "rss", "current": total["VmRSS"], "peak": total["VmHWM"]} if seen else None
 
 
 def frame_times(path, since):
-    """The runner's frame times (CLOCK_MONOTONIC seconds) at or after since,
+    """The game's frame times (CLOCK_MONOTONIC seconds) at or after since,
     from the end of a run's .frames ("frame us" a line)."""
     with open(path, "rb") as f:
         f.seek(0, 2)
@@ -314,7 +348,8 @@ def op_put(m, inp):
             end = None
         if not isinstance(end, dict) or end.get("sha256") != h.hexdigest() or not end.get("keep"):
             raise ValueError("the cart changed while it was sent; nothing was replaced")
-        # A rename: a runner still playing the old cart keeps its file.
+        # A rename: the supervisor never reads half a cart, and one still
+        # unpacking the old cart keeps its file.
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -325,10 +360,21 @@ def op_put(m, inp):
     return {"ok": True, "sha256": h.hexdigest()}
 
 
+def remove(path):
+    """A file, or a directory and everything in it."""
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    elif os.path.lexists(path):
+        os.remove(path)
+
+
 def op_aside(m):
+    """path (a save: a directory, or a file) to path.reset, in place of
+    what was kept there before."""
     path = inside(m["path"])
-    if not os.path.exists(path):
+    if not os.path.lexists(path):
         return {"ok": True, "moved": False}
+    remove(path + ".reset")
     os.replace(path, path + ".reset")
     return {"ok": True, "moved": True, "to": m["path"] + ".reset"}
 
@@ -373,9 +419,7 @@ def main():
             elif op == "space":
                 r = op_space(m)
             elif op == "rm":
-                path = inside(m["path"])
-                if os.path.exists(path):
-                    os.remove(path)
+                remove(inside(m["path"]))
                 r = {"ok": True}
             elif op == "ls":
                 path = inside(m["path"])
@@ -780,8 +824,9 @@ def stop_game(agent):
 
 
 def save_aside(agent, save):
-    """Quits whatever runs, then moves save (a file in the active
-    profile's saves) to .reset, so the next launch starts without it."""
+    """Quits whatever runs, then moves save (the dev cart's directory in
+    the active profile's saves) to .reset, so the next launch starts
+    without it."""
     st = agent.sup("status")
     if st.get("state") != "idle":
         stop_game(agent)  # first, or its quit would write the save back
@@ -846,6 +891,17 @@ def refusal(r):
 # ─── Projects ─────────────────────────────────────────────────────────────
 
 
+def is_tree(cart):
+    """A cart path that isn't a .cmx is a tree: a directory to pack."""
+    return not cart.endswith(CART_EXT)
+
+
+def default_watch(cart):
+    """What a project with no build command watches: the cart, or every
+    file in the tree."""
+    return [cart.rstrip("/") + "/**/*"] if is_tree(cart) else [cart]
+
+
 class Project:
     def __init__(self, path):
         self.path = path
@@ -861,17 +917,23 @@ class Project:
         if not c.get("cart"):
             raise Fail(f"{path} names no cart")
         self.cart = os.path.join(self.dir, c["cart"])
-        self.watch = c.get("watch") or ([c["cart"]] if not self.build_cmd else ["**/*"])
-        ext = os.path.splitext(self.cart)[1]
-        self.console_cart = self.name + (ext if ext in (".wasc", ".wasm") else ".wasc")
-        self.save = f"dev-{self.name}.sav"  # in the active profile's saves
+        self.tree = is_tree(c["cart"])
+        if self.tree and os.path.isfile(self.cart):
+            raise Fail(f"{path}: the cart {c['cart']} is a file but not a {CART_EXT}: a cart is a {CART_EXT}, "
+                       "or a directory with a manifest.json")
+        self.watch = c.get("watch") or (default_watch(c["cart"]) if not self.build_cmd else ["**/*"])
+        self.console_cart = self.name + CART_EXT
+        self.save = f"dev-{self.name}"  # a directory in the active profile's saves
+
+    def there(self):
+        return os.path.isdir(self.cart) if self.tree else os.path.isfile(self.cart)
 
     def build(self):
         """(ok, output, seconds). With no build command, whether the cart
         is there: something else makes it, and may not have yet."""
         rel = os.path.relpath(self.cart, self.dir)
         if not self.build_cmd:
-            if not os.path.isfile(self.cart):
+            if not self.there():
                 return False, f"there's no {rel} (no build command: something else makes it)", 0.0
             return True, "", 0.0
         t = time.monotonic()
@@ -881,20 +943,40 @@ class Project:
         took = time.monotonic() - t
         if r.returncode != 0:
             return False, out + f"\n(exit {r.returncode})", took
-        if not os.path.isfile(self.cart):
+        if not self.there():
             return False, out + f"\nthe build made no {rel}", took
         return True, out, took
+
+    def built(self):
+        """The watched file the build writes, which mustn't start another
+        build: the .cmx, or the tree's program (its manifest's exec)."""
+        cart = os.path.relpath(self.cart, self.dir)
+        if not self.tree:
+            return cart
+        try:
+            with open(os.path.join(self.cart, "manifest.json"), "rb") as f:
+                prog = json.loads(f.read())["exec"][0]
+            return os.path.normpath(os.path.join(cart, prog))
+        except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+            return None
+
+    def packed(self):
+        """The cart to send, and a temp directory to remove after, or None:
+        the .cmx, or the tree packed into one."""
+        if not self.tree:
+            return self.cart, None
+        return pack_tree(self.cart, self.console_cart, os.path.relpath(self.cart, self.dir))
 
     def scan(self, skip=()):
         """{relative path: (mtime, size)} of the watched files."""
         out = {}
-        cart = os.path.relpath(self.cart, self.dir)
+        built = self.built() if self.build_cmd else None
         # Escaped: a directory named "game [old]" is a path, not a pattern.
         root = glob.escape(self.dir)
         for pat in self.watch:
             for p in glob.glob(os.path.join(root, pat), recursive=True):
                 rel = os.path.relpath(p, self.dir)
-                if (self.build_cmd and rel == cart) or rel in skip or not os.path.isfile(p):
+                if rel == built or rel in skip or not os.path.isfile(p):
                     continue
                 try:
                     st = os.stat(p)
@@ -906,6 +988,33 @@ class Project:
 
 def clean_name(name):
     return re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-.") or "game"
+
+
+def pack_tree(tree, name, label=None):
+    """A tree packed into name, a .cmx in a new temp directory: (its path,
+    the directory). What pack.py refuses (no manifest, a symlink, a program
+    built for another machine or statically linked) the console would too,
+    so it's said here, before anything is copied."""
+    label = label or tree
+    spike = os.path.join(REPO, "spike")
+    if spike not in sys.path:
+        sys.path.insert(0, spike)
+    try:
+        from runner import manifest, pack
+    except ImportError as e:
+        raise Fail(f"can't pack {label}: no spike/runner in {REPO} ({e})")
+    d = tempfile.mkdtemp(prefix="couchmix-dev-")
+    out = os.path.join(d, name)
+    try:
+        pack.pack(tree, out)
+    except BaseException as e:  # ^C mid-pack too: the temp directory goes
+        shutil.rmtree(d, True)
+        if isinstance(e, manifest.Refused):
+            raise Fail(f"can't pack {label}: {e.reason} ({e.detail})") from None
+        if isinstance(e, (OSError, ValueError)):
+            raise Fail(f"can't pack {label}: {e}") from None
+        raise
+    return out, d
 
 
 def find_project(start):
@@ -933,11 +1042,14 @@ def cmd_init(args, project):
     if os.path.exists(path) and not args.force:
         raise Fail(f"{path} is there already (--force to write it again)")
     name = clean_name(args.name or os.path.basename(d))
-    cart = args.cart or f"{name}.wasc"
+    cart = args.cart or f"{name}{CART_EXT}"
+    if is_tree(cart) and os.path.isfile(os.path.join(d, cart)):
+        raise Fail(f"{cart} is a file but not a {CART_EXT}: --cart is a {CART_EXT}, or a directory with a "
+                   "manifest.json")
     if args.watch:
         watch = args.watch
     elif not args.build:
-        watch = [cart]  # built elsewhere: the cart is what changes
+        watch = default_watch(cart)  # built elsewhere: the cart is what changes
     else:
         watch = ["src/**/*"] if os.path.isdir(os.path.join(d, "src")) else ["**/*"]
     cfg = {"name": name, "build": args.build or "", "cart": cart, "watch": watch}
@@ -951,6 +1063,8 @@ def cmd_init(args, project):
     say(f"wrote {path}:\n{json.dumps(cfg, indent=2)}")
     if not args.build:
         say("no build command: run pushes the cart as it is, and --watch watches it")
+    if is_tree(cart):
+        say(f"{cart} is a tree (a directory with a manifest.json): run packs it into {name}{CART_EXT} each time")
     say("next: couchmix-dev up, then couchmix-dev run --watch")
 
 
@@ -977,7 +1091,7 @@ def build_images(sim):
         raise Fail(f"no {sim.image} image, and no Couchmix checkout at {REPO} to build one from")
     for name, dockerfile, context in BASE_IMAGES:
         if not have_image(name):
-            say(f"building {name} (once; the first one builds the runner and takes a while)")
+            say(f"building {name} (once; it takes a few minutes)")
             r = subprocess.run(["docker", "build", "-t", name, "-f", os.path.join(REPO, dockerfile),
                                 os.path.join(REPO, context)])
             if r.returncode != 0:
@@ -997,16 +1111,6 @@ def build_images(sim):
     r = subprocess.run(cmd[:2] + ["-q"] + cmd[2:], capture_output=True, text=True)
     if r.returncode != 0:
         raise Fail(f"building {sim.image} failed:\n{r.stderr.strip()}")
-
-
-def runner_pin():
-    """The runner revision spike/sim/Dockerfile builds, or None."""
-    try:
-        with open(os.path.join(REPO, BASE_IMAGES[0][1])) as f:
-            m = re.search(r"^ARG WASMCART_NATIVE_REV=([0-9a-f]+)\s*$", f.read(), re.M)
-    except OSError:
-        return None
-    return m.group(1) if m else None
 
 
 def vnc_answers(port):
@@ -1060,15 +1164,13 @@ def cmd_up(args, target, project):
                 raise Fail(f"the console didn't come up within 60 s (docker logs {target.container})")
             time.sleep(0.2)
         say(f"up: {url} (keyboard: arrows, Enter; F1 or Escape is Home; in a game Z is A, X is B)")
-    # The runner is couchmix-sim's, built once: say when the checkout (and
-    # so the Pi, whose setup.sh pins the same) has moved on from it.
-    pin = runner_pin()
-    have = subprocess.run(["docker", "exec", target.container, "cat", "/home/couch/couchmix-runner.stamp"],
-                          capture_output=True, text=True).stdout.strip()
-    if pin and have and have != pin:
+    # couchmix-sim is built once. One from before milestone 021 has no
+    # bubblewrap, so no game starts: say how to build it again.
+    if subprocess.run(["docker", "exec", target.container, "test", "-x", "/usr/bin/bwrap"],
+                      capture_output=True).returncode != 0:
         builds = "; ".join(f"docker build -t {n} -f {f} {c}" for n, f, c in BASE_IMAGES)
-        say(f"its runner is {have[:12]}, but spike/sim/Dockerfile pins {pin[:12]}. From {REPO}: "
-            f"{builds}; then couchmix-dev down and up")
+        say(f"its couchmix-sim image is from before the runner's jail (it has no bubblewrap), so games "
+            f"won't start. From {REPO}: {builds}; then couchmix-dev down and up")
     if sys.platform == "darwin" and not args.no_open:
         subprocess.run(["open", url])
 
@@ -1122,7 +1224,22 @@ def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, 
         say(out.rstrip())
     built = f"built in {took:.2f} s, " if project.build_cmd else ""
     try:
-        digest = file_digest(project.cart)
+        src, tmp = project.packed()
+    except Fail as e:
+        say(f"{stamp()} {e}{keeps}")
+        return False, last, reset_save
+    try:
+        return send(agent, project, src, last, reset_save, built, keeps, t_change)
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, True)
+
+
+def send(agent, project, src, last, reset_save, built, keeps, t_change):
+    """The rest of cycle, with src the cart to send: the project's .cmx,
+    or its tree packed into one."""
+    try:
+        digest = file_digest(src)
     except OSError as e:  # gone since the build looked (something else makes it)
         say(f"{stamp()} can't read the cart: {e}{keeps}")
         return False, last, reset_save
@@ -1135,7 +1252,7 @@ def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, 
                 return True, last, False
         # What went over, which a cart rewritten meanwhile makes different
         # from what was read for the comparison above.
-        digest = agent.put("carts/" + project.console_cart, src=project.cart).get("sha256") or digest
+        digest = agent.put("carts/" + project.console_cart, src=src).get("sha256") or digest
         try:
             agent.sup("carts_changed")
         except Fail:
@@ -1204,7 +1321,7 @@ def watch(agent, project, last, base=None, reset_save=False, verbose=False):
 
 
 def report(agent, project, mark):
-    """Says when the game ends by itself while we watch (a trap, a hang),
+    """Says when the game ends by itself while we watch (a crash, a hang),
     or the console goes."""
     news, mark = agent.news(mark)
     for m in news:
@@ -1221,14 +1338,28 @@ def report(agent, project, mark):
 
 def cmd_push(args, target, project):
     target.ready()
+    src, tmp = args.cart, None
+    if os.path.isdir(src):
+        name = clean_name(os.path.basename(os.path.abspath(src))) + CART_EXT
+        src, tmp = pack_tree(src, name)
+    elif os.path.exists(src) and not src.endswith(CART_EXT):
+        raise Fail(f"{src} isn't a {CART_EXT}: push takes a cart, or a directory with a manifest.json to pack")
     try:
-        size = os.path.getsize(args.cart)
+        push(args, target, src)
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, True)
+
+
+def push(args, target, src):
+    try:
+        size = os.path.getsize(src)
     except OSError as e:
         raise Fail(str(e))
-    name = os.path.basename(args.cart)
+    name = os.path.basename(src)
     agent = Agent(target)
     try:
-        agent.put("carts/" + name, src=args.cart)
+        agent.put("carts/" + name, src=src)
         try:
             agent.sup("carts_changed")
         except Fail:
@@ -1311,16 +1442,18 @@ def cmd_check(args, target, project):
         have = agent.op("ls", path="carts")["names"]
         for c in CHECK_CARTS:
             if c not in have:
-                with open(os.path.join(REPO, "spike", "carts", "out", c), "rb") as f:
-                    agent.put("carts/" + c, f.read())
+                path = os.path.join(REPO, "spike", "carts", "out", c)
+                if not os.path.isfile(path):
+                    raise Fail(f"no {os.path.relpath(path, REPO)} in {REPO}: build the test carts first")
+                agent.put("carts/" + c, src=path)
                 added.append(c)
         # Each hang counts as a failure, and three in a row block the cart.
-        agent.sup("reset_failures", cart="hang.wasc")
+        agent.sup("reset_failures", cart="hang.cmx")
         rc = remote(target, GUARD, "python3", bench, "checks", "--pad", "none", "--only", args.only,
                     "--no-screenshots", "--carts", f"{home}/couchmix/carts", "--results", f"{home}/couchmix/results")
     finally:
         try:
-            agent.sup("reset_failures", cart="hang.wasc")
+            agent.sup("reset_failures", cart="hang.cmx")
             # The bench's Home checks set the supervisor's pause mode and
             # leave it: put back the console's, so Home pauses a game as
             # it did before (sigstop is the bench's comparison, not the
@@ -1643,7 +1776,8 @@ def main(argv=None):
     s = sub.add_parser("init", parents=[common], help="make this directory a project")
     s.add_argument("--name", help="the cart's name on the console (default: this directory's)")
     s.add_argument("--build", help="the build command, run here in a shell")
-    s.add_argument("--cart", help="the cart the build makes, relative to here")
+    s.add_argument("--cart", help="the cart the build makes, relative to here: a .cmx, or a directory with a "
+                                  "manifest.json, packed before each copy")
     s.add_argument("--watch", action="append", help="files to watch, as a glob (** for any depth); repeat")
     s.add_argument("--force", action="store_true", help="write it again")
     s.set_defaults(fn=cmd_init)
@@ -1678,7 +1812,7 @@ def main(argv=None):
     s.set_defaults(fn=cmd_check)
 
     s = sub.add_parser("push", parents=[common], help="copy a cart to the console")
-    s.add_argument("cart")
+    s.add_argument("cart", help="a .cmx, or a directory with a manifest.json (packed first)")
     s.add_argument("--launch", action="store_true", help="and play it")
     s.set_defaults(fn=cmd_push)
 

@@ -50,7 +50,7 @@ class Clock:
 
 
 def game(gid, name, state="installed", **kw):
-    return {"id": gid, "name": name, "state": state, "url": f"https://x.example/{gid}.wasc", **kw}
+    return {"id": gid, "name": name, "state": state, "url": f"https://x.example/{gid}.cmx", **kw}
 
 
 GAMES = [
@@ -137,16 +137,16 @@ class Home(Base):
     """Home's row: recently played first, then All games; up to the top bar."""
 
     def test_recently_played_first_then_all_games(self):
-        c = self.connect(carts=["probe.wasc"])
+        c = self.connect(carts=["probe.cmx"])
         self.assertEqual(keys(c.row_items()), [("game", "a1"), ("game", "c3"), ("game", "b2"), ("game", "d4"),
-                                               ("cart", "probe.wasc"), ("all",)])
+                                               ("cart", "probe.cmx"), ("all",)])
         tiles = {t["key"]: t for t in c.row_tiles()}
         self.assertEqual(tiles["game:a1"]["badge"], "", "installed says nothing")
         self.assertEqual((tiles["game:b2"]["badge"], tiles["game:b2"]["tone"]), ("Not installed", "muted"))
         self.assertEqual((tiles["game:d4"]["badge"], tiles["game:d4"]["tone"]), ("Download failed", "coral"))
         self.assertEqual((tiles["game:c3"]["badge"], tiles["game:c3"]["icon"]), ("Downloading", "busy"))
         self.assertEqual((tiles["all"]["name"], tiles["all"]["cover"]), ("All games", {}))
-        self.assertEqual(tiles["cart:probe.wasc"]["name"], "Probe")
+        self.assertEqual(tiles["cart:probe.cmx"]["name"], "Probe")
         self.assertEqual(tiles["game:a1"]["cover"], covers.cover("a1"), "the mockups' cover for its id")
         self.assertEqual(c.row_index(), 0)
         self.assertEqual(c.home_view(), {"focus": 0, "bar": "", "ring": True})
@@ -192,24 +192,24 @@ class Home(Base):
         self.assertEqual(c.screen, "add")
 
     def test_a_pushed_cart_gets_a_tile_at_once(self):
-        c = self.connect(carts=["probe.wasc"])
+        c = self.connect(carts=["probe.cmx"])
         self.sup.sent.clear()
         c.on_sup({"event": "carts_changed"})
         self.assertEqual(self.sup.cmds(), ["list"])
-        c.on_sup({"reply_to": "list", "ok": True, "carts": ["mygame.wasc", "probe.wasc"]})
-        self.assertIn(("cart", "mygame.wasc"), keys(c.row_items()))
+        c.on_sup({"reply_to": "list", "ok": True, "carts": ["mygame.cmx", "probe.cmx"]})
+        self.assertIn(("cart", "mygame.cmx"), keys(c.row_items()))
 
     def test_a_supervisor_without_a_library(self):
         c = self.c
         c.on_sup_up()
-        c.on_sup({"reply_to": "list", "ok": True, "carts": ["hang.wasc", "probe.wasc"]})
+        c.on_sup({"reply_to": "list", "ok": True, "carts": ["hang.cmx", "probe.cmx"]})
         c.on_sup({"reply_to": "status", "ok": True, "state": "idle"})
         c.on_sup({"reply_to": "library", "ok": False, "error": "unknown command 'library'"})
         self.assertIs(c.has_library, False)
-        self.assertEqual(keys(c.row_items()), [("cart", "hang.wasc"), ("cart", "probe.wasc"), ("all",)])
-        self.assertEqual(keys(c.all_items()), [("cart", "hang.wasc"), ("cart", "probe.wasc")], "no Add a game")
+        self.assertEqual(keys(c.row_items()), [("cart", "hang.cmx"), ("cart", "probe.cmx"), ("all",)])
+        self.assertEqual(keys(c.all_items()), [("cart", "hang.cmx"), ("cart", "probe.cmx")], "no Add a game")
         self.press("right", "confirm")
-        self.assertEqual(c.launch_cmd, {"cmd": "launch", "cart": "probe.wasc"})
+        self.assertEqual(c.launch_cmd, {"cmd": "launch", "cart": "probe.cmx"})
         self.assertEqual(len(self.kinds("library_unsupported")), 1)
 
     def test_up_to_the_top_bar_and_the_gear_opens_settings(self):
@@ -284,13 +284,13 @@ class APlays(Base):
 
     def test_cant_be_played_opens_game_info(self):
         c = self.at("u6", games=GAMES + [game("u6", "Upsilon", state="unplayable", last_played=NOW,
-                                              unplayable={"reason": "abi_unsupported"})])
+                                              unplayable={"reason": "runtime_unsupported"})])
         t = next(t for t in c.row_tiles() if t["key"] == "game:u6")
         self.assertEqual((t["badge"], t["tone"]), ("Can't be played", "coral"))
         self.assertEqual(c.hints()[-1], ("A", "Game info"))
         self.press("confirm")
         self.assertEqual((c.screen, c.page), ("game", "u6"))
-        self.assertEqual(c.page_status_view()["status"], lib.UNPLAYABLE["abi_unsupported"])
+        self.assertEqual(c.page_status_view()["status"], lib.UNPLAYABLE["runtime_unsupported"])
         self.assertIsNone(c.launch_cmd)
 
     def test_downloading_opens_game_info(self):
@@ -434,8 +434,8 @@ class Options(Base):
         self.assertEqual((c.screen, c.row_items()[c.row_index()][0]), ("home", ("game", "a1")))
 
     def test_a_dev_cart_has_none_unless_it_is_suspended(self):
-        c = self.connect(carts=["probe.wasc"])
-        c.row_key = ("cart", "probe.wasc")
+        c = self.connect(carts=["probe.cmx"])
+        c.row_key = ("cart", "probe.cmx")
         self.assertEqual(c.hints(), [("A", "Start")])
         self.press("start")
         self.assertIsNone(c.opts)
@@ -469,12 +469,12 @@ class Options(Base):
         self.assertEqual(self.kinds("options_close")[-1]["why"], "gone")
 
     def test_a_suspended_dev_cart_that_ends_takes_its_menu(self):
-        c = self.connect(carts=["probe.wasc"], state="running")
-        c.on_sup({"event": "state", "state": "running", "cart": "probe.wasc"})
-        c.on_sup({"event": "state", "state": "paused", "cart": "probe.wasc"})
+        c = self.connect(carts=["probe.cmx"], state="running")
+        c.on_sup({"event": "state", "state": "running", "cart": "probe.cmx"})
+        c.on_sup({"event": "state", "state": "paused", "cart": "probe.cmx"})
         self.press("start")
         self.assertEqual(c.options_view()["items"], ["Close game"])
-        c.on_sup({"event": "terminated", "cart": "probe.wasc", "reason": "hang"})
+        c.on_sup({"event": "terminated", "cart": "probe.cmx", "reason": "hang"})
         c.on_sup({"event": "state", "state": "idle"})
         self.assertIsNone(c.opts)
         self.assertEqual(c.hints(), [("A", "Start")])
@@ -581,7 +581,7 @@ class GameInfo(Base):
         self.assertEqual((v["name"], st["status"], st["tone"], st["icon"]), ("Alpha", "Ready to play.", "ok", ""))
         self.assertEqual([(f["label"], f["value"]) for f in v["facts"]], [
             ("Version", "1.2"), ("Size", "5.0 MB"), ("Players", "Up to 2 players"), ("Network", "s.example"),
-            ("Save data", "On this console"), ("Address", "https://x.example/a1.wasc")])
+            ("Save data", "On this console"), ("Address", "https://x.example/a1.cmx")])
         self.assertEqual(v["actions"], ["Play", "Delete", "Clear save data"])
         self.assertEqual(v["focus"], 0)
         self.assertEqual(st["progress"], -2.0)
@@ -1057,12 +1057,12 @@ class Launching(Base):
     def test_started_from_elsewhere(self):
         """The bench or a tool launches: the screen names what the
         supervisor says is starting."""
-        c = self.connect(carts=["probe.wasc"])
-        c.on_sup({"event": "state", "state": "launching", "cart": "probe.wasc"})
+        c = self.connect(carts=["probe.cmx"])
+        c.on_sup({"event": "state", "state": "launching", "cart": "probe.cmx"})
         self.assertEqual(c.look(), "clear", "the library goes at once")
         self.advance(1.1)
         self.assertEqual((c.look(), c.launch_view()["title"]), ("launching", "Starting Probe..."))
-        c.on_sup({"event": "state", "state": "running", "cart": "probe.wasc"})
+        c.on_sup({"event": "state", "state": "running", "cart": "probe.cmx"})
         c.on_sup({"event": "state", "state": "idle"})
         c.on_sup({"event": "state", "state": "launching", "game": "d4", "cart": "d4"})
         self.advance(1.1)
@@ -1405,17 +1405,17 @@ class Suspend(Base):
         self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "a1"})
 
     def test_a_suspended_dev_cart(self):
-        c = self.suspended(gid=None, carts=["hang.wasc", "probe.wasc"], cart="probe.wasc")
-        self.assertEqual(c.row_items()[0][0], ("cart", "probe.wasc"))
+        c = self.suspended(gid=None, carts=["hang.cmx", "probe.cmx"], cart="probe.cmx")
+        self.assertEqual(c.row_items()[0][0], ("cart", "probe.cmx"))
         self.assertEqual(c.row_tiles()[0]["badge"], "Suspended")
         self.press("start")
         self.assertEqual(c.options_view()["items"], ["Close game"])
         self.press("back")
-        c.row_key = ("cart", "hang.wasc")
+        c.row_key = ("cart", "hang.cmx")
         self.press("confirm")
         self.assertEqual(c.dialog_view()["title"], "Close Probe and start Hang?")
         self.press("back")
-        c.row_key = ("cart", "probe.wasc")
+        c.row_key = ("cart", "probe.cmx")
         self.press("confirm")
         self.assertEqual(self.sup.cmds()[-1], "resume")
 
@@ -1483,10 +1483,10 @@ class HomeButton(Base):
         self.press("home")
         self.assertEqual((c.confirm, c.screen), (None, "home"))
         c.open_add()
-        c.type_text("x.example/a.wasc")
+        c.type_text("x.example/a.cmx")
         self.press("home")
         c.open_add()
-        self.assertEqual(c.kb.text, "https://x.example/a.wasc")
+        self.assertEqual(c.kb.text, "https://x.example/a.cmx")
 
     def test_not_over_the_systems_questions(self):
         c = self.connect()
@@ -1506,7 +1506,7 @@ class AddGame(Base):
 
     def test_type_with_the_pad_and_add(self):
         c = self.open()
-        url = "https://x.example/new.wasc"
+        url = "https://x.example/new.cmx"
         for a in osk.plan(url):
             self.press(a)
         self.assertEqual(self.sup.last("add")["url"], url)
@@ -1516,7 +1516,7 @@ class AddGame(Base):
 
     def test_refused_address_stays_on_the_keyboard(self):
         c = self.open()
-        c.type_text("ftp://example.com/x.wasc", paste=True)
+        c.type_text("ftp://example.com/x.cmx", paste=True)
         self.press("start")
         c.on_sup({"reply_to": "add", "ok": False, "error": "bad_url", "reason": "bad_scheme"})
         self.assertEqual(c.screen, "add")
@@ -1531,7 +1531,7 @@ class AddGame(Base):
 
     def test_no_answer(self):
         c = self.open()
-        c.type_text("x.example/g.wasc")
+        c.type_text("x.example/g.cmx")
         self.press("start")
         self.advance(11)
         self.assertEqual(c.add_error, "The console didn't answer. Try again.")
@@ -1539,20 +1539,20 @@ class AddGame(Base):
 
     def test_b_keeps_the_draft(self):
         c = self.open()
-        c.type_text("x.example/long/way.wasc")
+        c.type_text("x.example/long/way.cmx")
         self.press("back")
         self.assertEqual(c.screen, "all")
         self.assertEqual(c.all_items()[c.all_index()][0], ("add",))
         self.press("confirm")
-        self.assertEqual(c.kb.text, "https://x.example/long/way.wasc")
+        self.assertEqual(c.kb.text, "https://x.example/long/way.cmx")
         self.assertEqual(c.kb_view()["note"], "This is what you typed last time. Clear starts over.")
 
     def test_typing_focuses_the_field(self):
         c = self.open()
-        c.type_text("x.example/a.wasc")
+        c.type_text("x.example/a.cmx")
         self.assertEqual(c.kb_view()["row"], -1)
         self.press("confirm")  # A on the field adds
-        self.assertEqual(self.sup.last("add")["url"], "https://x.example/a.wasc")
+        self.assertEqual(self.sup.last("add")["url"], "https://x.example/a.cmx")
 
     def test_a_prompt_over_the_keyboard_takes_the_keys(self):
         """A BlueZ prompt over Add a game: typing doesn't go into the field
@@ -1569,7 +1569,7 @@ class AddGame(Base):
 
     def test_added_while_another_downloads(self):
         c = self.open()
-        c.type_text("x.example/g.wasc")
+        c.type_text("x.example/g.cmx")
         self.press("start")
         c.on_sup({"reply_to": "add", "ok": True, "id": "n5", "started": False, "not_started": "busy",
                   "busy": "c3"})
@@ -1577,7 +1577,7 @@ class AddGame(Base):
 
     def test_a_duplicate_opens_the_existing_game(self):
         c = self.open()
-        c.type_text("x.example/a1.wasc")
+        c.type_text("x.example/a1.cmx")
         self.press("start")
         c.on_sup({"reply_to": "add", "ok": True, "id": "a1", "duplicate": True})
         self.assertEqual(c.page, "a1")
@@ -2685,19 +2685,39 @@ class Toasts(Base):
         and a save that worked meanwhile makes it wrong."""
         c = self.connect(state="running")
         c.on_sup({"event": "save_failed", "game": "a1", "cart": "a1", "reason": "write_failed"})
-        c.on_sup({"event": "save_failed", "cart": "probe.wasc", "reason": "write_failed"})
+        c.on_sup({"event": "save_failed", "cart": "probe.cmx", "reason": "write_failed"})
         c.on_sup({"event": "saved", "game": "a1", "cart": "a1", "id": "a1"})
         self.assertEqual(c.toast_queue, ["Couldn't save Probe. Any earlier save is kept."])
         c.on_sup({"event": "save_set_aside", "game": "a1", "cart": "a1"})
-        c.on_sup({"event": "saved", "game": None, "cart": "probe.wasc"})
+        c.on_sup({"event": "saved", "game": None, "cart": "probe.cmx"})
         self.assertEqual(c.toast_queue, ["Alpha started fresh: its save didn't match the game, and was set aside."])
 
     def test_a_crash(self):
         c = self.connect()
-        c.on_sup({"event": "terminated", "cart": "probe.wasc", "reason": "trap"})
+        c.on_sup({"event": "terminated", "cart": "probe.cmx", "reason": "crashed"})
         self.assertEqual(c.toasts_said[-1], "Probe crashed.")
         c.on_sup({"event": "terminated", "game": "a1", "reason": "quit"})
         self.assertEqual(len(c.toasts_said), 1)
+
+    def test_a_game_the_console_cant_run(self):
+        """Milestone 021's refusals, at the launch and as the game starts:
+        a sentence of the launcher's own, then the supervisor's detail."""
+        c = self.connect()
+        c.on_sup({"event": "rejected", "game": "a1", "reason": "bad_elf",
+                  "detail": "the program bin/game is built for another machine"})
+        self.assertEqual(c.toasts_said[-1], "Alpha isn't built for this console. "
+                                            "(the program bin/game is built for another machine)")
+        c.on_sup({"event": "terminated", "cart": "probe.cmx", "reason": "missing_library",
+                  "detail": "libfoo.so.1"})
+        self.assertEqual(c.toasts_said[-1], "Probe needs software this console doesn't have. (libfoo.so.1)")
+        c.on_sup({"event": "terminated", "game": "a1", "reason": "save_too_large"})
+        self.assertEqual(c.toasts_said[-1], "Alpha needs more save space than it's allowed.")
+        for reason in ("format_unsupported", "runtime_unsupported", "bad_exec", "bad_env", "static_binary",
+                       "no_present", "bad_tree", "jail_failed"):
+            c.on_sup({"event": "rejected", "game": "a1", "reason": reason})
+            said = c.toasts_said[-1]
+            self.assertTrue(said.startswith("Alpha ") and said.endswith("."), said)
+            self.assertNotIn(reason, said)
 
     def test_too_many_threads(self):
         """The supervisor's tasks_max (milestone 011): a sentence, not the code."""
@@ -2757,7 +2777,7 @@ class Robustness(Base):
         """os.listdir hands the supervisor a name that isn't UTF-8 as lone
         surrogates, and JSON carries them to us: the cover's hash must cope,
         or every refresh raises and the screen never changes again."""
-        c = self.connect(carts=["caf\udce9.wasc"])
+        c = self.connect(carts=["caf\udce9.cmx"])
         tile = next(t for t in c.row_tiles() if t["kind"] == "cart")
         self.assertEqual(tile["name"], "Caf")
         self.assertTrue(tile["cover"]["shapes"])

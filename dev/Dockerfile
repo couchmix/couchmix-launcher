@@ -1,13 +1,15 @@
 # The dev console (milestone 008): the whole console as the Pi runs it
 # (labwc, the supervisor, couchmix-input, couchmix-system, the Qt launcher
-# and the runner) in one container, headless, with wayvnc so macOS Screen
-# Sharing shows it and the keyboard plays it. See console/start.
+# and the runner's jail) in one container, headless, with wayvnc so macOS
+# Screen Sharing shows it and the keyboard plays it. See console/start.
+# Games run in bwrap's jail, which needs user namespaces: couchmix-dev up
+# runs the container with --security-opt seccomp=unconfined.
 #
 # couchmix-dev up builds and runs it (README.md); by hand, it's built on
 # the launcher's sim image, which is built on the spike's. From the repo
 # root:
 #
-#   docker build -t couchmix-sim -f spike/sim/Dockerfile spike/sim
+#   docker build -t couchmix-sim -f spike/sim/Dockerfile spike
 #   docker build -t couchmix-dev-base -f launcher/sim/Dockerfile launcher
 #   docker build -t couchmix-dev -f dev/Dockerfile \
 #     --build-arg COUCHMIX_REVISION="$(git describe --always --dirty --abbrev=12)" .
@@ -17,6 +19,7 @@
 # saves and logs across runs):
 #
 #   docker run -d --rm --name couchmix-dev -p 127.0.0.1:5901:5900 \
+#     --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
 #     -v couchmix-dev-state:/home/couch/couchmix couchmix-dev
 #   open vnc://:any@localhost:5901
 #   docker stop couchmix-dev          # quits the game first, so it saves
@@ -24,12 +27,11 @@
 # VNC has no password: -p publishes it on the Mac's loopback only, so only
 # the Mac reaches it. Screen Sharing insists on asking for one, and any
 # will do; the one in the URL above saves the prompt (console/vnc-proxy
-# says why). Arrows, Enter and Escape drive the launcher; in a
-# game the keyboard is pad 0 (arrows or WASD, Z/Space A, X/Shift B, C X,
-# V Y, Q/E shoulders, Enter Start, Backspace Select), and F1 or Escape is
+# says why). Arrows, Enter and Escape drive the launcher; a game gets the
+# keyboard as it would on a desktop (no pads here), and F1 or Escape is
 # Home (console/rc.xml).
 #
-# A cart into the console: couchmix-dev push x.wasc, which also tells the
+# A cart into the console: couchmix-dev push x.cmx, which also tells the
 # launcher to list it (a docker cp shows when the launcher next lists the
 # carts: when it connects and after each game). Other output sizes:
 # -e COUCHMIX_DEV_MODE=1280x720.
@@ -50,6 +52,7 @@ WORKDIR /home/couch
 COPY --chown=couch:couch spike/supervisor couchmix-spike/supervisor
 COPY --chown=couch:couch spike/library couchmix-spike/library
 COPY --chown=couch:couch spike/input couchmix-spike/input
+COPY --chown=couch:couch spike/runner couchmix-spike/runner
 COPY --chown=couch:couch spike/bench couchmix-spike/bench
 # The bench imports the Pi's claim (pi/claim.py) to wait for it.
 COPY --chown=couch:couch spike/pi/claim.py couchmix-spike/pi/claim.py
@@ -71,8 +74,11 @@ COPY --chown=couch:couch dev/console/rc.xml .config/labwc/rc.xml
 COPY --chown=couch:couch dev/console couchmix-dev
 
 # The volume's mount point, made here so a new volume starts out couch's.
+# The runner's revision for About: its shim's source hash, as setup.sh
+# stamps it (the base image built the shim from the same source).
 RUN mkdir -p couchmix/carts couchmix/results \
-    && cp /build/wasmcart-native/.git/HEAD couchmix-runner.stamp
+    && cat couchmix-spike/runner/shim.c couchmix-spike/runner/Makefile | sha256sum | cut -d' ' -f1 \
+       > couchmix-runner.stamp
 
 # Settings > About reads these, as on the Pi (deploy.sh writes them).
 ARG COUCHMIX_REVISION=unknown

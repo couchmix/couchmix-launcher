@@ -152,7 +152,7 @@ class AllGames(Base, unittest.TestCase):
         with self.fake.lock:
             for i in range(n):
                 gid = f"extra{i:02d}"
-                self.fake.games[gid] = dict(id=gid, url=f"https://x.example/{gid}.wasc", name=f"Extra {i + 1}",
+                self.fake.games[gid] = dict(id=gid, url=f"https://x.example/{gid}.cmx", name=f"Extra {i + 1}",
                                             state="installed", has_cart=True, size=1_000_000, players=1,
                                             version="1", net_domains=[], network=None, added=now - 99 * 86400)
         self.fake.changed()
@@ -229,7 +229,7 @@ class AllGames(Base, unittest.TestCase):
         self.assertEqual((rows["Lantern Keep"]["brief"], rows["Lantern Keep"]["tone"]), ("Download", "muted"))
         # A download whose size isn't known: no percentage, ever.
         with self.fake.lock:
-            self.fake.games["nosize1"] = dict(id="nosize1", url="https://x.example/nosize/game.wasc", name="No Size",
+            self.fake.games["nosize1"] = dict(id="nosize1", url="https://x.example/nosize/game.cmx", name="No Size",
                                               state="not_installed", network=None, added=time.time(),
                                               _plan={"speed": 0})
             self.fake.start_download("nosize1")
@@ -351,7 +351,7 @@ class AddGame(Base, unittest.TestCase):
         self.assertEqual((self.backend.views["kb"]["note"], self.backend.views["kb"]["tone"]), ("Adding...", "busy"))
         self.both("add-adding")
         la.add_pending = None
-        la.type_text("ftp://example.com/x.wasc", paste=True)
+        la.type_text("ftp://example.com/x.cmx", paste=True)
         self.tap("start")
         self.assertTrue(self.pump(lambda: la.add_error))
         self.assertEqual(self.backend.views["kb"]["note"], lib.ADD_ERRORS["bad_scheme"])
@@ -361,7 +361,7 @@ class AddGame(Base, unittest.TestCase):
     def test_a_long_address_scrolls_with_the_caret(self):
         la = self.start()
         la.open_add()
-        la.type_text("x.example/" + "long/" * 80 + "game.wasc", paste=True)
+        la.type_text("x.example/" + "long/" * 80 + "game.cmx", paste=True)
         self.draw()
         field = self.box(self.item("addField"))
         caret = self.box(self.item("caret"))

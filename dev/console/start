@@ -12,8 +12,8 @@
 # Differences from the Pi, each because there's no systemd, hardware or pad:
 #   - games run without a scope (--no-scope): no MemoryMax per game; the
 #     heartbeat watchdog, prechecks and launch deadline are the same;
-#   - the keyboard is pad 0 in games (--keyboard-pad), and F1 or Escape is
-#     Home (rc.xml);
+#   - no pads: a game gets the keyboard, as on a desktop, and F1 or Escape
+#     is Home (rc.xml);
 #   - restart and shut down are dry runs; PipeWire is couchmix-system's
 #     stand-in (no sound leaves the container), and so is wlopm (the
 #     screen going off leaves HEADLESS-1 on, for VNC);
@@ -104,7 +104,7 @@ for _ in $(seq 30); do
 done
 service vnc-proxy python3 "$HOME/couchmix-dev/vnc-proxy" --listen 0.0.0.0:5900 --server 127.0.0.1:5901
 service supervisor python3 "$HOME/couchmix-spike/supervisor/couchmix_supervisor.py" \
-  --no-scope --runner wasmcart-run --runner-arg=--fullscreen --keyboard-pad
+  --no-scope --runner-arg=--fullscreen
 service input python3 "$HOME/couchmix-spike/input/couchmix_input.py"
 service system env PATH="$HOME/couchmix-system/sim/bin:$PATH" PYTHONPATH="$HOME/couchmix-system" \
   python3 -m couchmix_system --power-dry-run --runner-stamp "$HOME/couchmix-runner.stamp"

@@ -16,7 +16,7 @@ const m = new Mockup();
 // a dev cart, the supervisor's hex ids, and ids that aren't plain ASCII:
 // the hash runs over UTF-16 code units, a lone surrogate too.
 const ids = ['breakout', 'planetoid', 'snowline', 'mansion', 'pathfinder', 'exolon', 'pixelcrypt',
-  'sub-strike', 'unit-4', 'blocks4', 'columns', 'probe.wasc', 'hang.wasc', '3f9a0c12d4e5b6a7',
+  'sub-strike', 'unit-4', 'blocks4', 'columns', 'probe.cmx', 'hang.cmx', '3f9a0c12d4e5b6a7',
   'a1', '', 'Ünïcödé', 'game 🎮', 'bad\ud800name'];
 const out = { theme: {}, covers: [] };
 for (const mode of ['light', 'dark']) out.theme[mode] = m.theme('graphite', mode);

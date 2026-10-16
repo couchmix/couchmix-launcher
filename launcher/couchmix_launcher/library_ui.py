@@ -15,7 +15,7 @@ The supervisor's library (library/store.py) flattens the manifest into the
 record: version, players and domains are None or empty until a download
 has been validated, and players is None when the manifest's value isn't 1
 to 4 (absent already became 1). A game refused at validation or by the
-runner carries unplayable: {reason, detail, source}; the save is
+supervisor carries unplayable: {reason, detail, source}; the save is
 {state, last_saved}. The older spellings (manifest, net_domains,
 gl_stubbed, save.mtime) are read too. network is the player's answer for a
 game that asks for network domains: "allow", "deny", or None until asked;
@@ -48,28 +48,27 @@ ERRORS = {
 ERROR_DEFAULT = "The download didn't work."
 
 # Why a game is unplayable: refused at validation (the validator's reason),
-# or by the runner. The detail line under it gives the specifics.
+# or by the supervisor. The detail line under it gives the specifics.
 _DAMAGED = "This cartridge is damaged or incomplete."
-_UNSUPPORTED = "This game needs something this console's wasmcart doesn't support."
 UNPLAYABLE = {
-    "abi_unsupported": "This game was made for an older version of wasmcart, which this console doesn't play.",
-    "abi_too_new": "This game was made for a newer version of wasmcart than this console plays.",
-    "save_too_large": "This game wants more save space than this console allows.",
-    "save_invalid": "This game describes its save data wrongly, so it can't run safely.",
+    "format_unsupported": "This cartridge is in a format this console doesn't play.",
+    "runtime_unsupported": "This game was built for a different version of this console's software.",
+    "bad_exec": "This cartridge doesn't say how to start the game.",
+    "bad_env": "This game asks for settings this console doesn't allow.",
+    "bad_elf": "This game isn't built for this console.",
+    "static_binary": "This game is built in a way this console doesn't run.",
+    "no_present": "This game draws its picture in a way this console doesn't support.",
+    "bad_tree": "This cartridge has files in it that this console doesn't accept.",
+    "save_too_large": "This game needs more save space than it's allowed.",
+    "missing_library": "This game needs software this console doesn't have.",
+    "jail_failed": "This console couldn't set up the sandbox games run in.",
     "invalid_cart": ERRORS["invalid_cart"],
     "memory_over_budget": "This game needs more memory than this console has.",
     "too_large": ERRORS["too_large"],
-    # One file over its cap (an asset over 512 MiB, cart.wasm over 128 MiB):
-    # with the caps raised (2026-10-07), the usual one, and not the same as
-    # a game that's too big, which a small cart can't be.
+    # One file over its cap: with the caps raised (2026-10-07), the usual
+    # one, and not the same as a game that's too big, which a small cart
+    # can't be.
     "file_too_large": "A file in this game is too big for this console to load.",
-    "bad_net_domains": "This game asks to connect to network addresses that aren't allowed.",
-    "wasm_frame_yield": _UNSUPPORTED,
-    "wasm_bad_import": _UNSUPPORTED,
-    "wasm_memory": _UNSUPPORTED,
-    "wasm_missing_export": _DAMAGED,
-    "wasm_damaged": _DAMAGED,
-    "no_wasm": _DAMAGED,
     "manifest_damaged": _DAMAGED,
     "zip_damaged": _DAMAGED,
     "not_a_zip": ERRORS["invalid_cart"],
@@ -245,7 +244,7 @@ def split_url(url):
 def url_stem(url):
     path = split_url(url).path
     stem = urllib.parse.unquote(path.rstrip("/").rsplit("/", 1)[-1])
-    return stem[:-5] if stem.lower().endswith(".wasc") else stem
+    return stem[:-4] if stem.lower().endswith(".cmx") else stem
 
 
 def display_name(rec):
@@ -358,8 +357,8 @@ def save_state(rec):
 
 
 def save_text(rec, now=None):
-    """Says "save data", not "saved": some carts write their defaults in
-    wc_init, so a save can exist before the player saved anything."""
+    """Says "save data", not "saved": some games write their defaults as
+    they start, so a save can exist before the player saved anything."""
     state, when = save_state(rec)
     if state == "saved":
         return f"Save data, last written {fmt_ago(when, now)}" if when else "Save data"

@@ -154,11 +154,19 @@ REASONS = {
     "cart_too_large": "is too large",
     "memory_over_budget": "needs more memory than this console allows",
     "repeated_failures": "keeps failing, so it was blocked",
-    # Milestone 003: the runner's refusals, and the library's launch checks.
-    "abi_unsupported": "was made for an older version of wasmcart, which this console doesn't play",
-    "abi_too_new": "was made for a newer version of wasmcart than this console plays",
-    "save_too_large": "wants more save space than this console allows",
-    "save_invalid": "describes its save data wrongly, so it can't run safely",
+    # Milestone 021: the cart's refusals and the jail's, and the library's
+    # launch checks (milestone 003).
+    "format_unsupported": "is in a cartridge format this console doesn't play",
+    "runtime_unsupported": "was built for a different version of this console's software",
+    "bad_exec": "couldn't be started: its cartridge doesn't say how",
+    "bad_env": "asks for settings this console doesn't allow",
+    "bad_elf": "isn't built for this console",
+    "static_binary": "is built in a way this console doesn't run",
+    "no_present": "draws its picture in a way this console doesn't support",
+    "bad_tree": "has files in it that this console doesn't accept",
+    "save_too_large": "needs more save space than it's allowed",
+    "missing_library": "needs software this console doesn't have",
+    "jail_failed": "couldn't be started: the console couldn't set up its sandbox",
     "not_installed": "isn't installed",
     "cart_changed": "changed on disk since it was installed, so it wasn't started",
     "unplayable": "can't be played on this console",
@@ -1792,7 +1800,7 @@ class Launcher:
         w, h = s.get_size()
         x = self.margin
         y = blit(s, F.big, "Add a game", FG, topleft=(x, top - 4)).bottom + 4
-        blit(s, F.small, "Type the address of a .wasc file. A keyboard works too, and Ctrl+V pastes.",
+        blit(s, F.small, "Type the address of a .cmx file. A keyboard works too, and Ctrl+V pastes.",
              DIM, topleft=(x, y))
         y += int(F.small.get_height() * 1.5)
 

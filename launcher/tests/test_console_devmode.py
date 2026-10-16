@@ -343,7 +343,7 @@ class TheCodeGoesWithTheScreen(DevBase):
 
     def test_nothing_drawn_over_a_game(self):
         c = self.to_screen(on=True)
-        c.on_sup({"event": "state", "state": "running", "cart": "probe.wasc"})
+        c.on_sup({"event": "state", "state": "running", "cart": "probe.cmx"})
         self.assertEqual(self.view(), {})
 
 

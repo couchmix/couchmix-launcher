@@ -11,13 +11,13 @@ couchmix-dev up
 ```
 
 `up` starts the console and opens it in Screen Sharing. The first time it
-builds the images, which takes a while: the runner is compiled from
-source. After that, `up` takes a couple of seconds, and it rebuilds the
-console from your checkout each time, so its code is never older than
-your checkout. The runner is built only that first time; when the
-checkout pins a newer one, `up` says how to rebuild it. The images are
-arm64, as the Pi is: an Apple silicon Mac. Click into the Screen Sharing
-window to type:
+builds the images, which takes a few minutes. After that, `up` takes a
+couple of seconds, and it rebuilds the console from your checkout each
+time, so its code is never older than your checkout. The base image,
+`couchmix-sim` (Debian trixie with the libraries games run against), is
+built only that first time; if yours is from before the runner's jail,
+`up` says how to rebuild it. The images are arm64, as the Pi is: an Apple
+silicon Mac. Click into the Screen Sharing window to type:
 
 | Key | Launcher | Game |
 |---|---|---|
@@ -36,24 +36,119 @@ keyboard is player 1.
 
 ## Your game
 
-In your game's directory, say how it builds and what it makes:
+A game is an ordinary Linux program for the Pi: an aarch64 executable,
+dynamically linked against Raspberry Pi OS trixie's libraries (the
+`couchmix-1` runtime: SDL 2.32, Mesa 26, glibc 2.41), with
+`/lib/ld-linux-aarch64.so.1` as its interpreter. It opens one window with
+SDL2, SDL3 or EGL: the console sees its frames through those libraries'
+present calls, so a statically linked program, or one that draws some
+other way, is refused. It needs nothing from Couchmix to build: no SDK,
+no header. The console makes an SDL2 window fullscreen; with SDL3 or EGL,
+ask for fullscreen yourself.
+
+A cart is a directory, a tree, with a manifest beside the program:
 
 ```
-couchmix-dev init --build "zig build -Doptimize=ReleaseSmall" \
-  --cart zig-out/bin/mygame.wasc --watch "src/**/*.zig" --watch build.zig
+manifest.json
+cover.png
+bin/game          the program
+lib/*.so          libraries the game ships, if any (on LD_LIBRARY_PATH)
+assets/...        anything else
 ```
 
-That writes `couchmix-dev.json`. The build runs on your Mac, with your
-toolchain; leave `--build` out if something else builds the cart, and
-the cart itself is watched.
+```json
+{
+  "couchmix": 1,
+  "name": "My Game", "version": "1.0.0", "creator": "...", "description": "...",
+  "cover": "cover.png", "players": 2,
+  "exec": ["bin/game", "--some-flag"],
+  "env": {"GAME_DATA": "/app/assets"},
+  "runtime": "couchmix-1",
+  "save": {"max_bytes": 16777216}
+}
+```
 
-The console plays wasmcart ABI 4 carts only: build against the
-`wasmcart.h` of wasmcart 0.31.0 or later (or bindings made from it), and
-let the manifest say `"abi": 4`, as `wasmcart-pack` from 0.31.0 writes it.
-An older cart doesn't start, and `run` says why: `mygame.wasc was
-refused: abi_unsupported (built for wasmcart ABI 3; this console plays ABI
-4)`, or, when the manifest doesn't give its ABI, the same reason from the
-runner. Then:
+`exec` is the program, a path in the tree, then its arguments. `env`
+adds environment variables, but none the console sets itself: no `LD_*`,
+`COUCHMIX_*`, `XDG_*`, `HOME` or `PATH`, and not the `SDL_*` ones it
+owns. No symlinks in the tree, and no paths out of it. The
+game runs in a jail: the tree read-only at `/app`, its working directory;
+its saves at `/save`; a 256 MiB `/tmp`; the GPU, the pads, sound; no
+network, and nothing else of the console's.
+
+`dev/couchmix-pack DIR -o mygame.cmx` packs a tree into a `.cmx`, the one
+file a console downloads. couchmix-dev packs a tree itself, so while you
+work you point it at the tree.
+
+Build in the sim image: it's Debian trixie on arm64 with the console's
+libraries, and gcc, make, pkg-config and the headers for SDL2, EGL, GLES
+and Wayland (`up` builds it as `couchmix-sim`). With a Makefile that
+writes `cart/bin/game` from `src/`, in your game's directory:
+
+```
+couchmix-dev init --build 'docker run --rm -v "$PWD":/w -w /w couchmix-sim make' \
+  --cart cart --watch "src/**/*" --watch Makefile
+```
+
+That writes `couchmix-dev.json`. The build runs on your Mac; leave
+`--build` out if something else builds the cart, and the cart itself is
+watched (every file in it, for a tree). `--cart` names a tree or a
+`.cmx`. A tree is packed before each copy. With a build, the tree's
+program isn't watched, since the build writes it; the rest of the tree
+is, if your `--watch` globs take it in.
+
+Saves: `$HOME` is the game's own save directory, kept per profile and
+apart from the cart. Write saves anywhere under it (SDL's
+`SDL_GetPrefPath` does). `save.max_bytes` is how much it may keep: 16 MiB
+if the manifest doesn't say, 256 MiB at most, and 10,000 files at most. A
+game that goes over is ended. Close game, and `run`'s restarts, send
+SIGTERM, which SDL turns into `SDL_QUIT`: save then, and exit within 3
+seconds.
+
+A long load: the console ends a game that shows no frame within 15 s of
+starting, or none for 2 s once it's running. A game that loads for longer
+without presenting can say how far it's got. About four times a second,
+write a line to the file descriptor in `COUCHMIX_HEARTBEAT_FD`, each in
+one `write` of under 512 bytes:
+
+```
+A <load> <us> <done> <total>
+```
+
+`<load>` numbers the load, `<us>` is `CLOCK_MONOTONIC` in microseconds,
+and `<done>` and `<total>` are bytes. A line counts when its bytes have
+moved on from the last one, and then the game may go up to 30 s without
+a frame. It's optional: without it, the deadlines above apply.
+
+A cart the console can't run doesn't start, and `run` says why.
+couchmix-dev checks a tree as it packs it, before anything is copied:
+
+```
+13:02:41 can't pack cart: bad_elf (the program bin/game is built for another machine (ELF machine 62, this console is 183, aarch64))
+```
+
+The console checks each cart again when it starts it: `mygame.cmx was
+refused: runtime_unsupported (built for runtime couchmix-2; this console
+has couchmix-1)`, or, for a library neither the cart nor the console has,
+`mygame.cmx ended before its first frame: missing_library (...)`, with
+the end of the game's log. The reasons:
+
+| Reason | What's wrong |
+|---|---|
+| `format_unsupported` | the manifest's `couchmix` isn't 1 |
+| `runtime_unsupported` | `runtime` isn't `couchmix-1` |
+| `bad_exec` | `exec` isn't a list, or its program isn't a file in the tree |
+| `bad_env` | `env` sets something the console owns |
+| `bad_elf` | the program isn't an aarch64 ELF64 executable |
+| `static_binary` | the program is statically linked |
+| `no_present` | the program links none of SDL2, SDL3 or EGL |
+| `bad_tree` | a symlink, or a path out of the tree |
+| `save_too_large` | `save.max_bytes` is over 256 MiB, or the saves grew past it |
+| `missing_library` | the loader couldn't find a library the program needs |
+| `jail_failed` | the console couldn't start the jail (the log says why) |
+| `manifest_damaged`, `not_a_zip`, `zip_damaged`, ... | the manifest or the zip |
+
+Then:
 
 ```
 couchmix-dev run --watch
@@ -66,26 +161,26 @@ were. In the dev console the new build is on screen within about a second
 of the build finishing. A failed build prints its errors and leaves the
 game running. If the game crashes, the watch says why and carries on,
 and your next save starts it again. `--reset-save` starts from no save,
-once a build works (the old one is kept as `dev-<name>.sav.reset` on the
+once a build works (the old saves are kept as `dev-<name>.reset` on the
 console, in place of any kept before).
 
-The cart is `<name>.wasc` on the console and has a tile in the library,
+The cart is `<name>.cmx` on the console and has a tile in the library,
 so you can also start it from there.
 
 ## While it runs
 
-- `couchmix-dev logs` follows your game's log: what it prints with
-  `wc_log`, and the runner's own lines. It moves on to each new run.
+- `couchmix-dev logs` follows your game's log: what it prints, and the
+  console's own lines about it. It moves on to each new run.
 - `couchmix-dev stats` shows frames per second, frame time (p50 and p99)
   and memory every second. In the dev console expect 52-57 fps where the
   Pi gives 60: Docker Desktop's timers oversleep. Memory there is the
-  runner's resident set; on the Pi it's the game's scope, which is what
+  game's resident set; on the Pi it's the game's scope, which is what
   its 1 GB limit applies to.
 - `couchmix-dev check` runs the console's own checks: a malformed cart is
   refused, a hung game is killed and the library comes back, and Home
   pauses and resumes a game. It quits your game first.
-- `couchmix-dev push some.wasc [--launch]` copies any cart over, and
-  plays it.
+- `couchmix-dev push some.cmx [--launch]` copies any cart over, and
+  plays it. Give it a tree and it packs it first.
 
 ## On the Pi
 
@@ -93,8 +188,8 @@ Every command takes `--target pi` (or put `"target": "pi"` in
 `couchmix-dev.json`), and `--pi user@host` if it isn't
 `couchmix@couchmix.local`. The user is the one the console runs as: the
 supervisor's socket is in that user's runtime directory. It uses ssh, so
-set up a key first; the console must be deployed (`spike/pi/deploy.sh`,
-which also builds the runner the checkout pins). `COUCHMIX_DEV_SSH`
+set up a key first; the console must be deployed (`spike/pi/deploy.sh`).
+`COUCHMIX_DEV_SSH`
 passes ssh options, such as `-F` and a config file. `up` and `down` don't
 apply: the Pi's console starts at boot.
 

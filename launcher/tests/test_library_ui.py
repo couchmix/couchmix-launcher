@@ -20,9 +20,9 @@ class Names(unittest.TestCase):
     def test_name_from_record_then_manifest_then_url(self):
         self.assertEqual(lib.display_name({"name": " Probe "}), "Probe")
         self.assertEqual(lib.display_name({"name": "", "manifest": {"name": "Blocks"}}), "Blocks")
-        self.assertEqual(lib.display_name({"url": "https://x.example/a/My%20Game.wasc?x=1"}), "My Game")
+        self.assertEqual(lib.display_name({"url": "https://x.example/a/My%20Game.cmx?x=1"}), "My Game")
         self.assertEqual(lib.display_name({"url": "https://x.example/"}), "Untitled game")
-        self.assertEqual(lib.display_name({"name": 7, "url": "https://x.example/g.WASC"}), "g")
+        self.assertEqual(lib.display_name({"name": 7, "url": "https://x.example/g.CMX"}), "g")
 
 
 class Sorting(unittest.TestCase):
@@ -72,8 +72,8 @@ class States(unittest.TestCase):
         dl = {"state": "failed", "error": {"kind": "offline", "retryable": True}}
         self.assertEqual(lib.error_of({"state": "downloading"}, dl)["kind"], "offline")
         self.assertEqual(lib.error_of({"state": "failed", "error": {"kind": "no_space"}})["kind"], "no_space")
-        self.assertEqual(lib.error_of({"state": "unplayable", "reason": "abi_unsupported",
-                                       "detail": "ABI 3"}), {"kind": "abi_unsupported", "detail": "ABI 3"})
+        self.assertEqual(lib.error_of({"state": "unplayable", "reason": "bad_elf", "detail": "x86-64"}),
+                         {"kind": "bad_elf", "detail": "x86-64"})
         self.assertEqual(lib.error_of({"state": "downloading"}, {"state": "interrupted"})["kind"], "interrupted")
         self.assertIsNone(lib.error_of({"state": "installed"}))
 
@@ -86,11 +86,25 @@ class States(unittest.TestCase):
         self.assertEqual(lib.error_sentence("something_new"), lib.ERROR_DEFAULT)
         for s in lib.ERRORS.values():
             self.assertTrue(s.endswith("."), s)
-        for kind in ("abi_unsupported", "abi_too_new", "save_too_large", "save_invalid"):
-            self.assertNotEqual(lib.unplayable_sentence(kind), lib.UNPLAYABLE_DEFAULT)
-        # Older and newer carts are told apart.
-        self.assertIn("older version of wasmcart", lib.unplayable_sentence("abi_unsupported"))
-        self.assertIn("newer version of wasmcart", lib.unplayable_sentence("abi_too_new"))
+
+    def test_a_sentence_for_every_refusal(self):
+        # The library's and the supervisor's reasons (MILESTONE_021, "The
+        # runner contract"), each its own plain sentence but the zip's.
+        new = ["format_unsupported", "runtime_unsupported", "bad_exec", "bad_env", "bad_elf", "static_binary",
+               "no_present", "bad_tree", "save_too_large", "missing_library", "jail_failed"]
+        kept = ["not_a_zip", "zip_damaged", "zip_ambiguous", "zip_unsupported", "too_large", "file_too_large",
+                "manifest_damaged"]
+        for kind in new + kept:
+            text = lib.unplayable_sentence(kind)
+            self.assertNotEqual(text, lib.UNPLAYABLE_DEFAULT, kind)
+            self.assertTrue(text.endswith(".") and len(text) < 80, text)
+        self.assertEqual(len({lib.UNPLAYABLE[k] for k in new}), len(new), "each new reason says its own thing")
+        for gone in ("abi_unsupported", "abi_too_new", "wasm_frame_yield", "wasm_bad_import", "wasm_memory",
+                     "wasm_missing_export", "wasm_damaged", "no_wasm", "save_invalid", "bad_net_domains"):
+            self.assertNotIn(gone, lib.UNPLAYABLE)
+            self.assertEqual(lib.unplayable_sentence(gone), lib.UNPLAYABLE_DEFAULT)
+        for text in lib.UNPLAYABLE.values():
+            self.assertNotIn("wasm", text.lower())
 
     def test_status_lines(self):
         self.assertEqual(lib.status({"state": "installed"})[:2], ("ok", "Ready to play."))
@@ -109,8 +123,8 @@ class States(unittest.TestCase):
         self.assertEqual(lib.status({"state": "downloading"}, {"state": "verifying"})[1:4:2],
                          ("Checking the cartridge...", 1.0), "a worker that doesn't say")
         self.assertIn("save data is kept", lib.status({"state": "not_installed", "has_save": True})[1])
-        self.assertEqual(lib.status({"state": "unplayable", "error": {"kind": "abi_unsupported"}})[1],
-                         lib.UNPLAYABLE["abi_unsupported"])
+        self.assertEqual(lib.status({"state": "unplayable", "error": {"kind": "runtime_unsupported"}})[1],
+                         lib.UNPLAYABLE["runtime_unsupported"])
 
 
 class NoSpace(unittest.TestCase):
@@ -236,7 +250,7 @@ class Network(unittest.TestCase):
 
 class Facts(unittest.TestCase):
     def test_unknown_until_downloaded(self):
-        rec = {"state": "downloading", "url": "https://x.example/g.wasc"}
+        rec = {"state": "downloading", "url": "https://x.example/g.cmx"}
         for f in (lib.version_text, lib.players_text, lib.network_text, lib.size_text):
             self.assertEqual(f(rec), lib.NOT_KNOWN, f.__name__)
         self.assertEqual(lib.size_text(rec, {"total": 2_500_000}), "2.5 MB")
@@ -284,13 +298,13 @@ class Facts(unittest.TestCase):
 
     def test_notes(self):
         stubs = ["glA", "glB", "glC", "glD", "glE", "glF"]
-        n = lib.notes({"validation": {"gl_stubbed": stubs}, "url": "http://lan:8000/g.wasc",
+        n = lib.notes({"validation": {"gl_stubbed": stubs}, "url": "http://lan:8000/g.cmx",
                        "notes": ["From the supervisor."]})
         self.assertEqual(n[0], "From the supervisor.")
         self.assertIn("glA, glB, glC, glD and 2 more", n[1])
         self.assertIn("isn't secure", n[2])
-        self.assertEqual(lib.notes({"url": "https://x.example/g.wasc"}), [])
-        self.assertEqual(len(lib.notes({"url": "https://x.example/g.wasc", "not_secure": True})), 1)
+        self.assertEqual(lib.notes({"url": "https://x.example/g.cmx"}), [])
+        self.assertEqual(len(lib.notes({"url": "https://x.example/g.cmx", "not_secure": True})), 1)
 
     def test_formatting(self):
         self.assertEqual([lib.fmt_size(n) for n in (0, 999, 37_412, 1_500_000, 2_500_000_000)],
@@ -309,10 +323,10 @@ class Facts(unittest.TestCase):
 def store_record(**kw):
     """A record shaped like the supervisor's library (library/store.py
     new_record, then what a download or a run adds)."""
-    rec = {"id": "0123456789abcdef", "url": "https://x.example/blocks.wasc",
-           "normalized_url": "https://x.example/blocks.wasc", "state": "not_installed",
+    rec = {"id": "0123456789abcdef", "url": "https://x.example/blocks.cmx",
+           "normalized_url": "https://x.example/blocks.cmx", "state": "not_installed",
            "added": NOW - 60, "name": "blocks", "name_source": "url", "version": None, "players": None,
-           "domains": [], "notes": [], "gl": None, "stubbed_gl": [], "abi": None, "creator": None,
+           "domains": [], "notes": [], "gl": None, "stubbed_gl": [], "runtime": None, "creator": None,
            "description": None, "cover": None, "size": None, "sha256": None, "final_url": None,
            "installed_at": None, "validation": None, "error": None, "unplayable": None,
            "partial": None, "last_played": None, "save": {"state": "none", "last_saved": None},
@@ -325,7 +339,7 @@ def installed(**kw):
     meta = {"name": "Blocks", "version": "2.0", "players": 2, "domains": ["scores.example"],
             "notes": [], "stubbed_gl": []}
     fields = dict(state="installed", size=5_000_000, installed_at=NOW - 30,
-                  final_url="https://cdn.x.example/blocks.wasc", validation={"ok": True, "meta": meta},
+                  final_url="https://cdn.x.example/blocks.cmx", validation={"ok": True, "meta": meta},
                   **{k: v for k, v in meta.items() if k != "notes"})
     return store_record(**{**fields, **kw})
 
@@ -362,19 +376,20 @@ class StoreRecords(unittest.TestCase):
     def test_unplayable_says_why(self):
         # Refused at validation: the store keeps the reason in unplayable,
         # and the download's error says only invalid_cart.
-        old = "built for wasmcart ABI 3; this console plays ABI 4"
-        rec = store_record(state="unplayable", unplayable={"reason": "abi_unsupported", "detail": old,
+        why = "the program bin/game is statically linked; a cart's program is dynamically linked, so the " \
+              "console can see its frames"
+        rec = store_record(state="unplayable", unplayable={"reason": "static_binary", "detail": why,
                                                            "source": "validation"},
-                           error={"kind": "invalid_cart", "reason": "abi_unsupported", "detail": old})
+                           error={"kind": "invalid_cart", "reason": "static_binary", "detail": why})
         tone, text, detail, _ = lib.status(rec)
-        self.assertEqual((tone, text, detail), ("bad", lib.UNPLAYABLE["abi_unsupported"], old))
+        self.assertEqual((tone, text, detail), ("bad", lib.UNPLAYABLE["static_binary"], why))
         self.assertEqual([a[0] for a in lib.actions(rec)], ["Delete", "Back"])
-        # Refused by the runner: the cart is still there, and Delete takes it.
-        rec = installed(state="unplayable", unplayable={"reason": "save_too_large", "detail": "8 MiB",
+        # Refused as it ran: the cart is still there, and Delete takes it.
+        rec = installed(state="unplayable", unplayable={"reason": "missing_library", "detail": "libfoo.so.1",
                                                         "source": "runner"})
-        self.assertEqual(lib.status(rec)[1], lib.UNPLAYABLE["save_too_large"])
+        self.assertEqual(lib.status(rec)[1], lib.UNPLAYABLE["missing_library"])
         self.assertIn("Delete", [a[0] for a in lib.actions(rec)])
-        for reason in ("wasm_frame_yield", "zip_ambiguous", "bad_net_domains", "manifest_damaged"):
+        for reason in ("bad_tree", "zip_ambiguous", "no_present", "manifest_damaged"):
             rec = store_record(state="unplayable", unplayable={"reason": reason, "detail": "x"})
             self.assertNotEqual(lib.status(rec)[1], lib.UNPLAYABLE_DEFAULT, reason)
 
@@ -422,9 +437,9 @@ class StoreRecords(unittest.TestCase):
 
     def test_redirected_to_plain_http(self):
         self.assertEqual(lib.notes(installed()), [])
-        n = lib.notes(installed(final_url="http://cdn.x.example/blocks.wasc"))
+        n = lib.notes(installed(final_url="http://cdn.x.example/blocks.cmx"))
         self.assertEqual(n, ["It was downloaded over plain http, which isn't secure."])
-        n = lib.notes(installed(url="http://x.example/blocks.wasc"))
+        n = lib.notes(installed(url="http://x.example/blocks.cmx"))
         self.assertEqual(n, ["Its address is plain http, which isn't secure."])
 
     def test_add_refusals(self):
@@ -445,7 +460,7 @@ class StoreRecords(unittest.TestCase):
         self.assertEqual(lib.command_error({"error": "odd"}), lib.COMMAND_DEFAULT)
 
     def test_malformed_values_dont_raise(self):
-        rec = {"id": "g", "url": "http://[::1/broken.wasc"}
+        rec = {"id": "g", "url": "http://[::1/broken.cmx"}
         self.assertEqual(lib.display_name(rec), "Untitled game")
         self.assertEqual(lib.notes(rec), [])
         dl = {"state": "downloading", "got": 7_000, "total": 5_000}

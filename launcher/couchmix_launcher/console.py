@@ -148,10 +148,17 @@ REASONS = {
     "cart_too_large": "is too large",
     "memory_over_budget": "needs more memory than this console allows",
     "repeated_failures": "keeps failing, so it was blocked",
-    "abi_unsupported": "was made for an older version of wasmcart, which this console doesn't play",
-    "abi_too_new": "was made for a newer version of wasmcart than this console plays",
-    "save_too_large": "wants more save space than this console allows",
-    "save_invalid": "describes its save data wrongly, so it can't run safely",
+    "format_unsupported": "is in a cartridge format this console doesn't play",
+    "runtime_unsupported": "was built for a different version of this console's software",
+    "bad_exec": "couldn't be started: its cartridge doesn't say how",
+    "bad_env": "asks for settings this console doesn't allow",
+    "bad_elf": "isn't built for this console",
+    "static_binary": "is built in a way this console doesn't run",
+    "no_present": "draws its picture in a way this console doesn't support",
+    "bad_tree": "has files in it that this console doesn't accept",
+    "save_too_large": "needs more save space than it's allowed",
+    "missing_library": "needs software this console doesn't have",
+    "jail_failed": "couldn't be started: the console couldn't set up its sandbox",
     "not_installed": "isn't installed",
     "cart_changed": "changed on disk since it was installed, so it wasn't started",
     "unplayable": "can't be played on this console",
@@ -286,7 +293,7 @@ def battery_text(b):
 
 
 def pretty_cart(name):
-    stem = name[:-5] if name.endswith(".wasc") else name
+    stem = name[:-4] if name.endswith(".cmx") else name
     return " ".join(w.capitalize() for w in stem.replace("-", "_").split("_") if w) or name
 
 

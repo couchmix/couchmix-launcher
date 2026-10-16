@@ -8,14 +8,13 @@ Pad presses type a cart's URL on the on-screen keyboard (the presses
 osk.plan() works out), the cart downloads from the fault server, plays in
 the real runner, is deleted (milestone 015: the game and its cart go, the
 save stays) and added again, and plays on from its save. Also: what
-Game info says for a 404, an ABI 3 cart, a cart the runner can't run,
-an address that doesn't resolve, and a second download while one is going.
+Game info says for a 404, a cart for a newer format, a static program the
+console can't run, an address that doesn't resolve, and a second download
+while one is going.
 
 Needs the spike's library side (spike/library, tests/fault_server.py,
-tests/test_library_kit.py), PySide6, and wasmcart-run for the play parts;
-it skips what it can't run. Everything is ABI 4: the play parts need
-m009-carts' v4 savecart fixture and a v4 runner. In the sim, from the repo
-root:
+tests/test_library_kit.py), PySide6, and the real runner for the play
+parts; it skips what it can't run. In the sim, from the repo root:
 
   docker run --rm --network none -v "$PWD":/repo -w /repo/launcher m5-sim \\
     python3 -m unittest -v tests.test_launcher_library
@@ -43,8 +42,7 @@ from couchmix_launcher import osk  # noqa: E402
 
 try:
     from fault_server import FaultServer
-    from test_library_kit import (Supervisor, cart, fake_runner, fixture, peer_cart, set_fake_mode, slow_cart,
-                                  spike_cart)
+    from test_library_kit import Supervisor, cart, fake_runner, fixture, set_fake_mode, spike_cart
 except ImportError:  # the library isn't on this branch
     FaultServer = None
 
@@ -60,13 +58,13 @@ class Base(Driver):
     @classmethod
     def setUpClass(cls):
         cls.srv = FaultServer().start()
-        cls.srv.put("/savecart.wasc", fixture("savecart.wasc"))
-        cls.srv.put("/v4.wasc", fixture("hello-v4.wasc"))
-        cls.srv.put("/v3.wasc", cart(manifest={"name": "Old Game", "abi": 3}))
-        cls.srv.put("/yield.wasc", fixture("yieldcart.wasc"))
-        cls.srv.put("/game.wasc", cart())
-        cls.srv.put("/evil.wasc", cart(manifest={"name": "Evil\u0000Game\ud800", "abi": 4}))
-        cls.srv.put("/big.wasc", cart(files=[("blob.bin", os.urandom(2 << 20))]))
+        cls.srv.put("/savecart.cmx", fixture("savecart.cmx"))
+        cls.srv.put("/newer.cmx", cart(manifest={"name": "Newer Game", "couchmix": 2, "exec": ["bin/game"]}))
+        cls.srv.put("/static.cmx", spike_cart("static.cmx"))
+        cls.srv.put("/game.cmx", cart())
+        cls.srv.put("/evil.cmx", cart(manifest={"name": "Evil\u0000Game\ud800", "couchmix": 1,
+                                                "exec": ["bin/game"]}))
+        cls.srv.put("/big.cmx", cart(files=[("blob.bin", os.urandom(2 << 20))]))
 
     @classmethod
     def tearDownClass(cls):
@@ -136,8 +134,8 @@ class Base(Driver):
 
 class Errors(Base, unittest.TestCase):
     def test_not_found(self):
-        self.srv.always("/missing.wasc", {"kind": "status", "code": 404})
-        gid = self.add_by_pasting("/missing.wasc")
+        self.srv.always("/missing.cmx", {"kind": "status", "code": 404})
+        gid = self.add_by_pasting("/missing.cmx")
         tone, text, detail, _ = self.settle()
         self.assertEqual((tone, text), ("bad", lib.ERRORS["not_found"]))
         self.assertIn("404", detail)
@@ -149,24 +147,23 @@ class Errors(Base, unittest.TestCase):
         self.shot("real-not-found")
         # The fault goes away; A on its tile downloads it again.
         self.srv.clear()
-        self.srv.put("/missing.wasc", cart())
+        self.srv.put("/missing.cmx", cart())
         self.tap("b")
         self.assertEqual(self.la.a_does(("game", gid)), "Download")
         self.tap("a")
         self.la.open_game(gid)
         self.assertEqual(self.settle()[1], "Ready to play.")
 
-    def test_v3_and_yield_carts_say_why(self):
-        gid = self.add_by_pasting("/v3.wasc")
-        self.assertEqual(self.settle()[:2], ("bad", lib.UNPLAYABLE["abi_unsupported"]))
+    def test_refused_carts_say_why(self):
+        gid = self.add_by_pasting("/newer.cmx")
+        self.assertEqual(self.settle()[:2], ("bad", lib.UNPLAYABLE["format_unsupported"]))
         self.assertEqual(self.la.a_does(("game", gid)), "Game info", "A on it says why, it doesn't start")
-        self.shot("real-v3")
+        self.shot("real-newer")
         self.la.close_game()
-        # Needs m009-carts' v4 yieldcart.wasc: the v3 one is refused for its ABI first.
-        self.add_by_pasting("/yield.wasc")
-        self.assertEqual(self.settle()[1], lib.UNPLAYABLE["wasm_frame_yield"])
+        self.add_by_pasting("/static.cmx")
+        self.assertEqual(self.settle()[1], lib.UNPLAYABLE["static_binary"])
         self.la.close_game()
-        self.add_by_pasting("/v4.wasc")
+        self.add_by_pasting("/game.cmx")
         self.assertEqual(self.settle()[1], "Ready to play.")
 
     def test_an_address_that_doesnt_resolve(self):
@@ -176,7 +173,7 @@ class Errors(Base, unittest.TestCase):
         la = self.la
         la.open_all()
         la.open_add()
-        la.type_text("nowhere.invalid/game.wasc")
+        la.type_text("nowhere.invalid/game.cmx")
         self.tap("start")
         self.assertTrue(self.pump(lambda: la.screen == "game"), la.add_error)
         tone, text, _, _ = self.settle(timeout=40)
@@ -188,14 +185,14 @@ class Errors(Base, unittest.TestCase):
         la = self.la
         la.open_add()
         la.kb = osk.Keyboard("")
-        la.type_text("ftp://example.com/x.wasc", paste=True)
+        la.type_text("ftp://example.com/x.cmx", paste=True)
         self.tap("start")
         self.assertTrue(self.pump(lambda: la.add_error))
         self.assertEqual((la.screen, la.add_error), ("add", lib.ADD_ERRORS["bad_scheme"]))
         self.assertEqual(self.backend.views["kb"]["note"], lib.ADD_ERRORS["bad_scheme"])
 
     def test_a_name_that_cant_be_drawn(self):
-        self.add_by_pasting("/evil.wasc")
+        self.add_by_pasting("/evil.cmx")
         self.assertEqual(self.settle()[1], "Ready to play.")
         self.draw()
         self.la.close_game()
@@ -203,7 +200,7 @@ class Errors(Base, unittest.TestCase):
 
     def test_a_game_that_keeps_failing_can_be_played_anyway(self):
         la = self.la
-        gid = self.add_by_pasting("/game.wasc")
+        gid = self.add_by_pasting("/game.cmx")
         self.assertEqual(self.settle()[1], "Ready to play.")
         self.tap("b")  # All games, on it
         set_fake_mode(self.tmp, "trap")
@@ -225,11 +222,11 @@ class Errors(Base, unittest.TestCase):
 
     def test_one_download_at_a_time(self):
         la = self.la
-        self.srv.always("/big.wasc", {"rate": 256 * 1024})
-        big = self.add_by_pasting("/big.wasc")
+        self.srv.always("/big.cmx", {"rate": 256 * 1024})
+        big = self.add_by_pasting("/big.cmx")
         self.assertTrue(self.pump(lambda: (la.downloads.get(big) or {}).get("state") == "downloading"))
         la.close_game()
-        self.add_by_pasting("/game.wasc")
+        self.add_by_pasting("/game.cmx")
         self.assertTrue(self.said("is downloading; download this one when it's done"))
         self.assertEqual(lib.status(la.page_rec)[1], "Not installed. Download it to play.")
         self.tap("b")
@@ -286,7 +283,7 @@ class Play(Base, unittest.TestCase):
 
     def test_add_play_delete_readd_and_play_on(self):
         la = self.la
-        url = self.srv.url("/savecart.wasc")
+        url = self.srv.url("/savecart.cmx")
 
         # An empty library: home has All games, and All games has Add a
         # game. Type the URL with the pad, and Start adds it.
@@ -335,7 +332,7 @@ class Play(Base, unittest.TestCase):
         self.assertEqual(self.counter(gid), first)
 
         # Added again: the same game, its save back, and it plays on.
-        self.add_by_pasting("/savecart.wasc")
+        self.add_by_pasting("/savecart.cmx")
         self.assertEqual(la.page, gid)
         self.assertEqual(self.settle()[1], "Ready to play.")
         self.assertTrue(lib.has_save(la.page_rec))
@@ -363,7 +360,7 @@ class Play(Base, unittest.TestCase):
         game since milestone 014): the runner saves as it quits, the same
         game starts again from that save, and home never shows."""
         la = self.la
-        gid = self.add_by_pasting("/savecart.wasc")
+        gid = self.add_by_pasting("/savecart.cmx")
         self.assertEqual(self.settle()[1], "Ready to play.")
         self.tap("b")
         self.tap("a")  # A on it
@@ -389,10 +386,10 @@ class Play(Base, unittest.TestCase):
         another game asks to close the suspended one, which quits with its
         save, and starts the other."""
         la = self.la
-        self.srv.put("/probe.wasc", spike_cart("probe.wasc"))
-        probe = self.add_by_pasting("/probe.wasc")
+        self.srv.put("/probe.cmx", spike_cart("probe.cmx"))
+        probe = self.add_by_pasting("/probe.cmx")
         self.assertEqual(self.settle()[1], "Ready to play.")
-        gid = self.add_by_pasting("/savecart.wasc")
+        gid = self.add_by_pasting("/savecart.cmx")
         self.assertEqual(self.settle()[1], "Ready to play.")
         self.tap("b")
         self.tap("a")  # savecart starts
@@ -420,14 +417,16 @@ class Play(Base, unittest.TestCase):
         self.assertGreater(self.counter(gid), 10, "saved as it quit")
         self.close_game()
 
+    @unittest.skip("milestone 021: needs a native cart that takes about 2 s to start; the kit's slow_cart was wasm")
     def test_a_slow_start(self):
-        """A cart whose wc_init takes about 2 s: the starting screen from a
-        second in, cleared as soon as the runner has loaded the cart (its I
-        line), with the launcher frozen on that clear frame before the game
-        is in front."""
+        """A game that takes about 2 s to start: the starting screen from a
+        second in, cleared as soon as the game is loaded (the I line before
+        its first frame), with the launcher frozen on that clear frame
+        before the game is in front."""
+        from test_library_kit import slow_cart
         la = self.la
-        self.srv.put("/slow.wasc", slow_cart(1_000_000_000, title="Slowpoke"))
-        self.add_by_pasting("/slow.wasc")
+        self.srv.put("/slow.cmx", slow_cart(1_000_000_000, title="Slowpoke"))
+        self.add_by_pasting("/slow.cmx")
         self.assertEqual(self.settle()[1], "Ready to play.")
         self.tap("b")
         t = time.monotonic()
@@ -449,14 +448,16 @@ class Play(Base, unittest.TestCase):
         self.assertEqual(self.logged("freeze_without_clear_frame"), [])
         self.close_game()
 
+    @unittest.skip("milestone 021: every game is offline; a game's network is the next milestone's")
     def test_the_network_question_reaches_the_runner(self):
         """A game that dials a host its manifest grants: its first start
         asks, Not now runs it with the runner refusing the dial, and Allow
         in Game info lets the next run dial. The dial needs no DNS: the
         runner's answer to wc_peer_open is all the cart logs."""
+        from test_library_kit import peer_cart
         la = self.la
-        self.srv.put("/dial.wasc", peer_cart("ws://peer.test:9/", ["peer.test"], title="Dialer"))
-        gid = self.add_by_pasting("/dial.wasc")
+        self.srv.put("/dial.cmx", peer_cart("ws://peer.test:9/", ["peer.test"], title="Dialer"))
+        gid = self.add_by_pasting("/dial.cmx")
         self.assertEqual(self.settle()[1], "Ready to play.")
         self.assertTrue(self.pump(lambda: "network" in la.page_rec))  # the full record
         self.assertEqual(lib.network_use_text(la.page_rec), "Asks the first time you play")

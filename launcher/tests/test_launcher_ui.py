@@ -76,7 +76,7 @@ class StubLegacy:
                 line, buf = buf.split(b"\n", 1)
                 cmd = json.loads(line).get("cmd")
                 if cmd == "list":
-                    r = {"ok": True, "carts": ["hang.wasc", "probe.wasc"]}
+                    r = {"ok": True, "carts": ["hang.cmx", "probe.cmx"]}
                 elif cmd == "status":
                     r = {"ok": True, "state": "idle", "slots": {}}
                 else:
@@ -142,17 +142,17 @@ class Headless(Driver, unittest.TestCase):
         self.tap("a")
         self.assertEqual(la.kb.text, "https://github.com/")
         # The real keyboard and the pad together: type, then fix it up.
-        for ch in "me/demo/releases/download/v1/demo.wascx":
+        for ch in "me/demo/releases/download/v1/demo.cmxx":
             self.key(0, ch)
         self.assertEqual(la.kb_view()["row"], -1, "typing moves focus to the field")
         self.tap("x")  # backspace
-        self.tap("lb", 9)  # to just before "demo.wasc"
+        self.tap("lb", 8)  # to just before "demo.cmx"
         self.tap("y")  # shift
         self.tap("down")  # back onto the grid, top row
         self.tap("down")  # q row
         self.tap("right", 2)  # e
         self.tap("a")
-        self.assertEqual(la.kb.text, "https://github.com/me/demo/releases/download/v1/Edemo.wasc")
+        self.assertEqual(la.kb.text, "https://github.com/me/demo/releases/download/v1/Edemo.cmx")
         self.shot("add-shift")
         self.tap("x")
         self.tap("y")
@@ -162,7 +162,7 @@ class Headless(Driver, unittest.TestCase):
         gid = la.page
         self.assertEqual(self.logged("add_reply")[-1]["id"], gid)
         sub = self.logged("add_submit")[-1]
-        self.assertEqual(sub["url"], "https://github.com/me/demo/releases/download/v1/demo.wasc")
+        self.assertEqual(sub["url"], "https://github.com/me/demo/releases/download/v1/demo.cmx")
         self.assertGreater(sub["inputs"], 10)
         self.assertGreater(sub["typed"], 10)
 
@@ -224,7 +224,7 @@ class Headless(Driver, unittest.TestCase):
         la = self.ready()
         la.open_all()
         la.open_add()
-        la.type_text("x.example/fail-offline/g.wasc", paste=True)
+        la.type_text("x.example/fail-offline/g.cmx", paste=True)
         self.tap("start")
         self.assertTrue(self.pump(lambda: la.screen == "game" and la.page_rec.get("state") == "failed"))
         self.assertEqual(self.backend.views["pageStatus"]["status"], lib.ERRORS["offline"])
@@ -241,7 +241,7 @@ class Headless(Driver, unittest.TestCase):
         la = self.ready()
         la.open_all()
         la.open_add()
-        la.type_text("ftp://example.com/x.wasc", paste=True)
+        la.type_text("ftp://example.com/x.cmx", paste=True)
         self.tap("start")
         self.assertTrue(self.pump(lambda: la.add_error))
         self.assertEqual((la.screen, la.add_error), ("add", lib.ADD_ERRORS["bad_scheme"]))
@@ -256,10 +256,10 @@ class Headless(Driver, unittest.TestCase):
     def test_ctrl_v_pastes(self):
         la = self.ready()
         la.open_add()
-        QGuiApplication.clipboard().setText("https://x.example/pasted.wasc\n")
+        QGuiApplication.clipboard().setText("https://x.example/pasted.cmx\n")
         self.key(Qt.Key_V, "v", Qt.KeyboardModifier.ControlModifier)
-        self.assertEqual(la.kb.text, "https://x.example/pasted.wasc")
-        self.assertEqual(self.logged("paste")[-1]["chars"], len("https://x.example/pasted.wasc"))
+        self.assertEqual(la.kb.text, "https://x.example/pasted.cmx")
+        self.assertEqual(self.logged("paste")[-1]["chars"], len("https://x.example/pasted.cmx"))
         self.key(Qt.Key_Home)
         self.assertEqual(la.kb.cursor, 0)
 
@@ -603,7 +603,7 @@ class Headless(Driver, unittest.TestCase):
         carts = os.path.join(self.tmp, "carts")
         os.makedirs(carts)
         for i in range(6):
-            open(os.path.join(carts, f"zz-cart{i}.wasc"), "w").close()
+            open(os.path.join(carts, f"zz-cart{i}.cmx"), "w").close()
         self.start_fake(carts=carts)
         la = self.launcher()
         self.assertTrue(self.pump(lambda: la.has_library and la.games and la.carts and la.look() == "content"))
@@ -970,18 +970,18 @@ class Headless(Driver, unittest.TestCase):
         StubLegacy(self.sock)
         la = self.launcher()
         self.assertTrue(self.pump(lambda: la.has_library is False and la.carts and la.look() == "content"))
-        self.assertEqual([k for k, _ in la.row_items()], [("cart", "hang.wasc"), ("cart", "probe.wasc"), ("all",)])
+        self.assertEqual([k for k, _ in la.row_items()], [("cart", "hang.cmx"), ("cart", "probe.cmx"), ("all",)])
         self.tap("right")
         self.tap("a")
         self.assertTrue(self.pump(lambda: self.logged("launch_sent")))
-        self.assertEqual(self.logged("launch_press")[-1]["cart"], "probe.wasc")
+        self.assertEqual(self.logged("launch_press")[-1]["cart"], "probe.cmx")
         self.assertEqual(len(self.logged("library_unsupported")), 1)
         self.shot("legacy")
 
     def test_a_name_that_cant_be_drawn(self):
         la = self.ready()
         bad = {"id": "badbadbadbadbad0", "name": "Evil\x00Game\ud800\x1b[2J", "state": "installed",
-               "url": "http://[::1/evil.wasc", "notes": ["a note with a \x00 in it"], "version": "1\x00"}
+               "url": "http://[::1/evil.cmx", "notes": ["a note with a \x00 in it"], "version": "1\x00"}
         la.games.insert(0, bad)
         la.row_key = ("game", bad["id"])
         self.draw()
@@ -1019,7 +1019,7 @@ class Headless(Driver, unittest.TestCase):
         la.page_rec = dict(
             la.page_rec, name=long + " " + long, state="failed", version="1.0-" + "x" * 80, players=4,
             net_domains=[f"api{i}.{'sub' * 12}.example" for i in range(8)],
-            url="http://x.example/" + "path/" * 60 + "game.wasc",
+            url="http://x.example/" + "path/" * 60 + "game.cmx",
             error={"kind": "publisher_unavailable", "detail": "HTTP 503 " + "y" * 200},
             notes=[long + " " + long + " " + long, "players is 9 in the manifest"],
             stubbed_gl=["glBlitFramebuffer", "glTexStorage3D", "glDrawBuffers", "glReadBuffer", "glFenceSync"],

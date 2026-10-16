@@ -28,17 +28,22 @@ frames it checks as PNGs.
 """
 
 import os
-import struct
+import shutil
+import subprocess
+import sys
+import tempfile
 import time
 import unittest
 
-from devconsole import REPO, Console, have_image, rfb
+import scratch
+from devconsole import IMAGE, REPO, Console, have_image, rfb
 from test_vnc_proxy import ScreenSharingLike
 
 SHOTS = os.environ.get("COUCHMIX_DEV_SHOTS")
 
-# What the screens are made of. probe.zig draws on (16, 16, 32), a bar
-# that moves every frame, and a cell per button, lit while it's down.
+# What the screens are made of. The probe (spike/carts) draws on (16, 16,
+# 32), a bar that moves every frame, and a cell per button, lit while it's
+# down.
 PROBE_BG = (16, 16, 32)
 PROBE_BAR = (80, 220, 120)
 PROBE_LIT = (255, 200, 40)
@@ -157,7 +162,7 @@ class Keyboard(Base):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.con.seed("probe.wasc")
+        cls.con.seed("probe.cmx")
         cls.con.up()
         cls.vnc = cls.con.vnc()
 
@@ -302,7 +307,7 @@ class Clipboard(Base):
                                       and e.get("screen") == "all", since))
         self.vnc.tap("Return")  # and its one tile Add a game
         self.assertTrue(self.wait_log("launcher.jsonl", lambda e: e.get("kind") == "add_open", since))
-        url = "https://example.com/games/from-the-mac.wasc"
+        url = "https://example.com/games/from-the-mac.cmx"
         self.vnc.cut(url)
         time.sleep(0.3)
         self.vnc.key("Control_L", True)
@@ -317,31 +322,48 @@ class Clipboard(Base):
 
 @need_image
 class Persistence(Base):
-    """savecart (the wasmcart fixture) writes a counter into its save every
-    frame. The runner saves only every 10 s and on exit, so a save that's
-    there right after docker stop was written by the stop."""
+    """The scratch game (scratch.py) counts frames, and writes its save only
+    as it quits, so a save that's there right after docker stop was
+    written by the stop."""
     name = "couchmix-dev-test-p"
-    SAVE = "/home/couch/couchmix/saves/default/dev-savecart.sav"
+    SAVE = "/home/couch/couchmix/saves/default/dev-scratch/" + scratch.SAVE_FILE
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # Built in the dev image as couchmix-dev's tests build it, and
+        # packed here as couchmix-dev packs it.
+        cls.tmp = tempfile.mkdtemp(prefix="couchmix-dev-test-p-")
+        scratch.make(cls.tmp, "3050c0")
+        subprocess.run(scratch.build_command(IMAGE), shell=True, cwd=cls.tmp, check=True, capture_output=True,
+                       timeout=120)
+        sys.path.insert(0, os.path.join(REPO, "spike"))
+        from runner import pack
+        cls.cart = os.path.join(cls.tmp, "scratch.cmx")
+        pack.pack(os.path.join(cls.tmp, "out", "scratch"), cls.cart)
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def counter(self):
-        data = self.con.read(self.SAVE)
-        self.assertIsNotNone(data, "no save")
-        magic, n = struct.unpack("<II", data)
-        self.assertEqual(magic, 0x5A5EDA7A)
+        n = scratch.read_save(self.con.read(self.SAVE))
+        self.assertIsNotNone(n, "no save")
         return n
 
     def play(self, seconds):
-        self.assertTrue(self.con.sup("launch", cart="savecart.wasc")["ok"])
+        self.assertTrue(self.con.sup("launch", cart="scratch.cmx")["ok"])
         deadline = time.monotonic() + 15
         while self.con.sup("status")["state"] != "running":
-            self.assertLess(time.monotonic(), deadline, "savecart never ran")
+            self.assertLess(time.monotonic(), deadline, "scratch never ran")
             time.sleep(0.1)
         time.sleep(seconds)
 
     def test_down_and_up_keep_the_state(self):
         con = self.con
         con.up()
-        con.copy_in(os.path.join(REPO, "spike/tests/fixtures/savecart.wasc"), "/home/couch/couchmix/carts/")
+        con.copy_in(self.cart, "/home/couch/couchmix/carts/")
         self.play(1.5)
         took = con.down()
         self.assertLess(took, 10, "docker stop waited out its timeout")
@@ -349,8 +371,8 @@ class Persistence(Base):
         first = self.counter()
         self.assertGreater(first, 30, "the stop saved about 1.5 s of frames")
         runs = con.exec("ls", "/home/couch/couchmix/results/runs").stdout.split()
-        self.assertTrue(any(r.endswith("-savecart.log") for r in runs), runs)
-        self.assertTrue(any(e.get("kind") == "terminated" and e.get("cart") == "savecart.wasc"
+        self.assertTrue(any(r.endswith("-scratch.log") for r in runs), runs)
+        self.assertTrue(any(e.get("kind") == "terminated" and e.get("cart") == "scratch.cmx"
                             for e in con.jsonl("events.jsonl")), "the last session's events are kept")
         self.assertIsNotNone(con.read("/home/couch/couchmix/launcher-state.json"))
         # It plays on from the save, not from zero.
@@ -364,12 +386,12 @@ class Persistence(Base):
 
     def test_down_saves_a_game_paused_with_sigstop(self):
         # The bench's sigstop checks leave the supervisor in that mode, and
-        # a stopped runner holds its SIGTERM until something continues it.
+        # a stopped game holds its SIGTERM until something continues it.
         con = self.con
         con.kill()
         con.drop_volume()
         con.up()
-        con.copy_in(os.path.join(REPO, "spike/tests/fixtures/savecart.wasc"), "/home/couch/couchmix/carts/")
+        con.copy_in(self.cart, "/home/couch/couchmix/carts/")
         self.assertTrue(con.sup("set_pause_mode", mode="sigstop")["ok"])
         self.play(1.5)
         self.assertTrue(con.sup("home")["ok"])
