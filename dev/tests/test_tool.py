@@ -1302,7 +1302,9 @@ class OnThePi(ToolCase):
 
     It plays the probe, then the scratch game, quits it, and takes its
     cart and saves away again. COUCHMIX_DEV_SSH passes ssh options;
-    COUCHMIX_DEV_PI_NO_SCOPE=1 is for a Pi stand-in without systemd."""
+    COUCHMIX_DEV_PI_NO_SCOPE=1 is for a Pi stand-in without systemd. With
+    the Pi claimed (spike/pi/claim.sh), COUCHMIX_WHO is your name on it, or
+    check's bench waits for your claim to run out."""
 
     @classmethod
     def setUpClass(cls):
@@ -1320,18 +1322,30 @@ class OnThePi(ToolCase):
     def tearDownClass(cls):
         agent = cmdev.Agent(cmdev.Pi(PI))
         try:
-            if agent.sup("status").get("state") != "idle":
+            st = agent.sup("status")
+            if st.get("state") != "idle":
                 cmdev.stop_game(agent)
-            for path in ("carts/scratch.cmx", "saves/default/dev-scratch", "saves/default/dev-scratch.reset"):
+            saves = f"saves/{st.get('profile') or 'default'}"
+            for path in ("carts/scratch.cmx", f"{saves}/dev-scratch", f"{saves}/dev-scratch.reset"):
                 agent.op("rm", path=path)
             agent.sup("carts_changed")
         finally:
             agent.close()
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
+    @staticmethod
+    def profile():
+        """The Pi's active profile, whose saves a dev cart's are."""
+        agent = cmdev.Agent(cmdev.Pi(PI))
+        try:
+            return agent.sup("status").get("profile") or "default"
+        finally:
+            agent.close()
+
     def counter(self):
         """The scratch game's counter in its save on the Pi."""
-        r = subprocess.run(cmdev.Pi(PI).ssh() + [PI, "cat couchmix/saves/default/dev-scratch/" + scratch.SAVE_FILE],
+        r = subprocess.run(cmdev.Pi(PI).ssh() + [PI, f"cat couchmix/saves/{self.profile()}/dev-scratch/"
+                                                     + scratch.SAVE_FILE],
                            capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
         n = scratch.read_save(r.stdout)
         self.assertIsNotNone(n, r.stderr)

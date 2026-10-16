@@ -1460,8 +1460,12 @@ def cmd_check(args, target, project):
                 added.append(c)
         # Each hang counts as a failure, and three in a row block the cart.
         agent.sup("reset_failures", cart="hang.cmx")
+        # The bench waits while someone else holds the console's claim
+        # (spike/pi/claim.sh): COUCHMIX_WHO here is your name on it.
+        who = os.environ.get("COUCHMIX_WHO")
         rc = remote(target, GUARD, "python3", bench, "checks", "--pad", "none", "--only", args.only,
-                    "--no-screenshots", "--carts", f"{home}/couchmix/carts", "--results", f"{home}/couchmix/results")
+                    "--no-screenshots", "--carts", f"{home}/couchmix/carts", "--results", f"{home}/couchmix/results",
+                    *(["--who", who] if who else []))
     finally:
         try:
             agent.sup("reset_failures", cart="hang.cmx")

@@ -178,7 +178,9 @@ so you can also start it from there.
   its 1 GB limit applies to.
 - `couchmix-dev check` runs the console's own checks: a malformed cart is
   refused, a hung game is killed and the library comes back, and Home
-  pauses and resumes a game. It quits your game first.
+  pauses and resumes a game. It quits your game first. On a Pi someone
+  has claimed (`spike/pi/claim.sh`), the checks wait for the claim;
+  `COUCHMIX_WHO=<your name on it>` lets yours through.
 - `couchmix-dev push some.cmx [--launch]` copies any cart over, and
   plays it. Give it a tree and it packs it first.
 
