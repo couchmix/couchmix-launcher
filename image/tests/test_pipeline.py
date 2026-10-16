@@ -124,9 +124,12 @@ class Steps(unittest.TestCase):
         self.assertNotIn("--setup-sh", image)
         self.assertIn("devmode/install.sh couchmix ", image)
         self.assertTrue(devpi.rstrip().endswith("exit 0") and image.rstrip().endswith("exit 0"))
-        self.assertIn("60-couchmix-uinput.rules", devpi)
-        self.assertNotIn("60-couchmix-uinput.rules", image)
         for calls in (devpi, image):
+            # uinput on every console since milestone 021: couchmix-input
+            # clones the pads a game plays with, and their nodes are made
+            # where the game's jail sees them.
+            self.assertIn("60-couchmix-uinput.rules", calls)
+            self.assertIn("71-couchmix-pads.rules", calls)
             self.assertIn("/etc/polkit-1/rules.d/50-couchmix-timedate.rules", calls, "the time zone's rule, on both")
             self.assertNotRegex(calls, r"timedatectl|/etc/localtime|time-zone-auto", "no zone set, no marker")
 
