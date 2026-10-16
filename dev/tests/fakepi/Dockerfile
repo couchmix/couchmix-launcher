@@ -4,7 +4,8 @@
 # already (~/couchmix, ~/couchmix-spike); what this adds is the way in.
 #
 #   docker build -t couchmix-dev-fakepi --build-arg BASE=couchmix-dev dev/tests/fakepi
-#   docker run -d -p 127.0.0.1:2222:22 -e FAKEPI_KEY="$(cat key.pub)" couchmix-dev-fakepi
+#   docker run -d -p 127.0.0.1:2222:22 -e FAKEPI_KEY="$(cat key.pub)" \
+#     --security-opt seccomp=unconfined --security-opt systempaths=unconfined couchmix-dev-fakepi
 #
 # An ssh login here has no XDG_RUNTIME_DIR (no pam_systemd), so couchmix-
 # dev looks in /run/user/<uid>, as it would on the Pi: that's a link to

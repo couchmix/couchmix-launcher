@@ -1211,7 +1211,7 @@ class FakePi(ToolCase):
                os.path.join(REPO, "dev", "tests", "fakepi"), timeout=900)
         with open(key + ".pub") as f:
             pub = f.read().strip()
-        docker("run", "-d", "--rm", "--name", cls.name, "-p", f"127.0.0.1:{cls.ssh_port}:22",
+        docker("run", "-d", "--rm", "--name", cls.name, *cmdev.JAIL_OPTS, "-p", f"127.0.0.1:{cls.ssh_port}:22",
                "-p", f"127.0.0.1:{cls.port}:5900", "-e", f"FAKEPI_KEY={pub}",
                "-v", f"{cls.name}-state:/home/couch/couchmix", FAKEPI_IMAGE)
         deadline = time.monotonic() + 60
