@@ -62,6 +62,7 @@ class VirtualPad:
         self.held = set()
         self.abs = {}  # code -> (value now, resting value)
         self.effects = {}  # effect id -> (strong, weak, ms)
+        self.playing = None  # the effect last played, until it's stopped
         self.home = set()
         if uinput is None:
             real = InputDevice(f"/dev/input/{source}")
@@ -187,12 +188,15 @@ class VirtualPad:
                 self.ui.end_upload(up)
             elif ev.type == EV_UINPUT and ev.code == UI_FF_ERASE:
                 er = self.ui.begin_erase(ev.value)
-                self.effects.pop(er.effect_id, None)
+                if self.effects.pop(er.effect_id, None) is not None and er.effect_id == self.playing:
+                    plays.append((0, 0, 0))  # erased while it plays (the game let go of the pad): stop
+                    self.playing = None
                 er.retval = 0
                 self.ui.end_erase(er)
             elif ev.type == EV_FF:
                 eff = self.effects.get(ev.code)
                 plays.append(eff if eff and ev.value > 0 else (0, 0, 0))
+                self.playing = ev.code if eff and ev.value > 0 else None
         return plays
 
     def close(self):

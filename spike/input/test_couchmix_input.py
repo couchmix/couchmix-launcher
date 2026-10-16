@@ -1618,22 +1618,56 @@ class UinputTest(unittest.TestCase):
         # The game, in a process of its own as a game is: this one answers
         # the real pad's uploads, which python-evdev's blocking upload
         # (holding the GIL) would keep it from.
-        game = subprocess.run([sys.executable, "-c", f"""
+        def game(length, then):
+            return subprocess.Popen([sys.executable, "-c", f"""
+import time
 from evdev import InputDevice, ecodes as e, ff
 dev = InputDevice({clone!r})
-eff = ff.Effect(e.FF_RUMBLE, -1, 0, ff.Trigger(0, 0), ff.Replay(300, 0),
+eff = ff.Effect(e.FF_RUMBLE, -1, 0, ff.Trigger(0, 0), ff.Replay({length}, 0),
                 ff.EffectType(ff_rumble_effect=ff.Rumble(strong_magnitude=0xC000, weak_magnitude=0x4000)))
 eid = dev.upload_effect(eff)
 dev.write(e.EV_FF, eid, 1)
-import time; time.sleep(0.5)
-dev.erase_effect(eid)
-"""], capture_output=True, text=True, timeout=40)
-        self.assertEqual(game.returncode, 0, game.stderr)
-        deadline = time.monotonic() + 3
-        while time.monotonic() < deadline and not got:
-            time.sleep(0.02)
-        self.assertTrue(got, "the real pad was played")
+time.sleep({then})
+"""], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+        def motors(since):
+            with open(os.path.join(self.tmp, "input.jsonl")) as f:
+                return [json.loads(line) for line in f.read()[since:].splitlines() if '"motors"' in line]
+
+        def wait_for(pred, timeout=3):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline and not pred():
+                time.sleep(0.02)
+            return pred()
+
+        # 300 ms, then stopped by itself.
+        g = game(300, 0.6)
+        self.assertEqual(g.wait(40), 0, g.stderr.read())
+        self.assertTrue(wait_for(lambda: got), "the real pad was played")
         self.assertEqual(got[0], (0xC000, 0x4000))
+        m = motors(0)
+        self.assertTrue(m and m[0]["on"] and m[0]["key"] == "m4in-test/ffpad", m)
+        self.assertEqual((m[0]["low"], m[0]["high"]), (0xC000, 0x4000))
+        self.assertTrue(wait_for(lambda: any(x["on"] is False for x in motors(0))), "stopped after its 300 ms")
+
+        # Until stopped: a pause stops it.
+        n = len(open(os.path.join(self.tmp, "input.jsonl")).read())
+        g = game(0, 5)
+        self.addCleanup(g.kill)
+        self.assertTrue(wait_for(lambda: any(x["on"] for x in motors(n))), "played again")
+        n = len(open(os.path.join(self.tmp, "input.jsonl")).read())
+        self.sup.set_state("paused")
+        self.assertTrue(wait_for(lambda: any(x["on"] is False for x in motors(n))), "a pause stops the game's rumble")
+
+        # And a game that lets go of its pad stops what it played.
+        self.sup.set_state("running")
+        g.kill()
+        g.wait()
+        n = len(open(os.path.join(self.tmp, "input.jsonl")).read())
+        g = game(0, 0.3)
+        self.assertTrue(wait_for(lambda: any(x["on"] for x in motors(n))), "played a third time")
+        g.wait(40)
+        self.assertTrue(wait_for(lambda: any(x["on"] is False for x in motors(n))), "the game gone, it stops")
 
     def test_home_twice_inside_250_ms(self):
         """SDL's controller layer would drop the second press: it holds

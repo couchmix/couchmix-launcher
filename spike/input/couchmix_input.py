@@ -1764,6 +1764,9 @@ class Service:
             if self.state not in GAME_OWNS_INPUT and prev in GAME_OWNS_INPUT:
                 for vp in self.virtual.values():  # paused or over: nothing held in the game
                     vp.zero()
+                now = time.monotonic()
+                for p in self.pads.values():  # nor a rumble the game left going
+                    self.stop_motors(p, now)
             if self.state not in GAME_OWNS_SLOTS and prev in GAME_OWNS_SLOTS:
                 self.drop_virtual()
             if self.state == "idle" and prev in GAME_OWNS_SLOTS:
