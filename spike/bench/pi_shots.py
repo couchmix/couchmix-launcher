@@ -322,7 +322,7 @@ class Shots:
         # The probe, suspended: home over it, its Options, and the switch
         # question (cancelled), then Close game.
         m = self.sup.mark()
-        r = self.sup.call("launch", cart="probe.wasc")
+        r = self.sup.call("launch", cart="probe.cmx")
         if r.get("ok") and self.sup.wait_state("running", m, 20):
             time.sleep(2.0)
             m = self.sup.mark()
@@ -425,7 +425,7 @@ class Shots:
             self.home()
             # The probe, as Shots, suspended: Player 1 asks first.
             m = self.sup.mark()
-            r = self.sup.call("launch", cart="probe.wasc")
+            r = self.sup.call("launch", cart="probe.cmx")
             if r.get("ok") and self.sup.wait_state("running", m, 20):
                 time.sleep(1.5)
                 m = self.sup.mark()
@@ -482,13 +482,12 @@ class Shots:
         """Milestone 016: the starting screen with B Cancel (the bench's
         slow cart, cancelled with B), and home dimmed (a tool's short
         timer through couchmix-system, put back after)."""
-        path = os.path.join(HOME, "couchmix", "carts", "zz-slow-shots.wasc")
-        with open(path, "wb") as f:
-            f.write(bench.slow_cart(2_000_000_000))
+        path = os.path.join(HOME, "couchmix", "carts", "zz-slow-shots.cmx")
+        bench.bench_cart(path, "Slow Shots", "--slow-start", 30)
         try:
             m = self.sup.mark()
             t = time.monotonic()
-            self.sup.call("launch", cart="zz-slow-shots.wasc")
+            self.sup.call("launch", cart="zz-slow-shots.cmx")
             if self.wait("launch_shown", t, 6.0):
                 self.grim(f"starting-{mode}", 0.5)
                 self.tap("b", 0.2)
@@ -498,7 +497,7 @@ class Shots:
                 self.note("no starting screen for the slow cart")
         finally:
             os.remove(path)
-            self.sup.call("reset_failures", cart="zz-slow-shots.wasc")
+            self.sup.call("reset_failures", cart="zz-slow-shots.cmx")
         self.ensure_idle()
         self.home()
         system = bench.Sup(os.path.join(RT, "couchmix-system.sock"))

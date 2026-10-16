@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """How many tasks a game's scope holds (milestone 011, item 3).
 
-  task_count.py measure [--only name,name] [--dev x.wasc] [--play 15] [--pads 1] [--replug]
-  task_count.py limit --tasks-max N [--cart probe.wasc]
+  task_count.py measure [--only name,name] [--dev x.cmx] [--play 15] [--pads 1] [--replug]
+  task_count.py limit --tasks-max N [--cart probe.cmx]
 
 measure plays each cart bench/carts.json expects to play, from the library
-(added by its URL if it isn't there; --dev x.wasc plays a dev cart from
+(added by its URL if it isn't there; --dev x.cmx plays a dev cart from
 --carts instead), through the live console, as a
 player would: launch, play with a uinput pad pressing buttons, Home and
 Resume, Restart from the Home menu, play again, and Quit. Every --every
-seconds (5 ms) it reads the runner's thread count (/proc/<pid>/status
-Threads; under systemd-run --scope the pid is the runner's own, since
-systemd-run execs it), and the scope's pids.current, pids.peak and
+seconds (5 ms) it reads the game's thread count (/proc Threads, summed
+over the processes in its scope: bwrap, its reaper and the game; milestone
+021), and the scope's pids.current, pids.peak and
 cgroup.procs, and keeps the maximum of each per phase, with the threads'
 names at the run's highest count. --pads plugs in more uinput pads for the
 whole run, and --replug unplugs and plugs back the first one while the game
@@ -145,6 +145,8 @@ class Sampler(threading.Thread):
                     procs = [int(x) for x in f.read().split()]
             except (OSError, ValueError):
                 procs = []
+        if procs:  # the jail's processes, the game's among them
+            th = sum(threads_of(p) or 0 for p in procs)
         if th is None and cur is None:
             return
         s = self.stats.setdefault(phase, {"samples": 0, "threads": 0, "pids_current": 0, "pids_peak": 0,
@@ -368,7 +370,7 @@ def cmd_measure(args):
                    "carts": results}, f, indent=2)
     lines = [f"# Task count ({time.strftime('%Y-%m-%d %H:%M')}, {args.pads} pad(s)"
              f"{', replug' if args.replug else ''})", "",
-             "Most threads the runner had in each phase (/proc Threads); the scope's pids.peak over the "
+             "Most threads the game had in each phase (/proc Threads, its whole jail); the scope's pids.peak over the "
              "whole run, and the supervisor's tasks_peak for the last run; and the most processes the scope "
              "held at once.", ""] + table(results)
     with open(os.path.join(out, "summary.md"), "w") as f:
@@ -395,7 +397,7 @@ def cmd_limit(args):
            "--setenv=WAYLAND_DISPLAY=" + os.environ.get("WAYLAND_DISPLAY", "wayland-0"),
            sys.executable, supervisor, "--socket", sock, "--runtime-dir", dirs["run"],
            "--carts", dirs["carts"], "--results", dirs["results"], "--library", dirs["library"],
-           "--downloads", dirs["downloads"], "--saves", dirs["saves"], "--runner", args.runner,
+           "--downloads", dirs["downloads"], "--saves", dirs["saves"], "--bwrap", args.bwrap,
            "--runner-arg=--fullscreen", "--focus", "none", "--tasks-max", str(args.tasks_max)]
     subprocess.run(cmd, check=True)
     res = {"tasks_max": args.tasks_max, "cart": args.cart, "unit": unit}
@@ -461,9 +463,9 @@ def main():
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
     p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))
     p.add_argument("--carts", default=os.path.expanduser("~/couchmix/carts"))
-    p.add_argument("--runner", default=os.path.expanduser("~/couchmix/bin/wasmcart-run"))
+    p.add_argument("--bwrap", default="bwrap", help="limit: the bwrap the test supervisor runs games with")
     p.add_argument("--tasks-max", type=int, default=8, help="limit: the test supervisor's --tasks-max")
-    p.add_argument("--cart", default="probe.wasc", help="limit: the dev cart to launch")
+    p.add_argument("--cart", default="probe.cmx", help="limit: the dev cart to launch")
     p.add_argument("--timeout", type=float, default=40, help="limit: seconds to wait for the end")
     args = p.parse_args()
     if args.command == "measure":

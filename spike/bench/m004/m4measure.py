@@ -63,7 +63,7 @@ CANDIDATES = {
 START_KINDS = ("launcher_start", "first_frame", "first_content", "first_paint", "painted", "window_shown",
                "ready_to_show")
 PHASES = ("switch", "start", "mem_rest", "cpu", "shots", "browse", "hidden", "home", "games")
-CARTS = ("probe.wasc", "blocks4-wat.wasc", "apitest.wasc")
+CARTS = ("probe.cmx", "hello_gl.cmx", "hello_sdl3.cmx")
 
 
 def say(*a):
@@ -491,7 +491,7 @@ class Run:
         t0 = time.monotonic()
         self.close_pad()
         self.ensure_idle()
-        rec, r = self.launch("probe.wasc")
+        rec, r = self.launch("probe.cmx")
         if not rec:
             self.error("hidden", f"probe did not start: {r}")
             return
@@ -539,7 +539,7 @@ class Run:
         recs = [r for r in self.log.seen if r.get("t", 0) > since]
         ins = [r for r in self.input.seen if r.get("t", 0) > since]
         painted = [r for r in recs if r.get("kind") == "painted" and r.get("state") == "paused"]
-        launch = self.events.last(lambda e: e.get("kind") == "launch" and e.get("cart") == "probe.wasc"
+        launch = self.events.last(lambda e: e.get("kind") == "launch" and e.get("cart") == "probe.cmx"
                                   and e.get("t", 0) > since)
         frames = bench.read_frames(launch["frames"]) if launch else []
         homes = [r for r in ins if r.get("kind") == "home_press" and r.get("state") == "running"]
