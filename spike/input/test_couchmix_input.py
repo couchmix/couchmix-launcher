@@ -443,7 +443,7 @@ class FakeSupervisor:
             self.slots = {s: {"key": k, "connected": True} for s, k in self.later.items()}
             self.later = None
         self.state = state
-        self.send({"event": "state", "state": state, "cart": "x.wasc", "game": None})
+        self.send({"event": "state", "state": state, "cart": "x.cmx", "game": None})
 
     def send(self, msg):
         try:

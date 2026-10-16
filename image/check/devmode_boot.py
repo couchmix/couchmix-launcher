@@ -258,7 +258,7 @@ def run(con):
     d = con.devmode()
     check("setup.sh: developer mode still on, and not locked on", d["on"] and d["locked"] is None, json.dumps(d))
     check("setup.sh: the bench's test carts installed", con.x(
-        f"test -f {HOME}/couchmix/carts/probe.wasc && test -f {HOME}/couchmix/carts/hang.wasc").returncode == 0,
+        f"test -f {HOME}/couchmix/carts/probe.cmx && test -f {HOME}/couchmix/carts/hang.cmx").returncode == 0,
         con.out(f"ls {HOME}/couchmix/carts"))
     check("setup.sh: the bench's extras still developer mode's", d["extras"] == "installed", json.dumps(d))
 
