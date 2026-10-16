@@ -132,7 +132,7 @@ def main():
         if call(args.sup, {"cmd": "status"}).get("state") != "idle":
             call(args.sup, {"cmd": "quit"})
             wait_state(args.sup, "idle")
-        r = call(args.sup, {"cmd": "launch", "cart": "probe.wasc"})
+        r = call(args.sup, {"cmd": "launch", "cart": "probe.cmx"})
         if not r.get("ok") or not wait_state(args.sup, "running"):
             sys.exit(f"probe didn't start: {r}")
     time.sleep(1.0)

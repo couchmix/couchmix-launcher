@@ -1,5 +1,3 @@
-carts/.zig-cache/
-carts/zig-out/
 carts/thirdparty/
 results/
 __pycache__/
