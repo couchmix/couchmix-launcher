@@ -238,7 +238,8 @@ logs.
      comes over it once the Pi gives up on the link (up to about 20 s),
      3 s after that. Take the pad out; it should come back in its slot.
 9. **Typing a URL:** time how long it takes to type
-   `https://raw.githubusercontent.com/wasmcart/wasmcart/v0.31.0/test/fixtures/savecart.wasc`
+   `https://raw.githubusercontent.com/example/couchmix-carts/v0.31.0/fixtures/savecart.cmx`
+   (the length of a real one; it needn't be there)
    on the on-screen keyboard with the pad, using the shortcut keys. This
    decides whether the MVP needs a phone or QR-code way to add games.
 

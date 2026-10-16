@@ -1,9 +1,9 @@
 # Couchmix MVP
 
 The smallest useful Couchmix: a Raspberry Pi 5 on a TV where a household can add a
-`.wasc` by URL, play it with controllers, keep their saves, and recover from a
-misbehaving game without touching a keyboard. The Mac runs the same launcher,
-supervisor, and runner stack for development.
+cart (a `.cmx`, milestone 021) by URL, play it with controllers, keep their saves, and
+recover from a misbehaving game without touching a keyboard. The Mac runs the same
+launcher, supervisor, and runner stack for development.
 
 Section letters match [launcher-features.md](launcher-features.md). Anything in that
 doc and not listed here is deferred.
@@ -13,7 +13,7 @@ doc and not listed here is deferred.
 The publishing format, URL resolution, game identity, metadata delivery, and update
 manifest design is still open. Until it lands:
 
-- A game is a `.wasc` at a URL.
+- A game is a `.cmx` at a URL.
 - A game's identity is its URL.
 - Metadata comes only from the cart's manifest.
 - No game updates.
@@ -62,7 +62,8 @@ Cut features with workarounds:
 - Show download progress.
 - Cancel and retry downloads.
 - Validate the cartridge before making it playable.
-- Detect unsupported ABI versions or imports.
+- Detect carts made for another format or runtime, or programs this console can't
+  run (another machine, statically linked).
 - Handle redirects, missing files, and unavailable publishers.
 - Keep downloaded games available offline.
 
@@ -113,7 +114,8 @@ Cut features with workarounds:
 
 ## M Local multiplayer
 
-- Use wasmcart's existing player metadata and controller inputs.
+- Use the cart's declared player count and the controllers the console gives it
+  (milestone 021: a clone of each player's pad, in player order).
 - Display the game's declared player count.
 - Show controller-to-player assignments.
 
@@ -126,15 +128,16 @@ Cut features with workarounds:
 
 ## Q Safety permissions and privacy
 
-wasmcart already denies carts filesystem access and unlisted network access. It does
-not bound CPU or memory, so the supervisor must.
+A cart is a native program, run in a bubblewrap jail (milestone 021): no files but
+its own and its saves, no network, its pads only, and a Wayland connection without
+the compositor's privileged protocols. The jail doesn't bound CPU or memory, so the
+supervisor must.
 
 - Run each game in its own systemd scope with `MemoryMax` and `TasksMax`.
 - Give the launcher and supervisor a higher `CPUWeight` than the game.
 - Kill a game that misses its frame heartbeat deadline.
-- Reject carts over the size cap, initial wasm memory over the memory budget,
-  and save regions over the save-size cap. Most carts declare no memory
-  maximum, so `MemoryMax` is what limits growth (see MILESTONE_001).
+- Reject carts over the size cap, and end a game whose saves pass the space its
+  manifest asks for. `MemoryMax` is what limits memory (see MILESTONE_001).
 - Reject malformed or unsupported cartridges with a useful explanation.
 - Record why the supervisor terminated a game and show it to the player.
 - Recover to the launcher after forced termination.

@@ -210,7 +210,7 @@ docker run --rm -v "$PWD/system":/system:ro m6-pw sh /system/sim/pipewire/check.
 ```
 
 Restart over a paused game against the real supervisor and runner (the
-save is on disk before logind is asked) needs wasmcart-run, so it runs in
+save is on disk before logind is asked) needs bwrap and the native savecart, so it runs in
 the sim image (skipped elsewhere):
 
 ```sh

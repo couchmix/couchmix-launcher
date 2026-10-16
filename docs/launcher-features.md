@@ -9,8 +9,8 @@ Implementation order remains open.
 - Tackle the publishing format, URL resolution, game identity, metadata delivery,
   and update manifest design separately. The related requirements below remain in
   scope.
-- Use wasmcart's existing player metadata and controller input model for local
-  multiplayer.
+- Use the cart's player metadata and the console's controllers (a clone of each
+  player's pad) for local multiplayer.
 - Couchmix always has an active local profile. Use the active profile as the game's
   anchor profile for saves and play history.
 
@@ -86,7 +86,7 @@ Implementation order remains open.
 - Pause, resume, retry, and cancel downloads.
 - Resume interrupted downloads where the server supports it.
 - Validate the cartridge before making it playable.
-- Detect unsupported ABI versions or imports.
+- Detect carts made for another format or runtime, or programs this console can't run.
 - Detect duplicate cartridges.
 - Maintain a stable game identity across changing URLs and versions.
 - Keep downloaded games available offline.
@@ -205,7 +205,7 @@ Implementation order remains open.
 
 ## M Local multiplayer
 
-- Use wasmcart's existing player metadata and controller inputs.
+- Use the cart's player metadata and the console's controllers.
 - Display the game's declared player count.
 - Show controller-to-player assignments.
 
