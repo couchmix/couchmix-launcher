@@ -781,6 +781,7 @@ class Supervisor:
                 tree = os.path.join(self.args.dev_trees, os.path.splitext(cart)[0])
                 try:
                     shutil.rmtree(tree, ignore_errors=True)
+                    os.makedirs(self.args.dev_trees, exist_ok=True)
                     validate.extract(path, tree)
                 except (OSError, cartmanifest.Refused, zipfile.BadZipFile) as e:
                     res = dict(res, ok=False, reason="zip_damaged", detail=f"unpacking it failed: {e}")
