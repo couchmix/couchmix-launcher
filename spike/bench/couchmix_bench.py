@@ -3024,10 +3024,12 @@ def analyze_wav(path, pauses):
     silence_amp = 200
     pops, gaps = [], []
     run_start = None
+    loud = 0
     for i in range(1, len(left)):
         if abs(left[i] - left[i - 1]) > jump:
             pops.append(i / rate)
         quiet = abs(left[i]) < silence_amp
+        loud += not quiet
         if quiet and run_start is None:
             run_start = i
         elif not quiet and run_start is not None:
@@ -3036,7 +3038,10 @@ def analyze_wav(path, pauses):
             run_start = None
     # A click jumps out and back in; count discontinuities within 5 ms as one.
     clicks = [p for i, p in enumerate(pops) if i == 0 or p - pops[i - 1] > 0.005]
-    return {"seconds": round(len(left) / rate, 2), "pops": len(clicks),
+    # The tone's samples near zero count as quiet, so this is under the
+    # time it played; a recording with no tone at all (a game that found no
+    # sound device) says 0 here and has no gaps either.
+    return {"seconds": round(len(left) / rate, 2), "tone_s": round(loud / rate, 2), "pops": len(clicks),
             "pop_times_s": [round(p, 3) for p in clicks[:20]], "silent_gaps": gaps[:20],
             "expected_gaps": pauses}
 
