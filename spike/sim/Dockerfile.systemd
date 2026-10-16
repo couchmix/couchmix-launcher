@@ -7,7 +7,8 @@
 #     -v "$PWD":/spike couchmix-sim-systemd
 #   docker exec cm-sd /spike/sim/systemd-run-checks.sh
 
-FROM couchmix-sim
+ARG BASE=couchmix-sim
+FROM ${BASE}
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \
       systemd systemd-sysv dbus dbus-user-session libpam-systemd \

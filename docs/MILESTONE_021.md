@@ -139,10 +139,6 @@ libseccomp and handed to bwrap as an fd, denies io_uring, ptrace, mount,
 pivot_root, keyctl, userfaultfd, personality, bpf, the module calls, and
 the rest of Flatpak's list.
 
-Inside, the runner's inner half is bwrap's command: it forks the game,
-relays what comes over the control pipe as signals, reaps, and exits with
-the game's status.
-
 The shim is bound at `/run/couchmix/couchmix-shim.so`. What the runner
 sets: `SDL_VIDEODRIVER=wayland`;
 `SDL_VIDEO_WAYLAND_WMCLASS=couchmix-game`, which is what wlrctl focuses;
@@ -360,21 +356,21 @@ port, the store resets its answer when the list changes, and the
 supervisor passes `--endpoint HOST:PORT/PROTO` only when the record's
 `network` is `allow`, as it passes `--no-net` today.
 
-With endpoints, the inner half listens on `127.0.0.1:1080` inside the jail
-and speaks SOCKS5 with hostnames (`socks5h`) and HTTP CONNECT, plus the
-absolute-form request `http_proxy` implies. For each request it sends
-`{proto, host, port}` over a socketpair to the outer half, the gate. The
-gate checks the triple against the approved list, resolves the name with
-the host's resolver, connects with a timeout, and passes the connected
-socket back with SCM_RIGHTS; the door relays bytes between the game's
-loopback connection and it. A refusal is SOCKS5's "not allowed by ruleset"
+With endpoints, the supervisor serves a door on `127.0.0.1:1080` in the
+jail's network namespace, from outside it: a short-lived helper joins the
+jail's user and network namespaces (the jail's owner may), binds the
+listening socket, and hands it back over SCM_RIGHTS, so nothing of ours
+runs inside. The door speaks SOCKS5 with hostnames (`socks5h`) and HTTP
+CONNECT, plus the absolute-form request `http_proxy` implies. For each
+request the gate checks `{proto, host, port}` against the approved list,
+resolves the name with the host's resolver, connects with a timeout, and
+relays bytes between the game's loopback connection and that socket. A refusal is SOCKS5's "not allowed by ruleset"
 or an HTTP 403, and a `couchmix-run: net deny` line in the run log. TLS is
 the game's own, end to end. UDP is SOCKS5's UDP ASSOCIATE on the same
 port, one connected host-side socket per host and port. The game gets
 `ALL_PROXY=socks5h://127.0.0.1:1080` and the `http_proxy` and
-`https_proxy` pair, which libcurl and most HTTP stacks honor unprompted,
-and `COUCHMIX_NET` for the SDK's `couchmix_connect` and `couchmix_udp`,
-which return a plain fd. A game that opens its own raw sockets reaches
+`https_proxy` pair, which libcurl and most HTTP stacks honor unprompted;
+UDP takes a SOCKS5 client of the game's own. A game that opens its own raw sockets reaches
 nothing. Enforcement is by name: the game names the host and the gate
 resolves it, so an approved CDN name doesn't open its neighbours on the
 same address. With no endpoints approved there is no door, no proxy

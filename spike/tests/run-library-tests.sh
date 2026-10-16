@@ -8,7 +8,8 @@
 #   tests/run-library-tests.sh test_library_fetch.Cancel one class
 #   CRASH_LOOPS=500 tests/run-library-tests.sh test_library_crash
 #
-# The container is named m3lib-tests-<pid>, or $COUCHMIX_TEST_CONTAINER-<pid>.
+# The container is named m3lib-tests-<pid>, or $COUCHMIX_TEST_CONTAINER-<pid>,
+# from the image $COUCHMIX_SIM_IMAGE (default couchmix-sim).
 #
 # The container gets no network but loopback (so "offline" is real), a fake
 # DNS server on 127.0.0.1 (host_not_found, a lookup that hangs), and a small
@@ -24,7 +25,7 @@ exec docker run --rm --init --name "${COUCHMIX_TEST_CONTAINER:-m3lib-tests}-$$" 
   -v "$PWD":/spike:ro \
   -e CRASH_LOOPS -e CRASH_WORKER_LOOPS -e CRASH_SUPERVISOR_LOOPS -e CRASH_RUNNER_LOOPS \
   -e CRASH_SEED -e COUCHMIX_TEST_VERBOSE \
-  couchmix-sim sh -c '
+  "${COUCHMIX_SIM_IMAGE:-couchmix-sim}" sh -c '
     printf "nameserver 127.0.0.1\noptions timeout:30 attempts:1\n" > /etc/resolv.conf
     python3 -B /spike/tests/fault_server.py dns > /tmp/dns.log 2>&1 &
     for _ in $(seq 1 50); do grep -q "fake dns" /tmp/dns.log 2>/dev/null && break; sleep 0.1; done
