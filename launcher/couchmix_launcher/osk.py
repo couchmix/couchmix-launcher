@@ -70,7 +70,7 @@ LAYOUT = [
     _chars("asdfghjkl.~?"),
     _chars("zxcvbnm=&%#+"),
     [Key("github.com/", 3), Key("/releases/download/", 3), Key("/raw/", 2),
-     Key(".wasc", 2), Key(".com"), Key(".io")],
+     Key(".cmx", 2), Key(".com"), Key(".io")],
     [Key("@"), Key("Shift", 3, SHIFT), Key("Delete", 3, DELETE), Key("Clear", 2, CLEAR),
      Key("Add game", 3, DONE)],
 ]

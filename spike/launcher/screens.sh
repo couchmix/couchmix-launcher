@@ -81,7 +81,7 @@ key Down 12; shot 11-library-scrolled
 # Add a game: a shortcut key, then typing on a real keyboard.
 key Return; shot 12-add
 key Down 4; key Return
-wtype "example/space-demo/releases/download/v1/space-demo.wasc"
+wtype "example/space-demo/releases/download/v1/space-demo.cmx"
 shot 13-add-typed
 key Return; shot 14-game-connecting 0.5
 shot 15-game-progress 1.5
@@ -91,11 +91,11 @@ key Escape; shot 17-library-new-game
 # Paste a URL the supervisor refuses. The new game is row 4; Add a game is 16.
 key Down 12; key Return
 if command -v wl-copy >/dev/null; then
-  wl-copy "ftp://example.com/x.wasc"
+  wl-copy "ftp://example.com/x.cmx"
   sleep 0.3
   wtype -M ctrl v -m ctrl
 else
-  wtype "ftp://example.com/x.wasc"
+  wtype "ftp://example.com/x.cmx"
 fi
 key Return; shot 18-add-refused 1.0
 key Escape
@@ -104,7 +104,7 @@ key Escape
 # opens again; Clear (up twice to the bottom row, right three) starts over.
 key Return; shot 18b-add-draft-restored
 key Up 2; key Right 3; key Return
-wtype "x.example/fail-not_found/lost.wasc"
+wtype "x.example/fail-not_found/lost.cmx"
 key Return; shot 19-game-add-failed 2.5
 key Escape
 
@@ -127,7 +127,7 @@ key Escape
 # launcher falls back to the plain list of dev carts.
 kill $FAKE
 sleep 0.5
-mkdir -p /tmp/screens-carts && cp "$SPIKE"/carts/out/*.wasc /tmp/screens-carts/
+mkdir -p /tmp/screens-carts && cp "$SPIKE"/carts/out/*.cmx /tmp/screens-carts/
 python3 "$SPIKE/supervisor/couchmix_supervisor.py" --no-scope --focus none --socket "$SOCK" \
   --carts /tmp/screens-carts --results "$RES" > "$RES/supervisor.out" 2>&1 &
 shot 24-real-supervisor 3.0

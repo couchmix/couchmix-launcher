@@ -42,7 +42,7 @@ class Layout(unittest.TestCase):
 
     def test_shortcuts_and_actions(self):
         labels = {k.label for row in osk.LAYOUT for k in row}
-        for s in ("github.com/", "/releases/download/", "/raw/", ".wasc", ".com", ".io"):
+        for s in ("github.com/", "/releases/download/", "/raw/", ".cmx", ".com", ".io"):
             self.assertIn(s, labels)
         actions = {k.action for row in osk.LAYOUT for k in row if k.action}
         self.assertEqual(actions, {osk.SHIFT, osk.DELETE, osk.CLEAR, osk.DONE})
@@ -68,9 +68,9 @@ class Editing(unittest.TestCase):
         focus_label(kb, "/releases/download/")
         kb.press()
         type_on_grid(kb, "v1/Game")
-        focus_label(kb, ".wasc")
+        focus_label(kb, ".cmx")
         kb.press()
-        self.assertEqual(kb.value(), "https://github.com/me/Game/releases/download/v1/Game.wasc")
+        self.assertEqual(kb.value(), "https://github.com/me/Game/releases/download/v1/Game.cmx")
         self.assertTrue(kb.ready())
 
     def test_shift_only_capitalizes_letters(self):
@@ -131,7 +131,7 @@ class Editing(unittest.TestCase):
         self.assertEqual((kb.text, kb.cursor), ("https://abc", 10))
 
     def test_clear_goes_back_to_the_prefill(self):
-        kb = Keyboard("https://example.com/x.wasc")
+        kb = Keyboard("https://example.com/x.cmx")
         focus_label(kb, "Clear")
         kb.press()
         self.assertEqual((kb.text, kb.cursor), ("https://", 8))
@@ -170,49 +170,49 @@ class Editing(unittest.TestCase):
 class RealKeyboard(unittest.TestCase):
     def test_typed_text_goes_in_at_the_caret(self):
         kb = Keyboard()
-        self.assertEqual(kb.type_text("example.com/x.wasc"), 18)
-        self.assertEqual(kb.value(), "https://example.com/x.wasc")
-        self.assertEqual(kb.typed, 18)
+        self.assertEqual(kb.type_text("example.com/x.cmx"), 17)
+        self.assertEqual(kb.value(), "https://example.com/x.cmx")
+        self.assertEqual(kb.typed, 17)
 
     def test_typing_a_whole_url_over_the_prefill(self):
         # A key at a time, as TEXTINPUT delivers it.
         kb = Keyboard()
-        for ch in "https://example.com/a.wasc":
+        for ch in "https://example.com/a.cmx":
             kb.type_text(ch)
-        self.assertEqual(kb.value(), "https://example.com/a.wasc")
+        self.assertEqual(kb.value(), "https://example.com/a.cmx")
         kb = Keyboard()
-        for ch in "http://lan:8000/a.wasc":
+        for ch in "http://lan:8000/a.cmx":
             kb.type_text(ch)
-        self.assertEqual(kb.value(), "http://lan:8000/a.wasc")
+        self.assertEqual(kb.value(), "http://lan:8000/a.cmx")
 
     def test_paste_over_the_prefill(self):
         kb = Keyboard()
-        kb.type_text("  https://github.com/me/g/releases/download/v1/g.wasc\n", paste=True)
-        self.assertEqual(kb.value(), "https://github.com/me/g/releases/download/v1/g.wasc")
+        kb.type_text("  https://github.com/me/g/releases/download/v1/g.cmx\n", paste=True)
+        self.assertEqual(kb.value(), "https://github.com/me/g/releases/download/v1/g.cmx")
         self.assertEqual(kb.cursor, len(kb.text))
         self.assertEqual(kb.pasted, len(kb.text))
 
     def test_paste_of_another_scheme_replaces_the_prefill(self):
         # So the supervisor can refuse it with a clear reason.
         kb = Keyboard()
-        kb.type_text("ftp://example.com/x.wasc", paste=True)
-        self.assertEqual(kb.value(), "ftp://example.com/x.wasc")
+        kb.type_text("ftp://example.com/x.cmx", paste=True)
+        self.assertEqual(kb.value(), "ftp://example.com/x.cmx")
 
     def test_whitespace_and_control_characters_are_dropped(self):
         kb = Keyboard()
-        kb.type_text("exa mple.com/\tx\r\n.wa\x00sc\x7f", paste=True)
-        self.assertEqual(kb.value(), "https://example.com/x.wasc")
+        kb.type_text("exa mple.com/\tx\r\n.cm\x00x\x7f", paste=True)
+        self.assertEqual(kb.value(), "https://example.com/x.cmx")
         self.assertEqual(kb.type_text(" "), 0)
         self.assertEqual(kb.type_text("\x16"), 0)  # Ctrl+V as text
 
     def test_non_ascii_is_kept(self):
         kb = Keyboard()
-        kb.type_text("bücher.example/ü.wasc")
-        self.assertEqual(kb.value(), "https://bücher.example/ü.wasc")
+        kb.type_text("bücher.example/ü.cmx")
+        self.assertEqual(kb.value(), "https://bücher.example/ü.cmx")
 
     def test_url_in_the_query_doesnt_drop_the_prefill(self):
         kb = Keyboard()
-        kb.type_text("example.com/x.wasc?from=https://other")
+        kb.type_text("example.com/x.cmx?from=https://other")
         self.assertTrue(kb.value().startswith("https://example.com/"))
 
     def test_a_huge_paste_is_cut_before_its_cleaned(self):
@@ -278,7 +278,7 @@ class Focus(unittest.TestCase):
         self.assertEqual(kb.cursor, 10)
 
     def test_a_on_the_field_submits(self):
-        kb = Keyboard("https://a.example/x.wasc")
+        kb = Keyboard("https://a.example/x.cmx")
         kb.focus_field()
         self.assertEqual(kb.press(), "submit")
 
@@ -300,7 +300,7 @@ class Focus(unittest.TestCase):
 class Ready(unittest.TestCase):
     def test_ready(self):
         for text, ok in [("", False), ("https://", False), ("http://", False), ("  https://  ", False),
-                         ("https://a", True), ("example.com/x.wasc", True), ("ftp://x", True)]:
+                         ("https://a", True), ("example.com/x.cmx", True), ("ftp://x", True)]:
             self.assertEqual(Keyboard(text).ready(), ok, text)
 
 
@@ -323,13 +323,13 @@ def drive(actions):
 
 class Plan(unittest.TestCase):
     URLS = [
-        "https://github.com/me/Space-Demo/releases/download/v1.2.0/Space_Demo.wasc",
-        "https://raw.githubusercontent.com/me/carts/main/out/probe.wasc",
-        "https://github.com/me/carts/raw/main/probe.wasc",
-        "http://192.168.1.20:8000/knights.wasc",
-        "https://example.io/a~b/c%20d.wasc?x=1&y=2#top",
-        "https://me@example.com/+x.wasc",
-        "ftp://example.com/x.wasc",
+        "https://github.com/me/Space-Demo/releases/download/v1.2.0/Space_Demo.cmx",
+        "https://raw.githubusercontent.com/me/carts/main/out/probe.cmx",
+        "https://github.com/me/carts/raw/main/probe.cmx",
+        "http://192.168.1.20:8000/knights.cmx",
+        "https://example.io/a~b/c%20d.cmx?x=1&y=2#top",
+        "https://me@example.com/+x.cmx",
+        "ftp://example.com/x.cmx",
     ]
 
     def test_plans_type_the_url(self):
@@ -347,7 +347,7 @@ class Plan(unittest.TestCase):
 
     def test_off_grid_characters_are_refused(self):
         with self.assertRaises(ValueError):
-            osk.plan("https://example.com/é.wasc")
+            osk.plan("https://example.com/é.cmx")
 
 
 class Password(unittest.TestCase):

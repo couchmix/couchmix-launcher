@@ -98,7 +98,7 @@ Settings section, the pairing screen and a BlueZ prompt, toasts, a game
 suspended by Home and by a lost pad (with the pairing screen over it), the
 starting screen, every dialog and the power menu. With `APPEARANCE=dark`
 the launcher starts dark (as from `launcher-state.json`), into
-`sim-screens-dark/`. `real` starts probe.wasc from home on the real
+`sim-screens-dark/`. `real` starts probe.cmx from home on the real
 supervisor and runner, times Home and A on the suspended game, and closes
 it from its Options.
 

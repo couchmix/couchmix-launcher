@@ -168,10 +168,10 @@ class Client(unittest.TestCase):
     def test_the_clipboard(self):
         srv = FakeServer()
         c = self.connect(srv)
-        c.cut("https://example.com/caf\xe9.wasc")
+        c.cut("https://example.com/caf\xe9.cmx")
         c.close()
         srv.done.wait(5)
-        self.assertEqual(srv.got["cut"], [b"https://example.com/caf\xe9.wasc"])
+        self.assertEqual(srv.got["cut"], [b"https://example.com/caf\xe9.cmx"])
 
     def test_a_password_is_refused_clearly(self):
         srv = FakeServer(security=(2,))
