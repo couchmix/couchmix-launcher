@@ -142,7 +142,7 @@ class About(unittest.TestCase):
 
     def test_versions(self):
         d = tempfile.mkdtemp(prefix="m6-ver-")
-        stamp = os.path.join(d, "wasmcart-run.stamp")
+        stamp = os.path.join(d, "couchmix-shim.stamp")
         with open(stamp, "w") as f:
             f.write("440d811b6b0a882f3b1f892880e90ebb1c022fbc\n")
         run = runner({("labwc", "--version"): (0, "labwc 0.8.4 (+xwayland +nls +rsvg +libsfdo)\n")})

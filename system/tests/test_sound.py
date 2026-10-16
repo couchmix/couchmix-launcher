@@ -306,8 +306,8 @@ PW_DUMP = [
               "props": {"alsa.card_name": "vc4-hdmi-1", "media.class": "Audio/Sink",
                         "node.description": HDMI1.description, "node.name": HDMI1.name}}},
     {"id": 90, "type": "PipeWire:Interface:Node", "version": 3,
-     "info": {"props": {"media.class": "Stream/Output/Audio", "node.name": "wasmcart-run",
-                        "application.name": "wasmcart-run"}}},
+     "info": {"props": {"media.class": "Stream/Output/Audio", "node.name": "couchmix-game",
+                        "application.name": "couchmix-game"}}},
 ]
 
 
