@@ -7,8 +7,9 @@ command line, the seccomp filter, and finding the game's pid.
 
 bwrap runs the game as the only thing in new user, pid, network, ipc, uts
 and cgroup namespaces: /usr read-only, the cart's tree read-only at /app,
-its saves at /save, a tmpfs /tmp, the GPU's render node, /dev/input, the
-Wayland and PipeWire sockets, the shim, and nothing else. No capabilities,
+its saves at /save, a tmpfs /tmp, the GPU's render node, its pads (the
+clones in /dev/couchmix-pads, as /dev/input), the Wayland and PipeWire
+sockets, the shim, and nothing else. No capabilities,
 and a seccomp filter on top. Needs bubblewrap and python3-seccomp.
 """
 
@@ -30,6 +31,10 @@ BWRAP = "bwrap"
 JAIL_SHIM = "/run/couchmix/couchmix-shim.so"
 JAIL_DISK_AUDIO = "/run/couchmix/disk-audio.raw"
 TMP_BYTES = 256 << 20
+# The game's pads: couchmix-input's clones of the real ones, whose nodes are
+# made here (spike/input/virtualpad.py). The jail's /dev/input is this, so
+# a game never sees a real pad or a keyboard.
+PADS_DIR = "/dev/couchmix-pads"
 APP_ID = "couchmix-game"
 
 # Where the shim is looked for, first found wins.
@@ -190,7 +195,7 @@ class Jail:
     command; close() closes them once bwrap has started (or failed to)."""
 
     def __init__(self, root, save_dir, man, *, heartbeat_fd=None, control_fd=None, fullscreen=False,
-                 environ=None, extra_env=None, input_dir="/dev/input", render=None, bwrap=BWRAP, shim=None,
+                 environ=None, extra_env=None, input_dir=PADS_DIR, render=None, bwrap=BWRAP, shim=None,
                  die_with_parent=True):
         self.root = os.path.abspath(root)
         self.save_dir = os.path.abspath(save_dir)
@@ -300,6 +305,8 @@ class Jail:
                 a += ["--ro-bind-try", p, p]
         if self.input_dir and os.path.isdir(self.input_dir):
             a += ["--dev-bind", self.input_dir, "/dev/input"]
+        else:  # no pads to give it: an empty /dev/input, which SDL watches
+            a += ["--dir", "/dev/input"]
         a += ["--tmpfs", "/run", "--perms", "0700", "--dir", rt]
         way = self.wayland_socket()
         if way:

@@ -16,12 +16,17 @@
  *     supervisor, S (pause), R (resume), Q (quitting: let a paused game
  *     go, the SIGTERM is on its way). A thread reads it; the next present
  *     blocks while paused. SDL's events are pumped while it waits, so the
- *     game's Wayland connection and the pads stay drained, and the input
- *     that arrived is dropped when it resumes, with buttons still held
- *     from the pause masked until they're let go.
- *   - SDL audio callbacks faded out at a pause and in at the resume: a
- *     paused game's callback isn't called, and its device plays silence.
- *   - COUCHMIX_FULLSCREEN=1: SDL2 windows are made fullscreen.
+ *     game's Wayland connection stays drained, and an SDL_QUIT (SIGTERM)
+ *     lets it go. Pads need nothing here: couchmix-input lets the game's
+ *     pads go at a pause and passes on only what changes after.
+ *   - SDL audio faded out at a pause and in at the resume: SDL2's
+ *     callbacks aren't called while paused (the device plays silence);
+ *     SDL3's devices have their gain ramped, then are paused.
+ *   - COUCHMIX_FULLSCREEN=1: SDL2 and SDL3 windows are made fullscreen.
+ *
+ * SDL2 and SDL3 share some names with other arguments (SDL_CreateWindow,
+ * SDL_OpenAudioDevice): those hooks take the arguments as raw registers
+ * and look at which library they pass the call to.
  *
  * Without COUCHMIX_HEARTBEAT_FD it does nothing but pass the calls on. */
 
@@ -60,19 +65,6 @@ typedef struct {
 #define AUDIO_F32LSB 0x8120
 #define SDL_WINDOW_FULLSCREEN_DESKTOP 0x00001001u
 
-/* Event types and the controller button event's layout (SDL2). */
-#define SDL_FIRSTINPUT 0x300 /* SDL_KEYDOWN */
-#define SDL_LASTINPUT 0x8FF  /* past SDL_MULTIGESTURE */
-#define SDL_CONTROLLERBUTTONDOWN 0x651
-#define SDL_CONTROLLERBUTTONUP 0x652
-#define SDL_CONTROLLER_BUTTON_MAX 21
-typedef struct {
-    uint32_t type;
-    uint32_t timestamp;
-    int32_t which;
-    uint8_t button;
-    uint8_t state;
-} sdl_cbutton_event;
 
 /* ── state ─────────────────────────────────────────────────────────────── */
 
@@ -145,6 +137,15 @@ __attribute__((constructor)) static void shim_init(void)
     ctl_fd = (int)envnum("COUCHMIX_CONTROL_FD", -1);
     save_max = envnum("COUCHMIX_SAVE_MAX", 0);
     fullscreen = envnum("COUCHMIX_FULLSCREEN", 0) == 1;
+}
+
+/* 2 or 3: the SDL whose function fn is (0: neither, or can't tell). */
+static int sdl_major(void *fn)
+{
+    Dl_info info;
+    if (!fn || !dladdr(fn, &info) || !info.dli_fname)
+        return 0;
+    return strstr(info.dli_fname, "libSDL3") ? 3 : strstr(info.dli_fname, "libSDL2") ? 2 : 0;
 }
 
 static void *real(const char *name)
@@ -292,17 +293,34 @@ static void opened(struct device *d, uint32_t id, const sdl_audio_spec *obtained
     }
 }
 
-EXPORT uint32_t SDL_OpenAudioDevice(const char *device, int iscapture, const sdl_audio_spec *desired,
-                                    sdl_audio_spec *obtained, int allowed_changes)
+static void track3(uint32_t dev);
+
+typedef uint64_t (*raw5)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+
+EXPORT uint64_t SDL_OpenAudioDevice(uint64_t r0, uint64_t r1, uint64_t r2, uint64_t r3, uint64_t r4)
 {
-    static uint32_t (*next)(const char *, int, const sdl_audio_spec *, sdl_audio_spec *, int);
-    if (!next)
-        next = real("SDL_OpenAudioDevice");
+    static raw5 next;
+    static int major;
+    if (!next) {
+        next = (raw5)real("SDL_OpenAudioDevice");
+        major = sdl_major((void *)next);
+    }
+    if (major == 3) { /* (devid, spec): a logical device, ours to pause */
+        uint32_t id = (uint32_t)next(r0, r1, r2, r3, r4);
+        track3(id);
+        return id;
+    }
+    /* SDL2: (device, iscapture, desired, obtained, allowed_changes) */
+    const char *device = (const char *)r0;
+    int iscapture = (int)r1, allowed_changes = (int)r4;
+    const sdl_audio_spec *desired = (const sdl_audio_spec *)r2;
+    sdl_audio_spec *obtained = (sdl_audio_spec *)r3;
+    uint32_t (*next2)(const char *, int, const sdl_audio_spec *, sdl_audio_spec *, int) = (void *)next;
     sdl_audio_spec copy;
     struct device *d = iscapture ? NULL : wrap_spec(desired, &copy);
     sdl_audio_spec got;
-    uint32_t id = next(device, iscapture, d ? &copy : desired, obtained ? obtained : (d ? &got : NULL),
-                       allowed_changes);
+    uint32_t id = next2(device, iscapture, d ? &copy : desired, obtained ? obtained : (d ? &got : NULL),
+                        allowed_changes);
     opened(d, id, obtained ? obtained : (d ? &got : NULL));
     if (d && obtained) { /* the game sees its own callback in what it got */
         obtained->callback = d->cb;
@@ -334,12 +352,15 @@ EXPORT int SDL_OpenAudio(sdl_audio_spec *desired, sdl_audio_spec *obtained)
     return rc;
 }
 
+static void untrack3(uint32_t dev);
+
 EXPORT void SDL_CloseAudioDevice(uint32_t id)
 {
     static void (*next)(uint32_t);
     if (!next)
         next = real("SDL_CloseAudioDevice");
     next(id); /* the callback is done once this returns */
+    untrack3(id);
     pthread_mutex_lock(&dev_mu);
     for (int i = 0; i < MAX_DEVICES; i++)
         if (devices[i].id == id)
@@ -360,8 +381,110 @@ EXPORT void SDL_CloseAudio(void)
     pthread_mutex_unlock(&dev_mu);
 }
 
+/* SDL3: logical devices the game opened (SDL_OpenAudioDevice, or the one
+ * behind SDL_OpenAudioDeviceStream). A pause ramps each one's gain down
+ * over FADE_MS and pauses it, unless the game had paused it itself; the
+ * resume undoes that. */
+#define FADE_MS 40
+static struct {
+    uint32_t id;
+    float gain;
+    int paused_by_us;
+} dev3[MAX_DEVICES];
+
+static void track3(uint32_t id)
+{
+    if (!id || hb_fd < 0)
+        return;
+    pthread_mutex_lock(&dev_mu);
+    for (int i = 0; i < MAX_DEVICES; i++)
+        if (!dev3[i].id || dev3[i].id == id) {
+            dev3[i].id = id, dev3[i].paused_by_us = 0;
+            break;
+        }
+    pthread_mutex_unlock(&dev_mu);
+}
+
+static void untrack3(uint32_t id)
+{
+    pthread_mutex_lock(&dev_mu);
+    for (int i = 0; i < MAX_DEVICES; i++)
+        if (dev3[i].id == id)
+            dev3[i].id = 0;
+    pthread_mutex_unlock(&dev_mu);
+}
+
+EXPORT void *SDL_OpenAudioDeviceStream(uint32_t devid, const void *spec, void *callback, void *userdata)
+{
+    static void *(*next)(uint32_t, const void *, void *, void *);
+    static uint32_t (*device_of)(void *);
+    if (!next) {
+        next = real("SDL_OpenAudioDeviceStream");
+        device_of = dlsym(RTLD_NEXT, "SDL_GetAudioStreamDevice");
+    }
+    void *stream = next(devid, spec, callback, userdata);
+    if (stream && device_of)
+        track3(device_of(stream));
+    return stream;
+}
+
+static void audio3_pause(int pause)
+{
+    static float (*get_gain)(uint32_t);
+    static int (*set_gain)(uint32_t, float);
+    static int (*pause_dev)(uint32_t), (*resume_dev)(uint32_t), (*is_paused)(uint32_t);
+    if (!set_gain) {
+        get_gain = dlsym(RTLD_NEXT, "SDL_GetAudioDeviceGain");
+        set_gain = dlsym(RTLD_NEXT, "SDL_SetAudioDeviceGain");
+        pause_dev = dlsym(RTLD_NEXT, "SDL_PauseAudioDevice");
+        resume_dev = dlsym(RTLD_NEXT, "SDL_ResumeAudioDevice");
+        is_paused = dlsym(RTLD_NEXT, "SDL_AudioDevicePaused");
+        if (!set_gain || !get_gain || !pause_dev || !resume_dev || !is_paused || sdl_major((void *)set_gain) != 3) {
+            set_gain = NULL;
+            return;
+        }
+    }
+    uint32_t ids[MAX_DEVICES];
+    int n = 0;
+    pthread_mutex_lock(&dev_mu);
+    for (int i = 0; i < MAX_DEVICES; i++) {
+        if (!dev3[i].id)
+            continue;
+        if (pause) {
+            dev3[i].paused_by_us = !is_paused(dev3[i].id);
+            if (!dev3[i].paused_by_us)
+                continue;
+            dev3[i].gain = get_gain(dev3[i].id);
+        } else if (!dev3[i].paused_by_us) {
+            continue;
+        }
+        ids[n++] = dev3[i].id;
+    }
+    pthread_mutex_unlock(&dev_mu);
+    if (!n)
+        return;
+    if (!pause)
+        for (int i = 0; i < n; i++)
+            resume_dev(ids[i]);
+    for (int step = 1; step <= 4; step++) {
+        for (int i = 0; i < n; i++) {
+            float full = 1.0f;
+            for (int k = 0; k < MAX_DEVICES; k++)
+                if (dev3[k].id == ids[i])
+                    full = dev3[k].gain < 0 ? 1.0f : dev3[k].gain;
+            float g = full * (pause ? 1.0f - step / 4.0f : step / 4.0f);
+            set_gain(ids[i], g);
+        }
+        usleep(FADE_MS * 1000 / 4);
+    }
+    if (pause)
+        for (int i = 0; i < n; i++)
+            pause_dev(ids[i]);
+}
+
 static void audio_pause(int pause)
 {
+    audio3_pause(pause);
     pthread_mutex_lock(&dev_mu);
     for (int i = 0; i < MAX_DEVICES; i++) {
         struct device *d = &devices[i];
@@ -384,119 +507,6 @@ static void audio_pause(int pause)
     pthread_mutex_unlock(&dev_mu);
 }
 
-/* ── input: buttons held through a pause ───────────────────────────────── */
-
-/* Controllers the game opened, and the buttons held when it resumed, which
- * read as up until they're let go. */
-#define MAX_PADS 16
-static struct {
-    void *gc;
-    int32_t which;
-    uint32_t masked;
-} pads[MAX_PADS];
-static pthread_mutex_t pad_mu = PTHREAD_MUTEX_INITIALIZER;
-
-static uint8_t (*next_get_button)(void *, int);
-
-EXPORT void *SDL_GameControllerOpen(int index)
-{
-    static void *(*next)(int);
-    static int32_t (*instance)(int);
-    if (!next)
-        next = real("SDL_GameControllerOpen");
-    void *gc = next(index);
-    if (gc && hb_fd >= 0) {
-        if (!instance)
-            instance = dlsym(RTLD_NEXT, "SDL_JoystickGetDeviceInstanceID");
-        pthread_mutex_lock(&pad_mu);
-        for (int i = 0; i < MAX_PADS; i++)
-            if (!pads[i].gc || pads[i].gc == gc) {
-                pads[i].gc = gc, pads[i].which = instance ? instance(index) : -1, pads[i].masked = 0;
-                break;
-            }
-        pthread_mutex_unlock(&pad_mu);
-    }
-    return gc;
-}
-
-EXPORT void SDL_GameControllerClose(void *gc)
-{
-    static void (*next)(void *);
-    if (!next)
-        next = real("SDL_GameControllerClose");
-    pthread_mutex_lock(&pad_mu);
-    for (int i = 0; i < MAX_PADS; i++)
-        if (pads[i].gc == gc)
-            pads[i].gc = NULL;
-    pthread_mutex_unlock(&pad_mu);
-    next(gc);
-}
-
-EXPORT uint8_t SDL_GameControllerGetButton(void *gc, int button)
-{
-    if (!next_get_button)
-        next_get_button = real("SDL_GameControllerGetButton");
-    uint8_t down = next_get_button(gc, button);
-    if (button < 0 || button >= 32)
-        return down;
-    pthread_mutex_lock(&pad_mu);
-    for (int i = 0; i < MAX_PADS; i++)
-        if (pads[i].gc == gc && (pads[i].masked >> button & 1)) {
-            if (!down)
-                pads[i].masked &= ~(1u << button); /* let go: real again */
-            down = 0;
-        }
-    pthread_mutex_unlock(&pad_mu);
-    return down;
-}
-
-/* Drops the up of a masked button (its down was dropped at the resume). */
-static int masked_up(const void *ev)
-{
-    const sdl_cbutton_event *e = ev;
-    if (e->type != SDL_CONTROLLERBUTTONUP || e->button >= 32)
-        return 0;
-    int hit = 0;
-    pthread_mutex_lock(&pad_mu);
-    for (int i = 0; i < MAX_PADS; i++)
-        if (pads[i].gc && pads[i].which == e->which && (pads[i].masked >> e->button & 1)) {
-            pads[i].masked &= ~(1u << e->button);
-            hit = 1;
-        }
-    pthread_mutex_unlock(&pad_mu);
-    return hit;
-}
-
-EXPORT int SDL_PollEvent(void *ev)
-{
-    static int (*next)(void *);
-    if (!next)
-        next = real("SDL_PollEvent");
-    for (;;) {
-        int got = next(ev);
-        if (!got || !ev || !masked_up(ev))
-            return got;
-    }
-}
-
-static void mask_held(void)
-{
-    if (!next_get_button)
-        next_get_button = dlsym(RTLD_NEXT, "SDL_GameControllerGetButton");
-    if (!next_get_button)
-        return;
-    pthread_mutex_lock(&pad_mu);
-    for (int i = 0; i < MAX_PADS; i++) {
-        if (!pads[i].gc)
-            continue;
-        pads[i].masked = 0;
-        for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX; b++)
-            if (next_get_button(pads[i].gc, b))
-                pads[i].masked |= 1u << b;
-    }
-    pthread_mutex_unlock(&pad_mu);
-}
-
 /* ── the pause ─────────────────────────────────────────────────────────── */
 
 #define SDL_QUIT_EVENT 0x100
@@ -504,7 +514,6 @@ static void mask_held(void)
 static void pause_here(void)
 {
     void (*pump)(void) = dlsym(RTLD_NEXT, "SDL_PumpEvents");
-    void (*flush)(uint32_t, uint32_t) = dlsym(RTLD_NEXT, "SDL_FlushEvents");
     int (*has_event)(uint32_t) = dlsym(RTLD_NEXT, "SDL_HasEvent");
     beat('S', frame, now_us());
     audio_pause(1);
@@ -537,9 +546,6 @@ static void pause_here(void)
     pthread_mutex_unlock(&mu);
     if (pump)
         pump();
-    if (flush)
-        flush(SDL_FIRSTINPUT, SDL_LASTINPUT);
-    mask_held();
     audio_pause(0);
     if (!quit)
         beat('R', frame, now_us());
@@ -597,19 +603,19 @@ PRESENT(int, SDL_UpdateWindowSurfaceRects, (void *window, const void *rects, int
 
 /* ── fullscreen ────────────────────────────────────────────────────────── */
 
-EXPORT void *SDL_CreateWindow(const char *title, int x, int y, int w, int h, uint32_t flags)
+typedef void *(*raw6)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+
+EXPORT void *SDL_CreateWindow(uint64_t r0, uint64_t r1, uint64_t r2, uint64_t r3, uint64_t r4, uint64_t r5)
 {
-    static void *(*next)(const char *, int, int, int, int, uint32_t);
-    static int sdl2 = -1;
-    if (!next)
-        next = real("SDL_CreateWindow");
-    if (sdl2 < 0) {
-        /* SDL3's SDL_CreateWindow takes (title, w, h, flags): only SDL2's
-         * arguments are touched. */
-        Dl_info info;
-        sdl2 = dladdr((void *)next, &info) && info.dli_fname && strstr(info.dli_fname, "libSDL2") != NULL;
+    static raw6 next;
+    static int major;
+    if (!next) {
+        next = (raw6)real("SDL_CreateWindow");
+        major = sdl_major((void *)next);
     }
-    if (fullscreen && sdl2)
-        flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
-    return next(title, x, y, w, h, flags);
+    if (fullscreen && major == 2) /* (title, x, y, w, h, Uint32 flags) */
+        r5 = (uint32_t)r5 | SDL_WINDOW_FULLSCREEN_DESKTOP;
+    else if (fullscreen && major == 3) /* (title, w, h, SDL_WindowFlags flags) */
+        r3 |= 0x1;                    /* SDL_WINDOW_FULLSCREEN */
+    return next(r0, r1, r2, r3, r4, r5);
 }

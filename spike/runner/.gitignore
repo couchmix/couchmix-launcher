@@ -2,3 +2,5 @@ couchmix-shim.so
 tests/libSDL2-stub.so
 tests/shim_test
 tests/walls/
+tests/libSDL3-stub.so
+tests/shim3_test

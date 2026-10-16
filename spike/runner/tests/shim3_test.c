@@ -1,0 +1,65 @@
+/* The shim against a stub SDL3: fullscreen in SDL3's SDL_CreateWindow,
+ * and a pause fading and pausing SDL3's audio devices, leaving alone one
+ * the game had paused itself.  make -C spike/runner test */
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+void *SDL_CreateWindow(const char *title, int w, int h, uint64_t flags);
+uint32_t SDL_OpenAudioDevice(uint32_t devid, const void *spec);
+void *SDL_OpenAudioDeviceStream(uint32_t devid, const void *spec, void *cb, void *ud);
+_Bool SDL_GL_SwapWindow(void *w);
+_Bool SDL_PauseAudioDevice(uint32_t id);
+extern uint64_t stub3_window_flags;
+extern float stub3_gain[8];
+extern int stub3_paused[8], stub3_gain_sets;
+
+static int fails;
+#define CHECK(c, ...) do { if (!(c)) { fails++; fprintf(stderr, "FAIL %d: ", __LINE__); \
+    fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
+
+static void *swap(void *arg) { SDL_GL_SwapWindow(NULL); return NULL; }
+
+int main(int argc, char **argv)
+{
+    if (!getenv("COUCHMIX_HEARTBEAT_FD")) {
+        int h[2], c[2];
+        if (pipe(h) || pipe(c))
+            return 2;
+        char v[16];
+        snprintf(v, sizeof v, "%d", h[1]);
+        setenv("COUCHMIX_HEARTBEAT_FD", v, 1);
+        snprintf(v, sizeof v, "%d", c[0]);
+        setenv("COUCHMIX_CONTROL_FD", v, 1);
+        snprintf(v, sizeof v, "%d", c[1]);
+        setenv("TEST_CTL_WRITE", v, 1);
+        setenv("COUCHMIX_FULLSCREEN", "1", 1);
+        execv("/proc/self/exe", argv);
+        return 2;
+    }
+    int ctl = atoi(getenv("TEST_CTL_WRITE"));
+    SDL_CreateWindow("t", 640, 480, 0x20);
+    CHECK(stub3_window_flags == (0x20 | 0x1), "SDL3 window flags %#llx", (unsigned long long)stub3_window_flags);
+    uint32_t a = SDL_OpenAudioDevice(0, NULL);
+    SDL_OpenAudioDeviceStream(0, NULL, NULL, NULL);
+    CHECK(a == 3, "the device id passed back: %u", a);
+    stub3_gain[4] = 0.5f;
+    SDL_GL_SwapWindow(NULL); /* the first frame starts the control thread */
+    SDL_PauseAudioDevice(4); /* the game paused this one itself */
+    write(ctl, "S", 1);
+    usleep(50000);
+    pthread_t t;
+    pthread_create(&t, NULL, swap, NULL);
+    usleep(300000);
+    CHECK(stub3_paused[3] && stub3_gain[3] == 0.0f, "paused after a fade: %d %g", stub3_paused[3], stub3_gain[3]);
+    CHECK(stub3_paused[4] && stub3_gain[4] == 0.5f, "the game's own pause left alone: %g", stub3_gain[4]);
+    write(ctl, "R", 1);
+    pthread_join(t, NULL);
+    CHECK(!stub3_paused[3] && stub3_gain[3] == 1.0f, "resumed at its gain: %d %g", stub3_paused[3], stub3_gain[3]);
+    CHECK(stub3_paused[4], "still paused by the game");
+    printf(fails ? "shim3 test: %d failed\n" : "shim3 test: ok\n", fails);
+    return fails != 0;
+}

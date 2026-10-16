@@ -13,7 +13,7 @@ FROM debian:trixie
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl git make gcc libc6-dev pkg-config zip \
-      libsdl2-dev libegl-dev libgles-dev libwayland-dev \
+      libsdl2-dev libsdl3-dev libegl-dev libgles-dev libwayland-dev \
       labwc wlrctl grim wtype wayland-utils \
       libgl1-mesa-dri libegl-mesa0 libgles2 \
       python3 python3-pygame python3-evdev python3-seccomp fonts-dejavu-core \

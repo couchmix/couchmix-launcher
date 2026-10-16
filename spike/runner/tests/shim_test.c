@@ -137,9 +137,6 @@ int main(int argc, char **argv)
     stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream);
     CHECK(game_cb_calls == 1 && stream[127] == 1.0f, "playing: passed through");
 
-    /* A controller with A held through the pause. */
-    void *gc = SDL_GameControllerOpen(0);
-
     /* Pause: the next present stops in the shim. */
     write(ctl, "S", 1);
     usleep(50000);
@@ -158,19 +155,11 @@ int main(int argc, char **argv)
     CHECK(strncmp(l, "P 3 ", 4) == 0, "alive while paused %s", l);
     CHECK(stub_pumps > 0, "events pumped while paused");
 
-    stub_buttons[0] = 1; /* A is down as it resumes */
     write(ctl, "R", 1);
     pthread_join(t, NULL);
     l = line(1000);
     CHECK(strncmp(l, "R 3 ", 4) == 0, "resume line %s", l);
-    CHECK(stub_flushes == 1 && stub_flush_lo == 0x300 && stub_flush_hi == 0x8FF, "input flushed %d %#x-%#x",
-          stub_flushes, stub_flush_lo, stub_flush_hi);
-    CHECK(SDL_GameControllerGetButton(gc, 0) == 0, "A held through the pause reads as up");
-    stub_queue_up_a = 1;
-    uint8_t ev[56];
-    CHECK(SDL_PollEvent(ev) == 0, "its up is dropped");
-    stub_buttons[0] = 1;
-    CHECK(SDL_GameControllerGetButton(gc, 0) == 1, "pressed again, it's real");
+    CHECK(stub_flushes == 0, "input isn't flushed: couchmix-input lets the pads go");
     stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream);
     CHECK(game_cb_calls == 3 && stream[0] == 0.0f && stream[127] == 1.0f, "fading in: %g .. %g", stream[0],
           stream[127]);

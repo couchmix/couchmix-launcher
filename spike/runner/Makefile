@@ -17,8 +17,15 @@ tests/libSDL2-stub.so: tests/sdl_stub.c
 tests/shim_test: tests/shim_test.c tests/libSDL2-stub.so
 	$(CC) $(CFLAGS) -o $@ $< -Ltests -lSDL2-stub -Wl,-rpath,'$$ORIGIN' -lpthread
 
-test: couchmix-shim.so tests/shim_test
+tests/libSDL3-stub.so: tests/sdl3_stub.c
+	$(CC) $(CFLAGS) -shared -o $@ $<
+
+tests/shim3_test: tests/shim3_test.c tests/libSDL3-stub.so
+	$(CC) $(CFLAGS) -o $@ $< -Ltests -lSDL3-stub -Wl,-rpath,'$$ORIGIN' -lpthread
+
+test: couchmix-shim.so tests/shim_test tests/shim3_test
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_test
+	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim3_test
 
 # The walls cart (tests/test_jail.py): needs libsdl2-dev.
 tests/walls/bin/walls: tests/walls.c
@@ -29,6 +36,6 @@ tests/walls/bin/walls: tests/walls.c
 walls: tests/walls/bin/walls
 
 clean:
-	rm -rf couchmix-shim.so tests/libSDL2-stub.so tests/shim_test tests/walls
+	rm -rf couchmix-shim.so tests/libSDL2-stub.so tests/shim_test tests/libSDL3-stub.so tests/shim3_test tests/walls
 
 .PHONY: all test walls clean
