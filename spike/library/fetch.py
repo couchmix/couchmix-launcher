@@ -18,27 +18,35 @@ only gets the exit code.
 
 Files: downloads/<id>.part is the download so far and downloads/<id>.json
 what's needed to resume it (the URL, the validator, the total). The part is
-validated where it is, fsynced, and renamed to library/<id>/cart.wasc, so
-the library never holds a cart that's half written or wasn't validated.
-Just before the rename the sidecar gets the cart's size and SHA-256, so a
-supervisor that has to adopt the cart after a crash needn't read it again,
-and the sidecar stays: the supervisor deletes it once its record of the
-install is on disk (a crash before that would otherwise find neither).
-library/<id>/ must already exist: the supervisor makes it when the game is
-added, and a game removed mid-download has no directory to install into.
+validated where it is, then unpacked (validate.extract) to
+library/<id>/root.part, fsynced, and renamed to library/<id>/root. Then
+library/<id>/installed.json says what the tree is (the archive's size and
+SHA-256, where it came from, its validation), and the part and its sidecar
+are deleted. So the library never holds a tree that's half written or
+wasn't validated: root with installed.json is an install; a root.part, or
+a root without installed.json, is a worker that died part way, which the
+next worker or the supervisor deletes. A supervisor that adopts an install
+after a crash reads installed.json, not the tree. library/<id>/ must
+already exist: the supervisor makes it when the game is added, and a game
+removed mid-download has no directory to install into.
 
 A big cart (--precheck-from) from a server that takes Range requests is
 checked before its body comes: validate's quick check, reading only the
-archive's directory, its manifest and the start of cart.wasm from the
-server (precheck). A refusal on the cart's own rules (made for a newer
-ABI, a file over its cap, ...) then comes before hours of downloading,
-not after. Damage is left to verify, which reads the real file.
+archive's directory, its manifest and the program's ELF header, program
+headers and dynamic section from the server (precheck). A refusal on the
+cart's own rules (an x86 or static program, a runtime this console
+doesn't have, a file over its cap, ...) then comes before hours of
+downloading, not after. Damage is left to verify, which reads the real
+file.
 
 Verifying is a pass over the whole file (two for a resumed download, whose
-hash starts there): on the Pi's SD card ~90 MiB/s, so minutes for a big
-cart. It reports how far it's got as checked of to_check (bytes read), and
-the stall deadline doesn't apply to it. --caps are the validator's caps
-(validate.CAPS, with the supervisor's --max-cart-bytes as wasc_bytes).
+hash starts there), then the unpacking, counted as one more: on the Pi's
+SD card ~90 MiB/s a pass, so minutes for a big cart. It reports how far
+it's got as checked of to_check (bytes of the archive), and the stall
+deadline doesn't apply to it. Unpacking needs the tree's size (and a
+block a file) plus --reserve free on the library's disk, or it's
+no_space, the part kept to resume from once there's room. --caps are the validator's caps
+(validate.CAPS, with the supervisor's --max-cart-bytes as cart_bytes).
 While a game is in front (--front-flag exists: the supervisor keeps it
 in its runtime directory) its reads are paced to --slow-rate: at full
 speed it made a game's own small reads from the card ~6x slower, enough to
@@ -70,6 +78,7 @@ import http.client
 import io
 import json
 import os
+import shutil
 import signal
 import socket
 import ssl
@@ -94,6 +103,7 @@ CHUNK = 64 * 1024
 # download wrote, and at most 0.4 s with a sync every 4 MiB.
 SPACE_CHECK_EVERY = 4 * MiB
 SYNC_EVERY = 4 * MiB
+BLOCK = 4096  # the card's block: what an unpacked file takes at least
 fdatasync = getattr(os, "fdatasync", os.fsync)  # macOS has no fdatasync
 
 EXIT = {"installed": 0, "failed": 1, "interrupted": 2, "cancelled": 3}
@@ -119,13 +129,12 @@ PRECHECK_MAX = 96 * MiB
 PRECHECK_REQUESTS = 64
 PRECHECK_BLOCK = 256 * 1024
 # What the precheck refuses a cart for: its own rules. Not damage
-# (zip_damaged, wasm_damaged, a manifest that isn't JSON, ...): a server
-# whose ranges and whole body differ is the one way to see that before
-# the download, and verify decides it on the file itself.
+# (zip_damaged, manifest_damaged, which also means a manifest that isn't
+# JSON): a server whose ranges and whole body differ is the one way to see
+# that before the download, and verify decides it on the file itself.
 PRECHECK_REFUSES = {
-    "too_large", "file_too_large", "zip_ambiguous", "zip_unsupported", "abi_too_new", "abi_unsupported",
-    "bad_net_domains", "no_wasm", "wasm_missing_export", "wasm_bad_import", "wasm_frame_yield",
-    "wasm_memory", "memory_over_budget",
+    "too_large", "file_too_large", "zip_ambiguous", "zip_unsupported", "bad_tree", "format_unsupported",
+    "runtime_unsupported", "bad_exec", "bad_env", "save_too_large", "bad_elf", "static_binary", "no_present",
 }
 
 # Verifying's pace while a game is in front (--slow-rate's default): see
@@ -423,11 +432,13 @@ class Fetch:
         self.part = os.path.join(a.downloads, a.id + ".part")
         self.side = os.path.join(a.downloads, a.id + ".json")
         self.dest_dir = os.path.join(a.library, a.id)
-        self.dest = os.path.join(self.dest_dir, "cart.wasc")
+        self.root = os.path.join(self.dest_dir, "root")
+        self.root_part = os.path.join(self.dest_dir, "root.part")
+        self.installed = os.path.join(self.dest_dir, "installed.json")
         self.caps = {**validate.CAPS, **(getattr(a, "caps", None) or {})}
         if getattr(a, "max_bytes", None) is not None:
-            self.caps["wasc_bytes"] = a.max_bytes
-        self.max_bytes = self.caps["wasc_bytes"]
+            self.caps["cart_bytes"] = a.max_bytes
+        self.max_bytes = self.caps["cart_bytes"]
         self.got = 0
         self.total = None
         self.last_check = 0.0
@@ -563,15 +574,15 @@ class Fetch:
     def precheck(self):
         """validate's quick check of the cart before its body comes, read
         from the server a range at a time (RangeSource): the directory, the
-        manifest and cart.wasm up to its exports, a few requests. A refusal
+        manifest and the program up to its dynamic section, a few requests
+        (a deflated program is inflated from its start). A refusal
         on the cart's own rules (PRECHECK_REFUSES) fails the download now,
         not after hours of it. Anything else, the server not answering a
         range as asked included, and the download goes ahead."""
         src = RangeSource(self, self.total, self.etag or self.last_modified)
         t0 = time.monotonic()
         try:
-            res = validate.validate(None, url=self.url, memory_budget=self.a.memory_budget, caps=self.caps,
-                                    full=False, source=src)
+            res = validate.validate(None, url=self.url, caps=self.caps, full=False, source=src)
         except PrecheckSkipped as e:
             print(f"precheck skipped after {src.requests} requests: {e}", file=sys.stderr, flush=True)
             return
@@ -594,10 +605,16 @@ class Fetch:
         except BlockingIOError:
             raise Fail("interrupted", "another download of this game is still running; "
                                       "try again in a moment") from None
-        # A worker killed while writing the sidecar leaves its temp file.
+        # A worker killed while writing the sidecar leaves its temp file,
+        # and one killed while unpacking or installing its tree.
         for f in os.listdir(self.a.downloads):
             if f.startswith(self.a.id + ".json.tmp-"):
                 unlink(os.path.join(self.a.downloads, f))
+        for f in os.listdir(self.dest_dir):
+            if f.startswith("installed.json.tmp-"):
+                unlink(os.path.join(self.dest_dir, f))
+        if os.path.lexists(self.root_part):
+            shutil.rmtree(self.root_part)
         emit(state="connecting")
         self.check_space()
         self.resolve()
@@ -763,8 +780,8 @@ class Fetch:
             return
         if "html" in ctype or head.lstrip()[:1] == b"<":
             raise Fail("not_a_cart", "this address is a web page, not a cartridge", hint="web_page")
-        if head[:4] == validate.WASM_MAGIC:
-            raise Fail("not_a_cart", "this is a bare .wasm file, not a .wasc cartridge")
+        if head[:4] == validate.ELF_MAGIC:
+            raise Fail("not_a_cart", "this is a program on its own, not a .cmx cartridge")
         raise Fail("not_a_cart", "this address isn't a cartridge")
 
     def check_progress(self, checked, to_check, force=False):
@@ -797,11 +814,11 @@ class Fetch:
     def verify(self, sha):
         """sha is None when the download didn't hash it as it came (a
         resume, or a part that was already whole): a pass to hash it, then
-        the validator's."""
+        the validator's, then the unpacking (install)."""
         self.phase = "verifying"
         size = os.path.getsize(self.part)
         hashed = size if sha is None else 0
-        to_check = hashed + size
+        to_check = hashed + 2 * size
         self.check_progress(0, to_check, force=True)
         if sha is None:
             sha = validate.sha256_file(self.part, progress=lambda done, _: self.check_progress(done, to_check))
@@ -809,43 +826,79 @@ class Fetch:
         def checked(done, total):
             self.check_progress(hashed + (done * size // total if total else size), to_check)
 
-        res = validate.validate(self.part, url=self.url, memory_budget=self.a.memory_budget, caps=self.caps,
-                                progress=checked)
+        res = validate.validate(self.part, url=self.url, caps=self.caps, progress=checked)
         if not res["ok"]:
             raise Fail("invalid_cart", res["detail"], reason=res["reason"], validation=res)
-        self.check_progress(to_check, to_check, force=True)
+        self.check_progress(hashed + size, to_check, force=True)
+        self.install(res, size, sha, hashed + size, to_check)
+        finish("installed", size=self.got, sha256=sha, etag=self.etag, last_modified=self.last_modified,
+               final_url=self.final_url, redirects=list(self.hops), insecure=self.insecure(),
+               validation=res)
+        return 0
+
+    def install(self, res, size, sha, base, to_check):
+        """The validated part, unpacked into library/<id>/root.part, then
+        renamed to root, installed.json written, the part and its sidecar
+        deleted, each step durable before the next. A cancel while it
+        unpacks leaves the part to resume from; from the rename on, a
+        SIGTERM is noted and ignored, so "cancelled" never describes an
+        installed cart."""
+        if os.path.lexists(self.root):
+            if os.path.exists(self.installed):
+                raise Fail("interrupted", "the game is installed already")
+            shutil.rmtree(self.root)  # a worker's, cut off before its installed.json
+        # What the tree takes on the card: its bytes, and up to a 4 KiB
+        # block more for each file (ext4's), which for a cart of many small
+        # files is most of it. Short of that, unpacking would fill the card
+        # and leave a game's save no room.
+        unpacked = (res["unpacked_total"] or 0) + (res["files"] or 0) * BLOCK
+        mib = validate.mib
         try:
-            # For a supervisor that adopts the cart after a crash (the
-            # rename done, the outcome line not read, or read and its
-            # record not yet on disk): no need to hash it. The supervisor
-            # deletes it once the record is down.
-            sc = self.load_sidecar() or {"url": self.url}
-            write_json_atomic(self.side, {**sc, "size": size, "sha256": sha}, sync=True)
-        except OSError:
-            pass  # then it's hashed there
-        # From here the install either happens or it doesn't: a SIGTERM now
-        # is noted and ignored, so "cancelled" never describes an installed cart.
+            free = free_bytes(self.dest_dir)
+        except FileNotFoundError:
+            raise Fail("interrupted", "the game was removed from the library during the download") from None
+        if free < unpacked + self.a.reserve:
+            raise Fail("no_space", f"the game unpacks to {mib(unpacked)} and {mib(self.a.reserve)} is kept free; "
+                                   f"{mib(free)} is free", keep_part=True, free=free, need=unpacked + self.a.reserve)
+
+        def unpacking(done, total):
+            self.check_progress(base + (done * size // total if total else size), to_check)
+
+        try:
+            validate.extract(self.part, self.root_part, progress=unpacking)
+        except validate.Refused as r:
+            # What the check passed and the unpacking didn't: the file
+            # changed under us, or a rule the check doesn't share.
+            raise Fail("invalid_cart", r.detail, reason=r.reason,
+                       validation={**res, "ok": False, "reason": r.reason, "detail": r.detail}) from None
+        except FileNotFoundError:
+            raise Fail("interrupted", "the game was removed from the library during the download") from None
+        except OSError as e:
+            if e.errno == errno.ENOSPC:
+                raise Fail("no_space", "the disk filled up while unpacking the game", keep_part=True) from None
+            raise
+        self.check_progress(to_check, to_check, force=True)
         self.committing = True
         self.phase = "committing"
         try:
-            # The body loop synced what it wrote, but a part finished by an
-            # earlier worker (the 416 path) may not have been.
-            with open(self.part, "rb") as f:
-                os.fsync(f.fileno())
-            os.chmod(self.part, 0o444)
-            os.rename(self.part, self.dest)
+            os.rename(self.root_part, self.root)
             fsync_dir(self.dest_dir)
+            write_json_atomic(self.installed, {
+                "version": 1, "url": self.url, "size": size, "sha256": sha, "etag": self.etag,
+                "last_modified": self.last_modified, "final_url": self.final_url, "installed_at": time.time(),
+                "validation": res}, sync=True)
+            fsync_dir(self.dest_dir)
+            unlink(self.part)
+            unlink(self.side)
             fsync_dir(self.a.downloads)
         except FileNotFoundError:
             raise Fail("interrupted", "the game was removed from the library during the download") from None
         except OSError as e:
             if e.errno == errno.ENOSPC:
-                raise Fail("no_space", "the disk filled up while installing") from None
+                # The half install goes (the supervisor's on_exit); the part
+                # stays, to install from once there's room.
+                raise Fail("no_space", "the disk filled up while installing", keep_part=True) from None
             raise
-        finish("installed", size=self.got, sha256=sha, etag=self.etag, last_modified=self.last_modified,
-               final_url=self.final_url, redirects=list(self.hops), insecure=self.insecure(),
-               validation=res)
-        return 0
 
     def insecure(self):
         """Whether any hop was plain http. urllib follows https -> http
@@ -862,12 +915,11 @@ def main():
     p.add_argument("--stall", type=float, default=30.0,
                    help="give up after this many seconds without progress, DNS included")
     p.add_argument("--max-bytes", type=int, default=None,
-                   help="the largest cart to download (default: --caps' wasc_bytes)")
+                   help="the largest cart to download (default: --caps' cart_bytes)")
     p.add_argument("--caps", type=json.loads, default={},
                    help="the validator's caps, as JSON: validate.CAPS's keys, any of them")
     p.add_argument("--reserve", type=int, default=256 * MiB,
                    help="free space to leave for saves and logs")
-    p.add_argument("--memory-budget", type=int, default=validate.DEFAULT_MEMORY_BUDGET)
     p.add_argument("--progress-every", type=float, default=0.25)
     p.add_argument("--precheck-from", type=int, default=PRECHECK_FROM,
                    help="check a cart this big from its server before downloading it (see precheck)")

@@ -1,27 +1,35 @@
 """The library as the supervisor keeps it: records on disk, the one download
 at a time, and putting things right after a crash.
 
-Layout (docs/MILESTONE_003.md), all under one filesystem:
+Layout (docs/MILESTONE_003.md and MILESTONE_021.md), all under one
+filesystem:
 
-  library/<id>/game.json   the record; exists from the moment a game is added
-  library/<id>/cart.wasc   the installed cart, read-only, only renamed in
-  downloads/<id>.part      a download in progress, and .json to resume it
-  saves/<profile>/<id>.sav the save; uninstall and remove never touch it
-  profiles.json            the profiles, beside saves/ (--profiles)
+  library/<id>/game.json       the record; exists from the moment a game is added
+  library/<id>/root/           the installed cart, unpacked: the game's /app
+  library/<id>/installed.json  what root/ was unpacked from (the archive's
+                               size and SHA-256, its validation); root/ with
+                               it is an install, root/ without it half of one
+  downloads/<id>.part          a download in progress, and .json to resume it
+  saves/<profile>/<id>.sav     the save; uninstall and remove never touch it
+  profiles.json                the profiles, beside saves/ (--profiles)
 
 The supervisor is the only writer of game.json, always through a temp file,
 fsync and rename, on the store's writer thread (Writer, below). The fetch
-worker is the only thing that puts a cart in place. Library's methods run
+worker is the only thing that puts a tree and its installed.json in place.
+Trees are taken out by renaming them aside (library/.trash-*), and deleted
+on the writer's thread once the rename is durable. Library's methods run
 with the supervisor's lock held (write_failed, which only logs, aside); the
 writer never holds it while it waits for the disk.
 
 States: downloading, installed, failed, not_installed (uninstalled, or added
 while offline), unplayable (refused at validation or by the runner).
 
-network is the player's answer for a game whose manifest asks for network
-domains: "allow", "deny", or None until they're asked. Only "allow" lets the
-game dial out (the supervisor passes the runner --no-net otherwise), and a
-new list of domains asks again.
+network is the player's answer for a game whose manifest asks for the
+network: "allow", "deny", or None until they're asked. Only "allow" lets
+the game dial out (the supervisor runs it offline otherwise), and another
+list asks again. No game asks in milestone 021: domains is always []
+(validate), so every game is offline. endpoints keeps what the manifest
+declares for the next milestone, and runtime what it was built against.
 
 failures and launch_pending are the supervisor's repeated-failure count for
 the game and whether a launch of it is under way (Supervisor.failures), kept
@@ -49,12 +57,14 @@ import re
 import secrets
 import shutil
 import signal
+import stat
 import subprocess
 import threading
 import time
 import traceback
 
 from library import urls, validate
+from runner import manifest as mf
 
 GAME_STATES = ("downloading", "installed", "failed", "not_installed", "unplayable")
 FETCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fetch.py")
@@ -351,7 +361,15 @@ class Library:
         return os.path.join(self.root, gid)
 
     def cart(self, gid):
-        return os.path.join(self.root, gid, "cart.wasc")
+        """The installed cart's tree: the game's /app."""
+        return os.path.join(self.root, gid, "root")
+
+    def root_part(self, gid):
+        """A tree the fetch worker is unpacking."""
+        return os.path.join(self.root, gid, "root.part")
+
+    def installed_path(self, gid):
+        return os.path.join(self.root, gid, "installed.json")
 
     def record_path(self, gid):
         return os.path.join(self.root, gid, "game.json")
@@ -415,27 +433,27 @@ class Library:
         return {"id": gid, "url": entered, "normalized_url": url, "state": "not_installed",
                 "added": time.time(), "name": stem or "Untitled game",
                 "name_source": "url" if stem else "default", "version": None, "players": None,
-                "domains": [], "notes": [], "gl": None, "stubbed_gl": [], "abi": None,
+                "domains": [], "endpoints": [], "notes": [], "runtime": None,
                 "creator": None, "description": None, "cover": None,
                 "size": None, "sha256": None, "etag": None, "last_modified": None,
                 "final_url": None, "redirects": [], "insecure": url.startswith("http:"),
-                "installed_at": None, "cart_id": None, "validation": None, "error": None,
+                "installed_at": None, "validation": None, "error": None,
                 "unplayable": None, "partial": None, "played": {},
-                "last_run": None, "memory_peak_max": None, "tasks_peak_max": None, "runner_abi": None,
+                "last_run": None, "memory_peak_max": None, "tasks_peak_max": None,
                 "save_size": None, "save_locked": None,
                 "network": None, "failures": 0, "launch_pending": False}
 
     def apply_validation(self, rec, res):
         """Copy what the game page shows from a validation result."""
         meta = res.get("meta") or {}
-        before = sorted(set(rec.get("domains") or []))
-        for k in ("name", "name_source", "version", "players", "domains", "notes", "gl",
-                  "stubbed_gl", "abi", "creator", "description", "cover"):
+        before = (sorted(set(rec.get("domains") or [])), rec.get("endpoints") or [])
+        for k in ("name", "name_source", "version", "players", "domains", "endpoints", "notes", "runtime",
+                  "creator", "description", "cover"):
             if k in meta:
                 rec[k] = meta[k]
         rec["validation"] = res
-        if sorted(set(rec.get("domains") or [])) != before:
-            # The player said yes or no to other domains than these.
+        if (sorted(set(rec.get("domains") or [])), rec.get("endpoints") or []) != before:
+            # The player said yes or no to another list than this.
             rec["network"] = None
 
     def set_unplayable(self, rec, reason, detail, source):
@@ -621,14 +639,12 @@ class Library:
         self.drop_download(gid)
         unlink(self.part(gid))
         unlink(self.sidecar(gid))
-        # Cart first, then the record: a crash in between leaves an
-        # "installed" record with no cart, which reconcile turns into
-        # not_installed. The other order would bring the cart back. The
-        # writer syncs the unlink before it renames the record in.
-        removed = unlink(self.cart(gid))
-        self.writer.dirty(self.dir(gid))
-        rec.update(state="not_installed", error=None, partial=None, unplayable=None,
-                   installed_at=None, cart_id=None)
+        # The tree first, then the record: a crash in between leaves an
+        # "installed" record with no tree, which reconcile turns into
+        # not_installed. The other order would bring the tree back. The
+        # writer syncs the directory before it renames the record in.
+        removed = self.remove_tree(gid)
+        rec.update(state="not_installed", error=None, partial=None, unplayable=None, installed_at=None)
         self.write(rec)
         self.sup.events.write("uninstalled", id=gid, removed_cart=removed)
         self.changed(gid)
@@ -708,7 +724,9 @@ class Library:
 
     def cmd_storage(self, msg):
         st = os.statvfs(self.root)
-        carts = sum(os.path.getsize(self.cart(g)) for g in self.games if os.path.exists(self.cart(g)))
+        # What the trees unpacked to, as their install recorded it: not a
+        # walk of every file, under the lock.
+        carts = sum(self.tree_bytes(r) for g, r in self.games.items() if os.path.isdir(self.cart(g)))
         # The total is what's used plus what's free to use: not the blocks
         # ext4 keeps for root (5%, about 6 GB of the Pi's card), which no
         # game can ever have.
@@ -943,16 +961,16 @@ class Library:
             if self.dl.gid == gid:
                 return {"ok": True, "already": True}
             return {"ok": False, "error": "busy", "busy": self.dl.gid}
-        if rec["state"] == "installed" or os.path.exists(self.cart(gid)):
+        if rec["state"] == "installed" or self.installed_info(gid) is not None:
             return {"ok": False, "error": "already_installed"}
         dl = Download(gid)
         self.dl = dl
         rec.update(state="downloading", error=None, unplayable=None)
         self.write(rec)
         self.event(dl, "connecting")
-        # The worker renames its cart into library/<id>/. Before it can, the
+        # The worker puts its tree into library/<id>/. Before it can, the
         # record and the directory must be on disk, or a crash could leave
-        # a cart with no record (or an old record that says "installed").
+        # a tree with no record (or an old record that says "installed").
         # The writer starts it once they are; the loop doesn't wait.
         self.writer.after(lambda: self.spawn(dl))
         return {"ok": True}
@@ -968,8 +986,7 @@ class Library:
             cmd = [a.fetch_python, FETCH, "--url", self.games[gid]["normalized_url"], "--id", gid,
                    "--library", self.root, "--downloads", self.downloads,
                    "--stall", str(a.download_stall), "--reserve", str(a.download_reserve),
-                   "--caps", json.dumps(self.sup.caps, sort_keys=True),
-                   "--memory-budget", str(self.sup.mem_budget)]
+                   "--caps", json.dumps(self.sup.caps, sort_keys=True)]
             cmd += ["--front-flag", self.front_flag()]
             unit = None
             self.seq += 1
@@ -1102,7 +1119,6 @@ class Library:
         if dl.unit:
             subprocess.run(["systemctl", "--user", "reset-failed", dl.unit + ".scope"], capture_output=True)
         msg = dl.final
-        drop_sidecar = False
         if msg is None:
             # Killed before it could say: SIGKILL after a cancel, the OOM
             # killer, a crash. The part is still there to resume from.
@@ -1117,30 +1133,30 @@ class Library:
         dl.state = state
         self.sup.events.write("download_end", id=dl.gid, rc=rc, state=state, error=err,
                               took=time.monotonic() - dl.started)
-        if state == "installed" and os.path.exists(self.cart(dl.gid)):
+        # A worker killed while it unpacked, or between its rename and its
+        # installed.json, leaves half a tree: it goes.
+        self.clear_half_install(dl.gid)
+        inst = self.installed_info(dl.gid)
+        if state == "installed" and inst is not None:
             self.apply_validation(rec, msg.get("validation") or {})
             rec.update(state="installed", size=msg.get("size"), sha256=msg.get("sha256"),
                        etag=msg.get("etag"), last_modified=msg.get("last_modified"),
                        final_url=msg.get("final_url"), redirects=msg.get("redirects") or [],
                        insecure=bool(msg.get("insecure")), installed_at=time.time(), error=None,
-                       unplayable=None, partial=None, cart_id=self.cart_id_of(dl.gid, msg.get("size")))
-            # The worker leaves its sidecar, with the cart's hash: until
-            # this record is on disk it's what spares a restart from
-            # reading the whole cart (reconcile_one).
-            drop_sidecar = True
-        elif os.path.exists(self.cart(dl.gid)):
-            # A cart in place, but no "installed" from the worker: it was
-            # killed between its rename and its last line (the SIGKILL after
-            # a cancel's grace, the OOM killer). Left as it was, the game
-            # couldn't be played (not installed) or downloaded (a cart is
-            # there) until a restart. The disk decides, as after a restart.
+                       unplayable=None, partial=None)
+        elif inst is not None:
+            # An install in place, but no "installed" from the worker: it was
+            # killed between its installed.json and its last line (the
+            # SIGKILL after a cancel's grace, the OOM killer). Left as it
+            # was, the game couldn't be played (not installed) or downloaded
+            # (a tree is there) until a restart. The disk decides, as after
+            # a restart.
             self.reconcile_one(rec, [])
             if rec["state"] == "installed":
                 state, err = "installed", None
                 dl.state = state
-                drop_sidecar = True
         elif state == "installed":
-            # Says installed, but there's no cart: removed underneath it.
+            # Says installed, but there's no tree: removed underneath it.
             rec.update(state="not_installed", error=None)
         elif state == "cancelled":
             # The player's Cancel, or anything else that stopped the worker
@@ -1158,17 +1174,8 @@ class Library:
         else:
             rec.update(state="failed", error=err, partial=self.partial(dl.gid))
         self.write(rec)
-        if drop_sidecar:
-            self.drop_when_durable(self.sidecar(dl.gid))
         self.event(dl, state, err)
         self.changed(dl.gid)
-
-    def drop_when_durable(self, path):
-        """Unlink path once everything queued before is on disk: a sidecar
-        whose hash the record now has (one that comes back after a power
-        cut, reconcile removes). Its game can't download again before then:
-        the writer runs a spawn after this, in order."""
-        self.writer.after(lambda: unlink(path))
 
     def partial(self, gid):
         try:
@@ -1185,7 +1192,7 @@ class Library:
 
     # ── after a game runs ──
     def record_run(self, gid, started_wall, ran_s, reason, detail, rc, memory_peak, save_locked=None,
-                   cart_abi=None, tasks_peak=None):
+                   tasks_peak=None):
         rec = self.games.get(gid)
         if not rec:
             return
@@ -1200,17 +1207,14 @@ class Library:
             rec["tasks_peak_max"] = max(rec.get("tasks_peak_max") or 0, tasks_peak)
         if reason in UNPLAYABLE_REASONS:
             self.set_unplayable(rec, reason, detail, "runner")
-            if reason in ABI_REASONS and cart_abi is not None:
-                # The version the cart gave the runner, which reconcile
-                # judges again after a restart.
-                rec["unplayable"]["abi"] = cart_abi
         self.write(rec)
         self.changed(gid)
 
-    def record_info(self, gid, abi, save_size):
+    def record_info(self, gid, save_size):
+        """The shim's I line: the save cap the game ran with."""
         rec = self.games.get(gid)
-        if rec and (rec.get("runner_abi"), rec.get("save_size")) != (abi, save_size):
-            rec["runner_abi"], rec["save_size"] = abi, save_size
+        if rec and rec.get("save_size") != save_size:
+            rec["save_size"] = save_size
             self.write(rec)
 
     def record_save_set_aside(self, gid, profile):
@@ -1289,58 +1293,97 @@ class Library:
             self.played_entry(rec, profile)["playtime_s"] = total
             self.write(rec)
 
-    def cart_id_of(self, gid, size):
-        """The installed cart's identity (validate.cart_id), or None if it
-        isn't the size it should be."""
-        try:
-            st = os.stat(self.cart(gid))
-        except OSError:
+    # ── the tree ──
+    def installed_info(self, gid):
+        """installed.json, when there's a tree beside it: {size, sha256,
+        validation, ...}. None when there's no install, or only half of one."""
+        root = self.cart(gid)
+        if os.path.islink(root) or not os.path.isdir(root):
             return None
-        return validate.cart_id(st) if st.st_size == size else None
+        try:
+            with open(self.installed_path(gid)) as f:
+                inst = json.load(f)
+        except (OSError, ValueError, RecursionError):
+            return None
+        if (not isinstance(inst, dict) or type(inst.get("size")) is not int or not isinstance(inst.get("sha256"), str)
+                or not isinstance(inst.get("validation"), dict) or not inst["validation"].get("ok")):
+            return None
+        return inst
+
+    def tree_file(self, gid, rel):
+        """True if rel (a path from the record) is a regular file in the tree."""
+        if not mf.path_inside(rel):
+            return False
+        try:
+            return stat.S_ISREG(os.lstat(os.path.join(self.cart(gid), *rel.split("/"))).st_mode)
+        except OSError:
+            return False
+
+    @staticmethod
+    def tree_bytes(rec):
+        """What the installed tree unpacked to, from its validation."""
+        n = (rec.get("validation") or {}).get("unpacked_total")
+        return n if type(n) is int else 0
+
+    def trash(self, path):
+        """Rename path aside (into library/.trash-*) and have the writer
+        delete it once the rename is durable. True if it was there."""
+        if not os.path.lexists(path):
+            return False
+        gid = os.path.basename(os.path.dirname(path))
+        trash = os.path.join(self.root, f".trash-{gid}-{os.path.basename(path)}-{time.time_ns()}")
+        os.rename(path, trash)
+        self.writer.dirty(os.path.dirname(path))
+        self.writer.dirty(self.root)
+        self.writer.rmtree(trash)
+        return True
+
+    def remove_tree(self, gid):
+        """Uninstall's: installed.json first, so a crash part way leaves
+        half an install, which reconcile clears; then the tree."""
+        had = unlink(self.installed_path(gid))
+        self.writer.dirty(self.dir(gid))
+        had = self.trash(self.cart(gid)) or had
+        self.trash(self.root_part(gid))
+        return had
+
+    def clear_half_install(self, gid):
+        """A root.part, or a root without its installed.json: a worker that
+        died part way. Taken out; True if there was one."""
+        cleared = self.trash(self.root_part(gid))
+        if os.path.lexists(self.cart(gid)) and self.installed_info(gid) is None:
+            unlink(self.installed_path(gid))
+            cleared = self.trash(self.cart(gid)) or cleared
+        return cleared
 
     def check_installed(self, gid):
-        """Launch-time check, under the lock: that the cart is the file that
-        was installed, by its size and identity (validate.cart_id), without
-        reading it. A big cart's hash is minutes on the Pi's card. The same
-        size and modification time with a new inode and ctime is the same
-        file copied with its times (the home moved to a new card with
-        rsync -a or cp -a, a backup put back): taken as it is, the new
-        identity kept. Only a cart installed before the record kept its
-        identity, or one whose contents may have changed (its mtime did),
-        is hashed, once, under the lock (the watchdog kept fed meanwhile).
-        Returns None, or (reason, detail) to refuse with."""
+        """Launch-time check, under the lock, and cheap: the tree is there,
+        with its manifest and its program, and installed.json says it's the
+        install the record knows. Nothing is read whole: a tree can be tens
+        of thousands of files and gigabytes. Returns None, or (reason,
+        detail) to refuse with."""
         rec = self.games[gid]
-        path = self.cart(gid)
-        try:
-            st = os.stat(path)
-        except OSError:
-            rec.update(state="not_installed", installed_at=None, cart_id=None)
+        root = self.cart(gid)
+        if os.path.islink(root) or not os.path.isdir(root):
+            rec.update(state="not_installed", installed_at=None)
             self.write(rec)
             self.changed(gid)
-            return "not_installed", "the cartridge file is missing; download it again"
-        cid, kept = validate.cart_id(st), rec.get("cart_id")
-        if st.st_size == rec["size"] and kept == cid:
-            return None
-        if st.st_size == rec["size"] and validate.same_contents(kept, cid):
-            self.sup.events.write("cart_moved", id=gid, was=kept, now=cid)
-            rec["cart_id"] = cid
-            self.write(rec)
-            return None
-        if st.st_size != rec["size"] or validate.sha256_file(path, self.sup.keepalive) != rec["sha256"]:
+            return "not_installed", "the game's files are missing; download it again"
+        inst = self.installed_info(gid)
+        program = ((rec.get("validation") or {}).get("program") or {}).get("path")
+        if (inst is None or (rec.get("sha256") and inst["sha256"] != rec["sha256"])
+                or not self.tree_file(gid, "manifest.json") or not self.tree_file(gid, program)):
             self.discard_changed_cart(rec)
             self.write(rec)
             self.changed(gid)
             return "cart_changed", CART_CHANGED
-        rec["cart_id"] = validate.cart_id(st)
-        self.write(rec)
         return None
 
     def discard_changed_cart(self, rec):
-        """Not the bytes that were validated: take the cart out of the
-        library. Downloading it again is the fix."""
-        unlink(self.cart(rec["id"]))
-        self.writer.dirty(self.dir(rec["id"]))  # synced before the record's rename
-        rec.update(state="failed", installed_at=None, cart_id=None, error={
+        """Not the tree that was installed: take it out of the library.
+        Downloading it again is the fix."""
+        self.remove_tree(rec["id"])
+        rec.update(state="failed", installed_at=None, error={
             "kind": "invalid_cart", "retryable": False, "reason": "cart_changed", "detail": CART_CHANGED})
 
     # ── startup ──
@@ -1394,14 +1437,14 @@ class Library:
     def reconcile(self):
         """Make the disk and the records agree after whatever happened:
         a downloading record whose worker is gone becomes interrupted,
-        stale temp files go, a cart the record doesn't know is revalidated
-        (and removed if it isn't valid), a record whose cart is missing is
-        no longer installed. Carts installed or refused for their ABI by a
-        console that played another one are judged by today's rule, and
-        a cart refused by a rule since dropped or a cap since raised can be
-        downloaded again (validate.refusal_lifted). Records from before
-        profiles are moved over (migrate), and a deleted profile's saves
-        go."""
+        stale temp files and half-done installs go, an install the record
+        doesn't know is adopted from its installed.json, a record whose
+        tree is missing is no longer installed, and a wasm cart from before
+        milestone 021 is deleted. Carts installed or refused for their
+        format or runtime are judged by today's rule, and a cart refused by
+        a rule since dropped or a cap since raised can be downloaded again
+        (validate.refusal_lifted). Records from before profiles are moved
+        over (migrate), and a deleted profile's saves go."""
         for d in (self.root, self.downloads, self.saves_root):
             os.makedirs(d, exist_ok=True)
         notes = []
@@ -1414,9 +1457,16 @@ class Library:
             if not os.path.isdir(path):
                 continue
             for f in os.listdir(path):
-                if f.startswith("game.json.tmp") or f.startswith("cart.wasc.tmp"):
+                if f.startswith(("game.json.tmp", "installed.json.tmp", "cart.wasc.tmp")):
                     unlink(os.path.join(path, f))
                     notes.append(("temp_removed", f"{name}/{f}"))
+                elif f == "cart.wasc":
+                    # A wasm cart, which this console no longer plays: its
+                    # record becomes not installed (reconcile_one), and
+                    # Download judges what its URL serves today.
+                    unlink(os.path.join(path, f))
+                    self.writer.dirty(path)
+                    notes.append(("wasm_cart_removed", name))
             try:
                 with open(os.path.join(path, "game.json")) as f:
                     rec = json.load(f)
@@ -1451,13 +1501,13 @@ class Library:
             if gid not in self.games or ".tmp" in f:
                 unlink(os.path.join(self.downloads, f))
                 notes.append(("download_removed", f))
-            elif self.games[gid]["state"] == "installed" and f == gid + ".json":
-                # An install's sidecar: its hash is in the record once the
-                # writes queued above are down (a cart adopted just now, or
-                # a supervisor stopped before its unlink, or a power cut
-                # that brought it back).
-                self.drop_when_durable(os.path.join(self.downloads, f))
-                notes.append(("sidecar_removed", f))
+            elif self.games[gid]["state"] == "installed" and f in (gid + ".json", gid + ".part"):
+                # An install's download, which its worker deletes once its
+                # installed.json is down: a worker killed in between, or a
+                # power cut that brought them back.
+                unlink(os.path.join(self.downloads, f))
+                self.writer.dirty(self.downloads)
+                notes.append(("sidecar_removed" if f.endswith(".json") else "download_removed", f))
         for name in sorted(os.listdir(self.saves_root)):
             path = os.path.join(self.saves_root, name)
             if name.startswith(".trash-"):
@@ -1487,96 +1537,76 @@ class Library:
 
     def reconcile_one(self, rec, notes):
         gid = rec["id"]
-        cart = self.cart(gid)
         if rec["state"] == "downloading":
             rec.update(state="failed", partial=self.partial(gid), error={
                 "kind": "interrupted", "retryable": True,
                 "detail": "the download stopped when the console restarted"})
             notes.append(("download_interrupted", gid))
-        if os.path.exists(cart):
-            try:
-                size = os.path.getsize(cart)
-            except OSError:
-                size = None
-            # Installed for an ABI this console no longer plays (a v1-v3
-            # cart from before milestone 009): checked again below, and
-            # refused, so its page says why before anyone presses Play.
-            old_abi = rec["state"] == "installed" and validate.abi_refusal(rec.get("abi"))
-            if rec["state"] == "installed" and size == rec.get("size") and not old_abi:
-                return
-            if rec["state"] == "installed" and size != rec.get("size"):
-                # Installed, and not the size it was installed at: changed
-                # on disk, not a cart the record doesn't know. The same
-                # verdict as the hash check at launch.
-                self.discard_changed_cart(rec)
-                notes.append(("changed_cart_removed", gid))
-                return
-            u = rec.get("unplayable") or {}
-            if rec["state"] == "unplayable" and u.get("source") == "runner" and size == rec.get("size"):
-                # The runner refused this very cart, so the record knows it:
-                # it stays refused, its page saying why. Except a refusal
-                # for its ABI when this console plays that ABI (refused by
-                # a runner before milestone 009, which also didn't keep the
-                # version): adopted below, and the runner judges it on Play.
-                if u.get("reason") not in ABI_REASONS:
+        if self.clear_half_install(gid):
+            notes.append(("half_install_removed", gid))
+        u = rec.get("unplayable") or {}
+        inst = self.installed_info(gid)
+        if inst is not None:
+            same = inst["sha256"] == rec.get("sha256")
+            if rec["state"] == "installed" and same:
+                # Installed for a format or runtime this console no longer
+                # has: refused now, so its page says why before anyone
+                # presses Play.
+                refusal = validate.runtime_refusal((rec.get("validation") or {}).get("manifest"))
+                if refusal is None:
                     return
-                refusal = validate.abi_refusal(u.get("abi"))
+                self.remove_tree(gid)
+                self.set_unplayable(rec, *refusal, "validation")
+                rec.update(installed_at=None)
+                notes.append(("runtime_now_refused", gid))
+                return
+            if rec["state"] == "unplayable" and u.get("source") == "runner" and same:
+                # The runner refused this very tree, so the record knows it:
+                # it stays refused, its page saying why. Except a refusal for
+                # its format or runtime when this console has them now:
+                # adopted below, and the runner judges it on Play.
+                if u.get("reason") not in RUNTIME_REASONS:
+                    return
+                refusal = validate.runtime_refusal(inst["validation"].get("manifest"))
                 if refusal:
                     if (u["reason"], u.get("detail")) != refusal:
                         self.set_unplayable(rec, *refusal, "runner")
-                        rec["unplayable"]["abi"] = u["abi"]
                     return
-            # A cart the record doesn't know: the worker installed it and
-            # the supervisor died before writing the record, or the record
-            # is out of date. Revalidate rather than trust either. Only the
-            # worker renames carts in, after its own full check, so the
-            # quick one does here, under the lock, with the caps the worker
-            # had.
-            res = validate.validate(cart, url=rec["normalized_url"], memory_budget=self.sup.mem_budget,
-                                    caps=self.sup.caps, full=False)
-            if res["ok"]:
-                side = {}
-                try:
-                    with open(self.sidecar(gid)) as f:
-                        side = json.load(f)
-                    if not isinstance(side, dict):
-                        side = {}
-                except (OSError, ValueError):
-                    pass
-                # The worker writes the cart's hash there before its rename.
-                # Without it (a worker from before that), the cart is read:
-                # minutes for a big one, before the supervisor is ready, so
-                # the tick also asks systemd for more time.
-                sha = side.get("sha256") if side.get("size") == res["size"] else None
-                if not isinstance(sha, str):
-                    sha = validate.sha256_file(cart, self.sup.keepalive)
+            # An install the record doesn't know: the worker installed it
+            # and the supervisor died before writing the record, or the
+            # record is out of date. Only the worker writes installed.json,
+            # after its full check, so what it says is taken, judged again
+            # only for the format and runtime.
+            res = inst["validation"]
+            refusal = validate.runtime_refusal(res.get("manifest"))
+            if refusal:
+                self.remove_tree(gid)
                 self.apply_validation(rec, res)
-                rec.update(state="installed", size=res["size"], sha256=sha,
-                           etag=side.get("etag", rec.get("etag")),
-                           last_modified=side.get("last_modified", rec.get("last_modified")),
-                           installed_at=rec.get("installed_at") or os.path.getmtime(cart),
-                           cart_id=self.cart_id_of(gid, res["size"]),
-                           error=None, unplayable=None, partial=None)
-                unlink(self.part(gid))
-                # The sidecar goes once the record with its hash is down,
-                # which the caller writes next: reconcile, or on_exit.
-                notes.append(("cart_adopted", gid))
-            else:
-                unlink(cart)
-                self.writer.dirty(self.dir(gid))
-                self.apply_validation(rec, res)
-                self.set_unplayable(rec, res["reason"], res["detail"], "validation")
-                rec.update(installed_at=None, cart_id=None)
-                notes.append(("invalid_cart_removed", f"{gid}: {res['reason']}"))
+                self.set_unplayable(rec, *refusal, "validation")
+                rec.update(installed_at=None)
+                notes.append(("invalid_cart_removed", f"{gid}: {refusal[0]}"))
+                return
+            self.apply_validation(rec, res)
+            installed_at = inst.get("installed_at")
+            rec.update(state="installed", size=inst["size"], sha256=inst["sha256"],
+                       etag=inst.get("etag", rec.get("etag")),
+                       last_modified=inst.get("last_modified", rec.get("last_modified")),
+                       final_url=inst.get("final_url") or rec.get("final_url"),
+                       installed_at=installed_at if type(installed_at) in (int, float) else time.time(),
+                       error=None, unplayable=None, partial=None)
+            # The worker deletes its download once installed.json is down;
+            # killed in between, it's here still.
+            if unlink(self.part(gid)) | unlink(self.sidecar(gid)):
+                self.writer.dirty(self.downloads)
+            notes.append(("cart_adopted", gid))
             return
-        u = rec.get("unplayable") or {}
-        if rec["state"] == "unplayable" and u.get("source") == "validation" and u.get("reason") in ABI_REASONS:
-            # Refused for its ABI, perhaps by a console that played another
-            # one (v1-v3, before milestone 009): judged again by today's.
-            refusal = validate.abi_refusal(rec.get("abi"))
+        if rec["state"] == "unplayable" and u.get("source") == "validation" and u.get("reason") in RUNTIME_REASONS:
+            # Refused for its format or runtime: judged again by today's,
+            # so a console that gains a runtime takes its carts.
+            refusal = validate.runtime_refusal((rec.get("validation") or {}).get("manifest"))
             if refusal is None:
                 rec.update(state="not_installed", error=None, unplayable=None, partial=None)
-                notes.append(("abi_now_playable", gid))
+                notes.append(("runtime_now_playable", gid))
             elif (u["reason"], u.get("detail")) != refusal:
                 self.set_unplayable(rec, *refusal, "validation")
                 if isinstance(rec.get("error"), dict):
@@ -1584,21 +1614,23 @@ class Library:
             return
         if (rec["state"] == "unplayable" and u.get("source") == "validation"
                 and validate.refusal_lifted(u.get("reason"), u.get("detail"), self.sup.caps)):
-            # Refused by a rule that's gone or a cap that's higher now (a
-            # file over 256 MiB, or a threaded cart, before 2026-10-08), and
-            # not by today's: Download judges it again, in full.
+            # Refused by a rule that's gone (a wasm cart's) or a cap that's
+            # higher now, and not by today's: Download judges it again, in
+            # full.
             rec.update(state="not_installed", error=None, unplayable=None, partial=None)
             notes.append(("refusal_lifted", f"{gid}: {u.get('reason')}"))
             return
         if rec["state"] == "installed" or (rec["state"] == "unplayable" and u.get("source") == "runner"):
-            rec.update(state="not_installed", installed_at=None, unplayable=None, cart_id=None)
+            rec.update(state="not_installed", installed_at=None, unplayable=None)
             notes.append(("cart_missing", gid))
 
 
-# The refusals for a cart's ABI (validate.abi_refusal): an older cart, or a
-# newer one.
-ABI_REASONS = ("abi_unsupported", "abi_too_new")
-# The runner's refusals: the cart can never run here.
-UNPLAYABLE_REASONS = ABI_REASONS + ("save_too_large", "save_invalid")
+# The refusals for what this console has, the cart format and the runtime
+# (validate.runtime_refusal): judged again at every start.
+RUNTIME_REASONS = validate.RUNTIME_REASONS
+# What the runner refuses a cart for: it can never run here, as it is. The
+# manifest's and the program's rules (the supervisor checks a tree again at
+# launch), and a library the program needs that the console doesn't have.
+UNPLAYABLE_REASONS = RUNTIME_REASONS + ("bad_exec", "bad_env", "bad_tree", "bad_elf", "static_binary",
+                                        "no_present", "missing_library")
 CART_CHANGED = "the installed cartridge changed on disk; download it again"
-

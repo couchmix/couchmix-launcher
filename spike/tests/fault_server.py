@@ -27,11 +27,11 @@ the body, which only a chunked answer can carry).
 
 Faults come from a script, one per request, per path:
 
-  srv.script("/game.wasc", {"kind": "short", "after": 1000}, {"kind": "status", "code": 500})
-  srv.always("/loop.wasc", {"kind": "redirect_loop"})
+  srv.script("/game.cmx", {"kind": "short", "after": 1000}, {"kind": "status", "code": 500})
+  srv.always("/loop.cmx", {"kind": "redirect_loop"})
 
 or, out of process, POST /_script {"path": ..., "faults": [...]}, or a
-query string on a single request: /game.wasc?kind=stall&after=1000.
+query string on a single request: /game.cmx?kind=stall&after=1000.
 GET /_log returns every request seen (path, Range, If-Range, fault).
 
 It also carries a tiny DNS server for the tests, since getaddrinfo can't be
@@ -59,7 +59,7 @@ from email.utils import formatdate
 
 LAST_MODIFIED = formatdate(1700000000, usegmt=True)
 HTML_PAGE = (b"<!doctype html>\n<html><head><title>Releases</title></head>"
-             b"<body><h1>Download the game</h1><a href='game.wasc'>game.wasc</a></body></html>\n")
+             b"<body><h1>Download the game</h1><a href='game.cmx'>game.cmx</a></body></html>\n")
 
 
 def etag_of(data):

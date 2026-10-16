@@ -13,9 +13,9 @@ from library import urls
 
 SAME = [
     # (as typed, normalized)
-    ("https://example.com/game.wasc", "https://example.com/game.wasc"),
-    ("  https://example.com/game.wasc \n", "https://example.com/game.wasc"),
-    ("HTTPS://EXAMPLE.COM/Game.wasc", "https://example.com/Game.wasc"),  # path case kept
+    ("https://example.com/game.cmx", "https://example.com/game.cmx"),
+    ("  https://example.com/game.cmx \n", "https://example.com/game.cmx"),
+    ("HTTPS://EXAMPLE.COM/Game.cmx", "https://example.com/Game.cmx"),  # path case kept
     ("Http://Example.com", "http://example.com/"),
     ("https://example.com", "https://example.com/"),
     ("https://example.com?x=1", "https://example.com/?x=1"),
@@ -32,7 +32,7 @@ SAME = [
     ("https://example.com/a?x=%2F", "https://example.com/a?x=%2F"),
     ("https://example.com/a%20b", "https://example.com/a%20b"),
     ("https://example.com/a b", "https://example.com/a%20b"),
-    ("https://example.com/ü.wasc", "https://example.com/%C3%BC.wasc"),
+    ("https://example.com/ü.cmx", "https://example.com/%C3%BC.cmx"),
     ("https://example.com/a?q=ü", "https://example.com/a?q=%C3%BC"),
     ("https://example.com/a|b", "https://example.com/a%7Cb"),
     ("https://example.com/~me/x", "https://example.com/~me/x"),
@@ -40,13 +40,13 @@ SAME = [
     ("https://BÜCHER.de/x", "https://xn--bcher-kva.de/x"),
     ("https://xn--bcher-kva.de/x", "https://xn--bcher-kva.de/x"),
     ("https://example.com./x", "https://example.com./x"),
-    ("http://127.0.0.1:8000/x.wasc", "http://127.0.0.1:8000/x.wasc"),
+    ("http://127.0.0.1:8000/x.cmx", "http://127.0.0.1:8000/x.cmx"),
     ("http://[::1]:8000/x", "http://[::1]:8000/x"),
     ("http://[0:0:0:0:0:0:0:1]/x", "http://[::1]/x"),
     ("http://[::1]:80/x", "http://[::1]/x"),
     ("https://my_host.lan/x", "https://my_host.lan/x"),
-    ("https://github.com/o/r/releases/download/v1.0/game.wasc",
-     "https://github.com/o/r/releases/download/v1.0/game.wasc"),
+    ("https://github.com/o/r/releases/download/v1.0/game.cmx",
+     "https://github.com/o/r/releases/download/v1.0/game.cmx"),
 ]
 
 BAD = [
@@ -116,25 +116,27 @@ class Normalize(unittest.TestCase):
 
 class Ids(unittest.TestCase):
     def test_id_is_sha256_prefix(self):
-        n = "https://example.com/game.wasc"
+        n = "https://example.com/game.cmx"
         self.assertEqual(urls.game_id(n), hashlib.sha256(n.encode()).hexdigest()[:16])
         self.assertRegex(urls.game_id(n), r"^[0-9a-f]{16}$")
 
     def test_same_game_same_id(self):
-        a = urls.game_id(urls.normalize("HTTPS://Example.com:443/game.wasc#top"))
-        b = urls.game_id(urls.normalize("https://example.com/game.wasc"))
+        a = urls.game_id(urls.normalize("HTTPS://Example.com:443/game.cmx#top"))
+        b = urls.game_id(urls.normalize("https://example.com/game.cmx"))
         self.assertEqual(a, b)
 
     def test_file_stem(self):
-        for url, stem in (("https://e.com/games/space-race.wasc", "space-race"),
-                          ("https://e.com/games/space%20race.wasc?dl=1", "space race"),
+        for url, stem in (("https://e.com/games/space-race.cmx", "space-race"),
+                          ("https://e.com/games/space%20race.cmx?dl=1", "space race"),
                           ("https://e.com/games/", "games"),
                           ("https://e.com/", ""),
-                          ("https://e.com/v1.2.3.wasc", "v1.2.3"),
+                          ("https://e.com/v1.2.3.cmx", "v1.2.3"),
                           ("https://e.com/noext", "noext"),
                           # One line for the TV: no newline, NUL or escape from the URL.
-                          ("https://e.com/a%0Ab%00c%1B%5B2J.wasc", "a b c [2J"),
-                          ("https://e.com/" + "x" * 300 + ".wasc", "x" * 100)):
+                          ("https://e.com/a%0Ab%00c%1B%5B2J.cmx", "a b c [2J"),
+                          ("https://e.com/" + "x" * 300 + ".cmx", "x" * 100),
+                          # A wasm cart's address names the game the same way.
+                          ("https://e.com/games/space-race.wasc", "space-race")):
             with self.subTest(url=url):
                 self.assertEqual(urls.file_stem(url), stem)
 

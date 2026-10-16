@@ -1,8 +1,9 @@
-"""Shared pieces for the library tests: tiny wasm modules written byte by
-byte, carts zipped around them, zips built by hand for the cases zipfile
-won't write (lying sizes, encryption flags, bombs), a supervisor run in a
-subprocess with a client for its socket, and a fake runner that writes the
-runner's heartbeat and log lines.
+"""Shared pieces for the library tests: native programs written byte by
+byte (as much of an ELF as the validator reads), carts zipped around them,
+zips built by hand for the cases zipfile won't write (lying sizes,
+encryption flags, bombs, symlinks), a supervisor run in a subprocess with a
+client for its socket, and a fake runner that writes the runner's heartbeat
+and log lines.
 
 No tests in here; the test_library_* modules import it.
 """
@@ -12,6 +13,7 @@ import json
 import os
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -32,296 +34,108 @@ for p in (SPIKE, TESTS):
 MiB = 1 << 20
 
 
-# ─── wasm ─────────────────────────────────────────────────────────────────
+# ─── programs ─────────────────────────────────────────────────────────────
 
-def leb(n):
-    out = bytearray()
-    while True:
-        b = n & 0x7F
-        n >>= 7
-        if n:
-            out.append(b | 0x80)
-        else:
-            out.append(b)
-            return bytes(out)
+EM_AARCH64, EM_X86_64 = 183, 62
+INTERP = "/lib/ld-linux-aarch64.so.1"
+SDL2 = "libSDL2-2.0.so.0"
+PT_LOAD, PT_DYNAMIC, PT_INTERP = 1, 2, 3
+DT_NULL, DT_NEEDED, DT_STRTAB, DT_STRSZ = 0, 1, 5, 10
 
 
-def name(s):
-    b = s.encode()
-    return leb(len(b)) + b
+def elf(machine=EM_AARCH64, interp=INTERP, needed=(SDL2, "libc.so.6"), dynamic=True, etype=3, elfclass=2,
+        pad=0, base=0x10000):
+    """A program as far as the validator reads one: an ELF64 header, its
+    program headers (PT_INTERP unless interp is None, one PT_LOAD mapping
+    the whole file at base, PT_DYNAMIC unless dynamic is False), the
+    interpreter's path, a string table, pad bytes of zeros (where gcc puts
+    the code, before .dynamic), then the dynamic section: DT_NEEDED for
+    each of needed, DT_STRTAB (an address, base + its offset), DT_STRSZ and
+    DT_NULL. The defaults are a PIE linking SDL2 and libc, as gcc builds
+    one on trixie aarch64."""
+    interp_b = interp.encode() + b"\0" if interp is not None else b""
+    strtab, offs = b"\0", []
+    for n in needed:
+        offs.append(len(strtab))
+        strtab += n.encode() + b"\0"
+    nph = 1 + (interp is not None) + bool(dynamic)
+    off_interp = 64 + nph * 56
+    off_str = off_interp + len(interp_b)
+    off_dyn = -(-(off_str + len(strtab) + pad) // 8) * 8
+    dyn = b""
+    if dynamic:
+        entries = [(DT_NEEDED, o) for o in offs] + [(DT_STRTAB, base + off_str), (DT_STRSZ, len(strtab)),
+                                                     (DT_NULL, 0)]
+        dyn = b"".join(struct.pack("<qQ", t, v) for t, v in entries)
+    total = off_dyn + len(dyn)
+    ph = []
+    if interp is not None:
+        ph.append((PT_INTERP, 4, off_interp, base + off_interp, base + off_interp, len(interp_b), len(interp_b), 1))
+    ph.append((PT_LOAD, 5, 0, base, base, total, total, 0x10000))
+    if dynamic:
+        ph.append((PT_DYNAMIC, 6, off_dyn, base + off_dyn, base + off_dyn, len(dyn), len(dyn), 8))
+    ident = b"\x7fELF" + bytes([elfclass, 1, 1, 0]) + bytes(8)
+    head = struct.pack("<16sHHIQQQIHHHHHH", ident, etype, machine, 1, base + off_dyn, 64, 0, 0, 64, 56, nph,
+                       64, 0, 0)
+    out = head + b"".join(struct.pack("<IIQQQQQQ", *p) for p in ph) + interp_b + strtab
+    return out + bytes(off_dyn - len(out)) + dyn
 
 
-def section(sid, payload):
-    return bytes([sid]) + leb(len(payload)) + payload
+def x86_program():
+    """The same game built for a PC."""
+    return elf(machine=EM_X86_64, interp="/lib64/ld-linux-x86-64.so.2")
 
 
-def limits(lo, hi=None, flags=0):
-    if hi is not None:
-        flags |= 0x01
-    return bytes([flags]) + leb(lo) + (leb(hi) if hi is not None else b"")
+def static_program():
+    """Statically linked: no interpreter, no dynamic section."""
+    return elf(interp=None, dynamic=False)
 
 
-def imp_func(mod, field):
-    return (mod, field, b"\x00" + leb(0))
-
-
-def imp_mem(lo=1, hi=None, flags=0):
-    return ("env", "memory", b"\x02" + limits(lo, hi, flags))
-
-
-def imp_global(mod, field, valtype=0x7F, mutable=False):
-    return (mod, field, bytes([0x03, valtype, int(mutable)]))
-
-
-def imp_table(mod, field, lo=0, hi=None, elem=0x70):
-    return (mod, field, bytes([0x01, elem]) + limits(lo, hi))
-
-
-def imp_tag(mod, field):
-    return (mod, field, b"\x04\x00" + leb(0))
-
-
-def wasm(imports=(), funcs=("wc_get_info", "wc_render", "wc_init"), memory=(1, None, 0),
-         export_memory=True, exports=(), customs=(), code=None, tail=b"", early=b""):
-    """A module that's valid as far as the validator looks.
-
-    imports: (module, name, desc) from imp_*; funcs: exported functions,
-    defined here; memory: (min pages, max pages or None, extra flags) or
-    None; exports: extra (name, kind, index); customs: custom sections
-    (name, bytes) put after the exports, before the code section; early:
-    raw bytes put right after the type section, before the imports; code:
-    the code section's payload, or None for real empty bodies; tail: bytes
-    after it."""
-    out = b"\0asm\x01\x00\x00\x00"
-    out += section(1, leb(1) + b"\x60\x00\x00")  # one type: () -> ()
-    out += early
-    if imports:
-        out += section(2, leb(len(imports)) + b"".join(name(m) + name(f) + d for m, f, d in imports))
-    out += section(3, leb(len(funcs)) + b"\x00" * len(funcs))
-    if memory is not None:
-        lo, hi, flags = memory
-        out += section(5, leb(1) + limits(lo, hi, flags))
-    nimp = sum(1 for _, _, d in imports if d[0] == 0)
-    ex = [(f, 0, nimp + i) for i, f in enumerate(funcs)]
-    if export_memory:
-        ex.append(("memory", 2, 0))
-    ex += list(exports)
-    out += section(7, leb(len(ex)) + b"".join(name(n) + bytes([k]) + leb(i) for n, k, i in ex))
-    for cname, payload in customs:
-        out += section(0, name(cname) + payload)
-    if code is None:
-        code = leb(len(funcs)) + b"\x02\x00\x0b" * len(funcs)
-    out += section(10, code)
-    return out + tail
+def no_present_program():
+    """Dynamically linked, but with none of SDL2, SDL3 or EGL."""
+    return elf(needed=("libc.so.6", "libm.so.6"))
 
 
 # ─── carts ────────────────────────────────────────────────────────────────
 
-ABI = 4  # what the carts built here are for, and the runner plays
-DEFAULT_MANIFEST = {"name": "Test Cart", "version": "1.2.3", "abi": ABI, "entry": "cart.wasm"}
+DEFAULT_MANIFEST = {"couchmix": 1, "name": "Test Cart", "version": "1.2.3", "exec": ["bin/game"],
+                    "runtime": "couchmix-1"}
+PNG = b"\x89PNG\r\n\x1a\n" + bytes(24)
+DATE = (2026, 1, 1, 0, 0, 0)
 
 
-def cart(manifest=DEFAULT_MANIFEST, wasm_bytes=None, files=(), wasm_name="cart.wasm",
+def entry(name, mode=None, compression=zipfile.ZIP_DEFLATED):
+    """A ZipInfo for name with a unix mode (default: a directory for a name
+    ending in /, else a file, 0644)."""
+    zi = zipfile.ZipInfo(name, DATE)
+    zi.create_system = 3
+    zi.compress_type = compression
+    if mode is None:
+        mode = stat.S_IFDIR | 0o755 if name.endswith("/") else stat.S_IFREG | 0o644
+    zi.external_attr = mode << 16 | (0x10 if stat.S_ISDIR(mode) else 0)
+    return zi
+
+
+def cart(manifest=DEFAULT_MANIFEST, program=None, files=(), program_name="bin/game",
          compression=zipfile.ZIP_DEFLATED):
-    """A .wasc as bytes. manifest: dict, raw str/bytes, or None for none.
-    files: extra (name, bytes), duplicates allowed."""
+    """A .cmx as bytes. manifest: a dict, raw str or bytes, or None for
+    none. program: what's at program_name, 0755 (default elf()), or False
+    for nothing there. files: more entries, (name, bytes) or (name, bytes,
+    unix mode); a name ending in / is a directory; duplicates allowed."""
     buf = io.BytesIO()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # zipfile warns about duplicate names
         with zipfile.ZipFile(buf, "w", compression) as z:
             if manifest is not None:
                 raw = manifest if isinstance(manifest, (str, bytes)) else json.dumps(manifest)
-                z.writestr("manifest.json", raw)
-            if wasm_bytes is not False:
-                z.writestr(wasm_name, wasm() if wasm_bytes is None else wasm_bytes)
-            for n, data in files:
-                z.writestr(n, data)
+                z.writestr(entry("manifest.json", compression=compression), raw)
+            if program is not False:
+                z.writestr(entry(program_name, stat.S_IFREG | 0o755, compression),
+                           elf() if program is None else program)
+            for f in files:
+                n, data, mode = (*f, None) if len(f) == 2 else f
+                z.writestr(entry(n, mode, compression), data)
     return buf.getvalue()
-
-
-def sleb(n):
-    out = bytearray()
-    while True:
-        b = n & 0x7F
-        n >>= 7
-        if (n == 0 and not b & 0x40) or (n == -1 and b & 0x40):
-            out.append(b)
-            return bytes(out)
-        out.append(b | 0x80)
-
-
-def peer_cart(addr, domains, title="Peer Cart"):
-    """A cart that runs on the real runner and, in wc_init, dials addr with
-    wc_peer_open and logs "peer open: ok" or "peer open: refused". It sets
-    WC_FLAG_NET_PEER; the manifest grants domains."""
-    INFO, ADDR, OPENED, REFUSED, FB = 1024, 2048, 2304, 2336, 4096
-    opened, refused = b"peer open: ok", b"peer open: refused"
-
-    def i32(n):
-        return b"\x41" + sleb(n)
-
-    def body(code):
-        b = b"\x00" + code + b"\x0b"
-        return leb(len(b)) + b
-
-    def vec(items):
-        return leb(len(items)) + b"".join(items)
-
-    # wc_info_t: version, width, height, fb, the audio ring (none), input,
-    # save, save size, time, host info, flags (WC_FLAG_NET_PEER).
-    info = struct.pack("<13I", ABI, 8, 8, FB, 0, 0, 0, 0, 0, 0, 0, 0, 1 << 1)
-    types = vec([b"\x60\x02\x7f\x7f\x01\x7f", b"\x60\x02\x7f\x7f\x00", b"\x60\x00\x01\x7f", b"\x60\x00\x00"])
-    imports = vec([name("env") + name("wc_peer_open") + b"\x00" + leb(0),
-                   name("env") + name("wc_log") + b"\x00" + leb(1)])
-    exports = vec([name("memory") + b"\x02" + leb(0), name("wc_get_info") + b"\x00" + leb(2),
-                   name("wc_init") + b"\x00" + leb(3), name("wc_render") + b"\x00" + leb(4)])
-    init = (i32(ADDR) + i32(len(addr)) + b"\x10" + leb(0) + i32(0) + b"\x48"  # open, < 0?
-            + b"\x04\x40" + i32(REFUSED) + i32(len(refused)) + b"\x10" + leb(1)
-            + b"\x05" + i32(OPENED) + i32(len(opened)) + b"\x10" + leb(1) + b"\x0b")
-    segs = [(INFO, info), (ADDR, addr.encode()), (OPENED, opened), (REFUSED, refused)]
-    module = (b"\0asm\x01\x00\x00\x00" + section(1, types) + section(2, imports)
-              + section(3, vec([leb(2), leb(3), leb(3)])) + section(5, vec([limits(1)]))
-              + section(7, exports) + section(10, vec([body(i32(INFO)), body(init), body(b"")]))
-              + section(11, vec([b"\x00" + i32(a) + b"\x0b" + leb(len(d)) + d for a, d in segs])))
-    return cart(manifest={"name": title, "version": "1.0", "abi": ABI, "net": {"domains": list(domains)}},
-                wasm_bytes=module)
-
-
-
-def init_cart(title, init, locals_=b"\x00", version=ABI, manifest_abi=ABI):
-    """A cart that runs on the real runner: an 8x8 screen it never draws
-    on, and init as the body of its wc_init (locals_ declares its locals).
-    version is what its wc_info_t says from the start; manifest_abi None
-    leaves abi out of the manifest."""
-    INFO, FB = 1024, 4096
-
-    def body(code, decl=b"\x00"):
-        b = decl + code + b"\x0b"
-        return leb(len(b)) + b
-
-    def vec(items):
-        return leb(len(items)) + b"".join(items)
-
-    info = struct.pack("<13I", version, 8, 8, FB, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-    types = vec([b"\x60\x00\x01\x7f", b"\x60\x00\x00"])
-    exports = vec([name("memory") + b"\x02" + leb(0), name("wc_get_info") + b"\x00" + leb(0),
-                   name("wc_init") + b"\x00" + leb(1), name("wc_render") + b"\x00" + leb(2)])
-    module = (b"\0asm\x01\x00\x00\x00" + section(1, types) + section(3, vec([leb(0), leb(1), leb(1)]))
-              + section(5, vec([limits(1)])) + section(7, exports)
-              + section(10, vec([body(b"\x41" + sleb(INFO)), body(init, locals_), body(b"")]))
-              + section(11, vec([b"\x00\x41" + sleb(INFO) + b"\x0b" + leb(len(info)) + info])))
-    manifest = {"name": title, "version": "1.0"}
-    if manifest_abi is not None:
-        manifest["abi"] = manifest_abi
-    return cart(manifest=manifest, wasm_bytes=module)
-
-
-def old_cart(title="Old Cart", version=3):
-    """A cart built for another ABI whose manifest doesn't say so, like
-    Chromium B.S.U.: the validator lets it through, and the runner refuses
-    it when it reads version from its wc_info_t."""
-    return init_cart(title, b"", version=version, manifest_abi=None)
-
-
-def stall_cart(title="Stall Cart"):
-    """Never finishes starting: wc_init spins forever, so there's never a
-    frame."""
-    return init_cart(title, b"\x03\x40\x0c\x00\x0b")  # loop, br 0, end
-
-
-def slow_cart(count, title="Slow Cart"):
-    """Slow to start: wc_init counts to count (unsigned 32-bit), then the
-    cart runs. Counting to 2e9 took about 2 s in the Docker sim."""
-    n = count - (1 << 32) if count >= 1 << 31 else count
-    # local.get 0, i32.const 1, i32.add, local.tee 0, i32.const n, i32.lt_u, br_if 0
-    step = b"\x20\x00\x41\x01\x6a\x22\x00\x41" + sleb(n) + b"\x49\x0d\x00"
-    return init_cart(title, b"\x03\x40" + step + b"\x0b", locals_=b"\x01\x01\x7f")
-
-
-# What thread_cart logs, in order, when its thread runs.
-THREAD_LINES = ("thread cart: spawning", "thread cart: thread running", "thread cart: the main thread saw it")
-
-
-def thread_cart_wasm(memory=(1, 16, 0x02), imported=True, spawn=True, start=True, export_memory=True,
-                     memory_import=("env", "memory"), also_define=None):
-    """A WASI-threads module, as wasm32-wasip1-threads builds them: it
-    imports env.memory (shared) and wasi.thread-spawn, and exports
-    wasi_thread_start. wc_init logs THREAD_LINES[0] and spawns a thread,
-    which logs THREAD_LINES[1] and sets a flag with an atomic store;
-    wc_render logs THREAD_LINES[2] once it sees the flag. An 8x8 screen it
-    never draws on.
-
-    memory: (min pages, max pages or None, flags), 0x02 shared, 0x04
-    64-bit (the addresses are then i64). imported: the memory is imported
-    as memory_import (module, name), else the module defines it. spawn:
-    import wasi.thread-spawn (else wc_init only logs); start: export
-    wasi_thread_start. also_define: a second memory's (min, max, flags),
-    defined after the first."""
-    INFO, FB, FLAG, TEXT = 1024, 4096, 8192, 12288
-    lo, hi, flags = memory
-    wide = bool(flags & 0x04)
-
-    def addr(n):  # an address, i64 in a 64-bit memory
-        return (b"\x42" if wide else b"\x41") + sleb(n)
-
-    def vec(items):
-        return leb(len(items)) + b"".join(items)
-
-    def body(code):
-        b = b"\x00" + code + b"\x0b"
-        return leb(len(b)) + b
-
-    texts, at = [], TEXT
-    for t in THREAD_LINES + ("thread cart: spawn failed",):
-        texts.append((at, t.encode()))
-        at += len(t) + 1
-    log_fn = 0
-    spawn_fn = 1 if spawn else None
-    first = 1 + int(spawn)  # the first defined function: after wc_log and thread-spawn
-
-    def log(k):
-        p, b = texts[k]
-        return b"\x41" + sleb(p) + b"\x41" + sleb(len(b)) + b"\x10" + leb(log_fn)
-
-    # Types: 0 () -> i32, 1 () -> (), 2 (i32, i32) -> () for wc_log and
-    # wasi_thread_start, 3 (i32) -> i32 for thread-spawn.
-    types = vec([b"\x60\x00\x01\x7f", b"\x60\x00\x00", b"\x60\x02\x7f\x7f\x00", b"\x60\x01\x7f\x01\x7f"])
-    imports = [name("env") + name("wc_log") + b"\x00" + leb(2)]
-    if spawn:
-        imports.append(name("wasi") + name("thread-spawn") + b"\x00" + leb(3))
-    if imported:
-        imports.append(name(memory_import[0]) + name(memory_import[1]) + b"\x02" + limits(lo, hi, flags))
-    store, load = b"\xfe\x17\x02\x00", b"\xfe\x10\x02\x00"  # i32.atomic.store / load
-    init = log(0)
-    if spawn:
-        # i32.const 0, call thread-spawn, i32.const 0, i32.lt_s, if: log it failed
-        init += b"\x41\x00\x10" + leb(spawn_fn) + b"\x41\x00\x48\x04\x40" + log(3) + b"\x0b"
-    thread = log(1) + addr(FLAG) + b"\x41\x01" + store
-    render = (addr(FLAG) + load + b"\x41\x01\x46\x04\x40"           # flag == 1?
-              + addr(FLAG) + b"\x41\x02" + store + log(2) + b"\x0b")  # then 2, and say so once
-    funcs = [leb(0), leb(1), leb(1)] + ([leb(2)] if start else [])
-    codes = [body(b"\x41" + sleb(INFO)), body(init), body(render)] + ([body(thread)] if start else [])
-    exports = [name("wc_get_info") + b"\x00" + leb(first), name("wc_init") + b"\x00" + leb(first + 1),
-               name("wc_render") + b"\x00" + leb(first + 2)]
-    if start:
-        exports.append(name("wasi_thread_start") + b"\x00" + leb(first + 3))
-    if export_memory:
-        exports.append(name("memory") + b"\x02\x00")
-    info = struct.pack("<13I", ABI, 8, 8, FB, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-    segs = [(INFO, info)] + texts
-    defined = ([] if imported else [limits(lo, hi, flags)]) + ([limits(*also_define)] if also_define else [])
-    return (b"\0asm\x01\x00\x00\x00" + section(1, types) + section(2, vec(imports)) + section(3, vec(funcs))
-            + (section(5, vec(defined)) if defined else b"")
-            + section(7, vec(exports)) + section(10, vec(codes))
-            # Active segments: each thread's instance writes them again, the
-            # same bytes. (wasm-ld makes a shared memory's passive, and
-            # writes them once.)
-            + section(11, vec([b"\x00" + addr(a) + b"\x0b" + leb(len(d)) + d for a, d in segs])))
-
-
-def thread_cart(title="Thread Cart", **kw):
-    """A threaded cart (thread_cart_wasm, with kw) zipped with a manifest."""
-    return cart(manifest={"name": title, "version": "1.0", "abi": ABI}, wasm_bytes=thread_cart_wasm(**kw))
 
 
 def write(path, data):
@@ -333,7 +147,8 @@ def write(path, data):
 def raw_zip(entries, prefix=b""):
     """A zip built by hand. entries: dicts with name, data (what's stored),
     and optionally method, crc, usize (the declared uncompressed size),
-    flags. Offsets are relative to the start of the zip, after prefix."""
+    flags, mode (a unix mode, made on unix). Offsets are relative to the
+    start of the zip, after prefix."""
     local, central = b"", b""
     for e in entries:
         nm = e["name"].encode()
@@ -342,11 +157,12 @@ def raw_zip(entries, prefix=b""):
         crc = e.get("crc", zlib.crc32(data) if method == 0 else 0)
         usize = e.get("usize", len(data))
         flags = e.get("flags", 0)
+        made = (3 << 8 | 20) if "mode" in e else 20
         off = len(local)
         local += struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, flags, method, 0, 0x21,
                              crc, len(data), usize, len(nm), 0) + nm + data
-        central += struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, flags, method, 0, 0x21,
-                               crc, len(data), usize, len(nm), 0, 0, 0, 0, 0, off) + nm
+        central += struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, made, 20, flags, method, 0, 0x21,
+                               crc, len(data), usize, len(nm), 0, 0, 0, 0, e.get("mode", 0) << 16, off) + nm
     eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, len(entries), len(entries),
                        len(central), len(local), 0)
     return prefix + local + central + eocd
@@ -374,16 +190,18 @@ def deflate_zeros(n, head=b""):
     return b"".join(out), crc
 
 
-def bomb_cart(unpacked, declared=None, head=None):
-    """cart.wasm that really unpacks to `unpacked` bytes and declares
-    `declared` (default: the truth)."""
-    head = wasm() if head is None else head
+def bomb_cart(unpacked, declared=None, name="bin/game", head=None):
+    """A cart whose entry name (the program, by default) really unpacks to
+    `unpacked` bytes, head (a program) then zeros, and declares `declared`
+    (default: the truth)."""
+    head = elf() if head is None else head
     stream, crc = deflate_zeros(unpacked - len(head), head)
-    return raw_zip([
-        {"name": "manifest.json", "data": json.dumps(DEFAULT_MANIFEST).encode()},
-        {"name": "cart.wasm", "data": stream, "method": 8, "crc": crc,
-         "usize": unpacked if declared is None else declared},
-    ])
+    entries = [{"name": "manifest.json", "data": json.dumps(DEFAULT_MANIFEST).encode()}]
+    if name != "bin/game":
+        entries.append({"name": "bin/game", "data": elf()})
+    entries.append({"name": name, "data": stream, "method": 8, "crc": crc,
+                    "usize": unpacked if declared is None else declared})
+    return raw_zip(entries)
 
 
 class _Holes(io.FileIO):
@@ -410,7 +228,7 @@ def big_zip(path, assets, zip64_limit=None, late=True):
     try:
         with _Holes(path, "w+b") as fo, zipfile.ZipFile(fo, "w") as z:
             z.writestr("manifest.json", json.dumps(DEFAULT_MANIFEST))
-            z.writestr("cart.wasm", wasm())
+            z.writestr(entry("bin/game", stat.S_IFREG | 0o755, zipfile.ZIP_STORED), elf())
             for nm, size in assets:
                 zi = zipfile.ZipInfo(nm, date_time=(2026, 10, 7, 0, 0, 0))
                 with z.open(zi, "w", force_zip64=size > (1 << 31)) as f:

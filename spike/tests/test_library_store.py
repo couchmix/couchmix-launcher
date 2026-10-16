@@ -2,12 +2,14 @@
 """The store's writer thread, in process, with os.fsync made slow: the
 supervisor's lock and the library commands don't wait for the disk, the
 newest version of a record wins, directory syncs are coalesced and ordered,
-and a fetch worker starts only once its record is on disk. And what a big
-cart needs of the store: no read of the whole file at launch (a copy with
-its times included) or when a cart is adopted, the supervisor's caps; a
-download stopped part way that keeps what it got, however it was stopped,
-until Discard download; the worker's sidecar kept until the record of
-its install is down; and verifying slowed while a game is in front.
+and a fetch worker starts only once its record is on disk. A download
+stopped part way keeps what it got, however it was stopped, until Discard
+download, and verifying is slowed while a game is in front. And the
+installed tree (milestone 021): a launch checks it without reading it, an
+install the record doesn't know is adopted from its installed.json, half
+of one is taken away, a tree that changed is taken out, refusals for the
+format and runtime are judged again at a start, and a wasm cart from
+before is deleted.
 
   python3 tests/test_library_store.py -v     (from spike/; stdlib only)
 """
@@ -24,7 +26,7 @@ import threading
 import time
 import unittest
 
-from test_library_kit import MiB, cart
+from test_library_kit import DEFAULT_MANIFEST, SPIKE, MiB, cart
 
 from library import store, urls, validate
 
@@ -47,10 +49,13 @@ print(json.dumps({"state": "failed", "error": {"kind": "offline", "retryable": T
 # Stands in for fetch.py for what a download that runs a while does
 # (FAKE_MODE): "hold" keeps a part and its sidecar and runs until SIGTERM
 # ("cancelled", as the real one says for any SIGTERM); "install" waits for
-# <id>.go in downloads/, then installs a cart as the real one does,
-# sidecar left. FAKE_LOG gets its --front-flag.
+# <id>.go in downloads/, then installs a cart as the real one does (the
+# tree, installed.json, the download deleted); "install_quiet" does the
+# same and dies before it says so. FAKE_LOG gets its --front-flag.
 HOLD_WORKER = """#!/usr/bin/env python3
 import hashlib, json, os, signal, sys, time
+sys.path.insert(0, os.environ["FAKE_SPIKE"])
+from library import validate
 a = sys.argv
 lib, dl, gid = (a[a.index(k) + 1] for k in ("--library", "--downloads", "--id"))
 mode, log = os.environ["FAKE_MODE"], os.environ["FAKE_LOG"]
@@ -68,7 +73,7 @@ with open(part, "wb") as f:
 with open(side, "w") as f:
     json.dump({"url": "u", "etag": '"e"', "total": 5000}, f)
 print(json.dumps({"state": "downloading", "got": 1000, "total": 5000}), flush=True)
-if mode == "install":
+if mode.startswith("install"):
     while not os.path.exists(os.path.join(dl, gid + ".go")):
         time.sleep(0.02)
     with open(os.environ["FAKE_CART"], "rb") as f:
@@ -76,12 +81,18 @@ if mode == "install":
     with open(part, "wb") as f:
         f.write(data)
     sha = hashlib.sha256(data).hexdigest()
-    with open(side, "w") as f:
-        json.dump({"url": "u", "etag": '"e"', "total": len(data), "size": len(data), "sha256": sha}, f)
-    os.rename(part, os.path.join(lib, gid, "cart.wasc"))
+    res = validate.validate(part)
+    validate.extract(part, os.path.join(lib, gid, "root.part"))
+    os.rename(os.path.join(lib, gid, "root.part"), os.path.join(lib, gid, "root"))
+    with open(os.path.join(lib, gid, "installed.json"), "w") as f:
+        json.dump({"size": len(data), "sha256": sha, "etag": '"e"', "validation": res}, f)
+    os.unlink(part)
+    os.unlink(side)
     os.unlink(os.path.join(dl, gid + ".go"))
+    if mode == "install_quiet":
+        os._exit(9)
     print(json.dumps({"state": "installed", "size": len(data), "sha256": sha, "etag": '"e"',
-                      "validation": {"ok": True, "meta": {}, "wasm": {}}}), flush=True)
+                      "validation": res}), flush=True)
     sys.exit(0)
 while True:
     time.sleep(0.05)
@@ -118,8 +129,6 @@ class FakeSupervisor:
         self.sent = []
         self.failures = {}
         self.caps = dict(validate.CAPS)
-        self.max_cart = self.caps["wasc_bytes"]
-        self.mem_budget = 1024 * MiB
 
     def broadcast(self, msg, droppable=False):
         self.sent.append(msg)
@@ -168,6 +177,23 @@ class SlowDisk:
         return [i for i, e in enumerate(self.log) if e == ("replace", path)]
 
 
+def install(lib, gid, data, **fields):
+    """data installed as the fetch worker installs it: the tree, and its
+    installed.json. Returns (the validation, the archive's sha256)."""
+    path = os.path.join(lib.downloads, gid + ".cmx")
+    with open(path, "wb") as f:
+        f.write(data)
+    res = validate.validate(path)
+    assert res["ok"], res
+    validate.extract(path, lib.cart(gid))
+    sha = validate.sha256_file(path)
+    os.unlink(path)
+    with open(lib.installed_path(gid), "w") as f:
+        json.dump({"size": len(data), "sha256": sha, "etag": '"e"', "last_modified": None,
+                   "installed_at": 1700000000.0, "validation": res, **fields}, f)
+    return res, sha
+
+
 class StoreCase(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="m3lib-store-")
@@ -186,19 +212,21 @@ class StoreCase(unittest.TestCase):
         shutil.rmtree(self.root, ignore_errors=True)
 
     def url(self, name):
-        return f"http://127.0.0.1:9/{name}.wasc"
+        return f"http://127.0.0.1:9/{name}.cmx"
 
     def game(self, name, state="not_installed", cart=False):
-        """A game put straight into the library, on disk and flushed."""
+        """A game put straight into the library, on disk and flushed; with
+        cart, installed as the fetch worker would."""
         url = urls.normalize(self.url(name))
         gid = urls.game_id(url)
         os.makedirs(self.lib.dir(gid))
         rec = self.lib.new_record(url, url, gid)
         rec["state"] = state
         if cart:
-            with open(self.lib.cart(gid), "wb") as f:
-                f.write(b"cart")
-            rec["size"] = 4
+            data = globals()["cart"]()
+            res, sha = install(self.lib, gid, data)
+            self.lib.apply_validation(rec, res)
+            rec.update(size=len(data), sha256=sha)
         with self.sup.lock:
             self.lib.games[gid] = rec
             self.lib.write(rec)
@@ -307,6 +335,8 @@ class WriterTest(StoreCase):
         self.assertEqual(self.on_disk(b)["error"]["detail"], "downloading")
         self.assertEqual(self.on_disk(a)["state"], "not_installed")
         self.assertFalse(os.path.exists(self.lib.cart(a)))
+        self.assertFalse(os.path.exists(self.lib.installed_path(a)))
+        self.assertEqual(sorted(os.listdir(self.lib.root)), sorted([a, b]), "the tree's trash emptied")
         print(f"\n  {STALL:.0f} s stall: {len(took)} commands, slowest {max(took) * 1000:.1f} ms; "
               f"lock waits up to {max(waits) * 1000:.2f} ms", file=sys.stderr)
 
@@ -334,16 +364,21 @@ class WriterTest(StoreCase):
         self.assertEqual(len(self.disk.dir_syncs(saves)), 1)
         self.assertEqual(os.listdir(self.lib.dir(a)), ["game.json"])
 
-    def test_a_cart_unlink_is_durable_before_the_record_says_so(self):
+    def test_a_trees_removal_is_durable_before_the_record_says_so(self):
         a = self.game("a", "installed", cart=True)
         self.disk.log.clear()
         self.assertTrue(self.cmd("uninstall", id=a)[0]["ok"])
+        # Out of the game's directory at once, deleted on the writer's
+        # thread: a big tree is tens of thousands of unlinks.
+        self.assertEqual(os.listdir(self.lib.dir(a)), ["game.json"])
         self.assertTrue(self.lib.writer.flush(10))
         synced = self.disk.dir_syncs(self.lib.dir(a))
         renamed = self.disk.replaces(self.lib.record_path(a))
         self.assertTrue(synced and renamed, self.disk.log)
-        self.assertLess(synced[0], renamed[0], "the record landed before the cart's unlink was synced")
+        self.assertLess(synced[0], renamed[0], "the record landed before the tree's removal was synced")
         self.assertEqual(self.on_disk(a)["state"], "not_installed")
+        self.assertEqual(self.sup.events.kinds("uninstalled")[0]["removed_cart"], True)
+        self.assertEqual(sorted(os.listdir(self.lib.root)), [a])
 
     def test_a_write_doesnt_move_ahead_of_a_barrier(self):
         a, b = self.game("a"), self.game("b")
@@ -453,8 +488,8 @@ class KeptDownloads(StoreCase):
         os.chmod(worker, 0o755)
         self.sup.args.fetch_python = worker
         self.log = os.path.join(self.root, "worker.log")
-        self.env = dict(FAKE_MODE="hold", FAKE_LOG=self.log)
-        self.old_env = {k: os.environ.get(k) for k in ("FAKE_MODE", "FAKE_LOG", "FAKE_CART")}
+        self.env = dict(FAKE_MODE="hold", FAKE_LOG=self.log, FAKE_SPIKE=SPIKE)
+        self.old_env = {k: os.environ.get(k) for k in ("FAKE_MODE", "FAKE_LOG", "FAKE_CART", "FAKE_SPIKE")}
 
     def tearDown(self):
         for k, v in self.old_env.items():
@@ -538,35 +573,66 @@ class KeptDownloads(StoreCase):
         self.assertEqual(self.cmd("discard_download", id=e)[0]["error"], "installed")
         self.assertEqual(self.cmd("discard_download", id="nope")[0]["error"], "no_such_game")
 
-    def test_the_sidecar_stays_until_the_record_of_the_install_is_down(self):
-        # The worker's sidecar has the cart's hash. Deleted before the
-        # record that says "installed" is on disk, a crash in between left
-        # a restart to read the whole cart (minutes for a big one).
-        self.env["FAKE_CART"] = os.path.join(self.root, "cart.wasc")
+    def test_an_install(self):
+        self.env["FAKE_CART"] = os.path.join(self.root, "c.cmx")
+        data = cart(manifest={**DEFAULT_MANIFEST, "name": "Installed"})
         with open(self.env["FAKE_CART"], "wb") as f:
-            f.write(cart())
+            f.write(data)
         c, _ = self.start("c", mode="install")
-        self.disk.gate.clear()  # the record's write waits on the card
         open(os.path.join(self.lib.downloads, c + ".go"), "w").close()
         self.assertTrue(self.wait_download_end())
         with self.sup.lock:
-            self.assertEqual(self.lib.games[c]["state"], "installed")
-        time.sleep(0.2)
-        self.assertEqual(self.on_disk(c)["state"], "downloading")
-        self.assertTrue(os.path.exists(self.lib.sidecar(c)), "deleted with the record not yet down")
-        self.disk.gate.set()
+            rec = self.lib.games[c]
+            self.assertEqual((rec["state"], rec["name"], rec["runtime"], rec["size"]),
+                             ("installed", "Installed", "couchmix-1", len(data)))
+            self.assertEqual(rec["validation"]["program"]["path"], "bin/game")
+            self.assertIsNone(self.lib.check_installed(c))
         self.assertTrue(self.lib.writer.flush(10))
         self.assertEqual(self.on_disk(c)["state"], "installed")
-        self.assertFalse(os.path.exists(self.lib.sidecar(c)))
+        self.assertEqual(os.listdir(self.lib.downloads), [])
+        self.assertEqual(self.cmd("download", id=c)[0]["error"], "already_installed")
 
-    def test_reconcile_drops_an_installed_games_sidecar(self):
+    def test_a_worker_that_died_after_its_install(self):
+        # Killed between its installed.json and its last line: the disk
+        # decides, as after a restart.
+        self.env["FAKE_CART"] = os.path.join(self.root, "c.cmx")
+        with open(self.env["FAKE_CART"], "wb") as f:
+            f.write(cart())
+        c, _ = self.start("c", mode="install_quiet")
+        open(os.path.join(self.lib.downloads, c + ".go"), "w").close()
+        self.assertTrue(self.wait_download_end())
+        with self.sup.lock:
+            rec = self.lib.games[c]
+            self.assertEqual((rec["state"], rec["etag"], rec["error"]), ("installed", '"e"', None))
+        self.assertEqual([m["state"] for m in self.sup.sent if m.get("event") == "download"][-1], "installed")
+
+    def test_a_worker_that_died_part_way_leaves_nothing_behind(self):
+        # A root.part from a worker killed while it unpacked, and a root
+        # without its installed.json from one killed after its rename.
+        c, dl = self.start("c")
+        os.makedirs(os.path.join(self.lib.root_part(c), "bin"))
+        os.makedirs(os.path.join(self.lib.cart(c), "bin"))
+        os.kill(dl.proc.pid, signal.SIGKILL)
+        self.assertTrue(self.wait_download_end())
+        with self.sup.lock:
+            rec = self.lib.games[c]
+            self.assertEqual((rec["state"], rec["partial"]["got"]), ("failed", 1000))
+        self.assertEqual(os.listdir(self.lib.dir(c)), ["game.json"])
+        self.assertTrue(self.lib.writer.flush(10))
+        self.assertEqual(sorted(os.listdir(self.lib.root)), [c])
+
+    def test_reconcile_drops_an_installed_games_download(self):
         c = self.game("c", state="installed", cart=True)
         with open(self.lib.sidecar(c), "w") as f:
-            json.dump({"size": 4, "sha256": "0" * 64}, f)
+            json.dump({"url": "u"}, f)
+        with open(self.lib.part(c), "w") as f:
+            f.write("x")
         notes = self.lib.reconcile()
         self.assertIn(("sidecar_removed", c + ".json"), notes)
-        self.assertTrue(self.lib.writer.flush(10))
+        self.assertIn(("download_removed", c + ".part"), notes)
         self.assertEqual(os.listdir(self.lib.downloads), [])
+        with self.sup.lock:
+            self.assertEqual(self.lib.games[c]["state"], "installed")
 
     def test_verifying_is_slowed_while_a_game_is_in_front(self):
         # The worker is given a flag file in the runtime directory, there
@@ -591,14 +657,15 @@ class KeptDownloads(StoreCase):
         self.assertTrue(self.wait_download_end())
 
 
-class BigCarts(unittest.TestCase):
-    """Nothing reads a whole installed cart under the lock, where a big
-    one would hold the supervisor for minutes (~90 MiB/s on the Pi's card):
-    launch checks the file's identity, and a cart adopted after a crash
-    takes the hash its worker wrote down."""
+class Trees(unittest.TestCase):
+    """The installed tree. Nothing reads one whole under the lock, where a
+    big one (tens of thousands of files, gigabytes) would hold the
+    supervisor for minutes: a launch looks for the manifest and the
+    program, and an install the record doesn't know is taken from its
+    installed.json."""
 
     def setUp(self):
-        self.root = tempfile.mkdtemp(prefix="m3lib-big-")
+        self.root = tempfile.mkdtemp(prefix="m21lib-tree-")
         self.sup = FakeSupervisor(self.root, sys.executable)
         self.lib = store.Library(self.sup)
         self.hashed = []
@@ -611,135 +678,251 @@ class BigCarts(unittest.TestCase):
 
     def tearDown(self):
         validate.sha256_file = self.real_sha
+        self.lib.writer.flush(10)
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def put(self, gid, data, state="installed", **fields):
-        """A game whose cart is data, installed as the fetch worker would."""
-        url = f"http://127.0.0.1:9/{gid}.wasc"
-        gid = urls.game_id(urls.normalize(url))
+    def put(self, name, data=None, state="installed", record=True, **fields):
+        """A game whose cart is data, installed as the fetch worker would;
+        the record says so too unless record is False."""
+        url = urls.normalize(f"http://127.0.0.1:9/{name}.cmx")
+        gid = urls.game_id(url)
         os.makedirs(self.lib.dir(gid))
-        path = self.lib.cart(gid)
-        with open(path, "wb") as f:
-            f.write(data)
-        os.chmod(path, 0o444)
-        rec = self.lib.new_record(url, urls.normalize(url), gid)
-        rec.update(state=state, size=len(data), sha256=validate.sha256_file(path), **fields)
+        data = cart() if data is None else data
+        res, sha = install(self.lib, gid, data)
+        rec = self.lib.new_record(url, url, gid)
+        rec["state"] = state
+        if record:
+            self.lib.apply_validation(rec, res)
+            rec.update(size=len(data), sha256=sha)
+        rec.update(fields)
         self.lib.games[gid] = rec
         self.hashed.clear()
         return gid, rec
 
-    def test_launch_checks_the_files_identity_not_its_bytes(self):
-        gid, rec = self.put("a", cart())
-        rec["cart_id"] = validate.cart_id(os.stat(self.lib.cart(gid)))
-        self.assertIsNone(self.lib.check_installed(gid))
+    def test_a_launch_reads_nothing_whole(self):
+        gid, rec = self.put("a", cart(files=[(f"assets/{i}.bin", b"x" * 1000) for i in range(50)]))
+        opened = []
+        real_open = open
+
+        def counting_open(path, *a, **kw):
+            opened.append(path)
+            return real_open(path, *a, **kw)
+        import builtins
+        builtins.open = counting_open
+        try:
+            self.assertIsNone(self.lib.check_installed(gid))
+        finally:
+            builtins.open = real_open
+        self.assertEqual(opened, [self.lib.installed_path(gid)])
         self.assertEqual(self.hashed, [])
-
-    def test_a_cart_from_before_identities_is_hashed_once(self):
-        gid, rec = self.put("b", cart())
-        self.assertIsNone(rec["cart_id"])
-        self.assertIsNone(self.lib.check_installed(gid))
-        self.assertEqual(len(self.hashed), 1)
-        self.assertEqual(rec["cart_id"], validate.cart_id(os.stat(self.lib.cart(gid))))
-        self.assertIsNone(self.lib.check_installed(gid))
-        self.assertEqual(len(self.hashed), 1)
-
-    def test_a_touched_cart_is_hashed_and_a_changed_one_taken_out(self):
-        gid, rec = self.put("c", cart())
-        path = self.lib.cart(gid)
-        rec["cart_id"] = validate.cart_id(os.stat(path))
-        # The same bytes, another file (a new inode, or the old one's number
-        # with new times): read, and kept. A file's times move by the
-        # kernel's tick, so the test waits one out before each change.
-        with open(path, "rb") as f:
-            data = f.read()
-        time.sleep(0.05)
-        os.unlink(path)
-        with open(path, "wb") as f:
-            f.write(data)
-        self.assertIsNone(self.lib.check_installed(gid))
-        self.assertEqual(len(self.hashed), 1)
-        # Other bytes, the same size: taken out.
-        time.sleep(0.05)
-        os.chmod(path, 0o644)
-        with open(path, "r+b") as f:
-            f.seek(len(data) - 30)
-            f.write(b"\xff")
-        self.assertEqual(self.lib.check_installed(gid)[0], "cart_changed")
-        self.assertFalse(os.path.exists(path))
-        self.assertEqual((rec["state"], rec["cart_id"]), ("failed", None))
-
-    def test_a_cart_copied_with_its_times_isnt_read(self):
-        # The home copied to a bigger card (rsync -a, cp -a) or put back
-        # from a backup: a new inode and ctime, the same size and mtime.
-        # It was hashed under the lock, about 3 minutes for 16 GiB.
-        gid, rec = self.put("h", cart())
-        path = self.lib.cart(gid)
-        rec["cart_id"] = validate.cart_id(os.stat(path))
-        time.sleep(0.05)
-        shutil.copy2(path, path + ".copy")
-        os.replace(path + ".copy", path)
-        st = os.stat(path)
-        self.assertNotEqual(validate.cart_id(st), rec["cart_id"])
-        self.assertIsNone(self.lib.check_installed(gid))
-        self.assertEqual(self.hashed, [])
-        self.assertEqual(rec["cart_id"], validate.cart_id(st), "the new identity kept")
-        self.assertEqual(self.sup.events.kinds("cart_moved")[0]["id"], gid)
-
-    def test_an_adopted_cart_takes_its_workers_hash(self):
-        # The worker renamed it in and died before its last line: its
-        # sidecar has the hash it computed as it downloaded.
-        gid, rec = self.put("d", cart(), state="downloading")
-        with open(self.lib.sidecar(gid), "w") as f:
-            json.dump({"url": rec["normalized_url"], "etag": '"e"', "size": rec["size"],
-                       "sha256": rec["sha256"]}, f)
-        sha, rec["sha256"] = rec["sha256"], None
-        self.lib.reconcile_one(rec, [])
-        self.assertEqual((rec["state"], rec["sha256"], rec["etag"]), ("installed", sha, '"e"'))
-        self.assertEqual(rec["cart_id"], validate.cart_id(os.stat(self.lib.cart(gid))))
-        self.assertEqual(self.hashed, [])
-        # Kept until the record that has its hash is down: reconcile
-        # writes it, and drops the sidecar after.
-        self.assertTrue(os.path.exists(self.lib.sidecar(gid)))
-        rec["state"] = "downloading"
-        with open(self.lib.record_path(gid), "w") as f:
-            json.dump(rec, f)
-        self.lib.games.clear()
-        notes = self.lib.reconcile()
-        self.assertIn(("cart_adopted", gid), notes)
-        self.assertTrue(self.lib.writer.flush(10))
-        with open(self.lib.record_path(gid)) as f:
-            self.assertEqual(json.load(f)["sha256"], sha)
-        self.assertFalse(os.path.exists(self.lib.sidecar(gid)))
-        self.assertEqual(self.hashed, [])
-
-    def test_without_the_workers_hash_an_adopted_cart_is_read(self):
-        gid, rec = self.put("e", cart(), state="downloading")
-        with open(self.lib.sidecar(gid), "w") as f:
-            json.dump({"url": rec["normalized_url"], "size": rec["size"] + 1, "sha256": "0" * 64}, f)
-        sha, rec["sha256"] = rec["sha256"], None
-        self.lib.reconcile_one(rec, [])
-        self.assertEqual((rec["state"], rec["sha256"]), ("installed", sha))
-        self.assertEqual(self.hashed, [self.lib.cart(gid)])
-
-    def test_an_adopted_cart_is_judged_by_the_supervisors_caps(self):
-        # A worker installed it under the supervisor's caps; the record
-        # wasn't written. Judged by the defaults instead, it was deleted.
-        files = [("assets/a.bin", os.urandom(4096))]
-        gid, rec = self.put("f", cart(files=files), state="downloading")
-        self.sup.caps = {**validate.CAPS, "entry_bytes": 1000}
-        self.lib.reconcile_one(rec, [])
-        self.assertEqual((rec["state"], rec["unplayable"]["reason"]), ("unplayable", "file_too_large"))
-        gid, rec = self.put("g", cart(files=files), state="downloading")
-        self.sup.caps = {**validate.CAPS, "entry_bytes": 8192}
-        self.lib.reconcile_one(rec, [])
         self.assertEqual(rec["state"], "installed")
-        self.assertTrue(os.path.exists(self.lib.cart(gid)))
+
+    def test_a_missing_tree(self):
+        gid, rec = self.put("b")
+        shutil.rmtree(self.lib.cart(gid))
+        self.assertEqual(self.lib.check_installed(gid)[0], "not_installed")
+        self.assertEqual(rec["state"], "not_installed")
+
+    def test_a_changed_tree_is_taken_out(self):
+        def broken(how):
+            gid, rec = self.put(how)
+            root = self.lib.cart(gid)
+            if how == "no_program":
+                os.unlink(os.path.join(root, "bin", "game"))
+            elif how == "program_a_dir":
+                os.unlink(os.path.join(root, "bin", "game"))
+                os.mkdir(os.path.join(root, "bin", "game"))
+            elif how == "program_a_link":
+                os.unlink(os.path.join(root, "bin", "game"))
+                os.symlink("/bin/true", os.path.join(root, "bin", "game"))
+            elif how == "no_manifest":
+                os.unlink(os.path.join(root, "manifest.json"))
+            elif how == "no_installed_json":
+                os.unlink(self.lib.installed_path(gid))
+            elif how == "installed_json_damaged":
+                with open(self.lib.installed_path(gid), "w") as f:
+                    f.write("{")
+            elif how == "another_install":
+                rec["sha256"] = "0" * 64
+            elif how == "a_record_with_a_bad_path":
+                rec["validation"] = {**rec["validation"], "program": {"path": "../../bin/sh"}}
+            return gid, rec
+
+        for how in ("no_program", "program_a_dir", "program_a_link", "no_manifest", "no_installed_json",
+                    "installed_json_damaged", "another_install", "a_record_with_a_bad_path"):
+            gid, rec = broken(how)
+            self.assertEqual(self.lib.check_installed(gid), ("cart_changed", store.CART_CHANGED), how)
+            self.assertEqual((rec["state"], rec["error"]["reason"]), ("failed", "cart_changed"))
+            left = set(os.listdir(self.lib.dir(gid))) & {"root", "root.part", "installed.json"}
+            self.assertEqual(left, set(), how)
+        self.assertTrue(self.lib.writer.flush(10))
+        self.assertEqual([n for n in os.listdir(self.lib.root) if n.startswith(".trash-")], [])
+
+    def test_an_install_the_record_doesnt_know_is_adopted(self):
+        # The worker installed it and died before its last line: its
+        # installed.json says what the tree is. Nothing is hashed.
+        gid, rec = self.put("d", state="downloading", record=False)
+        with open(self.lib.part(gid), "w") as f:
+            f.write("left behind")
+        with open(self.lib.sidecar(gid), "w") as f:
+            json.dump({"url": rec["normalized_url"]}, f)
+        notes = []
+        self.lib.reconcile_one(rec, notes)
+        with open(self.lib.installed_path(gid)) as f:
+            inst = json.load(f)
+        self.assertEqual((rec["state"], rec["size"], rec["sha256"], rec["etag"]),
+                         ("installed", inst["size"], inst["sha256"], '"e"'))
+        self.assertEqual((rec["name"], rec["runtime"], rec["installed_at"]), ("Test Cart", "couchmix-1", 1700000000.0))
+        self.assertIn(("cart_adopted", gid), notes)
+        self.assertEqual(os.listdir(self.lib.downloads), [])
+        self.assertEqual(self.hashed, [])
+        self.assertIsNone(self.lib.check_installed(gid))
+
+    def test_half_an_install_goes(self):
+        gid, rec = self.put("e", state="downloading", record=False)
+        os.unlink(self.lib.installed_path(gid))
+        os.makedirs(self.lib.root_part(gid))
+        notes = []
+        self.lib.reconcile_one(rec, notes)
+        self.assertIn(("half_install_removed", gid), notes)
+        self.assertEqual((rec["state"], rec["error"]["kind"]), ("failed", "interrupted"))
+        self.assertEqual(os.listdir(self.lib.dir(gid)), [])
+        # An installed record whose installed.json is gone: not installed.
+        gid, rec = self.put("f")
+        os.unlink(self.lib.installed_path(gid))
+        notes = []
+        self.lib.reconcile_one(rec, notes)
+        self.assertEqual(rec["state"], "not_installed")
+        self.assertEqual([w for w, _ in notes], ["half_install_removed", "cart_missing"])
+
+    def test_the_runtime_judged_again(self):
+        # Refused for a runtime this console doesn't have: judged again at
+        # each start, so a console that gains it takes the cart.
+        gid, rec = self.put("g", record=False, state="unplayable")
+        shutil.rmtree(self.lib.cart(gid))
+        os.unlink(self.lib.installed_path(gid))
+        res = validate.validate(write_cart(self.root, cart(manifest={**DEFAULT_MANIFEST, "runtime": "couchmix-2"})))
+        self.assertEqual(res["reason"], "runtime_unsupported")
+        self.lib.apply_validation(rec, res)
+        self.lib.set_unplayable(rec, res["reason"], res["detail"], "validation")
+        notes = []
+        self.lib.reconcile_one(rec, notes)
+        self.assertEqual((rec["state"], notes), ("unplayable", []))
+        old = validate.mf.RUNTIME
+        validate.mf.RUNTIME = "couchmix-2"
+        try:
+            self.lib.reconcile_one(rec, notes)
+        finally:
+            validate.mf.RUNTIME = old
+        self.assertEqual((rec["state"], rec["unplayable"]), ("not_installed", None))
+        self.assertIn(("runtime_now_playable", gid), notes)
+
+    def test_an_install_for_a_runtime_this_console_lost(self):
+        gid, rec = self.put("h")
+        old = validate.mf.RUNTIME
+        validate.mf.RUNTIME = "couchmix-2"
+        notes = []
+        try:
+            self.lib.reconcile_one(rec, notes)
+        finally:
+            validate.mf.RUNTIME = old
+        self.assertEqual((rec["state"], rec["unplayable"]["reason"], rec["unplayable"]["source"]),
+                         ("unplayable", "runtime_unsupported", "validation"))
+        self.assertIn(("runtime_now_refused", gid), notes)
+        self.assertEqual(os.listdir(self.lib.dir(gid)), [])
+
+    def test_a_runner_refusal_stays_with_its_tree(self):
+        gid, rec = self.put("i")
+        self.lib.record_run(gid, 0, 1.0, "missing_library", "libfoo.so.1: not found", 127, None)
+        self.assertEqual((rec["state"], rec["unplayable"]["source"]), ("unplayable", "runner"))
+        self.lib.reconcile_one(rec, [])
+        self.assertEqual(rec["state"], "unplayable")
+        self.assertTrue(os.path.isdir(self.lib.cart(gid)))
+        # Refused by the runner for its runtime, which this console has:
+        # adopted, and judged again on Play.
+        self.lib.set_unplayable(rec, "runtime_unsupported", "built for runtime x", "runner")
+        self.lib.reconcile_one(rec, [])
+        self.assertEqual((rec["state"], rec["unplayable"]), ("installed", None))
+        # Its tree gone, a runner's refusal is gone with it.
+        self.lib.set_unplayable(rec, "missing_library", "x", "runner")
+        shutil.rmtree(self.lib.cart(gid))
+        self.lib.reconcile_one(rec, [])
+        self.assertEqual(rec["state"], "not_installed")
+
+    def test_what_the_runner_refuses_for(self):
+        gid, rec = self.put("j")
+        for reason in ("jail_failed", "save_too_large", "crashed", "oom"):
+            self.lib.record_run(gid, 0, 1.0, reason, "x", 1, None)
+            self.assertEqual(rec["state"], "installed", reason)
+        for reason in ("missing_library", "runtime_unsupported", "static_binary", "bad_elf"):
+            rec["state"] = "installed"
+            self.lib.record_run(gid, 0, 1.0, reason, "x", 1, None)
+            self.assertEqual(rec["state"], "unplayable", reason)
+        self.lib.record_info(gid, 1 << 20)
+        self.assertEqual(rec["save_size"], 1 << 20)
+
+    def test_a_wasm_cart_from_before(self):
+        # Installed, or refused, by a console that played wasm carts: the
+        # .wasc goes, and Download judges what the URL serves today.
+        gids = []
+        for name, state, u in (("w1", "installed", None),
+                               ("w2", "unplayable", {"reason": "abi_unsupported", "detail": "built for wasmcart ABI 3",
+                                                     "source": "validation"}),
+                               ("w3", "unplayable", {"reason": "abi_too_new", "detail": "x", "source": "runner"})):
+            url = urls.normalize(f"http://127.0.0.1:9/{name}.wasc")
+            gid = urls.game_id(url)
+            os.makedirs(self.lib.dir(gid))
+            with open(os.path.join(self.lib.dir(gid), "cart.wasc"), "wb") as f:
+                f.write(b"PK\x03\x04 a wasm cart")
+            open(os.path.join(self.lib.dir(gid), "cart.wasc.tmp-12"), "w").close()
+            rec = {**self.lib.new_record(url, url, gid), "state": state, "unplayable": u, "abi": 4,
+                   "gl": True, "stubbed_gl": [], "cart_id": [1, 2, 3, 4], "size": 21}
+            with open(self.lib.record_path(gid), "w") as f:
+                json.dump(rec, f)
+            gids.append(gid)
+        notes = self.lib.reconcile()
+        self.assertTrue(self.lib.writer.flush(10))
+        for gid in gids:
+            self.assertIn(("wasm_cart_removed", gid), notes)
+            self.assertEqual(self.lib.games[gid]["state"], "not_installed", gid)
+            self.assertEqual(os.listdir(self.lib.dir(gid)), ["game.json"])
+        self.assertIn(("refusal_lifted", f"{gids[1]}: abi_unsupported"), notes)
+
+    def test_storage_counts_the_trees_without_walking_them(self):
+        gid, rec = self.put("k", cart(files=[("assets/a.bin", b"x" * 10_000)]))
+        r = self.lib.cmd_storage({})
+        self.assertEqual(r["carts_bytes"], rec["validation"]["unpacked_total"])
+        self.assertGreater(r["carts_bytes"], 10_000)
 
     def test_storage_leaves_out_roots_blocks(self):
         st = os.statvfs(self.lib.root)
         r = self.lib.cmd_storage({})
         self.assertEqual(r["total"], (st.f_blocks - st.f_bfree + st.f_bavail) * st.f_frsize)
         self.assertLessEqual(r["free"], r["total"])
+
+    def test_the_network_answer_follows_the_endpoints(self):
+        gid, rec = self.put("l")
+        rec["network"] = "deny"
+        res = validate.validate(write_cart(self.root, cart()))
+        self.lib.apply_validation(rec, res)
+        self.assertEqual(rec["network"], "deny", "the same list")
+        eps = [{"host": "scores.example.com", "port": 443, "proto": "tcp"}]
+        res = validate.validate(write_cart(self.root, cart(manifest={**DEFAULT_MANIFEST, "net": {"endpoints": eps}})))
+        self.lib.apply_validation(rec, res)
+        self.assertEqual((rec["endpoints"], rec["domains"], rec["network"]), (eps, [], None))
+
+    def test_a_record_has_no_wasm_fields(self):
+        rec = self.lib.new_record("http://x/a.cmx", "http://x/a.cmx", "a")
+        for k in ("abi", "runner_abi", "gl", "stubbed_gl", "cart_id"):
+            self.assertNotIn(k, rec)
+        self.assertEqual((rec["runtime"], rec["endpoints"], rec["domains"]), (None, [], []))
+
+
+def write_cart(d, data):
+    path = os.path.join(d, "c.cmx")
+    with open(path, "wb") as f:
+        f.write(data)
+    return path
 
 
 if __name__ == "__main__":

@@ -1,38 +1,54 @@
 #!/usr/bin/env python3
-"""The install-time validator: one test per rule, with carts built here.
+"""The install-time validator and the unpacking: one test per rule, with
+carts built here around programs written byte by byte, and real programs
+from gcc when it's there (the sim image has it).
 
   python3 tests/test_library_validator.py -v        (from spike/; stdlib only)
 """
 
+import glob
 import io
 import json
 import os
 import shutil
+import stat
+import subprocess
+import sys
 import tempfile
 import time
 import tracemalloc
 import unittest
 import zipfile
+import zlib
 
-from test_library_kit import (DEFAULT_MANIFEST, MiB, big_zip, bomb_cart, cart, deflate, fixture, imp_func,
-                              imp_global, imp_mem, imp_table, imp_tag, name, patch_declared_size,
-                              raw_zip, section, spike_cart, thread_cart, wasm, write)
+from test_library_kit import (DEFAULT_MANIFEST, EM_X86_64, MiB, PNG, SDL2, CARTS, FIXTURES, SPIKE, big_zip,
+                              bomb_cart, cart, deflate, elf, no_present_program, patch_declared_size, raw_zip,
+                              spike_cart, static_program, write, x86_program)
 
 from library import validate
 
-URL = "https://example.com/games/space-race.wasc"
+URL = "https://example.com/games/space-race.cmx"
+SMALLFS = os.environ.get("COUCHMIX_TEST_SMALLFS")
+
+
+def manifest(**kw):
+    """DEFAULT_MANIFEST with kw; a value of None takes the key out."""
+    m = {**DEFAULT_MANIFEST, **kw}
+    return {k: v for k, v in m.items() if v is not None}
 
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.mkdtemp(prefix="m3lib-val-")
+        self.dir = tempfile.mkdtemp(prefix="m21lib-val-")
 
     def tearDown(self):
         shutil.rmtree(self.dir, ignore_errors=True)
 
+    def path(self, data, name="c.cmx"):
+        return write(os.path.join(self.dir, name), data)
+
     def check(self, data, url=URL, **kw):
-        path = write(os.path.join(self.dir, "c.wasc"), data)
-        return validate.validate(path, url=url, **kw)
+        return validate.validate(self.path(data), url=url, **kw)
 
     def refused(self, data, reason, **kw):
         r = self.check(data, **kw)
@@ -51,11 +67,21 @@ class ZipRules(Base):
     def test_minimal_cart_is_accepted(self):
         r = self.accepted(cart())
         self.assertEqual(r["meta"]["name"], "Test Cart")
-        self.assertEqual(r["wasm"]["entry"], "cart.wasm")
-        self.assertEqual(r["wasm"]["mem_min_bytes"], 64 * 1024)
+        self.assertEqual(r["program"]["exec"], ["bin/game"])
+        self.assertEqual(r["program"]["path"], "bin/game")
+        self.assertEqual(r["program"]["bytes"], len(elf()))
+        self.assertEqual(r["program"]["interp"], validate.INTERP)
+        self.assertEqual(r["program"]["needed"], [SDL2, "libc.so.6"])
+        self.assertEqual((r["runtime"], r["save_max"]), ("couchmix-1", 16 * MiB))
+        self.assertEqual((r["meta"]["runtime"], r["meta"]["save_max"]), ("couchmix-1", 16 * MiB))
+        self.assertEqual((r["files"], r["unpacked_total"]),
+                         (2, len(elf()) + len(json.dumps(DEFAULT_MANIFEST))))
+        self.assertEqual((r["meta"]["domains"], r["meta"]["endpoints"]), ([], []))
+        self.assertTrue(r["full"])
+        self.assertEqual(json.loads(json.dumps(r)), r)
 
     def test_not_a_zip(self):
-        self.refused(b"\0asm\x01\x00\x00\x00" + b"x" * 100, "not_a_zip")
+        self.refused(elf(), "not_a_zip")
         self.refused(b"<!doctype html><html></html>", "not_a_zip")
         self.refused(b"", "not_a_zip")
 
@@ -64,10 +90,10 @@ class ZipRules(Base):
         self.refused(b"MZ junk" + cart(), "not_a_zip")
         # A whole zip in front of another: the magic is there, but the
         # archive Python finds (through the last central directory) doesn't
-        # start at 0, and miniz might read it differently.
-        self.refused(cart(manifest={"name": "decoy"}) + cart(), "zip_ambiguous")
+        # start at 0, and another reader might read it differently.
+        self.refused(cart(manifest=manifest(name="decoy")) + cart(), "zip_ambiguous")
         # Same, built by hand with relative offsets.
-        inner = raw_zip([{"name": "cart.wasm", "data": wasm()}], prefix=b"PK\x03\x04" + b"\0" * 60)
+        inner = raw_zip([{"name": "bin/game", "data": elf()}], prefix=b"PK\x03\x04" + b"\0" * 60)
         self.refused(inner, "zip_ambiguous")
 
     def test_truncated_zip(self):
@@ -75,11 +101,11 @@ class ZipRules(Base):
         self.refused(data[:len(data) - 30], "zip_damaged")
 
     def test_duplicate_names(self):
-        self.refused(cart(files=[("cart.wasm", wasm())]), "zip_ambiguous")
+        self.refused(cart(files=[("bin/game", elf())]), "zip_ambiguous")
         self.refused(cart(files=[("assets/a.png", b"1"), ("assets/a.png", b"2")]), "zip_ambiguous")
 
     def test_case_colliding_names(self):
-        self.refused(cart(files=[("CART.WASM", wasm())]), "zip_ambiguous")
+        self.refused(cart(files=[("BIN/GAME", elf())]), "zip_ambiguous")
         self.refused(cart(files=[("Manifest.json", b"{}")]), "zip_ambiguous")
         self.refused(cart(files=[("a/B.png", b"1"), ("a/b.png", b"2")]), "zip_ambiguous")
 
@@ -90,30 +116,26 @@ class ZipRules(Base):
         self.refused(cart(compression=zipfile.ZIP_LZMA), "zip_unsupported")
 
     def test_encrypted_entry(self):
-        data = raw_zip([{"name": "manifest.json", "data": b"{}"},
-                        {"name": "cart.wasm", "data": wasm(), "flags": 0x1}])
+        data = raw_zip([{"name": "manifest.json", "data": json.dumps(DEFAULT_MANIFEST).encode()},
+                        {"name": "bin/game", "data": elf(), "flags": 0x1}])
         self.refused(data, "zip_unsupported")
 
-    def test_wasc_size_cap(self):
+    def test_cart_size_cap(self):
         data = cart()
-        self.accepted(data, caps={"wasc_bytes": len(data)})
-        self.refused(data, "too_large", caps={"wasc_bytes": len(data) - 1})
+        self.accepted(data, caps={"cart_bytes": len(data)})
+        r = self.refused(data, "too_large", caps={"cart_bytes": len(data) - 1})
+        self.assertTrue(r["detail"].startswith("the cartridge is "))
 
     def test_the_caps(self):
-        # Raised on 2026-10-07 for much bigger games (docs/MILESTONE_003.md):
-        # the archive and its total, not what cart.wasm may be. One entry
-        # went from 256 MiB to 512 MiB on 2026-10-08.
+        # The archive and its total, raised on 2026-10-07 for much bigger
+        # games (docs/MILESTONE_003.md); one file 512 MiB since 2026-10-08;
+        # the program's own cap (wasm's 128 MiB was V8's); the manifest's,
+        # runner/manifest.py's.
         GiB = 1 << 30
-        self.assertEqual(validate.CAPS, {"wasc_bytes": 16 * GiB, "wasm_bytes": 128 * MiB,
+        self.assertEqual(validate.CAPS, {"cart_bytes": 16 * GiB, "program_bytes": 256 * MiB,
                                          "entry_bytes": 512 * MiB, "total_bytes": 64 * GiB,
                                          "entries": 100_000, "directory_bytes": 64 * MiB,
-                                         "manifest_bytes": MiB})
-
-    def test_wasm_declared_size_cap(self):
-        # Declares 129 MiB, holds a few hundred bytes: refused on the
-        # declaration alone, before anything is inflated.
-        self.refused(patch_declared_size(cart(compression=zipfile.ZIP_STORED), "cart.wasm", 129 * MiB),
-                     "file_too_large")
+                                         "manifest_bytes": 64 * 1024})
 
     def test_single_entry_cap(self):
         data = cart(files=[("assets/big.bin", b"x")], compression=zipfile.ZIP_STORED)
@@ -122,31 +144,25 @@ class ZipRules(Base):
         r = self.refused(patch_declared_size(data, "assets/big.bin", 513 * MiB), "file_too_large")
         self.assertEqual(r["detail"], "'assets/big.bin' unpacks to 513 MiB; the limit is 512 MiB")
         self.accepted(patch_declared_size(data, "assets/big.bin", 512 * MiB), full=False)
-        self.accepted(patch_declared_size(data, "assets/big.bin", 300 * MiB), full=False)
-
-    def test_no_entry_the_runner_cant_size(self):
-        # The runner gives an asset's size as an int32: whatever the caps
-        # say, 2 GiB or more is refused.
-        data = cart(files=[("assets/big.bin", b"x")], compression=zipfile.ZIP_STORED)
+        # Nothing about an int32 any more (the wasm runner's asset sizes).
         caps = {"entry_bytes": 4 << 30}
-        self.accepted(patch_declared_size(data, "assets/big.bin", (1 << 31) - 1), caps=caps, full=False)
-        r = self.refused(patch_declared_size(data, "assets/big.bin", 1 << 31), "file_too_large", caps=caps)
-        self.assertIn("the limit is 2 GiB", r["detail"])
+        self.accepted(patch_declared_size(data, "assets/big.bin", 1 << 31), caps=caps, full=False)
 
     def test_total_unpacked_cap(self):
         # 255 assets of 256 MiB are 63.75 GiB: in. 257 are over 64 GiB.
         def assets(n):
             return raw_zip([{"name": "manifest.json", "data": json.dumps(DEFAULT_MANIFEST).encode()},
-                            {"name": "cart.wasm", "data": wasm()}]
+                            {"name": "bin/game", "data": elf()}]
                            + [{"name": f"assets/{i}.bin", "data": b"x", "usize": 256 * MiB} for i in range(n)])
         r = self.accepted(assets(255), full=False)
-        self.assertEqual(r["wasm"]["unpacked_total"] >> 20, 255 * 256)
+        self.assertEqual(r["unpacked_total"] >> 20, 255 * 256)
+        self.assertEqual(r["files"], 257)
         r = self.refused(assets(257), "too_large")
         self.assertIn("unpacks to 64.3 GiB; the limit is 64 GiB", r["detail"])
         self.refused(assets(255), "too_large", caps={"total_bytes": 1 << 30})
 
     def test_entry_count_cap(self):
-        self.assertEqual(validate.CAPS["entries"], 100_000)  # the reference host's limit
+        self.assertEqual(validate.CAPS["entries"], 100_000)
         files = [(f"a/{i}", b"") for i in range(50)]
         r = self.refused(cart(files=files, compression=zipfile.ZIP_STORED), "too_large", caps={"entries": 51})
         self.assertIn("files", r["detail"])
@@ -155,7 +171,7 @@ class ZipRules(Base):
     def test_entry_count_counted_before_parsing(self):
         # The end record claims 2 entries; the directory holds 60. zipfile
         # would build all 60 (or millions) before anyone could count them.
-        entries = [{"name": "manifest.json", "data": b"{}"}, {"name": "cart.wasm", "data": wasm()}]
+        entries = [{"name": "manifest.json", "data": b"{}"}, {"name": "bin/game", "data": elf()}]
         entries += [{"name": f"a/{i}", "data": b""} for i in range(58)]
         data = bytearray(raw_zip(entries))
         eocd = data.rfind(b"PK\x05\x06")
@@ -169,21 +185,19 @@ class ZipRules(Base):
         files = [(f"a/{i}", b"") for i in range(70_000)]
         data = cart(files=files, compression=zipfile.ZIP_STORED)
         self.assertIn(b"PK\x06\x06", data[-200:])
-        self.accepted(data)
+        self.assertEqual(self.accepted(data)["files"], 70_002)
         self.refused(data, "too_large", caps={"entries": 69_999})
         self.refused(b"PK\x03\x04" + b"\0" * 60 + data, "zip_ambiguous")
 
     def test_directory_size_cap(self):
         # Entries with 64 KiB comments: zipfile reads the directory whole
         # and keeps every comment, so it's the directory's size that the
-        # check costs, whatever the entry count. A 125 MiB cart of 2,000
-        # took 299 MiB to check, and a bigger one was killed by the fetch
-        # worker's 512M MemoryMax, again on every Retry.
+        # check costs, whatever the entry count.
         def commented(n):
             buf = io.BytesIO()
             with zipfile.ZipFile(buf, "w") as z:
                 z.writestr("manifest.json", json.dumps(DEFAULT_MANIFEST))
-                z.writestr("cart.wasm", wasm())
+                z.writestr("bin/game", elf())
                 for i in range(n):
                     zi = zipfile.ZipInfo(f"a/{i}")
                     zi.comment = b"c" * 65535
@@ -195,7 +209,7 @@ class ZipRules(Base):
         r = self.refused(data, "too_large", caps={"directory_bytes": MiB})
         self.assertIn("directory is", r["detail"])
         # Over the 64 MiB cap: refused before the directory is read.
-        path = write(os.path.join(self.dir, "c.wasc"), commented(1100))
+        path = self.path(commented(1100))
         tracemalloc.start()
         try:
             r = validate.validate(path, url=URL)
@@ -222,28 +236,37 @@ class ZipRules(Base):
         self.assertEqual(seen, [], "the quick check reads no entry")
 
     def test_zip_bomb_declared_honestly(self):
-        # 300 MiB of zeros that packs to ~300 KB: refused from the
-        # central directory, without inflating.
+        # 300 MiB of zeros that packs to ~300 KB: refused from the central
+        # directory, without inflating. The program's cap...
         data = bomb_cart(300 * MiB)
         self.assertLess(len(data), 2 * MiB)
         t = time.monotonic()
-        self.refused(data, "file_too_large")
-        self.assertLess(time.monotonic() - t, 1.0)
+        r = self.refused(data, "file_too_large")
+        self.assertEqual(r["detail"], "the program 'bin/game' unpacks to 300 MiB; the limit is 256 MiB")
+        # ... and any file's.
+        r = self.refused(bomb_cart(600 * MiB, name="assets/zeros.bin"), "file_too_large")
+        self.assertEqual(r["detail"], "'assets/zeros.bin' unpacks to 600 MiB; the limit is 512 MiB")
+        self.assertLess(time.monotonic() - t, 2.0)
 
     def test_zip_bomb_lying_about_its_size(self):
         # Declares 4 KiB and really holds 300 MiB: zipfile stops at the
         # declared size, so it's cheap either way. The full check finds the
-        # CRC wrong; the quick one judges the prefix alone.
+        # CRC wrong; so does the quick one here, whose reads of the program
+        # buffer all 4 KiB of it.
         data = bomb_cart(300 * MiB, declared=4096)
         t = time.monotonic()
         self.refused(data, "zip_damaged")
-        r = self.check(data, full=False)
+        r = self.refused(data, "zip_damaged", full=False)
+        self.assertIn("Bad CRC", r["detail"])
         self.assertLess(time.monotonic() - t, 1.0)
-        self.assertLessEqual(r["wasm"]["prefix_bytes"] if r["wasm"] else 0, 4096)
+        # Lying about an asset, the quick check doesn't read it at all.
+        data = bomb_cart(300 * MiB, declared=4096, name="assets/zeros.bin")
+        self.assertTrue(self.check(data, full=False)["ok"])
+        self.refused(data, "zip_damaged")
 
     def test_crc_of_every_entry(self):
         # One flipped byte in an asset (stored, so it stays readable): only
-        # inflating every entry notices, as the runner would mid-game.
+        # inflating every entry notices, as the game would mid-level.
         good = cart(files=[("assets/level.bin", b"level data " * 100)], compression=zipfile.ZIP_STORED)
         bad = bytearray(good)
         bad[bad.find(b"level data ") + 3] ^= 0x01
@@ -253,53 +276,51 @@ class ZipRules(Base):
         self.assertTrue(self.check(bytes(bad), full=False)["ok"])
         self.accepted(good)
 
+    def test_deflate_helper_roundtrip(self):
+        # The hand-built zips use raw deflate; make sure zipfile agrees.
+        p, m = elf(), json.dumps(DEFAULT_MANIFEST).encode()
+        data = raw_zip([{"name": "manifest.json", "data": m},
+                        {"name": "bin/game", "data": deflate(p), "method": 8, "crc": zlib.crc32(p), "usize": len(p)}])
+        self.accepted(data)
+
 
 class Zip64(Base):
     """Carts over 4 GiB, which are zip64, built as files of holes so they
     cost nothing on disk. Assets are 256 MiB."""
 
     def big(self, n, **kw):
-        return big_zip(os.path.join(self.dir, "big.wasc"), [(f"assets/{i:02}.bin", 256 * MiB) for i in range(n)],
+        return big_zip(os.path.join(self.dir, "big.cmx"), [(f"assets/{i:02}.bin", 256 * MiB) for i in range(n)],
                        **kw)
 
     def test_over_4_gib(self):
-        # 20 x 256 MiB: 5 GiB, its last entries and its directory past
-        # 4 GiB, written by Python's zipfile (zip64 offsets from 2 GiB on,
-        # but in an archive big enough for miniz's check of them).
+        # 20 x 256 MiB: 5 GiB, its last entries and its directory past 4 GiB.
         path = self.big(20)
         self.assertGreater(os.path.getsize(path), 5 << 30)
         with zipfile.ZipFile(path) as z:
             self.assertGreater(z.getinfo("late.txt").header_offset, 1 << 32)
         r = validate.validate(path, full=False)
         self.assertTrue(r["ok"], r["detail"])
-        self.assertEqual(r["wasm"]["unpacked_total"] >> 20, 20 * 256)
+        self.assertEqual(r["unpacked_total"] >> 20, 20 * 256)
         r = validate.validate(path)
         self.assertTrue((r["ok"], r["full"]), r["detail"])
 
     def test_zip64_offsets_from_2_gib(self):
         # 11 x 256 MiB: 2.75 GiB. Python's zipfile gives the offsets past
-        # 2 GiB only in their zip64 field, which the runner reads since the
-        # fork's zip64-local-header-offset fix; so does this.
+        # 2 GiB only in their zip64 field; so do Info-ZIP, Go and Java, only
+        # where a field can't hold the value.
         path = self.big(11)
         with zipfile.ZipFile(path) as z:
             self.assertGreater(z.getinfo("assets/08.bin").header_offset, 1 << 31)
-        r = validate.validate(path, full=False)
-        self.assertTrue(r["ok"], r["detail"])
-        # As with zip64 only where a field can't hold the value (Info-ZIP,
-        # Go, Java).
+        self.assertTrue(validate.validate(path, full=False)["ok"])
         r = validate.validate(self.big(11, zip64_limit=0xFFFFFFFE), full=False)
         self.assertTrue(r["ok"], r["detail"])
 
     def test_a_small_cart_with_a_zip64_offset(self):
-        # The same, small: one entry's offset only in its zip64 field, with
-        # 32-bit sizes, in an archive of a few hundred bytes (checked
-        # against the runner itself in test_library_supervisor).
-        path = big_zip(os.path.join(self.dir, "z.wasc"), [("assets/a.bin", 100)], zip64_limit=150, late=False)
+        path = big_zip(os.path.join(self.dir, "z.cmx"), [("assets/a.bin", 100)], zip64_limit=150, late=False)
         with zipfile.ZipFile(path) as z:
             self.assertGreater(z.getinfo("assets/a.bin").header_offset, 150)
         r = validate.validate(path)
         self.assertTrue((r["ok"], r["full"]), r["detail"])
-        self.assertTrue(validate.validate(big_zip(path, [("assets/a.bin", 100)]))["ok"])
 
     def test_an_offset_past_the_end_is_damage(self):
         data = bytearray(cart(files=[("assets/a.bin", b"a" * 50)], compression=zipfile.ZIP_STORED))
@@ -309,496 +330,350 @@ class Zip64(Base):
         self.assertIn("past its end", r["detail"])
 
 
+class TreeRules(Base):
+    """What the zip is unpacked to: files and directories at paths inside
+    it, and nothing else (docs/MILESTONE_021.md, "The cart")."""
+
+    def test_paths_out_of_the_tree(self):
+        for name in ("../evil", "/etc/passwd", "assets/../../x", "a//b", "./a", "a/./b", "assets/..", "."):
+            r = self.refused(cart(files=[(name, b"x")]), "bad_tree")
+            self.assertIn("isn't a path inside", r["detail"], name)
+        # By hand too, where zipfile writes the name as given.
+        data = raw_zip([{"name": "manifest.json", "data": json.dumps(DEFAULT_MANIFEST).encode()},
+                        {"name": "bin/game", "data": elf()}, {"name": "../../.bashrc", "data": b"x"}])
+        self.refused(data, "bad_tree")
+
+    def test_symlinks(self):
+        link = stat.S_IFLNK | 0o777
+        r = self.refused(cart(files=[("assets/data", b"/etc/passwd", link)]), "bad_tree")
+        self.assertIn("symlink", r["detail"])
+        # The program itself, and a directory.
+        self.refused(cart(program=False, files=[("bin/game", b"/usr/bin/true", link)]), "bad_tree")
+        self.refused(cart(files=[("assets/", b"/home", link)]), "bad_tree")
+        # As another zip tool writes one.
+        data = raw_zip([{"name": "manifest.json", "data": json.dumps(DEFAULT_MANIFEST).encode()},
+                        {"name": "bin/game", "data": elf(), "mode": stat.S_IFREG | 0o755},
+                        {"name": "lib/libSDL2-2.0.so.0", "data": b"/usr/lib/x", "mode": link}])
+        self.refused(data, "bad_tree")
+
+    def test_special_files(self):
+        for kind in (stat.S_IFIFO, stat.S_IFCHR, stat.S_IFBLK, stat.S_IFSOCK):
+            r = self.refused(cart(files=[("assets/dev", b"", kind | 0o644)]), "bad_tree")
+            self.assertIn("isn't a file or a directory", r["detail"])
+
+    def test_a_path_both_a_file_and_a_directory(self):
+        for files in ([("assets", b"x"), ("assets/a.png", b"y")],
+                      [("assets/", b""), ("assets", b"x")],
+                      [("bin/game/", b"")],
+                      [("bin/game/x", b"")]):
+            r = self.refused(cart(files=files), "bad_tree")
+            self.assertIn("both a file and a directory", r["detail"], files)
+
+    def test_a_mode_that_says_otherwise(self):
+        self.refused(cart(files=[("assets/a", b"x", stat.S_IFDIR | 0o755)]), "bad_tree")
+        self.refused(cart(files=[("assets/d/", b"", stat.S_IFREG | 0o644)]), "bad_tree")
+        r = self.refused(cart(files=[("assets/d/", b"data")]), "bad_tree")
+        self.assertIn("directory with data", r["detail"])
+
+    def test_directories_given_or_not(self):
+        r = self.accepted(cart(files=[("assets/", b""), ("assets/a.png", b"y"), ("assets/empty/", b"")]))
+        self.assertEqual(r["files"], 3)
+        self.accepted(cart(files=[("assets/deep/er/a.png", b"y")]))
+
+    def test_no_modes_at_all(self):
+        # A zip from a tool that keeps no unix modes: files and directories
+        # by their names.
+        data = raw_zip([{"name": "manifest.json", "data": json.dumps(DEFAULT_MANIFEST).encode()},
+                        {"name": "bin/", "data": b""}, {"name": "bin/game", "data": elf()}])
+        self.accepted(data)
+
+    def test_names_too_long_for_the_card(self):
+        self.refused(cart(files=[("a" * 256, b"")]), "bad_tree")
+        self.refused(cart(files=[("/".join(["d" * 200] * 21), b"")]), "bad_tree")
+        self.accepted(cart(files=[("a" * 255, b"")]))
+
+
 class ManifestRules(Base):
-    def test_no_manifest_uses_defaults(self):
-        r = self.accepted(cart(manifest=None))
-        m = r["meta"]
-        self.assertEqual(m["name"], "space-race")
-        self.assertEqual(m["name_source"], "url")
-        self.assertIsNone(m["version"])
-        self.assertEqual(m["players"], 1)
-        self.assertEqual(m["domains"], [])
-        self.assertIsNone(r["manifest"])
+    def test_no_manifest(self):
+        r = self.refused(cart(manifest=None), "manifest_damaged")
+        self.assertIn("no manifest.json", r["detail"])
+        # What the page says comes from the URL, then.
+        self.assertEqual((r["meta"]["name"], r["meta"]["name_source"]), ("space-race", "url"))
 
     def test_not_json(self):
         self.refused(cart(manifest="{not json"), "manifest_damaged")
         self.refused(cart(manifest=b"\xff\xfe\x00"), "manifest_damaged")
+        self.refused(cart(manifest=json.dumps(DEFAULT_MANIFEST).encode("utf-16")), "manifest_damaged")
+        self.refused(cart(manifest=b"\xef\xbb\xbf" + json.dumps(DEFAULT_MANIFEST).encode()), "manifest_damaged")
+        # Nested past json's own limit: not damage to the zip.
+        r = self.refused(cart(manifest="[" * 60000), "manifest_damaged")
+        self.assertIn("nested too deeply", r["detail"])
 
     def test_not_an_object(self):
-        self.refused(cart(manifest="[1, 2]"), "manifest_damaged")
-        self.refused(cart(manifest='"name"'), "manifest_damaged")
-        self.refused(cart(manifest="null"), "manifest_damaged")
+        for raw in ("[1, 2]", '"name"', "null"):
+            self.refused(cart(manifest=raw), "manifest_damaged")
 
     def test_manifest_size_cap(self):
-        big = {"name": "x", "pad": "y" * (validate.CAPS["manifest_bytes"] + 1)}
-        self.refused(cart(manifest=big), "manifest_damaged")
+        big = manifest(pad="y" * (64 * 1024))
+        r = self.refused(cart(manifest=big), "manifest_damaged")
+        self.assertIn("the limit is 65536 bytes", r["detail"])
 
-    def test_abi_4_is_accepted(self):
-        for abi in (4, 4.0):
-            self.assertEqual(self.accepted(cart(manifest={**DEFAULT_MANIFEST, "abi": abi}))["meta"]["abi"], 4)
-
-    def test_abi_1_to_3_is_refused_as_older(self):
-        for abi in (1, 2, 3, 3.0):
-            r = self.refused(cart(manifest={**DEFAULT_MANIFEST, "abi": abi}), "abi_unsupported")
-            self.assertEqual(r["detail"], f"built for wasmcart ABI {int(abi)}; this console plays ABI 4")
-            self.assertEqual(r["meta"]["abi"], int(abi))
-            # What the game page shows comes from the manifest all the same.
-            self.assertEqual(r["meta"]["name"], "Test Cart")
-
-    def test_abi_above_4_is_refused_as_newer(self):
-        for abi in (5, 99):
-            r = self.refused(cart(manifest={**DEFAULT_MANIFEST, "abi": abi}), "abi_too_new")
-            self.assertEqual(r["detail"], f"built for wasmcart ABI {abi}; this console plays ABI 4")
-
-    def test_abi_that_isnt_a_version(self):
-        for abi in (0, -1):
-            r = self.refused(cart(manifest={**DEFAULT_MANIFEST, "abi": abi}), "abi_unsupported")
-            self.assertIn("isn't a wasmcart version", r["detail"])
-
-    def test_no_abi_is_the_runners_to_judge(self):
-        # The manifest is optional, and so is its abi (wasmcart 0.31.0's
-        # SPEC.md): the runner checks the version the cart reports, and
-        # refuses a wrong one (test_library_supervisor's old carts). An abi
-        # that isn't a number is no abi, as cJSON reads it.
-        for abi in ("3", "4", None, True, [3]):
-            r = self.accepted(cart(manifest=dict(DEFAULT_MANIFEST, abi=abi)))
-            self.assertIsNone(r["meta"]["abi"])
-        m = dict(DEFAULT_MANIFEST)
-        del m["abi"]
-        self.assertIsNone(self.accepted(cart(manifest=m))["meta"]["abi"])
-        self.assertIsNone(self.accepted(cart(manifest=None))["meta"]["abi"])
-
-    def test_abi_refusal(self):
-        self.assertIsNone(validate.abi_refusal(None))
-        self.assertIsNone(validate.abi_refusal(validate.ABI))
-        self.assertEqual(validate.abi_refusal(3)[0], "abi_unsupported")
-        self.assertEqual(validate.abi_refusal(5)[0], "abi_too_new")
-
-    def test_v4_fixture(self):
-        # Upstream's hello.wasc at v0.31.0, the first ABI 4 release.
-        r = self.accepted(fixture("hello-v4.wasc"))
-        self.assertEqual((r["meta"]["name"], r["meta"]["abi"]), ("hello", 4))
-
-    def test_name_fallbacks(self):
-        self.assertEqual(self.accepted(cart(manifest={"name": "  Moon   Lander "}))["meta"]["name"], "Moon Lander")
-        for bad in ("", "   ", 7, None, ["x"]):
-            r = self.accepted(cart(manifest={"name": bad}))
-            self.assertEqual((r["meta"]["name"], r["meta"]["name_source"]), ("space-race", "url"))
-        r = self.accepted(cart(manifest={}), url="https://example.com/")
-        self.assertEqual((r["meta"]["name"], r["meta"]["name_source"]), ("Untitled game", "default"))
-        r = self.accepted(cart(manifest={}), url=None)
-        self.assertEqual(r["meta"]["name"], "Untitled game")
-        self.assertEqual(len(self.accepted(cart(manifest={"name": "x" * 500}))["meta"]["name"]), 100)
-
-    def test_name_and_version_are_one_line_of_text(self):
-        m = self.accepted(cart(manifest={"name": "Moon\nLander\x00\x1b[2J", "version": "1.0\r\n\t"}))["meta"]
-        self.assertEqual((m["name"], m["version"]), ("Moon Lander [2J", "1.0"))
-        m = self.accepted(cart(manifest={"name": "\x00\n", "version": "\x07"}))["meta"]
-        self.assertEqual((m["name"], m["name_source"], m["version"]), ("space-race", "url", None))
-
-    def test_version(self):
-        self.assertEqual(self.accepted(cart(manifest={"version": "0.9 beta"}))["meta"]["version"], "0.9 beta")
-        self.assertIsNone(self.accepted(cart(manifest={"version": 2}))["meta"]["version"])
-        self.assertIsNone(self.accepted(cart(manifest={}))["meta"]["version"])
-
-    def test_players(self):
-        for given, shown in ((None, 1), (1, 1), (2, 2), (4, 4), (0, None), (5, None), ("2", None),
-                             (True, None), (2.5, None)):
-            m = {} if given is None else {"players": given}
-            r = self.accepted(cart(manifest=m))
-            self.assertEqual(r["meta"]["players"], shown, given)
-            if shown is None:
-                self.assertTrue(r["meta"]["notes"])
-        # The runner reads 0 as 1, but 5 or -1 as a slot count it can't use.
-        notes = lambda p: self.accepted(cart(manifest={"players": p}))["meta"]["notes"][0]  # noqa: E731
-        self.assertIn("treats it as 1", notes(0))
-        self.assertIn("treats it as 1", notes("2"))
-        self.assertNotIn("treats it as 1", notes(5))
-        self.assertNotIn("treats it as 1", notes(-1))
-
-    def test_not_provided_fields(self):
-        m = self.accepted(cart(manifest={**DEFAULT_MANIFEST, "creator": "someone"}))["meta"]
-        self.assertEqual((m["creator"], m["description"], m["cover"]), (None, None, None))
-
-    def test_custom_entry(self):
-        r = self.accepted(cart(manifest={"entry": "game/main.wasm"}, wasm_name="game/main.wasm"))
-        self.assertEqual(r["wasm"]["entry"], "game/main.wasm")
-        self.refused(cart(manifest={"entry": "missing.wasm"}), "no_wasm")
-        # A non-string entry means the default, as in the runner.
-        self.accepted(cart(manifest={"entry": 5}))
-
-    def test_entry_found_case_insensitively(self):
-        # miniz looks names up ignoring case, so the runner would find it.
-        self.accepted(cart(wasm_name="CART.WASM"))
-
-    def test_entry_names_the_runner_cant_look_up(self):
-        # It keeps 255 bytes of the name and compares raw bytes.
-        long = "a" * 252 + ".wasm"
-        for entry in (long, "ca\x00rt.wasm", "spiel/über.wasm"):
-            self.refused(cart(manifest={"entry": entry}, wasm_name=entry), "manifest_damaged")
-        ok = "a" * 250 + ".wasm"
-        self.accepted(cart(manifest={"entry": ok}, wasm_name=ok))
-
-    def test_keys_are_read_as_the_runner_reads_them(self):
-        # cJSON ignores case in keys.
-        r = self.accepted(cart(manifest={"Name": "Shouty", "PLAYERS": 2, "Net": {"Domains": ["a.example.com"]}}))
-        self.assertEqual((r["meta"]["name"], r["meta"]["players"], r["meta"]["domains"]),
-                         ("Shouty", 2, ["a.example.com"]))
-        self.refused(cart(manifest={"ABI": 3}), "abi_unsupported")
-        # Two keys the same but for case: cJSON takes the first, json the
-        # last, so the domains checked here wouldn't be the ones it uses.
-        raw = '{"NET": {"domains": ["127.0.0.1"]}, "net": {"domains": ["ok.example.com"]}}'
+    def test_a_key_twice(self):
+        raw = json.dumps(DEFAULT_MANIFEST)[:-1] + ', "name": "Other"}'
         r = self.refused(cart(manifest=raw), "manifest_damaged")
         self.assertIn("twice", r["detail"])
-        self.refused(cart(manifest='{"abi": 4, "abi": 3}'), "manifest_damaged")
-        self.refused(cart(manifest='{"net": {"domains": ["a.com"], "Domains": ["b.com"]}}'), "manifest_damaged")
 
-    def test_utf8_only(self):
-        # json.loads would read UTF-16; cJSON wouldn't.
-        raw = json.dumps({"name": "x", "abi": 4}).encode("utf-16")
-        self.refused(cart(manifest=raw), "manifest_damaged")
-        self.refused(cart(manifest=b"\xef\xbb\xbf" + b'{"name": "x"}'), "manifest_damaged")
+    def test_keys_are_read_as_written(self):
+        # As the runner reads them: "Name" isn't "name".
+        r = self.accepted(cart(manifest=manifest(name=None, Name="Shouty")))
+        self.assertEqual((r["meta"]["name"], r["meta"]["name_source"]), ("space-race", "url"))
 
-    def test_no_wasm(self):
-        self.refused(cart(wasm_bytes=False), "no_wasm")
+    def test_the_format(self):
+        r = self.refused(cart(manifest=manifest(couchmix=2)), "format_unsupported")
+        self.assertEqual(r["detail"], "made for cart format 2; this console plays format 1")
+        self.assertEqual(r["meta"]["name"], "Test Cart", "the page's name all the same")
+        for bad in (None, "1", True, [1]):
+            self.refused(cart(manifest=manifest(couchmix=bad)), "manifest_damaged")
+        self.accepted(cart(manifest=manifest(couchmix=1.0)))
+        # A wasm cart's manifest: no format at all.
+        self.refused(cart(manifest={"name": "Old", "abi": 4, "entry": "cart.wasm"}), "manifest_damaged")
+
+    def test_the_runtime(self):
+        r = self.refused(cart(manifest=manifest(runtime="couchmix-2")), "runtime_unsupported")
+        self.assertEqual(r["detail"], "built for runtime couchmix-2; this console has couchmix-1")
+        self.assertIsNone(r["runtime"])
+        self.refused(cart(manifest=manifest(runtime=2)), "manifest_damaged")
+        # Left out, it's this console's.
+        self.assertEqual(self.accepted(cart(manifest=manifest(runtime=None)))["runtime"], "couchmix-1")
+
+    def test_exec(self):
+        r = self.accepted(cart(manifest=manifest(exec=["bin/game", "--fullscreen", ""])))
+        self.assertEqual(r["program"]["exec"], ["bin/game", "--fullscreen", ""])
+        for bad in (None, [], "bin/game", [5], ["/usr/bin/sh"], ["../bin/sh"], ["bin/../game"], ["bin//game"],
+                    ["bin/game", 5], ["bin/game"] + ["x"] * 32, ["bin/game", "x" * 4097], ["bin/game\0"]):
+            self.refused(cart(manifest=manifest(exec=bad)), "bad_exec")
+        self.accepted(cart(manifest=manifest(exec=["bin/game"] + ["x"] * 31)))
+
+    def test_the_program_is_in_the_cart(self):
+        r = self.refused(cart(program=False), "bad_exec")
+        self.assertIn("has no bin/game", r["detail"])
+        self.refused(cart(manifest=manifest(exec=["bin/other"])), "bad_exec")
+        r = self.refused(cart(manifest=manifest(exec=["bin"])), "bad_exec")
+        self.assertIn("is a directory", r["detail"])
+        # Names are exact: the jail's /app is a case-sensitive filesystem.
+        self.refused(cart(program_name="bin/Game"), "bad_exec")
+        r = self.accepted(cart(manifest=manifest(exec=["game.bin"]), program_name="game.bin"))
+        self.assertEqual(r["program"]["path"], "game.bin")
+
+    def test_env(self):
+        self.accepted(cart(manifest=manifest(env={"GAME_DATA": "/app/assets", "SDL_RENDER_DRIVER": "opengles2",
+                                                  "_x": ""})))
+        for bad in ({"LD_PRELOAD": "/app/x.so"}, {"LD_LIBRARY_PATH": "/app"}, {"SDL_VIDEODRIVER": "x11"},
+                    {"COUCHMIX_SAVE_DIR": "/tmp"}, {"HOME": "/app"}, {"XDG_RUNTIME_DIR": "/tmp"},
+                    {"1BAD": "x"}, {"A-B": "x"}, {"": "x"}, {"OK": 5}, {"OK": "a\0b"},
+                    {f"K{i}": "v" for i in range(33)}):
+            self.refused(cart(manifest=manifest(env=bad)), "bad_env")
+        self.refused(cart(manifest=manifest(env=["A=1"])), "bad_env")
+
+    def test_saves(self):
+        self.assertEqual(self.accepted(cart())["save_max"], 16 * MiB)
+        self.assertEqual(self.accepted(cart(manifest=manifest(save={"max_bytes": 1024})))["save_max"], 1024)
+        self.assertEqual(self.accepted(cart(manifest=manifest(save={"max_bytes": 256 * MiB})))["save_max"], 256 * MiB)
+        r = self.refused(cart(manifest=manifest(save={"max_bytes": 256 * MiB + 1})), "save_too_large")
+        self.assertIn("256 MiB", r["detail"])
+        for bad in ({"max_bytes": -1}, {"max_bytes": "1"}, {"max_bytes": 1.5}, [1]):
+            self.refused(cart(manifest=manifest(save=bad)), "manifest_damaged")
+
+
+class GamePage(Base):
+    def test_name_fallbacks(self):
+        self.assertEqual(self.accepted(cart(manifest=manifest(name="  Moon   Lander ")))["meta"]["name"],
+                         "Moon Lander")
+        for bad in ("", "   ", 7, ["x"], "\x00\n"):
+            r = self.accepted(cart(manifest=manifest(name=bad)))
+            self.assertEqual((r["meta"]["name"], r["meta"]["name_source"]), ("space-race", "url"))
+        r = self.accepted(cart(manifest=manifest(name=None)), url="https://example.com/")
+        self.assertEqual((r["meta"]["name"], r["meta"]["name_source"]), ("Untitled game", "default"))
+        self.assertEqual(self.accepted(cart(manifest=manifest(name=None)), url=None)["meta"]["name"], "Untitled game")
+        self.assertEqual(len(self.accepted(cart(manifest=manifest(name="x" * 500)))["meta"]["name"]), 100)
+
+    def test_text_is_text_for_the_tv(self):
+        m = self.accepted(cart(manifest=manifest(name="Moon\nLander\x00\x1b[2J", version="1.0\r\n\t",
+                                                 creator="Some\tOne", description="Line one.\n\n\x07Line\ttwo.")))["meta"]
+        self.assertEqual((m["name"], m["version"], m["creator"]), ("Moon Lander [2J", "1.0", "Some One"))
+        self.assertEqual(m["description"], "Line one.\nLine two.")
+        m = self.accepted(cart(manifest=manifest(version="\x07", creator=5, description=["x"])))["meta"]
+        self.assertEqual((m["version"], m["creator"], m["description"]), (None, None, None))
+        m = self.accepted(cart(manifest=manifest(description="d" * 5000, version="v" * 100)))["meta"]
+        self.assertEqual((len(m["description"]), len(m["version"])), (1000, 40))
+
+    def test_players(self):
+        for given, shown in ((None, 1), (1, 1), (2, 2), (4, 4), (8, 8), (2.0, 2), (0, None), (9, None),
+                             ("2", None), (True, None), (2.5, None)):
+            r = self.accepted(cart(manifest=manifest(players=given)))
+            self.assertEqual(r["meta"]["players"], shown, given)
+            if shown is None:
+                self.assertIn("treats it as 1", r["meta"]["notes"][0])
+            else:
+                self.assertEqual(r["meta"]["notes"], [])
+
+    def test_cover(self):
+        r = self.accepted(cart(manifest=manifest(cover="cover.png"), files=[("cover.png", PNG)]))
+        self.assertEqual((r["meta"]["cover"], r["meta"]["notes"]), ("cover.png", []))
+        r = self.accepted(cart(manifest=manifest(cover="art/c.jpg"), files=[("art/c.jpg", b"\xff\xd8\xff\xe0" + bytes(20))]))
+        self.assertEqual(r["meta"]["cover"], "art/c.jpg")
+        self.assertIsNone(self.accepted(cart())["meta"]["cover"])
+        # Anything else is a note, not a refusal.
+        big = patch_declared_size(cart(manifest=manifest(cover="cover.png"), files=[("cover.png", PNG)],
+                                       compression=zipfile.ZIP_STORED), "cover.png", 9 * MiB)
+        for data, why in ((cart(manifest=manifest(cover="cover.png"), files=[("cover.png", b"GIF89a" + bytes(9))]),
+                           "isn't a PNG or JPEG"),
+                          (cart(manifest=manifest(cover="cover.png")), "isn't a file"),
+                          (cart(manifest=manifest(cover="../cover.png")), "isn't a file"),
+                          (cart(manifest=manifest(cover="assets/"), files=[("assets/", b"")]), "isn't a file"),
+                          (cart(manifest=manifest(cover=5)), "isn't a file"),
+                          (big, "the limit is 8 MiB")):
+            r = self.check(data, full=False)
+            self.assertTrue(r["ok"], r["detail"])
+            self.assertIsNone(r["meta"]["cover"])
+            self.assertIn(why, r["meta"]["notes"][0])
 
 
 class NetRules(Base):
-    def net(self, domains, key="domains"):
-        return cart(manifest={**DEFAULT_MANIFEST, "net": {key: domains}})
+    """net.endpoints, the next milestone's (docs/MILESTONE_021.md, Future
+    work): checked for its shape and kept, and nothing asks."""
 
-    def test_good_domains_are_listed(self):
-        good = ["api.mygame.com", "Leaderboard.Example.com", "nas", "bücher.de", "1.2.3.4.example",
-                "3d.games.io"]
-        r = self.accepted(self.net(good))
-        self.assertEqual(r["meta"]["domains"], good)
+    def net(self, endpoints):
+        return cart(manifest=manifest(net={"endpoints": endpoints}))
 
-    def test_websocket_spelling(self):
-        r = self.accepted(self.net(["ws.example.com"], key="websocket"))
-        self.assertEqual(r["meta"]["domains"], ["ws.example.com"])
-        self.refused(self.net(["*.example.com"], key="websocket"), "bad_net_domains")
-
-    def test_domains_win_over_websocket(self):
-        m = {**DEFAULT_MANIFEST, "net": {"domains": ["a.example.com"], "websocket": ["*.bad"]}}
-        self.assertEqual(self.accepted(cart(manifest=m))["meta"]["domains"], ["a.example.com"])
+    def test_endpoints_are_kept_and_nothing_asks(self):
+        eps = [{"host": "Scores.Example.com", "port": 443, "proto": "tcp"},
+               {"host": "relay.example.com.", "port": 7777, "proto": "udp"},
+               {"host": "nas", "port": 1, "proto": "tcp"}, {"host": "bücher.de", "port": 65535, "proto": "udp"}]
+        m = self.accepted(self.net(eps))["meta"]
+        self.assertEqual(m["endpoints"], [{"host": "scores.example.com", "port": 443, "proto": "tcp"},
+                                          {"host": "relay.example.com", "port": 7777, "proto": "udp"},
+                                          {"host": "nas", "port": 1, "proto": "tcp"},
+                                          {"host": "bücher.de", "port": 65535, "proto": "udp"}])
+        self.assertEqual(m["domains"], [])
 
     def test_no_net(self):
-        self.assertEqual(self.accepted(cart())["meta"]["domains"], [])
-        self.assertEqual(self.accepted(cart(manifest={"net": {}}))["meta"]["domains"], [])
+        for data in (cart(), cart(manifest=manifest(net={})), cart(manifest=manifest(net={"endpoints": []}))):
+            m = self.accepted(data)["meta"]
+            self.assertEqual((m["endpoints"], m["domains"]), ([], []))
+        # A wasm cart's domains are nothing now.
+        m = self.accepted(cart(manifest=manifest(net={"domains": ["a.example.com"]})))["meta"]
+        self.assertEqual((m["endpoints"], m["domains"]), ([], []))
 
-    def test_refused_domains(self):
+    def test_its_shape(self):
+        ok = {"host": "a.example.com", "port": 443, "proto": "tcp"}
+        for net in ([], "x", {"endpoints": {}}, {"endpoints": ["a.example.com:443"]}):
+            self.refused(cart(manifest=manifest(net=net)), "manifest_damaged")
+        for port in (0, 65536, -1, "443", True, 443.0, None):
+            r = self.refused(self.net([{**ok, "port": port}]), "manifest_damaged")
+            self.assertIn("port", r["detail"])
+        for proto in ("http", "TCP", None, 6):
+            self.refused(self.net([{**ok, "proto": proto}]), "manifest_damaged")
+        self.accepted(self.net([ok] * 16))
+        r = self.refused(self.net([ok] * 17), "manifest_damaged")
+        self.assertIn("at most 16", r["detail"])
+
+    def test_hosts(self):
         cases = {
             "*.example.com": "wildcard", "*": "wildcard",
-            "127.0.0.1": "raw IP", "10.0.0.7": "raw IP", "::1": "raw IP", "[2001:db8::1]": "raw IP",
+            "127.0.0.1": "IP", "10.0.0.7": "IP", "::1": "IP", "[2001:db8::1]": "IP",
             "localhost": "localhost", "game.localhost": "localhost", "LOCALHOST.": "localhost",
-            "example.com:8080": "port",
-            "https://example.com": "scheme", "wss://example.com": "scheme",
-            "example.com/path": "path",
-            "": "not a domain", "exa mple.com": "not a domain", "-bad-.com": "not a domain",
-            # What inet_aton and the URL parser read as an IPv4 address.
-            "127.1": "raw IP", "2130706433": "raw IP", "0x7f.1": "raw IP", "0x7f000001": "raw IP",
-            "0177.0.0.1": "raw IP", "10.0.0.7.": "raw IP",
-            "a" * 64 + ".com": "not a domain", ("a" * 60 + ".") * 5 + "com": "not a domain",
+            "example.com:8080": "port", "https://example.com": "scheme", "example.com/path": "path",
+            "": "not a host", "exa mple.com": "not a host", "-bad-.com": "not a host", None: "not a host",
+            5: "not a host",
+            # What inet_aton and URL parsers read as an IPv4 address.
+            "127.1": "IP", "2130706433": "IP", "0x7f.1": "IP", "0x7f000001": "IP", "0177.0.0.1": "IP",
+            "a" * 64 + ".com": "not a host",
         }
-        for d, why in cases.items():
-            r = self.refused(self.net(["ok.example.com", d]), "bad_net_domains")
-            self.assertIn(why, r["detail"], d)
-        self.refused(self.net([7]), "bad_net_domains")
-
-    def test_at_most_8(self):
-        doms = [f"h{i}.example.com" for i in range(8)]
-        self.accepted(self.net(doms))
-        r = self.refused(self.net(doms + ["h8.example.com"]), "bad_net_domains")
-        self.assertIn("at most 8", r["detail"])
+        for host, why in cases.items():
+            r = self.refused(self.net([{"host": host, "port": 443, "proto": "tcp"}]), "manifest_damaged")
+            self.assertIn(why, r["detail"], host)
 
 
-class WasmRules(Base):
-    def test_missing_exports(self):
-        self.refused(cart(wasm_bytes=wasm(funcs=("wc_render",))), "wasm_missing_export")
-        self.refused(cart(wasm_bytes=wasm(funcs=("wc_get_info",))), "wasm_missing_export")
-        self.refused(cart(wasm_bytes=wasm(export_memory=False)), "wasm_missing_export")
-        # Exported, but not as a function.
-        w = wasm(funcs=("wc_get_info",), imports=[imp_global("env", "g")], exports=[("wc_render", 3, 0)])
-        self.refused(cart(wasm_bytes=w), "wasm_missing_export")
+class ProgramRules(Base):
+    """The program: an aarch64 ELF64, dynamically linked with the Pi's
+    loader, linking a library whose present calls the shim hooks."""
 
-    def test_import_modules(self):
-        ok = [imp_func("env", "wc_log"), imp_func("gl", "glClear"),
-              imp_func("wasi_snapshot_preview1", "fd_write"), imp_func("wasi_unstable", "proc_exit")]
-        self.accepted(cart(wasm_bytes=wasm(imports=ok)))
-        for mod in ("wasi", "js", "GL", "env2", ""):
-            self.refused(cart(wasm_bytes=wasm(imports=[imp_func(mod, "x")])), "wasm_bad_import")
-        # From "wasi", thread-spawn only (Threads).
-        r = self.refused(cart(wasm_bytes=wasm(imports=[imp_func("wasi", "thread_spawn")])), "wasm_bad_import")
-        self.assertIn("only the function thread-spawn", r["detail"])
+    def test_another_machine(self):
+        r = self.refused(cart(program=x86_program()), "bad_elf")
+        self.assertIn(f"ELF machine {EM_X86_64}", r["detail"])
+        self.assertIsNone(r["program"])
 
-    def test_frame_yield(self):
-        # Refused only with asyncify, where the stub never resumes the cart.
-        yielding = [imp_func("env", "wc_frame_yield")]
-        for asyncify in ("wc_yield_buffer", "asyncify_start_unwind"):
-            w = wasm(imports=yielding, exports=[(asyncify, 0, 1)])
-            self.refused(cart(wasm_bytes=w), "wasm_frame_yield")
-        # Needs m009-carts' v4 yieldcart.wasc: the v3 one is refused for its ABI first.
-        self.refused(fixture("yieldcart.wasc"), "wasm_frame_yield")
-        # Without it, the stub is a no-op and the cart runs.
-        self.accepted(cart(wasm_bytes=wasm(imports=yielding)))
+    def test_static(self):
+        r = self.refused(cart(program=static_program()), "static_binary")
+        self.assertIn("statically linked", r["detail"])
+        # A static PIE: a dynamic section, but no loader.
+        self.refused(cart(program=elf(interp=None)), "static_binary")
 
-    def test_imported_memory(self):
-        # Since 2026-10-08, as the runner takes it, with threads or
-        # without (Threads).
-        r = self.accepted(cart(wasm_bytes=wasm(imports=[imp_mem()], memory=None, export_memory=True)))
-        self.assertEqual((r["wasm"]["mem_imported"], r["wasm"]["threads"]), (True, False))
+    def test_presents_nothing_the_shim_sees(self):
+        r = self.refused(cart(program=no_present_program()), "no_present")
+        self.assertEqual(r["program"]["needed"], ["libc.so.6", "libm.so.6"])
+        self.accepted(cart(program=elf(needed=("libSDL3.so.0",))))
+        self.accepted(cart(program=elf(needed=("libEGL.so.1", "libGLESv2.so.2"))))
+        # Not a library that merely sounds like one.
+        self.refused(cart(program=elf(needed=("libSDL2_mixer-2.0.so.0", "libSDL2.so"))), "no_present")
+        self.refused(cart(program=elf(needed=())), "no_present")
 
-    def test_shared_and_64bit_memory(self):
-        # Shared memory the cart defines loads; 64-bit memory doesn't.
-        r = self.accepted(cart(wasm_bytes=wasm(memory=(1, 10, 0x02))))
-        self.assertTrue(r["wasm"]["mem_shared"])
-        self.assertFalse(r["wasm"]["mem_imported"])
-        self.assertFalse(r["wasm"]["threads"])
-        r = self.refused(cart(wasm_bytes=wasm(memory=(1, None, 0x04))), "wasm_memory")
-        self.assertIn("64-bit", r["detail"])
+    def test_another_loader(self):
+        r = self.refused(cart(program=elf(interp="/lib/ld-musl-aarch64.so.1")), "bad_elf")
+        self.assertIn("/lib/ld-musl-aarch64.so.1", r["detail"])
+        self.assertIn(validate.INTERP, r["detail"])
+        self.refused(cart(program=elf(interp="/lib64/ld-linux-aarch64.so.1")), "bad_elf")
 
-    def test_limits_v8_wont_compile(self):
-        # The runner's compile errors, checked against it in
-        # test_library_supervisor's ThreadsRealRunner.
-        for memory, why in (((1, None, 0x02), "shared but has no maximum"),
-                            ((17, 16, 0), "starts at 17 pages, more than its maximum of 16"),
-                            ((1, 65537, 0), "goes up to 65537 pages; WebAssembly's limit is 65536 (4 GiB)"),
-                            ((65537, None, 0), "goes up to 65537 pages")):
-            r = self.refused(cart(wasm_bytes=wasm(memory=memory)), "wasm_memory", memory_budget=8 << 30)
-            self.assertIn(why, r["detail"])
-        self.accepted(cart(wasm_bytes=wasm(memory=(16, 16, 0x02))))
+    def test_not_a_program(self):
+        for data in (b"#!/bin/sh\nexec ./real\n", b"", elf()[:40], elf(elfclass=1), elf(etype=1),
+                     b"\x7fELF" + bytes(60)):
+            self.refused(cart(program=data), "bad_elf")
+        # Program headers past the end of the file.
+        p = bytearray(elf())
+        p[56:58] = (200).to_bytes(2, "little")
+        r = self.refused(cart(program=bytes(p)), "bad_elf")
+        self.assertIn("damaged header", r["detail"])
 
-    def test_sjlj_fixture(self):
-        # A real cart with a shared memory of its own and wasm exceptions.
-        # Needs m009-carts' v4 sjlj.wasc: the v3 one is refused for its ABI.
-        self.accepted(fixture("sjlj.wasc"))
+    def test_executable_and_pie(self):
+        self.assertEqual(self.accepted(cart(program=elf(etype=2)))["program"]["machine"], 183)
+        self.accepted(cart(program=elf(etype=3)))
 
-    def test_invoke_imports(self):
-        # Stubbed to return 0: every call made through one is skipped.
-        r = self.refused(cart(wasm_bytes=wasm(imports=[imp_func("env", "invoke_vii")])), "wasm_bad_import")
-        self.assertIn("invoke_vii", r["detail"])
+    def test_the_dynamic_section_far_in(self):
+        # gcc puts .dynamic after the code: a big program's is megabytes in.
+        # Stored, it's a seek; deflated, the check inflates up to it.
+        p = elf(pad=20 * MiB)
+        for compression in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            t = time.monotonic()
+            r = self.accepted(cart(program=p, compression=compression), full=False)
+            self.assertEqual(r["program"]["needed"], [SDL2, "libc.so.6"])
+            self.assertLess(time.monotonic() - t, 5.0)
 
-    def test_imports_the_stubs_cant_satisfy(self):
-        # The runner stubs a missing table as an empty funcref table with no
-        # maximum, and a missing global as a mutable i32: anything else is
-        # a LinkError at instantiate.
-        self.accepted(cart(wasm_bytes=wasm(imports=[imp_table("env", "t", 0)])))
-        self.accepted(cart(wasm_bytes=wasm(imports=[imp_global("env", "g", 0x7F, mutable=True)])))
-        for imp in (imp_table("env", "t", 1), imp_table("env", "t", 0, 10), imp_table("env", "t", 0, elem=0x6F),
-                    imp_global("env", "g", 0x7F, mutable=False), imp_global("env", "g", 0x7E, mutable=True),
-                    imp_global("env", "g", 0x7C, mutable=True), imp_tag("env", "e")):
-            self.refused(cart(wasm_bytes=wasm(imports=[imp])), "wasm_bad_import")
+    def test_the_programs_cap(self):
+        data = cart(compression=zipfile.ZIP_STORED)
+        r = self.refused(patch_declared_size(data, "bin/game", 256 * MiB + 1), "file_too_large")
+        self.assertEqual(r["detail"], "the program 'bin/game' unpacks to 256 MiB; the limit is 256 MiB")
+        self.refused(patch_declared_size(data, "bin/game", 1024), "file_too_large",
+                     caps={"program_bytes": 1000})
+        self.accepted(patch_declared_size(data, "bin/game", 256 * MiB), full=False)
 
-    def test_no_memory(self):
-        self.refused(cart(wasm_bytes=wasm(memory=None, export_memory=False)), "wasm_missing_export")
-        self.refused(cart(wasm_bytes=wasm(memory=None, export_memory=True)), "wasm_memory")
-
-    def test_memory_budget(self):
-        pages = 1024 * MiB // (64 * 1024)  # exactly 1 GiB
-        r = self.accepted(cart(wasm_bytes=wasm(memory=(pages, None, 0))))
-        self.assertEqual(r["wasm"]["mem_min_bytes"], 1024 * MiB)
-        self.assertIsNone(r["wasm"]["mem_max_bytes"])
-        self.refused(cart(wasm_bytes=wasm(memory=(pages + 1, None, 0))), "memory_over_budget")
-        self.refused(cart(wasm_bytes=wasm(memory=(100, None, 0))), "memory_over_budget",
-                     memory_budget=99 * 64 * 1024)
-        # A declared maximum over the budget is fine: most carts declare 4 GiB.
-        self.accepted(cart(wasm_bytes=wasm(memory=(1, 65536, 0))))
-
-    def test_damaged_wasm(self):
-        self.refused(cart(wasm_bytes=b"this is not wasm"), "wasm_damaged")
-        self.refused(cart(wasm_bytes=b"\0asm\x02\x00\x00\x00"), "wasm_damaged")
-        good = wasm()
-        self.refused(cart(wasm_bytes=good[:22]), "wasm_damaged")  # inside the memory section
-        self.refused(cart(wasm_bytes=b"\0asm\x01\x00\x00\x00" + b"\x2a\x01\x00"), "wasm_damaged")
-
-    def test_stops_at_the_code_section(self):
-        # 8 MiB of garbage where the function bodies should be, then more
-        # garbage: the structural checks never parse it.
-        junk = os.urandom(1024) * (8 * 1024)
-        w = wasm(code=junk, tail=b"\xff" * 1000)
-        r = self.accepted(cart(wasm_bytes=w))
-        self.assertLess(r["wasm"]["prefix_bytes"], 400)
-        self.assertGreater(r["wasm"]["bytes"], 8 * MiB)
-
-    def test_stops_at_the_export_section(self):
-        # Custom sections after the exports aren't read at all.
-        w = wasm(customs=[("producers", b"x" * (3 * MiB))])
-        r = self.accepted(cart(wasm_bytes=w))
-        self.assertLess(r["wasm"]["prefix_bytes"], 400)
-
-    def test_skips_custom_sections_before_the_imports(self):
-        early = section(0, name("name") + b"x" * (3 * MiB))
-        r = self.accepted(cart(wasm_bytes=wasm(imports=[imp_func("env", "wc_log")], early=early)))
-        self.assertGreater(r["wasm"]["prefix_bytes"], 3 * MiB)
-        self.assertEqual(r["wasm"]["imports"], 1)
-
-    def test_empty_sections_dont_spin(self):
-        # 16 MiB of zeros is 8 million empty custom sections, which took
-        # Python 3.5 s on the Pi. Thousands of sections aren't a cart.
-        t = time.monotonic()
-        r = self.refused(cart(wasm_bytes=wasm(early=bytes(16 * MiB))), "wasm_damaged", full=False)
-        self.assertIn("sections", r["detail"])
-        self.assertLess(time.monotonic() - t, 1.0)
-        # A few hundred are fine.
-        self.accepted(cart(wasm_bytes=wasm(early=bytes(600))))
-
-    def test_parsed_section_cap(self):
-        imports = [imp_func("env", "wc_" + "x" * 1000 + str(i)) for i in range(17 * 1024)]
-        r = self.refused(cart(wasm_bytes=wasm(imports=imports)), "wasm_damaged", full=False)
-        self.assertIn("limit", r["detail"])
-
-    def test_gl_detection_and_stubs(self):
-        r = self.accepted(cart(wasm_bytes=wasm()))
-        self.assertFalse(r["meta"]["gl"])
-        r = self.accepted(cart(wasm_bytes=wasm(imports=[imp_func("gl", "glClear")])))
-        self.assertTrue(r["meta"]["gl"])
-        self.assertEqual(r["meta"]["stubbed_gl"], [])
-        # The runner registers GL functions in env too, and treats an env
-        # gl<Capital> import as GL.
-        self.assertTrue(self.accepted(cart(wasm_bytes=wasm(imports=[imp_func("env", "glViewport")])))["meta"]["gl"])
-        self.assertFalse(self.accepted(cart(wasm_bytes=wasm(imports=[imp_func("env", "global_x")])))["meta"]["gl"])
-        r = self.accepted(cart(wasm_bytes=wasm(imports=[imp_func("gl", "glClear"), imp_func("gl", "glVertexAttrib4f"),
-                                                        imp_func("gl", "glGetShaderSource")])))
-        self.assertEqual(r["meta"]["stubbed_gl"], ["glGetShaderSource", "glVertexAttrib4f"])
-        self.assertTrue(any("stubs" in n for n in r["meta"]["notes"]))
-
-    def test_timer_query_core_and_ext_import_routes(self):
-        # The complete guest query interface in the pinned native gl_table.
-        # Both import modules reach the same callbacks; install metadata must
-        # not describe those calls as fallback stubs. Runtime capabilities
-        # remain the driver's decision, not the validator's.
-        queries = ["glGenQueries", "glDeleteQueries", "glIsQuery",
-                   "glBeginQuery", "glEndQuery", "glQueryCounter",
-                   "glGetQueryiv", "glGetQueryObjectiv", "glGetQueryObjectuiv",
-                   "glGetQueryObjecti64v", "glGetQueryObjectui64v", "glGetInteger64v"]
-        for module in ("gl", "env"):
-            with self.subTest(module=module):
-                names = [alias for query in queries for alias in (query, query + "EXT")]
-                r = self.accepted(cart(wasm_bytes=wasm(imports=[imp_func(module, n) for n in names])))
-                self.assertTrue(r["meta"]["gl"])
-                self.assertEqual(r["meta"]["stubbed_gl"], [])
-
-    def test_query_imports_outside_pinned_interface_remain_stubs(self):
-        # Do not broaden this to every GL query variant: these functions
-        # have no callback in the pinned native table.
-        names = ["glBeginQueryIndexed", "glQueryCounterARB", "glGetQueryObjectui64vNV"]
-        for module in ("gl", "env"):
-            with self.subTest(module=module):
-                r = self.accepted(cart(wasm_bytes=wasm(imports=[imp_func(module, n) for n in names])))
-                self.assertEqual(r["meta"]["stubbed_gl"], sorted(names))
-                self.assertTrue(any("stubs" in note for note in r["meta"]["notes"]))
+    def test_libraries_it_ships(self):
+        # lib/*.so beside the program: files like any other.
+        r = self.accepted(cart(files=[("lib/libfoo.so.1", elf(etype=3, needed=("libc.so.6",)), 0o100755)]))
+        self.assertEqual(r["files"], 3)
 
 
-class Threads(Base):
-    """WASI threads, as wasm32-wasip1-threads builds them: wasi.thread-spawn
-    imported, wasi_thread_start exported, and env.memory imported, shared;
-    and an imported memory without threads. Taken since 2026-10-08, as the
-    runner runs them (cart_host.cpp, 3b). Each refusal is a cart the runner
-    can't run either, but for a second memory beside an imported one,
-    which is the console's own rule; test_library_supervisor's
-    ThreadsRealRunner runs the runner on each, and on what's taken."""
+class RuntimeRefusal(unittest.TestCase):
+    """validate.runtime_refusal: what the store judges again at a start."""
 
-    def threaded(self, mem_imports, memory=None):
-        """A threaded module with these memory imports, and memory defined."""
-        return cart(wasm_bytes=wasm(imports=[imp_func("wasi", "thread-spawn")] + mem_imports, memory=memory,
-                                    export_memory=False, exports=[("wasi_thread_start", 0, 1)]))
-
-    def test_a_threaded_cart(self):
-        w = self.accepted(thread_cart())["wasm"]
-        self.assertEqual((w["threads"], w["mem_imported"], w["mem_shared"]), (True, True, True))
-        self.assertEqual((w["mem_min_bytes"], w["mem_max_bytes"]), (64 * 1024, MiB))
-        # The memory needn't be exported too: the runner takes the import.
-        self.assertTrue(self.accepted(thread_cart(export_memory=False))["wasm"]["threads"])
-        self.accepted(self.threaded([imp_mem(1, 16, 0x02)]))
-
-    def test_spawn_and_start_come_in_pairs(self):
-        r = self.refused(thread_cart(start=False), "wasm_missing_export")
-        self.assertIn("doesn't export wasi_thread_start", r["detail"])
-        r = self.refused(thread_cart(spawn=False), "wasm_bad_import")
-        self.assertIn("doesn't import wasi.thread-spawn", r["detail"])
-        # A thread-spawn that isn't a function, or a wasi_thread_start.
-        w = wasm(imports=[imp_global("wasi", "thread-spawn", mutable=True), imp_mem(1, 16, 0x02)], memory=None,
-                 export_memory=False, exports=[("wasi_thread_start", 0, 0)])
-        self.refused(cart(wasm_bytes=w), "wasm_bad_import")
-        w = wasm(imports=[imp_func("wasi", "thread-spawn"), imp_mem(1, 16, 0x02)], memory=None,
-                 export_memory=False, exports=[("wasi_thread_start", 2, 0)])
-        self.refused(cart(wasm_bytes=w), "wasm_missing_export")
-
-    def test_its_memory_is_imported(self):
-        r = self.refused(thread_cart(imported=False), "wasm_memory")
-        self.assertIn("uses WASI threads but defines its memory", r["detail"])
-
-    def test_its_memory_is_shared(self):
-        r = self.refused(thread_cart(memory=(1, 16, 0)), "wasm_memory")
-        self.assertIn("isn't shared", r["detail"])
-
-    def test_a_cart_without_threads_may_import_its_memory(self):
-        # The runner builds any imported memory to its limits, threads or
-        # not: a wasm32-wasip1-threads build that never spawns a thread is
-        # one of these.
-        for memory in ((1, 16, 0), (1, 16, 0x02), (1, None, 0)):
-            for export_memory in (True, False):
-                w = self.accepted(thread_cart(memory=memory, spawn=False, start=False,
-                                              export_memory=export_memory))["wasm"]
-                self.assertEqual((w["threads"], w["mem_imported"], w["mem_shared"]),
-                                 (False, True, bool(memory[2])))
-        # Its maximum counts against the budget too, when it has one.
-        r = self.refused(thread_cart(memory=(1, 32768, 0), spawn=False, start=False), "memory_over_budget")
-        self.assertIn("can grow to 2048 MiB", r["detail"])
-        self.assertIsNone(self.accepted(thread_cart(memory=(1, None, 0), spawn=False, start=False))
-                          ["wasm"]["mem_max_bytes"])
-
-    def test_no_64_bit_memory(self):
-        r = self.refused(thread_cart(memory=(1, 16, 0x06)), "wasm_memory")
-        self.assertIn("64-bit", r["detail"])
-
-    def test_limits_v8_wont_compile(self):
-        for memory, why in (((1, None, 0x02), "shared but has no maximum"),
-                            ((17, 16, 0x02), "starts at 17 pages, more than its maximum of 16"),
-                            ((1, 65537, 0x02), "goes up to 65537 pages")):
-            r = self.refused(thread_cart(memory=memory), "wasm_memory", memory_budget=8 << 30)
-            self.assertIn(why, r["detail"])
-        # 4 GiB is the most there is, and in under a budget that big.
-        self.accepted(thread_cart(memory=(1, 65536, 0x02)), memory_budget=4 << 30)
-
-    def test_its_memory_under_any_name(self):
-        # The runner builds it wherever the cart imports it (wasm-ld's
-        # --import-memory=MODULE,NAME), and the workers pass it to every
-        # memory import.
-        for where in (("env", "mem"), ("wasi_snapshot_preview1", "memory"), ("js", "mem")):
-            self.assertTrue(self.accepted(thread_cart(memory_import=where))["wasm"]["threads"], where)
-        # From "gl" it's a GL cart, as for the runner.
-        self.assertTrue(self.accepted(thread_cart(memory_import=("gl", "memory")))["meta"]["gl"])
-        self.assertFalse(self.accepted(thread_cart())["meta"]["gl"])
-        # But not from "wasi": a threaded cart's "wasi" is the runner's
-        # thread-spawn alone. Without threads, it's there.
-        r = self.refused(thread_cart(memory_import=("wasi", "memory")), "wasm_memory")
-        self.assertIn("imports its memory as wasi.memory", r["detail"])
-        self.accepted(thread_cart(memory=(1, 16, 0), spawn=False, start=False, memory_import=("wasi", "memory")))
-
-    def test_one_memory(self):
-        r = self.refused(self.threaded([imp_mem(1, 16, 0x02), imp_mem(1, 16, 0x02)]), "wasm_memory")
-        self.assertIn("more than one memory", r["detail"])
-        r = self.refused(self.threaded([imp_mem(1, 16, 0x02)], memory=(1, 16, 0x02)), "wasm_memory")
-        self.assertIn("more than one memory", r["detail"])
-        self.refused(thread_cart(also_define=(1, 16, 0x02)), "wasm_memory")
-        self.refused(thread_cart(memory=(1, 16, 0), spawn=False, start=False, also_define=(1, 16, 0)),
-                     "wasm_memory")
-
-    def test_the_budget_counts_its_maximum(self):
-        gib = 16384  # pages: 1 GiB, Rust's wasip1-threads default
-        r = self.accepted(thread_cart(memory=(1, gib, 0x02)))
-        self.assertEqual(r["wasm"]["mem_max_bytes"], 1 << 30)
-        r = self.refused(thread_cart(memory=(1, gib + 1, 0x02)), "memory_over_budget")
-        self.assertEqual(r["detail"], "the cart's memory can grow to 1025 MiB; the limit is 1024 MiB")
-        r = self.refused(thread_cart(memory=(1, 65536, 0x02)), "memory_over_budget")
-        self.assertIn("can grow to 4096 MiB", r["detail"])
-        self.refused(thread_cart(memory=(1, 16, 0x02)), "memory_over_budget", memory_budget=512 * 1024)
-        # Its start, as for any cart.
-        r = self.refused(thread_cart(memory=(gib + 1, gib + 1, 0x02)), "memory_over_budget")
-        self.assertIn("to start", r["detail"])
-        # A maximum the cart defines for itself still isn't counted.
-        self.accepted(cart(wasm_bytes=wasm(memory=(1, 65536, 0x02))))
+    def test_it(self):
+        self.assertIsNone(validate.runtime_refusal(dict(DEFAULT_MANIFEST)))
+        self.assertEqual(validate.runtime_refusal(manifest(runtime="couchmix-2")),
+                         ("runtime_unsupported", "built for runtime couchmix-2; this console has couchmix-1"))
+        self.assertEqual(validate.runtime_refusal(manifest(couchmix=3))[0], "format_unsupported")
+        # Anything else isn't a refusal for what the console has.
+        for obj in (manifest(exec=None), manifest(couchmix=None), None, [], "x"):
+            self.assertIsNone(validate.runtime_refusal(obj))
 
 
 class RefusalLifted(Base):
@@ -810,106 +685,277 @@ class RefusalLifted(Base):
     def lifted(self, reason, detail, **caps):
         return validate.refusal_lifted(reason, detail, caps or None)
 
-    def test_a_file_over_the_old_cap(self):
+    def test_a_file_over_an_old_cap(self):
         self.assertTrue(self.lifted("file_too_large", "'video.bin' unpacks to 300 MiB; the limit is 256 MiB"))
-        self.assertTrue(self.lifted("file_too_large", "'video.bin' unpacks to 512 MiB; the limit is 256 MiB"))
-        # A name with a ' in it, as repr() quotes it.
         self.assertTrue(self.lifted("file_too_large", '"it\'s.bin" unpacks to 400 MiB; the limit is 256 MiB'))
-        # Over today's cap too, or refused by it.
         for detail in ("'video.bin' unpacks to 600 MiB; the limit is 256 MiB",
-                       "'video.bin' unpacks to 1.5 GiB; the limit is 256 MiB",
                        "'video.bin' unpacks to 513 MiB; the limit is 512 MiB",
                        "'video.bin' unpacks to 300 MiB; the limit is 512 MiB"):
             self.assertFalse(self.lifted("file_too_large", detail), detail)
         # The supervisor's own cap (--max-entry-bytes).
         self.assertTrue(self.lifted("file_too_large", "'video.bin' unpacks to 600 MiB; the limit is 512 MiB",
                                     entry_bytes=1 << 30))
-        self.assertFalse(self.lifted("file_too_large", "'video.bin' unpacks to 300 MiB; the limit is 256 MiB",
-                                     entry_bytes=256 * MiB))
-        # cart.wasm's cap hasn't moved.
-        self.assertFalse(self.lifted("file_too_large", "cart.wasm unpacks to 130 MiB; the limit is 128 MiB"))
+
+    def test_the_program_over_an_old_cap(self):
+        detail = "the program 'bin/game' unpacks to 200 MiB; the limit is 128 MiB"
+        self.assertTrue(self.lifted("file_too_large", detail))
+        self.assertFalse(self.lifted("file_too_large", detail, program_bytes=128 * MiB))
+        self.assertFalse(self.lifted("file_too_large", "the program 'bin/game' unpacks to 300 MiB; "
+                                                       "the limit is 256 MiB"))
 
     def test_the_cart_over_an_old_cap(self):
         self.assertTrue(self.lifted("too_large", "the cartridge unpacks to 40 GiB; the limit is 32 GiB"))
         self.assertTrue(self.lifted("too_large", "the cartridge is 6.2 GiB; the limit is 4 GiB"))
         self.assertFalse(self.lifted("too_large", "the cartridge is 20 GiB; the limit is 4 GiB"))
-        # The directory's cap, the entry count: unchanged, and not sizes of the cart.
         self.assertFalse(self.lifted("too_large", "the cartridge's directory is 70 MiB; the limit is 64 MiB"))
         self.assertFalse(self.lifted("too_large", "the cartridge has 100001 files; the limit is 100000"))
 
-    def test_the_old_memory_and_threads_rules(self):
-        for reason, detail in (
-                ("wasm_memory", "cart.wasm imports its memory instead of defining it"),
-                ("wasm_bad_import", "cart.wasm imports from 'wasi', which this console doesn't provide"),
-                ("wasm_memory", "cart.wasm imports its memory instead of defining it, "
-                                "and only a threaded cart (WASI threads) may"),
-                ("wasm_memory", "cart.wasm imports its memory as env.mem; a threaded cart's is env.memory")):
-            self.assertTrue(self.lifted(reason, detail), detail)
-        for reason, detail in (
-                ("wasm_bad_import", "cart.wasm imports from 'foo', which this console doesn't provide"),
-                ("wasm_memory", "cart.wasm uses 64-bit memory"),
-                ("wasm_memory", "cart.wasm imports its memory instead of defining it"[:20]),
-                ("wasm_missing_export", "cart.wasm doesn't export its memory"),
-                ("abi_unsupported", "built for wasmcart ABI 3; this console plays ABI 4"),
-                ("wasm_memory", None)):
-            self.assertFalse(self.lifted(reason, detail), detail)
+    def test_a_wasm_carts_refusals(self):
+        # Nothing gives these now: downloaded again, a cart is judged by
+        # today's rules (and an old .wasc refused for having no format).
+        for reason in ("abi_unsupported", "abi_too_new", "no_wasm", "wasm_damaged", "wasm_missing_export",
+                       "wasm_bad_import", "wasm_frame_yield", "wasm_memory", "memory_over_budget",
+                       "bad_net_domains", "save_invalid"):
+            self.assertTrue(self.lifted(reason, "whatever it said"), reason)
+        self.assertTrue(self.lifted("file_too_large", "cart.wasm unpacks to 130 MiB; the limit is 128 MiB"))
 
     def test_todays_refusals_stay(self):
-        # Each of these, refused again after a download, isn't offered
-        # again at the next start.
         refusals = [self.refused(data, reason) for data, reason in (
-            (thread_cart(memory=(1, 16, 0)), "wasm_memory"),
-            (thread_cart(memory=(1, 16, 0x06)), "wasm_memory"),
-            (thread_cart(memory_import=("wasi", "memory")), "wasm_memory"),
-            (thread_cart(also_define=(1, 16, 0x02)), "wasm_memory"),
-            (thread_cart(imported=False), "wasm_memory"),
-            (thread_cart(start=False), "wasm_missing_export"),
-            (thread_cart(spawn=False), "wasm_bad_import"),
-            (thread_cart(memory=(1, 65536, 0x02)), "memory_over_budget"),
-            (cart(wasm_bytes=wasm(imports=[imp_func("wasi", "fd_write")])), "wasm_bad_import"),
-            (cart(wasm_bytes=wasm(imports=[imp_func("foo", "bar")])), "wasm_bad_import"),
-            (cart(wasm_bytes=wasm(export_memory=False)), "wasm_missing_export"),
+            (cart(program=x86_program()), "bad_elf"),
+            (cart(program=static_program()), "static_binary"),
+            (cart(program=no_present_program()), "no_present"),
+            (cart(files=[("../x", b"")]), "bad_tree"),
+            (cart(manifest=manifest(runtime="couchmix-2")), "runtime_unsupported"),
+            (cart(manifest=manifest(couchmix=2)), "format_unsupported"),
+            (cart(manifest=manifest(exec=["/bin/sh"])), "bad_exec"),
+            (cart(manifest=manifest(env={"LD_PRELOAD": "x"})), "bad_env"),
+            (cart(manifest=manifest(save={"max_bytes": 1 << 30})), "save_too_large"),
+            (cart(manifest=None), "manifest_damaged"),
             (patch_declared_size(cart(files=[("assets/big.bin", b"x")]), "assets/big.bin", 512 * MiB + 1),
              "file_too_large"),
-            (patch_declared_size(cart(), "cart.wasm", 128 * MiB + 1), "file_too_large"),
+            (patch_declared_size(cart(), "bin/game", 256 * MiB + 1), "file_too_large"),
         )]
         for r in refusals:
             self.assertFalse(validate.refusal_lifted(r["reason"], r["detail"]), r["detail"])
 
 
+class Extract(Base):
+    """validate.extract: the tree, as the jail mounts it read-only at /app."""
+
+    def tree(self, dest):
+        out = {}
+        for d, dirs, files in os.walk(dest):
+            for n in dirs + files:
+                p = os.path.join(d, n)
+                st = os.lstat(p)
+                rel = os.path.relpath(p, dest)
+                out[rel] = (stat.S_IFMT(st.st_mode), stat.S_IMODE(st.st_mode))
+        return out
+
+    def test_the_tree(self):
+        data = cart(files=[("assets/", b""), ("assets/a.png", b"A" * 5000), ("assets/deep/er/b.txt", b"B"),
+                           ("lib/libfoo.so.1", b"so", 0o100755), ("tools/run.sh", b"#!/bin/sh\n", 0o100700),
+                           ("empty/", b""), ("readme.txt", b"hi", 0o100600)])
+        dest = os.path.join(self.dir, "root")
+        out = validate.extract(self.path(data), dest)
+        F, D = stat.S_IFREG, stat.S_IFDIR
+        self.assertEqual(self.tree(dest), {
+            "manifest.json": (F, 0o644), "bin": (D, 0o755), "bin/game": (F, 0o755),
+            "assets": (D, 0o755), "assets/a.png": (F, 0o644), "assets/deep": (D, 0o755),
+            "assets/deep/er": (D, 0o755), "assets/deep/er/b.txt": (F, 0o644),
+            "lib": (D, 0o755), "lib/libfoo.so.1": (F, 0o755), "tools": (D, 0o755), "tools/run.sh": (F, 0o755),
+            "empty": (D, 0o755), "readme.txt": (F, 0o644)})
+        self.assertEqual(stat.S_IMODE(os.stat(dest).st_mode), 0o755)
+        with open(os.path.join(dest, "bin", "game"), "rb") as f:
+            self.assertEqual(f.read(), elf())
+        with open(os.path.join(dest, "assets", "a.png"), "rb") as f:
+            self.assertEqual(f.read(), b"A" * 5000)
+        self.assertEqual(out["files"], 7)
+        self.assertEqual(out["dirs"], 7)
+        self.assertEqual(out["bytes"], validate.validate(self.path(data))["unpacked_total"])
+
+    def test_the_program_is_executable_whatever_its_mode(self):
+        data = raw_zip([{"name": "manifest.json", "data": json.dumps(manifest(exec=["game"])).encode()},
+                        {"name": "game", "data": elf(), "mode": 0o100600}, {"name": "data.bin", "data": b"x"}])
+        dest = os.path.join(self.dir, "root")
+        validate.extract(self.path(data), dest)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(dest, "game")).st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(dest, "data.bin")).st_mode), 0o644)
+
+    def test_dest_must_not_exist(self):
+        dest = os.path.join(self.dir, "root")
+        os.mkdir(dest)
+        write(os.path.join(dest, "keep"), b"mine")
+        with self.assertRaises(FileExistsError):
+            validate.extract(self.path(cart()), dest)
+        self.assertEqual(os.listdir(dest), ["keep"])
+        with self.assertRaises(FileNotFoundError):
+            validate.extract(self.path(cart()), os.path.join(self.dir, "no", "root"))
+
+    def test_a_cart_it_shouldnt_have_been_given(self):
+        # The tree's rules are checked again: nothing is made.
+        dest = os.path.join(self.dir, "root")
+        for data, reason in ((cart(files=[("a/link", b"/etc", stat.S_IFLNK | 0o777)]), "bad_tree"),
+                             (cart(files=[("../x", b"")]), "bad_tree"),
+                             (cart(manifest=manifest(exec=["/bin/sh"])), "bad_exec"),
+                             (cart(manifest=None), "manifest_damaged")):
+            with self.assertRaises(validate.Refused) as cm:
+                validate.extract(self.path(data), dest)
+            self.assertEqual(cm.exception.reason, reason)
+            self.assertFalse(os.path.lexists(dest))
+
+    def test_damage_leaves_nothing(self):
+        good = cart(files=[("assets/a.bin", b"a" * 1000), ("assets/level.bin", b"level data " * 100)],
+                    compression=zipfile.ZIP_STORED)
+        bad = bytearray(good)
+        bad[bad.find(b"level data ") + 3] ^= 0x01
+        dest = os.path.join(self.dir, "root")
+        with self.assertRaises(validate.Refused) as cm:
+            validate.extract(self.path(bytes(bad)), dest)
+        self.assertEqual(cm.exception.reason, "zip_damaged")
+        self.assertIn("assets/level.bin", cm.exception.detail)
+        self.assertFalse(os.path.lexists(dest))
+
+    def test_progress_and_a_cancel(self):
+        data = cart(files=[(f"assets/{i}.bin", os.urandom(600_000)) for i in range(4)])
+        dest = os.path.join(self.dir, "root")
+        seen = []
+        validate.extract(self.path(data), dest, progress=lambda d, t: seen.append((d, t)))
+        total = seen[-1][1]
+        self.assertEqual(seen[-1], (total, total))
+        self.assertEqual([d for d, _ in seen], sorted(d for d, _ in seen))
+        shutil.rmtree(dest)
+
+        class Cancel(BaseException):
+            pass
+
+        def cancel(done, total):
+            if done > 1_000_000:
+                raise Cancel()
+
+        with self.assertRaises(Cancel):
+            validate.extract(self.path(data), dest, progress=cancel)
+        self.assertFalse(os.path.lexists(dest), "a cancel takes what it made away")
+
+    def test_everything_is_synced(self):
+        data = cart(files=[(f"assets/{i // 10}/{i}.bin", os.urandom(100)) for i in range(40)]
+                    + [("assets/big.bin", os.urandom(9 * MiB))])
+        dest = os.path.join(self.dir, "root")
+        synced = set()
+        real = os.fsync, validate.fdatasync
+
+        def note(fd):
+            st = os.fstat(fd)
+            synced.add((st.st_dev, st.st_ino))
+            return real[0](fd)
+
+        os.fsync = note
+        validate.fdatasync = note
+        try:
+            validate.extract(self.path(data), dest)
+        finally:
+            os.fsync, validate.fdatasync = real
+        made = {(os.lstat(dest).st_dev, os.lstat(dest).st_ino)}
+        for d, dirs, files in os.walk(dest):
+            for n in dirs + files:
+                st = os.lstat(os.path.join(d, n))
+                made.add((st.st_dev, st.st_ino))
+        self.assertEqual(made - synced, set())
+
+    @unittest.skipUnless(SMALLFS, "needs a small tmpfs (COUCHMIX_TEST_SMALLFS)")
+    def test_a_full_disk_leaves_nothing(self):
+        data = cart(files=[("assets/big.bin", os.urandom(20 * MiB))], compression=zipfile.ZIP_STORED)
+        path = self.path(data)
+        d = tempfile.mkdtemp(dir=SMALLFS)
+        try:
+            dest = os.path.join(d, "root")
+            with self.assertRaises(OSError) as cm:
+                validate.extract(path, dest)
+            self.assertNotIsInstance(cm.exception, validate.Refused)
+            self.assertFalse(os.path.lexists(dest))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_from_the_command_line(self):
+        dest = os.path.join(self.dir, "root")
+        p = subprocess.run([sys.executable, os.path.join(SPIKE, "library", "validate.py"), self.path(cart()),
+                            "--extract", dest], capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout)["extracted"]["files"], 2)
+        self.assertTrue(os.path.isfile(os.path.join(dest, "bin", "game")))
+
+
+@unittest.skipUnless(shutil.which("gcc") and os.path.exists("/usr/include/SDL2/SDL.h"),
+                     "needs gcc and libsdl2-dev (the sim image)")
+class RealPrograms(Base):
+    """Programs gcc builds, so the synthetic ones aren't the only kind the
+    rules have seen: trixie's loader path, and what DT_NEEDED really says."""
+
+    def build(self, source, *flags):
+        src = os.path.join(self.dir, "game.c")
+        out = os.path.join(self.dir, "game")
+        write(src, source.encode())
+        p = subprocess.run(["gcc", "-O1", src, "-o", out, *flags], capture_output=True, text=True, timeout=120)
+        if p.returncode:
+            self.fail(p.stderr)
+        with open(out, "rb") as f:
+            return f.read()
+
+    def test_an_sdl2_program(self):
+        prog = self.build("#include <SDL2/SDL.h>\nint main(int c, char **v) { return SDL_Init(0); }\n", "-lSDL2")
+        r = self.accepted(cart(program=prog))
+        self.assertEqual(r["program"]["interp"], validate.INTERP)
+        self.assertIn(SDL2, r["program"]["needed"])
+        self.assertIn("libc.so.6", r["program"]["needed"])
+
+    def test_an_egl_program(self):
+        prog = self.build("#include <EGL/egl.h>\nint main(void) { return eglGetDisplay(EGL_DEFAULT_DISPLAY) != 0; }\n",
+                          "-lEGL")
+        self.assertIn("libEGL.so.1", self.accepted(cart(program=prog))["program"]["needed"])
+
+    def test_a_program_without_sdl(self):
+        prog = self.build("#include <stdio.h>\nint main(void) { puts(\"hi\"); return 0; }\n")
+        self.refused(cart(program=prog), "no_present")
+
+    def test_a_static_program(self):
+        prog = self.build("#include <stdio.h>\nint main(void) { puts(\"hi\"); return 0; }\n", "-static")
+        self.refused(cart(program=prog), "static_binary")
+        prog = self.build("#include <stdio.h>\nint main(void) { puts(\"hi\"); return 0; }\n", "-static-pie")
+        self.refused(cart(program=prog), "static_binary")
+
+
 class RealCarts(Base):
-    # These need m009-carts' v4 builds of the spike carts and the savecart
-    # fixture: the v3 ones are refused for their ABI.
-    def test_spike_carts(self):
-        for name, gl in (("probe.wasc", False), ("crash.wasc", False), ("hang.wasc", False),
-                         ("memhog.wasc", False), ("hello_gl.wasc", True)):
-            r = self.accepted(spike_cart(name))
-            self.assertEqual(r["meta"]["gl"], gl, name)
+    """The carts in spike/carts/out and the fixtures, once they're built as
+    .cmx (milestone 021, task 2). A static one is there to be refused."""
 
-    def test_savecart(self):
-        r = self.accepted(fixture("savecart.wasc"))
-        self.assertEqual((r["meta"]["name"], r["meta"]["version"], r["meta"]["abi"]), ("savecart", "1.0.0", 4))
+    def carts(self):
+        found = sorted(glob.glob(os.path.join(CARTS, "*.cmx")) + glob.glob(os.path.join(FIXTURES, "*.cmx")))
+        if not found:
+            self.skipTest("no .cmx carts built yet")
+        return found
 
-    def test_a_real_v3_cart(self):
-        # m009-carts' probe-v3.wasc: the spike's probe from before v4.
-        r = self.refused(fixture("probe-v3.wasc"), "abi_unsupported")
-        self.assertEqual((r["meta"]["name"], r["meta"]["abi"]), ("probe", 3))
-        self.assertEqual(r["detail"], "built for wasmcart ABI 3; this console plays ABI 4")
+    def test_them(self):
+        for path in self.carts():
+            with self.subTest(cart=os.path.basename(path)):
+                r = validate.validate(path)
+                if "static" in os.path.basename(path):
+                    self.assertEqual(r["reason"], "static_binary", r["detail"])
+                else:
+                    self.assertTrue(r["ok"], (r["reason"], r["detail"]))
+                    dest = os.path.join(self.dir, os.path.basename(path))
+                    validate.extract(path, dest)
+                    self.assertTrue(os.path.isfile(os.path.join(dest, *r["program"]["path"].split("/"))))
 
-    def test_result_is_json(self):
-        r = self.accepted(spike_cart("probe.wasc"))
-        self.assertEqual(json.loads(json.dumps(r)), r)
+    def test_spike_cart_reader(self):
+        names = [os.path.basename(p) for p in glob.glob(os.path.join(CARTS, "*.cmx"))]
+        if not names:
+            self.skipTest("no .cmx carts built yet")
+        self.assertTrue(spike_cart(names[0]).startswith(b"PK\x03\x04"))
 
     def test_missing_file(self):
-        r = validate.validate(os.path.join(self.dir, "nope.wasc"))
+        r = validate.validate(os.path.join(self.dir, "nope.cmx"))
         self.assertEqual(r["reason"], "missing")
-
-    def test_deflate_helper_roundtrip(self):
-        # The hand-built zips use raw deflate; make sure zipfile agrees.
-        w = wasm()
-        data = raw_zip([{"name": "cart.wasm", "data": deflate(w), "method": 8,
-                         "crc": __import__("zlib").crc32(w), "usize": len(w)}])
-        self.accepted(data)
+        self.assertEqual(r["meta"]["name"], "Untitled game")
 
 
 if __name__ == "__main__":
