@@ -128,10 +128,17 @@ def main(argv=None):
             continue
     j.release()
     shutil.rmtree(tmp, ignore_errors=True)
+    return exit_like(rc)
+
+
+def exit_like(rc):
+    """End the way the game did: with its exit code, or killed by its signal,
+    so the supervisor sees a crash or a kill as the game's own."""
     sig, code = jail.exit_reason(rc)
     if sig:
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-        signal.signal(sig, signal.SIG_DFL)
+        if sig not in (signal.SIGKILL, signal.SIGSTOP):  # can't be caught, so no handler to undo
+            signal.signal(sig, signal.SIG_DFL)
         os.kill(os.getpid(), sig)
         return 128 + sig
     return code

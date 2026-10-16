@@ -318,18 +318,40 @@ bt/run-tests.sh
 
 ## Rebuilding the carts
 
-Needs Zig 0.16, and wasmcart 0.31 or later to pack (it writes `"abi": 4`):
+The test carts are native programs in C, `carts/src/`, each with its
+manifest in `carts/manifests/`. `carts/Makefile` builds each into a tree
+and packs it with `dev/couchmix-pack` into `carts/out/<name>.cmx`, which is
+committed. It runs in the sim image, which has the compiler and the
+libraries; from the repo:
 
 ```sh
-cd carts && zig build --release
-npx wasmcart pack --wasm zig-out/bin/probe.wasm --name probe --version 0.1.0 --output out/probe.wasc
-npx wasmcart pack --wasm zig-out/bin/probe.wasm --name probe4 --version 0.1.0 --players 4 --output out/probe4.wasc
+docker run --rm -v "$PWD":/repo -w /repo/spike/carts couchmix-sim:m021 make
 ```
 
-`hang`, `crash` and `memhog` pack like `probe`. `src/wasmcart.zig` and
-`src/wasmcart_gl.zig` are [wasmcart-zig](https://github.com/wasmcart/wasmcart-zig)'s
-ABI v4 bindings (`999e45d`), and `out/hello_gl.wasc` is that commit's
-`examples/hello_gl`, packed the same way.
+- `probe` plays a 440 Hz tone, logs every button change on every pad
+  (`probe: edge pad=0 frame=133 t=2948.8 buttons=0x0001 was=0x0000`, in
+  which A is 0x0001), each pad arriving and leaving, and a line every
+  60 frames, rumbles a pad while its A is held, and draws the buttons as
+  lit cells and a moving bar. A pad's number is the order SDL opened it in,
+  a new pad taking the lowest free one; the keyboard is pad 0 too. Frame N
+  is the heartbeat's `F N`. As it quits it saves the frames it has drawn,
+  over all its runs, to `probe.sav`, in savecart's format. `probe4` is the
+  same program with `"players": 4`.
+- `hang` plays 15 s or 900 frames, then spins on its main thread without
+  presenting.
+- `crash` dies of SIGSEGV on frame 10.
+- `memhog` takes 16 MiB more a frame, and touches it, until it's killed.
+- `hello_gl` draws a GL ES 2 triangle through `SDL_GL_SwapWindow`.
+- `hello_sdl3` draws a moving bar and plays a quiet tone through SDL3.
+- `static` is linked statically, so the validator refuses it
+  (`static_binary`). It's packed with `--no-check-program`, and copied to
+  `tests/fixtures/`.
+- `savecart`, the library tests' fixture, is packed into `tests/fixtures/`
+  (whose README says what it saves).
 
-`carts/thirdparty/` isn't committed: put `blocks4-wat.wasc` and `apitest.wasc`
-there for the sim (`pi/setup.sh` has where it fetches them from on the Pi).
+`probe`, `hello_gl` and `hello_sdl3` take `--uncapped` (no vsync), which
+the bench's perf passes. Each program's comment lists its log lines.
+
+`carts/thirdparty/` isn't committed. `bench/ports/build.py` builds the cart
+sweep's ports there (its docstring says how), and `sim/run-checks.sh`
+copies any `.cmx` in it along with `carts/out`'s.

@@ -1,0 +1,2 @@
+{"couchmix": 1, "name": "static", "version": "0.1.0", "exec": ["bin/static"],
+"description": "A statically linked program, which the console refuses."}

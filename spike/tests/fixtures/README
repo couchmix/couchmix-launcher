@@ -1,3 +1,18 @@
+Native carts (milestone 021), from spike/carts (its Makefile packs them
+here, in the sim image):
+
+  savecart.cmx    counts the frames it presents in its save,
+                  $HOME/savecart.sav: 8 bytes, little-endian, the magic
+                  0x5A5EDA7A then the count. It carries on from the count it
+                  finds there, and writes the save as its first frame is
+                  presented, then once a second, and as it quits (SDL_QUIT,
+                  which a SIGTERM is), each time whole to savecart.sav.part
+                  renamed over the last. With "--save-every 0" after its
+                  program in "exec", it writes only as it quits.
+  static.cmx      a statically linked program, which the validator refuses
+                  (static_binary). Packed with couchmix-pack
+                  --no-check-program. The same file as spike/carts/out's.
+
 Carts from the wasmcart repo's test/fixtures at v0.31.0, the first ABI v4
 release (MIT, see wasmcart.LICENSE), copied so the library tests don't
 depend on a checkout:

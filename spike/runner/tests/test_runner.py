@@ -209,6 +209,14 @@ class Command(unittest.TestCase):
         self.assertEqual(jail.exit_reason(139), (11, None))
         self.assertEqual(jail.exit_reason(-9), (9, None))
 
+    def test_the_runner_ends_as_the_game_did(self):
+        """A game killed by SIGKILL (the OOM killer) or SIGSEGV kills the
+        runner with the same signal; an exit code comes back as it was."""
+        for rc, want in ((-9, -9), (137, -9), (139, -11), (3, 3), (0, 0)):
+            r = subprocess.run([sys.executable, "-c", f"import sys; from runner import run; sys.exit(run.exit_like({rc}))"],
+                               cwd=SPIKE, capture_output=True, text=True)
+            self.assertEqual(r.returncode, want, (rc, r.stderr))
+
 
 @unittest.skipUnless(os.environ.get("WAYLAND_DISPLAY") and os.environ.get("XDG_RUNTIME_DIR"),
                      "needs a compositor (the sim's labwc: . sim/start-labwc.sh)")

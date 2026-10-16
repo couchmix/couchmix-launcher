@@ -315,7 +315,7 @@ SDL2's audio callbacks, and ramps SDL3's devices' gain before pausing them.
 `couchmix-dev init --cart` takes a `.cmx` and `push` copies one over. The
 test carts in `spike/carts` become SDL2 programs in C: probe (renders,
 logs input, saves a counter), hang (stops presenting), crash (segfaults on
-frame 60), memhog (allocates until the cap), hello_gl (a GL ES triangle),
+frame 10), memhog (allocates until the cap), hello_gl (a GL ES triangle),
 and a static binary for the validator to refuse. The bench's bigload cart
 becomes a tree with big assets. The sweep's corpus: ports of open SDL2
 games built as carts, OpenTyrian, Chromium B.S.U. and Neverball to start;
