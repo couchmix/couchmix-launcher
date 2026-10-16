@@ -176,7 +176,9 @@ and `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1` as today;
 `SDL_JOYSTICK_DISABLE_UDEV=1` (see Pads); `LD_LIBRARY_PATH=/app/lib`;
 `LD_PRELOAD` the shim; `COUCHMIX_HEARTBEAT_FD`, `COUCHMIX_CONTROL_FD`,
 `COUCHMIX_SAVE_DIR`, `COUCHMIX_SAVE_MAX`; `COUCHMIX_FULLSCREEN=1` with
-`--fullscreen`. From its own environment it passes on the `SDL_`,
+`--fullscreen` (a window the game opens is made desktop fullscreen, unless
+it asked for fullscreen itself: then its own mode, which SDL scales to the
+screen). From its own environment it passes on the `SDL_`,
 `MESA_`, `LIBGL_`, `GALLIUM_`, `EGL_` and `LC_` keys it doesn't own, `LANG`
 and `TZ`; `SDL_DISKAUDIOFILE` (the sweep's) is bound in and rewritten.
 
@@ -196,7 +198,13 @@ runner did, the shim and the supervisor now do.
 `SDL_RenderPresent` and `SDL_UpdateWindowSurface[Rects]`. Before the first
 frame it writes `I 1 <save max> <us>` (the "loaded" the launcher clears its
 window on), then after each frame `F <frame> <us>`. A game that presents
-nothing dies at the heartbeat deadline, as a cart that didn't render did.
+only when its picture changes (a menu waiting for a key) is alive while it
+pumps SDL's events: the shim also wraps `SDL_PollEvent`, `SDL_PumpEvents`
+and `SDL_WaitEvent[Timeout]` (their waits taken a quarter second at a
+time), and sends `H <frame> <us>` half a second after its last line. A
+game that does neither, stuck in its own code, dies at the heartbeat
+deadline, as a cart that didn't render did. (OpenTyrian, in the sweep, was
+ended as a hang on its still menu until the pump counted.)
 
 **Load progress.** A game may write `A <load> <us> <done> <total>` to
 `COUCHMIX_HEARTBEAT_FD` while it loads without presenting, about four
@@ -206,7 +214,8 @@ the first frame, and the heartbeat deadline after.
 
 **Pause.** The supervisor writes one byte to the control pipe
 (`COUCHMIX_CONTROL_FD`): `S`. A thread in the shim reads it, and the
-game's next present blocks there: `S <frame> <us>` on the heartbeat, then
+game's next present blocks there (on a still screen, its next event pump
+does, when nothing has been presented for 0.1 s): `S <frame> <us>` on the heartbeat, then
 `P <frame> <us>` every half second while it waits, so a paused game still
 shows life. SDL's events are pumped while it waits, and an SDL_QUIT
 (SIGTERM) lets it go. `R` lets it go too, and `R <frame> <us>` goes out.
