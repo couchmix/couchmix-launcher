@@ -7,36 +7,33 @@ the 8BitDo's arrive (four every 40 ms) or the way a Nintendo pad sends them
 (one every 15 ms). The fake records every packet the pad is sent.
 
 For each pacing, on a fresh pad:
-  runner  wasmcart-run with a cart that rumbles every pad at full strength
-          for 3 s on its own. The pad must get a rumble packet at least every
-          100 ms for the whole 3 s, at full strength, and a silent one within
-          200 ms of the cart's rumble running out.
-  kernel  a 3 s FF_RUMBLE effect played through evdev, as SDL (and the runner
-          before milestone 013) asks for it: how many packets hid-nintendo
-          lets through. Printed, not checked: it's the driver's behaviour.
+  input   couchmix-input rumbles the pad at full strength for 2 s (its
+          rumble command), through its hidraw node: the path a game's
+          rumble takes too since milestone 021 (the game's clone of the pad,
+          then couchmix-input). The pad must get a rumble packet at least
+          every 100 ms for the whole 2 s, at full strength, and a silent one
+          within 200 ms of the end.
+  kernel  a 3 s FF_RUMBLE effect played through evdev, as SDL asks for it:
+          how many packets hid-nintendo lets through. Printed, not checked:
+          it's the driver's behaviour.
 
 With --real it uses the Switch pad that's connected (the 8BitDo) instead,
 and judges by the pad's own accelerometer, which its motors shake: lying
-still it reads a few tens of counts per 100 ms, rumbling thousands. The runner
-must keep it shaking for the whole 3 s; the kernel's path is printed. The pad
-should lie still on a table.
+still it reads a few tens of counts per 100 ms, rumbling thousands.
+couchmix-input must keep it shaking for the whole 2 s; the kernel's path is
+printed. The pad should lie still on a table.
 
-  ~/couchmix/venv/bin/python tests/switch_rumble_pi_test.py \\
-      [--runner ~/couchmix/bin/wasmcart-run] [--pacing clumped|even|both] [--real]
+  ~/couchmix/venv/bin/python tests/switch_rumble_pi_test.py [--pacing clumped|even|both] [--real]
 
-The runner opens the pad's hidraw node, which setup.sh's udev rule gives the
-input group; run with sudo where the rule isn't installed. Other pads that are
-connected rumble too.
+couchmix-input opens the pad's hidraw node, which setup.sh's udev rule gives
+the input group. The console must be idle (couchmix-input refuses a rumble
+while a game has the pads).
 """
 
 import argparse
-import io
 import json
 import os
-import struct
-import subprocess
 import sys
-import tempfile
 import threading
 import time
 import zipfile
@@ -52,131 +49,68 @@ STOP_WITHIN = 0.200
 # ── The cart: rumbles pads 0-3 at (1.0, 1.0) for 100 ms every frame from
 #    frame HOLD_FROM to HOLD_TO, then stops asking.
 
-def leb(n):
-    out = bytearray()
+# ── couchmix-input's path ──
+
+RT = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+RUMBLE_S = 2.0  # couchmix-input's rumble command's longest
+
+
+def input_rumble(key):
+    """couchmix-input rumbles the pad keyed key at full strength for 2 s:
+    (the reply, when it was asked)."""
+    import socket
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(os.path.join(RT, "couchmix-input.sock"))
+    f = s.makefile("r")
+    t = time.monotonic()
+    s.sendall((json.dumps({"cmd": "rumble", "key": key, "strength": 1.0, "ms": int(RUMBLE_S * 1000)}) + "\n").encode())
     while True:
-        b = n & 0x7F
-        n >>= 7
-        out.append(b | 0x80 if n else b)
-        if not n:
-            return bytes(out)
+        m = json.loads(f.readline())
+        if m.get("reply_to") == "rumble":
+            s.close()
+            return m, t
 
 
-def sleb(n):
-    out = bytearray()
-    while True:
-        b = n & 0x7F
-        n >>= 7
-        if (n == 0 and not b & 0x40) or (n == -1 and b & 0x40):
-            out.append(b)
-            return bytes(out)
-        out.append(b | 0x80)
-
-
-def section(sid, body):
-    return bytes([sid]) + leb(len(body)) + body
-
-
-def vec(items):
-    return leb(len(items)) + b"".join(items)
-
-
-def name(s):
-    return leb(len(s)) + s.encode()
-
-
-def i32(n):
-    return b"\x41" + sleb(n)
-
-
-def f32(x):
-    return b"\x43" + struct.pack("<f", x)
-
-
-def rumble_cart():
-    info_at, fb_at, input_at, state_at = 1024, 2048, 4096, 8192
-    info = struct.pack("<18I", 4, 8, 8, fb_at, 0, 0, 0, input_at, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-    types = vec([b"\x60\x00\x01\x7f",                  # () -> i32
-                 b"\x60\x00\x00",                      # () -> ()
-                 b"\x60\x04\x7f\x7d\x7d\x7f\x00"])     # wc_pad_rumble(i32, f32, f32, i32)
-    imports = vec([name("env") + name("wc_pad_rumble") + b"\x00" + leb(2)])
-    funcs = vec([leb(0), leb(1)])                      # functions 1 and 2
-    mem = vec([b"\x00" + leb(1)])
-    exports = vec([name("memory") + b"\x02" + leb(0), name("wc_get_info") + b"\x00" + leb(1),
-                   name("wc_render") + b"\x00" + leb(2)])
-    frame = i32(state_at) + b"\x28\x02\x00"           # i32.load
-    render = (
-        i32(state_at) + frame + i32(1) + b"\x6a" + b"\x36\x02\x00"   # frame += 1
-        + frame + i32(HOLD_FROM) + b"\x4e"                          # frame >= FROM
-        + frame + i32(HOLD_TO) + b"\x48"                            # frame < TO
-        + b"\x71" + b"\x04\x40"                                     # and; if
-        + b"".join(i32(p) + f32(1.0) + f32(1.0) + i32(100) + b"\x10\x00" for p in range(4))
-        + b"\x0b"
-    )
-
-    def body(code):
-        b = b"\x00" + code + b"\x0b"
-        return leb(len(b)) + b
-
-    code = vec([body(i32(info_at)), body(render)])
-    data = vec([b"\x00" + i32(info_at) + b"\x0b" + leb(len(info)) + info])
-    wasm = (b"\x00asm\x01\x00\x00\x00" + section(1, types) + section(2, imports) +
-            section(3, funcs) + section(5, mem) + section(7, exports) + section(10, code) +
-            section(11, data))
-    z = io.BytesIO()
-    with zipfile.ZipFile(z, "w") as f:
-        f.writestr("manifest.json", json.dumps({"name": "switchrumble", "abi": 4}))
-        f.writestr("cart.wasm", wasm)
-    return z.getvalue()
-
-
-# ── The runner's path ──
-
-def run_runner(runner, pad, failures, label):
-    hidraw = None
+def rumble_path(key, since):
+    """How couchmix-input drove key's motors, from its log: hidraw or sdl."""
+    path = None
     try:
-        hidraw = "/dev/" + os.listdir(f"/sys/class/input/{os.path.basename(pad.evdev())}"
-                                      "/device/device/hidraw")[0]
-    except (OSError, IndexError, TypeError):
+        for line in open(os.path.expanduser("~/couchmix/results/input.jsonl")):
+            r = json.loads(line)
+            if r.get("kind") == "rumble_path" and r.get("key") == key and r.get("t", 0) >= since - 60:
+                path = r.get("path")
+    except OSError:
         pass
-    with tempfile.TemporaryDirectory() as d:
-        cart = os.path.join(d, "switchrumble.wasc")
-        open(cart, "wb").write(rumble_cart())
-        env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy",
-                   SDL_JOYSTICK_HIDAPI="0")  # as the supervisor runs games
-        t_start = time.monotonic()
-        proc = subprocess.Popen([runner, cart], env=env, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.PIPE, text=True)
-        err = []
-        threading.Thread(target=lambda: err.extend(l.rstrip() for l in proc.stderr),
-                         daemon=True).start()
-        time.sleep(5.0)
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-    via = [l for l in err if "rumbles through" in l or "can't open" in l]
-    print(f"  runner: {'; '.join(via) or 'no hidraw line'}")
-    if not any(hidraw and l.endswith(hidraw) for l in via):
-        failures.append(f"{label}: the runner didn't rumble the pad through {hidraw}")
+    return path
+
+
+def run_input(pad, failures, label):
+    key = pad.uniq  # couchmix-input keys a pad by its uniq
+    reply, t_start = input_rumble(key)
+    print(f"  input: rumble {reply}")
+    if not reply.get("ok"):
+        failures.append(f"{label}: couchmix-input refused the rumble: {reply}")
+        return
+    time.sleep(RUMBLE_S + 1.0)
+    via = rumble_path(key, t_start)
+    print(f"  input: through {via}")
+    if via != "hidraw":
+        failures.append(f"{label}: couchmix-input rumbled the pad through {via}, not its hidraw node")
     rep = [(t, rid, r) for t, rid, r, _ in pad.out if t >= t_start]
     loud = [(t, rid, r) for t, rid, r in rep if amp_codes(r[:4]) != (0, 0) or amp_codes(r[4:]) != (0, 0)]
     if not loud:
         failures.append(f"{label}: no rumble reached the pad")
-        print("  runner output:\n    " + "\n    ".join(err[-12:]))
         return
     span = loud[-1][0] - loud[0][0]
     gaps = [b[0] - a[0] for a, b in zip(loud, loud[1:])]
     strengths = sorted({(amp_codes(r[:4]), amp_codes(r[4:])) for _, _, r in loud})
     silent_after = [t for t, rid, r in rep if t > loud[-1][0]
                     and amp_codes(r[:4]) == (0, 0) and amp_codes(r[4:]) == (0, 0)]
-    print(f"  runner: {len(loud)} rumble packets over {span:.2f} s "
+    print(f"  input: {len(loud)} rumble packets over {span:.2f} s "
           f"({len(loud) / max(span, 1e-3):.1f}/s), ids {sorted({rid for _, rid, _ in loud})}, "
           f"longest gap {max(gaps, default=0) * 1000:.0f} ms, strengths {strengths}")
-    if span < 2.5:
-        failures.append(f"{label}: rumble lasted {span:.2f} s of the cart's 3")
+    if span < RUMBLE_S - 0.3:
+        failures.append(f"{label}: rumble lasted {span:.2f} s of the {RUMBLE_S:.0f} asked for")
     if gaps and max(gaps) > MAX_GAP:
         failures.append(f"{label}: {max(gaps) * 1000:.0f} ms between rumble packets")
     if strengths != [((100, 100), (100, 100))]:
@@ -185,7 +119,7 @@ def run_runner(runner, pad, failures, label):
         failures.append(f"{label}: no silent packet after the rumble")
     else:
         stop = silent_after[0] - loud[-1][0]
-        print(f"  runner: silent {stop * 1000:.0f} ms after the last rumble packet")
+        print(f"  input: silent {stop * 1000:.0f} ms after the last rumble packet")
         if stop > STOP_WITHIN:
             failures.append(f"{label}: stopped {stop * 1000:.0f} ms after the last packet")
 
@@ -290,7 +224,7 @@ def real_pad(fakes=False):
     return None
 
 
-def run_real(runner, failures, fakes=False):
+def run_real(failures, fakes=False):
     found = real_pad(fakes)
     if not found:
         failures.append("no Switch pad connected (wake it, then run this again)")
@@ -300,26 +234,14 @@ def run_real(runner, failures, fakes=False):
     motion = Motion(imu)
     try:
         time.sleep(1.0)
-        with tempfile.TemporaryDirectory() as d:
-            cart = os.path.join(d, "switchrumble.wasc")
-            open(cart, "wb").write(rumble_cart())
-            env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy",
-                       SDL_JOYSTICK_HIDAPI="0")
-            t0 = time.monotonic()
-            proc = subprocess.Popen([runner, cart], env=env, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.PIPE, text=True)
-            err = []
-            threading.Thread(target=lambda: err.extend(l.rstrip() for l in proc.stderr),
-                             daemon=True).start()
-            time.sleep(5.0)
-            proc.terminate()
-            proc.wait(timeout=10)
-        print("  runner: " + "; ".join(l for l in err if "rumbles through" in l or "can't open" in l))
-        shook, quiet = motion.report("runner", t0, t0 + 5.0)
-        if shook < 2.5:
-            failures.append(f"runner: the pad shook {shook:.1f} s of the cart's 3")
+        reply, t0 = input_rumble(uniq)
+        print(f"  input: rumble {reply}, through {rumble_path(uniq, t0)}")
+        time.sleep(RUMBLE_S + 1.0)
+        shook, quiet = motion.report("input", t0, t0 + RUMBLE_S + 1.0)
+        if shook < RUMBLE_S - 0.5:
+            failures.append(f"input: the pad shook {shook:.1f} s of the {RUMBLE_S:.0f} asked for")
         if quiet is not None and quiet > 0.2:
-            failures.append(f"runner: the pad went still for {quiet:.1f} s mid-rumble")
+            failures.append(f"input: the pad went still for {quiet:.1f} s mid-rumble")
         time.sleep(1.0)
         from evdev import InputDevice, ecodes, ff
         dev = InputDevice(node)
@@ -339,7 +261,6 @@ def run_real(runner, failures, fakes=False):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--runner", default=os.path.expanduser("~/couchmix/bin/wasmcart-run"))
     ap.add_argument("--pacing", choices=("clumped", "even", "both"), default="both")
     ap.add_argument("--real", action="store_true", help="the connected Switch pad, not a fake")
     ap.add_argument("--real-check", action="store_true",
@@ -348,13 +269,13 @@ def main():
     failures = []
     pacings = ("clumped", "even") if a.pacing == "both" else (a.pacing,)
     if a.real:
-        run_real(a.runner, failures)
+        run_real(failures)
         pacings = ()
     elif a.real_check:
         pad = FakeSwitchPad("fa:ce:00:00:20:0c", "clumped").up()
         try:
             if pad.wait_ready():
-                run_real(a.runner, failures, fakes=True)
+                run_real(failures, fakes=True)
             else:
                 failures.append("the fake pad didn't come up")
         finally:
@@ -369,7 +290,7 @@ def main():
                                 f"(subcommands {pad.subcmds})")
                 continue
             time.sleep(1.0)  # let couchmix-input and the launcher settle on it
-            run_runner(a.runner, pad, failures, pacing)
+            run_input(pad, failures, pacing)
             run_kernel(pad)
         finally:
             pad.down()
