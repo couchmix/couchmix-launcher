@@ -296,7 +296,8 @@ every console (`PKGS_RUNTIME` in `spike/pi/steps/packages.sh`):
 
 - SDL2 2.32 with SDL2_image, SDL2_mixer, SDL2_ttf and SDL2_net;
 - SDL3 3.2 with SDL3_image and SDL3_ttf;
-- Mesa's EGL, GLES and Vulkan (v3d and v3dv), GBM, OpenAL;
+- Mesa's EGL, GLES, desktop GL (with GLU) and Vulkan (v3d and v3dv), GBM,
+  OpenAL;
 - PipeWire's client library, ALSA and PulseAudio's, libdecor, and glibc,
   libstdc++ and what these bring.
 

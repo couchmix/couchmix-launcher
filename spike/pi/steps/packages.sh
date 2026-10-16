@@ -8,6 +8,7 @@ PKGS_RUNTIME=(
   libsdl2-2.0-0 libsdl2-image-2.0-0 libsdl2-mixer-2.0-0 libsdl2-ttf-2.0-0 libsdl2-net-2.0-0
   libsdl3-0 libsdl3-image0 libsdl3-ttf0
   libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libgbm1 libvulkan1 mesa-vulkan-drivers
+  libgl1 libopengl0 libglu1-mesa
   libopenal1 libpipewire-0.3-0t64 libdecor-0-0 libwayland-egl1 libasound2t64 libpulse0
 )
 # What the console runs on. The image has these.
