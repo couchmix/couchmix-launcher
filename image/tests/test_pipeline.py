@@ -172,22 +172,22 @@ class Steps(unittest.TestCase):
         for name in ("launcher/systemd/couchmix-launcher.service", "spike/pi/systemd/couchmix-supervisor.service"):
             self.assertIn("OnFailure=couchmix-reboot@%n.service", read(*name.split("/")), name)
 
-    def test_the_runner_pin_is_read_from_setup(self):
-        setup = read("spike", "pi", "setup.sh")
-        for var in ("LIBNODE_VERSION", "WASMCART_NATIVE_REPO", "WASMCART_NATIVE_REV"):
-            self.assertRegex(setup, rf"\n{var}=\S+\n")
-        self.assertRegex(setup, r"\nLIBNODE_SHA256=[0-9a-f]{64}\n")
-        custom = read("image", "customize.sh")
-        self.assertIn("LIBNODE_VERSION|LIBNODE_SHA256|WASMCART_NATIVE_REPO|WASMCART_NATIVE_REV", custom)
-        self.assertIn("LIBNODE_SHA256=$LIBNODE_SHA256", custom, "recorded in /etc/couchmix-release")
+    def test_no_wasmcart_runner(self):
+        """Milestone 021: the runner is the repo's own (spike/runner); no
+        pin, no libnode, no runner build in the image."""
+        for path in (("spike", "pi", "setup.sh"), ("spike", "pi", "steps", "runner.sh"), ("image", "customize.sh")):
+            text = read(*path)
+            for word in ("WASMCART", "LIBNODE", "wasmcart-native", "libnode"):
+                self.assertNotIn(word, text.replace("the wasmcart runner left", ""), "/".join(path))
 
-    def test_libnode_is_checked_before_its_unpacked(self):
-        """It's built into the runner every image ships, and a release's
-        file can be replaced under its tag."""
-        text = read("spike", "pi", "steps", "runner.sh")
-        body = text[text.index('if [ ! -f "$libnode/.complete" ]'):]
-        self.assertNotRegex(body, r"curl[^\n]*\|\s*tar", "not piped straight into tar")
-        self.assertLess(body.index('!= "$LIBNODE_SHA256"'), body.index("tar xzf"))
+    def test_the_shim_is_built_and_stamped(self):
+        runner = read("spike", "pi", "steps", "runner.sh")
+        self.assertIn("make -s -C", runner)
+        self.assertIn("couchmix-shim.stamp", runner)
+        self.assertIn("RUNTIME=couchmix-1", read("image", "customize.sh"), "recorded in /etc/couchmix-release")
+        packages = read("spike", "pi", "steps", "packages.sh")
+        for pkg in ("bubblewrap", "python3-seccomp", "libsdl2-2.0-0", "libsdl3-0"):
+            self.assertIn(pkg, packages)
 
 
 class Layout(unittest.TestCase):
