@@ -14,7 +14,8 @@ Cases, each with A held on the pad:
   - Home, SIGSTOP pause           the same (and the supervisor mutes FF_GAIN)
   - quit from the Home menu
   - SIGKILL of the game           the kernel erases its effect with its fd, and
-                                  couchmix-input stops the motors
+                                  couchmix-input stops the motors (the game's own
+                                  pid, from the supervisor's pidfile)
 
   ~/couchmix/venv/bin/python tests/rumble_pi_test.py
 """
@@ -105,7 +106,15 @@ def main():
         pads.call("press", id="r1", button="home", hold_ms=80)
 
     def kill_game():
-        pid = sup.call("status").get("pid")
+        # The game itself, in its jail (milestone 021): the supervisor's
+        # pidfile has it after bwrap's pid and the scope. Killing bwrap
+        # would leave the game running.
+        pid = None
+        try:
+            with open(os.path.join(RT, "couchmix-game.pid")) as f:
+                pid = int(f.read().split()[2])
+        except (OSError, ValueError, IndexError):
+            pass
         if pid:
             os.kill(pid, signal.SIGKILL)
 
