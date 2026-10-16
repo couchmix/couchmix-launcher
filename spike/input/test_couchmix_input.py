@@ -893,6 +893,7 @@ class ServiceTest(unittest.TestCase):
                          {"silent": (0, 1), "streaming": (4, 1), "xbox": (None, 0)})
 
     def logged(self):
+        self.svc.log_f.flush()
         with open(os.path.join(self.tmp, "input.jsonl")) as f:
             return [json.loads(line) for line in f]
 
@@ -1852,6 +1853,26 @@ class LogFile(unittest.TestCase):
         log.write_line(json.dumps({"t": 100, "kind": "x", "pad": "p" * 400}) + "\n")
         log.close()
         self.assertLessEqual(os.path.getsize(path), 600)
+
+    def test_a_stalled_card_doesnt_hold_the_loop(self):
+        """The Pi's SD card held one append for 3 s under a big write
+        (milestone 021): the loop that logs a press goes on regardless."""
+        tmp = tempfile.mkdtemp(prefix="logstall-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        path = os.path.join(tmp, "input.jsonl")
+        log = ci.JsonLog(path)
+        card = threading.Event()
+        real = log.append
+        log.append = lambda line: (card.wait(5), real(line))
+        t = time.monotonic()
+        for i in range(50):
+            log.write_line(json.dumps({"t": i, "kind": "press"}) + "\n")
+        self.assertLess(time.monotonic() - t, 0.5, "write_line waited for the card")
+        card.set()
+        log.flush()
+        with open(path) as f:
+            self.assertEqual([json.loads(line)["t"] for line in f], list(range(50)))
+        log.close()
 
 
 if __name__ == "__main__":
