@@ -2833,6 +2833,10 @@ def sc_profile_delete(ctx):
         while time.monotonic() < deadline and os.path.exists(gone_dir):
             time.sleep(0.1)
         said = ctx.sup.call("profiles")
+        # The console falls back to its first profile, which on a console
+        # with more than one needn't be the one the check started on.
+        if said.get("active") != bp.first:
+            ctx.sup.call("set_profile", id=bp.first)
         a2 = game_rec(ctx, gid)
         out.update(form_opened=bool(opened), asked=bool(asked), deleted_on_the_pad=bool(pressed),
                    its_saves_gone=not os.path.exists(gone_dir),
