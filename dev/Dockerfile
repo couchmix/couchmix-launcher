@@ -76,7 +76,10 @@ COPY --chown=couch:couch dev/console couchmix-dev
 # The volume's mount point, made here so a new volume starts out couch's.
 # The runner's revision for About: its shim's source hash, as setup.sh
 # stamps it (the base image built the shim from the same source).
-RUN mkdir -p couchmix/carts couchmix/results \
+# The shim built from this checkout, beside runner/ where the jail looks
+# first: the base image's (/usr/local/lib/couchmix) may be older.
+RUN make -s -C couchmix-spike/runner couchmix-shim.so \
+    && mkdir -p couchmix/carts couchmix/results \
     && cat couchmix-spike/runner/shim.c couchmix-spike/runner/Makefile | sha256sum | cut -d' ' -f1 \
        > couchmix-runner.stamp
 

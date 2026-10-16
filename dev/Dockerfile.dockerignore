@@ -3,6 +3,7 @@
 !spike/supervisor
 !spike/library
 !spike/input
+!spike/runner
 !spike/bench
 !spike/carts/out
 !spike/pi/labwc/environment
