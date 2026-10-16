@@ -1,29 +1,27 @@
 #!/usr/bin/env python3
-"""The supervisor's library protocol, end to end: add a game by URL from the
-fault server, watch it download, cancel, retry, uninstall and remove it, and
-launch it by id with its save outside the library.
+"""The supervisor's library protocol and its games, end to end: add a game
+by URL from the fault server, watch it download, cancel, retry, uninstall
+and remove it, and launch it by id in its jail, with its saves outside the
+library.
 
   python3 tests/test_library_supervisor.py -v     (from spike/; stdlib only)
+  COUCHMIX_SIM_IMAGE=couchmix-sim:m021 tests/run-library-tests.sh test_library_supervisor
 
-The supervisor runs for real, --no-scope. Most cases use a fake runner (a
-script that writes the runner's heartbeat and log lines); the ones marked
-RealRunner need wasmcart-run on the PATH and run the savecart fixture
-offscreen (the couchmix-sim container has it).
-
-Everything here is ABI 4 (milestone 009). The cases that use the spike's
-carts (probe, crash) or the savecart fixture need m009-carts' v4 builds of
-them, and RealRunner a v4 runner: a v3 cart is refused for its ABI.
+The supervisor runs for real, --no-scope. Most cases give it the kit's fake
+bwrap (FAKE_RUNNER), which runs a fake game that speaks the shim's
+heartbeat and saves into the directory bound at /save. The RealJail cases
+run the real bwrap, the shim and countcart (a real SDL2 cart the kit
+compiles), and skip where bwrap can't make its namespaces:
+run-library-tests.sh gives its container what they need.
 """
 
 import hashlib
 import importlib.util
-import io
 import json
 import os
 import shutil
 import signal
 import socket
-import struct
 import subprocess
 import sys
 import tempfile
@@ -33,15 +31,15 @@ import types
 import unittest
 import zipfile
 
-from test_library_kit import (DEFAULT_MANIFEST, SPIKE, SUPERVISOR, THREAD_LINES, MiB, Supervisor, cart,
-                              fake_runner, fixture, old_cart, patch_declared_size, peer_cart, set_fake_mode,
-                              spike_cart, stall_cart, thread_cart, wasm)
+from test_library_kit import (BENCHCART, DEFAULT_MANIFEST, SPIKE, SUPERVISOR, MiB, Supervisor, build_countcart, cart,
+                              countcart, countcart_count, fake_pids, fake_runner, fake_starts, jail_works,
+                              patch_declared_size, put_cart, put_tree, set_fake_mode, static_program, x86_program)
 
 from fault_server import FaultServer
-from library import store, urls, validate
+from library import store, urls
 
-RUNNER = shutil.which("wasmcart-run")
 DNS = os.environ.get("COUCHMIX_TEST_DNS") == "1"
+OTHER_RUNTIME = "built for runtime couchmix-2; this console has couchmix-1"
 
 # A --fetch-python that runs the real worker, passes on all it says but its
 # outcome, and dies as if SIGKILLed between its rename and its last line.
@@ -53,24 +51,56 @@ sys.stdout.flush()
 os.kill(os.getpid(), signal.SIGKILL)
 """
 
+ENDPOINT = {"host": "scores.example.com", "port": 443, "proto": "tcp"}
+# The devices a kernel with the tunnel modules loaded puts in every new
+# network namespace, down.
+FALLBACK_TUNNELS = {"tunl0", "gre0", "gretap0", "erspan0", "ip_vti0", "ip6_vti0", "sit0", "ip6tnl0", "ip6gre0"}
+
 
 def big(size, seed=b"x"):
     blob = hashlib.sha256(seed).digest() * (size // 32 + 1)
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
-        z.writestr("manifest.json", json.dumps({"name": "Big Game", "version": "2.0", "players": 2, "abi": 4,
-                                                "net": {"domains": ["scores.example.com"]}}))
-        z.writestr("cart.wasm", wasm())
-        z.writestr("assets/blob.bin", blob[:size])
-    return buf.getvalue()
+    return cart(manifest={**DEFAULT_MANIFEST, "name": "Big Game", "version": "2.0", "players": 2,
+                          "net": {"endpoints": [ENDPOINT]}},
+                files=[("assets/blob.bin", blob[:size])], compression=zipfile.ZIP_STORED)
 
 
-def net_cart(domains):
-    return cart(manifest={"name": "Net Game", "version": "1.0", "abi": 4, "net": {"domains": domains}})
+def net_cart(*hosts):
+    """A cart whose manifest declares network endpoints (the next
+    milestone's): kept in its record, and no game gets the network."""
+    return cart(manifest={**DEFAULT_MANIFEST, "name": "Net Game", "version": "1.0",
+                          "net": {"endpoints": [{**ENDPOINT, "host": h} for h in hosts]}})
+
+
+def load_supervisor():
+    spec = importlib.util.spec_from_file_location("couchmix_supervisor", SUPERVISOR)
+    sup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sup)
+    return sup
+
+
+def alive(pid):
+    return store.pid_alive(pid)
+
+
+def proc_state(pid):
+    """A process's state letter from /proc (T when it's stopped), or None."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return None
+
+
+def parent_of(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return int(f.read().rsplit(")", 1)[1].split()[1])
+    except (OSError, IndexError, ValueError):
+        return None
 
 
 class Base(unittest.TestCase):
-    runner = None  # fake unless a class says otherwise
+    runner = None  # the fake bwrap unless a class says otherwise
     extra = ()  # more supervisor arguments
     scope = False  # games in systemd user scopes (needs a user manager)
 
@@ -78,13 +108,11 @@ class Base(unittest.TestCase):
     def setUpClass(cls):
         cls.srv = FaultServer().start()
         cls.big = big(3 * MiB)
-        cls.srv.put("/big.wasc", cls.big)
-        cls.srv.put("/game.wasc", cart())
-        cls.srv.put("/v4.wasc", fixture("hello-v4.wasc"))
-        cls.srv.put("/v3.wasc", cart(manifest={**DEFAULT_MANIFEST, "abi": 3}))
-        cls.srv.put("/savecart.wasc", fixture("savecart.wasc"))
-        cls.srv.put("/probe.wasc", spike_cart("probe.wasc"))
-        cls.srv.put("/net.wasc", net_cart(["scores.example.com"]))
+        cls.srv.put("/big.cmx", cls.big)
+        cls.srv.put("/game.cmx", cart())
+        cls.srv.put("/other.cmx", cart(manifest={**DEFAULT_MANIFEST, "name": "Other Cart"}))
+        cls.srv.put("/newer.cmx", cart(manifest={**DEFAULT_MANIFEST, "runtime": "couchmix-2"}))
+        cls.srv.put("/net.cmx", net_cart("scores.example.com"))
 
     @classmethod
     def tearDownClass(cls):
@@ -135,8 +163,12 @@ class Base(unittest.TestCase):
         self.assertTrue(r["ok"], r)
         return r["game"]
 
-    def write_save(self, gid, data=b"precious progress"):
-        p = self.sup.save_path(gid)
+    def save_file(self, gid, profile="default"):
+        """A file in the game's save directory, as a game would write it."""
+        return os.path.join(self.sup.save_path(gid, profile), "save.bin")
+
+    def write_save(self, gid, data=b"precious progress", profile="default"):
+        p = self.save_file(gid, profile)
         os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "wb") as f:
             f.write(data)
@@ -145,6 +177,13 @@ class Base(unittest.TestCase):
     def read(self, path):
         with open(path, "rb") as f:
             return f.read()
+
+    def starts(self):
+        """Each start of the fake bwrap: its arguments (kit.bwrap_args)."""
+        return fake_starts(self.root)
+
+    def dev_cart(self, name="probe.cmx", data=None):
+        return put_cart(self.sup.dirs["carts"], name, data)
 
     def launch_and_quit(self, gid, run_for=1.0, **kw):
         m = self.c.mark()
@@ -158,15 +197,22 @@ class Base(unittest.TestCase):
         self.c.wait_event("state", m, timeout=5, state="idle")
         return term
 
+    def ended(self, m, timeout=15):
+        """The terminated event after m, with the state back at idle."""
+        term = self.c.wait_event("terminated", m, timeout)
+        self.assertIsNotNone(term, self.sup.output())
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
+        return term
+
 
 class Add(Base):
     def test_add_progress_installed(self):
-        self.srv.always("/big.wasc", {"rate": 2 * MiB})
+        self.srv.always("/big.cmx", {"rate": 2 * MiB})
         m = self.c.mark()
-        r = self.add("/big.wasc")
+        r = self.add("/big.cmx")
         gid = r["id"]
         self.assertEqual((r["duplicate"], r["started"]), (False, True))
-        self.assertEqual(gid, self.gid("/big.wasc"))
+        self.assertEqual(gid, self.gid("/big.cmx"))
         ev = self.wait_download(gid, m)
         self.assertEqual(ev["state"], "installed", ev)
         downloads = self.c.events("download", m, id=gid)
@@ -183,25 +229,35 @@ class Add(Base):
 
         g = self.game(gid)
         self.assertEqual(g["state"], "installed")
-        self.assertEqual((g["name"], g["version"], g["players"]), ("Big Game", "2.0", 2))
-        self.assertEqual(g["domains"], ["scores.example.com"])
+        self.assertEqual((g["name"], g["version"], g["players"], g["runtime"]), ("Big Game", "2.0", 2, "couchmix-1"))
+        # Its endpoints are kept for the next milestone; no game asks for
+        # the network in this one.
+        self.assertEqual((g["domains"], g["endpoints"], g["network"]), ([], [ENDPOINT], None))
         self.assertEqual(g["size"], len(self.big))
         self.assertEqual((g["creator"], g["description"], g["cover"]), (None, None, None))
         self.assertEqual(g["save"]["state"], "none")
         self.assertFalse(g["has_save"])
-        self.assertEqual(g["url"], self.url("/big.wasc"))
+        self.assertEqual(g["url"], self.url("/big.cmx"))
         self.assertTrue(g["insecure"])  # plain http: the game page can say "not secure"
         self.c.call("sync")
         self.assertEqual(self.sup.record(gid)["state"], "installed")
-        self.assertEqual(os.stat(self.sup.cart_path(gid)).st_mode & 0o777, 0o444)
+        # Installed by extraction: the tree, its installed.json, and the
+        # archive gone from downloads/.
+        tree = self.sup.cart_path(gid)
+        self.assertEqual(os.stat(os.path.join(tree, "bin", "game")).st_mode & 0o777, 0o755)
+        self.assertEqual(os.stat(os.path.join(tree, "assets", "blob.bin")).st_size, 3 * MiB)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.sup.dirs["library"], gid))),
+                         ["game.json", "installed.json", "root"])
+        self.assertEqual(os.listdir(self.sup.dirs["downloads"]), [])
 
         lib = self.c.call("library")["games"]
-        self.assertEqual([(x["id"], x["state"], x["size"]) for x in lib], [(gid, "installed", len(self.big))])
+        self.assertEqual([(x["id"], x["state"], x["size"], x["domains"]) for x in lib],
+                         [(gid, "installed", len(self.big), [])])
 
     def test_duplicate(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         m = self.c.mark()
-        again = self.url("/game.wasc").replace("http://127.0.0.1", "HTTP://127.0.0.1") + "#again"
+        again = self.url("/game.cmx").replace("http://127.0.0.1", "HTTP://127.0.0.1") + "#again"
         r = self.c.call("add", url=again)
         self.assertEqual((r["ok"], r["id"], r["duplicate"]), (True, gid, True))
         time.sleep(0.3)
@@ -209,7 +265,7 @@ class Add(Base):
         self.assertEqual(len(self.c.call("library")["games"]), 1)
 
     def test_bad_url(self):
-        for url, reason in (("github.com/x/y.wasc", "bad_scheme"), ("ftp://x/y", "bad_scheme"),
+        for url, reason in (("github.com/x/y.cmx", "bad_scheme"), ("ftp://x/y", "bad_scheme"),
                             ("https://u:p@x.com/", "userinfo"), ("", "empty"),
                             # These two used to raise past BadURL and take the supervisor down.
                             ("https://x.com:²/", "bad_port"), ("https://x.com/\ud800", "bad_chars")):
@@ -230,18 +286,19 @@ class Add(Base):
         self.assertIsNone(self.sup.proc.poll())
 
     def test_a_client_that_stops_reading_doesnt_stall_the_rest(self):
-        # A game whose page is about 1 MiB (the manifest cap), asked for by
-        # a client that never reads: once its socket buffer is full, a
+        # A game whose page is about 60 KiB (its manifest near the cap, 64
+        # KiB), asked for 200 times by a client that never reads: once its
+        # socket buffer is full, a
         # blocking send would hang the supervisor (and the systemd watchdog
         # would kill it). Its replies queue instead, and past the backlog
         # cap it's dropped.
-        pad = "x" * (1000 * 1024 - 200)
-        self.srv.put("/fat.wasc", cart(manifest={"name": "Fat", "abi": 4, "pad": pad}))
-        gid = self.install("/fat.wasc")
+        pad = "x" * (60 * 1024)
+        self.srv.put("/fat.cmx", cart(manifest={**DEFAULT_MANIFEST, "name": "Fat", "pad": pad}))
+        gid = self.install("/fat.cmx")
         stuck = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         stuck.connect(self.sup.sock)
         try:
-            stuck.sendall(b"".join(json.dumps({"cmd": "game", "id": gid}).encode() + b"\n" for _ in range(12)))
+            stuck.sendall(b"".join(json.dumps({"cmd": "game", "id": gid}).encode() + b"\n" for _ in range(200)))
             time.sleep(1.0)
             t = time.monotonic()
             self.assertTrue(self.c.call("status", timeout=5)["ok"])
@@ -254,9 +311,9 @@ class Add(Base):
         self.assertIsNone(self.sup.proc.poll())
 
     def test_name_before_download_comes_from_the_url(self):
-        self.srv.always("/space-race.wasc", {"kind": "status", "code": 404})
+        self.srv.always("/space-race.cmx", {"kind": "status", "code": 404})
         m = self.c.mark()
-        r = self.add("/space-race.wasc")
+        r = self.add("/space-race.cmx")
         self.wait_download(r["id"], m)
         lib = self.c.call("library")["games"]
         self.assertEqual(lib[0]["name"], "space-race")
@@ -264,10 +321,10 @@ class Add(Base):
         self.assertEqual(lib[0]["error"]["kind"], "not_found")
 
     def test_one_download_at_a_time(self):
-        self.srv.always("/big.wasc", {"rate": MiB})
+        self.srv.always("/big.cmx", {"rate": MiB})
         m = self.c.mark()
-        a = self.add("/big.wasc")
-        b = self.add("/game.wasc")
+        a = self.add("/big.cmx")
+        b = self.add("/game.cmx")
         self.assertEqual((b["started"], b["busy"]), (False, a["id"]))
         self.assertEqual(self.game(b["id"])["state"], "not_installed")
         r = self.c.call("download", id=b["id"])
@@ -285,20 +342,27 @@ class Add(Base):
         self.assertFalse(r["ok"])
 
     def test_storage(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/big.cmx")
         self.write_save(gid, b"x" * 100)
         s = self.c.call("storage")
         self.assertTrue(s["ok"])
-        self.assertEqual(s["carts_bytes"], os.path.getsize(self.sup.cart_path(gid)))
+        tree = 0
+        for d, _, names in os.walk(self.sup.cart_path(gid)):
+            tree += sum(os.path.getsize(os.path.join(d, n)) for n in names)
+        self.assertEqual(s["carts_bytes"], tree)  # what the tree unpacked to, not the archive
+        self.assertGreater(tree, 3 * MiB)
         self.assertEqual(s["saves_bytes"], 100)
         self.assertGreater(s["free"], 0)
         self.assertEqual(s["reserve"], 0)
         self.assertEqual(s["games"], 1)
 
-    def test_list_still_lists_dev_carts(self):
-        with open(os.path.join(self.sup.dirs["carts"], "probe.wasc"), "wb") as f:
-            f.write(spike_cart("probe.wasc"))
-        self.assertEqual(self.c.call("list")["carts"], ["probe.wasc"])
+    def test_list_shows_dev_carts_and_trees(self):
+        self.dev_cart("probe.cmx")
+        put_tree(self.sup.dirs["carts"], "tree-cart")
+        os.makedirs(os.path.join(self.sup.dirs["carts"], "not-a-cart"))
+        with open(os.path.join(self.sup.dirs["carts"], "notes.txt"), "w") as f:
+            f.write("not a cart")
+        self.assertEqual(self.c.call("list")["carts"], ["probe.cmx", "tree-cart"])
 
     def test_carts_changed_tells_every_client(self):
         other = self.sup.client()
@@ -310,9 +374,9 @@ class Add(Base):
 
 class Failures(Base):
     def test_failed_then_retry(self):
-        self.srv.script("/game.wasc", {"kind": "status", "code": 500})
+        self.srv.script("/game.cmx", {"kind": "status", "code": 500})
         m = self.c.mark()
-        gid = self.add("/game.wasc")["id"]
+        gid = self.add("/game.cmx")["id"]
         ev = self.wait_download(gid, m)
         self.assertEqual(ev["state"], "failed")
         self.assertEqual((ev["error"]["kind"], ev["error"]["retryable"]), ("publisher_unavailable", True))
@@ -326,28 +390,23 @@ class Failures(Base):
 
     def test_invalid_cart_is_unplayable(self):
         m = self.c.mark()
-        gid = self.add("/v3.wasc")["id"]
+        gid = self.add("/newer.cmx")["id"]
         ev = self.wait_download(gid, m)
         self.assertEqual((ev["state"], ev["error"]["kind"], ev["error"]["reason"]),
-                         ("failed", "invalid_cart", "abi_unsupported"))
+                         ("failed", "invalid_cart", "runtime_unsupported"))
         g = self.game(gid)
         self.assertEqual(g["state"], "unplayable")
-        self.assertEqual((g["unplayable"]["reason"], g["unplayable"]["source"]), ("abi_unsupported", "validation"))
-        self.assertEqual(g["unplayable"]["detail"], "built for wasmcart ABI 3; this console plays ABI 4")
-        self.assertEqual((g["name"], g["abi"]), ("Test Cart", 3))  # from the manifest, though refused
+        self.assertEqual((g["unplayable"]["reason"], g["unplayable"]["source"]), ("runtime_unsupported", "validation"))
+        self.assertEqual(g["unplayable"]["detail"], OTHER_RUNTIME)
+        self.assertEqual(g["name"], "Test Cart")  # from the manifest, though refused
         self.assertFalse(os.path.exists(self.sup.cart_path(gid)))
         r = self.c.call("launch", game=gid)
-        self.assertFalse(r["ok"])
-
-    def test_a_v4_cart_installs(self):
-        gid = self.install("/v4.wasc")
-        g = self.game(gid)
-        self.assertEqual((g["state"], g["name"], g["abi"]), ("installed", "hello", 4))
+        self.assertEqual((r["ok"], r["reason"]), (False, "unplayable"))
 
     def test_interrupted_then_resume(self):
-        self.srv.script("/big.wasc", {"kind": "short", "after": 1_000_000})
+        self.srv.script("/big.cmx", {"kind": "short", "after": 1_000_000})
         m = self.c.mark()
-        gid = self.add("/big.wasc")["id"]
+        gid = self.add("/big.cmx")["id"]
         ev = self.wait_download(gid, m)
         self.assertEqual((ev["state"], ev["error"]["kind"]), ("interrupted", "interrupted"))
         g = self.game(gid)
@@ -355,12 +414,12 @@ class Failures(Base):
         m = self.c.mark()
         self.c.call("download", id=gid)
         self.assertEqual(self.wait_download(gid, m)["state"], "installed")
-        self.assertEqual(self.srv.requests("/big.wasc")[-1]["range"], "bytes=1000000-")
+        self.assertEqual(self.srv.requests("/big.cmx")[-1]["range"], "bytes=1000000-")
 
     @unittest.skipUnless(DNS, "needs the fake DNS server (COUCHMIX_TEST_DNS=1)")
     def test_added_while_offline(self):
         m = self.c.mark()
-        r = self.c.call("add", url="https://carts.example.com/game.wasc")
+        r = self.c.call("add", url="https://carts.example.com/game.cmx")
         ev = self.wait_download(r["id"], m)
         self.assertEqual(ev["error"]["kind"], "offline")
         self.assertEqual(self.game(r["id"])["state"], "not_installed")
@@ -371,9 +430,9 @@ class Cancel(Base):
         # Cancel is the console's pause: what it got stays, and the next
         # Download picks it up. With a 16 GiB cart over the Pi's Wi-Fi that's
         # hours, which two presses of A used to throw away.
-        self.srv.always("/big.wasc", {"rate": MiB})
+        self.srv.always("/big.cmx", {"rate": MiB})
         m = self.c.mark()
-        gid = self.add("/big.wasc")["id"]
+        gid = self.add("/big.cmx")["id"]
         self.assertIsNotNone(self.c.wait(lambda e: e.get("event") == "download" and e.get("state") == "downloading"
                                          and e.get("got", 0) > 200_000, m, 15))
         r = self.c.call("cancel_download", id=gid)
@@ -389,16 +448,16 @@ class Cancel(Base):
         self.assertEqual(self.c.call("storage")["downloads_bytes"], g["partial"]["got"] + os.path.getsize(
             os.path.join(self.sup.dirs["downloads"], gid + ".json")))
         self.assertFalse(self.c.call("cancel_download", id=gid)["ok"])
-        self.srv.always("/big.wasc", None)
+        self.srv.always("/big.cmx", None)
         m = self.c.mark()
         self.c.call("download", id=gid)
         self.assertEqual(self.wait_download(gid, m)["state"], "installed")
-        self.assertEqual(self.srv.requests("/big.wasc")[-1]["range"], f"bytes={g['partial']['got']}-")
+        self.assertEqual(self.srv.requests("/big.cmx")[-1]["range"], f"bytes={g['partial']['got']}-")
 
     def test_discard_download_gives_the_space_back(self):
-        self.srv.always("/big.wasc", {"rate": MiB})
+        self.srv.always("/big.cmx", {"rate": MiB})
         m = self.c.mark()
-        gid = self.add("/big.wasc")["id"]
+        gid = self.add("/big.cmx")["id"]
         self.assertIsNotNone(self.c.wait(lambda e: e.get("event") == "download" and e.get("state") == "downloading"
                                          and e.get("got", 0) > 200_000, m, 15))
         self.assertEqual(self.c.call("discard_download", id=gid)["error"], "downloading")
@@ -411,28 +470,29 @@ class Cancel(Base):
         self.assertEqual(self.c.call("storage")["downloads_bytes"], 0)
         g = self.game(gid)
         self.assertEqual((g["state"], g["partial"]), ("not_installed", None))
-        self.srv.always("/big.wasc", None)
+        self.srv.always("/big.cmx", None)
         m = self.c.mark()
         self.c.call("download", id=gid)
         self.assertEqual(self.wait_download(gid, m)["state"], "installed")
-        self.assertIsNone(self.srv.requests("/big.wasc")[-1]["range"], "it starts over")
+        self.assertIsNone(self.srv.requests("/big.cmx")[-1]["range"], "it starts over")
 
     def test_verifying_says_how_far_it_has_got(self):
         m = self.c.mark()
-        gid = self.add("/big.wasc")["id"]
+        gid = self.add("/big.cmx")["id"]
         self.assertEqual(self.wait_download(gid, m)["state"], "installed")
         evs = [e for e in self.c.events("download", m, id=gid) if e["state"] == "verifying"]
         self.assertTrue(evs)
-        self.assertEqual(evs[0]["to_check"], len(self.big))
+        # The validator's pass over the archive, then the unpacking.
+        self.assertEqual(evs[0]["to_check"], 2 * len(self.big))
         self.assertTrue(all(0 <= e["checked"] <= e["to_check"] for e in evs))
         # One line in the log for the state, not one per step.
         logged = [e for e in self.sup.events() if e["kind"] == "download" and e.get("state") == "verifying"]
         self.assertEqual(len(logged), 1)
 
     def test_uninstall_during_download(self):
-        self.srv.always("/big.wasc", {"rate": MiB})
+        self.srv.always("/big.cmx", {"rate": MiB})
         m = self.c.mark()
-        gid = self.add("/big.wasc")["id"]
+        gid = self.add("/big.cmx")["id"]
         self.c.wait(lambda e: e.get("event") == "download" and e.get("state") == "downloading", m, 15)
         self.assertTrue(self.c.call("uninstall", id=gid)["ok"])
         g = self.game(gid)
@@ -446,11 +506,9 @@ class GameFront(Base):
     """A flag in the runtime directory while a game launches or is in
     front: a download's verifying is slowed meanwhile (fetch.py)."""
 
-    extra = ("--pause", "sigstop")  # the fake runner has no handler for coop's SIGUSR1
-
     def test_the_flag_follows_the_game(self):
         flag = os.path.join(self.sup.dirs["run"], "couchmix-game-front")
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         self.assertFalse(os.path.exists(flag))
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
@@ -472,8 +530,11 @@ class GameFront(Base):
 
 
 class KeepsSaves(Base):
+    """A game's saves are a directory, saves/<profile>/<id>/, its /save in
+    the jail: never under the library, and never deleted by it."""
+
     def test_uninstall_keeps_the_record_and_the_save(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         save = self.write_save(gid)
         m = self.c.mark()
         self.assertTrue(self.c.call("uninstall", id=gid)["ok"])
@@ -482,7 +543,8 @@ class KeepsSaves(Base):
         g = self.game(gid)
         self.assertEqual(g["state"], "not_installed")
         self.assertTrue(g["has_save"])
-        self.assertEqual(g["save"]["state"], "saved")
+        self.assertEqual((g["save"]["state"], g["save"]["bytes"]), ("saved", len(b"precious progress")))
+        self.assertEqual(g["save_path"], self.sup.save_path(gid))
         self.assertEqual(g["name"], "Test Cart")
         self.assertEqual(self.read(save), b"precious progress")
         m = self.c.mark()
@@ -491,7 +553,7 @@ class KeepsSaves(Base):
         self.assertEqual(self.read(save), b"precious progress")
 
     def test_remove_keeps_the_save(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         save = self.write_save(gid)
         r = self.c.call("remove", id=gid)
         self.assertEqual((r["ok"], r["save_kept"]), (True, True))
@@ -500,17 +562,18 @@ class KeepsSaves(Base):
         self.assertEqual(self.c.call("library")["games"], [])
         self.assertEqual(self.read(save), b"precious progress")
         # Added again, it's the same game, and the save is there.
-        gid2 = self.install("/game.wasc")
+        gid2 = self.install("/game.cmx")
         self.assertEqual(gid2, gid)
         self.assertTrue(self.game(gid)["has_save"])
 
     def test_clear_save_moves_it_aside(self):
-        gid = self.install("/game.wasc")
-        save = self.write_save(gid)
+        gid = self.install("/game.cmx")
+        self.write_save(gid)
+        save = self.sup.save_path(gid)
         r = self.c.call("clear_save", id=gid)
         self.assertEqual((r["ok"], r["had_save"]), (True, True))
         self.assertEqual(r["moved_to"], save + ".cleared-1")
-        self.assertEqual(self.read(save + ".cleared-1"), b"precious progress")
+        self.assertEqual(self.read(os.path.join(save + ".cleared-1", "save.bin")), b"precious progress")
         g = self.game(gid)
         self.assertEqual(g["save"]["state"], "cleared")
         self.assertFalse(g["has_save"])
@@ -519,46 +582,76 @@ class KeepsSaves(Base):
         self.assertEqual(self.c.call("clear_save", id=gid)["had_save"], False)
 
     def test_clearing_no_save_isnt_cleared(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         self.assertFalse(self.c.call("clear_save", id=gid)["had_save"])
         self.assertEqual(self.game(gid)["save"]["state"], "none")
 
-    def test_a_save_the_game_zeroed_is_cleared(self):
-        # The runner never writes an all-zero save where there was none, so
-        # one on disk is a game that had progress and cleared it itself.
-        gid = self.install("/game.wasc")
-        self.write_save(gid, bytes(64))
+    def test_a_game_that_saved_nothing_has_no_save(self):
+        # Its save directory is made for the jail at launch; empty, it's no
+        # save, and nothing to clear.
+        gid = self.install("/game.cmx")
+        set_fake_mode(self.root, "no_save")
+        self.assertEqual(self.launch_and_quit(gid, 0.5)["reason"], "quit")
+        self.assertEqual(os.listdir(self.sup.save_path(gid)), [])
         g = self.game(gid)
-        self.assertEqual((g["save"]["state"], g["has_save"]), ("cleared", False))
+        self.assertEqual((g["save"]["state"], g["has_save"]), ("none", False))
         self.assertFalse(self.c.call("library")["games"][0]["has_save"])
-        self.write_save(gid, bytes(63) + b"\x01")
+        self.assertFalse(self.c.call("clear_save", id=gid)["had_save"])
+        # A file anywhere under it is a save.
+        os.makedirs(os.path.join(self.sup.save_path(gid), "slot1"))
+        with open(os.path.join(self.sup.save_path(gid), "slot1", "data"), "wb") as f:
+            f.write(b"x")
         self.assertEqual(self.game(gid)["save"]["state"], "saved")
 
     def test_remove_when_the_directory_is_already_gone(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         shutil.rmtree(os.path.join(self.sup.dirs["library"], gid))
         self.assertTrue(self.c.call("remove", id=gid)["ok"])
         self.assertEqual(self.c.call("library")["games"], [])
 
 
-class AbiMismatch(unittest.TestCase):
-    """The runner's ABI refusal, in the validator's words."""
+class ClassifyExit(unittest.TestCase):
+    """Why a game ended (milestone 021): the loader's line for a library
+    the console lacks, bwrap's own for a jail it couldn't build, both only
+    before the first frame, else the signal (bwrap exits 128 + n) or the
+    exit code."""
 
-    def test_wording(self):
-        spec = importlib.util.spec_from_file_location("couchmix_supervisor", SUPERVISOR)
-        sup = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(sup)
-        line = "ABI version mismatch: cart={}, host supports 4-4. Rebuild the cart against the current wasmcart.h."
-        self.assertEqual(sup.abi_mismatch(line.format(2)),
-                         ("abi_unsupported", "built for wasmcart ABI 2; this console plays ABI 4"))
-        reason, detail = sup.abi_mismatch(line.format(0))  # a cart that never set its version
-        self.assertEqual(reason, "abi_unsupported")
-        self.assertIn("isn't a wasmcart version", detail)
-        self.assertEqual(sup.abi_mismatch(line.format(7))[0], "abi_too_new")
-        # A line it can't read is said as the runner said it, and so is one
-        # that blames a version this console plays.
-        self.assertEqual(sup.abi_mismatch("ABI version mismatch"), ("abi_unsupported", "ABI version mismatch"))
-        self.assertEqual(sup.abi_mismatch(line.format(4)), ("abi_unsupported", line.format(4)))
+    def setUp(self):
+        self.mod = load_supervisor()
+        self.d = tempfile.mkdtemp(prefix="m21-exit-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.sup = types.SimpleNamespace(mem_max=1 << 30, unit_result=lambda unit: "")
+
+    def classify(self, rc, log="", first_frame=None, oom_kills=0):
+        path = os.path.join(self.d, "run.log")
+        with open(path, "w") as f:
+            f.write(log)
+        game = types.SimpleNamespace(log_path=path, oom_kills=oom_kills, unit=None, first_frame=first_frame)
+        return self.mod.Supervisor.classify_exit(self.sup, game, rc)
+
+    def test_the_cases(self):
+        loader = ("/app/bin/game: error while loading shared libraries: libfoo.so.1: cannot open shared object "
+                  "file: No such file or directory\n")
+        jail = "bwrap: Creating new namespace failed: Operation not permitted\n"
+        self.assertEqual(self.classify(0), ("exited", None))
+        self.assertEqual(self.classify(3), ("crashed", "exit code 3"))
+        self.assertEqual(self.classify(139), ("crashed", "signal SIGSEGV"))
+        self.assertEqual(self.classify(128 + 6), ("crashed", "signal SIGABRT"))
+        self.assertEqual(self.classify(-9), ("crashed", "signal SIGKILL"))  # bwrap itself killed
+        self.assertEqual(self.classify(255), ("crashed", "exit code 255"))
+        self.assertEqual(self.classify(127, "some start-up chatter\n" + loader),
+                         ("missing_library", "the console doesn't have libfoo.so.1, which the game needs"))
+        self.assertEqual(self.classify(1, jail),
+                         ("jail_failed", "the jail couldn't be set up: Creating new namespace failed: "
+                                         "Operation not permitted"))
+        # After a first frame they're the game's own lines: a crash.
+        self.assertEqual(self.classify(127, loader + jail, first_frame=1.0), ("crashed", "exit code 127"))
+        self.assertEqual(self.classify(139, oom_kills=1), ("oom", "killed by the kernel OOM killer"))
+        # A run log that's gone is no reason.
+        os.remove(os.path.join(self.d, "run.log"))
+        game = types.SimpleNamespace(log_path=os.path.join(self.d, "run.log"), oom_kills=0, unit=None,
+                                     first_frame=None)
+        self.assertEqual(self.mod.Supervisor.classify_exit(self.sup, game, 139), ("crashed", "signal SIGSEGV"))
 
 
 class OomCount(unittest.TestCase):
@@ -568,9 +661,7 @@ class OomCount(unittest.TestCase):
     killed, was said to have run out of memory itself."""
 
     def test_counted_from_the_launch(self):
-        spec = importlib.util.spec_from_file_location("couchmix_supervisor", SUPERVISOR)
-        sup = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(sup)
+        sup = load_supervisor()
         d = tempfile.mkdtemp(prefix="m9-oom-")
         self.addCleanup(shutil.rmtree, d, True)
 
@@ -589,14 +680,12 @@ class OomCount(unittest.TestCase):
 
 
 class GameCgroup(unittest.TestCase):
-    """A game's cgroup is looked up from its pid, and systemd-run is in the
-    supervisor's cgroup until it has moved into the scope. On the Pi, most
-    games' memory peaks were the supervisor's own."""
+    """A game's cgroup is looked up from bwrap's pid, and systemd-run is in
+    the supervisor's cgroup until it has moved into the scope. On the Pi,
+    most games' memory peaks were the supervisor's own."""
 
     def test_only_the_scope_will_do(self):
-        spec = importlib.util.spec_from_file_location("couchmix_supervisor", SUPERVISOR)
-        sup = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(sup)
+        sup = load_supervisor()
         ours = "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/couchmix-supervisor.service"
         scope = "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/couchmix-game-12-3.scope"
         at = {"path": ours}
@@ -611,13 +700,6 @@ class GameCgroup(unittest.TestCase):
         game = types.SimpleNamespace(pid=42, unit=None)
         at["path"] = ours
         self.assertEqual(sup.Supervisor.game_cgroup(fake, game), ours)
-
-
-def load_supervisor():
-    spec = importlib.util.spec_from_file_location("couchmix_supervisor", SUPERVISOR)
-    sup = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(sup)
-    return sup
 
 
 class TasksCount(unittest.TestCase):
@@ -647,7 +729,7 @@ class TasksCount(unittest.TestCase):
                 f.write("max 0\n")
 
     def game(self, **kw):
-        g = dict(pid=os.getpid(), unit="couchmix-game-12-3", cgroup=self.scope, tasks_refused=0,
+        g = dict(pid=os.getpid(), game_pid=None, unit="couchmix-game-12-3", cgroup=self.scope, tasks_refused=0,
                  tasks_where=None, tasks_base=0, tasks_peak=None, tasks_rebased=False)
         g.update(kw)
         return types.SimpleNamespace(**g)
@@ -738,7 +820,7 @@ class TasksCount(unittest.TestCase):
                           "crashed"))
         self.assertEqual(why(fake, g, "launch_timeout", "no frame within 15.0s")[0], "tasks_max")
         self.assertEqual(why(fake, g, "exited", None)[1], "a new thread was refused at TasksMax=64; then exited")
-        for kept in ("oom", "quit", "force_quit", "abi_unsupported", "save_too_large"):
+        for kept in ("oom", "quit", "force_quit", "cancelled", "missing_library", "static_binary"):
             self.assertEqual(why(fake, g, kept, "d"), (kept, "d", None))
         g.tasks_refused = 0
         self.assertEqual(why(fake, g, "crashed", "signal SIGABRT"), ("crashed", "signal SIGABRT", None))
@@ -749,17 +831,18 @@ SCOPES = os.environ.get("COUCHMIX_TEST_SCOPE") == "1"
 
 @unittest.skipUnless(SCOPES, "needs a systemd user manager for scopes (tests/run-scope-tests.sh)")
 class TasksMax(Base):
-    """A game's scope at its TasksMax (milestone 011): the fake runner starts
-    threads until the kernel refuses one, then aborts, hangs or plays on
-    (the real one hangs or plays on: TasksMaxRunner). Each ends promptly as
-    tasks_max, never as a hang or a plain crash. Real scopes, so only in
-    the systemd sim (run-scope-tests.sh)."""
+    """A game's scope at its TasksMax (milestone 011): the fake game starts
+    threads until the kernel refuses one, then aborts, hangs or plays on.
+    Each ends promptly as tasks_max, never as a hang or a plain crash. Real
+    scopes, so only in the systemd sim (run-scope-tests.sh). The scope
+    holds the fake bwrap and its jail's first process too: the game has two
+    tasks fewer than the scope."""
     scope = True
     extra = ("--tasks-max", "12", "--quit-grace", "1.5", "--heartbeat-deadline", "2", "--warmup", "0",
              "--launch-deadline", "10")
 
     def ended(self, mode, gid=None):
-        gid = gid or self.install("/game.wasc")
+        gid = gid or self.install("/game.cmx")
         set_fake_mode(self.root, mode)
         m = self.c.mark()
         r = self.c.call("launch", game=gid)
@@ -783,12 +866,12 @@ class TasksMax(Base):
         self.assertEqual((g["last_run"]["reason"], g["failures"]), ("tasks_max", 1))
 
     def test_under_the_limit_nothing_happens(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         term = self.launch_and_quit(gid, run_for=0.5)
         self.assertEqual(term["reason"], "quit")
         tterm = [e for e in self.sup.events() if e["kind"] == "terminated"][-1]
         self.assertEqual(tterm["tasks_refused"], 0)
-        self.assertGreaterEqual(tterm["tasks_peak"], 1)
+        self.assertGreaterEqual(tterm["tasks_peak"], 3)  # bwrap, the jail's first process, the game
         self.assertLessEqual(tterm["tasks_peak"], 12)
         self.assertEqual(self.game(gid)["tasks_peak_max"], tterm["tasks_peak"])
 
@@ -797,10 +880,10 @@ class TasksMax(Base):
         self.assert_tasks_max(gid, term, tterm, kills)
         self.assertEqual(term["detail"], "a new thread was refused at TasksMax=12")
         self.assertEqual(tterm["tasks_peak"], 12)
-        # SIGTERM, so it saved and went, as Quit does; with what its threads
-        # were doing.
+        # SIGTERM, so it saved and went, as Quit does; with what the game's
+        # threads were doing.
         self.assertEqual([(k["reason"], k["sig"]) for k in kills], [("tasks_max", "SIGTERM")])
-        self.assertEqual(len(kills[0]["threads"]["each"]), 12, kills[0])
+        self.assertEqual(len(kills[0]["threads"]["each"]), 12 - 2, kills[0])
         first = [e for e in self.sup.events() if e["kind"] == "first_frame"][-1]
         self.assertLess(kills[0]["t"] - first["t"], 2.0)  # frame 30, then within a tick
         self.assertEqual(tterm["rc"], 0)
@@ -837,7 +920,7 @@ class TasksMax(Base):
         self.assertEqual([e for e in self.sup.events() if e["kind"] == "first_frame" and e["t"] > launch["t"]], [])
 
     def test_a_force_quit_meanwhile_keeps_the_reason(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         set_fake_mode(self.root, "threads_hang")
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
@@ -856,25 +939,24 @@ class TasksMax(Base):
         self.assertLess(kills[1]["t"] - kills[0]["t"], 1.0)  # the force quit, not the grace
 
 
-@unittest.skipUnless(SCOPES and RUNNER, "needs a user manager for scopes, and wasmcart-run")
-class TasksMaxRunner(Base):
-    """The real runner at a TasksMax too low for it. It doesn't abort: it
-    hangs, its main thread asleep in a futex, and once its own handler is
-    in, it ignores SIGTERM. At 4 node waits for platform workers that never
-    started; at 8 it gets past node and loads the cart, and llvmpipe (the
-    sim's GL) is refused its threads. The old supervisor called that a
-    launch_timeout, 15 s on; this one ends it as tasks_max at once, with
-    SIGKILL after --quit-grace if SIGTERM doesn't do it."""
-    runner = RUNNER
+@unittest.skipUnless(SCOPES and jail_works(), "needs a user manager for scopes, and the real jail")
+class TasksMaxJail(Base):
+    """The real jail at a TasksMax too low for it: bwrap and its first
+    process take two of the scope's tasks, countcart one, and the shim's
+    control thread or SDL's threads are refused. Ended as tasks_max at once,
+    with SIGKILL after --quit-grace if SIGTERM doesn't do it, not as a
+    launch_timeout 15 s on."""
+    runner = "bwrap"
     scope = True
-    limit = "8"
+    limit = "4"
 
     def setUp(self):
         self.extra = ("--tasks-max", self.limit, "--quit-grace", "1.5")
         super().setUp()
+        self.srv.put("/countcart.cmx", countcart())
 
     def test_ended_as_tasks_max(self):
-        gid = self.install("/savecart.wasc")
+        gid = self.install("/countcart.cmx")
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
         term = self.c.wait_event("terminated", m, 20)
@@ -892,193 +974,347 @@ class TasksMaxRunner(Base):
         self.assertEqual(self.game(gid)["failures"], 1)
 
 
-class TasksMaxRunnerNode(TasksMaxRunner):
-    limit = "4"
+class Launch(Base):
+    """A game in its jail, with the fake bwrap: what it's given, the shim's
+    lines, the save watcher, and how it ends."""
 
-
-class FakeRunner(Base):
-    """The runner's lines and exit logs, without the runner."""
-
-    def test_launch_by_id_passes_the_save_path(self):
-        gid = self.install("/game.wasc")
+    def test_launch_by_id_runs_the_tree_in_its_jail(self):
+        gid = self.install("/game.cmx")
         m = self.c.mark()
-        term = self.launch_and_quit(gid, run_for=0.5)
-        self.assertEqual(term["reason"], "quit")
-        self.assertEqual(term["game"], gid)
-        with open(os.path.join(self.root, "fake-argv.jsonl")) as f:
-            argv = json.loads(f.readline())
-        self.assertEqual(argv[0], self.sup.cart_path(gid))
-        self.assertEqual(argv[argv.index("--save") + 1], self.sup.save_path(gid))
-        self.assertEqual(argv[argv.index("--save-every") + 1], "1")
+        term = self.launch_and_quit(gid, run_for=0.8)
+        self.assertEqual((term["reason"], term["game"]), ("quit", gid))
+        [a] = self.starts()
+        self.assertEqual((a["binds"]["/app"], a["binds"]["/save"]), (self.sup.cart_path(gid), self.sup.save_path(gid)))
+        self.assertIn("/app", a["ro"])
+        self.assertNotIn("/save", a["ro"])
+        self.assertEqual(a["cmd"], ["/app/bin/game"])
+        for flag in ("--unshare-user", "--unshare-pid", "--unshare-net", "--clearenv"):
+            self.assertIn(flag, a["flags"])
+        self.assertNotIn("--die-with-parent", a["flags"])  # it outlives a supervisor's crash
+        env = a["env"]
+        self.assertEqual((env["HOME"], env["COUCHMIX_SAVE_DIR"], env["COUCHMIX_SAVE_MAX"]),
+                         ("/save", "/save", str(16 * MiB)))
+        self.assertIn("COUCHMIX_HEARTBEAT_FD", env)
+        self.assertIn("COUCHMIX_CONTROL_FD", env)
+        self.assertEqual(env["SDL_AUDIODRIVER"], "dummy")  # --game-env
+        self.assertNotIn("COUCHMIX_PAD_SLOTS", env)  # couchmix-input owns the slots
         # Its I line: loaded, which the launcher clears its window on.
         loaded = self.c.events("loaded", m, game=gid)
         self.assertEqual(len(loaded), 1)
         self.assertEqual(loaded[0]["cart"], gid)
-        # The fake wrote its save at frame 5 and said W.
-        self.assertEqual(self.read(self.sup.save_path(gid)), b"fakesave")
+        # The fake saved at frame 5 (a temp file renamed over save.bin): the
+        # watcher's one saved event, once it had settled.
+        self.assertEqual(self.read(self.save_file(gid)), b"fakesave")
         saved = self.c.events("saved", m, game=gid)
-        self.assertTrue(saved)
-        self.assertEqual(saved[0]["id"], gid)
-        failed = self.c.events("save_failed", m, game=gid)
-        self.assertEqual(failed[0]["reason"], "write_failed")
-        self.assertEqual(self.c.events("save_set_aside", m), [])
+        self.assertEqual([(e["id"], e["cart"]) for e in saved], [(gid, gid)])
+        logged = [e for e in self.sup.events() if e["kind"] == "saved"]
+        self.assertEqual([e["bytes"] for e in logged], [len(b"fakesave")])
+        self.assertEqual(self.c.events("save_failed", m), [])
         g = self.game(gid)
-        self.assertEqual((g["runner_abi"], g["save_size"]), (4, 8))
+        self.assertEqual((g["save_size"], g["runtime"]), (16 * MiB, "couchmix-1"))
         self.assertEqual(g["save"]["state"], "saved")
         self.assertTrue(g["last_played"])
         self.assertEqual(g["play_count"], 1)
         self.assertEqual(g["last_run"]["reason"], "quit")
+        launch = [e for e in self.sup.events() if e["kind"] == "launch"][-1]
+        self.assertEqual((launch["save"], launch["network"]), (self.sup.save_path(gid), "none"))
+
+    def test_a_save_as_it_quits_is_said_too(self):
+        """Most games save as they quit (SDL's quit, from the SIGTERM), and
+        the old runner said that save too: a saved event once the game has
+        gone, before the next launch."""
+        gid = self.install("/game.cmx")
+        set_fake_mode(self.root, "save_on_quit")
+        m = self.c.mark()
+        self.assertEqual(self.launch_and_quit(gid, run_for=0.5)["reason"], "quit")
+        self.assertEqual(self.read(self.save_file(gid)), b"quitsave")
+        self.assertIsNotNone(self.c.wait_event("saved", m, 3, game=gid), self.sup.output())
+        self.assertEqual([e["bytes"] for e in self.sup.events() if e["kind"] == "saved"], [len(b"quitsave")])
+        # And not again: the next game starts from that save, unchanged.
+        set_fake_mode(self.root, "no_save")
+        m = self.c.mark()
+        self.launch_and_quit(gid, run_for=0.3)
+        time.sleep(0.6)
+        self.assertEqual(self.c.events("saved", m), [])
+
+    def test_the_old_runners_lines_are_nothing_now(self):
+        """The game holds its heartbeat fd, so it can write anything there.
+        The old runner's slot (L) and save (W, E) lines are gone from the
+        contract: they don't move the pads' slots or say a save."""
+        gid = self.install("/game.cmx")
+        self.assertTrue(self.c.call("set_pads", pads={"0": "pad-a"})["ok"])
+        set_fake_mode(self.root, "forged")
+        m = self.c.mark()
+        self.assertEqual(self.launch_and_quit(gid, run_for=0.8)["reason"], "quit")
+        self.assertEqual(self.c.call("status")["slots"], {"0": {"key": "pad-a", "connected": True}})
+        self.assertEqual(self.c.events("slots", m), [])
+        self.assertEqual(self.c.events("save_set_aside", m), [])
+        # The one saved event is the watcher's, for the frame-5 save.
+        self.assertEqual([e.get("bytes") for e in self.sup.events() if e["kind"] == "saved"], [len(b"fakesave")])
+        self.assertIsNone(self.game(gid)["save_set_aside_at"])
+
+    def test_the_pidfile_and_the_game_pid(self):
+        """bwrap's pid, its unit, the game's pid and the jail's first
+        process, as reap_stale reads them; gone with the game."""
+        gid = self.install("/game.cmx")
+        m = self.c.mark()
+        r = self.c.call("launch", game=gid)
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        deadline = time.monotonic() + 5
+        while not (self.sup.pidfile() or {}).get("game") and time.monotonic() < deadline:
+            time.sleep(0.05)
+        [pids] = fake_pids(self.root)
+        self.assertEqual(self.sup.pidfile(), {"bwrap": r["pid"], "unit": None, "game": pids["game"],
+                                              "jail": pids["jail"]})
+        self.assertEqual(self.c.call("status")["pid"], r["pid"])
+        ev = [e for e in self.sup.events() if e["kind"] == "game_pid"][-1]
+        self.assertEqual((ev["pid"], ev["jail_pid"]), (pids["game"], pids["jail"]))
+        self.c.call("quit")
+        self.ended(m)
+        self.assertIsNone(self.sup.pidfile())
+
+    def test_force_quit_takes_the_whole_jail(self):
+        gid = self.install("/game.cmx")
+        set_fake_mode(self.root, "stall_deaf")
+        m = self.c.mark()
+        r = self.c.call("launch", game=gid)
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="launching"))
+        deadline = time.monotonic() + 5
+        while not (self.sup.pidfile() or {}).get("jail") and time.monotonic() < deadline:
+            time.sleep(0.05)
+        [pids] = fake_pids(self.root)
+        self.assertTrue(self.c.call("force_quit")["ok"])
+        self.assertEqual(self.ended(m)["reason"], "force_quit")
+        deadline = time.monotonic() + 3
+        while any(alive(p) for p in (r["pid"], pids["jail"], pids["game"])) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual([p for p in (r["pid"], pids["jail"], pids["game"]) if alive(p)], [])
+
+    def test_bwrap_killed_alone_takes_its_jail_with_it(self):
+        """bwrap gone by itself (killed, as the OOM killer might) leaves its
+        jail's first process and the game running, without a supervisor
+        that knows them: they go with it."""
+        gid = self.install("/game.cmx")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        deadline = time.monotonic() + 5
+        while not (self.sup.pidfile() or {}).get("game") and time.monotonic() < deadline:
+            time.sleep(0.05)
+        left = self.sup.pidfile()
+        os.kill(left["bwrap"], signal.SIGKILL)
+        self.assertEqual(self.ended(m)["detail"], "signal SIGKILL")
+        deadline = time.monotonic() + 3
+        while any(alive(p) for p in (left["jail"], left["game"])) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual([p for p in (left["jail"], left["game"]) if alive(p)], [])
 
     def test_recently_played_first(self):
-        a = self.install("/game.wasc")
-        b = self.install("/probe.wasc")
+        a = self.install("/game.cmx")
+        b = self.install("/other.cmx")
         self.launch_and_quit(a, run_for=0.2)
         self.assertEqual([g["id"] for g in self.c.call("library")["games"]], [a, b])
         self.launch_and_quit(b, run_for=0.2)
         self.assertEqual([g["id"] for g in self.c.call("library")["games"]], [b, a])
 
-    def test_dev_cart_saves_beside_the_library(self):
-        with open(os.path.join(self.sup.dirs["carts"], "probe.wasc"), "wb") as f:
-            f.write(spike_cart("probe.wasc"))
+    def test_a_dev_cart_is_unpacked_and_saves_beside_the_library(self):
+        self.dev_cart("probe.cmx")
         m = self.c.mark()
-        self.assertTrue(self.c.call("launch", cart="probe.wasc")["ok"])
-        self.c.wait_event("state", m, 20, state="running")
-        time.sleep(0.3)
+        self.assertTrue(self.c.call("launch", cart="probe.cmx")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(0.6)
         self.c.call("quit")
-        self.c.wait_event("terminated", m, 15)
-        self.assertEqual(self.read(os.path.join(self.sup.dirs["saves"], "default", "dev-probe.sav")), b"fakesave")
+        self.assertEqual(self.ended(m)["reason"], "quit")
+        save = os.path.join(self.sup.dirs["saves"], "default", "dev-probe")
+        self.assertEqual(self.read(os.path.join(save, "save.bin")), b"fakesave")
+        [a] = self.starts()
+        tree = os.path.join(self.root, "dev-trees", "probe")
+        self.assertEqual((a["binds"]["/app"], a["binds"]["/save"]), (tree, save))
+        self.assertTrue(os.path.isfile(os.path.join(tree, "bin", "game")))
+        self.assertEqual([e["cart"] for e in self.c.events("saved", m)], ["probe.cmx"])
+        self.assertEqual(self.c.events("loaded", m)[0]["cart"], "probe.cmx")
 
-    def test_abi_mismatch_is_unplayable_not_a_failure(self):
-        # A v3 cart whose manifest doesn't say so: the runner's v4 gate
-        # refuses it, in the validator's words.
-        gid = self.install("/game.wasc")
-        set_fake_mode(self.root, "abi")
+    def test_a_dev_cart_thats_a_tree_runs_where_it_is(self):
+        put_tree(self.sup.dirs["carts"], "mytree", manifest={**DEFAULT_MANIFEST, "exec": ["bin/game", "--level", "2"]})
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", cart="mytree", args=["--uncapped"])["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit")
+        [a] = self.starts()
+        self.assertEqual(a["binds"]["/app"], os.path.join(self.sup.dirs["carts"], "mytree"))
+        self.assertEqual(a["binds"]["/save"], os.path.join(self.sup.dirs["saves"], "default", "dev-mytree"))
+        self.assertEqual(a["cmd"], ["/app/bin/game", "--level", "2", "--uncapped"])
+        self.assertFalse(os.path.exists(os.path.join(self.root, "dev-trees", "mytree")))
+
+    def test_dev_carts_that_cant_run_are_refused_before_bwrap(self):
+        carts = self.sup.dirs["carts"]
+        cases = {
+            "newer.cmx": (cart(manifest={**DEFAULT_MANIFEST, "runtime": "couchmix-2"}), "runtime_unsupported"),
+            "static.cmx": (cart(program=static_program()), "static_binary"),
+            "x86.cmx": (cart(program=x86_program()), "bad_elf"),
+            "junk.cmx": (b"not a zip at all", "malformed"),
+            "nowhere.cmx": (cart(manifest={**DEFAULT_MANIFEST, "exec": ["bin/nothere"]}), "bad_exec"),
+        }
+        for name, (data, _) in cases.items():
+            self.dev_cart(name, data)
+        put_tree(carts, "static-tree", program=static_program())
+        put_tree(carts, "x86-tree", program=x86_program())
+        put_tree(carts, "nowhere-tree", manifest={**DEFAULT_MANIFEST, "exec": ["bin/nothere"]})
+        put_tree(carts, "newer-tree", manifest={**DEFAULT_MANIFEST, "runtime": "couchmix-2"})
+        os.makedirs(os.path.join(carts, "no-manifest-tree"))
+        # A .cmx's refusal is the validator's when it says what kind of
+        # program it is (DEV_REASONS), else "malformed", as the bench knows
+        # it; a tree's is the reason itself. A bad exec is in DEV_REASONS or
+        # not, as the supervisor has it; the rest are fixed here.
+        known = load_supervisor().DEV_REASONS
+        for reason in ("runtime_unsupported", "static_binary", "bad_elf"):
+            self.assertIn(reason, known)
+        cases = {name: (None, reason if reason in known else "malformed") for name, (_, reason) in cases.items()}
+        cases.update({"static-tree": (None, "static_binary"), "x86-tree": (None, "bad_elf"),
+                      "nowhere-tree": (None, "bad_exec"), "newer-tree": (None, "runtime_unsupported"),
+                      "no-manifest-tree": (None, "manifest_damaged")})
+        for name, (_, reason) in cases.items():
+            m = self.c.mark()
+            r = self.c.call("launch", cart=name)
+            self.assertEqual((r["ok"], r.get("reason")), (False, reason), (name, r))
+            self.assertTrue(r["detail"], r)
+            self.assertEqual(self.c.wait_event("rejected", m, 5)["reason"], reason)
+        self.assertEqual(self.starts(), [], "bwrap never ran")
+        self.assertEqual(self.c.call("status")["state"], "idle")
+
+    def test_a_library_the_console_lacks_is_unplayable_not_a_failure(self):
+        gid = self.install("/game.cmx")
+        self.write_save(gid)
+        set_fake_mode(self.root, "missing_library")
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        term = self.c.wait_event("terminated", m, 15)
+        term = self.ended(m)
         self.assertEqual((term["reason"], term["detail"]),
-                         ("abi_unsupported", "built for wasmcart ABI 3; this console plays ABI 4"))
+                         ("missing_library", "the console doesn't have libfoo.so.1, which the game needs"))
+        self.assertEqual(self.c.events("loaded", m), [])
         g = self.game(gid)
         self.assertEqual((g["state"], g["unplayable"]["reason"], g["unplayable"]["source"]),
-                         ("unplayable", "abi_unsupported", "runner"))
+                         ("unplayable", "missing_library", "runner"))
         self.assertEqual(g["unplayable"]["detail"], term["detail"])
         self.assertEqual(g["failures"], 0)
-        self.c.wait_event("state", m, 5, state="idle")
+        self.assertEqual(self.read(self.save_file(gid)), b"precious progress")
         r = self.c.call("launch", game=gid)
         self.assertEqual((r["ok"], r["reason"]), (False, "unplayable"))
         # Uninstalling clears it: a new download may bring a different cart.
         self.c.call("uninstall", id=gid)
         self.assertEqual(self.game(gid)["unplayable"], None)
 
-    def test_a_newer_cart_is_unplayable_too(self):
-        gid = self.install("/game.wasc")
-        set_fake_mode(self.root, "abi_new")
+    def test_a_dev_cart_that_lacks_a_library_is_never_a_failure(self):
+        # No record to make unplayable: refused each time, never counted
+        # (as the old runner's refusals of a dev cart weren't).
+        self.dev_cart()
+        set_fake_mode(self.root, "missing_library")
+        for _ in range(4):
+            m = self.c.mark()
+            r = self.c.call("launch", cart="probe.cmx")
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(self.ended(m)["reason"], "missing_library")
+        self.assertEqual(self.c.call("list")["failures"], {})
+
+    def test_a_jail_that_couldnt_be_built(self):
+        """bwrap's own failure, before any game: jail_failed, from its line
+        in the run log. The console's trouble, not the cart's: it isn't
+        made unplayable."""
+        gid = self.install("/game.cmx")
+        set_fake_mode(self.root, "jail_failed")
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        term = self.c.wait_event("terminated", m, 15)
+        term = self.ended(m)
         self.assertEqual((term["reason"], term["detail"]),
-                         ("abi_too_new", "built for wasmcart ABI 5; this console plays ABI 4"))
+                         ("jail_failed", "the jail couldn't be set up: Creating new namespace failed: "
+                                         "Operation not permitted"))
         g = self.game(gid)
-        self.assertEqual((g["state"], g["unplayable"]["reason"], g["failures"]), ("unplayable", "abi_too_new", 0))
+        self.assertEqual((g["state"], g["unplayable"], g["last_run"]["reason"]), ("installed", None, "jail_failed"))
 
-    def test_a_v3_dev_cart_is_refused_before_running(self):
-        for abi, reason in ((3, "abi_unsupported"), (5, "abi_too_new")):
-            name = f"old-v{abi}.wasc"
-            with open(os.path.join(self.sup.dirs["carts"], name), "wb") as f:
-                f.write(cart(manifest={**DEFAULT_MANIFEST, "abi": abi}))
-            r = self.c.call("launch", cart=name)
-            self.assertEqual((r["ok"], r["reason"], r["detail"]),
-                             (False, reason, f"built for wasmcart ABI {abi}; this console plays ABI 4"))
-        self.assertFalse(os.path.exists(os.path.join(self.root, "fake-argv.jsonl")))  # never started
-
-    def test_save_region_refusals(self):
-        for mode, reason in (("save_too_large", "save_too_large"), ("save_oob", "save_invalid")):
-            with open(os.path.join(self.sup.dirs["carts"], "probe.wasc"), "wb") as f:
-                f.write(spike_cart("probe.wasc"))
-            set_fake_mode(self.root, mode)
-            for _ in range(4):  # never becomes repeated_failures
-                m = self.c.mark()
-                r = self.c.call("launch", cart="probe.wasc")
-                self.assertTrue(r["ok"], r)
-                term = self.c.wait_event("terminated", m, 15)
-                self.assertEqual(term["reason"], reason)
-                self.c.wait_event("state", m, 5, state="idle")
-
-    def test_save_set_aside(self):
-        gid = self.install("/game.wasc")
-        set_fake_mode(self.root, "set_aside")
-        m = self.c.mark()
-        self.launch_and_quit(gid, run_for=0.5)
-        ev = self.c.events("save_set_aside", m, game=gid)
-        self.assertEqual(len(ev), 1)
-        self.assertTrue(self.game(gid)["save_set_aside_at"])
-
-    def test_save_region_line_then_a_crash_is_not_a_refusal(self):
-        # The after-wc_init line, then a death before the first frame for
-        # some other reason: a crash that counts, not "unplayable" forever.
-        gid = self.install("/game.wasc")
-        set_fake_mode(self.root, "locked_then_crash")
+    def test_the_loaders_line_after_the_first_frame_is_a_crash(self):
+        gid = self.install("/game.cmx")
+        set_fake_mode(self.root, "crash_after_log")
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        term = self.c.wait_event("terminated", m, 15)
-        self.assertEqual(term["reason"], "crashed")
-        g = self.game(gid)
-        self.assertEqual((g["state"], g["failures"]), ("installed", 1))
+        term = self.ended(m)
+        self.assertEqual((term["reason"], term["detail"]), ("crashed", "exit code 127"))
+        self.assertEqual(self.game(gid)["state"], "installed")
 
-    def test_save_region_line_mid_game_is_not_a_refusal(self):
-        # The runner checks the region again after wc_init and, if it's
-        # bad, plays on without saving. The game then exits normally.
-        gid = self.install("/game.wasc")
-        set_fake_mode(self.root, "locked")
-        m = self.c.mark()
-        self.c.call("launch", game=gid)
-        term = self.c.wait_event("terminated", m, 15)
-        self.assertEqual(term["reason"], "exited")
-        g = self.game(gid)
-        self.assertEqual(g["state"], "installed")
-        self.assertIn("out of bounds", g["save_locked"]["detail"])
-
-    def test_a_session_played_without_saving_is_recorded(self):
-        # The runner kept the save on disk safe by not writing: the game
-        # page can say this session's progress wasn't kept. The next normal
-        # session clears it.
-        gid = self.install("/game.wasc")
-        set_fake_mode(self.root, "moved")
-        self.assertEqual(self.launch_and_quit(gid, 0.3)["reason"], "quit")
-        self.assertIn("moved during wc_init", self.game(gid)["save_locked"]["detail"])
-        set_fake_mode(self.root, "run")
-        self.launch_and_quit(gid, 0.3)
-        self.assertIsNone(self.game(gid)["save_locked"])
-
-    def test_traps_still_count(self):
-        gid = self.install("/game.wasc")
-        set_fake_mode(self.root, "trap")
+    def test_a_crash_is_its_signal_and_counts(self):
+        gid = self.install("/game.cmx")
+        set_fake_mode(self.root, "crash")
         for _ in range(3):
             m = self.c.mark()
             self.c.call("launch", game=gid)
-            self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "trap")
-            self.c.wait_event("state", m, 5, state="idle")
+            term = self.ended(m)
+            self.assertEqual((term["reason"], term["detail"]), ("crashed", "signal SIGSEGV"))
+        self.assertEqual([e["rc"] for e in self.sup.events() if e["kind"] == "terminated"], [128 + 11] * 3)
         r = self.c.call("launch", game=gid)
         self.assertEqual(r["reason"], "repeated_failures")
         self.c.call("reset_failures", game=gid)
         set_fake_mode(self.root, "run")
         self.assertEqual(self.launch_and_quit(gid, 0.2)["reason"], "quit")
 
-    def test_launch_checks_the_hash(self):
-        gid = self.install("/game.wasc")
-        path = self.sup.cart_path(gid)
-        os.chmod(path, 0o644)
-        data = bytearray(self.read(path))
-        data[-1] ^= 0xFF  # same size, different bytes
-        with open(path, "wb") as f:
-            f.write(data)
+    def test_a_game_that_exits_on_its_own(self):
+        gid = self.install("/game.cmx")
+        set_fake_mode(self.root, "exit_early")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        term = self.ended(m)
+        self.assertEqual((term["reason"], term["detail"]), ("exited", None))
+        self.assertEqual(self.game(gid)["failures"], 0)
+
+    def test_saves_past_the_manifests_space_end_the_game(self):
+        self.srv.put("/small.cmx", cart(manifest={**DEFAULT_MANIFEST, "save": {"max_bytes": 64 * 1024}}))
+        gid = self.install("/small.cmx")
+        set_fake_mode(self.root, "big_save")  # one byte past it, at frame 10
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        term = self.ended(m)
+        self.assertEqual((term["reason"], term["detail"]),
+                         ("save_too_large", "its saves take 64.0 KiB, more than the 64.0 KiB its manifest asks for"))
+        [a] = self.starts()
+        self.assertEqual(a["env"]["COUCHMIX_SAVE_MAX"], str(64 * 1024))
+        kill = [e for e in self.sup.events() if e["kind"] == "kill"][-1]
+        self.assertEqual((kill["reason"], kill["sig"]), ("save_too_large", "SIGKILL"))
+        # Its saves are the player's, too big or not: left where they are.
+        self.assertEqual(os.path.getsize(os.path.join(self.sup.save_path(gid), "huge.bin")), 64 * 1024 + 1)
+        g = self.game(gid)
+        self.assertEqual((g["state"], g["unplayable"], g["last_run"]["reason"]), ("installed", None, "save_too_large"))
+
+    def test_more_save_files_than_the_cap_end_it_too(self):
+        gid = self.install("/game.cmx")
+        set_fake_mode(self.root, "many_saves")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        term = self.ended(m, timeout=30)
+        self.assertEqual((term["reason"], term["detail"]), ("save_too_large", "its saves are over 10000 files"))
+
+    def test_launch_checks_the_tree(self):
+        """Cheap, under the lock: the tree is there with its manifest and
+        its program, and installed.json says it's the record's install."""
+        for damage in ("program", "manifest", "installed.json"):
+            gid = self.install("/game.cmx")
+            tree = self.sup.cart_path(gid)
+            os.remove({"program": os.path.join(tree, "bin", "game"), "manifest": os.path.join(tree, "manifest.json"),
+                       "installed.json": os.path.join(self.sup.dirs["library"], gid, "installed.json")}[damage])
+            r = self.c.call("launch", game=gid)
+            self.assertEqual((r["ok"], r["reason"]), (False, "cart_changed"), damage)
+            self.assertFalse(os.path.exists(tree), damage)
+            g = self.game(gid)
+            self.assertEqual((g["state"], g["error"]["reason"]), ("failed", "cart_changed"), damage)
+            self.assertTrue(self.c.call("remove", id=gid)["ok"])
+        # And with the tree gone altogether, it's not installed.
+        gid = self.install("/game.cmx")
+        shutil.rmtree(self.sup.cart_path(gid))
         r = self.c.call("launch", game=gid)
-        self.assertEqual((r["ok"], r["reason"]), (False, "cart_changed"))
-        self.assertFalse(os.path.exists(path))
-        self.assertEqual(self.game(gid)["state"], "failed")
+        self.assertEqual((r["ok"], r["reason"]), (False, "not_installed"))
+        self.assertEqual(self.game(gid)["state"], "not_installed")
+        self.assertEqual(self.starts(), [])
 
     def test_cant_uninstall_or_clear_a_running_game(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         m = self.c.mark()
         self.c.call("launch", game=gid)
         self.c.wait_event("state", m, 20, state="running")
@@ -1090,6 +1326,72 @@ class FakeRunner(Base):
         self.assertTrue(self.c.call("uninstall", id=gid)["ok"])
 
 
+class Pause(Base):
+    """Home and Resume (milestone 021): coop writes S and R to the shim's
+    control pipe, and the paused game shows life with P lines; sigstop
+    stops bwrap's whole process group, the jail in it."""
+    extra = ("--heartbeat-deadline", "1.0", "--warmup", "0")
+
+    def running(self):
+        gid = self.install("/game.cmx")
+        m = self.c.mark()
+        r = self.c.call("launch", game=gid)
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(0.3)
+        return m, r["pid"]
+
+    def test_coop_pauses_through_the_control_pipe(self):
+        m, _ = self.running()
+        self.assertTrue(self.c.call("home")["ok"])
+        time.sleep(2.5)  # past the heartbeat deadline: the P lines are life
+        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
+        self.assertEqual(self.c.call("status")["state"], "paused")
+        evs = self.sup.events()
+        sus = [e for e in evs if e["kind"] == "runner_suspended"]
+        self.assertEqual(len(sus), 1, evs)
+        frames = os.path.join(self.sup.dirs["results"], "runs", f"000001-{self.c.call('status')['game']}.frames")
+        with open(frames) as f:
+            last = int(f.read().split()[-2])
+        self.assertEqual(sus[0]["frame"], last, "it stopped at the frame it was on")
+        self.assertTrue(self.c.call("resume")["ok"])
+        deadline = time.monotonic() + 3
+        while not [e for e in self.sup.events() if e["kind"] == "runner_resumed"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual([e["frame"] for e in self.sup.events() if e["kind"] == "runner_resumed"], [last])
+        time.sleep(0.5)
+        with open(frames) as f:
+            self.assertGreater(int(f.read().split()[-2]), last, "frames again")
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit")
+
+    def test_sigstop_stops_the_jail(self):
+        self.assertTrue(self.c.call("set_pause_mode", mode="sigstop")["ok"])
+        m, bwrap = self.running()
+        [pids] = fake_pids(self.root)
+        everyone = (bwrap, pids["jail"], pids["game"])
+        self.assertTrue(self.c.call("home")["ok"])
+        time.sleep(0.3)
+        self.assertEqual([proc_state(p) for p in everyone], ["T"] * 3)
+        time.sleep(1.5)  # past the heartbeat deadline: stopped isn't hung
+        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
+        self.assertTrue(self.c.call("resume")["ok"])
+        time.sleep(0.3)
+        self.assertNotIn("T", [proc_state(p) for p in everyone])
+        self.assertEqual([e for e in self.sup.events() if e["kind"] == "runner_suspended"], [])
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit")
+
+    def test_quit_from_a_sigstop_pause(self):
+        self.assertTrue(self.c.call("set_pause_mode", mode="sigstop")["ok"])
+        m, _ = self.running()
+        self.assertTrue(self.c.call("home")["ok"])
+        time.sleep(0.3)
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit")
+        self.assertEqual([(k["reason"], k["sig"]) for k in self.sup.events() if k["kind"] == "kill"],
+                         [("quit", "SIGTERM")])
+
+
 class LaunchDeadline(Base):
     """A game that never finishes starting is killed at --launch-deadline,
     and that counts as a failure."""
@@ -1098,13 +1400,10 @@ class LaunchDeadline(Base):
     def stalled_launch(self, gid):
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        term = self.c.wait_event("terminated", m, 15)
-        self.assertIsNotNone(term, self.sup.output())
-        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
-        return term
+        return self.ended(m)
 
     def test_no_frame_by_the_deadline(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         set_fake_mode(self.root, "stall")
         term = self.stalled_launch(gid)
         self.assertEqual((term["reason"], term["detail"]), ("launch_timeout", "no frame within 1.5s"))
@@ -1112,7 +1411,7 @@ class LaunchDeadline(Base):
         launch = [e for e in evs if e["kind"] == "launch"][-1]
         kill = [e for e in evs if e["kind"] == "kill"][-1]
         self.assertEqual((kill["reason"], kill["sig"]), ("launch_timeout", "SIGKILL"))
-        # It was waiting, not spinning: asleep on the main thread.
+        # It was waiting, not spinning: the game's main thread asleep.
         main = kill["threads"]["main"]
         self.assertEqual(main["state"], "S", kill)
         self.assertNotEqual(main["wchan"], "0", kill)
@@ -1128,7 +1427,7 @@ class LaunchDeadline(Base):
         self.assertEqual((g["state"], g["failures"]), ("installed", 1))
 
     def test_three_in_a_row_block_it(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         set_fake_mode(self.root, "stall")
         for _ in range(3):
             self.assertEqual(self.stalled_launch(gid)["reason"], "launch_timeout")
@@ -1136,7 +1435,7 @@ class LaunchDeadline(Base):
         self.assertEqual((r["ok"], r["reason"]), (False, "repeated_failures"))
 
     def test_a_slow_start_inside_the_deadline_is_fine(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         set_fake_mode(self.root, "slow_start")  # its first frame after 1 s
         self.assertEqual(self.launch_and_quit(gid, run_for=2.0)["reason"], "quit")
         first = [e for e in self.sup.events() if e["kind"] == "first_frame"][-1]
@@ -1166,15 +1465,7 @@ class FailureCount(Base):
         m = self.c.mark()
         r = self.c.call("launch", **launch)
         self.assertTrue(r["ok"], r)
-        term = self.c.wait_event("terminated", m, 15)
-        self.assertIsNotNone(term, self.sup.output())
-        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
-        return term
-
-    def dev_cart(self, name="probe.wasc"):
-        with open(os.path.join(self.sup.dirs["carts"], name), "wb") as f:
-            f.write(spike_cart(name))
-        return name
+        return self.ended(m)
 
     def dev_state(self):
         try:
@@ -1184,10 +1475,10 @@ class FailureCount(Base):
             return {}
 
     def test_a_restart_between_failures_keeps_the_block(self):
-        gid = self.install("/game.wasc")
-        set_fake_mode(self.root, "trap")
+        gid = self.install("/game.cmx")
+        set_fake_mode(self.root, "crash")
         for n in (1, 2, 3):
-            self.assertEqual(self.failed_launch(game=gid)["reason"], "trap")
+            self.assertEqual(self.failed_launch(game=gid)["reason"], "crashed")
             self.restart()
             self.assertEqual(self.game(gid)["failures"], n)
             self.assertEqual(self.sup.record(gid)["failures"], n)
@@ -1196,9 +1487,9 @@ class FailureCount(Base):
 
     def test_a_dev_carts_count_survives_a_restart_too(self):
         cart = self.dev_cart()
-        set_fake_mode(self.root, "trap")
+        set_fake_mode(self.root, "crash")
         for n in (1, 2, 3):
-            self.assertEqual(self.failed_launch(cart=cart)["reason"], "trap")
+            self.assertEqual(self.failed_launch(cart=cart)["reason"], "crashed")
             self.restart()
             self.assertEqual(self.c.call("list")["failures"], {cart: n})
         self.assertEqual(self.dev_state(), {cart: {"failures": 3, "launch_pending": False,
@@ -1221,12 +1512,12 @@ class FailureCount(Base):
         # cart's count is on disk now: blocked, a fixed build pushed under
         # the same name stayed blocked until couchmix-dev's own play.
         cart = self.dev_cart()
-        set_fake_mode(self.root, "trap")
+        set_fake_mode(self.root, "crash")
         for _ in range(3):
             self.failed_launch(cart=cart)
         self.assertEqual(self.c.call("launch", cart=cart).get("reason"), "repeated_failures")
         self.rebuild(cart)
-        self.assertEqual(self.failed_launch(cart=cart)["reason"], "trap")  # launched, and counted afresh
+        self.assertEqual(self.failed_launch(cart=cart)["reason"], "crashed")  # launched, and counted afresh
         self.assertEqual(self.c.call("list")["failures"], {cart: 1})
         reset = [e for e in self.sup.events() if e["kind"] == "failures_reset"]
         self.assertEqual([(e["cart"], e["failures"], e["why"]) for e in reset], [(cart, 3, "new_build")])
@@ -1240,11 +1531,11 @@ class FailureCount(Base):
         # Renamed or deleted: the count isn't left behind for whatever
         # takes the name later.
         cart = self.dev_cart()
-        set_fake_mode(self.root, "trap")
+        set_fake_mode(self.root, "crash")
         for _ in range(3):
             self.failed_launch(cart=cart)
         carts = self.sup.dirs["carts"]
-        self.restart(meanwhile=lambda: os.rename(os.path.join(carts, cart), os.path.join(carts, "renamed.wasc")))
+        self.restart(meanwhile=lambda: os.rename(os.path.join(carts, cart), os.path.join(carts, "renamed.cmx")))
         self.assertEqual(self.c.call("list")["failures"], {})
         self.assertEqual(self.dev_state(), {})
         set_fake_mode(self.root, "run")
@@ -1256,13 +1547,13 @@ class FailureCount(Base):
         self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "quit")
 
     def test_a_corrupt_count_blocks_nothing(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         cart = self.dev_cart()
         rec_path = os.path.join(self.sup.dirs["library"], gid, "game.json")
 
         def corrupt():
             with open(os.path.join(self.sup.dirs["results"], "dev-failures.json"), "w") as f:
-                f.write('{"probe.wasc": {"failures": 9, "launch_pe')
+                f.write('{"probe.cmx": {"failures": 9, "launch_pe')
             rec = self.sup.record(gid)
             rec.update(failures="9", launch_pending="yes")
             with open(rec_path, "w") as f:
@@ -1282,8 +1573,8 @@ class FailureCount(Base):
         self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "quit")
 
     def test_a_clean_quit_after_a_first_frame_clears_it(self):
-        gid = self.install("/game.wasc")
-        set_fake_mode(self.root, "trap")
+        gid = self.install("/game.cmx")
+        set_fake_mode(self.root, "crash")
         self.failed_launch(game=gid)
         self.failed_launch(game=gid)
         self.restart()
@@ -1298,8 +1589,8 @@ class FailureCount(Base):
         # A first frame and --launched-after more (1 s here, 10 s on the
         # console) is a launch that worked: cleared while the game runs, so
         # a supervisor that dies after that leaves it cleared.
-        gid = self.install("/game.wasc")
-        set_fake_mode(self.root, "trap")
+        gid = self.install("/game.cmx")
+        set_fake_mode(self.root, "crash")
         self.failed_launch(game=gid)
         self.failed_launch(game=gid)
         set_fake_mode(self.root, "run")
@@ -1313,9 +1604,9 @@ class FailureCount(Base):
         self.assertEqual((self.game(gid)["failures"], self.sup.record(gid)["failures"]), (0, 0))
 
     def test_play_anyway_clears_it_for_good(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         cart = self.dev_cart()
-        set_fake_mode(self.root, "trap")
+        set_fake_mode(self.root, "crash")
         for _ in range(3):
             self.failed_launch(game=gid)
             self.failed_launch(cart=cart)
@@ -1335,7 +1626,7 @@ class FailureCount(Base):
         # A game that takes the supervisor, or the whole console, down with
         # it never reaches wait_game. Its launch is on disk as pending, and
         # the next supervisor counts it, or such a game could loop.
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         cart = self.dev_cart()
         set_fake_mode(self.root, "stall")  # no first frame; killed at 1.5 s otherwise
         for n in (1, 2, 3):
@@ -1353,20 +1644,21 @@ class FailureCount(Base):
                                                    "build": self.build(cart)}})
         for launch in ({"game": gid}, {"cart": cart}):
             self.assertEqual(self.c.call("launch", **launch).get("reason"), "repeated_failures", launch)
+        # Every stale game was reaped by the next supervisor's start.
+        self.assertEqual([p for x in fake_pids(self.root) for p in x.values() if alive(p)], [])
 
     def test_a_quit_before_the_first_frame_changes_nothing(self):
         # Neither a failure nor a launch that worked: the player gave up
         # waiting. A cancel since milestone 016 (CancelLaunch).
-        gid = self.install("/game.wasc")
-        set_fake_mode(self.root, "trap")
+        gid = self.install("/game.cmx")
+        set_fake_mode(self.root, "crash")
         self.failed_launch(game=gid)
         set_fake_mode(self.root, "stall")
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
         time.sleep(0.3)
         self.assertTrue(self.c.call("quit")["ok"])
-        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "cancelled")
-        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
+        self.assertEqual(self.ended(m)["reason"], "cancelled")
         self.assertEqual(self.game(gid)["failures"], 1)
         self.restart()
         self.assertEqual(self.game(gid)["failures"], 1)
@@ -1379,19 +1671,21 @@ class QuitTimeout(Base):
     extra = ("--quit-grace", "1")
 
     def test_stuck_exit_is_killed_with_its_threads(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         set_fake_mode(self.root, "stuck_exit")
         term = self.launch_and_quit(gid, run_for=0.3)
         self.assertIsNotNone(term, self.sup.output())
         self.assertEqual(term["reason"], "quit_timeout")
         kill = [e for e in self.sup.events() if e["kind"] == "kill"][-1]
         self.assertEqual((kill["reason"], kill["sig"]), ("quit_timeout", "SIGKILL"))
-        # The fake runner's one thread, asleep: "python3 S <wchan>".
+        # The fake game's threads, its main one and its control pipe's
+        # reader, asleep: "python3 S <wchan>". The game's, not bwrap's.
         each = kill["threads"]["each"]
-        self.assertEqual(len(each), 1, kill)
-        name, state, wchan = each[0].split(" ", 2)
-        self.assertEqual(state, "S", each)
-        self.assertTrue(name and wchan, each)
+        self.assertEqual(len(each), 2, kill)
+        for t in each:
+            name, state, wchan = t.split(" ", 2)
+            self.assertEqual(state, "S", each)
+            self.assertTrue(name and wchan, each)
         self.assertEqual(kill["threads"]["main"]["state"], "S", kill)
 
     def test_a_paused_game_on_its_way_out_isnt_resumed(self):
@@ -1399,7 +1693,7 @@ class QuitTimeout(Base):
         (couchmix-input sends resume for any paused state): refused, so
         the closing game never comes back in front, and it goes from
         paused to idle (milestone 014's review)."""
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         set_fake_mode(self.root, "stuck_exit")
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
@@ -1418,7 +1712,7 @@ class QuitTimeout(Base):
         self.assertEqual([e["state"] for e in self.c.events("state", m)], ["idle"])
 
     def test_a_quit_that_exits_records_no_threads(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         self.assertEqual(self.launch_and_quit(gid, run_for=0.3)["reason"], "quit")
         kill = [e for e in self.sup.events() if e["kind"] == "kill"][-1]
         self.assertEqual((kill["reason"], kill["sig"]), ("quit", "SIGTERM"))
@@ -1439,12 +1733,12 @@ class StopAfterQuit(Base):
         return time.monotonic() - t
 
     def test_after_a_quit(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         self.assertEqual(self.launch_and_quit(gid, run_for=0.3)["reason"], "quit")
         self.assertLess(self.stop_takes(), 2.0)
 
     def test_after_a_restart(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid).get("ok"))
         self.assertIsNotNone(self.c.wait_event("state", m, timeout=20, state="running"), self.sup.output())
@@ -1460,8 +1754,8 @@ class HangThreads(Base):
     showed its main thread spinning in the cart, every other thread asleep."""
     extra = ("--heartbeat-deadline", "1.0", "--warmup", "0")
 
-    def test_a_cart_spinning_on_the_main_thread(self):
-        gid = self.install("/game.wasc")
+    def test_a_game_spinning_on_the_main_thread(self):
+        gid = self.install("/game.cmx")
         set_fake_mode(self.root, "spin")  # 30 frames, then a loop that never ends
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
@@ -1472,23 +1766,23 @@ class HangThreads(Base):
         main = kill["threads"]["main"]
         self.assertEqual((main["state"], main["wchan"]), ("R", "0"), kill)
         self.assertGreater(main["cpu_s"], 0.5, kill)  # a second of spinning, at least
-        self.assertEqual(kill["threads"]["states"], {"R": 1}, kill)
+        self.assertEqual(kill["threads"]["states"], {"R": 1, "S": 1}, kill)  # the control pipe's reader asleep
         self.assertEqual(len(kill["threads"]["running"]), 1, kill)
 
 
 class LongLoad(Base):
-    """A long asset load (milestone 019). While wc_load_asset holds the
-    game's thread the runner sends "A <load> <us> <done> <total>" instead of
-    frames. That's life while the bytes move; a load whose bytes stop, or
-    never move, is a hang at the usual deadline, and a cart stuck in its own
-    code is ended as before. The fake's load starts after 30 frames (about
+    """A long asset load (milestone 019). While a game loads without
+    presenting it may write "A <load> <us> <done> <total>" to its heartbeat
+    fd instead of frames. That's life while the bytes move; a load whose
+    bytes stop, or never move, is a hang at the usual deadline, and a game
+    stuck in its own code is ended as before. The fake's load starts after 30 frames (about
     0.5 s) and takes 3 s, three times the deadline here. Loads that never
     end (a new load number four times a second) are life for no more than
     --load-deadline, 6 s here, from the last frame."""
     extra = ("--heartbeat-deadline", "1.0", "--warmup", "0", "--quit-grace", "1.5", "--load-deadline", "6")
 
     def start(self, mode):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         set_fake_mode(self.root, mode)
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
@@ -1496,7 +1790,7 @@ class LongLoad(Base):
         return m
 
     def frames(self):
-        """The run's frames as (frame, runner seconds)."""
+        """The run's frames as (frame, the game's seconds)."""
         d = os.path.join(self.sup.dirs["results"], "runs")
         out = []
         for name in sorted(n for n in os.listdir(d) if n.endswith(".frames")):
@@ -1589,7 +1883,7 @@ class LongLoad(Base):
         self.assertTrue(0.95 <= after_frame <= 1.6, after_frame)
 
     def test_home_during_a_load(self):
-        # The load goes on under the menu (the fake, like the runner,
+        # The load goes on under the menu (the fake, like the shim,
         # suspends once its frame ends), and its progress keeps the paused
         # game alive past the deadline.
         m = self.start("load")
@@ -1617,7 +1911,7 @@ class LongLoad(Base):
         self.assertTrue([e for e in self.sup.events() if e["kind"] == "runner_resumed"])
 
     def test_quit_during_a_load(self):
-        # Close game a quarter of the way in: the fake, like the runner,
+        # Close game a quarter of the way in: the fake, like a game,
         # quits once the load and its frame are done, 2.25 s later, past
         # the grace of 1.5 s. The grace runs from the load's progress.
         m = self.start("load")
@@ -1658,8 +1952,8 @@ class LongLoad(Base):
         self.assertIn("loading stopped at 85 of 256 MiB", term["detail"])
 
     def test_loads_that_never_end_are_a_hang_at_the_load_deadline(self):
-        # A cart stuck in a loop around wc_load_asset inside one frame: a
-        # new load four times a second, all its bytes in, never a frame.
+        # A game stuck in a loop around a load inside one frame: a new
+        # load four times a second, all its bytes in, never a frame.
         # Each line is life, but no more than --load-deadline of them.
         m = self.start("load_endless")
         kill, after_frame = self.hung(m)
@@ -1719,7 +2013,7 @@ class LongLoad(Base):
         self.assertIsNotNone(self.c.wait_event("state", since, 10, state="running"), self.sup.output())
 
     def test_resume_before_the_load_ends(self):
-        # Home, then Resume while the load is still going: the runner hasn't
+        # Home, then Resume while the load is still going: the game hasn't
         # got to the end of its frame, so it never suspends, and plays on
         # once the load is done.
         m = self.start("load")
@@ -1769,15 +2063,15 @@ class LongLoadSigstop(Base):
 
 
 class LaunchLoad(Base):
-    """Loads before the first frame (wc_init's, which the runner reports
-    too): moving bytes hold off --launch-deadline (1.5 s here), up to
+    """Loads before the first frame: moving bytes hold off
+    --launch-deadline (1.5 s here), up to
     --load-deadline (5 s) from the launch. The fake's load_first is a 3 s
     load before anything else."""
     extra = ("--launch-deadline", "1.5", "--heartbeat-deadline", "1.0", "--quit-grace", "1.5",
              "--load-deadline", "5")
 
     def launch(self, mode):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         set_fake_mode(self.root, mode)
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
@@ -1808,7 +2102,7 @@ class LaunchLoad(Base):
         self.assertEqual(self.game(gid)["failures"], 1)
 
     def test_cancel_during_a_launch_load(self):
-        # B on the starting screen mid-load: SIGTERM, and the runner goes
+        # B on the starting screen mid-load: SIGTERM, and the game goes
         # once its load is done, past the grace. Cancelled, not a failure.
         gid, m = self.launch("load_first")
         deadline = time.monotonic() + 5
@@ -1822,235 +2116,6 @@ class LaunchLoad(Base):
         kills = [e for e in self.sup.events() if e["kind"] == "kill"]
         self.assertEqual([k["sig"] for k in kills], ["SIGTERM"], kills)
         self.assertEqual(self.game(gid)["failures"], 0)
-
-
-@unittest.skipUnless(RUNNER, "needs wasmcart-run")
-class LoadLoopRealRunner(Base):
-    """The real runner on a cart stuck in a loop of 1 MiB loads inside one
-    frame (the bench's load_loop cart): its A lines, a new load number four
-    times a second, keep it alive only up to --load-deadline (5 s here)
-    after its last frame. Then it's a hang; and Close game meanwhile is a
-    quit_timeout there, not a wait for ever."""
-    runner = RUNNER
-    extra = ("--heartbeat-deadline", "2", "--warmup", "0", "--quit-grace", "1.5", "--load-deadline", "5")
-
-    def launch_loop(self):
-        sys.path.insert(0, os.path.join(SPIKE, "bench"))
-        import couchmix_bench as bench
-        path = os.path.join(self.sup.dirs["carts"], "zz-loadloop.wasc")
-        bench.bigload_cart(path, False, 500, assets=bench.LOOP_ASSETS, loop=True)
-        m = self.c.mark()
-        r = self.c.call("launch", cart="zz-loadloop.wasc")
-        self.assertTrue(r["ok"], r)
-        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
-        return m
-
-    def ended(self, m, reason):
-        """The terminated event, the kill's time after the last frame, and
-        the loading records."""
-        term = self.c.wait_event("terminated", m, 20)
-        self.assertIsNotNone(term, self.sup.output())
-        self.assertEqual(term["reason"], reason, term)
-        evs = self.sup.events()
-        launch = [e for e in evs if e["kind"] == "launch"][-1]
-        with open(launch["frames"]) as f:
-            last = int(f.read().split()[-1]) / 1e6
-        kill = [e for e in evs if e["kind"] == "kill"][-1]
-        self.assertEqual(kill["sig"], "SIGKILL", kill)
-        return term, kill["t"] - last, [e for e in evs if e["kind"] == "loading"]
-
-    def test_a_hang_at_the_load_deadline(self):
-        m = self.launch_loop()
-        term, after, loads = self.ended(m, "hang")
-        self.assertTrue(term["detail"].startswith("loading for "), term)
-        self.assertTrue(5.0 <= after <= 5.7, after)
-        self.assertGreater(max(e["load"] for e in loads), 10)
-
-    def test_close_game_meanwhile(self):
-        m = self.launch_loop()
-        deadline = time.monotonic() + 10
-        while not [e for e in self.sup.events() if e["kind"] == "loading"] and time.monotonic() < deadline:
-            time.sleep(0.05)
-        r = self.c.call("quit")
-        self.assertTrue(r["ok"], r)
-        term, after, _ = self.ended(m, "quit_timeout")
-        self.assertIn("loading for ", term["detail"])
-        self.assertTrue(5.0 <= after <= 5.7, after)
-
-
-class EntryCap(Base):
-    """The validator's one-file cap, 512 MiB since 2026-10-08 (256 MiB
-    before), is the supervisor's unless --max-entry-bytes moves it."""
-    size, limit = 512 * MiB, 512 * MiB
-
-    def test_a_file_at_the_cap_launches_and_one_past_it_doesnt(self):
-        for name, size in (("zz-at.wasc", self.size), ("zz-past.wasc", self.limit + MiB)):
-            big = cart(files=[("assets/big.bin", b"x")], compression=zipfile.ZIP_STORED)
-            with open(os.path.join(self.sup.dirs["carts"], name), "wb") as f:
-                f.write(patch_declared_size(big, "assets/big.bin", size))
-        m = self.c.mark()
-        self.assertTrue(self.c.call("launch", cart="zz-at.wasc")["ok"])
-        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"))
-        self.c.call("quit")
-        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "quit")
-        r = self.c.call("launch", cart="zz-past.wasc")
-        past, limit = (self.limit + MiB) >> 20, self.limit >> 20
-        self.assertEqual((r["reason"], r["detail"]),
-                         ("cart_too_large", f"'assets/big.bin' unpacks to {past} MiB; the limit is {limit} MiB"))
-
-
-class EntryCapMoved(EntryCap):
-    """--max-entry-bytes: the bench's big_loads check loads a 600 MiB asset
-    with 600M."""
-    extra = ("--max-entry-bytes", "600M")
-    size, limit = 513 * MiB, 600 * MiB
-
-
-class ThreadsBudget(Base):
-    """A threaded cart's memory maximum counts against the budget, at the
-    install and at a launch, as its start does: one installed under the
-    default budget is refused at launch under a smaller one."""
-
-    def test_a_smaller_budget_after_the_install(self):
-        self.srv.put("/threads.wasc", thread_cart("Threads", memory=(1, 16384, 0x02)))
-        gid = self.install("/threads.wasc")
-        self.assertTrue(self.sup.record(gid)["validation"]["wasm"]["mem_imported"])
-        self.assertEqual(self.launch_and_quit(gid, run_for=0.2)["reason"], "quit")
-        with open(os.path.join(self.sup.dirs["carts"], "zz-threads.wasc"), "wb") as f:
-            f.write(thread_cart("Threads", memory=(1, 16384, 0x02)))
-        self.assertTrue(self.c.call("sync")["ok"])
-        self.sup.kill()
-        self.sup.cmd += ["--memory-budget", "512M"]
-        self.c = self.sup.start()
-        r = self.c.call("launch", game=gid)
-        self.assertEqual((r.get("reason"), r.get("detail")),
-                         ("memory_over_budget", "its memory can grow to 1024 MiB > budget 512 MiB"))
-        # A dev cart is validated at launch, under the supervisor's budget.
-        r = self.c.call("launch", cart="zz-threads.wasc")
-        self.assertEqual((r.get("reason"), r.get("detail")),
-                         ("memory_over_budget", "the cart's memory can grow to 1024 MiB; the limit is 512 MiB"))
-
-
-@unittest.skipUnless(RUNNER, "needs wasmcart-run (the sim)")
-class ThreadsRealRunner(Base):
-    """Threaded carts, imported memories and the real runner. thread_cart's
-    thread runs as a node worker on the shared memory and sets a flag that
-    the main thread sees. A cart the validator takes installs and plays,
-    and so does each memory setup it takes; one it refuses for its threads
-    or its memory, the runner can't run either: it stops at the load, for
-    its own reason, V8's compile error or a link error. But for a second
-    memory beside an imported one, which the runner runs and the console
-    refuses (library/validate.py says why)."""
-    runner = RUNNER
-
-    def run_directly(self, data, secs=3.0):
-        """The runner on its own, offscreen: (exit code or None if it was
-        still running after secs, what it printed)."""
-        path = os.path.join(self.root, "direct.wasc")
-        with open(path, "wb") as f:
-            f.write(data)
-        env = {**os.environ, "SDL_VIDEODRIVER": "offscreen", "SDL_AUDIODRIVER": "dummy"}
-        p = subprocess.Popen([RUNNER, path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
-        try:
-            out, _ = p.communicate(timeout=secs)
-            rc = p.returncode
-        except subprocess.TimeoutExpired:
-            p.kill()
-            out, _ = p.communicate()
-            rc = None
-        return rc, out.decode(errors="replace")
-
-    def validated(self, data):
-        path = os.path.join(self.root, "check.wasc")
-        with open(path, "wb") as f:
-            f.write(data)
-        return validate.validate(path)
-
-    def test_a_threaded_cart_installs_and_plays(self):
-        self.srv.put("/threads.wasc", thread_cart("Threads"))
-        gid = self.install("/threads.wasc")
-        wasm_facts = self.sup.record(gid)["validation"]["wasm"]
-        self.assertEqual((wasm_facts["threads"], wasm_facts["mem_imported"]), (True, True))
-        m = self.c.mark()
-        self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
-        log = [e for e in self.sup.events() if e["kind"] == "launch"][-1]["log"]
-        deadline, text = time.monotonic() + 10, ""
-        while THREAD_LINES[-1] not in text and time.monotonic() < deadline:
-            time.sleep(0.1)
-            with open(log) as f:
-                text = f.read()
-        self.assertIn("threaded cart (wasi.thread-spawn)", text)
-        self.assertIn(f"[cart t1]: {THREAD_LINES[1]}", text)  # from the worker
-        for line in THREAD_LINES:
-            self.assertIn(line, text)
-        time.sleep(2.5)  # past the heartbeat deadline: it plays on
-        self.c.call("quit")
-        term = self.c.wait_event("terminated", m, 15)
-        self.assertEqual(term["reason"], "quit", self.sup.output())
-
-    def test_what_the_validator_refuses_the_runner_cant_run(self):
-        cases = {
-            "memory not shared": (dict(memory=(1, 16, 0)), "must import a SHARED memory"),
-            "64-bit memory": (dict(memory=(1, 16, 0x06)), "memory64"),
-            "shared, no maximum": (dict(memory=(1, None, 0x02)), "shared memory must have a maximum"),
-            "starts past its maximum": (dict(memory=(17, 16, 0x02)), "is less than initial"),
-            "maximum past 4 GiB": (dict(memory=(1, 65537, 0x02)), "larger than implementation limit"),
-            "thread-spawn alone": (dict(start=False), "does not export wasi_thread_start"),
-            "wasi_thread_start alone": (dict(spawn=False), "does not import wasi.thread-spawn"),
-            "memory defined": (dict(imported=False), "must import a shared memory"),
-            # The runner gives a threaded cart's "wasi" thread-spawn alone,
-            # so the memory isn't there to link.
-            "memory from wasi": (dict(memory_import=("wasi", "memory")), 'Import #2 "wasi" "memory"'),
-        }
-        for what, (kw, says) in cases.items():
-            with self.subTest(what):
-                data = thread_cart(**kw)
-                r = self.validated(data)
-                self.assertFalse(r["ok"], r)
-                self.assertIn(r["reason"], ("wasm_memory", "wasm_bad_import", "wasm_missing_export"))
-                rc, out = self.run_directly(data)
-                self.assertEqual(rc, 1, out[-800:])
-                self.assertIn(says, out)
-                self.assertIn("failed to load", out)
-
-    def test_what_the_validator_takes_the_runner_runs(self):
-        # Under any name, and without threads too. Each is still running
-        # after 3 s, past its first frames.
-        cases = {
-            "threaded, env.mem": (dict(memory_import=("env", "mem")), "env.mem", True),
-            "threaded, js.mem, not exported": (dict(memory_import=("js", "mem"), export_memory=False),
-                                               "js.mem", True),
-            "no threads, shared": (dict(spawn=False, start=False), "env.memory", False),
-            "no threads, not shared": (dict(memory=(1, 16, 0), spawn=False, start=False), "env.memory", False),
-            "no threads, no maximum, not exported": (dict(memory=(1, None, 0), spawn=False, start=False,
-                                                          export_memory=False), "env.memory", False),
-            "no threads, wasi.memory": (dict(memory=(1, 16, 0), spawn=False, start=False,
-                                             memory_import=("wasi", "memory")), "wasi.memory", False),
-        }
-        for what, (kw, where, threads) in cases.items():
-            with self.subTest(what):
-                data = thread_cart(**kw)
-                r = self.validated(data)
-                self.assertTrue(r["ok"], r)
-                self.assertEqual((r["wasm"]["mem_imported"], r["wasm"]["threads"]), (True, threads))
-                rc, out = self.run_directly(data)
-                self.assertIsNone(rc, out[-800:])
-                self.assertIn(f"imported memory {where}", out)
-                for line in THREAD_LINES if threads else THREAD_LINES[:1]:
-                    self.assertIn(line, out)
-
-    def test_a_second_memory_runs_but_isnt_taken(self):
-        # V8 has multi-memory: the runner builds the import and the cart
-        # runs. The console refuses it so the budget counts one memory.
-        for kw, threads in ((dict(also_define=(1, 16, 0x02)), True),
-                            (dict(memory=(1, 16, 0), spawn=False, start=False, also_define=(1, 16, 0)), False)):
-            data = thread_cart(**kw)
-            r = self.validated(data)
-            self.assertEqual((r["reason"], r["detail"]), ("wasm_memory", "cart.wasm has more than one memory"))
-            rc, out = self.run_directly(data)
-            self.assertIsNone(rc, out[-800:])
-            self.assertIn(THREAD_LINES[-1] if threads else THREAD_LINES[0], out)
 
 
 class ThreadsOf(unittest.TestCase):
@@ -2086,7 +2151,7 @@ class RaiseHold(Base):
                 [e["app_id"] for e in after if e["kind"] == "focus"])
 
     def test_raised_when_the_launcher_says_cleared(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         self.held_launch(gid)
         self.assertEqual(self.raised(), ([], []), "held below the launcher")
         self.assertTrue(self.c.call("cleared")["ok"])
@@ -2099,7 +2164,7 @@ class RaiseHold(Base):
         self.c.call("quit")
 
     def test_raised_anyway_if_the_launcher_never_clears(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         self.held_launch(gid)
         time.sleep(0.7)
         raises, focus = self.raised()
@@ -2108,7 +2173,7 @@ class RaiseHold(Base):
         self.c.call("quit")
 
     def test_home_before_the_raise_leaves_the_launcher_up(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         self.held_launch(gid)
         self.assertTrue(self.c.call("home")["ok"])
         self.assertTrue(self.c.call("cleared")["ok"])
@@ -2117,7 +2182,7 @@ class RaiseHold(Base):
         self.c.call("quit")
 
     def test_without_a_hold_the_game_is_raised_with_its_first_frame(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"))
@@ -2133,7 +2198,7 @@ class RaiseHold(Base):
     def test_refocus_leaves_a_held_game_below(self):
         """A launcher restarted while the game waits below it for "cleared":
         the raise is still to come, from the hold."""
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         self.held_launch(gid)
         r = self.c.call("refocus")
         self.assertEqual((r["ok"], r["focused"]), (True, False))
@@ -2151,7 +2216,7 @@ class Refocus(Base):
         return [e["app_id"] for e in self.sup.events() if e["kind"] == "focus" and e["t"] >= since]
 
     def running(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
@@ -2211,7 +2276,7 @@ class RaiseRetry(Base):
     def launch_failing(self, fails):
         with open(os.path.join(self.bin, "fails"), "w") as f:
             f.write(str(fails))
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
@@ -2236,10 +2301,6 @@ class RestartGame(Base):
     """Restart from the Home menu: quit with a save, then the same launch
     again, with the state at launching the whole way."""
 
-    def lines(self, name):
-        with open(os.path.join(self.root, name)) as f:
-            return [json.loads(line) for line in f]
-
     def paused(self, **launch):
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", **launch)["ok"])
@@ -2249,7 +2310,7 @@ class RestartGame(Base):
         self.assertIsNotNone(self.c.wait_event("state", m, 5, state="paused"))
 
     def test_restart_over_the_paused_game(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         self.assertTrue(self.c.call("set_pads", pads={"0": "pad-a", "1": "pad-b"})["ok"])
         self.paused(game=gid)
         m = self.c.mark()
@@ -2262,11 +2323,13 @@ class RestartGame(Base):
         self.assertNotIn("idle", states, "the library never shows in between")
         st = self.c.call("status")
         self.assertEqual((st["state"], st["game"]), ("running", gid))
-        # The same launch: arguments, save and pads.
-        argv = self.lines("fake-argv.jsonl")
-        self.assertEqual(len(argv), 2)
-        self.assertEqual(argv[0], argv[1])
-        self.assertEqual(self.lines("fake-slots.jsonl"), ["0=pad-a,1=pad-b"] * 2)
+        # The same launch: the tree, the save and the command; and the
+        # pads' slots as they were (couchmix-input's, not the game's).
+        a, b = self.starts()
+        self.assertEqual((a["binds"], a["cmd"]), (b["binds"], b["cmd"]))
+        self.assertEqual(b["binds"]["/save"], self.sup.save_path(gid))
+        self.assertEqual(st["slots"], {"0": {"key": "pad-a", "connected": True},
+                                       "1": {"key": "pad-b", "connected": True}})
         g = self.game(gid)
         self.assertEqual((g["play_count"], g["failures"], g["last_run"]["reason"]), (2, 0, "quit"))
         m = self.c.mark()
@@ -2276,26 +2339,23 @@ class RestartGame(Base):
         self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
 
     def test_a_dev_cart_keeps_its_arguments(self):
-        with open(os.path.join(self.sup.dirs["carts"], "probe.wasc"), "wb") as f:
-            f.write(spike_cart("probe.wasc"))
-        self.paused(cart="probe.wasc", args=["--uncapped"])
+        self.dev_cart()
+        self.paused(cart="probe.cmx", args=["--uncapped"])
         m = self.c.mark()
         self.assertTrue(self.c.call("restart")["ok"])
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"))
-        argv = self.lines("fake-argv.jsonl")
-        self.assertEqual(argv[0], argv[1])
-        self.assertIn("--uncapped", argv[1])
+        self.assertEqual([a["cmd"] for a in self.starts()], [["/app/bin/game", "--uncapped"]] * 2)
         self.c.call("quit")
 
     def test_a_running_game_restarts_too(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         m = self.c.mark()
         self.c.call("launch", game=gid)
         self.c.wait_event("state", m, 20, state="running")
         m = self.c.mark()
         self.assertTrue(self.c.call("restart")["ok"])
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"))
-        self.assertEqual(len(self.lines("fake-argv.jsonl")), 2)
+        self.assertEqual(len(self.starts()), 2)
         self.c.call("quit")
 
     def test_nothing_to_restart(self):
@@ -2303,7 +2363,7 @@ class RestartGame(Base):
         self.assertEqual((r["ok"], r["error"]), (False, "no game to restart (state idle)"))
 
     def test_quit_during_a_restart_wins(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         self.paused(game=gid)
         m = self.c.mark()
         # In order on one connection: the fake takes up to 250 ms to see the
@@ -2313,19 +2373,17 @@ class RestartGame(Base):
         self.assertEqual((term["reason"], term["restart"]), ("force_quit", False))
         self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
         time.sleep(0.3)
-        self.assertEqual(len(self.lines("fake-argv.jsonl")), 1)
+        self.assertEqual(len(self.starts()), 1)
 
     def test_a_relaunch_that_cant_start_ends_at_idle(self):
-        path = os.path.join(self.sup.dirs["carts"], "probe.wasc")
-        with open(path, "wb") as f:
-            f.write(spike_cart("probe.wasc"))
-        self.paused(cart="probe.wasc")
+        path = os.path.join(self.sup.dirs["carts"], self.dev_cart())
+        self.paused(cart="probe.cmx")
         os.remove(path)
         m = self.c.mark()
         self.assertTrue(self.c.call("restart")["ok"])
         rej = self.c.wait_event("rejected", m, 15)
         self.assertEqual((rej["cart"], rej["reason"], rej["detail"]),
-                         ("probe.wasc", "restart_failed", "no such cart: probe.wasc"))
+                         ("probe.cmx", "restart_failed", "no such cart: probe.cmx"))
         self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
         self.assertEqual(self.c.call("status")["state"], "idle")
 
@@ -2368,11 +2426,11 @@ class CancelLaunch(Base):
         return [(e["reason"], e["sig"]) for e in self.sup.events() if e["kind"] == "kill"]
 
     def test_cancel_before_the_first_frame(self):
-        gid = self.install("/game.wasc")
-        set_fake_mode(self.root, "trap")
+        gid = self.install("/game.cmx")
+        set_fake_mode(self.root, "crash")
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "trap")
+        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "crashed")
         self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
         before = self.game(gid)
         self.assertEqual((before["failures"], before["play_count"]), (1, 1))
@@ -2403,12 +2461,11 @@ class CancelLaunch(Base):
         self.assertEqual(self.game(gid)["failures"], 1)
 
     def test_a_dev_cart_too(self):
-        with open(os.path.join(self.sup.dirs["carts"], "probe.wasc"), "wb") as f:
-            f.write(spike_cart("probe.wasc"))
+        self.dev_cart()
         set_fake_mode(self.root, "stall")
-        m = self.launching(cart="probe.wasc")
+        m = self.launching(cart="probe.cmx")
         self.assertTrue(self.c.call("sync")["ok"])
-        self.assertTrue(self.dev_state()["probe.wasc"]["launch_pending"])
+        self.assertTrue(self.dev_state()["probe.cmx"]["launch_pending"])
         self.assertEqual(self.cancelled(m)["reason"], "cancelled")
         self.assertTrue(self.c.call("sync")["ok"])
         self.assertEqual(self.dev_state(), {})
@@ -2416,8 +2473,8 @@ class CancelLaunch(Base):
         self.restart()
         self.assertEqual(self.c.call("list")["failures"], {})
 
-    def test_a_runner_deaf_to_sigterm_is_killed_and_still_cancelled(self):
-        gid = self.install("/game.wasc")
+    def test_a_game_deaf_to_sigterm_is_killed_and_still_cancelled(self):
+        gid = self.install("/game.cmx")
         set_fake_mode(self.root, "stall_deaf")
         m = self.launching(game=gid)
         t = time.monotonic()
@@ -2439,8 +2496,31 @@ class CancelLaunch(Base):
         self.assertTrue(self.c.call("sync")["ok"])
         self.assertEqual((self.sup.record(gid)["failures"], self.sup.record(gid)["launch_pending"]), (0, False))
 
+    def test_a_cancel_before_bwrap_says_where_the_game_is(self):
+        """B moments into a launch, before bwrap has said its jail's pid:
+        the cancel goes to bwrap's process group, which the game is in. The
+        game neither outlives bwrap nor is left launching for ever."""
+        gid = self.install("/game.cmx")
+        set_fake_mode(self.root, "slow_info")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="launching"))
+        deadline = time.monotonic() + 5
+        while not fake_pids(self.root) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(self.sup.pidfile()["jail"], 0)
+        term = self.cancelled(m)
+        self.assertEqual(term["reason"], "cancelled")
+        [pids] = fake_pids(self.root)
+        deadline = time.monotonic() + 3
+        while any(alive(p) for p in pids.values()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual([p for p in pids.values() if alive(p)], [])
+        self.assertEqual([e for e in self.sup.events() if e["kind"] == "command_crashed"], [])
+        self.assertEqual(self.game(gid)["failures"], 0)
+
     def test_a_first_frame_after_the_cancel_doesnt_bring_it_in_front(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         set_fake_mode(self.root, "frame_after_term")  # its first frames once it has the SIGTERM
         m = self.launching(game=gid)
         t = time.monotonic()
@@ -2455,15 +2535,15 @@ class CancelLaunch(Base):
         self.assertEqual((g["failures"], g["play_count"], g["playtime_s"]), (0, 0, 0))
 
     def test_a_quit_after_the_first_frame_is_close_game(self):
-        gid = self.install("/game.wasc")
-        set_fake_mode(self.root, "trap")
+        gid = self.install("/game.cmx")
+        set_fake_mode(self.root, "crash")
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "trap")
+        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "crashed")
         self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
         set_fake_mode(self.root, "run")
         m = self.c.mark()
-        # Held below the launcher (RaiseHold) from before the runner starts.
+        # Held below the launcher (RaiseHold) from before bwrap starts.
         self.c.sock.sendall(json.dumps({"cmd": "launch", "game": gid}).encode() + b'\n{"cmd": "hold_raise"}\n')
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
         # The launcher's "cleared" comes in just after the quit: the game
@@ -2504,7 +2584,7 @@ class Playtime(Base):
         return self.game(gid)["playtime_s"]
 
     def test_running_only(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         self.assertEqual(self.playtime(gid), 0)
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
@@ -2530,7 +2610,7 @@ class Playtime(Base):
         self.assertEqual([g["playtime_s"] for g in self.c.call("library")["games"]], [p])
 
     def test_not_while_a_restart_launches(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         set_fake_mode(self.root, "slow_start")  # a second's launch each time
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
@@ -2547,7 +2627,7 @@ class Playtime(Base):
         self.assertLess(p, 1.8, "the restart's second launching isn't in it")
 
     def test_right_to_the_step_across_a_supervisor_kill(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         # A record from before playtime (and profiles) has none: 0.
         self.sup.kill()
         rec = self.sup.record(gid)
@@ -2574,7 +2654,7 @@ class Playtime(Base):
     def test_a_clean_stop_keeps_the_seconds(self):
         """systemd's SIGTERM, a game running: its time so far goes in, and
         the next supervisor, which stops the game, adds nothing."""
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
@@ -2589,13 +2669,14 @@ class Playtime(Base):
         self.assertEqual(self.playtime(gid), stored)
 
     def test_a_crash_counts_to_the_end(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
         time.sleep(1.2)
-        os.kill(self.c.call("status")["pid"], signal.SIGKILL)
+        os.kill(self.sup.pidfile()["game"], signal.SIGKILL)
         self.assertIsNotNone(self.c.wait_event("state", m, 15, state="idle"), self.sup.output())
+        self.assertEqual(self.c.events("terminated", m)[0]["detail"], "signal SIGKILL")
         p = self.playtime(gid)
         self.assertAlmostEqual(p, self.front_time(gid)[0], delta=0.15)
         self.assertGreater(p, 1.1)
@@ -2606,10 +2687,6 @@ class LaterSlots(Base):
     couchmix-input sends set_pads with later, which the supervisor keeps
     for after this game, and says in status, so the next game gets it even
     if couchmix-input has restarted or is down by then."""
-
-    def lines(self, name):
-        with open(os.path.join(self.root, name)) as f:
-            return [json.loads(line) for line in f]
 
     def paused(self, gid):
         m = self.c.mark()
@@ -2626,7 +2703,7 @@ class LaterSlots(Base):
         return {str(i): {"key": k, "connected": True} for i, k in enumerate(keys)}
 
     def test_kept_for_after_the_game(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         self.assertTrue(self.c.call("set_pads", pads={"0": "pad-a", "1": "pad-b"})["ok"])
         self.assertIsNone(self.c.call("status")["later_slots"])
         self.paused(gid)
@@ -2638,10 +2715,11 @@ class LaterSlots(Base):
         st = self.c.call("status")
         self.assertEqual((st["slots"], st["later_slots"]), (self.slots("pad-b", "pad-a"), None))
         self.launch_and_quit(gid, run_for=0.2)
-        self.assertEqual(self.lines("fake-slots.jsonl"), ["0=pad-a,1=pad-b", "0=pad-b,1=pad-a"])
+        st = self.c.call("status")
+        self.assertEqual((st["slots"], st["later_slots"]), (self.slots("pad-b", "pad-a"), None))
 
     def test_while_launching_and_after_a_cancel(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         self.assertTrue(self.c.call("set_pads", pads={"0": "pad-a", "1": "pad-b"})["ok"])
         set_fake_mode(self.root, "stall")
         m = self.c.mark()
@@ -2652,7 +2730,7 @@ class LaterSlots(Base):
         self.assertEqual(self.c.call("status")["slots"], self.slots("pad-b"))
 
     def test_a_plain_set_pads_clears_it(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         self.assertTrue(self.c.call("set_pads", pads={"0": "pad-a", "1": "pad-b"})["ok"])
         self.paused(gid)
         self.assertTrue(self.c.call("set_pads", pads={"0": "pad-b", "1": "pad-a"}, later=True)["ok"])
@@ -2673,13 +2751,8 @@ class ProfileCase(Base):
     """What the profile cases share."""
 
     def argv_saves(self):
-        """Each launch's --save, in order."""
-        try:
-            with open(os.path.join(self.root, "fake-argv.jsonl")) as f:
-                argv = [json.loads(line) for line in f]
-        except FileNotFoundError:
-            return []
-        return [a[a.index("--save") + 1] for a in argv]
+        """Each launch's /save, in order."""
+        return [a["binds"]["/save"] for a in self.starts()]
 
     def add_profile(self, name, color=1):
         r = self.c.call("add_profile", name=name, color=color)
@@ -2729,8 +2802,8 @@ class Profiles(ProfileCase):
     disk moved."""
 
     def test_a_milestone_016_console_moves_over_untouched(self):
-        a = self.install("/game.wasc")
-        b = self.install("/probe.wasc")
+        a = self.install("/game.cmx")
+        b = self.install("/other.cmx")
         self.sup.kill()
         os.remove(os.path.join(self.root, "profiles.json"))  # milestone 016 had none
         history = {"last_played": 1767225600.1234567, "playtime_s": 3725.37, "play_count": 7}
@@ -2740,7 +2813,7 @@ class Profiles(ProfileCase):
             rec.update(fields)
             with open(os.path.join(self.sup.dirs["library"], gid, "game.json"), "w") as f:
                 json.dump(rec, f)
-        save = self.stamp(self.sup.save_path(a), b"milestone 16 progress")
+        save = self.stamp(self.save_file(a), b"milestone 16 progress")
         self.c = self.sup.start()
         for _ in range(2):  # and again after another restart
             g = self.game(a)
@@ -2755,7 +2828,7 @@ class Profiles(ProfileCase):
             self.assertFalse(set(history) & set(rec), "the history isn't at the top any more")
             self.assertEqual(rec["played"], {"default": history})
             self.assertEqual(self.sup.record(b)["played"], {})
-            self.assertEqual(self.on_disk(self.sup.save_path(a)), save)
+            self.assertEqual(self.on_disk(self.save_file(a)), save)
             self.assertEqual(os.listdir(self.sup.dirs["saves"]), ["default"])
             p = self.c.call("profiles")
             self.assertEqual((p["profiles"], p["active"]),
@@ -2818,11 +2891,11 @@ class Profiles(ProfileCase):
         self.assertEqual(len([e for e in evs if e["kind"] == "profile_edited"]), 3)
 
     def test_two_profiles_keep_their_own_saves_and_history(self):
-        a = self.install("/game.wasc")
-        b = self.install("/probe.wasc")
+        a = self.install("/game.cmx")
+        b = self.install("/other.cmx")
         sam = self.add_profile("Sam")
-        mine = self.stamp(self.sup.save_path(a), b"player 1's progress")
-        hers = self.stamp(self.sup.save_path(a, sam), b"sam's")
+        mine = self.stamp(self.save_file(a), b"player 1's progress")
+        hers = self.stamp(self.save_file(a, sam), b"sam's")
         self.assertEqual(self.order(), [b, a], "neither played: the newest first")
         self.launch_and_quit(b, 0.3)  # Player 1
         m = self.c.mark()
@@ -2839,8 +2912,8 @@ class Profiles(ProfileCase):
         self.launch_and_quit(a, 0.3)  # Sam
         self.assertEqual(self.order(), [a, b])
         self.assertEqual(self.argv_saves(), [self.sup.save_path(b), self.sup.save_path(a, sam)])
-        self.assertEqual(self.read(self.sup.save_path(a, sam)), b"fakesave")
-        self.assertEqual(self.on_disk(self.sup.save_path(a)), mine, "Player 1's save of it untouched")
+        self.assertEqual(self.read(self.save_file(a, sam)), b"fakesave")
+        self.assertEqual(self.on_disk(self.save_file(a)), mine, "Player 1's save of it untouched")
         self.assertFalse(os.path.exists(self.sup.save_path(b, sam)))
         g = self.game(a)
         self.assertEqual(g["play_count"], 1)
@@ -2860,12 +2933,12 @@ class Profiles(ProfileCase):
         self.assertEqual(self.set_profile("default")["changed"], False)
 
     def test_no_switch_while_theres_a_game(self):
-        a = self.install("/game.wasc")
+        a = self.install("/game.cmx")
         sam = self.add_profile("Sam")
         set_fake_mode(self.root, "stall")
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=a)["ok"])
-        self.assertIsNotNone(self.c.wait_event("loaded", m, 20), self.sup.output())
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="launching"), self.sup.output())
         self.assertEqual(self.error("set_profile", id=sam), "game", "launching")
         self.assertTrue(self.c.call("quit")["cancelled"])
         self.assertIsNotNone(self.c.wait_event("state", m, 15, state="idle"))
@@ -2889,9 +2962,11 @@ class Profiles(ProfileCase):
         self.assertIsNotNone(self.c.wait_event("state", m, 15, state="idle"))
         self.assertEqual(self.set_profile(sam)["changed"], True)
         # Everything the game did is Player 1's: three launches (a cancel,
-        # a launch and the restart's), two plays, its time and its save.
-        self.assertEqual(self.argv_saves(), [self.sup.save_path(a)] * 3)
-        self.assertEqual(self.read(self.sup.save_path(a)), b"fakesave")
+        # a launch and the restart's), two plays, its time and its save. The
+        # cancel can come before bwrap has started, so the launches are the
+        # supervisor's.
+        self.assertEqual([e["save"] for e in self.sup.events() if e["kind"] == "launch"], [self.sup.save_path(a)] * 3)
+        self.assertEqual(self.read(self.save_file(a)), b"fakesave")
         self.assertFalse(os.path.exists(self.saves_dir(sam)))
         g = self.game(a)
         self.assertEqual((g["play_count"], g["playtime_s"], g["has_save"]), (0, 0, False))
@@ -2902,16 +2977,16 @@ class Profiles(ProfileCase):
         self.assertGreater(played["default"]["playtime_s"], 0.4)
 
     def test_delete(self):
-        a = self.install("/game.wasc")
+        a = self.install("/game.cmx")
         self.assertEqual(self.error("delete_profile", id="default"), "last_profile")
         sam, kim, lee = self.add_profile("Sam"), self.add_profile("Kim"), self.add_profile("Lee")
         for pid in ("default", sam, kim):
             self.set_profile(pid)
             self.launch_and_quit(a, 0.2)
         self.set_profile(sam)
-        self.stamp(os.path.join(self.saves_dir(sam), "dev-probe.sav"), b"a dev cart's")
+        self.stamp(os.path.join(self.saves_dir(sam), "dev-probe", "save.bin"), b"a dev cart's")
         self.assertTrue(self.c.call("sync")["ok"])
-        mine = self.on_disk(self.sup.save_path(a, "default"))
+        mine = self.on_disk(self.save_file(a, "default"))
         # Sam's game paused: Sam stays; another can go.
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=a)["ok"])
@@ -2933,14 +3008,14 @@ class Profiles(ProfileCase):
         self.assertEqual(self.c.call("status")["profile"], "default")
         self.assertTrue(self.c.call("sync")["ok"])
         self.assertEqual(os.listdir(self.sup.dirs["saves"]), ["default"], "theirs gone, the trash emptied")
-        self.assertEqual(self.on_disk(self.sup.save_path(a)), mine)
+        self.assertEqual(self.on_disk(self.save_file(a)), mine)
         self.assertEqual(set(self.sup.record(a)["played"]), {"default"})
         self.assertEqual(self.game(a)["play_count"], 1)
         self.assertEqual([x["id"] for x in self.sup.profiles()["profiles"]], ["default"])
         for pid in (sam, "..", ".", "", "../default", "default/..", ".trash-x", None, 5, ["default"]):
             self.assertEqual(self.error("delete_profile", id=pid), "no_such_profile", pid)
         self.assertEqual(os.listdir(self.sup.dirs["saves"]), ["default"])
-        self.assertEqual(self.on_disk(self.sup.save_path(a)), mine)
+        self.assertEqual(self.on_disk(self.save_file(a)), mine)
         self.assertEqual([(e["id"], e["saves_removed"]) for e in self.sup.events() if e["kind"] == "profile_deleted"],
                          [(kim, True), (lee, False), (sam, True)])
 
@@ -2955,29 +3030,28 @@ class Profiles(ProfileCase):
         self.assertEqual((after["profiles"], after["active"]), (before["profiles"], kim))
         self.assertEqual(self.c.call("status")["profile"], kim)
         # Dev carts too: their saves are the active profile's.
-        with open(os.path.join(self.sup.dirs["carts"], "probe.wasc"), "wb") as f:
-            f.write(spike_cart("probe.wasc"))
+        self.dev_cart()
         m = self.c.mark()
-        self.assertTrue(self.c.call("launch", cart="probe.wasc")["ok"])
+        self.assertTrue(self.c.call("launch", cart="probe.cmx")["ok"])
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
-        time.sleep(0.3)
+        time.sleep(0.6)
         self.c.call("quit")
         self.assertIsNotNone(self.c.wait_event("state", m, 15, state="idle"))
-        dev = os.path.join(self.saves_dir(kim), "dev-probe.sav")
+        dev = os.path.join(self.saves_dir(kim), "dev-probe")
         self.assertEqual(self.argv_saves(), [dev])
-        self.assertEqual(self.read(dev), b"fakesave")
+        self.assertEqual(self.read(os.path.join(dev, "save.bin")), b"fakesave")
 
     def test_a_list_that_cant_be_read_is_kept_and_made_again_from_the_saves(self):
-        a = self.install("/game.wasc")
+        a = self.install("/game.cmx")
         sam = self.add_profile("Sam", 4)
         self.set_profile(sam)
         self.launch_and_quit(a, 0.2)
         self.set_profile("default")
         self.launch_and_quit(a, 0.2)
-        orphan = self.stamp(os.path.join(self.saves_dir("old-kid"), a + ".sav"), b"a profile the list forgot")
+        orphan = self.stamp(os.path.join(self.saves_dir("old-kid"), a, "save.bin"), b"a profile the list forgot")
         os.makedirs(os.path.join(self.saves_dir("not a profile id")))
         self.assertTrue(self.c.call("sync")["ok"])
-        saves = {pid: self.on_disk(self.sup.save_path(a, pid)) for pid in ("default", sam)}
+        saves = {pid: self.on_disk(self.save_file(a, pid)) for pid in ("default", sam)}
         path = os.path.join(self.root, "profiles.json")
         ids = ["default"] + sorted([sam, "old-kid"])
         bad = (b'{"version": 1, "profi',
@@ -2997,7 +3071,7 @@ class Profiles(ProfileCase):
         self.assertEqual(self.ids(), ids)
         self.assertFalse(os.path.exists(f"{path}.bad-3"))
         for pid, save in saves.items():
-            self.assertEqual(self.on_disk(self.sup.save_path(a, pid)), save)
+            self.assertEqual(self.on_disk(self.save_file(a, pid)), save)
         self.assertEqual(self.game(a)["play_count"], 1)
         self.set_profile(sam)
         g = self.game(a)
@@ -3026,12 +3100,12 @@ class ProfileCrash(ProfileCase):
         super().tearDown()
 
     def test_down_before_the_list_says_its_gone(self):
-        a = self.install("/game.wasc")
+        a = self.install("/game.cmx")
         sam = self.add_profile("Sam")
         self.set_profile(sam)
         self.launch_and_quit(a, 0.2)
         self.assertTrue(self.c.call("sync")["ok"])
-        hers = self.on_disk(self.sup.save_path(a, sam))
+        hers = self.on_disk(self.save_file(a, sam))
         open(self.gate, "w").close()
         r = self.c.call("delete_profile", id=sam)
         self.assertEqual((r["ok"], r["active"], r["saves_removed"]), (True, "default", True))
@@ -3041,7 +3115,7 @@ class ProfileCrash(ProfileCase):
         self.c = self.sup.start()
         self.assertEqual(self.ids(), ["default", sam])
         self.assertEqual(self.c.call("status")["profile"], sam)
-        self.assertEqual(self.on_disk(self.sup.save_path(a, sam)), hers)
+        self.assertEqual(self.on_disk(self.save_file(a, sam)), hers)
         self.assertEqual(sorted(os.listdir(self.sup.dirs["saves"])), sorted(["default", sam]))
         self.assertEqual(self.game(a)["play_count"], 1)
         self.assertEqual([e["what"] for e in self.sup.events() if e["kind"] == "reconcile"
@@ -3051,12 +3125,12 @@ class ProfileCrash(ProfileCase):
         # The same, and then profiles.json missing or unreadable: the list
         # made from saves/ has the profile whose saves were renamed aside,
         # so they're put back rather than emptied.
-        a = self.install("/game.wasc")
+        a = self.install("/game.cmx")
         sam = self.add_profile("Sam")
         self.set_profile(sam)
         self.launch_and_quit(a, 0.2)
         self.assertTrue(self.c.call("sync")["ok"])
-        hers = self.on_disk(self.sup.save_path(a, sam))
+        hers = self.on_disk(self.save_file(a, sam))
         open(self.gate, "w").close()
         self.assertTrue(self.c.call("delete_profile", id=sam)["ok"])
         self.sup.kill()
@@ -3064,26 +3138,23 @@ class ProfileCrash(ProfileCase):
         os.remove(os.path.join(self.root, "profiles.json"))
         self.c = self.sup.start()
         self.assertEqual(self.ids(), ["default", sam])
-        self.assertEqual(self.on_disk(self.sup.save_path(a, sam)), hers)
+        self.assertEqual(self.on_disk(self.save_file(a, sam)), hers)
         self.assertEqual(sorted(os.listdir(self.sup.dirs["saves"])), sorted(["default", sam]))
 
     def test_down_before_the_saves_went(self):
-        a = self.install("/game.wasc")
+        a = self.install("/game.cmx")
         self.sup.kill()
         # A profile deleted, and profiles.json says so, but its saves not
-        # yet: reconcile finishes. And the runner's half-written saves go,
-        # in every profile's directory.
+        # yet: reconcile finishes. A game's own temp file in its saves is
+        # the game's: left where it is.
         trash = os.path.join(self.sup.dirs["saves"], ".trash-p0123abcd-1700000000000000000")
-        self.stamp(os.path.join(trash, a + ".sav"), b"deleted")
-        temps = [self.sup.save_path(a) + ".tmp", os.path.join(self.saves_dir("old-kid"), a + ".sav.tmp")]
-        for t in temps:
-            self.stamp(t, b"half")
-        mine = self.stamp(self.sup.save_path(a), b"kept")
+        self.stamp(os.path.join(trash, a, "save.bin"), b"deleted")
+        half = self.stamp(os.path.join(self.sup.save_path(a), "save.tmp"), b"half")
+        mine = self.stamp(self.save_file(a), b"kept")
         self.c = self.sup.start()
         self.assertFalse(os.path.exists(trash))
-        for t in temps:
-            self.assertFalse(os.path.exists(t), t)
-        self.assertEqual(self.on_disk(self.sup.save_path(a)), mine)
+        self.assertEqual(self.on_disk(os.path.join(self.sup.save_path(a), "save.tmp")), half)
+        self.assertEqual(self.on_disk(self.save_file(a)), mine)
         self.assertEqual(self.ids(), ["default"])
         notes = [(e["what"], e["detail"]) for e in self.sup.events() if e["kind"] == "reconcile"]
         self.assertIn(("trash_emptied", "saves/" + os.path.basename(trash)), notes)
@@ -3100,7 +3171,7 @@ class Logs(Base):
         return sorted(names, key=lambda n: (int(n.split("-")[0]) if n.split("-")[0].isdigit() else 0, n))
 
     def test_run_numbers_carry_on_across_a_restart(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         self.launch_and_quit(gid, run_for=0.2)
         self.sup.kill()
         self.c = self.sup.start()
@@ -3121,7 +3192,7 @@ class Logs(Base):
             f.write("not a run")
         self.sup.kill()
         self.c = self.sup.start()  # picks the numbering up from 30
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         m = self.c.mark()
         self.launch_and_quit(gid, run_for=0.3)
         deadline = time.monotonic() + 5
@@ -3142,7 +3213,7 @@ class Logs(Base):
                 f.write(b"x" * 90 * 1024)  # 90K each: two fit in 200K
         self.sup.kill()
         self.c = self.sup.start()
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         self.launch_and_quit(gid, run_for=0.3)
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline and "000001-big.frames" in self.runs():
@@ -3150,7 +3221,7 @@ class Logs(Base):
         self.assertEqual([n for n in self.runs() if "big" in n], ["000002-big.frames", "000003-big.frames"])
 
     def test_frames_rotate_and_events_rotate(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         for i in range(400):
             self.c.call("mark", name="padding", n=i, pad="p" * 100)
         res = self.sup.dirs["results"]
@@ -3161,14 +3232,14 @@ class Logs(Base):
         self.assertEqual(frames, [f"000001-{gid}.frames", f"000001-{gid}.frames.1"])
         self.assertLessEqual(os.path.getsize(os.path.join(res, "runs", frames[0])), 1024)
 
-    def test_a_chatty_runners_log_is_cut_back_to_its_start(self):
-        gid = self.install("/game.wasc")
+    def test_a_chatty_games_log_is_cut_back_to_its_start(self):
+        gid = self.install("/game.cmx")
         set_fake_mode(self.root, "chatty")  # 2 KB a frame, 120 KB a second
         self.launch_and_quit(gid, run_for=3.5)
         path = [e for e in self.sup.events() if e["kind"] == "launch"][-1]["log"]
         with open(path, "rb") as f:
             log = f.read()
-        self.assertTrue(log.startswith(b"wasmcart: loading a chatty cart\n"), log[:80])
+        self.assertTrue(log.startswith(b"fake: a chatty game\n"), log[:80])
         self.assertIn(b"couchmix-supervisor: log cut back to its first", log)
         self.assertLess(len(log), 100 * 1024 + 130 * 1024 + 64 * 1024)
         self.assertTrue([e for e in self.sup.events() if e["kind"] == "run_log_cut"])
@@ -3177,7 +3248,7 @@ class Logs(Base):
     def test_cut_during_a_long_load(self):
         # 64 KB every quarter second of a 3 s load, and no frame meanwhile:
         # the log is cut on the load's progress as on frames.
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         set_fake_mode(self.root, "load_log")
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
@@ -3192,125 +3263,6 @@ class Logs(Base):
         self.assertTrue([e for e in evs if e["kind"] == "run_log_cut"], self.sup.output())
         self.assertTrue(self.c.call("quit")["ok"])
         self.assertEqual(self.c.wait_event("terminated", m, 10)["reason"], "quit")
-
-
-class Network(Base):
-    """A game that asks for the network runs with --no-net until the player
-    says yes to it."""
-
-    def argv(self):
-        with open(os.path.join(self.root, "fake-argv.jsonl")) as f:
-            return json.loads(f.readlines()[-1])
-
-    def last_launch(self):
-        return [e for e in self.sup.events() if e["kind"] == "launch"][-1]
-
-    def test_offline_until_allowed(self):
-        gid = self.install("/net.wasc")
-        g = self.game(gid)
-        self.assertEqual((g["domains"], g["network"]), (["scores.example.com"], None))
-        row = next(r for r in self.c.call("library")["games"] if r["id"] == gid)
-        self.assertEqual((row["domains"], row["network"]), (["scores.example.com"], None))
-        self.launch_and_quit(gid, run_for=0.2)
-        self.assertIn("--no-net", self.argv())
-        self.assertEqual(self.last_launch()["network"], "deny")
-
-        m = self.c.mark()
-        r = self.c.call("set_network", id=gid, allow=True)
-        self.assertEqual((r["ok"], r["network"]), (True, "allow"))
-        self.assertIsNotNone(self.c.wait_event("library_changed", m, id=gid))
-        self.assertEqual(self.game(gid)["network"], "allow")
-        self.launch_and_quit(gid, run_for=0.2)
-        self.assertNotIn("--no-net", self.argv())
-        self.assertEqual(self.last_launch()["network"], "allow")
-
-        self.assertEqual(self.c.call("set_network", id=gid, allow=False)["network"], "deny")
-        self.launch_and_quit(gid, run_for=0.2)
-        self.assertIn("--no-net", self.argv())
-
-    def test_a_game_without_domains_is_offline_too(self):
-        gid = self.install("/game.wasc")
-        self.assertEqual(self.game(gid)["domains"], [])
-        self.launch_and_quit(gid, run_for=0.2)
-        self.assertIn("--no-net", self.argv())
-
-    def test_the_answer_is_on_disk_and_survives_a_restart(self):
-        gid = self.install("/net.wasc")
-        self.c.call("set_network", id=gid, allow=True)
-        self.c.call("sync")
-        self.assertEqual(self.sup.record(gid)["network"], "allow")
-        self.sup.kill()
-        self.c = self.sup.start()
-        self.assertEqual(self.game(gid)["network"], "allow")
-        self.launch_and_quit(gid, run_for=0.2)
-        self.assertNotIn("--no-net", self.argv())
-
-    def test_a_record_from_before_has_no_answer(self):
-        gid = self.install("/net.wasc")
-        self.c.call("sync")
-        rec = self.sup.record(gid)
-        del rec["network"]
-        self.sup.kill()
-        with open(os.path.join(self.sup.dirs["library"], gid, "game.json"), "w") as f:
-            json.dump(rec, f)
-        self.c = self.sup.start()
-        self.assertIsNone(self.game(gid)["network"])
-        self.launch_and_quit(gid, run_for=0.2)
-        self.assertIn("--no-net", self.argv())
-
-    def test_bad_requests(self):
-        gid = self.install("/net.wasc")
-        for allow in ("yes", 1, None):
-            r = self.c.call("set_network", id=gid, allow=allow)
-            self.assertEqual((r["ok"], r["error"]), (False, "bad_request"), allow)
-        r = self.c.call("set_network", id="nope", allow=True)
-        self.assertEqual((r["ok"], r["error"]), (False, "no_such_game"))
-        self.assertIsNone(self.game(gid)["network"])
-
-    def test_not_while_it_runs(self):
-        gid = self.install("/net.wasc")
-        m = self.c.mark()
-        self.c.call("launch", game=gid)
-        self.c.wait_event("state", m, 20, state="running")
-        r = self.c.call("set_network", id=gid, allow=True)
-        self.assertEqual((r["ok"], r["error"]), (False, "running"))
-        self.c.call("quit")
-        self.c.wait_event("state", m, 15, state="idle")
-        self.assertIsNone(self.game(gid)["network"])
-
-    def test_other_domains_ask_again(self):
-        gid = self.install("/net.wasc")
-        self.c.call("set_network", id=gid, allow=True)
-        self.srv.put("/net.wasc", net_cart(["scores.example.com", "chat.example.com"]))
-        try:
-            self.c.call("uninstall", id=gid)
-            m = self.c.mark()
-            self.c.call("download", id=gid)
-            self.assertEqual(self.wait_download(gid, m)["state"], "installed")
-            g = self.game(gid)
-            self.assertEqual((g["domains"], g["network"]), (["scores.example.com", "chat.example.com"], None))
-        finally:
-            self.srv.put("/net.wasc", net_cart(["scores.example.com"]))
-
-    def test_the_same_domains_keep_the_answer(self):
-        gid = self.install("/net.wasc")
-        self.c.call("set_network", id=gid, allow=False)
-        self.c.call("uninstall", id=gid)
-        m = self.c.mark()
-        self.c.call("download", id=gid)
-        self.assertEqual(self.wait_download(gid, m)["state"], "installed")
-        self.assertEqual(self.game(gid)["network"], "deny")
-
-    def test_dev_carts_get_what_their_manifest_grants(self):
-        with open(os.path.join(self.sup.dirs["carts"], "net.wasc"), "wb") as f:
-            f.write(net_cart(["scores.example.com"]))
-        m = self.c.mark()
-        self.assertTrue(self.c.call("launch", cart="net.wasc")["ok"])
-        self.c.wait_event("state", m, 20, state="running")
-        self.c.call("quit")
-        self.c.wait_event("state", m, 15, state="idle")
-        self.assertNotIn("--no-net", self.argv())
-        self.assertEqual(self.last_launch()["network"], "manifest")
 
 
 class SlowDisk(Base):
@@ -3328,8 +3280,7 @@ class SlowDisk(Base):
         self.notify = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         self.notify.bind(os.path.join(self.root, "notify"))
         threading.Thread(target=self.read_notify, daemon=True).start()
-        # sigstop: the fake runner has no handler for coop's SIGUSR1.
-        self.sup = Supervisor(self.root, runner=fake_runner(self.root), extra=["--pause", "sigstop"],
+        self.sup = Supervisor(self.root, runner=fake_runner(self.root),
                               env={"COUCHMIX_TEST_FSYNC_GATE": self.gate,
                                    "NOTIFY_SOCKET": os.path.join(self.root, "notify")})
         self.c = self.sup.start()
@@ -3349,13 +3300,13 @@ class SlowDisk(Base):
         self.notify.close()
 
     def test_replies_and_the_watchdog_go_on_through_a_10s_fsync_stall(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
         open(self.gate, "w").close()
         t0 = time.monotonic()
-        big = self.add("/big.wasc")["id"]  # its record write is the first to stall
+        big = self.add("/big.cmx")["id"]  # its record write is the first to stall
         since = self.c.mark()
         self.c.sock.sendall(b'{"cmd": "sync"}\n')
         took = []
@@ -3391,35 +3342,9 @@ class SlowDisk(Base):
         print(f"\n  {self.STALL:.0f} s fsync stall: {len(took)} replies, slowest {max(took) * 1000:.0f} ms; "
               f"{len(pings)} watchdog pings, longest gap {max(gaps):.2f} s", file=sys.stderr)
 
-    def test_reading_an_adopted_cart_pushes_the_start_timeout_back(self):
-        # A cart the record doesn't know, with no hash from its worker:
-        # reconcile reads it before READY=1, ~3 minutes for 16 GiB on the
-        # Pi, past systemd's 90 s start timeout (a restart that does the
-        # same, again and again). Every 32 MiB read asks for another
-        # minute; after READY=1 there's only the watchdog's ping.
-        data = big(70 * MiB, seed=b"adopted")
-        self.srv.put("/huge.wasc", data)
-        gid = self.install("/huge.wasc")
-        self.sup.kill()
-        rec = self.sup.record(gid)
-        rec.update(state="downloading", sha256=None, cart_id=None)  # died before writing "installed"
-        with open(os.path.join(self.sup.dirs["library"], gid, "game.json"), "w") as f:
-            json.dump(rec, f)
-        self.assertFalse(os.path.exists(os.path.join(self.sup.dirs["downloads"], gid + ".json")))
-        self.notes.clear()
-        self.c = self.sup.start()
-        notes = [n for _, n in list(self.notes)]
-        ready = notes.index("READY=1")
-        extend = "WATCHDOG=1\nEXTEND_TIMEOUT_USEC=60000000"
-        self.assertEqual(notes[:ready].count(extend), 2, notes[:ready])
-        self.assertNotIn(extend, notes[ready:])
-        self.assertTrue(self.c.call("sync")["ok"])
-        rec = self.sup.record(gid)
-        self.assertEqual((rec["state"], rec["sha256"]), ("installed", hashlib.sha256(data).hexdigest()))
-
     def test_reconcile_is_on_disk_before_the_first_reply(self):
-        gid = self.install("/game.wasc")
-        os.remove(self.sup.cart_path(gid))
+        gid = self.install("/game.cmx")
+        shutil.rmtree(self.sup.cart_path(gid))
         self.sup.kill()
         open(self.gate, "w").close()
         started = []
@@ -3433,11 +3358,12 @@ class SlowDisk(Base):
         self.assertEqual(self.sup.record(gid)["state"], "not_installed")
 
     def test_sigterm_waits_for_whats_queued(self):
-        gid = self.install("/game.wasc")
-        save = self.write_save(gid)
+        gid = self.install("/game.cmx")
+        self.write_save(gid)
+        save = self.sup.save_path(gid)
         open(self.gate, "w").close()
         self.assertTrue(self.c.call("clear_save", id=gid)["ok"])
-        big = self.add("/big.wasc")["id"]
+        big = self.add("/big.cmx")["id"]
         self.sup.proc.send_signal(signal.SIGTERM)
         time.sleep(1.0)
         self.assertIsNone(self.sup.proc.poll(), "it left with writes queued")
@@ -3452,17 +3378,173 @@ class SlowDisk(Base):
         self.assertEqual(self.game(big)["error"]["kind"], "interrupted")
 
 
+class EntryCap(Base):
+    """The validator's one-file cap, 512 MiB since 2026-10-08 (256 MiB
+    before), is the supervisor's for a dev cart unless --max-entry-bytes
+    moves it."""
+
+    def test_one_past_the_cap_doesnt_launch(self):
+        big = cart(files=[("assets/big.bin", b"x")], compression=zipfile.ZIP_STORED)
+        self.dev_cart("zz-past.cmx", patch_declared_size(big, "assets/big.bin", 513 * MiB))
+        r = self.c.call("launch", cart="zz-past.cmx")
+        self.assertEqual((r["reason"], r["detail"]),
+                         ("cart_too_large", "'assets/big.bin' unpacks to 513 MiB; the limit is 512 MiB"))
+        self.assertEqual(self.starts(), [])
+
+
+class EntryCapMoved(Base):
+    """--max-entry-bytes: the bench's big_loads check loads a 600 MiB asset
+    with 600M. Here 2M, so a file at the cap is cheap to unpack."""
+    extra = ("--max-entry-bytes", "2M")
+
+    def test_a_file_at_the_cap_launches_and_one_past_it_doesnt(self):
+        for name, size in (("zz-at.cmx", 2 * MiB), ("zz-past.cmx", 3 * MiB)):
+            self.dev_cart(name, cart(files=[("assets/big.bin", bytes(size))]))
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", cart="zz-at.cmx")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"))
+        self.c.call("quit")
+        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "quit")
+        r = self.c.call("launch", cart="zz-past.cmx")
+        self.assertEqual((r["reason"], r["detail"]),
+                         ("cart_too_large", "'assets/big.bin' unpacks to 3 MiB; the limit is 2 MiB"))
+
+
+class Offline(Base):
+    """No game gets the network in milestone 021: every jail is a new
+    network namespace with only loopback, whatever the manifest declares or
+    the player said. The record keeps the endpoints and the player's
+    answer, for the next milestone."""
+
+    def last(self):
+        return self.starts()[-1], [e for e in self.sup.events() if e["kind"] == "launch"][-1]
+
+    def assert_offline(self):
+        a, launch = self.last()
+        self.assertIn("--unshare-net", a["flags"])
+        self.assertNotIn("--share-net", a["flags"])
+        self.assertEqual(launch["network"], "none")
+        self.assertFalse([k for k in a["env"] if "proxy" in k.lower()], a["env"])
+
+    def test_a_game_with_endpoints_is_offline(self):
+        gid = self.install("/net.cmx")
+        g = self.game(gid)
+        self.assertEqual((g["domains"], g["endpoints"], g["network"]), ([], [ENDPOINT], None))
+        row = next(r for r in self.c.call("library")["games"] if r["id"] == gid)
+        self.assertEqual((row["domains"], row["network"]), ([], None))
+        self.launch_and_quit(gid, run_for=0.2)
+        self.assert_offline()
+
+    def test_an_answer_changes_nothing_yet(self):
+        gid = self.install("/net.cmx")
+        m = self.c.mark()
+        r = self.c.call("set_network", id=gid, allow=True)
+        self.assertEqual((r["ok"], r["network"]), (True, "allow"))
+        self.assertIsNotNone(self.c.wait_event("library_changed", m, id=gid))
+        self.launch_and_quit(gid, run_for=0.2)
+        self.assert_offline()
+
+    def test_a_game_without_endpoints_is_offline_too(self):
+        gid = self.install("/game.cmx")
+        self.assertEqual(self.game(gid)["endpoints"], [])
+        self.launch_and_quit(gid, run_for=0.2)
+        self.assert_offline()
+
+    def test_a_dev_cart_is_offline_too(self):
+        self.dev_cart("net.cmx", net_cart("scores.example.com"))
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", cart="net.cmx")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        self.c.call("quit")
+        self.c.wait_event("state", m, 15, state="idle")
+        self.assert_offline()
+
+    def test_the_answer_is_on_disk_and_survives_a_restart(self):
+        gid = self.install("/net.cmx")
+        self.c.call("set_network", id=gid, allow=True)
+        self.c.call("sync")
+        self.assertEqual(self.sup.record(gid)["network"], "allow")
+        self.sup.kill()
+        self.c = self.sup.start()
+        self.assertEqual(self.game(gid)["network"], "allow")
+
+    def test_a_record_from_before_has_no_answer(self):
+        gid = self.install("/net.cmx")
+        self.c.call("sync")
+        rec = self.sup.record(gid)
+        del rec["network"]
+        self.sup.kill()
+        with open(os.path.join(self.sup.dirs["library"], gid, "game.json"), "w") as f:
+            json.dump(rec, f)
+        self.c = self.sup.start()
+        self.assertIsNone(self.game(gid)["network"])
+
+    def test_bad_requests(self):
+        gid = self.install("/net.cmx")
+        for allow in ("yes", 1, None):
+            r = self.c.call("set_network", id=gid, allow=allow)
+            self.assertEqual((r["ok"], r["error"]), (False, "bad_request"), allow)
+        r = self.c.call("set_network", id="nope", allow=True)
+        self.assertEqual((r["ok"], r["error"]), (False, "no_such_game"))
+        self.assertIsNone(self.game(gid)["network"])
+
+    def test_not_while_it_runs(self):
+        gid = self.install("/net.cmx")
+        m = self.c.mark()
+        self.c.call("launch", game=gid)
+        self.c.wait_event("state", m, 20, state="running")
+        r = self.c.call("set_network", id=gid, allow=True)
+        self.assertEqual((r["ok"], r["error"]), (False, "running"))
+        self.c.call("quit")
+        self.c.wait_event("state", m, 15, state="idle")
+        self.assertIsNone(self.game(gid)["network"])
+
+    def test_other_endpoints_ask_again(self):
+        gid = self.install("/net.cmx")
+        self.c.call("set_network", id=gid, allow=True)
+        self.srv.put("/net.cmx", net_cart("scores.example.com", "chat.example.com"))
+        try:
+            self.c.call("uninstall", id=gid)
+            m = self.c.mark()
+            self.c.call("download", id=gid)
+            self.assertEqual(self.wait_download(gid, m)["state"], "installed")
+            g = self.game(gid)
+            self.assertEqual(([e["host"] for e in g["endpoints"]], g["network"]),
+                             (["scores.example.com", "chat.example.com"], None))
+        finally:
+            self.srv.put("/net.cmx", net_cart("scores.example.com"))
+
+    def test_the_same_endpoints_keep_the_answer(self):
+        gid = self.install("/net.cmx")
+        self.c.call("set_network", id=gid, allow=False)
+        self.c.call("uninstall", id=gid)
+        m = self.c.mark()
+        self.c.call("download", id=gid)
+        self.assertEqual(self.wait_download(gid, m)["state"], "installed")
+        self.assertEqual(self.game(gid)["network"], "deny")
+
+
 class Restart(Base):
     def restart(self):
         self.sup.kill()
         self.c = self.sup.start()
 
+    def rewrite(self, gid, **fields):
+        rec = {**self.sup.record(gid), **fields}
+        with open(os.path.join(self.sup.dirs["library"], gid, "game.json"), "w") as f:
+            json.dump(rec, f)
+
+    def runtime_of(self, gid, runtime):
+        """The record's validation as for a cart built for runtime."""
+        v = self.sup.record(gid)["validation"]
+        return {**v, "manifest": {**v["manifest"], "runtime": runtime}}
+
     @unittest.skipUnless(os.path.exists("/proc/self/stat"),
                          "the supervisor finds an orphaned worker through /proc (Linux only)")
     def test_killed_mid_download_becomes_interrupted(self):
-        self.srv.always("/big.wasc", {"rate": MiB})
+        self.srv.always("/big.cmx", {"rate": MiB})
         m = self.c.mark()
-        gid = self.add("/big.wasc")["id"]
+        gid = self.add("/big.cmx")["id"]
         self.c.wait(lambda e: e.get("event") == "download" and e.get("got", 0) > 300_000, m, 15)
         worker = self.sup.children()
         self.restart()
@@ -3472,19 +3554,19 @@ class Restart(Base):
         g = self.game(gid)
         self.assertEqual((g["state"], g["error"]["kind"], g["error"]["retryable"]), ("failed", "interrupted", True))
         self.assertGreater(g["partial"]["got"], 300_000)
-        self.srv.always("/big.wasc", None)
+        self.srv.always("/big.cmx", None)
         m = self.c.mark()
         self.c.call("download", id=gid)
         self.assertEqual(self.wait_download(gid, m)["state"], "installed")
-        self.assertTrue(self.srv.requests("/big.wasc")[-1]["range"])
+        self.assertTrue(self.srv.requests("/big.cmx")[-1]["range"])
 
     @unittest.skipUnless(os.path.exists("/proc/self/stat"), "finds workers through /proc (Linux only)")
     def test_a_worker_the_pidfile_doesnt_name_is_reaped(self):
         # A supervisor killed between starting a worker and writing the
         # pidfile leaves one running that only its command line names.
-        self.srv.always("/big.wasc", {"rate": MiB // 4})
+        self.srv.always("/big.cmx", {"rate": MiB // 4})
         self.sup.kill()
-        url = urls.normalize(self.url("/big.wasc"))
+        url = urls.normalize(self.url("/big.cmx"))
         gid = urls.game_id(url)
         os.makedirs(os.path.join(self.sup.dirs["library"], gid))
         worker = subprocess.Popen([sys.executable, "-B", os.path.join(SPIKE, "library", "fetch.py"),
@@ -3500,108 +3582,150 @@ class Restart(Base):
             if worker.poll() is None:
                 worker.kill()
 
+    def test_a_game_left_running_is_stopped_at_the_next_start(self):
+        """A supervisor that died with a game running: the game plays on
+        (it doesn't die of its heartbeat's EPIPE), and the next supervisor
+        sends it SIGTERM (it saves, as on a quit), from the pidfile, then
+        its jail SIGKILL."""
+        gid = self.install("/game.cmx")
+        set_fake_mode(self.root, "save_on_quit")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        deadline = time.monotonic() + 5
+        while not (self.sup.pidfile() or {}).get("game") and time.monotonic() < deadline:
+            time.sleep(0.05)
+        left = self.sup.pidfile()
+        self.sup.kill()
+        self.assertTrue(alive(left["game"]), "a game outlives its supervisor")
+        self.assertFalse(os.path.exists(self.save_file(gid)))
+        self.c = self.sup.start()
+        self.assertEqual([p for p in (left["bwrap"], left["jail"], left["game"]) if alive(p)], [])
+        self.assertTrue(os.path.exists(self.save_file(gid)), "a SIGTERM, which it saved on, not a SIGKILL")
+        self.assertEqual(self.read(self.save_file(gid)), b"quitsave")
+        reaped = [e for e in self.sup.events() if e["kind"] == "reap_stale"]
+        self.assertEqual([(e["pid"], e["game_pid"]) for e in reaped], [(left["bwrap"], left["game"])])
+        self.assertIsNone(self.sup.pidfile())
+        self.assertEqual(self.c.call("status")["state"], "idle")
+
+    def test_a_game_left_before_its_pid_was_known_is_stopped_too(self):
+        """The supervisor died moments into a launch, before bwrap said its
+        jail's pid: the pidfile has bwrap's alone. The game is in bwrap's
+        process group, which the next supervisor stops; bwrap's pid alone
+        would leave the jail running with nothing to stop it (without a
+        scope: the sim, a dev console)."""
+        gid = self.install("/game.cmx")
+        set_fake_mode(self.root, "slow_info")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="launching"))
+        deadline = time.monotonic() + 5
+        while not fake_pids(self.root) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        left = self.sup.pidfile()
+        self.assertEqual((left["game"], left["jail"]), (0, 0))
+        self.sup.kill()
+        [pids] = fake_pids(self.root)
+        self.assertTrue(alive(pids["game"]))
+        self.c = self.sup.start()
+        self.assertEqual([p for p in (left["bwrap"], pids["jail"], pids["game"]) if alive(p)], [])
+        reaped = [e for e in self.sup.events() if e["kind"] == "reap_stale"]
+        self.assertEqual([(e["pid"], e["game_pid"]) for e in reaped], [(left["bwrap"], 0)])
+
     def test_stale_files_go(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         lib, dl = self.sup.dirs["library"], self.sup.dirs["downloads"]
-        junk = [os.path.join(lib, gid, "game.json.tmp-999"), os.path.join(dl, "ffffffffffffffff.part"),
-                os.path.join(dl, "ffffffffffffffff.json"), os.path.join(dl, gid + ".json.tmp-1"),
-                self.sup.save_path(gid) + ".tmp"]
-        os.makedirs(os.path.dirname(junk[-1]), exist_ok=True)
+        junk = [os.path.join(lib, gid, "game.json.tmp-999"), os.path.join(lib, gid, "installed.json.tmp-7"),
+                os.path.join(dl, "ffffffffffffffff.part"), os.path.join(dl, "ffffffffffffffff.json"),
+                os.path.join(dl, gid + ".json.tmp-1")]
         for j in junk:
             open(j, "w").close()
+        os.makedirs(os.path.join(lib, gid, "root.part", "bin"))  # a worker's, cut off as it unpacked
         os.makedirs(os.path.join(lib, ".trash-x-1", "sub"))
         os.makedirs(os.path.join(lib, "0123456789abcdef"))  # an add cut off before game.json
         self.write_save(gid)
+        own = os.path.join(self.sup.save_path(gid), "save.tmp")  # the game's own, mid-write
+        open(own, "w").close()
         self.restart()
-        for j in junk:
+        for j in junk + [os.path.join(lib, gid, "root.part")]:
             self.assertFalse(os.path.exists(j), j)
         self.assertFalse(os.path.exists(os.path.join(lib, ".trash-x-1")))
         self.assertFalse(os.path.exists(os.path.join(lib, "0123456789abcdef")))
-        self.assertEqual(self.read(self.sup.save_path(gid)), b"precious progress")
+        self.assertEqual(self.read(self.save_file(gid)), b"precious progress")
+        self.assertTrue(os.path.exists(own), "a game's saves are its own")
         self.assertEqual(self.game(gid)["state"], "installed")
 
-    def test_cart_the_record_doesnt_know_is_adopted(self):
-        # The worker renamed the cart in and the supervisor died before
-        # writing the record.
-        gid = self.install("/game.wasc")
-        rec = self.sup.record(gid)
-        rec.update(state="downloading", sha256=None, size=None)
-        with open(os.path.join(self.sup.dirs["library"], gid, "game.json"), "w") as f:
-            json.dump(rec, f)
+    def test_a_wasm_cart_from_before_is_taken_out(self):
+        """A console that played wasmcart carts: each cart.wasc goes at the
+        first start, its game not installed (Download judges what its URL
+        serves now), its saves and history kept."""
+        gid = self.install("/game.cmx")
+        self.write_save(gid)
+        self.sup.kill()
+        d = os.path.join(self.sup.dirs["library"], gid)
+        shutil.rmtree(os.path.join(d, "root"))
+        os.remove(os.path.join(d, "installed.json"))
+        with open(os.path.join(d, "cart.wasc"), "wb") as f:
+            f.write(b"PK\x03\x04 an old wasm cart")
+        self.c = self.sup.start()
+        self.assertEqual(sorted(os.listdir(d)), ["game.json"])
+        g = self.game(gid)
+        self.assertEqual((g["state"], g["has_save"]), ("not_installed", True))
+        self.assertIn(("wasm_cart_removed", gid),
+                      [(e["what"], e["detail"]) for e in self.sup.events() if e["kind"] == "reconcile"])
+
+    def test_an_install_the_record_doesnt_know_is_adopted(self):
+        # The worker put the tree and its installed.json in place and the
+        # supervisor died before writing the record.
+        gid = self.install("/game.cmx")
+        self.rewrite(gid, state="downloading", sha256=None, size=None)
         self.restart()
         g = self.game(gid)
         self.assertEqual(g["state"], "installed")
-        self.assertEqual(g["size"], os.path.getsize(self.sup.cart_path(gid)))
-        self.assertTrue(g["sha256"])
+        self.assertEqual((g["size"], g["sha256"]), (len(cart()), hashlib.sha256(cart()).hexdigest()))
 
-    def test_invalid_cart_on_disk_is_removed(self):
-        # A cart the record doesn't know (the record says failed), and it
-        # isn't valid: out, and the game says why.
-        gid = self.install("/game.wasc")
-        rec = self.sup.record(gid)
-        rec.update(state="failed")
-        with open(os.path.join(self.sup.dirs["library"], gid, "game.json"), "w") as f:
-            json.dump(rec, f)
-        path = self.sup.cart_path(gid)
-        os.chmod(path, 0o644)
-        with open(path, "wb") as f:
-            f.write(cart(wasm_bytes=b"garbage"))
+    def test_an_install_for_a_runtime_this_console_lacks_is_taken_out(self):
+        # An install the record doesn't know is taken from its
+        # installed.json, judged again only for its format and runtime.
+        gid = self.install("/game.cmx")
+        self.rewrite(gid, state="failed")
+        path = os.path.join(self.sup.dirs["library"], gid, "installed.json")
+        with open(path) as f:
+            inst = json.load(f)
+        inst["validation"]["manifest"]["runtime"] = "couchmix-2"
+        with open(path, "w") as f:
+            json.dump(inst, f)
         self.restart()
         g = self.game(gid)
-        self.assertFalse(os.path.exists(path))
-        self.assertEqual((g["state"], g["unplayable"]["reason"]), ("unplayable", "wasm_damaged"))
+        self.assertFalse(os.path.exists(self.sup.cart_path(gid)))
+        self.assertEqual((g["state"], g["unplayable"]["reason"], g["unplayable"]["detail"]),
+                         ("unplayable", "runtime_unsupported", OTHER_RUNTIME))
 
-    def test_installed_cart_that_changed_size_is_removed(self):
-        # An installed cart isn't revalidated and adopted with a new hash
-        # when it changes on disk, valid or not: the same verdict as the
-        # hash check at launch, and downloading it again is the fix.
-        for replacement in (cart(wasm_bytes=b"garbage"), cart(manifest={"name": "Other", "abi": 4})):
-            gid = self.install("/game.wasc")
-            path = self.sup.cart_path(gid)
-            os.chmod(path, 0o644)
-            with open(path, "wb") as f:
-                f.write(replacement)
-            self.restart()
-            g = self.game(gid)
-            self.assertFalse(os.path.exists(path))
-            self.assertEqual((g["state"], g["error"]["reason"]), ("failed", "cart_changed"))
-            self.assertTrue(self.c.call("remove", id=gid)["ok"])
-
-    def rewrite(self, gid, **fields):
-        rec = {**self.sup.record(gid), **fields}
-        with open(os.path.join(self.sup.dirs["library"], gid, "game.json"), "w") as f:
-            json.dump(rec, f)
-
-    def test_a_v3_cart_installed_before_v4_is_refused_at_start(self):
-        # Installed by a console that played ABI 3: out at the first start
-        # on ABI 4, with the reason, before anyone presses Play. Its save
-        # stays.
-        gid = self.install("/game.wasc")
-        old = cart(manifest={**DEFAULT_MANIFEST, "abi": 3})
-        path = self.sup.cart_path(gid)
-        os.chmod(path, 0o644)
-        with open(path, "wb") as f:
-            f.write(old)
-        self.rewrite(gid, abi=3, size=len(old), sha256=hashlib.sha256(old).hexdigest())
+    def test_an_installed_game_for_another_runtime_is_refused_at_start(self):
+        # Installed by a console that had that runtime: out at the first
+        # start on this one, with the reason, before anyone presses Play.
+        # Its save stays.
+        gid = self.install("/game.cmx")
+        self.rewrite(gid, validation=self.runtime_of(gid, "couchmix-2"))
         self.write_save(gid)
         self.restart()
         g = self.game(gid)
-        self.assertFalse(os.path.exists(path))
+        self.assertFalse(os.path.exists(self.sup.cart_path(gid)))
         self.assertEqual((g["state"], g["unplayable"]["reason"], g["unplayable"]["source"]),
-                         ("unplayable", "abi_unsupported", "validation"))
-        self.assertEqual(g["unplayable"]["detail"], "built for wasmcart ABI 3; this console plays ABI 4")
-        self.assertEqual(self.read(self.sup.save_path(gid)), b"precious progress")
-        self.assertIn(("invalid_cart_removed", f"{gid}: abi_unsupported"),
+                         ("unplayable", "runtime_unsupported", "validation"))
+        self.assertEqual(g["unplayable"]["detail"], OTHER_RUNTIME)
+        self.assertEqual(self.read(self.save_file(gid)), b"precious progress")
+        self.assertIn(("runtime_now_refused", gid),
                       [(e["what"], e["detail"]) for e in self.sup.events() if e["kind"] == "reconcile"])
 
-    def test_a_v4_cart_refused_before_v4_can_be_downloaded_now(self):
-        # The ABI 3 console refused it as too new and kept no cart.
-        gid = self.install("/v4.wasc")
-        os.remove(self.sup.cart_path(gid))
-        then = "made for a newer wasmcart (ABI v4); this console runs v1-v3"
+    def test_a_runtime_refusal_this_console_can_play_now_is_lifted(self):
+        gid = self.install("/game.cmx")
+        shutil.rmtree(self.sup.cart_path(gid))
+        then = "built for runtime couchmix-1; this console has couchmix-0"
         self.rewrite(gid, state="unplayable", installed_at=None, size=None, sha256=None,
-                     unplayable={"reason": "abi_unsupported", "detail": then, "source": "validation", "at": 1},
-                     error={"kind": "invalid_cart", "retryable": False, "reason": "abi_unsupported", "detail": then})
+                     unplayable={"reason": "runtime_unsupported", "detail": then, "source": "validation", "at": 1},
+                     error={"kind": "invalid_cart", "retryable": False, "reason": "runtime_unsupported",
+                            "detail": then})
         self.restart()
         g = self.game(gid)
         self.assertEqual((g["state"], g["unplayable"], g["error"]), ("not_installed", None, None))
@@ -3609,47 +3733,46 @@ class Restart(Base):
         self.assertTrue(self.c.call("download", id=gid)["ok"])
         self.assertEqual(self.wait_download(gid, m)["state"], "installed")
 
-    def test_an_abi_refusal_is_worded_again(self):
-        gid = self.install("/v4.wasc")
-        os.remove(self.sup.cart_path(gid))
-        then = "made for a newer wasmcart (ABI v5); this console runs v1-v3"
-        self.rewrite(gid, state="unplayable", installed_at=None, abi=5,
-                     unplayable={"reason": "abi_unsupported", "detail": then, "source": "validation", "at": 1},
-                     error={"kind": "invalid_cart", "retryable": False, "reason": "abi_unsupported", "detail": then})
+    def test_a_runtime_refusal_is_worded_again(self):
+        gid = self.install("/game.cmx")
+        shutil.rmtree(self.sup.cart_path(gid))
+        then = "made for couchmix-2, which this console can't run"
+        self.rewrite(gid, state="unplayable", installed_at=None, validation=self.runtime_of(gid, "couchmix-2"),
+                     unplayable={"reason": "runtime_unsupported", "detail": then, "source": "validation", "at": 1},
+                     error={"kind": "invalid_cart", "retryable": False, "reason": "runtime_unsupported",
+                            "detail": then})
         self.restart()
         g = self.game(gid)
-        now = "built for wasmcart ABI 5; this console plays ABI 4"
         self.assertEqual((g["state"], g["unplayable"]["reason"], g["unplayable"]["detail"]),
-                         ("unplayable", "abi_too_new", now))
+                         ("unplayable", "runtime_unsupported", OTHER_RUNTIME))
         self.assertEqual((g["error"]["kind"], g["error"]["reason"], g["error"]["detail"]),
-                         ("invalid_cart", "abi_too_new", now))
+                         ("invalid_cart", "runtime_unsupported", OTHER_RUNTIME))
 
-    def refused_then(self, name, reason, detail, data=None):
-        """A game refused at its download (no cart kept), for this reason."""
-        self.srv.put(f"/{name}.wasc", data or cart(manifest={**DEFAULT_MANIFEST, "name": name}))
-        gid = self.install(f"/{name}.wasc")
-        os.remove(self.sup.cart_path(gid))
-        self.rewrite(gid, state="unplayable", installed_at=None, size=None, sha256=None, cart_id=None,
+    def refused_then(self, name, reason, detail):
+        """A game refused at its download (no tree kept), for this reason."""
+        self.srv.put(f"/{name}.cmx", cart(manifest={**DEFAULT_MANIFEST, "name": name}))
+        gid = self.install(f"/{name}.cmx")
+        shutil.rmtree(self.sup.cart_path(gid))
+        self.rewrite(gid, state="unplayable", installed_at=None, size=None, sha256=None,
                      unplayable={"reason": reason, "detail": detail, "source": "validation", "at": 1},
                      error={"kind": "invalid_cart", "retryable": False, "reason": reason, "detail": detail})
         return gid
 
     def test_a_cart_refused_by_an_old_rule_can_be_downloaded_now(self):
-        # Refused before 2026-10-08 for an asset over 256 MiB, or for its
-        # threads: Download, not only Delete, and it's judged again.
+        # Refused before 2026-10-08 for an asset over 256 MiB, or for a
+        # wasm cart's reason no rule gives now: Download, not only Delete,
+        # and it's judged again.
         lifted = [self.refused_then(f"lifted{i}", reason, detail) for i, (reason, detail) in enumerate((
             ("file_too_large", "'assets/video.bin' unpacks to 300 MiB; the limit is 256 MiB"),
-            ("wasm_bad_import", "cart.wasm imports from 'wasi', which this console doesn't provide")))]
-        threaded = self.refused_then("threads", "wasm_memory", "cart.wasm imports its memory instead of defining it",
-                                     data=thread_cart("Threads"))
+            ("wasm_bad_import", "cart.wasm imports from 'wasi', which this console doesn't provide"),
+            ("abi_unsupported", "built for wasmcart ABI 3; this console plays ABI 4")))]
         # Refused by today's rules too: left as they are.
         kept = {self.refused_then(f"kept{i}", reason, detail): detail for i, (reason, detail) in enumerate((
             ("file_too_large", "'assets/video.bin' unpacks to 600 MiB; the limit is 256 MiB"),
             ("file_too_large", "'assets/video.bin' unpacks to 513 MiB; the limit is 512 MiB"),
-            ("wasm_memory", "cart.wasm uses WASI threads but its memory isn't shared; "
-                            "a threaded cart's must be (--shared-memory)")))}
+            ("static_binary", "the program bin/game is statically linked")))}
         self.restart()
-        for gid in lifted + [threaded]:
+        for gid in lifted:
             g = self.game(gid)
             self.assertEqual((g["state"], g["unplayable"], g["error"]), ("not_installed", None, None), gid)
         for gid, detail in kept.items():
@@ -3657,67 +3780,48 @@ class Restart(Base):
             self.assertEqual((g["state"], g["unplayable"]["detail"], g["error"]["detail"]),
                              ("unplayable", detail, detail))
         notes = [(e["what"], e["detail"]) for e in self.sup.events() if e["kind"] == "reconcile"]
-        self.assertIn(("refusal_lifted", f"{threaded}: wasm_memory"), notes)
+        self.assertIn(("refusal_lifted", f"{lifted[1]}: wasm_bad_import"), notes)
         m = self.c.mark()
-        self.assertTrue(self.c.call("download", id=threaded)["ok"])
-        self.assertEqual(self.wait_download(threaded, m)["state"], "installed")
-        self.assertTrue(self.game(threaded)["validation"]["wasm"]["threads"])
+        self.assertTrue(self.c.call("download", id=lifted[2])["ok"])
+        self.assertEqual(self.wait_download(lifted[2], m)["state"], "installed")
+        self.assertEqual(self.game(lifted[2])["runtime"], "couchmix-1")
 
-    def test_the_runners_abi_refusal_survives_a_restart(self):
-        # A v3 cart whose manifest doesn't say (Chromium B.S.U.): the
-        # runner refused it on Play. After a restart it's still refused,
-        # with the same sentence, not installed again until the next Play.
-        gid = self.install("/game.wasc")
+    def test_the_supervisors_refusal_survives_a_restart(self):
+        # A game that needs a library the console doesn't have: refused on
+        # Play. After a restart it's still refused, with the same sentence,
+        # not installed again until the next Play.
+        gid = self.install("/game.cmx")
         self.write_save(gid)
-        set_fake_mode(self.root, "abi")
+        set_fake_mode(self.root, "missing_library")
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "abi_unsupported")
-        self.c.wait_event("state", m, 5, state="idle")
+        self.assertEqual(self.ended(m)["reason"], "missing_library")
         self.assertTrue(self.c.call("sync")["ok"])
         self.restart()
         g = self.game(gid)
         self.assertEqual((g["state"], g["unplayable"]["reason"], g["unplayable"]["source"],
                           g["unplayable"]["detail"]),
-                         ("unplayable", "abi_unsupported", "runner",
-                          "built for wasmcart ABI 3; this console plays ABI 4"))
+                         ("unplayable", "missing_library", "runner",
+                          "the console doesn't have libfoo.so.1, which the game needs"))
         r = self.c.call("launch", game=gid)
         self.assertEqual((r["ok"], r["reason"]), (False, "unplayable"))
-        self.assertEqual(self.read(self.sup.save_path(gid)), b"precious progress")
+        self.assertEqual(self.read(self.save_file(gid)), b"precious progress")
+        self.assertTrue(os.path.exists(self.sup.cart_path(gid)))
         self.assertNotIn("cart_adopted", [e["what"] for e in self.sup.events() if e["kind"] == "reconcile"])
 
-    def test_an_older_runners_abi_refusal_is_judged_again(self):
-        # The ABI 3 console's runner refused a v4 cart whose manifest
-        # doesn't say, and kept no version (before milestone 009), or a
-        # runner kept one this console plays: installed again at start.
-        then = "ABI version mismatch: cart=4, host supports 1-3. Rebuild the cart against the current wasmcart.h."
-        gids = []
-        for path, extra in (("/game.wasc", {}), ("/v4.wasc", {"abi": 4})):
-            gid = self.install(path)
-            self.rewrite(gid, state="unplayable", unplayable={
-                "reason": "abi_unsupported", "detail": then, "source": "runner", "at": 1, **extra})
-            gids.append(gid)
-        self.restart()
-        for gid in gids:
-            g = self.game(gid)
-            self.assertEqual((g["state"], g["unplayable"]), ("installed", None))
-
-    def test_the_runners_save_refusal_survives_a_restart(self):
-        gid = self.install("/game.wasc")
-        set_fake_mode(self.root, "save_too_large")
-        m = self.c.mark()
-        self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "save_too_large")
-        self.c.wait_event("state", m, 5, state="idle")
-        self.assertTrue(self.c.call("sync")["ok"])
+    def test_a_runtime_refusal_on_play_is_judged_again(self):
+        # Refused for its runtime on Play, by a console that lacked it, and
+        # this one has it: installed again at start.
+        gid = self.install("/game.cmx")
+        self.rewrite(gid, state="unplayable", unplayable={
+            "reason": "runtime_unsupported", "detail": "built for runtime couchmix-1; this console has couchmix-0",
+            "source": "runner", "at": 1})
         self.restart()
         g = self.game(gid)
-        self.assertEqual((g["state"], g["unplayable"]["reason"], g["unplayable"]["source"]),
-                         ("unplayable", "save_too_large", "runner"))
-        self.assertTrue(os.path.exists(self.sup.cart_path(gid)))
+        self.assertEqual((g["state"], g["unplayable"]), ("installed", None))
 
     def test_worker_killed_after_its_rename_is_adopted(self):
-        # The worker put the cart in place and died before its last line
+        # The worker put the tree in place and died before its last line
         # (the SIGKILL after a cancel's grace, the OOM killer). The game
         # used to sit there, neither playable nor downloadable.
         self.sup.cleanup()
@@ -3728,21 +3832,21 @@ class Restart(Base):
         self.sup = Supervisor(self.root, runner=fake_runner(self.root), extra=["--fetch-python", wrapper])
         self.c = self.sup.start()
         m = self.c.mark()
-        gid = self.add("/game.wasc")["id"]
+        gid = self.add("/game.cmx")["id"]
         ev = self.wait_download(gid, m)
         self.assertEqual(ev["state"], "installed", ev)
         g = self.game(gid)
         self.assertEqual(g["state"], "installed")
-        self.assertEqual(g["sha256"], hashlib.sha256(self.read(self.sup.cart_path(gid))).hexdigest())
+        self.assertEqual(g["sha256"], hashlib.sha256(cart()).hexdigest())
         self.assertEqual(self.launch_and_quit(gid, 0.2)["reason"], "quit")
 
     def test_odd_records_dont_stop_a_start(self):
         # A record from before a field existed gets its default; one that
         # isn't a record (valid JSON, wrong shape) is left alone, and the
         # supervisor still starts.
-        old = self.install("/game.wasc")
+        old = self.install("/game.cmx")
         rec = self.sup.record(old)
-        for k in ("redirects", "insecure", "save_set_aside_at", "last_played", "added"):
+        for k in ("redirects", "insecure", "save_set_aside_at", "last_played", "added", "endpoints", "runtime"):
             rec.pop(k, None)
         with open(os.path.join(self.sup.dirs["library"], old, "game.json"), "w") as f:
             json.dump(rec, f)
@@ -3760,227 +3864,271 @@ class Restart(Base):
         self.assertEqual(self.game(old)["state"], "installed")
         self.assertTrue(os.path.exists(odd))
 
-    def test_record_whose_cart_is_missing(self):
-        gid = self.install("/game.wasc")
-        os.remove(self.sup.cart_path(gid))
+    def test_record_whose_tree_is_missing(self):
+        gid = self.install("/game.cmx")
+        shutil.rmtree(self.sup.cart_path(gid))
         self.restart()
         self.assertEqual(self.game(gid)["state"], "not_installed")
 
     def test_sigterm_is_a_clean_stop(self):
-        gid = self.install("/game.wasc")
+        gid = self.install("/game.cmx")
         self.sup.kill(signal.SIGTERM)
         self.assertEqual(self.sup.proc.returncode, 0)
         self.c = self.sup.start()
         self.assertEqual(self.game(gid)["state"], "installed")
 
 
-@unittest.skipUnless(RUNNER, "needs wasmcart-run (the couchmix-sim container)")
-class RealRunner(Base):
-    """savecart counts frames in its 8-byte save: magic, then the counter."""
-    runner = RUNNER
+@unittest.skipUnless(jail_works(), "needs the real jail: bwrap with user namespaces, python3-seccomp, the shim, "
+                                   "and cc with SDL2 (the sim, as run-library-tests.sh starts it)")
+class RealJail(Base):
+    """The real bwrap, the shim and countcart: a real SDL2 cart that counts
+    its frames in /save/counter, saving every 30 frames and on quit."""
+    runner = "bwrap"
 
-    def counter(self, path):
-        data = self.read(path)
-        self.assertEqual(len(data), 8)
-        magic, n = struct.unpack("<II", data)
-        self.assertEqual(magic, 0x5A5EDA7A)
+    def setUp(self):
+        super().setUp()
+        self.srv.put("/countcart.cmx", countcart())
+
+    def counter(self, gid, profile="default"):
+        n = countcart_count(self.sup.save_path(gid, profile))
+        self.assertIsNotNone(n, "no save")
         return n
 
-    def test_launch_by_id_writes_the_save_under_saves(self):
-        gid = self.install("/savecart.wasc")
-        save = self.sup.save_path(gid)
+    def test_a_library_game_saves_under_saves(self):
+        gid = self.install("/countcart.cmx")
         m = self.c.mark()
         term = self.launch_and_quit(gid, run_for=2.5)
         self.assertEqual(term["reason"], "quit", self.sup.output())
-        first = self.counter(save)
+        first = self.counter(gid)
         self.assertGreater(first, 10)
-        # The runner's save reports: W for each save on disk (--save-every 1,
-        # so at least two), I with the ABI and save size after load.
+        # The shim's I line, and the watcher's saved events: every 30
+        # frames, so a few.
+        self.assertEqual([e["cart"] for e in self.c.events("loaded", m)], [gid])
         self.assertGreaterEqual(len(self.c.events("saved", m, game=gid)), 2)
         g = self.game(gid)
-        self.assertEqual((g["runner_abi"], g["save_size"]), (4, 8))
-        lib_dir = os.path.join(self.sup.dirs["library"], gid)
-        self.c.call("sync")  # else the record's temp file may be there
-        self.assertEqual(sorted(os.listdir(lib_dir)), ["cart.wasc", "game.json"])
+        self.assertEqual((g["save_size"], g["save"]["state"]), (16 * MiB, "saved"))
+        self.assertTrue(self.c.call("sync")["ok"])  # else the record's temp file may be there
+        self.assertEqual(sorted(os.listdir(os.path.join(self.sup.dirs["library"], gid))),
+                         ["game.json", "installed.json", "root"])
         # A shorter second run that still ends higher: the save was loaded.
         self.launch_and_quit(gid, run_for=0.8)
-        second = self.counter(save)
+        second = self.counter(gid)
         self.assertGreater(second, first)
-        self.assertEqual(self.game(gid)["save"]["state"], "saved")
+        log = [e for e in self.sup.events() if e["kind"] == "launch"][-1]["log"]
+        with open(log) as f:
+            self.assertIn(f"countcart: from {first}\n", f.read())
+
+    def test_its_save_on_quit_is_said(self):
+        # Under 30 frames: countcart's one save is the one on quit.
+        gid = self.install("/countcart.cmx")
+        m = self.c.mark()
+        self.assertEqual(self.launch_and_quit(gid, run_for=0.2)["reason"], "quit")
+        n = self.counter(gid)
+        self.assertLess(n, 30)
+        self.assertIsNotNone(self.c.wait_event("saved", m, 3, game=gid), self.sup.output())
+        self.assertEqual(len(self.c.events("saved", m, game=gid)), 1)
 
     def test_uninstall_reinstall_keeps_playing_from_the_save(self):
-        gid = self.install("/savecart.wasc")
+        gid = self.install("/countcart.cmx")
         self.launch_and_quit(gid, run_for=1.5)
-        before = self.counter(self.sup.save_path(gid))
+        before = self.counter(gid)
         self.c.call("uninstall", id=gid)
-        self.assertEqual(self.counter(self.sup.save_path(gid)), before)
+        self.assertEqual(self.counter(gid), before)
         m = self.c.mark()
         self.c.call("download", id=gid)
         self.assertEqual(self.wait_download(gid, m)["state"], "installed")
         self.launch_and_quit(gid, run_for=0.5)
-        self.assertGreater(self.counter(self.sup.save_path(gid)), before)
+        self.assertGreater(self.counter(gid), before)
 
-    def test_periodic_save_survives_a_kill(self):
-        gid = self.install("/savecart.wasc")
+    def test_a_save_survives_a_force_quit(self):
+        gid = self.install("/countcart.cmx")
         m = self.c.mark()
         self.c.call("launch", game=gid)
         self.c.wait_event("state", m, 20, state="running")
-        time.sleep(2.5)  # --save-every 1: at least one periodic write
+        time.sleep(2.0)  # a save every 30 frames: several
         self.c.call("force_quit")
-        term = self.c.wait_event("terminated", m, 15)
-        self.assertEqual(term["reason"], "force_quit")
-        self.assertGreater(self.counter(self.sup.save_path(gid)), 0)
+        self.assertEqual(self.ended(m)["reason"], "force_quit")
+        self.assertGreater(self.counter(gid), 0)
 
-    def test_dev_carts_still_work_like_milestone_001(self):
-        # The bench's checks: three traps block the cart until reset, a
-        # cart that isn't wasm is "malformed", list shows them.
-        for name in ("crash.wasc", "probe.wasc"):
-            with open(os.path.join(self.sup.dirs["carts"], name), "wb") as f:
-                f.write(spike_cart(name))
+    def test_the_jail_and_its_pids(self):
+        gid = self.install("/countcart.cmx")
+        m = self.c.mark()
+        r = self.c.call("launch", game=gid)
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        deadline = time.monotonic() + 5
+        while not (self.sup.pidfile() or {}).get("game") and time.monotonic() < deadline:
+            time.sleep(0.05)
+        p = self.sup.pidfile()
+        self.assertEqual(p["bwrap"], r["pid"])
+        self.assertEqual((parent_of(p["jail"]), parent_of(p["game"])), (p["bwrap"], p["jail"]))
+        with open(f"/proc/{p['game']}/cmdline", "rb") as f:
+            self.assertEqual(f.read().split(b"\0")[0], b"/app/bin/game")
+        # Its own network namespace, with nothing in it but loopback (and
+        # the kernel's fallback tunnels a new namespace gets, down).
+        self.assertNotEqual(os.readlink(f"/proc/{p['game']}/ns/net"), os.readlink("/proc/self/ns/net"))
+        with open(f"/proc/{p['game']}/net/dev") as f:
+            ifaces = {line.split(":")[0].strip() for line in f.readlines()[2:]}
+        self.assertIn("lo", ifaces)
+        self.assertLessEqual(ifaces - {"lo"}, FALLBACK_TUNNELS, ifaces)
+        with open(f"/proc/{p['game']}/environ", "rb") as f:
+            env = dict(kv.split(b"=", 1) for kv in f.read().split(b"\0") if b"=" in kv)
+        self.assertEqual((env[b"HOME"], env[b"COUCHMIX_SAVE_DIR"]), (b"/save", b"/save"))
+        self.assertTrue(env[b"LD_PRELOAD"].endswith(b"couchmix-shim.so"), env)
+        self.c.call("force_quit")
+        self.assertEqual(self.ended(m)["reason"], "force_quit")
+        deadline = time.monotonic() + 3
+        while any(alive(x) for x in (p["bwrap"], p["jail"], p["game"])) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual([x for x in (p["bwrap"], p["jail"], p["game"]) if alive(x)], [])
+
+    def test_a_game_left_running_saves_as_the_next_supervisor_stops_it(self):
+        """The supervisor killed with a game running: the shim's heartbeat
+        stops, not the game, and the next supervisor's SIGTERM is SDL's
+        quit, so the game saves as it goes."""
+        gid = self.install("/countcart.cmx")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        deadline = time.monotonic() + 5
+        while not (self.sup.pidfile() or {}).get("game") and time.monotonic() < deadline:
+            time.sleep(0.05)
+        left = self.sup.pidfile()
+        log = [e for e in self.sup.events() if e["kind"] == "launch"][-1]["log"]
+        self.sup.kill()
+        time.sleep(1.0)  # frames meanwhile, each a write to a heartbeat nobody reads
+        self.assertTrue(alive(left["game"]), "the game plays on without its supervisor")
+        self.c = self.sup.start()
+        self.assertEqual([p for p in (left["bwrap"], left["jail"], left["game"]) if alive(p)], [])
+        with open(log) as f:
+            quit_at = [line.split()[-1] for line in f if line.startswith("countcart: quit at ")]
+        self.assertEqual(len(quit_at), 1, "it saved on SDL's quit")
+        self.assertEqual(self.counter(gid), int(quit_at[0]))
+        self.assertIsNone(self.sup.pidfile())
+
+    def test_bwrap_killed_alone_takes_its_jail_with_it(self):
+        gid = self.install("/countcart.cmx")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        deadline = time.monotonic() + 5
+        while not (self.sup.pidfile() or {}).get("game") and time.monotonic() < deadline:
+            time.sleep(0.05)
+        left = self.sup.pidfile()
+        os.kill(left["bwrap"], signal.SIGKILL)
+        self.assertEqual(self.ended(m)["detail"], "signal SIGKILL")
+        deadline = time.monotonic() + 3
+        while any(alive(p) for p in (left["jail"], left["game"])) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual([p for p in (left["jail"], left["game"]) if alive(p)], [])
+
+    def test_coop_pause_through_the_shim(self):
+        gid = self.install("/countcart.cmx")
+        m = self.c.mark()
+        self.c.call("launch", game=gid)
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(0.5)
+        self.assertTrue(self.c.call("home")["ok"])
+        time.sleep(3.0)  # past the heartbeat deadline (2 s): the shim's P lines
+        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
+        sus = [e for e in self.sup.events() if e["kind"] == "runner_suspended"]
+        self.assertEqual(len(sus), 1, self.sup.output())
+        self.assertTrue(self.c.call("resume")["ok"])
+        time.sleep(1.0)
+        self.assertEqual(len([e for e in self.sup.events() if e["kind"] == "runner_resumed"]), 1)
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit")
+        self.assertGreater(self.counter(gid), sus[0]["frame"], "it played on after the pause")
+
+    def test_sigstop_stops_the_whole_jail(self):
+        self.assertTrue(self.c.call("set_pause_mode", mode="sigstop")["ok"])
+        gid = self.install("/countcart.cmx")
+        m = self.c.mark()
+        self.c.call("launch", game=gid)
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        deadline = time.monotonic() + 5
+        while not (self.sup.pidfile() or {}).get("game") and time.monotonic() < deadline:
+            time.sleep(0.05)
+        p = self.sup.pidfile()
+        everyone = (p["bwrap"], p["jail"], p["game"])
+        self.assertTrue(self.c.call("home")["ok"])
+        time.sleep(0.3)
+        self.assertEqual([proc_state(x) for x in everyone], ["T"] * 3)
+        self.assertTrue(self.c.call("resume")["ok"])
+        time.sleep(0.3)
+        self.assertNotIn("T", [proc_state(x) for x in everyone])
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit")
+
+    def test_dev_carts(self):
+        # The bench's checks: three crashes block the cart until reset, a
+        # cart that isn't a zip is "malformed", one too big is too large,
+        # list shows them.
+        self.dev_cart("crash.cmx", countcart("--crash-at", "20"))
+        self.dev_cart("save.cmx", countcart())
         reasons = []
         for _ in range(3):
             m = self.c.mark()
-            self.assertTrue(self.c.call("launch", cart="crash.wasc")["ok"])
-            reasons.append(self.c.wait_event("terminated", m, 20)["reason"])
-            self.c.wait_event("state", m, 5, state="idle")
-        self.assertEqual(reasons, ["trap"] * 3)
-        self.assertEqual(self.c.call("launch", cart="crash.wasc")["reason"], "repeated_failures")
-        self.c.call("reset_failures", cart="crash.wasc")
-        with open(os.path.join(self.sup.dirs["carts"], "zz-malformed.wasc"), "wb") as f:
-            f.write(cart(manifest={"name": "malformed"}, wasm_bytes=b"this is not wasm"))
-        self.assertEqual(self.c.call("launch", cart="zz-malformed.wasc")["reason"], "malformed")
-        # An asset over the caps is too large, not malformed: the
-        # supervisor's caps, all of them, and not just the archive's.
+            self.assertTrue(self.c.call("launch", cart="crash.cmx")["ok"])
+            term = self.ended(m)
+            reasons.append((term["reason"], term["detail"]))
+        self.assertEqual(reasons, [("crashed", "signal SIGSEGV")] * 3)
+        self.assertEqual(self.c.call("launch", cart="crash.cmx")["reason"], "repeated_failures")
+        self.c.call("reset_failures", cart="crash.cmx")
+        self.dev_cart("zz-malformed.cmx", b"this is not a zip")
+        self.assertEqual(self.c.call("launch", cart="zz-malformed.cmx")["reason"], "malformed")
         big = cart(files=[("assets/big.bin", b"x")], compression=zipfile.ZIP_STORED)
-        with open(os.path.join(self.sup.dirs["carts"], "zz-big.wasc"), "wb") as f:
-            f.write(patch_declared_size(big, "assets/big.bin", 513 * MiB))
-        r = self.c.call("launch", cart="zz-big.wasc")
+        self.dev_cart("zz-big.cmx", patch_declared_size(big, "assets/big.bin", 513 * MiB))
+        r = self.c.call("launch", cart="zz-big.cmx")
         self.assertEqual((r["reason"], r["detail"]),
                          ("cart_too_large", "'assets/big.bin' unpacks to 513 MiB; the limit is 512 MiB"))
-        os.unlink(os.path.join(self.sup.dirs["carts"], "zz-big.wasc"))
-        self.assertEqual(self.c.call("list")["carts"], ["crash.wasc", "probe.wasc", "zz-malformed.wasc"])
+        os.unlink(os.path.join(self.sup.dirs["carts"], "zz-big.cmx"))
+        self.assertEqual(self.c.call("list")["carts"], ["crash.cmx", "save.cmx", "zz-malformed.cmx"])
         m = self.c.mark()
-        self.assertTrue(self.c.call("launch", cart="probe.wasc")["ok"])
+        self.assertTrue(self.c.call("launch", cart="save.cmx")["ok"])
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"))
         self.c.call("quit")
         self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "quit")
         launch = [e for e in self.sup.events() if e["kind"] == "launch"][-1]
-        self.assertIn(os.path.join(self.sup.dirs["saves"], "default", "dev-probe.sav"), launch["cmd"])
+        self.assertEqual(launch["save"], os.path.join(self.sup.dirs["saves"], "default", "dev-save"))
+        self.assertGreater(countcart_count(launch["save"]), 0)
 
-    def test_the_validator_and_the_runner_agree_on_zip64_offsets(self):
-        """savecart, repacked so its last entry's offset is only in its
-        zip64 field and its sizes aren't, as Python's zipfile writes an
-        entry past 2 GiB. The runner (miniz) opens it since the fork's
-        zip64-local-header-offset fix, and the validator takes it. The
-        same cart with an ordinary offset opens too."""
-        with zipfile.ZipFile(io.BytesIO(fixture("savecart.wasc"))) as src:
-            entries = [(n, src.read(n)) for n in src.namelist()] + [("assets/pad.bin", b"p" * 16)]
-        # Stored, so no size is over the biggest entry: past it, only
-        # offsets (pad.bin's) go in zip64 fields.
-        biggest = max(len(data) for _, data in entries)
+    def test_a_tree_dev_cart_runs_where_it_is(self):
+        put_tree(self.sup.dirs["carts"], "savetree", program=build_countcart())
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", cart="savetree")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(0.8)
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit")
+        self.assertGreater(countcart_count(os.path.join(self.sup.dirs["saves"], "default", "dev-savetree")), 10)
 
-        def repack(path, limit):
-            old = zipfile.ZIP64_LIMIT
-            zipfile.ZIP64_LIMIT = limit
-            try:
-                with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as z:
-                    for n, data in entries:
-                        z.writestr(n, data)
-            finally:
-                zipfile.ZIP64_LIMIT = old
-            return path
-
-        def opens(path):
-            env = {**os.environ, "SDL_VIDEODRIVER": "offscreen", "SDL_AUDIODRIVER": "dummy"}
-            p = subprocess.Popen([RUNNER, path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
-            try:
-                out, _ = p.communicate(timeout=3)
-            except subprocess.TimeoutExpired:
-                p.kill()
-                out, _ = p.communicate()
-            return b"failed to open ZIP" not in out, out.decode(errors="replace")[-600:]
-
-        bad = repack(os.path.join(self.root, "zip64.wasc"), biggest)
-        with zipfile.ZipFile(bad) as z:
-            self.assertGreater(z.getinfo("assets/pad.bin").header_offset, biggest)
-        self.assertTrue(validate.validate(bad)["ok"])
-        ok, out = opens(bad)
-        self.assertTrue(ok, out)
-        good = repack(os.path.join(self.root, "zip32.wasc"), 0xFFFFFFFE)
-        self.assertTrue(validate.validate(good)["ok"])
-        ok, out = opens(good)
-        self.assertTrue(ok, out)
-
-    @unittest.skipUnless(DNS, "needs the fake DNS server (run-library-tests.sh), for a name that isn't an IP")
-    def test_the_runner_refuses_the_network_until_its_allowed(self):
-        """The real runner, a cart that dials a granted host in wc_init, and
-        a server it can reach: refused while the game's network isn't
-        allowed, connected once it is. Names under .test resolve to
-        127.0.0.1 here (fault_server.FakeDNS); the validator won't take an
-        IP or localhost in a manifest."""
-        seen = []
-        srv = socket.socket()
-        srv.bind(("127.0.0.1", 0))
-        srv.listen(4)
-        srv.settimeout(0.1)
-        stop = threading.Event()
-
-        def serve():
-            while not stop.is_set():
-                try:
-                    conn, _ = srv.accept()
-                except socket.timeout:
-                    continue
-                except OSError:
-                    return  # closed: the test is over
-                conn.settimeout(2)
-                try:
-                    seen.append(conn.recv(4096))
-                except OSError:
-                    seen.append(b"")
-                conn.close()
-        threading.Thread(target=serve, daemon=True).start()
-        self.addCleanup(srv.close)
-        self.addCleanup(stop.set)
-        port = srv.getsockname()[1]
-        self.srv.put("/dial.wasc", peer_cart(f"ws://peer.test:{port}/", ["peer.test"]))
-        gid = self.install("/dial.wasc")
-
-        def run():
-            self.launch_and_quit(gid, run_for=1.5)
-            time.sleep(0.3)  # a connection made just before the quit is read
-            with open(self.last_launch_log()) as f:
-                return f.read()
-
-        log = run()
-        self.assertIn("peer open: refused", log)
-        self.assertIn("networking is off for this cart", log)
-        self.assertEqual(seen, [])
-
-        self.assertTrue(self.c.call("set_network", id=gid, allow=True)["ok"])
-        log = run()
-        self.assertIn("peer open: ok", log)
-        self.assertTrue(any(b"upgrade: websocket" in s.lower() for s in seen), (seen, log))
-
-    def last_launch_log(self):
-        return [e for e in self.sup.events() if e["kind"] == "launch"][-1]["log"]
+    def test_benchcart_runs(self):
+        with open(BENCHCART, "rb") as f:
+            self.dev_cart("benchcart.cmx", f.read())
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", cart="benchcart.cmx")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(0.5)
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit")
+        self.assertEqual(self.c.events("loaded", m)[0]["cart"], "benchcart.cmx")
 
     def test_restart_saves_then_plays_on_from_the_save(self):
-        """Restart over the paused game: the runner saves as it quits, and
-        the new run loads that save."""
-        gid = self.install("/savecart.wasc")
-        save = self.sup.save_path(gid)
+        """Restart over the paused game: the game saves as it quits (SDL's
+        quit from SIGTERM, which the shim lets a paused game see), and the
+        new run loads that save."""
+        gid = self.install("/countcart.cmx")
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
-        time.sleep(2.5)
+        time.sleep(2.0)
         self.assertTrue(self.c.call("home")["ok"])
         self.assertIsNotNone(self.c.wait_event("state", m, 5, state="paused"))
         m = self.c.mark()
         self.assertTrue(self.c.call("restart")["ok"])
         term = self.c.wait_event("terminated", m, 15)
         self.assertEqual((term["reason"], term["restart"]), ("quit", True), self.sup.output())
-        before = self.counter(save)  # on disk before the new run starts
+        before = self.counter(gid)  # on disk before the new run starts
         self.assertGreater(before, 10)
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
         self.assertNotIn("idle", [e["state"] for e in self.c.events("state", m)])
@@ -3988,19 +4136,19 @@ class RealRunner(Base):
         m = self.c.mark()
         self.c.call("quit")
         self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "quit")
-        self.assertGreater(self.counter(save), before, "the new run started from the save")
+        self.assertGreater(self.counter(gid), before, "the new run started from the save")
         launches = [e for e in self.sup.events() if e["kind"] == "launch"]
-        self.assertEqual([e["save"] for e in launches], [save, save])
+        self.assertEqual([e["save"] for e in launches], [self.sup.save_path(gid)] * 2)
 
-    def test_a_cart_stuck_in_wc_init_is_killed_at_the_deadline(self):
-        self.srv.put("/stall.wasc", stall_cart())
-        gid = self.install("/stall.wasc")
+    def test_a_game_that_never_draws_is_killed_at_the_deadline(self):
+        self.srv.put("/stall.cmx", countcart("--stall", name="Stall"))
+        gid = self.install("/stall.cmx")
         self.sup.cleanup()  # again, with a short deadline
         self.sup = Supervisor(self.root, runner=self.runner, extra=("--launch-deadline", "2"))
         self.c = self.sup.start()
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        term = self.c.wait_event("terminated", m, 20)
+        term = self.ended(m, 20)
         self.assertEqual((term["reason"], term["detail"]), ("launch_timeout", "no frame within 2.0s"),
                          self.sup.output())
         evs = self.sup.events()
@@ -4008,57 +4156,82 @@ class RealRunner(Base):
         kill = [e for e in evs if e["kind"] == "kill"][-1]
         self.assertGreaterEqual(kill["t"] - launch["t"], 2.0)
         self.assertEqual([e for e in evs if e["kind"] == "first_frame"], [])
+        self.assertEqual(self.c.events("loaded", m), [], "no I line without a present")
         self.assertEqual(self.game(gid)["failures"], 1)
 
-    def test_a_v4_dev_cart_runs(self):
-        with open(os.path.join(self.sup.dirs["carts"], "hello-v4.wasc"), "wb") as f:
-            f.write(fixture("hello-v4.wasc"))
-        m = self.c.mark()
-        self.assertTrue(self.c.call("launch", cart="hello-v4.wasc")["ok"])
-        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
-        self.c.call("quit")
-        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "quit")
-        self.assertEqual(self.c.events("loaded", m)[0]["cart"], "hello-v4.wasc")
-
-    def test_the_runner_refuses_a_cart_whose_manifest_doesnt_say(self):
-        """Chromium B.S.U.'s case: no abi in the manifest, so it installs,
-        and the runner's v4 gate refuses it on Play, leaving its save be.
-        Then it's unplayable, not a failure."""
-        cases = (("/old-v3.wasc", 3, "abi_unsupported", "built for wasmcart ABI 3; this console plays ABI 4"),
-                 ("/old-v5.wasc", 5, "abi_too_new", "built for wasmcart ABI 5; this console plays ABI 4"),
-                 # Never set: the runner looks again after wc_init.
-                 ("/old-v0.wasc", 0, "abi_unsupported",
-                  "the cart gives ABI 0, which isn't a wasmcart version; this console plays ABI 4"))
-        for path, version, reason, detail in cases:
-            self.srv.put(path, old_cart(version=version))
-            gid = self.install(path)
-            self.assertIsNone(self.game(gid)["abi"])
-            self.write_save(gid)
-            m = self.c.mark()
-            self.assertTrue(self.c.call("launch", game=gid)["ok"])
-            term = self.c.wait_event("terminated", m, 20)
-            self.assertEqual((term["reason"], term["detail"]), (reason, detail), self.sup.output())
-            g = self.game(gid)
-            self.assertEqual((g["state"], g["unplayable"]["reason"], g["unplayable"]["source"], g["failures"]),
-                             ("unplayable", reason, "runner", 0))
-            self.assertEqual(self.read(self.sup.save_path(gid)), b"precious progress")
-            self.assertEqual(self.c.events("loaded", m), [])  # no I line
-            self.c.wait_event("state", m, 5, state="idle")
-
-    def test_the_runner_refuses_a_real_v3_cart(self):
-        # m009-carts' probe-v3.wasc, its manifest's abi taken out so the
-        # validator lets it through.
-        src = zipfile.ZipFile(io.BytesIO(fixture("probe-v3.wasc")))
-        manifest = json.loads(src.read("manifest.json"))
-        del manifest["abi"]
-        self.srv.put("/probe-v3.wasc", cart(manifest=manifest, wasm_bytes=src.read("cart.wasm")))
-        gid = self.install("/probe-v3.wasc")
+    def test_a_library_the_console_lacks(self):
+        """Built against a library no cart ships and the console doesn't
+        have: the loader says so before main, and the game is unplayable,
+        not a failure, its save left be."""
+        self.srv.put("/needs.cmx", countcart(name="Needs More", missing=True))
+        gid = self.install("/needs.cmx")
+        self.write_save(gid)
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        term = self.c.wait_event("terminated", m, 20)
+        term = self.ended(m, 20)
         self.assertEqual((term["reason"], term["detail"]),
-                         ("abi_unsupported", "built for wasmcart ABI 3; this console plays ABI 4"), self.sup.output())
-        self.assertEqual(self.game(gid)["state"], "unplayable")
+                         ("missing_library", "the console doesn't have libcmxmissing.so.1, which the game needs"),
+                         self.sup.output())
+        g = self.game(gid)
+        self.assertEqual((g["state"], g["unplayable"]["reason"], g["unplayable"]["source"], g["failures"]),
+                         ("unplayable", "missing_library", "runner", 0))
+        self.assertEqual(self.read(self.save_file(gid)), b"precious progress")
+        self.assertEqual(self.c.events("loaded", m), [])
+
+
+@unittest.skipUnless(jail_works(), "needs the real jail (see RealJail)")
+class LoadLoopJail(Base):
+    """benchcart in the real jail, stuck in a loop of 1 MiB loads inside one
+    frame: its A lines, a new load number four times a second, keep it
+    alive only up to --load-deadline (5 s here) after its last frame. Then
+    it's a hang; and Close game meanwhile is a quit_timeout there, not a
+    wait for ever."""
+    runner = "bwrap"
+    extra = ("--heartbeat-deadline", "2", "--warmup", "0", "--quit-grace", "1.5", "--load-deadline", "5")
+
+    def launch_loop(self):
+        with zipfile.ZipFile(BENCHCART) as z:
+            program = z.read("bin/benchcart")
+        manifest = {**DEFAULT_MANIFEST, "name": "Load loop", "exec": ["bin/benchcart", "--load-at", "0.5",
+                                                                      "--load-loop"]}
+        self.dev_cart("zz-loadloop.cmx", cart(manifest=manifest, program=program, program_name="bin/benchcart"))
+        m = self.c.mark()
+        r = self.c.call("launch", cart="zz-loadloop.cmx")
+        self.assertTrue(r["ok"], r)
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        return m
+
+    def ended_at(self, m, reason):
+        """The terminated event, the kill's time after the last frame, and
+        the loading records."""
+        term = self.c.wait_event("terminated", m, 20)
+        self.assertIsNotNone(term, self.sup.output())
+        self.assertEqual(term["reason"], reason, term)
+        evs = self.sup.events()
+        launch = [e for e in evs if e["kind"] == "launch"][-1]
+        with open(launch["frames"]) as f:
+            last = int(f.read().split()[-1]) / 1e6
+        kill = [e for e in evs if e["kind"] == "kill"][-1]
+        self.assertEqual(kill["sig"], "SIGKILL", kill)
+        return term, kill["t"] - last, [e for e in evs if e["kind"] == "loading"]
+
+    def test_a_hang_at_the_load_deadline(self):
+        m = self.launch_loop()
+        term, after, loads = self.ended_at(m, "hang")
+        self.assertTrue(term["detail"].startswith("loading for "), term)
+        self.assertTrue(5.0 <= after <= 5.7, after)
+        self.assertGreater(max(e["load"] for e in loads), 10)
+
+    def test_close_game_meanwhile(self):
+        m = self.launch_loop()
+        deadline = time.monotonic() + 10
+        while not [e for e in self.sup.events() if e["kind"] == "loading"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        r = self.c.call("quit")
+        self.assertTrue(r["ok"], r)
+        term, after, _ = self.ended_at(m, "quit_timeout")
+        self.assertIn("loading for ", term["detail"])
+        self.assertTrue(5.0 <= after <= 5.7, after)
 
 
 if __name__ == "__main__":

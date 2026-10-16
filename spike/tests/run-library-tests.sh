@@ -1,8 +1,8 @@
 #!/bin/sh
 # Run the library tests in the couchmix-sim container: URL identity, the
 # validator, the fetch worker against the fault server, the store's writer
-# thread, the supervisor's library protocol (with the real runner), and
-# crash injection. From spike/:
+# thread, the supervisor's library protocol and games (with the real jail
+# too), and crash injection. From spike/:
 #
 #   tests/run-library-tests.sh                           all of them
 #   tests/run-library-tests.sh test_library_fetch.Cancel one class
@@ -15,15 +15,18 @@
 # DNS server on 127.0.0.1 (host_not_found, a lookup that hangs), and a small
 # tmpfs (a disk that fills up). Root only writes resolv.conf and starts the
 # DNS server, which needs port 53; the tests run as the unprivileged couch
-# user. Nothing from /dev is mounted.
+# user. Nothing from /dev is mounted. Docker's seccomp and AppArmor profiles
+# and its masked /proc are off, so bwrap can make a game's jail (user
+# namespaces and a /proc of its own) for the supervisor's RealJail cases.
 set -e
 cd "$(dirname "$0")/.."
 [ $# -eq 0 ] && set -- test_library_urls test_library_validator test_library_fetch \
   test_library_store test_library_supervisor test_library_crash
 exec docker run --rm --init --name "${COUCHMIX_TEST_CONTAINER:-m3lib-tests}-$$" --network none -u root \
+  --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
   --tmpfs /small:rw,size=16m,mode=1777 --memory=2g \
   -v "$PWD":/spike:ro \
-  -e CRASH_LOOPS -e CRASH_WORKER_LOOPS -e CRASH_SUPERVISOR_LOOPS -e CRASH_RUNNER_LOOPS \
+  -e CRASH_LOOPS -e CRASH_WORKER_LOOPS -e CRASH_SUPERVISOR_LOOPS -e CRASH_GAME_LOOPS \
   -e CRASH_SEED -e COUCHMIX_TEST_VERBOSE \
   "${COUCHMIX_SIM_IMAGE:-couchmix-sim}" sh -c '
     printf "nameserver 127.0.0.1\noptions timeout:30 attempts:1\n" > /etc/resolv.conf
@@ -33,7 +36,7 @@ exec docker run --rm --init --name "${COUCHMIX_TEST_CONTAINER:-m3lib-tests}-$$" 
     exec runuser -u couch -- env HOME=/home/couch PYTHONDONTWRITEBYTECODE=1 \
       COUCHMIX_TEST_DNS=1 COUCHMIX_TEST_NONET=1 COUCHMIX_TEST_SMALLFS=/small \
       CRASH_LOOPS="$CRASH_LOOPS" CRASH_WORKER_LOOPS="$CRASH_WORKER_LOOPS" \
-      CRASH_SUPERVISOR_LOOPS="$CRASH_SUPERVISOR_LOOPS" CRASH_RUNNER_LOOPS="$CRASH_RUNNER_LOOPS" \
+      CRASH_SUPERVISOR_LOOPS="$CRASH_SUPERVISOR_LOOPS" CRASH_GAME_LOOPS="$CRASH_GAME_LOOPS" \
       CRASH_SEED="$CRASH_SEED" COUCHMIX_TEST_VERBOSE="$COUCHMIX_TEST_VERBOSE" \
       python3 -m unittest -v "$@"
   ' sh "$@"

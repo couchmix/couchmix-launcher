@@ -278,7 +278,7 @@ RUN_LOG_HEAD = 64 * 1024  # what's kept of a run's .log when it's cut back
 # A dev cart's refusals that say what kind of program it is, kept as the
 # validator gives them; any other is "malformed", as the bench knows it.
 DEV_REASONS = ("format_unsupported", "runtime_unsupported", "bad_elf", "static_binary", "no_present",
-               "save_too_large", "bad_exec", "bad_env")
+               "save_too_large")
 
 # Lines in a run's log that say why a game never started: the dynamic
 # loader's, and bwrap's own (the jail couldn't be built).
@@ -970,25 +970,29 @@ class Supervisor:
     def watch_saves(self, game):
         """The game's save directory, four times a second, until it ends: a
         save that has settled is a saved event; one over the manifest's
-        space ends the game (save_too_large)."""
-        while game.proc.poll() is None:
-            time.sleep(0.25)
+        space ends the game (save_too_large). A game on its way out is
+        ended for nothing more, but its saves are said, and once it has
+        gone what it wrote as it quit (most games save then) has settled."""
+        while True:
+            gone = game.proc.poll() is not None
+            if not gone:
+                time.sleep(0.25)
             try:
                 saved, over = game.saves.poll()
+                if gone and not saved:
+                    saved, over = game.saves.poll()  # nothing more to come
             except OSError:
-                continue
+                saved, over = False, None
             with self.lock:
-                if self.game is not game or game.kill_reason:
-                    if game.proc.poll() is not None:
-                        break
-                    continue
-                if over:
-                    self.kill_game("save_too_large", over)
-                    break
                 if saved:
                     self.events.write("saved", cart=game.cart, game=game.game_id, bytes=game.saves.total)
                     self.broadcast({"event": "saved", "cart": game.cart, "game": game.game_id,
                                     "id": game.game_id, "frame": None})
+                if over and not gone and self.game is game and not game.kill_reason:
+                    self.kill_game("save_too_large", over)
+                    break
+            if gone:
+                break
 
     # ── signals to the game in its jail ──
     def to_game(self, game, sig):
@@ -1012,11 +1016,20 @@ class Supervisor:
                 pass
             return
         if sig == signal.SIGTERM:
-            pid = game.game_pid or game.jail.game_pid(timeout=0.2)
-            if pid:
-                os.kill(pid, sig)
+            # Not jail.game_pid() here: find_game is reading bwrap's info
+            # fd, and two readers of it crash each other.
+            if game.game_pid:
+                os.kill(game.game_pid, sig)
                 return
-            sig = signal.SIGKILL  # not started yet: take the jail down
+            sig = signal.SIGKILL  # moments old: take the jail down
+        if not game.jail.child_pid:
+            # bwrap hasn't said its jail's pid yet: its process group,
+            # which the jail is in, or the jail would outlive bwrap.
+            try:
+                os.killpg(game.pid, sig)
+            except ProcessLookupError:
+                pass
+            return
         for pid in (game.jail.child_pid, game.pid):
             if pid:
                 try:
@@ -1099,9 +1112,6 @@ class Supervisor:
     def read_heartbeat(self, game):
         for line in game.hb:
             parts = line.split()
-            if len(parts) == 5 and parts[0] == "L":
-                self.slot_changed(game, int(parts[1]), parts[3] == "1", parts[4], int(parts[2]))
-                continue
             if len(parts) == 5 and parts[0] == "A":
                 try:
                     load, us, done, total = (int(x) for x in parts[1:])
@@ -1110,10 +1120,10 @@ class Supervisor:
                 self.load_progress(game, load, us, done, total)
                 self.check_log(game, time.monotonic())
                 continue
-            # Save lines: W a save is on disk, E a save write failed, I what
-            # the runner learned at load. Not heartbeats: a save may be
-            # written off the render thread, so it says nothing about frames.
-            if parts and parts[0] in ("W", "E", "I"):
+            # The shim's I, the save space it was given, before the first
+            # frame. Not a heartbeat. The old runner's L, W and E lines are
+            # nothing now: the game holds this fd and could write them.
+            if parts and parts[0] == "I":
                 try:
                     self.save_line(game, parts)
                 except (ValueError, IndexError):
@@ -1411,6 +1421,12 @@ class Supervisor:
 
     def wait_game(self, game):
         rc = game.proc.wait()
+        # bwrap killed by itself leaves its jail running: the rest of its
+        # process group, which the jail is in. Empty when the game ended.
+        try:
+            os.killpg(game.pid, signal.SIGKILL)
+        except OSError:
+            pass
         game.jail.release()  # its Wayland socket goes with it
         if game.ctl_w is not None:
             try:
@@ -1914,19 +1930,28 @@ class Supervisor:
                 os.killpg(pid, signal.SIGCONT)
             except OSError:
                 pass
+            def to_game(sig):
+                # Without the game's pid (the last supervisor went before
+                # bwrap said it), bwrap's process group, which the game is in.
+                if game_pid:
+                    os.kill(game_pid, sig)
+                else:
+                    os.killpg(pid, sig)
             # The game saves on SIGTERM (a paused one too: the shim lets
             # it go on SDL's quit); bwrap alone would just die.
-            os.kill(game_pid or pid, signal.SIGTERM)
+            to_game(signal.SIGTERM)
             self.events.write("reap_stale", pid=pid, game_pid=game_pid)
             for _ in range(30):
                 time.sleep(0.1)
-                os.kill(game_pid or pid, 0)
+                to_game(0)
             for p in (jail_pid, pid):
                 if p:
                     try:
                         os.kill(p, signal.SIGKILL)
                     except OSError:
                         pass
+            if not jail_pid:
+                to_game(signal.SIGKILL)
         except (OSError, ValueError, IndexError):
             pass
         self.write_pidfile()

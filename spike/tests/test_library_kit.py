@@ -2,8 +2,9 @@
 byte (as much of an ELF as the validator reads), carts zipped around them,
 zips built by hand for the cases zipfile won't write (lying sizes,
 encryption flags, bombs, symlinks), a supervisor run in a subprocess with a
-client for its socket, and a fake runner that writes the runner's heartbeat
-and log lines.
+client for its socket, a fake bwrap that runs a fake game speaking the
+shim's heartbeat, and a real cart (countcart, compiled here) for the tests
+that run the real jail.
 
 No tests in here; the test_library_* modules import it.
 """
@@ -11,12 +12,14 @@ No tests in here; the test_library_* modules import it.
 import io
 import json
 import os
+import shutil
 import signal
 import socket
 import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import warnings
@@ -274,6 +277,81 @@ def spike_cart(name):
         return f.read()
 
 
+def put_cart(directory, name, data=None):
+    """A dev cart in a --carts directory: data (default cart()) as
+    directory/name. Returns name."""
+    with open(os.path.join(directory, name), "wb") as f:
+        f.write(cart() if data is None else data)
+    return name
+
+
+def put_tree(directory, name, manifest=DEFAULT_MANIFEST, program=None, files=()):
+    """A dev cart that's a tree, as couchmix-dev leaves one: directory/name/
+    with manifest.json, bin/game (default elf()) and files ((path, bytes)).
+    Returns name."""
+    root = os.path.join(directory, name)
+    os.makedirs(os.path.join(root, "bin"))
+    with open(os.path.join(root, "manifest.json"), "w") as f:
+        json.dump(manifest, f)
+    with open(os.path.join(root, "bin", "game"), "wb") as f:
+        f.write(elf() if program is None else program)
+    os.chmod(os.path.join(root, "bin", "game"), 0o755)
+    for rel, data in files:
+        os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+        with open(os.path.join(root, rel), "wb") as f:
+            f.write(data)
+    return name
+
+
+def bwrap_args(argv):
+    """bwrap's arguments as the fake reads them: {"env": --setenv's,
+    "binds": destination -> source (--bind, --ro-bind, --dev-bind),
+    "ro": the --ro-bind destinations, "flags": the arguments that take no
+    value, "cmd": what runs in the jail}. argv is bwrap's arguments, without
+    its name."""
+    env, binds, ro, flags, cmd, i = {}, {}, set(), [], [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--":
+            cmd = argv[i + 1:]
+            break
+        n = BWRAP_ARITY.get(a, 0)
+        if a == "--setenv":
+            env[argv[i + 1]] = argv[i + 2]
+        elif a in ("--bind", "--ro-bind", "--dev-bind"):
+            binds[argv[i + 2]] = argv[i + 1]
+            if a == "--ro-bind":
+                ro.add(argv[i + 2])
+        elif n == 0:
+            flags.append(a)
+        i += 1 + n
+    return {"env": env, "binds": binds, "ro": ro, "flags": flags, "cmd": cmd}
+
+
+BWRAP_ARITY = {"--setenv": 2, "--bind": 2, "--ro-bind": 2, "--ro-bind-try": 2, "--dev-bind": 2,
+               "--dev-bind-try": 2, "--symlink": 2, "--file": 2, "--perms": 1, "--size": 1, "--tmpfs": 1,
+               "--dir": 1, "--proc": 1, "--dev": 1, "--chdir": 1, "--hostname": 1, "--seccomp": 1,
+               "--info-fd": 1, "--remount-ro": 1}
+
+
+def fake_starts(root):
+    """Each start of the fake bwrap under root, in order, as bwrap_args()."""
+    try:
+        with open(os.path.join(root, "fake-argv.jsonl")) as f:
+            return [bwrap_args(json.loads(line)) for line in f]
+    except FileNotFoundError:
+        return []
+
+
+def fake_pids(root):
+    """Each fake jail's pids, in order: {"jail": its first process, "game"}."""
+    try:
+        with open(os.path.join(root, "fake-pids.jsonl")) as f:
+            return [json.loads(line) for line in f]
+    except FileNotFoundError:
+        return []
+
+
 # ─── a supervisor to talk to ──────────────────────────────────────────────
 
 SUPERVISOR = os.path.join(SPIKE, "supervisor", "couchmix_supervisor.py")
@@ -420,15 +498,28 @@ class Supervisor:
             c.close()
         self.clients = []
 
+    def pidfile(self):
+        """The game's pidfile as the supervisor writes it: {"bwrap", "unit",
+        "game", "jail"} (pids 0 when it didn't know them yet), or None."""
+        try:
+            with open(os.path.join(self.dirs["run"], "couchmix-game.pid")) as f:
+                b, unit, game, jail = f.read().split()
+            return {"bwrap": int(b), "unit": None if unit == "-" else unit, "game": int(game), "jail": int(jail)}
+        except (OSError, ValueError):
+            return None
+
     def children(self):
-        """pids the supervisor left running: its game and its download."""
+        """pids the supervisor left running: its game's (bwrap, the game and
+        the jail's first process) and its download's."""
         out = []
-        for name in ("couchmix-game.pid", "couchmix-fetch.pid"):
-            try:
-                with open(os.path.join(self.dirs["run"], name)) as f:
-                    out.append(int(f.read().split()[0]))
-            except (OSError, ValueError, IndexError):
-                pass
+        game = self.pidfile()
+        if game:
+            out += [p for p in (game["bwrap"], game["game"], game["jail"]) if p]
+        try:
+            with open(os.path.join(self.dirs["run"], "couchmix-fetch.pid")) as f:
+                out.append(int(f.read().split()[0]))
+        except (OSError, ValueError, IndexError):
+            pass
         return out
 
     def cleanup(self):
@@ -480,7 +571,25 @@ FAKE_RUNNER = r'''#!/usr/bin/env python3
 # the shim's heartbeat lines (I, F, S, P, R) on COUCHMIX_HEARTBEAT_FD, a
 # pause on S from COUCHMIX_CONTROL_FD until R, a save into the directory
 # bound at /save, and load progress (A) as a game may send it. Each start
-# is recorded in fake-argv.jsonl (bwrap's arguments).
+# is recorded in fake-argv.jsonl (bwrap's arguments), and its jail's pids
+# in fake-pids.jsonl. bwrap exits as the game did, a signal as 128 + n.
+#
+# Modes: run; stall (no frame, dies on SIGTERM); stall_deaf (ignores it);
+# frame_after_term; slow_start (1 s before its first frame); chatty (2 KB of
+# log a frame); crash, or trap (SIGSEGV after frame 1); crash_after_log
+# (the loader's and bwrap's lines after its frames, then exit 127);
+# missing_library (the loader's line, exit 127, before anything);
+# jail_failed (bwrap's own failure, exit 1, no game); no_save; save_on_quit
+# (its one save as it quits, not at frame 5); forged (the old runner's L, W
+# and E lines, which a game can write too, at frame 3); big_save (a
+# save past COUCHMIX_SAVE_MAX at frame 10); many_saves (10,001 files at
+# frame 10); exit_early (exit 0 at frame
+# 12); stuck_exit (never exits after a quit); spin (a loop at frame 30);
+# load, load_log, load_twice, load_stall, load_flat, load_quiet,
+# load_endless (at frame 30), load_first, load_first_endless (before the
+# first frame); threads_play, threads_hang, threads_abort, threads_load
+# (threads until one is refused, at frame 30), threads_at_start; slow_info
+# (bwrap says the jail's pid 2 s late; the game stalls, as in stall).
 import ctypes, json, os, signal, sys, threading, time
 here = os.path.dirname(os.path.abspath(__file__))
 mpath = os.path.join(here, "fake-mode")
@@ -523,12 +632,27 @@ def die_with(sig=signal.SIGKILL):
 
 def game():
     die_with()
+    # The reaper's SIG_IGN isn't the game's: a game dies of SIGTERM unless
+    # it handles it, as SDL's does.
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
     if mode == "missing_library":
         print(f"{cmd[0]}: error while loading shared libraries: libfoo.so.1: cannot open shared object file: "
               "No such file or directory", file=sys.stderr, flush=True)
         os._exit(127)
     fd = int(env.get("COUCHMIX_HEARTBEAT_FD", "-1"))
-    hb = os.fdopen(fd, "w", buffering=1) if fd >= 0 else open(os.devnull, "w")
+
+    class Heartbeat:
+        """As the shim's: a supervisor that's gone (EPIPE) doesn't end the
+        game, which plays on until the next supervisor stops it."""
+        def __init__(self, f):
+            self.f = f
+
+        def write(self, line):
+            try:
+                self.f.write(line)
+            except OSError:
+                pass
+    hb = Heartbeat(os.fdopen(fd, "w", buffering=1) if fd >= 0 else open(os.devnull, "w"))
     ctl = int(env.get("COUCHMIX_CONTROL_FD", "-1"))
     held, quitting = [], []
 
@@ -562,7 +686,7 @@ def game():
         print("fake: starting", flush=True)
         spawn_until_refused()
         os.abort()
-    if mode == "stall":
+    if mode in ("stall", "slow_info"):
         print("fake: starting", flush=True)
         while True:
             time.sleep(1)
@@ -625,15 +749,29 @@ def game():
                 hb.write(f"R {frame} {us()}\n")
         frame += 1
         hb.write(f"F {frame} {us()}\n")
-        if frame == 1 and mode == "crash":
+        if frame == 1 and mode in ("crash", "trap"):
             os.kill(os.getpid(), signal.SIGSEGV)
-        if frame == 5 and save_dir and mode != "no_save":
+        if frame == 3 and mode == "crash_after_log":
+            print(f"{cmd[0]}: error while loading shared libraries: liblate.so.1: cannot open shared object "
+                  "file: No such file or directory", flush=True)
+            print("bwrap: not the jail's: a line of the game's own", flush=True)
+            os._exit(127)
+        if frame == 3 and mode == "forged":
+            hb.write(f"L 0 {us()} 1 forged-pad\n")
+            hb.write(f"W 3 {us()}\n")
+            hb.write(f"E 3 {us()} save_set_aside\n")
+            hb.write("L zero\n")
+        if frame == 5 and save_dir and mode not in ("no_save", "save_on_quit"):
             with open(os.path.join(save_dir, "save.tmp"), "wb") as f:
                 f.write(b"fakesave")
             os.replace(os.path.join(save_dir, "save.tmp"), os.path.join(save_dir, "save.bin"))
         if frame == 10 and save_dir and mode == "big_save":
             with open(os.path.join(save_dir, "huge.bin"), "wb") as f:
                 f.truncate(int(env.get("COUCHMIX_SAVE_MAX", "0")) + 1)
+        if frame == 10 and save_dir and mode == "many_saves":
+            os.makedirs(os.path.join(save_dir, "many"), exist_ok=True)
+            for n in range(10001):
+                open(os.path.join(save_dir, "many", str(n)), "w").close()
         if mode == "chatty":
             print(f"chatty {frame} " + "x" * 2000, flush=True)
         if frame == 30 and mode == "load_endless":
@@ -671,6 +809,10 @@ def game():
         if frame == 12 and mode == "exit_early":
             os._exit(0)
         time.sleep(1 / 60)
+    if mode == "save_on_quit" and save_dir:
+        with open(os.path.join(save_dir, "save.tmp"), "wb") as f:
+            f.write(b"quitsave")
+        os.replace(os.path.join(save_dir, "save.tmp"), os.path.join(save_dir, "save.bin"))
     if mode == "stuck_exit":
         print("fake: saved, and stuck on the way out", flush=True)
         while True:
@@ -694,9 +836,13 @@ if reaper == 0:
             game()
         finally:
             os._exit(1)
+    with open(os.path.join(here, "fake-pids.jsonl"), "a") as f:
+        f.write(json.dumps({"jail": os.getpid(), "game": pid}) + "\n")
     _, st = os.waitpid(pid, 0)
     os._exit(status(st))
 if info_fd is not None:
+    if mode == "slow_info":
+        time.sleep(2.0)  # a bwrap slow to say its jail's pid
     os.write(info_fd, json.dumps({"child-pid": reaper}).encode())
     os.close(info_fd)
 _, st = os.waitpid(reaper, 0)
@@ -715,3 +861,181 @@ def fake_runner(root):
 def set_fake_mode(root, mode):
     with open(os.path.join(root, "fake-mode"), "w") as f:
         f.write(mode)
+
+
+# ─── a real cart, for the real jail ───────────────────────────────────────
+
+COUNTCART_C = r'''/* countcart: the library tests' real cart, built by test_library_kit.py.
+ * It counts its frames in its save, /save/counter, a decimal number: read
+ * at the start, written every --save-every frames (default 30) and on quit,
+ * each time to a temp file renamed over it. --crash-at N raises SIGSEGV on
+ * frame N; --stall never draws; --frames N exits 0 after N frames. Built
+ * with -DNEEDS_MISSING it needs libcmxmissing.so.1, which no cart ships.
+ * Logs "countcart:" lines. */
+#define _GNU_SOURCE
+#include <SDL2/SDL.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#ifdef NEEDS_MISSING
+int cmx_missing(void);
+#endif
+
+static long counter;
+
+static void save(void)
+{
+    FILE *f = fopen("/save/counter.tmp", "w");
+    if (!f) {
+        printf("countcart: can't save: %m\n");
+        return;
+    }
+    fprintf(f, "%ld\n", counter);
+    fflush(f);
+    fsync(fileno(f));
+    fclose(f);
+    rename("/save/counter.tmp", "/save/counter");
+}
+
+int main(int argc, char **argv)
+{
+    long crash_at = 0, frames = 0, every = 30;
+    int stall = 0;
+    for (int i = 1; i < argc; i++) {
+        const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : "0";
+        if (!strcmp(a, "--stall"))
+            stall = 1;
+        else if (!strcmp(a, "--crash-at"))
+            crash_at = atol(v), i++;
+        else if (!strcmp(a, "--frames"))
+            frames = atol(v), i++;
+        else if (!strcmp(a, "--save-every"))
+            every = atol(v), i++;
+    }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+#ifdef NEEDS_MISSING
+    cmx_missing();
+#endif
+    FILE *f = fopen("/save/counter", "r");
+    if (f) {
+        if (fscanf(f, "%ld", &counter) != 1)
+            counter = 0;
+        fclose(f);
+    }
+    printf("countcart: from %ld\n", counter);
+    if (stall) {
+        printf("countcart: stalling\n");
+        for (;;)
+            pause();
+    }
+    if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+        printf("countcart: no video: %s\n", SDL_GetError());
+        return 3;
+    }
+    SDL_Window *w = SDL_CreateWindow("countcart", 0, 0, 160, 90, 0);
+    SDL_Renderer *r = w ? SDL_CreateRenderer(w, -1, SDL_RENDERER_SOFTWARE) : NULL;
+    if (!r) {
+        printf("countcart: no renderer: %s\n", SDL_GetError());
+        return 3;
+    }
+    for (long frame = 1; !frames || frame <= frames; frame++) {
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev))
+            if (ev.type == SDL_QUIT) {
+                save();
+                printf("countcart: quit at %ld\n", counter);
+                return 0;
+            }
+        counter++;
+        SDL_SetRenderDrawColor(r, frame % 256, 40, 80, 255);
+        SDL_RenderClear(r);
+        SDL_RenderPresent(r);
+        if (frame == crash_at) {
+            printf("countcart: crashing at frame %ld\n", frame);
+            raise(SIGSEGV);
+        }
+        if (every > 0 && frame % every == 0)
+            save();
+        SDL_Delay(16);
+    }
+    save();
+    return 0;
+}
+'''
+
+_built = {}
+_jail = []
+
+
+def build_countcart(missing=False):
+    """countcart's program, compiled here (cc and SDL2's headers), as bytes.
+    missing: the build that needs a library no cart ships."""
+    if missing in _built:
+        return _built[missing]
+    d = tempfile.mkdtemp(prefix="countcart-")
+    try:
+        with open(os.path.join(d, "countcart.c"), "w") as f:
+            f.write(COUNTCART_C)
+        sdl = subprocess.run(["pkg-config", "--cflags", "--libs", "sdl2"], capture_output=True, text=True,
+                             check=True).stdout.split()
+        extra = []
+        if missing:
+            with open(os.path.join(d, "missing.c"), "w") as f:
+                f.write("int cmx_missing(void) { return 0; }\n")
+            subprocess.run(["cc", "-shared", "-fPIC", "-Wl,-soname,libcmxmissing.so.1", "-o",
+                            os.path.join(d, "libcmxmissing.so.1"), os.path.join(d, "missing.c")], check=True)
+            extra = ["-DNEEDS_MISSING", "-L" + d, "-l:libcmxmissing.so.1"]
+        out = os.path.join(d, "game")
+        subprocess.run(["cc", "-O1", "-Wall", "-o", out, os.path.join(d, "countcart.c")] + extra + sdl,
+                       check=True, capture_output=True)
+        with open(out, "rb") as f:
+            _built[missing] = f.read()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    return _built[missing]
+
+
+def countcart(*args, name="Count Cart", missing=False, manifest=None):
+    """A .cmx of countcart, run with args."""
+    m = {**DEFAULT_MANIFEST, "name": name, "exec": ["bin/game", *args], **(manifest or {})}
+    return cart(manifest=m, program=build_countcart(missing))
+
+
+def countcart_count(save_dir):
+    """The counter in countcart's save, or None without one. A save that
+    isn't a whole number fails the test that reads it."""
+    try:
+        with open(os.path.join(save_dir, "counter")) as f:
+            text = f.read()
+    except FileNotFoundError:
+        return None
+    if not text.endswith("\n") or not text.strip().isdigit():
+        raise AssertionError(f"a torn save: {text!r}")
+    return int(text)
+
+
+def jail_works():
+    """Whether the real jail can run here: bwrap able to make its
+    namespaces and its own /proc (the sim with user namespaces, as
+    run-library-tests.sh starts it), python3-seccomp, the shim, and cc
+    with SDL2 for countcart."""
+    if _jail:
+        return _jail[0]
+    ok = False
+    try:
+        from runner import jail
+        if (shutil.which("bwrap") and shutil.which("cc") and jail.seccomp is not None and jail.find_shim()
+                and subprocess.run(["pkg-config", "--exists", "sdl2"]).returncode == 0):
+            r = subprocess.run(["bwrap", "--unshare-user", "--unshare-pid", "--unshare-net", "--ro-bind", "/", "/",
+                                "--proc", "/proc", "--dev", "/dev", "true"], capture_output=True)
+            ok = r.returncode == 0
+    except (ImportError, OSError):
+        ok = False
+    _jail.append(ok)
+    return ok
+
+
+BENCHCART = os.path.join(SPIKE, "bench", "benchcart", "benchcart.cmx")
