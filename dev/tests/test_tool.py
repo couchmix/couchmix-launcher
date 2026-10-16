@@ -493,7 +493,7 @@ class Offline(unittest.TestCase):
         # What up builds them with: every file their Dockerfiles copy is in
         # the context (spike/sim's copies the shim's source from runner/,
         # so its context is spike/).
-        for name, dockerfile, context in cmdev.BASE_IMAGES:
+        for name, dockerfile, context, _ in cmdev.BASE_IMAGES:
             with open(os.path.join(REPO, dockerfile)) as f:
                 copies = re.findall(r"^COPY\s+(.+)\s+\S+$", f.read(), re.M)
             self.assertTrue(copies, dockerfile)

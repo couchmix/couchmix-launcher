@@ -74,9 +74,13 @@ CONTAINER = os.environ.get("COUCHMIX_DEV_CONTAINER", "couchmix-dev")
 VOLUME = os.environ.get("COUCHMIX_DEV_VOLUME", "couchmix-dev-state")
 PORT = int(os.environ.get("COUCHMIX_DEV_PORT", "5901"))
 # What dev/Dockerfile builds on (its ARG BASE), and what that builds on.
+# What the dev image is built on: (name, Dockerfile, context, the name it's
+# built FROM). COUCHMIX_SIM_IMAGE and COUCHMIX_DEV_BASE name them otherwise.
+SIM_IMAGE = os.environ.get("COUCHMIX_SIM_IMAGE", "couchmix-sim")
+DEV_BASE = os.environ.get("COUCHMIX_DEV_BASE", "couchmix-dev-base")
 BASE_IMAGES = [
-    ("couchmix-sim", "spike/sim/Dockerfile", "spike"),
-    ("couchmix-dev-base", "launcher/sim/Dockerfile", "launcher"),
+    (SIM_IMAGE, "spike/sim/Dockerfile", "spike", None),
+    (DEV_BASE, "launcher/sim/Dockerfile", "launcher", SIM_IMAGE),
 ]
 CART_EXT = ".cmx"
 # What a container needs for bwrap's jail: user namespaces (Docker's seccomp
@@ -1094,11 +1098,11 @@ def build_images(sim):
         if have_image(sim.image):
             return
         raise Fail(f"no {sim.image} image, and no Couchmix checkout at {REPO} to build one from")
-    for name, dockerfile, context in BASE_IMAGES:
+    for name, dockerfile, context, base in BASE_IMAGES:
         if not have_image(name):
             say(f"building {name} (once; it takes a few minutes)")
-            r = subprocess.run(["docker", "build", "-t", name, "-f", os.path.join(REPO, dockerfile),
-                                os.path.join(REPO, context)])
+            r = subprocess.run(["docker", "build", "-t", name, "-f", os.path.join(REPO, dockerfile)]
+                               + (["--build-arg", f"BASE={base}"] if base else []) + [os.path.join(REPO, context)])
             if r.returncode != 0:
                 raise Fail(f"building {name} failed")
     try:
@@ -1107,7 +1111,7 @@ def build_images(sim):
     except OSError:
         rev = ""
     cmd = ["docker", "build", "-t", sim.image, "-f", os.path.join(REPO, "dev", "Dockerfile"),
-           "--build-arg", f"COUCHMIX_REVISION={rev or 'unknown'}", REPO]
+           "--build-arg", f"BASE={DEV_BASE}", "--build-arg", f"COUCHMIX_REVISION={rev or 'unknown'}", REPO]
     if not have_image(sim.image):
         say(f"building {sim.image} (once; later ups rebuild only what changed)")
         if subprocess.run(cmd).returncode != 0:
