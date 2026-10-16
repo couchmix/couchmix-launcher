@@ -126,18 +126,46 @@ inside:
 | `/app` | `library/<id>/root/` | read-only; the working directory |
 | `/save` | `saves/<profile>/<id>/` | read-write; `HOME=/save` |
 | `/tmp` | tmpfs | 256 MiB |
-| `/dev` | a minimal devtmpfs | plus `/dev/dri/renderD128` only: no card node, so no KMS |
-| `/dev/input` | the host | the pads; see Pads |
-| `/run/user/UID/wayland-0`, `pipewire-0` | the session | the two sockets, on a fresh tmpfs runtime dir |
+| `/dev` | a minimal devtmpfs | plus the GPU's render nodes and the display's card node (below) |
+| `/dev/input` | `/dev/couchmix-pads` | the game's pads alone: clones of the real ones (Pads) |
+| `/run/user/UID/wayland-0` | a security context's socket | the game's own, made for it (below) |
+| `/run/user/UID/pipewire-0` | the session | read-only, on a fresh tmpfs runtime dir |
+| `/sys/dev/char`, `/sys/devices`, `/sys/class/drm`, `/sys/bus/platform` | the host | read-only: Mesa finds the GPU through them |
 | `/proc` | new | its own PID namespace |
 | the network | a new namespace | loopback only, and nothing on it |
 
-User, PID, network, IPC, UTS and cgroup namespaces are all new. No
-capabilities. `--die-with-parent`, `--new-session`, and a cleared
-environment with only what the runner sets. A seccomp filter, built with
-libseccomp and handed to bwrap as an fd, denies io_uring, ptrace, mount,
-pivot_root, keyctl, userfaultfd, personality, bpf, the module calls, and
-the rest of Flatpak's list.
+User, PID, network, IPC, UTS and cgroup namespaces are all new, and a
+nested user namespace is refused (`--disable-userns`). No capabilities, a
+cleared environment with only what the runner sets, and the jail's own
+root read-only. A seccomp filter (python3-seccomp, handed to bwrap as an
+fd) denies io_uring, clone3, ptrace, mount and the new mount calls,
+unshare and setns, keyctl, userfaultfd, bpf, perf_event_open, the module
+calls, the clock, TIOCSTI, any persona but the default, and clone with
+CLONE_NEWUSER. The supervisor's jails don't die with it
+(`--die-with-parent` is `couchmix-run`'s alone): as with the old runner,
+the next supervisor SIGTERMs a game left behind so it saves, and SIGKILLs
+it 3 s later.
+
+**The GPU.** Every render node, and the card nodes that drive a display.
+On the Pi 5 Mesa renders on v3d's render node through the display's card
+(vc4, its kmsro driver); with the render node alone it fell back to
+llvmpipe: 4 fps against 34 on the GPU. labwc is that card's DRM master,
+and a client that didn't open it first can't become master, so a game
+can't set modes or take the screen. v3d's own card (card0) has no display
+and no master, and a game could become it: it's left out.
+
+**Wayland.** The game's `wayland-0` is a socket the runner makes for it
+through labwc's `wp_security_context_manager_v1` (`spike/runner/wayland.py`,
+a few messages in the wire format), and closes when the game ends. labwc
+then keeps the privileged protocols from it: screen capture
+(`zwlr_screencopy`, `ext_image_copy_capture`), a virtual keyboard and
+pointer, layer shell (drawing over the launcher), other windows'
+management, output configuration and power, gamma, the clipboard of
+others (data control), session lock, DRM leases and input methods. A
+game gets what an app needs: `wl_compositor`, `xdg_wm_base`, `wl_seat`,
+`wl_output`, dmabuf and the like. Checked on the Pi and in the sim
+(`runner/tests/test_runner.py`). A compositor that won't make one is a
+`jail_failed` launch, not a plain socket.
 
 The shim is bound at `/run/couchmix/couchmix-shim.so`. What the runner
 sets: `SDL_VIDEODRIVER=wayland`;
@@ -153,12 +181,11 @@ and `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1` as today;
 and `TZ`; `SDL_DISKAUDIOFILE` (the sweep's) is bound in and rewritten.
 
 The residual surface is the same as for any sandbox on this hardware: the
-v3d kernel driver and Mesa behind the render node, labwc behind the
-Wayland socket, PipeWire behind its socket. labwc has the security-context
-protocol compiled in: the runner connects the game through a
-security-context socket, so labwc hides the privileged globals (layer
-shell, output management, screencopy) from it. To verify on the Pi; the
-fallback is a filtering Wayland proxy.
+v3d and vc4 kernel drivers and Mesa behind the GPU's nodes, labwc behind
+the Wayland socket, PipeWire behind its socket (a game can record what
+the console plays, and play into it). `/proc`'s global files, the Pi's
+serial in `/proc/cpuinfo` among them, are the jail's to read, as in
+Flatpak.
 
 ## The runner contract
 
@@ -181,12 +208,15 @@ the first frame, and the heartbeat deadline after.
 (`COUCHMIX_CONTROL_FD`): `S`. A thread in the shim reads it, and the
 game's next present blocks there: `S <frame> <us>` on the heartbeat, then
 `P <frame> <us>` every half second while it waits, so a paused game still
-shows life. SDL's events are pumped while it waits. `R` lets it go: the
-input that came in meanwhile is dropped, buttons still held are masked
-until they're let go, and `R <frame> <us>` goes out. The shim fades SDL
-audio callbacks out at the pause and in at the resume, and doesn't call a
-paused game's callback; queued audio just drains. SIGSTOP mode stops the
-game's whole process group (bwrap's, which the game stays in).
+shows life. SDL's events are pumped while it waits, and an SDL_QUIT
+(SIGTERM) lets it go. `R` lets it go too, and `R <frame> <us>` goes out.
+Input needs nothing here: couchmix-input let the game's pads go at the
+pause (Pads). The shim fades SDL2's audio callbacks out at the pause and
+in at the resume, and doesn't call a paused game's callback (queued audio
+just drains); SDL3's devices have their gain ramped, then are paused.
+SIGSTOP mode stops the game's whole process group (bwrap's, which the game
+stays in). With the supervisor gone, the shim's heartbeat stops rather
+than the game dying of SIGPIPE, so the next supervisor can SIGTERM it.
 
 **Quit.** SIGTERM to the game's pid, and `Q` on the control pipe, which
 lets a paused game go. SDL turns the SIGTERM into SDL_QUIT, so the game
@@ -194,10 +224,12 @@ saves and exits as it would on a closed window. The supervisor's
 `--quit-grace` and SIGKILL are unchanged; the SIGKILL goes to the jail's
 first process, which takes every process in the jail with it.
 
-**Saves.** Files in `/save`. The supervisor looks at the directory a few
-times a second: a change that has settled is a `saved` event, and a total
-over `save.max_bytes` (or more than 10,000 files) ends the game as
-`save_too_large`.
+**Saves.** Files in `/save`, which is `saves/<profile>/<id>/` (a dev
+cart's `dev-<name>/`). The supervisor looks at the directory a few times a
+second: a change that has settled is a `saved` event, and a total over
+`save.max_bytes` (or more than 10,000 files) ends the game as
+`save_too_large`. Caches aren't saves: `XDG_CACHE_HOME` is in `/tmp`.
+Clear save moves the directory aside, as it moved the file.
 
 **Pads.** The `L` slot lines go: couchmix-input tells the supervisor about
 slots itself.
@@ -219,33 +251,62 @@ the `wasm_*` reasons, `no_wasm`, `save_invalid`, `bad_net_domains`.
 
 ## Pads
 
-Binding the pads' event nodes one by one keeps everything else out of the
-jail, but a sealed mount namespace can't take a pad that connects
-mid-game, and Home would reach the game.
+couchmix-input is the only reader of the real pads, and gives a game its
+own (`spike/input/virtualpad.py`): for each player slot, a uinput clone of
+the real pad in it, with its name, bus, vendor, product, version, buttons
+and axes, so the game's SDL takes it for that pad (the same mapping, the
+same type and button pictures, its name). Each clone is made as the game
+launches, in slot order, which is the order SDL numbers them in. While the
+game has the pads (launching, running) couchmix-input passes the real
+pad's raw input on to its clone, Home taken out; at a pause it lets
+everything on the clones go and passes nothing on, so the game finds
+nothing held when it resumes and stale input can't reach it. A pad that
+drops keeps its slot and its clone (the game pauses, as before), and takes
+it again when it's back; a new pad takes the next free slot and a clone of
+its own. Rumble comes back the other way: a game's force-feedback upload
+and play on a clone reach couchmix-input, which drives the real pad's
+motors as it does for the launcher (SDL, or hidraw for a Switch pad).
+couchmix-input recognizes its clones by their phys, `couchmix/padN`, and
+never opens them: SDL would upload a rumble effect to one, which only
+couchmix-input could answer.
 
-So couchmix-input becomes the only reader of real pads: it grabs each one
-exclusively (EVIOCGRAB) and mirrors it as a virtual uinput gamepad,
-"Couchmix Pad N" for slot N, created when a pad takes the slot and removed
-when it leaves. The jail gets `/dev/input`; the real nodes are there but
-grabbed, so a game reads only the virtual ones. SDL inside the jail can't
-get udev's hotplug events (uevents don't cross the user namespace), and
-with `SDL_JOYSTICK_DISABLE_UDEV=1` it watches `/dev/input` with inotify
-instead, so a pad that arrives shows up. Home never reaches the virtual
-pad. Rumble comes back the other way: uinput's force-feedback upload goes
-to couchmix-input, which plays it on the real pad through what it has
-today (SDL, or hidraw for a Switch pad). The launcher already takes its
-input from couchmix-input's socket, so it doesn't notice. Keyboards reach
-the focused game through labwc, as they do today.
+A clone's node is made again in `/dev/couchmix-pads`
+(`spike/pi/udev/71-couchmix-pads.rules` and `couchmix-pad-node`, run by
+udev as root; couchmix-input makes it itself when it's root, as in the
+sim), and that directory is the jail's `/dev/input`: a game never sees a
+real pad or a keyboard, and SDL's inotify (`SDL_JOYSTICK_DISABLE_UDEV=1`:
+no uevents cross the user namespace) sees a clone arrive.
 
-Task 1 binds the slotted pads' nodes directly, with no hotplug and Home
-dropped in the shim's `SDL_PollEvent`; the virtual pads are task 3.
+couchmix-input needs `/dev/uinput` on every console now, which was
+developer mode's alone (milestone 020: any process in the input group
+could make a keyboard with it). It's the input group's, by
+`60-couchmix-uinput.rules`, as setup's `step_virtual_pads` installs it; a
+game can't reach it (its jail's `/dev` has no uinput). Developer mode keeps
+the uhid rule.
+
+Keyboards reach the focused game through labwc.
 
 ## The runtime
 
 Games build against trixie aarch64. The sim image is debian:trixie, so
 `couchmix-dev` builds in it, and Docker on Apple silicon runs it natively;
-an Intel Mac gets QEMU's speed. The image pins the libraries; a
-`couchmix-2` runtime is a new image and a new manifest value.
+an Intel Mac gets QEMU's speed. `couchmix-1` is the libraries a cart's
+program may take for granted, at trixie's versions, installed by name on
+every console (`PKGS_RUNTIME` in `spike/pi/steps/packages.sh`):
+
+- SDL2 2.32 with SDL2_image, SDL2_mixer, SDL2_ttf and SDL2_net;
+- SDL3 3.2 with SDL3_image and SDL3_ttf;
+- Mesa's EGL, GLES and Vulkan (v3d and v3dv), GBM, OpenAL;
+- PipeWire's client library, ALSA and PulseAudio's, libdecor, and glibc,
+  libstdc++ and what these bring.
+
+Anything else a game ships in its `lib/`. A `couchmix-2` runtime is a new
+image and a new manifest value. The loader a program names must be the
+runtime's, `/lib/ld-linux-aarch64.so.1`.
+
+SDL2 or SDL3 is the game's choice: each needs its own library, and the
+console has both. The shim's frame hooks work with either; its pause fades
+SDL2's audio callbacks, and ramps SDL3's devices' gain before pausing them.
 
 ## Tooling and the corpus
 
@@ -392,12 +453,19 @@ variable and no route, which is this milestone's state for every game.
 
 ## To verify first
 
-(bubblewrap passes inherited fds through to its command: checked in the
-sim on 2026-10-16, with the network namespace holding only loopback and a
-nested user namespace refused.)
-
-- labwc 0.20 hides the privileged globals from a security-context client.
-- SDL 2.32's inotify path sees a uinput pad appear inside the jail.
-- A force-feedback upload from inside the jail reaches couchmix-input.
-- hello_gl's frame rate through the jail matches the same program outside
-  it. Nothing in the jail should cost frames, but measure.
+- **bubblewrap passes inherited fds through to its command:** yes (the
+  sim, 2026-10-16), with the network namespace holding only loopback and a
+  nested user namespace refused.
+- **labwc hides the privileged globals from a security-context client:**
+  yes, on the Pi (labwc 0.20.2) and in the sim (0.8.3); the list is under
+  The jail, Wayland.
+- **A GL program's frame rate through the jail matches the same program
+  outside it:** yes, once the display's card node is in the jail. A
+  full-screen shader at 1920x1080 on the Pi: 33.7 fps in the jail and
+  outside, on V3D 7.1. With the render node alone Mesa fell back to
+  llvmpipe, 4.2 fps.
+- **SDL's inotify sees a clone appear inside the jail, and a force-feedback
+  upload from inside the jail reaches couchmix-input:** couchmix-input's
+  side is tested in the sim (`input/test_couchmix_input.py`, UinputTest:
+  a game's clone, and its rumble reaching the real pad); the game's side
+  with the bench, below.
