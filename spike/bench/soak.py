@@ -95,7 +95,7 @@ DEFAULT_CARTS = ["probe", "breakout", "exolon", "hello_defold", "inputtest", "ma
                  "pixelcrypt", "planetoid", "snowline", "blocks4-wat", "columns-wat"]
 CHURN_CART = "columns-wat"  # added, uninstalled and added again at its own URL
 PAD_KEY = "couchmix-soak/pad0"
-GAME_COMM = "wasmcart-run"
+GAME_COMM = "bwrap"  # a game's jail (milestone 021): bwrap and its reaper, the game under them
 DEFAULT_PORT = 8710  # fixed: a game's id is its URL's hash, port included
 
 EVERY = {"churn": 20 * 60, "pad_replug": 10 * 60, "kill_launcher": 30 * 60, "kill_supervisor": 90 * 60}
@@ -332,6 +332,23 @@ def scan_procs():
             continue
         out[int(name)] = (comm, cmd)
     return out
+
+
+def game_pids(procs):
+    """The game's processes: each jail (bwrap, its reaper) and everything
+    running in it, the game's own children too."""
+    out, todo = [], [p for p, (comm, _) in procs.items() if comm == GAME_COMM]
+    while todo:
+        p = todo.pop()
+        if p in out:
+            continue
+        out.append(p)
+        try:
+            with open(f"/proc/{p}/task/{p}/children") as f:
+                todo += [int(x) for x in f.read().split()]
+        except OSError:
+            pass
+    return sorted(out)
 
 
 def match_pids(procs, how, exclude=()):
@@ -625,8 +642,8 @@ class Sampler(threading.Thread):
                 st["main"] = main if main in st["pids"] else st["pids"][0]
                 services[name] = st
         rec["services"] = services
-        game_pids = [p for p, (comm, _) in procs.items() if comm == GAME_COMM]
-        rec["game"] = group_stats(game_pids) if game_pids else None
+        pids = game_pids(procs)
+        rec["game"] = group_stats(pids) if pids else None
         if rec["game"]:
             rec["game"]["cart"] = s.game and s.game.get("cart")
         rec["disk"] = disk_sample(a.results, a.library, a.downloads, getattr(a, "saves", None))
@@ -1205,8 +1222,7 @@ class Soak:
             if pids:
                 snap["processes"][name] = [{"pid": p, "state": proc_state(p), "cmd": procs[p][1][:200]}
                                            for p in pids]
-        game = [p for p, (comm, _) in procs.items() if comm == GAME_COMM]
-        snap["processes"]["game"] = [{"pid": p, "state": proc_state(p)} for p in game]
+        snap["processes"]["game"] = [{"pid": p, "state": proc_state(p)} for p in game_pids(procs)]
         for name, path in (("supervisor", self.a.socket),
                            ("input", os.path.join(os.path.dirname(self.a.socket), "couchmix-input.sock"))):
             try:
