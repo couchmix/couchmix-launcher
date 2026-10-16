@@ -1,88 +1,110 @@
 #!/usr/bin/env python3
-"""Sweep a list of carts through the console (milestone 009, task 3).
+"""Sweep a list of carts through the console (milestone 009, task 3; on
+native carts since milestone 021).
 
   cart_sweep.py [--list carts.json] [--only name,name] [--source url|file]
                 [--pad uinput|none] [--sound disk:<file>|pipewire|none]
-                [--seconds 20] [--results DIR] [--carts DIR] [--socket PATH]
+                [--seconds 20] [--port 8720] [--results DIR] [--carts DIR]
+                [--saves DIR] [--socket PATH]
 
 It talks to a running console's supervisor through its socket, as the
 bench does, so it runs wherever the bench runs: in the sim
-(sim/run-checks.sh sweep, which also sets up the sound) and on the Pi. For
-each cart in the list (bench/carts.json):
+(sim/run-checks.sh sweep, which also sets up the sound) and on the Pi. The
+list (bench/carts.json) names each cart's .cmx: the ports
+(bench/ports/build.py builds them into carts/thirdparty) and our own test
+carts. For each cart:
 
-  validator    --source url (the default) adds the cart to the library by
-               its URL, so the download and the install-time validator run
-               as they do for a player; the console needs the network.
-               --source file copies it into --carts as a dev cart (from
-               --cache, fetched there if it's missing), and the validator
-               runs at launch. The verdict is the record's state or the
-               launch's refusal.
-  first frame  seconds from the launch command to the runner's first frame
-               (the supervisor's first_frame event).
+  validator    --source url (the default) serves the list's files over
+               http on 127.0.0.1:--port, which the library takes from the
+               loopback, and adds the cart by its URL there, so the
+               download, the range precheck and the install-time validator
+               run as they do for a player. A game already in the library
+               from an older build of the file is removed (its saves stay)
+               and added again. --source file copies it into --carts as a
+               dev cart, and the validator runs at launch. The verdict is
+               the record's state or the launch's refusal.
+  first frame  seconds from the launch command to the game's first frame
+               (the supervisor's first_frame event, from the shim's
+               heartbeat).
   input        a second after the first frame, a uinput pad's press shows
                as a changed frame: grim shots before and after each press
                (Start, A, the d-pad, X, Y, B, the left stick, until one
                shows), leaving out the pixels that change on their own. It
-               has to show twice, in two rounds: once could be the cart's
+               has to show twice, in two rounds: once could be the game's
                own timed event. Or, for a cart whose list entry names an
-               input_log line, that line in the run's log. The runner's L
-               line, which gives the pad a slot, is reported too.
+               input_log line, that line in the run's log; not for one whose
+               entry says it reads no pad (input: false). The game sees
+               couchmix-input's clone of the pad; the pad's slot is
+               reported too, and when no press showed, whether the game
+               has the clone open (its fds).
   fps          frames over --seconds after the input check (the run's
                .frames), and the worst frame time.
-  memory       the runner's peak resident set (VmHWM), read before Quit; the
-               scope's memory.peak instead when the supervisor runs games in
-               one (the Pi).
+  memory       the game's peak resident set (VmHWM, its pid from the
+               supervisor's game_pid event), read before Quit; the scope's
+               memory.peak instead when the supervisor runs games in one
+               (the Pi).
   sound        disk:<file>, for the sim: the supervisor runs games with
                SDL's disk audio driver writing to <file>, and the sweep reads
-               what the game played. pipewire: pw-record on the default
+               what the game played, as signed 16-bit or float samples,
+               whichever the data is. A game that opened no SDL device (an
+               OpenAL one) writes nothing. pipewire: pw-record on the default
                sink's monitor while the game runs, the HDMI method of
-               milestones 001 and 006, for the Pi (not run there yet).
-  home         Home, then Resume: paused, no frames while paused, and a
-               frame after the resume.
-  save         Quit: terminated as a quit, and the save on disk. The runner
-               writes a save only when its region isn't all zeros and has
-               changed: every 10 s while playing (the supervisor's
-               --save-every), on Home, and on Quit. Each write is reported
-               with which of those it came in.
+               milestones 001 and 006, for the Pi.
+  home         Home, then Resume: paused (the shim's S line), no frames
+               while paused, and a frame after the resume; for a still
+               game (still: true, one that presents only when its picture
+               changes), the shim's R line will do, and no frames in the
+               fps window aren't a failure.
+  save         Quit: terminated as a quit, and the save directory: what
+               changed in it while playing, between Home and Quit, and
+               after the Quit (a game saves as SDL_QUIT reaches it). The
+               sweep looks at the directory itself; the supervisor's saved
+               events are counted beside it. Not for a cart whose entry
+               says it keeps none (save: false).
 
 It waits while someone else holds the Pi's claim (pi/claim.py): --who is
 yours, --no-wait gives up (exit 75).
 
-A cart the list expects to be refused must be refused for the reason the
-list names, with a sentence, and the console must be idle after.
+A cart the list expects refused must be refused for the reason the list
+names, with a sentence, and the console must be idle after. One it expects
+to end (crash, hang, memhog) must end by itself for the reason it names.
 
 Writes <results>/sweep-<time>/summary.{json,md}, a screenshot of each cart
 playing, and the screenshot that showed the input. Exits 1 if a cart
 didn't do what the list expects; sound, input and save that didn't show
-are reported but don't fail a cart that plays (a cart may have no sound,
+are reported but don't fail a cart that plays (a game may have no sound,
 or read no pad on its first screen).
 """
 
 import argparse
 import array
+import email.utils
 import hashlib
+import http.server
 import json
 import math
 import os
+import re
 import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
-import urllib.request
 import wave
-import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.dirname(HERE))
 from couchmix_bench import Log, Pad, Sup, claim, ms, pct, read_frames  # noqa: E402
+from runner.saves import scan as scan_saves  # noqa: E402
 
 PAD_KEY = "couchmix-sweep/pad0"
 MASK_PAIRS, NOISE_PAIRS = 6, 3  # input: shot pairs that learn the picture, then measure it
 SILENCE_RMS = 1e-3  # -60 dBFS: below it a 100 ms block is silence
-# Snowline reads only the left stick.
 PRESSES = ["start", "a", "right", "down", "left", "up", "x", "y", "b", "lstick_left", "lstick_right"]
-
+PORT = 8720  # --source url's server: one port, so a cart's URL (its identity) stays the same
+EXPECT = ("plays", "refused", "ends")
 
 
 def die_with_parent():
@@ -93,6 +115,7 @@ def die_with_parent():
     if sys.platform.startswith("linux"):
         import ctypes
         ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+
 
 def now():
     return time.monotonic()
@@ -178,26 +201,51 @@ def sound_verdict(rms, seconds, peak):
     loud = sum(1 for r in rms if r > SILENCE_RMS)
     res = {"seconds": round(seconds, 1), "sound_s": round(loud / 10, 1),
            "peak_dbfs": round(20 * math.log10(peak), 1) if peak > 0 else None}
-    # One block is enough: breakout's only sound until it's played is a
-    # 0.2 s bounce as the ball leaves the paddle.
+    # One block is enough: a game's only sound on its first screen can be
+    # a short effect.
     res["result"] = "yes" if loud else "silent"
     return res
 
 
-def analyze_disk(path, rate):
-    """SDL's disk driver writes what the device was opened with: the
-    runner opens it as float stereo (src/main.c)."""
+def disk_format(data):
+    """What SDL's disk driver wrote: "f32" if the bytes read as plausible
+    float samples (all finite, none past +-16, few of the rest vanishingly
+    small), else "s16". SDL writes the format the game opened its device
+    with, which the sweep isn't told; 16-bit samples read as floats are
+    huge, not numbers, or (quiet ones) denormal."""
+    f = array.array("f")
+    f.frombytes(data[:len(data) - len(data) % 4])
+    if not f or not all(math.isfinite(x) and abs(x) <= 16.0 for x in f):
+        return "s16"
+    nonzero = [x for x in f if x]
+    tiny = sum(1 for x in nonzero if abs(x) < 1e-20)
+    return "s16" if nonzero and tiny * 10 > len(nonzero) else "f32"
+
+
+def analyze_disk(path, rate=48000, channels=2, fmt=None):
+    """The game's sound from SDL's disk driver: an empty file is a game
+    that opened no device (the jail makes the file before the game runs).
+    rate and channels are the list's, or a guess: they only scale the
+    seconds."""
     try:
-        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            data = f.read()
     except OSError:
-        return {"result": "no file", "detail": f"{path} wasn't written: no audio device opened"}
-    a = array.array("f")
-    with open(path, "rb") as f:
-        a.frombytes(f.read(size - size % 8))
-    if not a:
-        return {"result": "silent", "seconds": 0.0}
-    peak = max(abs(min(a)), abs(max(a)))
-    return sound_verdict(blocks_rms(a, rate, 2), len(a) / 2 / rate, peak)
+        return {"result": "no file", "detail": f"{path} wasn't written"}
+    if not data:
+        return {"result": "none", "detail": "the game opened no SDL audio device"}
+    fmt = fmt or disk_format(data)
+    if fmt == "f32":
+        a = array.array("f")
+        a.frombytes(data[:len(data) - len(data) % 4])
+    else:
+        a = array.array("h")
+        a.frombytes(data[:len(data) - len(data) % 2])
+        a = [x / 32768.0 for x in a]
+    peak = max((abs(x) for x in a), default=0.0)
+    res = sound_verdict(blocks_rms(a, rate, channels), len(a) / channels / rate, peak)
+    res["format"] = fmt
+    return res
 
 
 def analyze_wav(path):
@@ -212,32 +260,7 @@ def analyze_wav(path):
     return sound_verdict(blocks_rms(f, rate, ch), len(f) / ch / rate, peak)
 
 
-# ─── the console ──────────────────────────────────────────────────────────
-
-
-SAVE_WHEN = ("while playing", "on Home", "on Quit")
-
-
-def save_when(t, t_home, t_quit):
-    """Which part of the visit a save written at t came in."""
-    if t >= t_quit:
-        return "on Quit"
-    if t_home is not None and t >= t_home:
-        return "on Home"
-    return "while playing"
-
-
-def mem_peak(pid):
-    """The runner's VmHWM in bytes. Under systemd-run --scope the pid is
-    the runner's own (systemd-run execs it)."""
-    try:
-        with open(f"/proc/{pid}/status") as f:
-            for line in f:
-                if line.startswith("VmHWM:"):
-                    return int(line.split()[1]) * 1024
-    except (OSError, ValueError, IndexError):
-        pass
-    return None
+# ─── the carts ────────────────────────────────────────────────────────────
 
 
 def sha256(path):
@@ -248,6 +271,159 @@ def sha256(path):
     return h.hexdigest()
 
 
+def cart_file(cart, list_path):
+    """The cart's .cmx, from the list's path (relative to the list)."""
+    return os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(list_path)), cart["file"]))
+
+
+class CartServer:
+    """The list's carts over http on the loopback, for --source url: the
+    library takes plain http from 127.0.0.1. With Range requests, a strong
+    ETag and Last-Modified, as a real host has, so a big cart's range
+    precheck runs as it would. files: {"/name.cmx": path}."""
+
+    def __init__(self, files, port=PORT):
+        files = dict(files)
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_HEAD(self):  # noqa: N802 -- the stdlib's name
+                self.serve(False)
+
+            def do_GET(self):  # noqa: N802
+                self.serve(True)
+
+            def serve(self, body):
+                path = files.get(self.path.split("?", 1)[0])
+                if not path or not os.path.isfile(path):
+                    self.send_error(404)
+                    return
+                st = os.stat(path)
+                size = st.st_size
+                etag = f'"{st.st_size:x}-{st.st_mtime_ns:x}"'
+                start, end, partial = 0, size - 1, False
+                rng, if_range = self.headers.get("Range"), self.headers.get("If-Range")
+                m = re.fullmatch(r"\s*bytes=(\d*)-(\d*)\s*", rng or "")
+                if m and (m.group(1) or m.group(2)) and (if_range is None or if_range == etag):
+                    if m.group(1):
+                        start = int(m.group(1))
+                        end = min(int(m.group(2)) if m.group(2) else size - 1, size - 1)
+                    else:
+                        start = max(0, size - int(m.group(2)))
+                    if start >= size or start > end:
+                        self.send_response(416)
+                        self.send_header("Content-Range", f"bytes */{size}")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    partial = True
+                self.send_response(206 if partial else 200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("ETag", etag)
+                self.send_header("Last-Modified", email.utils.formatdate(st.st_mtime, usegmt=True))
+                self.send_header("Content-Length", str(end - start + 1))
+                if partial:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                self.end_headers()
+                if not body:
+                    return
+                with open(path, "rb") as f:
+                    f.seek(start)
+                    left = end - start + 1
+                    while left > 0:
+                        chunk = f.read(min(left, 1 << 20))
+                        if not chunk:
+                            break
+                        try:
+                            self.wfile.write(chunk)
+                        except OSError:  # the client stopped reading (a precheck's range)
+                            return
+                        left -= len(chunk)
+
+            def log_message(self, *args):
+                pass
+
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        self.httpd.daemon_threads = True
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def url(self, name):
+        return f"{self.base}/{name}.cmx"
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+# ─── saves ────────────────────────────────────────────────────────────────
+
+
+def save_verdict(start, home, quit_, end, saved_times, t_quit):
+    """What the game saved and when, from scans (runner.saves.scan: total
+    bytes, files, fingerprint) of its save directory at the launch, at Home
+    (None without one), as Quit was sent and once the game was gone; and
+    the supervisor's saved events' times."""
+    before_quit = home if home is not None else quit_
+    when = []
+    if before_quit[2] != start[2]:
+        when.append("while playing")
+    if home is not None and quit_[2] != home[2]:
+        when.append("on Home")
+    if end[2] != quit_[2]:
+        when.append("on Quit")
+    out = {"files": end[1], "bytes": end[0], "when": when, "on_quit": "on Quit" in when,
+           "saved_events": len(saved_times)}
+    if when and end[1]:
+        out["result"] = "yes"
+    elif not when:
+        out["result"] = "nothing written"
+        out["detail"] = "the save directory didn't change"
+    else:
+        out["result"] = "no"
+        out["detail"] = "the save directory changed and was left empty"
+    if out["on_quit"] and not any(t >= t_quit for t in saved_times):
+        out["watcher"] = "the supervisor sent no saved event for the save on Quit"
+    return out
+
+
+def size_text(n):
+    return f"{n / (1 << 20):.1f} MiB" if n >= 1 << 20 else f"{n / 1024:.1f} KiB"
+
+
+# ─── the console ──────────────────────────────────────────────────────────
+
+
+def pad_nodes_open(pid):
+    """The pad nodes (/dev/input/event*, in the jail: couchmix-input's
+    clones) the game holds open, or None if its fds can't be read."""
+    try:
+        fds = os.listdir(f"/proc/{pid}/fd")
+    except OSError:
+        return None
+    out = set()
+    for fd in fds:
+        try:
+            target = os.readlink(f"/proc/{pid}/fd/{fd}")
+        except OSError:
+            continue
+        if target.startswith("/dev/input/event"):
+            out.add(target)
+    return sorted(out)
+
+
+def mem_peak(pid):
+    """A process's VmHWM in bytes: the game's own, its pid outside the jail."""
+    try:
+        with open(f"/proc/{pid}/status") as f:
+            for line in f:
+                if line.startswith("VmHWM:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
 class Sweep:
     def __init__(self, args):
         self.args = args
@@ -256,6 +432,8 @@ class Sweep:
         self.events = Log(os.path.join(args.results, "events.jsonl"))
         self.sup = Sup(args.socket)
         self.pad = Pad(phys=PAD_KEY) if args.pad == "uinput" else None
+        self.server = None
+        self.key = None  # the running cart's key in the supervisor's events: its game id or file name
 
     # ── helpers ──
     def ev(self, kind, since, **match):
@@ -282,18 +460,38 @@ class Sweep:
             self.sup.call("force_quit")
             self.sup.wait_state("idle", m, 10)
 
+    def ours(self):
+        """Whether the game this cart launched is still the one running. A
+        game that has died leaves the launcher in front, and a press meant
+        for it would land there (on 2026-10-16 an A after memhog's OOM kill
+        launched another cart)."""
+        st = self.sup.call("status")
+        return st.get("state") == "running" and st.get("cart") == self.key
+
+    def pad_slot(self):
+        """The sweep's pad's slot, as the supervisor has it from
+        couchmix-input, or None."""
+        slots = self.sup.call("status").get("slots") or {}
+        return next((int(s) for s, v in slots.items() if isinstance(v, dict) and v.get("key") == PAD_KEY), None)
+
     # ── into the console ──
-    def add_by_url(self, cart):
+    def serve(self, carts):
+        files = {f"/{c['name']}.cmx": cart_file(c, self.args.list) for c in carts}
+        self.server = CartServer(files, self.args.port)
+
+    def add_by_url(self, cart, path):
         """(game id, verdict). The verdict is what the library made of it."""
-        url = cart["url"]
-        if self.args.fresh:
-            gid = None
-            for g in self.sup.call("library").get("games", []):
-                if g.get("url") == url:
-                    gid = g["id"]
-            if gid:
-                self.sup.call("remove", id=gid)
+        url = self.server.url(cart["name"])
+        have = sha256(path)
         r = self.sup.call("add", url=url, timeout=10)
+        if r.get("ok") and r.get("duplicate"):
+            # The library has this URL already (the library's list has no
+            # URLs: add says so). Another build of the file, one that didn't
+            # install, or --fresh: removed (its saves stay) and added again.
+            rec = self.sup.call("game", id=r["id"]).get("game") or {}
+            if self.args.fresh or rec.get("state") != "installed" or rec.get("sha256") != have:
+                self.sup.call("remove", id=r["id"])
+                r = self.sup.call("add", url=url, timeout=10)
         if not r.get("ok"):
             return None, {"result": "refused", "reason": r.get("reason") or r.get("error"),
                           "detail": r.get("detail")}
@@ -308,7 +506,7 @@ class Sweep:
             if rec["state"] != "downloading" and not rec.get("download"):
                 break
             time.sleep(0.5)
-        verdict = {"state": rec["state"], "download_s": round(now() - t0, 1), "size": rec.get("size")}
+        verdict = {"url": url, "state": rec["state"], "download_s": round(now() - t0, 1), "size": rec.get("size")}
         if rec["state"] == "installed":
             verdict["result"] = "ok"
         elif rec["state"] == "unplayable":
@@ -319,45 +517,46 @@ class Sweep:
             err = rec.get("error") or {}
             verdict.update(result="failed", reason=err.get("kind") or rec["state"],
                            detail=err.get("detail"))
-        if cart.get("sha256") and rec.get("sha256") and rec["sha256"] != cart["sha256"]:
-            verdict["sha256_differs"] = rec["sha256"]
+        if cart.get("sha256") and have != cart["sha256"]:
+            verdict["sha256_differs"] = have
         return gid, verdict
 
-    def push_file(self, cart):
-        """Copy the cart into --carts as <name>.wasc, from --cache (fetched
-        there first if it's missing). The validator runs at launch."""
-        name = cart["name"] + ".wasc"
-        src = cart.get("file") and os.path.join(os.path.dirname(self.args.list), cart["file"])
-        if not src:
-            src = os.path.join(self.args.cache, os.path.basename(cart["url"]))
-            if not os.path.isfile(src):
-                os.makedirs(self.args.cache, exist_ok=True)
-                with urllib.request.urlopen(cart["url"], timeout=60) as resp, open(src + ".part", "wb") as f:
-                    shutil.copyfileobj(resp, f)
-                os.replace(src + ".part", src)
-        verdict = {"size": os.path.getsize(src)}
+    def push_file(self, cart, path):
+        """Copy the cart into --carts as <name>.cmx. The validator runs at
+        launch."""
+        name = cart["name"] + ".cmx"
+        verdict = {"size": os.path.getsize(path)}
         if cart.get("sha256"):
-            got = sha256(src)
+            got = sha256(path)
             if got != cart["sha256"]:
                 verdict["sha256_differs"] = got
         dst = os.path.join(self.args.carts, name)
-        shutil.copyfile(src, dst + ".part")
+        shutil.copyfile(path, dst + ".part")
         os.replace(dst + ".part", dst)
         self.sup.call("carts_changed")
         return name, verdict
 
     def clear_dev_save(self, cart):
-        path = os.path.join(self.args.saves, f"dev-{cart['name']}.sav")
+        """A dev cart's saves are <saves>/<profile>/dev-<name>/: moved aside."""
+        profile = self.sup.call("status").get("profile")
+        if not profile:
+            return
+        path = os.path.join(self.args.saves, profile, f"dev-{cart['name']}")
         if os.path.exists(path):
             os.replace(path, f"{path}.sweep-{int(time.time())}")
 
     # ── one cart ──
     def run(self, cart):
         a = self.args
-        res = {"name": cart["name"], "expect": cart["expect"], "url": cart.get("url")}
+        res = {"name": cart["name"], "kind": cart.get("kind"), "expect": cart["expect"], "file": cart.get("file")}
+        path = cart_file(cart, a.list)
+        if not os.path.isfile(path):
+            res["validator"] = {"result": "missing", "detail": f"{path} isn't there"
+                                + (": build it with bench/ports/build.py" if cart.get("kind") == "port" else "")}
+            return self.finish(cart, res)
         self.ensure_idle()
         if a.source == "url":
-            gid, verdict = self.add_by_url(cart)
+            gid, verdict = self.add_by_url(cart, path)
             launch = {"game": gid}
             res["validator"] = verdict
             if gid is None:
@@ -366,7 +565,7 @@ class Sweep:
             if not a.keep_saves:
                 self.sup.call("clear_save", id=gid)
         else:
-            name, verdict = self.push_file(cart)
+            name, verdict = self.push_file(cart, path)
             launch = {"cart": name}
             res["validator"] = verdict
             self.sup.call("reset_failures", cart=name)
@@ -393,15 +592,18 @@ class Sweep:
                 rec_proc.wait()
             self.ensure_idle()
         if res.get("ran"):
+            audio = cart.get("audio") or {}
             if a.sound == "disk" and a.sound_file:
-                res["sound"] = analyze_disk(a.sound_file, res.get("audio_rate") or 48000)
+                if audio.get("api") == "openal":
+                    res["sound"] = {"result": "not checked",
+                                    "detail": "OpenAL: SDL's disk driver doesn't hear it (--sound pipewire does)"}
+                else:
+                    res["sound"] = analyze_disk(a.sound_file, audio.get("rate", 48000), audio.get("channels", 2),
+                                                audio.get("format"))
             elif rec_proc:
                 res["sound"] = analyze_wav(wav)
             else:
                 res["sound"] = {"result": "not checked"}
-            if res.get("audio_rate") is None and res["sound"].get("result") != "yes":
-                res["sound"]["detail"] = "the cart has no audio buffer (no 'wasmcart: audio' line)"
-                res["sound"]["result"] = "none"
         if a.source == "url" and launch.get("game"):
             g = self.sup.call("game", id=launch["game"]).get("game") or {}
             res["record_after"] = {"state": g.get("state"), "unplayable": g.get("unplayable"),
@@ -412,78 +614,98 @@ class Sweep:
         a = self.args
         t0 = now()
         m = self.sup.mark()
+        self.key = key = launch.get("game") or launch.get("cart")
         r = self.sup.call("launch", **launch)
         res["launch"] = {k: r.get(k) for k in ("ok", "reason", "detail", "error") if r.get(k) is not None}
         if not r.get("ok"):
             return
-        pid = r.get("pid")
+        # The save directory as the game starts: empty, unless --keep-saves.
+        launch_ev = self.wait_ev("launch", t0, 2, cart=key)
+        save_dir = launch_ev.get("save") if launch_ev else None
+        save_start = scan_saves(save_dir) if save_dir else None
         # Running (its first frame), or gone: refused, crashed, killed.
         deadline = t0 + a.launch_timeout
         state = None
         while now() < deadline:
-            e = self.sup.wait(lambda e: e.get("event") in ("terminated", "rejected", "disconnected")
-                              or (e.get("event") == "state" and e.get("state") == "running"), m, 0.5)
+            e = self.sup.wait(lambda e: e.get("event") == "disconnected" or (e.get("cart") == key and (
+                e.get("event") in ("terminated", "rejected")
+                or (e.get("event") == "state" and e.get("state") == "running"))), m, 0.5)
             if e:
                 state = e
                 break
-        info = self.wait_ev("runner_info", t0, 0.5)
+        info = self.wait_ev("runner_info", t0, 0.5, cart=key)
         if info:
-            res["abi"], res["save_size"] = info.get("abi"), info.get("save_size")
+            res["format"], res["save_max"] = info.get("format"), info.get("save_size")
             res["loaded_s"] = round(info["t"] - t0, 2)
         if not state or state.get("event") != "state":
-            ended = self.wait_ev("terminated", t0, 5)
+            ended = self.wait_ev("terminated", t0, 5, cart=key)
             res["ended"] = {k: (ended or state or {}).get(k) for k in ("reason", "detail", "rc")}
             if not state:
                 res["ended"]["reason"] = res["ended"].get("reason") or "no first frame"
             res["log_tail"] = self.log_tail()
             png(os.path.join(self.out, f"{cart['name']}-after.png"))
             return
-        ff = self.wait_ev("first_frame", t0, 2)
+        ff = self.wait_ev("first_frame", t0, 2, cart=key)
         res["first_frame_s"] = round(ff["launch_s"], 2) if ff else None
-        launch_ev = self.wait_ev("launch", t0, 2)
         frames_path = launch_ev["frames"] if launch_ev else None
         log_path = launch_ev["log"] if launch_ev else None
-        save_path = launch_ev["save"] if launch_ev else None
+        gp = self.wait_ev("game_pid", t0, 2, cart=key)
+        pid = gp.get("pid") if gp else None
         res["ran"] = True
 
-        # Input first, a second after the first frame: what a press starts
-        # (a game, its music) then plays during the fps window, where the
-        # sound is heard. The press is held for the frame rate so far.
+        # Input first, a second after the first frame (or the list's
+        # input_after, past a game's intro): what a press starts (a game,
+        # its music) then plays during the fps window, where the sound is
+        # heard. The press is held for the frame rate so far.
         t_ff = ff["t"] if ff else now()
-        time.sleep(max(0.0, t_ff + 1.0 - now()))
-        res["audio_rate"] = self.audio_rate(log_path)
-        peak = mem_peak(pid)
-        if self.sup.call("status").get("state") == "running":
+        time.sleep(max(0.0, t_ff + cart.get("input_after", 1.0) - now()))
+        peak = mem_peak(pid) if pid else None
+        if self.ours():
             so_far = self.fps(frames_path, t_ff, now())
-            res["input"] = self.guard(self.input_check, cart, t0, so_far, log_path)
+            res["input"] = self.guard(self.input_check, cart, so_far, log_path)
+            if pid and res["input"].get("result") not in ("yes", "not checked"):
+                # Whether the pad reached the game at all, when no press
+                # showed: a game whose whole screen moves hides its menu's.
+                res["input"]["pad_open"] = pad_nodes_open(pid)
 
         # fps, and the memory high-water mark as it goes
         window = (now(), now() + a.seconds)
         while now() < window[1]:
-            peak = max(filter(None, [peak, mem_peak(pid)]), default=None)
-            if self.sup.call("status").get("state") not in ("running",):
+            peak = max(filter(None, [peak, mem_peak(pid) if pid else None]), default=None)
+            if not self.ours():
                 break
             time.sleep(1.0)
         res["fps"] = self.fps(frames_path, *window)
         png(os.path.join(self.out, f"{cart['name']}-play.png"))
 
-        if self.sup.call("status").get("state") == "running":
-            res["home"] = self.guard(self.home_resume, frames_path)
-        peak = max(filter(None, [peak, mem_peak(pid)]), default=None)
+        save_home = None
+        if self.ours():
+            save_home = scan_saves(save_dir) if save_dir else None
+            res["home"] = self.guard(self.home_resume, frames_path, cart.get("still"))
+        peak = max(filter(None, [peak, mem_peak(pid) if pid else None]), default=None)
 
-        # Quit, and the save
+        # Quit, and the save. Only our game: one that has ended is left to
+        # run's ensure_idle.
+        save_quit = scan_saves(save_dir) if save_dir else None
         t_quit = now()
-        m = self.sup.mark()
-        self.sup.call("quit")
-        self.sup.wait_state("idle", m, 15)
-        term = self.wait_ev("terminated", t_quit, 5) or self.wait_ev("terminated", t0, 1)
+        if self.sup.call("status").get("cart") == key:
+            m = self.sup.mark()
+            self.sup.call("quit")
+            self.sup.wait_state("idle", m, 15)
+        term = self.wait_ev("terminated", t_quit, 5, cart=key) or self.wait_ev("terminated", t0, 1, cart=key)
         res["ended"] = {k: (term or {}).get(k) for k in ("reason", "detail", "rc")}
         if term and term.get("memory_peak"):
             res["memory"] = {"peak_mb": round(term["memory_peak"] / 2**20), "from": "scope memory.peak"}
         elif peak:
-            res["memory"] = {"peak_mb": round(peak / 2**20), "from": "runner VmHWM"}
-        res["save"] = self.save_check(res.get("save_size"), save_path, t0, t_quit,
-                                      (res.get("home") or {}).get("t_home"))
+            res["memory"] = {"peak_mb": round(peak / 2**20), "from": "game VmHWM"}
+        if save_dir:
+            res["save"] = save_verdict(save_start, save_home, save_quit, scan_saves(save_dir),
+                                       [e["t"] for e in self.ev("saved", t0, cart=key)], t_quit)
+            res["save"]["dir"] = save_dir
+            if cart.get("save") is False and res["save"]["result"] == "nothing written":
+                res["save"].update(result="none", detail="the cart keeps no save")
+        else:
+            res["save"] = {"result": "not checked", "detail": "no launch event with the save directory"}
         if res["ended"].get("reason") != "quit":
             res["log_tail"] = self.log_tail()
 
@@ -503,16 +725,6 @@ class Sweep:
         return {"fps": round((len(fr) - 1) / span, 1), "frames": len(fr), "seconds": round(span, 1),
                 "frame_ms_p99": ms(pct(dts, 99)), "frame_ms_max": ms(max(dts))}
 
-    def audio_rate(self, log_path):
-        try:
-            with open(log_path, errors="replace") as f:
-                for line in f:
-                    if line.startswith("wasmcart: audio ") and "Hz" in line:
-                        return int(line.split()[2].rstrip("Hz"))
-        except (OSError, ValueError, TypeError):
-            pass
-        return None
-
     def log_tail(self, n=8):
         launch = self.ev("launch", 0)
         if not launch:
@@ -530,10 +742,12 @@ class Sweep:
         except (OSError, TypeError):
             return False
 
-    def input_check(self, cart, t0, fps, log_path):
-        out = {}
-        slots = [e for e in self.ev("slot", t0) if e.get("key") == PAD_KEY and e.get("connected")]
-        out["slot"] = slots[-1]["slot"] if slots else None
+    def input_check(self, cart, fps, log_path):
+        out = {"slot": self.pad_slot()}
+        if cart.get("input") is False:
+            out["result"] = "not checked"
+            out["detail"] = "the cart reads no pad"
+            return out
         if not self.pad:
             out["result"] = "not checked"
             out["detail"] = "no pad (--pad none)"
@@ -543,7 +757,7 @@ class Sweep:
             out["result"] = "not checked"
             out["detail"] = "no grim"
             return out
-        # Hold a press for at least two of the cart's frames: a slow cart
+        # Hold a press for at least two of the game's frames: a slow game
         # reads the pads once a frame and would miss a short tap.
         rate = (fps or {}).get("fps") or 30
         hold = min(0.6, max(0.1, 2.5 / max(rate, 1)))
@@ -551,8 +765,11 @@ class Sweep:
         buttons = cart.get("press") or PRESSES
         if cart.get("input_log"):
             # A cart that answers input in its log rather than on screen
-            # (hello_defold) names the line in the list.
+            # names the line in the list.
             for button in buttons:
+                if not self.ours():
+                    out.update(result="game gone")
+                    break
                 self.pad.tap(button, hold=hold)
                 time.sleep(gap)
                 if self.log_has(log_path, cart["input_log"]):
@@ -561,17 +778,16 @@ class Sweep:
             else:
                 out["result"] = "no visible change"
         else:
-            # Twice: a cart's own one-off event (apitest putting up its
-            # results) can land in a press's window once, but not twice.
+            # Twice: a game's own one-off event can land in a press's
+            # window once, but not twice.
             out.update(self.press_round(cart, buttons, tmp, hold, gap, 1))
             if out["result"] == "yes":
                 time.sleep(1.0)
                 out["then"] = self.press_round(cart, buttons, tmp, hold, gap, 2)
                 if out["then"]["result"] != "yes":
-                    out["result"] = "once"
-        if out["slot"] is None:  # the L line may come after the first look
-            slots = [e for e in self.ev("slot", t0) if e.get("key") == PAD_KEY and e.get("connected")]
-            out["slot"] = slots[-1]["slot"] if slots else None
+                    out["result"] = "once" if out["then"]["result"] != "game gone" else "game gone"
+        if out["slot"] is None:
+            out["slot"] = self.pad_slot()
         return out
 
     def press_round(self, cart, buttons, tmp, hold, gap, n):
@@ -579,23 +795,28 @@ class Sweep:
         picture changes on its own (an animation, a moving ball): six pairs
         of shots, a gap apart, mark those pixels. Three more pairs, with
         them left out, are the noise: what changes elsewhere by chance
-        (apitest's falling boxes keep finding new places). A press counts
-        if it changes three times that many pixels outside the marked ones,
-        and at least four: a ball leaving a paddle is a few samples on a
-        still screen."""
+        (falling boxes keep finding new places). A press counts if it
+        changes three times that many pixels outside the marked ones, and
+        at least four: a ball leaving a paddle is a few samples on a still
+        screen. A game whose whole background moves (Neverball's title)
+        takes more pairs to learn it: the list's mask_pairs."""
+        learn = cart.get("mask_pairs") or MASK_PAIRS
         shots = [grab(tmp)]
         moving, noise = set(), []
-        for k in range(MASK_PAIRS + NOISE_PAIRS):
+        for k in range(learn + NOISE_PAIRS):
             time.sleep(gap)
             shots.append(grab(tmp))
             c = changed(shots[-2], shots[-1])
-            if k >= MASK_PAIRS:
+            if k >= learn:
                 noise.append(len(c - moving))
             moving |= c
         total = len(shots[-1][0])
         out = {"lit": lit_share(shots[-1]), "moving_pct": round(100.0 * len(moving) / total, 1)}
         tried = []
         for button in buttons:
+            if not self.ours():
+                out.update(result="game gone", tried=tried)
+                return out
             before = grab(tmp)
             self.pad.tap(button, hold=hold)
             time.sleep(gap)
@@ -616,7 +837,7 @@ class Sweep:
         out.update(result="no visible change", tried=tried)
         return out
 
-    def home_resume(self, frames_path):
+    def home_resume(self, frames_path, still=False):
         m = self.sup.mark()
         t_home = now()
         r = self.sup.call("home", t=t_home)
@@ -637,40 +858,23 @@ class Sweep:
             after = [f for f in read_frames(frames_path) if f[1] > t_res]
             first = after[0][1] - t_res if after else None
             time.sleep(0.02)
-        ok = first is not None and not while_paused
+        # A still game (one that presents only when its picture changes)
+        # may show no frame after the resume: the shim's R line says it
+        # was let go.
+        r = self.wait_ev("runner_resumed", t_res, 0.1)
+        resumed = r["runner_us"] / 1e6 - t_res if r else None
+        ok = not while_paused and (first is not None or (still and resumed is not None))
         return {"result": "yes" if ok else "no", "suspended": bool(sus),
                 "frames_while_paused": len(while_paused),
-                "resume_to_frame_ms": ms(first), "t_home": t_home}
-
-    def save_check(self, save_size, path, t0, t_quit, t_home=None):
-        """Whether the save reached the disk, and when each write came:
-        while playing (the supervisor runs games with --save-every, 10 s by
-        default), on Home (from Home to Quit: suspending writes one), or on
-        Quit."""
-        if not save_size:
-            return {"result": "none", "detail": "no save region"}
-        saved = self.ev("saved", t0)
-        whens = [save_when(e["t"], t_home, t_quit) for e in saved]
-        out = {"save_size": save_size, "writes": len(saved), "on_quit": "on Quit" in whens,
-               "when": [w for w in SAVE_WHEN if w in whens]}
-        try:
-            out["file_bytes"] = os.path.getsize(path)
-        except (OSError, TypeError):
-            out["file_bytes"] = None
-        if out["file_bytes"] == save_size and saved:
-            out["result"] = "yes"
-        elif not saved:
-            out["result"] = "nothing written"
-            out["detail"] = "the save region stayed all zeros, or unchanged"
-        else:
-            out["result"] = "no"
-        return out
+                "resume_to_frame_ms": ms(first), "resumed_ms": ms(resumed), "t_home": t_home}
 
     # ── verdict ──
     def finish(self, cart, res):
         v = res.get("validator") or {}
         problems, notes = [], []
-        if cart["expect"] == "refused":
+        if v.get("result") == "missing":
+            problems.append(f"no cart: {v.get('detail')}")
+        elif cart["expect"] == "refused":
             want = cart.get("reason")
             got = None
             if v.get("result") == "refused":
@@ -689,6 +893,18 @@ class Sweep:
                 res["refused"] = {"by": where, "reason": got, "detail": detail}
             if self.sup.call("status").get("state") != "idle":
                 problems.append("console not idle after")
+        elif cart["expect"] == "ends":
+            ended = res.get("ended") or {}
+            if v.get("result") not in ("ok", None):
+                problems.append(f"validator: {v.get('reason')}: {v.get('detail')}")
+            elif not (res.get("launch") or {}).get("ok"):
+                problems.append(f"launch: {res.get('launch')}")
+            elif ended.get("reason") != cart.get("reason"):
+                problems.append(f"ended as {ended.get('reason')}, not {cart.get('reason')}")
+            elif not ended.get("detail") and ended.get("reason") != "exited":
+                problems.append("ended without a sentence")
+            if self.sup.call("status").get("state") != "idle":
+                problems.append("console not idle after")
         else:
             if v.get("result") not in ("ok", None):
                 problems.append(f"validator: {v.get('reason')}: {v.get('detail')}")
@@ -697,7 +913,7 @@ class Sweep:
             elif not res.get("ran"):
                 problems.append(f"no first frame: {(res.get('ended') or {}).get('reason')}")
             else:
-                if not (res.get("fps") or {}).get("fps"):
+                if not (res.get("fps") or {}).get("fps") and not cart.get("still"):
                     problems.append("no frames")
                 if (res.get("home") or {}).get("result") != "yes":
                     problems.append(f"home: {res.get('home')}")
@@ -707,16 +923,24 @@ class Sweep:
                     r = (res.get(k) or {}).get("result")
                     if r not in ("yes", "none", "not checked"):
                         notes.append(f"{k}: {r}")
-            if v.get("sha256_differs"):
-                notes.append("the download differs from the list's sha256")
+        if v.get("sha256_differs"):
+            notes.append("the file isn't the list's build (its sha256 differs)")
         res["problems"], res["notes"] = problems, notes
         if problems:
             res["result"] = "FAIL"
         elif cart["expect"] == "refused":
             res["result"] = "refused, as expected"
+        elif cart["expect"] == "ends":
+            res["result"] = f"ended ({cart.get('reason')}), as expected"
         else:
             res["result"] = "plays" + (" (check notes)" if notes else "")
         return res
+
+    def close(self):
+        if self.pad:
+            self.pad.close()
+        if self.server:
+            self.server.close()
 
 
 # ─── report ───────────────────────────────────────────────────────────────
@@ -728,6 +952,8 @@ def cell_validator(r):
         return f"refused: {v.get('reason')}"
     if v.get("result") == "failed":
         return f"download failed: {v.get('reason')}"
+    if v.get("result") == "missing":
+        return "no file"
     if (r.get("launch") or {}).get("ok") is False:
         return f"refused at launch: {r['launch'].get('reason')}"
     return "ok"
@@ -748,13 +974,20 @@ def cell(r, key):
         if res == "once":
             return f"once ({d['button']}), not again"
         if res and d.get("slot") is not None:
-            return f"{res}; pad in slot {d['slot']}"
+            res = f"{res}; pad in slot {d['slot']}"
+        if res and d.get("pad_open"):
+            res += ", which the game has open"
+        elif res and d.get("pad_open") == []:
+            res += ", which the game hasn't opened"
         return res or ""
     if key == "save":
         if res == "yes":
-            return f"yes ({d['save_size']} B, {', '.join(d.get('when') or ['when unknown'])})"
+            return (f"yes ({d['files']} files, {size_text(d['bytes'])}, "
+                    f"{', '.join(d.get('when') or ['when unknown'])})")
         return res or ""
     if key == "home":
+        if res == "yes" and d.get("resume_to_frame_ms") is None:
+            return f"yes (resumed in {d.get('resumed_ms')} ms, no frame)"
         if res == "yes":
             return f"yes ({d['resume_to_frame_ms']} ms)"
         return res or ""
@@ -767,7 +1000,9 @@ def table(results):
     for r in results:
         if not r.get("ran"):
             why = r.get("refused") or {}
-            detail = why.get("detail") or "; ".join(r.get("problems") or [])
+            ended = r.get("ended") or {}
+            detail = (why.get("detail") or "; ".join(r.get("problems") or [])
+                      or (f"{ended.get('reason')}: {ended.get('detail')}" if ended else ""))
             lines.append(f"| {r['name']} | {cell_validator(r)} | | | | | | | | {r['result']}: {detail} |")
             continue
         fps = r.get("fps") or {}
@@ -777,7 +1012,7 @@ def table(results):
             out += ": " + "; ".join((r.get("problems") or []) + (r.get("notes") or []))
         lines.append(
             f"| {r['name']} | {cell_validator(r)} | {r.get('first_frame_s')} s | {fps.get('fps')} | "
-            f"{mem.get('peak_mb', '')} MB | {cell(r, 'sound')} | {cell(r, 'input')} | {cell(r, 'save')} | "
+            f"{str(mem['peak_mb']) + ' MB' if mem.get('peak_mb') else ''} | {cell(r, 'sound')} | {cell(r, 'input')} | {cell(r, 'save')} | "
             f"{cell(r, 'home')} | {out} |")
     return lines
 
@@ -788,11 +1023,12 @@ def main():
     p.add_argument("--list", default=os.path.join(HERE, "carts.json"))
     p.add_argument("--only", default="", help="comma-separated cart names")
     p.add_argument("--source", choices=["url", "file"], default="url")
+    p.add_argument("--port", type=int, default=PORT, help="url: the loopback port the carts are served on")
     p.add_argument("--fresh", action="store_true",
-                   help="url: remove a game already in the library first (its save stays), so it's "
+                   help="url: remove a game already in the library first (its saves stay), so it's "
                         "downloaded and validated again")
     p.add_argument("--keep-saves", action="store_true",
-                   help="don't move each game's save aside before it runs")
+                   help="don't move each game's saves aside before it runs")
     p.add_argument("--pad", choices=["uinput", "none"], default="none")
     p.add_argument("--sound", default="none", help="disk:<file>, pipewire or none")
     p.add_argument("--seconds", type=float, default=20)
@@ -802,8 +1038,6 @@ def main():
     p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))
     p.add_argument("--carts", default=os.path.expanduser("~/couchmix/carts"))
     p.add_argument("--saves", default=os.path.expanduser("~/couchmix/saves"))
-    p.add_argument("--cache", default=os.path.expanduser("~/couchmix/sweep-cache"),
-                   help="--source file: where carts are fetched to")
     claim.add_args(p)
     args = p.parse_args()
     args.sound, _, args.sound_file = args.sound.partition(":")
@@ -818,21 +1052,24 @@ def main():
     claim.require(args)
     sweep = Sweep(args)
     results = []
-    for cart in carts:
-        print(f"== {cart['name']}", flush=True)
-        try:
-            res = sweep.run(cart)
-        except Exception as e:  # noqa: BLE001 -- report and go on to the next cart
-            res = {"name": cart["name"], "expect": cart["expect"], "result": "FAIL",
-                   "problems": [f"{type(e).__name__}: {e}"], "notes": []}
+    try:
+        if args.source == "url":
+            sweep.serve(carts)
+        for cart in carts:
+            print(f"== {cart['name']}", flush=True)
             try:
-                sweep.ensure_idle()
-            except Exception:  # noqa: BLE001
-                pass
-        results.append(res)
-        print("   ", json.dumps(res), flush=True)
-    if sweep.pad:
-        sweep.pad.close()
+                res = sweep.run(cart)
+            except Exception as e:  # noqa: BLE001 -- report and go on to the next cart
+                res = {"name": cart["name"], "expect": cart["expect"], "result": "FAIL",
+                       "problems": [f"{type(e).__name__}: {e}"], "notes": []}
+                try:
+                    sweep.ensure_idle()
+                except Exception:  # noqa: BLE001
+                    pass
+            results.append(res)
+            print("   ", json.dumps(res), flush=True)
+    finally:
+        sweep.close()
 
     with open(os.path.join(sweep.out, "summary.json"), "w") as f:
         json.dump({"source": args.source, "sound": args.sound, "pad": args.pad,
