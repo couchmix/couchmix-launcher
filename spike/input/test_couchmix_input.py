@@ -1774,6 +1774,63 @@ class SensorMemoryTest(unittest.TestCase):
         self.assertLess(grew, 1024, f"RSS grew {grew} kB reading 80,000 events")
 
 
+@unittest.skipUnless(sys.platform.startswith("linux") and can_uinput(),
+                     "needs Linux, python3-evdev and /dev/uinput (run it in the sim, as root)")
+class CloneCloseTest(unittest.TestCase):
+    """Closing a game's clone while the game waits on a rumble upload we
+    haven't answered (milestone 021, on the Pi): with python-evdev's own
+    handle on the clone's node, close() waited 30 s on the node's lock,
+    which the game's upload held, and couchmix-input read nothing."""
+
+    def test_closing_a_clone_doesnt_wait_for_the_games_upload(self):
+        import virtualpad
+        from evdev import AbsInfo, UInput, ecodes as e
+        stick = AbsInfo(0, -32768, 32767, 16, 128, 0)
+        real = UInput({e.EV_KEY: [e.BTN_A, e.BTN_B, e.BTN_MODE], e.EV_ABS: [(e.ABS_X, stick)],
+                       e.EV_FF: [e.FF_RUMBLE]},
+                      name="Microsoft X-Box 360 pad", vendor=0x045E, product=0x028E, phys="m4in-test/ffreal",
+                      max_effects=16)
+        self.addCleanup(real.close)
+        tmp = tempfile.mkdtemp(prefix="m4in-clone-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        vp = virtualpad.VirtualPad(0, os.path.basename(real.device.path), pads_dir=tmp)
+        self.assertIsNone(getattr(vp.ui, "device", None), "nothing of ours open on the clone's node")
+        self.assertIsNotNone(vp.node, "the clone's event node")
+        # The game: its upload waits for an answer that never comes.
+        game = subprocess.Popen([sys.executable, "-c", f"""
+import sys
+from evdev import InputDevice, ecodes as e, ff
+dev = InputDevice("/dev/input/{vp.node}")
+eff = ff.Effect(e.FF_RUMBLE, -1, 0, ff.Trigger(0, 0), ff.Replay(1000, 0),
+                ff.EffectType(ff_rumble_effect=ff.Rumble(strong_magnitude=0xC000, weak_magnitude=0x4000)))
+print("uploading", flush=True)
+try:
+    dev.upload_effect(eff)
+    print("answered", flush=True)
+except OSError as x:
+    print("refused", x.errno, flush=True)
+"""], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(game.kill)
+        self.assertEqual(game.stdout.readline().strip(), "uploading")
+
+        def waiting():
+            try:
+                with open(f"/proc/{game.pid}/wchan") as f:
+                    return f.read().startswith("uinput")
+            except OSError:
+                return False
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not waiting():
+            time.sleep(0.02)
+        self.assertTrue(waiting(), "the game's upload waiting on us")
+        t = time.monotonic()
+        vp.close()
+        took = time.monotonic() - t
+        self.assertLess(took, 2.0, f"closing the clone took {took:.1f} s")
+        out, _ = game.communicate(timeout=5)
+        self.assertTrue(out.startswith("refused"), out)
+
+
 class LogFile(unittest.TestCase):
     def test_input_jsonl_rotates_by_size(self):
         tmp = tempfile.mkdtemp(prefix="logrot-")

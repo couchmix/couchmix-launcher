@@ -84,7 +84,26 @@ class VirtualPad:
             uinput = UInput(caps, name=name, vendor=info.vendor, product=info.product, version=info.version,
                             bustype=info.bustype, phys=f"{PHYS}{slot}", max_effects=16 if EV_FF in caps else 0)
         self.ui = uinput
+        self.drop_own_handle()
         self.find_node()
+
+    def drop_own_handle(self):
+        """python-evdev's UInput opens the clone's own event node (its
+        .device), which nothing here reads, and UInput.close() closes it
+        before it destroys the clone. Kept, that deadlocks (milestone 021,
+        on the Pi): a game's rumble upload holds the node's lock while it
+        waits for us to answer, and we can't while we're closing that node,
+        which waits for the lock: the kernel gives up on the upload after
+        30 s, and until then couchmix-input reads no pad and the next game
+        can't open its pads. Destroying the clone with nothing of ours open
+        on it answers the game's waiting requests first."""
+        dev = getattr(self.ui, "device", None)
+        if dev is not None:
+            try:
+                dev.close()
+            except OSError:
+                pass
+            self.ui.device = None
 
     @property
     def fd(self):
