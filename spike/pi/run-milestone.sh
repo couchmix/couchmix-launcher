@@ -4,11 +4,10 @@
 #
 #   ssh pi@couchmix.local bash couchmix-spike/pi/run-milestone.sh [--who WHO] [--no-wait]
 #
-# The KMS baseline runs last because it stops the console session; the
-# session comes back afterwards. Results land in ~/couchmix/results/.
+# Results land in ~/couchmix/results/.
 #
-# It waits while someone else holds the Pi's claim (pi/claim.sh), before
-# it starts and again before the KMS baseline; --who, or $COUCHMIX_WHO, is
+# It waits while someone else holds the Pi's claim (pi/claim.sh) before it
+# starts; --who, or $COUCHMIX_WHO, is
 # your name on it, and goes to the bench too. Run detached (systemd-run),
 # it doesn't see your shell's COUCHMIX_WHO: pass --who, or it waits for
 # your own claim to run out. --no-wait gives up instead (exit 75).
@@ -63,9 +62,5 @@ say "audio"
 
 say "thermals after the runs"
 { vcgencmd measure_temp; vcgencmd get_throttled; } 2>/dev/null | tee -a "$RES/system.txt"
-
-say "KMS baseline (stops the console session for about two minutes)"
-claim_wait
-bash "$SPIKE/pi/kms-baseline.sh"
 
 say "done: results in $RES"

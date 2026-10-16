@@ -357,8 +357,8 @@ class Shell(Home):
 
 
 class RunMilestone(Home):
-    """pi/run-milestone.sh, run as on the Pi with a stand-in bench and KMS
-    baseline that note how they were called. Run detached (systemd-run),
+    """pi/run-milestone.sh, run as on the Pi with a stand-in bench that
+    notes how it was called. Run detached (systemd-run),
     it has no COUCHMIX_WHO but what --who gives it."""
 
     def setUp(self):
@@ -373,8 +373,6 @@ class RunMilestone(Home):
             f.write("import os, sys\n"
                     f"open({self.log!r}, 'a').write('bench %s who=%s\\n' % "
                     "(' '.join(sys.argv[1:]), os.environ.get('COUCHMIX_WHO')))\n")
-        with open(os.path.join(spike, "pi", "kms-baseline.sh"), "w") as f:
-            f.write(f"echo kms >> {self.log}\n")
 
     def run_it(self, *args):
         open(self.log, "a").close()
@@ -392,7 +390,7 @@ class RunMilestone(Home):
         bench = [c for c in calls if c.startswith("bench ")]
         self.assertEqual(len(bench), 4, calls)
         self.assertTrue(all(c.endswith(" who=me") and "--no-wait" in c for c in bench), bench)
-        self.assertEqual(calls[-1], "kms")
+        self.assertEqual(calls, bench)
 
     def test_someone_elses_claim_stops_it_before_anything(self):
         self.put("session-b", "8 h soak")

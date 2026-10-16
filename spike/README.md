@@ -16,8 +16,8 @@ What survives is the measurements, the decisions, the carts, and the Pi config.
 | `bench/soak.py` | Milestone 010's soak: hours of play and kills against the live console, sampled every minute, and its summary (below). |
 | `bench/task_count.py` | Milestone 011's TasksMax check: `measure` plays each v4 cart through launch, play, Home, Restart and Quit and samples the runner's threads and its scope's `pids.peak` every 5 ms; `limit --tasks-max N` launches one cart through a second supervisor at a low limit and says how it ended. |
 | `bench/boot_time.py` | Milestone 011's boot profile: `profile`, run on the Pi after a boot, lists when each stage was reached (systemd's units, the autologin, labwc, each couchmix service, the launcher's first frame), from the kernel's start, and the time before it when the restart was pressed with `system/pi/check_restart.py press`. |
-| `carts/` | Test carts in Zig (`probe`, `hang`, `crash`, `memhog`); packed carts in `carts/out/`. |
-| `pi/` | Pi setup (its steps in `pi/steps/`, which the SD card image, `../image/`, runs too), deploy, the claim that keeps sessions from running on the Pi at once (`claim.sh`), labwc config, systemd user units, the full run script, and the bare-KMS baseline. |
+| `carts/` | Test carts in C (`probe`, `hang`, `crash`, `memhog`, `hello_gl`, `hello_sdl3`, `static`); packed carts in `carts/out/`. |
+| `pi/` | Pi setup (its steps in `pi/steps/`, which the SD card image, `../image/`, runs too), deploy, the claim that keeps sessions from running on the Pi at once (`claim.sh`), labwc config, systemd user units, and the full run script. |
 | `sim/` | Docker images that stand in for the Pi: headless labwc, software GL, and optionally systemd. |
 
 ## On a Pi 5
@@ -26,7 +26,7 @@ What survives is the measurements, the decisions, the carts, and the Pi config.
    "Raspberry Pi OS (other)"). Set the hostname, user, Wi-Fi, and SSH key in
    Imager's settings. Ethernet is better than Wi-Fi for measurements.
 2. Boot it on the TV with a controller attached. On Trixie, Imager doesn't
-   give the user passwordless sudo, which setup and the KMS baseline need;
+   give the user passwordless sudo, which setup needs;
    for a dedicated test Pi:
 
    ```sh
@@ -44,7 +44,7 @@ What survives is the measurements, the decisions, the carts, and the Pi config.
    The stand-in (`launcher/couchmix_launcher.py`) is the fallback:
    `bash ~/couchmix-launcher/install-pi.sh --standin` on the Pi.
 4. Pair a Bluetooth controller (`bluetoothctl`, then press the pad's pair button).
-5. Run everything (about 15 minutes; the console blanks for the KMS baseline).
+5. Run everything (about 15 minutes).
    Claim the Pi first (Sharing the Pi, below), and run it detached so a
    dropped SSH connection doesn't kill it. A detached run doesn't see your
    shell's `COUCHMIX_WHO`, so give it `--who`, or it waits for your own
