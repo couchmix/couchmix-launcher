@@ -1,0 +1,3 @@
+couchmix-shim.so
+tests/libSDL2-stub.so
+tests/shim_test
