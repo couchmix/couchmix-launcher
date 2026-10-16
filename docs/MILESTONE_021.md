@@ -129,7 +129,7 @@ inside:
 | `/dev` | a minimal devtmpfs | plus the GPU's render nodes and the display's card node (below) |
 | `/dev/input` | `/dev/couchmix-pads` | the game's pads alone: clones of the real ones (Pads) |
 | `/run/user/UID/wayland-0` | a security context's socket | the game's own, made for it (below) |
-| `/run/user/UID/pipewire-0` | the session | read-only, on a fresh tmpfs runtime dir |
+| `/run/user/UID/pipewire-0`, `/run/user/UID/pulse/native` | the session's PipeWire | read-only, on a fresh tmpfs runtime dir; SDL2 (and libpulse, OpenAL) tries PulseAudio's before PipeWire's |
 | `/sys/dev/char`, `/sys/devices`, `/sys/class/drm`, `/sys/bus/platform` | the host | read-only: Mesa finds the GPU through them |
 | `/proc` | new | its own PID namespace |
 | the network | a new namespace | loopback only, and nothing on it |

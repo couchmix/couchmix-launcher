@@ -8,8 +8,8 @@ command line, the seccomp filter, and finding the game's pid.
 bwrap runs the game as the only thing in new user, pid, network, ipc, uts
 and cgroup namespaces: /usr read-only, the cart's tree read-only at /app,
 its saves at /save, a tmpfs /tmp, the GPU's nodes, its pads (the
-clones in /dev/couchmix-pads, as /dev/input), the Wayland and PipeWire
-sockets, the shim, and nothing else. No capabilities,
+clones in /dev/couchmix-pads, as /dev/input), the Wayland, PipeWire and
+PipeWire's PulseAudio sockets, the shim, and nothing else. No capabilities,
 and a seccomp filter on top. Needs bubblewrap and python3-seccomp.
 """
 
@@ -337,7 +337,11 @@ class Jail:
         way = self.wayland_socket()
         if way:
             a += ["--ro-bind", way, f"{rt}/wayland-0"]
-        a += ["--ro-bind-try", os.path.join(self.runtime_dir(), "pipewire-0"), f"{rt}/pipewire-0"]
+        # Sound: PipeWire's own socket, and its PulseAudio one, which SDL2
+        # tries before PipeWire's (then ALSA, which has no device here),
+        # as do libpulse and OpenAL. Both are the same PipeWire.
+        a += ["--ro-bind-try", os.path.join(self.runtime_dir(), "pipewire-0"), f"{rt}/pipewire-0",
+              "--ro-bind-try", os.path.join(self.runtime_dir(), "pulse", "native"), f"{rt}/pulse/native"]
         if self.shim:
             a += ["--ro-bind", self.shim, JAIL_SHIM]
         audio = self.disk_audio()
