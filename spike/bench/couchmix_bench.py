@@ -854,9 +854,11 @@ def sc_restart_game(ctx):
     ctx.sup.wait_state("idle", m, 10)
 
     def argv(launch):
-        """The runner's command line, past systemd-run's (its unit name differs)."""
+        """The game's command line in its jail: past the last "--", after
+        systemd-run's (its unit name differs) and bwrap's (its sockets and
+        fds do)."""
         cmd = launch["cmd"]
-        return cmd[cmd.index("--") + 1:] if "--" in cmd else cmd
+        return cmd[len(cmd) - cmd[::-1].index("--"):] if "--" in cmd else cmd
     same = second["t"] > first["t"] and argv(second) == argv(first)
     ok = (r.get("ok") and term and term.get("reason") == "quit" and term.get("restart") is True
           and running and "idle" not in states and same and not shown)
