@@ -240,6 +240,7 @@ import json
 import os
 import re
 import selectors
+import shutil
 import signal
 import socket
 import subprocess
@@ -247,9 +248,12 @@ import sys
 import threading
 import time
 import traceback
+import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library import store, validate  # noqa: E402
+from runner import jail as cartjail, manifest as cartmanifest  # noqa: E402
+from runner.saves import SaveWatch  # noqa: E402
 
 LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "discard_download",
                     "uninstall", "remove",
@@ -270,26 +274,15 @@ RUN_LOG_HEAD = 64 * 1024  # what's kept of a run's .log when it's cut back
 
 # ─── Small helpers ────────────────────────────────────────────────────────
 
-def runner_line(log, prefix):
-    """(line number, text without "wasmcart: ") of the last log line that
-    starts with prefix, or (-1, None)."""
-    found, at = None, -1
-    for i, line in enumerate(log.splitlines()):
-        if line.startswith(prefix):
-            found, at = line, i
-    return at, (found.split("wasmcart: ", 1)[-1].strip() if found else None)
+# A dev cart's refusals that say what kind of program it is, kept as the
+# validator gives them; any other is "malformed", as the bench knows it.
+DEV_REASONS = ("format_unsupported", "runtime_unsupported", "bad_elf", "static_binary", "no_present",
+               "save_too_large", "bad_exec", "bad_env")
 
-
-ABI_MISMATCH = re.compile(r"cart=(\d+), host supports")
-
-
-def abi_mismatch(line):
-    """The runner's "ABI version mismatch: cart=3, host supports 4-4. ..."
-    as (reason, detail), in the validator's words; its own line when the
-    cart's version can't be read from it."""
-    m = ABI_MISMATCH.search(line or "")
-    refusal = validate.abi_refusal(int(m.group(1))) if m else None
-    return refusal or ("abi_unsupported", line)
+# Lines in a run's log that say why a game never started: the dynamic
+# loader's, and bwrap's own (the jail couldn't be built).
+MISSING_LIBRARY = re.compile(r"error while loading shared libraries: ([^:\n]+)")
+JAIL_FAILED = re.compile(r"^bwrap: (.*)$", re.M)
 
 
 def oom_kills_in(cgroup):
@@ -535,7 +528,14 @@ class Game:
         self.tasks_base = tasks_base
         self.tasks_rebased = False  # tasks_where moved to its scope's parent
         self.tasks_peak = None  # the scope's pids.peak, or the most threads seen
-        self.cart_abi = None  # the ABI the runner refused the cart for, from its line
+        # The jail (milestone 021): bwrap is proc; the game itself is
+        # game_pid, found from bwrap's info fd, and jail_pid is the jail's
+        # first process (bwrap's reaper), whose death takes all of it.
+        self.jail = None
+        self.ctl_w = None  # the control pipe's write end: S, R, Q to the shim
+        self.game_pid = None
+        self.save_dir = None
+        self.saves = None  # SaveWatch
         # A launch under way, until it has launched (Supervisor.launched) or
         # ended; on disk meanwhile, so a supervisor that dies first counts it.
         self.pending = True
@@ -577,7 +577,6 @@ class Supervisor:
         self.dev_builds = {}  # dev cart -> [size, mtime_ns] of the file last launched (dev_build)
         self.launch_seq = self.last_run()
         self.mem_max = parse_bytes(args.memory_max)
-        self.mem_budget = parse_bytes(args.memory_budget or args.memory_max)
         self.max_cart = parse_bytes(args.max_cart_bytes) if args.max_cart_bytes else validate.CAPS["wasc_bytes"]
         max_entry = parse_bytes(args.max_entry_bytes) if args.max_entry_bytes else validate.CAPS["entry_bytes"]
         # One set of caps for every check of a cart: the download's, a cart
@@ -752,29 +751,47 @@ class Supervisor:
 
     # ── launch ──
     def check_dev_cart(self, cart, path):
-        """A dev cart gets the install-time validator at launch, cached until
-        the file changes. Returns (info, None) or (info, (reason, detail))."""
+        """A dev cart: a .cmx in --carts, validated and unpacked to
+        --dev-trees, cached until the file changes; or a tree there (a
+        directory with its manifest.json), used as it is.
+        Returns (info, tree, None) or (info, None, (reason, detail))."""
+        if os.path.isdir(path):
+            info = {"bytes": None}
+            try:
+                with open(os.path.join(path, "manifest.json"), "rb") as f:
+                    man = cartmanifest.Manifest(cartmanifest.loads(f.read()))
+                cartjail.check_program(path, man)
+            except cartmanifest.Refused as e:
+                return info, None, (e.reason, e.detail)
+            except OSError as e:
+                return info, None, ("manifest_damaged", f"{cart}: {e.strerror}")
+            return info, path, None
         st = os.stat(path)
         key = (st.st_size, st.st_mtime_ns)
         cached = self.dev_checks.get(path)
         if cached and cached[0] == key:
-            res = cached[1]
+            res, tree = cached[1], cached[2]
         else:
             # Under the lock, so not the full CRC pass: a dev cart is
             # copied here by hand, not downloaded.
-            res = validate.validate(path, memory_budget=self.mem_budget, caps=self.caps, full=False)
-            self.dev_checks[path] = (key, res)
-        wasm = res["wasm"] or {}
-        info = {"bytes": res["size"], "gl": res["meta"].get("gl"), "mem_min_bytes": wasm.get("mem_min_bytes"),
-                "mem_max_bytes": wasm.get("mem_max_bytes"), "mem_imported": wasm.get("mem_imported"),
-                "validation": {"reason": res["reason"], "took_s": res["took_s"]}}
+            res = validate.validate(path, caps=self.caps, full=False)
+            tree = None
+            if res["ok"]:
+                tree = os.path.join(self.args.dev_trees, os.path.splitext(cart)[0])
+                try:
+                    shutil.rmtree(tree, ignore_errors=True)
+                    validate.extract(path, tree)
+                except (OSError, cartmanifest.Refused, zipfile.BadZipFile) as e:
+                    res = dict(res, ok=False, reason="zip_damaged", detail=f"unpacking it failed: {e}")
+                    tree = None
+            self.dev_checks[path] = (key, res, tree)
+        info = {"bytes": res["size"], "validation": {"reason": res["reason"], "took_s": res["took_s"]}}
         if not res["ok"]:
             # The reasons the milestone 001/002 bench knows, kept.
-            reason = {"memory_over_budget": "memory_over_budget", "abi_unsupported": "abi_unsupported",
-                      "abi_too_new": "abi_too_new", "too_large": "cart_too_large",
-                      "file_too_large": "cart_too_large"}.get(res["reason"], "malformed")
-            return info, (reason, res["detail"])
-        return info, None
+            reason = {"too_large": "cart_too_large", "file_too_large": "cart_too_large"}.get(
+                res["reason"], res["reason"] if res["reason"] in DEV_REASONS else "malformed")
+            return info, None, (reason, res["detail"])
+        return info, tree, None
 
     def check_library_game(self, gid):
         """Returns (rec, info, None) or (rec, info, (reason, detail)), or
@@ -790,33 +807,10 @@ class Supervisor:
         problem = self.library.check_installed(gid)
         if problem:
             return rec, None, problem
-        wasm = (rec.get("validation") or {}).get("wasm") or {}
-        info = {"bytes": rec["size"], "gl": rec.get("gl"), "mem_min_bytes": wasm.get("mem_min_bytes"),
-                "mem_max_bytes": wasm.get("mem_max_bytes"), "mem_imported": wasm.get("mem_imported")}
-        return rec, info, None
+        return rec, {"bytes": rec["size"]}, None
 
     def precheck_limits(self, key, info):
-        """The checks that depend on this supervisor's settings and history."""
-        mem_min = info.get("mem_min_bytes") or 0
-        if mem_min > self.mem_budget:
-            return ("memory_over_budget",
-                    f"needs {mem_min >> 20} MiB at start > budget {self.mem_budget >> 20} MiB")
-        # An imported memory's maximum (a threaded cart's: the most its
-        # threads may grow it to) counts at install: at a launch too, under
-        # this supervisor's budget.
-        mem_max = info.get("mem_max_bytes")
-        if info.get("mem_imported") and mem_max is not None and mem_max > self.mem_budget:
-            return ("memory_over_budget",
-                    f"its memory can grow to {mem_max >> 20} MiB > budget {self.mem_budget >> 20} MiB")
-        # Most carts declare no memory maximum, so the declared maximum can't
-        # gate launches; the cgroup's MemoryMax is the real limit.
-        if self.args.reject_declared_max:
-            mem_max = info.get("mem_max_bytes")
-            what = "declares" if mem_max is not None else "has no maximum, so may use"
-            mem_max = mem_max if mem_max is not None else 65536 * 65536
-            if mem_max > self.mem_budget:
-                return ("memory_over_budget",
-                        f"{what} {mem_max >> 20} MiB > budget {self.mem_budget >> 20} MiB")
+        """The checks that depend on this supervisor's history."""
         if self.failures.get(key, 0) >= self.args.max_failures:
             return ("repeated_failures",
                     f"failed {self.failures[key]} times in a row; reset to try again")
@@ -828,44 +822,47 @@ class Supervisor:
 
     def launch(self, cart=None, extra_args=(), pads=None, game=None, profile=None):
         """profile: the active one's, but for a restart's relaunch, which is
-        the game's."""
+        the game's. extra_args go on the game's command line."""
         with self.lock:
             if self.game:
                 return {"ok": False, "error": "a game is already running"}
             profile = profile or self.library.active
             if not self.library.profile(profile):
                 return {"ok": False, "error": f"no such profile: {profile}"}
-            net_args = []
             if game:
                 rec, info, problem = self.check_library_game(game)
                 if rec is None:
                     return {"ok": False, "error": problem}
-                key, gid, path = game, game, self.library.cart(game)
-                save_path = self.library.save_path(game, profile)
+                key, gid, tree = game, game, self.library.cart(game)
+                save_dir = self.game_save_dir(game, profile)
                 label = game
                 problem = problem or self.precheck_limits(key, info)
-                # Fails closed: a game nobody has said yes for stays offline,
-                # whatever its manifest grants.
-                if rec.get("network") != "allow":
-                    net_args = ["--no-net"]
             else:
                 cart = os.path.basename(cart or "")
                 path = os.path.join(self.args.carts, cart)
-                if not cart or not os.path.isfile(path):
+                if not cart or not os.path.exists(path):
                     return {"ok": False, "error": f"no such cart: {cart}"}
                 key, gid = cart, None
                 label = os.path.splitext(cart)[0]
-                save_path = os.path.join(self.library.profile_dir(profile), f"dev-{label}.sav")
+                save_dir = os.path.join(self.library.profile_dir(profile), f"dev-{label}")
                 self.dev_build(cart)
-                info, problem = self.check_dev_cart(cart, path)
+                info, tree, problem = self.check_dev_cart(cart, path)
                 problem = problem or self.precheck_limits(key, info)
+            man = None
+            if not problem:
+                try:
+                    with open(os.path.join(tree, "manifest.json"), "rb") as f:
+                        man = cartmanifest.Manifest(cartmanifest.loads(f.read()))
+                except cartmanifest.Refused as e:
+                    problem = (e.reason, e.detail)
+                except OSError as e:
+                    problem = ("not_installed", f"the cart's files are gone: {e.strerror}")
             self.events.write("precheck", cart=key, game=gid, info=info, problem=problem)
             if problem:
                 return self.reject(key, gid, *problem)
-            os.makedirs(os.path.dirname(save_path), exist_ok=True)
-            save_args = ["--save", save_path]
-            if self.args.save_every > 0:
-                save_args += ["--save-every", str(self.args.save_every)]
+            if extra_args:
+                man.exec = man.exec + [str(a) for a in extra_args]
+            os.makedirs(save_dir, exist_ok=True)
 
             self.launch_seq += 1
             os.makedirs(self.run_dir, exist_ok=True)
@@ -874,38 +871,27 @@ class Supervisor:
             frames_path = os.path.join(self.run_dir, stem + ".frames")
 
             r, w = os.pipe()
+            ctl_r, ctl_w = os.pipe()
             env = dict(os.environ)
-            env["COUCHMIX_HEARTBEAT_FD"] = str(w)
-            env["SDL_VIDEO_WAYLAND_WMCLASS"] = "couchmix-game"
-            env["SDL_VIDEO_X11_WMCLASS"] = "couchmix-game"
-            # SDL drops gamepad input for a window without keyboard focus, and
-            # a seat with only gamepads attached has no keyboard to focus.
-            env["SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"] = "1"
-            # Read pads through evdev and the kernel drivers only. With
-            # hidraw access SDL would switch to its HIDAPI drivers, and the
-            # launcher and the game would each send the pad their own init,
-            # LED and rumble commands.
-            env["SDL_JOYSTICK_HIDAPI"] = "0"
-            # The bottom face button is A, whatever is printed on it, as the
-            # cart ABI says. The launcher does the same.
-            env["SDL_GAMECONTROLLER_USE_BUTTON_LABELS"] = "0"
-            # Sticky player slots, seeded with the launcher's numbering.
-            pads = self.slots if pads is None else pads
-            env["COUCHMIX_PAD_SLOTS"] = ",".join(
-                f"{slot}={v['key'] if isinstance(v, dict) else v}" for slot, v in sorted(pads.items())
-                if (v['key'] if isinstance(v, dict) else v))
-            env["COUCHMIX_KEYBOARD_PAD"] = "1" if self.args.keyboard_pad else "0"
             # Explicit, because SDL2 prefers X11 whenever DISPLAY is set and
-            # labwc exports one for Xwayland: left alone, every game would run
-            # through Xwayland.
+            # labwc exports one for Xwayland (not in the jail anyway).
             if self.args.video_driver:
                 env["SDL_VIDEODRIVER"] = self.args.video_driver
-            if info.get("gl") and self.args.gl_video_driver:
-                env["SDL_VIDEODRIVER"] = self.args.gl_video_driver
+            extra_env = {}
             for kv in self.args.game_env:
                 k, _, v = kv.partition("=")
-                env[k] = v
-            cmd = [self.args.runner, path] + save_args + net_args + self.args.runner_arg + list(extra_args)
+                extra_env[k] = v
+            j = cartjail.Jail(tree, save_dir, man, heartbeat_fd=w, control_fd=ctl_r,
+                              fullscreen="--fullscreen" in self.args.runner_arg, environ=env,
+                              extra_env=extra_env, bwrap=self.args.bwrap, die_with_parent=False)
+            try:
+                jail_cmd, fds = j.build()
+            except (OSError, RuntimeError) as e:
+                for fd in (r, w, ctl_r, ctl_w):
+                    os.close(fd)
+                j.close()
+                return self.reject(key, gid, "jail_failed", f"the jail couldn't be set up: {e}")
+            cmd = jail_cmd
             unit = None
             if self.args.scope:
                 unit = f"couchmix-game-{os.getpid()}-{self.launch_seq}"
@@ -921,30 +907,116 @@ class Supervisor:
             oom_base = 0 if unit else oom_kills_in(ours)
             tasks_where = self.tasks_fallback(unit, ours)
             tasks_base = tasks_refused_in(tasks_where) if tasks_where else 0
-            # Appending, so cut_run_log can truncate it under the runner.
+            # Appending, so cut_run_log can truncate it under the game.
             logf = open(log_path, "a")
-            proc = subprocess.Popen(cmd, env=env, pass_fds=(w,), stdout=logf,
-                                    stderr=subprocess.STDOUT, start_new_session=True)
+            try:
+                proc = subprocess.Popen(cmd, env=env, pass_fds=fds, stdout=logf,
+                                        stderr=subprocess.STDOUT, start_new_session=True)
+            except OSError as e:
+                logf.close()
+                for fd in (r, w, ctl_r, ctl_w):
+                    os.close(fd)
+                j.close()
+                return self.reject(key, gid, "jail_failed", f"bwrap didn't start: {e}")
             os.close(w)
+            os.close(ctl_r)
+            j.close()
             logf.close()
-            self.game = Game(key, proc, r, unit, log_path, frames_path, game_id=gid, save_path=save_path,
+            self.game = Game(key, proc, r, unit, log_path, frames_path, game_id=gid, save_path=save_dir,
                              spec={"cart": cart, "extra_args": list(extra_args), "game": game, "profile": profile},
                              frames_max=self.frames_max, oom_base=oom_base, tasks_where=tasks_where,
                              tasks_base=tasks_base, profile=profile)
+            g = self.game
+            g.jail, g.ctl_w, g.save_dir = j, ctl_w, save_dir
+            g.saves = SaveWatch(save_dir, man.save_max)
             self.write_pidfile()
             self.save_failures(key)  # the launch is pending
             self.events.write("launch", cart=key, game=gid, pid=proc.pid, unit=unit, cmd=cmd,
-                              gl=info.get("gl"), video_driver=env.get("SDL_VIDEODRIVER"),
-                              log=log_path, frames=frames_path, save=save_path, profile=profile,
-                              network="deny" if net_args else "manifest" if not gid else "allow")
+                              video_driver=env.get("SDL_VIDEODRIVER"), log=log_path, frames=frames_path,
+                              save=save_dir, profile=profile, network="none")
             if gid:
-                self.game.played_before = self.library.mark_played(gid, profile)
-            threading.Thread(target=self.read_heartbeat, args=(self.game,), daemon=True).start()
-            threading.Thread(target=self.wait_game, args=(self.game,), daemon=True).start()
+                g.played_before = self.library.mark_played(gid, profile)
+            threading.Thread(target=self.read_heartbeat, args=(g,), daemon=True).start()
+            threading.Thread(target=self.wait_game, args=(g,), daemon=True).start()
+            threading.Thread(target=self.find_game, args=(g,), daemon=True).start()
+            threading.Thread(target=self.watch_saves, args=(g,), daemon=True).start()
             # Off the loop: deleting files on the card can take a while.
             threading.Thread(target=self.prune_runs, args=(stem,), daemon=True).start()
             self.set_state("launching")
             return {"ok": True, "pid": proc.pid, "unit": unit}
+
+    def game_save_dir(self, gid, profile):
+        """A library game's save directory: the store's, <saves>/<profile>/<id>/."""
+        if hasattr(self.library, "save_dir"):
+            return self.library.save_dir(gid, profile)
+        return os.path.splitext(self.library.save_path(gid, profile))[0]
+
+    def find_game(self, game):
+        """The game's pid outside the jail, from bwrap's info fd: the pid
+        signals go to. Then the pidfile says it too."""
+        pid = game.jail.game_pid(timeout=10.0)
+        with self.lock:
+            game.game_pid = pid
+            self.events.write("game_pid", cart=game.cart, pid=pid, jail_pid=game.jail.child_pid)
+            if self.game is game:
+                self.write_pidfile()
+
+    def watch_saves(self, game):
+        """The game's save directory, four times a second, until it ends: a
+        save that has settled is a saved event; one over the manifest's
+        space ends the game (save_too_large)."""
+        while game.proc.poll() is None:
+            time.sleep(0.25)
+            try:
+                saved, over = game.saves.poll()
+            except OSError:
+                continue
+            with self.lock:
+                if self.game is not game or game.kill_reason:
+                    if game.proc.poll() is not None:
+                        break
+                    continue
+                if over:
+                    self.kill_game("save_too_large", over)
+                    break
+                if saved:
+                    self.events.write("saved", cart=game.cart, game=game.game_id, bytes=game.saves.total)
+                    self.broadcast({"event": "saved", "cart": game.cart, "game": game.game_id,
+                                    "id": game.game_id, "frame": None})
+
+    # ── signals to the game in its jail ──
+    def to_game(self, game, sig):
+        """sig, as the old runner took it, to the game in its jail:
+        SIGUSR1/SIGUSR2 are the shim's pause and resume (the control pipe);
+        SIGTERM is the game's, with a Q so a paused one lets go; SIGKILL
+        is the jail's first process, which takes every process in it;
+        SIGSTOP and SIGCONT go to bwrap's process group, which the game is
+        in."""
+        if sig in (signal.SIGUSR1, signal.SIGUSR2, signal.SIGTERM) and game.ctl_w is not None:
+            try:
+                os.write(game.ctl_w, {signal.SIGUSR1: b"S", signal.SIGUSR2: b"R", signal.SIGTERM: b"Q"}[sig])
+            except OSError:
+                pass
+            if sig != signal.SIGTERM:
+                return
+        if sig in (signal.SIGSTOP, signal.SIGCONT):
+            try:
+                os.killpg(game.pid, sig)
+            except OSError:
+                pass
+            return
+        if sig == signal.SIGTERM:
+            pid = game.game_pid or game.jail.game_pid(timeout=0.2)
+            if pid:
+                os.kill(pid, sig)
+                return
+            sig = signal.SIGKILL  # not started yet: take the jail down
+        for pid in (game.jail.child_pid, game.pid):
+            if pid:
+                try:
+                    os.kill(pid, sig)
+                except ProcessLookupError:
+                    pass
 
     # ── run logs ──
     def last_run(self):
@@ -996,9 +1068,9 @@ class Supervisor:
     def cut_run_log(self, game):
         """A cart that logs every frame would fill the card. Past
         --run-log-max the run's log is cut back to its first RUN_LOG_HEAD
-        bytes, which hold the load (classify_exit's refusals,
-        save_locked's region line), and a note; the runner's later lines
-        go after it, since its stdout appends. Its last lines, which
+        bytes, which hold the load (the loader's and bwrap's lines
+        classify_exit reads), and a note; the game's later lines go after
+        it, since its stdout appends. Its last lines, which
         classify_exit reads, are the newest ones either way."""
         try:
             if os.path.getsize(game.log_path) <= self.run_log_max:
@@ -1308,7 +1380,7 @@ class Supervisor:
                     game.tasks_base = tasks_refused_in(parent) - n
             game.tasks_refused = max(game.tasks_refused, n)
             peak = read_number(os.path.join(game.cgroup, "pids.peak")) if game.unit else None
-            peak = peak or thread_count(game.pid)
+            peak = peak or thread_count(game.game_pid or game.pid)
             if peak:
                 game.tasks_peak = max(game.tasks_peak or 0, peak)
         if ended and game.tasks_where:
@@ -1333,6 +1405,12 @@ class Supervisor:
 
     def wait_game(self, game):
         rc = game.proc.wait()
+        if game.ctl_w is not None:
+            try:
+                os.close(game.ctl_w)
+            except OSError:
+                pass
+            game.ctl_w = None
         self.read_oom_kills(game)
         self.read_mem_peak(game)
         self.read_tasks(game, ended=True)
@@ -1364,8 +1442,7 @@ class Supervisor:
                                     consecutive_failures=self.failures.get(game.cart, 0))
             if game.game_id:
                 self.library.record_run(game.game_id, game.started_wall, ran_s, reason, detail, rc,
-                                        game.mem_peak, save_locked=self.save_locked(game),
-                                        cart_abi=game.cart_abi, tasks_peak=game.tasks_peak)
+                                        game.mem_peak, tasks_peak=game.tasks_peak)
             if game.unit:
                 subprocess.run(["systemctl", "--user", "reset-failed", game.unit + ".scope"],
                                capture_output=True)
@@ -1537,6 +1614,10 @@ class Supervisor:
             self.save_failures(cart)
 
     def classify_exit(self, game, rc):
+        """Why the game ended, from its exit, its cgroup and its log: the
+        loader's line for a library the cart needs and the console
+        lacks, bwrap's for a jail that couldn't be built, or the signal or
+        exit code (bwrap exits 128 + n for a game killed by signal n)."""
         log = ""
         try:
             log = open(game.log_path, errors="replace").read()[-20000:]
@@ -1546,51 +1627,22 @@ class Supervisor:
             if game.unit:
                 return "oom", f"killed at MemoryMax={self.mem_max >> 20} MiB"
             return "oom", "killed by the kernel OOM killer"
-        # The runner's load-time refusals (wasmcart-native couchmix branch):
-        # these carts can never run here. A refusal fails the load, and the
-        # runner then says "failed to load". The same save-region line also
-        # comes after wc_init, when the runner locks the save and plays on;
-        # a cart that then dies before its first frame (a trap in its first
-        # render, no GL) isn't refused, and mustn't be marked unplayable.
-        # The ABI check is the runner's v4 gate: any version but 4, before
-        # the cart's wc_init when its wc_info_t has one already, else after.
         if game.first_frame is None:
-            failed, _ = runner_line(log, "wasmcart: failed to load")
-            at, line = runner_line(log, "wasmcart: ABI version mismatch")
-            if 0 <= at < failed:
-                m = ABI_MISMATCH.search(line or "")
-                game.cart_abi = int(m.group(1)) if m else None
-                return abi_mismatch(line)
-            at, line = runner_line(log, "wasmcart: save region")
-            if 0 <= at < failed and "too large" in line:
-                return "save_too_large", line
-            if 0 <= at < failed and "out of bounds" in line:
-                return "save_invalid", line
-        if "cart trapped" in log:
-            return "trap", "the cart hit a WebAssembly trap"
-        if "failed to load" in log:
-            return "load_failed", "the runner could not load the cart"
-        if rc == 0:
+            m = MISSING_LIBRARY.search(log)
+            if m:
+                return "missing_library", f"the console doesn't have {m.group(1).strip()}, which the game needs"
+            m = JAIL_FAILED.search(log)
+            if m:
+                return "jail_failed", f"the jail couldn't be set up: {m.group(1).strip()}"
+        sig, code = cartjail.exit_reason(rc)
+        if code == 0:
             return "exited", None
-        if rc < 0:
-            return "crashed", f"signal {signal.Signals(-rc).name}"
-        return "crashed", f"exit code {rc}"
-
-    def save_locked(self, game):
-        """The runner's line if it played this game without saving: the
-        save region moved during wc_init, or failed its check there. The
-        save on disk is safe, but nothing from the session was kept, and
-        the game page should say so. Logged at load, so near the start."""
-        try:
-            with open(game.log_path, errors="replace") as f:
-                log = f.read(64 * 1024)
-        except OSError:
-            return None
-        failed, _ = runner_line(log, "wasmcart: failed to load")
-        at, line = runner_line(log, "wasmcart: save region")
-        if at < 0 or at < failed:
-            return None  # none, or the load refused (classify_exit's case)
-        return line
+        if sig:
+            try:
+                return "crashed", f"signal {signal.Signals(sig).name}"
+            except ValueError:
+                return "crashed", f"signal {sig}"
+        return "crashed", f"exit code {code}"
 
     def unit_result(self, unit):
         r = subprocess.run(["systemctl", "--user", "show", "-p", "Result", "--value",
@@ -1608,14 +1660,14 @@ class Supervisor:
                 reason == "cancelled" and sig == signal.SIGKILL):
             # Where it was stuck, before the kill takes that away (see
             # threads_of).
-            extra["threads"] = threads_of(game.pid)
+            extra["threads"] = threads_of(game.game_pid or game.pid)
         self.events.write("kill", cart=game.cart, reason=reason, detail=detail, sig=sig.name, **extra)
         if sig == signal.SIGTERM and game.term_at is None:
             game.term_at = time.monotonic()
         try:
-            os.kill(game.pid, sig)
-            if game.paused and sig != signal.SIGKILL:
-                os.kill(game.pid, signal.SIGCONT)
+            self.to_game(game, sig)
+            if game.paused and sig != signal.SIGKILL and self.args.pause == "sigstop":
+                self.to_game(game, signal.SIGCONT)
                 self.continued(game)
         except ProcessLookupError:
             pass
@@ -1626,7 +1678,7 @@ class Supervisor:
             if not game or self.state != "running":
                 return {"ok": False, "error": f"no running game (state {self.state})"}
             t0 = time.monotonic()
-            os.kill(game.pid, signal.SIGSTOP if self.args.pause == "sigstop" else signal.SIGUSR1)
+            self.to_game(game, signal.SIGSTOP if self.args.pause == "sigstop" else signal.SIGUSR1)
             game.paused = True
             if self.args.pause == "sigstop":
                 game.stopped_at = time.monotonic()
@@ -1655,7 +1707,7 @@ class Supervisor:
                 # would be told it's running (milestone 014's review).
                 return {"ok": False, "error": f"the game is closing ({game.kill_reason})"}
             self.focus("couchmix-game")
-            os.kill(game.pid, signal.SIGCONT if self.args.pause == "sigstop" else signal.SIGUSR2)
+            self.to_game(game, signal.SIGCONT if self.args.pause == "sigstop" else signal.SIGUSR2)
             self.continued(game)
             game.paused = False
             game.last_beat = time.monotonic()  # the watchdog restarts from now
@@ -1826,8 +1878,9 @@ class Supervisor:
     def write_pidfile(self):
         try:
             if self.game:
+                g = self.game
                 with open(self.pidfile(), "w") as f:
-                    f.write(f"{self.game.pid} {self.game.unit or ''}\n")
+                    f.write(f"{g.pid} {g.unit or '-'} {g.game_pid or 0} {(g.jail and g.jail.child_pid) or 0}\n")
             elif os.path.exists(self.pidfile()):
                 os.remove(self.pidfile())
         except OSError:
@@ -1844,14 +1897,29 @@ class Supervisor:
                 self.events.write("reap_stale", unit=unit)
                 subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True)
         try:
-            pid = int(open(self.pidfile()).read().split()[0])
-            os.kill(pid, signal.SIGCONT)
-            os.kill(pid, signal.SIGTERM)
-            self.events.write("reap_stale", pid=pid)
+            # bwrap's pid, its unit, the game's pid and the jail's first
+            # process (see write_pidfile).
+            f = open(self.pidfile()).read().split()
+            pid = int(f[0])
+            game_pid = int(f[2]) if len(f) > 2 else 0
+            jail_pid = int(f[3]) if len(f) > 3 else 0
+            try:
+                os.killpg(pid, signal.SIGCONT)
+            except OSError:
+                pass
+            # The game saves on SIGTERM (a paused one too: the shim lets
+            # it go on SDL's quit); bwrap alone would just die.
+            os.kill(game_pid or pid, signal.SIGTERM)
+            self.events.write("reap_stale", pid=pid, game_pid=game_pid)
             for _ in range(30):
                 time.sleep(0.1)
-                os.kill(pid, 0)
-            os.kill(pid, signal.SIGKILL)
+                os.kill(game_pid or pid, 0)
+            for p in (jail_pid, pid):
+                if p:
+                    try:
+                        os.kill(p, signal.SIGKILL)
+                    except OSError:
+                        pass
         except (OSError, ValueError, IndexError):
             pass
         self.write_pidfile()
@@ -2045,8 +2113,6 @@ def main():
                         "016's play history is its")
     p.add_argument("--profiles", default=None,
                    help="the profiles and the active one (default: profiles.json beside --saves)")
-    p.add_argument("--save-every", type=int, default=10,
-                   help="seconds between the runner's periodic saves (0: only on exit)")
     p.add_argument("--fetch-python", default=sys.executable or "python3")
     p.add_argument("--fetch-cpu-weight", type=int, default=20)
     p.add_argument("--fetch-memory-max", default="512M")
@@ -2054,29 +2120,21 @@ def main():
                    help="seconds without progress (DNS included) before a download gives up")
     p.add_argument("--download-reserve", default="256M",
                    help="free space a download must leave for saves and logs")
-    p.add_argument("--runner", default="wasmcart-run")
-    p.add_argument("--runner-arg", action="append", default=[],
-                   help="extra runner argument (repeatable), e.g. --runner-arg=--fullscreen")
+    p.add_argument("--bwrap", default="bwrap", help="bubblewrap, which builds each game's jail")
+    p.add_argument("--dev-trees", default=None,
+                   help="where dev carts are unpacked to run (default: dev-trees beside --carts)")
+    p.add_argument("--runner-arg", action="append", default=[], choices=["--fullscreen"],
+                   help="--runner-arg=--fullscreen: games' SDL2 windows fullscreen")
     p.add_argument("--game-env", action="append", default=[], help="KEY=VALUE for the game")
     p.add_argument("--video-driver", default="wayland" if os.environ.get("WAYLAND_DISPLAY") else "",
                    help="SDL video driver for games (default: wayland when WAYLAND_DISPLAY is set)")
-    p.add_argument("--gl-video-driver", default="",
-                   help="SDL video driver for GL carts ('' to leave unchanged; x11 sends "
-                        "them through Xwayland, which runners before wasmcart-native#3 needed)")
     p.add_argument("--pause", choices=["sigstop", "coop"], default="coop")
-    p.add_argument("--keyboard-pad", action=argparse.BooleanOptionalAction, default=False,
-                   help="let the keyboard drive pad 0 (off by default: on the Pi the only "
-                        "keyboard is usually the TV remote over HDMI-CEC)")
     p.add_argument("--focus", choices=["wlrctl", "none"], default="wlrctl")
     p.add_argument("--raise-hold", type=float, default=0.5,
                    help="at most this long after a game's first frame, the launcher on top (hold_raise)")
     p.add_argument("--scope", action=argparse.BooleanOptionalAction, default=True,
                    help="run each game in a systemd user scope (default on)")
     p.add_argument("--memory-max", default="1G")
-    p.add_argument("--memory-budget", default=None,
-                   help="largest declared wasm memory allowed (default: --memory-max)")
-    p.add_argument("--reject-declared-max", action=argparse.BooleanOptionalAction, default=False,
-                   help="also reject carts whose declared (or absent) memory maximum is over budget")
     p.add_argument("--max-cart-bytes", default=None,
                    help="the largest cart to download or launch (default: the validator's, "
                         f"{validate.CAPS['wasc_bytes'] >> 30}G)")
@@ -2108,6 +2166,8 @@ def main():
     p.add_argument("--frames-max", default="16M", help="a run's .frames rotates to .frames.1 past this")
     p.add_argument("--run-log-max", default="16M", help="a run's .log is cut back past this")
     args = p.parse_args()
+    if args.dev_trees is None:
+        args.dev_trees = os.path.join(os.path.dirname(os.path.abspath(args.carts)), "dev-trees")
     slow_fsync_for_tests()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     sup = Supervisor(args)

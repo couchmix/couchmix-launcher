@@ -4,12 +4,12 @@
 #   make -C spike/runner          (needs gcc; no other libraries)
 #   make -C spike/runner test     (the shim's own test, against a stub SDL)
 CFLAGS ?= -O2 -g
-CFLAGS += -Wall -Wextra -Wno-unused-parameter -fPIC -fvisibility=hidden
+CFLAGS += -Wall -Wextra -Wno-unused-parameter -fPIC
 
 all: couchmix-shim.so
 
 couchmix-shim.so: shim.c
-	$(CC) $(CFLAGS) -shared -o $@ $< -ldl -lpthread
+	$(CC) $(CFLAGS) -fvisibility=hidden -shared -o $@ $< -ldl -lpthread
 
 tests/libSDL2-stub.so: tests/sdl_stub.c
 	$(CC) $(CFLAGS) -shared -o $@ $<

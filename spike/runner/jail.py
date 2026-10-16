@@ -190,7 +190,8 @@ class Jail:
     command; close() closes them once bwrap has started (or failed to)."""
 
     def __init__(self, root, save_dir, man, *, heartbeat_fd=None, control_fd=None, fullscreen=False,
-                 environ=None, extra_env=None, input_dir="/dev/input", render=None, bwrap=BWRAP, shim=None):
+                 environ=None, extra_env=None, input_dir="/dev/input", render=None, bwrap=BWRAP, shim=None,
+                 die_with_parent=True):
         self.root = os.path.abspath(root)
         self.save_dir = os.path.abspath(save_dir)
         self.man = man
@@ -202,6 +203,9 @@ class Jail:
         self.input_dir = input_dir
         self.render = render_node() if render is None else (render or None)
         self.bwrap = bwrap
+        # The supervisor's jails outlive it, as the old runner did: the next
+        # supervisor SIGTERMs a game left behind, so it saves (reap_stale).
+        self.die_with_parent = die_with_parent
         self.shim = shim or find_shim()
         self.uid, self.gid = os.getuid(), os.getgid()
         try:
@@ -222,6 +226,9 @@ class Jail:
         e.update({
             "HOME": "/save", "PATH": "/usr/bin:/bin", "USER": self.user, "LOGNAME": self.user,
             "TMPDIR": "/tmp", "XDG_RUNTIME_DIR": f"/run/user/{uid}",
+            # Caches (Mesa's shaders, fontconfig's) aren't saves: they'd
+            # count against the save space, and come back on their own.
+            "XDG_CACHE_HOME": "/tmp/.cache",
             "SDL_VIDEO_WAYLAND_WMCLASS": APP_ID, "SDL_VIDEO_X11_WMCLASS": APP_ID, "SDL_APP_ID": APP_ID,
             "SDL_APP_NAME": APP_ID, "SDL_AUDIO_DEVICE_APP_NAME": APP_ID,
             # Pads through evdev only: with hidraw, SDL's HIDAPI drivers
@@ -274,9 +281,11 @@ class Jail:
         a = [self.bwrap,
              "--unshare-user", "--unshare-pid", "--unshare-net", "--unshare-ipc", "--unshare-uts",
              "--unshare-cgroup-try", "--disable-userns", "--assert-userns-disabled",
-             "--die-with-parent", "--hostname", "couchmix", "--clearenv",
+             "--hostname", "couchmix", "--clearenv",
              "--ro-bind", "/usr", "/usr",
              "--symlink", "usr/lib", "/lib", "--symlink", "usr/bin", "/bin", "--symlink", "usr/sbin", "/sbin"]
+        if self.die_with_parent:
+            a.insert(1, "--die-with-parent")
         if os.path.isdir("/usr/lib64"):
             a += ["--symlink", "usr/lib64", "/lib64"]
         for p in ETC:

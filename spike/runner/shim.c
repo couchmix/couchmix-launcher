@@ -143,7 +143,7 @@ static void *control(void *arg)
         if (n < 0 && errno == EINTR)
             continue;
         if (n <= 0)
-            break; /* the supervisor is gone: nothing will pause us again */
+            break; /* the supervisor is gone: the next one SIGTERMs the game */
         pthread_mutex_lock(&mu);
         if (c == 'S')
             pause_wanted = 1;
@@ -154,10 +154,6 @@ static void *control(void *arg)
         pthread_cond_broadcast(&cv);
         pthread_mutex_unlock(&mu);
     }
-    pthread_mutex_lock(&mu);
-    pause_wanted = 0;
-    pthread_cond_broadcast(&cv);
-    pthread_mutex_unlock(&mu);
     return NULL;
 }
 
@@ -479,10 +475,13 @@ static void mask_held(void)
 
 /* ── the pause ─────────────────────────────────────────────────────────── */
 
+#define SDL_QUIT_EVENT 0x100
+
 static void pause_here(void)
 {
     void (*pump)(void) = dlsym(RTLD_NEXT, "SDL_PumpEvents");
     void (*flush)(uint32_t, uint32_t) = dlsym(RTLD_NEXT, "SDL_FlushEvents");
+    int (*has_event)(uint32_t) = dlsym(RTLD_NEXT, "SDL_HasEvent");
     beat('S', frame, now_us());
     audio_pause(1);
     uint64_t last = now_us();
@@ -497,6 +496,13 @@ static void pause_here(void)
         pthread_mutex_unlock(&mu);
         if (pump)
             pump();
+        /* SIGTERM to a paused SDL game: SDL's handler queues SDL_QUIT,
+         * which the game can only see once it's let go. */
+        if (has_event && has_event(SDL_QUIT_EVENT)) {
+            pthread_mutex_lock(&mu);
+            quitting = 1;
+            break;
+        }
         if (now_us() - last >= 500000) {
             last = now_us();
             beat('P', frame, last);
