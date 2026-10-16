@@ -175,10 +175,13 @@ class Steps(unittest.TestCase):
     def test_no_wasmcart_runner(self):
         """Milestone 021: the runner is the repo's own (spike/runner); no
         pin, no libnode, no runner build in the image."""
-        for path in (("spike", "pi", "setup.sh"), ("spike", "pi", "steps", "runner.sh"), ("image", "customize.sh")):
+        for path in (("spike", "pi", "setup.sh"), ("image", "customize.sh")):
             text = read(*path)
             for word in ("WASMCART", "LIBNODE", "wasmcart-native", "libnode"):
-                self.assertNotIn(word, text.replace("the wasmcart runner left", ""), "/".join(path))
+                self.assertNotIn(word, text, "/".join(path))
+        runner = read("spike", "pi", "steps", "runner.sh")
+        for word in ("git clone", "cmake", "curl"):
+            self.assertNotIn(word, runner, "nothing fetched or built but the shim")
 
     def test_the_shim_is_built_and_stamped(self):
         runner = read("spike", "pi", "steps", "runner.sh")
