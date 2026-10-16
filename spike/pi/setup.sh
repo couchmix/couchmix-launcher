@@ -26,6 +26,7 @@ step_labwc_session
 step_user_units
 step_input_group
 step_pad_touchpads
+step_virtual_pads
 step_pad_leds
 step_switch_hidraw
 step_wifi_polkit

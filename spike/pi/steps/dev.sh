@@ -13,28 +13,24 @@ step_carts() {
 }
 
 step_bench_extras() {
-  say "uinput, uhid and hid-tools for the bench's virtual and fake Bluetooth pads"
-  # The bench's virtual gamepad is a uinput device, and fake_pads.py makes
-  # DualShock 4 and DualSense pads out of uhid, which the real
-  # hid-playstation driver binds to. Both nodes are root-only by default,
-  # and nothing but the bench and the tests needs them: a console from the
-  # image gets these rules only in developer mode (its extras), as any
-  # process in the input group could make a keyboard with uinput.
-  # (evtest and iperf3 are in PKGS_BENCH.) On a console from the image
-  # they're developer mode's extras already, and left to it, so turning it
-  # off takes them away.
+  say "uhid and hid-tools for the bench's fake Bluetooth pads"
+  # fake_pads.py makes DualShock 4 and DualSense pads out of uhid, which the
+  # real hid-playstation driver binds to. Its node is root-only by default,
+  # and nothing but the bench and the tests needs it: a console from the
+  # image gets this rule only in developer mode (its extras). (uinput, for
+  # the bench's virtual gamepad, is every console's since milestone 021:
+  # step_virtual_pads. evtest and iperf3 are in PKGS_BENCH.) On a console
+  # from the image they're developer mode's extras already, and left to it,
+  # so turning it off takes them away.
   if image_console; then
     echo "a console from the image: developer mode's extras have these ($(/usr/local/libexec/couchmix-devmode status \
       2>/dev/null | sed -n 's/.*"state": "\([a-z]*\)".*/\1/p' | head -n 1 || true))"
     return
   fi
-  echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' \
-    | sudo tee /etc/udev/rules.d/60-couchmix-uinput.rules > /dev/null
   echo 'KERNEL=="uhid", GROUP="input", MODE="0660"' \
     | sudo tee /etc/udev/rules.d/60-couchmix-uhid.rules > /dev/null
   udev_reload
   if live; then
-    sudo udevadm trigger /dev/uinput 2>/dev/null || true
     sudo udevadm trigger /dev/uhid 2>/dev/null || true
   fi
   # hid-tools is only on PyPI. The venv sees the system packages (evdev).

@@ -30,6 +30,27 @@ step_pad_touchpads() {
   udev_reload
 }
 
+step_virtual_pads() {
+  say "a game's pads: couchmix-input's clones, in /dev/couchmix-pads"
+  # couchmix-input clones each pad a game plays with through uinput
+  # (milestone 021), on every console, so /dev/uinput is the input group's
+  # (it was developer mode's alone before; a game never sees it: its jail's
+  # /dev has no uinput). Each clone's node is made again in
+  # /dev/couchmix-pads (couchmix-pad-node), which is a game's /dev/input.
+  echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' \
+    | sudo tee /etc/udev/rules.d/60-couchmix-uinput.rules > /dev/null
+  echo uinput | sudo tee /etc/modules-load.d/couchmix-uinput.conf > /dev/null
+  echo 'd /dev/couchmix-pads 0755 root root -' | sudo tee /etc/tmpfiles.d/couchmix-pads.conf > /dev/null
+  sudo install -D -m 755 "$SPIKE/pi/udev/couchmix-pad-node" /usr/local/libexec/couchmix-pad-node
+  sudo install -m 644 "$SPIKE/pi/udev/71-couchmix-pads.rules" /etc/udev/rules.d/71-couchmix-pads.rules
+  udev_reload
+  if live; then
+    sudo modprobe uinput 2>/dev/null || true
+    sudo systemd-tmpfiles --create /etc/tmpfiles.d/couchmix-pads.conf 2>/dev/null || sudo mkdir -p /dev/couchmix-pads
+    sudo udevadm trigger /dev/uinput 2>/dev/null || true
+  fi
+}
+
 step_pad_leds() {
   say "pad LEDs show the player number"
   # The launcher writes each pad's player LEDs (and a DualShock 4's lightbar)

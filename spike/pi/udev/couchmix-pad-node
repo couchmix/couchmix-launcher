@@ -1,0 +1,27 @@
+#!/bin/sh
+# couchmix-pad-node add|remove NODE [MAJOR MINOR] (milestone 021): run by
+# udev (71-couchmix-pads.rules) for couchmix-input's clones of the pads,
+# "couchmix/padN" by phys. Each clone's node goes in /dev/couchmix-pads,
+# which a game's jail has as its /dev/input: only these, never a real pad
+# or a keyboard.
+set -eu
+dir=/dev/couchmix-pads
+case $1 in
+  event[0-9]*) echo "couchmix-pad-node: add or remove first" >&2; exit 2 ;;
+esac
+node=$2
+case $node in
+  event[0-9]*) ;;
+  *) echo "couchmix-pad-node: not an event node: $node" >&2; exit 2 ;;
+esac
+case $1 in
+  add)
+    mkdir -p "$dir"
+    rm -f "$dir/$node"
+    mknod -m 0660 "$dir/$node" c "$3" "$4"
+    chgrp input "$dir/$node"
+    ;;
+  remove)
+    rm -f "$dir/$node"
+    ;;
+esac

@@ -19,14 +19,16 @@ user: the verb is in the unit's name, the user's name in a root-owned file.
           kill services until it fires), the user in systemd-journal (the
           bench reads the journal, and the image's user isn't in adm),
           iperf3, evtest and python3-venv from apt (and what apt brings
-          with them, no more), the uhid and uinput rules, and hid-tools in
+          with them, no more), the uhid rule, and hid-tools in
           ~/couchmix/venv (made as the user). Only what wasn't there
           already, and each is written down before it's made, so off takes
           away what this put there, and only that, even when it was stopped
           part way.
   off     the user's authorized_keys (and authorized_keys2), the sudo
           rule, SSH (stopped, disabled, its sessions ended) and the extras,
-          all gone; /dev/uinput and /dev/uhid root's alone again.
+          all gone; /dev/uhid root's alone again. (/dev/uinput is the
+          input group's on every console since milestone 021: couchmix-input
+          clones a game's pads with it.)
   boot    at boot, from couchmix-devmode-boot.service, when the card's
           boot partition has couchmix-dev.pub: its first public key goes
           into the user's authorized_keys, developer mode goes on, and the
@@ -79,7 +81,6 @@ EXTRA_PACKAGES = ("iperf3", "evtest", "python3-venv")
 VENV_PACKAGES = ("hid-tools==0.12", "pyudev")
 RULES = {
     "uhid": 'KERNEL=="uhid", GROUP="input", MODE="0660"\n',
-    "uinput": 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"\n',
 }
 # The bench reads the journal (spike/bench/boot_time.py). Raspberry Pi OS
 # keeps it in memory, one file for everyone, which root, adm and this group
@@ -277,7 +278,7 @@ class Paths:
         self.sshd_conf = j("etc", "ssh", "sshd_config.d", "00-couchmix-dev.conf")
         self.rules = {name: j("etc", "udev", "rules.d", f"60-couchmix-{name}.rules") for name in RULES}
         self.boot_key = j("boot", "firmware", "couchmix-dev.pub")
-        self.dev = j("dev")  # /dev/uinput and /dev/uhid, which the rules gave the input group
+        self.dev = j("dev")  # /dev/uhid, which the rule gave the input group
         # sshd -t wants its privilege separation directory, which ssh.service
         # makes only as it starts: on a console where SSH never ran, it's not there.
         self.privsep = j("run", "sshd")

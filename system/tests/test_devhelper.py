@@ -321,8 +321,11 @@ class On(HelperBase):
 class Extras(HelperBase):
     def test_only_whats_missing_and_its_written_down(self):
         self.run.dpkg.add("evtest")  # the image has it already
-        os.makedirs(os.path.dirname(self.paths.rules["uinput"]))
-        with open(self.paths.rules["uinput"], "w") as f:
+        # Every console's own uinput rule (milestone 021: couchmix-input's
+        # clones of a game's pads): not developer mode's to make or take.
+        uinput = os.path.join(os.path.dirname(self.paths.rules["uhid"]), "60-couchmix-uinput.rules")
+        os.makedirs(os.path.dirname(uinput))
+        with open(uinput, "w") as f:
             f.write("# the image's\n")
         self.helper().on()
         self.assertEqual(self.helper().extras(), "installed")
@@ -340,8 +343,8 @@ class Extras(HelperBase):
         self.assertIn(["udevadm", "trigger", os.path.join(self.root, "dev", "uhid")], self.run.calls)
         with open(self.paths.rules["uhid"]) as f:
             self.assertIn('KERNEL=="uhid", GROUP="input", MODE="0660"', f.read())
-        with open(self.paths.rules["uinput"]) as f:
-            self.assertEqual(f.read(), "# the image's\n", "the image's own rule is left alone")
+        with open(uinput) as f:
+            self.assertEqual(f.read(), "# the image's\n", "the console's own rule is left alone")
         venv = [c for c in self.run.calls if "venv" in c]
         self.assertEqual(venv[0][:4], ["python3", "-m", "venv", "--system-site-packages"])
         self.assertTrue(x["venv"])
@@ -357,7 +360,7 @@ class Extras(HelperBase):
         self.assertEqual(h.extras(), "failed")
         x = self.state()["extras"]
         self.assertIn("Could not resolve", x["error"])
-        self.assertEqual(x["rules"], ["uhid", "uinput"])
+        self.assertEqual(x["rules"], ["uhid"])
         self.assertNotIn("pending", x)
         self.assertEqual(len(self.run.ran("apt-get", "update")), 4, "a network still coming up is waited for")
         self.assertEqual(self.slept, list(devhelper.APT_RETRY_S))
@@ -422,7 +425,7 @@ class Extras(HelperBase):
         self.assertEqual(seen["update"]["pending"], ["evtest", "iperf3", "python3-venv"])
         self.assertEqual(seen["install"]["pending"], ["evtest", "iperf3", "libiperf0", "python3-venv"],
                          "and what apt said it would bring")
-        self.assertEqual(seen["venv"]["rules"], ["uhid", "uinput"])
+        self.assertEqual(seen["venv"]["rules"], ["uhid"])
         self.assertTrue(seen["venv"]["venv"])
 
     def test_others_installed_meanwhile_arent_the_extras(self):
@@ -453,7 +456,7 @@ class Off(HelperBase):
         venv = os.path.join(self.home, "couchmix", "venv")
         self.assertEqual(h.off(), "off")
         for p in (self.keys(), self.paths.sudoers, self.paths.sshd_conf, self.paths.rules["uhid"],
-                  self.paths.rules["uinput"], venv, os.path.join(self.home, ".config", "couchmix", "reboot-dry-run")):
+                  venv, os.path.join(self.home, ".config", "couchmix", "reboot-dry-run")):
             self.assertFalse(self.exists(p), p)
         self.assertIn(["systemctl", "disable", "--now", "ssh.service"], self.run.calls)
         self.assertIn(["pkill", "-x", "sshd-session"], self.run.calls)
@@ -468,7 +471,7 @@ class Off(HelperBase):
         self.assertEqual((s["on"], s["extras"]), (False, {"state": "none"}))
 
     def test_extras_stopped_part_way_are_taken_away_too(self):
-        """The audit's uinput rule mustn't outlive developer mode: off
+        """The audit's uhid rule mustn't outlive developer mode: off
         during the extras (or a power cut) took away only the packages,
         and the rules and the venv stayed for good."""
         self.helper().on()
@@ -485,7 +488,7 @@ class Off(HelperBase):
         self.run.calls.clear()
         self.helper().off()
         dry = os.path.join(self.home, ".config", "couchmix", "reboot-dry-run")
-        for p in (self.paths.rules["uhid"], self.paths.rules["uinput"], venv, dry):
+        for p in (self.paths.rules["uhid"], venv, dry):
             self.assertFalse(self.exists(p), p)
         self.assertEqual(self.run.ran("apt-get", "purge")[0][-4:], ["evtest", "iperf3", "libiperf0", "python3-venv"])
         self.assertIn(["gpasswd", "-d", self.me, "systemd-journal"], self.run.calls)
@@ -493,7 +496,7 @@ class Off(HelperBase):
         self.run.hooks.clear()
         self.helper().on()
         self.helper().extras()
-        self.assertEqual(self.state()["extras"]["rules"], ["uhid", "uinput"])
+        self.assertEqual(self.state()["extras"]["rules"], ["uhid"])
 
     def test_an_install_stopped_part_way_is_taken_away_too(self):
         self.helper().on()
@@ -507,11 +510,11 @@ class Off(HelperBase):
         self.assertIn(["dpkg", "--configure", "-a"], self.run.calls)
 
     def test_off_gives_the_nodes_back_to_root(self):
-        """A reload doesn't change /dev/uinput's group or mode, so the
-        input group could make keyboards until the next boot."""
+        """A reload doesn't change /dev/uhid's group or mode, so the
+        input group could make HID devices until the next boot."""
         self.on_with_everything()
         self.helper().off()
-        for name in ("uhid", "uinput"):
+        for name in ("uhid",):
             node = os.path.join(self.root, "dev", name)
             chown = self.run.calls.index(["chown", "root:root", node])
             chmod = self.run.calls.index(["chmod", "0600", node])

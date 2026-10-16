@@ -1,0 +1,6 @@
+# couchmix-input's clones of the pads (milestone 021): their nodes, made
+# again in /dev/couchmix-pads, are a game's /dev/input. labwc leaves them
+# alone. Removed by phys too (udev keeps a device's properties for its
+# remove event).
+ACTION=="add", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{phys}=="couchmix/pad*", ENV{COUCHMIX_PAD}="1", ENV{LIBINPUT_IGNORE_DEVICE}="1", RUN+="/usr/local/libexec/couchmix-pad-node add %k $major $minor"
+ACTION=="remove", SUBSYSTEM=="input", KERNEL=="event*", ENV{COUCHMIX_PAD}=="1", RUN+="/usr/local/libexec/couchmix-pad-node remove %k"
