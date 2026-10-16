@@ -6,11 +6,10 @@ Runs on the Pi against the live services with fake Bluetooth pads
 
   - the launcher is killed mid-game and restarted: it takes the slots back
     from the supervisor, and the library keeps the game's numbering
-  - a pad connects while a slow cart is still loading (the table has
-    already gone to the runner): the runner gives it a slot the launcher's
-    table didn't use. No v4 game loads slowly enough (the slowest Defold
-    example has its first frame in under a second in the sim), so this is
-    the bench's slow cart, which counts in wc_init.
+  - a pad connects while a slow cart is still loading (the game has its
+    pads already): couchmix-input gives it a slot the launcher's table
+    didn't use, and the game a clone of it (milestone 021). This is the
+    bench's slow cart (benchcart --slow-start).
   - a pad with no Home button opens the Home menu with Start held 2 s, and a
     short Start press doesn't
 
@@ -25,13 +24,12 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bench"))
 import fake_pads  # noqa: E402
-from couchmix_bench import slow_cart  # noqa: E402
-from pad_lost_pi_test import events_since  # noqa: E402
+from couchmix_bench import bench_cart  # noqa: E402
 from rumble_pi_test import Sup  # noqa: E402
 
 RT = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
 CARTS = os.path.expanduser("~/couchmix/carts")
-SLOW = "zz-slow.wasc"  # 1.5e9 in wc_init: 3 s in the Docker sim, longer on the Pi
+SLOW = "zz-slow.cmx"  # benchcart, 6 s before its first frame
 
 
 def generic_pad():
@@ -73,8 +71,8 @@ def main():
     a, b = "aa:bb:cc:00:06:01", "aa:bb:cc:00:06:02"
 
     # ── launcher restart mid-game ──
-    sup.call("reset_failures", cart="probe4.wasc")
-    sup.call("launch", cart="probe4.wasc")
+    sup.call("reset_failures", cart="probe4.cmx")
+    sup.call("launch", cart="probe4.cmx")
     sup.wait_state("running")
     time.sleep(1.0)
     subprocess.run(["systemctl", "--user", "kill", "-s", "KILL", "couchmix-launcher"], check=False)
@@ -93,8 +91,7 @@ def main():
           before=lib, after=after, state_after_restart=st["state"])
 
     # ── a pad joins while a slow cart loads ──
-    with open(os.path.join(CARTS, SLOW), "wb") as f:
-        f.write(slow_cart(1_500_000_000))
+    bench_cart(os.path.join(CARTS, SLOW), "Slow", "--slow-start", 6)
     sup.call("reset_failures", cart=SLOW)
     t0 = time.monotonic()
     sup.call("launch", cart=SLOW)
@@ -103,7 +100,8 @@ def main():
     pads.call("add", id="s3", kind="ds5", mac="aa:bb:cc:00:06:03")
     sup.wait_state("running", timeout=40)
     time.sleep(1.5)
-    game = {e["key"]: e["slot"] for e in events_since(t0, "slot") if e["connected"]}
+    inp = Sup(os.path.join(RT, "couchmix-input.sock"))
+    game = {v["key"]: int(s) for s, v in (inp.call("status").get("game_slots") or {}).items() if v["connected"]}
     c = "aa:bb:cc:00:06:03"
     check("pad joining during the load gets its own slot",
           loading == "launching" and game.get(c) is not None and
@@ -118,8 +116,8 @@ def main():
     from evdev import ecodes as e
     pad = generic_pad()
     time.sleep(2.0)
-    sup.call("reset_failures", cart="probe4.wasc")
-    sup.call("launch", cart="probe4.wasc")
+    sup.call("reset_failures", cart="probe4.cmx")
+    sup.call("launch", cart="probe4.cmx")
     sup.wait_state("running")
     time.sleep(1.0)
     pad.write(e.EV_KEY, e.BTN_START, 1); pad.syn()

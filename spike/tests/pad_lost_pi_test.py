@@ -57,8 +57,8 @@ def main():
     def start_game():
         sup.call("force_quit")
         sup.wait_state("idle")
-        sup.call("reset_failures", cart="probe4.wasc")
-        sup.call("launch", cart="probe4.wasc")
+        sup.call("reset_failures", cart="probe4.cmx")
+        sup.call("launch", cart="probe4.cmx")
         return sup.wait_state("running")
 
     if not start_game():

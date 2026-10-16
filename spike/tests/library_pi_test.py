@@ -3,14 +3,13 @@
 
 Runs against the live supervisor (and launcher) on the Pi:
 
-  1. Add a real cart from a real host (GitHub), download it, play it, quit,
-     and find its save under saves/, outside the library.
-  2. Validate a GL cart (apitest, a 4 MB Defold example) the way an install
+  1. Add the native savecart (spike/tests/fixtures) by URL, from a server
+     on the Pi, download it, play it, quit, and find its save in its save
+     directory under saves/, outside the library (milestone 021).
+  2. Validate a 200 MB cart (probe and 200 MB of noise) the way an install
      does (every entry inflated once for its CRC) and time it.
-  3. Play it while a 200 MB download (near the old 256 MiB cart cap) runs at the worker's low
-     CPU weight, and compare its frame rate with the same cart alone.
-
-Before ABI v4 the GL cart was the 16 MB Godot platformer, which is v3.
+  3. Play the GL cart (hello_gl) while that cart downloads at the
+     worker's low CPU weight, and compare its frame rate with it alone.
 
   python3 tests/library_pi_test.py
 """
@@ -28,8 +27,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SPIKE = os.path.dirname(HERE)
 CM = os.path.expanduser("~/couchmix")
 RT = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
-REAL_URL = "https://raw.githubusercontent.com/wasmcart/wasmcart/v0.31.0/test/fixtures/savecart.wasc"
-GL_CART = "apitest.wasc"
+SERVER = "http://127.0.0.1:8765"
+GL_CART = "hello_gl.cmx"
 
 
 class Sup:
@@ -88,13 +87,45 @@ def last_frames():
     return os.path.join(runs, files[-1])
 
 
+def big_cart(big_dir):
+    """probe and 200 MB of noise: near the old 256 MiB cart cap."""
+    big = os.path.join(big_dir, "big200.cmx")
+    if not os.path.exists(big):
+        with zipfile.ZipFile(os.path.join(SPIKE, "carts", "out", "probe.cmx")) as src, \
+                zipfile.ZipFile(big, "w", zipfile.ZIP_STORED) as z:
+            for info in src.infolist():
+                z.writestr(info, src.read(info))
+            with z.open("assets/noise.bin", "w") as f:
+                for _ in range(200):
+                    f.write(random.randbytes(1 << 20))
+        os.sync()  # don't leave 200 MB of writeback for everything else to wait on
+    return big
+
+
 def main():
     sup = Sup()
     out = {}
+    serve_dir = os.path.join(CM, "bigcart")
+    os.makedirs(serve_dir, exist_ok=True)
+    with open(os.path.join(SPIKE, "tests", "fixtures", "savecart.cmx"), "rb") as f, \
+            open(os.path.join(serve_dir, "savecart.cmx"), "wb") as out_f:
+        out_f.write(f.read())
+    big = big_cart(serve_dir)
+    server = subprocess.Popen([sys.executable, os.path.join(HERE, "fault_server.py"), "serve",
+                               "--dir", serve_dir, "--host", "127.0.0.1", "--port", "8765"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(0.5)
+    try:
+        run(sup, out, big)
+    finally:
+        server.terminate()
+    print(json.dumps(out, indent=2))
 
-    # 1. A real cart from a real host.
+
+def run(sup, out, big):
+    # 1. The native savecart, by URL.
     t0 = time.monotonic()
-    r = sup.call("add", url=REAL_URL)
+    r = sup.call("add", url=f"{SERVER}/savecart.cmx?run={int(time.time())}")
     gid = r.get("id")
     if r.get("duplicate"):
         sup.call("uninstall", id=gid)
@@ -112,35 +143,19 @@ def main():
         sup.wait_state("idle")
         time.sleep(0.5)
         rec = sup.call("game", id=gid).get("game") or {}
-        save = os.path.join(CM, "saves", "default", gid + ".sav")
+        save = os.path.join(CM, "saves", "default", gid, "savecart.sav")
         out["save"] = {"exists": os.path.exists(save), "size": os.path.getsize(save) if os.path.exists(save) else None,
-                       "has_save": rec.get("has_save"), "save_state": rec.get("save_state"),
-                       "outside_library": not os.path.exists(os.path.join(CM, "library", gid, gid + ".sav"))}
+                       "has_save": rec.get("has_save"), "save": rec.get("save"),
+                       "outside_library": not os.path.exists(os.path.join(CM, "library", gid, "root", "savecart.sav"))}
 
-    # 2. Validate the GL cart as an install would.
+    # 2. Validate the big cart as an install would.
     t = time.monotonic()
-    p = subprocess.run([sys.executable, os.path.join(SPIKE, "library", "validate.py"),
-                        os.path.join(CM, "carts", GL_CART)], capture_output=True, text=True)
-    out["validate_gl_cart"] = {"s": round(time.monotonic() - t, 2), "ok": p.returncode == 0,
-                               "tail": p.stdout.strip().splitlines()[-1:] if p.stdout else p.stderr[-200:]}
+    p = subprocess.run([sys.executable, os.path.join(SPIKE, "library", "validate.py"), big],
+                       capture_output=True, text=True)
+    out["validate_big_cart"] = {"s": round(time.monotonic() - t, 2), "ok": p.returncode == 0,
+                                "tail": p.stdout.strip().splitlines()[-1:] if p.stdout else p.stderr[-200:]}
 
     # 3. The GL cart's frame rate with a big download running.
-    big_dir = os.path.join(CM, "bigcart")
-    os.makedirs(big_dir, exist_ok=True)
-    big = os.path.join(big_dir, "big200.wasc")
-    if not os.path.exists(big):
-        with zipfile.ZipFile(os.path.join(CM, "carts", "probe.wasc")) as z:
-            man, wasm = z.read("manifest.json"), z.read("cart.wasm")
-        with zipfile.ZipFile(big, "w", zipfile.ZIP_STORED) as z:
-            z.writestr("manifest.json", man)
-            z.writestr("cart.wasm", wasm)
-            with z.open("assets/noise.bin", "w") as f:
-                for _ in range(200):
-                    f.write(random.randbytes(1 << 20))
-        os.sync()  # don't leave 200 MB of writeback for everything else to wait on
-    server = subprocess.Popen([sys.executable, os.path.join(HERE, "fault_server.py"), "serve",
-                               "--dir", big_dir, "--host", "127.0.0.1", "--port", "8765"],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         sup.call("reset_failures", cart=GL_CART)
         sup.call("launch", cart=GL_CART)
@@ -150,7 +165,7 @@ def main():
         base_from = int(time.monotonic() * 1e6)
         time.sleep(20)
         alone = fps(frames, base_from)
-        r = sup.call("add", url="http://127.0.0.1:8765/big200.wasc?run=%d" % int(time.time()))
+        r = sup.call("add", url=f"{SERVER}/big200.cmx?run={int(time.time())}")
         big_id = r.get("id")
         dl_from = int(time.monotonic() * 1e6)
         t = time.monotonic()
@@ -167,8 +182,7 @@ def main():
         if big_id:
             sup.call("remove", id=big_id)
     finally:
-        server.terminate()
-    print(json.dumps(out, indent=1))
+        sup.call("quit")
 
 
 if __name__ == "__main__":

@@ -3,15 +3,18 @@
 
 Runs on the Pi against the live supervisor and launcher, with a fake
 Bluetooth DualShock 4 from fake_pads.py going through the real hid-playstation
-driver. The probe cart rumbles a pad for as long as its A is held, so the
-fake pad's output reports show when the motors start and stop.
+driver. The probe cart rumbles its pad (couchmix-input's clone of the fake
+one, milestone 021) for as long as its A is held, and couchmix-input drives
+the real pad's motors, so the fake pad's output reports show when the
+motors start and stop.
 
 Cases, each with A held on the pad:
   - release A                     the cart stops it
-  - Home, cooperative pause       the runner stops it on suspend
-  - Home, SIGSTOP pause           the supervisor mutes FF_GAIN
+  - Home, cooperative pause       couchmix-input stops it as the game loses the pads
+  - Home, SIGSTOP pause           the same (and the supervisor mutes FF_GAIN)
   - quit from the Home menu
-  - SIGKILL of the game           the kernel drops the effect with the fd
+  - SIGKILL of the game           the kernel erases its effect with its fd, and
+                                  couchmix-input stops the motors
 
   ~/couchmix/venv/bin/python tests/rumble_pi_test.py
 """
@@ -30,9 +33,10 @@ RT = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
 
 
 class Sup:
-    def __init__(self):
+    def __init__(self, path=None):
+        """The supervisor's socket, or another service's in the same JSON lines."""
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.s.connect(os.path.join(RT, "couchmix.sock"))
+        self.s.connect(path or os.path.join(RT, "couchmix.sock"))
         self.f = self.s.makefile("r")
 
     def call(self, cmd, **kw):
@@ -73,8 +77,8 @@ def main():
         sup.call("force_quit")
         sup.wait_state("idle")
         sup.call("set_pause_mode", mode=mode)
-        sup.call("reset_failures", cart="probe4.wasc")  # the kill cases count as failures
-        sup.call("launch", cart="probe4.wasc")
+        sup.call("reset_failures", cart="probe4.cmx")  # the kill cases count as failures
+        sup.call("launch", cart="probe4.cmx")
         if not sup.wait_state("running"):
             failures.append(f"{name}: probe4 never ran")
             return
