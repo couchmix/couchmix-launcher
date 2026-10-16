@@ -21,8 +21,9 @@ done
 cd "$(dirname "$0")/.."
 pi/claim.sh "$HOST" wait ${WHO:+"$WHO"} $NOWAIT
 rsync -az --delete \
-  --exclude results/ --exclude 'carts/.zig-cache/' --exclude 'carts/zig-out/' \
-  --exclude 'carts/thirdparty/' --exclude '__pycache__/' \
+  --exclude results/ --exclude 'carts/thirdparty/' --exclude '__pycache__/' \
+  --exclude 'runner/couchmix-shim.so' --exclude 'runner/tests/walls/' --exclude 'runner/tests/*-stub.so' \
+  --exclude 'runner/tests/shim_test' --exclude 'runner/tests/shim3_test' \
   ./ "$HOST:couchmix-spike/"
 rsync -az --delete --exclude results/ --exclude '__pycache__/' ../launcher/ "$HOST:couchmix-launcher/"
 rsync -az --delete --exclude '__pycache__/' ../system/ "$HOST:couchmix-system/"

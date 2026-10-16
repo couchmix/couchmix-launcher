@@ -60,7 +60,7 @@ restarts). Around them, only what's the image's:
 - SSH off (`sshswitch` masked too), the Wi-Fi radio on with no country
   (the world regulatory domain), and a preset that stops the first boot
   enabling anything (`00-couchmix.preset`);
-- the build's packages removed (the runner's libraries kept), and no
+- the build's packages removed (the couchmix-1 runtime's libraries kept), and no
   caches, logs, seed files, Wi-Fi networks or per-device state left.
 
 Among setup.sh's steps are the two narrow root helpers couchmix-system
@@ -88,8 +88,7 @@ Couchmix's code is the console user's, in its home, as on the dev Pi:
 | Path | What |
 |---|---|
 | `~/couchmix-spike`, `~/couchmix-launcher`, `~/couchmix-system` | the code, each with a `REVISION` |
-| `~/couchmix/bin/wasmcart-run` (+ `.stamp`) | the runner at the pin |
-| `~/couchmix/src/wasmcart-native/deps/gamecontrollerdb.txt` | the runner's pad mappings, which couchmix-input reads |
+| `~/couchmix/lib/couchmix-shim.so` (+ `.stamp`) | the runner's shim, preloaded into every game (milestone 021) |
 | `~/couchmix/` (carts, library, saves, results, `first-setup`, `time-zone-auto`, later `time-zone.json`) | state |
 | `~/.config/systemd/user`, `~/.config/labwc`, `~/.bash_profile` | the session |
 

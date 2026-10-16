@@ -26,13 +26,13 @@ for d in spike:couchmix-spike launcher:couchmix-launcher system:couchmix-system;
   echo test > "$H/${d#*:}/REVISION"
 done
 find "$H" -name __pycache__ -prune -exec rm -rf {} +
-rm -rf "$H/couchmix-spike/results" "$H/couchmix-launcher/results" "$H/couchmix-spike/carts/.zig-cache" \
-  "$H/couchmix-spike/carts/zig-out" "$H/couchmix-spike/carts/thirdparty"
-# What's there already: the runner at the pin, cloud-init off, a command
-# line with what setup.sh adds (the dev Pi's).
-pin=$(sed -n 's/^WASMCART_NATIVE_REV=//p' "$H/couchmix-spike/pi/setup.sh")
-mkdir -p "$H/couchmix/bin"
-echo "$pin" > "$H/couchmix/bin/wasmcart-run.stamp"
+rm -rf "$H/couchmix-spike/results" "$H/couchmix-launcher/results" "$H/couchmix-spike/carts/thirdparty"
+# What's there already: the shim built from this source, cloud-init off, a
+# command line with what setup.sh adds (the dev Pi's).
+mkdir -p "$H/couchmix/lib"
+touch "$H/couchmix/lib/couchmix-shim.so"
+cat "$H/couchmix-spike/runner/shim.c" "$H/couchmix-spike/runner/Makefile" | sha256sum | cut -d' ' -f1 \
+  > "$H/couchmix/lib/couchmix-shim.stamp"
 chown -R "$U:$U" "$H"
 mkdir -p /etc/cloud /boot/firmware
 touch /etc/cloud/cloud-init.disabled

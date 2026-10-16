@@ -54,13 +54,6 @@ for d in couchmix-spike couchmix-launcher couchmix-system; do
   echo "$CM_REVISION" > "$CM_HOME/$d/REVISION"
 done
 
-say "the runner's pin, from setup.sh"
-eval "$(grep -E '^(LIBNODE_VERSION|LIBNODE_SHA256|WASMCART_NATIVE_REPO|WASMCART_NATIVE_REV)=' "$CM_HOME/couchmix-spike/pi/setup.sh")"
-[[ ${WASMCART_NATIVE_REV:-} =~ ^[0-9a-f]{40}$ ]] || { echo "no runner pin in setup.sh" >&2; exit 1; }
-[[ ${WASMCART_NATIVE_REPO:-} == https://* && -n ${LIBNODE_VERSION:-} ]] || { echo "no runner repo or libnode in setup.sh" >&2; exit 1; }
-[[ ${LIBNODE_SHA256:-} =~ ^[0-9a-f]{64}$ ]] || { echo "no libnode sha256 in setup.sh" >&2; exit 1; }
-echo "$WASMCART_NATIVE_REPO at $WASMCART_NATIVE_REV, libnode $LIBNODE_VERSION ($LIBNODE_SHA256)"
-
 say "up to date"
 apt-get update -qq
 apt-get full-upgrade -y -qq
@@ -122,9 +115,7 @@ cat > /etc/couchmix-release <<EOF
 # The Couchmix image this console was made from (image/build.sh).
 IMAGE=$CM_IMAGE_NAME
 REVISION=$CM_REVISION
-RUNNER=$WASMCART_NATIVE_REV
-LIBNODE=$LIBNODE_VERSION
-LIBNODE_SHA256=$LIBNODE_SHA256
+RUNTIME=couchmix-1
 BASE=${BASE_URL:-}
 BASE_SHA256=${BASE_SHA256:-}
 EOF
@@ -191,24 +182,13 @@ say "Wi-Fi radio on, in the world regulatory domain"
 sed -i 's/^WirelessEnabled=false$/WirelessEnabled=true/' /var/lib/NetworkManager/NetworkManager.state
 cat /var/lib/NetworkManager/NetworkManager.state
 
-say "the build's packages out, the runner's libraries kept"
-runner_libs=$(ldd "$CM/bin/wasmcart-run" | awk '$2 == "=>" && $3 ~ /^\// { print $3 }')
-keep=()
-for lib in $runner_libs; do
-  pkg=
-  for p in "$lib" "$(realpath "$lib")" "/usr$lib"; do
-    pkg=$(dpkg -S "$p" 2> /dev/null | head -n 1 | cut -d: -f1) && [ -n "$pkg" ] && break
-  done
-  [ -n "$pkg" ] || { echo "no package has $lib, which the runner needs" >&2; exit 1; }
-  keep+=("$pkg")
-done
-mapfile -t keep < <(printf '%s\n' "${keep[@]}" | sort -u)
-echo "the runner's: ${keep[*]}"
+say "the build's packages out"
+# What built the shim (make, gcc, libc6-dev) goes; the runtime's libraries,
+# which games take for granted, are installed by name (PKGS_RUNTIME) and stay.
 mapfile -t build_only < "$BUILD_ONLY_LIST"
 if [ ${#build_only[@]} -gt 0 ]; then
   apt-mark auto "${build_only[@]}" > /dev/null
 fi
-apt-mark manual "${keep[@]}" > /dev/null
 apt-get autoremove -y -qq --purge
 # What autoremove keeps because something installed suggests it (git, which
 # libdpkg-perl suggests) goes too, if taking it takes nothing else.
@@ -227,8 +207,8 @@ if [ ${#leftover[@]} -gt 0 ]; then
     echo "kept ${leftover[*]}: removing them would take $takes"
   fi
 fi
-if ldd "$CM/bin/wasmcart-run" | grep 'not found'; then
-  echo "the runner is missing libraries" >&2
+if ldd "$CM/lib/couchmix-shim.so" | grep 'not found'; then
+  echo "the shim is missing libraries" >&2
   exit 1
 fi
 

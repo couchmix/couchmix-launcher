@@ -33,7 +33,8 @@ SEEDS = ("user-data", "meta-data", "network-config", "firstrun.sh", "userconf", 
 USER_UNITS = ("couchmix.target", "couchmix-supervisor.service", "couchmix-input.service",
               "couchmix-bt.service", "couchmix-launcher.service", "couchmix-system.service",
               "couchmix-reboot@.service")
-UDEV_RULES = ("61-couchmix-pad-touchpad.rules", "62-couchmix-pad-leds.rules", "63-couchmix-switch-hidraw.rules")
+UDEV_RULES = ("60-couchmix-uinput.rules", "61-couchmix-pad-touchpad.rules", "62-couchmix-pad-leds.rules",
+              "63-couchmix-switch-hidraw.rules", "71-couchmix-pads.rules")
 # The narrow root helpers (system/devmode, system/root): (installed, source
 # in the repo, mode). Root's own copies, outside the user's code.
 HELPERS = [
@@ -55,7 +56,11 @@ REMOVED_FROM_BASE = ("rpi-connect-lite",)
 # Couchmix's own files outside the user's code, on the dev Pi and in the
 # image: (path, where it's expected) with "both", "image" or "devpi".
 COUCHMIX_FILES = [
-    ("/etc/udev/rules.d/60-couchmix-uinput.rules", "devpi"),
+    ("/etc/udev/rules.d/60-couchmix-uinput.rules", "both"),
+    ("/etc/udev/rules.d/71-couchmix-pads.rules", "both"),
+    ("/etc/modules-load.d/couchmix-uinput.conf", "both"),
+    ("/etc/tmpfiles.d/couchmix-pads.conf", "both"),
+    ("/usr/local/libexec/couchmix-pad-node", "both"),
     ("/etc/udev/rules.d/61-couchmix-pad-touchpad.rules", "both"),
     ("/etc/udev/rules.d/62-couchmix-pad-leds.rules", "both"),
     ("/etc/udev/rules.d/63-couchmix-switch-hidraw.rules", "both"),
@@ -85,11 +90,8 @@ COUCHMIX_FILES = [
     (f"/var/lib/systemd/linger/{USER}", "devpi"),
     (f"{HOME}/couchmix/first-setup", "image"),
     (f"{HOME}/couchmix/time-zone-auto", "image"),
-    (f"{HOME}/couchmix/bin/wasmcart-run", "both"),
-    (f"{HOME}/couchmix/bin/wasmcart-run.stamp", "both"),
-    (f"{HOME}/couchmix/src/wasmcart-native/deps/gamecontrollerdb.txt", "both"),
+    (f"{HOME}/couchmix/lib/couchmix-shim.so", "both"),
     (f"{HOME}/couchmix/venv", "devpi"),
-    (f"{HOME}/couchmix/cache", "devpi"),
     (f"{HOME}/.config/couchmix/reboot-dry-run", "devpi"),
     (f"{HOME}/.config/labwc/rc.xml", "both"),
     (f"{HOME}/.config/labwc/autostart", "both"),
@@ -159,11 +161,6 @@ def shell_array(text, name):
     for line in m.group(1).splitlines():
         words += line.split("#", 1)[0].split()
     return words
-
-
-def shell_var(text, name):
-    m = re.search(rf"^{name}=(\S+)$", text, re.M)
-    return m.group(1) if m else None
 
 
 def dpkg_status(img):
@@ -304,11 +301,7 @@ def check_code(img, repo):
     release = img.read("/etc/couchmix-release", "")
     check("/etc/couchmix-release", f"REVISION={revs['couchmix-spike']}\n" in release,
           release.replace("\n", " | ").strip())
-    setup_text = open(os.path.join(repo, "spike/pi/setup.sh")).read()
-    for var in ("LIBNODE", "LIBNODE_SHA256"):
-        want = shell_var(setup_text, "LIBNODE_VERSION" if var == "LIBNODE" else var)
-        check(f"/etc/couchmix-release {var} as setup.sh pins it", bool(want) and f"\n{var}={want}\n" in release,
-              f"setup.sh {want}")
+    check("/etc/couchmix-release names the runtime", "\nRUNTIME=couchmix-1\n" in release)
     not_users, caches = [], []
     for top in (HOME,):
         for dirpath, dirnames, filenames in os.walk(img.p(top)):
@@ -320,19 +313,18 @@ def check_code(img, repo):
                     caches.append(os.path.relpath(full, img.root))
     check("everything in the home is the user's", not not_users, ", ".join(not_users[:10]))
     check("no caches in the home", not caches, ", ".join(caches[:10]))
-    setup = open(os.path.join(repo, "spike/pi/setup.sh")).read()
-    pin = shell_var(setup, "WASMCART_NATIVE_REV")
-    run = img.p(f"{HOME}/couchmix/bin/wasmcart-run")
-    check("runner installed", os.path.isfile(run) and os.access(run, os.X_OK) and os.stat(run).st_uid == UID)
-    stamp = img.read(f"{HOME}/couchmix/bin/wasmcart-run.stamp", "").strip()
-    check("runner stamp at the pin", stamp == pin, f"stamp {stamp}, pin {pin}")
-    src = img.p(f"{HOME}/couchmix/src/wasmcart-native")
-    left = sorted(os.path.relpath(os.path.join(d, f), src) for d, _, fs in os.walk(src) for f in fs)
-    check("runner source gone but its controller mappings", left == ["deps/gamecontrollerdb.txt"], ", ".join(left[:5]))
-    check("no libnode cache", not img.exists(f"{HOME}/couchmix/cache"))
-    r = img.run("ldd", f"{HOME}/couchmix/bin/wasmcart-run")
+    shim = img.p(f"{HOME}/couchmix/lib/couchmix-shim.so")
+    check("the runner's shim built", os.path.isfile(shim) and os.stat(shim).st_uid == UID)
+    r = img.run("ldd", f"{HOME}/couchmix/lib/couchmix-shim.so")
     missing = [l.strip() for l in r.stdout.splitlines() if "not found" in l]
-    check("runner's libraries all there", r.returncode == 0 and not missing, "; ".join(missing) or r.stderr.strip())
+    check("the shim's libraries all there", r.returncode == 0 and not missing, "; ".join(missing) or r.stderr.strip())
+    check("no wasmcart runner left", not img.exists(f"{HOME}/couchmix/bin/wasmcart-run")
+          and not img.exists(f"{HOME}/couchmix/src/wasmcart-native"))
+    r = img.run("sh", "-c", "command -v bwrap && python3 -c 'import seccomp'")
+    check("the jail's bwrap and python3-seccomp", r.returncode == 0, r.stderr.strip()[-200:])
+    for lib in ("libSDL2-2.0.so.0", "libSDL3.so.0", "libEGL.so.1", "libGLESv2.so.2", "libvulkan.so.1",
+                "libopenal.so.1", "libSDL2_mixer-2.0.so.0", "libSDL2_image-2.0.so.0", "libSDL2_ttf-2.0.so.0"):
+        check(f"the couchmix-1 runtime's {lib}", bool(glob.glob(img.p(f"/usr/lib/aarch64-linux-gnu/{lib}"))))
     for path, src in (("/usr/local/libexec/couchmix-no-firstrun", "image/firstboot/couchmix-no-firstrun"),
                       ("/etc/systemd/system/couchmix-no-firstrun.service",
                        "image/firstboot/couchmix-no-firstrun.service")):
@@ -367,8 +359,9 @@ def check_code(img, repo):
 def check_system(img, repo):
     for r in UDEV_RULES:
         check(f"udev {r}", img.exists(f"/etc/udev/rules.d/{r}"))
-    for r in ("60-couchmix-uhid.rules", "60-couchmix-uinput.rules"):
-        check(f"no {r} (developer mode's)", not img.exists(f"/etc/udev/rules.d/{r}"))
+    check("no 60-couchmix-uhid.rules (developer mode's)", not img.exists("/etc/udev/rules.d/60-couchmix-uhid.rules"))
+    pads = img.read("/etc/udev/rules.d/71-couchmix-pads.rules", "")
+    check("the pads' rule as in the repo", pads == open(os.path.join(repo, "spike/pi/udev/71-couchmix-pads.rules")).read())
     gid = {l.split(":")[0]: int(l.split(":")[2]) for l in img.read("/etc/group").splitlines() if l}
     for name, src in POLKIT_RULES.items():
         rule = f"/etc/polkit-1/rules.d/{name}"

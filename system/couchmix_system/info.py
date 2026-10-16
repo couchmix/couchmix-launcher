@@ -3,8 +3,9 @@
 Versions are read once, at start. The launcher, the spike and this service
 are rsync'd copies on the Pi, not git checkouts: their deploy scripts
 write each one's git revision to a REVISION file next to it. A checkout
-(the sim, a laptop) is asked git instead. The runner's revision is the one
-spike/pi/setup.sh built, from its stamp file.
+(the sim, a laptop) is asked git instead. The runner's revision is its
+shim's (milestone 021): the source's hash, from the stamp spike/pi/setup.sh
+writes when it builds it.
 
 Uptime, temperature and throttling are read on every ask.
 """
