@@ -425,7 +425,9 @@ Decided on 2026-10-16, while building it:
   first process, and the game is its only child, so the supervisor
   signals the game directly.
 - **No SDK, no library, no header.** A game needs nothing from Couchmix to
-  build. The one thing it may do is report load progress (below).
+  build. The one thing it may do is report load progress, and, finding
+  the shim's two functions by dlsym, ask for a pause notice (The runner
+  contract).
 
 ## The jail
 
@@ -551,6 +553,18 @@ shim takes OpenAL's functions from the library whose `alcCreateContext`
 made the contexts (a cart may bring its own); without them OpenAL plays
 on. A pause two threads stop in (a present on one, SDL's pump on
 another) fades once, and resumes once both are let go.
+
+**The pause notice.** A game may ask for a frame's notice of a pause
+(Defold's `couchmix` extension does, for a Lua listener): the shim
+exports `couchmix_pause_notice(frames)` and `couchmix_pause_state()`,
+which a game finds with dlsym and doesn't link. Asked with 1, the
+present that sees the `S` lets the game go on, and the next one stops
+it, so `S` still goes out within a frame; more than 1 is 1.
+`couchmix_pause_state()` is `(resumes << 1) | paused`: paused from that
+present until the game is let go, and the pauses it came back from (a
+quit isn't one), counted once though two threads stopped. A pause on a
+still screen stops in SDL's pump with no notice frame, but shows in
+both. dev/README says how a game reads them.
 SIGSTOP mode stops the game's whole process group (bwrap's, which the game
 stays in). With the supervisor gone, the shim's heartbeat stops rather
 than the game dying of SIGPIPE, so the next supervisor can SIGTERM it.

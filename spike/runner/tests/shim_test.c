@@ -1,6 +1,7 @@
 /* The shim against the stub SDL: heartbeat lines, the pause, the audio
  * fade, the input guard and fullscreen.
  *   make -C spike/runner test */
+#define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -212,18 +213,28 @@ int main(int argc, char **argv)
     while (line(50)[0])
         ; /* a third, when Docker's sleeps run long (60 of them took 1.3 to 1.6 s) */
 
-    /* A pause on a still screen takes effect in the pump. */
+    /* A pause on a still screen takes effect in the pump, with no notice
+     * frame though the game asked for one (there's no frame to give), and
+     * the game can tell it came and went. */
+    int (*notice)(int) = (int (*)(int))dlsym(RTLD_DEFAULT, "couchmix_pause_notice");
+    unsigned (*pause_state)(void) = (unsigned (*)(void))dlsym(RTLD_DEFAULT, "couchmix_pause_state");
+    CHECK(notice && pause_state && notice(1) == 1, "the pause notice, asked for");
+    unsigned before = pause_state ? pause_state() : 0;
     write(ctl, "S", 1);
     usleep(150000);
     pthread_create(&t, NULL, poll_thread, NULL);
     l = line(1000);
     CHECK(strncmp(l, "S 4 ", 4) == 0, "paused in the pump: %s", l);
+    CHECK(pause_state && pause_state() == (before | 1), "paused shows: %u", pause_state ? pause_state() : 0);
     l = line(1500);
     CHECK(strncmp(l, "P 4 ", 4) == 0, "alive while paused: %s", l);
     write(ctl, "R", 1);
     pthread_join(t, NULL);
     l = line(1000);
     CHECK(strncmp(l, "R 4 ", 4) == 0, "resumed from the pump: %s", l);
+    CHECK(pause_state && pause_state() == before + 2, "one more resume: %u", pause_state ? pause_state() : 0);
+    if (notice)
+        notice(0);
 
     /* Waiting for ever is a quarter second at a time, alive. */
     pthread_create(&t, NULL, wait_thread, NULL);

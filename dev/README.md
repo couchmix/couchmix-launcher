@@ -142,6 +142,31 @@ and after Close game they stay silent while the game saves. SDL2's queued
 audio (`SDL_QueueAudio`) isn't faded: what's queued plays out. Sound
 played straight to PipeWire, PulseAudio or ALSA plays on.
 
+A game that wants to know of the pause, to save or to show its own menu
+when it's back, can ask for a frame's notice. The console's shim exports
+two functions; find them with `dlsym(RTLD_DEFAULT, ...)`, so the game
+links nothing of ours and, run anywhere else, just doesn't find them
+(Defold's `couchmix` extension, in the gamebox, calls a Lua listener
+from them):
+
+```c
+int couchmix_pause_notice(int frames);  /* 1: a frame's notice; 0: none, as at the start */
+unsigned couchmix_pause_state(void);    /* (resumes << 1) | paused */
+```
+
+With `couchmix_pause_notice(1)` (which returns 1 on the console, 0 where
+nothing can pause the game) the present that Home would have stopped
+returns, and the next one stops: the game has that one frame. More than
+1 is taken as 1, so the pause still takes hold within a frame. Read
+`couchmix_pause_state()` once a frame. `paused` is set from the present
+that sees Home until the game is let go: a pause is coming, and this
+frame is the last before it. The count of resumes going up means a pause
+came and went, perhaps with no notice (on a still screen, where it stops
+in SDL's pump; or from before the game asked). `paused` cleared with the
+count the same means the pause was called off before it stopped the
+game: a Resume that quick, or Close game, which closes the window or
+sends SIGTERM next.
+
 A long load: the console ends a game that shows no frame within 15 s of
 starting, or none for 2 s once it's running. A game that loads for longer
 without presenting can say how far it's got. About four times a second,

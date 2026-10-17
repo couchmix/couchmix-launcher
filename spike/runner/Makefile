@@ -4,7 +4,7 @@
 #   make -C spike/runner          (needs gcc; no other libraries)
 #   make -C spike/runner test     (the shim's own tests, against stub SDL2, SDL3, and the
 #                                  EGL, Wayland and OpenAL a GLFW game links, linked
-#                                  or dlopen()ed)
+#                                  or dlopen()ed; and its pause notice)
 CFLAGS ?= -O2 -g
 CFLAGS += -Wall -Wextra -Wno-unused-parameter -fPIC
 
@@ -31,6 +31,9 @@ tests/libnative-stub.so: tests/native_stub.c
 tests/shim_native_test: tests/shim_native_test.c tests/libnative-stub.so
 	$(CC) $(CFLAGS) -o $@ $< -Ltests -lnative-stub -Wl,-rpath,'$$ORIGIN' -lpthread -ldl
 
+tests/shim_notice_test: tests/shim_notice_test.c tests/libnative-stub.so
+	$(CC) $(CFLAGS) -o $@ $< -Ltests -lnative-stub -Wl,-rpath,'$$ORIGIN' -lpthread -ldl
+
 # The same stub under the sonames of what a game dlopen()s, RTLD_LOCAL.
 LOCAL_LIBS = tests/local/libwayland-client.so.0 tests/local/libopenal.so.1 tests/local/libopenal.so.0
 
@@ -41,10 +44,12 @@ tests/local/%: tests/native_stub.c
 tests/shim_local_test: tests/shim_local_test.c
 	$(CC) $(CFLAGS) -o $@ $< -lpthread -ldl
 
-test: couchmix-shim.so tests/shim_test tests/shim3_test tests/shim_native_test tests/shim_local_test $(LOCAL_LIBS)
+test: couchmix-shim.so tests/shim_test tests/shim3_test tests/shim_native_test tests/shim_notice_test \
+      tests/shim_local_test $(LOCAL_LIBS)
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_test
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim3_test
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_native_test
+	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_notice_test
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_local_test tests/local libopenal.so.1
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_local_test tests/local libopenal.so.0
 
@@ -67,6 +72,7 @@ toplevel: tests/toplevel/bin/toplevel
 
 clean:
 	rm -rf couchmix-shim.so tests/libSDL2-stub.so tests/shim_test tests/libSDL3-stub.so tests/shim3_test \
-	  tests/libnative-stub.so tests/shim_native_test tests/local tests/shim_local_test tests/walls tests/toplevel
+	  tests/libnative-stub.so tests/shim_native_test tests/shim_notice_test tests/local tests/shim_local_test \
+	  tests/walls tests/toplevel
 
 .PHONY: all test walls toplevel clean
