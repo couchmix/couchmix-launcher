@@ -2151,9 +2151,9 @@ class Supervisor:
         if sig == signal.SIGTERM and game.term_at is None:
             game.term_at = time.monotonic()
         # A game closed already is closing: a second quit (the power button
-        # during Close game, B on a restart's starting screen) leaves it to.
-        # Its window may be down while it saves, and wlrctl, finding none,
-        # would have it SIGTERMed mid-save.
+        # during Close game, B on a restart's starting screen) lets it
+        # finish. Its window may be down while it saves, and wlrctl, finding
+        # none, would have it SIGTERMed mid-save.
         closed = sig == signal.SIGTERM and reason in ("quit", "cancelled") and (
             game.closed or self.close_window(game))
         self.events.write("kill", cart=game.cart, reason=reason, detail=detail, sig="close" if closed else sig.name,

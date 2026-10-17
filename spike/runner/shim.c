@@ -962,8 +962,9 @@ EXPORT int couchmix_pause_notice(int frames)
  * from, but for a quit. A game polls it each frame: paused says a pause is
  * coming; a new count, that one came and went (with no notice: on a still
  * screen, or before the game asked); paused gone with the count the same,
- * that the pause was called off before it stopped the game (a Resume as
- * quick, or a quit, which closes the window or sends SIGTERM next). */
+ * that the pause ended with no resume counted (a Resume that came before
+ * the pause stopped it, or a quit, before or after the stop, which closes
+ * the window or sends SIGTERM next). */
 EXPORT unsigned couchmix_pause_state(void)
 {
     pthread_mutex_lock(&mu);
