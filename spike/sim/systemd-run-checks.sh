@@ -87,6 +87,11 @@ echo "user manager controllers: $(cat /sys/fs/cgroup/user.slice/user-$UID_.slice
 # itself only as root (the plain sim); without them every launch waits out
 # the supervisor's --pads-wait and the game has no pads. A node whose device
 # has gone, or isn't that slot's clone any more, is removed.
+# /dev and /sys are the Docker VM's, every container's: another sim's
+# clone of the same slot is there too. A node that's a live clone of its
+# slot is kept, so the first clone keeps it and two sims don't take it
+# from each other ten times a second. (Two sims with pads at once see
+# each other's pads and clones anyway: run one at a time.)
 # Only nodes that need it are touched: a chgrp or chmod fires inotify's
 # IN_ATTRIB on /dev/input even when nothing changes, and couchmix-input
 # wakes on it, ten times a second here (the bench's screen_sleep measured
@@ -99,8 +104,11 @@ pad_nodes() {
       couchmix/pad[0-9])
         dev=$(cat "$d/dev")
         want=$(printf '%x:%x' "${dev%:*}" "${dev#*:}")
-        [ "$(stat -c '%t:%T' "/dev/couchmix-pads/event${phys#couchmix/pad}" 2>/dev/null)" = "$want" ] ||
-          sh /spike/pi/udev/couchmix-pad-node add "${d##*/}" "${dev%:*}" "${dev#*:}" "$phys"
+        have=$(stat -c '%t:%T' "/dev/couchmix-pads/event${phys#couchmix/pad}" 2>/dev/null)
+        [ "$have" = "$want" ] && continue
+        [ -n "$have" ] && [ "$(cat /sys/dev/char/$((0x${have%:*})):$((0x${have#*:}))/device/phys 2>/dev/null)" = "$phys" ] &&
+          continue
+        sh /spike/pi/udev/couchmix-pad-node add "${d##*/}" "${dev%:*}" "${dev#*:}" "$phys"
         ;;
     esac
   done
