@@ -33,10 +33,14 @@ Built on `claude/remove-wasmcart-couchmix-aeb552`. In short:
   (Chromium B.S.U., OpenTyrian, Neverball): each with its sound, its pad
   where it has pad code, and its saves.
 - A pad's rumble from a jailed game reaches the real pad and stops within
-  25 ms of a release, a pause, a quit or a SIGKILL; a pad that joins
-  during a load gets its own slot; a pad that drops pauses the game.
-- The walls hold (`runner/tests`, Walls), and a GL program runs as fast in
-  the jail as outside it (To verify first, below).
+  25 ms of a release, a pause, a quit or a SIGKILL. A pad connected
+  mid-game is the game's next pad, with the real pad's name, and its
+  presses reach the game; its Home pauses the game and never reaches it.
+  A pad that drops pauses the game.
+- The walls hold, in the sim and on the Pi (`runner/tests`, Walls). A GL
+  program runs as fast in the jail as outside it, as the console runs it:
+  a full-screen shader at 1920x1080, 33.6 fps launched by the supervisor
+  and 33.6 fps outside the jail.
 
 ### Found on the Pi, and fixed
 
@@ -109,7 +113,10 @@ In the sim (Docker on the Mac, the `:m021` images) and on the Mac:
 | The bench, uinput pad: Qt launcher; stand-in | `m5-sim`; `couchmix-sim` | 31 (`home_resume_sigstop` failed once, then passed three reruns); 21 |
 
 On the Pi (Raspberry Pi 5, trixie, labwc 0.20.2), the console deployed
-from this branch:
+from this branch. The bench's `pairing` and `multi_pair` drive couchmix-bt's
+fake backend, which the Pi doesn't run (its own is BlueZ's), and so are
+skipped there, as in every Pi run since milestone 012; in the sim they
+pass with both launchers.
 
 | Check | Result |
 |---|---|
@@ -120,6 +127,9 @@ from this branch:
 | `rumble_pi_test`, `pad_lost_pi_test`, `slots_more_pi_test`, `switch_rumble_pi_test`, `pad_test_rumble_pi_test` | all passed |
 | `library_pi_test` | savecart installed in 0.7 s, its save in its directory; hello_gl 60 fps alone and during a 200 MB download |
 | `couchmix-dev`'s Pi tests (`test_tool.OnThePi`) | 4 passed; an edit on screen 1.09 s after the save |
+| `pad_midgame_pi_test.py`: a DualShock 4 connected while probe4 plays | the game's pad 1 ("PS4 Controller"); A and B reach it; Home pauses it and never reaches it |
+| The walls (`runner/tests`, Walls) | passed |
+| A full-screen shader at 1920x1080, vsync off | 33.6 fps outside the jail, 33.6 through the supervisor; 30.9 run by hand through `runner.run` |
 | The soak, 30 min, periodic actions six times as often (`--scale 6`) | 0 failed of 329 actions: 24 launches, 88 Homes (p50 22.6 ms, p95 36.2 ms), 52 resumes, 14 pad replugs in and out of games, 7 cart churns, 4 launcher kills and a supervisor kill with a game running, reaped |
 
 ### Left
@@ -136,13 +146,23 @@ from this branch:
   saves while it plays but not as it quits; both are the games' own.
 - **The systemd sim's bench** with the clones' nodes (`systemd-run-checks.sh`,
   which now makes them as udev would) hasn't had a full run.
-- **The soak's two flags.** Home's p95 was 30.1 to 33.8 ms in each quarter
-  of the run, against its 30 ms limit (the bench's p95 is 22 ms; the
-  soak's kills, six times as often here, leave slow Homes after them, as
-  in milestone 010). And once, the supervisor systemd started again after
-  the soak's kill was itself SIGKILLed within a second, by nothing the
-  journal names; the next start reaped the game and the soak went on.
-  Three more kills with a game running didn't do it again.
+- **The soak's two flags.** Home's p95 was 36.2 ms over the run, 30.1 to
+  33.8 ms in each quarter, against the soak's 30 ms limit; the two
+  slowest (173 and 100 ms) came within a second of a kill, and without
+  the minute after each kill it's 31.7 ms. Milestone 010's soak had 26.9
+  to 28.4 ms, so Home is a few ms slower with native games and the
+  current launcher; the bench's p95 is 22 ms. Not looked into further.
+  And once, the supervisor systemd started again after the soak's kill
+  was itself SIGKILLed within a second, by nothing the journal names; the
+  next start reaped the game and the soak went on. Seven more kills, four
+  of them the soak's exact sequence (the launcher killed, then the
+  supervisor 2 s later, a game running), didn't do it again.
+- **A GL program run by hand through `runner.run`** drew 30.9 fps where
+  the same jail launched by the supervisor drew 33.6. Neither the seccomp
+  filter nor the shim is the difference (each taken out, 30.9 still);
+  the game's security-context socket isn't either (33.6 outside the jail
+  through one). Games are launched by the supervisor, so it doesn't show
+  on the console.
 - On the dev Pi, another session's backup in `~/couchmix/bin` holds an
   old `wasmcart-run`; it isn't this milestone's to remove.
 
