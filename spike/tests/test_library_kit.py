@@ -617,7 +617,7 @@ FAKE_RUNNER = r'''#!/usr/bin/env python3
 # jail_failed (bwrap's own failure, exit 1, no game); no_save; save_on_quit
 # (its one save as it quits, not at frame 5); forged (the old runner's L, W
 # and E lines, which a game can write too, at frame 3); big_save (a
-# save past COUCHMIX_SAVE_MAX at frame 10); many_saves (10,001 files at
+# save past COUCHMIX_SAVE_MAX at frame 10; big_save_late at frame 90); many_saves (10,001 files at
 # frame 10); cache (128 KiB into its shader cache, bound at
 # /var/cache/mesa, at frame 3, as Mesa writes it); big_cache (a file past
 # the cache's 256 MiB cap there at frame 10); exit_early (exit 0 at frame
@@ -835,7 +835,7 @@ def game():
             with open(os.path.join(save_dir, "save.tmp"), "wb") as f:
                 f.write(b"fakesave")
             os.replace(os.path.join(save_dir, "save.tmp"), os.path.join(save_dir, "save.bin"))
-        if frame == 10 and save_dir and mode == "big_save":
+        if (frame, mode) in ((10, "big_save"), (90, "big_save_late")) and save_dir:
             with open(os.path.join(save_dir, "huge.bin"), "wb") as f:
                 f.truncate(int(env.get("COUCHMIX_SAVE_MAX", "0")) + 1)
         if frame == 3 and cache_dir and mode == "cache":

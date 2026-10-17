@@ -143,7 +143,7 @@ class SaveWatch:
         directory, deepest first (a new subdirectory's name is in its
         parent), and the first time the profile's directory, which has the
         save directory's name. -> (files, directories) synced."""
-        now = self.reported
+        now = self.reported  # poll()'s, on another thread: one read of a tuple
         if now is None or now == self.synced:
             return 0, 0
         before = {p: (s, m) for p, s, m in self.synced or ()}

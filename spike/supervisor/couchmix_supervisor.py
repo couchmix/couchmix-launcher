@@ -701,7 +701,10 @@ class Game:
         self.game_pid = None
         self.save_dir = None
         self.saves = None  # SaveWatch
-        self.save_thread = None  # watch_saves', which syncs the saves; joined before terminated
+        self.save_thread = None  # watch_saves'; joined before terminated
+        self.sync_thread = None  # sync_loop's, which syncs the saves; joined before terminated too
+        self.sync_wanted = threading.Event()  # a save has settled, or the watcher is done
+        self.watch_done = False  # watch_saves has looked for the last time
         self.exited = threading.Event()  # bwrap has exited: watch_saves looks once more, now
         # A launch under way, from bwrap's start until it has launched
         # (Supervisor.launched) or ended; on disk meanwhile, so a supervisor
@@ -1254,6 +1257,8 @@ class Supervisor:
         threading.Thread(target=self.find_game, args=(g,), daemon=True).start()
         g.save_thread = threading.Thread(target=self.watch_saves, args=(g,), daemon=True)
         g.save_thread.start()
+        g.sync_thread = threading.Thread(target=self.sync_loop, args=(g,), daemon=True)
+        g.sync_thread.start()
         # Off the loop: deleting files on the card can take a while.
         threading.Thread(target=self.prune_runs, args=(g.stem,), daemon=True).start()
         return {"ok": True, "pid": proc.pid, "unit": unit}
@@ -1289,16 +1294,24 @@ class Supervisor:
         ended for nothing more, but its saves are said, and once it has
         gone what it wrote as it quit (most games save then) has settled.
 
-        Each save that settles is synced here (sync_saves), on this thread:
-        not the game's, which never waits for the card, nor the loop's. The
-        last one, written as the game quit, is synced before the game is
-        said to have ended: wait_game joins this thread first.
+        Each save that settles is synced by sync_loop, on a thread of its
+        own: not the game's, which never waits for the card, nor the loop's,
+        nor this one, which goes on looking (the save cap among it) while a
+        sync waits. The last one, written as the game quit, is synced
+        before the game is said to have ended: wait_game joins both.
 
         Its shader cache is looked at too: Mesa keeps its own under
         jail.CACHE_MESA_MAX, and a cache past jail.CACHE_CAP is the game
         filling the console's card where nothing counts it, which ends it
         (cache_too_large). Over the cap when the game has gone, it's
         cleared for the next launch."""
+        try:
+            self._watch_saves(game)
+        finally:
+            game.watch_done = True
+            game.sync_wanted.set()
+
+    def _watch_saves(self, game):
         while True:
             gone = game.proc.poll() is not None
             if not gone:
@@ -1317,7 +1330,7 @@ class Supervisor:
                                     "id": game.game_id, "frame": None})
                 if over and not gone and self.game is game and not game.kill_reason:
                     self.kill_game("save_too_large", over)
-                    break
+                    return
                 if cache_full and not gone and self.game is game and not game.kill_reason:
                     self.kill_game("cache_too_large", cache_full)
                 if cache_full and gone:
@@ -1327,9 +1340,21 @@ class Supervisor:
                     except OSError as e:
                         self.events.write("cache_clear_failed", cart=game.cart, game=game.game_id, error=str(e))
             if saved:
-                self.sync_saves(game)
+                game.sync_wanted.set()
             if gone:
-                break
+                return
+
+    def sync_loop(self, game):
+        """The saves watch_saves says have settled, synced one sync after
+        another (sync_saves), until the watcher is done and its last is.
+        Saves that settle while a sync waits for the card go in the next."""
+        while True:
+            game.sync_wanted.wait()
+            game.sync_wanted.clear()
+            done = game.watch_done
+            self.sync_saves(game)
+            if done:
+                return
 
     def sync_saves(self, game):
         """The save that just settled, on the card for good: what changed
@@ -1815,12 +1840,13 @@ class Supervisor:
         # (the old runner's last fsync was the game's own exit). A card
         # that takes longer than --save-sync-wait doesn't hold the console:
         # the sync goes on, and the game is over.
-        if game.save_thread is not None:
-            t0 = time.monotonic()
-            game.save_thread.join(max(0.0, self.args.save_sync_wait))
-            if game.save_thread.is_alive():
-                self.events.write("save_sync_late", cart=game.cart, game=game.game_id,
-                                  waited=round(time.monotonic() - t0, 3))
+        t0 = time.monotonic()
+        for t in (game.save_thread, game.sync_thread):
+            if t is not None:
+                t.join(max(0.0, self.args.save_sync_wait - (time.monotonic() - t0)))
+        if any(t is not None and t.is_alive() for t in (game.save_thread, game.sync_thread)):
+            self.events.write("save_sync_late", cart=game.cart, game=game.game_id,
+                              waited=round(time.monotonic() - t0, 3))
         self.read_oom_kills(game)
         self.read_mem_peak(game)
         self.read_tasks(game, ended=True)

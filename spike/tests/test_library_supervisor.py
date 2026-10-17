@@ -1630,6 +1630,23 @@ class SaveSync(Base):
         self.assertGreater(ev["s"], 1.5)
 
 
+    def test_the_save_cap_holds_while_a_sync_waits(self):
+        """The watcher goes on looking while a sync waits for the card: a
+        save past the manifest's space, written while the first save's sync
+        is stuck, still ends the game at once."""
+        set_fake_mode(self.root, "big_save_late")
+        gid = self.install("/game.cmx")
+        open(self.gate, "w").close()
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("saved", m, 20), self.sup.output())
+        term = self.ended(m, timeout=10)
+        self.assertEqual(term["reason"], "save_too_large", term)
+        self.assertEqual(self.wait_kind("save_synced", 0, game=gid), [], "the first save's sync is still stuck")
+        os.remove(self.gate)
+        self.assertEqual(len(self.wait_kind("save_synced", 5, game=gid)), 1)
+
+
 class Pause(Base):
     """Home and Resume (milestone 021): coop writes S and R to the shim's
     control pipe, and the paused game shows life with P lines; sigstop
