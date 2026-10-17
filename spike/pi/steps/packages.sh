@@ -10,6 +10,10 @@ PKGS_RUNTIME=(
   libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libgbm1 libvulkan1 mesa-vulkan-drivers
   libgl1 libopengl0 libglu1-mesa
   libopenal1 libpipewire-0.3-0t64 libdecor-0-0 libwayland-egl1 libasound2t64 libpulse0
+  # What GLFW links on Linux (Defold's engine, and ports built on it): X11
+  # even on Wayland, and OpenGL ES 1 beside 2. The console has the X11
+  # ones through Xwayland; libgles1 nothing else brings.
+  libx11-6 libxext6 libxi6 libgles1
 )
 # What the console runs on. The image has these.
 PKGS_CONSOLE=(
