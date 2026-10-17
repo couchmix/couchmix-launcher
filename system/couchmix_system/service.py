@@ -198,8 +198,10 @@ FRONT_STATES = ("launching", "running")  # a game on the screen: the outputs go 
 LOG_MAX = 8 << 20  # system.jsonl rotates to system.jsonl.1 past this
 # The wait for a game to quit before power goes. The supervisor kills a game
 # 3 s after SIGTERM, or, while a load's bytes move, up to its --load-deadline
-# (30 s) into the load (milestone 019); its quit reply says how long that can
-# be (within_s), and the wait is that plus QUIT_MARGIN_S. Without one, 10 s.
+# (30 s) into the load (milestone 019), and then waits up to its
+# --save-sync-wait (5 s) for what the game saved as it went to be synced
+# (milestone 021); its quit reply says how long all that can be (within_s),
+# and the wait is that plus QUIT_MARGIN_S. Without one, 10 s.
 # Never more than QUIT_WAIT_MAX_S: systemd gives the game's scope 90 s at
 # shutdown in any case.
 QUIT_WAIT_S = 10.0

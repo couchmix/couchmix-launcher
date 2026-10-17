@@ -1654,13 +1654,18 @@ class SaveSync(Base):
                          ["runner_suspended", "runner_resumed"])
         # The quit: terminated waits for the sync, up to --save-sync-wait.
         # The game went at once; the wait outlasts --quit-grace, and it's
-        # still a quit: no SIGKILL, no quit_timeout, nothing counted.
-        self.c.call("quit")
+        # still a quit: no SIGKILL, no quit_timeout, nothing counted. The
+        # quit's within_s has the wait in it (couchmix-system's power-off
+        # waits that long for terminated).
+        r = self.c.call("quit")
+        self.assertTrue(30.0 + 3.0 - 0.5 <= r["within_s"] <= 30.0 + 3.0, r)  # a load it may yet start, and the wait
         self.assertEqual(self.ended(m, timeout=15)["reason"], "quit")
         evs = self.sup.events()
         [term] = [e for e in evs if e["kind"] == "terminated"]
         self.assertEqual((term["reason"], term["consecutive_failures"]), ("quit", 0), term)
         self.assertEqual(self.kills(), [("quit", "SIGTERM")])
+        [kill] = [e for e in evs if e["kind"] == "kill"]
+        self.assertLessEqual(term["t"] - kill["t"], r["within_s"])
         [late] = [e for e in evs if e["kind"] == "save_sync_late"]
         self.assertAlmostEqual(late["waited"], 3, delta=0.3)
         os.remove(self.gate)
@@ -2640,7 +2645,7 @@ class LongLoad(Base):
         self.until_loading()
         r = self.c.call("quit")
         self.assertTrue(r["ok"], r)
-        self.assertTrue(1.5 <= r["within_s"] <= 6.0, r)
+        self.assertTrue(1.5 + 5.0 <= r["within_s"] <= 6.0 + 5.0, r)  # and --save-sync-wait's 5 s
         term, after_frame = self.quit_timed_out(m)
         self.assertTrue(term["detail"].startswith("did not exit within 1.5s of SIGTERM; loading for "), term)
         self.assertTrue(6.0 <= after_frame <= 6.6, after_frame)

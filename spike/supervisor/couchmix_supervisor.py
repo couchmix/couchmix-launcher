@@ -44,7 +44,9 @@ Commands (client -> supervisor):
   {"cmd": "quit"}                      SIGTERM the game (it saves), then SIGKILL
                                        after --quit-grace, or later for a load
                                        under way (see Hangs) -> {within_s: the
-                                       longest that can take}. A game that
+                                       longest that can take, to terminated,
+                                       with the wait for its last save's
+                                       sync (--save-sync-wait)}. A game that
                                        doesn't handle SIGTERM has its window
                                        closed instead (see Quit without
                                        SIGTERM). While it's launching
@@ -1654,10 +1656,12 @@ class Supervisor:
         return by
 
     def quit_within(self, game):
-        """The longest a quit sent now can take: the runner may yet start a
-        load in the frame it's in."""
+        """The longest a quit sent now can take, to terminated: the runner
+        may yet start a load in the frame it's in, and what the game saves
+        as it goes is synced, for up to --save-sync-wait after it exits."""
         a = self.args
-        return round(max(a.quit_grace, self.frameless_since(game) + a.load_deadline - time.monotonic()), 1)
+        kill = max(a.quit_grace, self.frameless_since(game) + a.load_deadline - time.monotonic())
+        return round(kill + a.save_sync_wait, 1)
 
     def late_detail(self, game, detail, now):
         """detail, and why a load didn't let it end in time."""
