@@ -56,14 +56,16 @@ case $1 in
     chgrp input "$dir/event$slot"
     ;;
   remove)
-    # The node of this device only, whatever slot: by then the slot's next
-    # clone may have its name. (udev runs events for one device number in
-    # order, so a node with this number is this clone's.)
+    # The node of this device only, whatever its name: by then the slot's
+    # next clone may have the slot's, and a clone made before nodes were
+    # named for slots (a console set up again mid-game) has the kernel's,
+    # event17 say. (udev runs events for one device number in order, so a
+    # node with this number is this clone's.)
     [ -d "$dir" ] || exit 0
     exec 9<"$dir"
     flock 9
     want=$(printf '%x:%x' "$major" "$minor")
-    for f in "$dir"/event[0-9]; do
+    for f in "$dir"/event*; do
       if [ -c "$f" ] && [ "$(stat -c '%t:%T' "$f")" = "$want" ]; then
         rm -f "$f"
       fi

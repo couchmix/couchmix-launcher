@@ -2144,6 +2144,19 @@ class PadNodeTest(unittest.TestCase):
         self.assertEqual(self.run_node("remove", "event18", 13, 82).returncode, 0)
         self.assertEqual(self.nodes(), {"event0": (13, 73)})
 
+    def test_a_remove_takes_a_node_with_the_kernels_name(self):
+        """A clone made before nodes were named for slots, still there when
+        the console is set up again: its node has the kernel's name, and
+        its remove takes it, by its number, as it takes a slot's."""
+        os.makedirs(self.dir)
+        os.mknod(os.path.join(self.dir, "event17"), 0o660 | 0o020000, os.makedev(13, 81))
+        os.mknod(os.path.join(self.dir, "event103"), 0o660 | 0o020000, os.makedev(13, 167))
+        self.assertEqual(self.run_node("add", "event18", 13, 82, "couchmix/pad1").returncode, 0)
+        self.assertEqual(self.run_node("remove", "event17", 13, 81).returncode, 0)
+        self.assertEqual(self.nodes(), {"event1": (13, 82), "event103": (13, 167)})
+        self.assertEqual(self.run_node("remove", "event103", 13, 167).returncode, 0)
+        self.assertEqual(self.nodes(), {"event1": (13, 82)})
+
     def test_a_remove_waits_for_an_add_under_way(self):
         """udev runs a remove and the add of the slot's next clone (another
         device number) at once: each holds the directory's lock, so the
