@@ -16,6 +16,136 @@ console over, and takes wasmcart out. A game's network, today the runner's
 domain allowlist, is the next milestone's (Future work, below): in this
 one every game is offline.
 
+## Results
+
+Built on `claude/remove-wasmcart-couchmix-aeb552`. In short:
+
+- Every game is a native aarch64 program in a bubblewrap jail, run by our
+  own runner (`spike/runner/`: Python, and the shim in C). wasmcart is gone
+  from the repo, the image and the dev Pi: no pin, no libnode, no fork
+  build. What still names it is history, the checks that it's gone, and
+  the library's handling of a wasm install from before.
+- On the Pi, the bench's checks pass: 39, with 2 skipped (they need
+  couchmix-bt's fake backend). probe, hello_gl and hello_sdl3 run at
+  60.0 fps with vsync and no frame over 20 ms; uncapped, 624 to 638 fps.
+- The cart sweep on the Pi plays all 13 carts in `bench/carts.json` as
+  expected, three open SDL2 games ported from Debian among them
+  (Chromium B.S.U., OpenTyrian, Neverball): each with its sound, its pad
+  where it has pad code, and its saves.
+- A pad's rumble from a jailed game reaches the real pad and stops within
+  25 ms of a release, a pause, a quit or a SIGKILL; a pad that joins
+  during a load gets its own slot; a pad that drops pauses the game.
+- The walls hold (`runner/tests`, Walls), and a GL program runs as fast in
+  the jail as outside it (To verify first, below).
+
+### Found on the Pi, and fixed
+
+- **No sound in the jail.** SDL2 2.32 tries PulseAudio before PipeWire,
+  then ALSA, which has no device in the jail: the probe was silent and
+  the bench's audio check heard nothing (it now says how long it heard
+  the tone). The jail binds PipeWire's PulseAudio socket too, which
+  OpenAL (Chromium B.S.U.) needs as well.
+- **couchmix-input deadlocked with a game's rumble.** python-evdev's
+  `UInput` keeps a handle on the clone's own event node and closes it
+  before destroying the clone; a game waiting on a rumble upload holds
+  that node's lock until couchmix-input answers it. For the kernel's 30 s
+  timeout couchmix-input read no pad and the next game couldn't open its
+  pads. couchmix-input keeps no handle of its own; a uinput test closes a
+  clone mid-upload (0.1 s, against 30 s before).
+- **A stalled SD card got a paused game killed.** Under a large synced
+  write an append to a log waited 3 s (9.5 s in a later run). The
+  supervisor's heartbeat reader wrote each frame and event inline, so it
+  stopped reading, and the watchdog killed a healthy cooperatively paused
+  game as hung; couchmix-input logged each press inline, and a Home press
+  reached the supervisor 11.6 s late. Both write their logs from a thread
+  of their own now. Through stalls of up to 9.5 s the paused game lived
+  on; `SlowLog` holds the supervisor's appends for 3 s in a test.
+- **Smaller:** the supervisor never made `dev-trees/`, so no `.cmx` dev
+  cart launched; the rumble test's SIGKILL reached bwrap, not the game,
+  which played on outside the supervisor's sight (the supervisor kills a
+  jail whose bwrap dies now); and three bench assumptions: the restart
+  check compared the jail's whole command line, the profile checks took
+  the console's first profile for the active one, and `couchmix-dev
+  check` didn't pass the claim's name to the bench.
+
+### Found by the sweep and the reviews, and fixed
+
+- **Still screens.** OpenTyrian presents only when its picture changes,
+  so on a still menu it sent nothing and was ended as a hang, and Home
+  couldn't pause it. The shim counts pumping SDL's events as life (the
+  `H` line) and pauses a game there (The runner contract).
+- **Pads before the game.** Neverball opens a pad only right after
+  `SDL_Init`: it started 22 ms before its clone and never had a pad.
+  couchmix-input says `pads_ready` once it has made the clones, and the
+  supervisor starts bwrap when their nodes are there (Pads).
+- **Fullscreen.** The shim made a game's own fullscreen desktop
+  fullscreen, and a game that sets its viewport once (Chromium B.S.U.)
+  drew in a corner; a game's own fullscreen is left alone now.
+- **The supervisor's jail:** a game left by a supervisor that died before
+  it knew the game's pid, a quit right after a launch (two threads read
+  bwrap's info fd), a save written as the game quits (never reported),
+  and lines a game could forge on its heartbeat fd (the old runner's slot
+  and save lines, junk, a line with no end) are all handled, each with a
+  test that failed before.
+
+### What ran
+
+In the sim (Docker on the Mac, the `:m021` images) and on the Mac:
+
+| Suite | Where | Result |
+|---|---|---|
+| The runner: manifest, ELF, the jail's arguments, exits, the security context, the walls | `couchmix-sim` | 21 |
+| The shim, against stub SDL2 and SDL3 | `couchmix-sim` | ok, ok |
+| Library, whole (`run-library-tests.sh`) | `couchmix-sim`, no network | 426 (8 skipped: TasksMax's, which need a user manager and run in the next row) |
+| Scopes (`run-scope-tests.sh`): the TasksMax tests, the real jail at its limit, and boot | `couchmix-sim-systemd` | 22 |
+| couchmix-input; with uinput | the Mac; `couchmix-sim`, `/dev` | 78 (9 skipped); 78 |
+| couchmix-system | the Mac | 302 (21 skipped) |
+| Launcher logic; its UI suites | the Mac; `m5-sim` | 560; 407 |
+| The launchers' library end to end, real jail: Qt; stand-in | `m5-sim`; `couchmix-sim` | 11; 8 |
+| The bench's tools (soak, sweep, task count, claim) | the Mac | 161 (3 skipped) |
+| couchmix-dev: offline; the sim; a fake Pi | the Mac; Docker | 28; 12; 6 |
+| The image's pipeline; setup's calls | the Mac; Docker | 26; both as written down |
+| The cart sweep, uinput pad | `couchmix-sim` | the 13 carts as expected |
+| The bench, uinput pad: Qt launcher; stand-in | `m5-sim`; `couchmix-sim` | 31 (`home_resume_sigstop` failed once, then passed three reruns); 21 |
+
+On the Pi (Raspberry Pi 5, trixie, labwc 0.20.2), the console deployed
+from this branch:
+
+| Check | Result |
+|---|---|
+| The bench's checks (`pi/run-milestone.sh`, uinput pad) | 39 passed, 2 skipped (pairing, multi_pair) |
+| Perf, 20 s each, vsync / uncapped | probe 60.0 / 624 fps, hello_gl 60.0 / 632, hello_sdl3 60.0 / 638; no frame over 20 ms |
+| Audio over five pauses | cooperative: the tone 9.5 s, five gaps, no pops; SIGSTOP: five gaps, 9 pops (a stopped stream, as before) |
+| The cart sweep (`--sound pipewire`, uinput pad) | 13 as expected |
+| `rumble_pi_test`, `pad_lost_pi_test`, `slots_more_pi_test`, `switch_rumble_pi_test`, `pad_test_rumble_pi_test` | all passed |
+| `library_pi_test` | savecart installed in 0.7 s, its save in its directory; hello_gl 60 fps alone and during a 200 MB download |
+| `couchmix-dev`'s Pi tests (`test_tool.OnThePi`) | 4 passed; an edit on screen 1.09 s after the save |
+| The soak, 30 min, periodic actions six times as often (`--scale 6`) | 0 failed of 330 actions: 24 launches, 88 Homes (p50 22.6 ms, p95 36.2 ms), 52 resumes, 14 pad replugs in and out of games, 7 cart churns, 5 launcher kills and a supervisor kill with a game running, reaped |
+
+### Left
+
+- **A game's network** is the next milestone (Future work, below).
+- **The launcher, couchmix-system and couchmix-bt still write their logs
+  inline.** Under a big synced write the launcher's screen can stop for
+  as long as the card does. The bench can't time a Home through such a
+  stall either: it syncs the supervisor's log before it reads events.
+- **A game's writes have no I/O priority:** the user manager isn't given
+  the io controller. A save over its cap is caught by polling, a few
+  times a second, so a fast burst can overshoot by tens of MB.
+- **The ports:** Debian's Chromium B.S.U. has no pad code, and OpenTyrian
+  saves while it plays but not as it quits; both are the games' own.
+- **The systemd sim's bench** with the clones' nodes (`systemd-run-checks.sh`,
+  which now makes them as udev would) hasn't had a full run.
+- **The soak's two flags.** Home's p95 was 30.1 to 33.8 ms in each quarter
+  of the run, against its 30 ms limit (the bench's p95 is 22 ms; the
+  soak's kills, six times as often here, leave slow Homes after them, as
+  in milestone 010). And once, the supervisor systemd started again after
+  the soak's kill was itself SIGKILLed within a second, by nothing the
+  journal names; the next start reaped the game and the soak went on.
+  Three more kills with a game running didn't do it again.
+- On the dev Pi, another session's backup in `~/couchmix/bin` holds an
+  old `wasmcart-run`; it isn't this milestone's to remove.
+
 ## Known going in
 
 On the dev Pi (2026-10-16): kernel 6.18 on trixie; unprivileged user
@@ -481,7 +611,8 @@ variable and no route, which is this milestone's state for every game.
   outside, on V3D 7.1. With the render node alone Mesa fell back to
   llvmpipe, 4.2 fps.
 - **SDL's inotify sees a clone appear inside the jail, and a force-feedback
-  upload from inside the jail reaches couchmix-input:** couchmix-input's
-  side is tested in the sim (`input/test_couchmix_input.py`, UinputTest:
-  a game's clone, and its rumble reaching the real pad); the game's side
-  with the bench, below.
+  upload from inside the jail reaches couchmix-input:** yes, on the Pi
+  (2026-10-16): a pad joining during a load is the game's (`slots_more_pi_test`),
+  and a jailed game's rumble reaches a DualShock 4 through hid-playstation,
+  and stops within 25 ms (`rumble_pi_test`). In the sim,
+  `input/test_couchmix_input.py` (UinputTest) has both sides.
