@@ -103,3 +103,13 @@ scopes. Controller routing, rumble and enforced resource limits have a
 separate claimed-Pi check, `spike/tests/godot_pi_check.py`; read its setup
 requirements before running it. An export alone does not establish runtime
 or hardware compatibility.
+
+The stock 4.7.2 release export passed that hardware check on a Raspberry Pi 5
+on 2026-10-17, using Broadcom V3D GLES and the existing PipeWire PulseAudio
+server. The run verified graphics, recorded audio silence under Home,
+resume timing, controller buttons and hotplug, delivered rumble and its
+stop on Home, durable saves, and normal and paused clean quits. Kernel
+limits were 64 tasks, 1 GiB memory and no swap; the peak was 14 tasks and
+155 MiB, with no limit refusals or OOM events. Controller tests used UHID
+DS4/DS5 emulation through the real input daemon and jail; physical Bluetooth
+radio behavior and analog axes were not part of this check.

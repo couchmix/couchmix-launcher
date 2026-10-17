@@ -167,7 +167,8 @@ host's clock, as kernel waits and the watchdog require.
 Use a standard Linux ARM64 export with its `.pck` beside the executable;
 no custom Godot or SDL build is needed. The initial supported path is
 Godot 4.7.2's Compatibility renderer, native Wayland, and its default
-main-thread rendering. For example, a cart's `exec` can be:
+main-thread rendering, validated in the ARM64 simulator and on a Pi 5.
+For example, a cart's `exec` can be:
 
 ```json
 ["bin/game", "--display-driver", "wayland", "--rendering-method", "gl_compatibility",

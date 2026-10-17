@@ -216,7 +216,8 @@ class GodotRuntime(unittest.TestCase):
 
     def screenshot(self, name):
         path = self.root / f"{name}.ppm"
-        subprocess.run(["grim", "-t", "ppm", str(path)], check=True, capture_output=True, timeout=5)
+        capture = subprocess.run(["grim", "-t", "ppm", str(path)], capture_output=True, timeout=5)
+        self.assertEqual(capture.returncode, 0, capture.stderr.decode(errors="replace"))
         # The sample helper ignores PPM headers/comments and returns RGB
         # planes at a regular grid. No image-analysis package is needed.
         import sys

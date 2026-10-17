@@ -152,12 +152,12 @@ class PiCheck(GodotRuntime):
         self.assertEqual((cg / "memory.swap.max").read_text().strip(), "0")
         self.until(lambda: any(record["connected"] and record["device"] == 0
                                for record in self.records("pad_connection")), description="Godot's first pad")
+        self.until(lambda: self.records("frame"), description="scene frame telemetry")
         before_picture = self.screenshot("playing")
         self.until(lambda: self.screenshot("playing-later") != before_picture, description="animated graphics")
         playing_rms = self.record_rms("playing")
         if playing_rms is not None:
             self.assertGreater(playing_rms, 0.001, "the HDMI monitor is silent while Godot plays")
-        self.until(lambda: self.records("frame"), description="frame telemetry")
         before_time = self.records("frame")[-1]
         button_mark = len(self.records("pad_button"))
         down = self.pads.call("hold", id="godot1", button="south", down=True)["t"]
