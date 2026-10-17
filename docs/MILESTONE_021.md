@@ -574,7 +574,9 @@ the supervisor's beside the watcher (`save_synced` in events.jsonl), so
 the game never waits for the card and the watcher never waits for a sync.
 What a game saves as it quits is synced before `terminated`, or
 `--save-sync-wait` (5 s) after it exits if the card is slower
-(`save_sync_late`). Clear save moves the directory aside, as it moved the
+(`save_sync_late`). Meanwhile the game, gone, is left alone: a game that
+quit on its own isn't a `hang` at the heartbeat's deadline, nor one that
+obeyed Close game a `quit_timeout` at `--quit-grace`. Clear save moves the directory aside, as it moved the
 file.
 
 **The shader cache.** Caches aren't saves: `XDG_CACHE_HOME` is in `/tmp`.

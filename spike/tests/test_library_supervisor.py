@@ -802,6 +802,7 @@ class ControlPipeClose(unittest.TestCase):
         sup = types.SimpleNamespace(lock=threading.RLock(), args=types.SimpleNamespace(save_sync_wait=5.0),
                                     read_oom_kills=lambda g: None,
                                     read_mem_peak=lambda g: None, read_tasks=lambda g, ended=False: None,
+                                    behind=lambda g: 0.0, add_playtime=lambda g, s: None,
                                     game_ended=lambda g, rc: ended.set())
         t = threading.Thread(target=mod.Supervisor.wait_game, args=(sup, game), daemon=True)
         with sup.lock:
@@ -1523,13 +1524,15 @@ class Launch(Base):
 class SaveSync(Base):
     """Saves made durable by the supervisor (the old runner fsynced them on
     a thread of its own; SDL games and Defold's sys.save don't): a save
-    that settles is fsynced file by file, then its directories, on the save
-    watcher's thread, never the game's or the loop's; one written as the
-    game quits is synced before terminated says it's over, but no longer
-    than --save-sync-wait. COUCHMIX_TEST_FSYNC_LOG says what was synced,
-    and COUCHMIX_TEST_FSYNC_GATE holds every fsync, as a card behind a
-    big writeback does."""
-    extra = ("--save-sync-wait", "1.5", "--heartbeat-deadline", "1.0", "--warmup", "0")
+    that settles is fsynced file by file, then its directories, on a
+    thread beside the save watcher's (sync_loop), never the game's, the
+    loop's or the watcher's; one written as the game quits is synced before
+    terminated says it's over, but no longer than --save-sync-wait, which
+    here is past both --quit-grace and the heartbeat's deadline: a game
+    that has gone is left alone while it waits. COUCHMIX_TEST_FSYNC_LOG
+    says what was synced, and COUCHMIX_TEST_FSYNC_GATE holds every fsync,
+    as a card behind a big writeback does."""
+    extra = ("--save-sync-wait", "3", "--quit-grace", "1.0", "--heartbeat-deadline", "1.0", "--warmup", "0")
 
     def sup_env(self):
         self.gate = os.path.join(self.root, "fsync-gate")
@@ -1556,6 +1559,9 @@ class SaveSync(Base):
             if found or time.monotonic() > deadline:
                 return found
             time.sleep(0.05)
+
+    def kills(self):
+        return [(e["reason"], e["sig"]) for e in self.sup.events() if e["kind"] == "kill"]
 
     def frame_now(self, gid):
         with open(os.path.join(self.sup.dirs["results"], "runs", f"000001-{gid}.frames")) as f:
@@ -1620,16 +1626,56 @@ class SaveSync(Base):
         self.assertEqual([e["kind"] for e in self.sup.events() if e["kind"] in ("runner_suspended", "runner_resumed")],
                          ["runner_suspended", "runner_resumed"])
         # The quit: terminated waits for the sync, up to --save-sync-wait.
+        # The game went at once; the wait outlasts --quit-grace, and it's
+        # still a quit: no SIGKILL, no quit_timeout, nothing counted.
         self.c.call("quit")
-        term = self.ended(m, timeout=15)
-        self.assertEqual(term["reason"], "quit")
+        self.assertEqual(self.ended(m, timeout=15)["reason"], "quit")
         evs = self.sup.events()
+        [term] = [e for e in evs if e["kind"] == "terminated"]
+        self.assertEqual((term["reason"], term["consecutive_failures"]), ("quit", 0), term)
+        self.assertEqual(self.kills(), [("quit", "SIGTERM")])
         [late] = [e for e in evs if e["kind"] == "save_sync_late"]
-        self.assertAlmostEqual(late["waited"], 1.5, delta=0.3)
+        self.assertAlmostEqual(late["waited"], 3, delta=0.3)
         os.remove(self.gate)
         [ev] = self.wait_kind("save_synced", 5, game=gid)
         self.assertEqual(ev["files"], 1)
-        self.assertGreater(ev["s"], 1.5)
+        self.assertGreater(ev["s"], 3)
+
+    def test_a_game_that_quits_itself_while_its_sync_waits(self):
+        """Its own Quit (exit_early, at frame 12, after its save at frame
+        5) while that save's sync waits for the card: it's still the
+        console's game until the sync is done or --save-sync-wait is up,
+        but gone. Past the heartbeat's deadline it isn't a hang; Home
+        doesn't pause it; a Close game changes nothing; no signal goes to
+        its reaped pids. It exited, and it isn't a failure."""
+        set_fake_mode(self.root, "exit_early")
+        gid = self.install("/game.cmx")
+        open(self.gate, "w").close()
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("saved", m, 20), self.sup.output())
+        deadline = time.monotonic() + 10
+        while not fake_pids(self.root) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        [pids] = fake_pids(self.root)
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pids["jail"], 0)
+            except ProcessLookupError:
+                break  # the jail has gone: bwrap's exit is moments away
+            time.sleep(0.02)
+        time.sleep(1.5)  # past --heartbeat-deadline, inside --save-sync-wait
+        self.assertEqual([e["kind"] for e in self.sup.events() if e["kind"] in ("kill", "terminated")], [])
+        r = self.c.call("home")
+        self.assertEqual((r["ok"], r.get("error")), (False, "the game has ended"), r)
+        self.assertTrue(self.c.call("quit")["ok"])
+        self.assertEqual(self.ended(m, timeout=10)["reason"], "exited")
+        [term] = [e for e in self.sup.events() if e["kind"] == "terminated"]
+        self.assertEqual((term["reason"], term["rc"], term["consecutive_failures"]), ("exited", 0, 0), term)
+        self.assertEqual(self.kills(), [])
+        self.assertEqual([e["kind"] for e in self.sup.events() if e["kind"] in ("pause", "save_sync_late")],
+                         ["save_sync_late"])
+        self.assertEqual(self.game(gid)["failures"], 0)
 
 
     def test_the_save_cap_holds_while_a_sync_waits(self):

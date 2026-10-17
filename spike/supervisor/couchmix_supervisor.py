@@ -186,7 +186,10 @@ a thread beside it (sync_loop; save_synced in events.jsonl), so the game
 never waits for the card, and the watcher (the save and cache caps) never
 waits for a sync; what a game saves as it quits is synced before
 terminated goes out, or --save-sync-wait seconds after it exits if the
-card is slower (save_sync_late), and the sync goes on.
+card is slower (save_sync_late), and the sync goes on. A game that has
+exited is left alone while it waits (game.exited): no watchdog, no
+quit timer, no kill, so its own Quit isn't a hang and a Close game it
+obeyed isn't a quit_timeout.
 
 Pads before the game (milestone 021): a game's pads are couchmix-input's
 clones, which it makes when the state goes to launching, and a game that
@@ -706,7 +709,9 @@ class Game:
         self.sync_thread = None  # sync_loop's, which syncs the saves; joined before terminated too
         self.sync_wanted = threading.Event()  # a save has settled, or the watcher is done
         self.watch_done = False  # watch_saves has looked for the last time
-        self.exited = threading.Event()  # bwrap has exited: watch_saves looks once more, now
+        # bwrap has exited: watch_saves looks once more, now, and nothing
+        # more is done to it (kill_game, to_game) while its last save syncs.
+        self.exited = threading.Event()
         # A launch under way, from bwrap's start until it has launched
         # (Supervisor.launched) or ended; on disk meanwhile, so a supervisor
         # that dies first counts it.
@@ -1381,8 +1386,9 @@ class Supervisor:
         SIGTERM is the game's, with a Q so a paused one lets go; SIGKILL
         is the jail's first process, which takes every process in it;
         SIGSTOP and SIGCONT go to bwrap's process group, which the game is
-        in. Nothing before bwrap has started."""
-        if game.proc is None:
+        in. Nothing before bwrap has started, nor once it has exited: its
+        pids are reaped, and may be anyone's by now."""
+        if game.proc is None or game.exited.is_set():
             return
         if sig in (signal.SIGUSR1, signal.SIGUSR2, signal.SIGTERM) and game.ctl_w is not None:
             try:
@@ -1837,10 +1843,16 @@ class Supervisor:
         # goes out: the jail has gone, so the heartbeat's end is moments away.
         if game.hb_thread is not None:
             game.hb_thread.join(1.0)
+        # Its playtime ends with it, not after the sync below.
+        with self.lock:
+            self.add_playtime(game, self.behind(game))
         # What it saved as it quit, synced before terminated says it's over
         # (the old runner's last fsync was the game's own exit). A card
         # that takes longer than --save-sync-wait doesn't hold the console:
-        # the sync goes on, and the game is over.
+        # the sync goes on, and the game is over. Meanwhile it's still
+        # self.game, but gone (game.exited): the watchdog, a quit's timer
+        # and kill_game leave it be, so a game that quit on its own isn't
+        # a hang, nor a Close game it obeyed a quit_timeout.
         t0 = time.monotonic()
         for t in (game.save_thread, game.sync_thread):
             if t is not None:
@@ -2106,7 +2118,12 @@ class Supervisor:
     # ── control ──
     def kill_game(self, reason, detail, sig=signal.SIGKILL):
         game = self.game
-        if not game:
+        if not game or game.exited.is_set():
+            # One that has exited is still self.game while wait_game syncs
+            # what it saved as it quit (--save-sync-wait): how it ended is
+            # settled (its exit, or the kill already under way), and there's
+            # nothing left to signal. Not a hang, a quit_timeout or a force
+            # quit, which would count against it.
             return
         game.kill_reason, game.kill_detail = reason, detail
         if game.proc is None:
@@ -2181,6 +2198,8 @@ class Supervisor:
             game = self.game
             if not game or self.state != "running":
                 return {"ok": False, "error": f"no running game (state {self.state})"}
+            if game.exited.is_set():
+                return {"ok": False, "error": "the game has ended"}  # terminated is on its way
             t0 = time.monotonic()
             self.to_game(game, signal.SIGSTOP if self.args.pause == "sigstop" else signal.SIGUSR1)
             game.paused = True
@@ -2204,6 +2223,8 @@ class Supervisor:
             game = self.game
             if not game or self.state != "paused":
                 return {"ok": False, "error": f"no paused game (state {self.state})"}
+            if game.exited.is_set():
+                return {"ok": False, "error": "the game has ended"}
             if game.kill_reason:
                 # On its way out (a Quit saving, or a kill): in front again
                 # it would show its last moments and drop back to the menu,
@@ -2281,8 +2302,8 @@ class Supervisor:
 
     def _quit_timeout(self, game):
         with self.lock:
-            if self.game is not game or game.proc is None:
-                return
+            if self.game is not game or game.proc is None or game.exited.is_set():
+                return  # gone within the grace: a quit, whatever its sync takes
             # A long asset load when the SIGTERM came: the runner quits, and
             # saves, once the frame it's in ends, after the load. So Close
             # game mid-load isn't a quit_timeout while its bytes move, up to
@@ -2332,8 +2353,10 @@ class Supervisor:
                 last_ping = time.monotonic()
             with self.lock:
                 game = self.game
-                if game and game.proc is None:
-                    continue  # waiting for its pads: nothing runs yet
+                if game and (game.proc is None or game.exited.is_set()):
+                    # Waiting for its pads, nothing running yet; or exited,
+                    # its last save syncing before wait_game says so.
+                    continue
                 if game and game.kill_by and time.monotonic() > max(game.kill_by, self.quit_by(game)):
                     game.kill_by = None
                     still = f"{game.kill_detail}; still running {a.quit_grace}s after SIGTERM"
