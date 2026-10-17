@@ -3,29 +3,39 @@
 task 7 flow, with a pretend pad in place of the bench's uinput one.
 
 Pad presses type a cart's URL on the on-screen keyboard (the presses
-osk.plan() works out), the cart downloads from the fault server, plays in
-the real runner, is uninstalled and downloaded again, and plays on from its
-save; then it's removed and added again, and the save is back. Also: what
-the game page says for a 404, an ABI 3 cart, a cart the runner can't run,
-an address that doesn't resolve, and a second download while one is going.
+osk.plan() works out), the cart (the native savecart) downloads from the
+fault server, plays in the real jail, is uninstalled and downloaded again,
+and plays on from its save; then it's removed and added again, and the
+save is back. Also: what the game page says for a 404, a cart for a newer
+format, a static program the console can't run, an address that doesn't
+resolve, and a second download while one is going.
 
 Needs the library side of milestone 003 (spike/library, tests/fault_server.py
-and tests/test_library_kit.py) and pygame, and wasmcart-run for the play
-parts; it skips what it can't run. Everything is ABI 4: the play parts need
-m009-carts' v4 savecart fixture and a v4 runner. In the sim, from spike/:
+and tests/test_library_kit.py) and pygame. The play parts also need the
+real jail (the kit's jail_works(): bwrap able to make its namespaces,
+python3-seccomp, the shim, cc with SDL2) and a Wayland compositor for the
+games' windows. It skips what it can't run. In the sim, from spike/:
 
-  docker run --rm --network none -v "$PWD":/spike -w /spike couchmix-sim \\
-    python3 tests/test_launcher_library.py
+  docker run --rm --network none --security-opt seccomp=unconfined \\
+    --security-opt apparmor=unconfined --security-opt systempaths=unconfined \\
+    -v "$PWD":/spike -w /spike couchmix-sim sh -c \\
+    '. sim/start-labwc.sh && python3 tests/test_launcher_library.py'
+
+Docker's seccomp and AppArmor profiles and its masked /proc are off so
+bwrap can make a game's jail; start-labwc.sh starts labwc headless. The
+launcher stays on SDL's dummy driver whatever start-labwc.sh exports. The
+jail takes the shim from COUCHMIX_SHIM if it's set, else runner/'s own
+build if there is one (make -C runner), else the image's.
 
 With COUCHMIX_SCREENS=<dir> it saves the screens it renders there.
 """
 
 import os
+import re
 import shutil
 import struct
 import sys
 import tempfile
-import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -33,35 +43,49 @@ sys.path.insert(0, os.path.join(HERE, "..", "launcher"))
 sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, HERE)
 
+# The launcher headless, though start-labwc.sh exports Wayland for the
+# games: the supervisor gives them their driver itself (--video-driver).
+os.environ["SDL_VIDEODRIVER"] = "dummy"
+
 from test_launcher_ui import Driver, cl  # noqa: E402
 
 import library_ui as lib  # noqa: E402
 
 try:
     from fault_server import FaultServer
-    from test_library_kit import Supervisor, cart, fake_runner, fixture, set_fake_mode
+    from test_library_kit import Supervisor, cart, fake_runner, fixture, jail_works, set_fake_mode
 except ImportError:  # the library isn't on this branch yet
     FaultServer = None
 
-RUNNER = shutil.which("wasmcart-run")
+JAIL = FaultServer is not None and jail_works()
 SAVECART_MAGIC = 0x5A5EDA7A
+
+
+def compositor():
+    """The Wayland compositor's socket (start-labwc.sh's labwc), or None."""
+    d = os.environ.get("WAYLAND_DISPLAY")
+    if not d:
+        return None
+    p = d if d.startswith("/") else os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), d)
+    return p if os.path.exists(p) else None
 
 
 @unittest.skipIf(cl is None, "needs pygame (run it in the sim image)")
 @unittest.skipIf(FaultServer is None, "needs the library (spike/library, tests/test_library_kit.py)")
 class Base(Driver):
     runner = None  # the fake runner, unless a class says otherwise
+    sup_args = ()  # more of the supervisor's arguments
 
     @classmethod
     def setUpClass(cls):
         cls.srv = FaultServer().start()
-        cls.srv.put("/savecart.wasc", fixture("savecart.wasc"))
-        cls.srv.put("/v4.wasc", fixture("hello-v4.wasc"))
-        cls.srv.put("/v3.wasc", cart(manifest={"name": "Old Game", "abi": 3}))
-        cls.srv.put("/yield.wasc", fixture("yieldcart.wasc"))
-        cls.srv.put("/game.wasc", cart())
-        cls.srv.put("/evil.wasc", cart(manifest={"name": "Evil\u0000Game\ud800", "abi": 4}))
-        cls.srv.put("/big.wasc", cart(files=[("blob.bin", os.urandom(2 << 20))]))
+        cls.srv.put("/savecart.cmx", fixture("savecart.cmx"))
+        cls.srv.put("/newer.cmx", cart(manifest={"name": "Newer Game", "couchmix": 2, "exec": ["bin/game"]}))
+        cls.srv.put("/static.cmx", fixture("static.cmx"))
+        cls.srv.put("/game.cmx", cart())
+        cls.srv.put("/evil.cmx", cart(manifest={"name": "Evil\u0000Game\ud800", "couchmix": 1,
+                                                "exec": ["bin/game"]}))
+        cls.srv.put("/big.cmx", cart(files=[("blob.bin", os.urandom(2 << 20))]))
 
     @classmethod
     def tearDownClass(cls):
@@ -70,7 +94,7 @@ class Base(Driver):
     def setUp(self):
         self.srv.clear()
         self.tmp = tempfile.mkdtemp(prefix="m3ui-lib-")
-        self.sup = Supervisor(self.tmp, runner=self.runner or fake_runner(self.tmp))
+        self.sup = Supervisor(self.tmp, runner=self.runner or fake_runner(self.tmp), extra=self.sup_args)
         self.sup.start()
         self.sock = self.sup.sock
         self.shots = os.environ.get("COUCHMIX_SCREENS")
@@ -105,8 +129,8 @@ class Base(Driver):
 
 class Errors(Base, unittest.TestCase):
     def test_not_found(self):
-        self.srv.always("/missing.wasc", {"kind": "status", "code": 404})
-        self.add_by_pasting("/missing.wasc")
+        self.srv.always("/missing.cmx", {"kind": "status", "code": 404})
+        self.add_by_pasting("/missing.cmx")
         tone, text, detail, _ = self.settle()
         self.assertEqual((tone, text), ("bad", lib.ERRORS["not_found"]))
         self.assertIn("404", detail)
@@ -118,21 +142,21 @@ class Errors(Base, unittest.TestCase):
         self.shot("real-not-found")
         # The fault goes away; Retry installs it.
         self.srv.clear()
-        self.srv.put("/missing.wasc", cart())
+        self.srv.put("/missing.cmx", cart())
         self.tap("a")
         self.assertEqual(self.settle()[1], "Ready to play.")
 
-    def test_v3_and_yield_carts_say_why(self):
-        self.add_by_pasting("/v3.wasc")
-        self.assertEqual(self.settle()[:2], ("bad", lib.UNPLAYABLE["abi_unsupported"]))
+    def test_refused_carts_say_why(self):
+        self.add_by_pasting("/newer.cmx")
+        self.assertEqual(self.settle()[:2], ("bad", lib.UNPLAYABLE["format_unsupported"]))
         self.assertNotIn("Play", [a[0] for a in self.la.page_actions()])
-        self.shot("real-v3")
+        self.shot("real-newer")
         self.la.close_game()
-        # Needs m009-carts' v4 yieldcart.wasc: the v3 one is refused for its ABI first.
-        self.add_by_pasting("/yield.wasc")
-        self.assertEqual(self.settle()[1], lib.UNPLAYABLE["wasm_frame_yield"])
+        self.add_by_pasting("/static.cmx")
+        self.assertEqual(self.settle()[1], lib.UNPLAYABLE["static_binary"])
+        self.assertNotIn("Play", [a[0] for a in self.la.page_actions()])
         self.la.close_game()
-        self.add_by_pasting("/v4.wasc")
+        self.add_by_pasting("/game.cmx")
         self.assertEqual(self.settle()[1], "Ready to play.")
 
     def test_an_address_that_doesnt_resolve(self):
@@ -140,7 +164,7 @@ class Errors(Base, unittest.TestCase):
         and Retry, whether the store files it as failed or not_installed."""
         la = self.la
         la.open_add()
-        la.type_text("nowhere.invalid/game.wasc")
+        la.type_text("nowhere.invalid/game.cmx")
         self.tap("start")
         self.assertTrue(self.pump(lambda: la.screen == "game"), la.add_error)
         tone, text, _, _ = self.settle(timeout=40)
@@ -152,13 +176,13 @@ class Errors(Base, unittest.TestCase):
         la = self.la
         la.open_add()
         la.kb = cl.osk.Keyboard("")
-        la.type_text("ftp://example.com/x.wasc", paste=True)
+        la.type_text("ftp://example.com/x.cmx", paste=True)
         self.tap("start")
         self.assertTrue(self.pump(lambda: la.add_error))
         self.assertEqual((la.screen, la.add_error), ("add", lib.ADD_ERRORS["bad_scheme"]))
 
     def test_a_name_pygame_cant_draw(self):
-        self.add_by_pasting("/evil.wasc")
+        self.add_by_pasting("/evil.cmx")
         self.assertEqual(self.settle()[1], "Ready to play.")
         self.la.draw(self.la.surface)
         self.la.close_game()
@@ -166,7 +190,7 @@ class Errors(Base, unittest.TestCase):
 
     def test_a_game_that_keeps_failing_can_be_played_anyway(self):
         la = self.la
-        gid = self.add_by_pasting("/game.wasc")
+        gid = self.add_by_pasting("/game.cmx")
         self.assertEqual(self.settle()[1], "Ready to play.")
         set_fake_mode(self.tmp, "trap")
         for _ in range(3):  # the supervisor's --max-failures
@@ -187,11 +211,11 @@ class Errors(Base, unittest.TestCase):
 
     def test_one_download_at_a_time(self):
         la = self.la
-        self.srv.always("/big.wasc", {"rate": 256 * 1024})
-        big = self.add_by_pasting("/big.wasc")
+        self.srv.always("/big.cmx", {"rate": 256 * 1024})
+        big = self.add_by_pasting("/big.cmx")
         self.assertTrue(self.pump(lambda: (la.downloads.get(big) or {}).get("state") == "downloading"))
         la.close_game()
-        self.add_by_pasting("/game.wasc")
+        self.add_by_pasting("/game.cmx")
         self.assertIn("is downloading; download this one when it's done", la.toast[0])
         self.assertEqual(lib.status(la.page_rec)[1], "Not installed. Download it to play.")
         self.tap_to("Download")
@@ -209,17 +233,40 @@ class Errors(Base, unittest.TestCase):
         self.assertEqual(la.page_actions()[0], ("Resume download", "download"))
 
 
-@unittest.skipIf(RUNNER is None, "needs wasmcart-run (the couchmix-sim image has it)")
+@unittest.skipUnless(JAIL, "needs the real jail: bwrap with user namespaces, python3-seccomp, the shim, and cc "
+                           "with SDL2 (the sim, with Docker's seccomp, AppArmor and masked /proc off)")
+@unittest.skipUnless(compositor(), "needs a Wayland compositor for the games (sim/start-labwc.sh)")
 class Play(Base, unittest.TestCase):
-    """savecart counts frames in its 8-byte save: magic, then the counter."""
-    runner = RUNNER
+    """The real bwrap and the shim. savecart counts the frames it presents
+    in savecart.sav in its save directory (its HOME): 8 bytes, the magic
+    then the count."""
+    runner = "bwrap"
+    # Games on Wayland, as on the console, not the kit's offscreen driver:
+    # there SDL_Quit in a GL game can wait on llvmpipe's threads, which
+    # spin (SDL 2.32.4, Mesa 26.2, the sim, 2026-10-16), and the quit ends
+    # in quit_timeout, after its save. Outside the jail savecart did that
+    # 10 times in 10; through the jail, in some quits and not others.
+    sup_args = ("--video-driver", "wayland")
 
-    def counter(self, gid):
-        with open(self.sup.save_path(gid), "rb") as f:
+    def counter(self, gid, save_dir=None):
+        """The count in savecart's save: in the game's save directory, or
+        in save_dir (one Clear save moved aside)."""
+        with open(os.path.join(save_dir or self.sup.save_path(gid), "savecart.sav"), "rb") as f:
             data = f.read()
         magic, n = struct.unpack("<II", data)
         self.assertEqual(magic, SAVECART_MAGIC)
         return n
+
+    def found(self):
+        """The count savecart's last run found in its save as it started
+        (its log's init line), 0 for none. A bigger count after a run
+        doesn't show it played on: a fresh start can count past the last."""
+        launch = [e for e in self.sup.events() if e["kind"] == "launch"][-1]
+        with open(launch["log"], errors="replace") as f:
+            log = f.read()
+        m = re.search(r"^savecart: init, count=(\d+)$", log, re.M)
+        self.assertTrue(m, log)
+        return int(m.group(1))
 
     def play_and_quit(self):
         """Play from the game page, then Home, Quit to library."""
@@ -235,12 +282,15 @@ class Play(Base, unittest.TestCase):
         self.tap("down")
         self.tap("a")  # Quit to library
         self.assertTrue(self.pump(lambda: la.state == "idle", 15), self.sup.output())
+        # It quit, with its save: not killed at the quit grace.
+        ends = [e for e in self.sup.events() if e["kind"] == "terminated"]
+        self.assertEqual(ends[-1]["reason"], "quit", self.sup.output())
         self.assertTrue(self.pump(lambda: lib.has_save(la.page_rec)))
         self.assertEqual(la.screen, "game")
 
     def test_add_play_uninstall_reinstall_remove_readd(self):
         la = self.la
-        url = self.srv.url("/savecart.wasc")
+        url = self.srv.url("/savecart.cmx")
 
         # Add a game: the first item in an empty library. Type the URL with
         # the pad, and Start adds it.
@@ -259,6 +309,7 @@ class Play(Base, unittest.TestCase):
 
         # Play, and come back with a save.
         self.play_and_quit()
+        self.assertEqual(self.found(), 0)
         first = self.counter(gid)
         self.assertGreater(first, 10)
         self.assertTrue(lib.save_text(la.page_rec).startswith("Save data, last written"))
@@ -280,6 +331,7 @@ class Play(Base, unittest.TestCase):
         self.assertEqual(self.settle()[1], "Ready to play.")
         self.tap_to("Play")
         self.play_and_quit()
+        self.assertEqual(self.found(), first, "it started from its save")
         second = self.counter(gid)
         self.assertGreater(second, first)
 
@@ -291,19 +343,21 @@ class Play(Base, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.screen == "library" and gid not in [g["id"] for g in la.games]))
         self.assertIn("Its save data is kept", la.toast[0])
         self.assertEqual(self.counter(gid), second)
-        self.add_by_pasting("/savecart.wasc")
+        self.add_by_pasting("/savecart.cmx")
         self.assertEqual(la.page, gid)
         self.assertEqual(self.settle()[1], "Ready to play.")
         self.assertTrue(lib.has_save(la.page_rec))
 
-        # Clear save data (it asks first) moves it aside; the page says so.
+        # Clear save data (it asks first) moves the save directory aside,
+        # whole; the page says so.
         self.tap_to("Clear save data")
         self.tap("a")
         self.tap("a")
         self.assertTrue(self.pump(lambda: lib.save_text(la.page_rec) == "Cleared"))
         self.assertFalse(os.path.exists(self.sup.save_path(gid)))
         saves = os.listdir(os.path.dirname(self.sup.save_path(gid)))
-        self.assertTrue(any(n.startswith(gid + ".sav.cleared-") for n in saves), saves)
+        self.assertIn(gid + ".cleared-1", saves)
+        self.assertEqual(self.counter(gid, self.sup.save_path(gid) + ".cleared-1"), second)
         self.shot("real-cleared")
 
 

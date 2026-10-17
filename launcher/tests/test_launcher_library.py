@@ -5,30 +5,43 @@ to drive the Qt launcher, with presses injected the way couchmix-input
 sends them (driver.py).
 
 Pad presses type a cart's URL on the on-screen keyboard (the presses
-osk.plan() works out), the cart downloads from the fault server, plays in
-the real runner, is deleted (milestone 015: the game and its cart go, the
-save stays) and added again, and plays on from its save. Also: what
-Game info says for a 404, a cart for a newer format, a static program the
-console can't run, an address that doesn't resolve, and a second download
-while one is going.
+osk.plan() works out), the cart (the native savecart) downloads from the
+fault server, plays in the real jail, is deleted (milestone 015: the game
+and its cart go, the save stays) and added again, and plays on from its
+save. Also: what Game info says for a 404, a cart for a newer format, a
+static program the console can't run, an address that doesn't resolve,
+and a second download while one is going.
 
 Needs the spike's library side (spike/library, tests/fault_server.py,
-tests/test_library_kit.py), PySide6, and the real runner for the play
-parts; it skips what it can't run. In the sim, from the repo root:
+tests/test_library_kit.py) and PySide6. The play parts also need the real
+jail (the kit's jail_works(): bwrap able to make its namespaces,
+python3-seccomp, the shim, cc with SDL2) and a Wayland compositor for the
+games' windows. It skips what it can't run. In the sim, from the repo root:
 
-  docker run --rm --network none -v "$PWD":/repo -w /repo/launcher m5-sim \\
-    python3 -m unittest -v tests.test_launcher_library
+  docker run --rm --network none --security-opt seccomp=unconfined \\
+    --security-opt apparmor=unconfined --security-opt systempaths=unconfined \\
+    -e SPIKE=/repo/spike -v "$PWD":/repo -w /repo/launcher m5-sim sh -c \\
+    '. ../spike/sim/start-labwc.sh && python3 -m unittest -v tests.test_launcher_library'
+
+Docker's seccomp and AppArmor profiles and its masked /proc are off so
+bwrap can make a game's jail; start-labwc.sh starts labwc headless. The
+launcher stays on Qt's offscreen platform. The jail takes the shim from
+COUCHMIX_SHIM if it's set, else spike/runner's own build if there is one
+(make -C spike/runner), else the image's.
 
 With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 """
 
+import json
 import os
+import re
 import shutil
 import struct
 import sys
 import tempfile
 import time
 import unittest
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -42,18 +55,39 @@ from couchmix_launcher import osk  # noqa: E402
 
 try:
     from fault_server import FaultServer
-    from test_library_kit import Supervisor, cart, fake_runner, fixture, set_fake_mode, spike_cart
+    from test_library_kit import (BENCHCART, Supervisor, cart, fake_runner, fixture, jail_works, set_fake_mode,
+                                  spike_cart)
 except ImportError:  # the library isn't on this branch
     FaultServer = None
 
-RUNNER = shutil.which("wasmcart-run")
+JAIL = FaultServer is not None and jail_works()
 SAVECART_MAGIC = 0x5A5EDA7A
+
+
+def compositor():
+    """The Wayland compositor's socket (start-labwc.sh's labwc), or None."""
+    d = os.environ.get("WAYLAND_DISPLAY")
+    if not d:
+        return None
+    p = d if d.startswith("/") else os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), d)
+    return p if os.path.exists(p) else None
+
+
+def slow_cart(seconds, name):
+    """benchcart (spike/bench/benchcart) as a cart that spins for seconds
+    before it starts SDL, as the bench's starting-screen check makes it."""
+    with zipfile.ZipFile(BENCHCART) as z:
+        manifest = json.loads(z.read("manifest.json"))
+        program = z.read("bin/benchcart")
+    manifest.update(name=name, exec=["bin/benchcart", "--slow-start", str(seconds)])
+    return cart(manifest=manifest, program=program, program_name="bin/benchcart")
 
 
 @unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
 @unittest.skipIf(FaultServer is None, "needs the library (spike/library, spike/tests/test_library_kit.py)")
 class Base(Driver):
     runner = None  # the fake runner, unless a class says otherwise
+    sup_args = ()  # more of the supervisor's arguments
 
     @classmethod
     def setUpClass(cls):
@@ -73,7 +107,7 @@ class Base(Driver):
     def setUp(self):
         self.srv.clear()
         self.tmp = tempfile.mkdtemp(prefix="m5-lib-")
-        self.sup = Supervisor(self.tmp, runner=self.runner or fake_runner(self.tmp))
+        self.sup = Supervisor(self.tmp, runner=self.runner or fake_runner(self.tmp), extra=self.sup_args)
         self.sup.start()
         self.sock = self.sup.sock
         self.launcher()
@@ -115,6 +149,12 @@ class Base(Driver):
         self.assertEqual(self.backend.views["options"]["items"][0], "Close game")
         self.tap("a")
         self.assertTrue(self.pump(lambda: la.state == "idle", 15), self.sup.output())
+        self.assertEqual(self.last_end()["reason"], "quit", self.sup.output())
+
+    def last_end(self):
+        """The supervisor's last terminated event, or {}."""
+        ends = [e for e in self.sup.events() if e["kind"] == "terminated"]
+        return ends[-1] if ends else {}
 
     def settle(self, timeout=20):
         """Until the open game's download has ended and the page has the
@@ -247,17 +287,40 @@ class Errors(Base, unittest.TestCase):
         self.assertTrue(os.listdir(self.sup.dirs["downloads"]))
 
 
-@unittest.skipIf(RUNNER is None, "needs wasmcart-run (the couchmix-sim image has it)")
+@unittest.skipUnless(JAIL, "needs the real jail: bwrap with user namespaces, python3-seccomp, the shim, and cc "
+                           "with SDL2 (m5-sim, with Docker's seccomp, AppArmor and masked /proc off)")
+@unittest.skipUnless(compositor(), "needs a Wayland compositor for the games (spike/sim/start-labwc.sh)")
 class Play(Base, unittest.TestCase):
-    """savecart counts frames in its 8-byte save: magic, then the counter."""
-    runner = RUNNER
+    """The real bwrap and the shim. savecart counts the frames it presents
+    in savecart.sav in its save directory (its HOME): 8 bytes, the magic
+    then the count."""
+    runner = "bwrap"
+    # Games on Wayland, as on the console, not the kit's offscreen driver:
+    # there SDL_Quit in a GL game can wait on llvmpipe's threads, which
+    # spin (SDL 2.32.4, Mesa 26.2, the sim, 2026-10-16), and the quit ends
+    # in quit_timeout, after its save. Outside the jail savecart did that
+    # 10 times in 10; through the jail, in some quits and not others.
+    sup_args = ("--video-driver", "wayland")
 
-    def counter(self, gid):
-        with open(self.sup.save_path(gid), "rb") as f:
+    def counter(self, gid, save_dir=None):
+        """The count in savecart's save: in the game's save directory, or
+        in save_dir (one Clear save moved aside)."""
+        with open(os.path.join(save_dir or self.sup.save_path(gid), "savecart.sav"), "rb") as f:
             data = f.read()
         magic, n = struct.unpack("<II", data)
         self.assertEqual(magic, SAVECART_MAGIC)
         return n
+
+    def found(self):
+        """The count savecart's last run found in its save as it started
+        (its log's init line), 0 for none. A bigger count after a run
+        doesn't show it played on: a fresh start can count past the last."""
+        launch = [e for e in self.sup.events() if e["kind"] == "launch"][-1]
+        with open(launch["log"], errors="replace") as f:
+            log = f.read()
+        m = re.search(r"^savecart: init, count=(\d+)$", log, re.M)
+        self.assertTrue(m, log)
+        return int(m.group(1))
 
     def play_and_quit(self, gid):
         """A on its tile in All games, then Home and Close game."""
@@ -277,6 +340,8 @@ class Play(Base, unittest.TestCase):
         self.tap("start")
         self.tap("a")  # Close game
         self.assertTrue(self.pump(lambda: la.state == "idle", 15), self.sup.output())
+        end = self.last_end()
+        self.assertEqual((end.get("game"), end.get("reason")), (gid, "quit"), self.sup.output())
         self.assertTrue(self.pump(lambda: lib.has_save(la.game_rec(gid) or {})))
         self.assertEqual(la.screen, "home")
         self.on_tile(gid)
@@ -305,6 +370,7 @@ class Play(Base, unittest.TestCase):
         # Play, and come back with a save.
         self.tap("b")
         self.play_and_quit(gid)
+        self.assertEqual(self.found(), 0)
         first = self.counter(gid)
         self.assertGreater(first, 10)
         self.assertTrue(lib.save_text(la.game_rec(gid)).startswith("Save data, last written"))
@@ -338,11 +404,12 @@ class Play(Base, unittest.TestCase):
         self.assertTrue(lib.has_save(la.page_rec))
         self.tap("b")
         self.play_and_quit(gid)
+        self.assertEqual(self.found(), first, "it started from its save")
         second = self.counter(gid)
         self.assertGreater(second, first)
 
-        # Clear save data, in Game info (it asks first, on Cancel), moves it
-        # aside; the page says so.
+        # Clear save data, in Game info (it asks first, on Cancel), moves
+        # the save directory aside, whole; the page says so.
         la.open_game(gid)
         self.assertTrue(self.pump(lambda: "save" in (la.page_rec or {})))
         self.tap_to("Clear save data")
@@ -352,12 +419,13 @@ class Play(Base, unittest.TestCase):
         self.assertTrue(self.pump(lambda: lib.save_text(la.page_rec) == "Cleared"))
         self.assertFalse(os.path.exists(self.sup.save_path(gid)))
         saves = os.listdir(os.path.dirname(self.sup.save_path(gid)))
-        self.assertTrue(any(n.startswith(gid + ".sav.cleared-") for n in saves), saves)
+        self.assertIn(gid + ".cleared-1", saves)
+        self.assertEqual(self.counter(gid, self.sup.save_path(gid) + ".cleared-1"), second)
         self.shot("real-cleared")
 
     def test_a_restart_from_elsewhere(self):
         """The supervisor's restart, from a tool (the launcher has no Restart
-        game since milestone 014): the runner saves as it quits, the same
+        game since milestone 014): the game saves as it quits, the same
         game starts again from that save, and home never shows."""
         la = self.la
         gid = self.add_by_pasting("/savecart.cmx")
@@ -372,7 +440,9 @@ class Play(Base, unittest.TestCase):
         self.assertTrue(self.sup.client().call("restart").get("ok"), self.sup.output())
         self.assertTrue(self.pump(lambda: len([e for e in self.sup.events() if e["kind"] == "launch"]) == 2
                                   and la.state == "running", 20), self.sup.output())
-        before = self.counter(gid)  # the save the first run left
+        end = self.last_end()
+        self.assertEqual((end.get("game"), end.get("reason")), (gid, "quit"), self.sup.output())
+        before = self.found()  # the save the first run left, as the second found it
         self.assertGreater(before, 10)
         self.assertNotIn("idle", [r["state"] for r in self.logged("state")[states:]])
         self.assertTrue(self.pump(lambda: self.backend.frozen_))
@@ -412,20 +482,18 @@ class Play(Base, unittest.TestCase):
         self.assertEqual(la.confirm["cmd"], "switch")
         self.tap("a")  # Close and start
         self.assertTrue(self.pump(lambda: la.state == "running" and la.game == probe, 20), self.sup.output())
-        ends = [e for e in self.sup.events() if e["kind"] == "terminated"]
-        self.assertEqual((ends[-1]["game"], ends[-1]["reason"]), (gid, "quit"))
+        end = self.last_end()
+        self.assertEqual((end["game"], end["reason"]), (gid, "quit"), self.sup.output())
         self.assertGreater(self.counter(gid), 10, "saved as it quit")
         self.close_game()
 
-    @unittest.skip("milestone 021: needs a native cart that takes about 2 s to start; the kit's slow_cart was wasm")
     def test_a_slow_start(self):
         """A game that takes about 2 s to start: the starting screen from a
-        second in, cleared as soon as the game is loaded (the I line before
-        its first frame), with the launcher frozen on that clear frame
-        before the game is in front."""
-        from test_library_kit import slow_cart
+        second in, cleared as soon as the game is loaded (the shim's I line,
+        at its first present, before that frame's F), with the launcher
+        frozen on that clear frame before the game is in front."""
         la = self.la
-        self.srv.put("/slow.cmx", slow_cart(1_000_000_000, title="Slowpoke"))
+        self.srv.put("/slow.cmx", slow_cart(2, "Slowpoke"))
         self.add_by_pasting("/slow.cmx")
         self.assertEqual(self.settle()[1], "Ready to play.")
         self.tap("b")
@@ -447,52 +515,6 @@ class Play(Base, unittest.TestCase):
         self.assertGreater(frozen["t"], loaded)
         self.assertEqual(self.logged("freeze_without_clear_frame"), [])
         self.close_game()
-
-    @unittest.skip("milestone 021: every game is offline; a game's network is the next milestone's")
-    def test_the_network_question_reaches_the_runner(self):
-        """A game that dials a host its manifest grants: its first start
-        asks, Not now runs it with the runner refusing the dial, and Allow
-        in Game info lets the next run dial. The dial needs no DNS: the
-        runner's answer to wc_peer_open is all the cart logs."""
-        from test_library_kit import peer_cart
-        la = self.la
-        self.srv.put("/dial.cmx", peer_cart("ws://peer.test:9/", ["peer.test"], title="Dialer"))
-        gid = self.add_by_pasting("/dial.cmx")
-        self.assertEqual(self.settle()[1], "Ready to play.")
-        self.assertTrue(self.pump(lambda: "network" in la.page_rec))  # the full record
-        self.assertEqual(lib.network_use_text(la.page_rec), "Asks the first time you play")
-
-        def run(answer=None):
-            n = len([e for e in self.sup.events() if e["kind"] == "launch"])
-            self.on_tile(gid)
-            self.tap("a")
-            if answer:
-                self.assertEqual(self.backend.views["dialog"]["kind"], "network")
-                self.shot("real-network-question")
-                self.tap(answer)
-            self.assertTrue(self.pump(lambda: la.state == "running", 20), self.sup.output())
-            self.close_game()
-            launches = [e for e in self.sup.events() if e["kind"] == "launch"]
-            self.assertEqual(len(launches), n + 1)
-            with open(launches[-1]["log"]) as f:
-                return launches[-1], f.read()
-
-        launch, log = run("b")  # Not now
-        self.assertIn("--no-net", launch["cmd"])
-        self.assertIn("networking is off for this cart", log)
-        self.assertIn("peer open: refused", log)
-        self.assertTrue(self.pump(lambda: (la.game_rec(gid) or {}).get("network") == "deny"))
-        self.assertEqual(self.sup.record(gid)["network"], "deny")
-
-        la.open_game(gid)
-        self.assertTrue(self.pump(lambda: "save" in la.page_rec or "network" in la.page_rec))
-        self.tap_to("Allow network")
-        self.tap("a")
-        self.assertTrue(self.pump(lambda: self.sup.record(gid)["network"] == "allow"), self.sup.output())
-        la.close_game()
-        launch, log = run()  # no question now
-        self.assertNotIn("--no-net", launch["cmd"])
-        self.assertIn("peer open: ok", log)
 
 
 if __name__ == "__main__":

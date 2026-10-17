@@ -276,9 +276,9 @@ class StoreCase(unittest.TestCase):
 class WriterTest(StoreCase):
     def test_the_lock_and_commands_dont_wait_for_a_10s_fsync_stall(self):
         a = self.game("a", "installed", cart=True)
-        save = self.lib.save_path(a)
-        os.makedirs(os.path.dirname(save))
-        with open(save, "wb") as f:
+        save = self.lib.save_path(a)  # a directory, the game's /save
+        os.makedirs(save)
+        with open(os.path.join(save, "progress.sav"), "wb") as f:
             f.write(b"progress")
         # A thread doing what the supervisor's watchdog does: take the lock
         # every 50 ms. It would wait out the stall if anyone held the lock
