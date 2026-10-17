@@ -223,12 +223,18 @@ its pointer, forgotten when either goes), the runner's `Saves`,
 `ShaderCache` (Mesa's real cache, misses then hits) and `Toplevel`'s
 cursor, the supervisor's `SaveSync`, `ShaderCache` and a stale pad node,
 couchmix-input's slot-named clones and `couchmix-pad-node` (`PadNodeTest`,
-`CloneNodeTest`). In the sim: the runner's 29, the shim's five runs (10
-times over), the library's 448 (8 skipped), the scopes' 22, couchmix-input's
-81 with uinput (81, 12 skipped, on the Mac) pass; on the Mac, the
-launcher's console logic (221) and the image's scripts (25). setup's
-calls have the pads' two new files; they differed from setup.sh before
-this (the package list and the pads' tmpfiles line), and still do.
+`CloneNodeTest`). The review's fixes added `SaveSync`'s game that quits
+itself while its sync waits and its failed sync, `ShaderCache`'s cache
+that won't go, the runner's `Saves` with directories and a failed fsync,
+the walls' fallocate, and `PadNodeTest`'s lock. In the sim, after them:
+the runner's 31, the shim's five runs (3 times over), the library's 451
+(8 skipped), the scopes' 22 and `PadNodeTest` as root pass; on the Mac,
+couchmix-input's 82 (13 skipped), the launcher's console logic (221) and
+its settings (61). couchmix-input's 81 with uinput and the image's
+scripts (25) passed before them; the fixes changed neither's code but
+`couchmix-pad-node`. setup's calls have the pads' two new files at their
+hashes now; they differed from setup.sh before this (the package list
+and the pads' tmpfiles line), and still do.
 
 ### What ran
 
