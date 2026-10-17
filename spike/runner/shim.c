@@ -21,11 +21,13 @@
  *     one stuck in its own code does neither, and is a hang.
  *   - a pause: COUCHMIX_CONTROL_FD carries one byte at a time from the
  *     supervisor, S (pause), R (resume), Q (quitting: let a paused game
- *     go, the SIGTERM is on its way). A thread reads it; the next present
- *     blocks while paused, or on a still screen the next event pump. SDL's events are pumped while it waits, so the
- *     game's Wayland connection stays drained, and an SDL_QUIT (SIGTERM)
- *     lets it go. Pads need nothing here: couchmix-input lets the game's
- *     pads go at a pause and passes on only what changes after.
+ *     go, to the SIGTERM that follows, or the close of its window that
+ *     went before). A thread reads it; the next present blocks while
+ *     paused, or on a still screen the next event pump. SDL's events are
+ *     pumped while it waits, so the game's Wayland connection stays
+ *     drained, and an SDL_QUIT (SIGTERM) lets it go. Pads need nothing
+ *     here: couchmix-input lets the game's pads go at a pause and passes
+ *     on only what changes after.
  *   - audio faded out at a pause and in at the resume: SDL2's callbacks
  *     aren't called while paused (the device plays silence); SDL3's
  *     devices, and OpenAL's (by their contexts' listener gain), have
@@ -42,7 +44,8 @@
  * SDL_OpenAudioDevice): those hooks take the arguments as raw registers
  * and look at which library they pass the call to.
  *
- * Without COUCHMIX_HEARTBEAT_FD it does nothing but pass the calls on. */
+ * Without COUCHMIX_HEARTBEAT_FD it does nothing but pass the calls on, and
+ * give windows the app id in COUCHMIX_APP_ID if there is one. */
 
 #define _GNU_SOURCE
 #include <dlfcn.h>

@@ -110,9 +110,11 @@ its window instead, as a player closing it would: save as the window
 closes, and exit within the same 3 seconds, or the game is killed.
 
 Home pauses the game in its next present (on a still screen, its next
-pump of SDL's events) until Resume. Its sound pauses with it: SDL2's and
-SDL3's audio, and OpenAL's, fade out and back in. Sound played straight
-to PipeWire, PulseAudio or ALSA plays on.
+pump of SDL's events) until Resume. Its sound pauses with it: SDL2's
+audio callbacks, SDL3's audio devices and OpenAL's fade out and back in,
+and after Close game they stay silent while the game saves. SDL2's queued
+audio (`SDL_QueueAudio`) isn't faded: what's queued plays out. Sound
+played straight to PipeWire, PulseAudio or ALSA plays on.
 
 A long load: the console ends a game that shows no frame within 15 s of
 starting, or none for 2 s once it's running. A game that loads for longer

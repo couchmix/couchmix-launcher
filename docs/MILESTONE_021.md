@@ -136,10 +136,32 @@ checked in the sim (`couchmix-sim:m021`, labwc 0.8.3), not yet on the Pi.
   and in a restart, ending 0.08 to 0.13 s after the quit, and no SIGTERM
   was needed. savecart (SDL) gets SIGTERM as before and saves as it quits.
 
+A review of these fixes found five more faults, all fixed:
+
+- The shim aborted a game at its first Home pause if it couldn't find
+  OpenAL by name (a cart's own, dlopen()ed under another soname). It now
+  takes OpenAL's functions from the library that made the contexts, and
+  without them skips the fade.
+- A pause two threads stopped in (a present on one, SDL's pump on
+  another) left OpenAL at gain 0 and SDL3's devices paused after Resume.
+  The first thread in fades, and the last one out resumes.
+- Close game let a paused GLFW game go before its window was closed, and
+  the shim faded its sound back in: 80 to 100 ms of the tone, at full,
+  behind the Home menu. Now the close goes first, and a quit's sound
+  stays silent: none in two runs. Defold's hello ran `final()` and saved,
+  ending 0.05 to 0.08 s after the quit.
+- The SIGTERM 2 s after a close killed a GLFW game still saving, where an
+  SDL game has 3 s. A closed game now has the whole `--quit-grace`.
+- The supervisor closed the control pipe without its lock, so a write
+  could reach a closed or reused fd.
+
 Their tests: the shim's against stubs of what a GLFW game links
-(`tests/shim_native_test.c`), the supervisor's `CloseFirst` and
-`CatchesSigterm`. The runner's 22, the shim's three, the library's 434 (8
-skipped) and the scopes' 22 pass in the sim.
+(`tests/shim_native_test.c`) and of what it dlopen()s
+(`tests/shim_local_test.c`), the runner's `Toplevel` (a window made as
+GLFW makes one, in the jail under labwc), the supervisor's `CloseFirst`,
+`CatchesSigterm` and `ControlPipeClose`. The runner's 24, the shim's five
+runs (20 times over), the library's 438 (8 skipped) and the scopes' 22
+pass in the sim.
 
 ### What ran
 
@@ -442,7 +464,11 @@ in at the resume, and doesn't call a paused game's callback (queued audio
 just drains); SDL3's devices have their gain ramped, then are paused, and
 so are OpenAL's (Defold's sound, Chromium B.S.U.'s), by their contexts'
 listener gain, then `ALC_SOFT_pause_device`: OpenAL mixes on a thread of
-its own, and played on through a pause until it was paused too.
+its own, and played on through a pause until it was paused too. The
+shim takes OpenAL's functions from the library whose `alcCreateContext`
+made the contexts (a cart may bring its own); without them OpenAL plays
+on. A pause two threads stop in (a present on one, SDL's pump on
+another) fades once, and resumes once both are let go.
 SIGSTOP mode stops the game's whole process group (bwrap's, which the game
 stays in). With the supervisor gone, the shim's heartbeat stops rather
 than the game dying of SIGPIPE, so the next supervisor can SIGTERM it.
