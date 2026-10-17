@@ -156,23 +156,21 @@ def find_shim():
 
 def dri_nodes(sys_drm="/sys/class/drm"):
     """The GPU's nodes a game needs (none in the sim: software GL): every
-    render node, and the card nodes that drive a display. On the Pi 5 Mesa
-    renders on v3d's render node through the display's card (vc4, kmsro);
-    without that card it falls back to llvmpipe (4 fps for 34 on the GPU,
-    2026-10-16). The compositor is that card's DRM master, and a client
-    that didn't open it first can't become master, so a game can't set
-    modes or take the screen. A card with no display (v3d's card0) has no
-    master, and a game could become it: it's left out."""
+    render node and every card node. On the Pi 5 Mesa renders on v3d's
+    render node through the display's card (vc4, kmsro); without that
+    card it falls back to llvmpipe (4 fps for 34 on the GPU, 2026-10-16).
+    The compositor is that card's DRM master, and a client that didn't
+    open it first can't become master, so a game can't set modes or take
+    the screen. v3d's own card (card0) has no connector: nothing to set a
+    mode on, and none of v3d's ioctls needs master, so a game may have it
+    too. Mesa's v3dv asks libdrm for each GPU's primary node and opens it
+    (VK_EXT_physical_device_drm's hasPrimary); without it, it logged
+    "Opening  failed" with an empty path at every start (2026-10-16)."""
     try:
         names = os.listdir("/dev/dri")
-        drm = os.listdir(sys_drm)
     except OSError:
         return []
-    out = []
-    for n in sorted(names):
-        if n.startswith("renderD") or (n.startswith("card") and any(d.startswith(n + "-") for d in drm)):
-            out.append(os.path.join("/dev/dri", n))
-    return out
+    return [os.path.join("/dev/dri", n) for n in sorted(names) if n.startswith(("renderD", "card"))]
 
 
 def seccomp_filter_fd():

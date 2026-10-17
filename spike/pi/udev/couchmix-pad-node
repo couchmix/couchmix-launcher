@@ -16,14 +16,22 @@ case $node in
 esac
 case $1 in
   add)
-    # Made under another name and renamed into place with its group set:
-    # the supervisor starts a game once the node is there, and a node the
-    # game can't open yet would be a pad it never has.
+    # Made in place, in one step: the supervisor starts a game once the
+    # node is there, and a node the game can't open yet would be a pad it
+    # never has, so the node must be the input group's the moment it
+    # exists. The directory is setgid input (tmpfiles, and here for one
+    # made by hand), so mknod makes it so. It used to be made under another
+    # name and renamed in, which a game already running never saw: GLFW
+    # (Defold) watches /dev/input for IN_CREATE and IN_ATTRIB, not
+    # IN_MOVED_TO (2026-10-16); SDL watches all three.
+    # (udev's worker may not set the setgid bit itself: the fix-up for a
+    # directory made by hand is allowed to fail, and the chgrp below then
+    # settles the group a moment later, which GLFW retries on: IN_ATTRIB.)
     mkdir -p "$dir"
-    rm -f "$dir/.$node.new"
-    mknod -m 0660 "$dir/.$node.new" c "$3" "$4"
-    chgrp input "$dir/.$node.new"
-    mv -f "$dir/.$node.new" "$dir/$node"
+    [ -g "$dir" ] || chmod 2755 "$dir" 2>/dev/null || true
+    rm -f "$dir/$node"
+    mknod -m 0660 "$dir/$node" c "$3" "$4"
+    chgrp input "$dir/$node"
     ;;
   remove)
     rm -f "$dir/$node"

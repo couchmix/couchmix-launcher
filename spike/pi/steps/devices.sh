@@ -40,7 +40,8 @@ step_virtual_pads() {
   echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' \
     | sudo tee /etc/udev/rules.d/60-couchmix-uinput.rules > /dev/null
   echo uinput | sudo tee /etc/modules-load.d/couchmix-uinput.conf > /dev/null
-  echo 'd /dev/couchmix-pads 0755 root root -' | sudo tee /etc/tmpfiles.d/couchmix-pads.conf > /dev/null
+  # setgid input: a node made in it is the input group's at once (couchmix-pad-node).
+  echo 'd /dev/couchmix-pads 2755 root input -' | sudo tee /etc/tmpfiles.d/couchmix-pads.conf > /dev/null
   sudo install -D -m 755 "$SPIKE/pi/udev/couchmix-pad-node" /usr/local/libexec/couchmix-pad-node
   sudo install -m 644 "$SPIKE/pi/udev/71-couchmix-pads.rules" /etc/udev/rules.d/71-couchmix-pads.rules
   udev_reload
