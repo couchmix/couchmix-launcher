@@ -58,7 +58,10 @@ class Driver:
             bt_socket=bt_socket or os.path.join(self.tmp, "no-bt.sock"), results=self.tmp,
             system_socket=system_socket or os.path.join(self.tmp, "no-system.sock"), state=state)
         del WARNINGS[:]
-        self.backend, self.view, _ = build(args, Log(self.tmp), power=power)
+        log = Log(self.tmp)
+        self.addCleanup(log.close)  # after close_launcher's: cleanups run last first
+        self.launcher_logs = getattr(self, "launcher_logs", []) + [log]
+        self.backend, self.view, _ = build(args, log, power=power)
         self.view.resize(1920, 1080)
         if before_show:
             before_show(self.backend)
@@ -226,6 +229,8 @@ class Driver:
         return out
 
     def logged(self, kind):
+        for log in getattr(self, "launcher_logs", ()):
+            log.flush()  # its thread writes the lines a moment after they're logged
         with open(os.path.join(self.tmp, "launcher.jsonl")) as f:
             return [r for r in map(json.loads, f) if r["kind"] == kind]
 

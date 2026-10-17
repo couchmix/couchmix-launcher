@@ -154,8 +154,25 @@ class ManagerProcess:
                *extra]
         self.log = open(self.log_path, "w")
         self.proc = subprocess.Popen(cmd, stdout=self.log, stderr=subprocess.STDOUT)
+        self.log_client = None  # sync_log's own connection
+
+    def sync_log(self):
+        """Everything the manager has logged so far in bt-events.jsonl: it
+        writes it from a thread of its own (JsonLog), a moment after the
+        reply or event it goes with. Nothing to wait for once it has
+        stopped: SIGTERM flushes the log."""
+        if self.proc.poll() is not None:
+            return
+        try:
+            if self.log_client is None:
+                self.log_client = Client(self.sock, timeout=2.0)
+            self.log_client.cmd("sync_log")
+        except (OSError, queue.Empty):
+            pass  # gone meanwhile: what's in the file is all there is
 
     def stop(self):
+        if self.log_client:
+            self.log_client.close()
         if self.proc.poll() is None:
             self.proc.terminate()
             try:
@@ -397,14 +414,19 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
     def attr(self, path, name):
         return self.helpers(path).GetAttr(name)
 
-    def logged(self, kind, **match):
-        """Records of this kind in the manager's bt-events.jsonl."""
+    def events_log(self):
+        """The manager's bt-events.jsonl: everything logged so far."""
+        if self.mgr:
+            self.mgr.sync_log()
         try:
             with open(os.path.join(self.tmp, "bt-events.jsonl")) as f:
-                recs = [json.loads(line) for line in f]
+                return [json.loads(line) for line in f]
         except FileNotFoundError:
             return []
-        return [r for r in recs if r["kind"] == kind and all(r.get(k) == v for k, v in match.items())]
+
+    def logged(self, kind, **match):
+        """Records of this kind in the manager's bt-events.jsonl."""
+        return [r for r in self.events_log() if r["kind"] == kind and all(r.get(k) == v for k, v in match.items())]
 
     def wait_logged(self, kind, timeout=10.0, after=0.0, **match):
         return wait_until(lambda: [r for r in self.logged(kind, **match) if r["t"] > after],
@@ -716,9 +738,7 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
                          [("E4:17:D8:00:00:02", -49, "candidate"), ("5C:F9:38:00:00:01", -71, "not_gamepad")])
         self.assertEqual(self.calls(pad, "Pair"), [])
         # Every reading is in the event log for the RSSI-by-room question.
-        with open(os.path.join(self.tmp, "bt-events.jsonl")) as f:
-            log = [json.loads(line) for line in f]
-        readings = [r["rssi"] for r in log if r["kind"] == "rssi" and r["address"] == "E4:17:D8:00:00:02"]
+        readings = [r["rssi"] for r in self.logged("rssi", address="E4:17:D8:00:00:02")]
         self.assertEqual(readings[-2:], [-58, -49])
 
     # ── the agent and prompts ──
@@ -1393,8 +1413,7 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
         with open(self.mgr.log_path) as f:
             journal = [line for line in f if '"discovering"' in line]
         self.assertEqual(len(journal), 2, journal)
-        with open(os.path.join(self.tmp, "bt-events.jsonl")) as f:
-            logged = [json.loads(line) for line in f if '"discovering"' in line]
+        logged = [r for r in self.events_log() if '"discovering"' in json.dumps(r)]
         self.assertGreaterEqual(len(logged), 6)
 
     def test_multi_pad_found_in_the_next_burst(self):
@@ -2340,6 +2359,29 @@ class LogFile(unittest.TestCase):
         log.write_line(json.dumps({"t": 100, "kind": "x", "pad": "p" * 400}) + "\n")
         log.close()
         self.assertLessEqual(os.path.getsize(path), 600)
+
+    def test_a_stalled_card_doesnt_hold_the_loop(self):
+        """The Pi's SD card held one append for 3 to 9.5 s under a big
+        synced write (milestone 021): the event loop that logs goes on
+        regardless."""
+        sys.path.insert(0, HERE)
+        import couchmix_bt
+        tmp = tempfile.mkdtemp(prefix="logstall-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        path = os.path.join(tmp, "bt-events.jsonl")
+        log = couchmix_bt.EventLog(path)
+        card = threading.Event()
+        real = log.append
+        log.append = lambda line: (card.wait(5), real(line))
+        t = time.monotonic()
+        for i in range(50):
+            log.write("rssi", n=i)
+        self.assertLess(time.monotonic() - t, 0.5, "write waited for the card")
+        card.set()
+        log.flush()
+        with open(path) as f:
+            self.assertEqual([json.loads(line)["n"] for line in f], list(range(50)))
+        log.close()
 
 
 if __name__ == "__main__":

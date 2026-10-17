@@ -8,8 +8,11 @@ fake sockets and timers. Standard library only, so they run anywhere:
 import json
 import os
 import random
+import shutil
 import sys
 import tempfile
+import threading
+import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -2877,6 +2880,7 @@ class LogFile(unittest.TestCase):
         log = Log(tmp, max_bytes=600)
         for i in range(100):
             log("x", t=i, pad="p" * 20)
+        log.close()
         with open(path) as f:
             now = [json.loads(line) for line in f]
         with open(path + ".1") as f:
@@ -2887,7 +2891,28 @@ class LogFile(unittest.TestCase):
         self.assertEqual(before[-1]["t"] + 1, now[0]["t"], "no line lost at the rotation")
         log = Log(tmp, max_bytes=600)  # opened again, it counts what's there
         log("x", t=100, pad="p" * 400)
+        log.close()
         self.assertLessEqual(os.path.getsize(path), 600)
+
+    def test_a_stalled_card_doesnt_hold_the_screen(self):
+        """The Pi's SD card held one append for 3 to 9.5 s under a big
+        synced write (milestone 021): the GUI and render threads that log
+        go on regardless."""
+        tmp = tempfile.mkdtemp(prefix="logstall-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        log = Log(tmp)
+        card = threading.Event()
+        real = log.append
+        log.append = lambda line: (card.wait(5), real(line))
+        t = time.monotonic()
+        for i in range(50):
+            log("painted", t=i)
+        self.assertLess(time.monotonic() - t, 0.5, "the caller waited for the card")
+        card.set()
+        log.flush()
+        with open(os.path.join(tmp, "launcher.jsonl")) as f:
+            self.assertEqual([json.loads(line)["t"] for line in f], list(range(50)))
+        log.close()
 
 
 if __name__ == "__main__":

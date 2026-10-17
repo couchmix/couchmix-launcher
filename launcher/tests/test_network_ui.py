@@ -267,6 +267,7 @@ class Network(Driver, unittest.TestCase):
         self.assertEqual(self.backend.views["hints"], [["B", "Done"], ["A", "Try again"]])
         self.tap("b")
         self.assertEqual(la.screen, "settings")
+        self.netsys.svc.log_f.flush()  # all it logged of the join
         self.assertNotIn("not the password", open(os.path.join(self.tmp, "system.jsonl")).read())
 
     def test_a_slow_way_back(self):

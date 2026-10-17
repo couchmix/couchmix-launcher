@@ -78,6 +78,7 @@ class System:
         self.svc.close()
 
     def logged(self, kind):
+        self.svc.log_f.flush()  # its thread writes the lines a moment after they're logged
         with open(os.path.join(self.svc.args.results, "system.jsonl")) as f:
             return [r for r in map(json.loads, f) if r["kind"] == kind]
 

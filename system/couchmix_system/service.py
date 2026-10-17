@@ -290,30 +290,79 @@ class JsonLog:
     it becomes path.1 (replacing the last one) and a new file starts, so it
     never takes more than twice that, and the newest lines are always in
     path. Every service's log follows the same rule (the supervisor's
-    JsonLog); each has its own copy, as each is deployed on its own."""
+    JsonLog); each has its own copy, as each is deployed on its own.
+
+    Written by a thread of its own, as the supervisor's and couchmix-input's
+    are (milestone 021): on the Pi, under a big synced write elsewhere, one
+    append waited 3 to 9.5 s on the SD card, and every command to the loop
+    would have waited with it. write_line is safe from any thread (the
+    network's logs from its own). Lines are in the file a moment after it
+    returns; flush() waits for them."""
 
     def __init__(self, path, max_bytes=LOG_MAX):
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         self.path, self.max_bytes = path, max_bytes
         self.f = open(path, "a", buffering=1)
         self.size = os.fstat(self.f.fileno()).st_size
+        self.cv = threading.Condition()
+        self.queue, self.busy, self.closed = [], False, False
+        self.thread = threading.Thread(target=self.writer, daemon=True, name="system.jsonl")
+        self.thread.start()
 
     def write_line(self, line):
         """One line, newline included. json.dumps writes ASCII, so its
         length is its size."""
-        if self.size and self.size + len(line) > self.max_bytes:
-            self.f.close()
-            try:
-                os.replace(self.path, self.path + ".1")
-            except OSError:
-                pass
-            self.f = open(self.path, "a", buffering=1)
-            self.size = os.fstat(self.f.fileno()).st_size
-        self.f.write(line)
-        self.size += len(line)
+        with self.cv:
+            if not self.closed:
+                self.queue.append(line)
+                self.cv.notify_all()
 
-    def close(self):
-        self.f.close()
+    def writer(self):
+        while True:
+            with self.cv:
+                while not self.queue and not self.closed:
+                    self.cv.wait()
+                if not self.queue:
+                    break
+                lines, self.queue, self.busy = self.queue, [], True
+            for line in lines:
+                self.append(line)
+            with self.cv:
+                self.busy = False
+                self.cv.notify_all()
+        try:
+            self.f.close()
+        except OSError:
+            pass
+
+    def append(self, line):
+        try:
+            if self.size and self.size + len(line) > self.max_bytes:
+                self.f.close()
+                try:
+                    os.replace(self.path, self.path + ".1")
+                except OSError:
+                    pass
+                self.f = open(self.path, "a", buffering=1)
+                self.size = os.fstat(self.f.fileno()).st_size
+            self.f.write(line)
+            self.size += len(line)
+        except (OSError, ValueError):
+            pass  # a full or failing card loses the line, not the service
+
+    def flush(self, timeout=10.0):
+        """Wait until every line written so far is in the file."""
+        end = time.monotonic() + timeout
+        with self.cv:
+            while (self.queue or self.busy) and time.monotonic() < end:
+                self.cv.wait(max(0.0, end - time.monotonic()))
+
+    def close(self, timeout=10.0):
+        """What's queued goes to the file first, then the file closes."""
+        with self.cv:
+            self.closed = True
+            self.cv.notify_all()
+        self.thread.join(timeout)
 
 
 class Service:
@@ -321,10 +370,9 @@ class Service:
         self.args = args
         self.run = run
         os.makedirs(args.results, exist_ok=True)
-        self.log_f = JsonLog(os.path.join(args.results, "system.jsonl"))
         # Before anything logs: the settings' load does, for a file it can't
-        # read, and so does the network's thread later.
-        self.log_lock = threading.Lock()
+        # read.
+        self.log_f = JsonLog(os.path.join(args.results, "system.jsonl"))
         self.settings = Settings(args.settings, self.log)
         cmdline = edid.read_cmdline(args.kernel_cmdline)
         self.display = Display(randr or Randr(args.wlr_randr, run), self.settings, self.log, time.monotonic,
@@ -392,9 +440,7 @@ class Service:
             groups=getattr(args, "devmode_groups", None))  # the sudo group's members: tests only
 
     def log(self, kind, **fields):
-        line = json.dumps({"t": time.monotonic(), "kind": kind, **fields}) + "\n"
-        with self.log_lock:  # the network's thread logs too
-            self.log_f.write_line(line)
+        self.log_f.write_line(json.dumps({"t": time.monotonic(), "kind": kind, **fields}) + "\n")
 
     def after(self, seconds, fn):
         self.timer_n += 1

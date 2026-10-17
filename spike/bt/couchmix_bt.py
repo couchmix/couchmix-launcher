@@ -85,6 +85,9 @@ Commands (client -> manager):
   {"cmd": "answer", "id": 3, "accept": true}
                                        answer a prompt
   {"cmd": "fake", "op": ...}           fake backend only, see FakeBackend.fake
+  {"cmd": "sync_log"}                  replies once everything logged before
+                                       it is in bt-events.jsonl (for the
+                                       tests); not logged itself
 
 auto_pair and auto_pair_drop, the old background watch's, are gone; they get
 {"ok": false, "removed": true, "error": ...}.
@@ -192,6 +195,7 @@ import os
 import signal
 import socket
 import sys
+import threading
 import time
 
 LOG_MAX = 8 << 20  # bt-events.jsonl rotates to bt-events.jsonl.1 past this
@@ -311,30 +315,79 @@ class JsonLog:
     it becomes path.1 (replacing the last one) and a new file starts, so it
     never takes more than twice that, and the newest lines are always in
     path. Every service's log follows the same rule (the supervisor's
-    JsonLog); each has its own copy, as each is deployed on its own."""
+    JsonLog); each has its own copy, as each is deployed on its own.
+
+    Written by a thread of its own, as the supervisor's and couchmix-input's
+    are (milestone 021): on the Pi, under a big synced write elsewhere, one
+    append waited 3 to 9.5 s on the SD card, and the event loop would have
+    waited with it. Lines are in the file a moment after write_line
+    returns; flush() waits for them, and sync_log answers once they're
+    there."""
 
     def __init__(self, path, max_bytes=LOG_MAX):
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         self.path, self.max_bytes = path, max_bytes
         self.f = open(path, "a", buffering=1)
         self.size = os.fstat(self.f.fileno()).st_size
+        self.cv = threading.Condition()
+        self.queue, self.busy, self.closed = [], False, False
+        self.thread = threading.Thread(target=self.writer, daemon=True, name=os.path.basename(path))
+        self.thread.start()
 
     def write_line(self, line):
         """One line, newline included. json.dumps writes ASCII, so its
         length is its size."""
-        if self.size and self.size + len(line) > self.max_bytes:
-            self.f.close()
-            try:
-                os.replace(self.path, self.path + ".1")
-            except OSError:
-                pass
-            self.f = open(self.path, "a", buffering=1)
-            self.size = os.fstat(self.f.fileno()).st_size
-        self.f.write(line)
-        self.size += len(line)
+        with self.cv:
+            if not self.closed:
+                self.queue.append(line)
+                self.cv.notify_all()
 
-    def close(self):
-        self.f.close()
+    def writer(self):
+        while True:
+            with self.cv:
+                while not self.queue and not self.closed:
+                    self.cv.wait()
+                if not self.queue:
+                    break
+                lines, self.queue, self.busy = self.queue, [], True
+            for line in lines:
+                self.append(line)
+            with self.cv:
+                self.busy = False
+                self.cv.notify_all()
+        try:
+            self.f.close()
+        except OSError:
+            pass
+
+    def append(self, line):
+        try:
+            if self.size and self.size + len(line) > self.max_bytes:
+                self.f.close()
+                try:
+                    os.replace(self.path, self.path + ".1")
+                except OSError:
+                    pass
+                self.f = open(self.path, "a", buffering=1)
+                self.size = os.fstat(self.f.fileno()).st_size
+            self.f.write(line)
+            self.size += len(line)
+        except (OSError, ValueError):
+            pass  # a full or failing card loses the line, not the pads
+
+    def flush(self, timeout=10.0):
+        """Wait until every line written so far is in the file."""
+        end = time.monotonic() + timeout
+        with self.cv:
+            while (self.queue or self.busy) and time.monotonic() < end:
+                self.cv.wait(max(0.0, end - time.monotonic()))
+
+    def close(self, timeout=10.0):
+        """What's queued goes to the file first, then the file closes."""
+        with self.cv:
+            self.closed = True
+            self.cv.notify_all()
+        self.thread.join(timeout)
 
 
 class EventLog(JsonLog):
@@ -2238,6 +2291,11 @@ class Manager:
 
     async def handle(self, msg, client=None):
         cmd = msg.get("cmd")
+        if cmd == "sync_log":
+            # Not logged: the tests ask in loops. The wait is the log's
+            # thread's, off the event loop.
+            await asyncio.get_running_loop().run_in_executor(None, self.events.flush)
+            return {"ok": True}
         self.log("cmd", msg=msg)
         if cmd == "status":
             h = self.held()
@@ -2468,7 +2526,12 @@ def main():
     if args.send:
         sys.exit(send(args.socket, args.send, args.follow))
     backend = FakeBackend(args) if args.backend == "fake" else BluezBackend(args)
-    sys.exit(asyncio.run(Manager(args, backend).run()))
+    mgr = Manager(args, backend)
+    try:
+        code = asyncio.run(mgr.run())
+    finally:
+        mgr.events.close()  # what's queued, before its thread goes with the process
+    sys.exit(code)
 
 
 if __name__ == "__main__":

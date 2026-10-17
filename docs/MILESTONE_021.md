@@ -138,10 +138,12 @@ passed in a second run with couchmix-bt on its fake backend for them
 ### Left
 
 - **A game's network** is the next milestone (Future work, below).
-- **The launcher, couchmix-system and couchmix-bt still write their logs
-  inline.** Under a big synced write the launcher's screen can stop for
-  as long as the card does. The bench can't time a Home through such a
-  stall either: it syncs the supervisor's log before it reads events.
+- **The bench can't time a Home through a big synced write:** it syncs
+  the supervisor's log before it reads events, and that waits for the
+  card. The launcher, couchmix-system and couchmix-bt now write their
+  logs from a thread of their own too, as the supervisor and
+  couchmix-input do, but that came after the Pi's runs above and hasn't
+  been on the Pi.
 - **A game's writes have no I/O priority:** the user manager isn't given
   the io controller. A save over its cap is caught by polling, a few
   times a second, so a fast burst can overshoot by tens of MB.

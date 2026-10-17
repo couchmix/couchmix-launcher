@@ -137,6 +137,7 @@ def main(argv=None):
         backend, view, hz = build(args, log)
     except RuntimeError as e:
         print(e, file=sys.stderr)
+        log.close()
         return 1
     if args.windowed:
         w, h = (int(v) for v in args.size.split("x"))
@@ -148,5 +149,6 @@ def main(argv=None):
         render_loop=os.environ.get("QSG_RENDER_LOOP", "default"), refresh_hz=round(hz, 2),
         startup_s=round(time.monotonic() - STARTED, 3), pid=os.getpid())
     code = app.exec()
+    log.close()  # what's queued, before os._exit takes its thread
     # Skip teardown: closing the window waits on the render thread.
     os._exit(code)

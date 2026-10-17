@@ -130,6 +130,7 @@ class DevBase(Base):
         return first, last, waiting
 
     def logged_text(self):
+        self.svc.log_f.flush()
         with open(os.path.join(self.tmp, "system.jsonl")) as f:
             return f.read()
 

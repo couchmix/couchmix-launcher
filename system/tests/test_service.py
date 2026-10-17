@@ -252,6 +252,7 @@ class Base(unittest.TestCase):
             self.svc.close()
 
     def logged(self, kind):
+        self.svc.log_f.flush()  # its thread writes the lines a moment after they're logged
         with open(os.path.join(self.tmp, "system.jsonl")) as f:
             return [r for r in map(json.loads, f) if r["kind"] == kind]
 
@@ -261,6 +262,22 @@ class Base(unittest.TestCase):
 
 
 class Basics(Base):
+    def test_a_stalled_card_doesnt_hold_the_loop(self):
+        """The Pi's SD card held one append for 3 to 9.5 s under a big
+        synced write (milestone 021): the loop logs every command, and
+        answers it regardless."""
+        c = self.start()
+        card = threading.Event()
+        self.addCleanup(card.set)  # before the service closes
+        real = self.svc.log_f.append
+        self.svc.log_f.append = lambda line: (card.wait(5), real(line))
+        t = time.monotonic()
+        for _ in range(3):
+            self.assertTrue((c.call("status") or {}).get("ok"))
+        self.assertLess(time.monotonic() - t, 1.0, "the loop waited for the card")
+        card.set()
+        self.assertEqual(len([r for r in self.logged("cmd") if r["cmd"] == "status"]), 3)
+
     def test_the_state_on_connect(self):
         c = self.start()
         first = c.wait(lambda m: m.get("event") == "system")
@@ -390,9 +407,7 @@ class Display(Base):
             f.write("{not json")
         first = self.start().wait(lambda m: m.get("event") == "system")
         self.assertEqual(first["sound"]["volume"], 80)
-        with open(os.path.join(self.tmp, "system.jsonl")) as f:
-            kinds = [json.loads(line)["kind"] for line in f]
-        self.assertIn("settings_unreadable", kinds)
+        self.assertTrue(self.logged("settings_unreadable"))
 
 
 class Sound(Base):
@@ -568,6 +583,7 @@ class Network(Base):
         self.assertEqual((done["result"], done["error"], done["back_to"]),
                          ("fell_back", "wrong_password", "Couchmix Home"))
         self.assertEqual(c.call("wifi_join", ssid="Upstairs", password="short")["error"], "bad_password")
+        self.svc.log_f.flush()
         with open(os.path.join(self.tmp, "system.jsonl")) as f:
             text = f.read()
         self.assertNotIn("not it, sorry", text)
