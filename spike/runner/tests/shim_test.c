@@ -180,6 +180,7 @@ int main(int argc, char **argv)
     CHECK(strncmp(l, "F 4 ", 4) == 0, "frame before the pause %s", l);
     l = line(1000);
     CHECK(strncmp(l, "S 4 ", 4) == 0, "pause line %s", l);
+    usleep(50000); /* the S line goes out just before the fade is set */
     stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream);
     CHECK(game_cb_calls == 2 && stream[0] == 1.0f && stream[126] == 0.0f && stream[127] == 0.0f,
           "fading out: %g .. %g", stream[0], stream[127]);
@@ -208,6 +209,8 @@ int main(int argc, char **argv)
     l = line(300);
     CHECK(strncmp(l, "H 4 ", 4) == 0, "and still: %s", l);
     CHECK(stub_swaps == 4, "nothing presented for it: %d", stub_swaps);
+    while (line(50)[0])
+        ; /* a third, when Docker's sleeps run long (60 of them took 1.3 to 1.6 s) */
 
     /* A pause on a still screen takes effect in the pump. */
     write(ctl, "S", 1);
