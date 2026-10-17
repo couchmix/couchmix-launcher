@@ -232,6 +232,11 @@ class SettingsScreen(SystemBase):
                   "reserve": 256 << 20, "carts_bytes": 1_300_000_000, "saves_bytes": 12_288,
                   "downloads_bytes": 9_800_000_000})
         self.assertEqual(list(self.rows().items())[3], ("Unfinished downloads", "9.8 GB"))
+        # The games' shader caches, when there are any.
+        c.on_sup({"reply_to": "storage", "ok": True, "free": 41_200_000_000, "total": 63_000_000_000,
+                  "reserve": 256 << 20, "carts_bytes": 1_300_000_000, "saves_bytes": 12_288,
+                  "caches_bytes": 21_000_000})
+        self.assertEqual(list(self.rows().items())[3], ("Game caches", "21.0 MB"))
 
     def test_power(self):
         c = self.settings()

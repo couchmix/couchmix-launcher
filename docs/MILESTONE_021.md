@@ -589,7 +589,10 @@ the old runner's was: `caches/<id>/`, bound at `/var/cache/mesa`, with
 `MESA_SHADER_CACHE_DIR` there and Mesa's size at 128 MiB. It isn't in the
 save space, isn't synced, and the profiles share it; uninstall and remove
 clear it, and reconcile clears one whose game has no tree (or whose dev
-cart is gone). A manifest can't set `MESA_SHADER_CACHE_*` or
+cart is gone). There's no cap across games: each is a few MiB in
+practice (1.3 MiB for Defold's hello), at most Mesa's 128 MiB, and goes
+with its game, as the game's tree does. Settings' storage page shows
+their total (`caches_bytes`, "Game caches"). A manifest can't set `MESA_SHADER_CACHE_*` or
 `MESA_DISK_CACHE_*`. Nothing but Mesa should write there, and Mesa keeps
 under its size, so past 256 MiB (or 10,000 files and directories, counted
 as saves are) the game is ended as

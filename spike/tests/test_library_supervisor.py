@@ -357,6 +357,11 @@ class Add(Base):
         self.assertEqual(s["carts_bytes"], tree)  # what the tree unpacked to, not the archive
         self.assertGreater(tree, 3 * MiB)
         self.assertEqual(s["saves_bytes"], 100)
+        self.assertEqual(s["caches_bytes"], 0)
+        os.makedirs(self.sup.cache_path(gid))
+        with open(os.path.join(self.sup.cache_path(gid), "mesa_cache.db"), "wb") as f:
+            f.write(b"s" * 300)
+        self.assertEqual(self.c.call("storage")["caches_bytes"], 300)
         self.assertGreater(s["free"], 0)
         self.assertEqual(s["reserve"], 0)
         self.assertEqual(s["games"], 1)

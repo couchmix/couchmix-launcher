@@ -4284,6 +4284,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         parts = number(st.get("downloads_bytes"))
         if parts:
             rows.append(R("info", "Unfinished downloads", size(parts)))
+        # Each game's shader cache (milestone 021), kept between launches
+        # so it starts faster: up to 128 MiB a game, gone with the game.
+        caches = number(st.get("caches_bytes"))
+        if caches:
+            rows.append(R("info", "Game caches", size(caches)))
         rows.append(R("info", "Kept free", f"{reserve}, for saves and logs" if reserve else "Not known",
                       tone="" if reserve else "muted"))
         return [G(rows=rows, note="Storage is almost full. Delete a game to make room." if low else "",

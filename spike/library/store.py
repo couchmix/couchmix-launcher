@@ -751,10 +751,12 @@ class Library:
         # ext4 keeps for root (5%, about 6 GB of the Pi's card), which no
         # game can ever have.
         used = st.f_blocks - st.f_bfree
+        # The games' shader caches too: each up to 128 MiB, kept until its
+        # game goes (uninstall, remove), which no other line counts.
         return {"ok": True, "free": st.f_bavail * st.f_frsize, "total": (used + st.f_bavail) * st.f_frsize,
                 "reserve": self.sup.args.download_reserve, "carts_bytes": carts,
                 "saves_bytes": du(self.saves_root), "downloads_bytes": du(self.downloads),
-                "games": len(self.games)}
+                "caches_bytes": du(self.caches_root), "games": len(self.games)}
 
     # ── profiles (milestone 017) ──
     def load_profiles(self):
