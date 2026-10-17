@@ -47,11 +47,24 @@ static const struct wl_message surface_requests[] = {
     {"destroy", "", NULL}, {"get_toplevel", "n", NULL}, {"get_popup", "noo", NULL},
 };
 static const struct wl_interface xdg_surface = {"xdg_surface", 6, 3, surface_requests, 0, NULL};
+/* The cursor's requests: wl_pointer's, and cursor-shape-v1's. */
+static const struct wl_message pointer_requests[] = {{"set_cursor", "u?oii", NULL}, {"release", "", NULL}};
+static const struct wl_interface wl_pointer = {"wl_pointer", 9, 2, pointer_requests, 0, NULL};
+static const struct wl_message wl_surface_requests[] = {{"destroy", "", NULL}};
+static const struct wl_interface wl_surface = {"wl_surface", 6, 1, wl_surface_requests, 0, NULL};
+static const struct wl_message shape_device_requests[] = {{"destroy", "", NULL}, {"set_shape", "uu", NULL}};
+static const struct wl_interface shape_device = {"wp_cursor_shape_device_v1", 1, 2, shape_device_requests, 0, NULL};
+static const struct wl_message shape_manager_requests[] = {
+    {"destroy", "", NULL}, {"get_pointer", "no", NULL}, {"get_tablet_tool_v2", "no", NULL},
+};
+static const struct wl_interface shape_manager = {"wp_cursor_shape_manager_v1", 1, 3, shape_manager_requests, 0,
+                                                  NULL};
 
 void *wl_proxy_marshal_flags(void *proxy, uint32_t opcode, const struct wl_interface *iface, uint32_t version,
                              uint32_t flags, ...);
 void *wl_proxy_marshal_array_flags(void *proxy, uint32_t opcode, const struct wl_interface *iface, uint32_t version,
                                    uint32_t flags, union wl_argument *args);
+void wl_proxy_destroy(void *proxy);
 unsigned int eglSwapBuffers(void *dpy, void *surface);
 void *alcCreateContext(void *dev, const int *attrs);
 void alcDestroyContext(void *ctx);
@@ -123,6 +136,7 @@ int main(int argc, char **argv)
         snprintf(v, sizeof v, "%d", c[1]);
         setenv("TEST_CTL_WRITE", v, 1);
         setenv("COUCHMIX_APP_ID", "couchmix-game", 1);
+        setenv("COUCHMIX_HIDE_CURSOR", "1", 1);
         execv("/proc/self/exe", argv);
         return 2;
     }
@@ -151,6 +165,27 @@ int main(int argc, char **argv)
         by_name(top2, 3, NULL, 6, 0, &theirs);
     CHECK(!strcmp(stub_wl_log, "1.get_toplevel() 11.set_app_id(couchmix-game) 11.set_app_id(couchmix-game) "),
           "by name: %s", stub_wl_log);
+
+    /* No cursor: a cursor surface (GLFW's way) is set as none; a cursor
+     * shape (SDL's) goes as a cursor of none on its device's pointer, with
+     * the game's serial; once the device or its pointer has gone, a shape
+     * sends nothing (a pointer destroyed with no request, as
+     * wl_pointer_destroy does, included). */
+    stub_wl_log[0] = 0;
+    struct stub_proxy pointer = {&wl_pointer, 9, 2}, cursor = {&wl_surface, 6, 3}, manager = {&shape_manager, 1, 4};
+    wl_proxy_marshal_flags(&pointer, 0, NULL, 9, 0, 41u, &cursor, 5, 7);
+    struct stub_proxy *device = wl_proxy_marshal_flags(&manager, 1, &shape_device, 1, 0, NULL, &pointer);
+    wl_proxy_marshal_flags(device, 1, NULL, 1, 0, 42u, 1u);
+    CHECK(!strcmp(stub_wl_log, "2.set_cursor(41,nil,0,0) 4.get_pointer(2) 2.set_cursor(42,nil,0,0) "),
+          "cursor: %s", stub_wl_log);
+    stub_wl_log[0] = 0;
+    wl_proxy_marshal_flags(device, 0, NULL, 1, 1, NULL); /* destroy */
+    struct stub_proxy *device2 = wl_proxy_marshal_flags(&manager, 1, &shape_device, 1, 0, NULL, &pointer);
+    wl_proxy_destroy(&pointer);
+    wl_proxy_marshal_flags(device2, 1, NULL, 1, 0, 43u, 1u);
+    char want[128];
+    snprintf(want, sizeof want, "%d.destroy() 4.get_pointer(2) 2.~ ", device->id);
+    CHECK(!strcmp(stub_wl_log, want), "after they went: %s", stub_wl_log);
 
     /* OpenAL: a context on a device with ALC_SOFT_pause_device, its gain
      * the game's 0.8; one on a device without it. */

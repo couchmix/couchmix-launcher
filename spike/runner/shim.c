@@ -36,6 +36,11 @@
  *     app id (wl_proxy_marshal_array_flags), whether or not the game sets
  *     one (GLFW doesn't), so the compositor's rules and the supervisor's
  *     focus and close find the window.
+ *   - COUCHMIX_HIDE_CURSOR=1: no pointer over the game's windows. Every
+ *     cursor it sets (wl_pointer.set_cursor, a surface: GLFW's way) is
+ *     set as none, and so is every cursor shape it asks for
+ *     (wp_cursor_shape_device_v1.set_shape: SDL's way, which the
+ *     compositor draws from its own theme).
  *   - COUCHMIX_FULLSCREEN=1: SDL2 and SDL3 windows are made fullscreen:
  *     a window SDL2 opens is made desktop fullscreen, unless the game
  *     asked for fullscreen itself (its own mode, scaled to the screen).
@@ -44,8 +49,9 @@
  * SDL_OpenAudioDevice): those hooks take the arguments as raw registers
  * and look at which library they pass the call to.
  *
- * Without COUCHMIX_HEARTBEAT_FD it does nothing but pass the calls on, and
- * give windows the app id in COUCHMIX_APP_ID if there is one. */
+ * Without COUCHMIX_HEARTBEAT_FD it does nothing but pass the calls on,
+ * give windows the app id in COUCHMIX_APP_ID if there is one, and hide the
+ * cursor with COUCHMIX_HIDE_CURSOR=1. */
 
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -90,6 +96,7 @@ static int hb_fd = -1, ctl_fd = -1;
 static long long save_max;
 static int fullscreen;
 static const char *app_id; /* COUCHMIX_APP_ID: every window's, whatever the game asks */
+static int hide_cursor;    /* COUCHMIX_HIDE_CURSOR=1: no pointer over the game */
 static uint64_t frame;
 static int started;
 static uint64_t last_line_us; /* when a line last went out: the pump's clock */
@@ -161,6 +168,7 @@ __attribute__((constructor)) static void shim_init(void)
     app_id = getenv("COUCHMIX_APP_ID");
     if (app_id && !*app_id)
         app_id = NULL;
+    hide_cursor = envnum("COUCHMIX_HIDE_CURSOR", 0) == 1;
 }
 
 /* 2 or 3: the SDL whose function fn is (0: neither, or can't tell). */
@@ -914,7 +922,7 @@ PRESENT(int, SDL_UpdateWindowSurfaceRects, (void *window, const void *rects, int
  * driver's own, past the shim: no such game yet. */
 PRESENT(int, vkQueuePresentKHR, (void *queue, const void *present_info), (queue, present_info))
 
-/* ── the window's app id ───────────────────────────────────────────────── */
+/* ── the window's app id, and no cursor ─────────────────────────────────── */
 
 /* With COUCHMIX_APP_ID, every xdg_toplevel the game makes has that app id,
  * whatever the game asks for: labwc's window rules (Lower as it maps, no
@@ -931,7 +939,19 @@ PRESENT(int, vkQueuePresentKHR, (void *queue, const void *present_info), (queue,
  * whether the game links libwayland-client or dlopen()s it as GLFW does.
  * After xdg_surface.get_toplevel it sends set_app_id on the new toplevel,
  * before the game can commit its first frame; a set_app_id of the game's
- * own goes with the console's string. */
+ * own goes with the console's string.
+ *
+ * With COUCHMIX_HIDE_CURSOR=1 the pointer is hidden over the game's
+ * windows, as the old runner hid it (SDL_ShowCursor). The jail passes the
+ * console's XCURSOR_SIZE on to no one, and it wouldn't do: a client draws
+ * its own cursor (GLFW, from libwayland-cursor's built-in arrow when it
+ * finds no theme), or asks the compositor for a shape (SDL 2.32 and 3,
+ * through cursor-shape-v1), which labwc draws from its own. So the shim
+ * sends each wl_pointer.set_cursor with no surface, and each
+ * wp_cursor_shape_device_v1.set_shape as set_cursor with none on that
+ * device's pointer, with the client's serial: a cursor of none hides the
+ * pointer while it's over the client's surfaces. A device's pointer is the
+ * one it was made for (get_pointer); it's forgotten when either goes. */
 
 /* wayland-util.h's, as much as the shim needs. */
 struct wl_message {
@@ -959,6 +979,57 @@ static const char *(*proxy_class)(void *);
 static uint32_t (*proxy_version)(void *);
 static pthread_once_t wl_once = PTHREAD_ONCE_INIT;
 static _Atomic int set_app_id_op = -1; /* xdg_toplevel's, once the game has made one */
+static void (*proxy_destroy_next)(void *);
+
+/* wp_cursor_shape_device_v1 proxy -> the wl_pointer it was made for. */
+#define SHAPE_DEVICES 16
+static struct {
+    void *device, *pointer;
+} shapes[SHAPE_DEVICES];
+static _Atomic int shape_count;
+static pthread_mutex_t shape_mu = PTHREAD_MUTEX_INITIALIZER;
+
+#define WL_POINTER_SET_CURSOR 0
+#define WL_POINTER_RELEASE 1
+#define SHAPE_DEVICE_DESTROY 0
+#define SHAPE_DEVICE_SET_SHAPE 1
+
+static void shape_remember(void *device, void *pointer)
+{
+    pthread_mutex_lock(&shape_mu);
+    for (int i = 0; i < SHAPE_DEVICES; i++)
+        if (!shapes[i].device) {
+            shapes[i].device = device, shapes[i].pointer = pointer;
+            atomic_fetch_add(&shape_count, 1);
+            break;
+        }
+    pthread_mutex_unlock(&shape_mu);
+}
+
+static void *shape_pointer(void *device)
+{
+    void *p = NULL;
+    pthread_mutex_lock(&shape_mu);
+    for (int i = 0; i < SHAPE_DEVICES; i++)
+        if (shapes[i].device == device)
+            p = shapes[i].pointer;
+    pthread_mutex_unlock(&shape_mu);
+    return p;
+}
+
+/* A proxy that goes: a device, or a pointer, whose devices are forgotten. */
+static void shape_forget(void *proxy)
+{
+    if (!atomic_load(&shape_count))
+        return;
+    pthread_mutex_lock(&shape_mu);
+    for (int i = 0; i < SHAPE_DEVICES; i++)
+        if (shapes[i].device && (shapes[i].device == proxy || shapes[i].pointer == proxy)) {
+            shapes[i].device = shapes[i].pointer = NULL;
+            atomic_fetch_sub(&shape_count, 1);
+        }
+    pthread_mutex_unlock(&shape_mu);
+}
 
 /* proxy_class and proxy_version from marshal_next's library, as oal_init
  * does: without them, no app id, but the requests go. */
@@ -970,18 +1041,56 @@ static void wl_init(void)
     proxy_version = beside((void *)marshal_next, "wl_proxy_get_version");
 }
 
+/* The cursor requests, hidden: -> 1 if this request was one, its
+ * replacement sent (or nothing, for a shape no pointer of ours is for). */
+static int cursor_request(void *proxy, uint32_t opcode, const struct wl_interface *iface, uint32_t version,
+                          uint32_t flags, union wl_argument *args, void **made)
+{
+    *made = NULL;
+    if (opcode > 1)
+        return 0;
+    const char *cls = proxy_class(proxy);
+    if (strcmp(cls, "wl_pointer") == 0) {
+        if (opcode == WL_POINTER_SET_CURSOR) { /* (serial, surface, hotspot x, y) */
+            union wl_argument none[4] = {{.u = args[0].u}, {.o = NULL}, {.i = 0}, {.i = 0}};
+            marshal_next(proxy, opcode, iface, version, flags, none);
+            return 1;
+        }
+        shape_forget(proxy); /* release: its devices are no use now */
+        return 0;
+    }
+    if (strcmp(cls, "wp_cursor_shape_device_v1") != 0)
+        return 0;
+    if (opcode == SHAPE_DEVICE_DESTROY) {
+        shape_forget(proxy);
+        return 0;
+    }
+    void *pointer = shape_pointer(proxy); /* set_shape(serial, shape) */
+    if (pointer) {
+        union wl_argument none[4] = {{.u = args[0].u}, {.o = NULL}, {.i = 0}, {.i = 0}};
+        marshal_next(pointer, WL_POINTER_SET_CURSOR, NULL, proxy_version(pointer), 0, none);
+    }
+    return 1;
+}
+
 EXPORT void *wl_proxy_marshal_array_flags(void *proxy, uint32_t opcode, const struct wl_interface *iface,
                                           uint32_t version, uint32_t flags, union wl_argument *args)
 {
     pthread_once(&wl_once, wl_init);
-    if (!app_id || !proxy_class || !proxy_version)
+    if ((!app_id && !hide_cursor) || !proxy_class || !proxy_version)
         return marshal_next(proxy, opcode, iface, version, flags, args);
+    void *made;
+    if (hide_cursor && cursor_request(proxy, opcode, iface, version, flags, args, &made))
+        return made;
     union wl_argument ours = {.s = app_id};
     int op = atomic_load(&set_app_id_op);
-    if (op >= 0 && (int)opcode == op && strcmp(proxy_class(proxy), "xdg_toplevel") == 0)
+    if (app_id && op >= 0 && (int)opcode == op && strcmp(proxy_class(proxy), "xdg_toplevel") == 0)
         return marshal_next(proxy, opcode, iface, version, flags, &ours);
-    void *made = marshal_next(proxy, opcode, iface, version, flags, args);
-    if (made && iface && iface->name && strcmp(iface->name, "xdg_toplevel") == 0) {
+    made = marshal_next(proxy, opcode, iface, version, flags, args);
+    if (made && hide_cursor && iface && iface->name && strcmp(iface->name, "wp_cursor_shape_device_v1") == 0 &&
+        strcmp(proxy_class(proxy), "wp_cursor_shape_manager_v1") == 0)
+        shape_remember(made, args[1].o); /* get_pointer(new id, wl_pointer) */
+    if (app_id && made && iface && iface->name && strcmp(iface->name, "xdg_toplevel") == 0) {
         for (int i = 0; i < iface->method_count; i++) {
             if (strcmp(iface->methods[i].name, "set_app_id") != 0)
                 continue;
@@ -991,6 +1100,19 @@ EXPORT void *wl_proxy_marshal_array_flags(void *proxy, uint32_t opcode, const st
         }
     }
     return made;
+}
+
+/* A proxy destroyed with no request (wl_pointer_destroy, for a pointer
+ * from before release): forgotten if it's a pointer of a shape device's.
+ * Everything else straight through. */
+EXPORT void wl_proxy_destroy(void *proxy)
+{
+    if (!proxy_destroy_next)
+        proxy_destroy_next = (void (*)(void *))(marshal_next ? beside((void *)marshal_next, "wl_proxy_destroy") : NULL);
+    if (!proxy_destroy_next)
+        proxy_destroy_next = (void (*)(void *))real_in(WL_LIB, "wl_proxy_destroy");
+    shape_forget(proxy);
+    proxy_destroy_next(proxy);
 }
 
 /* ── dlsym: a game that takes its present call by name ─────────────────── */
@@ -1029,6 +1151,7 @@ static const struct {
     {"SDL_WaitEvent", NULL, NULL},
     {"SDL_WaitEventTimeout", NULL, NULL},
     {"wl_proxy_marshal_array_flags", (void *)wl_proxy_marshal_array_flags, (void **)&marshal_next},
+    {"wl_proxy_destroy", (void *)wl_proxy_destroy, (void **)&proxy_destroy_next},
     {"alcCreateContext", (void *)alcCreateContext, (void **)&alc_create_next},
     {"alcDestroyContext", (void *)alcDestroyContext, (void **)&alc_destroy_next},
     {"alcCloseDevice", (void *)alcCloseDevice, (void **)&alc_close_next},

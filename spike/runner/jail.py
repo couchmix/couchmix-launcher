@@ -284,6 +284,9 @@ class Jail:
             # or not (GLFW sets none): labwc's rules and the supervisor's
             # focus and close find the game's window by it.
             "COUCHMIX_APP_ID": APP_ID,
+            # No pointer on the couch: the shim hides the cursor over the
+            # game's windows, whichever way it sets one.
+            "COUCHMIX_HIDE_CURSOR": "1",
         })
         if self.shim:
             e["LD_PRELOAD"] = JAIL_SHIM

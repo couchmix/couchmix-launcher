@@ -43,17 +43,49 @@ struct stub_proxy {
     int id;
 };
 
-char stub_wl_log[4096]; /* "<id>.<request>(<string>) " for each request */
+/* "<id>.<request>(<args>) " for each request: strings, numbers, objects
+ * by id or nil, new ids left out; "<id>.~ " for a proxy destroyed with no
+ * request (wl_proxy_destroy). */
+char stub_wl_log[4096];
 static int next_id = 10;
+
+static void log_args(char *out, size_t size, const char *sig, union wl_argument *args)
+{
+    int k = 0;
+    out[0] = 0;
+    for (const char *c = sig; *c; c++) {
+        size_t l = strlen(out);
+        if (*c == 'n') {
+            k++;
+            continue;
+        }
+        if (!strchr("soui", *c))
+            continue;
+        if (l)
+            snprintf(out + l, size - l, ","), l++;
+        if (*c == 's')
+            snprintf(out + l, size - l, "%s", args[k].s ? args[k].s : "nil");
+        else if (*c == 'o' && args[k].o)
+            snprintf(out + l, size - l, "%d", ((struct stub_proxy *)args[k].o)->id);
+        else if (*c == 'o')
+            snprintf(out + l, size - l, "nil");
+        else if (*c == 'u')
+            snprintf(out + l, size - l, "%u", args[k].u);
+        else
+            snprintf(out + l, size - l, "%d", args[k].i);
+        k++;
+    }
+}
 
 void *wl_proxy_marshal_array_flags(void *proxy, uint32_t opcode, const struct wl_interface *iface, uint32_t version,
                                    uint32_t flags, union wl_argument *args)
 {
     struct stub_proxy *p = proxy;
     const struct wl_message *m = &p->iface->methods[opcode];
+    char a[256];
+    log_args(a, sizeof a, m->signature, args);
     size_t n = strlen(stub_wl_log);
-    snprintf(stub_wl_log + n, sizeof stub_wl_log - n, "%d.%s(%s) ", p->id, m->name,
-             strcmp(m->signature, "s") == 0 ? args[0].s : "");
+    snprintf(stub_wl_log + n, sizeof stub_wl_log - n, "%d.%s(%s) ", p->id, m->name, a);
     if (!iface)
         return NULL;
     struct stub_proxy *made = calloc(1, sizeof *made);
@@ -82,6 +114,11 @@ void *wl_proxy_marshal_flags(void *proxy, uint32_t opcode, const struct wl_inter
 }
 
 const char *wl_proxy_get_class(void *proxy) { return ((struct stub_proxy *)proxy)->iface->name; }
+void wl_proxy_destroy(void *proxy)
+{
+    size_t n = strlen(stub_wl_log);
+    snprintf(stub_wl_log + n, sizeof stub_wl_log - n, "%d.~ ", ((struct stub_proxy *)proxy)->id);
+}
 uint32_t wl_proxy_get_version(void *proxy) { return ((struct stub_proxy *)proxy)->version; }
 
 /* ── OpenAL ── contexts are ints 1..4 as pointers; devices any pointer.

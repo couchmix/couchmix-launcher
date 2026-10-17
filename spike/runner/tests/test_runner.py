@@ -11,6 +11,7 @@ under the sim's labwc a window made as GLFW makes one (Toplevel).
 
 import json
 import os
+import re
 import select
 import shutil
 import struct
@@ -22,7 +23,7 @@ import unittest
 
 SPIKE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, SPIKE)
-from runner import jail, manifest, saves  # noqa: E402
+from runner import jail, manifest, saves, wayland  # noqa: E402
 
 WALLS = os.path.join(SPIKE, "runner", "tests", "walls")
 TOPLEVEL = os.path.join(SPIKE, "runner", "tests", "toplevel", "bin", "toplevel")
@@ -256,6 +257,7 @@ class Command(unittest.TestCase):
         self.assertNotIn("WAYLAND_DISPLAY", e)  # its socket doesn't exist here
         self.assertEqual(e["SDL_VIDEO_WAYLAND_WMCLASS"], "couchmix-game")
         self.assertEqual(e["COUCHMIX_APP_ID"], "couchmix-game")  # the shim's, for every window
+        self.assertEqual(e["COUCHMIX_HIDE_CURSOR"], "1")  # the shim's: no pointer over the game
         self.assertNotIn("MESA_SHADER_CACHE_DIR", e)  # no cache given: Mesa's is in /tmp, with XDG_CACHE_HOME
         self.assertEqual(e["XDG_CACHE_HOME"], "/tmp/.cache")
 
@@ -479,6 +481,35 @@ class ShaderCache(unittest.TestCase):
                      and os.environ.get("WAYLAND_DISPLAY"),
                      "needs the jail (as Walls does), the toplevel cart (make -C spike/runner toplevel), wlrctl "
                      "and the sim's labwc (. sim/start-labwc.sh)")
+class VirtualPointer:
+    """A pointer for the sim's labwc, which has none of its own (headless):
+    a zwlr_virtual_pointer_v1, plugged in until close()."""
+
+    def __init__(self):
+        d = os.environ["WAYLAND_DISPLAY"]
+        self.conn = wayland._Conn(d if d.startswith("/") else os.path.join(os.environ["XDG_RUNTIME_DIR"], d))
+        name, _ = wayland.globals_of(self.conn)["zwlr_virtual_pointer_manager_v1"]
+        iface = "zwlr_virtual_pointer_manager_v1"
+        self.conn.send(wayland._message(2, 0, struct.pack("<I", name) + wayland._string(iface) + struct.pack("<II", 1, 4)))
+        self.conn.send(wayland._message(4, 0, struct.pack("<II", 0, 5)))  # create_virtual_pointer(no seat, 5)
+
+    def move(self, x, y):
+        """To x, y of 1920x1080, whatever the output's size."""
+        t = int(time.monotonic() * 1000) & 0xFFFFFFFF
+        self.conn.send(wayland._message(5, 1, struct.pack("<IIIII", t, x, y, 1920, 1080)) + wayland._message(5, 4))
+
+    def close(self):
+        self.conn.close()
+
+
+def red_pixels():
+    """Pure red pixels on the screen (grim, as PPM)."""
+    ppm = subprocess.run(["grim", "-t", "ppm", "-"], capture_output=True, check=True).stdout
+    m = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", ppm)  # one whitespace byte, then the pixels
+    w, h, px = int(m.group(1)), int(m.group(2)), ppm[m.end():]
+    return sum(1 for i in range(0, w * h * 3, 3) if px[i] == 255 and px[i + 1] == 0 and px[i + 2] == 0)
+
+
 class Toplevel(unittest.TestCase):
     """A window made as GLFW makes one (Defold's, many a port's: its
     libwayland-client dlopen()ed RTLD_LOCAL, no app id), in the jail under
@@ -486,7 +517,8 @@ class Toplevel(unittest.TestCase):
     the supervisor's focus and close, and the bench find the game's window
     by, and so does one that sets its own; WaylandRequests checks only that
     the routing it relies on is there. A close by that app id ends it, as
-    Close game does a game without a SIGTERM handler."""
+    Close game does a game without a SIGTERM handler. And no pointer shows
+    over it, though it sets a cursor of its own as GLFW does."""
 
     def run_cart(self, *args):
         cart, save = tempfile.mkdtemp(), tempfile.mkdtemp()
@@ -528,6 +560,58 @@ class Toplevel(unittest.TestCase):
         self.assertIn("couchmix-game: Toplevel", listed)
         self.assertNotIn("its-own: Toplevel", listed)
         self.assertEqual((close_rc, rc), (0, 0), out)
+
+    def cursor_shown(self, jailed):
+        """The cart fullscreen with --cursor, in the jail or not; the
+        pointer moved over it; once it has set its cursor (a 16x16 red
+        square), the red on the screen."""
+        if jailed:
+            cart, save = tempfile.mkdtemp(), tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, cart)
+            self.addCleanup(shutil.rmtree, save)
+            os.makedirs(os.path.join(cart, "bin"))
+            shutil.copy(TOPLEVEL, os.path.join(cart, "bin", "toplevel"))
+            with open(os.path.join(cart, "manifest.json"), "w") as f:
+                json.dump({"couchmix": 1, "name": "Toplevel", "exec": ["bin/toplevel", "--cursor"]}, f)
+            cmd = [sys.executable, "-m", "runner.run", cart, "--save-dir", save]
+        else:
+            cmd = [TOPLEVEL, "--cursor"]
+        # Plugged in and moved first: a seat that has never had a pointer
+        # refuses get_pointer, and labwc draws no cursor until it moves.
+        pointer = VirtualPointer()
+        pointer.move(900, 500)
+        # Unbuffered: a line select() has seen arrive is read whole, and the
+        # next isn't left in a buffer select() can't see.
+        p = subprocess.Popen(cmd, cwd=SPIKE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+        seen = []
+        said = lambda what: any(x.startswith(what) for x in seen)  # noqa: E731
+        try:
+            end = time.monotonic() + 20
+            while time.monotonic() < end and not (said("toplevel: mapped") and said("toplevel: cursor set")):
+                if said("toplevel: mapped"):
+                    pointer.move(960, 540)  # over the window it mapped: it has the pointer
+                if select.select([p.stdout], [], [], 0.5)[0]:
+                    line = p.stdout.readline()
+                    if not line:
+                        break
+                    seen.append(line.decode())
+            self.assertTrue(said("toplevel: cursor set"), seen)
+            pointer.move(950, 530)
+            time.sleep(0.5)
+            return red_pixels()
+        finally:
+            pointer.close()
+            p.terminate()
+            try:
+                p.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.communicate()
+
+    @unittest.skipUnless(shutil.which("grim"), "needs grim")
+    def test_no_cursor_over_its_window(self):
+        self.assertEqual(self.cursor_shown(jailed=False), 16 * 16, "out of the jail, its cursor shows")
+        self.assertEqual(self.cursor_shown(jailed=True), 0, "in it, none")
 
 
 if __name__ == "__main__":

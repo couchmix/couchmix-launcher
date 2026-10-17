@@ -46,6 +46,18 @@ static const struct wl_message surface_requests[] = {
     {"destroy", "", NULL}, {"get_toplevel", "n", NULL}, {"get_popup", "noo", NULL},
 };
 static const struct wl_interface xdg_surface = {"xdg_surface", 6, 3, surface_requests, 0, NULL};
+/* The cursor's requests: wl_pointer's, and cursor-shape-v1's. */
+static const struct wl_message pointer_requests[] = {{"set_cursor", "u?oii", NULL}, {"release", "", NULL}};
+static const struct wl_interface wl_pointer = {"wl_pointer", 9, 2, pointer_requests, 0, NULL};
+static const struct wl_message wl_surface_requests[] = {{"destroy", "", NULL}};
+static const struct wl_interface wl_surface = {"wl_surface", 6, 1, wl_surface_requests, 0, NULL};
+static const struct wl_message shape_device_requests[] = {{"destroy", "", NULL}, {"set_shape", "uu", NULL}};
+static const struct wl_interface shape_device = {"wp_cursor_shape_device_v1", 1, 2, shape_device_requests, 0, NULL};
+static const struct wl_message shape_manager_requests[] = {
+    {"destroy", "", NULL}, {"get_pointer", "no", NULL}, {"get_tablet_tool_v2", "no", NULL},
+};
+static const struct wl_interface shape_manager = {"wp_cursor_shape_manager_v1", 1, 3, shape_manager_requests, 0,
+                                                  NULL};
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; fprintf(stderr, "FAIL %d: ", __LINE__); \
@@ -84,6 +96,7 @@ int main(int argc, char **argv)
         snprintf(v, sizeof v, "%d", c[1]);
         setenv("TEST_CTL_WRITE", v, 1);
         setenv("COUCHMIX_APP_ID", "couchmix-game", 1);
+        setenv("COUCHMIX_HIDE_CURSOR", "1", 1);
         execv("/proc/self/exe", argv);
         return 2;
     }
@@ -112,6 +125,20 @@ int main(int argc, char **argv)
         marshal_flags(top, 3, NULL, 6, 0, "my-game");
     CHECK(!strcmp(log, "1.get_toplevel() 10.set_app_id(couchmix-game) 10.set_app_id(couchmix-game) "),
           "requests: %s", log);
+    /* No cursor, as GLFW sets one (a surface) and as SDL does (a shape),
+     * and wl_proxy_destroy taken by name passes on to the library's. */
+    log[0] = 0;
+    void (*proxy_destroy)(void *) = need(wl, "wl_proxy_destroy");
+    struct stub_proxy pointer = {&wl_pointer, 9, 2}, cursor = {&wl_surface, 6, 3}, manager = {&shape_manager, 1, 4};
+    marshal_flags(&pointer, 0, NULL, 9, 0, 41u, &cursor, 5, 7);
+    struct stub_proxy *device = marshal_flags(&manager, 1, &shape_device, 1, 0, NULL, &pointer);
+    if (device)
+        marshal_flags(device, 1, NULL, 1, 0, 42u, 1u);
+    proxy_destroy(&pointer);
+    if (device)
+        marshal_flags(device, 1, NULL, 1, 0, 43u, 1u);
+    CHECK(!strcmp(log, "2.set_cursor(41,nil,0,0) 4.get_pointer(2) 2.set_cursor(42,nil,0,0) 2.~ "), "cursor: %s",
+          log);
 
     /* OpenAL: contexts made through the handle's alcCreateContext (the
      * shim's, passing on to the stub's) are faded and paused with the game,
