@@ -185,8 +185,9 @@ passed in a second run with couchmix-bt on its fake backend for them
     after every `cgroup.kill`, and a unit with the supervisor's settings
     lost a start after 1 of 30 kills, none without `RestartMode=direct`.
     Nothing on the console writes `cgroup.kill`, so a real crash can't
-    meet it; the soak, the bench and the tests that kill a unit now kill
-    its main process only (`--kill-whom=main`), as a crash would.
+    meet it. In `fe5924b`, not on main yet, the soak, the bench and the
+    tests that kill a unit kill its main process only
+    (`--kill-whom=main`), as a crash would.
 
 ## Known going in
 
