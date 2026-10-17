@@ -8,3 +8,4 @@ tests/libnative-stub.so
 tests/shim_native_test
 tests/local/
 tests/shim_local_test
+tests/toplevel/

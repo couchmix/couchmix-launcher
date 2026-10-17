@@ -1,19 +1,23 @@
 """The runner's Python side: the manifest, the ELF reader, the jail's
 command line and environment, and (where bwrap and a user namespace work,
-as in the sim image with --privileged) the walls cart in a real jail.
+as in the sim image with --privileged) the walls cart in a real jail, and
+under the sim's labwc a window made as GLFW makes one (Toplevel).
 
   python3 -m unittest discover -s spike/runner/tests       (the Mac: the walls test skips)
   docker run --rm --privileged -v "$PWD":/repo -w /repo/spike couchmix-sim:m021 \\
-    sh -c 'make -s -C runner walls && export SPIKE=$PWD && . sim/start-labwc.sh && python3 -m unittest discover -s runner/tests -v'
+    sh -c 'make -s -C runner couchmix-shim.so walls toplevel && export SPIKE=$PWD && . sim/start-labwc.sh \\
+           && python3 -m unittest discover -s runner/tests -v'
 """
 
 import json
 import os
+import select
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 SPIKE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -21,6 +25,7 @@ sys.path.insert(0, SPIKE)
 from runner import jail, manifest  # noqa: E402
 
 WALLS = os.path.join(SPIKE, "runner", "tests", "walls")
+TOPLEVEL = os.path.join(SPIKE, "runner", "tests", "toplevel", "bin", "toplevel")
 
 
 def elf(machine=manifest.EM_AARCH64, interp=True, needed=("libSDL2-2.0.so.0",), elf_type=3):
@@ -339,6 +344,61 @@ class Walls(unittest.TestCase):
         self.assertTrue(beats and beats[0].startswith("I 1 "), beats[:3])
         self.assertTrue(any(b.startswith("F ") for b in beats), beats[:3])
         shutil.rmtree(save)
+
+
+@unittest.skipUnless(jail_works() and os.path.isfile(TOPLEVEL) and shutil.which("wlrctl")
+                     and os.environ.get("WAYLAND_DISPLAY"),
+                     "needs the jail (as Walls does), the toplevel cart (make -C spike/runner toplevel), wlrctl "
+                     "and the sim's labwc (. sim/start-labwc.sh)")
+class Toplevel(unittest.TestCase):
+    """A window made as GLFW makes one (Defold's, many a port's: its
+    libwayland-client dlopen()ed RTLD_LOCAL, no app id), in the jail under
+    labwc. The shim gives it the console's app id, which labwc's rules,
+    the supervisor's focus and close, and the bench find the game's window
+    by, and so does one that sets its own; WaylandRequests checks only that
+    the routing it relies on is there. A close by that app id ends it, as
+    Close game does a game without a SIGTERM handler."""
+
+    def run_cart(self, *args):
+        cart, save = tempfile.mkdtemp(), tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, cart)
+        self.addCleanup(shutil.rmtree, save)
+        os.makedirs(os.path.join(cart, "bin"))
+        shutil.copy(TOPLEVEL, os.path.join(cart, "bin", "toplevel"))
+        with open(os.path.join(cart, "manifest.json"), "w") as f:
+            json.dump({"couchmix": 1, "name": "Toplevel", "exec": ["bin/toplevel", *args]}, f)
+        p = subprocess.Popen([sys.executable, "-m", "runner.run", cart, "--save-dir", save], cwd=SPIKE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            mapped, end = "", time.monotonic() + 20
+            while not mapped.startswith("toplevel: mapped") and time.monotonic() < end:
+                if select.select([p.stdout], [], [], 0.5)[0]:
+                    mapped = p.stdout.readline()
+                    if not mapped:
+                        break
+            listed = subprocess.run(["wlrctl", "toplevel", "list"], capture_output=True, text=True).stdout
+            close = subprocess.run(["wlrctl", "toplevel", "close", "app_id:couchmix-game"], capture_output=True)
+            if close.returncode != 0:
+                p.terminate()  # no window of that app id to close
+            out, err = p.communicate(timeout=10)
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.communicate()
+        self.assertTrue(mapped.startswith("toplevel: mapped"), (mapped, err))
+        return listed.splitlines(), close.returncode, p.returncode, out
+
+    def test_a_window_with_no_app_id_gets_the_consoles(self):
+        listed, close_rc, rc, out = self.run_cart()
+        self.assertIn("couchmix-game: Toplevel", listed)
+        self.assertEqual((close_rc, rc), (0, 0), out)
+        self.assertIn("toplevel: closed", out)
+
+    def test_a_window_with_its_own_app_id_gets_the_consoles(self):
+        listed, close_rc, rc, out = self.run_cart("its-own")
+        self.assertIn("couchmix-game: Toplevel", listed)
+        self.assertNotIn("its-own: Toplevel", listed)
+        self.assertEqual((close_rc, rc), (0, 0), out)
 
 
 if __name__ == "__main__":

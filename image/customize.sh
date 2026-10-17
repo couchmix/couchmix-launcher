@@ -47,7 +47,8 @@ say "Couchmix's code, as spike/pi/deploy.sh lays it out"
 # are deploy.sh's (image/tests checks they stay the same).
 rsync -a --exclude results/ --exclude 'carts/thirdparty/' --exclude '__pycache__/' \
   --exclude 'runner/couchmix-shim.so' --exclude 'runner/tests/walls/' --exclude 'runner/tests/*-stub.so' \
-  --exclude 'runner/tests/shim_test' --exclude 'runner/tests/shim3_test' \
+  --exclude 'runner/tests/shim*_test' --exclude 'runner/tests/local/' \
+  --exclude 'runner/tests/toplevel/' \
   "$CM_REPO/spike/" "$CM_HOME/couchmix-spike/"
 rsync -a --exclude results/ --exclude '__pycache__/' "$CM_REPO/launcher/" "$CM_HOME/couchmix-launcher/"
 rsync -a --exclude '__pycache__/' "$CM_REPO/system/" "$CM_HOME/couchmix-system/"

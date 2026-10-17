@@ -56,8 +56,17 @@ tests/walls/bin/walls: tests/walls.c
 
 walls: tests/walls/bin/walls
 
+# The toplevel cart (tests/test_runner.py, Toplevel): a window made as GLFW
+# makes one. Needs libegl-dev, for the present library the runner wants.
+tests/toplevel/bin/toplevel: tests/toplevel.c
+	mkdir -p tests/toplevel/bin
+	$(CC) $(CFLAGS) -o $@ $< -ldl -Wl,--no-as-needed -lEGL
+	printf '{"couchmix": 1, "name": "Toplevel", "exec": ["bin/toplevel"]}\n' > tests/toplevel/manifest.json
+
+toplevel: tests/toplevel/bin/toplevel
+
 clean:
 	rm -rf couchmix-shim.so tests/libSDL2-stub.so tests/shim_test tests/libSDL3-stub.so tests/shim3_test \
-	  tests/libnative-stub.so tests/shim_native_test tests/local tests/shim_local_test tests/walls
+	  tests/libnative-stub.so tests/shim_native_test tests/local tests/shim_local_test tests/walls tests/toplevel
 
-.PHONY: all test walls clean
+.PHONY: all test walls toplevel clean
