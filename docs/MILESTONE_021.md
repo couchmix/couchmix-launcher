@@ -116,9 +116,9 @@ In the sim (Docker on the Mac, the `:m021` images) and on the Mac:
 On the Pi (Raspberry Pi 5, trixie, labwc 0.20.2), the console deployed
 from this branch. The bench's `pairing` and `multi_pair` drive couchmix-bt's
 fake backend, which the Pi doesn't run (its own is BlueZ's), and so are
-skipped in the full run; they passed in a second run with couchmix-bt on
-its fake backend for them (then back on BlueZ), and in the sim with both
-launchers.
+skipped in the full run, as in milestones 015 to 018's Pi runs; they
+passed in a second run with couchmix-bt on its fake backend for them
+(then back on BlueZ), and in the sim with both launchers.
 
 | Check | Result |
 |---|---|
@@ -157,7 +157,11 @@ launchers.
   (p95 3.2) for it to pause the game and give the launcher the focus,
   then 20.1 ms (p95 30.1) for the launcher to paint home. The runner's
   part is the 2 to 3 ms. Milestone 010's soak had 26.9 to 28.4 ms, before
-  milestone 014's home; the bench's p95 is 22 ms.
+  milestone 014's home. The bench's Home p95 on the Pi is 22.0 ms
+  (SIGSTOP) and 22.8 ms (cooperative), within what milestones 014 to 018
+  measured on it (14.6 to 28.3 ms): the native runner didn't make Home
+  slower there. Why the launcher paints home slower under the soak is
+  left to a look of its own.
   And once, the supervisor systemd started again after the soak's kill
   was itself SIGKILLed within a second, by nothing the journal names; the
   next start reaped the game and the soak went on. Seven more kills, four
