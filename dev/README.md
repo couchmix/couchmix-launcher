@@ -40,7 +40,7 @@ A game is an ordinary Linux program for the Pi: an aarch64 executable,
 dynamically linked against Raspberry Pi OS trixie's libraries (the
 `couchmix-1` runtime: SDL 2.32, Mesa 26, glibc 2.41), with
 `/lib/ld-linux-aarch64.so.1` as its interpreter. It opens one window with
-SDL2, SDL3 or EGL: the console sees its frames through those libraries'
+SDL2, SDL3, EGL or Vulkan: the console sees its frames through those libraries'
 present calls, so a statically linked program, or one that draws some
 other way, is refused. It needs nothing from Couchmix to build: no SDK,
 no header. The console makes an SDL2 window fullscreen; with SDL3 or EGL,
@@ -141,7 +141,7 @@ the end of the game's log. The reasons:
 | `bad_env` | `env` sets something the console owns |
 | `bad_elf` | the program isn't an aarch64 ELF64 executable |
 | `static_binary` | the program is statically linked |
-| `no_present` | the program links none of SDL2, SDL3 or EGL |
+| `no_present` | the program links none of SDL2, SDL3, EGL or Vulkan |
 | `bad_tree` | a symlink, or a path out of the tree |
 | `save_too_large` | `save.max_bytes` is over 256 MiB, or the saves grew past it |
 | `missing_library` | the loader couldn't find a library the program needs |

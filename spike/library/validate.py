@@ -38,7 +38,7 @@ What's checked, and why:
   The program. exec[0] is a file in the cart, under its own cap
   (file_too_large): an ELF64 aarch64 program (bad_elf), dynamically
   linked (static_binary) with the Pi's loader (bad_elf otherwise), that
-  links SDL2, SDL3 or EGL, whose present calls the shim hooks to see its
+  links SDL2, SDL3, EGL or Vulkan, whose present calls the shim hooks to see its
   frames (no_present).
 
   The game page. name (else the URL's file name, else "Untitled game"),

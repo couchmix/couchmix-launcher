@@ -420,7 +420,7 @@ has a sentence for. The zip's stay as they are (`not_a_zip`,
 `zip_damaged`, `zip_ambiguous`, `zip_unsupported`, `too_large`,
 `file_too_large`, `manifest_damaged`). New: `format_unsupported`,
 `runtime_unsupported`, `bad_exec`, `bad_env`, `bad_elf` (not an aarch64
-ELF64), `static_binary`, `no_present` (links none of SDL2, SDL3 or EGL),
+ELF64), `static_binary`, `no_present` (links none of SDL2, SDL3, EGL or Vulkan),
 `bad_tree` (a symlink, or a path out of the tree), `save_too_large`,
 `missing_library`, `jail_failed`. Gone: `abi_unsupported`, `abi_too_new`,
 the `wasm_*` reasons, `no_wasm`, `save_invalid`, `bad_net_domains`.

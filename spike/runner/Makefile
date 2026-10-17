@@ -15,7 +15,7 @@ tests/libSDL2-stub.so: tests/sdl_stub.c
 	$(CC) $(CFLAGS) -shared -o $@ $<
 
 tests/shim_test: tests/shim_test.c tests/libSDL2-stub.so
-	$(CC) $(CFLAGS) -o $@ $< -Ltests -lSDL2-stub -Wl,-rpath,'$$ORIGIN' -lpthread
+	$(CC) $(CFLAGS) -o $@ $< -Ltests -lSDL2-stub -Wl,-rpath,'$$ORIGIN' -lpthread -ldl
 
 tests/libSDL3-stub.so: tests/sdl3_stub.c
 	$(CC) $(CFLAGS) -shared -o $@ $<

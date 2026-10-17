@@ -127,9 +127,10 @@ class Elf(unittest.TestCase):
         self.refused("no_present", elf(needed=("libc.so.6",)))
         self.refused("bad_elf", elf()[:80])
 
-    def test_egl_or_sdl3(self):
+    def test_egl_sdl3_or_vulkan(self):
         manifest.check_present_libs(info_of(elf(needed=("libEGL.so.1",))))
         manifest.check_present_libs(info_of(elf(needed=("libSDL3.so.0",))))
+        manifest.check_present_libs(info_of(elf(needed=("libvulkan.so.1",))))
 
 
 class Tree(unittest.TestCase):

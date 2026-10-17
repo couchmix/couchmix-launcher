@@ -4,8 +4,9 @@
  * It is how the supervisor sees a native game, which links nothing of ours:
  *
  *   - a line on COUCHMIX_HEARTBEAT_FD after each frame the game presents
- *     (eglSwapBuffers, SDL_GL_SwapWindow, SDL_RenderPresent,
- *     SDL_UpdateWindowSurface[Rects]):
+ *     (eglSwapBuffers, vkQueuePresentKHR, SDL_GL_SwapWindow,
+ *     SDL_RenderPresent, SDL_UpdateWindowSurface[Rects]; by name through
+ *     dlsym too, as GLFW takes eglSwapBuffers):
  *       I 1 <save max> <us>   once, before the first frame: loaded
  *       F <frame> <us>        a frame
  *       H <frame> <us>        alive on a still screen: presenting nothing
@@ -594,13 +595,13 @@ static void presented(void)
 /* Each passes the call on and returns what it returned: SDL2's void and
  * SDL3's bool both come back in the return register. */
 #define PRESENT(ret, name, params, args)                                                                          \
+    static ret (*name##_next) params;                                                                            \
     EXPORT ret name params                                                                                       \
     {                                                                                                            \
-        static ret(*next) params;                                                                                \
-        if (!next)                                                                                               \
-            next = real(#name);                                                                                  \
+        if (!name##_next)                                                                                        \
+            name##_next = real(#name);                                                                           \
         depth++;                                                                                                 \
-        ret r = next args;                                                                                       \
+        ret r = name##_next args;                                                                                \
         if (--depth == 0)                                                                                        \
             presented();                                                                                         \
         return r;                                                                                                \
@@ -611,6 +612,84 @@ PRESENT(int, SDL_GL_SwapWindow, (void *window), (window))
 PRESENT(int, SDL_RenderPresent, (void *renderer), (renderer))
 PRESENT(int, SDL_UpdateWindowSurface, (void *window), (window))
 PRESENT(int, SDL_UpdateWindowSurfaceRects, (void *window, const void *rects, int n), (window, rects, n))
+/* Vulkan: the loader's trampoline, which a program linking libvulkan calls
+ * by name (Defold does). One taken through vkGetDeviceProcAddr is the
+ * driver's own, past the shim: no such game yet. */
+PRESENT(int, vkQueuePresentKHR, (void *queue, const void *present_info), (queue, present_info))
+
+/* ── dlsym: a game that takes its present call by name ─────────────────── */
+
+/* A preloaded symbol stands in for a library's only where the dynamic
+ * linker resolves the name: a program's own references, and
+ * dlsym(RTLD_DEFAULT, ...). GLFW (Defold's window, and many a port's)
+ * dlopen()s libEGL and takes eglSwapBuffers with dlsym(handle, ...), a
+ * lookup in that library's own scope, where the shim isn't: the game
+ * presents, and the runner sees no frame. So the shim takes dlsym too, and
+ * answers a hooked name with its own wrapper, whoever asks for it, with
+ * the library's own as what the wrapper passes the call on to (a cart
+ * might bring its own EGL). Its own lookups, RTLD_NEXT, go through to
+ * libc's. The names with no slot here resolve theirs through RTLD_NEXT,
+ * as before. */
+static const struct {
+    const char *name;
+    void *fn;
+    void **next;
+} HOOKS[] = {
+    {"eglSwapBuffers", (void *)eglSwapBuffers, (void **)&eglSwapBuffers_next},
+    {"SDL_GL_SwapWindow", (void *)SDL_GL_SwapWindow, (void **)&SDL_GL_SwapWindow_next},
+    {"SDL_RenderPresent", (void *)SDL_RenderPresent, (void **)&SDL_RenderPresent_next},
+    {"SDL_UpdateWindowSurface", (void *)SDL_UpdateWindowSurface, (void **)&SDL_UpdateWindowSurface_next},
+    {"SDL_UpdateWindowSurfaceRects", (void *)SDL_UpdateWindowSurfaceRects,
+     (void **)&SDL_UpdateWindowSurfaceRects_next},
+    {"vkQueuePresentKHR", (void *)vkQueuePresentKHR, (void **)&vkQueuePresentKHR_next},
+    {"SDL_CreateWindow", NULL, NULL},
+    {"SDL_OpenAudioDevice", NULL, NULL},
+    {"SDL_OpenAudio", NULL, NULL},
+    {"SDL_CloseAudioDevice", NULL, NULL},
+    {"SDL_CloseAudio", NULL, NULL},
+    {"SDL_OpenAudioDeviceStream", NULL, NULL},
+    {"SDL_PollEvent", NULL, NULL},
+    {"SDL_PumpEvents", NULL, NULL},
+    {"SDL_WaitEvent", NULL, NULL},
+    {"SDL_WaitEventTimeout", NULL, NULL},
+};
+
+/* libc's dlsym: by version, since dlsym itself would find this one.
+ * (2.34 moved it from libdl into libc; the older versions are its
+ * aliases there, and libdl's before.) */
+static void *(*libc_dlsym)(void *, const char *);
+
+static void *libc_dlsym_find(void)
+{
+    static const char *const versions[] = {"GLIBC_2.34", "GLIBC_2.17", "GLIBC_2.2.5", "GLIBC_2.0", NULL};
+    for (int i = 0; versions[i]; i++) {
+        void *p = dlvsym(RTLD_NEXT, "dlsym", versions[i]);
+        if (p)
+            return p;
+    }
+    fprintf(stderr, "couchmix-shim: no dlsym to pass the call on to\n");
+    abort();
+}
+
+EXPORT void *dlsym(void *handle, const char *name)
+{
+    if (!libc_dlsym)
+        libc_dlsym = libc_dlsym_find();
+    void *p = libc_dlsym(handle, name);
+    if (!p || handle == RTLD_NEXT || handle == RTLD_DEFAULT)
+        return p;
+    for (size_t i = 0; i < sizeof HOOKS / sizeof HOOKS[0]; i++) {
+        if (strcmp(HOOKS[i].name, name) != 0)
+            continue;
+        void *fn = HOOKS[i].fn ? HOOKS[i].fn : libc_dlsym(RTLD_DEFAULT, name);
+        if (!fn || fn == p)
+            return p; /* the shim's own, or not the shim's at all */
+        if (HOOKS[i].next && !*HOOKS[i].next)
+            *HOOKS[i].next = p;
+        return fn;
+    }
+    return p;
+}
 
 /* ── fullscreen ────────────────────────────────────────────────────────── */
 

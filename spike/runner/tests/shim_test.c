@@ -1,6 +1,7 @@
 /* The shim against the stub SDL: heartbeat lines, the pause, the audio
  * fade, the input guard and fullscreen.
  *   make -C spike/runner test */
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -139,6 +140,20 @@ int main(int argc, char **argv)
     CHECK(strncmp(l, "F 2 ", 4) == 0, "frame line %s", l);
     CHECK(stub_swaps == 2, "swaps passed on: %d", stub_swaps);
 
+    /* A present taken by name from the library's own handle (GLFW's way
+     * to eglSwapBuffers) is the shim's wrapper, and still beats; any
+     * other name is the library's own. */
+    void *lib = dlopen("libSDL2-stub.so", RTLD_NOW | RTLD_NOLOAD);
+    CHECK(lib != NULL, "the stub's handle: %s", dlerror());
+    void (*by_name)(void *) = lib ? dlsym(lib, "SDL_GL_SwapWindow") : NULL;
+    CHECK(by_name == SDL_GL_SwapWindow, "dlsym(handle) gives the library's own, not the shim's");
+    CHECK(lib && dlsym(lib, "stub_swaps") == &stub_swaps, "another name isn't passed through");
+    if (by_name)
+        by_name(NULL);
+    l = line(1000);
+    CHECK(strncmp(l, "F 3 ", 4) == 0, "frame line after a present by name %s", l);
+    CHECK(stub_swaps == 3, "the present by name passed on: %d", stub_swaps);
+
     /* Fullscreen added to an SDL2 window; a game's own left alone (its
      * mode, scaled to the screen). */
     SDL_CreateWindow("t", 0, 0, 640, 480, 0x2);
@@ -162,22 +177,22 @@ int main(int argc, char **argv)
     pthread_t t;
     pthread_create(&t, NULL, swap_thread, NULL);
     l = line(1000);
-    CHECK(strncmp(l, "F 3 ", 4) == 0, "frame before the pause %s", l);
+    CHECK(strncmp(l, "F 4 ", 4) == 0, "frame before the pause %s", l);
     l = line(1000);
-    CHECK(strncmp(l, "S 3 ", 4) == 0, "pause line %s", l);
+    CHECK(strncmp(l, "S 4 ", 4) == 0, "pause line %s", l);
     stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream);
     CHECK(game_cb_calls == 2 && stream[0] == 1.0f && stream[126] == 0.0f && stream[127] == 0.0f,
           "fading out: %g .. %g", stream[0], stream[127]);
     stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream);
     CHECK(game_cb_calls == 2 && stream[0] == 0.0f, "muted: the game's callback isn't called");
     l = line(1500);
-    CHECK(strncmp(l, "P 3 ", 4) == 0, "alive while paused %s", l);
+    CHECK(strncmp(l, "P 4 ", 4) == 0, "alive while paused %s", l);
     CHECK(stub_pumps > 0, "events pumped while paused");
 
     write(ctl, "R", 1);
     pthread_join(t, NULL);
     l = line(1000);
-    CHECK(strncmp(l, "R 3 ", 4) == 0, "resume line %s", l);
+    CHECK(strncmp(l, "R 4 ", 4) == 0, "resume line %s", l);
     CHECK(stub_flushes == 0, "input isn't flushed: couchmix-input lets the pads go");
     stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream);
     CHECK(game_cb_calls == 3 && stream[0] == 0.0f && stream[127] == 1.0f, "fading in: %g .. %g", stream[0],
@@ -189,28 +204,28 @@ int main(int argc, char **argv)
         usleep(20000);
     }
     l = line(300);
-    CHECK(strncmp(l, "H 3 ", 4) == 0, "alive on a still screen: %s", l);
+    CHECK(strncmp(l, "H 4 ", 4) == 0, "alive on a still screen: %s", l);
     l = line(300);
-    CHECK(strncmp(l, "H 3 ", 4) == 0, "and still: %s", l);
-    CHECK(stub_swaps == 3, "nothing presented for it: %d", stub_swaps);
+    CHECK(strncmp(l, "H 4 ", 4) == 0, "and still: %s", l);
+    CHECK(stub_swaps == 4, "nothing presented for it: %d", stub_swaps);
 
     /* A pause on a still screen takes effect in the pump. */
     write(ctl, "S", 1);
     usleep(150000);
     pthread_create(&t, NULL, poll_thread, NULL);
     l = line(1000);
-    CHECK(strncmp(l, "S 3 ", 4) == 0, "paused in the pump: %s", l);
+    CHECK(strncmp(l, "S 4 ", 4) == 0, "paused in the pump: %s", l);
     l = line(1500);
-    CHECK(strncmp(l, "P 3 ", 4) == 0, "alive while paused: %s", l);
+    CHECK(strncmp(l, "P 4 ", 4) == 0, "alive while paused: %s", l);
     write(ctl, "R", 1);
     pthread_join(t, NULL);
     l = line(1000);
-    CHECK(strncmp(l, "R 3 ", 4) == 0, "resumed from the pump: %s", l);
+    CHECK(strncmp(l, "R 4 ", 4) == 0, "resumed from the pump: %s", l);
 
     /* Waiting for ever is a quarter second at a time, alive. */
     pthread_create(&t, NULL, wait_thread, NULL);
     l = line(1500);
-    CHECK(strncmp(l, "H 3 ", 4) == 0, "alive while it waits: %s", l);
+    CHECK(strncmp(l, "H 4 ", 4) == 0, "alive while it waits: %s", l);
     __atomic_store_n(&stub_events, 1, __ATOMIC_SEQ_CST);
     pthread_join(t, NULL);
     CHECK(waited == 1, "the event it waited for: %d", waited);

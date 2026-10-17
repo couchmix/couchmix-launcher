@@ -44,7 +44,7 @@ ENV_KEYS = frozenset((
 
 # The libraries one of whose present calls the shim hooks: a cart's program
 # needs one, or the runner can't see its frames.
-PRESENT_LIBS = ("libSDL2-2.0.so.0", "libSDL3.so.0", "libEGL.so.1")
+PRESENT_LIBS = ("libSDL2-2.0.so.0", "libSDL3.so.0", "libEGL.so.1", "libvulkan.so.1")
 
 
 class Refused(Exception):
