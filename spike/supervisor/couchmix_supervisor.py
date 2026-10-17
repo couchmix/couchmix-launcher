@@ -77,9 +77,11 @@ Commands (client -> supervisor):
                                        if it's still in front -> {focused}
   {"cmd": "status"}                    -> state, cart, game, pid, pause_mode,
                                        slots, later_slots, profile (the active
-                                       one's id). "makes_pads": true says this
-                                       client is couchmix-input, which makes a
-                                       game's pads and says pads_ready
+                                       one's id), drawn ([w, h] of the game's
+                                       buffers, or null). "makes_pads": true
+                                       says this client is couchmix-input,
+                                       which makes a game's pads and says
+                                       pads_ready
   {"cmd": "reset_failures", "cart": "x.cmx"} or {"game": id}
   {"cmd": "mark", "name": "...", ...}  write a marker into the event log
   {"cmd": "set_pause_mode", "mode": "sigstop|coop"}  spike only
@@ -250,7 +252,11 @@ progress goes to events.jsonl as "loading" (load, done, total, runner_us),
 at most once a second, and the end of a load whose start was logged. A
 quit (or restart, cancel, tasks_max) waits for a load as the runner does:
 --quit-grace runs from the SIGTERM or the load's last progress, whichever
-is later.
+is later. The shim's "D <w> <h> <us>", the size the game's buffers are
+(1920x1080 on a 4K TV: couchmix-system's scale, the shim's
+COUCHMIX_HIDE_SCALE), isn't life: it goes to events.jsonl as "drawn"
+(width, height, runner_us) when it changes, once a second at most, and
+into status.
 
 Moving loads extend things only so far: --load-deadline (30 s) is the
 longest a game may go without a frame while it loads, counted from its
@@ -679,6 +685,10 @@ class Game:
         self.in_load = False
         self.load_at = None  # when its bytes last moved
         self.load_logged = (None, 0.0)  # (load, when)
+        # The size its buffers are, as the shim's D line says, and when it
+        # was last written to events.jsonl (drawn_line).
+        self.drawn = None
+        self.drawn_logged = 0.0
         # The last sign of life from between frames (F, H, S, R or P), from
         # which --load-deadline counts; when a SIGSTOP pause began; when the
         # game was sent SIGTERM.
@@ -1541,6 +1551,14 @@ class Supervisor:
                 self.load_progress(game, load, us, done, total)
                 self.check_log(game, time.monotonic())
                 continue
+            # The shim's D: the size the game draws at, when it changes.
+            # Not a heartbeat either.
+            if len(parts) == 4 and parts[0] == "D":
+                try:
+                    self.drawn_line(game, *(int(x) for x in parts[1:]))
+                except ValueError:
+                    pass
+                continue
             # The shim's I, the save space it was given, before the first
             # frame. Not a heartbeat. The old runner's L, W and E lines are
             # nothing now: the game holds this fd and could write them, or
@@ -1602,6 +1620,20 @@ class Supervisor:
         if game.game_id:
             with self.lock:
                 self.library.record_info(game.game_id, save_size)
+
+    def drawn_line(self, game, width, height, us):
+        """The shim's D line: the size of the game's buffers, which a 4K TV
+        at scale 2 makes 1920x1080 (couchmix-system, the shim's
+        COUCHMIX_HIDE_SCALE). In status, and in events.jsonl once a second
+        at most: the game holds this fd and could send nothing else."""
+        if game.drawn == [width, height]:
+            return
+        game.drawn = [width, height]
+        now = time.monotonic()
+        if now - game.drawn_logged >= 1.0:
+            game.drawn_logged = now
+            self.events.write("drawn", cart=game.cart, game=game.game_id, width=width, height=height,
+                              runner_us=us)
 
     def load_progress(self, game, load, us, done, total):
         """An A line: the game is loading without presenting, and says how
@@ -2537,7 +2569,8 @@ class Supervisor:
             return {"ok": True, "state": self.state, "cart": g.cart if g else None,
                     "game": g.game_id if g else None,
                     "pid": g.pid if g else None, "pause_mode": self.args.pause,
-                    "slots": self.slots, "later_slots": self.later_slots, "profile": self.library.active}
+                    "slots": self.slots, "later_slots": self.later_slots, "profile": self.library.active,
+                    "drawn": g.drawn if g else None}
         if cmd == "pad_lost":
             return self.pad_lost(msg.get("key"), msg.get("why"), msg.get("t"), msg.get("slot"))
         if cmd == "set_pads":

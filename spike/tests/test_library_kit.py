@@ -635,7 +635,9 @@ FAKE_RUNNER = r'''#!/usr/bin/env python3
 # (2.4 s to save once closed); glfw_load (a 5 s load at frame 30, which
 # the close waits for); glfw_gone (closed, it takes its window down first,
 # then saves 1.5 s later); slow_notice (a pause notice's frame, 1.8 s long,
-# before it stops at an S); stuck_paused (its S, and then nothing: no P).
+# before it stops at an S); stuck_paused (its S, and then nothing: no P);
+# drawn (the shim's D lines, the size it draws at, at frames 2 to 5:
+# 1920x1080 twice, then 1280x720, then one that isn't numbers).
 import ctypes, json, os, signal, sys, threading, time
 here = os.path.dirname(os.path.abspath(__file__))
 mpath = os.path.join(here, "fake-mode")
@@ -827,6 +829,9 @@ def game():
                   "file: No such file or directory", flush=True)
             print("bwrap: not the jail's: a line of the game's own", flush=True)
             os._exit(127)
+        if mode == "drawn" and 2 <= frame <= 5:
+            hb.write({2: f"D 1920 1080 {us()}\n", 3: f"D 1920 1080 {us()}\n", 4: f"D 1280 720 {us()}\n",
+                      5: f"D wide high {us()}\n"}[frame])
         if frame == 3 and mode == "forged":
             hb.write(f"L 0 {us()} 1 forged-pad\n")
             hb.write(f"W 3 {us()}\n")

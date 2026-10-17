@@ -5,8 +5,10 @@
  * scale; wp_fractional_scale_v1's preferred scale), through a listener
  * linked or taken by name; wl_proxy_get_listener gives the game its own
  * table; a proxy gone takes the shim's table with it; anything else is
- * left alone. With "native" (COUCHMIX_HIDE_SCALE=0, as for a cart with
- * "native_scale": true), nothing is hidden. make -C spike/runner test */
+ * left alone. And the D line on the heartbeat: the size of the buffers
+ * the game makes, when it changes. With "native" (COUCHMIX_HIDE_SCALE=0,
+ * as for a cart with "native_scale": true), nothing is hidden.
+ * make -C spike/runner test */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <stdarg.h>
@@ -33,6 +35,21 @@ static const struct wl_interface wl_output = {"wl_output", 4, 0, NULL, 6, NULL};
 static const struct wl_interface wl_surface = {"wl_surface", 6, 0, NULL, 4, NULL};
 static const struct wl_interface fractional = {"wp_fractional_scale_v1", 1, 0, NULL, 1, NULL};
 static const struct wl_interface wl_callback = {"wl_callback", 1, 0, NULL, 1, NULL};
+/* The requests that make buffers, as a game's generated code has them. */
+struct wl_message {
+    const char *name, *signature;
+    const void **types;
+};
+static const struct wl_message pool_requests[] = {{"create_buffer", "niiiiu", NULL}};
+static const struct wl_interface wl_shm_pool = {"wl_shm_pool", 1, 1, pool_requests, 0, NULL};
+static const struct wl_message params_requests[] = {
+    {"destroy", "", NULL}, {"add", "huuuuu", NULL}, {"create", "iiuu", NULL}, {"create_immed", "niiuu", NULL},
+};
+static const struct wl_interface buffer_params = {"zwp_linux_buffer_params_v1", 4, 4, params_requests, 0, NULL};
+static const struct wl_interface wl_buffer = {"wl_buffer", 1, 0, NULL, 0, NULL};
+void *wl_proxy_marshal_flags(void *proxy, uint32_t opcode, const struct wl_interface *iface, uint32_t version,
+                             uint32_t flags, ...);
+
 int wl_proxy_add_listener(void *proxy, void (**impl)(void), void *data);
 const void *wl_proxy_get_listener(void *proxy);
 void wl_proxy_destroy(void *proxy);
@@ -145,11 +162,39 @@ int main(int argc, char **argv)
     if (!getenv("SCALE_TEST_SET")) {
         setenv("COUCHMIX_HIDE_SCALE", native ? "0" : "1", 1);
         setenv("SCALE_TEST_SET", "1", 1);
+        int h[2];
+        if (!native) { /* a heartbeat, for the D line */
+            if (pipe(h))
+                return 2;
+            char v[16];
+            snprintf(v, sizeof v, "%d", h[1]);
+            setenv("COUCHMIX_HEARTBEAT_FD", v, 1);
+            snprintf(v, sizeof v, "%d", h[0]);
+            setenv("TEST_HB_READ", v, 1);
+        }
         execv("/proc/self/exe", argv);
         return 2;
     }
     if (native)
         return native_run();
+
+    /* The size the game draws at: its buffers', shm's or dmabuf's, said
+     * once each time it changes; a cursor's left out. */
+    struct stub_proxy pool = {&wl_shm_pool, 1, 7}, params = {&buffer_params, 4, 8};
+    wl_proxy_marshal_flags(&pool, 0, &wl_buffer, 1, 0, NULL, 0, 1920, 1080, 7680, 1);
+    wl_proxy_marshal_flags(&pool, 0, &wl_buffer, 1, 0, NULL, 0, 1920, 1080, 7680, 1);
+    wl_proxy_marshal_flags(&pool, 0, &wl_buffer, 1, 0, NULL, 0, 24, 24, 96, 1);
+    wl_proxy_marshal_flags(&params, 3, &wl_buffer, 4, 0, NULL, 1280, 720, 0x34325258u, 0u);
+    wl_proxy_marshal_flags(&params, 2, NULL, 4, 0, 3840, 2160, 0x34325258u, 0u);
+    char lines[256] = {0};
+    usleep(20000);
+    read(atoi(getenv("TEST_HB_READ")), lines, sizeof lines - 1);
+    int w[3] = {0}, hh[3] = {0}, n = 0;
+    for (char *l = strtok(lines, "\n"); l && n < 3; l = strtok(NULL, "\n"))
+        if (sscanf(l, "D %d %d", &w[n], &hh[n]) == 2)
+            n++;
+    CHECK(n == 3 && w[0] == 1920 && hh[0] == 1080 && w[1] == 1280 && hh[1] == 720 && w[2] == 3840 && hh[2] == 2160,
+          "D lines: %d: %dx%d %dx%d %dx%d", n, w[0], hh[0], w[1], hh[1], w[2], hh[2]);
 
     /* A 4K TV at scale 2: a 1920x1080 one at scale 1, the mode sent at the
      * done, after the scale it's divided by. */

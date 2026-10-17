@@ -14,6 +14,8 @@
  *       S <frame> <us>        paused (the frame loop stops here)
  *       P <frame> <us>        still paused, alive: every 0.5 s
  *       R <frame> <us>        resumed
+ *       D <w> <h> <us>        the size the game draws at, its buffers',
+ *                             when it changes (not a heartbeat)
  *     us is CLOCK_MONOTONIC in microseconds, the supervisor's clock. A
  *     game that presents only when its picture changes (a menu waiting for
  *     a key) is alive while it pumps events (SDL_PollEvent, SDL_PumpEvents,
@@ -1196,10 +1198,39 @@ static int cursor_request(void *proxy, uint32_t opcode, const struct wl_interfac
     return 1;
 }
 
+/* The size the game draws at, for the supervisor (the D line): its
+ * buffers', as they're made, a cursor's and a single pixel's left out. A
+ * game makes them as it starts and as its window changes size, not each
+ * frame. */
+static _Atomic uint64_t drawn;
+
+static void buffer_request(void *proxy, uint32_t opcode, union wl_argument *args)
+{
+    int32_t w, h;
+    if (opcode == 0 && strcmp(proxy_class(proxy), "wl_shm_pool") == 0) {
+        w = args[2].i, h = args[3].i; /* create_buffer(id, offset, width, height, stride, format) */
+    } else if ((opcode == 2 || opcode == 3) && strcmp(proxy_class(proxy), "zwp_linux_buffer_params_v1") == 0) {
+        int k = opcode == 3; /* create(width, height, ...), create_immed(id, width, height, ...) */
+        w = args[k].i, h = args[k + 1].i;
+    } else {
+        return;
+    }
+    if (w < 64 || h < 64)
+        return;
+    uint64_t wh = (uint64_t)(uint32_t)w << 32 | (uint32_t)h;
+    if (atomic_exchange(&drawn, wh) != wh) {
+        char line[64];
+        int n = snprintf(line, sizeof line, "D %d %d %llu\n", w, h, (unsigned long long)now_us());
+        send_line(line, n);
+    }
+}
+
 EXPORT void *wl_proxy_marshal_array_flags(void *proxy, uint32_t opcode, const struct wl_interface *iface,
                                           uint32_t version, uint32_t flags, union wl_argument *args)
 {
     pthread_once(&wl_once, wl_init);
+    if (hb_fd >= 0 && proxy_class && opcode <= 3)
+        buffer_request(proxy, opcode, args);
     if (flags & WL_MARSHAL_FLAG_DESTROY)
         wrap_forget(proxy); /* a destructor request (release, destroy): libwayland-client frees it within */
     if ((!app_id && !hide_cursor) || !proxy_class || !proxy_version)

@@ -1240,6 +1240,28 @@ class Launch(Base):
         self.assertEqual([e.get("bytes") for e in self.sup.events() if e["kind"] == "saved"], [len(b"fakesave")])
         self.assertIsNone(self.game(gid)["save_set_aside_at"])
 
+    def test_the_size_the_game_draws_at(self):
+        """The shim's D line: the size of the game's buffers, in status
+        while it runs and in events.jsonl as "drawn" when it changes, once
+        a second at most (the game holds the fd and could send nothing
+        else). Not a frame, and one that isn't numbers is skipped."""
+        gid = self.install("/game.cmx")
+        set_fake_mode(self.root, "drawn")
+        m = self.c.mark()
+        self.c.call("launch", game=gid)
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(0.5)
+        self.assertEqual(self.c.call("status")["drawn"], [1280, 720])
+        self.c.call("quit")
+        self.ended(m)
+        self.assertIsNone(self.c.call("status")["drawn"])
+        evs = self.sup.events()
+        self.assertEqual([(e["width"], e["height"]) for e in evs if e["kind"] == "drawn"], [(1920, 1080)])
+        with open([e for e in evs if e["kind"] == "launch"][-1]["frames"]) as f:
+            frames = [int(line.split()[0]) for line in f if line.strip()]
+        self.assertEqual(frames, list(range(1, len(frames) + 1)))
+        self.assertGreater(len(frames), 5)
+
     def test_junk_on_the_heartbeat_is_skipped(self):
         """Nor is anything else the game writes there the supervisor's
         trouble: a 32 MiB line, bytes that aren't UTF-8, a frame that isn't

@@ -518,6 +518,37 @@ class Offline(unittest.TestCase):
                   "memory": {"source": "scope", "current": 52428800, "peak": 62914560}}),
             "g.cmx running: 59.9 fps, frame time p50 16.7 ms, p99 17.2 ms, max 18.0 ms; "
             "memory 52.4 MB (scope, peak 62.9 MB)")
+        # The size the game draws at, and the screen labwc scales it up to.
+        st = {"state": "running", "cart": "g.cmx", "drawn": [1920, 1080]}
+        s = {"window": 5.0, "fps": 60.0, "p50_ms": 16.7, "p99_ms": 17.0, "max_ms": 18.0, "memory": None}
+        self.assertTrue(line(st, {**s, "screen": {"mode": "3840x2160", "scale": 2.0}}).endswith(
+            "; drawn at 1920x1080 on a 3840x2160 screen at scale 2"))
+        self.assertTrue(line(st, {**s, "screen": {"mode": "1920x1080", "scale": 1.0}}).endswith(
+            "max 18.0 ms; drawn at 1920x1080"))
+        self.assertTrue(line(st, {**s, "screen": None}).endswith("max 18.0 ms; drawn at 1920x1080"))
+
+    def test_the_screen_from_couchmix_system(self):
+        """What couchmix-system says of the first output as a client
+        connects; None with no couchmix-system."""
+        screen_now = agent_namespace()["screen_now"]
+        path = os.path.join(self.dir, "system.sock")
+        self.assertIsNone(screen_now(path, timeout=0.5))
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(path)
+        srv.listen(1)
+        self.addCleanup(srv.close)
+        state = {"event": "system", "display": {"outputs": [
+            {"name": "HDMI-A-1", "mode": {"id": "3840x2160@60000", "width": 3840, "height": 2160}, "scale": 2.0}]}}
+
+        def serve():
+            c, _ = srv.accept()
+            c.sendall(b'{"event": "other"}\n' + json.dumps(state).encode() + b"\n")
+            time.sleep(0.5)
+            c.close()
+        t = threading.Thread(target=serve)
+        t.start()
+        self.assertEqual(screen_now(path), {"mode": "3840x2160", "scale": 2.0})
+        t.join()
 
 
 class FakeSupervisor:

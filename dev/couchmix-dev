@@ -8,7 +8,7 @@
                                        build, copy the cart over, play it; with
                                        --watch, rebuild and restart on every edit
   couchmix-dev logs [-n N] [--no-follow]   the game's log, followed
-  couchmix-dev stats [--once] [--json]     fps, frame time, memory, every second
+  couchmix-dev stats [--once] [--json]     fps, frame time, memory, size drawn at
   couchmix-dev check [--only NAMES]        the bench's malformed, hang, Home checks
   couchmix-dev push CART [--launch]        copy any cart (a .cmx, or a tree to
                                        pack) over, and play it
@@ -265,10 +265,34 @@ def frame_times(path, since):
     return out
 
 
+def screen_now(path=None, timeout=1.0):
+    """The first output's mode and scale, as couchmix-system says them on
+    connect: {"mode": "3840x2160", "scale": 2.0}, or None without it."""
+    if path is None:
+        path = os.path.join(os.path.dirname(sock_path()), "couchmix-system.sock")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            s.connect(path)
+            for line in s.makefile("rb"):
+                msg = json.loads(line)
+                if msg.get("event") != "system":
+                    continue
+                o = ((msg.get("display") or {}).get("outputs") or [None])[0]
+                if not o or not o.get("mode"):
+                    return None
+                return {"mode": "%dx%d" % (o["mode"]["width"], o["mode"]["height"]),
+                        "scale": float(o.get("scale") or 1.0)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None
+
+
 def op_stats(m):
     window = float(m.get("window") or 5.0)
     run = newest_run("frames")
-    out = {"ok": True, "run": run, "window": window, "memory": game_memory(m.get("pid"))}
+    out = {"ok": True, "run": run, "window": window, "memory": game_memory(m.get("pid")),
+           "screen": screen_now()}
     if not run:
         return out
     now = time.monotonic()
@@ -1414,6 +1438,15 @@ def stats_line(st, s):
     if mem:
         what = "scope" if mem["source"] == "scope" else "resident"
         line += f"; memory {mb(mem['current'])} ({what}, peak {mb(mem.get('peak'))})"
+    drawn, screen = st.get("drawn"), s.get("screen")
+    if drawn:
+        # What the game's buffers are, and the screen labwc scales them up
+        # to: 1920x1080 on a 4K TV, which is at scale 2.
+        line += f"; drawn at {drawn[0]}x{drawn[1]}"
+        if screen and (screen["mode"] != f"{drawn[0]}x{drawn[1]}" or screen["scale"] != 1):
+            line += f" on a {screen['mode']} screen"
+            if screen["scale"] != 1:
+                line += f" at scale {screen['scale']:g}"
     return line
 
 
@@ -1427,7 +1460,7 @@ def cmd_stats(args, target, project):
             s = agent.op("stats", pid=st.get("pid") if st.get("state") != "idle" else None, window=args.window)
             if args.json:
                 s.pop("r", None)
-                say(json.dumps({"state": st.get("state"), "cart": st.get("cart"), **s}))
+                say(json.dumps({"state": st.get("state"), "cart": st.get("cart"), "drawn": st.get("drawn"), **s}))
             elif tty:
                 sys.stdout.write("\r\033[K" + stats_line(st, s))
                 sys.stdout.flush()
@@ -1821,7 +1854,7 @@ def main(argv=None):
     s.add_argument("--no-follow", action="store_true")
     s.set_defaults(fn=cmd_logs)
 
-    s = sub.add_parser("stats", parents=[common], help="frames per second, frame time and memory")
+    s = sub.add_parser("stats", parents=[common], help="frames per second, frame time, memory and the size drawn at")
     s.add_argument("--once", action="store_true")
     s.add_argument("--json", action="store_true")
     s.add_argument("--window", type=float, default=5.0, help="seconds of frames each reading covers")
