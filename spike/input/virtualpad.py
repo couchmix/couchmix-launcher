@@ -14,7 +14,9 @@ sim); real pads and keyboards aren't there at all. A clone's node there is
 named for its slot, event<slot>, not the kernel's eventN: GLFW (Defold's)
 numbers the pads it finds at the start by their nodes' names, in strcmp
 order, and SDL by their numbers, so a game's pad index is its slot (as the
-old runner made it: the LEDs, the player numbers, and rumble by index).
+old runner made it: the LEDs, the player numbers, and rumble by index),
+while no slot below it is empty. A clone made mid-game comes after the
+others in both, whatever its slot.
 The kernel's numbers follow whatever else came and went, and strcmp puts
 event10 before event9. Slots are 0 to 3, one digit, so both orders agree.
 

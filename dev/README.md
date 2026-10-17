@@ -91,9 +91,11 @@ cache cleared. Caches of your own go in `XDG_CACHE_HOME`, in `/tmp`.
 
 Pads are `/dev/input/event0` to `event3`, each named for its player's
 slot, so a game's pad index is the console's player number, as SDL and
-GLFW (Defold) number them, a pad plugged in mid-game included. The
-numbers follow the slots that have pads: with slots 0 and 2 taken, the
-pads are 0 and 1.
+GLFW (Defold) number them. The numbers follow the slots that have pads:
+with slots 0 and 2 taken, the pads are 0 and 1. A pad plugged in
+mid-game comes after the others, whatever its slot (SDL adds it at the
+end; GLFW takes the lowest free index, and a pad that drops keeps its
+own): with slots 0 and 2 playing, slot 1's pad plugged in is pad 2.
 
 `dev/couchmix-pack DIR -o mygame.cmx` packs a tree into a `.cmx`, the one
 file a console downloads. couchmix-dev packs a tree itself, so while you

@@ -653,11 +653,15 @@ real pad or a keyboard, and SDL's inotify (`SDL_JOYSTICK_DISABLE_UDEV=1`:
 no uevents cross the user namespace) sees a clone arrive. The node is
 named for the clone's slot, `event<slot>` from its phys `couchmix/pad<slot>`,
 not the kernel's `eventN`: GLFW (Defold) numbers the pads it finds at the
-start by their nodes' names in strcmp order, SDL by their numbers, and a
-pad that arrives later takes the lowest free index in both, so a game's
-pad index is its slot, as the old runner made it (the LEDs and player
-numbers match, and rumble by index finds its pad). With a gap in the
-slots the order still follows them, but the indices close up. A node the
+start by their nodes' names in strcmp order, SDL by their numbers, so a
+game's pad index is its slot, as the old runner made it (the LEDs and
+player numbers match, and rumble by index finds its pad). With a gap in
+the slots the order still follows them, but the indices close up. A pad
+that arrives later comes after the others in both: SDL adds it at the
+end of its list, and GLFW gives it the lowest free index, where none is
+free (a lost pad's clone stays). So it has its slot's index only if every
+slot below it had a pad at the launch: with slots 0 and 2 then (indices
+0 and 1), slot 1's pad plugged in later is index 2. A node the
 slot's last clone left is replaced; a remove takes only its own device's
 node; `pads_ready` says each clone's device number, and the supervisor
 waits for that node, not a stale one.

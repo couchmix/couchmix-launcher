@@ -39,7 +39,8 @@ runner uses, and:
     launching game's clones are made it says pads_ready, and the
     supervisor starts the game: one that looks for pads only as it starts
     (Neverball) finds them there. Each clone's node is event<slot>, so the
-    game numbers its pads as the slots are (GLFW orders them by name).
+    game orders the pads it finds at the start as the slots are (GLFW
+    orders them by name); one that comes mid-game is added after them.
 
 It sleeps until a pad's event node has input, /dev/input changes, or a timer
 is due (key repeat, the Start hold, the silence watchdog, a pad test's
