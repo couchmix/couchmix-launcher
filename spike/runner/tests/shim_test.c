@@ -106,6 +106,30 @@ static void game_cb(void *ud, uint8_t *stream, int len)
         s[i] = 1.0f;
 }
 
+/* A quit while the game plays: its callback's next buffer ramped down,
+ * then silence, the callback still called (it may wait for its sound to
+ * drain), as the game closes. */
+static int quit_playing(void)
+{
+    spec_t want = {.freq = 48000, .format = 0x8120, .channels = 2, .samples = 64, .callback = game_cb};
+    spec_t got;
+    SDL_OpenAudioDevice(NULL, 0, &want, &got, 0);
+    SDL_GL_SwapWindow(NULL);
+    float stream[128];
+    stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream);
+    CHECK(game_cb_calls == 1 && stream[127] == 1.0f, "playing");
+    write(ctl, "Q", 1);
+    usleep(50000);
+    stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream);
+    CHECK(game_cb_calls == 2 && stream[0] == 1.0f && stream[126] == 0.0f && stream[127] == 0.0f,
+          "faded out for the quit: %g .. %g", stream[0], stream[127]);
+    stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream);
+    CHECK(game_cb_calls == 3 && stream[0] == 0.0f && stream[127] == 0.0f, "then quiet, still called: %d, %g",
+          game_cb_calls, stream[0]);
+    printf(fails ? "shim test (quit while playing): %d failed\n" : "shim test (quit while playing): ok\n", fails);
+    return fails != 0;
+}
+
 int main(int argc, char **argv)
 {
     if (!getenv("COUCHMIX_HEARTBEAT_FD")) {
@@ -129,6 +153,8 @@ int main(int argc, char **argv)
     }
     hb = atoi(getenv("TEST_HB_READ"));
     ctl = atoi(getenv("TEST_CTL_WRITE"));
+    if (argc > 1 && !strcmp(argv[1], "quit-playing"))
+        return quit_playing();
 
     /* Frames: I before the first, then F with a count. */
     SDL_GL_SwapWindow(NULL);
@@ -263,6 +289,9 @@ int main(int argc, char **argv)
     l = line(1000);
     l = line(1000);
     CHECK(l[0] == 'S', "paused again %s", l);
+    usleep(50000);
+    stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream); /* the pause's fade: SDL calls on */
+    CHECK(game_cb_calls == 4 && stream[127] == 0.0f, "faded out for the pause");
     write(ctl, "Q", 1);
     pthread_join(t, NULL);
     l = line(300);
@@ -270,7 +299,7 @@ int main(int argc, char **argv)
     /* Its sound let go silent: the game's callback called (it may wait for
      * its sound to drain), nothing heard behind the Home menu. */
     stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream);
-    CHECK(game_cb_calls == 4 && stream[0] == 0.0f && stream[127] == 0.0f, "quiet after a quit: %d, %g .. %g",
+    CHECK(game_cb_calls == 5 && stream[0] == 0.0f && stream[127] == 0.0f, "quiet after a quit: %d, %g .. %g",
           game_cb_calls, stream[0], stream[127]);
 
     /* The supervisor gone: no reader on the heartbeat. A present mustn't

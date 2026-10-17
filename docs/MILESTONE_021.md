@@ -571,7 +571,12 @@ than the game dying of SIGPIPE, so the next supervisor can SIGTERM it.
 
 **Quit.** SIGTERM to the game's pid, and `Q` on the control pipe, which
 lets a paused game go; its sound, faded at the pause, stays silent while
-it saves. SDL turns the SIGTERM into SDL_QUIT, so the game saves and
+it saves. A game playing when the `Q` comes (a restart, the dev tool's
+quit) has its sound faded out then, by the shim's control thread, and
+left silent: Defold's engine deletes its OpenAL sources as it closes,
+about 0.1 s after its window is, and cut the tone off at full level
+(OpenAL Soft's wave writer, the alhello cart: full level to the device's
+close); faded, the last 30 to 50 ms before the close are silent. SDL turns the SIGTERM into SDL_QUIT, so the game saves and
 exits as it would on a closed window. A game with no SIGTERM handler
 (GLFW has none, so Defold's engine) died of it at once, unsaved: for one
 whose `/proc` status says it doesn't catch SIGTERM, the supervisor closes

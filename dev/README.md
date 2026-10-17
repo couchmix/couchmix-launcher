@@ -138,9 +138,11 @@ closes, and exit within the same 3 seconds, or the game is killed.
 Home pauses the game in its next present (on a still screen, its next
 pump of SDL's events) until Resume. Its sound pauses with it: SDL2's
 audio callbacks, SDL3's audio devices and OpenAL's fade out and back in,
-and after Close game they stay silent while the game saves. SDL2's queued
-audio (`SDL_QueueAudio`) isn't faded: what's queued plays out. Sound
-played straight to PipeWire, PulseAudio or ALSA plays on.
+and after Close game they stay silent while the game saves. A quit while
+it plays (`run`'s restarts) fades its sound out first, so the game's own
+teardown doesn't cut it off mid-wave. SDL2's queued audio
+(`SDL_QueueAudio`) isn't faded: what's queued plays out. Sound played
+straight to PipeWire, PulseAudio or ALSA plays on.
 
 A game that wants to know of the pause, to save or to show its own menu
 when it's back, can ask for a frame's notice. The console's shim exports

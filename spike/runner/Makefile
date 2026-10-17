@@ -47,8 +47,11 @@ tests/shim_local_test: tests/shim_local_test.c
 test: couchmix-shim.so tests/shim_test tests/shim3_test tests/shim_native_test tests/shim_notice_test \
       tests/shim_local_test $(LOCAL_LIBS)
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_test
+	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_test quit-playing
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim3_test
+	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim3_test quit-playing
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_native_test
+	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_native_test quit-playing
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_notice_test
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_local_test tests/local libopenal.so.1
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_local_test tests/local libopenal.so.0

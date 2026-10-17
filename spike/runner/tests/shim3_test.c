@@ -45,6 +45,24 @@ int main(int argc, char **argv)
         return 2;
     }
     int ctl = atoi(getenv("TEST_CTL_WRITE"));
+    if (argc > 1 && !strcmp(argv[1], "quit-playing")) {
+        /* A quit while it plays: its gain ramped down at once, the device
+         * left playing as the game closes; one the game paused untouched. */
+        uint32_t d = SDL_OpenAudioDevice(0, NULL);
+        SDL_OpenAudioDeviceStream(0, NULL, NULL, NULL);
+        stub3_gain[4] = 0.5f;
+        SDL_GL_SwapWindow(NULL);
+        SDL_PauseAudioDevice(4);
+        usleep(20000);
+        write(ctl, "Q", 1);
+        usleep(150000);
+        CHECK(!stub3_paused[d] && stub3_gain[d] == 0.0f, "faded out, not paused: %d %g", stub3_paused[d],
+              stub3_gain[d]);
+        CHECK(stub3_paused[4] && stub3_gain[4] == 0.5f, "the game's own pause left alone: %g", stub3_gain[4]);
+        printf(fails ? "shim3 test (quit while playing): %d failed\n" : "shim3 test (quit while playing): ok\n",
+               fails);
+        return fails != 0;
+    }
     SDL_CreateWindow("t", 640, 480, 0x20);
     CHECK(stub3_window_flags == (0x20 | 0x1), "SDL3 window flags %#llx", (unsigned long long)stub3_window_flags);
     uint32_t a = SDL_OpenAudioDevice(0, NULL);

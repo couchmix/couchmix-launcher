@@ -122,6 +122,40 @@ static void *swap(void *arg)
     return stub_al_thread_ctx(); /* the shim put the thread's context back */
 }
 
+/* A quit while the game plays (Close game from a restart, a quit from the
+ * dev tool): no pause to let go silent, so the Q fades its OpenAL out at
+ * once, on the control thread, the device left playing, as the game closes;
+ * nothing pauses it after. */
+static int quit_playing(int ctl)
+{
+    void *dev = (void *)0x200;
+    void *ctx = alcCreateContext(dev, NULL);
+    void *odd = alcCreateContext(stub_no_pause_device, NULL);
+    alcMakeContextCurrent(ctx);
+    alListenerf(0x100A, 0.8f);
+    eglSwapBuffers(NULL, NULL);
+    usleep(20000);
+    int sets = stub_al_gain_sets;
+    write(ctl, "Q", 1);
+    usleep(150000);
+    CHECK(stub_al_gain[(intptr_t)ctx] == 0.0f && stub_al_gain_sets >= sets + 4, "faded out: %g, %d sets",
+          stub_al_gain[(intptr_t)ctx], stub_al_gain_sets - sets);
+    CHECK(stub_al_gain[(intptr_t)odd] == 0.0f, "a device that can't pause faded too: %g",
+          stub_al_gain[(intptr_t)odd]);
+    CHECK(stub_al_pauses == 0 && !paused(dev), "and nothing paused");
+    CHECK(stub_al_current == ctx && stub_al_thread_ctx() == NULL, "the game's current context its own");
+    write(ctl, "S", 1);
+    usleep(50000);
+    pthread_t t;
+    void *left = (void *)1;
+    pthread_create(&t, NULL, swap, NULL);
+    pthread_join(t, &left);
+    CHECK(stub_al_pauses == 0 && stub_al_gain[(intptr_t)ctx] == 0.0f, "quitting: never paused, still silent");
+    printf(fails ? "shim native test (quit while playing): %d failed\n" : "shim native test (quit while playing): ok\n",
+           fails);
+    return fails != 0;
+}
+
 int main(int argc, char **argv)
 {
     if (!getenv("COUCHMIX_HEARTBEAT_FD")) {
@@ -141,6 +175,8 @@ int main(int argc, char **argv)
         return 2;
     }
     int ctl = atoi(getenv("TEST_CTL_WRITE"));
+    if (argc > 1 && !strcmp(argv[1], "quit-playing"))
+        return quit_playing(ctl);
 
     /* A toplevel gets the console's app id as it's made, and a game's own
      * set_app_id is sent with it; its other requests are its own. */
