@@ -1717,12 +1717,17 @@ class Supervisor:
         except OSError:
             pass
         game.jail.release()  # its Wayland socket goes with it
-        if game.ctl_w is not None:
+        # The control pipe: to_game and close_window write it under the
+        # lock, so it's taken from them under the lock, and closed after.
+        # Closed while one of them had it, the S, R or Q would go to a
+        # closed fd, or to whatever reused its number.
+        with self.lock:
+            ctl_w, game.ctl_w = game.ctl_w, None
+        if ctl_w is not None:
             try:
-                os.close(game.ctl_w)
+                os.close(ctl_w)
             except OSError:
                 pass
-            game.ctl_w = None
         # Its last lines read, and its frames in .frames, before terminated
         # goes out: the jail has gone, so the heartbeat's end is moments away.
         if game.hb_thread is not None:

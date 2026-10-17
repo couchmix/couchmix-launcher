@@ -681,6 +681,35 @@ class CatchesSigterm(unittest.TestCase):
         self.assertIsNone(sup.catches_sigterm(p.pid), "gone")
 
 
+class ControlPipeClose(unittest.TestCase):
+    """wait_game closes the game's control pipe, which to_game and
+    close_window write S, R and Q to under the lock, only under the lock:
+    never while one of them has it, when the byte would go to a closed fd
+    or to whatever reused its number."""
+
+    def test_not_while_the_lock_is_held(self):
+        mod = load_supervisor()
+        r, w = os.pipe()
+        self.addCleanup(os.close, r)
+        game = types.SimpleNamespace(proc=types.SimpleNamespace(wait=lambda: 0), pid=1 << 30,
+                                     jail=types.SimpleNamespace(release=lambda: None), ctl_w=w, hb_thread=None)
+        ended = threading.Event()
+        sup = types.SimpleNamespace(lock=threading.RLock(), read_oom_kills=lambda g: None,
+                                    read_mem_peak=lambda g: None, read_tasks=lambda g, ended=False: None,
+                                    game_ended=lambda g, rc: ended.set())
+        t = threading.Thread(target=mod.Supervisor.wait_game, args=(sup, game), daemon=True)
+        with sup.lock:
+            t.start()
+            time.sleep(0.3)  # the game has ended, and wait_game is under way
+            self.assertEqual(game.ctl_w, w, "taken while a writer held the lock")
+            os.write(w, b"Q")  # a writer under the lock still has it
+        t.join(5)
+        self.assertTrue(ended.is_set())
+        self.assertIsNone(game.ctl_w)
+        self.assertEqual(os.read(r, 8), b"Q")
+        self.assertEqual(os.read(r, 8), b"", "closed")
+
+
 class OomCount(unittest.TestCase):
     """Without a scope (--no-scope: the sim, the dev console) a game shares
     the supervisor's cgroup, whose OOM count has every earlier game's kills
