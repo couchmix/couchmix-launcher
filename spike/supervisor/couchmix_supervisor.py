@@ -203,9 +203,10 @@ tasks_refused; a game's record keeps tasks_peak_max.
 Hangs: a running game is ended (reason hang) after --heartbeat-deadline
 seconds without a sign of life on its heartbeat fd, or a paused one in
 coop mode; the launch deadline still applies for --warmup seconds after
-the first frame. A frame is one; so is a long asset load's progress
-(milestone 019): while wc_load_asset holds the game's thread, the runner
-sends "A <load> <us> <done> <total>" about four times a second instead of
+the first frame. A frame is one (or the shim's H line on a still screen);
+so is a long load's progress (milestone 019, a game's own since milestone
+021): a game that loads without presenting may send
+"A <load> <us> <done> <total>" about four times a second instead of
 frames, and a line counts only when its bytes have moved on from the last
 (more of the same load, or a new load with some in). A load whose bytes
 stop is ended at the same deadline as a cart stuck in its own code, which
@@ -391,11 +392,10 @@ def threads_of(pid, limit=64):
     evidence: the main thread's state, wait channel and CPU time, every
     thread's state and wait channel counted, and each thread (up to limit)
     as "name state wchan". A main thread running (R, no wait channel) is a
-    cart spinning in wc_render (Planetoid's chase after hyperspace,
-    milestone 010); one asleep (S or D, in futex_wait or a poll) is the
-    runner or a library waiting on something, as in the slow quit (main in
-    a join, node's delayed-task thread in epoll). None once the process is
-    gone."""
+    game spinning in its own code (Planetoid's chase after hyperspace,
+    milestone 010); one asleep (S or D, in a futex or a poll) is the game
+    or a library waiting on something (the main thread in a join, a
+    worker in epoll). None once the process is gone."""
     tick = os.sysconf("SC_CLK_TCK")
     states, waits, running, each, main = {}, {}, [], [], None
     try:
@@ -1453,8 +1453,8 @@ class Supervisor:
                 self.library.record_info(game.game_id, save_size)
 
     def load_progress(self, game, load, us, done, total):
-        """An A line: the runner's thread is in wc_load_asset, sending
-        progress instead of frames. Life only if the bytes moved: more of
+        """An A line: the game is loading without presenting, and says how
+        far it has got instead of sending frames. Life only if the bytes moved: more of
         the same load, or a new load with some in. One that doesn't move
         leaves last_beat alone, so a load that stalls (or a runner that
         sends the same line forever) is a hang at the usual deadline."""
@@ -1587,7 +1587,7 @@ class Supervisor:
 
     def game_cgroup(self, game):
         """The game's cgroup, once it's in it. systemd-run starts in our
-        cgroup and moves itself into the scope before it execs the runner,
+        cgroup and moves itself into the scope before it execs bwrap,
         so a look too early finds ours: then the game's memory peak was the
         supervisor's (19-20 MB on the Pi, milestone 009), and its OOM count
         ours. With a scope, only the scope will do; None means look again."""
@@ -2103,11 +2103,10 @@ class Supervisor:
                 self.kill_game("quit_timeout", detail)
 
     def tasks_max_hit(self, game, now):
-        """The runner was refused a thread. On the Pi it then waits forever
-        for node's platform workers, Mesa's disk cache, the save writer or
-        PulseAudio's threads, or plays on without SDL's audio thread
-        (milestone 011); and the limit has room for several times what any
-        game uses, so it's in trouble. End it now, with the reason, not at
+        """The game was refused a thread (or a process). A game refused one
+        may wait forever for it (Mesa's disk cache, a library's workers) or
+        play on without SDL's audio thread (milestone 011); and the limit
+        has room for several times what any game uses, so it's in trouble. End it now, with the reason, not at
         the launch deadline or the heartbeat's as a hang. SIGTERM first, so
         it saves if it can, as Quit does; the watchdog sends SIGKILL after
         --quit-grace, or as a quit waits for a load (quit_by), keeping the
@@ -2472,8 +2471,8 @@ def main():
                         f"{validate.CAPS['entry_bytes'] >> 20}M; the bench's big_loads check loads 600 MiB "
                         "with 600M)")
     p.add_argument("--tasks-max", type=int, default=64,
-                   help="each game scope's TasksMax: every v4 cart peaked at 11 tasks on the Pi, and "
-                        "a network lookup adds libuv's 4 workers (milestone 011)")
+                   help="each game scope's TasksMax, bwrap and its jail included: room for several "
+                        "times what a game uses (bench/task_count.py measures them)")
     p.add_argument("--game-cpu-weight", type=int, default=50)
     p.add_argument("--heartbeat-deadline", type=float, default=2.0)
     p.add_argument("--launch-deadline", type=float, default=15.0)

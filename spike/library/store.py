@@ -1210,13 +1210,6 @@ class Library:
             rec["save_size"] = save_size
             self.write(rec)
 
-    def record_save_set_aside(self, gid, profile):
-        rec = self.games.get(gid)
-        if rec:
-            self.played_entry(rec, profile)["save_set_aside_at"] = time.time()
-            self.write(rec)
-            self.changed(gid)
-
     def set_failures(self, gid, count, pending):
         """The supervisor's failure count for the game, and whether a launch
         of it is under way. Written only when they change."""

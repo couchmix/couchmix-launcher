@@ -27,7 +27,7 @@ test: couchmix-shim.so tests/shim_test tests/shim3_test
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_test
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim3_test
 
-# The walls cart (tests/test_jail.py): needs libsdl2-dev.
+# The walls cart (tests/test_runner.py, Walls): needs libsdl2-dev.
 tests/walls/bin/walls: tests/walls.c
 	mkdir -p tests/walls/bin
 	$(CC) $(CFLAGS) -o $@ $< $$(pkg-config --cflags --libs sdl2)

@@ -1,7 +1,7 @@
 /* walls: a cart that tries each way out of the jail and says what happened,
  * one line each:  walls: <check> blocked|OPEN <detail>
  * then draws frames for --frames N (default 60) and exits 0. Built and
- * packed by "make -C spike/runner walls"; run by tests/test_jail.py.
+ * packed by "make -C spike/runner walls"; run by tests/test_runner.py (Walls).
  * (docs/MILESTONE_021.md, Tests, "The walls".) */
 #define _GNU_SOURCE
 #include <SDL2/SDL.h>
