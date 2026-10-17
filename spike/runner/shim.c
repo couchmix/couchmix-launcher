@@ -29,6 +29,10 @@
  *   - SDL audio faded out at a pause and in at the resume: SDL2's
  *     callbacks aren't called while paused (the device plays silence);
  *     SDL3's devices have their gain ramped, then are paused.
+ *   - COUCHMIX_APP_ID: every xdg_toplevel the game makes has it as its
+ *     app id (wl_proxy_marshal_array_flags), whether or not the game sets
+ *     one (GLFW doesn't), so the compositor's rules and the supervisor's
+ *     focus and close find the window.
  *   - COUCHMIX_FULLSCREEN=1: SDL2 and SDL3 windows are made fullscreen:
  *     a window SDL2 opens is made desktop fullscreen, unless the game
  *     asked for fullscreen itself (its own mode, scaled to the screen).
@@ -81,6 +85,7 @@ typedef struct {
 static int hb_fd = -1, ctl_fd = -1;
 static long long save_max;
 static int fullscreen;
+static const char *app_id; /* COUCHMIX_APP_ID: every window's, whatever the game asks */
 static uint64_t frame;
 static int started;
 static uint64_t last_line_us; /* when a line last went out: the pump's clock */
@@ -149,6 +154,9 @@ __attribute__((constructor)) static void shim_init(void)
     ctl_fd = (int)envnum("COUCHMIX_CONTROL_FD", -1);
     save_max = envnum("COUCHMIX_SAVE_MAX", 0);
     fullscreen = envnum("COUCHMIX_FULLSCREEN", 0) == 1;
+    app_id = getenv("COUCHMIX_APP_ID");
+    if (app_id && !*app_id)
+        app_id = NULL;
 }
 
 /* 2 or 3: the SDL whose function fn is (0: neither, or can't tell). */
@@ -163,6 +171,53 @@ static int sdl_major(void *fn)
 static void *real(const char *name)
 {
     void *p = dlsym(RTLD_NEXT, name);
+    if (!p) {
+        fprintf(stderr, "couchmix-shim: no %s to pass the call on to\n", name);
+        abort();
+    }
+    return p;
+}
+
+/* libc's dlsym: by version, since dlsym itself would find this one.
+ * (2.34 moved it from libdl into libc; the older versions are its
+ * aliases there, and libdl's before.) */
+static void *(*libc_dlsym)(void *, const char *);
+
+static void *libc_dlsym_find(void)
+{
+    static const char *const versions[] = {"GLIBC_2.34", "GLIBC_2.17", "GLIBC_2.2.5", "GLIBC_2.0", NULL};
+    for (int i = 0; versions[i]; i++) {
+        void *p = dlvsym(RTLD_NEXT, "dlsym", versions[i]);
+        if (p)
+            return p;
+    }
+    fprintf(stderr, "couchmix-shim: no dlsym to pass the call on to\n");
+    abort();
+}
+
+/* name in the library soname, already loaded: through RTLD_NEXT, or, for
+ * a library loaded RTLD_LOCAL (GLFW's libwayland-client, Mesa's under
+ * libglvnd's EGL), which RTLD_NEXT doesn't search, its own handle. The
+ * shim's dlsym would answer a hooked name with the shim's wrapper: libc's,
+ * here. NULL if it isn't loaded. */
+static void *find_in(const char *soname, const char *name)
+{
+    if (!libc_dlsym)
+        libc_dlsym = libc_dlsym_find();
+    void *p = libc_dlsym(RTLD_NEXT, name);
+    if (!p) {
+        void *lib = dlopen(soname, RTLD_LAZY | RTLD_NOLOAD);
+        if (lib) {
+            p = libc_dlsym(lib, name);
+            dlclose(lib); /* still loaded: whoever called us has it */
+        }
+    }
+    return p;
+}
+
+static void *real_in(const char *soname, const char *name)
+{
+    void *p = find_in(soname, name);
     if (!p) {
         fprintf(stderr, "couchmix-shim: no %s to pass the call on to\n", name);
         abort();
@@ -617,6 +672,83 @@ PRESENT(int, SDL_UpdateWindowSurfaceRects, (void *window, const void *rects, int
  * driver's own, past the shim: no such game yet. */
 PRESENT(int, vkQueuePresentKHR, (void *queue, const void *present_info), (queue, present_info))
 
+/* ── the window's app id ───────────────────────────────────────────────── */
+
+/* With COUCHMIX_APP_ID, every xdg_toplevel the game makes has that app id,
+ * whatever the game asks for: labwc's window rules (Lower as it maps, no
+ * decorations), the supervisor's focus and close, and the bench find the
+ * game's window by it. SDL sets it from SDL_VIDEO_WAYLAND_WMCLASS; GLFW
+ * (Defold's window, many a port's) sets none unless the game asks, and its
+ * window had the empty app id.
+ *
+ * Every request a client sends reaches libwayland-client's
+ * wl_proxy_marshal_array_flags: the protocol's inline functions call
+ * wl_proxy_marshal_flags, and it and the older wl_proxy_marshal* call that
+ * through their library's PLT (Debian's build: readelf -r has the slot), so
+ * the shim stands in for it there too, as it does for a client's own call,
+ * whether the game links libwayland-client or dlopen()s it as GLFW does.
+ * After xdg_surface.get_toplevel it sends set_app_id on the new toplevel,
+ * before the game can commit its first frame; a set_app_id of the game's
+ * own goes with the console's string. */
+
+/* wayland-util.h's, as much as the shim needs. */
+struct wl_message {
+    const char *name, *signature;
+    const void **types;
+};
+struct wl_interface {
+    const char *name;
+    int version, method_count;
+    const struct wl_message *methods;
+    int event_count;
+    const struct wl_message *events;
+};
+union wl_argument {
+    int32_t i;
+    uint32_t u;
+    const char *s;
+    void *o;
+};
+
+#define WL_LIB "libwayland-client.so.0"
+typedef void *(*marshal_fn)(void *, uint32_t, const struct wl_interface *, uint32_t, uint32_t, union wl_argument *);
+static marshal_fn marshal_next;
+static const char *(*proxy_class)(void *);
+static uint32_t (*proxy_version)(void *);
+static pthread_once_t wl_once = PTHREAD_ONCE_INIT;
+static _Atomic int set_app_id_op = -1; /* xdg_toplevel's, once the game has made one */
+
+static void wl_init(void)
+{
+    if (!marshal_next)
+        marshal_next = real_in(WL_LIB, "wl_proxy_marshal_array_flags");
+    proxy_class = real_in(WL_LIB, "wl_proxy_get_class");
+    proxy_version = real_in(WL_LIB, "wl_proxy_get_version");
+}
+
+EXPORT void *wl_proxy_marshal_array_flags(void *proxy, uint32_t opcode, const struct wl_interface *iface,
+                                          uint32_t version, uint32_t flags, union wl_argument *args)
+{
+    pthread_once(&wl_once, wl_init);
+    if (!app_id)
+        return marshal_next(proxy, opcode, iface, version, flags, args);
+    union wl_argument ours = {.s = app_id};
+    int op = atomic_load(&set_app_id_op);
+    if (op >= 0 && (int)opcode == op && strcmp(proxy_class(proxy), "xdg_toplevel") == 0)
+        return marshal_next(proxy, opcode, iface, version, flags, &ours);
+    void *made = marshal_next(proxy, opcode, iface, version, flags, args);
+    if (made && iface && iface->name && strcmp(iface->name, "xdg_toplevel") == 0) {
+        for (int i = 0; i < iface->method_count; i++) {
+            if (strcmp(iface->methods[i].name, "set_app_id") != 0)
+                continue;
+            atomic_store(&set_app_id_op, i);
+            marshal_next(made, (uint32_t)i, NULL, proxy_version(made), 0, &ours);
+            break;
+        }
+    }
+    return made;
+}
+
 /* ── dlsym: a game that takes its present call by name ─────────────────── */
 
 /* A preloaded symbol stands in for a library's only where the dynamic
@@ -652,24 +784,8 @@ static const struct {
     {"SDL_PumpEvents", NULL, NULL},
     {"SDL_WaitEvent", NULL, NULL},
     {"SDL_WaitEventTimeout", NULL, NULL},
+    {"wl_proxy_marshal_array_flags", (void *)wl_proxy_marshal_array_flags, (void **)&marshal_next},
 };
-
-/* libc's dlsym: by version, since dlsym itself would find this one.
- * (2.34 moved it from libdl into libc; the older versions are its
- * aliases there, and libdl's before.) */
-static void *(*libc_dlsym)(void *, const char *);
-
-static void *libc_dlsym_find(void)
-{
-    static const char *const versions[] = {"GLIBC_2.34", "GLIBC_2.17", "GLIBC_2.2.5", "GLIBC_2.0", NULL};
-    for (int i = 0; versions[i]; i++) {
-        void *p = dlvsym(RTLD_NEXT, "dlsym", versions[i]);
-        if (p)
-            return p;
-    }
-    fprintf(stderr, "couchmix-shim: no dlsym to pass the call on to\n");
-    abort();
-}
 
 EXPORT void *dlsym(void *handle, const char *name)
 {

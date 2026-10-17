@@ -2,7 +2,8 @@
 # Built beside runner.py, which binds it into the jail.
 #
 #   make -C spike/runner          (needs gcc; no other libraries)
-#   make -C spike/runner test     (the shim's own test, against a stub SDL)
+#   make -C spike/runner test     (the shim's own tests, against stub SDL2, SDL3, and the
+#                                  EGL and Wayland a GLFW game links)
 CFLAGS ?= -O2 -g
 CFLAGS += -Wall -Wextra -Wno-unused-parameter -fPIC
 
@@ -23,9 +24,16 @@ tests/libSDL3-stub.so: tests/sdl3_stub.c
 tests/shim3_test: tests/shim3_test.c tests/libSDL3-stub.so
 	$(CC) $(CFLAGS) -o $@ $< -Ltests -lSDL3-stub -Wl,-rpath,'$$ORIGIN' -lpthread
 
-test: couchmix-shim.so tests/shim_test tests/shim3_test
+tests/libnative-stub.so: tests/native_stub.c
+	$(CC) $(CFLAGS) -shared -o $@ $<
+
+tests/shim_native_test: tests/shim_native_test.c tests/libnative-stub.so
+	$(CC) $(CFLAGS) -o $@ $< -Ltests -lnative-stub -Wl,-rpath,'$$ORIGIN' -lpthread -ldl
+
+test: couchmix-shim.so tests/shim_test tests/shim3_test tests/shim_native_test
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_test
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim3_test
+	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_native_test
 
 # The walls cart (tests/test_runner.py, Walls): needs libsdl2-dev.
 tests/walls/bin/walls: tests/walls.c
@@ -36,6 +44,7 @@ tests/walls/bin/walls: tests/walls.c
 walls: tests/walls/bin/walls
 
 clean:
-	rm -rf couchmix-shim.so tests/libSDL2-stub.so tests/shim_test tests/libSDL3-stub.so tests/shim3_test tests/walls
+	rm -rf couchmix-shim.so tests/libSDL2-stub.so tests/shim_test tests/libSDL3-stub.so tests/shim3_test \
+	  tests/libnative-stub.so tests/shim_native_test tests/walls
 
 .PHONY: all test walls clean

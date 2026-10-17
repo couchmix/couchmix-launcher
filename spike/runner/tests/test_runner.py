@@ -181,6 +181,7 @@ class Command(unittest.TestCase):
         self.assertNotIn("SECRET", e)
         self.assertNotIn("WAYLAND_DISPLAY", e)  # its socket doesn't exist here
         self.assertEqual(e["SDL_VIDEO_WAYLAND_WMCLASS"], "couchmix-game")
+        self.assertEqual(e["COUCHMIX_APP_ID"], "couchmix-game")  # the shim's, for every window
 
     def test_argv(self):
         j = self.jail()
@@ -259,6 +260,27 @@ class Command(unittest.TestCase):
             r = subprocess.run([sys.executable, "-c", f"import sys; from runner import run; sys.exit(run.exit_like({rc}))"],
                                cwd=SPIKE, capture_output=True, text=True)
             self.assertEqual(r.returncode, want, (rc, r.stderr))
+
+
+def libwayland_client():
+    for d in ("/usr/lib/aarch64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib"):
+        p = os.path.join(d, "libwayland-client.so.0")
+        if os.path.exists(p):
+            return p
+    return None
+
+
+@unittest.skipUnless(libwayland_client() and shutil.which("readelf"), "needs libwayland-client and readelf")
+class WaylandRequests(unittest.TestCase):
+    def test_every_request_reaches_the_array_call_through_the_plt(self):
+        """The shim gives every window the game's app id from
+        wl_proxy_marshal_array_flags. A request from the protocol's inline
+        functions goes to libwayland-client's own wl_proxy_marshal_flags
+        (GLFW takes it by name from its own handle), and only reaches the
+        shim if that calls the array call through the PLT, as Debian's
+        build does. A build linked -Bsymbolic wouldn't."""
+        r = subprocess.run(["readelf", "-rW", libwayland_client()], capture_output=True, text=True)
+        self.assertRegex(r.stdout, r"JUMP_SLOT\s+\S+\s+wl_proxy_marshal_array_flags")
 
 
 @unittest.skipUnless(os.environ.get("WAYLAND_DISPLAY") and os.environ.get("XDG_RUNTIME_DIR"),

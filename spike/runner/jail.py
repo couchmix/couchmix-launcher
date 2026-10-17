@@ -267,6 +267,10 @@ class Jail:
             "SDL_JOYSTICK_DISABLE_UDEV": "1",
             "LD_LIBRARY_PATH": "/app/lib",
             "COUCHMIX_SAVE_DIR": "/save", "COUCHMIX_SAVE_MAX": str(self.man.save_max),
+            # The shim gives every window the game makes this app id, SDL's
+            # or not (GLFW sets none): labwc's rules and the supervisor's
+            # focus and close find the game's window by it.
+            "COUCHMIX_APP_ID": APP_ID,
         })
         if self.shim:
             e["LD_PRELOAD"] = JAIL_SHIM
