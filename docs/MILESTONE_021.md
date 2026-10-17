@@ -283,6 +283,25 @@ skipped), the scopes' 22 and couchmix-input's 84 as root with uinput; on
 the Mac, couchmix-input's 84 (14 skipped) and the launcher's console
 tests (473).
 
+A last review found one small fault and two smaller ones, fixed.
+`couchmix-pad-node`'s remove looked only at the slots' names, so a
+console set up again while clones with the kernel's names (event17) were
+there kept their nodes until a reboot, for the next game's jail to see;
+it now takes any node with the removed device's number. A paused game's
+frame before its `S` (the notice frame, or the one Home came in) was
+judged by the paused 2 s, not the warmup's 15 s, so a slow one early on
+was a hang; until its `S` a paused game is held to a running one's
+deadline now. And a quit's `within_s` left out `--save-sync-wait`, which
+couchmix-system's power-off waits by. `PadNodeTest` and the supervisor's
+`PauseNotice` and `SaveSync` have a test for each that failed before.
+In the sim, after them: the shim's runs (5 times over), the runner's 31,
+the library's 456 (8 skipped), the scopes' 22 and couchmix-input's 85
+as root with uinput; on the Mac, couchmix-input's 85 (15 skipped), the
+launcher's console tests (473), couchmix-system's 303 (21 skipped) and
+the image's scripts (25). setup's calls have the pad script's new hash,
+and differ from setup.sh's in the package list and the pads' tmpfiles
+line, as before.
+
 ### What ran
 
 In the sim (Docker on the Mac, the `:m021` images) and on the Mac:
