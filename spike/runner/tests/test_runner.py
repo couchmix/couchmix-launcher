@@ -477,10 +477,6 @@ class ShaderCache(unittest.TestCase):
         self.assertEqual(os.listdir(save), [])
 
 
-@unittest.skipUnless(jail_works() and os.path.isfile(TOPLEVEL) and shutil.which("wlrctl")
-                     and os.environ.get("WAYLAND_DISPLAY"),
-                     "needs the jail (as Walls does), the toplevel cart (make -C spike/runner toplevel), wlrctl "
-                     "and the sim's labwc (. sim/start-labwc.sh)")
 class VirtualPointer:
     """A pointer for the sim's labwc, which has none of its own (headless):
     a zwlr_virtual_pointer_v1, plugged in until close()."""
@@ -510,6 +506,10 @@ def red_pixels():
     return sum(1 for i in range(0, w * h * 3, 3) if px[i] == 255 and px[i + 1] == 0 and px[i + 2] == 0)
 
 
+@unittest.skipUnless(jail_works() and os.path.isfile(TOPLEVEL) and shutil.which("wlrctl")
+                     and os.environ.get("WAYLAND_DISPLAY"),
+                     "needs the jail (as Walls does), the toplevel cart (make -C spike/runner toplevel), wlrctl "
+                     "and the sim's labwc (. sim/start-labwc.sh)")
 class Toplevel(unittest.TestCase):
     """A window made as GLFW makes one (Defold's, many a port's: its
     libwayland-client dlopen()ed RTLD_LOCAL, no app id), in the jail under
