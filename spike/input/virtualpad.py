@@ -21,12 +21,16 @@ The kernel's numbers follow whatever else came and went, and strcmp puts
 event10 before event9. Slots are 0 to 3, one digit, so both orders agree.
 
 Rumble a game asks for (a force-feedback upload, then play) comes back here
-as a request for the real pad's motors.
+as a request for the real pad's motors. The uploads are answered on a
+thread of their own (ForceFeedback), never behind couchmix-input's loop.
 """
 
+import collections
 import fcntl
 import os
+import select
 import stat
+import threading
 
 try:
     from evdev import InputDevice, UInput
@@ -247,6 +251,7 @@ class VirtualPad:
         return plays
 
     def close(self):
+        """After ForceFeedback.remove, which keeps its thread off it."""
         if self.published and self.is_ours(self.published):  # not the slot's next clone's
             try:
                 os.remove(self.published)
@@ -256,3 +261,111 @@ class VirtualPad:
             self.ui.close()
         except OSError:
             pass
+
+
+class ForceFeedback:
+    """The clones' force-feedback traffic (read_ff), on a thread of its own.
+
+    A game's upload waits in the kernel until it's answered: the thread
+    that made it (SDL's rumble is the game's main thread's) and the clone
+    node's lock, which the game's own reads of the pad wait on (GLFW's
+    EVIOCGABS after each report). Answered from couchmix-input's loop, an
+    upload waited behind whatever the loop was doing, a pad plugged in
+    (SDL opening it, a clone made) up to 133 ms in the sim, and so did the
+    game. Here it's answered as it comes; what the game plays goes back
+    to the loop for the real pad's motors: when `fd` is readable, take
+    plays().
+
+    add() a clone as it's made; remove() it before closing it, which waits
+    until the thread is done with it."""
+
+    def __init__(self):
+        self.lock = threading.Condition()
+        self.pads = {}  # fd -> VirtualPad
+        self.gen = self.seen = 0  # pads changed; the change the thread has taken up
+        self.played = collections.deque()  # (VirtualPad, [(strong, weak, ms)])
+        self.closed = False
+        self.poke_r, self.poke_w = os.pipe()  # the thread's: the pads changed
+        self.fd, self.ready_w = os.pipe()  # the loop's: plays to take
+        for fd in (self.poke_r, self.poke_w, self.fd, self.ready_w):
+            os.set_blocking(fd, False)
+        self.thread = threading.Thread(target=self.run, daemon=True, name="force-feedback")
+        self.thread.start()
+
+    @staticmethod
+    def poke(fd):
+        try:
+            os.write(fd, b"x")
+        except BlockingIOError:  # one is waiting already
+            pass
+
+    @staticmethod
+    def drain(fd):
+        try:
+            while os.read(fd, 512):
+                pass
+        except BlockingIOError:
+            pass
+
+    def add(self, vp):
+        with self.lock:
+            self.pads[vp.fd] = vp
+            self.gen += 1
+        self.poke(self.poke_w)
+
+    def remove(self, vp, timeout=2.0):
+        """vp left alone from now: the thread has let it go."""
+        with self.lock:
+            if self.pads.get(vp.fd) is vp:
+                del self.pads[vp.fd]
+            self.gen += 1
+            gen = self.gen
+        self.poke(self.poke_w)
+        with self.lock:
+            self.lock.wait_for(lambda: self.seen >= gen or self.closed, timeout)
+
+    def plays(self):
+        """What the games played since the last look: [(VirtualPad, plays)]."""
+        self.drain(self.fd)
+        with self.lock:
+            got = list(self.played)
+            self.played.clear()
+        return got
+
+    def run(self):
+        bad = set()  # fds poll says are broken, till the pads change
+        while True:
+            with self.lock:
+                if self.closed:
+                    return
+                if self.seen != self.gen:
+                    bad = set()
+                pads, self.seen = dict(self.pads), self.gen
+                self.lock.notify_all()
+            poller = select.poll()
+            poller.register(self.poke_r, select.POLLIN)
+            for fd in pads:
+                if fd not in bad:
+                    poller.register(fd, select.POLLIN)
+            for fd, ev in poller.poll():
+                if fd == self.poke_r:
+                    self.drain(fd)
+                elif ev & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
+                    bad.add(fd)
+                else:
+                    vp = pads[fd]
+                    plays = vp.read_ff()
+                    if plays:
+                        with self.lock:
+                            self.played.append((vp, plays))
+                        self.poke(self.ready_w)
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            self.lock.notify_all()
+        self.poke(self.poke_w)
+        self.thread.join(2.0)
+        if not self.thread.is_alive():
+            for fd in (self.poke_r, self.poke_w, self.fd, self.ready_w):
+                os.close(fd)

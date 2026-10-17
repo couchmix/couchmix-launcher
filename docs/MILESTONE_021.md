@@ -662,6 +662,15 @@ it again when it's back; a new pad takes the next free slot and a clone of
 its own. Rumble comes back the other way: a game's force-feedback upload
 and play on a clone reach couchmix-input, which drives the real pad's
 motors as it does for the launcher (SDL, or hidraw for a Switch pad).
+It answers the uploads on a thread of its own (`ForceFeedback`): an
+upload holds the game's thread (SDL's rumble is the game's main
+thread's) and the clone node's lock, which the game's next read of the
+pad waits on (GLFW's `EVIOCGABS` after each report), so it mustn't wait
+behind couchmix-input's loop. Answered from the loop, with a second pad
+plugged in and out every second (SDL opening it, its clone made), a
+game's uploads every 16 ms took up to 133 ms in the sim (p99 11.7 ms);
+from their own thread, up to 3.7 ms (p99 0.3 ms). What the game plays
+goes back to the loop for the motors.
 couchmix-input recognizes its clones by their phys, `couchmix/padN`, and
 never opens them: SDL would upload a rumble effect to one, which only
 couchmix-input could answer.

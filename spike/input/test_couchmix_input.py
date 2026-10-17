@@ -11,11 +11,19 @@ spike/, anywhere:
 UinputTest runs the real service (SDL through ctypes) against a uinput
 Xbox 360 pad, and SensorMemoryTest streams a uinput motion sensor through
 the silence watchdog. They need libSDL2, python3-evdev and a writable
-/dev/uinput, so they're skipped elsewhere. In the sim, from spike/ (it
-binds /dev):
+/dev/uinput, so they're skipped elsewhere. In the sim, from spike/, in a
+container with a /dev of its own:
 
-    docker run --rm -u root --privileged -v /dev:/dev -v "$PWD":/spike -w /spike \\
-      couchmix-sim python3 input/test_couchmix_input.py UinputTest SensorMemoryTest
+    docker run --rm -u root --privileged -v "$PWD":/spike -w /spike couchmix-sim \\
+      sh -c 'groupadd -f input && python3 input/test_couchmix_input.py'
+
+Every uinput device they make has TAG, unique to the run, in its name, so
+it can't be taken for anyone else's: the Docker VM's /sys/class/input is
+every container's. Such a container has no udev and its /dev isn't a
+devtmpfs, so nothing makes a node for a device made after it started:
+DevMirror makes them, for this run's devices alone. With /dev bound in
+(-v /dev:/dev, the Docker VM's devtmpfs) the kernel makes them, and the
+tests see everyone's devices.
 """
 
 import json
@@ -35,6 +43,101 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import couchmix_input as ci  # noqa: E402
+
+TAG = f"m4in-{os.getpid()}"  # in the name of every uinput device made here
+
+
+def dev_fstype():
+    """What /dev is mounted as here: devtmpfs, or a container's tmpfs."""
+    try:
+        with open("/proc/self/mountinfo") as f:
+            for line in f:
+                parts = line.split()
+                if parts[4] == "/dev":
+                    return parts[parts.index("-") + 1]
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+class DevMirror(threading.Thread):
+    """udev's part, in a container with a /dev of its own: /dev/input/eventN
+    for this run's devices (TAG in their names) as they come, gone as they
+    go, and no node for anything else, such as what the container's /dev
+    was given of the Docker VM's at the start."""
+
+    def __init__(self):
+        super().__init__(daemon=True, name="dev-mirror")
+        self.halt = threading.Event()
+        self.doubted = {}  # eventN -> looks it's been seen as not ours
+
+
+    def run(self):
+        while not self.halt.wait(0.01):
+            self.sync()
+
+    def sync(self):
+        want, unsure = {}, set()  # eventN -> its device number if it's ours, else None
+        for n in os.listdir("/sys/class/input"):
+            if not n.startswith("event"):
+                continue
+            try:
+                with open(f"/sys/class/input/{n}/device/name") as f:
+                    name = f.read()
+                with open(f"/sys/class/input/{n}/dev") as f:
+                    major, minor = f.read().strip().split(":")
+            except (OSError, ValueError):  # coming or going: left as it is till the next look
+                unsure.add(n)
+                continue
+            want[n] = os.makedev(int(major), int(minor)) if TAG in name else None
+        for n in os.listdir("/dev/input"):
+            path = f"/dev/input/{n}"
+            try:
+                if not n.startswith("event") or n in unsure or os.stat(path).st_rdev == want.get(n):
+                    self.doubted.pop(n, None)
+                    continue
+                # Three looks running: a device being made is in sysfs a
+                # moment before its /sys/class/input link.
+                self.doubted[n] = self.doubted.get(n, 0) + 1
+                if self.doubted[n] >= 3:
+                    os.remove(path)
+                    del self.doubted[n]
+            except OSError:
+                pass
+        for n, dev in want.items():
+            if dev is not None:
+                try:
+                    os.mknod(f"/dev/input/{n}", 0o660 | 0o020000, dev)
+                except FileExistsError:
+                    pass
+
+    def stop(self):
+        self.halt.set()
+        self.join(1)
+        for n in os.listdir("/dev/input"):
+            if n.startswith("event"):
+                try:
+                    os.remove(f"/dev/input/{n}")
+                except OSError:
+                    pass
+
+
+MIRROR = None
+
+
+def setUpModule():
+    global MIRROR
+    if (sys.platform.startswith("linux") and os.geteuid() == 0 and os.path.exists("/dev/uinput")
+            and dev_fstype() not in (None, "devtmpfs")):
+        os.makedirs("/dev/input", exist_ok=True)
+        MIRROR = DevMirror()
+        MIRROR.sync()
+        MIRROR.start()
+
+
+def tearDownModule():
+    if MIRROR:
+        MIRROR.stop()
 
 
 class Keys(unittest.TestCase):
@@ -1274,6 +1377,8 @@ class ServiceTest(unittest.TestCase):
                 clone.node, clone.published = f"event{40 + slot}", None  # the kernel's
                 clone.dev = (13, 104 + slot)
                 clone.r, clone.w = os.pipe()
+                os.set_blocking(clone.r, False)
+                clone.pending, clone.read_on = [], []
                 made.append(("made", slot, source))
 
             @property
@@ -1294,8 +1399,19 @@ class ServiceTest(unittest.TestCase):
             def zero(clone):
                 pass
 
+            def play(clone, *plays):
+                """A game's upload and play: the clone's fd readable."""
+                clone.pending.extend(plays)
+                os.write(clone.w, b"x")
+
             def read_ff(clone):
-                return []
+                try:
+                    os.read(clone.r, 64)
+                except BlockingIOError:
+                    pass
+                clone.read_on.append(threading.current_thread().name)
+                plays, clone.pending[:] = list(clone.pending), []
+                return plays
 
             def close(clone):
                 os.remove(clone.published)
@@ -1374,6 +1490,38 @@ class ServiceTest(unittest.TestCase):
         self.until(lambda: self.sup.sent("pads_ready"))
         self.assertEqual(self.sup.sent("pads_ready")[0]["pads"], [])
         self.assertEqual(made, [])
+
+    def test_a_games_rumble_is_answered_off_the_loop_and_played_on_it(self):
+        """A game's force-feedback upload waits in the kernel, holding its
+        thread and its pad node, until it's answered: the force-feedback
+        thread answers it with the loop not running at all (here no step
+        until it has). What the game played reaches the real pad's motors
+        from the loop."""
+        made, _ = self.clones()
+        self.start()
+        self.svc.pad_added(ci.Pad(10, None, "pad-a", "event-a", "Pad a", 8, True))
+        self.sup.set_state("launching")
+        self.until(lambda: self.sup.sent("pads_ready"))
+        clone = self.svc.virtual[0]
+        clone.play((0xC000, 0x4000, 300))
+        deadline = time.monotonic() + 2
+        while not clone.read_on and time.monotonic() < deadline:
+            time.sleep(0.01)  # no step: the loop does nothing meanwhile
+        self.assertEqual(clone.read_on, ["force-feedback"])
+        self.until(lambda: [r for r in self.logged() if r["kind"] == "motors"])
+        [m] = [r for r in self.logged() if r["kind"] == "motors"]
+        self.assertEqual((m["key"], m["on"], m["low"], m["high"]), ("pad-a", True, 0xC000, 0x4000))
+        # Played just as its game ends: answered, but the clone's gone by
+        # the time the loop looks, and nothing reaches the pad.
+        self.svc.set_motors(self.svc.pad_of("pad-a"), 0, 0, time.monotonic())
+        clone.play((0xFFFF, 0xFFFF, 0))
+        deadline = time.monotonic() + 2
+        while len(clone.read_on) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.svc.drop_virtual()
+        self.assertIn(("closed", 0), made)
+        self.settle(0.2)
+        self.assertEqual(len([r for r in self.logged() if r["kind"] == "motors" and r["on"]]), 1)
 
     def test_pads_ready_after_a_restart_of_this_service_mid_launch(self):
         """Restarted while a launch waits for its pads: the status reply
@@ -1531,7 +1679,7 @@ class UinputTest(unittest.TestCase):
                 e.EV_ABS: [(e.ABS_X, stick), (e.ABS_Y, stick), (e.ABS_Z, AbsInfo(0, 0, 255, 0, 0, 0)),
                            (e.ABS_RX, stick), (e.ABS_RY, stick), (e.ABS_RZ, AbsInfo(0, 0, 255, 0, 0, 0)),
                            (e.ABS_HAT0X, hat), (e.ABS_HAT0Y, hat)]}
-        self.pad = UInput(caps, name="Microsoft X-Box 360 pad", vendor=0x045E, product=0x028E,
+        self.pad = UInput(caps, name=f"Microsoft X-Box 360 pad {TAG}", vendor=0x045E, product=0x028E,
                           version=0x110, bustype=e.BUS_USB, phys="m4in-test/pad0")
         for _ in range(100):
             if os.path.exists(self.listen):
@@ -1589,7 +1737,7 @@ class UinputTest(unittest.TestCase):
                            e.BTN_THUMBR],
                 e.EV_ABS: [(e.ABS_X, stick), (e.ABS_Y, stick), (e.ABS_RX, stick), (e.ABS_RY, stick),
                            (e.ABS_HAT0X, hat), (e.ABS_HAT0Y, hat)]}
-        return UInput(caps, name="Pro Controller", vendor=0x057E, product=0x2009, version=0x8001,
+        return UInput(caps, name=f"Pro Controller {TAG}", vendor=0x057E, product=0x2009, version=0x8001,
                       bustype=e.BUS_BLUETOOTH, phys="m4in-test/pad1")
 
     def test_a_nintendo_pad_confirms_with_a_and_an_xbox_pad_with_its_bottom_button(self):
@@ -1653,7 +1801,7 @@ class UinputTest(unittest.TestCase):
         self.addCleanup(dev.close)
         # A clone: the real pad's name and IDs, so the game's SDL maps it as that pad.
         self.assertEqual((dev.name, dev.info.vendor, dev.info.product, dev.phys),
-                         ("Microsoft X-Box 360 pad", 0x045E, 0x028E, "couchmix/pad0"))
+                         (f"Microsoft X-Box 360 pad {TAG}", 0x045E, 0x028E, "couchmix/pad0"))
         os.set_blocking(dev.fd, False)
         self.sup.set_state("running")
         time.sleep(0.3)
@@ -1697,7 +1845,7 @@ class UinputTest(unittest.TestCase):
         nin = self.nintendo_pad()
         self.addCleanup(nin.close)
         self.wait(lambda: len(self.ui.events("pads")[-1]["pads"]) == 2)
-        real = {"m4in-test/pad0": "Microsoft X-Box 360 pad", "m4in-test/pad1": "Pro Controller"}
+        real = {"m4in-test/pad0": f"Microsoft X-Box 360 pad {TAG}", "m4in-test/pad1": f"Pro Controller {TAG}"}
         names = {p["slot"]: real[p["key"]] for p in self.ui.events("pads")[-1]["pads"]}
         self.assertEqual(sorted(names), [0, 1])
         time.sleep(0.3)
@@ -1738,7 +1886,7 @@ class UinputTest(unittest.TestCase):
                            (e.ABS_Z, AbsInfo(0, 0, 255, 0, 0, 0)), (e.ABS_RZ, AbsInfo(0, 0, 255, 0, 0, 0)),
                            (e.ABS_HAT0X, AbsInfo(0, -1, 1, 0, 0, 0)), (e.ABS_HAT0Y, AbsInfo(0, -1, 1, 0, 0, 0))],
                 e.EV_FF: [e.FF_RUMBLE]}
-        real = UInput(caps, name="Rumble pad", vendor=0x045E, product=0x028E, version=0x110,
+        real = UInput(caps, name=f"Rumble pad {TAG}", vendor=0x045E, product=0x028E, version=0x110,
                       bustype=e.BUS_USB, phys="m4in-test/ffpad", max_effects=16)
         got, stop = [], threading.Event()
 
@@ -1778,7 +1926,7 @@ class UinputTest(unittest.TestCase):
                 d = InputDevice(os.path.join(self.pads_dir, n))
                 name = d.name
                 d.close()
-                if name == "Rumble pad":
+                if name == f"Rumble pad {TAG}":
                     clone = os.path.join(self.pads_dir, n)
                     break
             if clone:
@@ -1915,7 +2063,7 @@ class SensorMemoryTest(unittest.TestCase):
         axes = (e.ABS_X, e.ABS_Y, e.ABS_Z, e.ABS_RX, e.ABS_RY, e.ABS_RZ)
         acc = AbsInfo(0, -32767, 32767, 0, 0, 4096)
         imu = UInput({e.EV_ABS: [(a, acc) for a in axes], e.EV_MSC: [e.MSC_TIMESTAMP]},
-                     name="Nintendo Switch Pro Controller IMU", vendor=0x057E, product=0x2009,
+                     name=f"Nintendo Switch Pro Controller IMU {TAG}", vendor=0x057E, product=0x2009,
                      bustype=e.BUS_BLUETOOTH, phys="m4in-test/imu", input_props=[e.INPUT_PROP_ACCELEROMETER])
         self.addCleanup(imu.close)
         w = ci.PadWatch()
@@ -2035,7 +2183,7 @@ class CloneNodeTest(unittest.TestCase):
     def test_named_for_its_slot_over_the_last_ones(self):
         import virtualpad
         from evdev import UInput, ecodes as e
-        real = UInput({e.EV_KEY: [e.BTN_A, e.BTN_B, e.BTN_MODE]}, name=f"couchmix-fix clone node {os.getpid()}",
+        real = UInput({e.EV_KEY: [e.BTN_A, e.BTN_B, e.BTN_MODE]}, name=f"clone node {TAG}",
                       phys=f"m4in-test/node{os.getpid()}")
         self.addCleanup(real.close)
         tmp = tempfile.mkdtemp(prefix="m4in-node-")
@@ -2071,7 +2219,7 @@ class CloneCloseTest(unittest.TestCase):
         stick = AbsInfo(0, -32768, 32767, 16, 128, 0)
         real = UInput({e.EV_KEY: [e.BTN_A, e.BTN_B, e.BTN_MODE], e.EV_ABS: [(e.ABS_X, stick)],
                        e.EV_FF: [e.FF_RUMBLE]},
-                      name="Microsoft X-Box 360 pad", vendor=0x045E, product=0x028E, phys="m4in-test/ffreal",
+                      name=f"Microsoft X-Box 360 pad {TAG}", vendor=0x045E, product=0x028E, phys="m4in-test/ffreal",
                       max_effects=16)
         self.addCleanup(real.close)
         tmp = tempfile.mkdtemp(prefix="m4in-clone-")
@@ -2112,6 +2260,68 @@ except OSError as x:
         self.assertLess(took, 2.0, f"closing the clone took {took:.1f} s")
         out, _ = game.communicate(timeout=5)
         self.assertTrue(out.startswith("refused"), out)
+
+
+@unittest.skipUnless(sys.platform.startswith("linux") and can_uinput() and os.geteuid() == 0,
+                     "needs Linux, python3-evdev, /dev/uinput and root (run it in the sim, as root)")
+class ForceFeedbackTest(unittest.TestCase):
+    """A game's rumble upload to its clone is answered by a thread of its
+    own (virtualpad.ForceFeedback), whatever couchmix-input's loop is doing:
+    here the loop is this test's main thread, busy in Python the whole time
+    (it was SDL opening a pad plugged in, and a clone made, that held
+    uploads up to 133 ms in the sim). The game's play comes back for the
+    loop."""
+
+    GAME = """
+import json, sys, time
+from evdev import InputDevice, ecodes as e, ff
+dev = InputDevice(sys.argv[1])
+eff = ff.Effect(e.FF_RUMBLE, -1, 0, ff.Trigger(0, 0), ff.Replay(300, 0),
+                ff.EffectType(ff_rumble_effect=ff.Rumble(strong_magnitude=0xC000, weak_magnitude=0x4000)))
+took = []
+for _ in range(20):
+    t = time.perf_counter()
+    eff.id = dev.upload_effect(eff)
+    took.append(time.perf_counter() - t)
+    time.sleep(0.02)
+dev.write(e.EV_FF, eff.id, 1)
+print(json.dumps(took), flush=True)
+"""
+
+    def test_an_upload_is_answered_with_the_loop_busy(self):
+        import select
+        import virtualpad
+        from evdev import UInput, ecodes as e
+        real = UInput({e.EV_KEY: [e.BTN_A, e.BTN_B, e.BTN_MODE], e.EV_FF: [e.FF_RUMBLE]},
+                      name=f"ff pad {TAG}", phys=f"m4in-test/ff{os.getpid()}", max_effects=16)
+        self.addCleanup(real.close)
+        tmp = tempfile.mkdtemp(prefix="m4in-ff-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        vp = virtualpad.VirtualPad(0, os.path.basename(real.device.path), pads_dir=tmp)
+        self.addCleanup(vp.close)
+        node = vp.publish()
+        self.assertIsNotNone(node)
+        fb = virtualpad.ForceFeedback()
+        self.addCleanup(fb.close)
+        fb.add(vp)
+        game = subprocess.Popen([sys.executable, "-c", self.GAME, node], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(game.kill)
+        n, deadline = 0, time.monotonic() + 30
+        while game.poll() is None and time.monotonic() < deadline:
+            n += 1  # the loop, never free: Python, holding the GIL as it may
+        out, _ = game.communicate(timeout=5)
+        took = json.loads(out)
+        self.assertEqual(len(took), 20)
+        self.assertLess(max(took), 0.05, f"uploads took up to {max(took) * 1000:.1f} ms")
+        # Its play, for the loop; then, the game gone, its effect erased as
+        # it plays: a stop.
+        plays, deadline = [], time.monotonic() + 3
+        while len(plays) < 2 and time.monotonic() < deadline:
+            if select.select([fb.fd], [], [], 0.1)[0]:
+                plays += [(v, p) for v, ps in fb.plays() for p in ps]
+        self.assertEqual(plays, [(vp, (0xC000, 0x4000, 300)), (vp, (0, 0, 0))])
+        self.assertEqual(vp.effects, {})
+        fb.remove(vp)
 
 
 class LogFile(unittest.TestCase):

@@ -1137,6 +1137,7 @@ class Service:
         self.slots = Slots()
         self.game_slots = {}  # slot -> {"key", "connected"}: the game's numbering, while a game runs
         self.virtual = {}  # slot -> virtualpad.VirtualPad, while a game runs
+        self.ff = None  # virtualpad.ForceFeedback: the clones' uploads answered, from the first clone
         self.ignored = set()  # SDL instance ids of our own virtual pads
         # A player order set while a game was suspended (the launcher's
         # Change player order): the library's numbering from when that game
@@ -1409,16 +1410,16 @@ class Service:
             self.log("virtual_pad", slot=slot, error=str(e))
             return None
         self.virtual[slot] = vp
-        self.sel.register(vp.fd, selectors.EVENT_READ, ("vpad", vp))
+        if self.ff is None:
+            self.ff = virtualpad.ForceFeedback()
+            self.sel.register(self.ff.fd, selectors.EVENT_READ, ("ff", None))
+        self.ff.add(vp)
         self.log("virtual_pad", slot=slot, key=p.key, of=p.node, node=vp.node, published=vp.publish())
         return vp
 
     def drop_virtual(self):
         for slot, vp in sorted(self.virtual.items()):
-            try:
-                self.sel.unregister(vp.fd)
-            except (KeyError, ValueError):
-                pass
+            self.ff.remove(vp)
             vp.close()
             self.log("virtual_pad", slot=slot, gone=True)
         self.virtual = {}
@@ -1474,17 +1475,21 @@ class Service:
         if slot in self.virtual:
             self.virtual[slot].zero()
 
-    def virtual_rumble(self, vp):
-        """The game's force feedback on a virtual pad: the real pad's
-        motors, for as long as the effect says (0: until it's stopped)."""
+    def virtual_rumble(self):
+        """What the games played on their virtual pads (the force-feedback
+        thread answered the uploads): the real pads' motors, for as long as
+        each effect says (0: until it's stopped)."""
         now = time.monotonic()
-        slot = self.game_slots.get(vp.slot)
-        p = next((q for q in self.pads.values() if slot and q.key == slot["key"]), None)
-        for strong, weak, ms in vp.read_ff():
-            if p is None:
+        for vp, plays in self.ff.plays():
+            if self.virtual.get(vp.slot) is not vp:  # its game over since
                 continue
-            until = now + ms / 1000.0 if ms and (strong or weak) else None
-            self.set_motors(p, strong, weak, now, until=until)
+            slot = self.game_slots.get(vp.slot)
+            p = next((q for q in self.pads.values() if slot and q.key == slot["key"]), None)
+            for strong, weak, ms in plays:
+                if p is None:
+                    continue
+                until = now + ms / 1000.0 if ms and (strong or weak) else None
+                self.set_motors(p, strong, weak, now, until=until)
 
     def drain(self, p):
         """Empty our handle on the pad's node: it wakes the loop, over the
@@ -2022,8 +2027,8 @@ class Service:
                 if obj.fd is not None:
                     self.drain(obj)
                 woke_pad = True
-            elif kind == "vpad":
-                self.virtual_rumble(obj)
+            elif kind == "ff":
+                self.virtual_rumble()
             elif kind == "inotify":
                 changes = inotify_changes(self.inotify)
                 if changes & (IN_CREATE | IN_DELETE | IN_MOVED_TO):
@@ -2138,6 +2143,10 @@ class Service:
             except OSError:
                 pass
         self.drop_virtual()
+        if self.ff:
+            self.sel.unregister(self.ff.fd)
+            self.ff.close()
+            self.ff = None
         for fd in [p.fd for p in self.pads.values() if p.fd is not None] + [self.inotify]:
             if fd is not None:
                 try:
