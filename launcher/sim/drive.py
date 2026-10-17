@@ -674,17 +674,18 @@ def screens(ctx):
     ctx.shot("43-home-after-close", 0.8)
 
     # The network question, before a game that wants it is first played:
-    # Not now plays it offline.
+    # Play offline records denial before starting.
     time.sleep(0.5)
     to(("game", blocks))
     t = pad.press("confirm", 0.4)
     ctx.check("network_question", ctx.wait_log("confirm_open", t, timeout=2, cmd="network"))
     ctx.shot("44-dialog-network")
     m = time.monotonic()
-    pad.press("back", 0.1)  # Not now
+    pad.press("right", 0.1)
+    pad.press("confirm", 0.1)  # Play offline
     ok = sup.wait_state("running", m, 5)
     rec = ((sup.call("game", id=blocks) or {}).get("game") or {})
-    ctx.check("not_now_plays_offline", ok and rec.get("network") == "deny", rec.get("network"))
+    ctx.check("play_offline_waits_for_choice", ok and rec.get("network") == "deny", rec.get("network"))
     m = time.monotonic()
     sup.call("quit")
     sup.wait_state("idle", m, 8)

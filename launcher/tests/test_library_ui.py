@@ -204,48 +204,61 @@ class Actions(unittest.TestCase):
                          "It's 9.8 GB so far. Downloading it again starts from the beginning.")
 
 
+NET_ENDPOINTS = [{"host": "s.example", "port": 443, "proto": "tcp"}]
+NET_POLICY = "sha256:" + "a" * 64
+
+
 class Network(unittest.TestCase):
-    """Allow and Deny on the page, and the question before the first Play,
-    for a game that asks for network domains."""
+    """Consent applies to a particular endpoint set, including port and protocol."""
+
+    def record(self, **kw):
+        return {"state": "installed", "endpoints": NET_ENDPOINTS, "network": None,
+                "network_policy_hash": NET_POLICY, "network_grant_hash": NET_POLICY, **kw}
 
     def labels(self, **kw):
-        return [a[0] for a in lib.actions({"state": "installed", "domains": ["s.example"], **kw})]
+        return [a[0] for a in lib.actions(self.record(**kw))]
 
     def test_buttons_by_answer(self):
         self.assertEqual(self.labels(network=None), ["Play", "Allow network", "Deny network", "Delete", "Back"])
         self.assertEqual(self.labels(network="allow"), ["Play", "Deny network", "Delete", "Back"])
         self.assertEqual(self.labels(network="deny"), ["Play", "Allow network", "Delete", "Back"])
-        self.assertEqual(dict(lib.actions({"state": "installed", "domains": ["s.example"], "network": None})),
-                         {"Play": "play", "Allow network": "allow_network", "Deny network": "deny_network",
-                          "Delete": "remove", "Back": "back"})
 
     def test_not_for_every_game(self):
-        # No domains; a supervisor that doesn't keep an answer (no key);
-        # a game that can't run. An uninstalled one can still be answered.
-        self.assertNotIn("Allow network", self.labels(network=None, domains=[]))
-        self.assertNotIn("Allow network", [a[0] for a in lib.actions({"state": "installed",
-                                                                       "domains": ["s.example"]})])
-        self.assertNotIn("Allow network", self.labels(network=None, state="unplayable"))
+        self.assertNotIn("Allow network", self.labels(endpoints=[]))
+        self.assertNotIn("Allow network", self.labels(network_policy_hash=None))
+        self.assertNotIn("Allow network", self.labels(state="unplayable"))
         self.assertIn("Allow network", self.labels(network="deny", state="not_installed"))
+        self.assertFalse(lib.wants_network({"state": "installed", "domains": ["s.example"], "network": None}))
 
-    def test_asks_first_only_without_an_answer(self):
-        rec = {"state": "installed", "net_domains": ["s.example"], "network": None}
-        self.assertTrue(lib.asks_first(rec))
-        self.assertFalse(lib.asks_first({**rec, "network": "deny"}))
-        self.assertFalse(lib.asks_first({**rec, "network": "allow"}))
-        self.assertFalse(lib.asks_first({**rec, "net_domains": []}))
-        self.assertFalse(lib.asks_first({"state": "installed", "net_domains": ["s.example"]}))
-        self.assertFalse(lib.asks_first({**rec, "state": "unplayable"}))
+    def test_asks_first_without_a_matching_answer(self):
+        self.assertTrue(lib.asks_first(self.record()))
+        self.assertFalse(lib.asks_first(self.record(network="deny")))
+        self.assertFalse(lib.asks_first(self.record(network="allow")))
+        self.assertTrue(lib.asks_first(self.record(network="allow", network_grant_hash=None)))
+        self.assertTrue(lib.asks_first(self.record(network="allow", network_grant_hash="changed")))
+        self.assertFalse(lib.asks_first(self.record(endpoints=[])))
+        self.assertFalse(lib.asks_first(self.record(state="unplayable")))
 
     def test_words(self):
-        self.assertEqual(lib.network_use_text({"network": None}), "Asks the first time you play")
-        self.assertEqual(lib.network_use_text({"network": "allow"}), "Allowed")
-        self.assertEqual(lib.network_use_text({"network": "deny"}), "Not allowed. It plays offline.")
-        self.assertEqual(lib.network_use_text({"network": 5}), "Asks the first time you play")
-        self.assertEqual(lib.some_domains(["a"]), "a")
-        self.assertEqual(lib.some_domains(["a", "b"]), "a and b")
-        self.assertEqual(lib.some_domains(["a", "b", "c"]), "a, b and c")
-        self.assertEqual(lib.some_domains(["a", "b", "c", "d", "e"]), "a, b, c and 2 more")
+        self.assertEqual(lib.network_use_text(self.record()), "Asks the first time you play")
+        self.assertEqual(lib.network_use_text(self.record(network="allow")), "Allowed")
+        self.assertEqual(lib.network_use_text(self.record(network="deny")), "Not allowed. It plays offline.")
+        self.assertEqual(lib.network_use_text(self.record(network=5)), "Asks the first time you play")
+        self.assertEqual(lib.endpoint_labels(self.record()), ["s.example:443 (TCP)"])
+
+    def test_malformed_endpoints_cannot_break_display(self):
+        for value in (None, "x", 1, [{"host": []}], [{"host": "x", "port": True, "proto": "tcp"}],
+                      [{"host": "x", "port": 443, "proto": []}]):
+            self.assertEqual(lib.endpoints({"endpoints": value}), [])
+
+    def test_long_host_has_its_own_page_and_every_endpoint_is_kept(self):
+        host = ".".join(["a" * 63] * 3 + ["b" * 61])
+        endpoints = NET_ENDPOINTS + [{"host": host, "port": 65535, "proto": "udp"}] + NET_ENDPOINTS
+        pages = lib.endpoint_pages({"endpoints": endpoints})
+        self.assertEqual(len(pages), 3)
+        self.assertEqual(pages[1], [f"{host}:65535 (UDP)"])
+        self.assertEqual([label for page in pages for label in page],
+                         lib.endpoint_labels({"endpoints": endpoints}))
 
 
 class Facts(unittest.TestCase):
@@ -269,9 +282,11 @@ class Facts(unittest.TestCase):
         self.assertEqual(lib.players_text({"players": 3, "manifest": {"players": 1}}), "Up to 3 players")
 
     def test_network(self):
-        self.assertEqual(lib.network_text({"net_domains": ["a.example", "b.example"]}), "a.example, b.example")
-        self.assertEqual(lib.network_text({"manifest": {"net": {"domains": ["m.example"]}}}), "m.example")
-        self.assertEqual(lib.network_text({"manifest": {"net": {"websocket": ["w.example"]}}}), "w.example")
+        self.assertEqual(lib.network_text({"endpoints": NET_ENDPOINTS}), "s.example:443 (TCP)")
+        self.assertEqual(lib.network_text({"manifest": {"net": {"endpoints": NET_ENDPOINTS}}}),
+                         "s.example:443 (TCP)")
+        self.assertEqual(lib.network_text({"manifest": {"net": {"domains": ["m.example"]}}}),
+                         "None. It plays offline.")
 
     def test_save_text(self):
         self.assertEqual(lib.save_text({}), "No save data")
@@ -326,7 +341,7 @@ def store_record(**kw):
     rec = {"id": "0123456789abcdef", "url": "https://x.example/blocks.cmx",
            "normalized_url": "https://x.example/blocks.cmx", "state": "not_installed",
            "added": NOW - 60, "name": "blocks", "name_source": "url", "version": None, "players": None,
-           "domains": [], "notes": [], "gl": None, "stubbed_gl": [], "runtime": None, "creator": None,
+           "endpoints": [], "notes": [], "gl": None, "stubbed_gl": [], "runtime": None, "creator": None,
            "description": None, "cover": None, "size": None, "sha256": None, "final_url": None,
            "installed_at": None, "validation": None, "error": None, "unplayable": None,
            "partial": None, "last_played": None, "save": {"state": "none", "last_saved": None},
@@ -336,7 +351,7 @@ def store_record(**kw):
 
 
 def installed(**kw):
-    meta = {"name": "Blocks", "version": "2.0", "players": 2, "domains": ["scores.example"],
+    meta = {"name": "Blocks", "version": "2.0", "players": 2, "endpoints": [{"host": "scores.example", "port": 443, "proto": "tcp"}],
             "notes": [], "stubbed_gl": []}
     fields = dict(state="installed", size=5_000_000, installed_at=NOW - 30,
                   final_url="https://cdn.x.example/blocks.cmx", validation={"ok": True, "meta": meta},
@@ -361,7 +376,7 @@ class StoreRecords(unittest.TestCase):
         self.assertTrue(lib.known(rec))
         self.assertEqual(lib.version_text(rec), "2.0")
         self.assertEqual(lib.players_text(rec), "Up to 2 players")
-        self.assertEqual(lib.network_text(rec), "scores.example")
+        self.assertEqual(lib.network_text(rec), "scores.example:443 (TCP)")
         # The store's None means the manifest's players wasn't 1 to 4.
         self.assertEqual(lib.players_text(installed(players=None)), lib.NOT_PROVIDED)
         self.assertEqual(lib.version_text(installed(version=None)), lib.NOT_PROVIDED)

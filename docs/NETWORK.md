@@ -1,0 +1,396 @@
+# Game networking
+
+Implemented in the repository on 2026-10-17. Games use ordinary IPv4 TCP,
+UDP and DNS through a private network namespace, nftables and slirp4netns.
+The manifest declares the endpoints; the player grants that exact set;
+the firewall admits the public addresses resolved for those endpoints.
+Games need no proxy settings or Couchmix networking SDK. An unapproved
+game retains the offline jail.
+
+This replaces the network proposal in [milestone 021](MILESTONE_021.md).
+The [explicit proxy alternative](NETWORK_PROXY.md) remains a design
+comparison. The implementation and remaining validation work are described
+separately below; source code alone does not establish Pi performance or
+failure behavior under load.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI[Launcher: review endpoints]
+    SUP[Supervisor: committed grant and game lifetime]
+    POLICY[Python DNS and policy worker]
+    ADMIN[Python namespace helper]
+    TRANSPORT[slirp4netns: host network]
+    REMOTE[Approved remote servers]
+
+    subgraph JAIL[Game network namespace]
+        GAME[Native game]
+        DNS[127.0.0.53:53 sockets]
+        FW[nftables: default deny]
+        TAP[cmx0 TAP interface]
+        GAME <-->|Ordinary DNS| DNS
+        GAME <-->|Ordinary TCP and UDP| FW
+        FW <--> TAP
+    end
+
+    UI <-->|set_network and durable reply| SUP
+    SUP -->|Per-launch endpoint snapshot| POLICY
+    POLICY -->|Start, update and revoke| ADMIN
+    POLICY -->|Start and stop| TRANSPORT
+    DNS <-->|Passed UDP and TCP descriptors| POLICY
+    ADMIN -->|Atomic firewall updates| FW
+    TAP <-->|Passed TAP descriptor| TRANSPORT
+    TRANSPORT <-->|Ordinary host sockets| REMOTE
+```
+
+The firewall enforces destination policy. slirp4netns supplies transport
+through an already-created TAP descriptor. Its process keeps the host
+network namespace, but runs in a separate bubblewrap filesystem sandbox
+with a cleared environment, no capabilities and the runner's seccomp
+filter. It receives no game files, saves, host home directory or API socket.
+Host-loopback access, slirp DNS and port forwarding are disabled.
+[slirp4netns manual](https://github.com/rootless-containers/slirp4netns/blob/v1.3.3/slirp4netns.1).
+
+The Python helper joins the network namespace's owning user namespace,
+then the network namespace. It installs nftables rules through
+`libnftables.so.1` in-process, configures TAP through ioctl/netlink, and
+binds the DNS sockets. It then keeps only `CAP_NET_ADMIN` in that user
+namespace and installs a seccomp filter that denies further namespace
+changes, exec, process creation and other unnecessary operations. Its
+private socket accepts sequenced, typed updates and revocation commands;
+the game cannot send it commands or supply nftables source text.
+
+The DNS/policy worker and its disposable resolver processes are trusted
+host processes running as the console user. They have resource limits and,
+when launched with scopes enabled, a separate systemd scope. They do not
+currently have a filesystem sandbox. The namespace helper also retains
+the host filesystem view. Treat this code, dnspython and the host resolver
+configuration as part of the trusted implementation; slirp's filesystem
+confinement does not extend to them.
+
+The game retains its own bubblewrap capability and seccomp restrictions.
+It gets no `CAP_NET_ADMIN`, `CAP_NET_RAW`, TUN device, namespace descriptor,
+helper channel or host-network socket. Linux checks nftables and TUN
+administration against the network namespace's owning user namespace, so
+runtime setup needs no host root privileges. Image setup loads the required
+kernel modules beforehand.
+[Kernel netfilter checks](https://github.com/torvalds/linux/blob/v6.17/net/netfilter/nfnetlink.c#L613-L628),
+[netlink capability checks](https://github.com/torvalds/linux/blob/v6.17/net/netlink/af_netlink.c#L790-L851),
+[TUN implementation](https://github.com/torvalds/linux/blob/v6.17/drivers/net/tun.c#L2597-L2606).
+
+## Manifest and consent
+
+```json
+{"net":{"endpoints":[
+  {"host":"scores.example.com","port":443,"proto":"tcp"},
+  {"host":"relay.example.com","port":7777,"proto":"udp"}
+]}}
+```
+
+Installation, manifest loading and development tools share
+`network_policy.py`. Each endpoint contains exactly `host`, `port` and
+`proto`; at most 16 entries are accepted. Ports are integers from 1 to
+65535, and transports are `tcp` or `udp`. Hostnames use Python's IDNA 2003
+codec followed by strict ASCII label validation. The parser lowercases
+names, removes a trailing root dot, validates existing A-labels, deduplicates
+endpoints and sorts them. It rejects wildcards, literal IP spellings, URL
+syntax, single-label names, `.local` and `.localhost`.
+
+The policy hash covers the canonical endpoint set, policy version 1 and
+the `public-internet` scope. Records and library summaries carry
+`endpoints`, `network_policy_hash`, `network` (`null`, `allow` or `deny`)
+and `network_grant_hash`. A changed endpoint set invalidates the choice;
+reordering it does not. Historical approvals without a matching hash
+become unasked. The old `domains` field remains empty for compatibility.
+
+The launcher displays every requested host, port and transport before first
+play. Long lists have multiple pages. The choices are Allow connections,
+Play offline and Back; Game info can change the saved answer. Consent is
+console-wide per game, independent of save profiles.
+
+```json
+{"cmd":"set_network","id":"game-id","allow":true,
+ "expected_policy_hash":"sha256:..."}
+```
+
+The store rejects a stale hash as `policy_changed`. It keeps pending choices
+outside the committed record and acknowledges success after writing the
+file, renaming it and syncing the game directory and its parent. Revision
+and policy checks prevent a stale completion from changing the current
+grant. The launcher waits for a matching successful reply before launching;
+the supervisor rejects launch while a choice is pending.
+
+Launch revalidates the manifest and snapshots only a matching committed
+grant. Allowing an already-running game returns `running`: quit and launch
+again. Denying a running game tears down its session before persisting and
+acknowledging the choice. If storage fails after revocation, that run stays
+offline and the reply reports that the choice was not saved.
+
+## DNS and destination permissions
+
+The helper binds UDP and TCP at `127.0.0.53:53` in the game namespace and
+passes both sockets to the host-side worker. A read-only `/etc/resolv.conf`
+points the game there. The worker uses dnspython, with at most two
+disposable resolver processes using the host DNS configuration.
+
+```mermaid
+sequenceDiagram
+    participant G as Game
+    participant D as DNS and policy worker
+    participant R as Resolver subprocess
+    participant A as Namespace helper
+    participant F as nftables
+    G->>D: A query for scores.example.com
+    D->>D: Match declared hostname
+    D->>R: Resolve absolute name without search suffixes
+    R-->>D: IPv4 addresses and A/CNAME TTLs
+    D->>D: Filter unsafe addresses; retain unexpired leases
+    D->>A: Allowed IP, port, transport and remaining lifetime
+    A->>F: Atomic timed-set replacement
+    F-->>A: Applied
+    A-->>D: Generation and sequence acknowledgement
+    D-->>G: DNS answer with bounded TTL
+    G->>F: Ordinary connection to an admitted tuple
+```
+
+Only declared hostnames receive lookups. Undeclared names, non-IN classes
+and unsupported question types receive REFUSED without an upstream query.
+AAAA questions for declared names receive an empty answer. CNAME resolution
+does not authorize clients to query the target name separately.
+
+Address filtering removes private, loopback, link-local, CGNAT, multicast,
+documentation and other special-use IPv4 ranges. It also excludes the
+console's own addresses and directly connected non-default prefixes from
+the host route snapshot. Safe addresses from a mixed answer can still be
+used. The firewall separately rejects its fixed special-use ranges,
+including slirp's private gateway and DNS aliases. The policy is deliberately
+conservative, including all of `192.0.0.0/24`.
+[IANA IPv4 special-use registry](https://www.iana.org/assignments/iana-ipv4-special-registry).
+
+Each answer creates address leases with the minimum A/CNAME TTL, capped at
+60 seconds. The worker refreshes answers when ten seconds or less remain.
+Old addresses remain admitted until their existing leases expire, even if
+a refresh returns a different set. Shared tuples use the longest remaining
+lease among their approved hostnames. Zero-TTL and unsafe answers add no
+lease; existing unexpired leases are not extended by a failed refresh.
+The helper subtracts IPC transit time before installing kernel timeouts.
+A DNS response is sent only after the firewall update succeeds.
+
+Initial resolution has a four-second total budget, within the ten-second
+session startup timeout. Names not resolved in that budget are retried
+after launch. A DNS failure leaves the affected endpoint unavailable; it
+does not broaden access or prevent the rest of the game from starting.
+
+The resulting permission is the union of approved numeric IP/port/transport
+tuples. A game can use an admitted address directly, including one from its
+own cache. The firewall cannot distinguish TLS SNI or HTTP Host values on
+a shared CDN address, and an approved server can relay traffic elsewhere.
+TLS stays end to end; certificate verification belongs to the game.
+
+This first implementation supports IPv4 TCP and UDP at MTU 1500. IPv6 is
+disabled and rejected by the firewall. Dynamic undeclared peers, extra
+ports, LAN discovery and inbound hosting have no permission. An unmodified
+ENet client can use an approved server/port, but that does not grant arbitrary
+P2P access. External DNS requires its own approved tuple. DoH may fit inside
+approved HTTPS traffic, but learning an address does not admit it.
+
+## Firewall and session lifetime
+
+The helper installs an `inet couchmix` table before configuring TAP or the
+default route. Input, output and forwarding default to drop. An IPv4
+session gate precedes loopback and conntrack rules. Local IPv4 loopback
+remains available; external traffic uses separate timed TCP and UDP
+destination sets.
+
+An admitted new flow gets the session's conntrack mark. Subsequent original
+packets and reply traffic need that mark and the active gate. Related
+traffic is limited to ICMP errors for admitted connections. Automatic
+conntrack helpers are disabled. TCP established idle timeout is 300 seconds;
+UDP idle timeout is 30 seconds. The admission rule limits tracked admitted
+flows to 64. This does not impose a total kernel conntrack-table memory cap.
+
+DNS expiry stops new flows to expired addresses. Existing flows remain
+usable while the session is active; a DNS change cannot move them to a new
+address. A UDP flow is a conntrack tuple, so reusing the same addresses and
+ports before its idle expiry retains that flow's permission.
+
+Revocation clears the active gate, flushes conntrack, stops the DNS worker
+and kills and reaps slirp and the helper. Removing an address entry alone
+would leave established flows alive. No session is restarted automatically.
+The worker watches host link, IPv4 address and route changes through netlink
+and checks its snapshot every five seconds; a changed snapshot closes the
+session instead of rebuilding access in place.
+
+Home leaves the network session running. Cooperative pause can leave game
+network threads running too; it does not pause a remote match. Quit, exit,
+crash, cancelled launch and supervisor shutdown close the session. Worker
+control-socket EOF, helper control-socket EOF, a game pidfd, resolver
+parent-death signals and slirp's exit pipe cover process loss. On supervisor
+restart, stale network scopes are reaped before stale game scopes.
+
+The supervisor sets up networking on a launch thread, outside its lock and
+watchdog loop. A setup failure closes partial networking and releases the
+game offline. A runtime worker/helper/transport failure also disconnects
+the run. If teardown cannot be confirmed, the supervisor kills the game
+to remove its namespace. Network events record these transitions, and the
+launcher reports loss of connectivity with a toast. Reconnecting requires
+a fresh launch; there is no setup retry dialog.
+
+The standalone runner behaves differently on setup failure: it reports
+`network_setup_failed`, exits 64 and kills/reaps the held jail before
+releasing its descriptors. It does not silently continue an explicitly
+network-enabled CLI run offline. Both paths keep bubblewrap behind
+`--block-fd` during setup; closing that descriptor also releases the barrier,
+so failure cleanup must precede release.
+
+## Resource limits and observability
+
+When the caller enables scopes, each session uses a separate
+`couchmix-network-*.scope` with `MemoryMax=128M`, `MemorySwapMax=0`,
+`TasksMax=16` and `CPUWeight=25`. The direct runner does not create this
+scope. Worker, resolver and backend processes also set per-process
+`RLIMIT_NOFILE=256`, `RLIMIT_AS=128 MiB` and disable core dumps.
+
+DNS accepts at most 16 TCP clients, 32 pending requests and two resolver
+processes. Wire messages are capped at 4096 bytes, resolver time at three
+seconds, and DNS TCP request lifetime at five seconds. Each hostname keeps
+at most 64 address leases; the backend accepts at most 1024 destination
+tuples. These are implemented limits, not measured Pi capacity targets.
+
+The worker emits one-second aggregate counts for DNS queries, refused
+queries, resolution failures, current address grants and pending lookups.
+`NetworkSession.stats()` reads them, but the supervisor and
+`couchmix-dev stats` do not yet expose them. Supervisor logs record network
+state and error detail. Byte counts, per-flow diagnostics, sampled packet
+denials and bandwidth shaping are not implemented.
+
+## Code and deployment
+
+| File or area | Responsibility |
+|---|---|
+| `spike/runner/network_policy.py` | Shared endpoint validation, canonicalization and grant identity |
+| `spike/runner/network_grant.py` | Explicit developer endpoint grants and exact-set matching |
+| `spike/runner/network.py` | Session process, managed DNS, address leases, route monitoring and resource limits |
+| `spike/runner/network_linux.py` | Python namespace helper, ctypes/libnftables rules, TAP setup, descriptor handoff and slirp sandbox |
+| `spike/runner/jail.py`, `run.py` | Launch barrier, resolver file and standalone-runner lifecycle |
+| Supervisor and library | Committed permissions, launch snapshots, revocation and recovery |
+| Launcher | Endpoint display, paged consent and durable permission acknowledgement |
+| Pi setup, image and Docker | Packages, kernel prerequisites and TUN availability |
+
+The image installs slirp4netns, nftables/libnftables, dnspython and iproute2
+alongside the existing bubblewrap and seccomp dependencies. Pi setup
+arranges boot-time loading of `tun`, `nf_tables`, `nf_conntrack`, `nft_ct`,
+`nf_conncount`, `nft_connlimit` and `nf_conntrack_netlink`. It does not change
+the host firewall, routes or forwarding. Docker's development jail options
+expose `/dev/net/tun` and relax Docker's outer namespace restrictions; the
+game's own sandbox still applies.
+
+Development mode grants no network permission by itself. Repeat
+`--allow-network HOST:PORT/PROTO` for every declared endpoint with
+`python3 -m runner.run`, `couchmix-dev run` or `couchmix-dev push --launch`.
+The canonical grant must equal the entire manifest endpoint set. Omitting
+the flag launches offline. A dev-tool grant lasts for that invocation,
+including watch rebuilds, and is not saved in project settings. There is
+no development-only LAN exception.
+
+## Validation and remaining work
+
+The Linux integration checks below passed in disposable Docker containers
+on 2026-10-17. The fixtures create synthetic remote addresses inside the
+container; the networking implementation runs as UID 1000. These checks
+exercise the kernel firewall and slirp with real packets, without internet
+access or changes to the host's network configuration.
+
+| Check | Verified behavior |
+|---|---|
+| [Full worker and jail](../spike/runner/tests/network_session_integration.py) | Actual `Jail` and `NetworkSession`; ordinary `getaddrinfo`, TCP and UDP; managed DNS over UDP and TCP; undeclared names refused without upstream forwarding; undeclared ports and gateway traffic denied; existing TCP/UDP and DNS stopped by revocation; worker descendants reaped while the game remains alive |
+| [Linux backend](../spike/runner/tests/network_linux_integration.py) | Owner-namespace entry and TAP descriptor handoff; DNS socket handoff; TCP/UDP transport; 64-flow cap; expired permissions deny new flows while existing flows continue; game attempts to open a raw socket, access TUN or administer nftables denied; explicit revocation and controller-EOF cleanup |
+
+Run the full-worker check from the repository root with the existing test
+image. Its [module docstring](../spike/runner/tests/network_session_integration.py)
+lists dependencies; the backend script documents its fixture and the
+`COUCHMIX_NETWORK_TEST_EOF=1` variant.
+
+```sh
+docker run --rm --network none --privileged --init --user 0 \
+  -e PYTHONPATH=/repo/spike -e PYTHONDONTWRITEBYTECODE=1 \
+  --mount type=bind,src="$PWD",dst=/repo,readonly \
+  --entrypoint python3 couchmix-network-backend:check \
+  /repo/spike/runner/tests/network_session_integration.py
+```
+
+The root fixture constructs the disposable container's synthetic remote
+namespace, route and upstream DNS server. It starts the real jail and
+session as UID 1000. The test omits the graphics shim, compositor, systemd
+scope and supervisor/launcher flow.
+
+Repository unit tests also cover policy parsing, retained and shared DNS
+leases, mixed safe/unsafe answers, firewall publication, committed grants,
+launcher consent and developer flags.
+
+Functional hardware checks passed on the Pi on 2026-10-17, using kernel
+`6.18.50+rpt-rpi-2712`, bubblewrap 0.12.0 and slirp4netns 1.2.1. Sources
+were copied to a temporary directory; the running console was not updated.
+
+- The full-worker fixture passed inside an outer bubblewrap network and
+  filesystem sandbox, with synthetic servers and DNS isolated from the
+  Pi's host routes and resolver. The game and networking worker ran as
+  UID 1000. TCP/UDP, managed DNS, endpoint denial, live-flow revocation and
+  descendant cleanup passed.
+- The [Pi smoke test](../spike/runner/tests/network_pi_smoke.py) passed over
+  the Pi's real network, with a separate user systemd scope. It checked
+  HTTP to `example.com:80`, UDP DNS to `one.one.one.one:53`, direct access
+  to an approved numeric address, and denial of undeclared names, ports,
+  addresses and the slirp gateway. AAAA answers were empty, IPv6 was
+  disabled, and native IPv6 and mapped-address bypass attempts failed.
+  Revocation stopped new TCP connections, existing UDP traffic and DNS
+  while the game stayed alive. All five networking processes were reaped,
+  and the network scope disappeared.
+
+Both checks omitted the graphics/audio shim, compositor and launcher.
+They establish functional behavior on the hardware, not performance under
+load or a complete console release check. Temporary test sources and
+fixtures were removed afterward.
+
+The release checks still need to cover:
+
+- The complete supervisor, library and launcher launch path on the Pi and
+  Docker, plus connectivity changes while a game runs.
+- Pending DNS requests during revocation and component death at each setup
+  and play stage. Extend the controller-EOF checks to whole-process failure
+  and confirm descriptor, namespace and scope cleanup.
+- DNS and connection floods, conntrack pressure, large transfers and paused
+  games while checking Home latency and watchdog responsiveness.
+- Pi latency, UDP loss, throughput and CPU against an unrestricted baseline.
+  Add worker/helper filesystem confinement and evaluate further syscall
+  restrictions without breaking the required namespace and resolver work.
+- Expose network counters to the launcher and developer tools. Add byte
+  accounting before choosing a bandwidth cap.
+
+IPv6 requires equivalent address policy and tests. LAN/P2P access needs a
+separate permission contract. If slirp performance proves inadequate,
+pasta is a possible transport replacement; its automatic forwarding and
+host-address mapping defaults need review. A veth/NAT implementation would
+instead require a privileged broker and host-rule cleanup. The explicit
+proxy alternative reduces the transport surface but requires game support.
+[pasta manual](https://passt.top/builds/latest/web/passt.1.html),
+[nftables manual](https://netfilter.org/projects/nftables/manpage.html).
+
+## Switch and Steam
+
+Nintendo's public documentation describes parental controls for
+communication in specific games and online-service membership requirements.
+It does not document the underlying general socket restrictions or a
+per-game hostname allowlist. Avoid inferring its closed implementation.
+[Nintendo controls](https://www.nintendo.com/en-gb/Support/Parental-Controls/How-to-Set-Up-Adjust-or-Remove-Parental-Controls-on-Nintendo-Switch-1494771.html).
+
+Valve states that its Linux runtime container, pressure-vessel, does not
+establish a security boundary between games and the desktop. Steam
+Datagram Relay authenticates, encrypts and rate-limits traffic routed
+through that service; it does not establish a universal firewall for a
+native game's other sockets. Steam's client download-speed setting is
+separate from game traffic.
+[Valve runtime](https://github.com/ValveSoftware/steam-runtime/blob/master/doc/possible-designs.md),
+[Steam Datagram Relay](https://partner.steamgames.com/doc/features/multiplayer/steamdatagramrelay),
+[download limit](https://help.steampowered.com/en/faqs/view/163c-7c89-406e-2f63).

@@ -6,7 +6,7 @@ read them (docs/MILESTONE_021.md, "The cart").
    "exec": ["bin/game", "--fullscreen"], "env": {"GAME_DATA": "/app/assets"},
    "runtime": "couchmix-1", "save": {"max_bytes": 16777216},
    "native_scale": false,             (true: the game sees a 4K TV as it is, not as 1920x1080)
-   "net": {"endpoints": [...]}}       (net: kept, not read: future work)
+   "net": {"endpoints": [...]}}       (net: exact public-internet destinations)
 
 The library's validator checks a cart against these at install, from the
 zip; the supervisor checks them again at each launch, from the tree, since
@@ -15,6 +15,8 @@ a dev cart is copied by hand. Standard library only.
 
 import json
 import struct
+
+from runner import network_policy
 
 FORMAT = 1
 RUNTIME = "couchmix-1"
@@ -117,6 +119,11 @@ class Manifest:
         if fmt != FORMAT:
             raise Refused("format_unsupported", f"made for cart format {fmt}; this console plays format {FORMAT}")
         self.raw = obj
+        try:
+            self.endpoints = network_policy.canonical_endpoints(obj)
+        except network_policy.PolicyError as error:
+            raise Refused("manifest_damaged", str(error)) from None
+        self.network_policy_hash = network_policy.policy_hash(self.endpoints)
         name = obj.get("name")
         self.name = name if isinstance(name, str) else None
 

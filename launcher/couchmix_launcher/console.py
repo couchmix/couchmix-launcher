@@ -457,6 +457,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # command -> [id, ...] in the order sent, for replies that don't name
         # the game: the supervisor answers one connection's commands in order.
         self.pending = {}
+        self.network_pending = {}  # game id -> unacknowledged durable choice
         # Launching: the window clears first (see backend.py), then "launch".
         self.launch_cmd = None
         self.launch_waiting = False  # sent; until the state changes or it fails
@@ -767,6 +768,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.log("home_press", source=source, state=self.state, setup=self.setup["step"])
             return  # the first-time setup ends on home, by its own steps
         if action == "home":  # from the keyboard or the power button
+            for request in self.network_pending.values():
+                request["launch"] = None
             self.log("home_press", source=source, state=self.state)
             if self.state in GAME_FRONT:
                 self.sup.send(cmd="home")
@@ -848,6 +851,20 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         key = self.dlg
         if focus is None:
             return
+        if key[0] == "confirm" and key[1].get("cmd") == "network":
+            c = key[1]
+            if action == "back":
+                request = self.network_pending.get(c["id"])
+                if request:
+                    request["launch"] = None
+                self.confirm = None
+                return
+            if c.get("waiting"):
+                return
+            if action in ("up", "down"):
+                pages = lib.endpoint_pages(c)
+                c["page"] = max(0, min(len(pages) - 1, c.get("page", 0) + (-1 if action == "up" else 1)))
+                return
         if action in ("left", "right"):
             new = "yes" if action == "left" else "no"
             if new != focus:
@@ -886,7 +903,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def answer_confirm(self, c, yes):
         cmd = c["cmd"]
         if cmd == "network":
-            # Not now plays it offline: B, or A on Not now.
             return self.answer_network(yes)
         if not yes:
             self.log("confirm_cancel", cmd=cmd, id=c["id"])
@@ -917,6 +933,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def dialog_hints(self):
         d = self.dialog_view()
+        if d.get("kind") == "network":
+            if d.get("waiting"):
+                return [("B", "Back")]
+            more = [("Up/Down", "Connections")] if d.get("pages", 1) > 1 else []
+            return [("B", "Back")] + more + [("A", "Select")]
         return [("B", d.get("no") or "Cancel"), ("A", "Select")]
 
     def on_input(self, msg):
@@ -1469,12 +1490,16 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         network permission (the answer that changes it, both until there
         is one), Delete and Clear save data.
 
-        The suspended game's is Resume alone: the supervisor refuses the
-        rest while the game runs (store.py), and Close game is in its
-        Options menu. While it closes, nothing."""
+        The suspended game can resume or revoke an existing network grant.
+        Close game is in its Options menu. While it closes, nothing."""
         gid = self.page
         if ("game", gid) == self.paused_key():
-            return [] if self.quitting() else [("Resume", "resume")]
+            if self.quitting():
+                return []
+            acts = [("Resume", "resume")]
+            if lib.wants_network(self.page_rec or {}) and lib.network_choice(self.page_rec or {}) == "allow":
+                acts.append(("Deny network", "deny_network"))
+            return acts
         acts = [a for a in lib.actions(self.page_rec or {}, self.downloads.get(gid)) if a[1] != "back"]
         if gid in self.blocked:
             return [("Play anyway", "play") if a[1] == "play" else a for a in acts]
@@ -1524,10 +1549,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         elif cmd in ("allow_network", "deny_network"):
             allow = cmd == "allow_network"
             self.log("network_press", id=gid, allow=allow)
-            if self.set_network(gid, allow):
-                # The button pressed goes, and its opposite takes the focus.
-                self.page_sel = "Deny network" if allow else "Allow network"
-            else:
+            if allow:
+                self.ask_network(gid)
+            elif not self.set_network(gid, False):
                 self.say(NOT_ANSWERING)
         elif cmd in lib.CONFIRM:
             self.ask_confirm(cmd, gid)
@@ -1549,40 +1573,78 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.sup.send(cmd="reset_failures", game=gid)
         launch = {"cmd": "launch", "game": gid}
         rec = self.game_rec(gid) or {}
+        if gid in self.network_pending:
+            self.say("The console is still saving the network choice.")
+            return
         if lib.asks_first(rec):
-            self.confirm = {"cmd": "network", "id": gid, "name": self.name_of(gid),
-                            "domains": lib.domains(rec), "launch": launch}
-            self.log("confirm_open", cmd="network", id=gid)
+            self.ask_network(gid, launch)
         else:
             self.play(launch)
 
+    def ask_network(self, gid, launch=None):
+        rec = self.game_rec(gid) or {}
+        if gid in self.network_pending:
+            self.say("The console is still saving the network choice.")
+            return
+        self.confirm = {"cmd": "network", "id": gid, "name": self.name_of(gid),
+                        "endpoints": lib.endpoints(rec), "network_policy_hash": rec["network_policy_hash"],
+                        "launch": launch}
+        self.log("confirm_open", cmd="network", id=gid)
+
     def answer_network(self, allow):
-        """Allow or Not now (B, or A on it), then the launch it was asked for. The
-        answer goes first: the supervisor reads the record at launch, and
-        answers one connection's commands in order."""
-        c, self.confirm = self.confirm, None
+        """Keep the launch pending until the server confirms a durable choice."""
+        c = self.confirm
         self.log("network_answer", id=c["id"], allow=allow)
-        if not self.set_network(c["id"], allow):
+        if not self.set_network(c["id"], allow, launch=c["launch"], dialog=c,
+                                policy_hash=c["network_policy_hash"]):
+            self.confirm = None
             self.say(NOT_ANSWERING)
             return
-        self.play(c["launch"])
+        c["waiting"] = True
 
-    def set_network(self, gid, allow):
-        if not self.sup.send(cmd="set_network", id=gid, allow=allow):
+    def set_network(self, gid, allow, launch=None, dialog=None, policy_hash=None):
+        if gid in self.network_pending:
+            self.say("The console is still saving the network choice.")
+            return True
+        policy_hash = policy_hash or (self.game_rec(gid) or {}).get("network_policy_hash")
+        if not policy_hash or not self.sup.send(cmd="set_network", id=gid, allow=allow,
+                                                expected_policy_hash=policy_hash):
             return False
-        self.pending.setdefault("set_network", []).append(gid)
-        # Shown now, not after the round trip: the page's buttons change
-        # under the focus. A refusal fetches the record again.
-        for rec in self.games + ([self.page_rec] if self.page_rec else []):
-            if rec.get("id") == gid:
-                rec["network"] = "allow" if allow else "deny"
+        self.network_pending[gid] = {"allow": allow, "policy_hash": policy_hash, "launch": launch,
+                                     "dialog": dialog}
         return True
 
     def on_network(self, msg):
-        gid = self.replied("set_network")
-        if msg.get("ok"):
+        gid = msg.get("id")
+        request = self.network_pending.pop(gid, None) if isinstance(gid, str) else None
+        if request is None:
+            return  # unrelated or late reply; it must never initiate a launch
+        still_asking = self.confirm is request["dialog"] and self.confirm is not None
+        if still_asking:
+            self.confirm = None
+        choice = "allow" if request["allow"] else "deny"
+        policy_hash = request["policy_hash"]
+        acknowledged = (msg.get("ok") is True and msg.get("network") == choice
+                        and msg.get("network_policy_hash") == policy_hash
+                        and msg.get("network_grant_hash") == policy_hash)
+        current = self.game_rec(gid) or {}
+        if acknowledged and current.get("network_policy_hash") == policy_hash:
+            for rec in self.games + ([self.page_rec] if self.page_rec else []):
+                if rec.get("id") == gid and rec.get("network_policy_hash") == policy_hash:
+                    rec.update(network=choice, network_grant_hash=policy_hash)
+            if self.page == gid:
+                self.page_sel = "Deny network" if request["allow"] else "Allow network"
+            if request["launch"] and still_asking and self.state == "idle":
+                self.play(request["launch"])
             return
-        self.say(lib.command_error(msg, self.other_game))
+        error = msg if not msg.get("ok") else {"error": "policy_changed"}
+        if msg.get("error") == "storage_error":
+            if not request["allow"] and self.game == gid and self.state != "idle":
+                self.say("Offline for this play. Could not save the choice; it may connect next time.")
+            else:
+                self.say("The network choice couldn't be saved. Try again.")
+        else:
+            self.say(lib.command_error(error, self.other_game))
         self.log("command_refused", cmd="set_network", id=gid, error=msg.get("error"),
                  detail=msg.get("detail"))
         self.refresh_library()  # and the page: what the supervisor kept
@@ -2665,6 +2727,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # running may have ended without an event: drop both, or a stale
         # "downloading" would outrank the record forever.
         self.pending.clear()
+        if self.network_pending:
+            self.network_pending.clear()
+            if self.confirm and self.confirm.get("cmd") == "network" and self.confirm.get("waiting"):
+                self.confirm = None
+            self.say(NOT_ANSWERING)
         self.downloads.clear()
         self.launch_failed()
 
@@ -2760,6 +2827,14 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         ev, rt = msg.get("event"), msg.get("reply_to")
         if ev == "state":
             self.set_state(msg, True)
+        elif ev == "network":
+            # Setup can fail before the first frame; worker failure can happen
+            # later. The supervisor has already closed the network session.
+            game, cart = string(msg.get("game")), string(msg.get("cart"))
+            relevant = ((game and game in (self.game, (self.starting or {}).get("game")))
+                        or (cart and cart in (self.cart, (self.starting or {}).get("cart"))))
+            if relevant and msg.get("state") == "offline" and msg.get("detail"):
+                self.say("Network unavailable. Playing offline.")
         elif ev == "pad_lost":
             # The supervisor suspends the game; the toast waits for home.
             slot = msg.get("slot")
@@ -2930,7 +3005,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         for i, g in enumerate(self.games):
             if g.get("id") == gid:
                 self.games[i] = {**g, **{k: rec[k] for k in ("state", "name", "has_save", "size",
-                                                             "network", "domains") if k in rec}}
+                                                             "network", "endpoints", "network_policy_hash",
+                                                             "network_grant_hash") if k in rec}}
 
     def on_add(self, msg):
         pending, self.add_pending = self.add_pending, None
@@ -3219,9 +3295,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         facts = [("Played", lib.playtime_text(rec)), ("Last played", lib.last_played_text(rec)),
                  ("Version", lib.version_text(rec)), ("Size", lib.size_text(rec, dl)),
                  ("Players", lib.players_text(rec))]
-        # Where it connects, and whether it may: a supervisor from before
-        # the network question lets it, and keeps no answer.
-        facts.append(("Network", ", ".join(lib.domains(rec))))
+        facts.extend(("Connection", label) for label in lib.endpoint_labels(rec))
         if lib.wants_network(rec):
             facts.append(("Network use", lib.network_use_text(rec)))
         facts += [("Save data", lib.save_fact(rec)), ("Address", rec.get("url") or rec.get("normalized_url"))]
@@ -3312,10 +3386,22 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                     "body": safe(f"{c['paused']} is saved and closed first. One game runs at a time.", 400),
                     "yes": "Close and start", "no": "Cancel"}
         if self.confirm and self.at_screens() and self.confirm["cmd"] == "network":
+            c = self.confirm
+            if c.get("waiting"):
+                return {"kind": "network", "title": "Saving network choice...",
+                        "body": "The game starts after the console saves your choice." if c.get("launch")
+                                else "Waiting for the console to save your choice.",
+                        "yes": "Saving...", "no": "Play offline", "waiting": True}
             title, body = lib.NET_ASK
-            return {"kind": "network", "title": safe(title.format(name=self.confirm["name"]), 300),
-                    "body": safe(body.format(domains=lib.some_domains(self.confirm["domains"])), 600),
-                    "yes": "Allow", "no": "Not now"}
+            pages = lib.endpoint_pages(c) or [[]]
+            page = min(c.get("page", 0), len(pages) - 1)
+            text = body.format(endpoints="\n".join(pages[page]))
+            if len(pages) > 1:
+                text += f"\nConnections: page {page + 1} of {len(pages)}"
+            return {"kind": "network", "title": safe(title.format(name=c["name"]), 300),
+                    "body": "\n".join(safe(line, 300) for line in text.splitlines()),
+                    "yes": "Allow connections", "no": "Play offline" if c.get("launch") else "Deny network",
+                    "pages": len(pages)}
         if self.confirm and self.at_screens() and self.confirm["cmd"] == "profile_switch":
             c = self.confirm
             who = safe((self.current() or {}).get("name") or "this profile", 40)

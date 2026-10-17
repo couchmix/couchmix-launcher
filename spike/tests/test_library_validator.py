@@ -549,12 +549,11 @@ class NetRules(Base):
     def test_endpoints_are_kept_and_nothing_asks(self):
         eps = [{"host": "Scores.Example.com", "port": 443, "proto": "tcp"},
                {"host": "relay.example.com.", "port": 7777, "proto": "udp"},
-               {"host": "nas", "port": 1, "proto": "tcp"}, {"host": "bücher.de", "port": 65535, "proto": "udp"}]
+               {"host": "bücher.de", "port": 65535, "proto": "udp"}]
         m = self.accepted(self.net(eps))["meta"]
         self.assertEqual(m["endpoints"], [{"host": "scores.example.com", "port": 443, "proto": "tcp"},
                                           {"host": "relay.example.com", "port": 7777, "proto": "udp"},
-                                          {"host": "nas", "port": 1, "proto": "tcp"},
-                                          {"host": "bücher.de", "port": 65535, "proto": "udp"}])
+                                          {"host": "xn--bcher-kva.de", "port": 65535, "proto": "udp"}])
         self.assertEqual(m["domains"], [])
 
     def test_no_net(self):
@@ -581,6 +580,7 @@ class NetRules(Base):
     def test_hosts(self):
         cases = {
             "*.example.com": "wildcard", "*": "wildcard",
+            "nas": "local network", "game.local": "local network", "a._tcp.example": "not a host",
             "127.0.0.1": "IP", "10.0.0.7": "IP", "::1": "IP", "[2001:db8::1]": "IP",
             "localhost": "localhost", "game.localhost": "localhost", "LOCALHOST.": "localhost",
             "example.com:8080": "port", "https://example.com": "scheme", "example.com/path": "path",

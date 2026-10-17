@@ -323,8 +323,15 @@ rows in view and the top quarter of the next, so it's plain there's more.
 Game info, laid out as Settings, has the game's buttons down the left
 (what A on its tile does: Play, Download or Cancel download; then the
 network permission, Delete, Clear save data; for the suspended game,
-Resume alone) and only the facts its record has, first how long it's been
+Resume and, when allowed, Deny network) and only the facts its record has, first how long it's been
 played ("3 h 20 min", the supervisor's count of time in front) and when.
+
+Network consent lists each requested host, port and TCP or UDP transport.
+Up and Down page through longer lists. Allow connections or Play offline
+waits for the supervisor to confirm that the choice was saved before
+launching; B goes back without starting the game. Changes to the requested
+connections require a new choice. Deny network on a suspended game revokes
+its current connections.
 
 ## Pads
 

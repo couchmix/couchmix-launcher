@@ -4,7 +4,8 @@
 # Screen Sharing shows it and the keyboard plays it. See console/start.
 # Games run in bwrap's jail, which needs user namespaces and a /proc it
 # may mount again: couchmix-dev up runs the container with seccomp,
-# systempaths and apparmor unconfined (JAIL_OPTS there).
+# systempaths and apparmor unconfined, and /dev/net/tun for transparent
+# networking inside each game's namespace (JAIL_OPTS there).
 #
 # couchmix-dev up builds and runs it (README.md); by hand, it's built on
 # the launcher's sim image, which is built on the spike's. From the repo
@@ -21,7 +22,7 @@
 #
 #   docker run -d --rm --name couchmix-dev -p 127.0.0.1:5901:5900 \
 #     --security-opt seccomp=unconfined --security-opt systempaths=unconfined \
-#     --security-opt apparmor=unconfined \
+#     --security-opt apparmor=unconfined --device /dev/net/tun \
 #     -v couchmix-dev-state:/home/couch/couchmix couchmix-dev
 #   open vnc://:any@localhost:5901
 #   docker stop couchmix-dev          # quits the game first, so it saves
@@ -44,8 +45,12 @@ FROM ${BASE}
 USER root
 # tini as PID 1: it reaps whatever a restarted service leaves behind and
 # hands docker stop's SIGTERM to console/start.
-RUN apt-get update && apt-get install -y --no-install-recommends wayvnc tini \
-    && rm -rf /var/lib/apt/lists/*
+# Base images are reused across dev builds. Install the network worker's
+# dependencies here too so an existing base gains transparent networking.
+COPY spike/pi/steps/packages.sh /tmp/couchmix-packages.sh
+RUN bash -c '. /tmp/couchmix-packages.sh && apt-get update \
+      && apt-get install -y --no-install-recommends wayvnc tini "${PKGS_NETWORK[@]}"' \
+    && rm -rf /var/lib/apt/lists/* /tmp/couchmix-packages.sh
 USER couch
 WORKDIR /home/couch
 

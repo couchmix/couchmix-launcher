@@ -3,7 +3,7 @@ records. Pure logic, no Qt, so it can be tested anywhere.
 
 A record is what the supervisor's "library" (one per game) or "game" (the
 full record) replies carry: id, url, name, state, size, has_save,
-last_played, and on the full record the manifest, network domains, save
+last_played, and on the full record the manifest, network endpoints, save
 details, the last error and notes. Fields can be missing, since a game that
 was never downloaded has no manifest. A download event ({id, state, got,
 total, rate, error}, and while verifying how far the check has got:
@@ -12,14 +12,14 @@ it lasts. A no_space error says what the download needs and what's free
 (need, free, in bytes) when it knows.
 
 The supervisor's library (library/store.py) flattens the manifest into the
-record: version, players and domains are None or empty until a download
+record: version, players and endpoints are None or empty until a download
 has been validated, and players is None when the manifest's value isn't 1
 to 4 (absent already became 1). A game refused at validation or by the
 supervisor carries unplayable: {reason, detail, source}; the save is
-{state, last_saved}. The older spellings (manifest, net_domains,
-gl_stubbed, save.mtime) are read too. network is the player's answer for a
-game that asks for network domains: "allow", "deny", or None until asked;
-a supervisor without the key can't keep a game offline.
+{state, last_saved}. The older spellings (manifest, gl_stubbed, save.mtime) are read too.
+network is the player's answer for the endpoint set identified by
+network_policy_hash: "allow", "deny", or None until asked. A committed
+answer has a matching network_grant_hash.
 """
 
 import datetime
@@ -104,14 +104,16 @@ COMMAND_ERRORS = {
     "downloading": "It's downloading. Cancel the download first.",
     "no_such_game": "That game isn't in the library anymore.",
     "disk_error": "The console couldn't write to its storage.",
+    "policy_changed": "The game's requested connections changed. Review them before choosing again.",
+    "network_save_failed": "The network choice couldn't be saved. Try again.",
+    "network_pending": "The console is still saving the network choice.",
 }
 COMMAND_DEFAULT = "That didn't work. Try again."
 
-# Before the first Play of a game that asks for the network. A is Allow,
-# B is Not now: either way the game starts, and Not now keeps it offline.
+# Before the first Play of a game that asks for connections. B leaves the
+# question without changing a choice; Play offline is an explicit answer.
 NET_ASK = ("Let {name} use the network?",
-           "It wants to connect to {domains}. Not now plays it offline. "
-           "You can change this in its Game info.")
+           "Requested connections:\n{endpoints}\nYou can change this in Game info.")
 
 # Delete is the supervisor's "remove": the game and its cart go, its save
 # stays (milestone 015: one Delete for Uninstall and Remove from library).
@@ -229,7 +231,7 @@ def known(rec):
     not the key."""
     if isinstance(rec.get("manifest"), dict) or isinstance(rec.get("validation"), dict):
         return True
-    return any(rec.get(k) is not None for k in ("version", "players", "net_domains"))
+    return any(rec.get(k) is not None for k in ("version", "players")) or bool(endpoints(rec))
 
 
 def split_url(url):
@@ -288,40 +290,54 @@ def size_text(rec, dl=None):
     return NOT_KNOWN
 
 
-def domains(rec):
-    d = rec.get("net_domains")
-    if d is None:
-        d = rec.get("domains")  # the store's spelling
-    if d is None:
-        net = manifest(rec).get("net") or {}
-        d = net.get("domains") or net.get("websocket") if isinstance(net, dict) else None
-    return [str(x) for x in d] if isinstance(d, list) else []
+def endpoints(rec):
+    """Validated display fields. Policy identity always comes from the server."""
+    values = rec.get("endpoints")
+    if values is None:
+        net = manifest(rec).get("net")
+        values = net.get("endpoints") if isinstance(net, dict) else None
+    if not isinstance(values, list):
+        return []
+    return [dict(host=x["host"], port=x["port"], proto=x["proto"])
+            for x in values[:16] if isinstance(x, dict) and isinstance(x.get("host"), str)
+            and 0 < len(x["host"]) <= 253 and type(x.get("port")) is int
+            and 1 <= x["port"] <= 65535 and x.get("proto") in ("tcp", "udp")]
+
+
+def endpoint_labels(rec):
+    return [f'{x["host"]}:{x["port"]} ({x["proto"].upper()})' for x in endpoints(rec)]
+
+
+def endpoint_pages(rec):
+    """Every requested connection is reachable without clipping long hosts."""
+    pages, page, length = [], [], 0
+    for label in endpoint_labels(rec):
+        if page and (len(page) == 3 or length + len(label) > 210):
+            pages.append(page)
+            page, length = [], 0
+        page.append(label)
+        length += len(label)
+    return pages + ([page] if page else [])
 
 
 def network_text(rec):
     if not known(rec):
         return NOT_KNOWN
-    d = domains(rec)
+    d = endpoint_labels(rec)
     return ", ".join(d) if d else "None. It plays offline."
 
 
-def some_domains(d, most=3):
-    """The first few, for a sentence; Game info lists them all."""
-    if len(d) <= most:
-        return " and ".join([", ".join(d[:-1]), d[-1]] if len(d) > 1 else d)
-    return f"{', '.join(d[:most])} and {len(d) - most} more"
-
-
 def network_choice(rec):
-    """allow, deny, or None: not asked yet."""
+    """A choice applies only to the endpoint set the player reviewed."""
     v = rec.get("network")
-    return v if v in ("allow", "deny") else None
+    policy = rec.get("network_policy_hash")
+    return v if v in ("allow", "deny") and policy and rec.get("network_grant_hash") == policy else None
 
 
 def wants_network(rec):
-    """The game asks for network domains, and the supervisor keeps the
-    player's answer (its records carry network, even when it's None)."""
-    return "network" in rec and bool(domains(rec)) and rec.get("state") != "unplayable"
+    """The server supplies both requested endpoints and their policy identity."""
+    return ("network" in rec and bool(endpoints(rec)) and isinstance(rec.get("network_policy_hash"), str)
+            and bool(rec["network_policy_hash"]) and rec.get("state") != "unplayable")
 
 
 def asks_first(rec):

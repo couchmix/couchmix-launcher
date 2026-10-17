@@ -1,5 +1,11 @@
 # Milestone 021: a runner of our own
 
+Networking follow-up, 2026-10-17: the repository now implements opt-in
+IPv4 TCP/UDP access through namespace-local nftables and slirp4netns.
+[Game networking](NETWORK.md) describes the current code, permission
+model and remaining validation. The results below record the original
+native-runner milestone; they do not establish networking test results.
+
 Every game Couchmix plays is a wasmcart cart, run by wasmcart-native: an
 external project carried as a fork with some 55 of our commits on it,
 built with a 266 MB libnode on every Pi, sim and dev image, and pinned in
@@ -12,9 +18,9 @@ corpus, about 11k lines of tests, couchmix-dev's build flow and the docs.
 Decided on 2026-10-16: wasmcart goes, and in its place comes a runner of
 our own that runs native aarch64 code inside a jail. This milestone builds
 the runner, the cart, the jail and the pads, moves every piece of the
-console over, and takes wasmcart out. A game's network, today the runner's
-domain allowlist, is the next milestone's (Future work, below): in this
-one every game is offline.
+console over, and takes wasmcart out. At this milestone's completion every
+game was offline; the networking follow-up below replaces the old runner's
+domain allowlist with explicit endpoint grants.
 
 ## Results
 
@@ -541,7 +547,8 @@ passed in a second run with couchmix-bt on its fake backend for them
 
 ### Left
 
-- **A game's network** is the next milestone (Future work, below).
+- **A game's network** was deferred from these runs. The follow-up now
+  implements it; see [Game networking](NETWORK.md) for validation status.
 - **Games at 1080p on a 4K TV, on the Pi** (above): with the player's 4K
   kept in Settings, `wlr-randr` says scale 2 and system.jsonl has the
   `mode_set` with `scale: 2` (no second modeset, the TV not resyncing
@@ -669,10 +676,12 @@ reason that says so. `env` can't set `LD_*` or the `SDL_*` keys the runner
 owns. `runtime` names the libraries the game was built against:
 `couchmix-1` is Raspberry Pi OS trixie's aarch64 set, which the image pins
 (SDL 2.32, Mesa 26, glibc 2.41). `save.max_bytes` defaults to 16 MiB and
-is capped at 256 MiB. `net` is reserved for the next milestone: the
-validator checks its shape as Future work defines it and keeps the
-endpoints in the record, and nothing reads them yet. A game's `domains`
-are always empty, so the launcher never asks about the network.
+is capped at 256 MiB. `net.endpoints` declares up to 16 exact host, port
+and transport entries. Shared validation canonicalizes them and computes
+a policy hash. The launcher displays those endpoints and asks for consent;
+the supervisor enables networking only for a matching committed grant.
+The older `domains` field remains empty. See [Game networking](NETWORK.md)
+for the full declaration and consent contract.
 `native_scale` (true or false, default false; added 2026-10-17, Results)
 says the game is to be told of a 4K TV as it is, not as a 1920x1080 screen.
 
@@ -722,7 +731,8 @@ inside:
 | `/run/user/UID/pipewire-0`, `/run/user/UID/pulse/native` | the session's PipeWire | read-only, on a fresh tmpfs runtime dir; SDL2 (and libpulse, OpenAL) tries PulseAudio's before PipeWire's |
 | `/sys/dev/char`, `/sys/devices`, `/sys/class/drm`, `/sys/bus/platform` | the host | read-only: Mesa finds the GPU through them |
 | `/proc` | new | its own PID namespace |
-| the network | a new namespace | loopback only, and nothing on it |
+| the network | a new namespace | loopback only by default; approved launches add TAP, managed DNS and a destination firewall |
+| `/etc/resolv.conf` on approved launches | runner-generated file | read-only; points at the managed resolver on `127.0.0.53` |
 
 User, PID, network, IPC, UTS and cgroup namespaces are all new, and a
 nested user namespace is refused (`--disable-userns`). No capabilities, a
@@ -1105,47 +1115,55 @@ the Defold and wat carts go.
 
 ## Out of scope
 
-- A game's network: Future work, below. Every game runs offline.
+- Game networking was outside the original native-runner milestone. The
+  follow-up below implements explicit endpoint access.
 - Any format but ours: no Flatpak, no libretro.
 - Keyboard input for games, as decided 2026-10-06.
 - Intel Macs: the sim is aarch64 only.
 
 ## Future work: the network door
 
-Kept here so the design isn't lost. The manifest declares endpoints:
+Implemented as a follow-up on 2026-10-17; this heading remains for existing
+links. The current architecture is in [Game networking](NETWORK.md).
+The earlier SOCKS/CONNECT proposal remains in
+[Explicit proxy alternative](NETWORK_PROXY.md). The manifest declares:
 
 ```json
-"net": {"endpoints": [
+{"net": {"endpoints": [
   {"host": "scores.example.com", "port": 443, "proto": "tcp"},
   {"host": "relay.example.com", "port": 7777, "proto": "udp"}
-]}
+]}}
 ```
 
-Hostnames only, no wildcards, no IP literals, no localhost; port 1 to
-65535; proto `tcp` or `udp`; at most 16. The consent screen lists host and
-port, the store resets its answer when the list changes, and the
-supervisor passes `--endpoint HOST:PORT/PROTO` only when the record's
-`network` is `allow`, as it passes `--no-net` today.
+`network_policy.py` validates and hashes the canonical endpoint set.
+The library binds a durable player choice to that hash; the launcher waits
+for acknowledgement before launching. Changing the set requires new consent.
+The supervisor snapshots a matching grant and starts a `NetworkSession`
+from `network.py` while bubblewrap holds the game behind `--block-fd`.
 
-With endpoints, the supervisor serves a door on `127.0.0.1:1080` in the
-jail's network namespace, from outside it: a short-lived helper joins the
-jail's user and network namespaces (the jail's owner may), binds the
-listening socket, and hands it back over SCM_RIGHTS, so nothing of ours
-runs inside. The door speaks SOCKS5 with hostnames (`socks5h`) and HTTP
-CONNECT, plus the absolute-form request `http_proxy` implies. For each
-request the gate checks `{proto, host, port}` against the approved list,
-resolves the name with the host's resolver, connects with a timeout, and
-relays bytes between the game's loopback connection and that socket. A refusal is SOCKS5's "not allowed by ruleset"
-or an HTTP 403, and a `couchmix-run: net deny` line in the run log. TLS is
-the game's own, end to end. UDP is SOCKS5's UDP ASSOCIATE on the same
-port, one connected host-side socket per host and port. The game gets
-`ALL_PROXY=socks5h://127.0.0.1:1080` and the `http_proxy` and
-`https_proxy` pair, which libcurl and most HTTP stacks honor unprompted;
-UDP takes a SOCKS5 client of the game's own. A game that opens its own raw sockets reaches
-nothing. Enforcement is by name: the game names the host and the gate
-resolves it, so an approved CDN name doesn't open its neighbours on the
-same address. With no endpoints approved there is no door, no proxy
-variable and no route, which is this milestone's state for every game.
+`network_linux.py` contains the Python namespace helper and slirp lifecycle.
+The helper installs a default-deny nftables table, configures TAP and binds
+managed DNS on `127.0.0.53:53`. The host-side DNS worker admits only public
+IPv4 addresses for declared names, ports and transports, using expiring
+leases. slirp runs in a separate filesystem sandbox and carries admitted
+traffic through host sockets. Games use their existing TCP/UDP libraries
+without proxy variables. The DNS worker and helper are trusted console-user
+processes; they do not yet have slirp's filesystem confinement.
+
+No approval means the original offline jail. A supervisor network setup
+failure tears down the partial session and lets the game run offline;
+unconfirmed teardown kills the game. The direct runner instead refuses
+an explicitly network-enabled launch with exit 64. Runtime failures or
+denial close the session; enabling it again requires a fresh launch.
+Home does not close networking or pause a remote match.
+
+Development runs remain offline unless every manifest endpoint is granted
+with repeated `--allow-network HOST:PORT/PROTO` flags. The same flag works
+with `couchmix-dev run` and `couchmix-dev push --launch`; grants apply to that
+invocation, including watch rebuilds. IPv6, LAN discovery and inbound
+hosting remain unsupported. The firewall permits numeric destination
+tuples, so it cannot distinguish different HTTP/TLS hostnames sharing an
+approved IP and port.
 
 ## Decided (2026-10-16)
 
@@ -1158,7 +1176,8 @@ variable and no route, which is this milestone's state for every game.
   supervisor's contract; a static binary is refused.
 - Pads come through couchmix-input's virtual pads. Direct binding is task
   1's stopgap only.
-- Network is the next milestone. Until then every game is offline.
+- Network was deferred here and implemented in the 2026-10-17 follow-up
+  described above.
 - `.cmx` is a placeholder name.
 
 ## To verify first

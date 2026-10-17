@@ -90,11 +90,32 @@ assets/...        anything else
 `exec` is the program, a path in the tree, then its arguments. `env`
 adds environment variables, but none the console sets itself: no `LD_*`,
 `COUCHMIX_*`, `XDG_*`, `MESA_SHADER_CACHE_*`, `MESA_DISK_CACHE_*`,
-`MESA_GLSL_CACHE_*`, `HOME` or `PATH`, and not the `SDL_*` ones it owns. No symlinks in the tree, and
-no paths out of it. The game runs in a jail: the tree read-only at `/app`,
-its working directory; its saves at `/save`; its shader cache at
-`/var/cache/mesa`; a 256 MiB `/tmp`; the GPU, the pads, sound; no
-network, and nothing else of the console's.
+`MESA_GLSL_CACHE_*`, `HOME` or `PATH`, and not the `SDL_*` ones it owns.
+No symlinks in the tree, and no paths out of it. The game runs in a jail:
+the tree read-only at `/app`, its working directory; its saves at `/save`;
+its shader cache at `/var/cache/mesa`; a 256 MiB `/tmp`; the GPU, the pads
+and sound. It starts offline by default.
+
+To test networking, declare `net.endpoints` in the manifest, then grant
+each endpoint explicitly for that launch:
+
+```json
+"net": {"endpoints": [{"host": "api.example.com", "port": 443, "proto": "tcp"}]}
+```
+
+```sh
+couchmix-dev run --allow-network api.example.com:443/tcp
+couchmix-dev push mygame.cmx --launch --allow-network api.example.com:443/tcp
+```
+
+Repeat `--allow-network` for every declared endpoint. The grant must match
+the complete manifest policy; a changed policy requires changing the
+command. A `run --watch` invocation keeps its explicit grant for rebuilds,
+and a later invocation without the flag launches offline. Grants aren't
+saved in the project file. The standalone runner supports the same flag:
+`python3 -m runner.run CART --allow-network api.example.com:443/tcp` from
+`spike/`. Games use normal sockets. See [Game networking](../docs/NETWORK.md)
+for DNS handling, public-address restrictions and shared-IP limitations.
 
 The shader cache is Mesa's, kept from one launch to the next so a game
 doesn't compile its shaders again at every start (in the dev console,

@@ -779,7 +779,8 @@ class Cycle(unittest.TestCase):
         self.assertEqual(self.sup.state, "running")
         self.write("src/x", "good 2")
         self.assertEqual(cmdev.cycle(a, p, last)[:2], (True, hashlib.sha256(b"good 2").hexdigest()))
-        self.assertIn("restart", self.sup.cmds[n:])
+        self.assertIn("quit", self.sup.cmds[n:])
+        self.assertIn("launch", self.sup.cmds[n:])
         self.assertEqual(self.save(), b"saved by run 1", "the restart wrote the save first")
         self.assertEqual(self.sup.played, [b"good 1", b"good 2"])
 
@@ -814,7 +815,8 @@ class Cycle(unittest.TestCase):
         ok, last2, _ = cmdev.cycle(a, p, last)
         self.assertTrue(ok)
         self.assertNotEqual(last2, last)
-        self.assertIn("restart", self.sup.cmds[n:])
+        self.assertIn("quit", self.sup.cmds[n:])
+        self.assertIn("launch", self.sup.cmds[n:])
         with zipfile.ZipFile(io.BytesIO(self.sup.played[-1])) as z:
             self.assertEqual(z.read("assets/level.txt"), b"level 2")
 

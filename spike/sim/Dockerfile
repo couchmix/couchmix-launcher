@@ -23,10 +23,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # The couchmix-1 runtime: the libraries a cart's program may take for
 # granted (PKGS_RUNTIME), taken from the console's own list so the two
 # can't drift. Without them a port that uses one (GLU, OpenAL, SDL2_net,
-# SDL3_image) ends as missing_library here, though the Pi plays it.
+# SDL3_image) ends as missing_library here, though the Pi plays it. The
+# transparent network's host-side dependencies come from the same list.
 COPY pi/steps/packages.sh /tmp/couchmix-packages.sh
 RUN bash -c '. /tmp/couchmix-packages.sh && apt-get update \
-      && apt-get install -y --no-install-recommends "${PKGS_RUNTIME[@]}"' \
+      && apt-get install -y --no-install-recommends "${PKGS_RUNTIME[@]}" "${PKGS_NETWORK[@]}"' \
     && rm -rf /var/lib/apt/lists/* /tmp/couchmix-packages.sh
 
 # The shim, where the runner looks for it when it isn't beside runner/

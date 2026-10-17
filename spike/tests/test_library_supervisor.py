@@ -66,8 +66,7 @@ def big(size, seed=b"x"):
 
 
 def net_cart(*hosts):
-    """A cart whose manifest declares network endpoints (the next
-    milestone's): kept in its record, and no game gets the network."""
+    """A cart whose manifest declares endpoints requiring player consent."""
     return cart(manifest={**DEFAULT_MANIFEST, "name": "Net Game", "version": "1.0",
                           "net": {"endpoints": [{**ENDPOINT, "host": h} for h in hosts]}})
 
@@ -235,8 +234,7 @@ class Add(Base):
         g = self.game(gid)
         self.assertEqual(g["state"], "installed")
         self.assertEqual((g["name"], g["version"], g["players"], g["runtime"]), ("Big Game", "2.0", 2, "couchmix-1"))
-        # Its endpoints are kept for the next milestone; no game asks for
-        # the network in this one.
+        # Declaring endpoints does not grant the cart network access.
         self.assertEqual((g["domains"], g["endpoints"], g["network"]), ([], [ENDPOINT], None))
         self.assertEqual(g["size"], len(self.big))
         self.assertEqual((g["creator"], g["description"], g["cover"]), (None, None, None))
@@ -824,6 +822,7 @@ class ControlPipeClose(unittest.TestCase):
                                      exited=threading.Event(), save_thread=None, sync_thread=None)
         ended = threading.Event()
         sup = types.SimpleNamespace(lock=threading.RLock(), args=types.SimpleNamespace(save_sync_wait=5.0),
+                                    close_network=lambda g: None,
                                     read_oom_kills=lambda g: None,
                                     read_mem_peak=lambda g: None, read_tasks=lambda g, ended=False: None,
                                     behind=lambda g: 0.0, add_playtime=lambda g, s: None,
@@ -4514,10 +4513,12 @@ class EntryCapMoved(Base):
 
 
 class Offline(Base):
-    """No game gets the network in milestone 021: every jail is a new
-    network namespace with only loopback, whatever the manifest declares or
-    the player said. The record keeps the endpoints and the player's
-    answer, for the next milestone."""
+    """No committed, matching grant means an offline launch. These protocol
+    tests use fake bwrap; transparent setup is tested separately."""
+
+    def set_network(self, gid, allow):
+        return self.c.call("set_network", id=gid, allow=allow,
+                           expected_policy_hash=self.game(gid)["network_policy_hash"])
 
     def last(self):
         return self.starts()[-1], [e for e in self.sup.events() if e["kind"] == "launch"][-1]
@@ -4538,11 +4539,11 @@ class Offline(Base):
         self.launch_and_quit(gid, run_for=0.2)
         self.assert_offline()
 
-    def test_an_answer_changes_nothing_yet(self):
+    def test_a_denied_game_is_offline(self):
         gid = self.install("/net.cmx")
         m = self.c.mark()
-        r = self.c.call("set_network", id=gid, allow=True)
-        self.assertEqual((r["ok"], r["network"]), (True, "allow"))
+        r = self.set_network(gid, False)
+        self.assertEqual((r["ok"], r["network"]), (True, "deny"))
         self.assertIsNotNone(self.c.wait_event("library_changed", m, id=gid))
         self.launch_and_quit(gid, run_for=0.2)
         self.assert_offline()
@@ -4564,12 +4565,16 @@ class Offline(Base):
 
     def test_the_answer_is_on_disk_and_survives_a_restart(self):
         gid = self.install("/net.cmx")
-        self.c.call("set_network", id=gid, allow=True)
-        self.c.call("sync")
-        self.assertEqual(self.sup.record(gid)["network"], "allow")
+        r = self.set_network(gid, True)
+        self.assertTrue(r["ok"], r)
+        # The acknowledgement itself is the durability barrier: no sync.
+        record = self.sup.record(gid)
+        self.assertEqual(record["network"], "allow")
+        self.assertEqual(record["network_grant_hash"], r["network_policy_hash"])
         self.sup.kill()
         self.c = self.sup.start()
         self.assertEqual(self.game(gid)["network"], "allow")
+        self.assertEqual(self.game(gid)["network_grant_hash"], r["network_policy_hash"])
 
     def test_a_record_from_before_has_no_answer(self):
         gid = self.install("/net.cmx")
@@ -4591,20 +4596,41 @@ class Offline(Base):
         self.assertEqual((r["ok"], r["error"]), (False, "no_such_game"))
         self.assertIsNone(self.game(gid)["network"])
 
+    def test_a_missing_or_stale_policy_hash_cannot_grant_access(self):
+        gid = self.install("/net.cmx")
+        for fields in ({}, {"expected_policy_hash": "sha256:old"}):
+            r = self.c.call("set_network", id=gid, allow=True, **fields)
+            self.assertEqual((r["ok"], r["error"]), (False, "policy_changed"))
+            self.assertEqual(r["network_policy_hash"], self.game(gid)["network_policy_hash"])
+        self.assertIsNone(self.game(gid)["network"])
+
     def test_not_while_it_runs(self):
         gid = self.install("/net.cmx")
         m = self.c.mark()
         self.c.call("launch", game=gid)
         self.c.wait_event("state", m, 20, state="running")
-        r = self.c.call("set_network", id=gid, allow=True)
+        r = self.set_network(gid, True)
         self.assertEqual((r["ok"], r["error"]), (False, "running"))
         self.c.call("quit")
         self.c.wait_event("state", m, 15, state="idle")
         self.assertIsNone(self.game(gid)["network"])
 
+    def test_denial_while_running_is_acknowledged_without_stopping_the_game(self):
+        gid = self.install("/net.cmx")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        r = self.set_network(gid, False)
+        self.assertEqual((r["ok"], r["network"]), (True, "deny"))
+        self.assertEqual(self.sup.record(gid)["network"], "deny")
+        self.assertEqual(self.c.call("status")["state"], "running")
+        self.c.call("quit")
+        self.assertIsNotNone(self.c.wait_event("state", m, 15, state="idle"))
+        self.assert_offline()
+
     def test_other_endpoints_ask_again(self):
         gid = self.install("/net.cmx")
-        self.c.call("set_network", id=gid, allow=True)
+        self.assertTrue(self.set_network(gid, True)["ok"])
         self.srv.put("/net.cmx", net_cart("scores.example.com", "chat.example.com"))
         try:
             self.c.call("uninstall", id=gid)
@@ -4613,13 +4639,14 @@ class Offline(Base):
             self.assertEqual(self.wait_download(gid, m)["state"], "installed")
             g = self.game(gid)
             self.assertEqual(([e["host"] for e in g["endpoints"]], g["network"]),
-                             (["scores.example.com", "chat.example.com"], None))
+                             (["chat.example.com", "scores.example.com"], None))
+            self.assertIsNone(g["network_grant_hash"])
         finally:
             self.srv.put("/net.cmx", net_cart("scores.example.com"))
 
     def test_the_same_endpoints_keep_the_answer(self):
         gid = self.install("/net.cmx")
-        self.c.call("set_network", id=gid, allow=False)
+        self.assertTrue(self.set_network(gid, False)["ok"])
         self.c.call("uninstall", id=gid)
         m = self.c.mark()
         self.c.call("download", id=gid)

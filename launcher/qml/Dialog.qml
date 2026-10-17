@@ -73,22 +73,23 @@ Item {
                     id: body
                     objectName: "dialogBody"
                     anchors.horizontalCenter: parent.horizontalCenter
-                    width: Theme.balanced(text, parent.width, bodyFm)
+                    width: dlg.info.kind === "network" ? parent.width : Theme.balanced(text, parent.width, bodyFm)
                     horizontalAlignment: Text.AlignHCenter
                     text: dlg.info.body || ""
                     color: Theme.muted
                     font.family: Theme.sans
                     font.weight: Theme.medium
-                    font.pixelSize: 30 * dlg.u
+                    font.pixelSize: (dlg.info.kind === "network" ? 26 : 30) * dlg.u
                     lineHeightMode: Text.FixedHeight
-                    lineHeight: 42 * dlg.u
+                    lineHeight: (dlg.info.kind === "network" ? 34 : 42) * dlg.u
                     wrapMode: Text.Wrap
-                    maximumLineCount: 6
+                    maximumLineCount: dlg.info.kind === "network" ? 12 : 6
                     elide: Text.ElideRight
                 }
             }
-            Item { width: 1; height: 48 * dlg.u }
+            Item { width: 1; height: 48 * dlg.u; visible: !dlg.info.waiting }
             Row {
+                visible: !dlg.info.waiting
                 spacing: 24 * dlg.u
                 Answer {
                     objectName: "dialogYes"

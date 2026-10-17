@@ -15,6 +15,9 @@ PKGS_RUNTIME=(
   # ones through Xwayland; libgles1 nothing else brings.
   libx11-6 libxext6 libxi6 libgles1
 )
+# The host-side transport, firewall and DNS worker for a game's private
+# network namespace. Games use ordinary sockets and need none of these.
+PKGS_NETWORK=(slirp4netns nftables libnftables1 python3-dnspython iproute2)
 # What the console runs on. The image has these.
 PKGS_CONSOLE=(
   curl ca-certificates rsync
@@ -23,6 +26,7 @@ PKGS_CONSOLE=(
   pipewire pipewire-pulse wireplumber pipewire-bin
   bluez mesa-utils-bin
   bubblewrap python3-seccomp
+  "${PKGS_NETWORK[@]}"
   "${PKGS_RUNTIME[@]}"
 )
 # What the console builds: the runner's shim (spike/runner/shim.c). The

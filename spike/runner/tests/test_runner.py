@@ -351,6 +351,44 @@ class Command(unittest.TestCase):
         self.assertEqual(jail.exit_reason(139), (11, None))
         self.assertEqual(jail.exit_reason(-9), (9, None))
 
+    def test_network_keeps_namespace_and_adds_private_dns_barrier(self):
+        j = self.jail(network=True)
+        j.resolv_fd, j.network_block_r = 20, 21
+        args = j.argv(10, 11, 12, 13)
+        self.assertIn("--unshare-net", args)
+        self.assertIn("--disable-userns", args)
+        self.assertIn("--ro-bind-data 20 /etc/resolv.conf", " ".join(args))
+        self.assertIn("--block-fd 21", " ".join(args))
+        self.assertNotIn("/dev/net/tun", args)
+        self.assertFalse(any("proxy" in key.lower() for key in j.env()))
+
+    def test_network_barrier_survives_close_until_explicit_release(self):
+        j = self.jail(network=True)
+        reader, j.network_block_w = os.pipe()
+        try:
+            j.close()  # closing bwrap's inherited descriptors cannot release it
+            os.set_blocking(reader, False)
+            with self.assertRaises(BlockingIOError):
+                os.read(reader, 1)
+            j.release_network()
+            self.assertEqual(os.read(reader, 1), b"1")
+            self.assertEqual(os.read(reader, 1), b"")
+            j.release_network()  # cleanup may follow an explicit release
+        finally:
+            os.close(reader)
+            j.release()
+
+    def test_network_namespace_identity_is_retained(self):
+        j = self.jail()
+        j.info_r, writer = os.pipe()
+        try:
+            os.write(writer, b'{"child-pid": 77, "net-namespace": 1234, "user-namespace": 4321}')
+            self.assertEqual(j.read_info(1), 77)
+            self.assertEqual(j.namespace_ids, {"net-namespace": 1234, "user-namespace": 4321})
+        finally:
+            os.close(writer)
+            j.release()
+
     def test_bwraps_info_from_two_threads(self):
         """bwrap's info fd read by two threads at once (the supervisor's
         find_game and anything else that asks game_pid): each gets the pid,

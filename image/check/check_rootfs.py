@@ -153,13 +153,20 @@ class Image:
         return subprocess.run(["chroot", self.root, *argv], capture_output=True, text=True)
 
 
-def shell_array(text, name):
+def shell_array(text, name, seen=()):
+    if name in seen:
+        raise SystemExit(f"recursive array {name} in spike/pi/steps/packages.sh")
     m = re.search(rf"^{name}=\((.*?)\)", text, re.S | re.M)
     if not m:
         raise SystemExit(f"no {name} in spike/pi/steps/packages.sh")
     words = []
     for line in m.group(1).splitlines():
-        words += line.split("#", 1)[0].split()
+        for word in line.split("#", 1)[0].split():
+            ref = re.fullmatch(r'"\$\{(\w+)\[@\]\}"', word)
+            if ref:
+                words += shell_array(text, ref.group(1), seen + (name,))
+            else:
+                words.append(word)
     return words
 
 

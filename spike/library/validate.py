@@ -30,10 +30,9 @@ What's checked, and why:
   The manifest. Required, and read by runner/manifest.py, as the runner
   reads it at launch: its refusals (manifest_damaged, format_unsupported,
   runtime_unsupported, bad_exec, bad_env, save_too_large) are the
-  validator's. net.endpoints is the next milestone's (the doc's Future
-  work): its shape is checked here and kept as meta's endpoints, and
-  nothing reads it yet. meta's domains is always [], so the launcher
-  never asks about the network and every game runs offline.
+  validator's. net.endpoints uses the same canonical parser as launch;
+  meta carries those endpoints and their network_policy_hash. The legacy
+  domains field stays empty for record compatibility.
 
   The program. exec[0] is a file in the cart, under its own cap
   (file_too_large): an ELF64 aarch64 program (bad_elf), dynamically
@@ -72,7 +71,6 @@ validate() never raises for a bad cart. It returns a dict, JSON as it is:
 """
 
 import hashlib
-import ipaddress
 import json
 import os
 import re
@@ -88,7 +86,8 @@ import zlib
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library import urls  # noqa: E402
-from runner import manifest as mf  # noqa: E402
+from runner import manifest as mf
+from runner import network_policy  # noqa: E402
 
 MiB = 1 << 20
 GiB = 1 << 30
@@ -124,7 +123,7 @@ INTERP = mf.INTERP
 # A name the kernel takes: each part at most 255 bytes, the whole under PATH_MAX.
 NAME_PART_MAX = 255
 NAME_MAX = 4000
-MAX_ENDPOINTS = 16
+MAX_ENDPOINTS = network_policy.MAX_ENDPOINTS
 COVER_MAX = 8 * MiB
 _IMAGE_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")
 ZIP_MAGIC = b"PK\x03\x04"
@@ -185,81 +184,23 @@ def page_meta(obj, url):
         players = None
     return {"name": name, "name_source": source, "version": _line(m.get("version"), 40), "players": players,
             "creator": _line(m.get("creator"), 100), "description": _paragraphs(m.get("description"), 1000),
-            "cover": None, "notes": notes, "runtime": None, "save_max": None, "endpoints": [], "domains": []}
+            "cover": None, "notes": notes, "runtime": None, "save_max": None, "endpoints": [], "domains": [], "network_policy_hash": network_policy.policy_hash([])}
 
 
-# ─── the manifest's network endpoints (the next milestone's) ──────────────
-
-_LABEL = re.compile(r"^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?$")
-_NUMERIC_LABEL = re.compile(r"^(0x[0-9a-f]*|[0-9]+)$")
-
-
-def check_host(d):
-    """None if d is a host name an endpoint may give, else why not."""
-    if not isinstance(d, str) or not d.strip():
-        return "not a host name"
-    d = d.strip().lower()
-    if "*" in d:
-        return "wildcards aren't allowed"
-    if "://" in d or re.match(r"^[a-z][a-z0-9+.-]*:(?!\d)", d):
-        return "a scheme isn't allowed"
-    if "/" in d:
-        return "a path isn't allowed"
-    host = d
+# Compatibility names; installation and launch use the same implementation.
+def check_host(host):
     try:
-        ipaddress.ip_address(host.strip("[]"))
-        return "IP addresses aren't allowed"
-    except ValueError:
-        pass
-    if ":" in host:
-        return "a port isn't allowed in the host"
-    if host.rstrip(".") == "localhost" or host.rstrip(".").endswith(".localhost"):
-        return "localhost isn't allowed"
-    if not host.isascii():
-        try:
-            host = host.encode("idna").decode("ascii")
-        except UnicodeError:
-            return "not a host name"
-    # A single label (a LAN name) is allowed: nothing forbids it.
-    labels = host.rstrip(".").split(".")
-    if len(host.rstrip(".")) > 253 or not all(len(lb) <= 63 and _LABEL.match(lb) for lb in labels):
-        return "not a host name"
-    # "127.1", "2130706433" and "0x7f.1" aren't names: inet_aton and URL
-    # parsers read a host whose last label is a number as an IPv4 address.
-    if _NUMERIC_LABEL.match(labels[-1]):
-        return "IP addresses aren't allowed"
+        network_policy.canonical_host(host)
+    except network_policy.PolicyError as error:
+        return str(error)
     return None
 
 
 def net_endpoints(obj):
-    """The manifest's net.endpoints, in the shape the doc's Future work
-    gives them: [{"host", "port", "proto"}], hosts lowercased. [] without
-    any. Refused (manifest_damaged) for any other shape."""
-    net = obj.get("net")
-    if net is None:
-        return []
-    if not isinstance(net, dict):
-        raise Refused("manifest_damaged", "\"net\" isn't an object")
-    eps = net.get("endpoints", [])
-    if not isinstance(eps, list):
-        raise Refused("manifest_damaged", "\"net\".\"endpoints\" isn't a list")
-    if len(eps) > MAX_ENDPOINTS:
-        raise Refused("manifest_damaged",
-                      f"the cart lists {len(eps)} network endpoints; at most {MAX_ENDPOINTS} are allowed")
-    out = []
-    for n, ep in enumerate(eps, 1):
-        if not isinstance(ep, dict):
-            raise Refused("manifest_damaged", f"network endpoint {n} isn't an object")
-        host, port, proto = ep.get("host"), ep.get("port"), ep.get("proto")
-        why = check_host(host)
-        if why:
-            raise Refused("manifest_damaged", f"network endpoint {n} ({str(host)[:100]!r}): {why}")
-        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
-            raise Refused("manifest_damaged", f"network endpoint {n}: the port isn't a number from 1 to 65535")
-        if proto not in ("tcp", "udp"):
-            raise Refused("manifest_damaged", f"network endpoint {n}: proto is \"tcp\" or \"udp\"")
-        out.append({"host": host.strip().lower().rstrip("."), "port": port, "proto": proto})
-    return out
+    try:
+        return network_policy.canonical_endpoints(obj)
+    except network_policy.PolicyError as error:
+        raise Refused("manifest_damaged", str(error)) from None
 
 
 # ─── refusals judged again later ──────────────────────────────────────────
@@ -622,7 +563,8 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None):
         m = mf.Manifest(obj)
         res["runtime"] = meta["runtime"] = m.runtime
         res["save_max"] = meta["save_max"] = m.save_max
-        meta["endpoints"] = net_endpoints(obj)
+        meta["endpoints"] = m.endpoints
+        meta["network_policy_hash"] = m.network_policy_hash
 
         exe = m.exec[0]
         what = f"the program {exe}"

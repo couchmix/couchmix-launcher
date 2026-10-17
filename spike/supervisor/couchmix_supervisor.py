@@ -104,10 +104,10 @@ Library commands (milestone 003; see library/store.py):
                                        (save_kept: any profile has one)
   {"cmd": "clear_save", "id": ...}     moves the active profile's save aside,
                                        never deletes it
-  {"cmd": "set_network", "id": ..., "allow": bool}
-                                       the player's answer for a game that asks
-                                       for network endpoints, kept for the next
-                                       milestone: no game has the network yet
+  {"cmd": "set_network", "id": ..., "allow": bool, "expected_policy_hash": ...}
+                                       saves the answer for these exact endpoints;
+                                       replies after durable storage, and after
+                                       disconnecting an active game for a denial
   {"cmd": "storage"}                   free space, reserve, carts and saves
   {"cmd": "sync"}                      replies once every library write and
                                        every event logged before it are on
@@ -139,7 +139,8 @@ Profile commands (milestone 017; see library/store.py). Errors are
                                        first left active
 
 Library records reach the disk on the store's writer thread, not the loop
-(see store.Writer): replies come from memory, the files follow.
+(see store.Writer). Network permission replies wait for a durable receipt;
+ordinary record replies come from memory and the files follow.
 
 Events (supervisor -> every client):
   {"event": "state", "state": "idle|launching|running|paused", "cart": ..., "game": ...}
@@ -178,9 +179,11 @@ stays that profile's (Game.profile) until it ends, restart included: its
 save, playtime, last played and play count are that profile's.
 A game's saves are a directory, <saves>/<profile>/<id>/ (a dev cart's
 dev-<name>/), bound into its jail as /save, so they live outside the
-library. No game, library or dev cart, has the network (milestone 021:
-the jail has a network namespace of its own, with nothing in it),
-whatever its record's network answer says.
+library. Games are offline unless their current manifest has a matching
+committed network grant (or an explicit per-run grant for a dev cart).
+Approved games retain the private network namespace, with managed DNS,
+default-deny endpoint rules and a separate slirp transport. They use normal
+sockets; see docs/NETWORK.md for the IPv4 policy and its limitations.
 
 Durable saves (milestone 021): games don't fsync their saves (SDL leaves
 it to the game; Defold's sys.save renames a file it never synced), and the
@@ -330,6 +333,7 @@ import zipfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library import store, validate  # noqa: E402
 from runner import jail as cartjail, manifest as cartmanifest  # noqa: E402
+from runner import network_policy  # noqa: E402
 from runner.saves import SaveWatch, cache_over  # noqa: E402
 
 LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "discard_download",
@@ -721,6 +725,11 @@ class Game:
         # game_pid, found from bwrap's info fd, and jail_pid is the jail's
         # first process (bwrap's reaper), whose death takes all of it.
         self.jail = None
+        self.network = None
+        self.network_endpoints = []
+        self.network_lock = threading.Lock()
+        self.network_cancel = threading.Event()
+        self.network_starting = False
         self.ctl_w = None  # the control pipe's write end: S, R, Q to the shim
         self.game_pid = None
         self.save_dir = None
@@ -1025,7 +1034,8 @@ class Supervisor:
         self.broadcast({"event": "rejected", "cart": key, "game": gid, "reason": reason, "detail": detail})
         return {"ok": False, "reason": reason, "detail": detail}
 
-    def launch(self, cart=None, extra_args=(), game=None, profile=None, conn=None, relaunch=False):
+    def launch(self, cart=None, extra_args=(), game=None, profile=None, conn=None, relaunch=False,
+               network_grant=None):
         """profile: the active one's, but for a restart's relaunch, which is
         the game's. extra_args go on the game's command line. A launch that
         waits for its pads (pads_wait) says launching and returns None: conn,
@@ -1038,6 +1048,8 @@ class Supervisor:
             if not self.library.profile(profile):
                 return {"ok": False, "error": f"no such profile: {profile}"}
             if game:
+                if game in self.library.network_pending:
+                    return {"ok": False, "error": "network_pending", "detail": "the network choice is still being saved"}
                 rec, info, problem = self.check_library_game(game)
                 if rec is None:
                     return {"ok": False, "error": problem}
@@ -1070,6 +1082,19 @@ class Supervisor:
             self.events.write("precheck", cart=key, game=gid, info=info, problem=problem)
             if problem:
                 return self.reject(key, gid, *problem)
+            endpoints = []
+            if gid:
+                if network_policy.grant_matches(rec, man.network_policy_hash):
+                    endpoints = man.endpoints
+            elif network_grant:
+                try:
+                    granted = network_policy.canonical_endpoints({"net": {"endpoints": network_grant}})
+                except network_policy.PolicyError as e:
+                    return {"ok": False, "error": "bad_network_grant", "detail": str(e)}
+                if granted != man.endpoints:
+                    return {"ok": False, "error": "policy_changed",
+                            "detail": "the explicit network grant must match this cart's endpoints"}
+                endpoints = man.endpoints
             if extra_args:
                 man.exec = man.exec + [str(a) for a in extra_args]
             os.makedirs(save_dir, exist_ok=True)
@@ -1082,8 +1107,9 @@ class Supervisor:
                                  os.path.join(self.run_dir, stem + ".frames"), game_id=gid, save_path=save_dir,
                                  cache_path=cache_dir,
                                  spec={"cart": cart, "extra_args": list(extra_args), "game": game,
-                                       "profile": profile},
+                                       "profile": profile, "network_grant": network_grant},
                                  frames_max=self.frames_max, profile=profile, man=man, tree=tree, stem=stem)
+            g.network_endpoints = list(endpoints)
             wait = 0.0 if relaunch else self.pads_wait()
             if not wait:
                 r = self.start_game(g)
@@ -1221,7 +1247,7 @@ class Supervisor:
         j = cartjail.Jail(g.tree, save_dir, man, heartbeat_fd=w, control_fd=ctl_r,
                           fullscreen="--fullscreen" in self.args.runner_arg, environ=env,
                           extra_env=extra_env, bwrap=self.args.bwrap, die_with_parent=False,
-                          cache_dir=g.cache_path)
+                          cache_dir=g.cache_path, network=bool(g.network_endpoints))
         try:
             jail_cmd, fds = j.build()
         except (OSError, RuntimeError) as e:
@@ -1273,14 +1299,19 @@ class Supervisor:
         self.save_failures(key)  # the launch is pending
         self.events.write("launch", cart=key, game=gid, pid=proc.pid, unit=unit, cmd=cmd,
                           video_driver=env.get("SDL_VIDEODRIVER"), log=g.log_path, frames=g.frames_path,
-                          save=save_dir, cache=g.cache_path, profile=profile, network="none")
+                          save=save_dir, cache=g.cache_path, profile=profile,
+                          network="starting" if g.network_endpoints else "none")
         if gid:
             g.played_before = self.library.mark_played(gid, profile)
         g.hb_thread = threading.Thread(target=self.read_heartbeat, args=(g,), daemon=True)
         g.hb_thread.start()
         g.waiter = threading.Thread(target=self.wait_game, args=(g,), daemon=True)
         g.waiter.start()
-        threading.Thread(target=self.find_game, args=(g,), daemon=True).start()
+        if g.network_endpoints:
+            g.network_starting = True
+            threading.Thread(target=self.start_network, args=(g,), daemon=True).start()
+        if not g.network_endpoints:
+            threading.Thread(target=self.find_game, args=(g,), daemon=True).start()
         g.save_thread = threading.Thread(target=self.watch_saves, args=(g,), daemon=True)
         g.save_thread.start()
         g.sync_thread = threading.Thread(target=self.sync_loop, args=(g,), daemon=True)
@@ -1288,6 +1319,135 @@ class Supervisor:
         # Off the loop: deleting files on the card can take a while.
         threading.Thread(target=self.prune_runs, args=(g.stem,), daemon=True).start()
         return {"ok": True, "pid": proc.pid, "unit": unit}
+
+    def start_network(self, game):
+        """Configure the held jail off the supervisor loop, then let it run.
+
+        Cancellation is sticky. No late resolver or helper reply may give
+        a revoked launch connectivity, including one that never started.
+        """
+        detail = None
+        release = True
+        with game.network_lock:
+            try:
+                if game.network_cancel.is_set():
+                    return
+                from runner.network import NetworkSession
+                pid = game.jail.read_info(3.0)
+                if not pid:
+                    raise RuntimeError("bwrap did not report its network namespace")
+                if game.network_cancel.is_set() or game.proc.poll() is not None:
+                    return
+                game.network = NetworkSession(pid, game.network_endpoints,
+                                              namespace_ids=game.jail.namespace_ids,
+                                              launch_id=game.stem, scope=self.args.scope)
+                game.network.start(timeout=10.0)
+                if game.network_cancel.is_set() or game.proc.poll() is not None:
+                    game.network.close()
+                    game.network = None
+            except Exception as e:  # setup failure leaves the cart offline
+                detail = str(e)[:300]
+                if game.network is not None:
+                    try:
+                        game.network.close()
+                        game.network = None
+                    except Exception as teardown:
+                        # A failed teardown cannot release the game into a
+                        # namespace with an uncertain live transport.
+                        release = False
+                        detail = f"network teardown failed: {teardown}"[:300]
+                        self.fail_network_game(game, detail)
+            finally:
+                # No partial transport may survive a failed setup before
+                # EOF on --block-fd lets the game execute ordinary sockets.
+                if release:
+                    game.jail.release_network()
+                game.network_starting = False
+        with self.lock:
+            if self.game is game and (not game.kill_reason or not release):
+                self.events.write("network", cart=game.cart, game=game.game_id,
+                                  state="failed" if not release else "online" if game.network else "offline",
+                                  detail=detail)
+                # Network setup has its own bounded deadline. The game's
+                # first-frame deadline begins when its barrier is released.
+                if game.first_frame is None:
+                    game.started = time.monotonic()
+                if release:
+                    # Its process cannot exist before the barrier opens.
+                    # Give PID discovery its full timeout after setup, so
+                    # a slow DNS start cannot turn a later quit into SIGKILL.
+                    threading.Thread(target=self.find_game, args=(game,), daemon=True).start()
+        if game.network is not None and release:
+            self.watch_network(game)
+
+    def watch_network(self, game):
+        """A dead network worker disconnects this run and never restarts."""
+        while not game.network_cancel.wait(0.25):
+            with game.network_lock:
+                session = game.network
+                if session is None or session.alive():
+                    if session is None:
+                        return
+                    continue
+                detail = session.error or "network worker exited"
+            state = "offline"
+            try:
+                self.close_network(game)
+            except Exception as e:
+                # If the transport cannot be proved gone, take away the
+                # game's namespace. No automatic reconnect is attempted.
+                state = "failed"
+                detail = str(e)[:300]
+            with self.lock:
+                if self.game is game:
+                    self.events.write("network", cart=game.cart, game=game.game_id,
+                                      state=state, detail=detail)
+            return
+
+    def fail_network_game(self, game, detail):
+        """An unconfirmed transport teardown is infrastructure failure."""
+        with self.lock:
+            if not game.kill_reason:
+                game.kill_reason = "jail_failed"
+                game.kill_detail = detail
+            self.to_game(game, signal.SIGKILL)
+
+    def close_network(self, game):
+        """Revoke and reap the session, never while holding self.lock."""
+        game.network_cancel.set()
+        with game.network_lock:
+            if game.network is not None:
+                try:
+                    game.network.close()
+                except Exception as e:
+                    # Revocation must remain fail-closed even if a helper
+                    # or systemd stop cannot be confirmed. This also covers
+                    # denial, normal quit and supervisor shutdown callers.
+                    self.fail_network_game(game, f"network teardown failed: {e}"[:300])
+                    raise
+                game.network = None
+
+    def revoke_game_network(self, gid, callback):
+        """Library denial acknowledges only after the live transport ends."""
+        game = self.game
+        if not game or game.game_id != gid:
+            callback(None)
+            return
+        game.network_cancel.set()
+
+        def revoke():
+            error = None
+            try:
+                self.close_network(game)
+            except Exception as e:
+                error = str(e)[:300]
+            with self.lock:
+                if self.game is game:
+                    self.events.write("network", cart=game.cart, game=gid,
+                                      state="failed" if error else "offline", detail=error)
+                callback(error)
+
+        threading.Thread(target=revoke, daemon=True).start()
 
     def abandon(self, game, reason, detail):
         """A launch whose game never started: as if it hadn't been asked
@@ -1883,6 +2043,10 @@ class Supervisor:
     def wait_game(self, game):
         rc = game.proc.wait()
         game.exited.set()
+        try:
+            self.close_network(game)
+        except Exception as e:
+            self.events.write("network_cleanup_failed", cart=game.cart, detail=str(e)[:300])
         # bwrap killed by itself leaves its jail running: the rest of its
         # process group, which the jail is in. Empty when the game ended.
         try:
@@ -2188,6 +2352,9 @@ class Supervisor:
             # quit, which would count against it.
             return
         game.kill_reason, game.kill_detail = reason, detail
+        if not game.network_cancel.is_set():
+            game.network_cancel.set()
+            threading.Thread(target=self.close_network, args=(game,), daemon=True).start()
         if game.proc is None:
             # Still waiting for its pads: it never starts, and the launch
             # ends with this reason (start_when_ready).
@@ -2420,6 +2587,8 @@ class Supervisor:
                     # Waiting for its pads, nothing running yet; or exited,
                     # its last save syncing before wait_game says so.
                     continue
+                if game and game.network_starting and not game.kill_reason:
+                    continue  # namespace and DNS setup have their own deadlines
                 if game and game.kill_by and time.monotonic() > max(game.kill_by, self.quit_by(game)):
                     game.kill_by = None
                     still = f"{game.kill_detail}; still running {a.quit_grace}s after SIGTERM"
@@ -2500,10 +2669,14 @@ class Supervisor:
         heartbeat reader. Stop it (SIGTERM, so it saves) and start clean."""
         if self.args.scope:
             r = subprocess.run(["systemctl", "--user", "list-units", "--plain", "--no-legend",
-                                "couchmix-game-*.scope"], capture_output=True, text=True)
-            for line in r.stdout.splitlines():
-                unit = line.split()[0]
+                                "couchmix-game-*.scope", "couchmix-network-*.scope"],
+                               capture_output=True, text=True)
+            units = [line.split()[0] for line in r.stdout.splitlines() if line.split()]
+            for unit in sorted(units, key=lambda u: not u.startswith("couchmix-network-")):
                 self.events.write("reap_stale", unit=unit)
+                if unit.startswith("couchmix-network-"):
+                    subprocess.run(["systemctl", "--user", "kill", "--kill-whom=all",
+                                    "--signal=SIGKILL", unit], capture_output=True)
                 subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True)
         try:
             # bwrap's pid, its unit, the game's pid and the jail's first
@@ -2556,11 +2729,15 @@ class Supervisor:
             self.broadcast({"event": "carts_changed"})
             return {"ok": True}
         if cmd == "launch":
-            return self.launch(msg.get("cart", ""), msg.get("args", []), game=msg.get("game"), conn=conn)
+            return self.launch(msg.get("cart", ""), msg.get("args", []), game=msg.get("game"), conn=conn,
+                               network_grant=msg.get("network_grant"))
         if cmd == "pads_ready":
             return self.pads_ready(msg.get("pads"))
         if cmd in LIBRARY_COMMANDS:
             try:
+                if cmd == "set_network" and conn is not None:
+                    return self.library.cmd_set_network(
+                        msg, lambda result: self.reply(conn, {**result, "reply_to": "set_network"}))
                 return getattr(self.library, "cmd_" + cmd)(msg)
             except OSError as e:
                 # A full or failing disk is an answer, not a supervisor crash.
@@ -2814,8 +2991,11 @@ def main():
         # reaches the disk before we go, and no download starts meanwhile.
         with sup.lock:
             sup.library.closing = True
+            game = sup.game
             if sup.game:  # the next supervisor stops it: its playtime ends here
                 sup.add_playtime(sup.game, sup.behind(sup.game))
+        if game:
+            sup.close_network(game)
         sup.library.writer.flush()
         sup.events.close()  # what it had queued is in events.jsonl
 

@@ -228,7 +228,7 @@ class Jail:
 
     def __init__(self, root, save_dir, man, *, heartbeat_fd=None, control_fd=None, fullscreen=False,
                  environ=None, extra_env=None, input_dir=PADS_DIR, dri=None, bwrap=BWRAP, shim=None,
-                 die_with_parent=True, cache_dir=None):
+                 die_with_parent=True, cache_dir=None, network=False):
         self.root = os.path.abspath(root)
         self.save_dir = os.path.abspath(save_dir)
         # Without one, Mesa's cache is in /tmp with the rest, and goes with it.
@@ -245,6 +245,11 @@ class Jail:
         # The supervisor's jails outlive it, as the old runner did: the next
         # supervisor SIGTERMs a game left behind, so it saves (reap_stale).
         self.die_with_parent = die_with_parent
+        self.network = network
+        self.network_block_r = None
+        self.network_block_w = None
+        self.resolv_fd = None
+        self.network_lock = threading.Lock()
         self.shim = shim or find_shim()
         self.uid, self.gid = os.getuid(), os.getgid()
         try:
@@ -259,6 +264,7 @@ class Jail:
         self.info_buf = b""
         self.info_lock = threading.Lock()
         self.child_pid = None  # the jail's first process, outside: bwrap's reaper
+        self.namespace_ids = {}
 
     def env(self):
         """The game's whole environment."""
@@ -362,6 +368,9 @@ class Jail:
             a += ["--symlink", "usr/lib64", "/lib64"]
         for p in ETC:
             a += ["--ro-bind-try", p, p]
+        if self.network:
+            a += ["--ro-bind-data", str(self.resolv_fd), "/etc/resolv.conf",
+                  "--block-fd", str(self.network_block_r)]
         a += ["--file", str(passwd_fd), "/etc/passwd", "--file", str(group_fd), "/etc/group",
               "--ro-bind", self.root, "/app", "--bind", self.save_dir, "/save",
               "--size", str(TMP_BYTES), "--tmpfs", "/tmp",
@@ -424,6 +433,10 @@ class Jail:
         for fd in (sec, pw, gr):
             os.set_inheritable(fd, True)
         self.fds = [sec, pw, gr, info_w]
+        if self.network:
+            self.network_block_r, self.network_block_w = os.pipe()
+            self.resolv_fd = _memfd("couchmix-resolv", b"nameserver 127.0.0.53\noptions timeout:1 attempts:2\n")
+            self.fds.extend((self.network_block_r, self.resolv_fd))
         argv = self.argv(sec, pw, gr, info_w)
         fds = list(self.fds)
         for fd in (self.heartbeat_fd, self.control_fd):
@@ -437,6 +450,7 @@ class Jail:
         bwrap's info fd unless a reader has it, which closes it as bwrap's
         end goes."""
         self.close()
+        self.release_network()
         if self.wayland is not None:
             self.wayland.close()
             self.wayland = None
@@ -454,6 +468,22 @@ class Jail:
             except OSError:
                 pass
         self.fds = []
+
+    def release_network(self):
+        """Release bwrap only after network setup or complete teardown.
+
+        EOF also releases bwrap's barrier: callers must tear down any
+        partial transport before releasing a failed launch offline.
+        """
+        with self.network_lock:
+            fd, self.network_block_w = self.network_block_w, None
+            if fd is not None:
+                try:
+                    os.write(fd, b"1")
+                except OSError:
+                    pass
+                finally:
+                    os.close(fd)
 
     def read_info(self, timeout):
         """The jail's first process's pid outside it, from bwrap's info fd,
@@ -481,7 +511,9 @@ class Jail:
                     break
                 self.info_buf += chunk
                 try:
-                    self.child_pid = int(json.loads(self.info_buf)["child-pid"])
+                    info = json.loads(self.info_buf)
+                    self.child_pid = int(info["child-pid"])
+                    self.namespace_ids = {k: v for k, v in info.items() if k.endswith("-namespace")}
                 except (ValueError, KeyError, TypeError):
                     continue
             if self.child_pid is not None:

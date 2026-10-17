@@ -1,5 +1,27 @@
-# Wi-Fi from the controller (see lib.sh). These add to NetworkManager's
-# configuration and nothing else: no connection, radio or country.
+# Game networking and Wi-Fi from the controller (see lib.sh).
+
+step_game_network() {
+  say "game networking: TUN and namespace firewall modules"
+  # The unprivileged helper creates a TAP and its firewall inside the
+  # game's private user/network namespaces. Load the modules at boot so
+  # a game launch never needs host root or a module-loading capability.
+  # This does not change the host's firewall, routes or forwarding.
+  # nft_connlimit/nf_conncount implement the flow cap; the netlink module
+  # permits flushing conntrack on revocation. Timed concatenated sets are
+  # part of nf_tables itself, not separate modules. modprobe succeeds for
+  # built-in or already loaded modules and loads their dependencies too.
+  local modules=(tun nf_tables nf_conntrack nft_ct nf_conncount nft_connlimit nf_conntrack_netlink)
+  printf '%s\n' "${modules[@]}" | sudo tee /etc/modules-load.d/couchmix-network.conf > /dev/null
+  if live; then
+    local module
+    for module in "${modules[@]}"; do
+      sudo modprobe "$module"
+    done
+  fi
+}
+
+# These add to NetworkManager's configuration: no connection, radio or
+# country is chosen here.
 
 step_wifi_polkit() {
   say "Wi-Fi from the controller (polkit)"

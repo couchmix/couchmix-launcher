@@ -30,12 +30,11 @@ writer never holds it while it waits for the disk.
 States: downloading, installed, failed, not_installed (uninstalled, or added
 while offline), unplayable (refused at validation or by the runner).
 
-network is the player's answer for a game whose manifest asks for the
-network: "allow", "deny", or None until they're asked. Only "allow" lets
-the game dial out (the supervisor runs it offline otherwise), and another
-list asks again. No game asks in milestone 021: domains is always []
-(validate), so every game is offline. endpoints keeps what the manifest
-declares for the next milestone, and runtime what it was built against.
+network is the committed player answer: "allow", "deny", or None. Its
+network_grant_hash must match the canonical network_policy_hash before a
+launch may connect. A changed endpoint set asks again; pending answers
+stay outside records until a successful file-and-directory sync receipt.
+The old domains field stays empty for record compatibility.
 
 failures and launch_pending are the supervisor's repeated-failure count for
 the game and whether a launch of it is under way (Supervisor.failures), kept
@@ -71,6 +70,7 @@ import traceback
 
 from library import urls, validate
 from runner import manifest as mf
+from runner import network_policy
 
 GAME_STATES = ("downloading", "installed", "failed", "not_installed", "unplayable")
 FETCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fetch.py")
@@ -167,6 +167,15 @@ def fsync_dir(path):
         os.close(fd)
 
 
+def fsync_dir_strict(path):
+    """Permission receipts must report a missing/unwritable directory too."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 class Writer:
     """The store's disk syncs, on a thread of their own.
 
@@ -220,6 +229,18 @@ class Writer:
                 if op[0] == "write" and op[1] == path:
                     op[2] = None
 
+    def write_receipt(self, path, data, callback):
+        """A non-coalesced write; callback(error) follows file + directory sync.
+
+        Unlike after(), this receipt does not turn a failed write into a
+        success merely because the queue advanced. It is a barrier to both
+        earlier and later coalescing, and never waits on the caller's thread.
+        """
+        with self.cond:
+            self.writes.clear()
+            self.queue.append(["receipt", path, (data, callback)])
+            self.cond.notify()
+
     def dirty(self, d):
         with self.cond:
             self.dirty_dirs.add(d)
@@ -261,6 +282,15 @@ class Writer:
                 self.guard(None, op[2])
             elif op[0] == "rmtree":
                 self.guard(op[1], self.remove_tree, op[1])
+            elif op[0] == "receipt":
+                data, callback = op[2]
+                error = None
+                try:
+                    self.replace_durable(op[1], data)
+                except Exception as e:  # a failed fsync must fail this receipt
+                    error = e
+                    self.guard(op[1], self.on_error, op[1], e)
+                self.guard(op[1], callback, error)
             elif op[2] is not None:
                 self.guard(op[1], self.replace, op[1], op[2])
 
@@ -294,6 +324,24 @@ class Writer:
     def remove_tree(self, path):
         self.sync_dir(os.path.dirname(path))
         shutil.rmtree(path, ignore_errors=True)
+
+    def replace_durable(self, path, data):
+        tmp = f"{path}.tmp-{os.getpid()}"
+        try:
+            with open(tmp, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+            directory = os.path.dirname(path)
+            fsync_dir_strict(directory)
+            # A newly added game's directory entry must be durable too.
+            fsync_dir_strict(os.path.dirname(directory))
+        finally:
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
 
     def sync_dir(self, d):
         """Sync d if it changed since its last sync."""
@@ -371,6 +419,8 @@ class Library:
         self.profiles = []  # [{"id", "name", "color", "created"}], in the order they were made
         self.active = a.profile
         self.games = {}
+        self.network_pending = {}  # gid -> uncommitted choice; never in records
+        self.network_revisions = {}  # policy/choice sequence, checked at receipt
         self.dl = None
         self.seq = 0
         self.writer = Writer(self.write_failed)
@@ -461,6 +511,10 @@ class Library:
         reply says; the file follows. Serialized now, so the writer never
         reads a record the loop is changing."""
         rec["updated"] = time.time()
+        if rec["id"] in self.network_pending:
+            # A stale committed-grant snapshot queued behind the receipt
+            # would overwrite it. The completion queues the latest record.
+            return
         data = (json.dumps(rec, indent=1, sort_keys=True) + "\n").encode()
         self.writer.write(self.record_path(rec["id"]), data)
 
@@ -496,20 +550,35 @@ class Library:
                 "unplayable": None, "partial": None, "played": {},
                 "last_run": None, "memory_peak_max": None, "tasks_peak_max": None,
                 "save_size": None, "save_locked": None,
-                "network": None, "failures": 0, "launch_pending": False}
+                "network": None, "network_grant_hash": None,
+                "network_policy_hash": network_policy.policy_hash([]),
+                "failures": 0, "launch_pending": False}
 
     def apply_validation(self, rec, res):
         """Copy what the game page shows from a validation result."""
         meta = res.get("meta") or {}
-        before = (sorted(set(rec.get("domains") or [])), rec.get("endpoints") or [])
         for k in ("name", "name_source", "version", "players", "domains", "endpoints", "notes", "runtime",
                   "creator", "description", "cover"):
             if k in meta:
                 rec[k] = meta[k]
         rec["validation"] = res
-        if (sorted(set(rec.get("domains") or [])), rec.get("endpoints") or []) != before:
-            # The player said yes or no to another list than this.
-            rec["network"] = None
+        self.normalize_network(rec)
+
+    def normalize_network(self, rec):
+        """Canonicalize historical metadata and distrust unbound approvals."""
+        before = rec.get("network_policy_hash")
+        try:
+            endpoints = network_policy.canonical_endpoints({"net": {"endpoints": rec.get("endpoints") or []}})
+        except network_policy.PolicyError:
+            endpoints = []  # launch independently rejects invalid manifests
+        digest = network_policy.policy_hash(endpoints)
+        rec["endpoints"], rec["network_policy_hash"] = endpoints, digest
+        if (before != digest or rec.get("network") not in ("allow", "deny") or
+                rec.get("network_grant_hash") != digest):
+            rec["network"] = rec["network_grant_hash"] = None
+        if before != digest:
+            gid = rec["id"]
+            self.network_revisions[gid] = self.network_revisions.get(gid, 0) + 1
 
     def set_unplayable(self, rec, reason, detail, source):
         rec["state"] = "unplayable"
@@ -539,6 +608,8 @@ class Library:
                "play_count": played.get("play_count") or 0, "added": rec["added"],
                "error": rec["error"], "unplayable": rec["unplayable"],
                "domains": rec["domains"], "network": rec["network"],
+               "endpoints": rec["endpoints"], "network_policy_hash": rec["network_policy_hash"],
+               "network_grant_hash": rec.get("network_grant_hash"),
                # What a stopped download kept: its tile's Options offer
                # Resume and Discard download, with the size.
                "partial": rec["partial"]}
@@ -660,6 +731,8 @@ class Library:
 
     def cmd_uninstall(self, msg):
         gid = msg.get("id")
+        if gid in self.network_pending:
+            return {"ok": False, "error": "busy", "detail": "a network choice is being saved"}
         rec = self.games.get(gid)
         if not rec:
             return {"ok": False, "error": "no_such_game"}
@@ -681,6 +754,8 @@ class Library:
 
     def cmd_remove(self, msg):
         gid = msg.get("id")
+        if gid in self.network_pending:
+            return {"ok": False, "error": "busy", "detail": "a network choice is being saved"}
         if gid not in self.games:
             return {"ok": False, "error": "no_such_game"}
         if self.sup.running_game_id() == gid:
@@ -722,23 +797,94 @@ class Library:
         self.changed(gid)
         return {"ok": True, "had_save": moved is not None, "moved_to": moved}
 
-    def cmd_set_network(self, msg):
-        """The player's answer: may this game use the network it asks for?
-        It applies from the next launch, so not while the game runs."""
+    def cmd_set_network(self, msg, reply=None):
+        """Answer only after revocation (for deny) and a durable receipt.
+
+        Caller holds the supervisor lock. reply(result) runs under that
+        same lock on completion; no pending choice appears in a game record.
+        """
         gid = msg.get("id")
         rec = self.games.get(gid)
         if not rec:
-            return {"ok": False, "error": "no_such_game"}
+            return {"ok": False, "id": gid, "error": "no_such_game"}
+        digest = rec.get("network_policy_hash")
+        base = {"id": gid, "network_policy_hash": digest}
         allow = msg.get("allow")
         if not isinstance(allow, bool):
-            return {"ok": False, "error": "bad_request", "detail": "allow must be true or false"}
-        if self.sup.running_game_id() == gid:
-            return {"ok": False, "error": "running", "detail": "quit the game first"}
-        rec["network"] = "allow" if allow else "deny"
-        self.write(rec)
-        self.sup.events.write("network_set", id=gid, network=rec["network"], domains=rec["domains"])
-        self.changed(gid)
-        return {"ok": True, "network": rec["network"]}
+            return {**base, "ok": False, "error": "bad_request", "detail": "allow must be true or false"}
+        if msg.get("expected_policy_hash") != digest:
+            return {**base, "ok": False, "error": "policy_changed"}
+        if gid in self.network_pending:
+            return {**base, "ok": False, "error": "busy", "detail": "a network choice is being saved"}
+        if allow and self.sup.running_game_id() == gid:
+            return {**base, "ok": False, "error": "running", "detail": "quit the game first"}
+        if not callable(reply):
+            return {**base, "ok": False, "error": "bad_request", "detail": "a durable reply callback is required"}
+        revision = self.network_revisions.get(gid, 0) + 1
+        self.network_revisions[gid] = revision
+        pending = {"record": rec, "revision": revision, "hash": digest, "allow": allow, "reply": reply}
+        self.network_pending[gid] = pending
+
+        def finish(error=None):
+            with self.sup.lock:
+                if pending.get("finished"):
+                    return
+                pending["finished"] = True
+                current = self.games.get(gid)
+                valid = (self.network_pending.get(gid) is pending and current is rec and
+                         self.network_revisions.get(gid) == revision and
+                         rec.get("network_policy_hash") == digest)
+                if self.network_pending.get(gid) is pending:
+                    del self.network_pending[gid]
+                if not valid:
+                    result = {"ok": False, "error": "policy_changed" if current else "no_such_game"}
+                elif error is not None:
+                    result = {"ok": False, "error": "storage_error", "detail": "the network choice was not saved"}
+                else:
+                    rec["network"] = "allow" if allow else "deny"
+                    rec["network_grant_hash"] = digest
+                    result = {"ok": True, "network": rec["network"], "network_grant_hash": digest}
+                    self.sup.events.write("network_set", id=gid, network=rec["network"],
+                                          endpoints=rec["endpoints"], network_policy_hash=digest)
+                if current is not None:
+                    # Includes unrelated edits that happened during the fsync,
+                    # and repairs an uncertain failed/stale receipt on disk.
+                    self.write(current)
+                    self.changed(gid)
+                reply({**result, "id": gid,
+                       "network_policy_hash": current.get("network_policy_hash") if current else None})
+
+        def persist(error=None):
+            with self.sup.lock:
+                if self.network_pending.get(gid) is not pending or pending.get("writing"):
+                    return
+                if error is not None:
+                    self.network_pending.pop(gid, None)
+                    self.write(rec)
+                    reply({**base, "ok": False, "error": "network_revoke_failed", "detail": str(error)})
+                    return
+                if (self.games.get(gid) is not rec or self.network_revisions.get(gid) != revision or
+                        rec.get("network_policy_hash") != digest):
+                    finish()
+                    return
+                candidate = {**rec, "network": "allow" if allow else "deny",
+                             "network_grant_hash": digest, "updated": time.time()}
+                data = (json.dumps(candidate, indent=1, sort_keys=True) + "\n").encode()
+                pending["writing"] = True
+                self.writer.write_receipt(self.record_path(gid), data, finish)
+
+        if not allow and self.sup.running_game_id() == gid:
+            revoke = getattr(self.sup, "revoke_game_network", None)
+            if not callable(revoke):
+                self.network_pending.pop(gid, None)
+                return {**base, "ok": False, "error": "network_revoke_failed"}
+            try:
+                revoke(gid, persist)
+            except Exception as error:
+                persist(error)
+        else:
+            persist()
+        return None
 
     def move_save_aside(self, path):
         """Never delete a save: rename its directory to <save>.cleared-<n>."""
@@ -1521,6 +1667,7 @@ class Library:
             rec = {**self.new_record(rec.get("url") or url, url, name), **rec}
             self.games[name] = rec
             before = json.dumps(rec, sort_keys=True)
+            self.normalize_network(rec)
             self.reconcile_one(rec, notes)
             if migrated or json.dumps(rec, sort_keys=True) != before:
                 self.write(rec)

@@ -9,9 +9,9 @@ or jail. Nothing touches the network or the disk.
 
 Its records are the store's since milestone 021: .cmx carts, a runtime in
 place of an ABI, saves as a directory per game ({state, last_saved,
-bytes}), and no domains: no game asks for the network, but for Blocks
-Party in the demo seed, which still does so the launcher's question (kept
-for the next milestone's network) has a game to show it on.
+bytes}), and endpoint policy/grant hashes. Blocks Party in the demo seed
+asks for a TCP connection so the consent flow can be exercised. The fake
+uses deterministic fixture hashes; it does not open network connections.
 
   python3 tests/fake_library_supervisor.py [--socket PATH] [--carts DIR] [--seed demo|empty|design]
 
@@ -129,7 +129,7 @@ def design_seed(now):
         gid = re.sub(r"\s+", "-", name.lower())
         url = f"https://design.example/{gid}.cmx"
         g = dict(id=gid, url=url, normalized_url=normalize(url), name=name, version="1.0", size=4_000_000,
-                 players=1, domains=[], network=None, state="installed", has_cart=True,
+                 players=1, endpoints=[], network=None, state="installed", has_cart=True,
                  added=now - 30 * 86400, last_played=now - 60 * (i + 1))
         g["manifest"] = manifest_of(name, "1.0", 1)
         if name == "Snowline":
@@ -152,15 +152,15 @@ def seed(kind):
         return {}
     games = [
         dict(url="https://github.com/example/probe/releases/download/v0.1.0/probe.cmx",
-             name="Probe", version="0.1.0", size=37_412, players=1, domains=[],
+             name="Probe", version="0.1.0", size=37_412, players=1, endpoints=[],
              state="installed", has_cart=True, added=now - 3 * 86400, last_played=now - 3600, playtime_s=12030,
              save={"state": "saved", "last_saved": now - 1200, "bytes": 4096}),
         dict(url="https://github.com/example/blocks/releases/download/v2.4.1/blocks-party.cmx",
              name="Blocks Party", version="2.4.1", size=18_900_000, players=4,
-             domains=["scores.blocksparty.example"], state="installed", has_cart=True,
+             endpoints=[{"host": "scores.blocksparty.example", "port": 443, "proto": "tcp"}], state="installed", has_cart=True,
              added=now - 2 * 86400),
         dict(url="https://github.com/example/hello-gl/raw/main/hello_gl.cmx",
-             name="Hello GL", version="0.1.0", size=210_000, players=1, domains=[],
+             name="Hello GL", version="0.1.0", size=210_000, players=1, endpoints=[],
              state="installed", has_cart=True, added=now - 6 * 86400, last_played=now - 2 * 86400, playtime_s=2710),
         dict(url="https://github.com/example/starfield/releases/download/v1.2/starfield-racer.cmx",
              state="downloading", added=now - 300, _plan={"speed": 250_000, "total": 48_000_000,
@@ -168,11 +168,11 @@ def seed(kind):
         dict(url="https://example.com/games/missing.cmx", state="failed", added=now - 3600,
              error={"kind": "not_found", "retryable": False, "detail": "HTTP 404 from example.com"}),
         dict(url="https://lantern.example/keep/lantern-keep.cmx", name="Lantern Keep",
-             version="1.0.2", size=5_100_000, players=2, domains=[], state="not_installed",
+             version="1.0.2", size=5_100_000, players=2, endpoints=[], state="not_installed",
              has_cart=False, added=now - 9 * 86400, last_played=now - 3 * 86400,
              save={"state": "saved", "last_saved": now - 3 * 86400, "bytes": 18_204}),
         dict(url="https://github.com/example/neon/releases/download/v2.0.0/neon-drift.cmx",
-             name="Neon Drift", version="2.0.0", size=9_800_000, players=2, domains=[],
+             name="Neon Drift", version="2.0.0", size=9_800_000, players=2, endpoints=[],
              state="unplayable", has_cart=False, added=now - 86400,
              error={"kind": "invalid_cart", "retryable": False, "reason": "runtime_unsupported",
                     "detail": DETAILS["invalid_cart"]},
@@ -181,18 +181,18 @@ def seed(kind):
         dict(url="http://192.168.1.20:8000/knights.cmx",
              name="The Extraordinarily Long-Named Adventure of the Couch Potato Knights",
              version="0.9.0-beta.3+build.2026.10.02", size=61_200_000, players=2,
-             domains=[],
+             endpoints=[],
              state="installed", has_cart=True, added=now - 12 * 86400, last_played=now - 5 * 86400,
              save={"state": "cleared", "last_saved": None}),
         dict(url="https://github.com/example/savehog/releases/download/v1/save-hog.cmx",
-             name="Save Hog", version="1.0.0", size=880_000, players=1, domains=[],
+             name="Save Hog", version="1.0.0", size=880_000, players=1, endpoints=[],
              state="installed", has_cart=True, added=now - 4 * 86400, _launch="save_too_large"),
     ]
     out = {}
     for g in games:
         g["id"] = game_id(g["url"])
         g.setdefault("network", None)
-        g.setdefault("domains", [])
+        g.setdefault("endpoints", [])
         g["normalized_url"] = normalize(g["url"])
         if "version" in g:
             g["manifest"] = manifest_of(g.get("name"), g["version"], g["players"])
@@ -255,9 +255,20 @@ class Fake:
             return g
         return g.setdefault("_by", {}).setdefault(self.active, {})
 
+    @staticmethod
+    def network_fields(g):
+        endpoints = g.setdefault("endpoints", [])
+        policy_hash = "sha256:" + hashlib.sha256(json.dumps(endpoints, sort_keys=True).encode()).hexdigest()
+        g["network_policy_hash"] = policy_hash
+        g.setdefault("network_grant_hash", None)
+        if g.get("network_grant_hash") != policy_hash:
+            g["network"] = None
+        return policy_hash
+
     def summary(self, g):
+        self.network_fields(g)
         keep = ("id", "url", "name", "state", "size", "added", "error", "unplayable",
-                "domains", "network", "partial")
+                "endpoints", "network", "network_policy_hash", "network_grant_hash", "partial")
         out = {k: g[k] for k in keep if k in g}
         p = self.mine(g)
         out.update({k: p[k] for k in ("last_played", "playtime_s") if k in p})
@@ -265,6 +276,7 @@ class Fake:
         return out
 
     def full(self, g):
+        self.network_fields(g)
         out = {k: v for k, v in g.items() if not k.startswith("_")}
         p = self.mine(g)
         for k in ("last_played", "playtime_s", "save"):
@@ -361,7 +373,7 @@ class Fake:
         g.setdefault("name", pretty(g["url"]))
         g.setdefault("version", "1.0.0")
         g.setdefault("players", 1)
-        g.setdefault("domains", [])
+        g.setdefault("endpoints", [])
         g["manifest"] = manifest_of(g["name"], g["version"], g["players"])
         g.pop("_got", None)
         g["partial"] = None
@@ -470,7 +482,7 @@ class Fake:
         if gid:
             g = self.games.get(gid)
             if not g:
-                return {"ok": False, "error": "no_such_game", "detail": "That game isn't in the library."}
+                return {"ok": False, "id": gid, "error": "no_such_game", "detail": "That game isn't in the library."}
             if g["state"] != "installed":
                 self.broadcast({"event": "rejected", "game": gid, "reason": "not_installed", "detail": None})
                 return {"ok": False, "reason": "not_installed", "detail": "The game isn't installed."}
@@ -532,7 +544,7 @@ class Fake:
                 return {"ok": True, "id": nid, "duplicate": True}
             url = msg["url"].strip()
             self.games[nid] = {"id": nid, "url": url, "normalized_url": normalize(url),
-                               "state": "downloading", "added": time.time(), "network": None, "domains": []}
+                               "state": "downloading", "added": time.time(), "network": None, "endpoints": []}
             if nid in self.kept_saves:
                 self.games[nid]["save"] = self.kept_saves.pop(nid)
             self.start_download(nid)
@@ -540,7 +552,7 @@ class Fake:
             return {"ok": True, "id": nid, "duplicate": False}
         if cmd in ("game", "download", "cancel_download", "discard_download", "uninstall", "remove",
                    "clear_save", "set_network") and not g:
-            return {"ok": False, "error": "no_such_game", "detail": "That game isn't in the library."}
+            return {"ok": False, "id": gid, "error": "no_such_game", "detail": "That game isn't in the library."}
         busy = self.running and self.running[0] == gid
         if cmd == "game":
             return {"ok": True, "game": self.full(g)}
@@ -568,7 +580,7 @@ class Fake:
                 g.update(state="not_installed", error=None)
             self.changed()
             return {"ok": True, "freed": freed}
-        if cmd in ("uninstall", "clear_save", "remove", "set_network") and busy:
+        if cmd in ("uninstall", "clear_save", "remove") and busy:
             return {"ok": False, "error": "running", "detail": "Quit the game first."}
         if cmd == "uninstall":
             g.update(state="not_installed", has_cart=False, partial=None)
@@ -590,11 +602,16 @@ class Fake:
             self.changed()
             return {"ok": True}
         if cmd == "set_network":
+            policy_hash = self.network_fields(g)
             if not isinstance(msg.get("allow"), bool):
-                return {"ok": False, "error": "bad_request", "detail": "allow must be true or false"}
+                return {"ok": False, "id": gid, "error": "bad_request", "detail": "allow must be true or false"}
+            if msg.get("expected_policy_hash") != policy_hash:
+                return {"ok": False, "id": gid, "error": "policy_changed", "network_policy_hash": policy_hash}
             g["network"] = "allow" if msg["allow"] else "deny"
+            g["network_grant_hash"] = policy_hash
             self.changed()
-            return {"ok": True, "network": g["network"]}
+            return {"ok": True, "id": gid, "network": g["network"],
+                    "network_policy_hash": policy_hash, "network_grant_hash": policy_hash}
         if cmd == "launch":
             return self.launch(msg)
         if cmd == "hold_raise":

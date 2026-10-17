@@ -4,7 +4,7 @@
   couchmix-dev init [--build CMD] [--cart PATH] [--watch GLOB]... [--name NAME]
   couchmix-dev up [--no-open]          start the sim console (Docker), show it
   couchmix-dev down                    stop it (the running game saves first)
-  couchmix-dev run [--watch] [--reset-save]
+  couchmix-dev run [--watch] [--reset-save] [--allow-network HOST:PORT/PROTO]...
                                        build, copy the cart over, play it; with
                                        --watch, rebuild and restart on every edit
   couchmix-dev logs [-n N] [--no-follow]   the game's log, followed
@@ -35,6 +35,10 @@ packed into one as couchmix-pack does before each copy. It becomes
 ~/couchmix/carts/<name>.cmx on the console and runs as a dev cart: its saves
 are saves/<profile>/dev-<name>/, the active profile's (milestone 017), kept
 between runs unless --reset-save (which moves them to dev-<name>.reset).
+Dev carts are offline by default. For run or push --launch, repeat
+--allow-network HOST:PORT/PROTO for every endpoint in the cart's manifest
+(for example --allow-network api.example.com:443/tcp). Grants last for
+that invocation, including its watch rebuilds; they aren't project settings.
 
 The sim is a container (dev/Dockerfile: labwc, the supervisor, the launcher
 and the runner, as on the Pi) with VNC on the Mac's loopback; up opens it in
@@ -85,9 +89,10 @@ BASE_IMAGES = [
 CART_EXT = ".cmx"
 # What a container needs for bwrap's jail: user namespaces (Docker's seccomp
 # profile refuses them) and a /proc it may mount again (Docker masks paths in
-# its own). Narrower than --privileged: no host devices.
+# its own). TUN lets the network helper create a TAP inside a game's private
+# namespace. No host network capability or other devices are exposed.
 JAIL_OPTS = ("--security-opt", "seccomp=unconfined", "--security-opt", "systempaths=unconfined",
-             "--security-opt", "apparmor=unconfined")
+             "--security-opt", "apparmor=unconfined", "--device", "/dev/net/tun")
 # The bench's checks that need no pad, and the carts they launch.
 CHECKS = "malformed,hang,home_resume_coop"
 CHECK_CARTS = ("probe.cmx", "hang.cmx")
@@ -873,29 +878,50 @@ def save_aside(agent, save):
         say(f"the old save is {moved['to']} now")
 
 
-def play(agent, cart):
+def grant_endpoint(value):
+    spike = os.path.join(REPO, "spike")
+    if spike not in sys.path:
+        sys.path.insert(0, spike)
+    from runner import network_grant, network_policy
+    try:
+        return network_grant.endpoint(value)
+    except network_policy.PolicyError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
+def canonical_grant(endpoints):
+    spike = os.path.join(REPO, "spike")
+    if spike not in sys.path:
+        sys.path.insert(0, spike)
+    from runner import network_grant, network_policy
+    try:
+        return network_grant.canonical(endpoints or [])
+    except network_policy.PolicyError as error:
+        raise Fail(str(error)) from None
+
+
+def play(agent, cart, network_grant=None):
     """Puts cart (already in the console's carts) in front, and returns
     (how, seconds from the command to its first frame). If it's the game
     running, a restart: the supervisor quits it with a save and launches
     it again. Anything else running is quit first. Raises Fail with the
     supervisor's reason if it doesn't start."""
+    grant = canonical_grant(network_grant)
     # A developer's cart fails a lot; the supervisor's three-in-a-row
     # block is for players.
     agent.sup("reset_failures", cart=cart)
     st = agent.sup("status")
     t0, mark = time.monotonic(), agent.mark()
-    restarted = False
-    if st.get("state") in ("running", "paused") and st.get("cart") == cart:
-        restarted = agent.sup("restart").get("ok")
-        if not restarted:  # it ended, or is still starting
-            st = agent.sup("status")
-    if not restarted:
-        if st.get("state") != "idle":
-            stop_game(agent)
-        t0, mark = time.monotonic(), agent.mark()
-        r = agent.sup("launch", cart=cart)
-        if not r.get("ok"):
-            raise Fail(f"{cart} was refused: {refusal(r)}")
+    restarted = st.get("state") in ("running", "paused") and st.get("cart") == cart
+    if st.get("state") != "idle":
+        stop_game(agent)
+    # Always launch with this invocation's grant. A generic restart can
+    # retain an earlier invocation's permission, including when this one
+    # deliberately omits --allow-network.
+    t0, mark = time.monotonic(), agent.mark()
+    r = agent.sup("launch", cart=cart, network_grant=grant)
+    if not r.get("ok"):
+        raise Fail(f"{cart} was refused: {refusal(r)}")
 
     def done(m):
         ev = m.get("event")
@@ -1230,22 +1256,23 @@ def cmd_down(args, target, project):
 def cmd_run(args, target, project):
     if not project:
         raise Fail(f"no {PROJECT_FILE} here or above: couchmix-dev init")
+    grant = canonical_grant(getattr(args, "allow_network", []))
     target.ready()
     agent = Agent(target)
     try:
         # Before the first build: an edit saved while it runs is a change.
         base = project.scan() if args.watch else None
         say(f"building {project.name}..." if project.build_cmd else f"pushing {project.cart}")
-        ok, last, reset = cycle(agent, project, None, args.reset_save, args.verbose)
+        ok, last, reset = cycle(agent, project, None, args.reset_save, args.verbose, network_grant=grant)
         if args.watch:
-            watch(agent, project, last, base, reset, args.verbose)
+            watch(agent, project, last, base, reset, args.verbose, network_grant=grant)
         elif not ok:
             sys.exit(1)
     finally:
         agent.close()
 
 
-def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, build=None):
+def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, build=None, network_grant=None):
     """Builds (or takes build, a build's result), and if that works copies
     the cart over and puts it in front (a restart if it's running: the
     save is written first). A failed build leaves the game alone. Says
@@ -1269,13 +1296,13 @@ def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, 
         say(f"{stamp()} {e}{keeps}")
         return False, last, reset_save
     try:
-        return send(agent, project, src, last, reset_save, built, keeps, t_change)
+        return send(agent, project, src, last, reset_save, built, keeps, t_change, network_grant)
     finally:
         if tmp:
             shutil.rmtree(tmp, True)
 
 
-def send(agent, project, src, last, reset_save, built, keeps, t_change):
+def send(agent, project, src, last, reset_save, built, keeps, t_change, network_grant=None):
     """The rest of cycle, with src the cart to send: the project's .cmx,
     or its tree packed into one."""
     try:
@@ -1300,7 +1327,7 @@ def send(agent, project, src, last, reset_save, built, keeps, t_change):
         if reset_save:
             save_aside(agent, project.save)
             reset_save = False
-        how, start = play(agent, project.console_cart)
+        how, start = play(agent, project.console_cart, network_grant)
     except Fail as e:
         say(f"{stamp()} {e}")
         return False, None, reset_save
@@ -1319,7 +1346,7 @@ def file_digest(path):
     return h.hexdigest()
 
 
-def watch(agent, project, last, base=None, reset_save=False, verbose=False):
+def watch(agent, project, last, base=None, reset_save=False, verbose=False, network_grant=None):
     """Polls the watched files, and runs a cycle on each change. base is
     the watched files as the last build began (default: as they are now),
     and reset_save a --reset-save still to do."""
@@ -1356,7 +1383,7 @@ def watch(agent, project, last, base=None, reset_save=False, verbose=False):
             snap = project.scan(outputs)
         during_last = during
         base = snap  # an edit made during the build starts another
-        _, last, reset_save = cycle(agent, project, last, reset_save, verbose, t_change, build)
+        _, last, reset_save = cycle(agent, project, last, reset_save, verbose, t_change, build, network_grant)
         mark = agent.mark()
 
 
@@ -1377,6 +1404,9 @@ def report(agent, project, mark):
 
 
 def cmd_push(args, target, project):
+    if getattr(args, "allow_network", []) and not args.launch:
+        raise Fail("--allow-network requires --launch; a copied cart has no standing network grant")
+    args.allow_network = canonical_grant(getattr(args, "allow_network", []))
     target.ready()
     src, tmp = args.cart, None
     if os.path.isdir(src):
@@ -1406,7 +1436,7 @@ def push(args, target, src):
             pass
         say(f"pushed {name} ({size} bytes) to {target}")
         if args.launch:
-            how, took = play(agent, name)
+            how, took = play(agent, name, getattr(args, "allow_network", []))
             say(f"{name} {how}: first frame {took:.2f} s later")
     finally:
         agent.close()
@@ -1847,6 +1877,8 @@ def main(argv=None):
     s.add_argument("--watch", action="store_true", help="then rebuild and restart on every change")
     s.add_argument("--reset-save", action="store_true", help="start without the save (it's moved aside)")
     s.add_argument("-v", "--verbose", action="store_true", help="show the build's output when it works too")
+    s.add_argument("--allow-network", action="append", type=grant_endpoint, default=[], metavar="HOST:PORT/PROTO",
+                   help="grant one declared endpoint for this run and its watch rebuilds; repeat for all endpoints")
     s.set_defaults(fn=cmd_run)
 
     s = sub.add_parser("logs", parents=[common], help="the game's log, followed")
@@ -1867,6 +1899,8 @@ def main(argv=None):
     s = sub.add_parser("push", parents=[common], help="copy a cart to the console")
     s.add_argument("cart", help="a .cmx, or a directory with a manifest.json (packed first)")
     s.add_argument("--launch", action="store_true", help="and play it")
+    s.add_argument("--allow-network", action="append", type=grant_endpoint, default=[], metavar="HOST:PORT/PROTO",
+                   help="with --launch, grant one declared endpoint; repeat for all endpoints (default: offline)")
     s.set_defaults(fn=cmd_push)
 
     s = sub.add_parser("enroll", help="your SSH key to a console in developer mode, with the code on its TV")

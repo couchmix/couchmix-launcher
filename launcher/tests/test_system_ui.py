@@ -419,10 +419,11 @@ class Screens(Driver, unittest.TestCase):
         # The network question, before a game's first play.
         gid = la.games[0]["id"]
         self.backend.wrap(lambda: setattr(la, "confirm", {
-            "cmd": "network", "id": gid, "name": "Breakout", "domains": ["scores.breakout.example"],
+            "cmd": "network", "id": gid, "name": "Breakout", "endpoints": [{"host": "scores.breakout.example", "port": 443, "proto": "tcp"}],
             "launch": {"cmd": "launch", "game": gid}}))()
         self.assertEqual(self.backend.views["dialog"]["kind"], "network")
-        self.both("dialog-network", lambda m: (self.inside("dialogBox"), self.balanced("dialogBody", 928)))
+        self.both("dialog-network", lambda m: (self.inside("dialogBox"),
+                                              self.assertFalse(self.item("dialogBody").property("truncated"))))
         self.backend.wrap(lambda: setattr(la, "confirm", None))()
         # Another game while one is suspended.
         self.tap("right")
@@ -466,6 +467,23 @@ class Screens(Driver, unittest.TestCase):
                 walk(child, fill)
         walk(self.item(name), None)
         self.assertTrue(seen, f"no rows in {name}")
+
+    def test_network_permissions_do_not_clip_long_hosts_or_hide_choices(self):
+        la = self.ready()
+        host = ".".join(["w" * 63] * 3 + ["w" * 61])
+        endpoints = [{"host": host, "port": 65535, "proto": "udp"}] + [
+            {"host": f"game{i}.example", "port": 443, "proto": "tcp"} for i in range(15)]
+        self.backend.wrap(lambda: setattr(la, "confirm", {
+            "cmd": "network", "id": la.games[0]["id"], "name": "Breakout", "endpoints": endpoints,
+            "launch": {"cmd": "launch", "game": la.games[0]["id"]}}))()
+        for page in range(self.backend.views["dialog"]["pages"]):
+            self.both(f"dialog-network-page-{page}", lambda m: (
+                self.inside("dialogBox"), self.on_screen("dialogHints"),
+                self.assertFalse(self.item("dialogBody").property("truncated"))))
+            self.tap("down")
+        self.assertIsNone(la.launch_cmd)
+        self.tap("b")
+        self.assertEqual(la.dialog_view(), {})
 
     def balanced(self, name, most):
         """item name, a wrapping text at most px wide, takes as few lines
