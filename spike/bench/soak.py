@@ -3,7 +3,7 @@
 
   soak.py run [--hours 7] [--seed 1] [--pad uinput|none] [--scale 1] [...]
   soak.py summarize <run dir>        (re)writes <run dir>/soak.md
-  soak.py fetch [--cache DIR]        downloads the carts once, before a run
+  soak.py fetch [--cache DIR]        copies the list's carts into the cache (a run does too)
   soak.py clean [--port 8710]        removes the soak's games from the library after
   soak.py leak --mb-per-min 1        a process that only grows, to try the sampler on
 
@@ -13,9 +13,10 @@ the bench runs: the systemd sim (sim/systemd-run-checks.sh soak) and the Pi.
 
 The driver plays one game after another, with a fixed seed choosing what
 happens:
-  - a cart from --carts, launched from the library: each cart is served by
-    an HTTP server the soak runs on 127.0.0.1 from --cache, and added by
-    that URL once, so a run never depends on GitHub (fetch fills the cache);
+  - a cart from --carts, launched from the library: each cart is a copy
+    of the file bench/carts.json names (or spike/carts/out's), served by an
+    HTTP server the soak runs on 127.0.0.1 from --cache, and added by that
+    URL once (again when its file is a new build);
   - 20-120 s of play (--play), a pad pressing buttons, the d-pad and the
     sticks a few times a second;
   - Home 1-5 times per game: Resume (A on the suspended game, first on
@@ -78,25 +79,39 @@ import sys
 import threading
 import time
 import traceback
-import urllib.request
 from collections import Counter, deque
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SPIKE = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, SPIKE)
+from cart_sweep import cart_file  # noqa: E402
 from couchmix_bench import Pad, Sup, claim, read_jsonl  # noqa: E402
 from library import urls  # noqa: E402
+from runner.saves import scan as scan_saves  # noqa: E402
 
-# The carts that read a pad (milestone 009's sweep): the bench's probe, and
-# the Defold and WAT carts but those with no on_input (apitest, buffertest,
-# particles, proxytest) and the two bound to keys only (substrike, unit4).
-DEFAULT_CARTS = ["probe", "breakout", "exolon", "hello_defold", "inputtest", "mansion", "pathfinder",
-                 "pixelcrypt", "planetoid", "snowline", "blocks4-wat", "columns-wat"]
-CHURN_CART = "columns-wat"  # added, uninstalled and added again at its own URL
+# The carts it plays, from bench/carts.json: the ones that read the pad and
+# can't end themselves, since the pad presses buttons at random for hours
+# and a game that quits on its own is a failure of the soak's making.
+# probe and probe4 read every pad and log each press, and save as they
+# quit. savecart reads no pad, but saves once a second, so hours of it are
+# the save watcher's soak. Left out: opentyrian (B on its title quits it,
+# and so does A on its menu's Quit, and on a still screen it presents too
+# few frames for a play's check), neverball (B on its title quits it when
+# it has the pad, and it opens one only as it starts: in the sim it never
+# has the soak's), chromium-bsu (no pad code at all), and the carts that
+# read no pad and save nothing (hello_gl, hello_sdl3, benchcart).
+DEFAULT_CARTS = ["probe", "probe4", "savecart"]
+# Added, uninstalled and added again at its own URL. hello_gl is a few KB,
+# so it installs in a moment however often, and the soak doesn't play it,
+# so the library never shows two of one cart.
+CHURN_CART = "hello_gl"
 PAD_KEY = "couchmix-soak/pad0"
 GAME_COMM = "bwrap"  # a game's jail (milestone 021): bwrap and its reaper, the game under them
 DEFAULT_PORT = 8710  # fixed: a game's id is its URL's hash, port included
+# The supervisor's saved event for a save written on Quit comes a poll or
+# two (0.25 s each) after the game has gone: the quit waits this long for it.
+QUIT_SAVE_WAIT_S = 2.0
 
 EVERY = {"churn": 20 * 60, "pad_replug": 10 * 60, "kill_launcher": 30 * 60, "kill_supervisor": 90 * 60}
 # Where each periodic action happens, in turn.
@@ -721,29 +736,37 @@ def load_list(path):
 
 
 def ensure_cache(cache, names, list_path, dev_carts, log=print):
-    """Every cart in names in cache as <name>.cmx. Ours (probe) come from
-    spike/carts/out or the dev carts; the rest are downloaded once from
-    the list's URL and checked against its sha256."""
+    """Every cart in names in cache as <name>.cmx: a copy of the list's
+    file (bench/carts.json's, relative to the list: a port's is in
+    carts/thirdparty, which bench/ports/build.py fills), or for a cart the
+    list doesn't have, spike/carts/out's or the dev carts'. Where the list
+    has a sha256, the file must be that build. A copy that's no longer its
+    file is made again, so a new build reaches the cache, and install()
+    puts it in the library."""
     listed = load_list(list_path)
     os.makedirs(cache, exist_ok=True)
     for name in names:
         dst = os.path.join(cache, name + ".cmx")
-        if os.path.isfile(dst):
-            continue
-        local = [p for p in (os.path.join(SPIKE, "carts", "out", name + ".cmx"),
-                             os.path.join(dev_carts, name + ".cmx")) if os.path.isfile(p)]
-        if local:
-            shutil.copyfile(local[0], dst + ".part")
-        elif name in listed:
-            log(f"fetching {name} from {listed[name]['url']}")
-            with urllib.request.urlopen(listed[name]["url"], timeout=120) as resp, open(dst + ".part", "wb") as f:
-                shutil.copyfileobj(resp, f)
-            want = listed[name].get("sha256")
-            if want and sha256(dst + ".part") != want:
-                os.remove(dst + ".part")
-                raise RuntimeError(f"{name}: the download's sha256 isn't the list's")
+        cart = listed.get(name)
+        if cart:
+            src = cart_file(cart, list_path)
+            if not os.path.isfile(src):
+                hint = ": build it with bench/ports/build.py" if cart.get("kind") == "port" else ""
+                raise RuntimeError(f"{name}: {src} isn't there{hint}")
         else:
-            raise RuntimeError(f"{name}: not in {list_path}, spike/carts/out or {dev_carts}")
+            src = next((p for p in (os.path.join(SPIKE, "carts", "out", name + ".cmx"),
+                                    os.path.join(dev_carts, name + ".cmx")) if os.path.isfile(p)), None)
+            if not src:
+                raise RuntimeError(f"{name}: not in {list_path}, spike/carts/out or {dev_carts}")
+        have = sha256(src)
+        want = cart and cart.get("sha256")
+        if want and have != want:
+            raise RuntimeError(f"{name}: {src} isn't the list's build (its sha256 differs): "
+                               "build it again, or put its sha256 in the list")
+        if os.path.isfile(dst) and sha256(dst) == have:
+            continue
+        log(f"caching {name} from {src}")
+        shutil.copyfile(src, dst + ".part")
         os.replace(dst + ".part", dst)
 
 
@@ -1294,8 +1317,20 @@ class Soak:
 
     # ── setup ──
     def install(self, name, url):
-        """The cart in the library from url, installed: its id."""
+        """The cart in the library from url, installed: its id. The library's
+        list has no URLs, so a game it has from url already is found by
+        adding it again (add says it's a duplicate). It's kept if it's the
+        cache's build, installed; otherwise it's removed (its saves stay)
+        and added again, or a new build would never be played."""
+        have = sha256(os.path.join(self.a.cache, name + ".cmx"))
         r = self.con.call("add", url=url, timeout=10)
+        if r.get("ok") and r.get("duplicate"):
+            rec = self.con.call("game", id=r["id"]).get("game") or {}
+            if rec.get("state") != "installed" or rec.get("sha256") != have:
+                other = "" if rec.get("sha256") == have else ", another build"
+                self.log(f"{name}: the library has it {rec.get('state')}{other}: added again")
+                self.con.call("remove", id=r["id"])
+                r = self.con.call("add", url=url, timeout=10)
         if not r.get("ok"):
             raise RuntimeError(f"{name}: add refused: {r}")
         gid = r["id"]
@@ -1390,7 +1425,7 @@ class Soak:
         self.log(f"soak {self.dir}: {a.hours} h, seed {a.seed}")
         status = 0
         try:
-            # Before the watchdog: a first download can take minutes.
+            # Before the watchdog: hashing and copying a big port takes a while.
             ensure_cache(a.cache, self.names + [CHURN_CART], a.list, a.carts, self.log)
             self.beat()
             Watchdog(self, a.stall).start()
@@ -1710,6 +1745,8 @@ class Soak:
         is the supervisor's: the launcher's went with its Home menu in
         milestone 014 (Close game falls back to it when a game won't go)."""
         self.human(0.4, 1.0)
+        save = ((self.game or {}).get("launch") or {}).get("save")
+        before = scan_saves(save) if save else None
         m = self.con.mark()
         if self.hands and not force:
             self.hands.tap("start")
@@ -1727,31 +1764,49 @@ class Soak:
             return {"ok": False, "reason": f"ended as {term and term.get('reason')}, not {want}"}
         if not idle:
             return {"ok": False, "reason": "never back to idle"}
-        return {"latency_ms": ms(idle["t_recv"] - t), **self.check_save(g)}
+        return {"latency_ms": ms(idle["t_recv"] - t), **self.check_save(g, before, t, until)}
 
-    def check_save(self, g):
-        """A game that wrote saves has its save on disk, at the size its
-        save region says. A failed write is a failure too."""
+    def check_save(self, g, before=None, t_quit=None, until=None):
+        """A game that wrote saves (the supervisor's saved events) has them
+        on disk once it's gone: files in its save directory, no more bytes
+        than its manifest's save space (runner_info's save_size). A failed
+        write is a failure too.
+
+        before is the directory's scan as the quit was sent, at t_quit. A
+        save the game wrote as it quit (probe saves only then) is said by
+        the supervisor's watcher once it has settled, a poll after the game
+        has gone, which is often after the idle state the quit waited for:
+        when the directory changed, a moment's wait for that saved event
+        (until the action's deadline at most), or the save would go
+        unchecked. One that doesn't come is noted, not failed."""
         if not g:
             return {}
         ev = self.logs["events"]
         ev.poll()
+        path = g["launch"].get("save")
+        on_quit = bool(path and before is not None and t_quit is not None
+                       and scan_saves(path)[2] != before[2])
+        if on_quit:
+            deadline = min(now() + QUIT_SAVE_WAIT_S, until or float("inf"))
+            while not ev.all("saved", t_quit, game=g["gid"]) and now() < deadline:
+                time.sleep(0.05)
+                ev.poll()
         saved = ev.all("saved", g["t"], game=g["gid"])
         failed = ev.all("save_failed", g["t"], game=g["gid"]) + ev.all("save_set_aside", g["t"], game=g["gid"])
         info = ev.find("runner_info", g["t"], game=g["gid"])
         out = {"saves": len(saved)}
         if failed:
             return {**out, "ok": False, "reason": f"save failed: {failed[0].get('reason')}"}
-        path = g["launch"].get("save")
-        if saved and path:
-            size = _stat(path)
-            size = size.st_size if size else None
+        if on_quit and not ev.all("saved", t_quit, game=g["gid"]):
+            out["watcher"] = "the supervisor sent no saved event for the save on Quit"
+        if (saved or on_quit) and path:
+            total, files, _ = scan_saves(path)
             want = info and info.get("save_size")
-            out["save_bytes"] = size
-            if size is None:
-                return {**out, "ok": False, "reason": f"save missing: {path}"}
-            if want and size != want:
-                return {**out, "ok": False, "reason": f"save is {size} bytes, its region {want}"}
+            out.update(save_bytes=total, save_files=files)
+            if not files:
+                return {**out, "ok": False, "reason": f"save missing: nothing in {path}"}
+            if want and total > want:
+                return {**out, "ok": False, "reason": f"save over its space: {total} bytes, the manifest's {want}"}
         return out
 
     def do_pad_replug(self, until, where):
@@ -2263,9 +2318,10 @@ def summarize(d):
     saves = total("saves")
     ends = total("terminated")
     missing = [a for a in actions if not a.get("ok", True) and str(a.get("reason", "")).startswith("save")]
+    unsaid = [a for a in actions if a.get("watcher")]  # saves on Quit with no saved event
     if saves.get("save_failed") or saves.get("save_set_aside") or missing:
         flags.append(f"saves: {saves.get('save_failed', 0)} failed, {saves.get('save_set_aside', 0)} set aside, "
-                     f"{len(missing)} missing or wrong after a quit")
+                     f"{len(missing)} missing or over their space after a quit")
     odd_ends = {k: v for k, v in ends.items() if k not in EXPECTED_ENDS}
     if odd_ends:
         flags.append("games ended badly: " + ", ".join(f"{k} {v}" for k, v in odd_ends.items()))
@@ -2442,7 +2498,8 @@ def summarize(d):
         L += ["None."]
     L += ["", "## Saves", "",
           f"{saves.get('saved', 0)} written, {saves.get('save_failed', 0)} failed, "
-          f"{saves.get('save_set_aside', 0)} set aside; {len(missing)} missing or the wrong size after a quit."]
+          f"{saves.get('save_set_aside', 0)} set aside; {len(missing)} missing or over their space after a quit."
+          + (f" {len(unsaid)} written on Quit without a saved event from the supervisor." if unsaid else "")]
     L += ["", "## Games' ends", "", ", ".join(f"{k}: {v}" for k, v in ends.most_common()) or "None seen."]
     L += ["", f"## Latency, first {wname} and last", "",
           "ms. launch, resume, browse (the tile's A), restart: to the running state; home: to home painted; "
@@ -2571,7 +2628,7 @@ def main(argv=None):
     r.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
     r.add_argument("--results", default=os.path.join(home, "results"))
     r.add_argument("--carts-dir", dest="carts", default=os.path.join(home, "carts"),
-                   help="dev carts, where probe can come from")
+                   help="dev carts, where a cart the list doesn't have can come from")
     r.add_argument("--library", default=os.path.join(home, "library"))
     r.add_argument("--downloads", default=os.path.join(home, "downloads"))
     r.add_argument("--saves", default=os.path.join(home, "saves"))
@@ -2587,7 +2644,7 @@ def main(argv=None):
     claim.add_args(r)
     s = sub.add_parser("summarize", help="write <dir>/soak.md")
     s.add_argument("dir")
-    f = sub.add_parser("fetch", help="fill the cart cache")
+    f = sub.add_parser("fetch", help="fill the cart cache from the list's files")
     f.add_argument("--cache", default=os.path.join(home, "soak-cache"))
     f.add_argument("--carts", dest="carts_list", default=",".join(DEFAULT_CARTS))
     f.add_argument("--list", default=os.path.join(HERE, "carts.json"))

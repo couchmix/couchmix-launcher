@@ -128,9 +128,11 @@ GAMES = {
             "creator": "Mark B. Allan and Chromium B.S.U.'s developers (Debian's chromium-bsu)",
             "description": "A fast-paced arcade-style top-scrolling space shooter.",
             "players": 1,
-            # Fullscreen in its own mode (800x600). It sets its GL viewport
-            # once, so in a window the console made fullscreen it draws in
-            # the corner. Its data from /app, not /usr/share/games; its
+            # Fullscreen in its own mode (800x600), which the shim leaves
+            # alone and SDL scales to the screen. It sets its GL viewport
+            # once, so in a window made desktop fullscreen (the shim's way
+            # with a window that asks for none) it would draw in the
+            # corner. Its data from /app, not /usr/share/games; its
             # settings (~/.chromium-bsu) and scores (~/.chromium-bsu-score)
             # go to HOME, which is /save.
             "exec": ["bin/chromium-bsu", "--fullscreen"],

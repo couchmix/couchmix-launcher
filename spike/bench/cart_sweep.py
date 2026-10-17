@@ -105,6 +105,9 @@ SILENCE_RMS = 1e-3  # -60 dBFS: below it a 100 ms block is silence
 PRESSES = ["start", "a", "right", "down", "left", "up", "x", "y", "b", "lstick_left", "lstick_right"]
 PORT = 8720  # --source url's server: one port, so a cart's URL (its identity) stays the same
 EXPECT = ("plays", "refused", "ends")
+# The supervisor's saved event for a save written on Quit comes a poll or
+# two (0.25 s each) after the game has gone: the sweep waits this long for it.
+QUIT_SAVE_WAIT_S = 2.0
 
 
 def die_with_parent():
@@ -274,6 +277,39 @@ def sha256(path):
 def cart_file(cart, list_path):
     """The cart's .cmx, from the list's path (relative to the list)."""
     return os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(list_path)), cart["file"]))
+
+
+def add_cart(sup, url, have, fresh=False, timeout=600):
+    """The cart at url in the library, its download over: (add's reply, the
+    game's record, seconds the download took). The record is None when add
+    refused. have is the served file's sha256.
+
+    The library's list has no URLs, so a game it has from url already is
+    found by adding it again: add says it's a duplicate. That game is kept
+    only if it's this build of the file, installed; another build, one that
+    didn't install, or any with fresh, is removed (its saves stay) and
+    added again. Kept as it was, a new build of a cart would never come in
+    (task_count.py and the sweep share this)."""
+    r = sup.call("add", url=url, timeout=10)
+    if r.get("ok") and r.get("duplicate"):
+        rec = sup.call("game", id=r["id"]).get("game") or {}
+        if fresh or rec.get("state") != "installed" or rec.get("sha256") != have:
+            sup.call("remove", id=r["id"])
+            r = sup.call("add", url=url, timeout=10)
+    if not r.get("ok"):
+        return r, None, 0.0
+    gid = r["id"]
+    rec = sup.call("game", id=gid)["game"]
+    if r.get("duplicate") and rec["state"] in ("failed", "not_installed"):
+        sup.call("download", id=gid)
+    t0 = now()
+    deadline = t0 + timeout
+    while now() < deadline:
+        rec = sup.call("game", id=gid)["game"]
+        if rec["state"] != "downloading" and not rec.get("download"):
+            break
+        time.sleep(0.5)
+    return r, rec, now() - t0
 
 
 class CartServer:
@@ -483,30 +519,11 @@ class Sweep:
         """(game id, verdict). The verdict is what the library made of it."""
         url = self.server.url(cart["name"])
         have = sha256(path)
-        r = self.sup.call("add", url=url, timeout=10)
-        if r.get("ok") and r.get("duplicate"):
-            # The library has this URL already (the library's list has no
-            # URLs: add says so). Another build of the file, one that didn't
-            # install, or --fresh: removed (its saves stay) and added again.
-            rec = self.sup.call("game", id=r["id"]).get("game") or {}
-            if self.args.fresh or rec.get("state") != "installed" or rec.get("sha256") != have:
-                self.sup.call("remove", id=r["id"])
-                r = self.sup.call("add", url=url, timeout=10)
+        r, rec, took = add_cart(self.sup, url, have, self.args.fresh, self.args.download_timeout)
         if not r.get("ok"):
             return None, {"result": "refused", "reason": r.get("reason") or r.get("error"),
                           "detail": r.get("detail")}
-        gid = r["id"]
-        rec = self.sup.call("game", id=gid)["game"]
-        if r.get("duplicate") and rec["state"] in ("failed", "not_installed"):
-            self.sup.call("download", id=gid)
-        t0 = now()
-        deadline = t0 + self.args.download_timeout
-        while now() < deadline:
-            rec = self.sup.call("game", id=gid)["game"]
-            if rec["state"] != "downloading" and not rec.get("download"):
-                break
-            time.sleep(0.5)
-        verdict = {"url": url, "state": rec["state"], "download_s": round(now() - t0, 1), "size": rec.get("size")}
+        verdict = {"url": url, "state": rec["state"], "download_s": round(took, 1), "size": rec.get("size")}
         if rec["state"] == "installed":
             verdict["result"] = "ok"
         elif rec["state"] == "unplayable":
@@ -519,7 +536,7 @@ class Sweep:
                            detail=err.get("detail"))
         if cart.get("sha256") and have != cart["sha256"]:
             verdict["sha256_differs"] = have
-        return gid, verdict
+        return r["id"], verdict
 
     def push_file(self, cart, path):
         """Copy the cart into --carts as <name>.cmx. The validator runs at
@@ -699,7 +716,8 @@ class Sweep:
         elif peak:
             res["memory"] = {"peak_mb": round(peak / 2**20), "from": "game VmHWM"}
         if save_dir:
-            res["save"] = save_verdict(save_start, save_home, save_quit, scan_saves(save_dir),
+            save_end = self.save_after_quit(save_dir, save_quit, t_quit, key)
+            res["save"] = save_verdict(save_start, save_home, save_quit, save_end,
                                        [e["t"] for e in self.ev("saved", t0, cart=key)], t_quit)
             res["save"]["dir"] = save_dir
             if cart.get("save") is False and res["save"]["result"] == "nothing written":
@@ -708,6 +726,18 @@ class Sweep:
             res["save"] = {"result": "not checked", "detail": "no launch event with the save directory"}
         if res["ended"].get("reason") != "quit":
             res["log_tail"] = self.log_tail()
+
+    def save_after_quit(self, save_dir, save_quit, t_quit, key):
+        """The save directory's scan once the game has gone. The
+        supervisor's watcher says a save the game wrote as it quit once it
+        has settled, a poll after the game has gone, which can be after
+        terminated: when the directory changed, a moment's wait for that
+        saved event, or the note that the watcher missed it would be the
+        sweep's own haste."""
+        save_end = scan_saves(save_dir)
+        if save_end[2] != save_quit[2]:
+            self.wait_ev("saved", t_quit, QUIT_SAVE_WAIT_S, cart=key)
+        return save_end
 
     def guard(self, fn, *args):
         """One check's exception is that check's result, not the cart's."""

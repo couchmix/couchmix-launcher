@@ -11,8 +11,9 @@
 #
 # "sweep [args]" runs bench/cart_sweep.py over bench/carts.json instead,
 # with the games' sound going to a file through SDL's disk driver, which
-# the sweep reads. Adding carts by URL needs the network, so leave out
-# --network none; --pad uinput needs /dev as above.
+# the sweep reads. It needs no network (--source url serves the list's
+# files on the loopback), but the ports must be built first
+# (bench/ports/build.py); --pad uinput needs /dev as above.
 #
 # --privileged and the /dev bind mount let the bench create a uinput gamepad;
 # root because without udev the new event node is root-only.
@@ -55,14 +56,17 @@ cp "$SPIKE"/carts/out/*.cmx "$CARTS"/
 cp "$SPIKE"/carts/thirdparty/*.cmx "$CARTS"/ 2>/dev/null || true
 
 # The sweep hears the games through SDL's disk driver (no sound server here).
+# In the supervisor's own environment: the jail binds the file in only when
+# it sees SDL_AUDIODRIVER=disk there (a --game-env path would be one in the
+# jail, which has no such file).
 GAME_AUDIO=$RESULTS/game-audio.raw
 SUP_AUDIO=""
 if [ "${1:-}" = sweep ]; then
-  SUP_AUDIO="--game-env SDL_AUDIODRIVER=disk --game-env SDL_DISKAUDIOFILE=$GAME_AUDIO"
+  SUP_AUDIO="SDL_AUDIODRIVER=disk SDL_DISKAUDIOFILE=$GAME_AUDIO"
 fi
 # shellcheck disable=SC2086 # SUP_AUDIO and COUCHMIX_SUPERVISOR_ARGS are words
-python3 "$SPIKE/supervisor/couchmix_supervisor.py" --no-scope \
-  --carts "$CARTS" --results "$RESULTS" --runner-arg=--fullscreen $SUP_AUDIO ${COUCHMIX_SUPERVISOR_ARGS:-} \
+env $SUP_AUDIO python3 "$SPIKE/supervisor/couchmix_supervisor.py" --no-scope \
+  --carts "$CARTS" --results "$RESULTS" --runner-arg=--fullscreen ${COUCHMIX_SUPERVISOR_ARGS:-} \
   > "$RESULTS/supervisor.out" 2>&1 &
 python3 "$SPIKE/bt/couchmix_bt.py" --backend fake --results "$RESULTS" \
   > "$RESULTS/bt.out" 2>&1 &

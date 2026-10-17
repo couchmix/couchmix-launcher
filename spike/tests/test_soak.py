@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The soak's own logic (bench/soak.py): the trend math and its flags, the
-log tails, the plan, the cart server, and the summary. On Linux also the
-real sampler against a process that leaks and one that doesn't.
+log tails, the plan, the cart cache and server, installing a cart, the
+save check, and the summary. On Linux also the real sampler against a
+process that leaks and one that doesn't.
 
 Standard library only:  python3 tests/test_soak.py   (from spike/)
 The sampler tests need /proc: in the sim,
@@ -307,7 +308,7 @@ class Disk(unittest.TestCase):
 
 
 class Plan(unittest.TestCase):
-    NAMES = ["probe", "breakout", "exolon"]
+    NAMES = soak.DEFAULT_CARTS
 
     def test_the_same_seed_plays_the_same_games(self):
         a = [soak.plan_session(random.Random(7), self.NAMES, (20, 120)) for _ in range(1)]
@@ -363,33 +364,64 @@ class Carts(unittest.TestCase):
         with open(self.src, "wb") as f:
             f.write(b"PK fake cart " * 100)
         self.sha = hashlib.sha256(read(self.src)).hexdigest()
+        self.cache = os.path.join(self.tmp.name, "cache")
+        self.logged = []
 
-    def write_list(self, sha):
+    def write_list(self, sha=None, kind="test", file="src.cmx"):
+        """A list beside the cart: its file is relative to the list."""
         path = os.path.join(self.tmp.name, "carts.json")
+        cart = {"name": "fake", "kind": kind, "expect": "plays", "file": file}
+        if sha:
+            cart["sha256"] = sha
         with open(path, "w") as f:
-            json.dump({"carts": [{"name": "fake", "url": "file://" + self.src, "sha256": sha}]}, f)
+            json.dump({"carts": [cart]}, f)
         return path
 
-    def test_fetched_once_and_checked(self):
-        cache = os.path.join(self.tmp.name, "cache")
-        soak.ensure_cache(cache, ["fake"], self.write_list(self.sha), self.tmp.name, log=lambda m: None)
-        self.assertEqual(read(os.path.join(cache, "fake.cmx")), read(self.src))
-        os.remove(self.src)  # it's not fetched again
-        soak.ensure_cache(cache, ["fake"], self.write_list(self.sha), self.tmp.name, log=lambda m: None)
+    def cache_it(self, list_path, names=("fake",), dev=None):
+        soak.ensure_cache(self.cache, list(names), list_path, dev or self.tmp.name, log=self.logged.append)
 
-    def test_a_download_that_differs_is_refused(self):
-        cache = os.path.join(self.tmp.name, "cache")
-        with self.assertRaises(RuntimeError):
-            soak.ensure_cache(cache, ["fake"], self.write_list("0" * 64), self.tmp.name, log=lambda m: None)
-        self.assertEqual(os.listdir(cache), [])
+    def test_the_lists_file_checked(self):
+        self.cache_it(self.write_list(self.sha))
+        self.assertEqual(read(os.path.join(self.cache, "fake.cmx")), read(self.src))
 
-    def test_ours_come_from_the_dev_carts(self):
-        cache, dev = os.path.join(self.tmp.name, "cache"), os.path.join(self.tmp.name, "dev")
+    def test_a_file_that_isnt_the_lists_build_is_refused(self):
+        with self.assertRaisesRegex(RuntimeError, "isn't the list's build"):
+            self.cache_it(self.write_list("0" * 64))
+        self.assertEqual(os.listdir(self.cache), [])
+
+    def test_a_port_not_built_says_how_to_build_it(self):
+        with self.assertRaisesRegex(RuntimeError, "bench/ports/build.py"):
+            self.cache_it(self.write_list(kind="port", file="thirdparty/fake.cmx"))
+
+    def test_the_same_build_isnt_copied_again_and_a_new_one_is(self):
+        lst = self.write_list()
+        self.cache_it(lst)
+        self.cache_it(lst)
+        self.assertEqual(len(self.logged), 1)
+        with open(self.src, "wb") as f:
+            f.write(b"a new build")
+        self.cache_it(lst)
+        self.assertEqual(len(self.logged), 2)
+        self.assertEqual(read(os.path.join(self.cache, "fake.cmx")), b"a new build")
+
+    def test_one_the_list_doesnt_have_comes_from_the_dev_carts(self):
+        dev = os.path.join(self.tmp.name, "dev")
         os.makedirs(dev)
         with open(os.path.join(dev, "zz-ours.cmx"), "wb") as f:
             f.write(b"ours")
-        soak.ensure_cache(cache, ["zz-ours"], self.write_list(self.sha), dev, log=lambda m: None)
-        self.assertEqual(read(os.path.join(cache, "zz-ours.cmx")), b"ours")
+        self.cache_it(self.write_list(self.sha), ["zz-ours"], dev)
+        self.assertEqual(read(os.path.join(self.cache, "zz-ours.cmx")), b"ours")
+
+    def test_the_default_carts_are_the_lists_and_committed(self):
+        """The soak needs no port built: what it plays and churns are
+        committed carts the list names."""
+        listed = soak.load_list(os.path.join(os.path.dirname(soak.__file__), "carts.json"))
+        for name in soak.DEFAULT_CARTS + [soak.CHURN_CART]:
+            self.assertIn(name, listed)
+            self.assertNotEqual(listed[name]["kind"], "port", name)
+            self.assertTrue(os.path.isfile(soak.cart_file(listed[name], os.path.join(
+                os.path.dirname(soak.__file__), "carts.json"))), name)
+        self.assertNotIn(soak.CHURN_CART, soak.DEFAULT_CARTS)
 
     def test_the_server_serves_the_cache_and_the_churn_url(self):
         os.makedirs(os.path.join(self.tmp.name, "c"))
@@ -402,6 +434,159 @@ class Carts(unittest.TestCase):
         self.assertEqual(fetch(base + "/churn/x.cmx"), b"cart bytes")
         with self.assertRaises(urllib.error.HTTPError):
             fetch(base + "/nope.cmx")
+
+
+class FakeLibrary:
+    """The supervisor's add, game and remove as install uses them. Like the
+    real one, the library's list has no URLs: add says a URL is known."""
+
+    def __init__(self, rec, sha):
+        self.games = {"g1": rec} if rec else {}
+        self.sha, self.calls = sha, []
+
+    def call(self, cmd, timeout=5, **kw):
+        self.calls.append(cmd)
+        if cmd == "add":
+            if "g1" in self.games:
+                return {"ok": True, "id": "g1", "duplicate": True}
+            self.games["g1"] = {"id": "g1", "state": "installed", "sha256": self.sha}
+            return {"ok": True, "id": "g1", "duplicate": False}
+        if cmd == "game":
+            return {"ok": True, "game": self.games[kw["id"]]}
+        if cmd == "remove":
+            del self.games[kw["id"]]
+        return {"ok": True}
+
+
+class Install(unittest.TestCase):
+    """A game the library has from the soak's URL already is played only
+    if it's the cache's build: otherwise a new build would never come in."""
+
+    SHA = hashlib.sha256(b"the cart").hexdigest()
+
+    def install(self, rec):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        with open(os.path.join(tmp.name, "x.cmx"), "wb") as f:
+            f.write(b"the cart")
+        lib = FakeLibrary(rec, self.SHA)
+        fake = types.SimpleNamespace(a=types.SimpleNamespace(cache=tmp.name, deadline_scale=1.0), con=lib,
+                                     log=lambda m: None)
+        fake.wait_game = lambda gid, states, until: lib.games[gid]
+        return lib, soak.Soak.install(fake, "x", "http://127.0.0.1:8710/x.cmx")
+
+    def test_another_build_comes_in_again(self):
+        lib, gid = self.install({"id": "g1", "state": "installed", "sha256": "old"})
+        self.assertIn("remove", lib.calls)
+        self.assertEqual((gid, lib.games["g1"]["sha256"]), ("g1", self.SHA))
+
+    def test_the_same_build_stays(self):
+        lib, gid = self.install({"id": "g1", "state": "installed", "sha256": self.SHA})
+        self.assertNotIn("remove", lib.calls)
+        self.assertEqual(gid, "g1")
+
+    def test_one_that_didnt_install_comes_in_again(self):
+        """Even this build: a refusal may have been the console's, since
+        fixed (a library the runtime lacked)."""
+        lib, _ = self.install({"id": "g1", "state": "unplayable", "sha256": self.SHA})
+        self.assertIn("remove", lib.calls)
+        self.assertEqual(lib.games["g1"]["state"], "installed")
+
+    def test_a_new_game(self):
+        lib, gid = self.install(None)
+        self.assertEqual((gid, lib.calls.count("add")), ("g1", 1))
+
+
+class CheckSave(unittest.TestCase):
+    """A native game's save is a directory: once it has quit, one that
+    saved has files there, within its manifest's space."""
+
+    def check(self, files, saved=True, save_size=1024, failed=False, on_quit=False, late=None):
+        """on_quit: files are written after the scan the quit (at t 4)
+        takes; late: a record the supervisor writes 0.3 s into the check."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        save = os.path.join(tmp.name, "save")
+        os.makedirs(save)
+        before = soak.scan_saves(save)
+
+        def write_files():
+            for name, data in files.items():
+                with open(os.path.join(save, name), "wb") as f:
+                    f.write(data)
+        if not on_quit:
+            write_files()
+            before = soak.scan_saves(save)
+        log = os.path.join(tmp.name, "events.jsonl")
+        open(log, "w").close()
+        ev = soak.Recent(log)
+        recs = [{"kind": "runner_info", "t": 2, "game": "g1", "save_size": save_size}]
+        if saved:
+            recs.append({"kind": "saved", "t": 3, "game": "g1", "bytes": 8})
+        if failed:
+            recs.append({"kind": "save_failed", "t": 3, "game": "g1", "reason": "write_failed"})
+        recs.append({"kind": "saved", "t": 3, "game": "another"})
+        with open(log, "a") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in recs))
+        if on_quit:
+            write_files()
+        if late:
+            def later():
+                time.sleep(0.3)
+                with open(log, "a") as f:
+                    f.write(json.dumps(late) + "\n")
+            th = threading.Thread(target=later)
+            th.start()
+            self.addCleanup(th.join)
+        fake = types.SimpleNamespace(logs={"events": ev})
+        return soak.Soak.check_save(fake, {"t": 1, "gid": "g1", "launch": {"save": save}}, before, 4)
+
+    def test_saves_on_disk(self):
+        r = self.check({"probe.sav": b"12345678"})
+        self.assertEqual((r.get("ok", True), r["saves"], r["save_bytes"], r["save_files"]), (True, 1, 8, 1))
+
+    def test_saved_but_nothing_there(self):
+        r = self.check({})
+        self.assertFalse(r["ok"])
+        self.assertTrue(r["reason"].startswith("save missing"), r)
+
+    def test_over_its_space(self):
+        r = self.check({"a.sav": b"x" * 2000})
+        self.assertTrue(r["reason"].startswith("save over its space"), r)
+
+    def test_nothing_saved_isnt_looked_for(self):
+        self.assertEqual(self.check({}, saved=False), {"saves": 0})
+
+    def test_a_failed_write(self):
+        r = self.check({"probe.sav": b"12345678"}, failed=True)
+        self.assertEqual(r["reason"], "save failed: write_failed")
+
+    def test_a_save_on_quit_waits_for_its_saved_event(self):
+        """probe saves only as it quits, and the supervisor's saved event
+        for that comes after the game has gone, often after the idle state:
+        the check waits for it rather than skip the save."""
+        r = self.check({"probe.sav": b"12345678"}, saved=False, on_quit=True,
+                       late={"kind": "saved", "t": 5, "game": "g1", "bytes": 8})
+        self.assertEqual((r.get("ok", True), r["saves"], r["save_files"]), (True, 1, 1))
+        self.assertNotIn("watcher", r)
+
+    def test_a_save_on_quit_the_supervisor_didnt_say(self):
+        with mock.patch.object(soak, "QUIT_SAVE_WAIT_S", 0.2):
+            r = self.check({"probe.sav": b"12345678"}, saved=False, on_quit=True)
+        self.assertEqual((r.get("ok", True), r["saves"], r["save_files"]), (True, 0, 1))
+        self.assertIn("no saved event", r["watcher"])
+
+    def test_a_save_on_quit_still_checked_on_disk(self):
+        with mock.patch.object(soak, "QUIT_SAVE_WAIT_S", 0.2):
+            r = self.check({"a.sav": b"x" * 2000}, saved=False, on_quit=True)
+        self.assertTrue(r["reason"].startswith("save over its space"), r)
+
+    def test_no_wait_when_nothing_changed_on_quit(self):
+        t = time.monotonic()
+        with mock.patch.object(soak, "QUIT_SAVE_WAIT_S", 5):
+            r = self.check({}, saved=False)
+        self.assertLess(time.monotonic() - t, 1)
+        self.assertEqual(r, {"saves": 0})
 
 
 def sample(t, services, game=False, **extra):
@@ -644,6 +829,15 @@ class Summary(unittest.TestCase):
                                                             0x10000 if i > 9 else 0}))
         flags = " / ".join(soak.summarize(self.d)["flags"])
         self.assertIn("under-voltage during the run (0x10001)", flags)
+
+    def test_a_save_on_quit_with_no_saved_event_is_counted(self):
+        self.run_dir()
+        with open(os.path.join(self.d, "actions.jsonl"), "a") as f:
+            f.write(json.dumps({"t": 1000.0, "kind": "quit", "ok": True, "saves": 0, "save_files": 1,
+                                "watcher": "the supervisor sent no saved event for the save on Quit"}) + "\n")
+        soak.summarize(self.d)
+        md = read(os.path.join(self.d, "soak.md")).decode()
+        self.assertIn("1 written on Quit without a saved event from the supervisor.", md)
 
     def test_home_over_its_limit(self):
         self.run_dir()
@@ -923,7 +1117,11 @@ class RealSampler(unittest.TestCase):
         self.assertTrue(leak["flag"], leak)
         self.assertGreater(leak["slope_h"], 60 * 60)  # 2 MB/s is 7200 MB/h; well over half of it
         self.assertFalse(flat["flag"], flat)
-        self.assertLess(abs(flat["slope_h"]), 1.0)
+        # Still beside the leak, not to the MB/h: a PSS moves as processes
+        # that share its pages come and go, and other suites' interpreters
+        # (in containers of the same image, which share its files' pages)
+        # gave the flat one 11 MB/h over these 12 s.
+        self.assertLess(abs(flat["slope_h"]), leak["slope_h"] / 100)
         self.assertEqual([f for f in summary["flags"] if "grows" in f and "flat" in f], [])
 
     def test_proc_stats_of_this_process(self):

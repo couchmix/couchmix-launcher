@@ -1,8 +1,8 @@
 # Headless stand-in for the Pi: Debian trixie arm64 (what current Raspberry Pi
 # OS is built on), the runner's jail (bubblewrap, python3-seccomp) and shim,
-# labwc on the headless wlroots backend, and software GL. Good for checking
-# that the pieces fit together, and for building native carts. Says nothing
-# about Pi performance.
+# the couchmix-1 runtime, labwc on the headless wlroots backend, and
+# software GL. Good for checking that the pieces fit together, and for
+# building native carts. Says nothing about Pi performance.
 #
 #   docker build -t couchmix-sim -f sim/Dockerfile .     (from spike/)
 #
@@ -19,6 +19,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       python3 python3-pygame python3-evdev python3-seccomp fonts-dejavu-core \
       bubblewrap procps psmisc \
     && rm -rf /var/lib/apt/lists/*
+
+# The couchmix-1 runtime: the libraries a cart's program may take for
+# granted (PKGS_RUNTIME), taken from the console's own list so the two
+# can't drift. Without them a port that uses one (GLU, OpenAL, SDL2_net,
+# SDL3_image) ends as missing_library here, though the Pi plays it.
+COPY pi/steps/packages.sh /tmp/couchmix-packages.sh
+RUN bash -c '. /tmp/couchmix-packages.sh && apt-get update \
+      && apt-get install -y --no-install-recommends "${PKGS_RUNTIME[@]}"' \
+    && rm -rf /var/lib/apt/lists/* /tmp/couchmix-packages.sh
 
 # The shim, where the runner looks for it when it isn't beside runner/
 # (the repo is mounted read-only for some suites).

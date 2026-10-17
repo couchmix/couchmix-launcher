@@ -7,8 +7,9 @@ runtime, so a cart is the package's program, its data, and the few
 libraries the runtime doesn't have. Nothing here is compiled.
 
 `build.py` builds them, in the sim image, as root (it installs the
-runtime in the container to see what it has). It needs the network. From
-the repo:
+runtime, `PKGS_RUNTIME`, to see what it has; the sim image has it
+already). It needs the network for apt's lists, and for any package or
+file not yet in `thirdparty/cache/`. From the repo:
 
 ```sh
 docker run --rm -u root -v "$PWD":/repo couchmix-sim:m021 \
@@ -83,11 +84,11 @@ OpenAL for sound. 1.7 MB.
 - Pads: none. Debian's build has no joystick code (it links none of
   SDL's joystick or controller calls), so on the console it can't be
   played: keyboard and mouse only. The sweep doesn't look for input.
-- It runs `--fullscreen`, in its own 800x600 mode. It sets its GL viewport
-  once, at that size, so in a window made fullscreen at the TV's size it
-  draws in the bottom-left corner. The shim makes every window desktop
-  fullscreen today; if it left a game's own fullscreen alone, SDL would
-  scale the 800x600 picture to the screen (tried in the sim).
+- It runs `--fullscreen`, in its own 800x600 mode: the shim leaves a
+  game's own fullscreen alone, and SDL scales the picture to the screen.
+  It sets its GL viewport once, at that size, so in a window the shim
+  made desktop fullscreen at the TV's size (as it does a window that asks
+  for no fullscreen) it would draw in the bottom-left corner.
 
 **OpenTyrian** (`opentyrian` 2.1.20221123-2, in Debian's contrib):
 GPL-2+. SDL2 (and SDL2_net, in the runtime). 4.6 MB.
@@ -106,9 +107,11 @@ GPL-2+. SDL2 (and SDL2_net, in the runtime). 4.6 MB.
   exits without writing them.
 - `lib/`: nothing.
 - It presents only when its picture changes: on its title menu, nothing
-  for as long as nobody presses anything. The heartbeat counts only
-  frames, so the supervisor ends it as a hang 2 s into a still screen.
-  The sweep's entry says `still`.
+  for as long as nobody presses anything. It pumps SDL's events all the
+  while, which the shim counts as alive (its H line) and where it pauses
+  it, so the supervisor no longer ends it as a hang on a still screen.
+  The sweep's entry says `still`: no frames in its fps window, and no
+  frame after Resume (the shim's R line is enough), aren't failures.
 
 **Neverball** (`neverball`, `neverball-data`, `neverball-common`
 1.6.0+git20180603-3): GPL-2+, its fonts DejaVu's licence and

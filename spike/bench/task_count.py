@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
 """How many tasks a game's scope holds (milestone 011, item 3).
 
-  task_count.py measure [--only name,name] [--dev x.cmx] [--play 15] [--pads 1] [--replug]
+  task_count.py measure [--only name,name] [--dev x.cmx] [--play 15] [--pads 1] [--replug] [--port 8720]
   task_count.py limit --tasks-max N [--cart probe.cmx]
 
-measure plays each cart bench/carts.json expects to play, from the library
-(added by its URL if it isn't there; --dev x.cmx plays a dev cart from
---carts instead), through the live console, as a
-player would: launch, play with a uinput pad pressing buttons, Home and
-Resume, Restart from the Home menu, play again, and Quit. Every --every
+measure plays each cart bench/carts.json expects to play, from the
+library, through the live console, as a player would: launch, play with a
+uinput pad pressing buttons, Home and Resume, Restart from the Home menu,
+play again, and Quit. The list's files are served on 127.0.0.1:--port and
+added by that URL, as the sweep does (cart_sweep.add_cart): on the sweep's
+port the games are the sweep's, and a new build of a file is installed
+again. --dev x.cmx plays a dev cart from --carts instead. Every --every
 seconds (5 ms) it reads the game's thread count (/proc Threads, summed
 over the processes in its scope: bwrap, its reaper and the game; milestone
-021), and the scope's pids.current, pids.peak and
-cgroup.procs, and keeps the maximum of each per phase, with the threads'
-names at the run's highest count. --pads plugs in more uinput pads for the
+021), and the scope's pids.current, pids.peak and cgroup.procs, and keeps
+the maximum of each per phase, with the threads' names at the run's
+highest count. --pads plugs in more uinput pads for the
 whole run, and --replug unplugs and plugs back the first one while the game
 plays. Writes <results>/tasks-<time>/summary.{json,md}.
 
@@ -39,6 +41,7 @@ from collections import Counter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from cart_sweep import PORT, CartServer, add_cart, cart_file, sha256  # noqa: E402
 from couchmix_bench import Log, Pad, Sup  # noqa: E402
 
 PRESSES = ["start", "a", "right", "down", "left", "up", "x", "y", "b", "lstick_left", "lstick_right"]
@@ -170,6 +173,7 @@ class Run:
         self.sup = Sup(args.socket)
         self.events = Log(os.path.join(args.results, "events.jsonl"))
         self.pads = []
+        self.server = None  # the list's carts, for the library to take
 
     def call(self, cmd, **kw):
         return self.sup.call(cmd, timeout=15, **kw)
@@ -185,19 +189,20 @@ class Run:
             self.sup.wait_state("idle", m, 10)
 
     def game_id(self, cart):
-        for g in self.call("library").get("games", []):
-            if g.get("url") == cart["url"]:
-                return g["id"]
-        r = self.call("add", url=cart["url"])
+        """(the cart's game id, None) once the library has its file
+        installed, or (None, why not). The library's list has no URLs, so
+        a game is found by adding its URL again (add_cart)."""
+        path = cart_file(cart, self.args.list)
+        if not os.path.isfile(path):
+            return None, f"{path} isn't there" + (": build it with bench/ports/build.py"
+                                                  if cart.get("kind") == "port" else "")
+        r, rec, _ = add_cart(self.sup, self.server.url(cart["name"]), sha256(path))
         if not r.get("ok"):
-            return None
-        deadline = now() + 600
-        while now() < deadline:
-            rec = self.call("game", id=r["id"])["game"]
-            if rec["state"] != "downloading" and not rec.get("download"):
-                return r["id"] if rec["state"] == "installed" else None
-            time.sleep(0.5)
-        return None
+            return None, f"add refused: {r.get('reason') or r.get('error')}"
+        if rec["state"] != "installed":
+            why = rec.get("unplayable") or rec.get("error") or {}
+            return None, f"{rec['state']}: {why.get('reason') or why.get('kind')}: {why.get('detail')}"
+        return r["id"], None
 
     def press_for(self, seconds, sampler):
         end = now() + seconds
@@ -231,9 +236,9 @@ class Run:
         if cart.get("dev"):
             launch = {"cart": cart["dev"]}
         else:
-            gid = self.game_id(cart)
+            gid, why = self.game_id(cart)
             if not gid:
-                res["error"] = "not in the library, and adding it failed"
+                res["error"] = f"not installed: {why}"
                 return res
             launch = {"game": gid}
         self.call("reset_failures", **launch)
@@ -303,7 +308,12 @@ class Run:
             res["ended"] = term and term.get("reason")
             if res["ended"] != "quit":
                 problems.append(f"ended as {res['ended']}")
-            # The supervisor's own reading (its log has more than its event).
+            # The supervisor's own reading (its log has more than its event),
+            # once its writer has caught up with the event.
+            try:
+                self.call("sync_log")
+            except (OSError, TimeoutError):
+                pass
             logged = [e for e in self.events.read() if e.get("kind") == "terminated"]
             if logged and logged[-1].get("tasks_peak") is not None:
                 res["supervisor_tasks_peak"] = logged[-1]["tasks_peak"]
@@ -348,6 +358,9 @@ def cmd_measure(args):
     out = os.path.join(args.results, "tasks-" + time.strftime("%Y%m%d-%H%M%S"))
     os.makedirs(out, exist_ok=True)
     run = Run(args)
+    listed = [c for c in carts if not c.get("dev")]
+    if listed:
+        run.server = CartServer({f"/{c['name']}.cmx": cart_file(c, args.list) for c in listed}, args.port)
     for i in range(args.pads):
         run.pads.append(Pad(phys=f"couchmix-tasks/pad{i}"))
     results = []
@@ -365,6 +378,8 @@ def cmd_measure(args):
         print("   ", json.dumps(res), flush=True)
     for p in run.pads:
         p.close()
+    if run.server:
+        run.server.close()
     with open(os.path.join(out, "summary.json"), "w") as f:
         json.dump({"pads": args.pads, "replug": args.replug, "play": args.play, "every": args.every,
                    "carts": results}, f, indent=2)
@@ -427,6 +442,10 @@ def cmd_limit(args):
             res["ended_s"] = None
         sup.call("quit")
         time.sleep(0.5)
+        try:
+            sup.call("sync_log")  # its log is written a moment after the events
+        except (OSError, TimeoutError):
+            pass
         evs = []
         with open(os.path.join(dirs["results"], "events.jsonl")) as f:
             for line in f:
@@ -460,6 +479,8 @@ def main():
     p.add_argument("--replug", action="store_true", help="unplug and plug back pad 0 mid-play")
     p.add_argument("--every", type=float, default=0.005, help="seconds between samples")
     p.add_argument("--launch-timeout", type=float, default=40)
+    p.add_argument("--port", type=int, default=PORT,
+                   help="measure: the loopback port the list's carts are served on (the sweep's: its games)")
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
     p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))
     p.add_argument("--carts", default=os.path.expanduser("~/couchmix/carts"))

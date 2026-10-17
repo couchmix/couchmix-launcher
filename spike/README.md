@@ -14,11 +14,11 @@ What survives is the measurements, the decisions, the carts, and the Pi config.
 | `bt/couchmix_bt.py` | Milestone 002's Bluetooth manager (`couchmix-bt` user service): pairs every gamepad in pairing mode while the launcher's pairing screen is open (milestone 012), forgets pads, and passes BlueZ's authorization requests on as prompts. Own socket, same JSON-lines style as the supervisor. |
 | `bench/couchmix_bench.py` | Runs the milestone checks, perf, and audio tests against a live supervisor, with an optional uinput virtual gamepad. |
 | `bench/soak.py` | Milestone 010's soak: hours of play and kills against the live console, sampled every minute, and its summary (below). |
-| `bench/task_count.py` | Milestone 011's TasksMax check: `measure` plays each v4 cart through launch, play, Home, Restart and Quit and samples the runner's threads and its scope's `pids.peak` every 5 ms; `limit --tasks-max N` launches one cart through a second supervisor at a low limit and says how it ended. |
+| `bench/task_count.py` | Milestone 011's TasksMax check: `measure` plays each cart `bench/carts.json` expects to play (served on the loopback and added by URL, as the sweep adds them) through launch, play, Home, Restart and Quit and samples the game's threads and its scope's `pids.peak` every 5 ms; `limit --tasks-max N` launches one cart through a second supervisor at a low limit and says how it ended. |
 | `bench/boot_time.py` | Milestone 011's boot profile: `profile`, run on the Pi after a boot, lists when each stage was reached (systemd's units, the autologin, labwc, each couchmix service, the launcher's first frame), from the kernel's start, and the time before it when the restart was pressed with `system/pi/check_restart.py press`. |
 | `carts/` | Test carts in C (`probe`, `hang`, `crash`, `memhog`, `hello_gl`, `hello_sdl3`, `static`); packed carts in `carts/out/`. |
 | `pi/` | Pi setup (its steps in `pi/steps/`, which the SD card image, `../image/`, runs too), deploy, the claim that keeps sessions from running on the Pi at once (`claim.sh`), labwc config, systemd user units, and the full run script. |
-| `sim/` | Docker images that stand in for the Pi: headless labwc, software GL, and optionally systemd. |
+| `sim/` | Docker images that stand in for the Pi: headless labwc, software GL, the runner's jail and the couchmix-1 runtime (`PKGS_RUNTIME`, from `pi/steps/packages.sh`), and optionally systemd. |
 
 ## On a Pi 5
 
@@ -131,11 +131,26 @@ The sim checks behavior, not performance: it renders in software.
 ## Sweeping carts
 
 `bench/cart_sweep.py` puts each cart in `bench/carts.json` through the
-console as a player would: added to the library by its URL (so the download
-and the validator run), launched, then its first frame, fps, memory, sound,
-a pad press showing on screen, Home and Resume, and the save on Quit. Carts
-the list expects refused must be refused with a sentence. In the sim, with
-the network for the downloads and `/dev` for the pad:
+console as a player would: added to the library by its URL (the sweep
+serves the list's files on `127.0.0.1:8720`, so the download and the
+validator run, with no network), launched, then its first frame, fps,
+memory, sound, a pad press showing on screen, Home and Resume, and the save
+on Quit. Carts the list expects refused must be refused with a sentence,
+and the ones it expects to end (crash, hang, memhog) must end that way.
+
+The list is the test carts in `carts/out`, the library tests' `savecart`,
+the bench's cart, and three open games made from Debian's packages
+(`bench/ports/README.md`): Chromium B.S.U., OpenTyrian and Neverball.
+The ports aren't committed, so build them first, in the sim image (the
+first build fetches the packages, about 60 MB):
+
+```sh
+docker run --rm -u root -v "$PWD/..":/repo couchmix-sim python3 /repo/spike/bench/ports/build.py
+```
+
+A cart that isn't there fails the sweep with "build it with
+bench/ports/build.py"; one that isn't the list's build (its sha256) gets a
+note. Then, in the sim, with `/dev` for the pad:
 
 ```sh
 docker run --rm -u root --privileged -v /dev:/dev --memory=2g --memory-swap=2g \
@@ -143,16 +158,31 @@ docker run --rm -u root --privileged -v /dev:/dev --memory=2g --memory-swap=2g \
   m5-sim sh /spike/sim/run-checks.sh sweep --pad uinput
 ```
 
-`run-checks.sh sweep` sends the games' sound to a file through SDL's disk
-driver, which the sweep reads. On the Pi, with the console up:
+Without a pad (`--pad none`, no input check) it needs no `/dev`, and the
+games' jail needs only the security options instead of `--privileged`:
 
 ```sh
-python3 couchmix-spike/bench/cart_sweep.py --pad uinput --sound pipewire
+docker run --rm -u root --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+  --security-opt systempaths=unconfined --memory=1536m --memory-swap=1536m \
+  -v "$PWD":/spike couchmix-sim sh /spike/sim/run-checks.sh sweep --pad none
+```
+
+`run-checks.sh sweep` runs the supervisor with SDL's disk audio driver
+writing the games' sound to a file, which the sweep reads; Chromium
+B.S.U. plays through OpenAL, which the disk driver doesn't hear.
+
+On the Pi, with the console up: `pi/deploy.sh` leaves `carts/thirdparty/`
+out, so copy the ports over yourself, then sweep there:
+
+```sh
+rsync -a carts/thirdparty/*.cmx couchmix@couchmix.local:couchmix-spike/carts/thirdparty/  # from spike/
+python3 couchmix-spike/bench/cart_sweep.py --pad uinput --sound pipewire                   # on the Pi
 ```
 
 `--sound pipewire` records the HDMI sink's monitor (not tried on the Pi
 yet). `--only a,b` sweeps some of the list; `--source file` pushes the
-carts as dev carts instead of adding them by URL. The table is in
+carts as dev carts instead of adding them by URL (the validator runs at
+launch then); `--fresh` installs every cart again. The table is in
 `<results>/sweep-<time>/summary.md`, with a screenshot of each cart.
 
 ## The soak
@@ -167,12 +197,14 @@ files and threads, the logs' size, free disk, temperature, frame drops,
 saves, unit restarts and OOM kills. Its docstring has the details.
 
 The carts come from a server the soak runs on `127.0.0.1:8710`, out of
-`~/couchmix/soak-cache`; fill that once, while the Pi has the network
-(about 40 MB):
-
-```sh
-python3 couchmix-spike/bench/soak.py fetch
-```
+`~/couchmix/soak-cache`, which it fills from `bench/carts.json`'s files as
+it starts (`soak.py fetch` only fills it). It plays `probe`, `probe4` and
+`savecart`, and churns `hello_gl`: carts that can't quit themselves under
+its random presses, all committed, so it needs no network and no port
+built (the comment over `DEFAULT_CARTS` says why the ports are left out).
+`--carts a,b` plays others from the list (a port has to be built, and
+on the Pi copied over, first). A cart whose file has changed since the
+last run is copied and installed again.
 
 Start it detached, so it outlives the ssh session, as a user service: it
 needs the user manager's environment, and the kills need the units. The
@@ -217,9 +249,9 @@ is flagged all the same, as is a unit that hits its start limit.
 run; the soak says so at the start when it's missing.
 
 A run's directory grows by about 0.5 MB an hour, plus up to 60 KB for each
-failure's snapshot (the first 100); the installed carts take about 35 MB in
-`~/couchmix/library`, besides the cache. The services' own logs stay inside
-milestone 007's 230 MB, which the summary checks. `--scale 12` makes the
+failure's snapshot (the first 100); the installed carts take well under
+1 MB in `~/couchmix/library`, besides the cache. The services' own logs
+stay inside milestone 007's 230 MB, which the summary checks. `--scale 12` makes the
 periodic actions twelve times as frequent, `--play 10,40` shortens the
 games, `--plant-leak 1` also runs a process that grows 1 MB a minute, which
 the summary must flag. A service's trend compares samples of one process
@@ -353,5 +385,6 @@ docker run --rm -v "$PWD":/repo -w /repo/spike/carts couchmix-sim:m021 make
 the bench's perf passes. Each program's comment lists its log lines.
 
 `carts/thirdparty/` isn't committed. `bench/ports/build.py` builds the cart
-sweep's ports there (its docstring says how), and `sim/run-checks.sh`
-copies any `.cmx` in it along with `carts/out`'s.
+sweep's ports there (its docstring says how), `sim/run-checks.sh` copies
+any `.cmx` in it along with `carts/out`'s, and `pi/deploy.sh` leaves it
+out (see Sweeping carts).

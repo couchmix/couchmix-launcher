@@ -15,6 +15,8 @@ import os
 import re
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -255,6 +257,60 @@ class Saves(unittest.TestCase):
         self.assertEqual(r["result"], "yes")
         self.assertIn("no saved event", r["watcher"])
 
+    def quit_save(self, event_after, writes=True):
+        """A game that writes cfg as it quits (unless not writes), and the
+        supervisor's saved event for it event_after seconds later (None:
+        never)."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        save, log = os.path.join(tmp.name, "save"), os.path.join(tmp.name, "events.jsonl")
+        os.makedirs(save)
+        open(log, "w").close()
+        s = cs.Sweep.__new__(cs.Sweep)
+        s.events = cs.Log(log)
+        at_quit = cs.scan_saves(save)
+        t_quit = time.monotonic()
+        if writes:
+            with open(os.path.join(save, "cfg"), "wb") as f:
+                f.write(b"x" * 3)
+        if event_after is not None:
+            def later():
+                time.sleep(event_after)
+                with open(log, "a") as f:
+                    f.write(json.dumps({"kind": "saved", "t": time.monotonic(), "cart": "k"}) + "\n")
+            th = threading.Thread(target=later)
+            th.start()
+            self.addCleanup(th.join)
+        end = s.save_after_quit(save, at_quit, t_quit, "k")
+        return cs.save_verdict(self.EMPTY, None, at_quit, end, [e["t"] for e in s.ev("saved", 0, cart="k")],
+                               t_quit)
+
+    def test_a_quit_save_waits_for_the_watchers_event(self):
+        """The supervisor's watcher says a save written on Quit a poll or
+        two after the game has gone, which can be after terminated: the
+        sweep waits for it rather than note the watcher missed it."""
+        r = self.quit_save(0.3)
+        self.assertEqual((r["result"], r["when"], r["saved_events"]), ("yes", ["on Quit"], 1))
+        self.assertNotIn("watcher", r)
+
+    def test_a_quit_save_the_watcher_never_said(self):
+        old, cs.QUIT_SAVE_WAIT_S = cs.QUIT_SAVE_WAIT_S, 0.2
+        try:
+            r = self.quit_save(None)
+        finally:
+            cs.QUIT_SAVE_WAIT_S = old
+        self.assertIn("no saved event", r["watcher"])
+
+    def test_no_wait_when_nothing_was_written_on_quit(self):
+        old, cs.QUIT_SAVE_WAIT_S = cs.QUIT_SAVE_WAIT_S, 5
+        try:
+            t = time.monotonic()
+            r = self.quit_save(None, writes=False)
+        finally:
+            cs.QUIT_SAVE_WAIT_S = old
+        self.assertLess(time.monotonic() - t, 1)
+        self.assertEqual(r["result"], "nothing written")
+
     def test_the_real_scan(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(cs.scan_saves(os.path.join(d, "none"))[:2], (0, 0))
@@ -373,7 +429,9 @@ class AddByURL(unittest.TestCase):
         self.assertEqual(verdict["result"], "ok")
 
     def test_one_that_didnt_install_comes_in_again(self):
-        lib, gid, verdict = self.sweep({"id": "g1", "state": "unplayable", "sha256": None,
+        """Even this build: the refusal may have been the console's, since
+        fixed (a library the runtime lacked)."""
+        lib, gid, verdict = self.sweep({"id": "g1", "state": "unplayable", "sha256": SHA,
                                         "unplayable": {"reason": "missing_library"}})
         self.assertIn("remove", lib.calls)
         self.assertEqual(verdict["result"], "ok")

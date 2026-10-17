@@ -302,6 +302,14 @@ class Ctx:
         self.results = []
 
     def sup_events(self, since=0.0):
+        # The supervisor writes its log from its own thread, a moment after
+        # the reply or event that the check has just seen: sync_log answers
+        # once what came before it is in the file. An older supervisor
+        # refuses it, and one that's gone (a check killed it) can't answer.
+        try:
+            self.sup.call("sync_log")
+        except (OSError, TimeoutError):
+            pass
         return self.sup_log.read(since)
 
     def launcher_events(self, since=0.0):
@@ -1398,7 +1406,10 @@ def bt_client(ctx, fake=True):
     path = os.path.join(os.path.dirname(ctx.args.socket), "couchmix-bt.sock")
     if not os.path.exists(path):
         return None, "no couchmix-bt"
-    bt = Sup(path, timeout=5)
+    try:
+        bt = Sup(path, timeout=5)
+    except OSError:  # its socket left behind: a unit that failed for good (no BlueZ)
+        return None, "no couchmix-bt (nothing answers its socket)"
     if fake and bt.call("status").get("backend") != "fake":
         return None, "needs couchmix-bt --backend fake"
     return bt, None

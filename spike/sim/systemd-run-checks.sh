@@ -7,12 +7,16 @@
 # the Qt launcher's unit (launcher/systemd), run from <dir>: the repo's
 # launcher/, mounted there, in the m5-sim-systemd image (launcher/sim/Dockerfile).
 #
+# couchmix-bt runs its fake backend, as in the plain sim: there's no BlueZ
+# here, so the real one fails until systemd gives up on it, the pairing
+# checks find nothing to drive, and in a soak it would be a unit failing
+# over and over.
+#
 # "soak [args]" runs bench/soak.py instead, started the way spike/README.md
 # starts it on the Pi (systemd-run --user --unit=soak), its output piped
-# back here. For it, couchmix-bt runs its fake backend (there's no BlueZ
-# here, and a unit failing over and over would be the soak's to report),
-# the couch user gets /dev/uinput for the soak's pad (put back after: /dev
-# is the Docker VM's), and the carts are cached in /spike/results/soak-cache.
+# back here. For it, the couch user gets /dev/uinput for the soak's pad
+# (put back after: /dev is the Docker VM's), and the carts are cached in
+# /spike/results/soak-cache.
 set -eu
 MODE=checks
 [ "${1:-}" = soak ] && MODE=soak
@@ -44,13 +48,9 @@ if [ -n "${COUCHMIX_SYSTEM:-}" ]; then
     "$FAKES" > $H/.config/systemd/user/couchmix-system.service.d/sim.conf
   chown -R $U:$U $H/.local
 fi
-if [ $MODE = soak ]; then
-  mkdir -p $H/.config/systemd/user/couchmix-bt.service.d
-  printf '[Service]\nExecStart=\nExecStart=/usr/bin/python3 %%h/couchmix-spike/bt/couchmix_bt.py --backend fake --results %%h/couchmix/results\n' \
-    > $H/.config/systemd/user/couchmix-bt.service.d/sim.conf
-else
-  rm -f $H/.config/systemd/user/couchmix-bt.service.d/sim.conf
-fi
+mkdir -p $H/.config/systemd/user/couchmix-bt.service.d
+printf '[Service]\nExecStart=\nExecStart=/usr/bin/python3 %%h/couchmix-spike/bt/couchmix_bt.py --backend fake --results %%h/couchmix/results\n' \
+  > $H/.config/systemd/user/couchmix-bt.service.d/sim.conf
 cp /spike/pi/labwc/rc.xml $H/.config/labwc/
 touch $H/.config/couchmix/reboot-dry-run
 rm -rf $H/couchmix/results/*
@@ -80,10 +80,35 @@ as_user systemctl --user --no-pager status couchmix-supervisor.service couchmix-
 echo "user manager controllers: $(cat /sys/fs/cgroup/user.slice/user-$UID_.slice/user@$UID_.service/cgroup.controllers 2>/dev/null)"
 
 # Stand-in for udev, which can't see device events in the container: give
-# new input nodes to the input group so the couch user's processes can read them.
+# new input nodes to the input group so the couch user's processes can read
+# them, and make couchmix-input's clones' nodes in /dev/couchmix-pads (a
+# game's /dev/input) as pi/udev/71-couchmix-pads.rules does. couchmix-input
+# makes them itself only as root (the plain sim); without them every launch
+# waits out the supervisor's --pads-wait and the game has no pads. A node
+# whose device has gone, or isn't a clone any more, is removed.
 # Without set -e: while no pad is plugged in, the glob matches nothing and
 # chgrp fails, which would end the loop for good.
-( set +e; while sleep 0.2; do chgrp input /dev/input/event* 2>/dev/null; chmod g+rw /dev/input/event* 2>/dev/null; done ) &
+pad_nodes() {
+  for d in /sys/class/input/event*; do
+    case $(cat "$d/device/phys" 2>/dev/null) in
+      couchmix/pad*)
+        n=${d##*/}
+        [ -e /dev/couchmix-pads/$n ] || sh /spike/pi/udev/couchmix-pad-node add $n $(tr : ' ' < "$d/dev")
+        ;;
+    esac
+  done
+  for f in /dev/couchmix-pads/event*; do
+    [ -e "$f" ] || continue
+    case $(cat /sys/class/input/${f##*/}/device/phys 2>/dev/null) in
+      couchmix/pad*) ;;
+      *) sh /spike/pi/udev/couchmix-pad-node remove ${f##*/} ;;
+    esac
+  done
+}
+( set +e; while sleep 0.1; do
+    chgrp input /dev/input/event* 2>/dev/null; chmod g+rw /dev/input/event* 2>/dev/null
+    pad_nodes 2>/dev/null
+  done ) &
 fixer=$!
 
 [ $# -eq 0 ] && set -- checks --pad uinput
@@ -111,6 +136,10 @@ else
 fi
 
 kill $fixer 2>/dev/null || true
+# The bench's pads have gone, and their clones with them: no node is left
+# in the Docker VM's /dev for the next container.
+sleep 0.5
+pad_nodes 2>/dev/null || true
 mkdir -p /spike/results/sim-systemd
 rm -rf /spike/results/sim-systemd/$OUT
 cp -r $H/couchmix/results /spike/results/sim-systemd/$OUT
