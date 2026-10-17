@@ -164,24 +164,29 @@ passed in a second run with couchmix-bt on its fake backend for them
   times a second, so a fast burst can overshoot by tens of MB.
 - **The ports:** Debian's Chromium B.S.U. has no pad code, and OpenTyrian
   saves while it plays but not as it quits; both are the games' own.
-- **The soak's two flags.** Home's p95 was 36.2 ms over the run, 30.1 to
-  33.8 ms in each quarter, against the soak's 30 ms limit; the two
-  slowest (173 and 100 ms) came within a second of a kill, and without
-  the minute after each kill it's 31.7 ms. The time is the launcher's
-  paint: from couchmix-input's press, 0.1 ms to the supervisor, 2.2 ms
-  (p95 3.2) for it to pause the game and give the launcher the focus,
-  then 20.1 ms (p95 30.1) for the launcher to paint home. The runner's
-  part is the 2 to 3 ms. Milestone 010's soak had 26.9 to 28.4 ms, before
-  milestone 014's home. The bench's Home p95 on the Pi is 22.0 ms
-  (SIGSTOP) and 22.8 ms (cooperative), within what milestones 014 to 018
-  measured on it (14.6 to 28.3 ms): the native runner didn't make Home
-  slower there. Why the launcher paints home slower under the soak is
-  left to a look of its own.
-  And once, the supervisor systemd started again after the soak's kill
-  was itself SIGKILLed within a second, by nothing the journal names; the
-  next start reaped the game and the soak went on. Seven more kills, four
-  of them the soak's exact sequence (the launcher killed, then the
-  supervisor 2 s later, a game running), didn't do it again.
+- **The soak's two flags, explained** (in a session of their own,
+  `fe5924b` on `claude/eager-bhaskara-9b8963`). Neither is the runner's.
+  - **Home under the soak** was 36.2 ms at p95, against the soak's 30 ms
+    limit. Of it, couchmix-input, the supervisor's pause and the
+    launcher's raise take 2.5 ms (p95 3.5); the rest is the launcher's
+    paint. Its first frame waits for labwc's first frame after the raise:
+    after the soak's long plays (3 to 71 s) that frame comes 5.4 to 7.5 ms
+    late, somewhere in labwc, wlroots or the kernel; and in 12 to 15% of
+    Homes the game's frame lands in the raise's 2.5 ms and Home waits a
+    refresh more. With short plays, as the bench's, Home is 15.4 ms (p50)
+    and 22.4 ms (p95). Finding what makes labwc late, and a resident
+    focus helper in place of the wlrctl run per Home, are follow-ups.
+  - **The supervisor SIGKILLed as it started** was a kernel bug.
+    `systemctl kill -s KILL` writes the unit's `cgroup.kill`, and since
+    kernel 6.14 a process systemd starts into that cgroup afterwards is
+    killed as it's born; with `RestartMode=direct` systemd sometimes
+    restarts into the old cgroup. It's fixed upstream (`8e3599202166`, for
+    7.3), not in the Pi's 6.18.50. On the Pi a probe was killed at birth
+    after every `cgroup.kill`, and a unit with the supervisor's settings
+    lost a start after 1 of 30 kills, none without `RestartMode=direct`.
+    Nothing on the console writes `cgroup.kill`, so a real crash can't
+    meet it; the soak, the bench and the tests that kill a unit now kill
+    its main process only (`--kill-whom=main`), as a crash would.
 
 ## Known going in
 
