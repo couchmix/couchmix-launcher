@@ -19,6 +19,7 @@ import os
 import pwd
 import select
 import stat
+import threading
 import time
 
 from runner import wayland
@@ -234,7 +235,11 @@ class Jail:
             self.user = "couch"
         self.fds = []
         self.wayland = None  # the game's security-context socket, until release()
+        # bwrap's info fd, read once (read_info): what it has said so far,
+        # and one reader at a time.
         self.info_r = None
+        self.info_buf = b""
+        self.info_lock = threading.Lock()
         self.child_pid = None  # the jail's first process, outside: bwrap's reaper
 
     def env(self):
@@ -388,11 +393,18 @@ class Jail:
         return argv, fds
 
     def release(self):
-        """The game is over: its Wayland socket goes (and close())."""
+        """The game is over: its Wayland socket goes (and close()), and
+        bwrap's info fd unless a reader has it, which closes it as bwrap's
+        end goes."""
         self.close()
         if self.wayland is not None:
             self.wayland.close()
             self.wayland = None
+        if self.info_lock.acquire(blocking=False):
+            try:
+                self._close_info()
+            finally:
+                self.info_lock.release()
 
     def close(self):
         """Closes the fds bwrap was given (once it has been started)."""
@@ -405,28 +417,47 @@ class Jail:
 
     def read_info(self, timeout):
         """The jail's first process's pid outside it, from bwrap's info fd,
-        or None if it didn't say within timeout (it failed, or is slow)."""
-        if self.child_pid is not None or self.info_r is None:
-            return self.child_pid
+        or None if it didn't say within timeout (it failed, or is slow).
+
+        From any thread (the supervisor's find_game, and whatever else asks
+        game_pid): one reads at a time, since two readers of the fd would
+        each get part of what bwrap wrote, and the others wait for it, up
+        to their own timeout. What's read is kept, so a later call goes on
+        from it; the fd is closed once bwrap has said, or gone."""
         deadline = time.monotonic() + timeout
-        buf = b""
-        while time.monotonic() < deadline:
-            r, _, _ = select.select([self.info_r], [], [], max(0.0, deadline - time.monotonic()))
-            if not r:
-                break
-            chunk = os.read(self.info_r, 4096)
-            if not chunk:
-                break
-            buf += chunk
+        if not self.info_lock.acquire(timeout=max(0.0, timeout)):
+            return self.child_pid
+        try:
+            while self.child_pid is None and self.info_r is not None:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                r, _, _ = select.select([self.info_r], [], [], left)
+                if not r:
+                    break
+                chunk = os.read(self.info_r, 4096)
+                if not chunk:  # bwrap's gone, or closed it without a word
+                    self._close_info()
+                    break
+                self.info_buf += chunk
+                try:
+                    self.child_pid = int(json.loads(self.info_buf)["child-pid"])
+                except (ValueError, KeyError, TypeError):
+                    continue
+            if self.child_pid is not None:
+                self._close_info()
+            return self.child_pid
+        finally:
+            self.info_lock.release()
+
+    def _close_info(self):
+        """Under info_lock."""
+        if self.info_r is not None:
             try:
-                self.child_pid = int(json.loads(buf)["child-pid"])
-                break
-            except (ValueError, KeyError, TypeError):
-                continue
-        if self.child_pid is not None or not buf:
-            os.close(self.info_r)
+                os.close(self.info_r)
+            except OSError:
+                pass
             self.info_r = None
-        return self.child_pid
 
     def game_pid(self, timeout=2.0):
         """The game's pid outside the jail: the only child of bwrap's

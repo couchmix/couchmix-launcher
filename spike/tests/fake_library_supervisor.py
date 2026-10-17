@@ -27,7 +27,8 @@ What a download does depends on its URL, so a test can ask for any outcome:
   anything else        installs
 
 Also like the real supervisor: list (dev carts in --carts), status,
-set_pads, mark, reset_failures, launch {cart} or {game}, home, resume,
+set_pads, mark, reset_failures, sync_log, pads_ready (taken, and nothing
+waits for it), launch {cart} or {game}, home, resume,
 pad_lost (pauses a running game and says so, as couchmix-input's does), quit,
 force_quit, restart, hold_raise and cleared (how each game was raised goes
 in raises: "first_frame", or "cleared" after a hold), and refocus (the
@@ -508,8 +509,12 @@ class Fake:
         if cmd == "set_pads":
             self.slots = {str(k): {"key": v, "connected": True} for k, v in (msg.get("pads") or {}).items()}
             return {"ok": True}
-        if cmd in ("mark", "reset_failures"):
+        if cmd in ("mark", "reset_failures", "sync_log"):
             return {"ok": True}
+        if cmd == "pads_ready":
+            # couchmix-input's, as a game launches: a fake game needs no
+            # pads, and nothing here waits for them.
+            return {"ok": True, "waited": False}
         if cmd == "library":
             return {"ok": True, "games": [self.summary(x) for x in self.games.values()]}
         if cmd == "storage":

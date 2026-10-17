@@ -1053,6 +1053,30 @@ class Launch(Base):
         self.assertEqual([e.get("bytes") for e in self.sup.events() if e["kind"] == "saved"], [len(b"fakesave")])
         self.assertIsNone(self.game(gid)["save_set_aside_at"])
 
+    def test_junk_on_the_heartbeat_is_skipped(self):
+        """Nor is anything else the game writes there the supervisor's
+        trouble: a 32 MiB line, bytes that aren't UTF-8, a frame that isn't
+        a number and an "SR" line (at frame 3) are each skipped, not the end
+        of the heartbeat's reader, so the frames after them are counted; and
+        the long line is never held whole, so the supervisor's memory
+        doesn't grow by it (the game's MemoryMax isn't the supervisor's)."""
+        gid = self.install("/game.cmx")
+        set_fake_mode(self.root, "junk")
+
+        def peak():
+            with open(f"/proc/{self.sup.proc.pid}/status") as f:
+                return next(int(line.split()[1]) << 10 for line in f if line.startswith("VmHWM:"))
+        before = peak()
+        self.assertEqual(self.launch_and_quit(gid, run_for=1.0)["reason"], "quit")
+        evs = self.sup.events()
+        with open([e for e in evs if e["kind"] == "launch"][-1]["frames"]) as f:
+            frames = [int(line.split()[0]) for line in f if line.strip()]
+        self.assertEqual(frames, list(range(1, len(frames) + 1)))
+        self.assertGreater(len(frames), 10, "frames after the junk at frame 3")
+        self.assertEqual([e["reason"] for e in evs if e["kind"] == "kill"], ["quit"])
+        self.assertEqual([e for e in evs if e["kind"].startswith("runner_") and e["kind"] != "runner_info"], [])
+        self.assertLess(peak() - before, 16 << 20, "the 32 MiB line wasn't held")
+
     def test_the_pidfile_and_the_game_pid(self):
         """bwrap's pid, its unit, the game's pid and the jail's first
         process, as reap_stale reads them; gone with the game."""
@@ -1220,17 +1244,24 @@ class Launch(Base):
     def test_a_jail_that_couldnt_be_built(self):
         """bwrap's own failure, before any game: jail_failed, from its line
         in the run log. The console's trouble, not the cart's: it isn't
-        made unplayable."""
+        made unplayable, nor counted towards repeated failures, however
+        many times it happens."""
         gid = self.install("/game.cmx")
         set_fake_mode(self.root, "jail_failed")
-        m = self.c.mark()
-        self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        term = self.ended(m)
-        self.assertEqual((term["reason"], term["detail"]),
-                         ("jail_failed", "the jail couldn't be set up: Creating new namespace failed: "
-                                         "Operation not permitted"))
+        for _ in range(4):  # one more than --max-failures
+            m = self.c.mark()
+            self.assertTrue(self.c.call("launch", game=gid)["ok"])
+            term = self.ended(m)
+            self.assertEqual((term["reason"], term["detail"]),
+                             ("jail_failed", "the jail couldn't be set up: Creating new namespace failed: "
+                                             "Operation not permitted"))
         g = self.game(gid)
         self.assertEqual((g["state"], g["unplayable"], g["last_run"]["reason"]), ("installed", None, "jail_failed"))
+        self.assertEqual(g["failures"], 0)
+        self.assertEqual([e["consecutive_failures"] for e in self.sup.events() if e["kind"] == "terminated"],
+                         [0] * 4)
+        set_fake_mode(self.root, "run")
+        self.assertEqual(self.launch_and_quit(gid, 0.2)["reason"], "quit")
 
     def test_the_loaders_line_after_the_first_frame_is_a_crash(self):
         gid = self.install("/game.cmx")
@@ -1282,6 +1313,7 @@ class Launch(Base):
         self.assertEqual(os.path.getsize(os.path.join(self.sup.save_path(gid), "huge.bin")), 64 * 1024 + 1)
         g = self.game(gid)
         self.assertEqual((g["state"], g["unplayable"], g["last_run"]["reason"]), ("installed", None, "save_too_large"))
+        self.assertEqual(g["failures"], 1, "the game's doing: it counts")
 
     def test_more_save_files_than_the_cap_end_it_too(self):
         gid = self.install("/game.cmx")
@@ -2747,6 +2779,273 @@ class LaterSlots(Base):
         self.assertEqual((st["slots"], st["later_slots"]), (self.slots("pad-b", "pad-a"), None))
 
 
+class PadsBeforeTheGame(Base):
+    """A game's pads are couchmix-input's clones, made as the state goes to
+    launching (milestone 021). Neverball opens a pad only right after
+    SDL_Init: with bwrap started at once, its SDL looked before the first
+    clone was there. With couchmix-input connected (makes_pads) and pads in
+    the slots, bwrap starts once pads_ready has come and its nodes are
+    there, or --pads-wait (3 s here) after the launch. A fake couchmix-input
+    client says pads_ready here, by hand."""
+    extra = ("--pads-wait", "3")
+
+    def setUp(self):
+        super().setUp()
+        self.gid = self.install("/game.cmx")
+        self.pads_dir = os.path.join(self.root, "pads")
+        os.makedirs(self.pads_dir)
+        self.inp = self.input_client(["pad-a", "pad-b"])
+
+    def input_client(self, keys):
+        inp = self.sup.client()
+        self.assertTrue(inp.call("status", makes_pads=True)["ok"])
+        self.assertTrue(inp.call("set_pads", pads={str(i): k for i, k in enumerate(keys)})["ok"])
+        return inp
+
+    def node(self, name, make=True):
+        path = os.path.join(self.pads_dir, name)
+        if make:
+            open(path, "w").close()
+        return path
+
+    def send_launch(self):
+        """The launch, its reply not waited for. -> (mark, when it was sent)."""
+        m = self.c.mark()
+        t = time.monotonic()
+        self.c.sock.sendall(b'{"cmd": "launch", "game": "%s"}\n' % self.gid.encode())
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="launching"))
+        return m, t
+
+    def reply(self, m, timeout=0):
+        return self.c.wait(lambda x: x.get("reply_to") == "launch", m, timeout)
+
+    def test_the_launch_waits_for_pads_ready(self):
+        m, t = self.send_launch()
+        time.sleep(0.5)
+        self.assertEqual(self.starts(), [], "bwrap waits for the pads")
+        self.assertIsNone(self.reply(m), "the launch is answered once bwrap has started")
+        self.assertEqual(self.c.call("status")["state"], "launching")
+        nodes = [self.node("event7"), self.node("event9")]
+        r = self.inp.call("pads_ready", pads=[{"slot": 0, "node": nodes[0]}, {"slot": 1, "node": nodes[1]}])
+        self.assertEqual((r["ok"], r["waited"]), (True, True))
+        r = self.reply(m, 5)
+        self.assertTrue(r and r["ok"] and r["pid"], r)
+        took = time.monotonic() - t
+        self.assertLess(took, 2.0, "it went once the pads were there, not at --pads-wait")
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        self.assertEqual(len(self.starts()), 1)
+        self.assertEqual([e["state"] for e in self.c.events("state", m)], ["launching", "running"])
+        evs = self.sup.events()
+        [pads] = [e for e in evs if e["kind"] == "pads"]
+        self.assertEqual((pads["ready"], pads["nodes"], pads["missing"]), (True, nodes, []))
+        self.assertGreater(pads["waited"], 0.4)
+        launch = [e for e in evs if e["kind"] == "launch"][-1]
+        self.assertGreater(launch["t"], pads["t"])
+        self.assertEqual(launch["pid"], r["pid"])
+        # Too late now: nothing.
+        self.assertEqual(self.inp.call("pads_ready", pads=[])["waited"], False)
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit")
+        self.assertEqual(self.game(self.gid)["play_count"], 1)
+
+    def test_a_node_udev_hasnt_made_yet(self):
+        """On the console udev makes each clone's node in /dev/couchmix-pads
+        a moment after couchmix-input made the clone: bwrap waits for it
+        too."""
+        m, t = self.send_launch()
+        node = self.node("event7", make=False)
+        self.assertTrue(self.inp.call("pads_ready", pads=[{"slot": 0, "node": node}])["ok"])
+        time.sleep(0.4)
+        self.assertEqual(self.starts(), [])
+        made = time.monotonic()
+        open(node, "w").close()
+        r = self.reply(m, 5)
+        self.assertTrue(r and r["ok"], r)
+        self.assertLess(time.monotonic() - made, 1.0)
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        self.assertEqual(len(self.starts()), 1)
+        self.c.call("quit")
+        self.ended(m)
+
+    def test_without_pads_ready_it_goes_ahead_at_the_timeout(self):
+        m, t = self.send_launch()
+        r = self.reply(m, 10)
+        took = time.monotonic() - t
+        self.assertTrue(r and r["ok"] and r["pid"], r)
+        self.assertGreater(took, 2.8)
+        self.assertLess(took, 4.5)
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        [pads] = [e for e in self.sup.events() if e["kind"] == "pads"]
+        self.assertEqual((pads["ready"], pads["nodes"]), (False, []))
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit")
+
+    def test_no_wait_without_pads_in_the_slots(self):
+        self.assertTrue(self.inp.call("set_pads", pads={})["ok"])
+        m, t = self.send_launch()
+        r = self.reply(m, 5)
+        self.assertTrue(r and r["ok"], r)
+        self.assertLess(time.monotonic() - t, 1.0)
+        self.assertEqual([e for e in self.sup.events() if e["kind"] == "pads"], [])
+        self.c.call("quit")
+        self.ended(m)
+
+    def test_no_wait_without_couchmix_input(self):
+        """Pads in the slots, but no client that makes them: the one that
+        said makes_pads went (a restart of couchmix-input, or none on this
+        console). The slots stay, and a launch doesn't wait."""
+        self.inp.close()
+        time.sleep(0.3)  # the supervisor has seen it go
+        m, t = self.send_launch()
+        r = self.reply(m, 5)
+        self.assertTrue(r and r["ok"], r)
+        self.assertLess(time.monotonic() - t, 1.0)
+        self.assertEqual(len(self.c.call("status")["slots"]), 2)
+        self.c.call("quit")
+        self.ended(m)
+
+    def test_a_cancel_while_it_waits(self):
+        """B on the starting screen before the pads came: the launch ends,
+        cancelled, with no bwrap ever started; neither a failure nor a
+        play."""
+        m, t = self.send_launch()
+        r = self.c.call("quit")
+        self.assertEqual((r["ok"], r.get("cancelled")), (True, True), r)
+        term = self.ended(m)
+        self.assertEqual((term["reason"], term["detail"]), ("cancelled", "cancelled while starting"))
+        r = self.reply(m, 5)
+        self.assertEqual((r["ok"], r["pid"], r["ended"]), (True, None, "cancelled"))
+        self.assertLess(time.monotonic() - t, 2.0, "not held to --pads-wait")
+        self.assertEqual([e["state"] for e in self.c.events("state", m)], ["launching", "idle"])
+        self.assertEqual(self.inp.call("pads_ready", pads=[])["waited"], False)
+        time.sleep(0.3)
+        self.assertEqual(self.starts(), [])
+        g = self.game(self.gid)
+        self.assertEqual((g["failures"], g["play_count"]), (0, 0))
+        self.assertTrue(self.c.call("sync")["ok"])
+        self.assertFalse(self.sup.record(self.gid)["launch_pending"])
+        evs = self.sup.events()
+        self.assertEqual([(e["reason"], e["sig"], e.get("started")) for e in evs if e["kind"] == "kill"],
+                         [("cancelled", None, False)])
+        self.assertEqual([e for e in evs if e["kind"] in ("launch", "pads")], [])
+        # And the next launch is a launch like any other.
+        m, t = self.send_launch()
+        self.assertTrue(self.inp.call("pads_ready", pads=[])["ok"])
+        self.assertTrue(self.reply(m, 5)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit")
+
+    def in_the_way(self, n):
+        """A directory where launch n's run log goes: opening it fails, as
+        nothing in start_game expects. -> its path."""
+        path = os.path.join(self.sup.dirs["results"], "runs", f"{n:06d}-{self.gid}.log")
+        os.makedirs(path)
+        return path
+
+    def test_a_launch_that_goes_wrong_after_the_wait(self):
+        """Something start_game didn't expect is an internal_error, and the
+        launch is gone with it: the reply says so, the state goes back to
+        idle, and the next launch is a launch. Not a Game left with no
+        process, launching for ever, and "a game is already running" to
+        every launch after it."""
+        path = self.in_the_way(1)
+        m, t = self.send_launch()
+        self.assertTrue(self.inp.call("pads_ready", pads=[])["ok"])
+        r = self.reply(m, 5)
+        self.assertEqual((r and r["ok"], r and r["error"]), (False, "internal_error"), r)
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
+        self.assertEqual(self.starts(), [])
+        self.assertEqual([e["cmd"] for e in self.sup.events() if e["kind"] == "command_crashed"], ["launch"])
+        os.rmdir(path)
+        m, t = self.send_launch()
+        self.assertTrue(self.inp.call("pads_ready", pads=[])["ok"])
+        self.assertTrue(self.reply(m, 5)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit")
+
+    def test_a_launch_that_goes_wrong_at_once(self):
+        """The same with no wait (no couchmix-input): the Game is made before
+        bwrap starts, and goes again."""
+        self.inp.close()
+        time.sleep(0.3)  # the supervisor has seen it go
+        path = self.in_the_way(1)
+        r = self.c.call("launch", game=self.gid)
+        self.assertEqual((r["ok"], r["error"]), (False, "internal_error"), r)
+        st = self.c.call("status")
+        self.assertEqual((st["state"], st["game"]), ("idle", None))
+        os.rmdir(path)
+        self.assertEqual(self.launch_and_quit(self.gid, run_for=0.2)["reason"], "quit")
+
+    def test_hold_raise_and_a_slow_start_while_it_waits(self):
+        """The launcher's hold_raise comes as the state goes to launching,
+        before bwrap: it holds. The launch deadline counts from bwrap's
+        start, not the launch: a game that starts slowly isn't short of
+        the time it had."""
+        set_fake_mode(self.root, "slow_start")  # a second before its first frame
+        m, t = self.send_launch()
+        self.assertTrue(self.c.call("hold_raise")["ok"])
+        time.sleep(2.0)  # under --pads-wait, and far more than the fake's start takes
+        self.assertTrue(self.inp.call("pads_ready", pads=[])["ok"])
+        self.assertTrue(self.reply(m, 5)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        self.assertTrue(self.c.call("cleared")["ok"])
+        evs = self.sup.events()
+        first = [e for e in evs if e["kind"] == "first_frame"][-1]
+        self.assertGreater(first["launch_s"], 0.9)
+        self.assertLess(first["launch_s"], 2.6, "counted from bwrap's start, not the launch (3 s and more)")
+        self.assertEqual([e["via"] for e in evs if e["kind"] == "raise"], ["cleared"])
+        self.c.call("quit")
+        self.ended(m)
+
+    def test_a_restart_doesnt_wait(self):
+        """A restart's second launch: couchmix-input kept the game's clones
+        through it, and says nothing more, so bwrap starts at once."""
+        m, t = self.send_launch()
+        self.assertTrue(self.inp.call("pads_ready", pads=[])["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        m = self.c.mark()
+        self.assertTrue(self.c.call("restart")["ok"])
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertEqual((term["reason"], term["restart"]), ("quit", True))
+        t_term = time.monotonic()
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        self.assertLess(time.monotonic() - t_term, 2.5, "no wait for pads")
+        self.assertEqual(len(self.starts()), 2)
+        self.assertEqual(len([e for e in self.sup.events() if e["kind"] == "pads"]), 1)
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit")
+
+
+class PadLost(Base):
+    """A pad that drops mid-game pauses the game (milestone 015). Its slot
+    is couchmix-input's, the game's numbering (milestone 021): a pad that
+    came mid-game took the next free one, which the supervisor's slots, the
+    library's, never had, and once the old runner's L lines had gone its
+    drop paused nothing."""
+
+    def test_a_pad_that_came_mid_game_and_went(self):
+        gid = self.install("/game.cmx")
+        self.assertTrue(self.c.call("set_pads", pads={"0": "pad-a"})["ok"])
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        r = self.c.call("pad_lost", key="pad-b", why="silent", slot=1)
+        self.assertEqual((r["ok"], r["paused"]), (True, True), r)
+        self.assertEqual(self.c.call("status")["state"], "paused")
+        self.assertEqual([(e["key"], e["slot"], e["why"]) for e in self.c.events("pad_lost", m)],
+                         [("pad-b", 1, "silent")])
+        self.assertTrue(self.c.call("resume")["ok"])
+        # Without a slot (an older couchmix-input), the library's slots say:
+        # a pad in none of them isn't playing, and one in them is.
+        self.assertEqual(self.c.call("pad_lost", key="pad-z", why="removed")["paused"], False)
+        self.assertEqual(self.c.call("status")["state"], "running")
+        self.assertEqual(self.c.call("pad_lost", key="pad-a", why="removed")["paused"], True)
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit")
+
+
 class ProfileCase(Base):
     """What the profile cases share."""
 
@@ -3224,6 +3523,7 @@ class Logs(Base):
         gid = self.install("/game.cmx")
         for i in range(400):
             self.c.call("mark", name="padding", n=i, pad="p" * 100)
+        self.sup.sync_log()  # the log's thread has written them all
         res = self.sup.dirs["results"]
         self.assertTrue(os.path.exists(os.path.join(res, "events.jsonl.1")))
         self.assertLessEqual(os.path.getsize(os.path.join(res, "events.jsonl")), 40 * 1024)
@@ -3376,6 +3676,96 @@ class SlowDisk(Base):
         self.assertFalse([e for e in self.sup.events() if e["kind"] == "download_start" and e["id"] == big])
         self.c = self.sup.start()
         self.assertEqual(self.game(big)["error"]["kind"], "interrupted")
+
+
+class SlowLog(Base):
+    """Every append to the supervisor's logs (events.jsonl, a run's
+    .frames) held for 3 s, as on the Pi under a 400 MB dd conv=fsync, where
+    one waited 3.08 s (COUCHMIX_TEST_LOG_GATE): the heartbeat's reader went
+    on reading a cooperatively paused game's P lines, so the watchdog left
+    the game alone, and commands were answered meanwhile. Written inline,
+    the reader stopped at the S line's log record, and the game was killed
+    as hung: "no heartbeat while paused"."""
+    extra = ("--heartbeat-deadline", "1.0")
+    STALL = 3.0
+
+    def setUp(self):
+        self.srv.clear()
+        self.root = tempfile.mkdtemp(prefix="m21-slowlog-")
+        self.gate = os.path.join(self.root, "log-gate")
+        self.sup = Supervisor(self.root, runner=fake_runner(self.root), extra=self.extra,
+                              env={"COUCHMIX_TEST_LOG_GATE": self.gate})
+        self.c = self.sup.start()
+
+    def tearDown(self):
+        if os.path.exists(self.gate):
+            os.remove(self.gate)
+        super().tearDown()
+
+    def test_a_paused_game_isnt_killed_and_commands_answer(self):
+        gid = self.install("/game.cmx")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(0.5)
+        open(self.gate, "w").close()
+        t0 = time.monotonic()
+        took = []
+        t = time.monotonic()
+        self.assertTrue(self.c.call("home", timeout=5)["ok"])  # the game writes S, then a P every 0.25 s
+        took.append(time.monotonic() - t)
+        while time.monotonic() - t0 < self.STALL:
+            t = time.monotonic()
+            st = self.c.call("status", timeout=5)
+            took.append(time.monotonic() - t)
+            self.assertEqual(st["state"], "paused")
+            time.sleep(0.2)
+        # Still held: nothing of the pause is in the file yet.
+        with open(os.path.join(self.sup.dirs["results"], "events.jsonl")) as f:
+            self.assertNotIn('"runner_suspended"', f.read())
+        os.remove(self.gate)
+        self.sup.sync_log()
+        time.sleep(1.5)  # past the heartbeat deadline again: still alive
+        self.assertEqual(self.c.events("terminated", m), [])
+        self.assertEqual(self.c.call("status")["state"], "paused")
+        evs = self.sup.events()
+        self.assertEqual([e for e in evs if e["kind"] == "kill"], [])
+        self.assertEqual(len([e for e in evs if e["kind"] == "runner_suspended"]), 1)
+        self.assertLess(max(took), 0.5, f"a reply took {max(took):.2f} s")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("resume")["ok"])
+        time.sleep(0.5)
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit")
+        print(f"\n  {self.STALL:.0f} s log stall: {len(took)} replies, slowest {max(took) * 1000:.0f} ms; "
+              "the paused game lived", file=sys.stderr)
+
+    def test_its_frames_reach_the_file_after_the_stall(self):
+        """The .frames lines queued through a stall the game ends in are all
+        there once it ends, and before the game's terminated goes out:
+        wait_game waits (up to a second) for the heartbeat's reader, which
+        closes .frames once the writer has caught up."""
+        gid = self.install("/game.cmx")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        path = [e for e in self.sup.events() if e["kind"] == "launch"][-1]["frames"]
+
+        def frames():
+            with open(path) as f:
+                return [int(line.split()[0]) for line in f if line.strip()]
+        open(self.gate, "w").close()
+        time.sleep(1.5)
+        m = self.c.mark()
+        self.assertTrue(self.c.call("quit")["ok"])
+        # The stall ends half a second into the quit, after the game has gone.
+        threading.Timer(0.5, lambda: os.path.exists(self.gate) and os.remove(self.gate)).start()
+        self.assertEqual(self.ended(m)["reason"], "quit")
+        at_end = frames()
+        time.sleep(1.0)  # the stall is over by now, whenever terminated came
+        self.assertEqual(frames(), at_end, "nothing more after terminated")
+        self.assertEqual(at_end, list(range(1, len(at_end) + 1)))
+        self.assertGreater(len(at_end), 60)
 
 
 class EntryCap(Base):

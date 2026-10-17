@@ -35,7 +35,10 @@ runner uses, and:
     (launching, running), let go at a pause, and gone when it ends. The
     game's jail sees only clones, and a game's rumble on one comes back to
     the real pad's motors. A pad that drops keeps its slot and its clone,
-    for when it comes back; a new one takes the next free slot.
+    for when it comes back; a new one takes the next free slot. Once a
+    launching game's clones are made it says pads_ready, and the
+    supervisor starts the game: one that looks for pads only as it starts
+    (Neverball) finds them there.
 
 It sleeps until a pad's event node has input, /dev/input changes, or a timer
 is due (key repeat, the Start hold, the silence watchdog, a pad test's
@@ -121,12 +124,16 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
   motors stop, and test_pad and rumble are refused: the runner writes the
   same hidraw node.
 
-To the supervisor ($XDG_RUNTIME_DIR/couchmix.sock): status on connect,
-set_pads whenever the library's numbering changes, set_pads with "later":
-true for an order set while a game is suspended, home and resume, and
-pad_lost (why: silent or removed) for a pad that drops while a game runs.
-From it: state, to know who owns input and slots, slots, the runner's
-numbering during a game, and in the status reply later_slots, an order
+To the supervisor ($XDG_RUNTIME_DIR/couchmix.sock): status on connect
+(with "makes_pads": true, so a launch waits for this service's
+pads_ready), set_pads whenever the library's numbering changes, set_pads
+with "later": true for an order set while a game is suspended, home and
+resume, pad_lost (why: silent or removed; slot: the game's, which the
+supervisor's slots never had for a pad that came mid-game) for a pad that
+drops while a game runs, and pads_ready ({"pads": [{"slot", "node"},
+...]}, in slot order, the node where the game's jail finds each clone)
+once a launching game's clones are made. From it: state, to know who owns
+input and slots, and in the status reply slots and later_slots, an order
 kept for after the game (one set before this service restarted).
 
 Everything is also appended to <results>/input.jsonl with a CLOCK_MONOTONIC
@@ -1371,7 +1378,7 @@ class Service:
                 self.publish({"event": "pad_state", "key": p.key, "gone": True}, testers)
             self.watch.forget(p.key)
             if self.state == "running":
-                self.to_sup(cmd="pad_lost", key=p.key, why="removed")
+                self.to_sup(cmd="pad_lost", key=p.key, why="removed", slot=self.game_slot(p.key))
             if self.state in GAME_OWNS_SLOTS:
                 self.game_pad_removed(p.key)
             if self.state not in GAME_OWNS_SLOTS and self.slots.release(p.key):
@@ -1421,8 +1428,19 @@ class Service:
         self.make_clones()
 
     def make_clones(self):
+        """Each slot's clone, in slot order; then, while the game is
+        launching, pads_ready, which bwrap waits for: a game that looks for
+        pads only as it starts (Neverball opens one right after SDL_Init
+        and no later) has them there. Said with none made too (no pads
+        here, or no uinput), so the game needn't wait for the supervisor's
+        timeout."""
         for slot, v in sorted(self.game_slots.items()):
             self.make_virtual(slot, self.pad_of(v["key"]))
+        if self.state == "launching":
+            pads = [{"slot": slot, "node": os.path.join(vp.pads_dir, vp.node)}
+                    for slot, vp in sorted(self.virtual.items()) if vp.node]
+            sent = self.to_sup(cmd="pads_ready", pads=pads)
+            self.log("pads_ready", pads=pads, sent=sent)
 
     def pad_of(self, key):
         return next((p for p in self.pads.values() if p.key == key), None)
@@ -1738,7 +1756,7 @@ class Service:
         self.synced = False
         self.sel.register(s, selectors.EVENT_READ, ("sup", None))
         self.log("supervisor", connected=True)
-        self.to_sup(cmd="status")
+        self.to_sup(cmd="status", makes_pads=True)
 
     def sup_lost(self):
         if not self.sup:
@@ -2049,7 +2067,7 @@ class Service:
         for key in lost:
             self.log("pad_silent", key=key, state=self.state)
             if self.state == "running":
-                self.to_sup(cmd="pad_lost", key=key, why="silent", t=now)
+                self.to_sup(cmd="pad_lost", key=key, why="silent", t=now, slot=self.game_slot(key))
         for key in back:
             self.log("pad_back", key=key)
         if lost or back:

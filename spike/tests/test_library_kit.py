@@ -429,6 +429,12 @@ class Client:
                          since, timeout)
 
     def close(self):
+        # shutdown first: on Linux a close doesn't end the recv() _read is
+        # blocked in, and the supervisor wouldn't see this client go.
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         try:
             self.sock.close()
         except OSError:
@@ -460,6 +466,7 @@ class Supervisor:
                     "--download-reserve", "0", "--launch-deadline", "20", *extra]
         self.proc = None
         self.clients = []
+        self.log_client = None  # sync_log's own connection
 
     def start(self):
         if os.path.exists(self.sock):
@@ -530,8 +537,27 @@ class Supervisor:
             except OSError:
                 pass
 
+    def sync_log(self, timeout=10):
+        """Every event the supervisor has logged so far in events.jsonl: it
+        writes them from a thread of its own (JsonLog), a moment after the
+        reply or event they go with. Nothing to wait for once it has
+        stopped: SIGTERM flushes the log, SIGKILL loses what was queued."""
+        if not self.proc or self.proc.poll() is not None:
+            return
+        if self.log_client is None or self.log_client not in self.clients:
+            try:
+                self.log_client = self.client()
+            except OSError:
+                return
+        try:
+            self.log_client.call("sync_log", timeout=timeout)
+        except (OSError, TimeoutError):
+            pass  # gone meanwhile: what's in the file is all there is
+
     def events(self):
-        """events.jsonl, with events.jsonl.1 before it once it has rotated."""
+        """events.jsonl, with events.jsonl.1 before it once it has rotated:
+        everything logged before the call, while the supervisor runs."""
+        self.sync_log()
         out = []
         for name in ("events.jsonl.1", "events.jsonl"):
             try:
@@ -761,6 +787,17 @@ def game():
             hb.write(f"W 3 {us()}\n")
             hb.write(f"E 3 {us()} save_set_aside\n")
             hb.write("L zero\n")
+        if frame == 3 and mode == "junk":
+            # Anything a game could write: a 32 MiB line, bytes that aren't
+            # UTF-8, a frame that isn't a number, an "SR" line.
+            hb.write("x" * (32 << 20) + "\n")
+            try:
+                hb.f.buffer.write(b"\xff\xfe junk\n")
+                hb.f.buffer.flush()
+            except OSError:
+                pass
+            hb.write(f"F three {us()}\n")
+            hb.write(f"SR 3 {us()}\n")
         if frame == 5 and save_dir and mode not in ("no_save", "save_on_quit"):
             with open(os.path.join(save_dir, "save.tmp"), "wb") as f:
                 f.write(b"fakesave")

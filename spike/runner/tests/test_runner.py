@@ -209,6 +209,47 @@ class Command(unittest.TestCase):
         self.assertEqual(jail.exit_reason(139), (11, None))
         self.assertEqual(jail.exit_reason(-9), (9, None))
 
+    def test_bwraps_info_from_two_threads(self):
+        """bwrap's info fd read by two threads at once (the supervisor's
+        find_game and anything else that asks game_pid): each gets the pid,
+        though bwrap's JSON comes in pieces, and the fd is closed once."""
+        import threading
+        import time
+        j = self.jail()
+        j.info_r, w = os.pipe()
+        got = []
+        readers = [threading.Thread(target=lambda: got.append(j.read_info(5.0))) for _ in range(2)]
+        for t in readers:
+            t.start()
+        os.write(w, b'{\n    "child-pid": 4')
+        time.sleep(0.2)
+        os.write(w, b'242\n}\n')
+        for t in readers:
+            t.join(10)
+        self.assertEqual(got, [4242, 4242])
+        self.assertIsNone(j.info_r)
+        self.assertEqual(j.read_info(0.1), 4242)
+        os.close(w)
+
+    def test_bwraps_info_slow_then_said(self):
+        """A read that times out before bwrap says keeps what it had and the
+        fd: a later one gets the pid. One whose bwrap closed the fd without
+        a word gets None, and the fd is closed."""
+        j = self.jail()
+        j.info_r, w = os.pipe()
+        os.write(w, b'{"child-pid": ')
+        self.assertIsNone(j.read_info(0.1))
+        self.assertIsNotNone(j.info_r)
+        os.write(w, b'77}')
+        self.assertEqual(j.read_info(1.0), 77)
+        os.close(w)
+        j = self.jail()
+        j.info_r, w = os.pipe()
+        os.close(w)
+        self.assertIsNone(j.read_info(1.0))
+        self.assertIsNone(j.info_r)
+        j.release()
+
     def test_the_runner_ends_as_the_game_did(self):
         """A game killed by SIGKILL (the OOM killer) or SIGTERM kills the
         runner with the same signal; an exit code comes back as it was.

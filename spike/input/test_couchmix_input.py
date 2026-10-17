@@ -392,6 +392,7 @@ class FakeSupervisor:
         self.state, self.slots = state, dict(slots or {})
         self.later = None  # set_pads with later: the slots once the game ends
         self.cmds = []
+        self.pads_seen = []  # each pads_ready's [(slot, node, whether the node was there as it came)]
         self.conn = None
         self.lock = threading.Lock()
         self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -421,6 +422,8 @@ class FakeSupervisor:
                     self.handle(json.loads(line))
 
     def handle(self, msg):
+        if msg["cmd"] == "pads_ready":  # before a test can see the command
+            self.pads_seen.append([(p["slot"], p["node"], os.path.exists(p["node"])) for p in msg["pads"]])
         with self.lock:
             self.cmds.append(msg)
         cmd = msg["cmd"]
@@ -1253,6 +1256,123 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual([r.get("why") for r in self.logged() if r["kind"] == "screen" and not r["asleep"]],
                          [None, "client gone"])
 
+    def clones(self):
+        """Stand-in clones (virtualpad.VirtualPad) that publish a file for a
+        node in pads_dir: -> (what happened, in order; pads_dir)."""
+        made = []
+        pads_dir = os.path.join(self.tmp, "pads")
+        self.args.pads_dir = pads_dir
+
+        class Clone:
+            def __init__(clone, slot, source, home_button=None, pads_dir=None):
+                clone.slot, clone.source, clone.pads_dir = slot, source, pads_dir
+                clone.node, clone.published = f"event{40 + slot}", None
+                clone.r, clone.w = os.pipe()
+                made.append(("made", slot, source))
+
+            @property
+            def fd(clone):
+                return clone.r
+
+            def publish(clone):
+                os.makedirs(clone.pads_dir, exist_ok=True)
+                clone.published = os.path.join(clone.pads_dir, clone.node)
+                open(clone.published, "w").close()
+                made.append(("published", clone.slot))
+                return clone.published
+
+            def zero(clone):
+                pass
+
+            def read_ff(clone):
+                return []
+
+            def close(clone):
+                os.remove(clone.published)
+                os.close(clone.r)
+                os.close(clone.w)
+                made.append(("closed", clone.slot))
+        orig = ci.virtualpad.VirtualPad
+        ci.virtualpad.VirtualPad = Clone
+        self.addCleanup(setattr, ci.virtualpad, "VirtualPad", orig)
+        return made, pads_dir
+
+    def test_pads_ready_once_a_launching_games_clones_are_published(self):
+        """Milestone 021: as a game launches each slot's clone is made and
+        published, in slot order, and then pads_ready names their nodes, in
+        slot order: the supervisor starts the game on it, so a game that
+        looks for pads only as it starts finds them."""
+        made, pads_dir = self.clones()
+        self.start()
+        self.assertIs(self.sup.sent("status")[0].get("makes_pads"), True)
+        self.svc.pad_added(ci.Pad(10, None, "pad-a", "event-a", "Pad a", 8, True))
+        self.svc.pad_added(ci.Pad(11, None, "pad-b", "event-b", "Pad b", 8, True))
+        self.ask(cmd="set_slots", slots={"0": "pad-b", "1": "pad-a"})
+        self.sup.set_state("launching")
+        self.until(lambda: self.sup.sent("pads_ready"))
+        nodes = [os.path.join(pads_dir, "event40"), os.path.join(pads_dir, "event41")]
+        self.assertEqual(self.sup.sent("pads_ready")[0]["pads"], [{"slot": 0, "node": nodes[0]},
+                                                                  {"slot": 1, "node": nodes[1]}])
+        self.assertEqual(self.sup.pads_seen, [[(0, nodes[0], True), (1, nodes[1], True)]],
+                         "every node there before pads_ready")
+        self.assertEqual(made, [("made", 0, "event-b"), ("published", 0), ("made", 1, "event-a"),
+                                ("published", 1)])
+        # Once a launch: not as it runs, nor for a restart's launching, which
+        # keeps the clones it has.
+        for state in ("running", "paused", "launching", "running"):
+            self.sup.set_state(state)
+            self.until(lambda: self.svc.state == state)
+        self.settle(0.1)
+        self.assertEqual(len(self.sup.sent("pads_ready")), 1)
+        self.sup.set_state("idle")
+        self.until(lambda: ("closed", 1) in made)
+        self.assertEqual(os.listdir(pads_dir), [])
+        self.assertEqual([r["kind"] for r in self.logged() if r["kind"] == "pads_ready"], ["pads_ready"])
+
+    def test_pad_lost_says_the_games_slot(self):
+        """A pad that comes during a game takes the next free slot, the
+        game's, which the supervisor's slots (the library's) never had:
+        pad_lost says the slot, so the supervisor pauses the game for it as
+        for any other. Removed or gone silent."""
+        self.start()
+        self.add_pad(10, "pad-a")
+        self.sup.set_state("launching")
+        self.until(lambda: self.svc.state == "launching")
+        self.sup.set_state("running")
+        self.until(lambda: self.svc.state == "running")
+        self.add_pad(11, "pad-b")
+        self.add_pad(12, "pad-c")
+        self.assertEqual((self.svc.game_slot("pad-b"), self.svc.game_slot("pad-c")), (1, 2))
+        self.assertIsNone(self.svc.slots.of("pad-b"), "the library's numbering has no slot for it")
+        self.svc.pad_removed(11)
+        self.until(lambda: self.sup.sent("pad_lost"))
+        silent, poll = [(["pad-c"], [])], self.svc.watch.poll  # pad-c goes silent, once
+        self.svc.watch.poll = lambda now: silent.pop() if silent else poll(now)
+        self.svc.check_silence(time.monotonic())
+        self.until(lambda: len(self.sup.sent("pad_lost")) == 2)
+        self.assertEqual([(m["key"], m["why"], m["slot"]) for m in self.sup.sent("pad_lost")],
+                         [("pad-b", "removed", 1), ("pad-c", "silent", 2)])
+
+    def test_pads_ready_with_no_pads_too(self):
+        """No pads here, or none that could be cloned: pads_ready says so at
+        once, and the game needn't wait for the supervisor's timeout."""
+        made, _ = self.clones()
+        self.start()
+        self.sup.set_state("launching")
+        self.until(lambda: self.sup.sent("pads_ready"))
+        self.assertEqual(self.sup.sent("pads_ready")[0]["pads"], [])
+        self.assertEqual(made, [])
+
+    def test_pads_ready_after_a_restart_of_this_service_mid_launch(self):
+        """Restarted while a launch waits for its pads: the status reply
+        says launching, the clones are made again, and pads_ready goes."""
+        made, pads_dir = self.clones()
+        self.svc.pad_added(ci.Pad(10, None, "pad-a", "event-a", "Pad a", 8, True))
+        self.start(state="launching", slots={"0": {"key": "pad-a", "connected": True}})
+        self.until(lambda: self.sup.sent("pads_ready"))
+        self.assertEqual(self.sup.pads_seen, [[(0, os.path.join(pads_dir, "event40"), True)]])
+        self.assertEqual(made, [("made", 0, "event-a"), ("published", 0)])
+
     def test_a_player_order_survives_a_restart_of_this_service(self):
         """Set while a game is suspended (milestone 015's review): the
         supervisor keeps it too, so a restarted couchmix-input picks it up
@@ -1554,6 +1674,39 @@ class UinputTest(unittest.TestCase):
                 break
             time.sleep(0.02)
         self.assertEqual(os.listdir(self.pads_dir), [], "its node gone with the game")
+
+    def test_pads_ready_once_the_clones_are_there_in_slot_order(self):
+        """Milestone 021: two real pads, and a launch. pads_ready comes once
+        both clones' nodes are in the pads directory, slot 0's first, each
+        the clone of the pad in its slot: the supervisor starts the game on
+        it, and a game that opens its pads only as it starts has them."""
+        from evdev import InputDevice
+        self.sup.set_state("idle")
+        nin = self.nintendo_pad()
+        self.addCleanup(nin.close)
+        self.wait(lambda: len(self.ui.events("pads")[-1]["pads"]) == 2)
+        real = {"m4in-test/pad0": "Microsoft X-Box 360 pad", "m4in-test/pad1": "Pro Controller"}
+        names = {p["slot"]: real[p["key"]] for p in self.ui.events("pads")[-1]["pads"]}
+        self.assertEqual(sorted(names), [0, 1])
+        time.sleep(0.3)
+        self.assertIs(self.sup.sent("status")[0].get("makes_pads"), True)
+        self.sup.set_state("launching")
+        deadline = time.monotonic() + 5
+        while not self.sup.pads_seen and time.monotonic() < deadline:
+            time.sleep(0.01)
+        [seen] = self.sup.pads_seen
+        self.assertEqual([(slot, there) for slot, _, there in seen], [(0, True), (1, True)])
+        for slot, node, _ in seen:
+            self.assertEqual(os.path.dirname(node), self.pads_dir)
+            dev = InputDevice(node)
+            self.addCleanup(dev.close)
+            self.assertEqual((dev.phys, dev.name), (f"couchmix/pad{slot}", names[slot]))
+        self.sup.set_state("idle")
+        for _ in range(200):
+            if not os.listdir(self.pads_dir):
+                break
+            time.sleep(0.02)
+        self.assertEqual(os.listdir(self.pads_dir), [])
 
     def test_a_games_rumble_reaches_the_real_pad(self):
         """Force feedback the game uploads and plays on its clone drives the
