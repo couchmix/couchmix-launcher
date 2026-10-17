@@ -1,9 +1,10 @@
 /* A stand-in for what a game that isn't SDL's links, for the shim's
- * native test: eglSwapBuffers; libwayland-client's request calls (its
- * wl_proxy_marshal_flags reaches wl_proxy_marshal_array_flags through the
- * PLT, as the real one does, so the shim sees both); OpenAL Soft's
- * contexts, their listener gain, ALC_SOFT_pause_device and
- * ALC_EXT_thread_local_context. It records what reached it. */
+ * native and local tests: eglSwapBuffers; libwayland-client's request
+ * calls (its wl_proxy_marshal_flags reaches wl_proxy_marshal_array_flags
+ * through the PLT, as the real one does, so the shim sees both); OpenAL
+ * Soft's contexts, their listener gain, ALC_SOFT_pause_device and
+ * ALC_EXT_thread_local_context. It records what reached it. The local
+ * test loads it under libwayland-client's and OpenAL's sonames. */
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -88,13 +89,25 @@ uint32_t wl_proxy_get_version(void *proxy) { return ((struct stub_proxy *)proxy)
 #define AL_GAIN 0x100A
 float stub_al_gain[5] = {1, 1, 1, 1, 1};
 int stub_al_gain_sets, stub_al_pauses, stub_al_resumes;
-void *stub_al_paused[4]; /* devices paused now */
-void *stub_al_current;   /* alcMakeContextCurrent's */
+void *stub_al_paused[4];          /* devices paused now */
+void *stub_al_current;            /* alcMakeContextCurrent's */
+float stub_al_gain_at_pause = -1; /* the last device paused: its contexts' loudest gain then */
 static __thread void *thread_ctx;
 static int contexts;
+static void *context_dev[5];
 
-void *alcCreateContext(void *dev, const int *attrs) { return (void *)(intptr_t)++contexts; }
-void alcDestroyContext(void *ctx) {}
+void *alcCreateContext(void *dev, const int *attrs)
+{
+    if (contexts == 4)
+        return NULL;
+    context_dev[++contexts] = dev;
+    return (void *)(intptr_t)contexts;
+}
+void alcDestroyContext(void *ctx)
+{
+    if ((intptr_t)ctx > 0 && (intptr_t)ctx <= contexts)
+        context_dev[(intptr_t)ctx] = NULL;
+}
 char alcCloseDevice(void *dev) { return 1; }
 char alcMakeContextCurrent(void *ctx)
 {
@@ -126,6 +139,10 @@ char alcIsExtensionPresent(void *dev, const char *name)
 static void pause_device(void *dev)
 {
     stub_al_pauses++;
+    stub_al_gain_at_pause = 0;
+    for (int c = 1; c <= contexts; c++)
+        if (context_dev[c] == dev && stub_al_gain[c] > stub_al_gain_at_pause)
+            stub_al_gain_at_pause = stub_al_gain[c];
     for (int i = 0; i < 4; i++)
         if (!stub_al_paused[i]) {
             stub_al_paused[i] = dev;

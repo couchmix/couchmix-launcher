@@ -216,6 +216,24 @@ static void *find_in(const char *soname, const char *name)
     return p;
 }
 
+/* name in the library fn is in, by that library's own handle: one loaded
+ * RTLD_LOCAL, or under a soname of its own (a cart's), which neither
+ * RTLD_NEXT nor find_in's soname finds; and of two, fn's. NULL if it
+ * hasn't one. */
+static void *beside(void *fn, const char *name)
+{
+    Dl_info info;
+    void *lib;
+    if (!fn || !dladdr(fn, &info) || !info.dli_fname || !*info.dli_fname ||
+        !(lib = dlopen(info.dli_fname, RTLD_LAZY | RTLD_NOLOAD)))
+        return NULL;
+    if (!libc_dlsym)
+        libc_dlsym = libc_dlsym_find();
+    void *p = libc_dlsym(lib, name);
+    dlclose(lib); /* still loaded: fn is in it */
+    return p;
+}
+
 static void *real_in(const char *soname, const char *name)
 {
     void *p = find_in(soname, name);
@@ -573,18 +591,25 @@ static struct {
 } oal;
 static pthread_once_t oal_once = PTHREAD_ONCE_INIT;
 
+/* The functions of the OpenAL that made the contexts: alc_create_next's
+ * library, which may be a cart's own, loaded RTLD_LOCAL or under another
+ * soname. Without them OpenAL plays on through the pause, as it did
+ * before the shim paused it: never an abort. */
 static void oal_init(void)
 {
-    void *(*proc)(void *, const char *) = real_in(AL_LIB, "alcGetProcAddress");
-    oal.has_ext = real_in(AL_LIB, "alcIsExtensionPresent");
+    void *(*proc)(void *, const char *) = beside((void *)alc_create_next, "alcGetProcAddress");
+    alc_bool (*has_ext)(void *, const char *) = beside((void *)alc_create_next, "alcIsExtensionPresent");
+    if (!proc || !has_ext)
+        return;
     oal.pause = proc(NULL, "alcDevicePauseSOFT");
     oal.resume = proc(NULL, "alcDeviceResumeSOFT");
-    if (oal.has_ext(NULL, "ALC_EXT_thread_local_context")) {
+    if (has_ext(NULL, "ALC_EXT_thread_local_context")) {
         oal.set_ctx = proc(NULL, "alcSetThreadContext");
         oal.get_ctx = proc(NULL, "alcGetThreadContext");
-        oal.gain = real_in(AL_LIB, "alListenerf");
-        oal.get_gain = real_in(AL_LIB, "alGetListenerf");
+        oal.gain = beside((void *)alc_create_next, "alListenerf");
+        oal.get_gain = beside((void *)alc_create_next, "alGetListenerf");
     }
+    oal.has_ext = has_ext;
 }
 
 /* ctx's listener gain, set (get 0) or read (get 1), on this thread alone. */
@@ -659,7 +684,7 @@ static void al_begin(struct fade *f, int pause)
     if (!any)
         return;
     pthread_once(&oal_once, oal_init);
-    if (!oal.pause || !oal.resume)
+    if (!oal.has_ext || !oal.pause || !oal.resume)
         return;
     pthread_mutex_lock(&dev_mu);
     for (int i = 0; i < MAX_DEVICES; i++) {
@@ -892,19 +917,21 @@ static uint32_t (*proxy_version)(void *);
 static pthread_once_t wl_once = PTHREAD_ONCE_INIT;
 static _Atomic int set_app_id_op = -1; /* xdg_toplevel's, once the game has made one */
 
+/* proxy_class and proxy_version from marshal_next's library, as oal_init
+ * does: without them, no app id, but the requests go. */
 static void wl_init(void)
 {
     if (!marshal_next)
         marshal_next = real_in(WL_LIB, "wl_proxy_marshal_array_flags");
-    proxy_class = real_in(WL_LIB, "wl_proxy_get_class");
-    proxy_version = real_in(WL_LIB, "wl_proxy_get_version");
+    proxy_class = beside((void *)marshal_next, "wl_proxy_get_class");
+    proxy_version = beside((void *)marshal_next, "wl_proxy_get_version");
 }
 
 EXPORT void *wl_proxy_marshal_array_flags(void *proxy, uint32_t opcode, const struct wl_interface *iface,
                                           uint32_t version, uint32_t flags, union wl_argument *args)
 {
     pthread_once(&wl_once, wl_init);
-    if (!app_id)
+    if (!app_id || !proxy_class || !proxy_version)
         return marshal_next(proxy, opcode, iface, version, flags, args);
     union wl_argument ours = {.s = app_id};
     int op = atomic_load(&set_app_id_op);

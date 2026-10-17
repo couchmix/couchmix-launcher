@@ -56,7 +56,7 @@ char alcMakeContextCurrent(void *ctx);
 void alListenerf(int param, float v);
 void *stub_al_thread_ctx(void);
 extern char stub_wl_log[4096];
-extern float stub_al_gain[5];
+extern float stub_al_gain[5], stub_al_gain_at_pause;
 extern int stub_al_gain_sets, stub_al_pauses, stub_al_resumes;
 extern void *stub_al_paused[4], *stub_al_current, *stub_no_pause_device;
 
@@ -137,6 +137,7 @@ int main(int argc, char **argv)
     CHECK(paused(dev) && stub_al_gain[(intptr_t)ctx] == 0.0f, "faded out and paused: %d, gain %g", paused(dev),
           stub_al_gain[(intptr_t)ctx]);
     CHECK(stub_al_gain_sets >= 1 + 4, "the gain ramped: %d sets", stub_al_gain_sets);
+    CHECK(stub_al_gain_at_pause == 0.0f, "silent before its device paused: %g", stub_al_gain_at_pause);
     CHECK(!paused(stub_no_pause_device) && stub_al_pauses == 1, "a device that can't pause is left alone");
     CHECK(stub_al_gain[(intptr_t)odd] == 1.0f, "and its gain");
     CHECK(stub_al_current == ctx, "the game's current context is its own");
