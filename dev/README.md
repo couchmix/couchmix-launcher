@@ -52,8 +52,11 @@ sets none.
 The screen is 1920x1080 on a 1080p TV and on a 4K one. A 4K TV runs at
 scale 2, and the console hides the scale from the game: a fullscreen
 window is 1920x1080 however the game asks for it, SDL2's and SDL3's
-high-density windows and GLFW's framebuffer (Defold's, whatever its
-`high_dpi`) included, and the TV shows it scaled up. Other screens are
+high-density windows, GLFW's framebuffer (Defold's, whatever its
+`high_dpi`) and a winit window (Bevy's is one) included, and the TV
+shows it scaled up. The console hides it in libwayland-client's calls, so a game that
+speaks Wayland some other way (wayland-rs's pure-Rust backend rather
+than the system one winit uses) sees the scale. Other screens are
 their own size, unscaled: 1280x720 on a 720p TV. Draw at your window's
 size in pixels, as SDL and GLFW say it, and the picture fills any of them.
 A game that wants a 4K TV's own pixels, at four times the fill and the

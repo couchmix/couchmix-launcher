@@ -311,8 +311,10 @@ Harbor's render scripts draw at the window's size). In couchmix, not per
 game, and without a mode change at each launch, which has the TV resync
 for seconds. Built on `claude/games-at-1080p`, checked in the sim
 (`m5-sim:m021`, labwc 0.8.3, a 3840x2160 headless output), not yet on the
-Pi. A 4K mode is only ever the player's choice: couchmix-system picks
-1080p60 for any TV that has it.
+Pi. couchmix-system picks 1080p60 for any TV that has it. A 4K mode comes
+from the player's choice, from a TV that lists nothing up to 1080p at
+50 Hz or more and prefers 4K (rule 4), or from the dev console's `--mode
+3840x2160`, and each is put at scale 2.
 
 **The candidates, tried.** The buffers each game attached
 (`WAYLAND_DEBUG`), on a 3840x2160 output:
@@ -382,14 +384,21 @@ display's scaler does (Left).
   shim couldn't divide by, and an integer scale stays sharp. Status says
   each output's `scale`.
 - The shim, with `COUCHMIX_HIDE_SCALE=1` (the runner's, for every game),
-  tells the game every output is at scale 1 at its logical size: through
-  the listeners a game gives `wl_proxy_add_listener` (by the PLT, or
-  taken by name as GLFW and SDL take it), wl_output's scale as 1 and its
-  mode divided by the scale (held until the output's done, by which time
-  the scale has come; sent again when only the scale changes),
-  wl_surface's preferred buffer scale as 1, wp_fractional_scale_v1's as
-  120; `wl_proxy_get_listener` gives the game its own table. At scale 1
-  it changes nothing.
+  tells the game every output is at scale 1 at its logical size:
+  wl_output's scale as 1 and its mode divided by the scale (held until
+  the output's done, by which time the scale has come; sent again when
+  only the scale changes), wl_surface's preferred buffer scale as 1,
+  wp_fractional_scale_v1's as 120. It does it through the listeners a
+  game gives `wl_proxy_add_listener` (by the PLT, or taken by name as
+  GLFW and SDL take it) and the dispatchers it gives
+  `wl_proxy_add_dispatcher` (wayland-rs's system backend, which winit,
+  and so Bevy, uses); `wl_proxy_get_listener` gives the game its own
+  table, or its dispatcher's data. At scale 1 it changes nothing. A game
+  that speaks Wayland without libwayland-client (wayland-rs's pure-Rust
+  backend) is told the truth, and so is one that binds a version whose
+  events the shim doesn't know (wl_output above 4, wl_surface above 6,
+  wp_fractional_scale_v1 above 1): its listener would have slots the
+  shim's table hasn't.
 - A cart that says `"native_scale": true` isn't hidden anything: on a 4K
   TV it's told of 3840x2160 at scale 2, and draws at 3840x2160 if it asks
   for density (an SDL2 high-density window: 3840x2160 pixels). A manifest
@@ -397,9 +406,11 @@ display's scaler does (Left).
   the game connects to the display: GLFW and SDL read the scale as they
   start, before a game's own code could tell the shim anything.
 - The shim's `D` line says the size of the game's buffers when it
-  changes; the supervisor writes it to events.jsonl as `drawn` and puts it
-  in status, and `couchmix-dev stats` says it with the screen from
-  couchmix-system: "drawn at 1920x1080 on a 3840x2160 screen at scale 2".
+  changes; the supervisor puts it in status and writes it to events.jsonl
+  as `drawn`, once a second at most (a change inside the second goes in
+  once the second has passed, or as the game ends), and `couchmix-dev
+  stats` says it with the screen from couchmix-system: "drawn at
+  1920x1080 on a 3840x2160 screen at scale 2".
 
 In the dev console at 4K: Defold's hello said `window=1920x1080` and
 filled the screen (grim, lit 94 to 100% by quarter: its picture's own
@@ -420,22 +431,70 @@ version 1 output and a version 5 surface left alone, a surface's and a
 fractional scale, the game's own table back, a second listener refused,
 a proxy gone and its address reused, by name, and the D line for shm's
 and dmabuf's buffers; and with the scale shown, nothing changed); the
-supervisor's `drawn` (a change within a second in status, not the log;
-not a frame); the runner's `Density`, in the jail under labwc at
-3840x2160 and scale 2, where a window made as GLFW makes one is told of
-1920x1080 at scale 1 (3840x2160 at scale 2 out of the jail, and with the
-shim before this) and the SDL2 high-density cart draws 1920x1080, with
-`native_scale` the truth and 3840x2160, and at 1080p and 720p the output
-as it is; the manifest's and the jail's environment's; couchmix-system's
-scale for each mode, a 4K trial and its way back in one call each, a
-scale alone, one put back, one that won't apply not asked for every
-poll; and couchmix-dev's stats line and couchmix-system's screen. In the
+supervisor's `drawn` (a change within a second in status at once, in the
+log a second after the last; not a frame); the runner's `Density`, in
+the jail under labwc at 3840x2160 and scale 2, where a window made as
+GLFW makes one is told of 1920x1080 at scale 1 (3840x2160 at scale 2 out
+of the jail, and with the shim before this) and the SDL2 high-density
+cart draws 1920x1080, with `native_scale` the truth and 3840x2160, and at
+1080p and 720p the output as it is; the manifest's and the jail's
+environment's; couchmix-system's scale for each mode, a 4K trial and its
+way back in one call each, a scale alone, one put back, one that won't
+apply not asked for every poll; and couchmix-dev's stats line and
+couchmix-system's screen. In the
 sim, after them: the shim's runs (5 times over), the runner's 36 (in
 `m5-sim`, which has wlr-randr for `Density`), the library's 457 (8
 skipped) and the scopes' 22; on the Mac, couchmix-system's 314 (21
 skipped), the launcher's console tests (473) and couchmix-dev's offline
 20. couchmix-system's `Power` failed now and then with the Mac loaded by
 the sim's containers, `main`'s as well (2 of 6 runs there).
+
+A review of the branch found one fault that mattered, three smaller ones
+and a wrong sentence, all fixed:
+
+- `drawn` in events.jsonl kept a stale size. It was written once a
+  second at most, and a change inside the second was dropped: hello_sdl3
+  draws 1280x720 and then, 58 ms later, 1920x1080, and the log had only
+  the first. A change inside the second is now written at the
+  heartbeat's first line after the second is up, or as the game ends.
+- The shim hid the scale only from listeners. wayland-rs's system
+  backend (winit's, and so Bevy's) takes events through
+  `wl_proxy_add_dispatcher`, and a winit 0.30 window (softbuffer) in the
+  jail at 4K drew 3840x2160. The shim now puts a dispatcher of its own in
+  front of the game's, which changes the same events, and the winit
+  window draws 1920x1080 (3840x2160 with `native_scale`). A game that
+  speaks Wayland without libwayland-client (wayland-rs's pure-Rust
+  backend) still sees the scale.
+- A proxy at a version newer than the shim knows (wl_output above 4,
+  wl_surface above 6, wp_fractional_scale_v1 above 1) got a table with
+  too few slots for its events. It's left alone now.
+- A proxy destroyed on one thread while another dispatched its event
+  freed the shim's table under libwayland-client; ASan finds the use
+  after free in `shim_scale_test`'s new case with the old shim. Wraps are
+  kept now, as spares for the next proxy of their kind, and the shim's
+  functions take what they need of one under its lock.
+- "A 4K mode is only ever the player's choice" was wrong: rule 4 and the
+  dev console's `--mode` give one too, at scale 2 the same.
+
+New tests, each of which failed before: `shim_scale_test`'s dispatchers,
+newer versions and an event of a proxy gone; `Density`'s window that
+takes its output through a dispatcher (in the jail at 4K, 1920x1080 at
+scale 1, where the old shim told it 3840x2160 at scale 2); and the
+supervisor's `test_the_size_the_game_draws_at` and
+`test_the_last_size_a_game_draws_at_is_written_as_it_ends`. In the sim,
+after them: the shim's runs (5 times over), the runner's 36 (`m5-sim`),
+the library's 458 (8 skipped) and the scopes' 22; on the Mac, the
+runner's 36 (13 skipped). In the dev console at 4K, scale 2: probe,
+hello_gl, hello_sdl3, the density cart, the gamebox's Defold hello (GL
+and Vulkan) and Hush Harbor's thief study each drew 1920x1080 and
+covered the screen (every quarter of a grim shot changed from the
+launcher's), and hello_sdl3's events.jsonl had 1280x720, then 1920x1080.
+Mid-game, 4K, 1080p, 4K, 720p, 4K, 4K at scale 1 and the scale alone
+back to 2 gave 1920x1080, 1920x1080, 1920x1080, 1280x720, 1920x1080,
+3840x2160 and 1920x1080, each change in the log (hello_sdl3, Defold GL
+and Vulkan, the density cart). The winit cart presents with shm, so the
+supervisor sees no frame and ended it at the launch deadline, but it
+said 1920x1080 at scale 1 before that, and so did its `drawn`.
 
 ### What ran
 
@@ -486,16 +545,15 @@ passed in a second run with couchmix-bt on its fake backend for them
 - **Games at 1080p on a 4K TV, on the Pi** (above): with the player's 4K
   kept in Settings, `wlr-randr` says scale 2 and system.jsonl has the
   `mode_set` with `scale: 2` (no second modeset, the TV not resyncing
-  again); `drawn` in events.jsonl is 1920x1080 for probe, hello_gl,
-  hello_sdl3, a Defold cart (GL and Vulkan) and a port; frame times at
-  4K, hidden and with `native_scale`, against 1080p, for a light game
-  (hello) and a heavy one (Hush Harbor), and whether wlroots 0.20 scans
-  the 1920x1080 buffer out with the display's scaler or composites it
-  (labwc's debug log, or its frame times); the launcher's text and
-  covers at scale 2 by eye on the TV, and
-  a trial of 4K and its way back from Settings; the same with
-  labwc 0.20.2's wl_compositor version 6 (preferred buffer scale, which
-  the sim's 0.8.3 doesn't have).
+  again); the last `drawn` in events.jsonl is 1920x1080 for probe,
+  hello_gl, hello_sdl3, a Defold cart (GL and Vulkan) and a port; frame
+  times at 4K, hidden and with `native_scale`, against 1080p, for a light
+  game (hello) and a heavy one (Hush Harbor), and whether wlroots 0.20
+  scans the 1920x1080 buffer out with the display's scaler or composites
+  it (labwc's debug log, or its frame times); the launcher's text and
+  covers at scale 2 by eye on the TV, and a trial of 4K and its way back
+  from Settings; the same with labwc 0.20.2's wl_compositor version 6
+  (preferred buffer scale, which the sim's 0.8.3 doesn't have).
 - **The three fixes found with Defold, on the Pi** (above): the app id
   with labwc 0.20.2, OpenAL paused on PipeWire, and the close.
 - **The four the old runner gave, on the Pi** (above): the shader cache's
