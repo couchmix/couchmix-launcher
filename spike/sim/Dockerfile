@@ -31,7 +31,7 @@ RUN bash -c '. /tmp/couchmix-packages.sh && apt-get update \
 
 # The shim, where the runner looks for it when it isn't beside runner/
 # (the repo is mounted read-only for some suites).
-COPY runner/shim.c runner/Makefile /build/shim/
+COPY runner/shim.c runner/shim_pulse.c runner/shim_pulse.h runner/Makefile /build/shim/
 RUN make -C /build/shim couchmix-shim.so \
     && install -D -m 644 /build/shim/couchmix-shim.so /usr/local/lib/couchmix/couchmix-shim.so
 

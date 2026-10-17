@@ -37,9 +37,9 @@ What's checked, and why:
 
   The program. exec[0] is a file in the cart, under its own cap
   (file_too_large): an ELF64 aarch64 program (bad_elf), dynamically
-  linked (static_binary) with the Pi's loader (bad_elf otherwise), that
-  links SDL2, SDL3, EGL or Vulkan, whose present calls the shim hooks to see its
-  frames (no_present).
+  linked (static_binary) with the Pi's loader (bad_elf otherwise). Graphics
+  libraries may be loaded at runtime, so DT_NEEDED is diagnostic only:
+  the supervisor requires the shim to observe a frame before launch ends.
 
   The game page. name (else the URL's file name, else "Untitled game"),
   version, creator, description, players and the cover, as one-line text
@@ -283,12 +283,12 @@ def runtime_refusal(obj):
     return None
 
 
-# What a validator before milestone 021 refused wasm carts for, which no
-# rule gives now: a cart refused for one is judged by today's rules when
-# it's downloaded again.
+# Refusals from rules since removed: the old wasm ABI checks, and the
+# native graphics dependency heuristic, which rejected dlopen-based
+# engines. A cart refused for one is judged again when downloaded.
 GONE_REASONS = frozenset((
     "abi_unsupported", "abi_too_new", "no_wasm", "wasm_damaged", "wasm_missing_export", "wasm_bad_import",
-    "wasm_frame_yield", "wasm_memory", "memory_over_budget", "bad_net_domains", "save_invalid",
+    "wasm_frame_yield", "wasm_memory", "memory_over_budget", "bad_net_domains", "save_invalid", "no_present",
 ))
 # A size in a detail line, as mib() writes it.
 _SIZE = r"(\d+(?:\.\d+)?) (bytes|MiB|GiB)"
@@ -300,7 +300,7 @@ def refusal_lifted(reason, detail, caps=None):
     """Whether a cart refused for (reason, detail) may be taken by today's
     rules (caps: the supervisor's): one file, the program or the whole cart
     over a cap that's higher now, and not over today's, or a reason no rule
-    gives any more (a wasm cart's). Downloaded again, it's judged in full.
+    gives any more. Downloaded again, it's judged in full.
     A refusal by today's rules is never lifted, so a game refused again
     stays refused."""
     caps = {**CAPS, **(caps or {})}
@@ -643,7 +643,6 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None):
         if elf["interp"] != INTERP:
             raise Refused("bad_elf", f"{what} asks for the loader {elf['interp'][:200]}; "
                                      f"this console's is {INTERP}")
-        mf.check_present_libs(elf, what)
         meta["cover"] = _cover(obj, files, z, meta["notes"])
         if full:
             _inflate_all(z, progress)

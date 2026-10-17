@@ -45,10 +45,6 @@ ENV_KEYS = frozenset((
     "SDL_JOYSTICK_DISABLE_UDEV", "SDL_DISKAUDIOFILE", "SDL_DYNAMIC_API", "SDL_NO_SIGNAL_HANDLERS",
 ))
 
-# The libraries one of whose present calls the shim hooks: a cart's program
-# needs one, or the runner can't see its frames.
-PRESENT_LIBS = ("libSDL2-2.0.so.0", "libSDL3.so.0", "libEGL.so.1", "libvulkan.so.1")
-
 
 class Refused(Exception):
     """A cart this console can't run, with the reason the library records
@@ -177,7 +173,10 @@ MAX_DYNAMIC = 64 * 1024
 def elf_info(read, size, what="the program"):
     """The program's ELF facts: {"machine", "interp", "needed"}, from
     read(offset, n) -> bytes (a file, or a zip member read into memory).
-    Refused if it isn't a dynamically linked ELF64 for this machine."""
+    Refused if it isn't a dynamically linked ELF64 for this machine.
+    DT_NEEDED is diagnostic, not a rendering check: engines can load EGL
+    or Vulkan with dlopen. The launch deadline requires an actual present
+    through the shim, whichever libraries the program links at startup."""
     head = read(0, ELF_HEAD)
     if len(head) < ELF_HEAD or head[:4] != b"\x7fELF":
         raise Refused("bad_elf", f"{what} isn't an ELF program")
@@ -236,11 +235,3 @@ def check_interp(info, what="the program"):
     """Refused unless the program asks for the runtime's loader."""
     if info["interp"] != INTERP:
         raise Refused("bad_elf", f"{what} asks for the loader {info['interp'][:100]}; this console's is {INTERP}")
-
-
-def check_present_libs(info, what="the program"):
-    """Refused unless the program links a library whose present call the
-    shim hooks."""
-    if not any(lib in info["needed"] for lib in PRESENT_LIBS):
-        raise Refused("no_present", f"{what} links none of {', '.join(PRESENT_LIBS)}, so the console can't "
-                                    "see its frames")

@@ -261,7 +261,6 @@ class Offline(unittest.TestCase):
     def test_a_tree_the_console_would_refuse_isnt_packed(self):
         cases = [("static", dict(program=elf(interp=False)), "static_binary"),
                  ("x86", dict(program=elf(machine=62)), "bad_elf"),
-                 ("no-sdl", dict(program=elf(needed=("libc.so.6",))), "no_present"),
                  ("newer", dict(manifest={"couchmix": 2, "exec": ["bin/game"]}), "format_unsupported"),
                  ("no-program", dict(manifest={"couchmix": 1, "exec": ["bin/nothere"]}), "bad_exec")]
         for name, kw, reason in cases:
@@ -275,6 +274,14 @@ class Offline(unittest.TestCase):
         with self.assertRaisesRegex(cmdev.Fail, "can't pack empty: manifest_damaged"):
             os.makedirs(os.path.join(self.dir, "empty"))
             cmdev.pack_tree(os.path.join(self.dir, "empty"), "g.cmx", "empty")
+
+    def test_a_tree_that_loads_graphics_at_runtime_is_packed(self):
+        program = elf(needed=("libc.so.6",))
+        tree = make_tree(os.path.join(self.dir, "runtime-graphics"), program=program)
+        out, tmp = cmdev.pack_tree(tree, "g.cmx")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with zipfile.ZipFile(out) as z:
+            self.assertEqual(z.read("bin/game"), program)
 
     def agent(self):
         a = cmdev.Agent(Here(self.dir))

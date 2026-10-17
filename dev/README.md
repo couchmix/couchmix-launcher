@@ -41,8 +41,12 @@ dynamically linked against Raspberry Pi OS trixie's libraries (the
 `couchmix-1` runtime: SDL 2.32, Mesa 26, glibc 2.41), with
 `/lib/ld-linux-aarch64.so.1` as its interpreter. It opens one window with
 SDL2, SDL3, EGL or Vulkan: the console sees its frames through those libraries'
-present calls, so a statically linked program, or one that draws some
-other way, is refused. It needs nothing from Couchmix to build: no SDK,
+present calls. The program may load its graphics libraries with `dlopen`;
+they need not appear in its link dependencies. Bundling SDL inside an
+otherwise dynamically linked engine is supported too. A fully static
+executable is refused, since it cannot load the console's shim. A program
+that never reaches a supported present call is ended by the launch deadline.
+It needs nothing from Couchmix to build: no SDK,
 no header. The console makes an SDL2 window fullscreen; with SDL3 or EGL,
 ask for fullscreen yourself. Whatever app id the game gives its window
 (GLFW gives none), the console makes it `couchmix-game`. No pointer shows
@@ -141,8 +145,49 @@ audio callbacks, SDL3's audio devices and OpenAL's fade out and back in,
 and after Close game they stay silent while the game saves. A quit while
 it plays (`run`'s restarts) fades its sound out first, so the game's own
 teardown doesn't cut it off mid-wave. SDL2's queued audio
-(`SDL_QueueAudio`) isn't faded: what's queued plays out. Sound played
-straight to PipeWire, PulseAudio or ALSA plays on.
+(`SDL_QueueAudio`) isn't faded: what's queued plays out. PulseAudio's
+S16LE playback writes (stock Godot's audio) are faded too; the producer
+waits during Home after its fade, so music stops advancing. Queued samples
+drain before silence. Other PulseAudio formats and zero-copy writes, and
+sound played straight to PipeWire or ALSA, aren't handled by that hook.
+
+An engine with bundled SDL may never call the shared SDL event pump.
+After its first present, a nonblocking `poll` or short `nanosleep` (at most
+100 ms) called directly by the executable on its presenting thread is
+also an idle checkpoint. This covers Godot's low-CPU main loop. Background threads,
+driver waits, and long script sleeps do not keep a stuck game alive.
+These are cooperative checkpoints: a loop that repeatedly polls or
+sleeps briefly counts as alive, even if it stops handling events.
+During a cooperative pause `CLOCK_MONOTONIC_RAW`, Godot's elapsed-time
+clock, excludes the pause. Wall time and `CLOCK_MONOTONIC` stay on the
+host's clock, as kernel waits and the watchdog require.
+
+## Godot
+
+Use a standard Linux ARM64 export with its `.pck` beside the executable;
+no custom Godot or SDL build is needed. The initial supported path is
+Godot 4.7.2's Compatibility renderer, native Wayland, and its default
+main-thread rendering. For example, a cart's `exec` can be:
+
+```json
+["bin/game", "--display-driver", "wayland", "--rendering-method", "gl_compatibility",
+ "--rendering-driver", "opengl3_es", "--audio-driver", "PulseAudio", "--fullscreen"]
+```
+
+Save through `user://`, which resolves under the jail's `/save` because
+`HOME` points there. Godot also keeps its shader cache there, so include
+that in the cart's save quota; even the small probe needs more than 1 MiB.
+Handle Godot's window-close notification to save
+before quitting. The console's existing close-window path delivers it.
+The probe in [spike/carts/godot](../spike/carts/godot/README.md) is a small
+exported project with graphics, controllers, rumble, audio and saves.
+
+Vulkan's function-pointer presentation path, separate-thread rendering,
+and .NET exports have not been qualified by this implementation. A
+separate `.pck` is limited to 512 MiB per archive entry; embedding it in
+the executable also counts it against the 256 MiB executable limit.
+
+## Pause notifications and loading
 
 A game that wants to know of the pause, to save or to show its own menu
 when it's back, can ask for a frame's notice. The console's shim exports
@@ -206,7 +251,6 @@ the end of the game's log. The reasons:
 | `bad_env` | `env` sets something the console owns |
 | `bad_elf` | the program isn't an aarch64 ELF64 executable |
 | `static_binary` | the program is statically linked |
-| `no_present` | the program links none of SDL2, SDL3, EGL or Vulkan |
 | `bad_tree` | a symlink, or a path out of the tree |
 | `save_too_large` | `save.max_bytes` is over 256 MiB, or the saves grew past it |
 | `cache_too_large` | the game wrote past 256 MiB in its shader cache (`/var/cache/mesa`) |

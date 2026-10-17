@@ -517,7 +517,6 @@ class Invalid(FetchBase):
 
     def test_the_cart_rules(self):
         for data, reason in ((cart(program=static_program()), "static_binary"),
-                             (cart(program=no_present_program()), "no_present"),
                              (cart(manifest={**DEFAULT_MANIFEST, "runtime": "couchmix-2"}), "runtime_unsupported"),
                              (cart(files=[("assets/l", b"/etc/passwd", stat.S_IFLNK | 0o777)]), "bad_tree"),
                              (cart(manifest={"name": "A wasm cart", "abi": 4}), "manifest_damaged")):
@@ -785,7 +784,6 @@ class Precheck(FetchBase):
     def test_the_rules_it_refuses_for(self):
         for program, files, m, reason in (
                 (static_program(), [], {}, "static_binary"),
-                (no_present_program(), [], {}, "no_present"),
                 (None, [], {"runtime": "couchmix-2"}, "runtime_unsupported"),
                 (None, [], {"exec": ["bin/other"]}, "bad_exec"),
                 (None, [("../escape", b"")], {}, "bad_tree")):
@@ -796,6 +794,14 @@ class Precheck(FetchBase):
             self.assertEqual((r.kind, r.error["reason"]), ("invalid_cart", reason))
             self.assertNotIn("downloading", r.states())
             self.assertIn(f"precheck: {reason}", r.stderr)
+
+    def test_runtime_graphics_passes_precheck_and_full_validation(self):
+        data = cart(program=no_present_program())
+        self.srv.put("/runtime-graphics.cmx", data)
+        r = self.run_worker(self.srv.url("/runtime-graphics.cmx"), extra=self.PRE)
+        self.assertInstalled(r, data)
+        self.assertIn("precheck: ok", r.stderr)
+        self.assertEqual(r.last["validation"]["program"]["needed"], ["libc.so.6", "libm.so.6"])
 
     def test_the_program_is_read_in_ranges(self):
         # gcc puts the dynamic section after the code: here 6 MiB in, in a

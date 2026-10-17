@@ -128,7 +128,8 @@ FALLOC_FL_KEEP_SIZE = 0x01
 def check_program(root, man):
     """The tree's program checked as the validator does: a regular file in
     the tree (no symlink on the way), a dynamically linked aarch64 ELF that
-    links SDL or EGL. Refused if not; returns its ELF facts."""
+    may load its graphics libraries at runtime. Refused if not; returns
+    its ELF facts. The first-frame deadline verifies presentation."""
     from runner import manifest
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -154,7 +155,6 @@ def check_program(root, man):
     finally:
         os.close(pfd)
     manifest.check_interp(info, f"the program {man.exec[0]}")
-    manifest.check_present_libs(info, f"the program {man.exec[0]}")
     return info
 
 

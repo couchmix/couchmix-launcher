@@ -4,14 +4,15 @@
 #   make -C spike/runner          (needs gcc; no other libraries)
 #   make -C spike/runner test     (the shim's own tests, against stub SDL2, SDL3, and the
 #                                  EGL, Wayland and OpenAL a GLFW game links, linked
-#                                  or dlopen()ed; and its pause notice)
+#                                  or dlopen()ed; PulseAudio, idle checkpoints,
+#                                  the pause clock, and its pause notice)
 CFLAGS ?= -O2 -g
 CFLAGS += -Wall -Wextra -Wno-unused-parameter -fPIC
 
 all: couchmix-shim.so
 
-couchmix-shim.so: shim.c
-	$(CC) $(CFLAGS) -fvisibility=hidden -shared -o $@ $< -ldl -lpthread
+couchmix-shim.so: shim.c shim_pulse.c shim_pulse.h
+	$(CC) $(CFLAGS) -fvisibility=hidden -shared -o $@ shim.c shim_pulse.c -ldl -lpthread
 
 tests/libSDL2-stub.so: tests/sdl_stub.c
 	$(CC) $(CFLAGS) -shared -o $@ $<
@@ -34,6 +35,15 @@ tests/shim_native_test: tests/shim_native_test.c tests/libnative-stub.so
 tests/shim_notice_test: tests/shim_notice_test.c tests/libnative-stub.so
 	$(CC) $(CFLAGS) -o $@ $< -Ltests -lnative-stub -Wl,-rpath,'$$ORIGIN' -lpthread -ldl
 
+tests/shim_idle_test: tests/shim_idle_test.c tests/libnative-stub.so
+	$(CC) $(CFLAGS) -o $@ $< -lpthread -ldl
+
+tests/libpulse-stub.so: tests/pulse_stub.c
+	$(CC) $(CFLAGS) -shared -o $@ $< -lpthread
+
+tests/shim_pulse_test: tests/shim_pulse_test.c shim_pulse.c shim_pulse.h tests/libpulse-stub.so
+	$(CC) $(CFLAGS) -DCOUCHMIX_PULSE_TEST -o $@ tests/shim_pulse_test.c shim_pulse.c -Ltests -lpulse-stub -Wl,-rpath,'$$ORIGIN' -lpthread -ldl
+
 # The same stub under the sonames of what a game dlopen()s, RTLD_LOCAL.
 LOCAL_LIBS = tests/local/libwayland-client.so.0 tests/local/libopenal.so.1 tests/local/libopenal.so.0
 
@@ -45,7 +55,7 @@ tests/shim_local_test: tests/shim_local_test.c
 	$(CC) $(CFLAGS) -o $@ $< -lpthread -ldl
 
 test: couchmix-shim.so tests/shim_test tests/shim3_test tests/shim_native_test tests/shim_notice_test \
-      tests/shim_local_test $(LOCAL_LIBS)
+      tests/shim_local_test tests/shim_idle_test tests/shim_pulse_test $(LOCAL_LIBS)
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_test
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_test quit-playing
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim3_test
@@ -55,6 +65,8 @@ test: couchmix-shim.so tests/shim_test tests/shim3_test tests/shim_native_test t
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_notice_test
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_local_test tests/local libopenal.so.1
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_local_test tests/local libopenal.so.0
+	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_idle_test tests/libnative-stub.so
+	tests/shim_pulse_test tests/libpulse-stub.so
 
 # The walls cart (tests/test_runner.py, Walls): needs libsdl2-dev.
 tests/walls/bin/walls: tests/walls.c
@@ -65,7 +77,7 @@ tests/walls/bin/walls: tests/walls.c
 walls: tests/walls/bin/walls
 
 # The toplevel cart (tests/test_runner.py, Toplevel): a window made as GLFW
-# makes one. Needs libegl-dev, for the present library the runner wants.
+# makes one. Needs libegl-dev for its presentation calls.
 tests/toplevel/bin/toplevel: tests/toplevel.c
 	mkdir -p tests/toplevel/bin
 	$(CC) $(CFLAGS) -o $@ $< -ldl -Wl,--no-as-needed -lEGL
@@ -76,6 +88,7 @@ toplevel: tests/toplevel/bin/toplevel
 clean:
 	rm -rf couchmix-shim.so tests/libSDL2-stub.so tests/shim_test tests/libSDL3-stub.so tests/shim3_test \
 	  tests/libnative-stub.so tests/shim_native_test tests/shim_notice_test tests/local tests/shim_local_test \
+	  tests/shim_idle_test tests/libpulse-stub.so tests/shim_pulse_test \
 	  tests/walls tests/toplevel
 
 .PHONY: all test walls toplevel clean

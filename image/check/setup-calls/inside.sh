@@ -31,7 +31,7 @@ rm -rf "$H/couchmix-spike/results" "$H/couchmix-launcher/results" "$H/couchmix-s
 # command line with what setup.sh adds (the dev Pi's).
 mkdir -p "$H/couchmix/lib"
 touch "$H/couchmix/lib/couchmix-shim.so"
-cat "$H/couchmix-spike/runner/shim.c" "$H/couchmix-spike/runner/Makefile" | sha256sum | cut -d' ' -f1 \
+cat "$H/couchmix-spike/runner/shim.c" "$H/couchmix-spike/runner/shim_pulse.c" "$H/couchmix-spike/runner/shim_pulse.h" "$H/couchmix-spike/runner/Makefile" | sha256sum | cut -d' ' -f1 \
   > "$H/couchmix/lib/couchmix-shim.stamp"
 chown -R "$U:$U" "$H"
 mkdir -p /etc/cloud /boot/firmware
