@@ -162,8 +162,6 @@ skipped there; in the sim they pass with both launchers.
   the game's security-context socket isn't either (33.6 outside the jail
   through one). Games are launched by the supervisor, so it doesn't show
   on the console.
-- On the dev Pi, another session's backup in `~/couchmix/bin` holds an
-  old `wasmcart-run`; it isn't this milestone's to remove.
 
 ## Known going in
 
