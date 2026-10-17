@@ -283,7 +283,10 @@ class Jail:
         if self.fullscreen:
             e["COUCHMIX_FULLSCREEN"] = "1"
         if self.disk_audio():
+            # SDL2's name for the file, and SDL3's (which otherwise writes
+            # to its working directory, /app, read-only).
             e["SDL_DISKAUDIOFILE"] = JAIL_DISK_AUDIO
+            e["SDL_AUDIO_DISK_OUTPUT_FILE"] = JAIL_DISK_AUDIO
         e.update(self.extra_env)
         e.update(self.man.env)  # the manifest can't set any key above
         return e

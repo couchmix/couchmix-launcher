@@ -75,9 +75,15 @@ docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tes
 docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_system_ui
 docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_devmode_ui
 docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_timezone_ui
-docker run --rm --network none -v "$PWD":/repo -w /repo/launcher m5-sim \
-  python3 -m unittest tests.test_launcher_library
+docker run --rm --network none --security-opt seccomp=unconfined \
+  --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
+  -e SPIKE=/repo/spike -v "$PWD":/repo -w /repo/launcher m5-sim sh -c \
+  '. ../spike/sim/start-labwc.sh && python3 -m unittest -v tests.test_launcher_library'
 ```
+
+`test_launcher_library` plays its games in the real jail (milestone 021),
+which bwrap can build in Docker only with those security options, under
+labwc; without them its play tests skip.
 
 `COUCHMIX_SCREENS=<dir>` saves what those tests render.
 

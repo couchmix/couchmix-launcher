@@ -265,12 +265,18 @@ own (`spike/input/virtualpad.py`): for each player slot, a uinput clone of
 the real pad in it, with its name, bus, vendor, product, version, buttons
 and axes, so the game's SDL takes it for that pad (the same mapping, the
 same type and button pictures, its name). Each clone is made as the game
-launches, in slot order, which is the order SDL numbers them in. While the
+launches, in slot order, which is the order SDL numbers them in, and
+before the game starts: couchmix-input says `pads_ready` once it has made
+them, and the supervisor starts bwrap when their nodes are in
+`/dev/couchmix-pads`, or after `--pads-wait` (1 s) without them. A game
+that looks for pads only as it starts (Neverball, at `SDL_Init`) missed
+its pad otherwise: it started 22 ms before its clone. While the
 game has the pads (launching, running) couchmix-input passes the real
 pad's raw input on to its clone, Home taken out; at a pause it lets
 everything on the clones go and passes nothing on, so the game finds
 nothing held when it resumes and stale input can't reach it. A pad that
-drops keeps its slot and its clone (the game pauses, as before), and takes
+drops keeps its slot and its clone (the game pauses, as before: couchmix-input
+says which slot, since a pad that joined mid-game has one only it knows), and takes
 it again when it's back; a new pad takes the next free slot and a clone of
 its own. Rumble comes back the other way: a game's force-feedback upload
 and play on a clone reach couchmix-input, which drives the real pad's

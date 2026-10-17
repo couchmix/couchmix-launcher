@@ -16,10 +16,14 @@ case $node in
 esac
 case $1 in
   add)
+    # Made under another name and renamed into place with its group set:
+    # the supervisor starts a game once the node is there, and a node the
+    # game can't open yet would be a pad it never has.
     mkdir -p "$dir"
-    rm -f "$dir/$node"
-    mknod -m 0660 "$dir/$node" c "$3" "$4"
-    chgrp input "$dir/$node"
+    rm -f "$dir/.$node.new"
+    mknod -m 0660 "$dir/.$node.new" c "$3" "$4"
+    chgrp input "$dir/.$node.new"
+    mv -f "$dir/.$node.new" "$dir/$node"
     ;;
   remove)
     rm -f "$dir/$node"
