@@ -1,7 +1,7 @@
 /* The shim against a stub SDL3: fullscreen in SDL3's SDL_CreateWindow,
  * and a pause fading and pausing SDL3's audio devices, leaving alone one
- * the game had paused itself, once though two threads stop.
- *   make -C spike/runner test */
+ * the game had paused itself, once though two threads stop, and letting
+ * them go silent for a quit.  make -C spike/runner test */
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -86,6 +86,18 @@ int main(int argc, char **argv)
     stub3_events = 1;
     CHECK(SDL_WaitEventTimeout(NULL, 600) == 1, "waited for an event");
     CHECK(SDL_WaitEventTimeout(NULL, 300) == 0, "a wait that ends with none");
+    /* Let go for a quit (Q): resumed, its gain left at 0. Last: a quit is
+     * for good. */
+    write(ctl, "S", 1);
+    usleep(50000);
+    pthread_create(&t, NULL, swap, NULL);
+    usleep(300000);
+    CHECK(stub3_paused[3] && stub3_gain[3] == 0.0f, "paused for the quit: %d %g", stub3_paused[3], stub3_gain[3]);
+    write(ctl, "Q", 1);
+    pthread_join(t, NULL);
+    CHECK(!stub3_paused[3] && stub3_gain[3] == 0.0f, "resumed silent for the quit: %d %g", stub3_paused[3],
+          stub3_gain[3]);
+    CHECK(stub3_paused[4] && stub3_gain[4] == 0.5f, "the game's own still left alone: %g", stub3_gain[4]);
     printf(fails ? "shim3 test: %d failed\n" : "shim3 test: ok\n", fails);
     return fails != 0;
 }

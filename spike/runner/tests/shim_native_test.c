@@ -1,8 +1,8 @@
 /* The shim for a game that isn't SDL's (GLFW's, as Defold's): its
  * windows' app id, through libwayland-client's request calls, linked or
  * taken by name; and its OpenAL faded and paused with the game, once
- * though two threads stop, against tests/native_stub.c.
- *   make -C spike/runner test */
+ * though two threads stop, and let go silent for a quit, against
+ * tests/native_stub.c.  make -C spike/runner test */
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -176,6 +176,23 @@ int main(int argc, char **argv)
     write(ctl, "R", 1);
     pthread_join(t, NULL);
     CHECK(stub_al_pauses == 2, "nothing paused after they went: %d", stub_al_pauses);
+
+    /* Let go for a quit (Q): the device resumed, so a game that waits for
+     * its sound to drain can, but its gain left at 0, so nothing is heard
+     * behind the Home menu as it saves. Last: a quit is for good. */
+    void *ctx3 = alcCreateContext(dev, NULL);
+    alcMakeContextCurrent(ctx3);
+    alListenerf(0x100A, 0.8f);
+    write(ctl, "S", 1);
+    usleep(50000);
+    pthread_create(&t, NULL, swap, NULL);
+    usleep(300000);
+    CHECK(paused(dev) && stub_al_gain[(intptr_t)ctx3] == 0.0f, "paused for the quit: %d %g", paused(dev),
+          stub_al_gain[(intptr_t)ctx3]);
+    write(ctl, "Q", 1);
+    pthread_join(t, NULL);
+    CHECK(!paused(dev) && stub_al_resumes == 3, "resumed for the quit: %d", stub_al_resumes);
+    CHECK(stub_al_gain[(intptr_t)ctx3] == 0.0f, "and silent: %g", stub_al_gain[(intptr_t)ctx3]);
 
     printf(fails ? "shim native test: %d failed\n" : "shim native test: ok\n", fails);
     return fails != 0;

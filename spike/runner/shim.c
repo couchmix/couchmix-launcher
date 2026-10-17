@@ -29,7 +29,7 @@
  *   - audio faded out at a pause and in at the resume: SDL2's callbacks
  *     aren't called while paused (the device plays silence); SDL3's
  *     devices, and OpenAL's (by their contexts' listener gain), have
- *     their gain ramped, then are paused.
+ *     their gain ramped, then are paused. A quit resumes them silent.
  *   - COUCHMIX_APP_ID: every xdg_toplevel the game makes has it as its
  *     app id (wl_proxy_marshal_array_flags), whether or not the game sets
  *     one (GLFW doesn't), so the compositor's rules and the supervisor's
@@ -270,7 +270,9 @@ static void *control(void *arg)
 
 /* ── audio: fades around a pause ───────────────────────────────────────── */
 
-enum { PLAYING, FADING_OUT, MUTED, FADING_IN };
+/* QUIET: resumed for a quit, the game's callback called (a game may wait
+ * for its sound to drain as it goes) and its sound not played. */
+enum { PLAYING, FADING_OUT, MUTED, FADING_IN, QUIET };
 
 struct device {
     uint32_t id; /* 0: free */
@@ -330,7 +332,9 @@ static void wrapped_cb(void *userdata, uint8_t *stream, int len)
         return;
     }
     d->cb(d->userdata, stream, len);
-    if (st == FADING_OUT) {
+    if (st == QUIET) {
+        memset(stream, d->silence, (size_t)len);
+    } else if (st == FADING_OUT) {
         ramp(d, stream, len, 0);
         atomic_store(&d->state, MUTED);
     } else if (st == FADING_IN) {
@@ -716,8 +720,9 @@ static void al_devices(struct fade *f, int pause)
     }
 }
 
-/* Gain down, then paused; or resumed, then gain up: over FADE_MS. */
-static void fade(int pause)
+/* Gain down, then paused; or resumed, then gain up: over FADE_MS. Resumed
+ * quiet (for a quit), the gain stays down. */
+static void fade(int pause, int quiet)
 {
     struct fade f = {0};
     sdl3_begin(&f, pause);
@@ -728,6 +733,8 @@ static void fade(int pause)
         for (int i = 0; i < f.n3; i++)
             sdl3.resume(f.id3[i]);
         al_devices(&f, 0);
+        if (quiet)
+            return;
     }
     for (int step = 1; step <= 4; step++) {
         float k = pause ? 1.0f - step / 4.0f : step / 4.0f;
@@ -756,14 +763,17 @@ static void fade(int pause)
 static pthread_mutex_t fade_mu = PTHREAD_MUTEX_INITIALIZER;
 static int fade_holders;
 
-static void audio_pause(int pause)
+/* The sound faded out at a pause, in at the resume. Let go for a quit, the
+ * devices play on but silent: nothing heard behind the Home menu while the
+ * game saves, and a game that waits for its sound to drain still can. */
+static void audio_pause(int pause, int quit)
 {
     pthread_mutex_lock(&fade_mu);
     if (pause ? fade_holders++ > 0 : --fade_holders > 0) {
         pthread_mutex_unlock(&fade_mu);
         return;
     }
-    fade(pause);
+    fade(pause, quit);
     pthread_mutex_lock(&dev_mu);
     for (int i = 0; i < MAX_DEVICES; i++) {
         struct device *d = &devices[i];
@@ -775,6 +785,8 @@ static void audio_pause(int pause)
                 want = FADING_IN; /* resumed and paused before a callback */
                 atomic_compare_exchange_strong(&d->state, &want, MUTED);
             }
+        } else if (quit) {
+            atomic_store(&d->state, QUIET);
         } else {
             int want = MUTED;
             if (!atomic_compare_exchange_strong(&d->state, &want, FADING_IN)) {
@@ -796,7 +808,7 @@ static void pause_here(void)
     void (*pump)(void) = dlsym(RTLD_NEXT, "SDL_PumpEvents");
     int (*has_event)(uint32_t) = dlsym(RTLD_NEXT, "SDL_HasEvent");
     beat('S', frame, now_us());
-    audio_pause(1);
+    audio_pause(1, 0);
     uint64_t last = now_us();
     pthread_mutex_lock(&mu);
     while (pause_wanted && !quitting) {
@@ -826,7 +838,7 @@ static void pause_here(void)
     pthread_mutex_unlock(&mu);
     if (pump)
         pump();
-    audio_pause(0);
+    audio_pause(0, quit);
     if (!quit)
         beat('R', frame, now_us());
 }

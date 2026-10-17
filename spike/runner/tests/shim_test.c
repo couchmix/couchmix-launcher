@@ -256,6 +256,11 @@ int main(int argc, char **argv)
     pthread_join(t, NULL);
     l = line(300);
     CHECK(l[0] == 0 || l[0] == 'P', "no R after a quit: %s", l);
+    /* Its sound let go silent: the game's callback called (it may wait for
+     * its sound to drain), nothing heard behind the Home menu. */
+    stub_cb(stub_userdata, (uint8_t *)stream, sizeof stream);
+    CHECK(game_cb_calls == 4 && stream[0] == 0.0f && stream[127] == 0.0f, "quiet after a quit: %d, %g .. %g",
+          game_cb_calls, stream[0], stream[127]);
 
     /* The supervisor gone: no reader on the heartbeat. A present mustn't
      * die of SIGPIPE (the next supervisor SIGTERMs the game to save it). */
