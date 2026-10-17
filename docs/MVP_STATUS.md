@@ -331,7 +331,7 @@ the audit, before the gaps were built: 65 done, 5 partial, 14 missing.
 
 | Item | Status | Evidence |
 |---|---|---|
-| Use the display's default resolution | done | `display.py` picks 1080p60 if offered, else the largest mode up to 1080p at 50 Hz or more, else the TV's own (its own was 4K30 on the Pi's TV, M001). `test_a_4k30_tv_gets_1080p60` and the rest of `test_display`, on recorded `wlr-randr` output from real TVs. |
+| Use the display's default resolution | done | `display.py` picks 1080p60 if offered, else the largest mode up to 1080p at 50 Hz or more, else the TV's own (its own was 4K30 on the Pi's TV, M001). `test_a_4k30_tv_gets_1080p60` and the rest of `test_display`, on recorded `wlr-randr` output from real TVs. A 4K mode, the player's choice, runs at scale 2, and games draw 1920x1080 on it (milestone 021, Games at 1080p on a 4K TV; in the sim, not yet on the Pi). |
 | Master volume and mute | done | `sound.py` through `wpctl`; `test_volume_and_mute`, `test_volume_and_mute_through_couchmix_system`; the PipeWire check (5% steps, mute, kept across a PipeWire restart). |
 | HDMI audio | done | `Sound.sync` makes the HDMI sink of the display in use the default; `test_hdmi_made_the_default_at_the_players_volume`, the PipeWire check ("sink for HDMI-A-1"). |
 

@@ -302,6 +302,131 @@ the image's scripts (25). setup's calls have the pad script's new hash,
 and differ from setup.sh's in the package list and the pads' tmpfiles
 line, as before.
 
+### Games at 1080p on a 4K TV
+
+Decided on 2026-10-17: a game draws 1920x1080 on a 4K TV, as the old
+runner always drew, where the jail's games drew at the window's size, the
+TV's 3840x2160: four times the fill and the memory for every buffer (Hush
+Harbor's render scripts draw at the window's size). In couchmix, not per
+game, and without a mode change at each launch, which has the TV resync
+for seconds. Built on `claude/games-at-1080p`, checked in the sim
+(`m5-sim:m021`, labwc 0.8.3, a 3840x2160 headless output), not yet on the
+Pi. A 4K mode is only ever the player's choice: couchmix-system picks
+1080p60 for any TV that has it.
+
+**The candidates, tried.** The buffers each game attached
+(`WAYLAND_DEBUG`), on a 3840x2160 output:
+
+| Game | Scale 1 (before) | Scale 2 | Scale 2, the scale hidden |
+|---|---|---|---|
+| SDL2 window; probe, hello_gl | 3840x2160 | 1920x1080 | 1920x1080 |
+| SDL2, `SDL_WINDOW_ALLOW_HIGHDPI` | 3840x2160 | 3840x2160 | 1920x1080 |
+| SDL2 in its own fullscreen at the desktop's mode; at 1280x720 | 3840x2160; 1280x720 | 1920x1080; 1280x720 | 1920x1080; 1280x720 |
+| SDL3 window; hello_sdl3 | 3840x2160 | 1920x1080 | 1920x1080 |
+| SDL3, `SDL_WINDOW_HIGH_PIXEL_DENSITY` | 3840x2160 | 3840x2160 | 1920x1080 |
+| GLFW 3.4, as it comes | 3840x2160 | 3840x2160 | 1920x1080 |
+| GLFW 3.4, `GLFW_SCALE_FRAMEBUFFER` off | 3840x2160 | 1920x1080 | 1920x1080 |
+| Defold 1.14's hello, `high_dpi = 0` (GL; Vulkan the same) | 3840x2160 | 3840x2160 | 1920x1080 |
+| A window of plain shm, no viewport | 3840x2160 | 1920x1080 | 1920x1080 |
+
+- **(a) The output at scale 2.** Its logical size is 1920x1080, so labwc
+  configures a fullscreen window at 1920x1080 and scales its buffer up;
+  only the scale changes, so the TV doesn't resync. Alone it isn't
+  enough: SDL's high-density windows and GLFW (Defold's engine, whatever
+  `high_dpi` says, through wp_fractional_scale_v1) drew 3840x2160 at
+  `buffer_scale` 2 or through a viewport. With the shim hiding the scale
+  from the game, every one drew 1920x1080. The Qt launcher draws at the
+  TV's own pixels at scale 2 as at scale 1: grim shots of home at both
+  differ in 0.04% of pixels (3,123, text hinting and edge antialiasing),
+  0.07% with a cover, and neither is softer.
+- **(b) The shim shrinking the game's surface** (its configure halved,
+  its viewport's destination, window geometry and damage doubled, in a
+  copy of the shim): SDL2, SDL3, GLFW and Defold drew 1920x1080 and filled
+  the screen, since each makes a wp_viewport of its own, but a window
+  with none drew in the top-left quarter (lit 100%, 0%, 0%, 0% by
+  quarter), and SDL2 asking for a 3840x2160 mode it no longer saw lit
+  44% of the screen. Done properly the shim would make viewports itself
+  and rewrite every surface coordinate both ways (regions, subsurfaces,
+  pointer and touch events, sizes), which is scaling done by the shim
+  instead of the compositor. Not taken.
+- **(c) labwc** has no scaling of a window; its magnifier zooms the whole
+  output around the pointer. Nothing there.
+- **(d) A switch to 1080p while a game runs** works for every game, but
+  resyncs the TV at every launch and quit, and resizes the launcher
+  across each (the hands-on's launcher at 4K on a 1080p screen was that
+  path). Not needed.
+
+The cost, in the sim (llvmpipe on the Mac's 12 cores, so the ratios, not
+the numbers): a full-screen shader drew 15.3 to 17.1 fps at 3840x2160 and
+57 to 61 at 1920x1080. Defold's hello, vsync off: 31 fps at 4K, 64 at 4K
+with the scale hidden, 77 on a 1080p output; its resident set 303 MiB at
+4K and 184 MiB hidden (llvmpipe's buffers are the game's memory; on the
+Pi they're the GPU's). labwc scaling the game up costs something too: in
+the dev console, where labwc draws with pixman, Defold's hello ran 39 fps
+on the 4K screen, against 34 drawing 4K itself and 60 on a 1080p screen.
+
+**What it does.**
+
+- couchmix-system puts each output at a scale with its mode: the whole
+  number of 1920x1080s the mode holds each way, at least 1 (`scale_for`):
+  4K (and 4096x2160) at 2, 8K at 4, and 1080p, 1440p and 720p at 1, as
+  before. The scale goes in the same wlr-randr call as the mode, so one
+  commit; a mode that stays gets its scale alone (`scale_set`), with no
+  modeset: a console updated while at the player's 4K, or the dev
+  console's `--mode 3840x2160`, which no rule picks. A whole number,
+  since wl_output tells a client a fraction as the next one up, which the
+  shim couldn't divide by, and an integer scale stays sharp. Status says
+  each output's `scale`.
+- The shim, with `COUCHMIX_HIDE_SCALE=1` (the runner's, for every game),
+  tells the game every output is at scale 1 at its logical size: through
+  the listeners a game gives `wl_proxy_add_listener` (by the PLT, or
+  taken by name as GLFW and SDL take it), wl_output's scale as 1 and its
+  mode divided by the scale (held until the output's done, by which time
+  the scale has come; sent again when only the scale changes),
+  wl_surface's preferred buffer scale as 1, wp_fractional_scale_v1's as
+  120; `wl_proxy_get_listener` gives the game its own table. At scale 1
+  it changes nothing.
+- A cart that says `"native_scale": true` isn't hidden anything: on a 4K
+  TV it's told of 3840x2160 at scale 2, and draws at 3840x2160 if it asks
+  for density (an SDL2 high-density window: 3840x2160 pixels). A manifest
+  field because it's the only thing of a game's the console reads before
+  the game connects to the display: GLFW and SDL read the scale as they
+  start, before a game's own code could tell the shim anything.
+- The shim's `D` line says the size of the game's buffers when it
+  changes; the supervisor writes it to events.jsonl as `drawn` and puts it
+  in status, and `couchmix-dev stats` says it with the screen from
+  couchmix-system: "drawn at 1920x1080 on a 3840x2160 screen at scale 2".
+
+In the dev console at 4K: Defold's hello said `window=1920x1080` and
+filled the screen (grim, lit 94 to 100% by quarter: its picture's own
+dark corners); Home showed the launcher over it, Resume and Close game
+worked (`final()` saved, rc 0); probe, hello_gl, hello_sdl3 and Defold's
+Vulkan hello each launched, filled the screen, paused, resumed and quit.
+With the game running, 4K to 1080p and back (mode and scale together, as
+couchmix-system sets them) left it at 1920x1080, with no resize; 720p
+made it 1280x720. The bench's checks with the Qt launcher at 4K, scale 2
+(`run-checks.sh`, uinput pad): 32 passed and 9 skipped (those that need
+systemd, couchmix-system or uhid), the Home and Resume ones among the
+passed (`home_resume_coop`: Home to the launcher's focus 5.7 ms at p50,
+Resume to the game's frame 22.0 ms).
+
+Their tests: the shim's `shim_scale_test` (a 4K output's events as a
+1080p one's, the mode held for the scale, a scale change alone, a
+version 1 output and a version 5 surface left alone, a surface's and a
+fractional scale, the game's own table back, a second listener refused,
+a proxy gone and its address reused, by name, and the D line for shm's
+and dmabuf's buffers; and with the scale shown, nothing changed); the
+supervisor's `drawn` (a change within a second in status, not the log;
+not a frame); the runner's `Density`, in the jail under labwc at
+3840x2160 and scale 2, where a window made as GLFW makes one is told of
+1920x1080 at scale 1 (3840x2160 at scale 2 out of the jail, and with the
+shim before this) and the SDL2 high-density cart draws 1920x1080, with
+`native_scale` the truth and 3840x2160, and at 1080p and 720p the output
+as it is; the manifest's and the jail's environment's; couchmix-system's
+scale for each mode, a 4K trial and its way back in one call each, a
+scale alone, one put back, one that won't apply not asked for every
+poll; and couchmix-dev's stats line and couchmix-system's screen.
+
 ### What ran
 
 In the sim (Docker on the Mac, the `:m021` images) and on the Mac:
@@ -348,6 +473,18 @@ passed in a second run with couchmix-bt on its fake backend for them
 ### Left
 
 - **A game's network** is the next milestone (Future work, below).
+- **Games at 1080p on a 4K TV, on the Pi** (above): with the player's 4K
+  kept in Settings, `wlr-randr` says scale 2 and system.jsonl has the
+  `mode_set` with `scale: 2` (no second modeset, the TV not resyncing
+  again); `drawn` in events.jsonl is 1920x1080 for probe, hello_gl,
+  hello_sdl3, a Defold cart (GL and Vulkan) and a port; the bench's perf
+  at 4K against 1080p (the game's frame time, and labwc's: whether
+  wlroots 0.20 scans the 1920x1080 buffer out with the display's scaler
+  or composites it, which `WLR_DEBUG`-level logs or the frame times
+  show); the launcher's text and covers at scale 2 by eye on the TV, and
+  a trial of 4K and its way back from Settings; the same with
+  labwc 0.20.2's wl_compositor version 6 (preferred buffer scale, which
+  the sim's 0.8.3 doesn't have).
 - **The three fixes found with Defold, on the Pi** (above): the app id
   with labwc 0.20.2, OpenAL paused on PipeWire, and the close.
 - **The four the old runner gave, on the Pi** (above): the shader cache's
@@ -467,6 +604,8 @@ is capped at 256 MiB. `net` is reserved for the next milestone: the
 validator checks its shape as Future work defines it and keeps the
 endpoints in the record, and nothing reads them yet. A game's `domains`
 are always empty, so the launcher never asks about the network.
+`native_scale` (true or false, default false; added 2026-10-17, Results)
+says the game is to be told of a 4K TV as it is, not as a 1920x1080 screen.
 
 Install: the library validates the zip as today. Its range precheck reads
 the manifest and the entry's ELF header, so an x86 build or a static one
@@ -557,6 +696,10 @@ and `COUCHMIX_APP_ID=couchmix-game`, which the shim gives every window
 the game makes, SDL's or not (GLFW sets no app id), so labwc's rules and
 wlrctl find a GLFW game's window too; `COUCHMIX_HIDE_CURSOR=1`, for
 which the shim sets every cursor the game sets as none;
+`COUCHMIX_HIDE_SCALE=1`, unless the manifest says `native_scale`, for
+which the shim tells the game every output is at scale 1, at its logical
+size (a 4K TV at scale 2 is a 1920x1080 screen: Results, Games at 1080p on
+a 4K TV);
 `MESA_SHADER_CACHE_DIR=/var/cache/mesa` and
 `MESA_SHADER_CACHE_MAX_SIZE=128M` (the game's shader cache, below);
 `SDL_APP_NAME=couchmix-game`, which is what couchmix-system finds in
@@ -593,7 +736,10 @@ and `SDL_WaitEvent[Timeout]` (their waits taken a quarter second at a
 time), and sends `H <frame> <us>` half a second after its last line. A
 game that does neither, stuck in its own code, dies at the heartbeat
 deadline, as a cart that didn't render did. (OpenTyrian, in the sweep, was
-ended as a hang on its still menu until the pump counted.)
+ended as a hang on its still menu until the pump counted.) `D <w> <h> <us>`
+says the size of the game's buffers when it changes (a cursor's and a
+single pixel's left out): not life, but a `drawn` event and the status's
+`drawn`, which `couchmix-dev stats` shows.
 
 **Load progress.** A game may write `A <load> <us> <done> <total>` to
 `COUCHMIX_HEARTBEAT_FD` while it loads without presenting, about four

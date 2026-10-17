@@ -49,6 +49,19 @@ ask for fullscreen yourself. Whatever app id the game gives its window
 over it: whatever cursor the game sets, a surface or a shape, the console
 sets none.
 
+The screen is 1920x1080 on a 1080p TV and on a 4K one. A 4K TV runs at
+scale 2, and the console hides the scale from the game: a fullscreen
+window is 1920x1080 however the game asks for it, SDL2's and SDL3's
+high-density windows and GLFW's framebuffer (Defold's, whatever its
+`high_dpi`) included, and the TV shows it scaled up. Other screens are
+their own size, unscaled: 1280x720 on a 720p TV. Draw at your window's
+size in pixels, as SDL and GLFW say it, and the picture fills any of them.
+A game that wants a 4K TV's own pixels, at four times the fill and the
+memory for each buffer, says `"native_scale": true` in its manifest: it's
+told of a 3840x2160 screen at scale 2, and draws at 3840x2160 if it asks
+for a high-density window (GLFW does unless told not to), or at 1920x1080
+if it doesn't.
+
 A cart is a directory, a tree, with a manifest beside the program:
 
 ```
@@ -237,11 +250,15 @@ so you can also start it from there.
 
 - `couchmix-dev logs` follows your game's log: what it prints, and the
   console's own lines about it. It moves on to each new run.
-- `couchmix-dev stats` shows frames per second, frame time (p50 and p99)
-  and memory every second. In the dev console expect 52-57 fps where the
-  Pi gives 60: Docker Desktop's timers oversleep. Memory there is the
-  game's resident set; on the Pi it's the game's scope, which is what
-  its 1 GB limit applies to.
+- `couchmix-dev stats` shows frames per second, frame time (p50 and p99),
+  memory and the size the game draws at (`drawn at 1920x1080 on a
+  3840x2160 screen at scale 2`) every second. In the dev console expect
+  52-57 fps where the Pi gives 60: Docker Desktop's timers oversleep.
+  Memory there is the game's resident set; on the Pi it's the game's
+  scope, which is what its 1 GB limit applies to. `couchmix-dev up
+  --mode 3840x2160` gives the dev console a 4K screen; its labwc scales
+  the game up in software, so a game there runs slower at 4K than at
+  1080p though it draws 1920x1080 either way.
 - `couchmix-dev check` runs the console's own checks: a malformed cart is
   refused, a hung game is killed and the library comes back, and Home
   pauses and resumes a game. It quits your game first. On a Pi someone
