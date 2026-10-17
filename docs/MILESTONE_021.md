@@ -163,6 +163,16 @@ GLFW makes one, in the jail under labwc), the supervisor's `CloseFirst`,
 runs (20 times over), the library's 438 (8 skipped) and the scopes' 22
 pass in the sim.
 
+A second review found one more fault and two small ones, fixed: a second
+quit while a closed GLFW game saved with its window down (the power
+button during Close game, B on a restart's starting screen) found no
+window to close and SIGTERMed it mid-save, where now a closed game is
+left to finish; the shim asked OpenAL about its contexts holding its own
+device lock, which OpenAL Soft's SDL2 backend (not Debian's build) takes
+in the other order; and a context destroyed mid-fade had its gain set on
+the game's current context. `CloseFirst` and the shim's native test
+have a test for each that failed before.
+
 ### What ran
 
 In the sim (Docker on the Mac, the `:m021` images) and on the Mac:
