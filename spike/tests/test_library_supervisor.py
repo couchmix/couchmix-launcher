@@ -1240,11 +1240,16 @@ class Launch(Base):
         self.assertEqual([e.get("bytes") for e in self.sup.events() if e["kind"] == "saved"], [len(b"fakesave")])
         self.assertIsNone(self.game(gid)["save_set_aside_at"])
 
+    def drawn_events(self):
+        return [(e["width"], e["height"]) for e in self.sup.events() if e["kind"] == "drawn"]
+
     def test_the_size_the_game_draws_at(self):
-        """The shim's D line: the size of the game's buffers, in status
-        while it runs and in events.jsonl as "drawn" when it changes, once
-        a second at most (the game holds the fd and could send nothing
-        else). Not a frame, and one that isn't numbers is skipped."""
+        """The shim's D line: the size of the game's buffers, in status at
+        once and in events.jsonl as "drawn" when it changes, once a second
+        at most (the game holds the fd and could send nothing else): a
+        change inside the second is written a second after the last, while
+        the game runs. Not a frame, and one that isn't numbers is
+        skipped."""
         gid = self.install("/game.cmx")
         set_fake_mode(self.root, "drawn")
         m = self.c.mark()
@@ -1252,15 +1257,35 @@ class Launch(Base):
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
         time.sleep(0.5)
         self.assertEqual(self.c.call("status")["drawn"], [1280, 720])
+        deadline = time.monotonic() + 5
+        while self.drawn_events() != [(1920, 1080), (1280, 720)] and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertEqual(self.drawn_events(), [(1920, 1080), (1280, 720)])
+        self.assertEqual(self.c.call("status")["state"], "running")
+        evs = self.sup.events()
+        first, second = [e for e in evs if e["kind"] == "drawn"]
+        self.assertGreater(second["t"] - first["t"], 0.99)
+        self.assertLess(first["runner_us"], second["runner_us"])
         self.c.call("quit")
         self.ended(m)
         self.assertIsNone(self.c.call("status")["drawn"])
         evs = self.sup.events()
-        self.assertEqual([(e["width"], e["height"]) for e in evs if e["kind"] == "drawn"], [(1920, 1080)])
+        self.assertEqual(self.drawn_events(), [(1920, 1080), (1280, 720)])
         with open([e for e in evs if e["kind"] == "launch"][-1]["frames"]) as f:
             frames = [int(line.split()[0]) for line in f if line.strip()]
         self.assertEqual(frames, list(range(1, len(frames) + 1)))
         self.assertGreater(len(frames), 5)
+
+    def test_the_last_size_a_game_draws_at_is_written_as_it_ends(self):
+        """A change inside the second, and then the game ends: the size
+        it last drew at is in events.jsonl before terminated."""
+        gid = self.install("/game.cmx")
+        set_fake_mode(self.root, "drawn_exit")
+        m = self.c.mark()
+        self.c.call("launch", game=gid)
+        self.ended(m)
+        kinds = [(e["kind"], e.get("width")) for e in self.sup.events() if e["kind"] in ("drawn", "terminated")]
+        self.assertEqual(kinds, [("drawn", 1920), ("drawn", 1280), ("terminated", None)])
 
     def test_junk_on_the_heartbeat_is_skipped(self):
         """Nor is anything else the game writes there the supervisor's

@@ -637,7 +637,9 @@ FAKE_RUNNER = r'''#!/usr/bin/env python3
 # then saves 1.5 s later); slow_notice (a pause notice's frame, 1.8 s long,
 # before it stops at an S); stuck_paused (its S, and then nothing: no P);
 # drawn (the shim's D lines, the size it draws at, at frames 2 to 5:
-# 1920x1080 twice, then 1280x720, then one that isn't numbers).
+# 1920x1080 twice, then 1280x720, then one that isn't numbers);
+# drawn_exit (1920x1080 at frame 2, 1280x720 at frame 3, and an exit at
+# frame 4).
 import ctypes, json, os, signal, sys, threading, time
 here = os.path.dirname(os.path.abspath(__file__))
 mpath = os.path.join(here, "fake-mode")
@@ -832,6 +834,10 @@ def game():
         if mode == "drawn" and 2 <= frame <= 5:
             hb.write({2: f"D 1920 1080 {us()}\n", 3: f"D 1920 1080 {us()}\n", 4: f"D 1280 720 {us()}\n",
                       5: f"D wide high {us()}\n"}[frame])
+        if mode == "drawn_exit" and 2 <= frame <= 4:
+            if frame == 4:
+                os._exit(0)
+            hb.write({2: f"D 1920 1080 {us()}\n", 3: f"D 1280 720 {us()}\n"}[frame])
         if frame == 3 and mode == "forged":
             hb.write(f"L 0 {us()} 1 forged-pad\n")
             hb.write(f"W 3 {us()}\n")

@@ -254,9 +254,10 @@ quit (or restart, cancel, tasks_max) waits for a load as the runner does:
 --quit-grace runs from the SIGTERM or the load's last progress, whichever
 is later. The shim's "D <w> <h> <us>", the size the game's buffers are
 (1920x1080 on a 4K TV: couchmix-system's scale, the shim's
-COUCHMIX_HIDE_SCALE), isn't life: it goes to events.jsonl as "drawn"
-(width, height, runner_us) when it changes, once a second at most, and
-into status.
+COUCHMIX_HIDE_SCALE), isn't life: it goes into status, and to
+events.jsonl as "drawn" (width, height, runner_us) when it changes, once
+a second at most; a change inside the second is written at the
+heartbeat's first line after it, or its end.
 
 Moving loads extend things only so far: --load-deadline (30 s) is the
 longest a game may go without a frame while it loads, counted from its
@@ -685,9 +686,12 @@ class Game:
         self.in_load = False
         self.load_at = None  # when its bytes last moved
         self.load_logged = (None, 0.0)  # (load, when)
-        # The size its buffers are, as the shim's D line says, and when it
-        # was last written to events.jsonl (drawn_line).
+        # The size its buffers are, as the shim's D line says, and its
+        # runner_us; the size last written to events.jsonl, and when
+        # (drawn_line, log_drawn).
         self.drawn = None
+        self.drawn_us = None
+        self.drawn_written = None
         self.drawn_logged = 0.0
         # The last sign of life from between frames (F, H, S, R or P), from
         # which --load-deadline counts; when a SIGSTOP pause began; when the
@@ -1542,6 +1546,8 @@ class Supervisor:
 
     def read_heartbeat(self, game):
         for line in self.heartbeat_lines(game):
+            if game.drawn != game.drawn_written:
+                self.log_drawn(game)
             parts = line.split()
             if len(parts) == 5 and parts[0] == "A":
                 try:
@@ -1604,6 +1610,7 @@ class Supervisor:
                     game.suspended = True
                 self.events.write("runner_" + {"S": "suspended", "R": "resumed"}[kind],
                                   frame=frame, runner_us=us)
+        self.log_drawn(game, last=True)
         game.frames.close()
 
     def info_line(self, game, parts):
@@ -1624,16 +1631,29 @@ class Supervisor:
     def drawn_line(self, game, width, height, us):
         """The shim's D line: the size of the game's buffers, which a 4K TV
         at scale 2 makes 1920x1080 (couchmix-system, the shim's
-        COUCHMIX_HIDE_SCALE). In status, and in events.jsonl once a second
-        at most: the game holds this fd and could send nothing else."""
+        COUCHMIX_HIDE_SCALE). In status at once, and in events.jsonl as
+        log_drawn says."""
         if game.drawn == [width, height]:
             return
-        game.drawn = [width, height]
+        game.drawn, game.drawn_us = [width, height], us
+        self.log_drawn(game)
+
+    def log_drawn(self, game, last=False):
+        """The size the game draws at to events.jsonl, if it isn't the one
+        last written there: once a second at most, since the game holds
+        the heartbeat's fd and could send nothing else. A change inside
+        the second waits for the heartbeat's first line after it, or its
+        end (last): hello_sdl3 drew 1280x720 and then, 58 ms later, at
+        the fullscreen size, which the log never had."""
+        if game.drawn is None or game.drawn == game.drawn_written:
+            return
         now = time.monotonic()
-        if now - game.drawn_logged >= 1.0:
-            game.drawn_logged = now
-            self.events.write("drawn", cart=game.cart, game=game.game_id, width=width, height=height,
-                              runner_us=us)
+        if not last and now - game.drawn_logged < 1.0:
+            return
+        game.drawn_logged, game.drawn_written = now, game.drawn
+        width, height = game.drawn
+        self.events.write("drawn", cart=game.cart, game=game.game_id, width=width, height=height,
+                          runner_us=game.drawn_us)
 
     def load_progress(self, game, load, us, done, total):
         """An A line: the game is loading without presenting, and says how
