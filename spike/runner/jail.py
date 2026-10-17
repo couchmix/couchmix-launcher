@@ -122,6 +122,7 @@ DENY = (
 CLONE_NEWUSER = 0x10000000
 TIOCSTI = 0x5412
 TIOCLINUX = 0x541C
+FALLOC_FL_KEEP_SIZE = 0x01
 
 
 def check_program(root, man):
@@ -200,6 +201,13 @@ def seccomp_filter_fd():
         f.add_rule(seccomp.ERRNO(errno.EPERM), "ioctl", seccomp.Arg(1, seccomp.MASKED_EQ, 0xFFFFFFFF, cmd))
     # The default persona only (no ADDR_NO_RANDOMIZE, READ_IMPLIES_EXEC...).
     f.add_rule(seccomp.ERRNO(errno.EPERM), "personality", seccomp.Arg(0, seccomp.NE, 0))
+    # No blocks past a file's size (fallocate with FALLOC_FL_KEEP_SIZE, which
+    # a hole punched needs too): the save and cache caps count sizes, and
+    # these would fill the card where they don't look. EOPNOTSUPP, as a
+    # filesystem without them says; mode 0 (posix_fallocate, GLib's), which
+    # grows the size, still works.
+    f.add_rule(seccomp.ERRNO(errno.EOPNOTSUPP), "fallocate",
+               seccomp.Arg(1, seccomp.MASKED_EQ, FALLOC_FL_KEEP_SIZE, FALLOC_FL_KEEP_SIZE))
     fd = os.memfd_create("couchmix-seccomp", 0)
     with os.fdopen(os.dup(fd), "wb") as out:
         f.export_bpf(out)

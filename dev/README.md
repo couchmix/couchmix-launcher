@@ -119,7 +119,8 @@ is, if your `--watch` globs take it in.
 Saves: `$HOME` is the game's own save directory, kept per profile and
 apart from the cart. Write saves anywhere under it (SDL's
 `SDL_GetPrefPath` does). `save.max_bytes` is how much it may keep: 16 MiB
-if the manifest doesn't say, 256 MiB at most, and 10,000 files at most. A
+if the manifest doesn't say, 256 MiB at most, and 10,000 files and
+directories at most. A
 game that goes over is ended. You needn't fsync: once a save has
 settled the console syncs it to the card, off the game's time, and what
 the game saves as it quits is synced before the console says it ended

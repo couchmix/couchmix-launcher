@@ -448,8 +448,9 @@ cleared environment with only what the runner sets, and the jail's own
 root read-only. A seccomp filter (python3-seccomp, handed to bwrap as an
 fd) denies io_uring, clone3, ptrace, mount and the new mount calls,
 unshare and setns, keyctl, userfaultfd, bpf, perf_event_open, the module
-calls, the clock, TIOCSTI, any persona but the default, and clone with
-CLONE_NEWUSER. The supervisor's jails don't die with it
+calls, the clock, TIOCSTI, any persona but the default, clone with
+CLONE_NEWUSER, and fallocate with `FALLOC_FL_KEEP_SIZE` (blocks past a
+file's size, which the save and cache caps wouldn't see). The supervisor's jails don't die with it
 (`--die-with-parent` is `couchmix-run`'s alone): as with the old runner,
 the next supervisor SIGTERMs a game left behind so it saves, and SIGKILLs
 it 3 s later.
@@ -566,8 +567,11 @@ process in the jail with it.
 **Saves.** Files in `/save`, which is `saves/<profile>/<id>/` (a dev
 cart's `dev-<name>/`). The supervisor looks at the directory a few times a
 second: a change that has settled is a `saved` event, and a total over
-`save.max_bytes` (or more than 10,000 files) ends the game as
-`save_too_large`. Each save that settles is synced, as the old runner
+`save.max_bytes` (or more than 10,000 files and directories) ends the
+game as `save_too_large`. The cap counts sizes as `stat` gives them, so
+the jail's seccomp filter refuses blocks past a file's size (fallocate's
+`FALLOC_FL_KEEP_SIZE`); what's written between two looks, and space a
+deleted file still open holds, go past it until the game is ended. Each save that settles is synced, as the old runner
 synced its saves on a thread of its own: the files that changed, then
 their directories, each opened with no symlink followed, by a thread of
 the supervisor's beside the watcher (`save_synced` in events.jsonl), so
@@ -576,8 +580,8 @@ What a game saves as it quits is synced before `terminated`, or
 `--save-sync-wait` (5 s) after it exits if the card is slower
 (`save_sync_late`). Meanwhile the game, gone, is left alone: a game that
 quit on its own isn't a `hang` at the heartbeat's deadline, nor one that
-obeyed Close game a `quit_timeout` at `--quit-grace`. Clear save moves the directory aside, as it moved the
-file.
+obeyed Close game a `quit_timeout` at `--quit-grace`. Clear save moves
+the directory aside, as it moved the file.
 
 **The shader cache.** Caches aren't saves: `XDG_CACHE_HOME` is in `/tmp`.
 Mesa's shader cache is the game's own, though, kept between launches as
@@ -587,7 +591,8 @@ save space, isn't synced, and the profiles share it; uninstall and remove
 clear it, and reconcile clears one whose game has no tree (or whose dev
 cart is gone). A manifest can't set `MESA_SHADER_CACHE_*` or
 `MESA_DISK_CACHE_*`. Nothing but Mesa should write there, and Mesa keeps
-under its size, so past 256 MiB (or 10,000 files) the game is ended as
+under its size, so past 256 MiB (or 10,000 files and directories, counted
+as saves are) the game is ended as
 `cache_too_large`, the console's card being filled where nothing counts
 it, and the cache is cleared.
 

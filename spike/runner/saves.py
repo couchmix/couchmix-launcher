@@ -8,7 +8,7 @@
 saved: the directory changed since the last report and has stayed the same
 for one poll since (a save written as a temporary file then renamed is one
 save). over: a sentence when it holds more than max_bytes, or more than
-SAVE_FILES_CAP files: the game is ended for it.
+SAVE_FILES_CAP files and directories: the game is ended for it.
 
 sync() makes what changed since the last sync durable: SDL games and
 Defold's sys.save write their saves without an fsync, which the old
@@ -24,9 +24,12 @@ from runner.manifest import SAVE_FILES_CAP
 
 
 def scan(path, max_files=SAVE_FILES_CAP):
-    """(total bytes, files, fingerprint) of the tree under path, stopping
-    once it's past max_files. Symlinks count as files and aren't followed."""
-    total, files, fp = 0, 0, []
+    """(total bytes, files, fingerprint) of the tree under path. Symlinks
+    count as files and aren't followed. Directories count toward max_files
+    too: each takes the card's space and has no size here, and a game could
+    make empty ones without end. Once files and directories together are
+    past it the scan stops, with that count as files and no fingerprint."""
+    total, files, dirs, fp = 0, 0, 0, []
     stack = [path]
     while stack:
         d = stack.pop()
@@ -39,6 +42,9 @@ def scan(path, max_files=SAVE_FILES_CAP):
                 try:
                     if e.is_dir(follow_symlinks=False):
                         stack.append(e.path)
+                        dirs += 1
+                        if files + dirs > max_files:
+                            return total, files + dirs, None
                         continue
                     st = e.stat(follow_symlinks=False)
                 except OSError:
@@ -46,8 +52,8 @@ def scan(path, max_files=SAVE_FILES_CAP):
                 files += 1
                 total += st.st_size
                 fp.append((e.path, st.st_size, st.st_mtime_ns))
-                if files > max_files:
-                    return total, files, None
+                if files + dirs > max_files:
+                    return total, files + dirs, None
     return total, files, tuple(sorted(fp))
 
 
@@ -106,7 +112,7 @@ def cache_over(path, max_bytes, max_files=SAVE_FILES_CAP):
     given; more is the game's own doing, and it's ended for it."""
     total, files, _ = scan(path, max_files)
     if files > max_files:
-        return f"its shader cache is over {max_files} files"
+        return f"its shader cache is over {max_files} files and directories"
     if total > max_bytes:
         return f"its shader cache takes {size(total)}, more than the {size(max_bytes)} it may have"
     return None
@@ -127,7 +133,7 @@ class SaveWatch:
         total, files, fp = scan(self.path, self.max_files)
         self.total = total
         if files > self.max_files:
-            return False, f"its saves are over {self.max_files} files"
+            return False, f"its saves are over {self.max_files} files and directories"
         if total > self.max_bytes:
             return False, f"its saves take {size(total)}, more than the {size(self.max_bytes)} its manifest asks for"
         saved = fp == self.last and fp != self.reported

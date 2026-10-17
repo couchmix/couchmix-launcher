@@ -234,6 +234,20 @@ class Saves(unittest.TestCase):
         self.assertFalse([p for p in self.synced if p.startswith("outside")], self.synced)
         self.assertNotIn("profile/game/pipe", self.synced)
 
+    def test_directories_count_toward_the_file_cap(self):
+        """Empty directories have no size, but each takes the card's space:
+        without a count a game could make them without end."""
+        for n in range(3):
+            os.makedirs(os.path.join(self.save, f"d{n}"))
+        self.assertEqual(saves.scan(self.save, max_files=3), (0, 0, ()), "files only, under the cap")
+        w = saves.SaveWatch(self.save, 1 << 20, max_files=3)
+        os.makedirs(os.path.join(self.save, "d3"))
+        self.assertEqual(saves.scan(self.save, max_files=3), (0, 4, None), "past it")
+        self.assertEqual(w.poll(), (False, "its saves are over 3 files and directories"))
+        self.assertEqual(saves.cache_over(self.save, 1 << 20, max_files=3),
+                         "its shader cache is over 3 files and directories")
+        self.assertIsNone(saves.cache_over(self.save, 1 << 20, max_files=4))
+
 
 class Command(unittest.TestCase):
     def jail(self, **kw):

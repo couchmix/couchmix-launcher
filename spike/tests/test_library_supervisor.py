@@ -1484,7 +1484,8 @@ class Launch(Base):
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
         term = self.ended(m, timeout=30)
-        self.assertEqual((term["reason"], term["detail"]), ("save_too_large", "its saves are over 10000 files"))
+        self.assertEqual((term["reason"], term["detail"]),
+                         ("save_too_large", "its saves are over 10000 files and directories"))
 
     def test_launch_checks_the_tree(self):
         """Cheap, under the lock: the tree is there with its manifest and
