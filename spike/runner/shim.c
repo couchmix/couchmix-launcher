@@ -26,9 +26,10 @@
  *     game's Wayland connection stays drained, and an SDL_QUIT (SIGTERM)
  *     lets it go. Pads need nothing here: couchmix-input lets the game's
  *     pads go at a pause and passes on only what changes after.
- *   - SDL audio faded out at a pause and in at the resume: SDL2's
- *     callbacks aren't called while paused (the device plays silence);
- *     SDL3's devices have their gain ramped, then are paused.
+ *   - audio faded out at a pause and in at the resume: SDL2's callbacks
+ *     aren't called while paused (the device plays silence); SDL3's
+ *     devices, and OpenAL's (by their contexts' listener gain), have
+ *     their gain ramped, then are paused.
  *   - COUCHMIX_APP_ID: every xdg_toplevel the game makes has it as its
  *     app id (wl_proxy_marshal_array_flags), whether or not the game sets
  *     one (GLFW doesn't), so the compositor's rules and the supervisor's
@@ -495,63 +496,232 @@ EXPORT void *SDL_OpenAudioDeviceStream(uint32_t devid, const void *spec, void *c
     return stream;
 }
 
-static void audio3_pause(int pause)
+/* OpenAL (OpenAL Soft, couchmix-1's; Defold's sound, Chromium B.S.U.'s):
+ * the contexts the game made, and their devices. OpenAL mixes on a thread
+ * of its own, so a game stopped in a present played on through a pause. A
+ * pause ramps each context's listener gain down over FADE_MS and pauses
+ * its device (ALC_SOFT_pause_device); the resume undoes that. The gain is
+ * set on the pausing thread's own context (ALC_EXT_thread_local_context),
+ * so the game's current one is left as it was; without that extension the
+ * device is paused with no fade. */
+#define AL_GAIN 0x100A
+typedef char alc_bool;
+static struct {
+    void *ctx, *dev; /* ctx 0: free */
+    float gain;
+    int paused_by_us;
+} al[MAX_DEVICES];
+
+static void al_untrack(void *ctx, void *dev)
 {
-    static float (*get_gain)(uint32_t);
-    static int (*set_gain)(uint32_t, float);
-    static int (*pause_dev)(uint32_t), (*resume_dev)(uint32_t), (*is_paused)(uint32_t);
-    if (!set_gain) {
-        get_gain = dlsym(RTLD_NEXT, "SDL_GetAudioDeviceGain");
-        set_gain = dlsym(RTLD_NEXT, "SDL_SetAudioDeviceGain");
-        pause_dev = dlsym(RTLD_NEXT, "SDL_PauseAudioDevice");
-        resume_dev = dlsym(RTLD_NEXT, "SDL_ResumeAudioDevice");
-        is_paused = dlsym(RTLD_NEXT, "SDL_AudioDevicePaused");
-        if (!set_gain || !get_gain || !pause_dev || !resume_dev || !is_paused || sdl_major((void *)set_gain) != 3) {
-            set_gain = NULL;
+    pthread_mutex_lock(&dev_mu);
+    for (int i = 0; i < MAX_DEVICES; i++)
+        if (al[i].ctx && (al[i].ctx == ctx || al[i].dev == dev))
+            al[i].ctx = al[i].dev = NULL;
+    pthread_mutex_unlock(&dev_mu);
+}
+
+#define AL_LIB "libopenal.so.1"
+static void *(*alc_create_next)(void *, const int *);
+static void (*alc_destroy_next)(void *);
+static alc_bool (*alc_close_next)(void *);
+
+/* With no OpenAL loaded (a game that found these by RTLD_DEFAULT, which
+ * finds the shim's), each fails as OpenAL's would. */
+EXPORT void *alcCreateContext(void *dev, const int *attrs)
+{
+    if (!alc_create_next && !(alc_create_next = find_in(AL_LIB, "alcCreateContext")))
+        return NULL;
+    void *ctx = alc_create_next(dev, attrs);
+    if (ctx && hb_fd >= 0) {
+        pthread_mutex_lock(&dev_mu);
+        for (int i = 0; i < MAX_DEVICES; i++)
+            if (!al[i].ctx) {
+                al[i].ctx = ctx, al[i].dev = dev, al[i].paused_by_us = 0;
+                break;
+            }
+        pthread_mutex_unlock(&dev_mu);
+    }
+    return ctx;
+}
+
+EXPORT void alcDestroyContext(void *ctx)
+{
+    if (!alc_destroy_next && !(alc_destroy_next = find_in(AL_LIB, "alcDestroyContext")))
+        return;
+    alc_destroy_next(ctx);
+    al_untrack(ctx, NULL);
+}
+
+EXPORT alc_bool alcCloseDevice(void *dev)
+{
+    if (!alc_close_next && !(alc_close_next = find_in(AL_LIB, "alcCloseDevice")))
+        return 0;
+    alc_bool r = alc_close_next(dev);
+    if (r)
+        al_untrack(NULL, dev); /* OpenAL Soft destroys any contexts left */
+    return r;
+}
+
+static struct {
+    alc_bool (*has_ext)(void *, const char *);
+    void (*pause)(void *), (*resume)(void *);
+    alc_bool (*set_ctx)(void *);
+    void *(*get_ctx)(void);
+    void (*gain)(int, float);
+    void (*get_gain)(int, float *);
+} oal;
+static pthread_once_t oal_once = PTHREAD_ONCE_INIT;
+
+static void oal_init(void)
+{
+    void *(*proc)(void *, const char *) = real_in(AL_LIB, "alcGetProcAddress");
+    oal.has_ext = real_in(AL_LIB, "alcIsExtensionPresent");
+    oal.pause = proc(NULL, "alcDevicePauseSOFT");
+    oal.resume = proc(NULL, "alcDeviceResumeSOFT");
+    if (oal.has_ext(NULL, "ALC_EXT_thread_local_context")) {
+        oal.set_ctx = proc(NULL, "alcSetThreadContext");
+        oal.get_ctx = proc(NULL, "alcGetThreadContext");
+        oal.gain = real_in(AL_LIB, "alListenerf");
+        oal.get_gain = real_in(AL_LIB, "alGetListenerf");
+    }
+}
+
+/* ctx's listener gain, set (get 0) or read (get 1), on this thread alone. */
+static float al_gain(void *ctx, float g, int get)
+{
+    if (!oal.set_ctx || !oal.get_ctx || !oal.gain || !oal.get_gain)
+        return 1.0f;
+    void *was = oal.get_ctx();
+    oal.set_ctx(ctx);
+    if (get)
+        oal.get_gain(AL_GAIN, &g);
+    else
+        oal.gain(AL_GAIN, g);
+    oal.set_ctx(was);
+    return g;
+}
+
+/* One fade's devices: SDL3's and OpenAL's, whose gain the shim can set. */
+struct fade {
+    int n3, nal;
+    uint32_t id3[MAX_DEVICES];
+    float full3[MAX_DEVICES];
+    void *ctx[MAX_DEVICES], *dev[MAX_DEVICES];
+    float fullal[MAX_DEVICES];
+};
+
+static struct {
+    float (*get_gain)(uint32_t);
+    int (*set_gain)(uint32_t, float);
+    int (*pause)(uint32_t), (*resume)(uint32_t), (*paused)(uint32_t);
+} sdl3;
+
+static void sdl3_begin(struct fade *f, int pause)
+{
+    if (!sdl3.set_gain) {
+        sdl3.get_gain = dlsym(RTLD_NEXT, "SDL_GetAudioDeviceGain");
+        sdl3.set_gain = dlsym(RTLD_NEXT, "SDL_SetAudioDeviceGain");
+        sdl3.pause = dlsym(RTLD_NEXT, "SDL_PauseAudioDevice");
+        sdl3.resume = dlsym(RTLD_NEXT, "SDL_ResumeAudioDevice");
+        sdl3.paused = dlsym(RTLD_NEXT, "SDL_AudioDevicePaused");
+        if (!sdl3.set_gain || !sdl3.get_gain || !sdl3.pause || !sdl3.resume || !sdl3.paused ||
+            sdl_major((void *)sdl3.set_gain) != 3) {
+            sdl3.set_gain = NULL;
             return;
         }
     }
-    uint32_t ids[MAX_DEVICES];
-    int n = 0;
     pthread_mutex_lock(&dev_mu);
     for (int i = 0; i < MAX_DEVICES; i++) {
         if (!dev3[i].id)
             continue;
         if (pause) {
-            dev3[i].paused_by_us = !is_paused(dev3[i].id);
+            dev3[i].paused_by_us = !sdl3.paused(dev3[i].id);
             if (!dev3[i].paused_by_us)
                 continue;
-            dev3[i].gain = get_gain(dev3[i].id);
+            dev3[i].gain = sdl3.get_gain(dev3[i].id);
         } else if (!dev3[i].paused_by_us) {
             continue;
         }
-        ids[n++] = dev3[i].id;
+        f->id3[f->n3] = dev3[i].id;
+        f->full3[f->n3++] = dev3[i].gain < 0 ? 1.0f : dev3[i].gain;
     }
     pthread_mutex_unlock(&dev_mu);
-    if (!n)
+}
+
+static void al_begin(struct fade *f, int pause)
+{
+    int any = 0;
+    pthread_mutex_lock(&dev_mu);
+    for (int i = 0; i < MAX_DEVICES && !any; i++)
+        any = al[i].ctx != NULL;
+    pthread_mutex_unlock(&dev_mu);
+    if (!any)
         return;
-    if (!pause)
-        for (int i = 0; i < n; i++)
-            resume_dev(ids[i]);
-    for (int step = 1; step <= 4; step++) {
-        for (int i = 0; i < n; i++) {
-            float full = 1.0f;
-            for (int k = 0; k < MAX_DEVICES; k++)
-                if (dev3[k].id == ids[i])
-                    full = dev3[k].gain < 0 ? 1.0f : dev3[k].gain;
-            float g = full * (pause ? 1.0f - step / 4.0f : step / 4.0f);
-            set_gain(ids[i], g);
+    pthread_once(&oal_once, oal_init);
+    if (!oal.pause || !oal.resume)
+        return;
+    pthread_mutex_lock(&dev_mu);
+    for (int i = 0; i < MAX_DEVICES; i++) {
+        if (!al[i].ctx)
+            continue;
+        if (pause) {
+            al[i].paused_by_us = oal.has_ext(al[i].dev, "ALC_SOFT_pause_device") != 0;
+            if (!al[i].paused_by_us)
+                continue;
+            al[i].gain = al_gain(al[i].ctx, 0, 1);
+        } else if (!al[i].paused_by_us) {
+            continue;
         }
+        f->ctx[f->nal] = al[i].ctx, f->dev[f->nal] = al[i].dev;
+        f->fullal[f->nal++] = al[i].gain;
+    }
+    pthread_mutex_unlock(&dev_mu);
+}
+
+/* f's devices paused (or resumed), each once, though contexts share one. */
+static void al_devices(struct fade *f, int pause)
+{
+    for (int i = 0; i < f->nal; i++) {
+        int seen = 0;
+        for (int k = 0; k < i && !seen; k++)
+            seen = f->dev[k] == f->dev[i];
+        if (!seen)
+            (pause ? oal.pause : oal.resume)(f->dev[i]);
+    }
+}
+
+/* Gain down, then paused; or resumed, then gain up: over FADE_MS. */
+static void fade(int pause)
+{
+    struct fade f = {0};
+    sdl3_begin(&f, pause);
+    al_begin(&f, pause);
+    if (!f.n3 && !f.nal)
+        return;
+    if (!pause) {
+        for (int i = 0; i < f.n3; i++)
+            sdl3.resume(f.id3[i]);
+        al_devices(&f, 0);
+    }
+    for (int step = 1; step <= 4; step++) {
+        float k = pause ? 1.0f - step / 4.0f : step / 4.0f;
+        for (int i = 0; i < f.n3; i++)
+            sdl3.set_gain(f.id3[i], f.full3[i] * k);
+        for (int i = 0; i < f.nal; i++)
+            al_gain(f.ctx[i], f.fullal[i] * k, 0);
         usleep(FADE_MS * 1000 / 4);
     }
-    if (pause)
-        for (int i = 0; i < n; i++)
-            pause_dev(ids[i]);
+    if (pause) {
+        for (int i = 0; i < f.n3; i++)
+            sdl3.pause(f.id3[i]);
+        al_devices(&f, 1);
+    }
 }
 
 static void audio_pause(int pause)
 {
-    audio3_pause(pause);
+    fade(pause);
     pthread_mutex_lock(&dev_mu);
     for (int i = 0; i < MAX_DEVICES; i++) {
         struct device *d = &devices[i];
@@ -785,6 +955,9 @@ static const struct {
     {"SDL_WaitEvent", NULL, NULL},
     {"SDL_WaitEventTimeout", NULL, NULL},
     {"wl_proxy_marshal_array_flags", (void *)wl_proxy_marshal_array_flags, (void **)&marshal_next},
+    {"alcCreateContext", (void *)alcCreateContext, (void **)&alc_create_next},
+    {"alcDestroyContext", (void *)alcDestroyContext, (void **)&alc_destroy_next},
+    {"alcCloseDevice", (void *)alcCloseDevice, (void **)&alc_close_next},
 };
 
 EXPORT void *dlsym(void *handle, const char *name)

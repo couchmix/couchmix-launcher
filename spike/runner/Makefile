@@ -3,7 +3,7 @@
 #
 #   make -C spike/runner          (needs gcc; no other libraries)
 #   make -C spike/runner test     (the shim's own tests, against stub SDL2, SDL3, and the
-#                                  EGL and Wayland a GLFW game links)
+#                                  EGL, Wayland and OpenAL a GLFW game links)
 CFLAGS ?= -O2 -g
 CFLAGS += -Wall -Wextra -Wno-unused-parameter -fPIC
 

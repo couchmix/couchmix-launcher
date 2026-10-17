@@ -1,8 +1,9 @@
 /* A stand-in for what a game that isn't SDL's links, for the shim's
  * native test: eglSwapBuffers; libwayland-client's request calls (its
  * wl_proxy_marshal_flags reaches wl_proxy_marshal_array_flags through the
- * PLT, as the real one does, so the shim sees both). It records what
- * reached it. */
+ * PLT, as the real one does, so the shim sees both); OpenAL Soft's
+ * contexts, their listener gain, ALC_SOFT_pause_device and
+ * ALC_EXT_thread_local_context. It records what reached it. */
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -81,3 +82,79 @@ void *wl_proxy_marshal_flags(void *proxy, uint32_t opcode, const struct wl_inter
 
 const char *wl_proxy_get_class(void *proxy) { return ((struct stub_proxy *)proxy)->iface->name; }
 uint32_t wl_proxy_get_version(void *proxy) { return ((struct stub_proxy *)proxy)->version; }
+
+/* ── OpenAL ── contexts are ints 1..4 as pointers; devices any pointer. */
+
+#define AL_GAIN 0x100A
+float stub_al_gain[5] = {1, 1, 1, 1, 1};
+int stub_al_gain_sets, stub_al_pauses, stub_al_resumes;
+void *stub_al_paused[4]; /* devices paused now */
+void *stub_al_current;   /* alcMakeContextCurrent's */
+static __thread void *thread_ctx;
+static int contexts;
+
+void *alcCreateContext(void *dev, const int *attrs) { return (void *)(intptr_t)++contexts; }
+void alcDestroyContext(void *ctx) {}
+char alcCloseDevice(void *dev) { return 1; }
+char alcMakeContextCurrent(void *ctx)
+{
+    stub_al_current = ctx;
+    return 1;
+}
+void *stub_al_thread_ctx(void) { return thread_ctx; }
+
+static void *ctx_now(void) { return thread_ctx ? thread_ctx : stub_al_current; }
+void alListenerf(int param, float v)
+{
+    if (param == AL_GAIN && ctx_now())
+        stub_al_gain[(intptr_t)ctx_now()] = v, stub_al_gain_sets++;
+}
+void alGetListenerf(int param, float *v)
+{
+    if (param == AL_GAIN && ctx_now())
+        *v = stub_al_gain[(intptr_t)ctx_now()];
+}
+
+void *stub_no_pause_device = (void *)0xbad; /* a device without ALC_SOFT_pause_device */
+char alcIsExtensionPresent(void *dev, const char *name)
+{
+    if (!strcmp(name, "ALC_EXT_thread_local_context"))
+        return 1;
+    return !strcmp(name, "ALC_SOFT_pause_device") && dev != stub_no_pause_device;
+}
+
+static void pause_device(void *dev)
+{
+    stub_al_pauses++;
+    for (int i = 0; i < 4; i++)
+        if (!stub_al_paused[i]) {
+            stub_al_paused[i] = dev;
+            break;
+        }
+}
+static void resume_device(void *dev)
+{
+    stub_al_resumes++;
+    for (int i = 0; i < 4; i++)
+        if (stub_al_paused[i] == dev)
+            stub_al_paused[i] = NULL;
+}
+static char set_thread_context(void *ctx)
+{
+    thread_ctx = ctx;
+    return 1;
+}
+static void *get_thread_context(void) { return thread_ctx; }
+
+void *alcGetProcAddress(void *dev, const char *name)
+{
+    if (!strcmp(name, "alcDevicePauseSOFT"))
+        return (void *)pause_device;
+    if (!strcmp(name, "alcDeviceResumeSOFT"))
+        return (void *)resume_device;
+    if (!strcmp(name, "alcSetThreadContext"))
+        return (void *)set_thread_context;
+    if (!strcmp(name, "alcGetThreadContext"))
+        return (void *)get_thread_context;
+    return NULL;
+}

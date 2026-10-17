@@ -1,7 +1,9 @@
 /* The shim for a game that isn't SDL's (GLFW's, as Defold's): its
  * windows' app id, through libwayland-client's request calls, linked or
- * taken by name, against tests/native_stub.c.  make -C spike/runner test */
+ * taken by name; and its OpenAL faded and paused with the game, against
+ * tests/native_stub.c.  make -C spike/runner test */
 #include <dlfcn.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,11 +48,35 @@ void *wl_proxy_marshal_flags(void *proxy, uint32_t opcode, const struct wl_inter
                              uint32_t flags, ...);
 void *wl_proxy_marshal_array_flags(void *proxy, uint32_t opcode, const struct wl_interface *iface, uint32_t version,
                                    uint32_t flags, union wl_argument *args);
+unsigned int eglSwapBuffers(void *dpy, void *surface);
+void *alcCreateContext(void *dev, const int *attrs);
+void alcDestroyContext(void *ctx);
+char alcCloseDevice(void *dev);
+char alcMakeContextCurrent(void *ctx);
+void alListenerf(int param, float v);
+void *stub_al_thread_ctx(void);
 extern char stub_wl_log[4096];
+extern float stub_al_gain[5];
+extern int stub_al_gain_sets, stub_al_pauses, stub_al_resumes;
+extern void *stub_al_paused[4], *stub_al_current, *stub_no_pause_device;
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; fprintf(stderr, "FAIL %d: ", __LINE__); \
     fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
+
+static int paused(void *dev)
+{
+    for (int i = 0; i < 4; i++)
+        if (stub_al_paused[i] == dev)
+            return 1;
+    return 0;
+}
+
+static void *swap(void *arg)
+{
+    eglSwapBuffers(NULL, NULL);
+    return stub_al_thread_ctx(); /* the shim put the thread's context back */
+}
 
 int main(int argc, char **argv)
 {
@@ -63,10 +89,13 @@ int main(int argc, char **argv)
         setenv("COUCHMIX_HEARTBEAT_FD", v, 1);
         snprintf(v, sizeof v, "%d", c[0]);
         setenv("COUCHMIX_CONTROL_FD", v, 1);
+        snprintf(v, sizeof v, "%d", c[1]);
+        setenv("TEST_CTL_WRITE", v, 1);
         setenv("COUCHMIX_APP_ID", "couchmix-game", 1);
         execv("/proc/self/exe", argv);
         return 2;
     }
+    int ctl = atoi(getenv("TEST_CTL_WRITE"));
 
     /* A toplevel gets the console's app id as it's made, and a game's own
      * set_app_id is sent with it; its other requests are its own. */
@@ -91,6 +120,43 @@ int main(int argc, char **argv)
         by_name(top2, 3, NULL, 6, 0, &theirs);
     CHECK(!strcmp(stub_wl_log, "1.get_toplevel() 11.set_app_id(couchmix-game) 11.set_app_id(couchmix-game) "),
           "by name: %s", stub_wl_log);
+
+    /* OpenAL: a context on a device with ALC_SOFT_pause_device, its gain
+     * the game's 0.8; one on a device without it. */
+    void *dev = (void *)0x100;
+    void *ctx = alcCreateContext(dev, NULL);
+    void *odd = alcCreateContext(stub_no_pause_device, NULL);
+    alcMakeContextCurrent(ctx);
+    alListenerf(0x100A, 0.8f);
+    eglSwapBuffers(NULL, NULL); /* the first frame starts the control thread */
+    write(ctl, "S", 1);
+    usleep(50000);
+    pthread_t t;
+    pthread_create(&t, NULL, swap, NULL);
+    usleep(300000);
+    CHECK(paused(dev) && stub_al_gain[(intptr_t)ctx] == 0.0f, "faded out and paused: %d, gain %g", paused(dev),
+          stub_al_gain[(intptr_t)ctx]);
+    CHECK(stub_al_gain_sets >= 1 + 4, "the gain ramped: %d sets", stub_al_gain_sets);
+    CHECK(!paused(stub_no_pause_device) && stub_al_pauses == 1, "a device that can't pause is left alone");
+    CHECK(stub_al_gain[(intptr_t)odd] == 1.0f, "and its gain");
+    CHECK(stub_al_current == ctx, "the game's current context is its own");
+    write(ctl, "R", 1);
+    void *left = NULL;
+    pthread_join(t, &left);
+    CHECK(!paused(dev) && stub_al_resumes == 1, "resumed");
+    CHECK(stub_al_gain[(intptr_t)ctx] == 0.8f, "at the game's gain: %g", stub_al_gain[(intptr_t)ctx]);
+    CHECK(left == NULL, "the pausing thread's own context put back");
+
+    /* A context destroyed, a device closed: nothing to pause. */
+    alcDestroyContext(ctx);
+    alcCloseDevice(stub_no_pause_device);
+    write(ctl, "S", 1);
+    usleep(50000);
+    pthread_create(&t, NULL, swap, NULL);
+    usleep(200000);
+    write(ctl, "R", 1);
+    pthread_join(t, NULL);
+    CHECK(stub_al_pauses == 1, "nothing paused after they went: %d", stub_al_pauses);
 
     printf(fails ? "shim native test: %d failed\n" : "shim native test: ok\n", fails);
     return fails != 0;
