@@ -1822,7 +1822,9 @@ class Soak:
             self.human(1.0, 3.0)
             t2 = now()
             self.hands.plug()
-            back = self.wait_rec("events", "slot", t2, until, key=PAD_KEY, connected=True)
+            # couchmix-input gives a game's slots since milestone 021, and
+            # says so in its log (the old runner's L line was the supervisor's).
+            back = self.wait_rec("input", "game_slot", t2, until, key=PAD_KEY)
             if not back:
                 return {**out, "ok": False, "reason": "the pad didn't get its slot back"}
             out.update(slot=back.get("slot"), back_ms=ms(back["t"] - t2))
