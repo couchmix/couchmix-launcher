@@ -13,7 +13,7 @@ sudo udevadm control --reload
 sudo tee /etc/udev/rules.d/60-couchmix-uinput.rules <85abd3fb5c03>
 sudo tee /etc/modules-load.d/couchmix-uinput.conf <a771c9695d72>
 sudo tee /etc/tmpfiles.d/couchmix-pads.conf <cb0a6b8405e9>
-sudo install -D -m 755 ~/couchmix-spike/pi/udev/couchmix-pad-node /usr/local/libexec/couchmix-pad-node <1dca24ca1bb4>
+sudo install -D -m 755 ~/couchmix-spike/pi/udev/couchmix-pad-node /usr/local/libexec/couchmix-pad-node <b3ea41e89960>
 sudo install -m 644 ~/couchmix-spike/pi/udev/71-couchmix-pads.rules /etc/udev/rules.d/71-couchmix-pads.rules <1ddced950116>
 sudo udevadm control --reload
 sudo modprobe uinput

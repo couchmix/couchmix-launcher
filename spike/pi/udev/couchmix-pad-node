@@ -10,6 +10,11 @@
 # in strcmp order, and SDL by their numbers, so the game's pad index is the
 # console's slot. The kernel's numbers follow whatever came and went, and
 # strcmp puts event10 before event9.
+#
+# Adds and removes hold a lock on the directory: udev runs events for
+# different device numbers at once, and a remove's look at a node and its
+# rm must not straddle the add of the slot's next clone, whose new node it
+# would take.
 set -eu
 dir=${COUCHMIX_PADS_DIR:-/dev/couchmix-pads}  # tests only: udev passes nothing
 node=${2:-}
@@ -44,6 +49,8 @@ case $1 in
     # is this one's now.
     mkdir -p "$dir"
     [ -g "$dir" ] || chmod 2755 "$dir" 2>/dev/null || true
+    exec 9<"$dir"
+    flock 9
     rm -f "$dir/event$slot"
     mknod -m 0660 "$dir/event$slot" c "$major" "$minor"
     chgrp input "$dir/event$slot"
@@ -52,6 +59,9 @@ case $1 in
     # The node of this device only, whatever slot: by then the slot's next
     # clone may have its name. (udev runs events for one device number in
     # order, so a node with this number is this clone's.)
+    [ -d "$dir" ] || exit 0
+    exec 9<"$dir"
+    flock 9
     want=$(printf '%x:%x' "$major" "$minor")
     for f in "$dir"/event[0-9]; do
       if [ -c "$f" ] && [ "$(stat -c '%t:%T' "$f")" = "$want" ]; then

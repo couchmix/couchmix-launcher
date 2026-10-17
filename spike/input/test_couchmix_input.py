@@ -1996,6 +1996,26 @@ class PadNodeTest(unittest.TestCase):
         self.assertEqual(self.run_node("remove", "event18", 13, 82).returncode, 0)
         self.assertEqual(self.nodes(), {"event0": (13, 73)})
 
+    def test_a_remove_waits_for_an_add_under_way(self):
+        """udev runs a remove and the add of the slot's next clone (another
+        device number) at once: each holds the directory's lock, so the
+        remove can't look at the old node and then delete the new one."""
+        import fcntl
+        self.assertEqual(self.run_node("add", "event17", 13, 81, "couchmix/pad2").returncode, 0)
+        fd = os.open(self.dir, os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)  # an add under way
+        rm = subprocess.Popen(["sh", self.SCRIPT, "remove", "event17", "13", "81"],
+                              env=dict(os.environ, COUCHMIX_PADS_DIR=self.dir))
+        self.addCleanup(rm.kill)
+        time.sleep(0.3)
+        self.assertIsNone(rm.poll(), "the remove waits")
+        os.remove(os.path.join(self.dir, "event2"))
+        os.mknod(os.path.join(self.dir, "event2"), 0o660 | 0o020000, os.makedev(13, 82))  # the next clone's
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        self.assertEqual(rm.wait(5), 0)
+        self.assertEqual(self.nodes(), {"event2": (13, 82)}, "not the next clone's")
+
     def test_refusals(self):
         for args in (("add", "event17", 13, 81, "m4in-test/pad0"), ("add", "event17", 13, 81, "couchmix/pad10"),
                      ("add", "js0", 13, 81, "couchmix/pad0"), ("add", "event17", "x", 81, "couchmix/pad0"),
