@@ -115,8 +115,7 @@ In the sim (Docker on the Mac, the `:m021` images) and on the Mac:
 On the Pi (Raspberry Pi 5, trixie, labwc 0.20.2), the console deployed
 from this branch. The bench's `pairing` and `multi_pair` drive couchmix-bt's
 fake backend, which the Pi doesn't run (its own is BlueZ's), and so are
-skipped there, as in every Pi run since milestone 012; in the sim they
-pass with both launchers.
+skipped there; in the sim they pass with both launchers.
 
 | Check | Result |
 |---|---|
