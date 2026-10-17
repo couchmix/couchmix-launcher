@@ -619,13 +619,17 @@ static void oal_init(void)
     oal.has_ext = has_ext;
 }
 
-/* ctx's listener gain, set (get 0) or read (get 1), on this thread alone. */
+/* ctx's listener gain, set (get 0) or read (get 1), on this thread alone.
+ * A context another thread destroyed mid-fade can't be made this thread's,
+ * and the call, made with none, would reach the game's current context:
+ * it's left alone. */
 static float al_gain(void *ctx, float g, int get)
 {
     if (!oal.set_ctx || !oal.get_ctx || !oal.gain || !oal.get_gain)
         return 1.0f;
     void *was = oal.get_ctx();
-    oal.set_ctx(ctx);
+    if (!oal.set_ctx(ctx))
+        return get ? 1.0f : g;
     if (get)
         oal.get_gain(AL_GAIN, &g);
     else
@@ -681,33 +685,43 @@ static void sdl3_begin(struct fade *f, int pause)
     pthread_mutex_unlock(&dev_mu);
 }
 
+/* The contexts are taken under dev_mu and OpenAL is asked about them
+ * outside it: OpenAL's calls take its own lock, which OpenAL Soft's SDL2
+ * backend holds as it opens a device through SDL's, the shim's hooks, which
+ * take dev_mu. fade_mu keeps the pausing threads to one at a time. */
 static void al_begin(struct fade *f, int pause)
 {
-    int any = 0;
+    void *ctx[MAX_DEVICES], *dev[MAX_DEVICES];
+    int n = 0;
     pthread_mutex_lock(&dev_mu);
-    for (int i = 0; i < MAX_DEVICES && !any; i++)
-        any = al[i].ctx != NULL;
+    for (int i = 0; i < MAX_DEVICES; i++)
+        if (al[i].ctx && (pause || al[i].paused_by_us))
+            ctx[n] = al[i].ctx, dev[n++] = al[i].dev;
     pthread_mutex_unlock(&dev_mu);
-    if (!any)
+    if (!n)
         return;
     pthread_once(&oal_once, oal_init);
     if (!oal.has_ext || !oal.pause || !oal.resume)
         return;
-    pthread_mutex_lock(&dev_mu);
-    for (int i = 0; i < MAX_DEVICES; i++) {
-        if (!al[i].ctx)
-            continue;
-        if (pause) {
-            al[i].paused_by_us = oal.has_ext(al[i].dev, "ALC_SOFT_pause_device") != 0;
-            if (!al[i].paused_by_us)
-                continue;
-            al[i].gain = al_gain(al[i].ctx, 0, 1);
-        } else if (!al[i].paused_by_us) {
-            continue;
-        }
-        f->ctx[f->nal] = al[i].ctx, f->dev[f->nal] = al[i].dev;
-        f->fullal[f->nal++] = al[i].gain;
+    int can[MAX_DEVICES] = {0};
+    float gain[MAX_DEVICES] = {0};
+    for (int k = 0; pause && k < n; k++) {
+        can[k] = oal.has_ext(dev[k], "ALC_SOFT_pause_device") != 0;
+        gain[k] = can[k] ? al_gain(ctx[k], 0, 1) : 1.0f;
     }
+    pthread_mutex_lock(&dev_mu);
+    for (int k = 0; k < n; k++)
+        for (int i = 0; i < MAX_DEVICES; i++) {
+            if (al[i].ctx != ctx[k])
+                continue; /* gone meanwhile: nothing to pause */
+            if (pause)
+                al[i].paused_by_us = can[k], al[i].gain = gain[k];
+            if (al[i].paused_by_us) {
+                f->ctx[f->nal] = al[i].ctx, f->dev[f->nal] = al[i].dev;
+                f->fullal[f->nal++] = al[i].gain;
+            }
+            break;
+        }
     pthread_mutex_unlock(&dev_mu);
 }
 

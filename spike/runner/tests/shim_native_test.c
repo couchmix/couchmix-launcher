@@ -1,14 +1,17 @@
 /* The shim for a game that isn't SDL's (GLFW's, as Defold's): its
  * windows' app id, through libwayland-client's request calls, linked or
  * taken by name; and its OpenAL faded and paused with the game, once
- * though two threads stop, and let go silent for a quit, against
+ * though two threads stop, asked outside the shim's own lock, left alone
+ * when a context goes mid-fade, and let go silent for a quit, against
  * tests/native_stub.c.  make -C spike/runner test */
+#define _GNU_SOURCE
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 struct wl_message {
@@ -58,8 +61,10 @@ void alListenerf(int param, float v);
 void *stub_al_thread_ctx(void);
 extern char stub_wl_log[4096];
 extern float stub_al_gain[5], stub_al_gain_at_pause;
-extern int stub_al_gain_sets, stub_al_pauses, stub_al_resumes;
+extern int stub_al_gain_sets, stub_al_pauses, stub_al_resumes, stub_al_stray_sets;
 extern void *stub_al_paused[4], *stub_al_current, *stub_no_pause_device;
+extern void (*stub_al_in_call)(void);
+void stub_al_forget(void *ctx);
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; fprintf(stderr, "FAIL %d: ", __LINE__); \
@@ -71,6 +76,31 @@ static int paused(void *dev)
         if (stub_al_paused[i] == dev)
             return 1;
     return 0;
+}
+
+/* Called from inside each OpenAL call the shim makes as it pauses: does a
+ * call into the shim that takes its lock (as SDL's hooks do, which OpenAL
+ * Soft's SDL2 backend calls holding OpenAL's lock) get through? */
+static int probes, held;
+static void *takes_dev_mu(void *arg)
+{
+    alcDestroyContext(NULL); /* no context: only the shim's bookkeeping */
+    return NULL;
+}
+static void probe_dev_mu(void)
+{
+    pthread_t t;
+    struct timespec until;
+    probes++;
+    pthread_create(&t, NULL, takes_dev_mu, NULL);
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_nsec += 200 * 1000000L;
+    if (until.tv_nsec >= 1000000000L)
+        until.tv_sec++, until.tv_nsec -= 1000000000L;
+    if (pthread_timedjoin_np(t, NULL, &until)) {
+        held++;
+        pthread_detach(t); /* it gets the lock once the shim lets go */
+    }
 }
 
 static void *swap(void *arg)
@@ -130,11 +160,14 @@ int main(int argc, char **argv)
     alcMakeContextCurrent(ctx);
     alListenerf(0x100A, 0.8f);
     eglSwapBuffers(NULL, NULL); /* the first frame starts the control thread */
+    stub_al_in_call = probe_dev_mu;
     write(ctl, "S", 1);
     usleep(50000);
     pthread_t t;
     pthread_create(&t, NULL, swap, NULL);
     usleep(300000);
+    stub_al_in_call = NULL;
+    CHECK(probes > 0 && held == 0, "OpenAL called with the shim's lock held: %d of %d calls", held, probes);
     CHECK(paused(dev) && stub_al_gain[(intptr_t)ctx] == 0.0f, "faded out and paused: %d, gain %g", paused(dev),
           stub_al_gain[(intptr_t)ctx]);
     CHECK(stub_al_gain_sets >= 1 + 4, "the gain ramped: %d sets", stub_al_gain_sets);
@@ -177,6 +210,22 @@ int main(int argc, char **argv)
     pthread_join(t, NULL);
     CHECK(stub_al_pauses == 2, "nothing paused after they went: %d", stub_al_pauses);
 
+    /* A context destroyed on another thread as the pause fades it (here,
+     * behind the shim's back, so it's still tracked): it can't be made the
+     * pausing thread's, and its gain isn't set through none, which would
+     * reach the game's current context. */
+    void *gone = alcCreateContext(dev, NULL);
+    stub_al_forget(gone);
+    stub_al_stray_sets = 0;
+    write(ctl, "S", 1);
+    usleep(50000);
+    pthread_create(&t, NULL, swap, NULL);
+    usleep(300000);
+    write(ctl, "R", 1);
+    pthread_join(t, NULL);
+    CHECK(stub_al_stray_sets == 0, "gain set with no context: %d times", stub_al_stray_sets);
+    alcDestroyContext(gone);
+
     /* Let go for a quit (Q): the device resumed, so a game that waits for
      * its sound to drain can, but its gain left at 0, so nothing is heard
      * behind the Home menu as it saves. Last: a quit is for good. */
@@ -191,7 +240,7 @@ int main(int argc, char **argv)
           stub_al_gain[(intptr_t)ctx3]);
     write(ctl, "Q", 1);
     pthread_join(t, NULL);
-    CHECK(!paused(dev) && stub_al_resumes == 3, "resumed for the quit: %d", stub_al_resumes);
+    CHECK(!paused(dev) && stub_al_resumes == 4, "resumed for the quit: %d", stub_al_resumes);
     CHECK(stub_al_gain[(intptr_t)ctx3] == 0.0f, "and silent: %g", stub_al_gain[(intptr_t)ctx3]);
 
     printf(fails ? "shim native test: %d failed\n" : "shim native test: ok\n", fails);

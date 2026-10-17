@@ -84,11 +84,15 @@ void *wl_proxy_marshal_flags(void *proxy, uint32_t opcode, const struct wl_inter
 const char *wl_proxy_get_class(void *proxy) { return ((struct stub_proxy *)proxy)->iface->name; }
 uint32_t wl_proxy_get_version(void *proxy) { return ((struct stub_proxy *)proxy)->version; }
 
-/* ── OpenAL ── contexts are ints 1..4 as pointers; devices any pointer. */
+/* ── OpenAL ── contexts are ints 1..4 as pointers; devices any pointer.
+ * stub_al_in_call, if set, is called from each of the calls the shim makes
+ * as it pauses (as OpenAL Soft's take its ListLock). */
 
 #define AL_GAIN 0x100A
 float stub_al_gain[5] = {1, 1, 1, 1, 1};
 int stub_al_gain_sets, stub_al_pauses, stub_al_resumes;
+int stub_al_stray_sets; /* gain set with no thread context: the game's current one's */
+void (*stub_al_in_call)(void);
 void *stub_al_paused[4];          /* devices paused now */
 void *stub_al_current;            /* alcMakeContextCurrent's */
 float stub_al_gain_at_pause = -1; /* the last device paused: its contexts' loudest gain then */
@@ -115,15 +119,24 @@ char alcMakeContextCurrent(void *ctx)
     return 1;
 }
 void *stub_al_thread_ctx(void) { return thread_ctx; }
+/* ctx destroyed behind the shim's back, as by another thread mid-fade. */
+void stub_al_forget(void *ctx) { context_dev[(intptr_t)ctx] = NULL; }
+static void in_call(void)
+{
+    if (stub_al_in_call)
+        stub_al_in_call();
+}
 
 static void *ctx_now(void) { return thread_ctx ? thread_ctx : stub_al_current; }
 void alListenerf(int param, float v)
 {
+    in_call();
     if (param == AL_GAIN && ctx_now())
-        stub_al_gain[(intptr_t)ctx_now()] = v, stub_al_gain_sets++;
+        stub_al_gain[(intptr_t)ctx_now()] = v, stub_al_gain_sets++, stub_al_stray_sets += !thread_ctx;
 }
 void alGetListenerf(int param, float *v)
 {
+    in_call();
     if (param == AL_GAIN && ctx_now())
         *v = stub_al_gain[(intptr_t)ctx_now()];
 }
@@ -131,6 +144,7 @@ void alGetListenerf(int param, float *v)
 void *stub_no_pause_device = (void *)0xbad; /* a device without ALC_SOFT_pause_device */
 char alcIsExtensionPresent(void *dev, const char *name)
 {
+    in_call();
     if (!strcmp(name, "ALC_EXT_thread_local_context"))
         return 1;
     return !strcmp(name, "ALC_SOFT_pause_device") && dev != stub_no_pause_device;
@@ -158,10 +172,17 @@ static void resume_device(void *dev)
 }
 static char set_thread_context(void *ctx)
 {
+    in_call();
+    if (ctx && (intptr_t)ctx <= contexts && !context_dev[(intptr_t)ctx])
+        return 0; /* destroyed: ALC_INVALID_CONTEXT */
     thread_ctx = ctx;
     return 1;
 }
-static void *get_thread_context(void) { return thread_ctx; }
+static void *get_thread_context(void)
+{
+    in_call();
+    return thread_ctx;
+}
 
 void *alcGetProcAddress(void *dev, const char *name)
 {
