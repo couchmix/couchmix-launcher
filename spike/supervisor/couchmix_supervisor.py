@@ -44,7 +44,10 @@ Commands (client -> supervisor):
   {"cmd": "quit"}                      SIGTERM the game (it saves), then SIGKILL
                                        after --quit-grace, or later for a load
                                        under way (see Hangs) -> {within_s: the
-                                       longest that can take}. While it's launching
+                                       longest that can take}. A game that
+                                       doesn't handle SIGTERM has its window
+                                       closed instead (see Quit without
+                                       SIGTERM). While it's launching
                                        and has had no first frame, it's a cancel
                                        (B on the starting screen): the same, with
                                        reason "cancelled", -> {cancelled: true}.
@@ -188,6 +191,20 @@ couchmix-input costs that much and no more. The wait is on a thread of
 its own, not under the lock. A quit meanwhile cancels the launch with
 nothing started. A restart's second launch doesn't wait: the clones stay
 from the first.
+
+Quit without SIGTERM (milestone 021): a quit, a restart and a cancel
+tell a game to save and go with SIGTERM, which SDL turns into SDL_QUIT. A
+game with no handler of its own dies of it on the spot and saves nothing:
+GLFW has none, so Defold's engine and many a port die so. For a game
+whose /proc status says it doesn't catch SIGTERM, the compositor is asked
+to close its window, as a player closing it would (wlrctl toplevel close,
+by the app id the shim gives every window the game makes), after a Q so
+a paused one lets go; it ends as it would on any close, in order, and
+saves. The kill event's sig is then "close". Still there --close-grace
+later, it gets SIGTERM (a second kill event, after "close"), so a game
+that took no notice still ends as a quit; the SIGKILL is --quit-grace
+after the close, as after a SIGTERM. A game with no window yet (one that
+hasn't drawn), or under --focus none, gets SIGTERM as before.
 
 TasksMax (milestone 011): each game's scope has --tasks-max, and the
 watchdog reads the scope's pids.events. Once the kernel has refused the
@@ -382,6 +399,20 @@ def thread_count(pid):
             for line in f:
                 if line.startswith("Threads:"):
                     return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def catches_sigterm(pid):
+    """Whether pid has a handler for SIGTERM (/proc/<pid>/status SigCgt):
+    SDL's turns it into SDL_QUIT; GLFW has none, and dies of it. None if
+    it can't be read (gone)."""
+    try:
+        with open(f"/proc/{pid}/status") as f:
+            for line in f:
+                if line.startswith("SigCgt:"):
+                    return bool(int(line.split()[1], 16) & (1 << (signal.SIGTERM - 1)))
     except (OSError, ValueError, IndexError):
         pass
     return None
@@ -1967,16 +1998,74 @@ class Supervisor:
             # Where it was stuck, before the kill takes that away (see
             # threads_of).
             extra["threads"] = threads_of(game.game_pid or game.pid)
-        self.events.write("kill", cart=game.cart, reason=reason, detail=detail, sig=sig.name, **extra)
         if sig == signal.SIGTERM and game.term_at is None:
             game.term_at = time.monotonic()
+        closed = sig == signal.SIGTERM and reason in ("quit", "cancelled") and self.close_window(game)
+        self.events.write("kill", cart=game.cart, reason=reason, detail=detail, sig="close" if closed else sig.name,
+                          **extra)
         try:
-            self.to_game(game, sig)
+            if not closed:
+                self.to_game(game, sig)
             if game.paused and sig != signal.SIGKILL and self.args.pause == "sigstop":
                 self.to_game(game, signal.SIGCONT)
                 self.continued(game)
         except ProcessLookupError:
             pass
+
+    def close_window(self, game):
+        """A quit (Close game, a restart, a cancel) for a game with no
+        SIGTERM handler, which SIGTERM kills on the spot, saving nothing:
+        GLFW has none, so Defold's engine and many a port's die so. It's
+        asked to close its window instead, as a player closing it would,
+        which such a game ends on in order (Defold's final()): the
+        compositor sends its toplevel xdg_toplevel.close (wlrctl, the
+        foreign-toplevel protocol; the shim gives every window the game's
+        app id). A Q goes first, so a paused one lets go and reads it.
+        SIGTERM follows --close-grace later if it's still there
+        (_term_after_close), and the SIGKILL --quit-grace after the close,
+        as after a SIGTERM. A game that handles SIGTERM (SDL's: SDL_QUIT)
+        gets SIGTERM as before, and so does one with no window to close
+        (not yet drawn, say). Under the lock. -> whether the close went."""
+        if self.args.focus != "wlrctl" or not game.game_pid or catches_sigterm(game.game_pid) is not False:
+            return False
+        if game.ctl_w is not None:
+            try:
+                os.write(game.ctl_w, b"Q")
+            except OSError:
+                pass
+        t0 = time.monotonic()
+        try:
+            r = subprocess.run(["wlrctl", "toplevel", "close", f"app_id:{cartjail.APP_ID}"],
+                               capture_output=True, timeout=1.0)
+            ok = r.returncode == 0  # 1: no such window
+        except (OSError, subprocess.SubprocessError):
+            ok = False
+        self.events.write("close", cart=game.cart, game=game.game_id, ok=ok, took=time.monotonic() - t0)
+        if ok:
+            later(self.args.close_grace, self._term_after_close, game)
+        return ok
+
+    def _term_after_close(self, game):
+        """--close-grace after a quit's close (close_window): SIGTERM, if the
+        game is still there, so one that took no notice of the close still
+        ends as a quit, before the SIGKILL would make it a quit_timeout. A
+        long load's moving bytes put it off as they put off the SIGKILL
+        (quit_by)."""
+        with self.lock:
+            if (self.game is not game or game.proc is None or game.proc.poll() is not None
+                    or game.kill_reason not in ("quit", "cancelled")):
+                return
+            a = self.args
+            left = self.quit_by(game) - max(0.0, a.quit_grace - a.close_grace) - time.monotonic()
+            if left > 0:
+                later(left, self._term_after_close, game)
+                return
+            self.events.write("kill", cart=game.cart, reason=game.kill_reason, detail=game.kill_detail,
+                              sig=signal.SIGTERM.name, after="close")
+            try:
+                self.to_game(game, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
 
     def home(self, t_press=None):
         with self.lock:
@@ -2479,6 +2568,9 @@ def main():
     p.add_argument("--warmup", type=float, default=10.0,
                    help="seconds after the first frame during which the launch deadline still applies")
     p.add_argument("--quit-grace", type=float, default=3.0)
+    p.add_argument("--close-grace", type=float, default=2.0,
+                   help="a game that doesn't handle SIGTERM is asked to close its window at a quit, and sent "
+                        "SIGTERM this long after if it's still there (the SIGKILL stays at --quit-grace)")
     p.add_argument("--load-deadline", type=float, default=30.0,
                    help="the longest a game may go without a frame while its loads' bytes move: past it, "
                         "a hang; a quit waits for a load no longer (milestone 019)")

@@ -619,7 +619,11 @@ FAKE_RUNNER = r'''#!/usr/bin/env python3
 # load_endless (at frame 30), load_first, load_first_endless (before the
 # first frame); threads_play, threads_hang, threads_abort, threads_load
 # (threads until one is refused, at frame 30), threads_at_start; slow_info
-# (bwrap says the jail's pid 2 s late; the game stalls, as in stall).
+# (bwrap says the jail's pid 2 s late; the game stalls, as in stall);
+# glfw (no SIGTERM handler, as GLFW has none: SIGTERM kills it; it saves
+# and exits when its window is closed, which the kit's wlrctl says with
+# <dir>/fake-closed; its window is <dir>/fake-window from its first frame);
+# glfw_deaf (the same, but it takes no notice of the close).
 import ctypes, json, os, signal, sys, threading, time
 here = os.path.dirname(os.path.abspath(__file__))
 mpath = os.path.join(here, "fake-mode")
@@ -737,12 +741,18 @@ def game():
             time.sleep(1 / 60)
         time.sleep(0.3)
         os._exit(0)
+    glfw = mode in ("glfw", "glfw_deaf")
+    window, closed = os.path.join(here, "fake-window"), os.path.join(here, "fake-closed")
+    for f in (window, closed):
+        if os.path.exists(f):
+            os.remove(f)
     if mode == "slow_start":
         time.sleep(1.0)
     if mode == "chatty":
         print("fake: a chatty game", flush=True)
     stop = []
-    signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+    if not glfw:
+        signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
 
     def big_load(n=1, size=256 << 20, steps=12):
         for k in range(1, steps + 1):
@@ -779,6 +789,10 @@ def game():
                 hb.write(f"R {frame} {us()}\n")
         frame += 1
         hb.write(f"F {frame} {us()}\n")
+        if frame == 1 and glfw:
+            open(window, "w").close()
+        if mode == "glfw" and os.path.exists(closed):
+            break
         if frame == 1 and mode in ("crash", "trap"):
             os.kill(os.getpid(), signal.SIGSEGV)
         if frame == 3 and mode == "crash_after_log":
@@ -802,7 +816,7 @@ def game():
                 pass
             hb.write(f"F three {us()}\n")
             hb.write(f"SR 3 {us()}\n")
-        if frame == 5 and save_dir and mode not in ("no_save", "save_on_quit"):
+        if frame == 5 and save_dir and mode not in ("no_save", "save_on_quit", "glfw", "glfw_deaf"):
             with open(os.path.join(save_dir, "save.tmp"), "wb") as f:
                 f.write(b"fakesave")
             os.replace(os.path.join(save_dir, "save.tmp"), os.path.join(save_dir, "save.bin"))
@@ -854,6 +868,12 @@ def game():
         with open(os.path.join(save_dir, "save.tmp"), "wb") as f:
             f.write(b"quitsave")
         os.replace(os.path.join(save_dir, "save.tmp"), os.path.join(save_dir, "save.bin"))
+    if glfw:
+        if save_dir:
+            with open(os.path.join(save_dir, "save.tmp"), "wb") as f:
+                f.write(b"closesave")
+            os.replace(os.path.join(save_dir, "save.tmp"), os.path.join(save_dir, "save.bin"))
+        os.remove(window)
     if mode == "stuck_exit":
         print("fake: saved, and stuck on the way out", flush=True)
         while True:
@@ -897,6 +917,41 @@ def fake_runner(root):
         f.write(FAKE_RUNNER)
     os.chmod(path, 0o755)
     return path
+
+
+FAKE_WLRCTL = r'''#!/bin/sh
+# A stand-in for wlrctl, on the supervisor's PATH: each call goes in
+# <dir>/fake-wlrctl.log. "toplevel close" tells the fake game its window
+# was closed (fake-closed), and fails as wlrctl does when there's no such
+# window (no fake-window: the game hasn't drawn, or has gone).
+here="$(dirname "$(dirname "$(readlink -f "$0")")")"
+echo "$*" >> "$here/fake-wlrctl.log"
+if [ "$1 $2" = "toplevel close" ]; then
+  [ -e "$here/fake-window" ] || exit 1
+  touch "$here/fake-closed"
+fi
+exit 0
+'''
+
+
+def fake_wlrctl(root):
+    """The kit's wlrctl in <root>/bin: put that first on the supervisor's
+    PATH. -> the directory."""
+    d = os.path.join(root, "bin")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, "wlrctl")
+    with open(path, "w") as f:
+        f.write(FAKE_WLRCTL)
+    os.chmod(path, 0o755)
+    return d
+
+
+def fake_wlrctl_calls(root):
+    try:
+        with open(os.path.join(root, "fake-wlrctl.log")) as f:
+            return f.read().splitlines()
+    except FileNotFoundError:
+        return []
 
 
 def set_fake_mode(root, mode):

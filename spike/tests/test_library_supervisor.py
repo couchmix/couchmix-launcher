@@ -32,8 +32,9 @@ import unittest
 import zipfile
 
 from test_library_kit import (BENCHCART, DEFAULT_MANIFEST, SPIKE, SUPERVISOR, MiB, Supervisor, build_countcart, cart,
-                              countcart, countcart_count, fake_pids, fake_runner, fake_starts, jail_works,
-                              patch_declared_size, put_cart, put_tree, set_fake_mode, static_program, x86_program)
+                              countcart, countcart_count, fake_pids, fake_runner, fake_starts, fake_wlrctl,
+                              fake_wlrctl_calls, jail_works, patch_declared_size, put_cart, put_tree, set_fake_mode,
+                              static_program, x86_program)
 
 from fault_server import FaultServer
 from library import store, urls
@@ -122,8 +123,12 @@ class Base(unittest.TestCase):
         self.srv.clear()
         self.root = tempfile.mkdtemp(prefix="m3lib-sup-")
         runner = self.runner or fake_runner(self.root)
-        self.sup = Supervisor(self.root, runner=runner, extra=self.extra, scope=self.scope)
+        self.sup = Supervisor(self.root, runner=runner, extra=self.extra, scope=self.scope, env=self.sup_env())
         self.c = self.sup.start()
+
+    def sup_env(self):
+        """More of the supervisor's environment, for a class to add to."""
+        return None
 
     def tearDown(self):
         self.sup.cleanup()
@@ -652,6 +657,28 @@ class ClassifyExit(unittest.TestCase):
         game = types.SimpleNamespace(log_path=os.path.join(self.d, "run.log"), oom_kills=0, unit=None,
                                      first_frame=None)
         self.assertEqual(self.mod.Supervisor.classify_exit(self.sup, game, 139), ("crashed", "signal SIGSEGV"))
+
+
+class CatchesSigterm(unittest.TestCase):
+    """Whether a game handles SIGTERM, from its /proc status (close_window
+    asks it to close its window if not)."""
+
+    def test_the_cases(self):
+        sup = load_supervisor()
+        code = ("import signal, sys, time\n"
+                "if sys.argv[1] == 'caught': signal.signal(signal.SIGTERM, lambda *_: None)\n"
+                "if sys.argv[1] == 'ignored': signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                "print('ready', flush=True)\ntime.sleep(30)\n")
+        for how, want in (("default", False), ("caught", True), ("ignored", False)):
+            p = subprocess.Popen([sys.executable, "-c", code, how], stdout=subprocess.PIPE, text=True)
+            try:
+                p.stdout.readline()
+                self.assertEqual(sup.catches_sigterm(p.pid), want, how)
+            finally:
+                p.kill()
+                p.wait()
+                p.stdout.close()
+        self.assertIsNone(sup.catches_sigterm(p.pid), "gone")
 
 
 class OomCount(unittest.TestCase):
@@ -1422,6 +1449,120 @@ class Pause(Base):
         self.assertEqual(self.ended(m)["reason"], "quit")
         self.assertEqual([(k["reason"], k["sig"]) for k in self.sup.events() if k["kind"] == "kill"],
                          [("quit", "SIGTERM")])
+
+
+class CloseFirst(Base):
+    """A quit for a game with no SIGTERM handler (milestone 021: GLFW has
+    none, so Defold's engine dies of SIGTERM unsaved): its window is closed
+    instead, through wlrctl (the kit's, which tells the fake game), and it
+    saves and goes as on any close. SIGTERM follows --close-grace later if
+    it's still there. A game that handles SIGTERM, as SDL's does, gets it
+    as before, and so does one with no window yet."""
+    extra = ("--focus", "wlrctl", "--close-grace", "0.8", "--quit-grace", "2", "--heartbeat-deadline", "1.0",
+             "--warmup", "0")
+
+    def sup_env(self):
+        return {"PATH": fake_wlrctl(self.root) + os.pathsep + os.environ.get("PATH", "")}
+
+    def kills(self):
+        return [e for e in self.sup.events() if e["kind"] == "kill"]
+
+    def closes(self):
+        return [e["ok"] for e in self.sup.events() if e["kind"] == "close"]
+
+    def running(self, mode):
+        gid = self.install("/game.cmx")
+        set_fake_mode(self.root, mode)
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(0.3)
+        return gid, m
+
+    def test_its_window_is_closed_and_it_saves(self):
+        gid, m = self.running("glfw")
+        t = time.monotonic()
+        self.assertTrue(self.c.call("quit")["ok"])
+        self.assertEqual(self.ended(m)["reason"], "quit")
+        self.assertEqual(self.read(self.save_file(gid)), b"closesave")
+        kills = self.kills()
+        self.assertEqual([(k["reason"], k["sig"]) for k in kills], [("quit", "close")])
+        self.assertLess(kills[0]["t"] - t, 0.5)
+        self.assertEqual(self.closes(), [True])
+        self.assertIn("toplevel close app_id:couchmix-game", fake_wlrctl_calls(self.root))
+        time.sleep(1.0)  # past --close-grace: no SIGTERM for a game that's gone
+        self.assertEqual(len(self.kills()), 1)
+        g = self.game(gid)
+        self.assertEqual((g["failures"], g["last_run"]["reason"]), (0, "quit"))
+
+    def test_one_that_takes_no_notice_gets_sigterm_after_the_close_grace(self):
+        gid, m = self.running("glfw_deaf")
+        self.assertTrue(self.c.call("quit")["ok"])
+        self.assertEqual(self.ended(m)["reason"], "quit")
+        kills = self.kills()
+        self.assertEqual([(k["reason"], k["sig"], k.get("after")) for k in kills],
+                         [("quit", "close", None), ("quit", "SIGTERM", "close")])
+        self.assertGreater(kills[1]["t"] - kills[0]["t"], 0.7)
+        self.assertLess(kills[1]["t"] - kills[0]["t"], 1.5)
+        self.assertFalse(os.path.exists(self.save_file(gid)), "it took no notice, and died of SIGTERM")
+        self.assertEqual(self.game(gid)["failures"], 0)
+
+    def test_a_game_that_handles_sigterm_gets_it_as_before(self):
+        gid, m = self.running("save_on_quit")
+        self.assertTrue(self.c.call("quit")["ok"])
+        self.assertEqual(self.ended(m)["reason"], "quit")
+        self.assertEqual(self.read(self.save_file(gid)), b"quitsave")
+        self.assertEqual([(k["reason"], k["sig"]) for k in self.kills()], [("quit", "SIGTERM")])
+        self.assertEqual(self.closes(), [])
+        self.assertEqual([c for c in fake_wlrctl_calls(self.root) if "close" in c], [])
+
+    def test_one_with_no_window_yet_gets_sigterm_at_once(self):
+        """A cancel before the first frame: nothing to close (wlrctl finds
+        no window), so SIGTERM, which kills it at once, as before."""
+        gid = self.install("/game.cmx")
+        set_fake_mode(self.root, "stall")  # no SIGTERM handler, and no frame
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="launching"))
+        time.sleep(0.5)
+        t = time.monotonic()
+        self.assertTrue(self.c.call("quit").get("cancelled"))
+        self.assertEqual(self.ended(m)["reason"], "cancelled")
+        self.assertLess(time.monotonic() - t, 0.7)
+        self.assertEqual([(k["reason"], k["sig"]) for k in self.kills()], [("cancelled", "SIGTERM")])
+        self.assertEqual(self.closes(), [False])
+
+    def test_a_paused_one_lets_go_and_closes(self):
+        gid, m = self.running("glfw")
+        self.assertTrue(self.c.call("home")["ok"])
+        time.sleep(0.5)
+        self.assertTrue(self.c.call("quit")["ok"])
+        self.assertEqual(self.ended(m)["reason"], "quit")
+        self.assertEqual(self.read(self.save_file(gid)), b"closesave")
+        self.assertEqual([(k["reason"], k["sig"]) for k in self.kills()], [("quit", "close")])
+
+    def test_from_a_sigstop_pause_too(self):
+        self.assertTrue(self.c.call("set_pause_mode", mode="sigstop")["ok"])
+        gid, m = self.running("glfw")
+        self.assertTrue(self.c.call("home")["ok"])
+        time.sleep(0.5)
+        self.assertTrue(self.c.call("quit")["ok"])
+        self.assertEqual(self.ended(m)["reason"], "quit")
+        self.assertEqual(self.read(self.save_file(gid)), b"closesave")
+        self.assertEqual([(k["reason"], k["sig"]) for k in self.kills()], [("quit", "close")])
+
+    def test_a_restart_closes_it_and_plays_on(self):
+        gid, _ = self.running("glfw")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("restart")["ok"])
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertEqual((term["reason"], term["restart"]), ("quit", True))
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        self.assertEqual(self.read(self.save_file(gid)), b"closesave")
+        self.assertEqual([(k["reason"], k["sig"]) for k in self.kills()], [("quit", "close")])
+        m = self.c.mark()
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit")
 
 
 class LaunchDeadline(Base):
