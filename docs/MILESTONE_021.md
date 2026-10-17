@@ -23,7 +23,7 @@ Built on `claude/remove-wasmcart-couchmix-aeb552`. In short:
 - Every game is a native aarch64 program in a bubblewrap jail, run by our
   own runner (`spike/runner/`: Python, and the shim in C). wasmcart is gone
   from the repo, the image and the dev Pi: no pin, no libnode, no fork
-  build. What still names it is history, the checks that it's gone, and
+  build, and nothing on the Pi's root filesystem named wasmcart or libnode. What still names it is history, the checks that it's gone, and
   the library's handling of a wasm install from before.
 - On the Pi, the bench's checks pass: 39, with 2 skipped (they need
   couchmix-bt's fake backend). probe, hello_gl and hello_sdl3 run at
@@ -148,9 +148,12 @@ skipped there; in the sim they pass with both launchers.
 - **The soak's two flags.** Home's p95 was 36.2 ms over the run, 30.1 to
   33.8 ms in each quarter, against the soak's 30 ms limit; the two
   slowest (173 and 100 ms) came within a second of a kill, and without
-  the minute after each kill it's 31.7 ms. Milestone 010's soak had 26.9
-  to 28.4 ms, so Home is a few ms slower with native games and the
-  current launcher; the bench's p95 is 22 ms. Not looked into further.
+  the minute after each kill it's 31.7 ms. The time is the launcher's
+  paint: from couchmix-input's press, 0.1 ms to the supervisor, 2.2 ms
+  (p95 3.2) for it to pause the game and give the launcher the focus,
+  then 20.1 ms (p95 30.1) for the launcher to paint home. The runner's
+  part is the 2 to 3 ms. Milestone 010's soak had 26.9 to 28.4 ms, before
+  milestone 014's home; the bench's p95 is 22 ms.
   And once, the supervisor systemd started again after the soak's kill
   was itself SIGKILLed within a second, by nothing the journal names; the
   next start reaped the game and the soak went on. Seven more kills, four
