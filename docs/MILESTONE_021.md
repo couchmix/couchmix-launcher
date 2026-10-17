@@ -25,8 +25,9 @@ Built on `claude/remove-wasmcart-couchmix-aeb552`. In short:
   from the repo, the image and the dev Pi: no pin, no libnode, no fork
   build, and nothing on the Pi's root filesystem named wasmcart or libnode. What still names it is history, the checks that it's gone, and
   the library's handling of a wasm install from before.
-- On the Pi, the bench's checks pass: 39, with 2 skipped (they need
-  couchmix-bt's fake backend). probe, hello_gl and hello_sdl3 run at
+- On the Pi, every bench check passes: 39 in the full run, and the two it
+  skips there (`pairing`, `multi_pair`, which drive couchmix-bt's fake
+  backend) in a run with that backend put in for them. probe, hello_gl and hello_sdl3 run at
   60.0 fps with vsync and no frame over 20 ms; uncapped, 624 to 638 fps.
 - The cart sweep on the Pi plays all 13 carts in `bench/carts.json` as
   expected, three open SDL2 games ported from Debian among them
@@ -115,11 +116,14 @@ In the sim (Docker on the Mac, the `:m021` images) and on the Mac:
 On the Pi (Raspberry Pi 5, trixie, labwc 0.20.2), the console deployed
 from this branch. The bench's `pairing` and `multi_pair` drive couchmix-bt's
 fake backend, which the Pi doesn't run (its own is BlueZ's), and so are
-skipped there; in the sim they pass with both launchers.
+skipped in the full run; they passed in a second run with couchmix-bt on
+its fake backend for them (then back on BlueZ), and in the sim with both
+launchers.
 
 | Check | Result |
 |---|---|
 | The bench's checks (`pi/run-milestone.sh`, uinput pad) | 39 passed, 2 skipped (pairing, multi_pair) |
+| The pairing checks, couchmix-bt on its fake backend | `pairing`, `multi_pair`, `no_discovery`, `pad_lost_pairing`, `pad_silent_pairing` passed |
 | Perf, 20 s each, vsync / uncapped | probe 60.0 / 624 fps, hello_gl 60.0 / 632, hello_sdl3 60.0 / 638; no frame over 20 ms |
 | Audio over five pauses | cooperative: the tone 9.5 s, five gaps, no pops; SIGSTOP: five gaps, 9 pops (a stopped stream, as before) |
 | The cart sweep (`--sound pipewire`, uinput pad) | 13 as expected |
