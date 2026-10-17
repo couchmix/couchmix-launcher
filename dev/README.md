@@ -44,7 +44,8 @@ SDL2, SDL3, EGL or Vulkan: the console sees its frames through those libraries'
 present calls, so a statically linked program, or one that draws some
 other way, is refused. It needs nothing from Couchmix to build: no SDK,
 no header. The console makes an SDL2 window fullscreen; with SDL3 or EGL,
-ask for fullscreen yourself.
+ask for fullscreen yourself. Whatever app id the game gives its window
+(GLFW gives none), the console makes it `couchmix-game`.
 
 A cart is a directory, a tree, with a manifest beside the program:
 
@@ -103,7 +104,15 @@ apart from the cart. Write saves anywhere under it (SDL's
 if the manifest doesn't say, 256 MiB at most, and 10,000 files at most. A
 game that goes over is ended. Close game, and `run`'s restarts, send
 SIGTERM, which SDL turns into `SDL_QUIT`: save then, and exit within 3
-seconds.
+seconds. A game with no SIGTERM handler of its own would die of it on the
+spot (GLFW has none: Defold's engine, many a port), so the console closes
+its window instead, as a player closing it would, and sends SIGTERM 2
+seconds later only if it's still there: save as the window closes.
+
+Home pauses the game in its next present (on a still screen, its next
+pump of SDL's events) until Resume. Its sound pauses with it: SDL2's and
+SDL3's audio, and OpenAL's, fade out and back in. Sound played straight
+to PipeWire, PulseAudio or ALSA plays on.
 
 A long load: the console ends a game that shows no frame within 15 s of
 starting, or none for 2 s once it's running. A game that loads for longer

@@ -107,6 +107,40 @@ Built on `claude/remove-wasmcart-couchmix-aeb552`. In short:
   and save lines, junk, a line with no end) are all handled, each with a
   test that failed before.
 
+### Found with Defold, and fixed
+
+A stock Defold 1.13.2 engine (GLFW for its window, OpenAL for its sound)
+in the jail turned up three gaps that any game not on SDL has. All three
+checked in the sim (`couchmix-sim:m021`, labwc 0.8.3), not yet on the Pi.
+
+- **A GLFW window had no app id.** GLFW sets none unless the game asks,
+  so Defold's window's was empty: the supervisor's focus and raise failed
+  (`raise_failed`), labwc's rules for `couchmix-game` (Lower as it maps,
+  no decorations) missed it, and the bench's checks for the game's window
+  in front couldn't find it. The shim gives every `xdg_toplevel` the game
+  makes the app id in `COUCHMIX_APP_ID`, through libwayland-client's
+  `wl_proxy_marshal_array_flags`, which every request reaches by the
+  library's PLT (`runner/tests`, WaylandRequests, checks the runtime's
+  libwayland-client does call it so). `wlrctl toplevel list` shows
+  `couchmix-game` for Defold's hello (it was empty), probe, hello_gl and
+  hello_sdl3, and for probe whose SDL was told another app id.
+- **OpenAL played on through a pause.** A Defold cart looping a tone,
+  through OpenAL Soft's wave writer, paused 4.0 s of a 10 s run: 9.8 to
+  9.9 s of tone, the pause and all. With OpenAL paused too, 5.7 to 6.0 s:
+  the pause is a gap, the tone ramps down over about 40 ms to 20 to 30 ms
+  of silence before it and back up after, and at the join no step between
+  samples is bigger than the tone's own (0.012).
+- **SIGTERM killed a GLFW game unsaved.** Close game ended Defold's hello
+  40 ms after the quit, with status 143 and no `final()`. Now its window
+  is closed: it ran `final()` and saved, while playing, from a Home pause
+  and in a restart, ending 0.08 to 0.13 s after the quit, and no SIGTERM
+  was needed. savecart (SDL) gets SIGTERM as before and saves as it quits.
+
+Their tests: the shim's against stubs of what a GLFW game links
+(`tests/shim_native_test.c`), the supervisor's `CloseFirst` and
+`CatchesSigterm`. The runner's 22, the shim's three, the library's 434 (8
+skipped) and the scopes' 22 pass in the sim.
+
 ### What ran
 
 In the sim (Docker on the Mac, the `:m021` images) and on the Mac:
@@ -153,6 +187,14 @@ passed in a second run with couchmix-bt on its fake backend for them
 ### Left
 
 - **A game's network** is the next milestone (Future work, below).
+- **The three fixes found with Defold, on the Pi** (above): the app id
+  with labwc 0.20.2, OpenAL paused on PipeWire, and the close.
+- **Not closed, still SIGTERMed:** a game left running by a supervisor
+  that died (the next one's `reap_stale`: a paused one couldn't be let go
+  to see a close, its control pipe went with the supervisor), and a game
+  ended for `tasks_max`. A GLFW game dies of either unsaved.
+- **A game that pauses its own OpenAL device** is resumed by Resume all
+  the same (OpenAL can't say a device is paused). None we have does.
 - **The bench can't time a Home through a big synced write:** it syncs
   the supervisor's log before it reads events, and that waits for the
   card. The launcher, couchmix-system and couchmix-bt now write their
@@ -341,7 +383,10 @@ game gets what an app needs: `wl_compositor`, `xdg_wm_base`, `wl_seat`,
 
 The shim is bound at `/run/couchmix/couchmix-shim.so`. What the runner
 sets: `SDL_VIDEODRIVER=wayland`;
-`SDL_VIDEO_WAYLAND_WMCLASS=couchmix-game`, which is what wlrctl focuses;
+`SDL_VIDEO_WAYLAND_WMCLASS=couchmix-game`, which is what wlrctl focuses,
+and `COUCHMIX_APP_ID=couchmix-game`, which the shim gives every window
+the game makes, SDL's or not (GLFW sets no app id), so labwc's rules and
+wlrctl find a GLFW game's window too;
 `SDL_APP_NAME=couchmix-game`, which is what couchmix-system finds in
 PipeWire; `SDL_JOYSTICK_HIDAPI=0`, `SDL_GAMECONTROLLER_USE_BUTTON_LABELS=0`
 and `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1` as today;
@@ -394,16 +439,25 @@ shows life. SDL's events are pumped while it waits, and an SDL_QUIT
 Input needs nothing here: couchmix-input let the game's pads go at the
 pause (Pads). The shim fades SDL2's audio callbacks out at the pause and
 in at the resume, and doesn't call a paused game's callback (queued audio
-just drains); SDL3's devices have their gain ramped, then are paused.
+just drains); SDL3's devices have their gain ramped, then are paused, and
+so are OpenAL's (Defold's sound, Chromium B.S.U.'s), by their contexts'
+listener gain, then `ALC_SOFT_pause_device`: OpenAL mixes on a thread of
+its own, and played on through a pause until it was paused too.
 SIGSTOP mode stops the game's whole process group (bwrap's, which the game
 stays in). With the supervisor gone, the shim's heartbeat stops rather
 than the game dying of SIGPIPE, so the next supervisor can SIGTERM it.
 
 **Quit.** SIGTERM to the game's pid, and `Q` on the control pipe, which
 lets a paused game go. SDL turns the SIGTERM into SDL_QUIT, so the game
-saves and exits as it would on a closed window. The supervisor's
-`--quit-grace` and SIGKILL are unchanged; the SIGKILL goes to the jail's
-first process, which takes every process in the jail with it.
+saves and exits as it would on a closed window. A game with no SIGTERM
+handler (GLFW has none, so Defold's engine) died of it at once, unsaved:
+for one whose `/proc` status says it doesn't catch SIGTERM, the
+supervisor closes its window instead (wlrctl's foreign-toplevel close, by
+the app id the shim gives it), after the `Q`, and it ends as on any
+close; SIGTERM follows `--close-grace` (2 s) later if it's still there.
+The supervisor's `--quit-grace` and SIGKILL are unchanged; the SIGKILL
+goes to the jail's first process, which takes every process in the jail
+with it.
 
 **Saves.** Files in `/save`, which is `saves/<profile>/<id>/` (a dev
 cart's `dev-<name>/`). The supervisor looks at the directory a few times a
@@ -494,7 +548,8 @@ runtime's, `/lib/ld-linux-aarch64.so.1`.
 
 SDL2 or SDL3 is the game's choice: each needs its own library, and the
 console has both. The shim's frame hooks work with either; its pause fades
-SDL2's audio callbacks, and ramps SDL3's devices' gain before pausing them.
+SDL2's audio callbacks, and ramps SDL3's devices' gain before pausing them,
+as it does OpenAL's.
 
 ## Tooling and the corpus
 
