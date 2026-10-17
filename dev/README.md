@@ -45,7 +45,9 @@ present calls, so a statically linked program, or one that draws some
 other way, is refused. It needs nothing from Couchmix to build: no SDK,
 no header. The console makes an SDL2 window fullscreen; with SDL3 or EGL,
 ask for fullscreen yourself. Whatever app id the game gives its window
-(GLFW gives none), the console makes it `couchmix-game`.
+(GLFW gives none), the console makes it `couchmix-game`. No pointer shows
+over it: whatever cursor the game sets, a surface or a shape, the console
+sets none.
 
 A cart is a directory, a tree, with a manifest beside the program:
 
@@ -71,11 +73,27 @@ assets/...        anything else
 
 `exec` is the program, a path in the tree, then its arguments. `env`
 adds environment variables, but none the console sets itself: no `LD_*`,
-`COUCHMIX_*`, `XDG_*`, `HOME` or `PATH`, and not the `SDL_*` ones it
-owns. No symlinks in the tree, and no paths out of it. The
-game runs in a jail: the tree read-only at `/app`, its working directory;
-its saves at `/save`; a 256 MiB `/tmp`; the GPU, the pads, sound; no
+`COUCHMIX_*`, `XDG_*`, `MESA_SHADER_CACHE_*`, `MESA_DISK_CACHE_*`, `HOME`
+or `PATH`, and not the `SDL_*` ones it owns. No symlinks in the tree, and
+no paths out of it. The game runs in a jail: the tree read-only at `/app`,
+its working directory; its saves at `/save`; its shader cache at
+`/var/cache/mesa`; a 256 MiB `/tmp`; the GPU, the pads, sound; no
 network, and nothing else of the console's.
+
+The shader cache is Mesa's, kept from one launch to the next so a game
+doesn't compile its shaders again at every start (in the dev console,
+Defold's hello shows its first frame in 62 ms warm against 85 ms cold;
+on the Pi the GPU's compiler costs more). Mesa keeps it under 128 MiB.
+It isn't a save: it's not in `save.max_bytes` and the profiles share it,
+and removing or uninstalling the game clears it. Write nothing there
+yourself: past 256 MiB the game is ended (`cache_too_large`) and the
+cache cleared. Caches of your own go in `XDG_CACHE_HOME`, in `/tmp`.
+
+Pads are `/dev/input/event0` to `event3`, each named for its player's
+slot, so a game's pad index is the console's player number, as SDL and
+GLFW (Defold) number them, a pad plugged in mid-game included. The
+numbers follow the slots that have pads: with slots 0 and 2 taken, the
+pads are 0 and 1.
 
 `dev/couchmix-pack DIR -o mygame.cmx` packs a tree into a `.cmx`, the one
 file a console downloads. couchmix-dev packs a tree itself, so while you
@@ -102,7 +120,12 @@ Saves: `$HOME` is the game's own save directory, kept per profile and
 apart from the cart. Write saves anywhere under it (SDL's
 `SDL_GetPrefPath` does). `save.max_bytes` is how much it may keep: 16 MiB
 if the manifest doesn't say, 256 MiB at most, and 10,000 files at most. A
-game that goes over is ended. Close game, and `run`'s restarts, send
+game that goes over is ended. You needn't fsync: once a save has
+settled the console syncs it to the card, off the game's time, and what
+the game saves as it quits is synced before the console says it ended
+(up to 5 s). Write a save whole to a temporary file and rename it over
+the last (Defold's `sys.save` does), so a power cut leaves one or the
+other. Close game, and `run`'s restarts, send
 SIGTERM, which SDL turns into `SDL_QUIT`: save then, and exit within 3
 seconds. A game with no SIGTERM handler of its own would die of it on the
 spot (GLFW has none: Defold's engine, many a port), so the console closes
@@ -155,6 +178,7 @@ the end of the game's log. The reasons:
 | `no_present` | the program links none of SDL2, SDL3, EGL or Vulkan |
 | `bad_tree` | a symlink, or a path out of the tree |
 | `save_too_large` | `save.max_bytes` is over 256 MiB, or the saves grew past it |
+| `cache_too_large` | the game wrote past 256 MiB in its shader cache (`/var/cache/mesa`) |
 | `missing_library` | the loader couldn't find a library the program needs |
 | `jail_failed` | the console couldn't start the jail (the log says why) |
 | `manifest_damaged`, `not_a_zip`, `zip_damaged`, ... | the manifest or the zip |

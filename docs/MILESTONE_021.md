@@ -173,6 +173,63 @@ in the other order; and a context destroyed mid-fade had its gain set on
 the game's current context. `CloseFirst` and the shim's native test
 have a test for each that failed before.
 
+### What the old runner gave games, back
+
+A look at what wasmcart-native's host did for a game and the runner
+didn't (the gamebox's optimization review, "Runtime and host") found four
+things a game lost. All four are back, checked in the sim
+(`couchmix-sim:m021`), not yet on the Pi.
+
+- **The shader cache.** The jail's cache was a fresh tmpfs at every
+  launch, so every start compiled every shader. Each game now keeps
+  Mesa's cache in `caches/<id>/` (The runner contract, The shader cache).
+  Five cold and five warm launches each, first frame from the launch
+  (median): Defold's hello 84.7 ms cold, 62.0 ms warm (11 misses, then 14
+  hits); hello_gl 164.6 and 103.6 ms (6 misses, then 6 hits). That's
+  llvmpipe; on the Pi it's V3D's compiler, not yet measured. The caches
+  were 1.3 MiB each.
+- **No pointer.** The old runner hid the cursor (`SDL_ShowCursor`); in
+  the jail a game showed one. Passing the console's `XCURSOR_SIZE=1` in
+  wouldn't do: GLFW draws libwayland-cursor's own arrow when it finds no
+  theme, and SDL 2.32 and 3 ask labwc for a cursor shape, which labwc
+  draws from its theme. The shim sets every cursor as none, both ways
+  (The jail). With a cursor theme in the sim for labwc and the pointer
+  moved over each game: a cursor over Defold's hello, probe, hello_sdl3
+  and hello_gl before, none after. The runner's `Toplevel` test sets a
+  red cursor of its own: 256 red pixels out of the jail, none in it.
+- **A pad's index is its slot.** Clone nodes kept the kernel's names, and
+  GLFW orders them by name. With eight other devices taking event0 to
+  event7, two pads at event8 and event9 (slots 0 and 1) and event3 freed,
+  slot 0's clone was event3 and slot 1's event10: Defold's gamepad 0 was
+  slot 1's pad, and A's press came as gamepad 1. Named `event<slot>`
+  (Pads), gamepads 0, 1 and 2 are slots 0, 1 and 2, the third a pad
+  plugged in mid-game, in Defold (a debug cart logging `action.gamepad`)
+  and in probe (SDL, which sorted by number, right before too).
+- **Durable saves.** Neither SDL games nor Defold's `sys.save` fsync, and
+  the old runner did. The supervisor syncs each settled save (The runner
+  contract, Saves). Under strace (`-ff`, the fsync calls and execve),
+  padlog, a Defold cart saving every second, made no fsync of its own in
+  8 s; the supervisor's sync thread made 36 (its 7 saves: 7 files, 29
+  directories), 1.9 ms a save (median). Frame intervals over 15 s, twice
+  each: without the syncs p50 20.7 and 21.0 ms, p99 28.4 and 27.2; with
+  them 20.2 to 20.9, p99 27.3 to 28.5; with each fsync made 0.5 s slower
+  (2.5 s a save) 20.4 to 20.8, p99 27.5 to 29.0, and all 14 saves still
+  reported (synced in 7: the ones that settled during a sync went in the
+  next). With the syncs inline in the watcher, that run reported 6. Defold's hello, closed: its `final.json` settled 72 ms after
+  the close, was synced 2 ms later, and then `terminated` went out.
+
+Their tests: the shim's (a cursor set as none, a shape sent as none on
+its pointer, forgotten when either goes), the runner's `Saves`,
+`ShaderCache` (Mesa's real cache, misses then hits) and `Toplevel`'s
+cursor, the supervisor's `SaveSync`, `ShaderCache` and a stale pad node,
+couchmix-input's slot-named clones and `couchmix-pad-node` (`PadNodeTest`,
+`CloneNodeTest`). In the sim: the runner's 29, the shim's five runs (10
+times over), the library's 448 (8 skipped), the scopes' 22, couchmix-input's
+81 with uinput (81, 12 skipped, on the Mac) pass; on the Mac, the
+launcher's console logic (221) and the image's scripts (25). setup's
+calls have the pads' two new files; they differed from setup.sh before
+this (the package list and the pads' tmpfiles line), and still do.
+
 ### What ran
 
 In the sim (Docker on the Mac, the `:m021` images) and on the Mac:
@@ -221,6 +278,10 @@ passed in a second run with couchmix-bt on its fake backend for them
 - **A game's network** is the next milestone (Future work, below).
 - **The three fixes found with Defold, on the Pi** (above): the app id
   with labwc 0.20.2, OpenAL paused on PipeWire, and the close.
+- **The four the old runner gave, on the Pi** (above): the shader cache's
+  cold and warm first frames on V3D (GL and Vulkan), no cursor with the
+  CEC pointer, `couchmix-pad-node`'s `event<slot>` nodes from udev with
+  two real pads and a Defold cart, and the save syncs' cost on the card.
 - **Not closed, still SIGTERMed:** a game left running by a supervisor
   that died (the next one's `reap_stale`: a paused one couldn't be let go
   to see a close, its control pipe went with the supervisor), and a game
@@ -371,6 +432,7 @@ inside:
 | `/usr`, `/lib`, a short list of `/etc` files (`ld.so.cache`, `drirc`, `fonts`) | the host | read-only |
 | `/app` | `library/<id>/root/` | read-only; the working directory |
 | `/save` | `saves/<profile>/<id>/` | read-write; `HOME=/save` |
+| `/var/cache/mesa` | `caches/<id>/` (a dev cart's `caches/dev-<name>/`) | read-write: Mesa's shader cache, kept between launches |
 | `/tmp` | tmpfs | 256 MiB |
 | `/dev` | a minimal devtmpfs | plus the GPU's render nodes and the display's card node (below) |
 | `/dev/input` | `/dev/couchmix-pads` | the game's pads alone: clones of the real ones (Pads) |
@@ -418,7 +480,10 @@ sets: `SDL_VIDEODRIVER=wayland`;
 `SDL_VIDEO_WAYLAND_WMCLASS=couchmix-game`, which is what wlrctl focuses,
 and `COUCHMIX_APP_ID=couchmix-game`, which the shim gives every window
 the game makes, SDL's or not (GLFW sets no app id), so labwc's rules and
-wlrctl find a GLFW game's window too;
+wlrctl find a GLFW game's window too; `COUCHMIX_HIDE_CURSOR=1`, for
+which the shim sets every cursor the game sets as none;
+`MESA_SHADER_CACHE_DIR=/var/cache/mesa` and
+`MESA_SHADER_CACHE_MAX_SIZE=128M` (the game's shader cache, below);
 `SDL_APP_NAME=couchmix-game`, which is what couchmix-system finds in
 PipeWire; `SDL_JOYSTICK_HIDAPI=0`, `SDL_GAMECONTROLLER_USE_BUTTON_LABELS=0`
 and `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1` as today;
@@ -502,8 +567,27 @@ process in the jail with it.
 cart's `dev-<name>/`). The supervisor looks at the directory a few times a
 second: a change that has settled is a `saved` event, and a total over
 `save.max_bytes` (or more than 10,000 files) ends the game as
-`save_too_large`. Caches aren't saves: `XDG_CACHE_HOME` is in `/tmp`.
-Clear save moves the directory aside, as it moved the file.
+`save_too_large`. Each save that settles is synced, as the old runner
+synced its saves on a thread of its own: the files that changed, then
+their directories, each opened with no symlink followed, by a thread of
+the supervisor's beside the watcher (`save_synced` in events.jsonl), so
+the game never waits for the card and the watcher never waits for a sync.
+What a game saves as it quits is synced before `terminated`, or
+`--save-sync-wait` (5 s) after it exits if the card is slower
+(`save_sync_late`). Clear save moves the directory aside, as it moved the
+file.
+
+**The shader cache.** Caches aren't saves: `XDG_CACHE_HOME` is in `/tmp`.
+Mesa's shader cache is the game's own, though, kept between launches as
+the old runner's was: `caches/<id>/`, bound at `/var/cache/mesa`, with
+`MESA_SHADER_CACHE_DIR` there and Mesa's size at 128 MiB. It isn't in the
+save space, isn't synced, and the profiles share it; uninstall and remove
+clear it, and reconcile clears one whose game has no tree (or whose dev
+cart is gone). A manifest can't set `MESA_SHADER_CACHE_*` or
+`MESA_DISK_CACHE_*`. Nothing but Mesa should write there, and Mesa keeps
+under its size, so past 256 MiB (or 10,000 files) the game is ended as
+`cache_too_large`, the console's card being filled where nothing counts
+it, and the cache is cleared.
 
 **Pads.** The `L` slot lines go: couchmix-input tells the supervisor about
 slots itself.
@@ -520,7 +604,8 @@ has a sentence for. The zip's stay as they are (`not_a_zip`,
 `runtime_unsupported`, `bad_exec`, `bad_env`, `bad_elf` (not an aarch64
 ELF64), `static_binary`, `no_present` (links none of SDL2, SDL3, EGL or Vulkan),
 `bad_tree` (a symlink, or a path out of the tree), `save_too_large`,
-`missing_library`, `jail_failed`. Gone: `abi_unsupported`, `abi_too_new`,
+`cache_too_large` (a kill, never a refusal), `missing_library`,
+`jail_failed`. Gone: `abi_unsupported`, `abi_too_new`,
 the `wasm_*` reasons, `no_wasm`, `save_invalid`, `bad_net_domains`.
 
 ## Pads
@@ -555,7 +640,17 @@ A clone's node is made again in `/dev/couchmix-pads`
 udev as root; couchmix-input makes it itself when it's root, as in the
 sim), and that directory is the jail's `/dev/input`: a game never sees a
 real pad or a keyboard, and SDL's inotify (`SDL_JOYSTICK_DISABLE_UDEV=1`:
-no uevents cross the user namespace) sees a clone arrive.
+no uevents cross the user namespace) sees a clone arrive. The node is
+named for the clone's slot, `event<slot>` from its phys `couchmix/pad<slot>`,
+not the kernel's `eventN`: GLFW (Defold) numbers the pads it finds at the
+start by their nodes' names in strcmp order, SDL by their numbers, and a
+pad that arrives later takes the lowest free index in both, so a game's
+pad index is its slot, as the old runner made it (the LEDs and player
+numbers match, and rumble by index finds its pad). With a gap in the
+slots the order still follows them, but the indices close up. A node the
+slot's last clone left is replaced; a remove takes only its own device's
+node; `pads_ready` says each clone's device number, and the supervisor
+waits for that node, not a stale one.
 
 couchmix-input needs `/dev/uinput` on every console now, which was
 developer mode's alone (milestone 020: any process in the input group

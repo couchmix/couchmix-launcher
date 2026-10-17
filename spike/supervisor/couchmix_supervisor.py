@@ -180,12 +180,13 @@ whatever its record's network answer says.
 
 Durable saves (milestone 021): games don't fsync their saves (SDL leaves
 it to the game; Defold's sys.save renames a file it never synced), and the
-old runner did it for them on a thread of its own. The save watcher syncs
-each save that settles, file by file and then its directories, on its own
-thread (save_synced in events.jsonl), so the game never waits for the
-card; what a game saves as it quits is synced before terminated goes out,
-or --save-sync-wait seconds after it exits if the card is slower
-(save_sync_late), and the sync goes on.
+old runner did it for them on a thread of its own. Each save the save
+watcher sees settle is synced, file by file and then its directories, by
+a thread beside it (sync_loop; save_synced in events.jsonl), so the game
+never waits for the card, and the watcher (the save and cache caps) never
+waits for a sync; what a game saves as it quits is synced before
+terminated goes out, or --save-sync-wait seconds after it exits if the
+card is slower (save_sync_late), and the sync goes on.
 
 Pads before the game (milestone 021): a game's pads are couchmix-input's
 clones, which it makes when the state goes to launching, and a game that
