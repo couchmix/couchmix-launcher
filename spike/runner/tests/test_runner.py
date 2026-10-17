@@ -129,11 +129,11 @@ class Elf(unittest.TestCase):
         i = info_of(elf(needed=("libSDL2-2.0.so.0", "libm.so.6")))
         self.assertEqual(i["needed"], ["libSDL2-2.0.so.0", "libm.so.6"])
         self.assertEqual(i["interp"], "/lib/ld-linux-aarch64.so.1")
-        manifest.check_present_libs(i)
+        manifest.check_interp(i)
 
     def refused(self, reason, b):
         with self.assertRaises(manifest.Refused) as c:
-            manifest.check_present_libs(info_of(b))
+            manifest.check_interp(info_of(b))
         self.assertEqual(c.exception.reason, reason, c.exception.detail)
 
     def test_refusals(self):
@@ -141,13 +141,14 @@ class Elf(unittest.TestCase):
         self.refused("bad_elf", elf(machine=62))
         self.refused("bad_elf", elf(elf_type=1))
         self.refused("static_binary", elf(interp=False))
-        self.refused("no_present", elf(needed=("libc.so.6",)))
         self.refused("bad_elf", elf()[:80])
 
-    def test_egl_sdl3_or_vulkan(self):
-        manifest.check_present_libs(info_of(elf(needed=("libEGL.so.1",))))
-        manifest.check_present_libs(info_of(elf(needed=("libSDL3.so.0",))))
-        manifest.check_present_libs(info_of(elf(needed=("libvulkan.so.1",))))
+    def test_graphics_dependencies_are_diagnostic_only(self):
+        for needed in (("libc.so.6",), (), ("libEGL.so.1",), ("libSDL3.so.0",), ("libvulkan.so.1",)):
+            with self.subTest(needed=needed):
+                info = info_of(elf(needed=needed))
+                manifest.check_interp(info)
+                self.assertEqual(info["needed"], list(needed))
 
 
 class Tree(unittest.TestCase):
@@ -163,6 +164,25 @@ class Tree(unittest.TestCase):
     def test_program(self):
         m = manifest.Manifest({"couchmix": 1, "exec": ["bin/game"]})
         self.assertEqual(jail.check_program(self.root, m)["needed"], ["libSDL2-2.0.so.0"])
+
+    def test_program_can_load_graphics_at_runtime(self):
+        with open(os.path.join(self.root, "bin", "game"), "wb") as f:
+            f.write(elf(needed=("libc.so.6",)))
+        m = manifest.Manifest({"couchmix": 1, "exec": ["bin/game"]})
+        self.assertEqual(jail.check_program(self.root, m)["needed"], ["libc.so.6"])
+
+    def test_runtime_graphics_does_not_relax_elf_requirements(self):
+        m = manifest.Manifest({"couchmix": 1, "exec": ["bin/game"]})
+        for program, reason in ((elf(needed=("libc.so.6",), interp=False), "static_binary"),
+                                (elf(needed=("libc.so.6",), machine=62), "bad_elf"),
+                                (elf(needed=("libc.so.6",)).replace(b"ld-linux-aarch64", b"ld-other-aarch64"),
+                                 "bad_elf")):
+            with self.subTest(reason=reason):
+                with open(os.path.join(self.root, "bin", "game"), "wb") as f:
+                    f.write(program)
+                with self.assertRaises(manifest.Refused) as c:
+                    jail.check_program(self.root, m)
+                self.assertEqual(c.exception.reason, reason)
 
     def test_symlinks(self):
         os.symlink("game", os.path.join(self.root, "bin", "link"))

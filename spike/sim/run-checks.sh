@@ -43,7 +43,7 @@ export SPIKE=/spike
 . "$SPIKE/sim/start-labwc.sh"
 # The shim from this checkout (the image's may be older): the jail takes
 # COUCHMIX_SHIM first.
-mkdir -p /tmp/couchmix-shim && cp "$SPIKE/runner/shim.c" "$SPIKE/runner/Makefile" /tmp/couchmix-shim/ \
+mkdir -p /tmp/couchmix-shim && cp "$SPIKE/runner/shim.c" "$SPIKE/runner/shim_pulse.c" "$SPIKE/runner/shim_pulse.h" "$SPIKE/runner/Makefile" /tmp/couchmix-shim/ \
   && make -s -C /tmp/couchmix-shim couchmix-shim.so && export COUCHMIX_SHIM=/tmp/couchmix-shim/couchmix-shim.so
 # No udev in the container; SDL finds the virtual pad through inotify.
 export SDL_JOYSTICK_DISABLE_UDEV=1

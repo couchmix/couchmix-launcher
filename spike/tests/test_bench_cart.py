@@ -34,7 +34,7 @@ class BenchCart(unittest.TestCase):
             self.assertTrue(mode & 0o111, "the program stays executable")
             man = manifest.Manifest(m)
             info = manifest.elf_info(lambda off, n: program[off:off + n], len(program))
-            manifest.check_present_libs(info)
+            manifest.check_interp(info)
             self.assertEqual(man.exec[1:], ["--slow-start", "3"])
             self.assertFalse(os.path.exists(path + ".part"))
 

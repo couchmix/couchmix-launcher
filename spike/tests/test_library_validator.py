@@ -597,7 +597,7 @@ class NetRules(Base):
 
 class ProgramRules(Base):
     """The program: an aarch64 ELF64, dynamically linked with the Pi's
-    loader, linking a library whose present calls the shim hooks."""
+    loader. Its graphics libraries may be loaded later with dlopen."""
 
     def test_another_machine(self):
         r = self.refused(cart(program=x86_program()), "bad_elf")
@@ -610,14 +610,16 @@ class ProgramRules(Base):
         # A static PIE: a dynamic section, but no loader.
         self.refused(cart(program=elf(interp=None)), "static_binary")
 
-    def test_presents_nothing_the_shim_sees(self):
-        r = self.refused(cart(program=no_present_program()), "no_present")
+    def test_graphics_libraries_can_be_loaded_at_runtime(self):
+        r = self.accepted(cart(program=no_present_program()))
         self.assertEqual(r["program"]["needed"], ["libc.so.6", "libm.so.6"])
-        self.accepted(cart(program=elf(needed=("libSDL3.so.0",))))
-        self.accepted(cart(program=elf(needed=("libEGL.so.1", "libGLESv2.so.2"))))
-        # Not a library that merely sounds like one.
-        self.refused(cart(program=elf(needed=("libSDL2_mixer-2.0.so.0", "libSDL2.so"))), "no_present")
-        self.refused(cart(program=elf(needed=())), "no_present")
+        # The dependencies alone prove neither that a frame will be drawn
+        # nor that it cannot be: the supervisor checks for a real present.
+        for needed in (("libc.so.6",), (), ("libSDL3.so.0",), ("libEGL.so.1", "libGLESv2.so.2"),
+                       ("libSDL2_mixer-2.0.so.0", "libSDL2.so")):
+            with self.subTest(needed=needed):
+                r = self.accepted(cart(program=elf(needed=needed)))
+                self.assertEqual(r["program"]["needed"], list(needed))
 
     def test_another_loader(self):
         r = self.refused(cart(program=elf(interp="/lib/ld-musl-aarch64.so.1")), "bad_elf")
@@ -723,7 +725,6 @@ class RefusalLifted(Base):
         refusals = [self.refused(data, reason) for data, reason in (
             (cart(program=x86_program()), "bad_elf"),
             (cart(program=static_program()), "static_binary"),
-            (cart(program=no_present_program()), "no_present"),
             (cart(files=[("../x", b"")]), "bad_tree"),
             (cart(manifest=manifest(runtime="couchmix-2")), "runtime_unsupported"),
             (cart(manifest=manifest(couchmix=2)), "format_unsupported"),
@@ -737,6 +738,10 @@ class RefusalLifted(Base):
         )]
         for r in refusals:
             self.assertFalse(validate.refusal_lifted(r["reason"], r["detail"]), r["detail"])
+
+    def test_an_old_graphics_dependency_refusal_is_lifted(self):
+        self.assertTrue(self.lifted("no_present", "the program bin/game links none of libEGL.so.1"))
+        self.assertTrue(self.accepted(cart(program=no_present_program()))["ok"])
 
 
 class Extract(Base):
@@ -913,9 +918,13 @@ class RealPrograms(Base):
                           "-lEGL")
         self.assertIn("libEGL.so.1", self.accepted(cart(program=prog))["program"]["needed"])
 
-    def test_a_program_without_sdl(self):
-        prog = self.build("#include <stdio.h>\nint main(void) { puts(\"hi\"); return 0; }\n")
-        self.refused(cart(program=prog), "no_present")
+    def test_a_program_that_loads_egl_at_runtime(self):
+        prog = self.build("#include <dlfcn.h>\nint main(void) {\n"
+                          "  void *egl = dlopen(\"libEGL.so.1\", RTLD_LAZY);\n"
+                          "  if (egl) dlclose(egl);\n  return !egl;\n}\n", "-ldl")
+        r = self.accepted(cart(program=prog))
+        self.assertIn("libc.so.6", r["program"]["needed"])
+        self.assertNotIn("libEGL.so.1", r["program"]["needed"])
 
     def test_a_static_program(self):
         prog = self.build("#include <stdio.h>\nint main(void) { puts(\"hi\"); return 0; }\n", "-static")

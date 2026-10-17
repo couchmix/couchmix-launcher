@@ -1,0 +1,13 @@
+{
+  "version": "4.7.2",
+  "release": "4.7.2-stable",
+  "repository": "godotengine/godot-builds",
+  "editor": {
+    "file": "Godot_v4.7.2-stable_linux.arm64.zip",
+    "sha256": "5dd0d86405cf7e8adf79fb6377b38ba682a2846cb378ffe5364f38c01ad29b9d"
+  },
+  "templates": {
+    "file": "Godot_v4.7.2-stable_export_templates.tpz",
+    "sha256": "f298490b8d44d934be425a5a65a51bf15f422428b229a06a6e11d9ffea248011"
+  }
+}

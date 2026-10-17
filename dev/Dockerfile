@@ -87,7 +87,7 @@ COPY --chown=couch:couch dev/console couchmix-dev
 # first: the base image's (/usr/local/lib/couchmix) may be older.
 RUN make -s -C couchmix-spike/runner couchmix-shim.so \
     && mkdir -p couchmix/carts couchmix/results \
-    && cat couchmix-spike/runner/shim.c couchmix-spike/runner/Makefile | sha256sum | cut -d' ' -f1 \
+    && cat couchmix-spike/runner/shim.c couchmix-spike/runner/shim_pulse.c couchmix-spike/runner/shim_pulse.h couchmix-spike/runner/Makefile | sha256sum | cut -d' ' -f1 \
        > couchmix-runner.stamp
 
 # Settings > About reads these, as on the Pi (deploy.sh writes them).
