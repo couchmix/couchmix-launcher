@@ -634,7 +634,8 @@ FAKE_RUNNER = r'''#!/usr/bin/env python3
 # glfw_deaf (the same, but it takes no notice of the close); glfw_slow
 # (2.4 s to save once closed); glfw_load (a 5 s load at frame 30, which
 # the close waits for); glfw_gone (closed, it takes its window down first,
-# then saves 1.5 s later).
+# then saves 1.5 s later); slow_notice (a pause notice's frame, 1.8 s long,
+# before it stops at an S); stuck_paused (its S, and then nothing: no P).
 import ctypes, json, os, signal, sys, threading, time
 here = os.path.dirname(os.path.abspath(__file__))
 mpath = os.path.join(here, "fake-mode")
@@ -788,16 +789,27 @@ def game():
         endless_loads()
     hb.write(f"I 1 {int(env.get('COUCHMIX_SAVE_MAX', '0'))} {us()}\n")
     frame = 0
-    suspended = False
+    suspended = noticed = False
     while not stop:
+        if held and mode == "slow_notice" and not suspended and not noticed:
+            # couchmix_pause_notice(1): one frame more, and a slow one (its
+            # save, a shader compiling), before the next present stops it.
+            noticed = True
+            time.sleep(1.8)
+            frame += 1
+            hb.write(f"F {frame} {us()}\n")
+            continue
         if held:
             # The shim: the frame loop stopped, a P every half second.
             if not suspended:
                 suspended = True
                 hb.write(f"S {frame} {us()}\n")
+            while mode == "stuck_paused":
+                time.sleep(1)
             hb.write(f"P {frame} {us()}\n")
             time.sleep(0.25)
             continue
+        noticed = False
         if suspended:
             suspended = False
             if not quitting:

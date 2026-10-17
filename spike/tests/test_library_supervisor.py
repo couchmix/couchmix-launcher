@@ -1805,6 +1805,67 @@ class Pause(Base):
         self.assertEqual([(k["reason"], k["sig"]) for k in self.sup.events() if k["kind"] == "kill"],
                          [("quit", "SIGTERM")])
 
+    def test_a_slow_notice_frame_past_the_warmup_is_a_hang(self):
+        # As the same frame would be while it ran (PauseNotice has the
+        # warmup's).
+        set_fake_mode(self.root, "slow_notice")
+        m, _ = self.running()
+        self.assertTrue(self.c.call("home")["ok"])
+        term = self.ended(m)
+        self.assertEqual(term["reason"], "hang", term)
+        self.assertTrue(term["detail"].startswith("no heartbeat while paused for "), term)
+        self.assertEqual([e for e in self.sup.events() if e["kind"] == "runner_suspended"], [])
+
+
+class PauseNotice(Base):
+    """A coop pause before the game has stopped (its S) is still a frame:
+    the one Home came in, or the one more couchmix_pause_notice(1) gives a
+    game (Defold's couchmix extension saves in it). It has a running game's
+    deadline, here the warmup's 15 s; once stopped, the game's P lines are
+    held to the heartbeat's deadline again."""
+    extra = ("--heartbeat-deadline", "1.0")
+
+    def paused(self, mode):
+        set_fake_mode(self.root, mode)
+        gid = self.install("/game.cmx")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(0.3)
+        self.assertTrue(self.c.call("home")["ok"])
+        return m
+
+    def kind(self, kind):
+        return [e for e in self.sup.events() if e["kind"] == kind]
+
+    def test_a_slow_notice_frame_in_the_warmup_isnt_a_hang(self):
+        m = self.paused("slow_notice")
+        deadline = time.monotonic() + 5
+        while not self.kind("runner_suspended") and not self.kind("kill") and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(self.kind("kill"), [], "killed in its notice frame")
+        [sus] = self.kind("runner_suspended")
+        [pause] = self.kind("pause")
+        self.assertGreater(sus["t"] - pause["t"], 1.7, "the notice frame outlasted the heartbeat's deadline")
+        time.sleep(1.5)  # stopped, past the heartbeat's deadline: the P lines are life
+        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
+        self.assertEqual(self.c.call("status")["state"], "paused")
+        self.assertEqual(self.kind("kill"), [])
+        self.assertTrue(self.c.call("resume")["ok"])
+        time.sleep(0.5)
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit")
+
+    def test_once_stopped_its_the_heartbeats_deadline(self):
+        # Its S, then nothing: a hang a second on, warmup or not.
+        m = self.paused("stuck_paused")
+        term = self.ended(m)
+        self.assertEqual(term["reason"], "hang", term)
+        self.assertTrue(term["detail"].startswith("no heartbeat while paused for "), term)
+        [sus] = self.kind("runner_suspended")
+        [kill] = self.kind("kill")
+        self.assertTrue(1.0 <= kill["t"] - sus["t"] <= 1.6, (sus, kill))
+
 
 class CloseFirst(Base):
     """A quit for a game with no SIGTERM handler (milestone 021: GLFW has

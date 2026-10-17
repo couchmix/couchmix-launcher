@@ -606,7 +606,10 @@ another) fades once, and resumes once both are let go.
 exports `couchmix_pause_notice(frames)` and `couchmix_pause_state()`,
 which a game finds with dlsym and doesn't link. Asked with 1, the
 present that sees the `S` lets the game go on, and the next one stops
-it, so `S` still goes out within a frame; more than 1 is 1.
+it, so `S` still goes out within a frame; more than 1 is 1. Until the
+game's `S` line, the supervisor holds a paused game to a running one's
+deadline (the launch's 15 s in the warmup), not the paused 2 s: the
+notice frame, or the one Home came in, is still a frame.
 `couchmix_pause_state()` is `(resumes << 1) | paused`: paused from that
 present until the game is let go, and the pauses it came back from (a
 quit isn't one), counted once though two threads stopped. A pause on a

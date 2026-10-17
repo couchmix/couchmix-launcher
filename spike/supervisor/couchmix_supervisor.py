@@ -234,9 +234,11 @@ tasks_refused; a game's record keeps tasks_peak_max.
 Hangs: a running game is ended (reason hang) after --heartbeat-deadline
 seconds without a sign of life on its heartbeat fd, or a paused one in
 coop mode; the launch deadline still applies for --warmup seconds after
-the first frame. A frame is one (or the shim's H line on a still screen);
-so is a long load's progress (milestone 019, a game's own since milestone
-021): a game that loads without presenting may send
+the first frame. A paused game is judged as a running one until it has
+stopped (its S): the frame Home came in, or the one more a pause notice
+gives it, is still a frame. A frame is one (or the shim's H line on a
+still screen); so is a long load's progress (milestone 019, a game's own
+since milestone 021): a game that loads without presenting may send
 "A <load> <us> <done> <total>" about four times a second instead of
 frames, and a line counts only when its bytes have moved on from the last
 (more of the same load, or a new load with some in). A load whose bytes
@@ -683,6 +685,7 @@ class Game:
         self.term_at = None
         self.closed = False  # asked to close its window for a quit (close_window), not SIGTERMed
         self.paused = False
+        self.suspended = False  # this coop pause's S has come: the game has stopped (read_heartbeat)
         self.raise_pending = False  # first frame out, held below the launcher
         self.kill_reason = None  # set when the supervisor decides to kill
         self.kill_detail = None
@@ -1577,6 +1580,8 @@ class Supervisor:
                                 self.raise_window(game)
                 self.check_log(game, now)
             elif kind in ("S", "R"):  # not `in "SR"`, which an "SR" line would pass
+                if kind == "S" and game.paused:
+                    game.suspended = True
                 self.events.write("runner_" + {"S": "suspended", "R": "resumed"}[kind],
                                   frame=frame, runner_us=us)
         game.frames.close()
@@ -2202,6 +2207,7 @@ class Supervisor:
             if game.exited.is_set():
                 return {"ok": False, "error": "the game has ended"}  # terminated is on its way
             t0 = time.monotonic()
+            game.suspended = False
             self.to_game(game, signal.SIGSTOP if self.args.pause == "sigstop" else signal.SIGUSR1)
             game.paused = True
             if self.args.pause == "sigstop":
@@ -2395,7 +2401,7 @@ class Supervisor:
                 elif self.state == "paused" and a.pause == "coop" and self.load_overrun(game, now):
                     self.kill_game("hang", self.load_overrun(game, now) + " while paused")
                 elif (self.state == "paused" and a.pause == "coop" and game.last_beat
-                      and now - game.last_beat > a.heartbeat_deadline):
+                      and now - game.last_beat > self.paused_deadline(game, now)):
                     self.kill_game("hang", self.hang_detail(game, "no heartbeat while paused", now))
 
     def deadline(self, game, now):
@@ -2407,6 +2413,16 @@ class Supervisor:
         if game.first_frame and now - game.first_frame < a.warmup:
             return max(a.heartbeat_deadline, a.launch_deadline)
         return a.heartbeat_deadline
+
+    def paused_deadline(self, game, now):
+        """Heartbeat deadline for a cooperatively paused game. Once it has
+        stopped (its S) it sends a P every half second. Until then it's
+        still in a frame, which gets a running game's deadline, warmup and
+        all: the frame Home came in, or the one more a pause notice gives
+        it (couchmix_pause_notice), in which a Defold game saves. That
+        frame used to be judged by the paused 2 s, so a slow one early on
+        (shaders compiling) was a hang."""
+        return self.args.heartbeat_deadline if game.suspended else self.deadline(game, now)
 
     # ── stale games from a previous supervisor ──
     def pidfile(self):
