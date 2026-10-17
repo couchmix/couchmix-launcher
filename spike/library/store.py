@@ -12,6 +12,11 @@ filesystem:
   downloads/<id>.part          a download in progress, and .json to resume it
   saves/<profile>/<id>/        the game's saves, its /save in the jail (milestone 021);
                                uninstall and remove never touch it
+  caches/<id>/                 the game's shader cache, its /var/cache/mesa in the jail:
+                               Mesa's compiled shaders, kept between launches; not
+                               saves, so cleared by uninstall and remove, and by
+                               reconcile once its game has no tree (caches/dev-<name>/
+                               for a dev cart, while the cart is in --carts)
   profiles.json                the profiles, beside saves/ (--profiles)
 
 The supervisor is the only writer of game.json, always through a temp file,
@@ -359,6 +364,8 @@ class Library:
         self.root = a.library
         self.downloads = a.downloads
         self.saves_root = a.saves
+        self.caches_root = getattr(a, "caches", None) or os.path.join(
+            os.path.dirname(os.path.abspath(a.saves)), "caches")
         self.profiles_path = getattr(a, "profiles", None) or os.path.join(
             os.path.dirname(os.path.abspath(a.saves)), "profiles.json")
         self.profiles = []  # [{"id", "name", "color", "created"}], in the order they were made
@@ -403,6 +410,25 @@ class Library:
         return os.path.join(self.profile_dir(profile or self.active), gid)
 
     save_path = save_dir  # the name the game page and the bench know
+
+    def cache_dir(self, gid):
+        """The game's shader cache: a directory, the jail's /var/cache/mesa."""
+        return os.path.join(self.caches_root, gid)
+
+    def dev_cache_dir(self, label):
+        return os.path.join(self.caches_root, f"dev-{label}")
+
+    def clear_cache(self, name):
+        """caches/<name>/ renamed aside (caches/.trash-*), and deleted by the
+        writer once that's durable. True if there was one."""
+        path = os.path.join(self.caches_root, name)
+        if not os.path.lexists(path):
+            return False
+        trash = os.path.join(self.caches_root, f".trash-{name}-{time.time_ns()}")
+        os.rename(path, trash)
+        self.writer.dirty(self.caches_root)
+        self.writer.rmtree(trash)
+        return True
 
     def part(self, gid):
         return os.path.join(self.downloads, gid + ".part")
@@ -664,6 +690,7 @@ class Library:
             self.writer.rmtree(trash)
         except FileNotFoundError:
             pass  # already gone from the disk; forgetting it is all that's left
+        self.clear_cache(gid)
         del self.games[gid]
         self.sup.failures.pop(gid, None)
         self.sup.events.write("removed", id=gid)
@@ -1326,11 +1353,13 @@ class Library:
 
     def remove_tree(self, gid):
         """Uninstall's: installed.json first, so a crash part way leaves
-        half an install, which reconcile clears; then the tree."""
+        half an install, which reconcile clears; then the tree, and its
+        shader cache, which no other tree can use."""
         had = unlink(self.installed_path(gid))
         self.writer.dirty(self.dir(gid))
         had = self.trash(self.cart(gid)) or had
         self.trash(self.root_part(gid))
+        self.clear_cache(gid)
         return had
 
     def clear_half_install(self, gid):
@@ -1425,13 +1454,14 @@ class Library:
         a downloading record whose worker is gone becomes interrupted,
         stale temp files and half-done installs go, an install the record
         doesn't know is adopted from its installed.json, a record whose
-        tree is missing is no longer installed, and a wasm cart from before
+        tree is missing is no longer installed, a shader cache whose game
+        has no tree (or dev cart is gone) goes, and a wasm cart from before
         milestone 021 is deleted. Carts installed or refused for their
         format or runtime are judged by today's rule, and a cart refused by
         a rule since dropped or a cap since raised can be downloaded again
         (validate.refusal_lifted). Records from before profiles are moved
         over (migrate), and a deleted profile's saves go."""
-        for d in (self.root, self.downloads, self.saves_root):
+        for d in (self.root, self.downloads, self.saves_root, self.caches_root):
             os.makedirs(d, exist_ok=True)
         notes = []
         for name in sorted(os.listdir(self.root)):
@@ -1494,6 +1524,7 @@ class Library:
                 unlink(os.path.join(self.downloads, f))
                 self.writer.dirty(self.downloads)
                 notes.append(("sidecar_removed" if f.endswith(".json") else "download_removed", f))
+        self.reconcile_caches(notes)
         for name in sorted(os.listdir(self.saves_root)):
             path = os.path.join(self.saves_root, name)
             if name.startswith(".trash-"):
@@ -1513,6 +1544,32 @@ class Library:
         for what, detail in notes:
             self.sup.events.write("reconcile", what=what, detail=detail)
         return notes
+
+    def reconcile_caches(self, notes):
+        """Shader caches with nothing to run them: a removed or uninstalled
+        game's (a crash between its tree's going and its cache's), a dev
+        cart's that isn't in --carts any more, and the trash."""
+        try:
+            carts = getattr(self.sup.args, "carts", None)
+            dev = {os.path.splitext(n)[0] for n in os.listdir(carts)} if carts else set()
+        except OSError:
+            dev = set()
+        for name in sorted(os.listdir(self.caches_root)):
+            path = os.path.join(self.caches_root, name)
+            if name.startswith(".trash-"):
+                shutil.rmtree(path, ignore_errors=True)
+                notes.append(("trash_emptied", "caches/" + name))
+                continue
+            if name.startswith("dev-") and name[4:] in dev:
+                continue
+            if name in self.games and os.path.isdir(self.cart(name)):
+                continue
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                unlink(path)
+            self.writer.dirty(self.caches_root)
+            notes.append(("cache_removed", name))
 
     def reconcile_one(self, rec, notes):
         gid = rec["id"]

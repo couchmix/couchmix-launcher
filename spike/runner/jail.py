@@ -7,10 +7,11 @@ command line, the seccomp filter, and finding the game's pid.
 
 bwrap runs the game as the only thing in new user, pid, network, ipc, uts
 and cgroup namespaces: /usr read-only, the cart's tree read-only at /app,
-its saves at /save, a tmpfs /tmp, the GPU's nodes, its pads (the
-clones in /dev/couchmix-pads, as /dev/input), the Wayland, PipeWire and
-PipeWire's PulseAudio sockets, the shim, and nothing else. No capabilities,
-and a seccomp filter on top. Needs bubblewrap and python3-seccomp.
+its saves at /save, its shader cache at /var/cache/mesa (when it's given
+one), a tmpfs /tmp, the GPU's nodes, its pads (the clones in
+/dev/couchmix-pads, as /dev/input), the Wayland, PipeWire and PipeWire's
+PulseAudio sockets, the shim, and nothing else. No capabilities, and a
+seccomp filter on top. Needs bubblewrap and python3-seccomp.
 """
 
 import errno
@@ -34,6 +35,15 @@ BWRAP = "bwrap"
 JAIL_SHIM = "/run/couchmix/couchmix-shim.so"
 JAIL_DISK_AUDIO = "/run/couchmix/disk-audio.raw"
 TMP_BYTES = 256 << 20
+# The game's own shader cache (the supervisor's caches/<id>/): Mesa's
+# compiled shaders and pipelines, kept from one launch to the next so a
+# game doesn't compile them all again each time. Not saves: apart from
+# them, not counted in their space, not synced, cleared when the game is
+# removed. Mesa keeps it under CACHE_MESA_MAX; anything past CACHE_CAP is
+# the game's own doing, and the supervisor ends it for that.
+JAIL_CACHE = "/var/cache/mesa"
+CACHE_MESA_MAX = "128M"
+CACHE_CAP = 256 << 20
 # The game's pads: couchmix-input's clones of the real ones, whose nodes are
 # made here (spike/input/virtualpad.py). The jail's /dev/input is this, so
 # a game never sees a real pad or a keyboard.
@@ -210,9 +220,11 @@ class Jail:
 
     def __init__(self, root, save_dir, man, *, heartbeat_fd=None, control_fd=None, fullscreen=False,
                  environ=None, extra_env=None, input_dir=PADS_DIR, dri=None, bwrap=BWRAP, shim=None,
-                 die_with_parent=True):
+                 die_with_parent=True, cache_dir=None):
         self.root = os.path.abspath(root)
         self.save_dir = os.path.abspath(save_dir)
+        # Without one, Mesa's cache is in /tmp with the rest, and goes with it.
+        self.cache_dir = os.path.abspath(cache_dir) if cache_dir else None
         self.man = man
         self.heartbeat_fd = heartbeat_fd
         self.control_fd = control_fd
@@ -250,8 +262,9 @@ class Jail:
         e.update({
             "HOME": "/save", "PATH": "/usr/bin:/bin", "USER": self.user, "LOGNAME": self.user,
             "TMPDIR": "/tmp", "XDG_RUNTIME_DIR": f"/run/user/{uid}",
-            # Caches (Mesa's shaders, fontconfig's) aren't saves: they'd
+            # Caches (fontconfig's, a game's own) aren't saves: they'd
             # count against the save space, and come back on their own.
+            # Mesa's shaders are kept in the game's cache, when it has one.
             "XDG_CACHE_HOME": "/tmp/.cache",
             "SDL_VIDEO_WAYLAND_WMCLASS": APP_ID, "SDL_VIDEO_X11_WMCLASS": APP_ID, "SDL_APP_ID": APP_ID,
             "SDL_APP_NAME": APP_ID, "SDL_AUDIO_DEVICE_APP_NAME": APP_ID,
@@ -274,6 +287,9 @@ class Jail:
         })
         if self.shim:
             e["LD_PRELOAD"] = JAIL_SHIM
+        if self.cache_dir:
+            e["MESA_SHADER_CACHE_DIR"] = JAIL_CACHE
+            e["MESA_SHADER_CACHE_MAX_SIZE"] = CACHE_MESA_MAX
         if self.wayland_socket():
             e["WAYLAND_DISPLAY"] = "wayland-0"
             e["XDG_SESSION_TYPE"] = "wayland"
@@ -334,6 +350,8 @@ class Jail:
               "--ro-bind", self.root, "/app", "--bind", self.save_dir, "/save",
               "--size", str(TMP_BYTES), "--tmpfs", "/tmp",
               "--proc", "/proc", "--dev", "/dev"]
+        if self.cache_dir:
+            a += ["--bind", self.cache_dir, JAIL_CACHE]
         for node in self.dri:
             a += ["--dev-bind", node, node]
         if self.dri:

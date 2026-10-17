@@ -100,6 +100,18 @@ def fsync_dir(path):
         os.close(fd)
 
 
+def cache_over(path, max_bytes, max_files=SAVE_FILES_CAP):
+    """A sentence if the game's shader cache holds more than max_bytes or
+    max_files files, else None. Mesa keeps its own under the size it's
+    given; more is the game's own doing, and it's ended for it."""
+    total, files, _ = scan(path, max_files)
+    if files > max_files:
+        return f"its shader cache is over {max_files} files"
+    if total > max_bytes:
+        return f"its shader cache takes {size(total)}, more than the {size(max_bytes)} it may have"
+    return None
+
+
 class SaveWatch:
     def __init__(self, path, max_bytes, max_files=SAVE_FILES_CAP):
         self.path = path

@@ -96,7 +96,8 @@ class Manifest(unittest.TestCase):
     def test_env(self):
         self.assertEqual(self.ok(env={"GAME_DATA": "/app/assets"}).env, {"GAME_DATA": "/app/assets"})
         for k in ("LD_PRELOAD", "COUCHMIX_HEARTBEAT_FD", "HOME", "PATH", "SDL_VIDEODRIVER", "XDG_RUNTIME_DIR",
-                  "WAYLAND_DISPLAY", "1X", "A-B", ""):
+                  "WAYLAND_DISPLAY", "MESA_SHADER_CACHE_DIR", "MESA_SHADER_CACHE_MAX_SIZE",
+                  "MESA_DISK_CACHE_MULTI_FILE", "1X", "A-B", ""):
             self.refused("bad_env", {"couchmix": 1, "exec": ["bin/game"], "env": {k: "x"}})
         self.refused("bad_env", {"couchmix": 1, "exec": ["bin/game"], "env": {"A": 1}})
 
@@ -255,6 +256,17 @@ class Command(unittest.TestCase):
         self.assertNotIn("WAYLAND_DISPLAY", e)  # its socket doesn't exist here
         self.assertEqual(e["SDL_VIDEO_WAYLAND_WMCLASS"], "couchmix-game")
         self.assertEqual(e["COUCHMIX_APP_ID"], "couchmix-game")  # the shim's, for every window
+        self.assertNotIn("MESA_SHADER_CACHE_DIR", e)  # no cache given: Mesa's is in /tmp, with XDG_CACHE_HOME
+        self.assertEqual(e["XDG_CACHE_HOME"], "/tmp/.cache")
+
+    def test_shader_cache(self):
+        j = self.jail(cache_dir="/caches/x")
+        e = j.env()
+        self.assertEqual((e["MESA_SHADER_CACHE_DIR"], e["MESA_SHADER_CACHE_MAX_SIZE"]), ("/var/cache/mesa", "128M"))
+        self.assertEqual(e["XDG_CACHE_HOME"], "/tmp/.cache")
+        s = " ".join(j.argv(10, 11, 12, 13))
+        self.assertIn("--bind /caches/x /var/cache/mesa", s)
+        self.assertNotIn("/var/cache/mesa", " ".join(self.jail().argv(10, 11, 12, 13)))
 
     def test_argv(self):
         j = self.jail()
@@ -412,6 +424,55 @@ class Walls(unittest.TestCase):
         self.assertTrue(beats and beats[0].startswith("I 1 "), beats[:3])
         self.assertTrue(any(b.startswith("F ") for b in beats), beats[:3])
         shutil.rmtree(save)
+
+
+HELLO_GL = os.path.join(SPIKE, "carts", "out", "hello_gl.cmx")
+
+
+@unittest.skipUnless(jail_works() and os.path.isfile(HELLO_GL) and os.environ.get("WAYLAND_DISPLAY"),
+                     "needs the jail (as Walls does) and the sim's labwc (. sim/start-labwc.sh)")
+class ShaderCache(unittest.TestCase):
+    """Mesa's shader cache, kept between runs in the cache directory the
+    jail is given (its /var/cache/mesa): hello_gl's shaders compiled the
+    first time and found there the second (Mesa says so at exit with
+    MESA_SHADER_CACHE_SHOW_STATS, which the jail passes on), and nothing
+    of it in the saves."""
+
+    def run_once(self, cache, save):
+        env = dict(os.environ, MESA_SHADER_CACHE_SHOW_STATS="true")
+        p = subprocess.Popen([sys.executable, "-m", "runner.run", HELLO_GL, "--save-dir", save, "--cache-dir", cache],
+                             cwd=SPIKE, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            out, end = "", time.monotonic() + 20
+            while "alive" not in out and time.monotonic() < end:  # its 120th frame
+                if select.select([p.stdout], [], [], 0.5)[0]:
+                    line = p.stdout.readline()
+                    if not line:
+                        break
+                    out += line
+            p.terminate()
+            out += p.communicate(timeout=20)[0]
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.communicate()
+        stats = [line for line in out.splitlines() if line.startswith("disk shader cache:")]
+        self.assertTrue(stats, out)
+        hits, misses = (int(x.split("=")[1]) for x in stats[-1].split(":", 1)[1].split(","))
+        return hits, misses
+
+    def test_compiled_once_found_after(self):
+        top = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, top)
+        cache, save = os.path.join(top, "cache"), os.path.join(top, "save")
+        os.makedirs(save)
+        hits, misses = self.run_once(cache, save)
+        self.assertEqual(hits, 0)
+        self.assertGreater(misses, 0)
+        self.assertTrue(os.listdir(cache), "Mesa's cache, in the directory given")
+        again = self.run_once(cache, save)
+        self.assertEqual(again, (misses, 0), "every shader found the second time")
+        self.assertEqual(os.listdir(save), [])
 
 
 @unittest.skipUnless(jail_works() and os.path.isfile(TOPLEVEL) and shutil.which("wlrctl")

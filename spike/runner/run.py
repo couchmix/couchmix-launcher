@@ -1,6 +1,6 @@
 """couchmix-run: a cart in the jail, from a shell (docs/MILESTONE_021.md).
 
-  python3 -m runner.run CART [--save-dir DIR] [--fullscreen] [--print]   (from spike/)
+  python3 -m runner.run CART [--save-dir DIR] [--cache-dir DIR] [--fullscreen] [--print]   (from spike/)
 
 CART is a cart's tree (manifest.json and its program) or a .cmx, which is
 unpacked to a temporary directory first. The game's heartbeat goes to
@@ -54,6 +54,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(description="Run a cart in the jail.")
     p.add_argument("cart", help="a cart tree or a .cmx")
     p.add_argument("--save-dir", help="the game's saves (default: a temporary directory)")
+    p.add_argument("--cache-dir", help="the game's shader cache, kept between runs (default: none, Mesa's "
+                                       "cache is in the jail's /tmp)")
     p.add_argument("--fullscreen", action="store_true")
     p.add_argument("--print", action="store_true", help="print the bwrap command and exit")
     a = p.parse_args(argv)
@@ -78,8 +80,10 @@ def main(argv=None):
 
     hb = os.environ.get("COUCHMIX_HEARTBEAT_FD")
     ctl_r, ctl_w = os.pipe()
+    if a.cache_dir:
+        os.makedirs(a.cache_dir, exist_ok=True)
     j = jail.Jail(root, save, man, heartbeat_fd=int(hb) if hb else None, control_fd=ctl_r,
-                  fullscreen=a.fullscreen)
+                  fullscreen=a.fullscreen, cache_dir=a.cache_dir)
     try:
         args, fds = j.build()
     except RuntimeError as e:

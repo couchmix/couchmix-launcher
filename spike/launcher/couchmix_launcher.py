@@ -165,6 +165,7 @@ REASONS = {
     "no_present": "draws its picture in a way this console doesn't support",
     "bad_tree": "has files in it that this console doesn't accept",
     "save_too_large": "needs more save space than it's allowed",
+    "cache_too_large": "used more of the console's storage than it's allowed",
     "missing_library": "needs software this console doesn't have",
     "jail_failed": "couldn't be started: the console couldn't set up its sandbox",
     "not_installed": "isn't installed",

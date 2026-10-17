@@ -615,6 +615,110 @@ class KeepsSaves(Base):
         self.assertEqual(self.c.call("library")["games"], [])
 
 
+class ShaderCache(Base):
+    """A game's shader cache (milestone 021, after the old runner's): Mesa's
+    compiled shaders kept between launches in caches/<id>/ (a dev cart's
+    caches/dev-<name>/), the jail's /var/cache/mesa, so a game doesn't
+    compile them all at every start. Not saves: apart from them, not in
+    their space, shared by the profiles, cleared by uninstall and remove;
+    past its cap it ends the game, and goes."""
+
+    def setUp(self):
+        super().setUp()
+        self.srv.put("/small.cmx", cart(manifest={**DEFAULT_MANIFEST, "save": {"max_bytes": 64 * 1024}}))
+
+    def bound(self):
+        start = self.starts()[-1]
+        return start["binds"].get("/var/cache/mesa"), start["env"]
+
+    def test_each_game_has_its_own_beside_its_saves(self):
+        gid = self.install("/game.cmx")
+        self.assertEqual(self.launch_and_quit(gid, 0.3)["reason"], "quit")
+        cache, env = self.bound()
+        self.assertEqual(cache, self.sup.cache_path(gid))
+        self.assertTrue(os.path.isdir(cache))
+        self.assertEqual((env["MESA_SHADER_CACHE_DIR"], env["MESA_SHADER_CACHE_MAX_SIZE"]), ("/var/cache/mesa", "128M"))
+        self.assertEqual(env["XDG_CACHE_HOME"], "/tmp/.cache")
+        # Another profile: its own saves, the same cache.
+        pid = self.c.call("add_profile", name="Two", color=1)["id"]
+        self.assertTrue(self.c.call("set_profile", id=pid)["ok"])
+        self.assertEqual(self.launch_and_quit(gid, 0.3)["reason"], "quit")
+        self.assertEqual(self.bound()[0], cache)
+        self.assertNotEqual(self.starts()[-1]["binds"]["/save"], self.starts()[0]["binds"]["/save"])
+        # A dev cart's is its own.
+        self.dev_cart("probe.cmx")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", cart="probe.cmx")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        self.c.call("quit")
+        self.ended(m)
+        self.assertEqual(self.bound()[0], self.sup.cache_path("dev-probe"))
+
+    def test_its_not_in_the_saves_space(self):
+        set_fake_mode(self.root, "cache")
+        gid = self.install("/small.cmx")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(1.0)
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit")
+        db = os.path.join(self.sup.cache_path(gid), "mesa_shader_cache_db", "part0", "mesa_cache.db")
+        self.assertEqual(os.path.getsize(db), 128 * 1024, "twice the save space, and the game played on")
+        self.assertEqual(os.listdir(self.sup.save_path(gid)), ["save.bin"])
+        self.assertEqual(self.game(gid)["save"]["bytes"], len(b"fakesave"))
+
+    def test_past_its_cap_it_ends_the_game_and_goes(self):
+        set_fake_mode(self.root, "big_cache")
+        gid = self.install("/game.cmx")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        term = self.ended(m, timeout=20)
+        self.assertEqual(term["reason"], "cache_too_large", self.sup.output())
+        self.assertIn("its shader cache takes 256.0 MiB", term["detail"])
+        self.assertTrue(self.c.call("sync")["ok"])
+        self.assertFalse(os.path.exists(self.sup.cache_path(gid)))
+        self.assertEqual([e["game"] for e in self.sup.events() if e["kind"] == "cache_cleared"], [gid])
+        self.assertEqual(os.listdir(os.path.join(self.root, "caches")), [], "and its trash")
+        self.assertEqual(self.game(gid)["save"]["state"], "saved", "its saves are left as they are")
+        set_fake_mode(self.root, "run")
+        self.assertEqual(self.launch_and_quit(gid, 0.3)["reason"], "quit", "the next launch starts afresh")
+
+    def test_uninstall_and_remove_clear_it(self):
+        set_fake_mode(self.root, "cache")
+        gid = self.install("/game.cmx")
+        self.launch_and_quit(gid, 0.5)
+        self.assertTrue(os.listdir(self.sup.cache_path(gid)))
+        self.assertTrue(self.c.call("uninstall", id=gid)["ok"])
+        self.assertTrue(self.c.call("sync")["ok"])
+        self.assertFalse(os.path.exists(self.sup.cache_path(gid)))
+        self.assertTrue(self.game(gid)["has_save"])
+        m = self.c.mark()
+        self.c.call("download", id=gid)
+        self.assertEqual(self.wait_download(gid, m)["state"], "installed")
+        self.launch_and_quit(gid, 0.5)
+        self.assertTrue(os.listdir(self.sup.cache_path(gid)))
+        self.assertEqual(self.c.call("remove", id=gid)["save_kept"], True)
+        self.assertTrue(self.c.call("sync")["ok"])
+        self.assertFalse(os.path.exists(self.sup.cache_path(gid)))
+        self.assertEqual(os.listdir(os.path.join(self.root, "caches")), [])
+
+    def test_reconcile_clears_caches_with_nothing_to_run_them(self):
+        gid = self.install("/game.cmx")
+        other = self.install("/other.cmx")
+        self.dev_cart("probe.cmx")
+        caches = os.path.join(self.root, "caches")
+        for name in (gid, other, "0123456789abcdef", "dev-probe", "dev-gone", f".trash-{gid}-1"):
+            os.makedirs(os.path.join(caches, name, "mesa_shader_cache_db"), exist_ok=True)
+        shutil.rmtree(self.sup.cart_path(other))  # a crash between the tree's going and its cache's
+        self.sup.kill()
+        self.c = self.sup.start()
+        self.assertEqual(sorted(os.listdir(caches)), sorted([gid, "dev-probe"]))
+        notes = {(e["what"], e["detail"]) for e in self.sup.events() if e["kind"] == "reconcile"}
+        for name in (other, "0123456789abcdef", "dev-gone"):
+            self.assertIn(("cache_removed", name), notes)
+
+
 class ClassifyExit(unittest.TestCase):
     """Why a game ended (milestone 021): the loader's line for a library
     the console lacks, bwrap's own for a jail it couldn't build, both only

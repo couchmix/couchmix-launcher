@@ -257,7 +257,8 @@ wc_init's too) may go past --launch-deadline up to --load-deadline from its
 start. The run's log is cut (--run-log-max) during loads as during frames.
 
 Repeated failures: --max-failures abnormal exits in a row (a crash, trap,
-hang, OOM kill, tasks_max, save_too_large, launch timeout or force quit;
+hang, OOM kill, tasks_max, save_too_large, cache_too_large, launch timeout
+or force quit;
 not the runner's refusals, which make a game unplayable, nor jail_failed,
 bwrap unable to build the jail, which is the console's trouble and not the
 game's) and the game or dev cart is
@@ -313,7 +314,7 @@ import zipfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library import store, validate  # noqa: E402
 from runner import jail as cartjail, manifest as cartmanifest  # noqa: E402
-from runner.saves import SaveWatch  # noqa: E402
+from runner.saves import SaveWatch, cache_over  # noqa: E402
 
 LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "discard_download",
                     "uninstall", "remove",
@@ -630,13 +631,14 @@ class Game:
     nothing but a kill's reason is sent its way."""
 
     def __init__(self, cart, log_path, frames_path, game_id=None, save_path=None, spec=None,
-                 frames_max=16 << 20, profile=None, man=None, tree=None, stem=None):
+                 frames_max=16 << 20, profile=None, man=None, tree=None, stem=None, cache_path=None):
         self.cart = cart            # dev cart file name, or the library id
         self.game_id = game_id      # library id, or None for a dev cart
         self.profile = profile      # the profile it was launched for: its save, playtime and plays
         self.spec = spec or {}      # launch()'s arguments, to launch it again
         self.restart = False        # launch it again once it has exited
         self.save_path = save_path
+        self.cache_path = cache_path  # its shader cache, the jail's /var/cache/mesa
         self.man, self.tree = man, tree  # its manifest and its tree, for the jail
         self.stem = stem  # its run's files in runs/, <stem>.log and .frames
         self.started_wall = time.time()
@@ -1011,6 +1013,7 @@ class Supervisor:
                     return {"ok": False, "error": problem}
                 key, gid, tree = game, game, self.library.cart(game)
                 save_dir = self.game_save_dir(game, profile)
+                cache_dir = self.library.cache_dir(game)
                 label = game
                 problem = problem or self.precheck_limits(key, info)
             else:
@@ -1021,6 +1024,7 @@ class Supervisor:
                 key, gid = cart, None
                 label = os.path.splitext(cart)[0]
                 save_dir = os.path.join(self.library.profile_dir(profile), f"dev-{label}")
+                cache_dir = self.library.dev_cache_dir(label)
                 self.dev_build(cart)
                 info, tree, problem = self.check_dev_cart(cart, path)
                 problem = problem or self.precheck_limits(key, info)
@@ -1039,12 +1043,14 @@ class Supervisor:
             if extra_args:
                 man.exec = man.exec + [str(a) for a in extra_args]
             os.makedirs(save_dir, exist_ok=True)
+            os.makedirs(cache_dir, exist_ok=True)
 
             self.launch_seq += 1
             os.makedirs(self.run_dir, exist_ok=True)
             stem = f"{self.launch_seq:06d}-{label}"
             g = self.game = Game(key, os.path.join(self.run_dir, stem + ".log"),
                                  os.path.join(self.run_dir, stem + ".frames"), game_id=gid, save_path=save_dir,
+                                 cache_path=cache_dir,
                                  spec={"cart": cart, "extra_args": list(extra_args), "game": game,
                                        "profile": profile},
                                  frames_max=self.frames_max, profile=profile, man=man, tree=tree, stem=stem)
@@ -1165,7 +1171,8 @@ class Supervisor:
             extra_env[k] = v
         j = cartjail.Jail(g.tree, save_dir, man, heartbeat_fd=w, control_fd=ctl_r,
                           fullscreen="--fullscreen" in self.args.runner_arg, environ=env,
-                          extra_env=extra_env, bwrap=self.args.bwrap, die_with_parent=False)
+                          extra_env=extra_env, bwrap=self.args.bwrap, die_with_parent=False,
+                          cache_dir=g.cache_path)
         try:
             jail_cmd, fds = j.build()
         except (OSError, RuntimeError) as e:
@@ -1217,7 +1224,7 @@ class Supervisor:
         self.save_failures(key)  # the launch is pending
         self.events.write("launch", cart=key, game=gid, pid=proc.pid, unit=unit, cmd=cmd,
                           video_driver=env.get("SDL_VIDEODRIVER"), log=g.log_path, frames=g.frames_path,
-                          save=save_dir, profile=profile, network="none")
+                          save=save_dir, cache=g.cache_path, profile=profile, network="none")
         if gid:
             g.played_before = self.library.mark_played(gid, profile)
         g.hb_thread = threading.Thread(target=self.read_heartbeat, args=(g,), daemon=True)
@@ -1265,7 +1272,13 @@ class Supervisor:
         Each save that settles is synced here (sync_saves), on this thread:
         not the game's, which never waits for the card, nor the loop's. The
         last one, written as the game quit, is synced before the game is
-        said to have ended: wait_game joins this thread first."""
+        said to have ended: wait_game joins this thread first.
+
+        Its shader cache is looked at too: Mesa keeps its own under
+        jail.CACHE_MESA_MAX, and a cache past jail.CACHE_CAP is the game
+        filling the console's card where nothing counts it, which ends it
+        (cache_too_large). Over the cap when the game has gone, it's
+        cleared for the next launch."""
         while True:
             gone = game.proc.poll() is not None
             if not gone:
@@ -1276,6 +1289,7 @@ class Supervisor:
                     saved, over = game.saves.poll()  # nothing more to come
             except OSError:
                 saved, over = False, None
+            cache_full = cache_over(game.cache_path, cartjail.CACHE_CAP) if game.cache_path else None
             with self.lock:
                 if saved:
                     self.events.write("saved", cart=game.cart, game=game.game_id, bytes=game.saves.total)
@@ -1284,6 +1298,14 @@ class Supervisor:
                 if over and not gone and self.game is game and not game.kill_reason:
                     self.kill_game("save_too_large", over)
                     break
+                if cache_full and not gone and self.game is game and not game.kill_reason:
+                    self.kill_game("cache_too_large", cache_full)
+                if cache_full and gone:
+                    self.events.write("cache_cleared", cart=game.cart, game=game.game_id, detail=cache_full)
+                    try:
+                        self.library.clear_cache(os.path.basename(game.cache_path))
+                    except OSError as e:
+                        self.events.write("cache_clear_failed", cart=game.cart, game=game.game_id, error=str(e))
             if saved:
                 self.sync_saves(game)
             if gone:

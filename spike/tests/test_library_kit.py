@@ -592,6 +592,11 @@ class Supervisor:
         """The game's saves: a directory, its /save."""
         return os.path.join(self.dirs["saves"], profile, gid)
 
+    def cache_path(self, name):
+        """A game's shader cache (name: its id, or dev-<cart>): its
+        /var/cache/mesa, beside the saves."""
+        return os.path.join(self.root, "caches", name)
+
 
 FAKE_RUNNER = r'''#!/usr/bin/env python3
 # A stand-in for bwrap and the game in its jail (milestone 021): reads the
@@ -613,7 +618,9 @@ FAKE_RUNNER = r'''#!/usr/bin/env python3
 # (its one save as it quits, not at frame 5); forged (the old runner's L, W
 # and E lines, which a game can write too, at frame 3); big_save (a
 # save past COUCHMIX_SAVE_MAX at frame 10); many_saves (10,001 files at
-# frame 10); exit_early (exit 0 at frame
+# frame 10); cache (128 KiB into its shader cache, bound at
+# /var/cache/mesa, at frame 3, as Mesa writes it); big_cache (a file past
+# the cache's 256 MiB cap there at frame 10); exit_early (exit 0 at frame
 # 12); stuck_exit (never exits after a quit); spin (a loop at frame 30);
 # load, load_log, load_twice, load_stall, load_flat, load_quiet,
 # load_endless (at frame 30), load_first, load_first_endless (before the
@@ -656,6 +663,7 @@ if mode == "jail_failed":
     print("bwrap: Creating new namespace failed: Operation not permitted", file=sys.stderr, flush=True)
     sys.exit(1)
 save_dir = binds.get("/save")
+cache_dir = binds.get("/var/cache/mesa")
 us = lambda: int(time.monotonic() * 1e6)
 
 
@@ -830,6 +838,13 @@ def game():
         if frame == 10 and save_dir and mode == "big_save":
             with open(os.path.join(save_dir, "huge.bin"), "wb") as f:
                 f.truncate(int(env.get("COUCHMIX_SAVE_MAX", "0")) + 1)
+        if frame == 3 and cache_dir and mode == "cache":
+            os.makedirs(os.path.join(cache_dir, "mesa_shader_cache_db", "part0"), exist_ok=True)
+            with open(os.path.join(cache_dir, "mesa_shader_cache_db", "part0", "mesa_cache.db"), "wb") as f:
+                f.write(b"s" * (128 << 10))
+        if frame == 10 and cache_dir and mode == "big_cache":
+            with open(os.path.join(cache_dir, "huge.bin"), "wb") as f:
+                f.truncate((256 << 20) + 1)
         if frame == 10 and save_dir and mode == "many_saves":
             os.makedirs(os.path.join(save_dir, "many"), exist_ok=True)
             for n in range(10001):
