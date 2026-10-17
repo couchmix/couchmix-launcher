@@ -236,6 +236,53 @@ scripts (25) passed before them; the fixes changed neither's code but
 hashes now; they differed from setup.sh before this (the package list
 and the pads' tmpfiles line), and still do.
 
+### For the gamebox's Defold extension
+
+The gamebox's `couchmix` extension for stock Defold 1.14.0 (release
+logs, stats, rumble, a pause listener; the couchmix-glue prototype)
+needed three things of the console. All three are in, checked in the
+sim (`couchmix-sim:m021`), not yet on the Pi.
+
+- **A pause notice.** A paused game is stopped inside its present: no
+  Lua runs, and under headless labwc GLFW sees no focus change, so an
+  extension never learned of a pause. The shim exports
+  `couchmix_pause_notice` and `couchmix_pause_state` (The runner
+  contract): a game that asks has one frame more after `S`, and can tell
+  a pause coming, over, or called off. The prototype's extension,
+  unchanged, on its glue cart in the jail: the listener got pause, saved,
+  resume; from a second pause, pause, saved, then resume as Close game
+  let it go, and `final()` saved. `S` came 40 and 42 ms after the byte.
+- **Rumble that can't hold the game.** The review of the prototype found
+  GLFW's `EVIOCGABS` waits on a clone's node while an upload to it is
+  unanswered. couchmix-input answers uploads on a thread of its own now
+  (Pads). With the real service, a stick moving at 1 kHz, uploads every
+  16 ms and a second pad plugged in and out: uploads took up to 133 and
+  137 ms before, 3.7 and 3.5 ms after; the game's once-a-frame input
+  poll, as GLFW 3.4's, up to 9.0 and 23.3 ms before, 1.5 and 3.3 ms
+  after. Without the plugging both were under 2.5 ms either way.
+- **A quiet quit from play.** Close game from the Home menu was silent
+  already (5120355). A quit that finds a Defold game playing (a restart,
+  the dev tool's quit) wasn't: Defold deletes its OpenAL sources as it
+  closes, and the alhello cart's tone ran at full level (0.216) to the
+  device's close, cut off mid-wave, in both runs. The shim fades a
+  playing game's sound as the `Q` comes (The runner contract, Quit): in
+  three quits from play the tone ramped down over 40 ms and the last 30
+  to 50 ms before the close were silent, with no step between samples
+  bigger than the tone's own (0.012).
+
+Their tests: the shim's `shim_notice_test` (the notice, the stop a frame
+on, a Resume calling it off, a quit, two threads counted once) and a
+quit while playing in its SDL2, SDL3 and OpenAL tests;
+couchmix-input's service answering a stand-in clone's upload with its
+loop not running, and `ForceFeedbackTest`, a real clone's uploads
+answered while the main thread spins in Python. The uinput tests' devices
+carry a tag unique to the run in their names, and in a container with a
+/dev of its own the tests make their nodes, and only theirs. In the sim:
+the shim's runs (10 times over), the runner's 31, the library's 453 (8
+skipped), the scopes' 22 and couchmix-input's 84 as root with uinput; on
+the Mac, couchmix-input's 84 (14 skipped) and the launcher's console
+tests (473).
+
 ### What ran
 
 In the sim (Docker on the Mac, the `:m021` images) and on the Mac:
@@ -673,9 +720,9 @@ thread's) and the clone node's lock, which the game's next read of the
 pad waits on (GLFW's `EVIOCGABS` after each report), so it mustn't wait
 behind couchmix-input's loop. Answered from the loop, with a second pad
 plugged in and out every second (SDL opening it, its clone made), a
-game's uploads every 16 ms took up to 133 ms in the sim (p99 11.7 ms);
-from their own thread, up to 3.7 ms (p99 0.3 ms). What the game plays
-goes back to the loop for the motors.
+game's uploads every 16 ms took up to 133 and 137 ms in two 20 s runs in
+the sim (p99 11.7 and 11.3 ms); from their own thread, up to 3.7 and
+3.5 ms. What the game plays goes back to the loop for the motors.
 couchmix-input recognizes its clones by their phys, `couchmix/padN`, and
 never opens them: SDL would upload a rumble effect to one, which only
 couchmix-input could answer.

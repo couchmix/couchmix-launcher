@@ -22,12 +22,12 @@
  *   - a pause: COUCHMIX_CONTROL_FD carries one byte at a time from the
  *     supervisor, S (pause), R (resume), Q (quitting: let a paused game
  *     go, to the SIGTERM that follows, or the close of its window that
- *     went before; a playing one's sound faded out). A thread reads it; the next present blocks while
- *     paused, or on a still screen the next event pump. SDL's events are
- *     pumped while it waits, so the game's Wayland connection stays
- *     drained, and an SDL_QUIT (SIGTERM) lets it go. Pads need nothing
- *     here: couchmix-input lets the game's pads go at a pause and passes
- *     on only what changes after.
+ *     went before; a playing one's sound faded out). A thread reads it;
+ *     the next present blocks while paused, or on a still screen the
+ *     next event pump. SDL's events are pumped while it waits, so the
+ *     game's Wayland connection stays drained, and an SDL_QUIT (SIGTERM)
+ *     lets it go. Pads need nothing here: couchmix-input lets the game's
+ *     pads go at a pause and passes on only what changes after.
  *   - audio faded out at a pause and in at the resume: SDL2's callbacks
  *     aren't called while paused (the device plays silence); SDL3's
  *     devices, and OpenAL's (by their contexts' listener gain), have
