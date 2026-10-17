@@ -715,6 +715,10 @@ static void fade(int pause)
     if (pause) {
         for (int i = 0; i < f.n3; i++)
             sdl3.pause(f.id3[i]);
+        /* OpenAL takes a gain at its next mix, ~21 ms apart: one more, so
+         * the silence is mixed before the device stops. */
+        if (f.nal)
+            usleep(FADE_MS * 1000 / 2);
         al_devices(&f, 1);
     }
 }
