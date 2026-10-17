@@ -86,8 +86,11 @@ echo "user manager controllers: $(cat /sys/fs/cgroup/user.slice/user-$UID_.slice
 # makes them itself only as root (the plain sim); without them every launch
 # waits out the supervisor's --pads-wait and the game has no pads. A node
 # whose device has gone, or isn't a clone any more, is removed.
-# Without set -e: while no pad is plugged in, the glob matches nothing and
-# chgrp fails, which would end the loop for good.
+# Only nodes that need it are touched: a chgrp or chmod fires inotify's
+# IN_ATTRIB on /dev/input even when nothing changes, and couchmix-input
+# wakes on it, ten times a second here (the bench's screen_sleep measured
+# the launcher at 2.6% of a core while dimmed, 1.7% at five times).
+# Without set -e: a failed command must not end the loop for good.
 pad_nodes() {
   for d in /sys/class/input/event*; do
     case $(cat "$d/device/phys" 2>/dev/null) in
@@ -106,7 +109,8 @@ pad_nodes() {
   done
 }
 ( set +e; while sleep 0.1; do
-    chgrp input /dev/input/event* 2>/dev/null; chmod g+rw /dev/input/event* 2>/dev/null
+    find /dev/input -maxdepth 1 -name 'event*' \( ! -group input -o ! -perm -g=rw \) \
+      -exec chgrp input {} + -exec chmod g+rw {} + 2>/dev/null
     pad_nodes 2>/dev/null
   done ) &
 fixer=$!
