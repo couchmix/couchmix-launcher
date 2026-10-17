@@ -461,7 +461,11 @@ class Supervisor:
                     "--carts", self.dirs["carts"], "--results", self.dirs["results"],
                     "--library", self.dirs["library"], "--downloads", self.dirs["downloads"],
                     "--saves", self.dirs["saves"], "--bwrap", runner,
+                    # Offscreen GL is Mesa's llvmpipe, whose worker threads
+                    # can leave a GL game hung in SDL_Quit after it saves
+                    # (then killed at the quit grace): one thread, none hang.
                     "--video-driver", "offscreen", "--game-env", "SDL_AUDIODRIVER=dummy",
+                    "--game-env", "LP_NUM_THREADS=0",
                     "--download-stall", "3",
                     "--download-reserve", "0", "--launch-deadline", "20", *extra]
         self.proc = None
