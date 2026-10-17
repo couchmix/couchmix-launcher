@@ -659,6 +659,7 @@ class Game:
         # ahead without them.
         self.go = threading.Event()
         self.pads = None
+        self.pad_devs = {}  # node -> the device number pads_ready said it has
         self.pads_due = None
         self.first_frame = None
         self.last_beat = None
@@ -1078,17 +1079,36 @@ class Supervisor:
 
     def pads_ready(self, pads):
         """couchmix-input made the launching game's pads: the game may start
-        once their nodes are where its jail looks. Anything else (a launch
-        that went ahead without them, no launch at all) is too late, and
+        once their nodes are where its jail looks, each the device it names
+        (a node named for its slot may still be the slot's last clone's,
+        until udev's remove for it has run). Anything else (a launch that
+        went ahead without them, no launch at all) is too late, and
         nothing."""
         g = self.game
-        nodes = [p["node"] for p in pads if isinstance(p, dict) and isinstance(p.get("node"), str)
-                 and os.path.isabs(p["node"])] if isinstance(pads, list) else []
+        nodes, devs = [], {}
+        for p in pads if isinstance(pads, list) else []:
+            if not (isinstance(p, dict) and isinstance(p.get("node"), str) and os.path.isabs(p["node"])):
+                continue
+            nodes.append(p["node"])
+            dev = p.get("dev")
+            if isinstance(dev, list) and len(dev) == 2 and all(type(x) is int and x >= 0 for x in dev):
+                devs[p["node"]] = os.makedev(*dev)
         if not g or g.proc is not None or g.go.is_set():
             return {"ok": True, "waited": False}
-        g.pads = nodes
+        g.pads, g.pad_devs = nodes, devs
         g.go.set()
         return {"ok": True, "waited": True}
+
+    @staticmethod
+    def pad_there(game, node):
+        """node is in place: there, and the device pads_ready said, if it
+        said one."""
+        want = game.pad_devs.get(node)
+        try:
+            st = os.stat(node)
+        except OSError:
+            return False
+        return want is None or st.st_rdev == want
 
     def start_when_ready(self, game, conn):
         """A launch waiting for its pads, on a thread of its own: bwrap
@@ -1101,7 +1121,7 @@ class Supervisor:
         # On the console udev makes the nodes (couchmix-pad-node), a moment
         # after couchmix-input has made the clones.
         while (nodes and not game.kill_reason and time.monotonic() < game.pads_due
-               and not all(os.path.exists(n) for n in nodes)):
+               and not all(self.pad_there(game, n) for n in nodes)):
             time.sleep(0.005)
         with self.lock:
             if self.game is not game:
@@ -1111,7 +1131,7 @@ class Supervisor:
                 r = {"ok": True, "pid": None, "unit": None, "ended": game.kill_reason}
             else:
                 self.events.write("pads", cart=game.cart, game=game.game_id, ready=game.pads is not None,
-                                  nodes=nodes, missing=[n for n in nodes if not os.path.exists(n)],
+                                  nodes=nodes, missing=[n for n in nodes if not self.pad_there(game, n)],
                                   waited=time.monotonic() - game.started)
                 r = self.start_game(game)
                 if not r.get("ok"):

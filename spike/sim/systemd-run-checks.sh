@@ -82,10 +82,11 @@ echo "user manager controllers: $(cat /sys/fs/cgroup/user.slice/user-$UID_.slice
 # Stand-in for udev, which can't see device events in the container: give
 # new input nodes to the input group so the couch user's processes can read
 # them, and make couchmix-input's clones' nodes in /dev/couchmix-pads (a
-# game's /dev/input) as pi/udev/71-couchmix-pads.rules does. couchmix-input
-# makes them itself only as root (the plain sim); without them every launch
-# waits out the supervisor's --pads-wait and the game has no pads. A node
-# whose device has gone, or isn't a clone any more, is removed.
+# game's /dev/input) as pi/udev/71-couchmix-pads.rules does, each
+# event<slot> for its phys, couchmix/pad<slot>. couchmix-input makes them
+# itself only as root (the plain sim); without them every launch waits out
+# the supervisor's --pads-wait and the game has no pads. A node whose device
+# has gone, or isn't that slot's clone any more, is removed.
 # Only nodes that need it are touched: a chgrp or chmod fires inotify's
 # IN_ATTRIB on /dev/input even when nothing changes, and couchmix-input
 # wakes on it, ten times a second here (the bench's screen_sleep measured
@@ -93,19 +94,21 @@ echo "user manager controllers: $(cat /sys/fs/cgroup/user.slice/user-$UID_.slice
 # Without set -e: a failed command must not end the loop for good.
 pad_nodes() {
   for d in /sys/class/input/event*; do
-    case $(cat "$d/device/phys" 2>/dev/null) in
-      couchmix/pad*)
-        n=${d##*/}
-        [ -e /dev/couchmix-pads/$n ] || sh /spike/pi/udev/couchmix-pad-node add $n $(tr : ' ' < "$d/dev")
+    phys=$(cat "$d/device/phys" 2>/dev/null)
+    case $phys in
+      couchmix/pad[0-9])
+        dev=$(cat "$d/dev")
+        want=$(printf '%x:%x' "${dev%:*}" "${dev#*:}")
+        [ "$(stat -c '%t:%T' "/dev/couchmix-pads/event${phys#couchmix/pad}" 2>/dev/null)" = "$want" ] ||
+          sh /spike/pi/udev/couchmix-pad-node add "${d##*/}" "${dev%:*}" "${dev#*:}" "$phys"
         ;;
     esac
   done
   for f in /dev/couchmix-pads/event*; do
-    [ -e "$f" ] || continue
-    case $(cat /sys/class/input/${f##*/}/device/phys 2>/dev/null) in
-      couchmix/pad*) ;;
-      *) sh /spike/pi/udev/couchmix-pad-node remove ${f##*/} ;;
-    esac
+    [ -c "$f" ] || continue
+    major=$((0x$(stat -c %t "$f"))) minor=$((0x$(stat -c %T "$f")))
+    [ "$(cat /sys/dev/char/$major:$minor/device/phys 2>/dev/null)" = "couchmix/pad${f##*/event}" ] ||
+      sh /spike/pi/udev/couchmix-pad-node remove "${f##*/}" "$major" "$minor"
   done
 }
 ( set +e; while sleep 0.1; do

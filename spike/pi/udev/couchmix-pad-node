@@ -1,21 +1,34 @@
 #!/bin/sh
-# couchmix-pad-node add|remove NODE [MAJOR MINOR] (milestone 021): run by
-# udev (71-couchmix-pads.rules) for couchmix-input's clones of the pads,
-# "couchmix/padN" by phys. Each clone's node goes in /dev/couchmix-pads,
-# which a game's jail has as its /dev/input: only these, never a real pad
-# or a keyboard.
+# couchmix-pad-node add NODE MAJOR MINOR PHYS | remove NODE MAJOR MINOR
+# (milestone 021): run by udev (71-couchmix-pads.rules) for couchmix-input's
+# clones of the pads, "couchmix/pad<slot>" by phys. Each clone's node goes in
+# /dev/couchmix-pads, which a game's jail has as its /dev/input: only these,
+# never a real pad or a keyboard.
+#
+# A node is named for its slot, event<slot>, not the kernel's eventN: GLFW
+# (Defold's) numbers the pads it finds at the start by their nodes' names
+# in strcmp order, and SDL by their numbers, so the game's pad index is the
+# console's slot. The kernel's numbers follow whatever came and went, and
+# strcmp puts event10 before event9.
 set -eu
-dir=/dev/couchmix-pads
-case $1 in
-  event[0-9]*) echo "couchmix-pad-node: add or remove first" >&2; exit 2 ;;
-esac
-node=$2
+dir=${COUCHMIX_PADS_DIR:-/dev/couchmix-pads}  # tests only: udev passes nothing
+node=${2:-}
 case $node in
   event[0-9]*) ;;
   *) echo "couchmix-pad-node: not an event node: $node" >&2; exit 2 ;;
 esac
+major=${3:-}; minor=${4:-}
+case $major$minor in
+  ''|*[!0-9]*) echo "couchmix-pad-node: $node: no device number" >&2; exit 2 ;;
+esac
 case $1 in
   add)
+    phys=${5:-}
+    slot=${phys#couchmix/pad}
+    case $slot in
+      [0-9]) ;;
+      *) echo "couchmix-pad-node: $node: not a pad's clone by its phys: $phys" >&2; exit 2 ;;
+    esac
     # Made in place, in one step: the supervisor starts a game once the
     # node is there, and a node the game can't open yet would be a pad it
     # never has, so the node must be the input group's the moment it
@@ -27,13 +40,24 @@ case $1 in
     # (udev's worker may not set the setgid bit itself: the fix-up for a
     # directory made by hand is allowed to fail, and the chgrp below then
     # settles the group a moment later, which GLFW retries on: IN_ATTRIB.)
+    # A node of the slot's last clone still there (its remove not run yet)
+    # is this one's now.
     mkdir -p "$dir"
     [ -g "$dir" ] || chmod 2755 "$dir" 2>/dev/null || true
-    rm -f "$dir/$node"
-    mknod -m 0660 "$dir/$node" c "$3" "$4"
-    chgrp input "$dir/$node"
+    rm -f "$dir/event$slot"
+    mknod -m 0660 "$dir/event$slot" c "$major" "$minor"
+    chgrp input "$dir/event$slot"
     ;;
   remove)
-    rm -f "$dir/$node"
+    # The node of this device only, whatever slot: by then the slot's next
+    # clone may have its name. (udev runs events for one device number in
+    # order, so a node with this number is this clone's.)
+    want=$(printf '%x:%x' "$major" "$minor")
+    for f in "$dir"/event[0-9]; do
+      if [ -c "$f" ] && [ "$(stat -c '%t:%T' "$f")" = "$want" ]; then
+        rm -f "$f"
+      fi
+    done
     ;;
+  *) echo "couchmix-pad-node: add or remove first" >&2; exit 2 ;;
 esac

@@ -3335,6 +3335,28 @@ class PadsBeforeTheGame(Base):
         self.c.call("quit")
         self.ended(m)
 
+    def test_a_node_the_slots_last_clone_left(self):
+        """A clone's node is named for its slot (event0 for slot 0), so the
+        slot's last clone's can still be there, udev's remove for it not
+        run yet: bwrap waits for the node of the device pads_ready names
+        (/dev/null's here, through a symlink: the test can't mknod)."""
+        m, t = self.send_launch()
+        node = self.node("event0")  # the last clone's: not the device
+        null = os.stat("/dev/null").st_rdev
+        r = self.inp.call("pads_ready", pads=[{"slot": 0, "node": node, "dev": [os.major(null), os.minor(null)]}])
+        self.assertTrue(r["ok"])
+        time.sleep(0.4)
+        self.assertEqual(self.starts(), [])
+        os.remove(node)
+        os.symlink("/dev/null", node)
+        r = self.reply(m, 5)
+        self.assertTrue(r and r["ok"], r)
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        [pads] = [e for e in self.sup.events() if e["kind"] == "pads"]
+        self.assertEqual((pads["nodes"], pads["missing"]), ([node], []))
+        self.c.call("quit")
+        self.ended(m)
+
     def test_without_pads_ready_it_goes_ahead_at_the_timeout(self):
         m, t = self.send_launch()
         r = self.reply(m, 10)

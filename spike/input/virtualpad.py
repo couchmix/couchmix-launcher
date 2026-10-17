@@ -10,7 +10,13 @@ the same type (and button pictures), the same name to show. Its phys,
 A game reads only clones. The jail's /dev/input is /dev/couchmix-pads,
 where each clone's node is made as it appears (by the udev rule
 71-couchmix-pads.rules on the console, or here when we're root, as in the
-sim); real pads and keyboards aren't there at all.
+sim); real pads and keyboards aren't there at all. A clone's node there is
+named for its slot, event<slot>, not the kernel's eventN: GLFW (Defold's)
+numbers the pads it finds at the start by their nodes' names, in strcmp
+order, and SDL by their numbers, so a game's pad index is its slot (as the
+old runner made it: the LEDs, the player numbers, and rumble by index).
+The kernel's numbers follow whatever else came and went, and strcmp puts
+event10 before event9. Slots are 0 to 3, one digit, so both orders agree.
 
 Rumble a game asks for (a force-feedback upload, then play) comes back here
 as a request for the real pad's motors.
@@ -18,6 +24,7 @@ as a request for the real pad's motors.
 
 import fcntl
 import os
+import stat
 
 try:
     from evdev import InputDevice, UInput
@@ -109,6 +116,20 @@ class VirtualPad:
     def fd(self):
         return self.ui.fd
 
+    @property
+    def path(self):
+        """Its node where the game looks: event<slot> in pads_dir."""
+        return os.path.join(self.pads_dir, f"event{self.slot}")
+
+    def is_ours(self, path):
+        """path is a node of this clone's device (not one left by the
+        slot's last clone, nor the next one's)."""
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return False
+        return bool(self.dev) and stat.S_ISCHR(st.st_mode) and st.st_rdev == os.makedev(*self.dev)
+
     def find_node(self):
         buf = bytearray(64)
         try:
@@ -126,18 +147,23 @@ class VirtualPad:
             pass
 
     def publish(self):
-        """The node in pads_dir, where a game's jail sees it: made here when
-        we may (root, the sim); the console's udev rule makes it otherwise.
-        Returns where it is, or None."""
+        """The node in pads_dir, event<slot>, where a game's jail sees it:
+        made here when we may (root, the sim), over one the slot's last
+        clone left; the console's udev rule makes it otherwise
+        (couchmix-pad-node). Returns where it is, or None."""
         if not self.node:
             return None
-        path = os.path.join(self.pads_dir, self.node)
-        if os.path.exists(path):
+        path = self.path
+        if self.is_ours(path):
             return path
         if not self.dev or os.geteuid() != 0:
             return None
         try:
             os.makedirs(self.pads_dir, exist_ok=True)
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
             os.mknod(path, 0o660 | 0o020000, os.makedev(*self.dev))
             self.published = path
             return path
@@ -219,7 +245,7 @@ class VirtualPad:
         return plays
 
     def close(self):
-        if self.published:
+        if self.published and self.is_ours(self.published):  # not the slot's next clone's
             try:
                 os.remove(self.published)
             except OSError:

@@ -38,7 +38,8 @@ runner uses, and:
     for when it comes back; a new one takes the next free slot. Once a
     launching game's clones are made it says pads_ready, and the
     supervisor starts the game: one that looks for pads only as it starts
-    (Neverball) finds them there.
+    (Neverball) finds them there. Each clone's node is event<slot>, so the
+    game numbers its pads as the slots are (GLFW orders them by name).
 
 It sleeps until a pad's event node has input, /dev/input changes, or a timer
 is due (key repeat, the Start hold, the silence watchdog, a pad test's
@@ -130,9 +131,10 @@ pads_ready), set_pads whenever the library's numbering changes, set_pads
 with "later": true for an order set while a game is suspended, home and
 resume, pad_lost (why: silent or removed; slot: the game's, which the
 supervisor's slots never had for a pad that came mid-game) for a pad that
-drops while a game runs, and pads_ready ({"pads": [{"slot", "node"},
-...]}, in slot order, the node where the game's jail finds each clone)
-once a launching game's clones are made. From it: state, to know who owns
+drops while a game runs, and pads_ready ({"pads": [{"slot", "node",
+"dev"}, ...]}, in slot order, the node where the game's jail finds each
+clone, event<slot>, and its device's [major, minor]) once a launching
+game's clones are made. From it: state, to know who owns
 input and slots, and in the status reply slots and later_slots, an order
 kept for after the game (one set before this service restarted).
 
@@ -1437,7 +1439,10 @@ class Service:
         for slot, v in sorted(self.game_slots.items()):
             self.make_virtual(slot, self.pad_of(v["key"]))
         if self.state == "launching":
-            pads = [{"slot": slot, "node": os.path.join(vp.pads_dir, vp.node)}
+            # Each named for its slot (virtualpad), with its device number:
+            # the supervisor waits for that node, not one the slot's last
+            # clone left there.
+            pads = [{"slot": slot, "node": vp.path, **({"dev": list(vp.dev)} if vp.dev else {})}
                     for slot, vp in sorted(self.virtual.items()) if vp.node]
             sent = self.to_sup(cmd="pads_ready", pads=pads)
             self.log("pads_ready", pads=pads, sent=sent)

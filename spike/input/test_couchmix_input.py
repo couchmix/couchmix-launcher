@@ -1262,7 +1262,8 @@ class ServiceTest(unittest.TestCase):
 
     def clones(self):
         """Stand-in clones (virtualpad.VirtualPad) that publish a file for a
-        node in pads_dir: -> (what happened, in order; pads_dir)."""
+        node in pads_dir, named for the slot as a clone's is: -> (what
+        happened, in order; pads_dir)."""
         made = []
         pads_dir = os.path.join(self.tmp, "pads")
         self.args.pads_dir = pads_dir
@@ -1270,7 +1271,8 @@ class ServiceTest(unittest.TestCase):
         class Clone:
             def __init__(clone, slot, source, home_button=None, pads_dir=None):
                 clone.slot, clone.source, clone.pads_dir = slot, source, pads_dir
-                clone.node, clone.published = f"event{40 + slot}", None
+                clone.node, clone.published = f"event{40 + slot}", None  # the kernel's
+                clone.dev = (13, 104 + slot)
                 clone.r, clone.w = os.pipe()
                 made.append(("made", slot, source))
 
@@ -1278,9 +1280,13 @@ class ServiceTest(unittest.TestCase):
             def fd(clone):
                 return clone.r
 
+            @property
+            def path(clone):
+                return os.path.join(clone.pads_dir, f"event{clone.slot}")
+
             def publish(clone):
                 os.makedirs(clone.pads_dir, exist_ok=True)
-                clone.published = os.path.join(clone.pads_dir, clone.node)
+                clone.published = clone.path
                 open(clone.published, "w").close()
                 made.append(("published", clone.slot))
                 return clone.published
@@ -1314,9 +1320,11 @@ class ServiceTest(unittest.TestCase):
         self.ask(cmd="set_slots", slots={"0": "pad-b", "1": "pad-a"})
         self.sup.set_state("launching")
         self.until(lambda: self.sup.sent("pads_ready"))
-        nodes = [os.path.join(pads_dir, "event40"), os.path.join(pads_dir, "event41")]
-        self.assertEqual(self.sup.sent("pads_ready")[0]["pads"], [{"slot": 0, "node": nodes[0]},
-                                                                  {"slot": 1, "node": nodes[1]}])
+        # Named for the slot, not the kernel's node (event40, event41): the
+        # game numbers its pads by their names.
+        nodes = [os.path.join(pads_dir, "event0"), os.path.join(pads_dir, "event1")]
+        self.assertEqual(self.sup.sent("pads_ready")[0]["pads"], [{"slot": 0, "node": nodes[0], "dev": [13, 104]},
+                                                                  {"slot": 1, "node": nodes[1], "dev": [13, 105]}])
         self.assertEqual(self.sup.pads_seen, [[(0, nodes[0], True), (1, nodes[1], True)]],
                          "every node there before pads_ready")
         self.assertEqual(made, [("made", 0, "event-b"), ("published", 0), ("made", 1, "event-a"),
@@ -1374,7 +1382,7 @@ class ServiceTest(unittest.TestCase):
         self.svc.pad_added(ci.Pad(10, None, "pad-a", "event-a", "Pad a", 8, True))
         self.start(state="launching", slots={"0": {"key": "pad-a", "connected": True}})
         self.until(lambda: self.sup.sent("pads_ready"))
-        self.assertEqual(self.sup.pads_seen, [[(0, os.path.join(pads_dir, "event40"), True)]])
+        self.assertEqual(self.sup.pads_seen, [[(0, os.path.join(pads_dir, "event0"), True)]])
         self.assertEqual(made, [("made", 0, "event-a"), ("published", 0)])
 
     def test_a_player_order_survives_a_restart_of_this_service(self):
@@ -1700,8 +1708,12 @@ class UinputTest(unittest.TestCase):
             time.sleep(0.01)
         [seen] = self.sup.pads_seen
         self.assertEqual([(slot, there) for slot, _, there in seen], [(0, True), (1, True)])
-        for slot, node, _ in seen:
-            self.assertEqual(os.path.dirname(node), self.pads_dir)
+        [ready] = self.sup.sent("pads_ready")
+        for (slot, node, _), said in zip(seen, ready["pads"]):
+            # Named for its slot, whatever the kernel numbered it: GLFW
+            # numbers a game's pads by their nodes' names.
+            self.assertEqual(node, os.path.join(self.pads_dir, f"event{slot}"))
+            self.assertEqual(os.makedev(*said["dev"]), os.stat(node).st_rdev)
             dev = InputDevice(node)
             self.addCleanup(dev.close)
             self.assertEqual((dev.phys, dev.name), (f"couchmix/pad{slot}", names[slot]))
@@ -1930,6 +1942,99 @@ class SensorMemoryTest(unittest.TestCase):
         grew = rss_kb() - before
         self.assertEqual(w.reports["m4in-test/imu"], 11000)
         self.assertLess(grew, 1024, f"RSS grew {grew} kB reading 80,000 events")
+
+
+def has_group(name):
+    try:
+        import grp
+        grp.getgrnam(name)
+        return True
+    except (ImportError, KeyError):
+        return False
+
+
+@unittest.skipUnless(sys.platform.startswith("linux") and os.geteuid() == 0 and shutil.which("mknod")
+                     and has_group("input"),
+                     "needs Linux, root (for mknod) and an input group, as the console has (in the sim: "
+                     "groupadd -f input first)")
+class PadNodeTest(unittest.TestCase):
+    """pi/udev/couchmix-pad-node, as udev runs it on the console for each
+    clone (71-couchmix-pads.rules): its node made as event<slot>, from its
+    phys, over one the slot's last clone left; a remove takes only the
+    node of the device removed, which may have lost its name to the
+    slot's next clone by then. In a directory of the test's own."""
+
+    SCRIPT = os.path.join(os.path.dirname(HERE), "pi", "udev", "couchmix-pad-node")
+
+    def setUp(self):
+        self.dir = os.path.join(tempfile.mkdtemp(prefix="m4in-padnode-"), "pads")
+        self.addCleanup(shutil.rmtree, os.path.dirname(self.dir), True)
+
+    def run_node(self, *args):
+        return subprocess.run(["sh", self.SCRIPT, *map(str, args)], env=dict(os.environ, COUCHMIX_PADS_DIR=self.dir),
+                              capture_output=True, text=True)
+
+    def nodes(self):
+        out = {}
+        for n in sorted(os.listdir(self.dir)) if os.path.isdir(self.dir) else []:
+            st = os.lstat(os.path.join(self.dir, n))
+            out[n] = (os.major(st.st_rdev), os.minor(st.st_rdev))
+        return out
+
+    def test_named_for_the_slot(self):
+        self.assertEqual(self.run_node("add", "event17", 13, 81, "couchmix/pad2").returncode, 0)
+        self.assertEqual(self.nodes(), {"event2": (13, 81)})
+        st = os.lstat(os.path.join(self.dir, "event2"))
+        import grp
+        self.assertEqual(grp.getgrgid(st.st_gid).gr_name, "input")
+        # The slot's next clone, before udev's remove for the last one.
+        self.assertEqual(self.run_node("add", "event18", 13, 82, "couchmix/pad2").returncode, 0)
+        self.assertEqual(self.run_node("add", "event9", 13, 73, "couchmix/pad0").returncode, 0)
+        self.assertEqual(self.nodes(), {"event0": (13, 73), "event2": (13, 82)})
+        self.assertEqual(self.run_node("remove", "event17", 13, 81).returncode, 0)
+        self.assertEqual(self.nodes(), {"event0": (13, 73), "event2": (13, 82)}, "not the next clone's")
+        self.assertEqual(self.run_node("remove", "event18", 13, 82).returncode, 0)
+        self.assertEqual(self.nodes(), {"event0": (13, 73)})
+
+    def test_refusals(self):
+        for args in (("add", "event17", 13, 81, "m4in-test/pad0"), ("add", "event17", 13, 81, "couchmix/pad10"),
+                     ("add", "js0", 13, 81, "couchmix/pad0"), ("add", "event17", "x", 81, "couchmix/pad0"),
+                     ("eat", "event17", 13, 81)):
+            self.assertEqual(self.run_node(*args).returncode, 2, args)
+        self.assertEqual(self.nodes(), {})
+
+
+@unittest.skipUnless(sys.platform.startswith("linux") and can_uinput() and os.geteuid() == 0,
+                     "needs Linux, python3-evdev, /dev/uinput and root (run it in the sim, as root)")
+class CloneNodeTest(unittest.TestCase):
+    """A clone's node is event<slot> (milestone 021, after the old runner:
+    a game's pad index is its slot). Published over a node the slot's last
+    clone left, and on close not removed if the slot's next clone has the
+    name by then."""
+
+    def test_named_for_its_slot_over_the_last_ones(self):
+        import virtualpad
+        from evdev import UInput, ecodes as e
+        real = UInput({e.EV_KEY: [e.BTN_A, e.BTN_B, e.BTN_MODE]}, name=f"couchmix-fix clone node {os.getpid()}",
+                      phys=f"m4in-test/node{os.getpid()}")
+        self.addCleanup(real.close)
+        tmp = tempfile.mkdtemp(prefix="m4in-node-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        null = os.stat("/dev/null").st_rdev
+        stale = os.path.join(tmp, "event2")
+        os.mknod(stale, 0o660 | 0o020000, null)  # the slot's last clone's
+        vp = virtualpad.VirtualPad(2, os.path.basename(real.device.path), pads_dir=tmp)
+        self.addCleanup(vp.close)
+        self.assertNotEqual(vp.node, "event2", "the kernel's name isn't the slot's here")
+        self.assertEqual(vp.publish(), stale)
+        self.assertEqual(os.stat(stale).st_rdev, os.makedev(*vp.dev))
+        self.assertTrue(vp.is_ours(stale))
+        self.assertEqual(vp.publish(), stale, "once")
+        # The slot's next clone has the name before this one closes.
+        os.remove(stale)
+        os.mknod(stale, 0o660 | 0o020000, null)
+        vp.close()
+        self.assertEqual(os.stat(stale).st_rdev, null, "the next clone's node stays")
 
 
 @unittest.skipUnless(sys.platform.startswith("linux") and can_uinput(),
