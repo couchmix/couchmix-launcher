@@ -430,6 +430,16 @@ class Library:
         self.writer.rmtree(trash)
         return True
 
+    def drop_cache(self, gid):
+        """Its game's gone (uninstall, remove): its cache too. One that
+        won't go is said (cache_clear_failed) and left to reconcile, which
+        clears a cache whose game has no tree: the game's files are gone
+        by now, and the command goes on."""
+        try:
+            self.clear_cache(gid)
+        except OSError as e:
+            self.sup.events.write("cache_clear_failed", game=gid, error=str(e))
+
     def part(self, gid):
         return os.path.join(self.downloads, gid + ".part")
 
@@ -690,7 +700,7 @@ class Library:
             self.writer.rmtree(trash)
         except FileNotFoundError:
             pass  # already gone from the disk; forgetting it is all that's left
-        self.clear_cache(gid)
+        self.drop_cache(gid)
         del self.games[gid]
         self.sup.failures.pop(gid, None)
         self.sup.events.write("removed", id=gid)
@@ -1361,7 +1371,7 @@ class Library:
         self.writer.dirty(self.dir(gid))
         had = self.trash(self.cart(gid)) or had
         self.trash(self.root_part(gid))
-        self.clear_cache(gid)
+        self.drop_cache(gid)
         return had
 
     def clear_half_install(self, gid):

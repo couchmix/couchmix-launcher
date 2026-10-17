@@ -387,7 +387,8 @@ class Jail:
         if audio:
             a += ["--bind", audio, JAIL_DISK_AUDIO]
         # The jail's own root (where /etc's files and the mount points
-        # are) read-only too; /tmp, /save, /run and /dev stay writable.
+        # are) read-only too; /tmp, /save, /var/cache/mesa, /run and /dev
+        # stay writable.
         a += ["--remount-ro", "/", "--chdir", "/app"]
         for k, v in sorted(self.env().items()):
             a += ["--setenv", k, v]

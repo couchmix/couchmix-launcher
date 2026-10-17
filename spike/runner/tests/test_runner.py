@@ -9,6 +9,7 @@ under the sim's labwc a window made as GLFW makes one (Toplevel).
            && python3 -m unittest discover -s runner/tests -v'
 """
 
+import errno
 import json
 import os
 import re
@@ -98,7 +99,7 @@ class Manifest(unittest.TestCase):
         self.assertEqual(self.ok(env={"GAME_DATA": "/app/assets"}).env, {"GAME_DATA": "/app/assets"})
         for k in ("LD_PRELOAD", "COUCHMIX_HEARTBEAT_FD", "HOME", "PATH", "SDL_VIDEODRIVER", "XDG_RUNTIME_DIR",
                   "WAYLAND_DISPLAY", "MESA_SHADER_CACHE_DIR", "MESA_SHADER_CACHE_MAX_SIZE",
-                  "MESA_DISK_CACHE_MULTI_FILE", "1X", "A-B", ""):
+                  "MESA_DISK_CACHE_MULTI_FILE", "MESA_GLSL_CACHE_DISABLE", "1X", "A-B", ""):
             self.refused("bad_env", {"couchmix": 1, "exec": ["bin/game"], "env": {k: "x"}})
         self.refused("bad_env", {"couchmix": 1, "exec": ["bin/game"], "env": {"A": 1}})
 
@@ -233,6 +234,27 @@ class Saves(unittest.TestCase):
         self.assertEqual(files, 0)
         self.assertFalse([p for p in self.synced if p.startswith("outside")], self.synced)
         self.assertNotIn("profile/game/pipe", self.synced)
+
+    @unittest.skipUnless(os.path.isdir("/proc/self/fd"), "reads fds' paths from /proc")
+    def test_the_cards_failure_is_raised_once_the_rest_is_synced(self):
+        w = saves.SaveWatch(self.save, 1 << 20)
+        self.write("a.bin")
+        self.write("b.bin")
+        self.settle(w)
+        recorded = os.fsync
+
+        def failing(fd):
+            if os.readlink(f"/proc/self/fd/{fd}").endswith("a.bin"):
+                raise OSError(errno.EIO, "Input/output error")
+            recorded(fd)
+        os.fsync = failing
+        with self.assertRaises(OSError) as cm:
+            w.sync()
+        self.assertEqual(cm.exception.errno, errno.EIO)
+        self.assertEqual(self.synced, ["profile/game/b.bin", "profile/game", "profile"], "the rest synced")
+        os.fsync = recorded
+        self.assertEqual(w.sync(), (2, 1), "both files again, and their directory")
+        self.assertEqual(w.sync(), (0, 0))
 
     def test_directories_count_toward_the_file_cap(self):
         """Empty directories have no size, but each takes the card's space:

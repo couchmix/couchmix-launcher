@@ -73,8 +73,8 @@ assets/...        anything else
 
 `exec` is the program, a path in the tree, then its arguments. `env`
 adds environment variables, but none the console sets itself: no `LD_*`,
-`COUCHMIX_*`, `XDG_*`, `MESA_SHADER_CACHE_*`, `MESA_DISK_CACHE_*`, `HOME`
-or `PATH`, and not the `SDL_*` ones it owns. No symlinks in the tree, and
+`COUCHMIX_*`, `XDG_*`, `MESA_SHADER_CACHE_*`, `MESA_DISK_CACHE_*`,
+`MESA_GLSL_CACHE_*`, `HOME` or `PATH`, and not the `SDL_*` ones it owns. No symlinks in the tree, and
 no paths out of it. The game runs in a jail: the tree read-only at `/app`,
 its working directory; its saves at `/save`; its shader cache at
 `/var/cache/mesa`; a 256 MiB `/tmp`; the GPU, the pads, sound; no

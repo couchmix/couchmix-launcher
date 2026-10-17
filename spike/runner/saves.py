@@ -13,10 +13,12 @@ SAVE_FILES_CAP files and directories: the game is ended for it.
 sync() makes what changed since the last sync durable: SDL games and
 Defold's sys.save write their saves without an fsync, which the old
 runner did for them on a thread of its own. The supervisor calls it once
-a save has settled, from its save watcher's thread, so the game never
-waits for the card.
+a save has settled, from a thread beside its save watcher's (sync_loop),
+so neither the game nor the watcher waits for the card. A sync the card
+fails (EIO, ENOSPC) raises, once the rest is synced.
 """
 
+import errno
 import os
 import stat
 
@@ -66,42 +68,51 @@ def fsync_under(root_fd, rel, directory=False):
     at a time with no symlink followed: the game owns the tree and can
     swap a directory for a symlink between the scan and the open. Only a
     regular file or a directory is synced (a FIFO opens at once with
-    O_NONBLOCK, and is let be). True if it was."""
+    O_NONBLOCK, and is let be). True if it was; False if it's gone or isn't
+    one any more. The fsync's own failure (the card's: EIO, ENOSPC) raises."""
     parts = [p for p in rel.split(os.sep) if p and p != "."]
     if not parts and not directory:
         return False
     fd = os.dup(root_fd)
     try:
-        for i, part in enumerate(parts):
-            last = i == len(parts) - 1
-            flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
-            if not last or directory:
-                flags |= os.O_DIRECTORY
-            nfd = os.open(part, flags, dir_fd=fd)
-            os.close(fd)
-            fd = nfd
-        st = os.fstat(fd)
+        try:
+            for i, part in enumerate(parts):
+                last = i == len(parts) - 1
+                flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+                if not last or directory:
+                    flags |= os.O_DIRECTORY
+                nfd = os.open(part, flags, dir_fd=fd)
+                os.close(fd)
+                fd = nfd
+            st = os.fstat(fd)
+        except OSError:
+            return False  # changed since the scan: the game's doing, nothing to sync
         if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
             return False
-        os.fsync(fd)
-        return True
-    except OSError:
-        return False
+        return _fsync(fd)
     finally:
         os.close(fd)
 
 
+def _fsync(fd):
+    try:
+        os.fsync(fd)
+        return True
+    except OSError as e:
+        if e.errno in (errno.EINVAL, errno.EROFS):
+            return False  # a filesystem with nothing to sync
+        raise
+
+
 def fsync_dir(path):
-    """fsync a directory the console made (not the game's to swap)."""
+    """fsync a directory the console made (not the game's to swap). False
+    if it can't be opened; the fsync's failure raises."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     except OSError:
         return False
     try:
-        os.fsync(fd)
-        return True
-    except OSError:
-        return False
+        return _fsync(fd)
     finally:
         os.close(fd)
 
@@ -148,7 +159,9 @@ class SaveWatch:
         to, changed or removed from, and the ones over it up to the save
         directory, deepest first (a new subdirectory's name is in its
         parent), and the first time the profile's directory, which has the
-        save directory's name. -> (files, directories) synced."""
+        save directory's name. -> (files, directories) synced. A failed
+        fsync doesn't stop the others, and is raised once they're done;
+        what it covered is synced again next time."""
         now = self.reported  # poll()'s, on another thread: one read of a tuple
         if now is None or now == self.synced:
             return 0, 0
@@ -165,20 +178,30 @@ class SaveWatch:
                     break
                 d = os.path.dirname(d) or "."
         files = synced_dirs = 0
+        failed = []
+
+        def sync_one(fn, *a, **kw):
+            try:
+                return fn(*a, **kw)
+            except OSError as e:
+                failed.append(e)
+                return False
         try:
             root_fd = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
         except OSError:
             return 0, 0
         try:
             for p in changed:
-                files += fsync_under(root_fd, os.path.relpath(p, self.path))
+                files += sync_one(fsync_under, root_fd, os.path.relpath(p, self.path))
             depth = lambda d: 0 if d == "." else d.count(os.sep) + 1  # noqa: E731
             for d in sorted(dirs, key=lambda d: (-depth(d), d)):
-                synced_dirs += fsync_under(root_fd, d, directory=True)
+                synced_dirs += sync_one(fsync_under, root_fd, d, directory=True)
         finally:
             os.close(root_fd)
         if not self.parent_synced:
-            self.parent_synced = fsync_dir(os.path.dirname(os.path.abspath(self.path)))
+            self.parent_synced = sync_one(fsync_dir, os.path.dirname(os.path.abspath(self.path)))
             synced_dirs += self.parent_synced
+        if failed:
+            raise failed[0]  # self.synced stays: the next sync does these again
         self.synced = now
         return files, synced_dirs

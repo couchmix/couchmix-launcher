@@ -301,6 +301,7 @@ a download must leave free (--download-reserve).
 """
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -2752,26 +2753,39 @@ def slow_fsync_for_tests():
     the loop. COUCHMIX_TEST_FSYNC_DELAY is seconds added to each;
     COUCHMIX_TEST_FSYNC_GATE is a file each waits on while it exists;
     COUCHMIX_TEST_FSYNC_LOG is a file each done fsync appends its path to,
-    as a JSON line with its CLOCK_MONOTONIC time."""
+    as a JSON line with its CLOCK_MONOTONIC time; COUCHMIX_TEST_FSYNC_EIO is
+    a file holding a path: while it's there, an fsync of anything under
+    that path fails with EIO, as a failing card's does."""
     delay = float(os.environ.get("COUCHMIX_TEST_FSYNC_DELAY") or 0)
     gate = os.environ.get("COUCHMIX_TEST_FSYNC_GATE")
     log = os.environ.get("COUCHMIX_TEST_FSYNC_LOG")
-    if not delay and not gate and not log:
+    eio = os.environ.get("COUCHMIX_TEST_FSYNC_EIO")
+    if not delay and not gate and not log and not eio:
         return
     real = os.fsync
+
+    def path_of(fd):
+        try:
+            return os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            return None
 
     def fsync(fd):
         time.sleep(delay)
         while gate and os.path.exists(gate):
             time.sleep(0.02)
+        if eio:
+            try:
+                under = open(eio).read().strip()
+            except OSError:
+                under = None
+            path = path_of(fd)
+            if under and path and (path == under or path.startswith(under.rstrip("/") + "/")):
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
         real(fd)
         if log:
-            try:
-                path = os.readlink(f"/proc/self/fd/{fd}")
-            except OSError:
-                path = None
             with open(log, "a") as f:
-                f.write(json.dumps({"t": time.monotonic(), "path": path}) + "\n")
+                f.write(json.dumps({"t": time.monotonic(), "path": path_of(fd)}) + "\n")
     os.fsync = fsync
 
 

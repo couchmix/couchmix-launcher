@@ -708,6 +708,25 @@ class ShaderCache(Base):
         self.assertFalse(os.path.exists(self.sup.cache_path(gid)))
         self.assertEqual(os.listdir(os.path.join(self.root, "caches")), [])
 
+    def test_a_cache_that_wont_go_doesnt_stop_uninstall_or_remove(self):
+        """The game's files are gone by the time its cache is cleared: a
+        cache that can't be renamed aside is said, and reconcile clears it
+        later, as a cache with no tree."""
+        gid = self.install("/game.cmx")
+        self.launch_and_quit(gid, 0.3)
+        caches = os.path.join(self.root, "caches")
+        os.chmod(caches, 0o555)
+        try:
+            self.assertTrue(self.c.call("uninstall", id=gid)["ok"])
+            self.assertTrue(self.c.call("remove", id=gid)["ok"])
+        finally:
+            os.chmod(caches, 0o755)
+        self.assertEqual([e["game"] for e in self.sup.events() if e["kind"] == "cache_clear_failed"], [gid, gid])
+        self.assertTrue(os.path.isdir(self.sup.cache_path(gid)))
+        self.sup.kill()
+        self.c = self.sup.start()
+        self.assertEqual(os.listdir(caches), [])
+
     def test_reconcile_clears_caches_with_nothing_to_run_them(self):
         gid = self.install("/game.cmx")
         other = self.install("/other.cmx")
@@ -1543,7 +1562,9 @@ class SaveSync(Base):
     def sup_env(self):
         self.gate = os.path.join(self.root, "fsync-gate")
         self.fsync_log = os.path.join(self.root, "fsync.jsonl")
-        return {"COUCHMIX_TEST_FSYNC_GATE": self.gate, "COUCHMIX_TEST_FSYNC_LOG": self.fsync_log}
+        self.eio = os.path.join(self.root, "fsync-eio")
+        return {"COUCHMIX_TEST_FSYNC_GATE": self.gate, "COUCHMIX_TEST_FSYNC_LOG": self.fsync_log,
+                "COUCHMIX_TEST_FSYNC_EIO": self.eio}
 
     def tearDown(self):
         if os.path.exists(self.gate):
@@ -1646,6 +1667,24 @@ class SaveSync(Base):
         [ev] = self.wait_kind("save_synced", 5, game=gid)
         self.assertEqual(ev["files"], 1)
         self.assertGreater(ev["s"], 3)
+
+    def test_a_sync_the_card_fails_is_said_and_done_again(self):
+        """An fsync that fails (EIO, a failing card) is save_sync_failed,
+        not lost; what it covered is synced again at the next sync, here
+        the last, as the game quits."""
+        gid = self.install("/game.cmx")
+        with open(self.eio, "w") as f:
+            f.write(self.sup.save_path(gid))
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        [failed] = self.wait_kind("save_sync_failed", 20, game=gid)
+        self.assertIn("Input/output error", failed["error"])
+        self.assertEqual(self.wait_kind("save_synced", 0, game=gid), [])
+        os.remove(self.eio)
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit")
+        [ev] = self.wait_kind("save_synced", 2, game=gid)
+        self.assertEqual(ev["files"], 1)
 
     def test_a_game_that_quits_itself_while_its_sync_waits(self):
         """Its own Quit (exit_early, at frame 12, after its save at frame

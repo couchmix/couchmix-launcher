@@ -592,12 +592,13 @@ clear it, and reconcile clears one whose game has no tree (or whose dev
 cart is gone). There's no cap across games: each is a few MiB in
 practice (1.3 MiB for Defold's hello), at most Mesa's 128 MiB, and goes
 with its game, as the game's tree does. Settings' storage page shows
-their total (`caches_bytes`, "Game caches"). A manifest can't set `MESA_SHADER_CACHE_*` or
-`MESA_DISK_CACHE_*`. Nothing but Mesa should write there, and Mesa keeps
-under its size, so past 256 MiB (or 10,000 files and directories, counted
-as saves are) the game is ended as
-`cache_too_large`, the console's card being filled where nothing counts
-it, and the cache is cleared.
+their total (`caches_bytes`, "Game caches"). A manifest can't set
+`MESA_SHADER_CACHE_*`, `MESA_DISK_CACHE_*` or the old names,
+`MESA_GLSL_CACHE_*`. Nothing but Mesa should write there, and Mesa keeps
+under its size, so past 256 MiB (or 10,000 files and directories,
+counted as saves are) the game is ended as `cache_too_large`, the
+console's card being filled where nothing counts it, and the cache is
+cleared.
 
 **Pads.** The `L` slot lines go: couchmix-input tells the supervisor about
 slots itself.

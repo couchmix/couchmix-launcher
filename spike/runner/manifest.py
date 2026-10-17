@@ -33,9 +33,10 @@ MACHINE = EM_AARCH64
 INTERP = "/lib/ld-linux-aarch64.so.1"
 
 # What the runner sets itself, which a manifest's "env" may not. Mesa's
-# cache is the console's to place and size (the jail's /var/cache/mesa).
+# cache is the console's to place and size (the jail's /var/cache/mesa),
+# under its old names (MESA_GLSL_CACHE_*, which Mesa still reads) too.
 ENV_PREFIXES = ("LD_", "COUCHMIX_", "XDG_", "WAYLAND_", "PULSE_", "PIPEWIRE_", "DBUS_", "MESA_SHADER_CACHE_",
-                "MESA_DISK_CACHE_")
+                "MESA_DISK_CACHE_", "MESA_GLSL_CACHE_")
 ENV_KEYS = frozenset((
     "HOME", "PATH", "USER", "LOGNAME", "SHELL", "DISPLAY", "TMPDIR",
     "SDL_VIDEODRIVER", "SDL_VIDEO_WAYLAND_WMCLASS", "SDL_VIDEO_X11_WMCLASS", "SDL_APP_ID",
