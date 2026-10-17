@@ -500,6 +500,13 @@ class Offline(unittest.TestCase):
             for src in " ".join(copies).split():
                 self.assertTrue(os.path.exists(os.path.join(REPO, context, src)), f"{name}: no {src} in {context}")
 
+    def test_the_hint_to_rebuild_the_base_images(self):
+        """What up says when the sim image is from before the jail: it
+        unpacked BASE_IMAGES' four fields as three, and up died there."""
+        hint = cmdev.rebuild_bases()
+        self.assertEqual(hint.count("docker build -t "), len(cmdev.BASE_IMAGES))
+        self.assertIn(f"--build-arg BASE={cmdev.SIM_IMAGE} launcher", hint)
+
     def test_stats_lines(self):
         line = cmdev.stats_line
         self.assertEqual(line({"state": "idle"}, {}), "idle: no game running")

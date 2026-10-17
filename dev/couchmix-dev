@@ -1090,6 +1090,12 @@ def have_image(name):
     return subprocess.run(["docker", "image", "inspect", name], capture_output=True).returncode == 0
 
 
+def rebuild_bases():
+    """The commands that build the base images again, as build_images does."""
+    return "; ".join(f"docker build -t {n} -f {f}" + (f" --build-arg BASE={b}" if b else "") + f" {c}"
+                     for n, f, c, b in BASE_IMAGES)
+
+
 def build_images(sim):
     """The dev image from this checkout, and what it's built on if missing.
     A rebuild with nothing changed takes about half a second, so it's
@@ -1179,9 +1185,8 @@ def cmd_up(args, target, project):
     # bubblewrap, so no game starts: say how to build it again.
     if subprocess.run(["docker", "exec", target.container, "test", "-x", "/usr/bin/bwrap"],
                       capture_output=True).returncode != 0:
-        builds = "; ".join(f"docker build -t {n} -f {f} {c}" for n, f, c in BASE_IMAGES)
         say(f"its couchmix-sim image is from before the runner's jail (it has no bubblewrap), so games "
-            f"won't start. From {REPO}: {builds}; then couchmix-dev down and up")
+            f"won't start. From {REPO}: {rebuild_bases()}; then couchmix-dev down and up")
     if sys.platform == "darwin" and not args.no_open:
         subprocess.run(["open", url])
 
