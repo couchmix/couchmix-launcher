@@ -47,6 +47,12 @@
  *     set as none, and so is every cursor shape it asks for
  *     (wp_cursor_shape_device_v1.set_shape: SDL's way, which the
  *     compositor draws from its own theme).
+ *   - COUCHMIX_HIDE_SCALE=1: every output looks to the game as if it
+ *     were at scale 1, at its logical size: a 4K TV at scale 2 is a
+ *     1920x1080 screen, and the game draws 1920x1080 for the compositor to
+ *     scale up (wl_output's scale and mode, wl_surface's preferred buffer
+ *     scale and wp_fractional_scale_v1's, through the listeners the game
+ *     gives wl_proxy_add_listener).
  *   - COUCHMIX_FULLSCREEN=1: SDL2 and SDL3 windows are made fullscreen:
  *     a window SDL2 opens is made desktop fullscreen, unless the game
  *     asked for fullscreen itself (its own mode, scaled to the screen).
@@ -56,8 +62,9 @@
  * and look at which library they pass the call to.
  *
  * Without COUCHMIX_HEARTBEAT_FD it does nothing but pass the calls on,
- * give windows the app id in COUCHMIX_APP_ID if there is one, and hide the
- * cursor with COUCHMIX_HIDE_CURSOR=1. */
+ * give windows the app id in COUCHMIX_APP_ID if there is one, hide the
+ * cursor with COUCHMIX_HIDE_CURSOR=1 and the scale with
+ * COUCHMIX_HIDE_SCALE=1. */
 
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -103,6 +110,7 @@ static long long save_max;
 static int fullscreen;
 static const char *app_id; /* COUCHMIX_APP_ID: every window's, whatever the game asks */
 static int hide_cursor;    /* COUCHMIX_HIDE_CURSOR=1: no pointer over the game */
+static int hide_scale;     /* COUCHMIX_HIDE_SCALE=1: every output at scale 1, its logical size */
 static uint64_t frame;
 static int started;
 static uint64_t last_line_us; /* when a line last went out: the pump's clock */
@@ -180,6 +188,7 @@ __attribute__((constructor)) static void shim_init(void)
     if (app_id && !*app_id)
         app_id = NULL;
     hide_cursor = envnum("COUCHMIX_HIDE_CURSOR", 0) == 1;
+    hide_scale = envnum("COUCHMIX_HIDE_SCALE", 0) == 1;
 }
 
 /* 2 or 3: the SDL whose function fn is (0: neither, or can't tell). */
@@ -1085,6 +1094,8 @@ union wl_argument {
 };
 
 #define WL_LIB "libwayland-client.so.0"
+#define WL_MARSHAL_FLAG_DESTROY 1
+static void wrap_forget(void *proxy); /* the scale's, below */
 typedef void *(*marshal_fn)(void *, uint32_t, const struct wl_interface *, uint32_t, uint32_t, union wl_argument *);
 static marshal_fn marshal_next;
 static const char *(*proxy_class)(void *);
@@ -1189,6 +1200,8 @@ EXPORT void *wl_proxy_marshal_array_flags(void *proxy, uint32_t opcode, const st
                                           uint32_t version, uint32_t flags, union wl_argument *args)
 {
     pthread_once(&wl_once, wl_init);
+    if (flags & WL_MARSHAL_FLAG_DESTROY)
+        wrap_forget(proxy); /* a destructor request (release, destroy): libwayland-client frees it within */
     if ((!app_id && !hide_cursor) || !proxy_class || !proxy_version)
         return marshal_next(proxy, opcode, iface, version, flags, args);
     void *made;
@@ -1214,6 +1227,208 @@ EXPORT void *wl_proxy_marshal_array_flags(void *proxy, uint32_t opcode, const st
     return made;
 }
 
+/* ── the screen's density, hidden ──────────────────────────────────────── */
+
+/* With COUCHMIX_HIDE_SCALE=1 every output the game sees is at scale 1, at
+ * its logical size. A 4K TV is run at scale 2 (couchmix-system), so its
+ * logical size is 1920x1080: the compositor configures a fullscreen
+ * window at 1920x1080 and scales a buffer of that size up to the screen,
+ * and a game that knew no better would draw at that. What tells a game
+ * the screen is denser is hidden: wl_output.scale (2, sent as 1),
+ * wl_output.mode (3840x2160, sent as 1920x1080: what a game asking for
+ * fullscreen at the desktop's mode asks for, and what SDL2 divides by
+ * xdg-output's logical size for a window's scale),
+ * wl_surface.preferred_buffer_scale (as 1) and
+ * wp_fractional_scale_v1.preferred_scale (as 120, which is 1). Shown
+ * them, GLFW 3.4 (Defold's engine, whatever its high_dpi) drew at
+ * 3840x2160, and so did SDL2 and SDL3 windows that asked for high
+ * density.
+ *
+ * libwayland-client calls a proxy's listener, the table of functions a
+ * client gives wl_proxy_add_listener, through libffi, where nothing can
+ * stand in. So for those three interfaces the shim gives it a table of
+ * its own, the game's functions with the shim's in the slots above, which
+ * pass each event on to the game's with its numbers changed; and
+ * wl_proxy_get_listener gives the game's own table back. A wl_output's
+ * modes are held until its done, by which time its scale has come
+ * (wlroots sends the mode first), and sent again, divided anew, at a done
+ * that changed only the scale. A scale that isn't a whole number is sent
+ * by wl_output as the next one up, so the console uses whole ones. */
+
+#define WRAP_EVENTS 6 /* wl_output's: geometry, mode, done, scale, name, description */
+#define HELD_MODES 16
+
+struct wrap {
+    void (*table[WRAP_EVENTS])(void); /* what libwayland-client calls */
+    void (**theirs)(void);            /* the game's own */
+    void *proxy;
+    struct wrap *next;
+    int scale;      /* a wl_output's, as the compositor last sent it */
+    int sent_scale; /* what its modes were last divided by */
+    int nmodes;     /* its modes, as the compositor last sent them */
+    int fresh;      /* modes came since the last done */
+    struct {
+        uint32_t flags;
+        int32_t w, h, refresh;
+    } modes[HELD_MODES];
+};
+
+static struct wrap *wraps;
+static pthread_mutex_t wrap_mu = PTHREAD_MUTEX_INITIALIZER;
+static int (*add_listener_next)(void *, void (**)(void), void *);
+static const void *(*get_listener_next)(void *);
+
+static struct wrap *wrap_of(void *proxy)
+{
+    pthread_mutex_lock(&wrap_mu);
+    struct wrap *w = wraps;
+    while (w && w->proxy != proxy)
+        w = w->next;
+    pthread_mutex_unlock(&wrap_mu);
+    return w;
+}
+
+static void wrap_forget(void *proxy)
+{
+    if (!__atomic_load_n(&wraps, __ATOMIC_RELAXED))
+        return;
+    pthread_mutex_lock(&wrap_mu);
+    for (struct wrap **p = &wraps; *p; p = &(*p)->next)
+        if ((*p)->proxy == proxy) {
+            struct wrap *w = *p;
+            *p = w->next;
+            free(w);
+            break;
+        }
+    pthread_mutex_unlock(&wrap_mu);
+}
+
+typedef void (*mode_fn)(void *, void *, uint32_t, int32_t, int32_t, int32_t);
+typedef void (*done_fn)(void *, void *);
+typedef void (*int_fn)(void *, void *, int32_t);
+typedef void (*uint_fn)(void *, void *, uint32_t);
+
+static void output_mode(void *data, void *output, uint32_t flags, int32_t width, int32_t height, int32_t refresh)
+{
+    struct wrap *w = wrap_of(output);
+    if (!w)
+        return;
+    if (!w->fresh)
+        w->nmodes = 0, w->fresh = 1;
+    if (w->nmodes < HELD_MODES) {
+        w->modes[w->nmodes].flags = flags;
+        w->modes[w->nmodes].w = width, w->modes[w->nmodes].h = height;
+        w->modes[w->nmodes].refresh = refresh;
+        w->nmodes++;
+    }
+}
+
+static void output_scale(void *data, void *output, int32_t factor)
+{
+    struct wrap *w = wrap_of(output);
+    if (!w)
+        return;
+    w->scale = factor;
+    ((int_fn)w->theirs[3])(data, output, 1);
+}
+
+static void output_done(void *data, void *output)
+{
+    struct wrap *w = wrap_of(output);
+    if (!w)
+        return;
+    int s = w->scale > 1 ? w->scale : 1;
+    if (w->fresh || (w->nmodes && s != w->sent_scale)) {
+        for (int i = 0; i < w->nmodes; i++)
+            ((mode_fn)w->theirs[1])(data, output, w->modes[i].flags, w->modes[i].w / s, w->modes[i].h / s,
+                                    w->modes[i].refresh);
+        w->sent_scale = s;
+    }
+    w->fresh = 0;
+    ((done_fn)w->theirs[2])(data, output);
+}
+
+static void surface_scale(void *data, void *surface, int32_t factor)
+{
+    struct wrap *w = wrap_of(surface);
+    if (w)
+        ((int_fn)w->theirs[2])(data, surface, 1);
+}
+
+static void fractional_scale(void *data, void *fractional, uint32_t scale)
+{
+    struct wrap *w = wrap_of(fractional);
+    if (w)
+        ((uint_fn)w->theirs[0])(data, fractional, 120);
+}
+
+EXPORT int wl_proxy_add_listener(void *proxy, void (**impl)(void), void *data)
+{
+    if (!add_listener_next)
+        add_listener_next = (int (*)(void *, void (**)(void), void *))(
+            marshal_next ? beside((void *)marshal_next, "wl_proxy_add_listener") : NULL);
+    if (!add_listener_next)
+        add_listener_next = (int (*)(void *, void (**)(void), void *))real_in(WL_LIB, "wl_proxy_add_listener");
+    if (!hide_scale || !impl)
+        return add_listener_next(proxy, impl, data);
+    pthread_once(&wl_once, wl_init);
+    if (!proxy_class || !proxy_version)
+        return add_listener_next(proxy, impl, data);
+    const char *cls = proxy_class(proxy);
+    uint32_t v = proxy_version(proxy);
+    int n = 0; /* the events the game's table has, at its version */
+    if (strcmp(cls, "wl_output") == 0 && v >= 2)
+        n = v >= 4 ? 6 : 4;
+    else if (strcmp(cls, "wl_surface") == 0 && v >= 6)
+        n = 4; /* enter, leave, preferred_buffer_scale, preferred_buffer_transform */
+    else if (strcmp(cls, "wp_fractional_scale_v1") == 0)
+        n = 1;
+    struct wrap *w = n ? calloc(1, sizeof *w) : NULL;
+    if (!w)
+        return add_listener_next(proxy, impl, data);
+    memcpy(w->table, impl, (size_t)n * sizeof *impl);
+    w->theirs = impl, w->proxy = proxy;
+    if (n == 1) {
+        w->table[0] = (void (*)(void))fractional_scale;
+    } else if (strcmp(cls, "wl_surface") == 0) {
+        w->table[2] = (void (*)(void))surface_scale;
+    } else {
+        w->table[1] = (void (*)(void))output_mode;
+        w->table[2] = (void (*)(void))output_done;
+        w->table[3] = (void (*)(void))output_scale;
+    }
+    /* In the list first: another thread may dispatch the proxy's events
+     * as soon as it has the table. */
+    pthread_mutex_lock(&wrap_mu);
+    w->next = wraps;
+    __atomic_store_n(&wraps, w, __ATOMIC_RELAXED);
+    pthread_mutex_unlock(&wrap_mu);
+    int r = add_listener_next(proxy, w->table, data);
+    if (r != 0) { /* it had one already: the game's error, and the game's listener stays */
+        pthread_mutex_lock(&wrap_mu);
+        for (struct wrap **p = &wraps; *p; p = &(*p)->next)
+            if (*p == w) {
+                *p = w->next;
+                break;
+            }
+        pthread_mutex_unlock(&wrap_mu);
+        free(w);
+    }
+    return r;
+}
+
+EXPORT const void *wl_proxy_get_listener(void *proxy)
+{
+    if (!get_listener_next)
+        get_listener_next = (const void *(*)(void *))(
+            marshal_next ? beside((void *)marshal_next, "wl_proxy_get_listener") : NULL);
+    if (!get_listener_next)
+        get_listener_next = (const void *(*)(void *))real_in(WL_LIB, "wl_proxy_get_listener");
+    const void *l = get_listener_next(proxy);
+    struct wrap *w = l && hide_scale ? wrap_of(proxy) : NULL;
+    return w && l == (const void *)w->table ? (const void *)w->theirs : l;
+}
+
 /* A proxy destroyed with no request (wl_pointer_destroy, for a pointer
  * from before release): forgotten if it's a pointer of a shape device's.
  * Everything else straight through. */
@@ -1224,6 +1439,7 @@ EXPORT void wl_proxy_destroy(void *proxy)
     if (!proxy_destroy_next)
         proxy_destroy_next = (void (*)(void *))real_in(WL_LIB, "wl_proxy_destroy");
     shape_forget(proxy);
+    wrap_forget(proxy);
     proxy_destroy_next(proxy);
 }
 
@@ -1264,6 +1480,8 @@ static const struct {
     {"SDL_WaitEventTimeout", NULL, NULL},
     {"wl_proxy_marshal_array_flags", (void *)wl_proxy_marshal_array_flags, (void **)&marshal_next},
     {"wl_proxy_destroy", (void *)wl_proxy_destroy, (void **)&proxy_destroy_next},
+    {"wl_proxy_add_listener", (void *)wl_proxy_add_listener, (void **)&add_listener_next},
+    {"wl_proxy_get_listener", (void *)wl_proxy_get_listener, (void **)&get_listener_next},
     {"alcCreateContext", (void *)alcCreateContext, (void **)&alc_create_next},
     {"alcDestroyContext", (void *)alcDestroyContext, (void **)&alc_destroy_next},
     {"alcCloseDevice", (void *)alcCloseDevice, (void **)&alc_close_next},

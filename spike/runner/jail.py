@@ -296,6 +296,11 @@ class Jail:
             # game's windows, whichever way it sets one.
             "COUCHMIX_HIDE_CURSOR": "1",
         })
+        if not self.man.native_scale:
+            # Every output at scale 1, at its logical size: a 4K TV, which
+            # couchmix-system runs at scale 2, is a 1920x1080 screen to
+            # the game, and labwc scales what it draws up to the TV.
+            e["COUCHMIX_HIDE_SCALE"] = "1"
         if self.shim:
             e["LD_PRELOAD"] = JAIL_SHIM
         if self.cache_dir:

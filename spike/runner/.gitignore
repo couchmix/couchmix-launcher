@@ -7,6 +7,8 @@ tests/shim3_test
 tests/libnative-stub.so
 tests/shim_native_test
 tests/shim_notice_test
+tests/shim_scale_test
 tests/local/
 tests/shim_local_test
 tests/toplevel/
+tests/density/

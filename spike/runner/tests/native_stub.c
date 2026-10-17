@@ -1,10 +1,11 @@
 /* A stand-in for what a game that isn't SDL's links, for the shim's
- * native and local tests: eglSwapBuffers; libwayland-client's request
- * calls (its wl_proxy_marshal_flags reaches wl_proxy_marshal_array_flags
- * through the PLT, as the real one does, so the shim sees both); OpenAL
- * Soft's contexts, their listener gain, ALC_SOFT_pause_device and
- * ALC_EXT_thread_local_context. It records what reached it. The local
- * test loads it under libwayland-client's and OpenAL's sonames. */
+ * native, local and scale tests: eglSwapBuffers; libwayland-client's
+ * request calls (its wl_proxy_marshal_flags reaches
+ * wl_proxy_marshal_array_flags through the PLT, as the real one does, so
+ * the shim sees both) and its listeners; OpenAL Soft's contexts, their
+ * listener gain, ALC_SOFT_pause_device and ALC_EXT_thread_local_context.
+ * It records what reached it. The local test loads it under
+ * libwayland-client's and OpenAL's sonames. */
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -114,12 +115,62 @@ void *wl_proxy_marshal_flags(void *proxy, uint32_t opcode, const struct wl_inter
 }
 
 const char *wl_proxy_get_class(void *proxy) { return ((struct stub_proxy *)proxy)->iface->name; }
+static void stub_forget_listener(void *proxy);
 void wl_proxy_destroy(void *proxy)
 {
     size_t n = strlen(stub_wl_log);
     snprintf(stub_wl_log + n, sizeof stub_wl_log - n, "%d.~ ", ((struct stub_proxy *)proxy)->id);
+    stub_forget_listener(proxy);
 }
 uint32_t wl_proxy_get_version(void *proxy) { return ((struct stub_proxy *)proxy)->version; }
+
+/* Listeners, as libwayland-client keeps them: one per proxy, a second
+ * add refused. stub_listener() is the table an event would be dispatched
+ * to (what libwayland-client calls), whatever wl_proxy_get_listener says. */
+static struct {
+    void *proxy;
+    void (**impl)(void);
+    void *data;
+} listeners[64];
+
+int wl_proxy_add_listener(void *proxy, void (**impl)(void), void *data)
+{
+    for (int i = 0; i < 64; i++)
+        if (listeners[i].proxy == proxy)
+            return -1;
+    for (int i = 0; i < 64; i++)
+        if (!listeners[i].proxy) {
+            listeners[i].proxy = proxy, listeners[i].impl = impl, listeners[i].data = data;
+            return 0;
+        }
+    return -1;
+}
+
+const void *wl_proxy_get_listener(void *proxy)
+{
+    for (int i = 0; i < 64; i++)
+        if (listeners[i].proxy == proxy)
+            return listeners[i].impl;
+    return NULL;
+}
+
+void (**stub_listener(void *proxy, void **data))(void)
+{
+    for (int i = 0; i < 64; i++)
+        if (listeners[i].proxy == proxy) {
+            *data = listeners[i].data;
+            return listeners[i].impl;
+        }
+    return NULL;
+}
+
+/* A proxy gone (wl_proxy_destroy, below): its listener with it. */
+static void stub_forget_listener(void *proxy)
+{
+    for (int i = 0; i < 64; i++)
+        if (listeners[i].proxy == proxy)
+            listeners[i].proxy = NULL;
+}
 
 /* ── OpenAL ── contexts are ints 1..4 as pointers; devices any pointer.
  * stub_al_in_call, if set, is called from each of the calls the shim makes

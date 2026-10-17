@@ -5,8 +5,10 @@
  * exit 0 when the compositor closes it. With --cursor instead, it's
  * fullscreen and sets a cursor of its own as the pointer enters, a 16x16
  * square of pure red, as GLFW sets libwayland-cursor's arrow ("toplevel:
- * cursor set"). Packed with its manifest by "make -C spike/runner
- * toplevel". It links libEGL only because the runner refuses a program
+ * cursor set"). With --fullscreen, it's fullscreen and says the output it
+ * was told of, as GLFW reads it for its monitor ("toplevel: output 1920x1080
+ * scale 1"), before the size it maps at. Packed with its manifest by "make
+ * -C spike/runner toplevel". It links libEGL only because the runner refuses a program
  * with no present library; it draws with shm. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -39,7 +41,7 @@ static struct wl_proxy *(*marshal)(struct wl_proxy *, uint32_t, const struct wl_
 static int (*add_listener)(struct wl_proxy *, const fn *, void *);
 static uint32_t (*version_of)(struct wl_proxy *);
 static const struct wl_interface *registry_if, *compositor_if, *surface_if, *shm_if, *pool_if, *buffer_if, *seat_if,
-    *pointer_if;
+    *pointer_if, *output_if;
 
 /* xdg-shell's, as wayland-scanner would make them; no request or event
  * of ours needs the types. */
@@ -66,8 +68,9 @@ static const struct wl_message toplevel_requests[] = {
 static const struct wl_message toplevel_events[] = {{"configure", "iia", no_types}, {"close", "", no_types}};
 static const struct wl_interface xdg_toplevel = {"xdg_toplevel", 1, 14, toplevel_requests, 2, toplevel_events};
 
-static struct wl_proxy *compositor, *shm, *wm_base, *seat;
+static struct wl_proxy *compositor, *shm, *wm_base, *seat, *output;
 static int configured, closed, width = 64, height = 64;
+static int want_output; /* --fullscreen */
 static struct wl_proxy *cursor_surface, *cursor_buffer;
 
 static void global(void *data, struct wl_proxy *registry, uint32_t name, const char *iface, uint32_t version)
@@ -76,11 +79,16 @@ static void global(void *data, struct wl_proxy *registry, uint32_t name, const c
                                       : !strcmp(iface, "wl_shm")      ? shm_if
                                       : !strcmp(iface, "xdg_wm_base") ? &xdg_wm_base
                                       : !strcmp(iface, "wl_seat")     ? seat_if
-                                                                      : NULL;
+                                      : !strcmp(iface, "wl_output") && want_output && !output && version >= 2
+                                          ? output_if
+                                          : NULL;
     if (!want)
         return;
-    struct wl_proxy *p = marshal(registry, 0, want, 1, 0, name, want->name, 1, NULL); /* bind */
-    if (want == compositor_if)
+    uint32_t v = want == output_if ? 2 : 1; /* 2: its scale and done */
+    struct wl_proxy *p = marshal(registry, 0, want, v, 0, name, want->name, v, NULL); /* bind */
+    if (want == output_if)
+        output = p;
+    else if (want == compositor_if)
         compositor = p;
     else if (want == shm_if)
         shm = p;
@@ -91,6 +99,25 @@ static void global(void *data, struct wl_proxy *registry, uint32_t name, const c
 }
 static void global_remove(void *data, struct wl_proxy *registry, uint32_t name) {}
 static const fn registry_listener[] = {(fn)global, (fn)global_remove};
+
+/* wl_output's version 2 events: its current mode and scale, said at its done. */
+static int out_w, out_h, out_scale = 1, out_said;
+static void output_geometry(void *data, struct wl_proxy *o, int32_t x, int32_t y, int32_t pw, int32_t ph,
+                            int32_t subpixel, const char *make, const char *model, int32_t transform) {}
+static void output_mode(void *data, struct wl_proxy *o, uint32_t flags, int32_t w, int32_t h, int32_t refresh)
+{
+    if (flags & 1) /* current */
+        out_w = w, out_h = h;
+}
+static void output_done(void *data, struct wl_proxy *o)
+{
+    if (out_said++)
+        return;
+    printf("toplevel: output %dx%d scale %d\n", out_w, out_h, out_scale);
+    fflush(stdout);
+}
+static void output_scale(void *data, struct wl_proxy *o, int32_t factor) { out_scale = factor; }
+static const fn output_listener[] = {(fn)output_geometry, (fn)output_mode, (fn)output_done, (fn)output_scale};
 
 static void ping(void *data, struct wl_proxy *base, uint32_t serial) { marshal(base, 3, NULL, 1, 0, serial); }
 static const fn wm_base_listener[] = {(fn)ping};
@@ -176,7 +203,9 @@ int main(int argc, char **argv)
     buffer_if = need(wl, "wl_buffer_interface");
     seat_if = need(wl, "wl_seat_interface");
     pointer_if = need(wl, "wl_pointer_interface");
+    output_if = need(wl, "wl_output_interface");
     int cursor = argc > 1 && !strcmp(argv[1], "--cursor");
+    want_output = argc > 1 && !strcmp(argv[1], "--fullscreen");
 
     struct wl_proxy *display = connect_display(NULL);
     if (!display) {
@@ -191,6 +220,10 @@ int main(int argc, char **argv)
         return 2;
     }
     add_listener(wm_base, wm_base_listener, NULL);
+    if (output) {
+        add_listener(output, output_listener, NULL);
+        roundtrip(display); /* its events, said before the window maps */
+    }
 
     struct wl_proxy *surface = marshal(compositor, 0, surface_if, 1, 0, NULL);                /* create_surface */
     struct wl_proxy *xsurface = marshal(wm_base, 2, &xdg_surface, 1, 0, NULL, surface);       /* get_xdg_surface */
@@ -198,8 +231,10 @@ int main(int argc, char **argv)
     struct wl_proxy *top = marshal(xsurface, 1, &xdg_toplevel, 1, 0, NULL);                   /* get_toplevel */
     add_listener(top, toplevel_listener, NULL);
     marshal(top, 2, NULL, 1, 0, "Toplevel");                                                  /* set_title */
-    if (argc > 1 && !cursor)
+    if (argc > 1 && !cursor && !want_output)
         marshal(top, 3, NULL, 1, 0, argv[1]);                                                 /* set_app_id */
+    if (want_output)
+        marshal(top, 11, NULL, 1, 0, NULL);                                                   /* set_fullscreen */
     if (cursor) {
         if (!seat) {
             fprintf(stderr, "toplevel: no seat\n");

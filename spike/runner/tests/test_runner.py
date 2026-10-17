@@ -1,12 +1,14 @@
 """The runner's Python side: the manifest, the ELF reader, the jail's
 command line and environment, and (where bwrap and a user namespace work,
 as in the sim image with --privileged) the walls cart in a real jail, and
-under the sim's labwc a window made as GLFW makes one (Toplevel).
+under the sim's labwc a window made as GLFW makes one (Toplevel), and what
+a game is told of a 4K output (Density, which needs wlr-randr: the m5-sim
+image has it).
 
   python3 -m unittest discover -s spike/runner/tests       (the Mac: the walls test skips)
   docker run --rm --privileged -v "$PWD":/repo -w /repo/spike couchmix-sim:m021 \\
-    sh -c 'make -s -C runner couchmix-shim.so walls toplevel && export SPIKE=$PWD && . sim/start-labwc.sh \\
-           && python3 -m unittest discover -s runner/tests -v'
+    sh -c 'make -s -C runner couchmix-shim.so walls toplevel density && export SPIKE=$PWD \\
+           && . sim/start-labwc.sh && python3 -m unittest discover -s runner/tests -v'
 """
 
 import errno
@@ -28,6 +30,7 @@ from runner import jail, manifest, saves, wayland  # noqa: E402
 
 WALLS = os.path.join(SPIKE, "runner", "tests", "walls")
 TOPLEVEL = os.path.join(SPIKE, "runner", "tests", "toplevel", "bin", "toplevel")
+DENSITY = os.path.join(SPIKE, "runner", "tests", "density", "bin", "density")
 
 
 def elf(machine=manifest.EM_AARCH64, interp=True, needed=("libSDL2-2.0.so.0",), elf_type=3):
@@ -102,6 +105,12 @@ class Manifest(unittest.TestCase):
                   "MESA_DISK_CACHE_MULTI_FILE", "MESA_GLSL_CACHE_DISABLE", "1X", "A-B", ""):
             self.refused("bad_env", {"couchmix": 1, "exec": ["bin/game"], "env": {k: "x"}})
         self.refused("bad_env", {"couchmix": 1, "exec": ["bin/game"], "env": {"A": 1}})
+
+    def test_native_scale(self):
+        self.assertFalse(self.ok().native_scale)
+        self.assertTrue(self.ok(native_scale=True).native_scale)
+        self.refused("manifest_damaged", {"couchmix": 1, "exec": ["bin/game"], "native_scale": 1})
+        self.refused("manifest_damaged", {"couchmix": 1, "exec": ["bin/game"], "native_scale": "yes"})
 
     def test_save(self):
         self.assertEqual(self.ok(save={"max_bytes": 1024}).save_max, 1024)
@@ -279,6 +288,14 @@ class Command(unittest.TestCase):
                "LIBGL_ALWAYS_SOFTWARE": "1", "LD_PRELOAD": "/evil.so", "HOME": "/home/x", "SECRET": "s"}
         return jail.Jail("/carts/x", "/saves/x", m, heartbeat_fd=7, control_fd=8, environ=env,
                          dri=["/dev/dri/card1", "/dev/dri/renderD128"], shim="/opt/shim.so", **kw)
+
+    def test_the_scale_is_hidden_unless_the_cart_says(self):
+        """A 4K TV is a 1920x1080 screen to a game (the shim's
+        COUCHMIX_HIDE_SCALE), unless its manifest says native_scale."""
+        self.assertEqual(self.jail().env()["COUCHMIX_HIDE_SCALE"], "1")
+        m = manifest.Manifest({"couchmix": 1, "exec": ["bin/game"], "native_scale": True})
+        e = jail.Jail("/carts/x", "/saves/x", m, environ={}, dri=[], shim="/opt/shim.so").env()
+        self.assertNotIn("COUCHMIX_HIDE_SCALE", e)
 
     def test_env(self):
         e = self.jail(fullscreen=True).env()
@@ -648,6 +665,112 @@ class Toplevel(unittest.TestCase):
     def test_no_cursor_over_its_window(self):
         self.assertEqual(self.cursor_shown(jailed=False), 16 * 16, "out of the jail, its cursor shows")
         self.assertEqual(self.cursor_shown(jailed=True), 0, "in it, none")
+
+
+def output_now():
+    """The sim's output: (name, "WxH", scale), from wlr-randr."""
+    (h,) = [h for h in json.loads(subprocess.run(["wlr-randr", "--json"], capture_output=True, check=True,
+                                                 text=True).stdout) if h["enabled"]]
+    m = next(m for m in h["modes"] if m["current"])
+    return h["name"], f"{m['width']}x{m['height']}", h["scale"]
+
+
+@unittest.skipUnless(jail_works() and os.path.isfile(TOPLEVEL) and os.path.isfile(DENSITY)
+                     and shutil.which("wlr-randr") and os.environ.get("WAYLAND_DISPLAY"),
+                     "needs the jail (as Walls does), the toplevel and density carts (make -C spike/runner "
+                     "toplevel density), wlr-randr and the sim's labwc (. sim/start-labwc.sh)")
+class Density(unittest.TestCase):
+    """A 4K output, which couchmix-system puts at scale 2, is a 1920x1080
+    screen to a game in the jail: a window made as GLFW makes one is told
+    of an output of 1920x1080 at scale 1 and maps at 1920x1080, and an SDL2
+    game that asks for a high-density window draws 1920x1080 pixels, where
+    out of the jail the first is told of 3840x2160 at scale 2. A cart that
+    says native_scale is told the output as it is, and the SDL2 game draws
+    3840x2160. At 1080p and 720p, scale 1, every game is told the output
+    as it is, as before."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.name, cls.was_size, cls.was_scale = output_now()
+
+    @classmethod
+    def tearDownClass(cls):
+        subprocess.run(["wlr-randr", "--output", cls.name, "--custom-mode", f"{cls.was_size}@60Hz",
+                        "--scale", f"{cls.was_scale:g}"], check=True)
+
+    def output(self, size, scale):
+        subprocess.run(["wlr-randr", "--output", self.name, "--custom-mode", f"{size}@60Hz", "--scale", str(scale)],
+                       check=True)
+        self.assertEqual(output_now()[1:], (size, scale))
+
+    def run_cart(self, program, until, *args, native=False, jailed=True):
+        """The program's lines until one starting with until, run in the
+        jail as a cart (fullscreen, as the supervisor runs games) or not;
+        then it's told to quit."""
+        if jailed:
+            cart, save = tempfile.mkdtemp(), tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, cart)
+            self.addCleanup(shutil.rmtree, save)
+            os.makedirs(os.path.join(cart, "bin"))
+            shutil.copy(program, os.path.join(cart, "bin", "game"))
+            m = {"couchmix": 1, "name": "Density", "exec": ["bin/game", *args]}
+            if native:
+                m["native_scale"] = True
+            with open(os.path.join(cart, "manifest.json"), "w") as f:
+                json.dump(m, f)
+            cmd = [sys.executable, "-m", "runner.run", cart, "--save-dir", save, "--fullscreen"]
+        else:
+            cmd = [program, *args]
+        p = subprocess.Popen(cmd, cwd=SPIKE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        lines = []
+        try:
+            end = time.monotonic() + 20
+            while time.monotonic() < end and not any(x.startswith(until) for x in lines):
+                if select.select([p.stdout], [], [], 0.5)[0]:
+                    line = p.stdout.readline()
+                    if not line:
+                        break
+                    lines.append(line.strip())
+            p.terminate()
+            p.communicate(timeout=10)
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.communicate()
+        return lines
+
+    def told(self, *, native=False, jailed=True):
+        """(the output the toplevel cart is told of, the size it maps at)."""
+        lines = self.run_cart(TOPLEVEL, "toplevel: mapped", "--fullscreen", native=native, jailed=jailed)
+        out = [x.removeprefix("toplevel: output ") for x in lines if x.startswith("toplevel: output")]
+        mapped = [x.removeprefix("toplevel: mapped ") for x in lines if x.startswith("toplevel: mapped")]
+        self.assertTrue(out and mapped, lines)
+        return out[0], mapped[0]
+
+    def drawn(self, *, native=False):
+        """What the SDL2 game with a high-density window says."""
+        lines = self.run_cart(DENSITY, "density:", native=native)
+        said = [x.removeprefix("density: ") for x in lines if x.startswith("density:")]
+        self.assertTrue(said, lines)
+        return said[0]
+
+    def test_4k_is_a_1080p_screen(self):
+        self.output("3840x2160", 2)
+        self.assertEqual(self.told(jailed=False), ("3840x2160 scale 2", "1920x1080"), "out of the jail: the truth")
+        self.assertEqual(self.told(), ("1920x1080 scale 1", "1920x1080"))
+        self.assertEqual(self.drawn(), "window 1920x1080 pixels 1920x1080")
+
+    def test_a_cart_that_says_native_scale_is_told_the_truth(self):
+        self.output("3840x2160", 2)
+        self.assertEqual(self.told(native=True), ("3840x2160 scale 2", "1920x1080"))
+        self.assertEqual(self.drawn(native=True), "window 1920x1080 pixels 3840x2160")
+
+    def test_1080p_and_720p_as_they_are(self):
+        for size in ("1920x1080", "1280x720"):
+            with self.subTest(size=size):
+                self.output(size, 1)
+                self.assertEqual(self.told(), (f"{size} scale 1", size))
+                self.assertEqual(self.drawn(), f"window {size} pixels {size}")
 
 
 if __name__ == "__main__":

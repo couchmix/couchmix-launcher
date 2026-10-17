@@ -5,6 +5,7 @@ read them (docs/MILESTONE_021.md, "The cart").
    "cover": "cover.png", "players": 2,
    "exec": ["bin/game", "--fullscreen"], "env": {"GAME_DATA": "/app/assets"},
    "runtime": "couchmix-1", "save": {"max_bytes": 16777216},
+   "native_scale": false,             (true: the game sees a 4K TV as it is, not as 1920x1080)
    "net": {"endpoints": [...]}}       (net: kept, not read: future work)
 
 The library's validator checks a cart against these at install, from the
@@ -163,6 +164,15 @@ class Manifest:
 
         players = obj.get("players", 1)
         self.players = int(players) if _whole(players) and 1 <= players <= 8 else 1
+
+        # A 4K TV is a 1920x1080 screen to a game: the shim hides its
+        # scale (COUCHMIX_HIDE_SCALE, jail.py). With this, nothing is
+        # hidden, and a game that draws at its window's size in pixels
+        # draws at the TV's.
+        native = obj.get("native_scale", False)
+        if not isinstance(native, bool):
+            raise Refused("manifest_damaged", "\"native_scale\" isn't true or false")
+        self.native_scale = native
 
 
 # ─── the program ──────────────────────────────────────────────────────────
