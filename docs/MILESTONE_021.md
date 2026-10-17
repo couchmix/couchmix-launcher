@@ -83,6 +83,13 @@ Built on `claude/remove-wasmcart-couchmix-aeb552`. In short:
   `SDL_Init`: it started 22 ms before its clone and never had a pad.
   couchmix-input says `pads_ready` once it has made the clones, and the
   supervisor starts bwrap when their nodes are there (Pads).
+- **`screen_sleep` failed in the systemd sim** (the launcher at 2.6% of a
+  core while dimmed, against 1%; the code before this milestone failed it
+  there too, at 1.7%). The sim's stand-in for udev ran `chgrp` and
+  `chmod` over `/dev/input` ten times a second, and each fires inotify's
+  `IN_ATTRIB`, which couchmix-input wakes on, even when nothing changes.
+  It touches only the nodes that need it now, and `screen_sleep` passes
+  there (0.0 to 0.8%); on the Pi it always did.
 - **A GL program run by hand drew less.** Through `runner.run`, with no
   supervisor, the shader drew 29.5 fps where the supervisor's launch drew
   33.6. labwc maps a `couchmix-game` window below the launcher (its rule
@@ -119,7 +126,7 @@ In the sim (Docker on the Mac, the `:m021` images) and on the Mac:
 | The image's pipeline; setup's calls | the Mac; Docker | 26; both as written down |
 | The cart sweep, uinput pad | `couchmix-sim` | the 13 carts as expected |
 | The bench, uinput pad: Qt launcher; stand-in | `m5-sim`; `couchmix-sim` | 31 (`home_resume_sigstop` failed once, then passed three reruns); 21 |
-| The bench under systemd, uinput pad, the Qt launcher and couchmix-system (`systemd-run-checks.sh`) | `m5-sim-systemd` | 38 passed, 2 skipped (no uhid, no nmcli); `screen_sleep` failed on its CPU while dimmed, 3.4% against 1%: the code before this milestone (`e116212`) fails it the same way there (2.0%, 1.4%), and on the Pi it passes (0.0%) |
+| The bench under systemd, uinput pad, the Qt launcher and couchmix-system (`systemd-run-checks.sh`) | `m5-sim-systemd` | 39 passed, 2 skipped (no uhid, no nmcli in the sim) |
 
 On the Pi (Raspberry Pi 5, trixie, labwc 0.20.2), the console deployed
 from this branch. The bench's `pairing` and `multi_pair` drive couchmix-bt's
