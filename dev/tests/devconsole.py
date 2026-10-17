@@ -130,7 +130,11 @@ class Console:
 
     def jsonl(self, name, since=0.0):
         """results/<name> as records, those at or after since (the
-        container's CLOCK_MONOTONIC)."""
+        container's CLOCK_MONOTONIC). The supervisor writes its events from
+        a thread of its own (milestone 021): sync_log first, so what it has
+        logged is in the file."""
+        if name == "events.jsonl":
+            self.sup("sync_log")
         out = []
         for line in (self.read(f"{RESULTS}/{name}") or b"").splitlines():
             try:
