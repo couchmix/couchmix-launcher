@@ -796,9 +796,11 @@ class ControlPipeClose(unittest.TestCase):
         r, w = os.pipe()
         self.addCleanup(os.close, r)
         game = types.SimpleNamespace(proc=types.SimpleNamespace(wait=lambda: 0), pid=1 << 30,
-                                     jail=types.SimpleNamespace(release=lambda: None), ctl_w=w, hb_thread=None)
+                                     jail=types.SimpleNamespace(release=lambda: None), ctl_w=w, hb_thread=None,
+                                     exited=threading.Event(), save_thread=None, sync_thread=None)
         ended = threading.Event()
-        sup = types.SimpleNamespace(lock=threading.RLock(), read_oom_kills=lambda g: None,
+        sup = types.SimpleNamespace(lock=threading.RLock(), args=types.SimpleNamespace(save_sync_wait=5.0),
+                                    read_oom_kills=lambda g: None,
                                     read_mem_peak=lambda g: None, read_tasks=lambda g, ended=False: None,
                                     game_ended=lambda g, rc: ended.set())
         t = threading.Thread(target=mod.Supervisor.wait_game, args=(sup, game), daemon=True)
