@@ -17,6 +17,18 @@ output changes, gets:
 A mode the kernel command line made up for a TV that doesn't list it isn't
 the TV's, and is left out of its list (edid.py).
 
+Each output's scale goes with its mode: the whole number of 1920x1080s the
+mode holds each way, at least 1 (scale_for). A 4K TV is at scale 2, so its
+logical size, the size labwc gives a fullscreen window, is 1920x1080. A
+game draws that and labwc scales it up to the TV, where at scale 1 a game
+drew 3840x2160: four times the fill and the memory. (Told the scale, some
+would still draw at the TV's own pixels: the shim hides it from them.) The
+launcher draws at the TV's own pixels either way: Qt honours the scale.
+1080p, 1440p and 720p are at scale 1, as before. A whole number, since
+wl_output tells a client a fraction as the next one up, and an integer
+scale stays sharp. A scale changed alone is no modeset: the TV doesn't
+resync.
+
 Modes keep wlroots' integer refresh in mHz (59940). wlr-randr prints it
 through a float (59.939999) and matches --mode on the exact mHz, after
 rounding what it's given: three decimals round-trip.
@@ -73,6 +85,18 @@ class Mode:
                 "label": self.label()}
 
 
+def scale_for(mode):
+    """The scale an output in mode is put at (above): 2 for 4K."""
+    if mode is None:
+        return 1
+    return max(1, min(mode.width // 1920, mode.height // 1080))
+
+
+def scale_arg(scale):
+    """wlr-randr's --scale argument: 2, or 1.5."""
+    return f"{scale:g}"
+
+
 @dataclass
 class Output:
     name: str  # the connector, e.g. HDMI-A-1
@@ -83,6 +107,7 @@ class Output:
     modes: list = field(default_factory=list)  # in wlr-randr's order, without repeats
     preferred: Mode = None
     current: Mode = None
+    scale: float = 1.0
 
     @property
     def display(self):
@@ -113,6 +138,7 @@ def parse_json(text):
     for h in json.loads(text):
         o = Output(str(h["name"]), text_or_none(h.get("make")), text_or_none(h.get("model")),
                    text_or_none(h.get("serial")), bool(h.get("enabled")))
+        o.scale = float(h.get("scale") or 1.0)
         for m in h.get("modes") or []:
             mode = Mode(int(m["width"]), int(m["height"]), round(float(m.get("refresh") or 0) * 1000))
             o.add(mode, bool(m.get("preferred")), bool(m.get("current")))
@@ -154,6 +180,11 @@ def parse_text(text):
             cur.serial = text_or_none(value)
         elif key == "Enabled":
             cur.enabled = value == "yes"
+        elif key == "Scale":
+            try:
+                cur.scale = float(value)
+            except ValueError:
+                pass
     return out
 
 
@@ -225,9 +256,18 @@ class Randr:
             return None
         return parse_text(out)
 
-    def set_mode(self, output, mode):
-        """(True, None), or (False, why)."""
-        out, err = self.call(["--output", output, "--mode", mode.arg()])
+    def set_mode(self, output, mode, scale=None):
+        """(True, None), or (False, why). With a scale, the mode and the
+        scale in one configuration: one commit."""
+        args = ["--output", output, "--mode", mode.arg()]
+        if scale is not None:
+            args += ["--scale", scale_arg(scale)]
+        out, err = self.call(args)
+        return out is not None, err
+
+    def set_scale(self, output, scale):
+        """(True, None), or (False, why). No modeset."""
+        out, err = self.call(["--output", output, "--scale", scale_arg(scale)])
         return out is not None, err
 
 
@@ -331,32 +371,53 @@ class Display:
             self.trial = None
             self.log("mode_reverted", output=t["output"], mode=t["mode"].key, why="display_changed")
         self.drop_invented(outputs)
-        tried = {}
+        tried, scaled = {}, {}
         for o in outputs:
             if not o.enabled:
                 continue
             mode, rule = self.want(o)
-            failed = self.failed.get((o.fingerprint(), mode))
-            if mode is None or mode == o.current or failed is not None and self.clock() < failed + RETRY_S:
+            if mode is not None and mode != o.current and not self.failed_lately(o, mode):
+                scale = scale_for(mode)
+                ok, err = self.randr.set_mode(o.name, mode, scale)
+                self.log("mode_set", output=o.name, display=o.display, mode=mode.key, rule=rule, why=why,
+                         was=o.current.key if o.current else None, scale=scale, ok=ok, error=err)
+                tried[o.name] = mode
+                if not ok:
+                    self.failed[(o.fingerprint(), mode)] = self.clock()
                 continue
-            ok, err = self.randr.set_mode(o.name, mode)
-            self.log("mode_set", output=o.name, display=o.display, mode=mode.key, rule=rule, why=why,
-                     was=o.current.key if o.current else None, ok=ok, error=err)
-            tried[o.name] = mode
+            # The mode stays (or can't be had): its scale, if it hasn't
+            # it. A console updated while at 4K, a mode chosen outside the
+            # rules (the dev console's, say), or a scale someone changed.
+            scale = scale_for(o.current)
+            if o.current is None or o.scale == scale or self.failed_lately(o, ("scale", scale)):
+                continue
+            ok, err = self.randr.set_scale(o.name, scale)
+            self.log("scale_set", output=o.name, display=o.display, mode=o.current.key, scale=scale,
+                     was=o.scale, why=why, ok=ok, error=err)
+            scaled[o.name] = scale
             if not ok:
-                self.failed[(o.fingerprint(), mode)] = self.clock()
-        if tried:
+                self.failed[(o.fingerprint(), ("scale", scale))] = self.clock()
+        if tried or scaled:
             again = self.randr.outputs()
             if again:
                 self.drop_invented(again)
                 outputs = again
-            # Said yes but kept another mode: don't ask again every poll.
+            # Said yes but kept another mode or scale: don't ask again
+            # every poll.
             for o in outputs:
                 if o.name in tried and o.current != tried[o.name]:
                     self.failed[(o.fingerprint(), tried[o.name])] = self.clock()
+                if o.name in scaled and o.scale != scaled[o.name]:
+                    self.failed[(o.fingerprint(), ("scale", scaled[o.name]))] = self.clock()
         changed = outputs != self.outputs or self.error is not None
         self.outputs, self.error = outputs, None
         return changed
+
+    def failed_lately(self, o, what):
+        """A mode (or ("scale", n)) that wouldn't apply on this output
+        within RETRY_S."""
+        failed = self.failed.get((o.fingerprint(), what))
+        return failed is not None and self.clock() < failed + RETRY_S
 
     def drop_invented(self, outputs):
         """Take the kernel's made-up mode out of each output's list: the TV
@@ -439,7 +500,7 @@ class Display:
             auto, rule = pick(o)
             mine = self.override(o)
             outs.append({"name": o.name, "display": o.display,
-                         "mode": o.current.wire() if o.current else None,
+                         "mode": o.current.wire() if o.current else None, "scale": o.scale,
                          "auto": auto.wire() if auto else None, "rule": rule,
                          "override": mine.wire() if mine in o.modes else None,
                          "preferred": o.preferred.wire() if o.preferred else None,

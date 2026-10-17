@@ -8,7 +8,8 @@ Events (service -> every client), one JSON object per line, on connect and
 whenever something in them changes:
   {"event": "system", "t": T,
    "display": {"outputs": [{"name": "HDMI-A-1", "display": EDID name, "mode": MODE,
-                            "auto": MODE, "rule": "1080p60|largest|preferred",
+                            "scale": 1.0 (2.0 at 4K: display.py), "auto": MODE,
+                            "rule": "1080p60|largest|preferred",
                             "override": MODE | null, "preferred": MODE | null,
                             "modes": [MODE, ...]}, ...],
                "trial": {"output", "mode": MODE, "seconds": 15} | null,

@@ -1,6 +1,7 @@
 """A pretend wlr-randr for a sim with no TV and no wlr-randr: one output,
 a recorded TV's (system/tests/wlr-randr/, the 4K30 Samsung unless
-COUCHMIX_FAKE_TV names another), whose current mode --mode changes. The
+COUCHMIX_FAKE_TV names another), whose current mode --mode changes, and
+its scale --scale. The
 state is a JSON file in $COUCHMIX_FAKE_DIR (default
 $XDG_RUNTIME_DIR/couchmix-fakes). It prints what wlr-randr 0.4.1 prints,
 with or without --json, and refuses a mode the TV doesn't list as it does.
@@ -55,7 +56,8 @@ def text(heads):
             out.append(f"    {m['width']}x{m['height']} px, {hz(m['refresh'])} Hz"
                        + (f" ({', '.join(flags)})" if flags else ""))
         if h["enabled"]:
-            out += ["  Position: 0,0", "  Transform: normal", "  Scale: 1.000000", "  Adaptive Sync: disabled"]
+            out += ["  Position: 0,0", "  Transform: normal", "  Scale: %f" % h.get("scale", 1.0),
+                    "  Adaptive Sync: disabled"]
     return "\n".join(out) + "\n"
 
 
@@ -68,22 +70,29 @@ def main(argv):
     if not argv or argv == ["--json"]:
         sys.stdout.write(as_json(heads) if argv else text(heads))
         return 0
-    if len(argv) != 4 or argv[0] != "--output" or argv[2] != "--mode":
-        print("fake wlr-randr: only --json, or --output NAME --mode WxH@RHz", file=sys.stderr)
+    opts = dict(zip(argv[::2], argv[1::2]))
+    if len(argv) % 2 or "--output" not in opts or not set(opts) - {"--output"} or set(opts) - {
+            "--output", "--mode", "--scale"}:
+        print("fake wlr-randr: only --json, or --output NAME [--mode WxH@RHz] [--scale S]", file=sys.stderr)
         return 1
-    head = next((h for h in heads if h["name"] == argv[1]), None)
+    head = next((h for h in heads if h["name"] == opts["--output"]), None)
     if head is None:
-        print(f"unknown output {argv[1]}", file=sys.stderr)
+        print(f"unknown output {opts['--output']}", file=sys.stderr)
         return 1
-    size, _, rate = argv[3].partition("@")
-    w, h = (int(v) for v in size.split("x"))
-    mhz = round(float(rate.removesuffix("Hz")) * 1000) if rate else 0
-    found = next((m for m in head["modes"] if (m["width"], m["height"]) == (w, h)
-                  and (not mhz or round(m["refresh"] * 1000) == mhz)), None)
-    if found is None:
-        print(f"unknown mode: {argv[3]}", file=sys.stderr)
-        return 1
-    for m in head["modes"]:
-        m["current"] = m is found
+    found = None
+    if "--mode" in opts:
+        size, _, rate = opts["--mode"].partition("@")
+        w, h = (int(v) for v in size.split("x"))
+        mhz = round(float(rate.removesuffix("Hz")) * 1000) if rate else 0
+        found = next((m for m in head["modes"] if (m["width"], m["height"]) == (w, h)
+                      and (not mhz or round(m["refresh"] * 1000) == mhz)), None)
+        if found is None:
+            print(f"unknown mode: {opts['--mode']}", file=sys.stderr)
+            return 1
+    if found is not None:
+        for m in head["modes"]:
+            m["current"] = m is found
+    if "--scale" in opts:
+        head["scale"] = float(opts["--scale"])
     save(heads)
     return 0

@@ -24,7 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
 from couchmix_system.display import (AUTO, RETRY_S, Display, Mode, Output, Randr, parse_json,  # noqa: E402
-                                     parse_text, pick)
+                                     parse_text, pick, scale_for)
 
 SAMPLES = os.path.join(HERE, "wlr-randr")
 TVS = ("samsung-4k30", "lg-1080p", "sharp-720p", "vizio-1080p5994")
@@ -55,12 +55,16 @@ class FakeSettings:
 
 class FakeRandr:
     """A compositor with outputs from the samples: set_mode changes the
-    current mode the way wlr-randr would, refusing modes not listed."""
+    current mode (and the scale, given one) the way wlr-randr would,
+    refusing modes not listed; set_scale the scale. sets has the modes
+    asked for, scales the scales asked for on their own."""
 
     def __init__(self, *names):
         self.plug(*names)
         self.sets = []
+        self.scales = []
         self.refuse = set()
+        self.refuse_scale = False
         self.error = None
         self.down = False
 
@@ -71,15 +75,24 @@ class FakeRandr:
         if self.down:
             self.error = "failed to connect to display"
             return None
-        return [Output(o.name, o.make, o.model, o.serial, o.enabled, list(o.modes), o.preferred, o.current)
-                for o in self.outs]
+        return [Output(o.name, o.make, o.model, o.serial, o.enabled, list(o.modes), o.preferred, o.current,
+                       o.scale) for o in self.outs]
 
-    def set_mode(self, name, m):
+    def set_mode(self, name, m, scale=None):
         self.sets.append((name, m.key))
         o = next(o for o in self.outs if o.name == name)
         if m not in o.modes or m.key in self.refuse:
             return False, "failed to apply configuration"
         o.current = m
+        if scale is not None:
+            o.scale = float(scale)
+        return True, None
+
+    def set_scale(self, name, scale):
+        self.scales.append((name, scale))
+        if self.refuse_scale:
+            return False, "failed to apply configuration"
+        next(o for o in self.outs if o.name == name).scale = float(scale)
         return True, None
 
 
@@ -104,6 +117,12 @@ class Parsing(unittest.TestCase):
     def test_headless_has_no_refresh_and_no_name(self):
         (o,) = outputs("headless")
         self.assertEqual((o.current, o.preferred, o.display), (Mode(1920, 1080, 0), None, "HEADLESS-1"))
+
+    def test_the_scale(self):
+        self.assertEqual(outputs("headless")[0].scale, 1.0)
+        (t,) = parse_text(sample("headless", "txt").replace("Scale: 1.000000", "Scale: 2.000000"))
+        (j,) = parse_json(sample("headless").replace('"scale": 1.000000', '"scale": 2.000000'))
+        self.assertEqual((t.scale, j.scale), (2.0, 2.0))
 
     def test_two_outputs_and_a_disabled_one(self):
         text = sample("samsung-4k30", "txt") + sample("lg-1080p", "txt").replace(
@@ -194,6 +213,23 @@ class Picking(unittest.TestCase):
         self.assertEqual(pick(o, mode("1366x768@59790")), (mode("1920x1080@60000"), "1080p60"))
 
 
+class Scales(unittest.TestCase):
+    def test_4k_is_scale_2(self):
+        """Its logical size, a game's window, is 1920x1080."""
+        self.assertEqual(scale_for(mode("3840x2160@60000")), 2)
+        self.assertEqual(scale_for(mode("3840x2160@30000")), 2)
+        self.assertEqual(scale_for(mode("4096x2160@24000")), 2)  # 2048x1080
+
+    def test_up_to_twice_1080p_each_way_is_scale_1(self):
+        for key in ("1920x1080@60000", "2560x1440@60000", "1280x720@60000", "720x576@50000", "3840x1600@60000"):
+            self.assertEqual(scale_for(mode(key)), 1, key)
+        self.assertEqual(scale_for(Mode(1920, 1080, 0)), 1)  # the sim's
+        self.assertEqual(scale_for(None), 1)
+
+    def test_8k_is_scale_4(self):
+        self.assertEqual(scale_for(mode("7680x4320@60000")), 4)
+
+
 class Wlr(unittest.TestCase):
     def runner(self, replies):
         calls = []
@@ -240,6 +276,14 @@ class Wlr(unittest.TestCase):
         self.assertEqual(r.set_mode("HDMI-A-1", mode("1920x1080@59940")), (True, None))
         self.assertEqual(r.set_mode("HDMI-A-1", mode("3840x2160@60000")),
                          (False, "unknown mode: 3840x2160@60.000Hz"))
+
+    def test_a_mode_with_its_scale_and_a_scale_alone(self):
+        run, calls = self.runner({("--output", "HDMI-A-1", "--mode", "3840x2160@30.000Hz", "--scale", "2"): (0, "", ""),
+                                  ("--output", "HDMI-A-1", "--scale", "1"): (0, "", "")})
+        r = Randr(run=run)
+        self.assertEqual(r.set_mode("HDMI-A-1", mode("3840x2160@30000"), 2), (True, None))
+        self.assertEqual(r.set_scale("HDMI-A-1", 1), (True, None))
+        self.assertEqual(len(calls), 2)
 
 
 class Keeping(unittest.TestCase):
@@ -389,6 +433,66 @@ class Keeping(unittest.TestCase):
         self.now += 1
         self.d.refresh("poll")
         self.assertEqual(self.current(), "1920x1080@60000")
+
+    def scale(self):
+        return self.randr.outs[0].scale
+
+    def test_1080p_stays_at_scale_1(self):
+        self.d.refresh("start")
+        self.assertEqual((self.current(), self.scale()), ("1920x1080@60000", 1.0))
+        self.assertEqual(self.randr.scales, [])
+        self.assertEqual([r.get("scale") for r in self.logged if r["kind"] == "mode_set"], [1])
+
+    def test_4k_comes_with_scale_2_and_goes_with_it(self):
+        """In the one configuration as its mode, a trial's and the way
+        back's: no second commit, no scale left behind."""
+        self.d.refresh("start")
+        self.assertIsNone(self.d.choose(None, "3840x2160@30000"))
+        self.assertEqual((self.current(), self.scale()), ("3840x2160@30000", 2.0))
+        self.assertEqual(self.d.wire()["outputs"][0]["scale"], 2.0)
+        self.d.revert("timeout")
+        self.assertEqual((self.current(), self.scale()), ("1920x1080@60000", 1.0))
+        self.assertEqual(self.randr.scales, [], "never a scale on its own")
+        self.assertFalse(self.d.refresh("poll"))
+
+    def test_a_console_found_at_4k_at_scale_1_gets_its_scale_alone(self):
+        """Updated while the player's 4K was kept: no mode change, which
+        would have the TV resync, just the scale."""
+        self.settings.data["display"]["overrides"]["Samsung Electric Company SAMSUNG 0x01000E00"] = "3840x2160@30000"
+        self.assertTrue(self.d.refresh("start"))
+        self.assertEqual(self.randr.sets, [])
+        self.assertEqual(self.randr.scales, [("HDMI-A-1", 2)])
+        self.assertEqual(self.scale(), 2.0)
+        (r,) = [r for r in self.logged if r["kind"] == "scale_set"]
+        self.assertEqual((r["mode"], r["scale"], r["was"], r["ok"]), ("3840x2160@30000", 2, 1.0, True))
+        self.assertFalse(self.d.refresh("poll"))
+        self.assertEqual(len(self.randr.scales), 1)
+
+    def test_a_scale_someone_changed_is_put_back(self):
+        self.d.refresh("start")
+        self.randr.outs[0].scale = 2.0
+        self.d.refresh("poll")
+        self.assertEqual((self.randr.scales, self.scale()), ([("HDMI-A-1", 1)], 1.0))
+
+    def test_a_mode_the_rules_leave_alone_gets_its_scale(self):
+        """The dev console's headless output, at 4K by its own --custom-mode,
+        which no rule picks."""
+        self.randr.plug("headless")
+        self.randr.outs[0].modes = [Mode(3840, 2160, 0)]
+        self.randr.outs[0].current = Mode(3840, 2160, 0)
+        self.d.refresh("start")
+        self.assertEqual((self.randr.sets, self.randr.scales), ([], [("HEADLESS-1", 2)]))
+
+    def test_a_scale_that_wont_apply_isnt_asked_for_on_every_poll(self):
+        self.settings.data["display"]["overrides"]["Samsung Electric Company SAMSUNG 0x01000E00"] = "3840x2160@30000"
+        self.randr.refuse_scale = True
+        self.d.refresh("start")
+        self.d.refresh("poll")
+        self.assertEqual(self.randr.scales, [("HDMI-A-1", 2)])
+        self.now += RETRY_S
+        self.randr.refuse_scale = False
+        self.d.refresh("poll")
+        self.assertEqual(self.scale(), 2.0)
 
     def test_no_compositor(self):
         self.randr.down = True
