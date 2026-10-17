@@ -178,6 +178,15 @@ library. No game, library or dev cart, has the network (milestone 021:
 the jail has a network namespace of its own, with nothing in it),
 whatever its record's network answer says.
 
+Durable saves (milestone 021): games don't fsync their saves (SDL leaves
+it to the game; Defold's sys.save renames a file it never synced), and the
+old runner did it for them on a thread of its own. The save watcher syncs
+each save that settles, file by file and then its directories, on its own
+thread (save_synced in events.jsonl), so the game never waits for the
+card; what a game saves as it quits is synced before terminated goes out,
+or --save-sync-wait seconds after it exits if the card is slower
+(save_sync_late), and the sync goes on.
+
 Pads before the game (milestone 021): a game's pads are couchmix-input's
 clones, which it makes when the state goes to launching, and a game that
 looks for pads only as it starts (Neverball opens one right after
@@ -689,6 +698,8 @@ class Game:
         self.game_pid = None
         self.save_dir = None
         self.saves = None  # SaveWatch
+        self.save_thread = None  # watch_saves', which syncs the saves; joined before terminated
+        self.exited = threading.Event()  # bwrap has exited: watch_saves looks once more, now
         # A launch under way, from bwrap's start until it has launched
         # (Supervisor.launched) or ended; on disk meanwhile, so a supervisor
         # that dies first counts it.
@@ -1214,7 +1225,8 @@ class Supervisor:
         g.waiter = threading.Thread(target=self.wait_game, args=(g,), daemon=True)
         g.waiter.start()
         threading.Thread(target=self.find_game, args=(g,), daemon=True).start()
-        threading.Thread(target=self.watch_saves, args=(g,), daemon=True).start()
+        g.save_thread = threading.Thread(target=self.watch_saves, args=(g,), daemon=True)
+        g.save_thread.start()
         # Off the loop: deleting files on the card can take a while.
         threading.Thread(target=self.prune_runs, args=(g.stem,), daemon=True).start()
         return {"ok": True, "pid": proc.pid, "unit": unit}
@@ -1248,11 +1260,16 @@ class Supervisor:
         save that has settled is a saved event; one over the manifest's
         space ends the game (save_too_large). A game on its way out is
         ended for nothing more, but its saves are said, and once it has
-        gone what it wrote as it quit (most games save then) has settled."""
+        gone what it wrote as it quit (most games save then) has settled.
+
+        Each save that settles is synced here (sync_saves), on this thread:
+        not the game's, which never waits for the card, nor the loop's. The
+        last one, written as the game quit, is synced before the game is
+        said to have ended: wait_game joins this thread first."""
         while True:
             gone = game.proc.poll() is not None
             if not gone:
-                time.sleep(0.25)
+                game.exited.wait(0.25)
             try:
                 saved, over = game.saves.poll()
                 if gone and not saved:
@@ -1267,8 +1284,27 @@ class Supervisor:
                 if over and not gone and self.game is game and not game.kill_reason:
                     self.kill_game("save_too_large", over)
                     break
+            if saved:
+                self.sync_saves(game)
             if gone:
                 break
+
+    def sync_saves(self, game):
+        """The save that just settled, on the card for good: what changed
+        since the last sync, fsynced file by file, then their directories
+        (SaveWatch.sync). Games don't: SDL leaves it to the game, and
+        Defold's sys.save renames a file it never synced. Not under the
+        lock: on the Pi's card an fsync can wait seconds behind someone
+        else's writes."""
+        t0 = time.monotonic()
+        try:
+            files, dirs = game.saves.sync()
+        except OSError as e:
+            self.events.write("save_sync_failed", cart=game.cart, game=game.game_id, error=str(e))
+            return
+        if files or dirs:
+            self.events.write("save_synced", cart=game.cart, game=game.game_id, files=files, dirs=dirs,
+                              s=round(time.monotonic() - t0, 4))
 
     # ── signals to the game in its jail ──
     def to_game(self, game, sig):
@@ -1710,6 +1746,7 @@ class Supervisor:
 
     def wait_game(self, game):
         rc = game.proc.wait()
+        game.exited.set()
         # bwrap killed by itself leaves its jail running: the rest of its
         # process group, which the jail is in. Empty when the game ended.
         try:
@@ -1732,6 +1769,16 @@ class Supervisor:
         # goes out: the jail has gone, so the heartbeat's end is moments away.
         if game.hb_thread is not None:
             game.hb_thread.join(1.0)
+        # What it saved as it quit, synced before terminated says it's over
+        # (the old runner's last fsync was the game's own exit). A card
+        # that takes longer than --save-sync-wait doesn't hold the console:
+        # the sync goes on, and the game is over.
+        if game.save_thread is not None:
+            t0 = time.monotonic()
+            game.save_thread.join(max(0.0, self.args.save_sync_wait))
+            if game.save_thread.is_alive():
+                self.events.write("save_sync_late", cart=game.cart, game=game.game_id,
+                                  waited=round(time.monotonic() - t0, 3))
         self.read_oom_kills(game)
         self.read_mem_peak(game)
         self.read_tasks(game, ended=True)
@@ -2569,6 +2616,8 @@ def main():
     p.add_argument("--warmup", type=float, default=10.0,
                    help="seconds after the first frame during which the launch deadline still applies")
     p.add_argument("--quit-grace", type=float, default=3.0)
+    p.add_argument("--save-sync-wait", type=float, default=5.0,
+                   help="the longest a game's end waits for its last save to be synced before terminated")
     p.add_argument("--load-deadline", type=float, default=30.0,
                    help="the longest a game may go without a frame while its loads' bytes move: past it, "
                         "a hang; a quit waits for a load no longer (milestone 019)")
@@ -2609,10 +2658,13 @@ def slow_fsync_for_tests():
     """Tests only: every fsync in this process made slow, like one on the
     Pi's SD card behind someone else's writeback, to show none of them is on
     the loop. COUCHMIX_TEST_FSYNC_DELAY is seconds added to each;
-    COUCHMIX_TEST_FSYNC_GATE is a file each waits on while it exists."""
+    COUCHMIX_TEST_FSYNC_GATE is a file each waits on while it exists;
+    COUCHMIX_TEST_FSYNC_LOG is a file each done fsync appends its path to,
+    as a JSON line with its CLOCK_MONOTONIC time."""
     delay = float(os.environ.get("COUCHMIX_TEST_FSYNC_DELAY") or 0)
     gate = os.environ.get("COUCHMIX_TEST_FSYNC_GATE")
-    if not delay and not gate:
+    log = os.environ.get("COUCHMIX_TEST_FSYNC_LOG")
+    if not delay and not gate and not log:
         return
     real = os.fsync
 
@@ -2621,6 +2673,13 @@ def slow_fsync_for_tests():
         while gate and os.path.exists(gate):
             time.sleep(0.02)
         real(fd)
+        if log:
+            try:
+                path = os.readlink(f"/proc/self/fd/{fd}")
+            except OSError:
+                path = None
+            with open(log, "a") as f:
+                f.write(json.dumps({"t": time.monotonic(), "path": path}) + "\n")
     os.fsync = fsync
 
 

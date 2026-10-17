@@ -1414,6 +1414,118 @@ class Launch(Base):
         self.assertTrue(self.c.call("uninstall", id=gid)["ok"])
 
 
+class SaveSync(Base):
+    """Saves made durable by the supervisor (the old runner fsynced them on
+    a thread of its own; SDL games and Defold's sys.save don't): a save
+    that settles is fsynced file by file, then its directories, on the save
+    watcher's thread, never the game's or the loop's; one written as the
+    game quits is synced before terminated says it's over, but no longer
+    than --save-sync-wait. COUCHMIX_TEST_FSYNC_LOG says what was synced,
+    and COUCHMIX_TEST_FSYNC_GATE holds every fsync, as a card behind a
+    big writeback does."""
+    extra = ("--save-sync-wait", "1.5", "--heartbeat-deadline", "1.0", "--warmup", "0")
+
+    def sup_env(self):
+        self.gate = os.path.join(self.root, "fsync-gate")
+        self.fsync_log = os.path.join(self.root, "fsync.jsonl")
+        return {"COUCHMIX_TEST_FSYNC_GATE": self.gate, "COUCHMIX_TEST_FSYNC_LOG": self.fsync_log}
+
+    def tearDown(self):
+        if os.path.exists(self.gate):
+            os.remove(self.gate)
+        super().tearDown()
+
+    def synced(self):
+        try:
+            with open(self.fsync_log) as f:
+                return [json.loads(line) for line in f]
+        except FileNotFoundError:
+            return []
+
+    def wait_kind(self, kind, timeout=10, **match):
+        deadline = time.monotonic() + timeout
+        while True:
+            found = [e for e in self.sup.events() if e["kind"] == kind
+                     and all(e.get(k) == v for k, v in match.items())]
+            if found or time.monotonic() > deadline:
+                return found
+            time.sleep(0.05)
+
+    def frame_now(self, gid):
+        with open(os.path.join(self.sup.dirs["results"], "runs", f"000001-{gid}.frames")) as f:
+            return int(f.read().split()[-2])
+
+    def test_a_settled_save_is_synced_file_then_directories(self):
+        gid = self.install("/game.cmx")
+        save_dir = self.sup.save_path(gid)
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("saved", m, 20), self.sup.output())
+        [ev] = self.wait_kind("save_synced", game=gid)
+        self.assertEqual((ev["files"], ev["dirs"]), (1, 2), ev)
+        paths = [e["path"] for e in self.synced()]
+        # The file, then its directory (the rename), then the profile's (the
+        # save directory's own name, made at the launch).
+        want = [os.path.join(save_dir, "save.bin"), save_dir, os.path.dirname(save_dir)]
+        self.assertEqual([p for p in paths if p in want], want, paths)
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit")
+        # Nothing new as it quit: nothing more synced.
+        self.assertEqual(len(self.wait_kind("save_synced", 0.5, game=gid)), 1)
+
+    def test_a_save_written_as_it_quits_is_synced_before_terminated(self):
+        set_fake_mode(self.root, "save_on_quit")
+        gid = self.install("/game.cmx")
+        save = os.path.join(self.sup.save_path(gid), "save.bin")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(0.5)
+        self.assertEqual(self.wait_kind("save_synced", 0.3, game=gid), [], "it saves only as it quits")
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit")
+        evs = self.sup.events()
+        [synced] = [e for e in evs if e["kind"] == "save_synced"]
+        [term] = [e for e in evs if e["kind"] == "terminated"]
+        self.assertLess(synced["t"], term["t"])
+        self.assertIn(save, [e["path"] for e in self.synced() if e["t"] <= term["t"]])
+        self.assertEqual(self.read(save), b"quitsave")
+
+    def test_a_stalled_sync_holds_neither_the_game_nor_the_console(self):
+        gid = self.install("/game.cmx")
+        open(self.gate, "w").close()
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("saved", m, 20), self.sup.output())
+        time.sleep(0.3)
+        # The sync waits for the card; the game plays on, pauses and
+        # resumes, and the commands are answered at once.
+        before = self.frame_now(gid)
+        took = []
+        for cmd in ("status", "home", "status", "resume", "status"):
+            t = time.monotonic()
+            self.assertTrue(self.c.call(cmd, timeout=5)["ok"], cmd)
+            took.append(time.monotonic() - t)
+            time.sleep(0.4)
+        time.sleep(0.5)
+        self.assertGreater(self.frame_now(gid), before + 30, "frames went on while the sync waited")
+        self.assertLess(max(took), 0.5, took)
+        self.assertEqual(self.wait_kind("save_synced", 0, game=gid), [])
+        self.assertEqual([e["kind"] for e in self.sup.events() if e["kind"] in ("runner_suspended", "runner_resumed")],
+                         ["runner_suspended", "runner_resumed"])
+        # The quit: terminated waits for the sync, up to --save-sync-wait.
+        self.c.call("quit")
+        term = self.ended(m, timeout=15)
+        self.assertEqual(term["reason"], "quit")
+        evs = self.sup.events()
+        [late] = [e for e in evs if e["kind"] == "save_sync_late"]
+        self.assertAlmostEqual(late["waited"], 1.5, delta=0.3)
+        os.remove(self.gate)
+        [ev] = self.wait_kind("save_synced", 5, game=gid)
+        self.assertEqual(ev["files"], 1)
+        self.assertGreater(ev["s"], 1.5)
+
+
 class Pause(Base):
     """Home and Resume (milestone 021): coop writes S and R to the shim's
     control pipe, and the paused game shows life with P lines; sigstop

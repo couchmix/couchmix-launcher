@@ -22,7 +22,7 @@ import unittest
 
 SPIKE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, SPIKE)
-from runner import jail, manifest  # noqa: E402
+from runner import jail, manifest, saves  # noqa: E402
 
 WALLS = os.path.join(SPIKE, "runner", "tests", "walls")
 TOPLEVEL = os.path.join(SPIKE, "runner", "tests", "toplevel", "bin", "toplevel")
@@ -163,6 +163,74 @@ class Tree(unittest.TestCase):
     def test_missing(self):
         with self.assertRaises(manifest.Refused):
             jail.check_program(self.root, manifest.Manifest({"couchmix": 1, "exec": ["bin/nope"]}))
+
+
+class Saves(unittest.TestCase):
+    """SaveWatch.sync: what changed since the last sync fsynced, file then
+    directories, opened with no symlink followed (the game owns the tree),
+    and nothing but files and directories."""
+
+    def setUp(self):
+        self.top = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.top)
+        self.save = os.path.join(self.top, "profile", "game")
+        os.makedirs(self.save)
+        self.synced = []
+        real = os.fsync
+
+        def fsync(fd):
+            self.synced.append(os.path.relpath(os.readlink(f"/proc/self/fd/{fd}"), self.top))
+            real(fd)
+        os.fsync = fsync
+        self.addCleanup(setattr, os, "fsync", real)
+
+    def write(self, rel, data=b"x"):
+        p = os.path.join(self.save, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(data)
+
+    def settle(self, w):
+        w.poll()
+        saved, over = w.poll()
+        self.assertEqual((saved, over), (True, None))
+
+    @unittest.skipUnless(os.path.isdir("/proc/self/fd"), "reads fds' paths from /proc")
+    def test_changed_files_then_their_directories(self):
+        self.write("old.bin")
+        w = saves.SaveWatch(self.save, 1 << 20)
+        self.write("slot1/deep/progress.json")
+        self.settle(w)
+        self.assertEqual(w.sync(), (1, 4))
+        self.assertEqual(self.synced, ["profile/game/slot1/deep/progress.json", "profile/game/slot1/deep",
+                                       "profile/game/slot1", "profile/game", "profile"])
+        self.assertEqual(w.sync(), (0, 0), "nothing new")
+        del self.synced[:]
+        os.remove(os.path.join(self.save, "old.bin"))
+        self.write("slot1/deep/progress.json", b"more")
+        self.settle(w)
+        self.assertEqual(w.sync(), (1, 3), "the profile's directory only the first time")
+        self.assertEqual(self.synced, ["profile/game/slot1/deep/progress.json", "profile/game/slot1/deep",
+                                       "profile/game/slot1", "profile/game"])
+
+    @unittest.skipUnless(os.path.isdir("/proc/self/fd"), "reads fds' paths from /proc")
+    def test_no_symlink_is_followed_and_a_fifo_is_let_be(self):
+        w = saves.SaveWatch(self.save, 1 << 20)
+        self.write("d/save.bin")
+        outside = os.path.join(self.top, "outside")
+        os.makedirs(outside)
+        with open(os.path.join(outside, "save.bin"), "wb") as f:
+            f.write(b"x")
+        os.mkfifo(os.path.join(self.save, "pipe"))
+        self.settle(w)
+        # Between the scan and the sync, the game swaps its directory for
+        # a symlink out of its saves.
+        shutil.rmtree(os.path.join(self.save, "d"))
+        os.symlink(outside, os.path.join(self.save, "d"))
+        files, _ = w.sync()
+        self.assertEqual(files, 0)
+        self.assertFalse([p for p in self.synced if p.startswith("outside")], self.synced)
+        self.assertNotIn("profile/game/pipe", self.synced)
 
 
 class Command(unittest.TestCase):

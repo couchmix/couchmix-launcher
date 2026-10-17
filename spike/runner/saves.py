@@ -3,14 +3,22 @@
 
     w = SaveWatch(path, max_bytes)
     saved, over = w.poll()      # a few times a second
+    files, dirs = w.sync()      # after a save: on the disk for good
 
 saved: the directory changed since the last report and has stayed the same
 for one poll since (a save written as a temporary file then renamed is one
 save). over: a sentence when it holds more than max_bytes, or more than
 SAVE_FILES_CAP files: the game is ended for it.
+
+sync() makes what changed since the last sync durable: SDL games and
+Defold's sys.save write their saves without an fsync, which the old
+runner did for them on a thread of its own. The supervisor calls it once
+a save has settled, from its save watcher's thread, so the game never
+waits for the card.
 """
 
 import os
+import stat
 
 from runner.manifest import SAVE_FILES_CAP
 
@@ -47,6 +55,51 @@ def size(n):
     return f"{n / (1 << 20):.1f} MiB" if n >= 1 << 20 else f"{n / 1024:.1f} KiB"
 
 
+def fsync_under(root_fd, rel, directory=False):
+    """fsync rel, a path under the directory root_fd, opened a component
+    at a time with no symlink followed: the game owns the tree and can
+    swap a directory for a symlink between the scan and the open. Only a
+    regular file or a directory is synced (a FIFO opens at once with
+    O_NONBLOCK, and is let be). True if it was."""
+    parts = [p for p in rel.split(os.sep) if p and p != "."]
+    if not parts and not directory:
+        return False
+    fd = os.dup(root_fd)
+    try:
+        for i, part in enumerate(parts):
+            last = i == len(parts) - 1
+            flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+            if not last or directory:
+                flags |= os.O_DIRECTORY
+            nfd = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+        st = os.fstat(fd)
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            return False
+        os.fsync(fd)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def fsync_dir(path):
+    """fsync a directory the console made (not the game's to swap)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        os.fsync(fd)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
 class SaveWatch:
     def __init__(self, path, max_bytes, max_files=SAVE_FILES_CAP):
         self.path = path
@@ -54,6 +107,8 @@ class SaveWatch:
         self.max_files = max_files
         _, _, self.reported = scan(path, max_files)
         self.last = self.reported
+        self.synced = self.reported  # what the last sync made durable (what was there at the start is)
+        self.parent_synced = False  # the save directory's own name, in its profile's
         self.total = 0
 
     def poll(self):
@@ -68,3 +123,44 @@ class SaveWatch:
             self.reported = fp
         self.last = fp
         return saved, None
+
+    def sync(self):
+        """The last reported save made durable: each file new or changed
+        since the last sync fsynced, then each directory a file was added
+        to, changed or removed from, and the ones over it up to the save
+        directory, deepest first (a new subdirectory's name is in its
+        parent), and the first time the profile's directory, which has the
+        save directory's name. -> (files, directories) synced."""
+        now = self.reported
+        if now is None or now == self.synced:
+            return 0, 0
+        before = {p: (s, m) for p, s, m in self.synced or ()}
+        after = {p: (s, m) for p, s, m in now}
+        changed = sorted(p for p, v in after.items() if before.get(p) != v)
+        removed = [p for p in before if p not in after]
+        dirs = set()
+        for p in changed + removed:
+            d = os.path.relpath(os.path.dirname(p), self.path)
+            while d not in dirs:
+                dirs.add(d)
+                if d == ".":
+                    break
+                d = os.path.dirname(d) or "."
+        files = synced_dirs = 0
+        try:
+            root_fd = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        except OSError:
+            return 0, 0
+        try:
+            for p in changed:
+                files += fsync_under(root_fd, os.path.relpath(p, self.path))
+            depth = lambda d: 0 if d == "." else d.count(os.sep) + 1  # noqa: E731
+            for d in sorted(dirs, key=lambda d: (-depth(d), d)):
+                synced_dirs += fsync_under(root_fd, d, directory=True)
+        finally:
+            os.close(root_fd)
+        if not self.parent_synced:
+            self.parent_synced = fsync_dir(os.path.dirname(os.path.abspath(self.path)))
+            synced_dirs += self.parent_synced
+        self.synced = now
+        return files, synced_dirs
