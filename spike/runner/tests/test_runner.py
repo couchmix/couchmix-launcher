@@ -682,12 +682,14 @@ def output_now():
 class Density(unittest.TestCase):
     """A 4K output, which couchmix-system puts at scale 2, is a 1920x1080
     screen to a game in the jail: a window made as GLFW makes one is told
-    of an output of 1920x1080 at scale 1 and maps at 1920x1080, and an SDL2
-    game that asks for a high-density window draws 1920x1080 pixels, where
-    out of the jail the first is told of 3840x2160 at scale 2. A cart that
-    says native_scale is told the output as it is, and the SDL2 game draws
-    3840x2160. At 1080p and 720p, scale 1, every game is told the output
-    as it is, as before."""
+    of an output of 1920x1080 at scale 1 and maps at 1920x1080, and so is
+    one that takes the output's events through a dispatcher, as winit
+    does (wayland-rs's system backend); an SDL2 game that asks for a
+    high-density window draws 1920x1080 pixels. Out of the jail the first
+    two are told of 3840x2160 at scale 2. A cart that says native_scale is
+    told the output as it is, and the SDL2 game draws 3840x2160. At 1080p
+    and 720p, scale 1, every game is told the output as it is, as
+    before."""
 
     @classmethod
     def setUpClass(cls):
@@ -739,9 +741,11 @@ class Density(unittest.TestCase):
                 p.communicate()
         return lines
 
-    def told(self, *, native=False, jailed=True):
-        """(the output the toplevel cart is told of, the size it maps at)."""
-        lines = self.run_cart(TOPLEVEL, "toplevel: mapped", "--fullscreen", native=native, jailed=jailed)
+    def told(self, *, native=False, jailed=True, dispatcher=False):
+        """(the output the toplevel cart is told of, the size it maps at),
+        its events taken by a listener or a dispatcher."""
+        how = "--fullscreen-dispatcher" if dispatcher else "--fullscreen"
+        lines = self.run_cart(TOPLEVEL, "toplevel: mapped", how, native=native, jailed=jailed)
         out = [x.removeprefix("toplevel: output ") for x in lines if x.startswith("toplevel: output")]
         mapped = [x.removeprefix("toplevel: mapped ") for x in lines if x.startswith("toplevel: mapped")]
         self.assertTrue(out and mapped, lines)
@@ -757,12 +761,15 @@ class Density(unittest.TestCase):
     def test_4k_is_a_1080p_screen(self):
         self.output("3840x2160", 2)
         self.assertEqual(self.told(jailed=False), ("3840x2160 scale 2", "1920x1080"), "out of the jail: the truth")
+        self.assertEqual(self.told(jailed=False, dispatcher=True), ("3840x2160 scale 2", "1920x1080"))
         self.assertEqual(self.told(), ("1920x1080 scale 1", "1920x1080"))
+        self.assertEqual(self.told(dispatcher=True), ("1920x1080 scale 1", "1920x1080"))
         self.assertEqual(self.drawn(), "window 1920x1080 pixels 1920x1080")
 
     def test_a_cart_that_says_native_scale_is_told_the_truth(self):
         self.output("3840x2160", 2)
         self.assertEqual(self.told(native=True), ("3840x2160 scale 2", "1920x1080"))
+        self.assertEqual(self.told(native=True, dispatcher=True), ("3840x2160 scale 2", "1920x1080"))
         self.assertEqual(self.drawn(native=True), "window 1920x1080 pixels 3840x2160")
 
     def test_1080p_and_720p_as_they_are(self):
@@ -770,6 +777,7 @@ class Density(unittest.TestCase):
             with self.subTest(size=size):
                 self.output(size, 1)
                 self.assertEqual(self.told(), (f"{size} scale 1", size))
+                self.assertEqual(self.told(dispatcher=True), (f"{size} scale 1", size))
                 self.assertEqual(self.drawn(), f"window {size} pixels {size}")
 
 

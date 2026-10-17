@@ -2,10 +2,10 @@
  * native, local and scale tests: eglSwapBuffers; libwayland-client's
  * request calls (its wl_proxy_marshal_flags reaches
  * wl_proxy_marshal_array_flags through the PLT, as the real one does, so
- * the shim sees both) and its listeners; OpenAL Soft's contexts, their
- * listener gain, ALC_SOFT_pause_device and ALC_EXT_thread_local_context.
- * It records what reached it. The local test loads it under
- * libwayland-client's and OpenAL's sonames. */
+ * the shim sees both) and its listeners and dispatchers; OpenAL Soft's
+ * contexts, their listener gain, ALC_SOFT_pause_device and
+ * ALC_EXT_thread_local_context. It records what reached it. The local
+ * test loads it under libwayland-client's and OpenAL's sonames. */
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -124,26 +124,39 @@ void wl_proxy_destroy(void *proxy)
 }
 uint32_t wl_proxy_get_version(void *proxy) { return ((struct stub_proxy *)proxy)->version; }
 
-/* Listeners, as libwayland-client keeps them: one per proxy, a second
- * add refused. stub_listener() is the table an event would be dispatched
- * to (what libwayland-client calls), whatever wl_proxy_get_listener says. */
+/* Listeners and dispatchers, as libwayland-client keeps them: one per
+ * proxy, a second add refused; wl_proxy_get_listener says the proxy's
+ * implementation, a listener's table or a dispatcher's data.
+ * stub_listener() and stub_dispatcher() are what an event would be
+ * dispatched to (what libwayland-client calls), whatever
+ * wl_proxy_get_listener says. */
+typedef int (*stub_dispatcher_fn)(const void *, void *, uint32_t, const void *, void *);
 static struct {
     void *proxy;
-    void (**impl)(void);
+    const void *impl;
+    stub_dispatcher_fn dispatcher;
     void *data;
 } listeners[64];
 
-int wl_proxy_add_listener(void *proxy, void (**impl)(void), void *data)
+static int stub_add(void *proxy, const void *impl, stub_dispatcher_fn dispatcher, void *data)
 {
     for (int i = 0; i < 64; i++)
         if (listeners[i].proxy == proxy)
             return -1;
     for (int i = 0; i < 64; i++)
         if (!listeners[i].proxy) {
-            listeners[i].proxy = proxy, listeners[i].impl = impl, listeners[i].data = data;
+            listeners[i].proxy = proxy, listeners[i].impl = impl, listeners[i].dispatcher = dispatcher;
+            listeners[i].data = data;
             return 0;
         }
     return -1;
+}
+
+int wl_proxy_add_listener(void *proxy, void (**impl)(void), void *data) { return stub_add(proxy, impl, NULL, data); }
+
+int wl_proxy_add_dispatcher(void *proxy, stub_dispatcher_fn dispatcher, const void *impl, void *data)
+{
+    return stub_add(proxy, impl, dispatcher, data);
 }
 
 const void *wl_proxy_get_listener(void *proxy)
@@ -157,9 +170,19 @@ const void *wl_proxy_get_listener(void *proxy)
 void (**stub_listener(void *proxy, void **data))(void)
 {
     for (int i = 0; i < 64; i++)
-        if (listeners[i].proxy == proxy) {
+        if (listeners[i].proxy == proxy && !listeners[i].dispatcher) {
             *data = listeners[i].data;
-            return listeners[i].impl;
+            return (void (**)(void))listeners[i].impl;
+        }
+    return NULL;
+}
+
+stub_dispatcher_fn stub_dispatcher(void *proxy, const void **impl)
+{
+    for (int i = 0; i < 64; i++)
+        if (listeners[i].proxy == proxy && listeners[i].dispatcher) {
+            *impl = listeners[i].impl;
+            return listeners[i].dispatcher;
         }
     return NULL;
 }

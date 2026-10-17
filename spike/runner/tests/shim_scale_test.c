@@ -3,11 +3,14 @@
  * scale 1 (wl_output's scale and mode, the mode held until its done and
  * sent again when only the scale changes; wl_surface's preferred buffer
  * scale; wp_fractional_scale_v1's preferred scale), through a listener
- * linked or taken by name; wl_proxy_get_listener gives the game its own
- * table; a proxy gone takes the shim's table with it; anything else is
- * left alone. And the D line on the heartbeat: the size of the buffers
- * the game makes, when it changes. With "native" (COUCHMIX_HIDE_SCALE=0,
- * as for a cart with "native_scale": true), nothing is hidden.
+ * linked or taken by name, and so do its dispatchers (wayland-rs's way);
+ * wl_proxy_get_listener gives the game its own table, or data; a proxy
+ * gone leaves the shim's table where libwayland-client had it, and its
+ * events go nowhere; a version whose events the shim doesn't know, and
+ * anything else, is left alone. And the D line on the heartbeat: the size
+ * of the buffers the game makes, when it changes. With "native"
+ * (COUCHMIX_HIDE_SCALE=0, as for a cart with "native_scale": true),
+ * nothing is hidden.
  * make -C spike/runner test */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -31,15 +34,32 @@ struct stub_proxy {
     int id;
 };
 
-static const struct wl_interface wl_output = {"wl_output", 4, 0, NULL, 6, NULL};
-static const struct wl_interface wl_surface = {"wl_surface", 6, 0, NULL, 4, NULL};
-static const struct wl_interface fractional = {"wp_fractional_scale_v1", 1, 0, NULL, 1, NULL};
-static const struct wl_interface wl_callback = {"wl_callback", 1, 0, NULL, 1, NULL};
-/* The requests that make buffers, as a game's generated code has them. */
 struct wl_message {
     const char *name, *signature;
     const void **types;
 };
+union wl_argument {
+    int32_t i;
+    uint32_t u;
+    const char *s;
+    void *o;
+};
+/* The events, as a game's generated code has them: what a dispatcher is
+ * given with each. */
+static const struct wl_message output_events[] = {
+    {"geometry", "iiiiissi", NULL}, {"mode", "uiii", NULL},  {"done", "2", NULL},
+    {"scale", "2i", NULL},          {"name", "4s", NULL},    {"description", "4s", NULL},
+};
+static const struct wl_message surface_events[] = {
+    {"enter", "o", NULL}, {"leave", "o", NULL}, {"preferred_buffer_scale", "6i", NULL},
+    {"preferred_buffer_transform", "6u", NULL},
+};
+static const struct wl_message fractional_events[] = {{"preferred_scale", "u", NULL}};
+static const struct wl_interface wl_output = {"wl_output", 4, 0, NULL, 6, output_events};
+static const struct wl_interface wl_surface = {"wl_surface", 6, 0, NULL, 4, surface_events};
+static const struct wl_interface fractional = {"wp_fractional_scale_v1", 1, 0, NULL, 1, fractional_events};
+static const struct wl_interface wl_callback = {"wl_callback", 1, 0, NULL, 1, NULL};
+/* The requests that make buffers, as a game's generated code has them. */
 static const struct wl_message pool_requests[] = {{"create_buffer", "niiiiu", NULL}};
 static const struct wl_interface wl_shm_pool = {"wl_shm_pool", 1, 1, pool_requests, 0, NULL};
 static const struct wl_message params_requests[] = {
@@ -51,9 +71,12 @@ void *wl_proxy_marshal_flags(void *proxy, uint32_t opcode, const struct wl_inter
                              uint32_t flags, ...);
 
 int wl_proxy_add_listener(void *proxy, void (**impl)(void), void *data);
+typedef int (*dispatcher_fn)(const void *, void *, uint32_t, const struct wl_message *, union wl_argument *);
+int wl_proxy_add_dispatcher(void *proxy, dispatcher_fn dispatcher, const void *impl, void *data);
 const void *wl_proxy_get_listener(void *proxy);
 void wl_proxy_destroy(void *proxy);
 void (**stub_listener(void *proxy, void **data))(void);
+dispatcher_fn stub_dispatcher(void *proxy, const void **impl);
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; fprintf(stderr, "FAIL %d: ", __LINE__); \
@@ -99,6 +122,64 @@ static void frac_scale(void *d, void *f, uint32_t s) { say("fractional:%u ", s);
 static void (*fractional_listener[])(void) = {(void (*)(void))frac_scale};
 static void callback_done(void *d, void *c, uint32_t t) { say("callback "); }
 static void (*callback_listener[])(void) = {(void (*)(void))callback_done};
+
+/* A dispatcher, as wayland-rs's system backend gives one: every event of
+ * the proxy's, as an array, with the data it gave (its RUST_MANAGED mark)
+ * and the event's message. */
+static const char rust_managed;
+static int game_dispatcher(const void *impl, void *proxy, uint32_t opcode, const struct wl_message *msg,
+                           union wl_argument *a)
+{
+    const struct wl_interface *iface = ((struct stub_proxy *)proxy)->iface;
+    if (impl != &rust_managed)
+        say("(not our data) ");
+    if (msg != &((const struct wl_message *)iface->events)[opcode])
+        say("(not its message) ");
+    if (iface == &wl_output) {
+        if (opcode == 1)
+            say("mode:%dx%d@%d/%u ", a[1].i, a[2].i, a[3].i, a[0].u);
+        else if (opcode == 3)
+            say("scale:%d ", a[0].i);
+        else
+            say("%s ", (const char *[]){"geometry", "", "done", "", "name", "description"}[opcode]);
+    } else if (iface == &wl_surface) {
+        if (opcode == 2)
+            say("buffer_scale:%d ", a[0].i);
+        else
+            say("%s ", (const char *[]){"enter", "leave", "", "transform"}[opcode]);
+    } else {
+        say("fractional:%u ", a[0].u);
+    }
+    return 0;
+}
+
+/* An event, as libwayland-client dispatches it to a dispatcher. */
+static void event(void *proxy, uint32_t opcode, union wl_argument *a)
+{
+    const void *impl;
+    dispatcher_fn f = stub_dispatcher(proxy, &impl);
+    const struct wl_interface *iface = ((struct stub_proxy *)proxy)->iface;
+    if (f)
+        f(impl, proxy, opcode, &((const struct wl_message *)iface->events)[opcode], a);
+}
+static void event1(void *proxy, uint32_t opcode, int32_t i)
+{
+    union wl_argument a[1] = {{.i = i}};
+    event(proxy, opcode, a);
+}
+static void dispatched_4k(void *o)
+{
+    union wl_argument geometry[8] = {{.i = 0},       {.i = 0},        {.i = 1600}, {.i = 900},
+                                     {.i = 0},       {.s = "Make"},   {.s = "Model"}, {.i = 0}};
+    union wl_argument mode[4] = {{.u = 3}, {.i = 3840}, {.i = 2160}, {.i = 60000}};
+    union wl_argument name[1] = {{.s = "HDMI-A-1"}}, description[1] = {{.s = "A TV"}}, none[1] = {{.i = 0}};
+    event(o, 0, geometry);
+    event(o, 1, mode);
+    event1(o, 3, 2);
+    event(o, 4, name);
+    event(o, 5, description);
+    event(o, 2, none);
+}
 
 /* An event, as libwayland-client dispatches it: to the table it holds. */
 static void (*slot(void *proxy, int i, void **data))(void)
@@ -152,6 +233,10 @@ static int native_run(void)
     CHECK(stub_listener(&out, &d) == output_listener, "the game's own table, not the shim's");
     bound_4k(&out);
     CHECK(!strcmp(heard, "geometry mode:3840x2160@60000/3 scale:2 name description done "), "heard: %s", heard);
+    struct stub_proxy dout = {&wl_output, 4, 2};
+    wl_proxy_add_dispatcher(&dout, game_dispatcher, &rust_managed, NULL);
+    const void *impl;
+    CHECK(stub_dispatcher(&dout, &impl) == game_dispatcher, "the game's own dispatcher, not the shim's");
     printf(fails ? "shim scale test (native): %d failed\n" : "shim scale test (native): ok\n", fails);
     return fails != 0;
 }
@@ -248,6 +333,8 @@ int main(int argc, char **argv)
           "dlsym(handle) gives the shim's add_listener");
     CHECK(lib && dlsym(lib, "wl_proxy_get_listener") == (void *)wl_proxy_get_listener,
           "and its get_listener");
+    CHECK(lib && dlsym(lib, "wl_proxy_add_dispatcher") == (void *)wl_proxy_add_dispatcher,
+          "and its add_dispatcher");
 
     /* A version 1 output has no scale and no done: left alone. */
     struct stub_proxy out1 = {&wl_output, 1, 2};
@@ -269,6 +356,71 @@ int main(int argc, char **argv)
     CHECK(stub_listener(&surf5, &d) == surface_listener, "a version 5 surface: the game's table");
     CHECK(wl_proxy_get_listener(&surf) == surface_listener && wl_proxy_get_listener(&frac) == fractional_listener,
           "their own tables back");
+
+    /* A client that takes events as arrays, through
+     * wl_proxy_add_dispatcher (wayland-rs's system backend: winit's, and
+     * Bevy's): the same events changed, the modes held for the scale and
+     * sent with mode's message, every other event passed on as it came,
+     * and its own data back. */
+    struct stub_proxy dout = {&wl_output, 4, 9};
+    CHECK(wl_proxy_add_dispatcher(&dout, game_dispatcher, &rust_managed, NULL) == 0, "dispatcher added");
+    const void *impl;
+    CHECK(stub_dispatcher(&dout, &impl) != game_dispatcher, "libwayland-client calls the shim's dispatcher");
+    CHECK(wl_proxy_get_listener(&dout) == &rust_managed, "the game is given its own data back");
+    heard[0] = 0;
+    dispatched_4k(&dout);
+    CHECK(!strcmp(heard, "geometry scale:1 name description mode:1920x1080@60000/3 done "), "dispatched: %s", heard);
+    heard[0] = 0;
+    event1(&dout, 3, 1);
+    event(&dout, 2, (union wl_argument[1]){{.i = 0}});
+    CHECK(!strcmp(heard, "scale:1 mode:3840x2160@60000/3 done "), "dispatched, scale 1: %s", heard);
+    CHECK(wl_proxy_add_dispatcher(&dout, game_dispatcher, &rust_managed, NULL) == -1 &&
+              wl_proxy_add_listener(&dout, output_listener, NULL) == -1,
+          "a second dispatcher, or a listener, refused");
+    wl_proxy_destroy(&dout);
+    struct stub_proxy dsurf = {&wl_surface, 6, 10}, dfrac = {&fractional, 1, 11};
+    wl_proxy_add_dispatcher(&dsurf, game_dispatcher, &rust_managed, NULL);
+    wl_proxy_add_dispatcher(&dfrac, game_dispatcher, &rust_managed, NULL);
+    heard[0] = 0;
+    event(&dsurf, 0, (union wl_argument[1]){{.o = NULL}});
+    event1(&dsurf, 2, 2);
+    event1(&dsurf, 3, 0);
+    event1(&dfrac, 0, 240);
+    CHECK(!strcmp(heard, "enter buffer_scale:1 transform fractional:120 "), "dispatched surface: %s", heard);
+    CHECK(wl_proxy_get_listener(&dsurf) == &rust_managed && wl_proxy_get_listener(&dfrac) == &rust_managed,
+          "their own data back");
+
+    /* A version whose events the shim doesn't know: its listener would
+     * have slots the shim's table hasn't. The game's own, listener or
+     * dispatcher. */
+    struct stub_proxy out5 = {&wl_output, 5, 12}, surf7 = {&wl_surface, 7, 13}, frac2 = {&fractional, 2, 14},
+                      dout5 = {&wl_output, 5, 15};
+    wl_proxy_add_listener(&out5, output_listener, NULL);
+    wl_proxy_add_listener(&surf7, surface_listener, NULL);
+    wl_proxy_add_listener(&frac2, fractional_listener, NULL);
+    wl_proxy_add_dispatcher(&dout5, game_dispatcher, &rust_managed, NULL);
+    CHECK(stub_listener(&out5, &d) == output_listener && stub_listener(&surf7, &d) == surface_listener &&
+              stub_listener(&frac2, &d) == fractional_listener,
+          "a version 5 output, a version 7 surface, a version 2 fractional scale: the game's tables");
+    CHECK(stub_dispatcher(&dout5, &impl) == game_dispatcher && impl == &rust_managed,
+          "a version 5 output: the game's dispatcher");
+
+    /* An event dispatched as another thread destroys its proxy: the table
+     * libwayland-client read it from is still there, and the event goes
+     * nowhere. The wrap is kept, a spare the next output's takes. */
+    struct stub_proxy gone = {&wl_output, 4, 16}, next = {&wl_output, 4, 17};
+    wl_proxy_add_listener(&gone, output_listener, (void *)0x5eed);
+    void (**old)(void) = stub_listener(&gone, &d);
+    wl_proxy_destroy(&gone);
+    heard[0] = 0;
+    ((void (*)(void *, void *, int32_t))old[3])((void *)0x5eed, &gone, 2);
+    ((void (*)(void *, void *))old[2])((void *)0x5eed, &gone);
+    CHECK(!heard[0], "an event of a proxy gone: %s", heard);
+    wl_proxy_add_listener(&next, output_listener2, NULL);
+    CHECK(stub_listener(&next, &d) == old, "the next output's is the wrap kept");
+    heard[0] = 0;
+    bound_4k(&next);
+    CHECK(!strcmp(heard, "geometry scale:1 name description mode:1920x1080@60000/3 done2 "), "next: %s", heard);
 
     /* Anything else: the game's own table. */
     struct stub_proxy cb = {&wl_callback, 1, 6};

@@ -54,7 +54,8 @@
  *     1920x1080 screen, and the game draws 1920x1080 for the compositor to
  *     scale up (wl_output's scale and mode, wl_surface's preferred buffer
  *     scale and wp_fractional_scale_v1's, through the listeners the game
- *     gives wl_proxy_add_listener).
+ *     gives wl_proxy_add_listener and the dispatchers it gives
+ *     wl_proxy_add_dispatcher).
  *   - COUCHMIX_FULLSCREEN=1: SDL2 and SDL3 windows are made fullscreen:
  *     a window SDL2 opens is made desktop fullscreen, unless the game
  *     asked for fullscreen itself (its own mode, scaled to the screen).
@@ -1280,56 +1281,95 @@ EXPORT void *wl_proxy_marshal_array_flags(void *proxy, uint32_t opcode, const st
  * stand in. So for those three interfaces the shim gives it a table of
  * its own, the game's functions with the shim's in the slots above, which
  * pass each event on to the game's with its numbers changed; and
- * wl_proxy_get_listener gives the game's own table back. A wl_output's
- * modes are held until its done, by which time its scale has come
- * (wlroots sends the mode first), and sent again, divided anew, at a done
- * that changed only the scale. A scale that isn't a whole number is sent
- * by wl_output as the next one up, so the console uses whole ones. */
+ * wl_proxy_get_listener gives the game's own table back. A client that
+ * takes events as arrays instead, through wl_proxy_add_dispatcher
+ * (wayland-rs's system backend: winit's, so Bevy's), has the shim's
+ * dispatcher put in front of its own, which changes the same events and
+ * passes every event on; wl_proxy_get_listener gives it its own data
+ * back. A wl_output's modes are held until its done, by which time its
+ * scale has come (wlroots sends the mode first), and sent again, divided
+ * anew, at a done that changed only the scale. A scale that isn't a whole
+ * number is sent by wl_output as the next one up, so the console uses
+ * whole ones.
+ *
+ * Told the truth: a proxy at a version whose events the shim doesn't know
+ * (wl_output above 4, wl_surface above 6, wp_fractional_scale_v1 above
+ * 1), since its listener would have slots the shim's table hasn't; and a
+ * game that speaks Wayland without libwayland-client (wayland-rs's
+ * pure-Rust backend).
+ *
+ * A wrap outlives its proxy, as a spare for the next proxy of its kind:
+ * another thread may be dispatching one of the proxy's events as the game
+ * destroys it, with libwayland-client reading the wrap's table. The
+ * shim's functions find a proxy's wrap, and take what they need of it,
+ * under wrap_mu, which is never held over a call to libwayland-client or
+ * the game. */
 
-#define WRAP_EVENTS 6 /* wl_output's: geometry, mode, done, scale, name, description */
+#define WRAP_EVENTS 6 /* wl_output's at version 4: geometry, mode, done, scale, name, description */
 #define HELD_MODES 16
 
+enum { WRAP_OUTPUT = 1, WRAP_SURFACE, WRAP_FRACTIONAL };
+#define OUTPUT_MODE 1
+#define OUTPUT_DONE 2
+#define OUTPUT_SCALE 3
+#define SURFACE_BUFFER_SCALE 2
+#define FRACTIONAL_SCALE 0
+
+typedef int (*dispatcher_fn)(const void *, void *, uint32_t, const struct wl_message *, union wl_argument *);
+
 struct wrap {
-    void (*table[WRAP_EVENTS])(void); /* what libwayland-client calls */
-    void (**theirs)(void);            /* the game's own */
-    void *proxy;
+    void (*table[WRAP_EVENTS])(void); /* a listener's: what libwayland-client calls */
+    void (**theirs)(void);            /* the game's listener; or */
+    dispatcher_fn dispatcher;         /* the game's dispatcher, */
+    const void *dispatcher_data;      /* and what it's given as the implementation */
+    void *proxy;                      /* NULL: a spare */
+    int kind;
     struct wrap *next;
     int scale;      /* a wl_output's, as the compositor last sent it */
     int sent_scale; /* what its modes were last divided by */
     int nmodes;     /* its modes, as the compositor last sent them */
     int fresh;      /* modes came since the last done */
-    struct {
-        uint32_t flags;
-        int32_t w, h, refresh;
-    } modes[HELD_MODES];
+    const struct wl_message *mode_msg;      /* wl_output.mode's, for a dispatcher */
+    union wl_argument modes[HELD_MODES][4]; /* flags, width, height, refresh */
 };
 
-static struct wrap *wraps;
+static struct wrap *wraps; /* every one, a proxy's or a spare */
+static _Atomic int live_wraps;
 static pthread_mutex_t wrap_mu = PTHREAD_MUTEX_INITIALIZER;
 static int (*add_listener_next)(void *, void (**)(void), void *);
+static int (*add_dispatcher_next)(void *, dispatcher_fn, const void *, void *);
 static const void *(*get_listener_next)(void *);
 
-static struct wrap *wrap_of(void *proxy)
+/* name in libwayland-client: the one the game's requests go to, if they
+ * have gone, or the soname's. */
+static void *wl_next(const char *name)
 {
-    pthread_mutex_lock(&wrap_mu);
+    void *p = marshal_next ? beside((void *)marshal_next, name) : NULL;
+    return p ? p : real_in(WL_LIB, name);
+}
+
+/* The proxy's wrap, under wrap_mu. */
+static struct wrap *wrap_find(void *proxy)
+{
+    if (!proxy)
+        return NULL;
     struct wrap *w = wraps;
     while (w && w->proxy != proxy)
         w = w->next;
-    pthread_mutex_unlock(&wrap_mu);
     return w;
 }
 
+/* A proxy gone (a destructor request, or wl_proxy_destroy): its wrap a
+ * spare. */
 static void wrap_forget(void *proxy)
 {
-    if (!__atomic_load_n(&wraps, __ATOMIC_RELAXED))
+    if (!atomic_load(&live_wraps) || !proxy)
         return;
     pthread_mutex_lock(&wrap_mu);
-    for (struct wrap **p = &wraps; *p; p = &(*p)->next)
-        if ((*p)->proxy == proxy) {
-            struct wrap *w = *p;
-            *p = w->next;
-            free(w);
-            break;
+    for (struct wrap *w = wraps; w; w = w->next)
+        if (w->proxy == proxy) {
+            w->proxy = NULL;
+            atomic_fetch_sub(&live_wraps, 1);
         }
     pthread_mutex_unlock(&wrap_mu);
 }
@@ -1339,125 +1379,247 @@ typedef void (*done_fn)(void *, void *);
 typedef void (*int_fn)(void *, void *, int32_t);
 typedef void (*uint_fn)(void *, void *, uint32_t);
 
+/* Where a proxy's events go, as scaled_event takes it from the wrap. */
+struct to_game {
+    int kind;
+    void (**theirs)(void);
+    dispatcher_fn dispatcher;
+    const void *dispatcher_data;
+};
+
+static void deliver(const struct to_game *g, void *data, void *proxy, uint32_t opcode, const struct wl_message *msg,
+                    union wl_argument *a)
+{
+    if (g->dispatcher) {
+        g->dispatcher(g->dispatcher_data, proxy, opcode, msg, a);
+        return;
+    }
+    void (*fn)(void) = g->theirs[opcode];
+    if (!fn)
+        return;
+    if (g->kind == WRAP_OUTPUT && opcode == OUTPUT_MODE)
+        ((mode_fn)fn)(data, proxy, a[0].u, a[1].i, a[2].i, a[3].i);
+    else if (g->kind == WRAP_OUTPUT && opcode == OUTPUT_DONE)
+        ((done_fn)fn)(data, proxy);
+    else if (g->kind == WRAP_FRACTIONAL)
+        ((uint_fn)fn)(data, proxy, a[0].u);
+    else /* wl_output.scale, wl_surface.preferred_buffer_scale */
+        ((int_fn)fn)(data, proxy, a[0].i);
+}
+
+/* One of a wrapped proxy's events, from the shim's table (its arguments
+ * gathered into a) or its dispatcher (every event): changed, held, or
+ * passed on as it came. An event of a proxy gone goes nowhere. */
+static void scaled_event(void *data, void *proxy, uint32_t opcode, const struct wl_message *msg, union wl_argument *a)
+{
+    struct to_game g = {0};
+    union wl_argument held[HELD_MODES][4];
+    const struct wl_message *mode_msg = NULL;
+    int found = 0, pass = 1, nheld = 0;
+    pthread_mutex_lock(&wrap_mu);
+    struct wrap *w = wrap_find(proxy);
+    if (w) {
+        found = 1;
+        g = (struct to_game){w->kind, w->theirs, w->dispatcher, w->dispatcher_data};
+        if (w->kind == WRAP_OUTPUT && opcode == OUTPUT_MODE) {
+            if (!w->fresh)
+                w->nmodes = 0, w->fresh = 1;
+            if (w->nmodes < HELD_MODES)
+                memcpy(w->modes[w->nmodes++], a, sizeof w->modes[0]);
+            if (msg)
+                w->mode_msg = msg;
+            pass = 0;
+        } else if (w->kind == WRAP_OUTPUT && opcode == OUTPUT_SCALE) {
+            w->scale = a[0].i;
+            a[0].i = 1;
+        } else if (w->kind == WRAP_OUTPUT && opcode == OUTPUT_DONE) {
+            int s = w->scale > 1 ? w->scale : 1;
+            if (w->fresh || (w->nmodes && s != w->sent_scale)) {
+                for (; nheld < w->nmodes; nheld++) {
+                    memcpy(held[nheld], w->modes[nheld], sizeof held[0]);
+                    held[nheld][1].i /= s, held[nheld][2].i /= s;
+                }
+                w->sent_scale = s;
+            }
+            w->fresh = 0;
+            mode_msg = w->mode_msg;
+        } else if (w->kind == WRAP_SURFACE && opcode == SURFACE_BUFFER_SCALE) {
+            a[0].i = 1;
+        } else if (w->kind == WRAP_FRACTIONAL && opcode == FRACTIONAL_SCALE) {
+            a[0].u = 120;
+        }
+    }
+    pthread_mutex_unlock(&wrap_mu);
+    if (!found || !pass)
+        return;
+    for (int i = 0; i < nheld; i++)
+        deliver(&g, data, proxy, OUTPUT_MODE, mode_msg, held[i]);
+    deliver(&g, data, proxy, opcode, msg, a);
+}
+
 static void output_mode(void *data, void *output, uint32_t flags, int32_t width, int32_t height, int32_t refresh)
 {
-    struct wrap *w = wrap_of(output);
-    if (!w)
-        return;
-    if (!w->fresh)
-        w->nmodes = 0, w->fresh = 1;
-    if (w->nmodes < HELD_MODES) {
-        w->modes[w->nmodes].flags = flags;
-        w->modes[w->nmodes].w = width, w->modes[w->nmodes].h = height;
-        w->modes[w->nmodes].refresh = refresh;
-        w->nmodes++;
-    }
+    union wl_argument a[4] = {{.u = flags}, {.i = width}, {.i = height}, {.i = refresh}};
+    scaled_event(data, output, OUTPUT_MODE, NULL, a);
 }
+
+static void output_done(void *data, void *output) { scaled_event(data, output, OUTPUT_DONE, NULL, NULL); }
 
 static void output_scale(void *data, void *output, int32_t factor)
 {
-    struct wrap *w = wrap_of(output);
-    if (!w)
-        return;
-    w->scale = factor;
-    ((int_fn)w->theirs[3])(data, output, 1);
-}
-
-static void output_done(void *data, void *output)
-{
-    struct wrap *w = wrap_of(output);
-    if (!w)
-        return;
-    int s = w->scale > 1 ? w->scale : 1;
-    if (w->fresh || (w->nmodes && s != w->sent_scale)) {
-        for (int i = 0; i < w->nmodes; i++)
-            ((mode_fn)w->theirs[1])(data, output, w->modes[i].flags, w->modes[i].w / s, w->modes[i].h / s,
-                                    w->modes[i].refresh);
-        w->sent_scale = s;
-    }
-    w->fresh = 0;
-    ((done_fn)w->theirs[2])(data, output);
+    union wl_argument a[1] = {{.i = factor}};
+    scaled_event(data, output, OUTPUT_SCALE, NULL, a);
 }
 
 static void surface_scale(void *data, void *surface, int32_t factor)
 {
-    struct wrap *w = wrap_of(surface);
-    if (w)
-        ((int_fn)w->theirs[2])(data, surface, 1);
+    union wl_argument a[1] = {{.i = factor}};
+    scaled_event(data, surface, SURFACE_BUFFER_SCALE, NULL, a);
 }
 
 static void fractional_scale(void *data, void *fractional, uint32_t scale)
 {
-    struct wrap *w = wrap_of(fractional);
-    if (w)
-        ((uint_fn)w->theirs[0])(data, fractional, 120);
+    union wl_argument a[1] = {{.u = scale}};
+    scaled_event(data, fractional, FRACTIONAL_SCALE, NULL, a);
+}
+
+static int scale_dispatcher(const void *impl, void *proxy, uint32_t opcode, const struct wl_message *msg,
+                            union wl_argument *args)
+{
+    scaled_event(NULL, proxy, opcode, msg, args);
+    return 0;
+}
+
+/* The kind of wrap the proxy needs, and how many events its listener
+ * has at its version; 0 for none. */
+static int wrap_kind(void *proxy, int *events)
+{
+    const char *cls = proxy_class(proxy);
+    uint32_t v = proxy_version(proxy);
+    if (!cls)
+        return 0;
+    if (strcmp(cls, "wl_output") == 0 && v >= 2 && v <= 4) {
+        *events = v == 4 ? 6 : 4;
+        return WRAP_OUTPUT;
+    }
+    if (strcmp(cls, "wl_surface") == 0 && v == 6) {
+        *events = 4; /* enter, leave, preferred_buffer_scale, preferred_buffer_transform */
+        return WRAP_SURFACE;
+    }
+    if (strcmp(cls, "wp_fractional_scale_v1") == 0 && v == 1) {
+        *events = 1;
+        return WRAP_FRACTIONAL;
+    }
+    return 0;
+}
+
+/* A wrap for the proxy if the shim changes its events, the game's
+ * listener (theirs) or dispatcher in it: a spare of its kind, or a new
+ * one. NULL to pass the add straight on: a proxy with a listener or a
+ * dispatcher already, which libwayland-client refuses (the game's error;
+ * the first stays). First in the list, so that it's found before a wrap
+ * a proxy gone unseen at the same address left; and there before
+ * libwayland-client has the table or the dispatcher, since another
+ * thread may dispatch the proxy's events as soon as it has. */
+static struct wrap *wrap_start(void *proxy, void (**theirs)(void), dispatcher_fn dispatcher, const void *data)
+{
+    if (!hide_scale)
+        return NULL;
+    pthread_once(&wl_once, wl_init);
+    int kind, n = 0;
+    if (!proxy_class || !proxy_version || !(kind = wrap_kind(proxy, &n)))
+        return NULL;
+    if (!get_listener_next)
+        get_listener_next = (const void *(*)(void *))wl_next("wl_proxy_get_listener");
+    if (get_listener_next(proxy))
+        return NULL;
+    pthread_mutex_lock(&wrap_mu);
+    struct wrap **p = &wraps;
+    while (*p && ((*p)->proxy || (*p)->kind != kind))
+        p = &(*p)->next;
+    struct wrap *w = *p;
+    if (w) {
+        *p = w->next;
+    } else if (!(w = calloc(1, sizeof *w))) {
+        pthread_mutex_unlock(&wrap_mu);
+        return NULL;
+    }
+    w->kind = kind;
+    w->theirs = theirs, w->dispatcher = dispatcher, w->dispatcher_data = data;
+    w->scale = w->sent_scale = w->nmodes = w->fresh = 0;
+    w->mode_msg = NULL;
+    if (theirs) {
+        for (int i = 0; i < n; i++)
+            w->table[i] = theirs[i];
+        if (kind == WRAP_FRACTIONAL) {
+            w->table[FRACTIONAL_SCALE] = (void (*)(void))fractional_scale;
+        } else if (kind == WRAP_SURFACE) {
+            w->table[SURFACE_BUFFER_SCALE] = (void (*)(void))surface_scale;
+        } else {
+            w->table[OUTPUT_MODE] = (void (*)(void))output_mode;
+            w->table[OUTPUT_DONE] = (void (*)(void))output_done;
+            w->table[OUTPUT_SCALE] = (void (*)(void))output_scale;
+        }
+    }
+    w->proxy = proxy;
+    w->next = wraps;
+    wraps = w;
+    atomic_fetch_add(&live_wraps, 1);
+    pthread_mutex_unlock(&wrap_mu);
+    return w;
+}
+
+/* libwayland-client's answer to the add: taken, any other wrap at the
+ * proxy's address is a spare; refused, this one is. */
+static void wrap_end(struct wrap *w, int r)
+{
+    pthread_mutex_lock(&wrap_mu);
+    void *proxy = w->proxy;
+    for (struct wrap *o = wraps; o; o = o->next)
+        if (o->proxy && o->proxy == proxy && (r == 0) != (o == w)) {
+            o->proxy = NULL;
+            atomic_fetch_sub(&live_wraps, 1);
+        }
+    pthread_mutex_unlock(&wrap_mu);
 }
 
 EXPORT int wl_proxy_add_listener(void *proxy, void (**impl)(void), void *data)
 {
     if (!add_listener_next)
-        add_listener_next = (int (*)(void *, void (**)(void), void *))(
-            marshal_next ? beside((void *)marshal_next, "wl_proxy_add_listener") : NULL);
-    if (!add_listener_next)
-        add_listener_next = (int (*)(void *, void (**)(void), void *))real_in(WL_LIB, "wl_proxy_add_listener");
-    if (!hide_scale || !impl)
-        return add_listener_next(proxy, impl, data);
-    pthread_once(&wl_once, wl_init);
-    if (!proxy_class || !proxy_version)
-        return add_listener_next(proxy, impl, data);
-    const char *cls = proxy_class(proxy);
-    uint32_t v = proxy_version(proxy);
-    int n = 0; /* the events the game's table has, at its version */
-    if (strcmp(cls, "wl_output") == 0 && v >= 2)
-        n = v >= 4 ? 6 : 4;
-    else if (strcmp(cls, "wl_surface") == 0 && v >= 6)
-        n = 4; /* enter, leave, preferred_buffer_scale, preferred_buffer_transform */
-    else if (strcmp(cls, "wp_fractional_scale_v1") == 0)
-        n = 1;
-    struct wrap *w = n ? calloc(1, sizeof *w) : NULL;
+        add_listener_next = (int (*)(void *, void (**)(void), void *))wl_next("wl_proxy_add_listener");
+    struct wrap *w = impl ? wrap_start(proxy, impl, NULL, NULL) : NULL;
     if (!w)
         return add_listener_next(proxy, impl, data);
-    memcpy(w->table, impl, (size_t)n * sizeof *impl);
-    w->theirs = impl, w->proxy = proxy;
-    if (n == 1) {
-        w->table[0] = (void (*)(void))fractional_scale;
-    } else if (strcmp(cls, "wl_surface") == 0) {
-        w->table[2] = (void (*)(void))surface_scale;
-    } else {
-        w->table[1] = (void (*)(void))output_mode;
-        w->table[2] = (void (*)(void))output_done;
-        w->table[3] = (void (*)(void))output_scale;
-    }
-    /* In the list first: another thread may dispatch the proxy's events
-     * as soon as it has the table. */
-    pthread_mutex_lock(&wrap_mu);
-    w->next = wraps;
-    __atomic_store_n(&wraps, w, __ATOMIC_RELAXED);
-    pthread_mutex_unlock(&wrap_mu);
     int r = add_listener_next(proxy, w->table, data);
-    if (r != 0) { /* it had one already: the game's error, and the game's listener stays */
-        pthread_mutex_lock(&wrap_mu);
-        for (struct wrap **p = &wraps; *p; p = &(*p)->next)
-            if (*p == w) {
-                *p = w->next;
-                break;
-            }
-        pthread_mutex_unlock(&wrap_mu);
-        free(w);
-    }
+    wrap_end(w, r);
+    return r;
+}
+
+EXPORT int wl_proxy_add_dispatcher(void *proxy, dispatcher_fn dispatcher, const void *impl, void *data)
+{
+    if (!add_dispatcher_next)
+        add_dispatcher_next = (int (*)(void *, dispatcher_fn, const void *, void *))wl_next("wl_proxy_add_dispatcher");
+    struct wrap *w = dispatcher ? wrap_start(proxy, NULL, dispatcher, impl) : NULL;
+    if (!w)
+        return add_dispatcher_next(proxy, dispatcher, impl, data);
+    int r = add_dispatcher_next(proxy, scale_dispatcher, w->table, data);
+    wrap_end(w, r);
     return r;
 }
 
 EXPORT const void *wl_proxy_get_listener(void *proxy)
 {
     if (!get_listener_next)
-        get_listener_next = (const void *(*)(void *))(
-            marshal_next ? beside((void *)marshal_next, "wl_proxy_get_listener") : NULL);
-    if (!get_listener_next)
-        get_listener_next = (const void *(*)(void *))real_in(WL_LIB, "wl_proxy_get_listener");
+        get_listener_next = (const void *(*)(void *))wl_next("wl_proxy_get_listener");
     const void *l = get_listener_next(proxy);
-    struct wrap *w = l && hide_scale ? wrap_of(proxy) : NULL;
-    return w && l == (const void *)w->table ? (const void *)w->theirs : l;
+    if (!l || !atomic_load(&live_wraps))
+        return l;
+    pthread_mutex_lock(&wrap_mu);
+    struct wrap *w = wrap_find(proxy);
+    if (w && l == (const void *)w->table)
+        l = w->theirs ? (const void *)w->theirs : w->dispatcher_data;
+    pthread_mutex_unlock(&wrap_mu);
+    return l;
 }
 
 /* A proxy destroyed with no request (wl_pointer_destroy, for a pointer
@@ -1512,6 +1674,7 @@ static const struct {
     {"wl_proxy_marshal_array_flags", (void *)wl_proxy_marshal_array_flags, (void **)&marshal_next},
     {"wl_proxy_destroy", (void *)wl_proxy_destroy, (void **)&proxy_destroy_next},
     {"wl_proxy_add_listener", (void *)wl_proxy_add_listener, (void **)&add_listener_next},
+    {"wl_proxy_add_dispatcher", (void *)wl_proxy_add_dispatcher, (void **)&add_dispatcher_next},
     {"wl_proxy_get_listener", (void *)wl_proxy_get_listener, (void **)&get_listener_next},
     {"alcCreateContext", (void *)alcCreateContext, (void **)&alc_create_next},
     {"alcDestroyContext", (void *)alcDestroyContext, (void **)&alc_destroy_next},

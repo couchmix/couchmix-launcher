@@ -7,7 +7,11 @@
  * square of pure red, as GLFW sets libwayland-cursor's arrow ("toplevel:
  * cursor set"). With --fullscreen, it's fullscreen and says the output it
  * was told of, as GLFW reads it for its monitor ("toplevel: output 1920x1080
- * scale 1"), before the size it maps at. Packed with its manifest by "make
+ * scale 1"), before the size it maps at. --fullscreen-dispatcher is the
+ * same with the output's events taken as wayland-rs's system backend
+ * (winit's, and so Bevy's) takes them: through a dispatcher
+ * (wl_proxy_add_dispatcher), which wl_proxy_get_listener says the mark of.
+ * Packed with its manifest by "make
  * -C spike/runner toplevel". It links libEGL only because the runner refuses a program
  * with no present library; it draws with shm. */
 #define _GNU_SOURCE
@@ -39,6 +43,15 @@ static int (*roundtrip)(struct wl_proxy *);
 static int (*dispatch)(struct wl_proxy *);
 static struct wl_proxy *(*marshal)(struct wl_proxy *, uint32_t, const struct wl_interface *, uint32_t, uint32_t, ...);
 static int (*add_listener)(struct wl_proxy *, const fn *, void *);
+union wl_argument {
+    int32_t i;
+    uint32_t u;
+    const char *s;
+    void *o;
+};
+typedef int (*dispatcher_fn)(const void *, void *, uint32_t, const struct wl_message *, union wl_argument *);
+static int (*add_dispatcher)(struct wl_proxy *, dispatcher_fn, const void *, void *);
+static const void *(*get_listener)(struct wl_proxy *);
 static uint32_t (*version_of)(struct wl_proxy *);
 static const struct wl_interface *registry_if, *compositor_if, *surface_if, *shm_if, *pool_if, *buffer_if, *seat_if,
     *pointer_if, *output_if;
@@ -118,6 +131,23 @@ static void output_done(void *data, struct wl_proxy *o)
 }
 static void output_scale(void *data, struct wl_proxy *o, int32_t factor) { out_scale = factor; }
 static const fn output_listener[] = {(fn)output_geometry, (fn)output_mode, (fn)output_done, (fn)output_scale};
+
+/* The same events through a dispatcher, as an array each, with
+ * wayland-rs's mark (its RUST_MANAGED) as the dispatcher's data. */
+static const char rust_managed;
+static int output_dispatcher(const void *mark, void *o, uint32_t opcode, const struct wl_message *msg,
+                             union wl_argument *a)
+{
+    if (mark != &rust_managed)
+        fprintf(stderr, "toplevel: a dispatcher given another's data\n");
+    if (opcode == 1)
+        output_mode(NULL, o, a[0].u, a[1].i, a[2].i, a[3].i);
+    else if (opcode == 2)
+        output_done(NULL, o);
+    else if (opcode == 3)
+        output_scale(NULL, o, a[0].i);
+    return 0;
+}
 
 static void ping(void *data, struct wl_proxy *base, uint32_t serial) { marshal(base, 3, NULL, 1, 0, serial); }
 static const fn wm_base_listener[] = {(fn)ping};
@@ -204,8 +234,11 @@ int main(int argc, char **argv)
     seat_if = need(wl, "wl_seat_interface");
     pointer_if = need(wl, "wl_pointer_interface");
     output_if = need(wl, "wl_output_interface");
+    add_dispatcher = need(wl, "wl_proxy_add_dispatcher");
+    get_listener = need(wl, "wl_proxy_get_listener");
     int cursor = argc > 1 && !strcmp(argv[1], "--cursor");
-    want_output = argc > 1 && !strcmp(argv[1], "--fullscreen");
+    int by_dispatcher = argc > 1 && !strcmp(argv[1], "--fullscreen-dispatcher");
+    want_output = by_dispatcher || (argc > 1 && !strcmp(argv[1], "--fullscreen"));
 
     struct wl_proxy *display = connect_display(NULL);
     if (!display) {
@@ -220,10 +253,17 @@ int main(int argc, char **argv)
         return 2;
     }
     add_listener(wm_base, wm_base_listener, NULL);
-    if (output) {
+    if (output && by_dispatcher) {
+        add_dispatcher(output, output_dispatcher, &rust_managed, NULL);
+        if (get_listener(output) != &rust_managed) {
+            fprintf(stderr, "toplevel: wl_proxy_get_listener isn't the dispatcher's mark\n");
+            return 5;
+        }
+    } else if (output) {
         add_listener(output, output_listener, NULL);
-        roundtrip(display); /* its events, said before the window maps */
     }
+    if (output)
+        roundtrip(display); /* its events, said before the window maps */
 
     struct wl_proxy *surface = marshal(compositor, 0, surface_if, 1, 0, NULL);                /* create_surface */
     struct wl_proxy *xsurface = marshal(wm_base, 2, &xdg_surface, 1, 0, NULL, surface);       /* get_xdg_surface */
