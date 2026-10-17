@@ -748,8 +748,21 @@ static void fade(int pause)
     }
 }
 
+/* A game may present on one thread and pump SDL's events on another, and
+ * each stops in the pause: the first in fades the sound out, the last out
+ * fades it in. (A second fade out would take the faded gain for the
+ * game's, and its resume bring back silence.) Under fade_mu, held through
+ * a fade, so a resume waits for a fade out under way. */
+static pthread_mutex_t fade_mu = PTHREAD_MUTEX_INITIALIZER;
+static int fade_holders;
+
 static void audio_pause(int pause)
 {
+    pthread_mutex_lock(&fade_mu);
+    if (pause ? fade_holders++ > 0 : --fade_holders > 0) {
+        pthread_mutex_unlock(&fade_mu);
+        return;
+    }
     fade(pause);
     pthread_mutex_lock(&dev_mu);
     for (int i = 0; i < MAX_DEVICES; i++) {
@@ -771,6 +784,7 @@ static void audio_pause(int pause)
         }
     }
     pthread_mutex_unlock(&dev_mu);
+    pthread_mutex_unlock(&fade_mu);
 }
 
 /* ── the pause ─────────────────────────────────────────────────────────── */

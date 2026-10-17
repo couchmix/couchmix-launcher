@@ -1,7 +1,8 @@
 /* The shim for a game that isn't SDL's (GLFW's, as Defold's): its
  * windows' app id, through libwayland-client's request calls, linked or
- * taken by name; and its OpenAL faded and paused with the game, against
- * tests/native_stub.c.  make -C spike/runner test */
+ * taken by name; and its OpenAL faded and paused with the game, once
+ * though two threads stop, against tests/native_stub.c.
+ *   make -C spike/runner test */
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -148,6 +149,23 @@ int main(int argc, char **argv)
     CHECK(stub_al_gain[(intptr_t)ctx] == 0.8f, "at the game's gain: %g", stub_al_gain[(intptr_t)ctx]);
     CHECK(left == NULL, "the pausing thread's own context put back");
 
+    /* Two threads stop in the pause (a present on each, or a present and
+     * an SDL pump): faded out by the first and paused once, resumed once
+     * both are let go, at the game's gain, not the faded one. */
+    write(ctl, "S", 1);
+    usleep(50000);
+    pthread_t t2;
+    pthread_create(&t, NULL, swap, NULL);
+    usleep(150000); /* the first one's fade is done */
+    pthread_create(&t2, NULL, swap, NULL);
+    usleep(200000);
+    CHECK(paused(dev) && stub_al_pauses == 2, "paused once: %d", stub_al_pauses);
+    write(ctl, "R", 1);
+    pthread_join(t, NULL);
+    pthread_join(t2, NULL);
+    CHECK(!paused(dev) && stub_al_resumes == 2, "resumed once: %d", stub_al_resumes);
+    CHECK(stub_al_gain[(intptr_t)ctx] == 0.8f, "two threads, at the game's gain: %g", stub_al_gain[(intptr_t)ctx]);
+
     /* A context destroyed, a device closed: nothing to pause. */
     alcDestroyContext(ctx);
     alcCloseDevice(stub_no_pause_device);
@@ -157,7 +175,7 @@ int main(int argc, char **argv)
     usleep(200000);
     write(ctl, "R", 1);
     pthread_join(t, NULL);
-    CHECK(stub_al_pauses == 1, "nothing paused after they went: %d", stub_al_pauses);
+    CHECK(stub_al_pauses == 2, "nothing paused after they went: %d", stub_al_pauses);
 
     printf(fails ? "shim native test: %d failed\n" : "shim native test: ok\n", fails);
     return fails != 0;

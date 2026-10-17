@@ -1,6 +1,7 @@
 /* The shim against a stub SDL3: fullscreen in SDL3's SDL_CreateWindow,
  * and a pause fading and pausing SDL3's audio devices, leaving alone one
- * the game had paused itself.  make -C spike/runner test */
+ * the game had paused itself, once though two threads stop.
+ *   make -C spike/runner test */
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -63,6 +64,21 @@ int main(int argc, char **argv)
     pthread_join(t, NULL);
     CHECK(!stub3_paused[3] && stub3_gain[3] == 1.0f, "resumed at its gain: %d %g", stub3_paused[3], stub3_gain[3]);
     CHECK(stub3_paused[4], "still paused by the game");
+    /* Two threads stop in the pause: the second mustn't take the device
+     * the first paused for one the game paused itself. */
+    write(ctl, "S", 1);
+    usleep(50000);
+    pthread_t t2;
+    pthread_create(&t, NULL, swap, NULL);
+    usleep(150000); /* the first one's fade is done */
+    pthread_create(&t2, NULL, swap, NULL);
+    usleep(200000);
+    CHECK(stub3_paused[3] && stub3_gain[3] == 0.0f, "two threads, paused: %d %g", stub3_paused[3], stub3_gain[3]);
+    write(ctl, "R", 1);
+    pthread_join(t, NULL);
+    pthread_join(t2, NULL);
+    CHECK(!stub3_paused[3] && stub3_gain[3] == 1.0f, "two threads, resumed at its gain: %d %g", stub3_paused[3],
+          stub3_gain[3]);
     /* SDL3's bool through the pump hooks: an event, then none. */
     stub3_events = 1;
     CHECK(SDL_PollEvent(NULL) == 1, "an event");
