@@ -120,7 +120,7 @@ from this branch:
 | `rumble_pi_test`, `pad_lost_pi_test`, `slots_more_pi_test`, `switch_rumble_pi_test`, `pad_test_rumble_pi_test` | all passed |
 | `library_pi_test` | savecart installed in 0.7 s, its save in its directory; hello_gl 60 fps alone and during a 200 MB download |
 | `couchmix-dev`'s Pi tests (`test_tool.OnThePi`) | 4 passed; an edit on screen 1.09 s after the save |
-| The soak, 30 min, periodic actions six times as often (`--scale 6`) | 0 failed of 330 actions: 24 launches, 88 Homes (p50 22.6 ms, p95 36.2 ms), 52 resumes, 14 pad replugs in and out of games, 7 cart churns, 5 launcher kills and a supervisor kill with a game running, reaped |
+| The soak, 30 min, periodic actions six times as often (`--scale 6`) | 0 failed of 329 actions: 24 launches, 88 Homes (p50 22.6 ms, p95 36.2 ms), 52 resumes, 14 pad replugs in and out of games, 7 cart churns, 4 launcher kills and a supervisor kill with a game running, reaped |
 
 ### Left
 
