@@ -361,9 +361,13 @@ the numbers): a full-screen shader drew 15.3 to 17.1 fps at 3840x2160 and
 57 to 61 at 1920x1080. Defold's hello, vsync off: 31 fps at 4K, 64 at 4K
 with the scale hidden, 77 on a 1080p output; its resident set 303 MiB at
 4K and 184 MiB hidden (llvmpipe's buffers are the game's memory; on the
-Pi they're the GPU's). labwc scaling the game up costs something too: in
-the dev console, where labwc draws with pixman, Defold's hello ran 39 fps
-on the 4K screen, against 34 drawing 4K itself and 60 on a 1080p screen.
+Pi they're the GPU's). labwc scaling the game up costs something too, and
+in the sim a lot: the dev console's labwc draws with pixman, on the CPU,
+and there Defold's hello, a light scene, ran 39.0 to 39.3 fps drawing
+1920x1080 on the 4K screen, 54.5 drawing 3840x2160 itself (a copy with
+`native_scale`, which labwc shows unscaled; 323 MB resident against 197),
+and 60 on a 1080p screen. On the Pi labwc scales on the GPU, or the
+display's scaler does (Left).
 
 **What it does.**
 
@@ -425,7 +429,13 @@ shim before this) and the SDL2 high-density cart draws 1920x1080, with
 as it is; the manifest's and the jail's environment's; couchmix-system's
 scale for each mode, a 4K trial and its way back in one call each, a
 scale alone, one put back, one that won't apply not asked for every
-poll; and couchmix-dev's stats line and couchmix-system's screen.
+poll; and couchmix-dev's stats line and couchmix-system's screen. In the
+sim, after them: the shim's runs (5 times over), the runner's 36 (in
+`m5-sim`, which has wlr-randr for `Density`), the library's 457 (8
+skipped) and the scopes' 22; on the Mac, couchmix-system's 314 (21
+skipped), the launcher's console tests (473) and couchmix-dev's offline
+20. couchmix-system's `Power` failed now and then with the Mac loaded by
+the sim's containers, `main`'s as well (2 of 6 runs there).
 
 ### What ran
 
@@ -477,11 +487,12 @@ passed in a second run with couchmix-bt on its fake backend for them
   kept in Settings, `wlr-randr` says scale 2 and system.jsonl has the
   `mode_set` with `scale: 2` (no second modeset, the TV not resyncing
   again); `drawn` in events.jsonl is 1920x1080 for probe, hello_gl,
-  hello_sdl3, a Defold cart (GL and Vulkan) and a port; the bench's perf
-  at 4K against 1080p (the game's frame time, and labwc's: whether
-  wlroots 0.20 scans the 1920x1080 buffer out with the display's scaler
-  or composites it, which `WLR_DEBUG`-level logs or the frame times
-  show); the launcher's text and covers at scale 2 by eye on the TV, and
+  hello_sdl3, a Defold cart (GL and Vulkan) and a port; frame times at
+  4K, hidden and with `native_scale`, against 1080p, for a light game
+  (hello) and a heavy one (Hush Harbor), and whether wlroots 0.20 scans
+  the 1920x1080 buffer out with the display's scaler or composites it
+  (labwc's debug log, or its frame times); the launcher's text and
+  covers at scale 2 by eye on the TV, and
   a trial of 4K and its way back from Settings; the same with
   labwc 0.20.2's wl_compositor version 6 (preferred buffer scale, which
   the sim's 0.8.3 doesn't have).
