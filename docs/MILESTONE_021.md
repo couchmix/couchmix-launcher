@@ -164,8 +164,8 @@ passed in a second run with couchmix-bt on its fake backend for them
   times a second, so a fast burst can overshoot by tens of MB.
 - **The ports:** Debian's Chromium B.S.U. has no pad code, and OpenTyrian
   saves while it plays but not as it quits; both are the games' own.
-- **The soak's two flags, explained** (in a session of their own,
-  `fe5924b` on `claude/eager-bhaskara-9b8963`). Neither is the runner's.
+- **The soak's two flags, explained** (in a session of their own).
+  Neither is the runner's.
   - **Home under the soak** was 36.2 ms at p95, against the soak's 30 ms
     limit. Of it, couchmix-input, the supervisor's pause and the
     launcher's raise take 2.5 ms (p95 3.5); the rest is the launcher's
@@ -185,9 +185,8 @@ passed in a second run with couchmix-bt on its fake backend for them
     after every `cgroup.kill`, and a unit with the supervisor's settings
     lost a start after 1 of 30 kills, none without `RestartMode=direct`.
     Nothing on the console writes `cgroup.kill`, so a real crash can't
-    meet it. In `fe5924b`, not on main yet, the soak, the bench and the
-    tests that kill a unit kill its main process only
-    (`--kill-whom=main`), as a crash would.
+    meet it. The soak, the bench and the tests that kill a unit now kill
+    its main process only (`--kill-whom=main`), as a crash would.
 
 ## Known going in
 

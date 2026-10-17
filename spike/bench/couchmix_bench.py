@@ -948,7 +948,9 @@ def kill_supervisor(ctx):
     ctx.sup.call("sync", timeout=60)
     subprocess.run(["systemctl", "--user", "reset-failed", "couchmix-supervisor.service"])
     t = time.monotonic()
-    subprocess.run(["systemctl", "--user", "kill", "-s", "KILL", "couchmix-supervisor.service"])
+    # The main process, as a crash: the whole unit's SIGKILL can kill its
+    # restart at birth on the Pi's kernel (soak.Soak.kill).
+    subprocess.run(["systemctl", "--user", "kill", "--kill-whom=main", "-s", "KILL", "couchmix-supervisor.service"])
     time.sleep(0.5)
     ctx.sup = Sup(ctx.args.socket, timeout=20)
     ctx.sup.call("status", timeout=30)  # answered after the reap and reconcile
@@ -1235,7 +1237,7 @@ def sc_restart_launcher(ctx):
     if not ctx.systemd():
         return {"skipped": "needs the systemd user services"}
     t = time.monotonic()
-    subprocess.run(["systemctl", "--user", "kill", "-s", "KILL", "couchmix-launcher.service"])
+    subprocess.run(["systemctl", "--user", "kill", "--kill-whom=main", "-s", "KILL", "couchmix-launcher.service"])
     back = ctx.wait_launcher("launcher_start", t, timeout=15)
     return {"passed": back is not None,
             "metrics": {"launcher_back_s": round(back["t"] - t, 2) if back else None}}
@@ -1250,7 +1252,7 @@ def sc_restart_supervisor(ctx):
     game = ctx.last_launch()
     ctx.sup.call("sync", timeout=60)  # the launch, pending, is on disk
     t = time.monotonic()
-    subprocess.run(["systemctl", "--user", "kill", "-s", "KILL", "couchmix-supervisor.service"])
+    subprocess.run(["systemctl", "--user", "kill", "--kill-whom=main", "-s", "KILL", "couchmix-supervisor.service"])
     time.sleep(0.5)
     ctx.sup = Sup(ctx.args.socket, timeout=20)
     back = time.monotonic()
@@ -1286,7 +1288,7 @@ def reboot_fallback(ctx, unit):
     log = os.path.join(ctx.res, "reboot.log")
     before = open(log).read() if os.path.exists(log) else ""
     for _ in range(6):
-        subprocess.run(["systemctl", "--user", "kill", "-s", "KILL", unit])
+        subprocess.run(["systemctl", "--user", "kill", "--kill-whom=main", "-s", "KILL", unit])
         time.sleep(1.5)
     time.sleep(2)
     after = open(log).read() if os.path.exists(log) else ""

@@ -1865,9 +1865,17 @@ class Soak:
         return True
 
     def kill(self, unit):
-        """SIGKILL a unit's processes; counted only when systemctl did it,
-        so the summary expects exactly the restarts the soak caused."""
-        r = systemctl("kill", "-s", "KILL", unit)
+        """SIGKILL a unit's main process, as a crash would; counted only
+        when systemctl did it, so the summary expects exactly the restarts
+        the soak caused. Not the whole unit: that's a write to its
+        cgroup.kill, and on kernels 6.14 to 7.2 (the Pi's 6.18) a process
+        cloned straight into a cgroup after its cgroup.kill, as systemd
+        starts a service, dies at birth (fixed by 8e3599202166).
+        RestartMode=direct sometimes starts the unit again in the same
+        cgroup, and that start died: milestone 021's soak saw a restart it
+        didn't cause. systemd ends the rest of the unit itself
+        (KillMode=)."""
+        r = systemctl("kill", "--kill-whom=main", "-s", "KILL", unit)
         if not r or r.returncode != 0:
             raise RuntimeError(f"systemctl kill {unit}: {r and r.stderr.strip()}")
         self.kills[unit] += 1

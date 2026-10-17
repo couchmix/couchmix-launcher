@@ -1243,7 +1243,7 @@ def restart(ctx, content=True):
     (milestone 007, the reboot), and these kills are on purpose."""
     subprocess.run(["systemctl", "--user", "reset-failed", "couchmix-launcher.service"])
     t = time.monotonic()
-    subprocess.run(["systemctl", "--user", "kill", "-s", "KILL", "couchmix-launcher.service"])
+    subprocess.run(["systemctl", "--user", "kill", "--kill-whom=main", "-s", "KILL", "couchmix-launcher.service"])
     s = ctx.wait_log("launcher_start", t, timeout=15)
     f = ctx.wait_log("first_frame", t, timeout=15)
     c = ctx.wait_log("first_content", t, timeout=15 if content else 2)
@@ -1334,7 +1334,7 @@ def quick_home_after_restart(ctx, sup):
     time.sleep(1)
     subprocess.run(["systemctl", "--user", "reset-failed", "couchmix-launcher.service"])
     t = time.monotonic()
-    subprocess.run(["systemctl", "--user", "kill", "-s", "KILL", "couchmix-launcher.service"])
+    subprocess.run(["systemctl", "--user", "kill", "--kill-whom=main", "-s", "KILL", "couchmix-launcher.service"])
     first, deadline = None, t + 15
     while first is None and time.monotonic() < deadline:
         first = next((e for e in ctx.events(t) if e["kind"] == "first_frame"), None)

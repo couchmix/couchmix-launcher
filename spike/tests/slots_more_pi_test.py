@@ -75,7 +75,7 @@ def main():
     sup.call("launch", cart="probe4.cmx")
     sup.wait_state("running")
     time.sleep(1.0)
-    subprocess.run(["systemctl", "--user", "kill", "-s", "KILL", "couchmix-launcher"], check=False)
+    subprocess.run(["systemctl", "--user", "kill", "--kill-whom=main", "-s", "KILL", "couchmix-launcher"], check=False)
     time.sleep(4.0)  # systemd restarts it
     st = sup.call("status")
     pads.call("remove", id="s2")

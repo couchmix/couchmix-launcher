@@ -1034,9 +1034,14 @@ time.sleep(30)
             with self.assertRaises(RuntimeError):
                 soak.Soak.kill(fake, "couchmix-launcher.service")
         self.assertEqual(fake.kills, {})
-        with mock.patch.object(soak, "systemctl", lambda *a, **k: types.SimpleNamespace(returncode=0, stderr="")):
+        ran = []
+        with mock.patch.object(soak, "systemctl",
+                               lambda *a, **k: ran.append(a) or types.SimpleNamespace(returncode=0, stderr="")):
             soak.Soak.kill(fake, "couchmix-launcher.service")
         self.assertEqual(fake.kills, {"couchmix-launcher.service": 1})
+        # The main process only: a SIGKILL to the whole unit writes its
+        # cgroup.kill, after which the Pi's kernel kills a restart at birth.
+        self.assertEqual(ran, [("kill", "--kill-whom=main", "-s", "KILL", "couchmix-launcher.service")])
 
     def kill_supervisor(self, launcher_back):
         waited = []
