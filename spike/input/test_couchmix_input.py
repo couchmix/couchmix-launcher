@@ -633,33 +633,37 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(len(self.ui.events("press")), n)
 
     def test_game_slots_while_it_runs_then_back_in_the_library(self):
+        """A game's slots are couchmix-input's to give (milestone 021; the
+        old runner numbered them and said so in "slots" events): the
+        library's numbering as it launches, the next free slot for a pad
+        that joins, the slot kept for one that goes; and back in the
+        library, the game's numbering for the pads still here."""
         self.start()
         self.add_pad(10, "pad-a")
         self.add_pad(11, "pad-b")
         self.sup.set_state("launching")
         self.until(lambda: self.svc.state == "launching")
-        self.assertEqual(self.svc.slot_of("pad-b"), 1, "the runner starts from ours")
-        # The runner moves b to 2 and gives a new pad c slot 1.
-        self.add_pad(12, "pad-c")
-        self.assertIsNone(self.svc.slots.of("pad-c"), "the game numbers pads while it runs")
+        self.assertEqual(self.svc.slot_of("pad-b"), 1, "the game starts from the library's numbering")
         self.sup.set_state("running")
-        self.sup.send({"event": "slots", "slots": {
-            "0": {"key": "pad-a", "connected": True}, "1": {"key": "pad-c", "connected": True},
-            "2": {"key": "pad-b", "connected": True}}})
-        self.until(lambda: self.svc.slot_of("pad-b") == 2)
+        self.until(lambda: self.svc.state == "running")
+        self.add_pad(12, "pad-c")
+        self.until(lambda: self.svc.slot_of("pad-c") == 2)
+        self.assertIsNone(self.svc.slots.of("pad-c"), "the library's numbering waits for the game to end")
         pads = {p["key"]: p["slot"] for p in self.ui.events("pads")[-1]["pads"]}
-        self.assertEqual(pads, {"pad-a": 0, "pad-c": 1, "pad-b": 2})
+        self.assertEqual(pads, {"pad-a": 0, "pad-b": 1, "pad-c": 2})
         self.ui.send(cmd="set_slots", slots={"0": "pad-b"})
         self.until(lambda: any(m.get("reply_to") == "set_slots" for m in self.ui.msgs))
         self.assertFalse([m for m in self.ui.msgs if m.get("reply_to") == "set_slots"][0]["ok"])
-        # b leaves during the game: no slot change until it's over.
+        # b leaves during the game: the game pauses, and its slot waits for it.
         self.svc.pad_removed(11)
         self.until(lambda: self.sup.sent("pad_lost"))
-        self.assertEqual(self.sup.sent("pad_lost")[0]["key"], "pad-b")
+        lost = self.sup.sent("pad_lost")[0]
+        self.assertEqual((lost["key"], lost.get("slot")), ("pad-b", 1))
+        self.assertEqual(self.svc.game_slots[1], {"key": "pad-b", "connected": False})
         self.sup.set_state("idle")
         self.until(lambda: self.svc.state == "idle")
-        self.until(lambda: self.sup.slots.get("1", {}).get("key") == "pad-c")
-        self.assertEqual(self.svc.slots.wire(), {"0": "pad-a", "1": "pad-c"})
+        self.until(lambda: self.sup.slots.get("2", {}).get("key") == "pad-c")
+        self.assertEqual(self.svc.slots.wire(), {"0": "pad-a", "2": "pad-c"})
 
     def test_a_player_order_in_the_library(self):
         """The launcher's Change player order (milestone 015): each press

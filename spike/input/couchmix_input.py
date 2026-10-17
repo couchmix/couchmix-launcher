@@ -1851,10 +1851,6 @@ class Service:
             elif self.state in GAME_OWNS_INPUT and self.ordered:
                 self.show_leds()  # resumed: the game's numbering on the LEDs again
             self.publish_pads()
-        elif ev == "slots":
-            self.game_slots = {int(s): v for s, v in (msg.get("slots") or {}).items() if isinstance(v, dict)}
-            self.show_leds()
-            self.publish_pads()
 
     def connected_keys(self):
         keys = []
