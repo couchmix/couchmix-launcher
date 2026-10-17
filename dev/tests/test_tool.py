@@ -439,9 +439,17 @@ class Offline(unittest.TestCase):
             self.agent().sup("status")
 
     def test_stats_from_the_newest_run(self):
-        runs = os.path.join(self.dir, "couchmix", "results", "runs")
+        # Called here, at a set time. The Mac's python3 (3.9) starts each
+        # process's time.monotonic() at its first call, so an agent in a
+        # process of its own doesn't read this one's clock. On the console
+        # its time.monotonic() is CLOCK_MONOTONIC, the frames' clock.
+        ns = agent_namespace()
+        ns["CM"] = os.path.join(self.dir, "couchmix")
+        now = 1000.0
+        ns["time"] = mock.Mock(monotonic=lambda: now)
+        ns["screen_now"] = lambda: None
+        runs = os.path.join(ns["CM"], "results", "runs")
         os.makedirs(runs)
-        now = time.monotonic()
         with open(os.path.join(runs, "000009-old.frames"), "w") as f:
             f.write("1 1\n")
         # The newest run: 60 fps for 3 s, one 50 ms frame, then the latest.
@@ -449,15 +457,14 @@ class Offline(unittest.TestCase):
         ts.append(ts[-1] + 0.05)
         with open(os.path.join(runs, "000010-game.frames"), "w") as f:
             f.writelines(f"{i} {int(t * 1e6)}\n" for i, t in enumerate(ts))
-        a = self.agent()
-        s = a.op("stats", window=5)
+        s = ns["op_stats"]({"window": 5})
         self.assertEqual((s["run"], s["frames"]), ("000010-game.frames", 181))
         self.assertAlmostEqual(s["fps"], 180 / (179 / 60 + 0.05), delta=0.1)
         self.assertAlmostEqual(s["p50_ms"], 16.7, delta=0.2)
         self.assertAlmostEqual(s["max_ms"], 50.0, delta=0.2)
         self.assertLess(s["last_frame_age"], 1.0)
         # A window is the last so many seconds of frames.
-        self.assertLess(a.op("stats", window=1)["frames"], 70)
+        self.assertLess(ns["op_stats"]({"window": 1})["frames"], 70)
 
     def test_memory_from_the_scope_or_the_resident_set(self):
         game_memory = agent_namespace()["game_memory"]
