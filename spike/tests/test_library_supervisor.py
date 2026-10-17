@@ -1645,6 +1645,36 @@ class CloseFirst(Base):
         self.c.call("quit")
         self.assertEqual(self.ended(m)["reason"], "quit")
 
+    def test_a_second_quit_leaves_a_closing_game_to_save(self):
+        """Close game, then another quit while the game, its window already
+        down, still saves (the power button, the dev tool): wlrctl would
+        find no window, and the SIGTERM after it kill the game mid-save.
+        It's closing already; the second quit leaves it to."""
+        gid, m = self.running("glfw_gone")
+        self.assertTrue(self.c.call("quit")["ok"])
+        time.sleep(0.5)  # closed, and its window gone
+        self.assertTrue(self.c.call("quit")["ok"])
+        term = self.ended(m)
+        self.assertEqual((term["reason"], term["detail"]), ("quit", None))
+        self.assertEqual(self.read(self.save_file(gid)), b"closesave")
+        self.assertEqual([(k["reason"], k["sig"]) for k in self.kills()], [("quit", "close"), ("quit", "close")])
+        self.assertEqual(self.closes(), [True])
+        self.assertEqual(self.game(gid)["failures"], 0)
+
+    def test_a_quit_during_a_restarts_close_leaves_it_to_save(self):
+        """B on a restart's starting screen while the old game saves with
+        its window down: a quit, which wins over the restart, and the save
+        is made."""
+        gid, m = self.running("glfw_gone")
+        self.assertTrue(self.c.call("restart")["ok"])
+        time.sleep(0.5)
+        self.assertTrue(self.c.call("quit")["ok"])
+        term = self.ended(m)
+        self.assertEqual((term["reason"], term["detail"], term["restart"]), ("quit", None, False))
+        self.assertEqual(self.read(self.save_file(gid)), b"closesave")
+        self.assertEqual([(k["reason"], k["sig"]) for k in self.kills()], [("quit", "close"), ("quit", "close")])
+        self.assertEqual(self.closes(), [True])
+
 
 class LaunchDeadline(Base):
     """A game that never finishes starting is killed at --launch-deadline,

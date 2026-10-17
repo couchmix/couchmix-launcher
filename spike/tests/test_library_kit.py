@@ -626,7 +626,8 @@ FAKE_RUNNER = r'''#!/usr/bin/env python3
 # a Q writes <dir>/fake-q, "closed" or "open", as the window was then);
 # glfw_deaf (the same, but it takes no notice of the close); glfw_slow
 # (2.4 s to save once closed); glfw_load (a 5 s load at frame 30, which
-# the close waits for).
+# the close waits for); glfw_gone (closed, it takes its window down first,
+# then saves 1.5 s later).
 import ctypes, json, os, signal, sys, threading, time
 here = os.path.dirname(os.path.abspath(__file__))
 mpath = os.path.join(here, "fake-mode")
@@ -690,7 +691,7 @@ def game():
             except OSError:
                 pass
     hb = Heartbeat(os.fdopen(fd, "w", buffering=1) if fd >= 0 else open(os.devnull, "w"))
-    glfw = mode in ("glfw", "glfw_deaf", "glfw_slow", "glfw_load")
+    glfw = mode in ("glfw", "glfw_deaf", "glfw_slow", "glfw_load", "glfw_gone")
     window, closed = os.path.join(here, "fake-window"), os.path.join(here, "fake-closed")
     for f in (window, closed, os.path.join(here, "fake-q")):
         if os.path.exists(f):
@@ -879,11 +880,15 @@ def game():
     if glfw:
         if mode == "glfw_slow":
             time.sleep(2.4)
+        if mode == "glfw_gone":
+            os.remove(window)
+            time.sleep(1.5)
         if save_dir:
             with open(os.path.join(save_dir, "save.tmp"), "wb") as f:
                 f.write(b"closesave")
             os.replace(os.path.join(save_dir, "save.tmp"), os.path.join(save_dir, "save.bin"))
-        os.remove(window)
+        if os.path.exists(window):
+            os.remove(window)
     if mode == "stuck_exit":
         print("fake: saved, and stuck on the way out", flush=True)
         while True:
