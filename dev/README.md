@@ -106,8 +106,8 @@ game that goes over is ended. Close game, and `run`'s restarts, send
 SIGTERM, which SDL turns into `SDL_QUIT`: save then, and exit within 3
 seconds. A game with no SIGTERM handler of its own would die of it on the
 spot (GLFW has none: Defold's engine, many a port), so the console closes
-its window instead, as a player closing it would, and sends SIGTERM 2
-seconds later only if it's still there: save as the window closes.
+its window instead, as a player closing it would: save as the window
+closes, and exit within the same 3 seconds, or the game is killed.
 
 Home pauses the game in its next present (on a still screen, its next
 pump of SDL's events) until Resume. Its sound pauses with it: SDL2's and

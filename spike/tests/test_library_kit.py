@@ -622,8 +622,11 @@ FAKE_RUNNER = r'''#!/usr/bin/env python3
 # (bwrap says the jail's pid 2 s late; the game stalls, as in stall);
 # glfw (no SIGTERM handler, as GLFW has none: SIGTERM kills it; it saves
 # and exits when its window is closed, which the kit's wlrctl says with
-# <dir>/fake-closed; its window is <dir>/fake-window from its first frame);
-# glfw_deaf (the same, but it takes no notice of the close).
+# <dir>/fake-closed; its window is <dir>/fake-window from its first frame;
+# a Q writes <dir>/fake-q, "closed" or "open", as the window was then);
+# glfw_deaf (the same, but it takes no notice of the close); glfw_slow
+# (2.4 s to save once closed); glfw_load (a 5 s load at frame 30, which
+# the close waits for).
 import ctypes, json, os, signal, sys, threading, time
 here = os.path.dirname(os.path.abspath(__file__))
 mpath = os.path.join(here, "fake-mode")
@@ -687,6 +690,11 @@ def game():
             except OSError:
                 pass
     hb = Heartbeat(os.fdopen(fd, "w", buffering=1) if fd >= 0 else open(os.devnull, "w"))
+    glfw = mode in ("glfw", "glfw_deaf", "glfw_slow", "glfw_load")
+    window, closed = os.path.join(here, "fake-window"), os.path.join(here, "fake-closed")
+    for f in (window, closed, os.path.join(here, "fake-q")):
+        if os.path.exists(f):
+            os.remove(f)
     ctl = int(env.get("COUCHMIX_CONTROL_FD", "-1"))
     held, quitting = [], []
 
@@ -700,6 +708,9 @@ def game():
             elif c == b"R":
                 held.clear()
             elif c == b"Q":
+                if glfw:
+                    with open(os.path.join(here, "fake-q"), "w") as f:
+                        f.write("closed" if os.path.exists(closed) else "open")
                 held.clear()
                 quitting.append(1)
     threading.Thread(target=control, daemon=True).start()
@@ -741,11 +752,6 @@ def game():
             time.sleep(1 / 60)
         time.sleep(0.3)
         os._exit(0)
-    glfw = mode in ("glfw", "glfw_deaf")
-    window, closed = os.path.join(here, "fake-window"), os.path.join(here, "fake-closed")
-    for f in (window, closed):
-        if os.path.exists(f):
-            os.remove(f)
     if mode == "slow_start":
         time.sleep(1.0)
     if mode == "chatty":
@@ -791,7 +797,7 @@ def game():
         hb.write(f"F {frame} {us()}\n")
         if frame == 1 and glfw:
             open(window, "w").close()
-        if mode == "glfw" and os.path.exists(closed):
+        if glfw and mode != "glfw_deaf" and os.path.exists(closed):
             break
         if frame == 1 and mode in ("crash", "trap"):
             os.kill(os.getpid(), signal.SIGSEGV)
@@ -816,7 +822,7 @@ def game():
                 pass
             hb.write(f"F three {us()}\n")
             hb.write(f"SR 3 {us()}\n")
-        if frame == 5 and save_dir and mode not in ("no_save", "save_on_quit", "glfw", "glfw_deaf"):
+        if frame == 5 and save_dir and mode not in ("no_save", "save_on_quit") and not glfw:
             with open(os.path.join(save_dir, "save.tmp"), "wb") as f:
                 f.write(b"fakesave")
             os.replace(os.path.join(save_dir, "save.tmp"), os.path.join(save_dir, "save.bin"))
@@ -833,6 +839,8 @@ def game():
             endless_loads()
         if frame == 30 and mode in ("load", "load_log"):
             big_load()
+        if frame == 30 and mode == "glfw_load":
+            big_load(steps=20)
         if frame == 30 and mode in ("load_twice", "load_stall", "load_flat", "load_quiet"):
             loads = [(1, 256 << 20, 12)] + ([(2, 128 << 20, 6)] if mode == "load_twice" else [])
             for n, size, steps in loads:
@@ -869,6 +877,8 @@ def game():
             f.write(b"quitsave")
         os.replace(os.path.join(save_dir, "save.tmp"), os.path.join(save_dir, "save.bin"))
     if glfw:
+        if mode == "glfw_slow":
+            time.sleep(2.4)
         if save_dir:
             with open(os.path.join(save_dir, "save.tmp"), "wb") as f:
                 f.write(b"closesave")
@@ -923,10 +933,13 @@ FAKE_WLRCTL = r'''#!/bin/sh
 # A stand-in for wlrctl, on the supervisor's PATH: each call goes in
 # <dir>/fake-wlrctl.log. "toplevel close" tells the fake game its window
 # was closed (fake-closed), and fails as wlrctl does when there's no such
-# window (no fake-window: the game hasn't drawn, or has gone).
+# window (no fake-window: the game hasn't drawn, or has gone). With
+# <dir>/fake-wlrctl-hang a close hangs instead, as a wlrctl that gets no
+# answer.
 here="$(dirname "$(dirname "$(readlink -f "$0")")")"
 echo "$*" >> "$here/fake-wlrctl.log"
 if [ "$1 $2" = "toplevel close" ]; then
+  [ -e "$here/fake-wlrctl-hang" ] && exec sleep 5
   [ -e "$here/fake-window" ] || exit 1
   touch "$here/fake-closed"
 fi

@@ -198,13 +198,14 @@ game with no handler of its own dies of it on the spot and saves nothing:
 GLFW has none, so Defold's engine and many a port die so. For a game
 whose /proc status says it doesn't catch SIGTERM, the compositor is asked
 to close its window, as a player closing it would (wlrctl toplevel close,
-by the app id the shim gives every window the game makes), after a Q so
-a paused one lets go; it ends as it would on any close, in order, and
-saves. The kill event's sig is then "close". Still there --close-grace
-later, it gets SIGTERM (a second kill event, after "close"), so a game
-that took no notice still ends as a quit; the SIGKILL is --quit-grace
-after the close, as after a SIGTERM. A game with no window yet (one that
-hasn't drawn), or under --focus none, gets SIGTERM as before.
+by the app id the shim gives every window the game makes), then a Q goes
+so a paused one lets go, its sound still silent; it ends as it would on
+any close, in order, and saves. The kill event's sig is then "close". It
+has --quit-grace to go, as a SIGTERMed game has (a load's moving bytes
+put that off alike); still there, it gets SIGKILL, and that's still a
+quit, "did not close within ...": a game may take no notice of a close.
+A game with no window yet (one that hasn't drawn), or under --focus
+none, or whose close wlrctl couldn't send, gets SIGTERM as before.
 
 TasksMax (milestone 011): each game's scope has --tasks-max, and the
 watchdog reads the scope's pids.events. Once the kernel has refused the
@@ -663,6 +664,7 @@ class Game:
         self.frame_beat = None
         self.stopped_at = None
         self.term_at = None
+        self.closed = False  # asked to close its window for a quit (close_window), not SIGTERMed
         self.paused = False
         self.raise_pending = False  # first frame out, held below the launcher
         self.kill_reason = None  # set when the supervisor decides to kill
@@ -1994,7 +1996,7 @@ class Supervisor:
             return
         extra = {}
         if reason in ("quit_timeout", "hang", "launch_timeout", "tasks_max") or (
-                reason == "cancelled" and sig == signal.SIGKILL):
+                reason in ("cancelled", "quit") and sig == signal.SIGKILL):
             # Where it was stuck, before the kill takes that away (see
             # threads_of).
             extra["threads"] = threads_of(game.game_pid or game.pid)
@@ -2020,19 +2022,17 @@ class Supervisor:
         which such a game ends on in order (Defold's final()): the
         compositor sends its toplevel xdg_toplevel.close (wlrctl, the
         foreign-toplevel protocol; the shim gives every window the game's
-        app id). A Q goes first, so a paused one lets go and reads it.
-        SIGTERM follows --close-grace later if it's still there
-        (_term_after_close), and the SIGKILL --quit-grace after the close,
-        as after a SIGTERM. A game that handles SIGTERM (SDL's: SDL_QUIT)
-        gets SIGTERM as before, and so does one with no window to close
-        (not yet drawn, say). Under the lock. -> whether the close went."""
+        app id). A Q follows a close that went, so a paused one lets go
+        and sees the close at once, its sound left silent (the shim's quit
+        resume); a Q first would let it play its frames out loud behind
+        the Home menu while wlrctl ran. It has --quit-grace to go, as a
+        SIGTERMed game has; then SIGKILL, still a quit (_quit_timeout). A
+        game that handles SIGTERM (SDL's: SDL_QUIT) gets SIGTERM as
+        before, and so does one with no window to close (not yet drawn,
+        say), or whose close didn't go (to_game writes the Q then). Under
+        the lock. -> whether the close went."""
         if self.args.focus != "wlrctl" or not game.game_pid or catches_sigterm(game.game_pid) is not False:
             return False
-        if game.ctl_w is not None:
-            try:
-                os.write(game.ctl_w, b"Q")
-            except OSError:
-                pass
         t0 = time.monotonic()
         try:
             r = subprocess.run(["wlrctl", "toplevel", "close", f"app_id:{cartjail.APP_ID}"],
@@ -2042,30 +2042,13 @@ class Supervisor:
             ok = False
         self.events.write("close", cart=game.cart, game=game.game_id, ok=ok, took=time.monotonic() - t0)
         if ok:
-            later(self.args.close_grace, self._term_after_close, game)
+            game.closed = True
+            if game.ctl_w is not None:
+                try:
+                    os.write(game.ctl_w, b"Q")
+                except OSError:
+                    pass
         return ok
-
-    def _term_after_close(self, game):
-        """--close-grace after a quit's close (close_window): SIGTERM, if the
-        game is still there, so one that took no notice of the close still
-        ends as a quit, before the SIGKILL would make it a quit_timeout. A
-        long load's moving bytes put it off as they put off the SIGKILL
-        (quit_by)."""
-        with self.lock:
-            if (self.game is not game or game.proc is None or game.proc.poll() is not None
-                    or game.kill_reason not in ("quit", "cancelled")):
-                return
-            a = self.args
-            left = self.quit_by(game) - max(0.0, a.quit_grace - a.close_grace) - time.monotonic()
-            if left > 0:
-                later(left, self._term_after_close, game)
-                return
-            self.events.write("kill", cart=game.cart, reason=game.kill_reason, detail=game.kill_detail,
-                              sig=signal.SIGTERM.name, after="close")
-            try:
-                self.to_game(game, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
 
     def home(self, t_press=None):
         with self.lock:
@@ -2184,10 +2167,18 @@ class Supervisor:
             if left > 0:
                 later(left, self._quit_timeout, game)
                 return
-            detail = self.late_detail(game, f"did not exit within {self.args.quit_grace}s of SIGTERM", now)
+            if game.closed:
+                detail = self.late_detail(game, f"did not close within {self.args.quit_grace}s", now)
+            else:
+                detail = self.late_detail(game, f"did not exit within {self.args.quit_grace}s of SIGTERM", now)
             if game.kill_reason == "cancelled":
                 # Still cancelled: a slow exit isn't the game's failure here.
                 self.kill_game("cancelled", f"cancelled while starting; {detail}")
+            elif game.closed:
+                # Asked to close its window, which a game may take no
+                # notice of (or ask the player first): a quit still, as
+                # the SIGTERM such a game dies of would have made it.
+                self.kill_game("quit", detail)
             else:
                 self.kill_game("quit_timeout", detail)
 
@@ -2568,9 +2559,6 @@ def main():
     p.add_argument("--warmup", type=float, default=10.0,
                    help="seconds after the first frame during which the launch deadline still applies")
     p.add_argument("--quit-grace", type=float, default=3.0)
-    p.add_argument("--close-grace", type=float, default=2.0,
-                   help="a game that doesn't handle SIGTERM is asked to close its window at a quit, and sent "
-                        "SIGTERM this long after if it's still there (the SIGKILL stays at --quit-grace)")
     p.add_argument("--load-deadline", type=float, default=30.0,
                    help="the longest a game may go without a frame while its loads' bytes move: past it, "
                         "a hang; a quit waits for a load no longer (milestone 019)")

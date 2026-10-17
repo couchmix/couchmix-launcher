@@ -448,16 +448,19 @@ stays in). With the supervisor gone, the shim's heartbeat stops rather
 than the game dying of SIGPIPE, so the next supervisor can SIGTERM it.
 
 **Quit.** SIGTERM to the game's pid, and `Q` on the control pipe, which
-lets a paused game go. SDL turns the SIGTERM into SDL_QUIT, so the game
-saves and exits as it would on a closed window. A game with no SIGTERM
-handler (GLFW has none, so Defold's engine) died of it at once, unsaved:
-for one whose `/proc` status says it doesn't catch SIGTERM, the
-supervisor closes its window instead (wlrctl's foreign-toplevel close, by
-the app id the shim gives it), after the `Q`, and it ends as on any
-close; SIGTERM follows `--close-grace` (2 s) later if it's still there.
-The supervisor's `--quit-grace` and SIGKILL are unchanged; the SIGKILL
-goes to the jail's first process, which takes every process in the jail
-with it.
+lets a paused game go; its sound, faded at the pause, stays silent while
+it saves. SDL turns the SIGTERM into SDL_QUIT, so the game saves and
+exits as it would on a closed window. A game with no SIGTERM handler
+(GLFW has none, so Defold's engine) died of it at once, unsaved: for one
+whose `/proc` status says it doesn't catch SIGTERM, the supervisor closes
+its window instead (wlrctl's foreign-toplevel close, by the app id the
+shim gives it), then writes the `Q`, and it ends as on any close. If
+wlrctl can't close it (no window yet, no answer in 1 s), the game gets
+SIGTERM as an SDL game does. The supervisor's `--quit-grace` and SIGKILL
+are unchanged for both: a game closed and still there is killed as a
+quit, "did not close within 3.0s", since a game may take no notice of a
+close. The SIGKILL goes to the jail's first process, which takes every
+process in the jail with it.
 
 **Saves.** Files in `/save`, which is `saves/<profile>/<id>/` (a dev
 cart's `dev-<name>/`). The supervisor looks at the directory a few times a
