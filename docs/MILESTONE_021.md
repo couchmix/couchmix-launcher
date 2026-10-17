@@ -83,6 +83,13 @@ Built on `claude/remove-wasmcart-couchmix-aeb552`. In short:
   `SDL_Init`: it started 22 ms before its clone and never had a pad.
   couchmix-input says `pads_ready` once it has made the clones, and the
   supervisor starts bwrap when their nodes are there (Pads).
+- **A GL program run by hand drew less.** Through `runner.run`, with no
+  supervisor, the shader drew 29.5 fps where the supervisor's launch drew
+  33.6. labwc maps a `couchmix-game` window below the launcher (its rule
+  `Lower`), and the supervisor raises it at the first frame; by hand
+  nothing does, and labwc goes on compositing the launcher over it.
+  Raised 2 s in, the same run drew 33.2 over its 20 s. Neither the seccomp
+  filter nor the shim nor the security context made a difference.
 - **Fullscreen.** The shim made a game's own fullscreen desktop
   fullscreen, and a game that sets its viewport once (Chromium B.S.U.)
   drew in a corner; a game's own fullscreen is left alone now.
@@ -112,6 +119,7 @@ In the sim (Docker on the Mac, the `:m021` images) and on the Mac:
 | The image's pipeline; setup's calls | the Mac; Docker | 26; both as written down |
 | The cart sweep, uinput pad | `couchmix-sim` | the 13 carts as expected |
 | The bench, uinput pad: Qt launcher; stand-in | `m5-sim`; `couchmix-sim` | 31 (`home_resume_sigstop` failed once, then passed three reruns); 21 |
+| The bench under systemd, uinput pad, the Qt launcher and couchmix-system (`systemd-run-checks.sh`) | `m5-sim-systemd` | 38 passed, 2 skipped (no uhid, no nmcli); `screen_sleep` failed on its CPU while dimmed, 3.4% against 1%: the code before this milestone (`e116212`) fails it the same way there (2.0%, 1.4%), and on the Pi it passes (0.0%) |
 
 On the Pi (Raspberry Pi 5, trixie, labwc 0.20.2), the console deployed
 from this branch. The bench's `pairing` and `multi_pair` drive couchmix-bt's
@@ -132,7 +140,7 @@ passed in a second run with couchmix-bt on its fake backend for them
 | `couchmix-dev`'s Pi tests (`test_tool.OnThePi`) | 4 passed; an edit on screen 1.09 s after the save |
 | `pad_midgame_pi_test.py`: a DualShock 4 connected while probe4 plays | the game's pad 1 ("PS4 Controller"); A and B reach it; Home pauses it and never reaches it |
 | The walls (`runner/tests`, Walls) | passed |
-| A full-screen shader at 1920x1080, vsync off | 33.6 fps outside the jail, 33.6 through the supervisor; 30.9 run by hand through `runner.run` |
+| A full-screen shader at 1920x1080, vsync off | 33.6 fps outside the jail, 33.6 through the supervisor; by hand through `runner.run`, 29.5 left below the launcher and 33.2 raised 2 s in |
 | The soak, 30 min, periodic actions six times as often (`--scale 6`) | 0 failed of 329 actions: 24 launches, 88 Homes (p50 22.6 ms, p95 36.2 ms), 52 resumes, 14 pad replugs in and out of games, 7 cart churns, 4 launcher kills and a supervisor kill with a game running, reaped |
 
 ### Left
@@ -149,8 +157,6 @@ passed in a second run with couchmix-bt on its fake backend for them
   times a second, so a fast burst can overshoot by tens of MB.
 - **The ports:** Debian's Chromium B.S.U. has no pad code, and OpenTyrian
   saves while it plays but not as it quits; both are the games' own.
-- **The systemd sim's bench** with the clones' nodes (`systemd-run-checks.sh`,
-  which now makes them as udev would) hasn't had a full run.
 - **The soak's two flags.** Home's p95 was 36.2 ms over the run, 30.1 to
   33.8 ms in each quarter, against the soak's 30 ms limit; the two
   slowest (173 and 100 ms) came within a second of a kill, and without
@@ -169,12 +175,6 @@ passed in a second run with couchmix-bt on its fake backend for them
   next start reaped the game and the soak went on. Seven more kills, four
   of them the soak's exact sequence (the launcher killed, then the
   supervisor 2 s later, a game running), didn't do it again.
-- **A GL program run by hand through `runner.run`** drew 30.9 fps where
-  the same jail launched by the supervisor drew 33.6. Neither the seccomp
-  filter nor the shim is the difference (each taken out, 30.9 still);
-  the game's security-context socket isn't either (33.6 outside the jail
-  through one). Games are launched by the supervisor, so it doesn't show
-  on the console.
 
 ## Known going in
 
