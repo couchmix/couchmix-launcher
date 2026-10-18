@@ -133,7 +133,9 @@ its own and its saves, no network, its pads only, and a Wayland connection witho
 the compositor's privileged protocols. The jail doesn't bound CPU or memory, so the
 supervisor must.
 
-- Run each game in its own systemd scope with `MemoryMax` and `TasksMax`.
+- Run each game in its own systemd scope with `MemoryMax` and `TasksMax`. The
+  default memory limit is 3.5 GiB (3584 MiB), overridable with `--memory-max`;
+  game scopes have swap disabled.
 - Give the launcher and supervisor a higher `CPUWeight` than the game.
 - Kill a game that misses its frame heartbeat deadline.
 - Reject carts over the size cap, and end a game whose saves pass the space its

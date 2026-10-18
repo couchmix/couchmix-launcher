@@ -3090,7 +3090,8 @@ def main():
                    help="at most this long after a game's first frame, the launcher on top (hold_raise)")
     p.add_argument("--scope", action=argparse.BooleanOptionalAction, default=True,
                    help="run each game in a systemd user scope (default on)")
-    p.add_argument("--memory-max", default="1G")
+    p.add_argument("--memory-max", default="3.5G",
+                   help="each game scope's memory limit (default: 3.5 GiB; ignored with --no-scope)")
     p.add_argument("--max-cart-bytes", default=None,
                    help="the largest cart to download or launch (default: the validator's, "
                         f"{validate.CAPS['cart_bytes'] >> 30}G)")

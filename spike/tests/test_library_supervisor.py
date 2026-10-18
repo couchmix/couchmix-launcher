@@ -1016,6 +1016,51 @@ SCOPES = os.environ.get("COUCHMIX_TEST_SCOPE") == "1"
 
 
 @unittest.skipUnless(SCOPES, "needs a systemd user manager for scopes (tests/run-scope-tests.sh)")
+class MemoryMax(Base):
+    """The real CLI default and override reach the game's kernel scope.
+
+    Only the installed settings are checked: the systemd sim's parent cgroup
+    can have a lower limit, so these small fake games do not prove an OOM
+    boundary or allocate the budget.
+    """
+    scope = True
+
+    def assert_memory_limits(self, expected):
+        gid = self.install("/game.cmx")
+        mark = self.c.mark()
+        reply = self.c.call("launch", game=gid)
+        self.assertTrue(reply.get("ok"), reply)
+        self.assertTrue(reply.get("unit"), reply)
+        self.assertIsNotNone(self.c.wait_event("state", mark, 20, state="running"), self.sup.output())
+        unit = reply["unit"] + ".scope"
+        launch = [e for e in self.sup.events() if e["kind"] == "launch"][-1]
+        self.assertEqual(launch["unit"], reply["unit"])
+        self.assertEqual([a for a in launch["cmd"] if a.startswith("MemoryMax=")],
+                         [f"MemoryMax={expected}"])
+        self.assertEqual([a for a in launch["cmd"] if a.startswith("MemorySwapMax=")],
+                         ["MemorySwapMax=0"])
+        group = subprocess.run(["systemctl", "--user", "show", unit, "--property=ControlGroup", "--value"],
+                               check=True, capture_output=True, text=True, timeout=5).stdout.strip()
+        self.assertTrue(group.startswith("/") and group.endswith("/" + unit), group)
+        cgroup = os.path.join("/sys/fs/cgroup", group.lstrip("/"))
+        with open(os.path.join(cgroup, "memory.max")) as f:
+            self.assertEqual(f.read().strip(), str(expected))
+        with open(os.path.join(cgroup, "memory.swap.max")) as f:
+            self.assertEqual(f.read().strip(), "0")
+        self.assertTrue(self.c.call("quit")["ok"])
+        self.assertEqual(self.ended(mark)["reason"], "quit")
+
+    def test_default_is_three_and_a_half_gib(self):
+        self.assert_memory_limits(3758096384)
+
+    def test_explicit_one_gib_overrides_the_default(self):
+        self.sup.kill()
+        self.sup.cmd.extend(["--memory-max", "1G"])
+        self.c = self.sup.start()
+        self.assert_memory_limits(1073741824)
+
+
+@unittest.skipUnless(SCOPES, "needs a systemd user manager for scopes (tests/run-scope-tests.sh)")
 class TasksMax(Base):
     """A game's scope at its TasksMax (milestone 011): the fake game starts
     threads until the kernel refuses one, then aborts, hangs or plays on.

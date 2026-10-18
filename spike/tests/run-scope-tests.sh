@@ -1,9 +1,9 @@
 #!/bin/sh
-# Run the supervisor tests that need real systemd scopes (TasksMax, milestone
-# 011) in the systemd sim: systemd as PID 1 and the couch user's manager, as
+# Run the supervisor tests that need real systemd scopes (memory and task
+# limits) in the systemd sim: systemd as PID 1 and the couch user's manager, as
 # on the Pi; and test_boot, setup.sh's boot changes. From spike/:
 #
-#   tests/run-scope-tests.sh                                 the TasksMax classes and test_boot
+#   tests/run-scope-tests.sh                                 memory/task limits and test_boot
 #   tests/run-scope-tests.sh test_library_supervisor.TasksMax.test_one_that_aborts_at_once
 #
 # The image is $COUCHMIX_SD_IMAGE (couchmix-sim-systemd by default; milestone
@@ -12,7 +12,7 @@
 # bwrap can make its namespaces.
 set -eu
 cd "$(dirname "$0")/.."
-[ $# -eq 0 ] && set -- test_library_supervisor.TasksCount test_library_supervisor.TasksMax \
+[ $# -eq 0 ] && set -- test_library_supervisor.MemoryMax test_library_supervisor.TasksCount test_library_supervisor.TasksMax \
   test_library_supervisor.TasksMaxJail test_boot
 NAME="${COUCHMIX_TEST_CONTAINER:-m11-scope-tests}-$$"
 docker run -d --name "$NAME" --privileged --cgroupns=private --memory=2g \
