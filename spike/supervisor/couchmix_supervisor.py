@@ -15,7 +15,11 @@ Commands (client -> supervisor):
                                        -> {pid, unit}, once bwrap has started;
                                        {pid: null, ended: reason} for a launch
                                        cancelled while it waited for its pads
-                                       (see Pads before the game)
+                                       (see Pads before the game). With
+                                       async_prepare: true, an uncached dev
+                                       archive returns {preparing: true,
+                                       pid: null, prepare_within_s: 120} at once;
+                                       later state/rejected events give its result.
   {"cmd": "pads_ready", "pads": [{"slot": n, "node": path}, ...]}
                                        couchmix-input has made the launching
                                        game's pads, in slot order: its jail
@@ -315,6 +319,7 @@ a download must leave free (--download-reserve).
 """
 
 import argparse
+import copy
 import errno
 import json
 import os
@@ -325,6 +330,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -342,6 +348,13 @@ LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "di
                     "set_profile", "delete_profile")
 
 RAISE_RETRY_S = 0.1  # a raise that failed is tried once more after this
+DEV_PREPARE_SECONDS = 120.0  # unpacking a new dev cart, before the game's launch clock
+
+
+class PreparationStopped(Exception):
+    """A cancelled dev preparation; only its private staging tree remains."""
+
+
 # Client output backlogs: past LAGGING, download progress is skipped for
 # that client; past BACKLOG, it isn't reading and is dropped. A game page
 # reply can carry a manifest of up to 1 MiB.
@@ -664,6 +677,11 @@ class Game:
         self.started_wall = time.time()
         self.mem_peak = None        # the scope's memory.peak, when there's a scope
         self.proc = None
+        self.preparing = False
+        self.prepare_cancel = threading.Event()
+        self.prepare_thread = None
+        self.prepare_deadline = None
+        self.prepare_conn = None  # a legacy launch's deferred reply, until handed to the pad wait
         self.pid = None             # bwrap's
         self.hb = None
         self.hb_thread = None       # read_heartbeat's
@@ -805,7 +823,7 @@ class Supervisor:
         self.caps = {**validate.CAPS, "cart_bytes": self.max_cart, "entry_bytes": max_entry}
         args.download_reserve = parse_bytes(args.download_reserve)
         self.library = store.Library(self)
-        self.dev_checks = {}  # dev cart path -> ((size, mtime_ns), validation)
+        self.dev_checks = {}  # dev cart path -> (source stat identity, validation, unpacked tree)
         # Wakes the serve loop when a client has output waiting.
         self.wake_r, self.wake_w = os.pipe()
         os.set_blocking(self.wake_r, False)
@@ -979,26 +997,12 @@ class Supervisor:
             except OSError as e:
                 return info, None, ("manifest_damaged", f"{cart}: {e.strerror}")
             return info, path, None
-        st = os.stat(path)
-        key = (st.st_size, st.st_mtime_ns)
+        key = self.dev_cart_key(path)
         cached = self.dev_checks.get(path)
         if cached and cached[0] == key:
             res, tree = cached[1], cached[2]
         else:
-            # Under the lock, so not the full CRC pass: a dev cart is
-            # copied here by hand, not downloaded.
-            res = validate.validate(path, caps=self.caps, full=False)
-            tree = None
-            if res["ok"]:
-                tree = os.path.join(self.args.dev_trees, os.path.splitext(cart)[0])
-                try:
-                    shutil.rmtree(tree, ignore_errors=True)
-                    os.makedirs(self.args.dev_trees, exist_ok=True)
-                    validate.extract(path, tree)
-                except (OSError, cartmanifest.Refused, zipfile.BadZipFile) as e:
-                    res = dict(res, ok=False, reason="zip_damaged", detail=f"unpacking it failed: {e}")
-                    tree = None
-            self.dev_checks[path] = (key, res, tree)
+            raise RuntimeError("uncached dev cart must be prepared off the supervisor loop")
         info = {"bytes": res["size"], "validation": {"reason": res["reason"], "took_s": res["took_s"]}}
         if not res["ok"]:
             # The reasons the milestone 001/002 bench knows, kept.
@@ -1006,6 +1010,108 @@ class Supervisor:
                 res["reason"], res["reason"] if res["reason"] in DEV_REASONS else "malformed")
             return info, None, (reason, res["detail"])
         return info, tree, None
+
+    @staticmethod
+    def dev_cart_key(path):
+        st = os.stat(path)
+        return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+    @staticmethod
+    def remove_dev_preparations(paths):
+        for path in paths:
+            shutil.rmtree(path, ignore_errors=True)
+
+    def new_game(self, key, gid, profile, label, save_dir, cache_dir, spec, man=None, tree=None):
+        self.launch_seq += 1
+        os.makedirs(self.run_dir, exist_ok=True)
+        stem = f"{self.launch_seq:06d}-{label}"
+        return Game(key, os.path.join(self.run_dir, stem + ".log"),
+                    os.path.join(self.run_dir, stem + ".frames"), game_id=gid, save_path=save_dir,
+                    cache_path=cache_dir, spec=spec, frames_max=self.frames_max,
+                    profile=profile, man=man, tree=tree, stem=stem)
+
+    def reply_preparation(self, game, result):
+        conn, game.prepare_conn = game.prepare_conn, None
+        if conn is not None:
+            self.reply(conn, {**result, "reply_to": "launch"})
+
+    def prepare_dev_launch(self, game, path, source_key, relaunch):
+        """Validate and unpack off the loop and lock; publish only this request.
+
+        A cancel detaches the reservation promptly, even if the card is stuck
+        in fsync. Late workers can only remove their own staging directory.
+        """
+        staging = None
+        deadline = game.prepare_deadline
+
+        def progress(*_):
+            if game.prepare_cancel.is_set():
+                raise PreparationStopped()
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"preparing the dev cart exceeded {DEV_PREPARE_SECONDS:g}s")
+
+        try:
+            progress()
+            if self.dev_cart_key(path) != source_key:
+                raise OSError("the cart changed while it was being prepared; launch it again")
+            res = validate.validate(path, caps=self.caps, full=False)
+            progress()
+            tree = None
+            if res["ok"]:
+                os.makedirs(self.args.dev_trees, exist_ok=True)
+                staging = tempfile.mkdtemp(prefix=".prepare-", dir=self.args.dev_trees)
+                tree = os.path.join(staging, "root")
+                validate.extract(path, tree, progress=progress)
+            progress()
+            with self.lock:
+                if (self.game is not game or game.kill_reason or game.prepare_cancel.is_set()
+                        or self.library.closing):
+                    return
+                if self.dev_cart_key(path) != source_key:
+                    raise OSError("the cart changed while it was being prepared; launch it again")
+                if tree:
+                    target = os.path.join(self.args.dev_trees, os.path.splitext(game.cart)[0])
+                    previous = os.path.join(staging, "previous")
+                    if os.path.lexists(target):
+                        os.replace(target, previous)
+                    try:
+                        os.replace(tree, target)
+                    except BaseException:
+                        if os.path.lexists(previous):
+                            os.replace(previous, target)
+                        raise
+                    tree = target
+                self.dev_checks[path] = (source_key, res, tree)
+                # Async clients were acknowledged already. Legacy clients get
+                # their one reply here, or from the existing pad-wait owner.
+                r = self.launch(**game.spec, relaunch=relaunch, preparing=game, conn=game.prepare_conn)
+                if r is None:
+                    game.prepare_conn = None  # start_when_ready owns the reply
+                else:
+                    self.reply_preparation(game, r)
+                if r is not None and not r.get("ok"):
+                    if not r.get("reason"):
+                        self.reject(game.cart, None, r.get("error", "internal_error"),
+                                    r.get("detail") or r.get("error", "launch failed"))
+                    if self.game is game:
+                        self.game = None
+                    if self.state != "idle":
+                        self.back_to_idle()
+        except PreparationStopped:
+            pass
+        except Exception as e:
+            with self.lock:
+                if self.game is game and not game.kill_reason:
+                    self.events.write("dev_prepare_failed", cart=game.cart, error=repr(e))
+                    reason = "launch_timeout" if isinstance(e, TimeoutError) else "zip_damaged"
+                    r = self.reject(game.cart, None, reason, f"preparing it failed: {e}")
+                    self.reply_preparation(game, r)
+                    self.game = None
+                    self.back_to_idle()
+        finally:
+            # Deleting old trees can also wait on the card: no lock here.
+            if staging is not None:
+                shutil.rmtree(staging, ignore_errors=True)
 
     def check_library_game(self, gid):
         """Returns (rec, info, None) or (rec, info, (reason, detail)), or
@@ -1035,14 +1141,14 @@ class Supervisor:
         return {"ok": False, "reason": reason, "detail": detail}
 
     def launch(self, cart=None, extra_args=(), game=None, profile=None, conn=None, relaunch=False,
-               network_grant=None):
+               network_grant=None, preparing=None, async_prepare=False):
         """profile: the active one's, but for a restart's relaunch, which is
         the game's. extra_args go on the game's command line. A launch that
         waits for its pads (pads_wait) says launching and returns None: conn,
         the client that asked, is answered once bwrap has started
         (start_when_ready)."""
         with self.lock:
-            if self.game:
+            if self.game and self.game is not preparing:
                 return {"ok": False, "error": "a game is already running"}
             profile = profile or self.library.active
             if not self.library.profile(profile):
@@ -1068,6 +1174,26 @@ class Supervisor:
                 save_dir = os.path.join(self.library.profile_dir(profile), f"dev-{label}")
                 cache_dir = self.library.dev_cache_dir(label)
                 self.dev_build(cart)
+                if not os.path.isdir(path):
+                    source_key = self.dev_cart_key(path)
+                    cached = self.dev_checks.get(path)
+                    if not cached or cached[0] != source_key:
+                        if preparing is not None:
+                            return self.reject(key, None, "zip_damaged", "the cart changed while it was being prepared; launch it again")
+                        spec = {"cart": cart, "extra_args": list(extra_args), "game": None,
+                                "profile": profile, "network_grant": copy.deepcopy(network_grant)}
+                        g = self.game = self.new_game(key, None, profile, label, save_dir, cache_dir, spec)
+                        g.preparing = True
+                        g.prepare_deadline = time.monotonic() + DEV_PREPARE_SECONDS
+                        g.prepare_conn = None if async_prepare else conn
+                        self.set_state("launching")
+                        g.prepare_thread = threading.Thread(target=self.prepare_dev_launch,
+                            args=(g, path, source_key, relaunch), daemon=True)
+                        g.prepare_thread.start()
+                        if not async_prepare and conn is not None:
+                            return None
+                        return {"ok": True, "pid": None, "unit": None, "preparing": True,
+                                "prepare_within_s": DEV_PREPARE_SECONDS}
                 info, tree, problem = self.check_dev_cart(cart, path)
                 problem = problem or self.precheck_limits(key, info)
             man = None
@@ -1100,20 +1226,15 @@ class Supervisor:
             os.makedirs(save_dir, exist_ok=True)
             os.makedirs(cache_dir, exist_ok=True)
 
-            self.launch_seq += 1
-            os.makedirs(self.run_dir, exist_ok=True)
-            stem = f"{self.launch_seq:06d}-{label}"
-            g = self.game = Game(key, os.path.join(self.run_dir, stem + ".log"),
-                                 os.path.join(self.run_dir, stem + ".frames"), game_id=gid, save_path=save_dir,
-                                 cache_path=cache_dir,
-                                 spec={"cart": cart, "extra_args": list(extra_args), "game": game,
-                                       "profile": profile, "network_grant": network_grant},
-                                 frames_max=self.frames_max, profile=profile, man=man, tree=tree, stem=stem)
+            spec = {"cart": cart, "extra_args": list(extra_args), "game": game,
+                    "profile": profile, "network_grant": network_grant}
+            g = self.game = preparing or self.new_game(key, gid, profile, label, save_dir, cache_dir, spec, man, tree)
+            g.man, g.tree, g.preparing = man, tree, False
             g.network_endpoints = list(endpoints)
             wait = 0.0 if relaunch else self.pads_wait()
             if not wait:
                 r = self.start_game(g)
-                if r.get("ok"):
+                if r.get("ok") and self.state != "launching":
                     self.set_state("launching")
                 return r
             # couchmix-input makes the game's pads on this, and says so.
@@ -1190,6 +1311,9 @@ class Supervisor:
                                   waited=time.monotonic() - game.started)
                 r = self.start_game(game)
                 if not r.get("ok"):
+                    if conn is None and not r.get("reason"):
+                        self.reject(game.cart, game.game_id, r.get("error", "internal_error"),
+                                    r.get("detail") or r.get("error", "launch failed"))
                     self.back_to_idle()
             if conn is not None:
                 self.reply(conn, {**r, "reply_to": "launch"})
@@ -2360,6 +2484,10 @@ class Supervisor:
             # ends with this reason (start_when_ready).
             self.events.write("kill", cart=game.cart, reason=reason, detail=detail, sig=None, started=False)
             game.go.set()
+            if game.preparing:
+                game.prepare_cancel.set()
+                self.reply_preparation(game, {"ok": True, "pid": None, "unit": None, "ended": reason})
+                self.game_ended(game, None)
             return
         extra = {}
         if reason in ("quit_timeout", "hang", "launch_timeout", "tasks_max") or (
@@ -2516,7 +2644,16 @@ class Supervisor:
             played = self.behind(game)
             self.set_state("launching")
             self.add_playtime(game, played)
-            return {"ok": True}
+            reply = {"ok": True}
+            if game.game_id is None:
+                path = os.path.join(self.args.carts, game.cart)
+                cached = self.dev_checks.get(path)
+                try:
+                    if not os.path.isdir(path) and (not cached or cached[0] != self.dev_cart_key(path)):
+                        reply.update(preparing=True, prepare_within_s=DEV_PREPARE_SECONDS)
+                except OSError:
+                    pass  # relaunch reports a missing cart in the usual way
+            return reply
 
     def cancel(self, game):
         """B on the starting screen: the launch stops as Close game would,
@@ -2583,6 +2720,10 @@ class Supervisor:
                 last_ping = time.monotonic()
             with self.lock:
                 game = self.game
+                if game and game.preparing and time.monotonic() > game.prepare_deadline:
+                    self.reject(game.cart, None, "launch_timeout", "preparing the dev cart took too long")
+                    self.kill_game("launch_timeout", "preparing the dev cart took too long")
+                    continue
                 if game and (game.proc is None or game.exited.is_set()):
                     # Waiting for its pads, nothing running yet; or exited,
                     # its last save syncing before wait_game says so.
@@ -2730,7 +2871,7 @@ class Supervisor:
             return {"ok": True}
         if cmd == "launch":
             return self.launch(msg.get("cart", ""), msg.get("args", []), game=msg.get("game"), conn=conn,
-                               network_grant=msg.get("network_grant"))
+                               network_grant=msg.get("network_grant"), async_prepare=msg.get("async_prepare") is True)
         if cmd == "pads_ready":
             return self.pads_ready(msg.get("pads"))
         if cmd in LIBRARY_COMMANDS:
@@ -2821,6 +2962,13 @@ class Supervisor:
         sel.register(srv, selectors.EVENT_READ, "listen")
         sel.register(self.wake_r, selectors.EVENT_READ, "wake")
         self.reap_stale()
+        # Snapshot before accepting commands, so no current preparation can
+        # enter this list. Cleaning a crashed worker's large tree stays off
+        # the loop just like cleaning a retired tree after a successful swap.
+        if os.path.isdir(self.args.dev_trees):
+            stale = [os.path.join(self.args.dev_trees, name) for name in os.listdir(self.args.dev_trees)
+                     if name.startswith(".prepare-")]
+            threading.Thread(target=self.remove_dev_preparations, args=(stale,), daemon=True).start()
         with self.lock:
             self.library.reap_stale_worker()
             self.library.reconcile()
@@ -2992,6 +3140,8 @@ def main():
         with sup.lock:
             sup.library.closing = True
             game = sup.game
+            if sup.game and sup.game.preparing:
+                sup.game.prepare_cancel.set()
             if sup.game:  # the next supervisor stops it: its playtime ends here
                 sup.add_playtime(sup.game, sup.behind(sup.game))
         if game:

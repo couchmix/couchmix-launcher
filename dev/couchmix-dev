@@ -97,6 +97,7 @@ JAIL_OPTS = ("--security-opt", "seccomp=unconfined", "--security-opt", "systempa
 CHECKS = "malformed,hang,home_resume_coop"
 CHECK_CARTS = ("probe.cmx", "hang.cmx")
 LAUNCH_WAIT = 25.0  # the supervisor's launch deadline (15 s) and some
+PREPARE_WAIT = 120.0  # only an acknowledged new dev archive's preparation
 RESERVE = 256 << 20  # what a cart pushed must leave free: the supervisor's --download-reserve
 POLL = 0.2          # seconds between looks at the watched files
 
@@ -919,7 +920,7 @@ def play(agent, cart, network_grant=None):
     # retain an earlier invocation's permission, including when this one
     # deliberately omits --allow-network.
     t0, mark = time.monotonic(), agent.mark()
-    r = agent.sup("launch", cart=cart, network_grant=grant)
+    r = agent.sup("launch", cart=cart, network_grant=grant, async_prepare=True)
     if not r.get("ok"):
         raise Fail(f"{cart} was refused: {refusal(r)}")
 
@@ -928,9 +929,10 @@ def play(agent, cart, network_grant=None):
         return ev == "disconnected" or m.get("cart") == cart and (
             (ev == "state" and m.get("state") == "running") or ev == "rejected"
             or (ev == "terminated" and not m.get("restart")))
-    e = agent.wait(done, mark, LAUNCH_WAIT)
+    wait = LAUNCH_WAIT + (PREPARE_WAIT if r.get("preparing") else 0)
+    e = agent.wait(done, mark, wait)
     if e is None:
-        raise Fail(f"{cart} didn't start within {LAUNCH_WAIT:.0f} s")
+        raise Fail(f"{cart} didn't start within {wait:.0f} s")
     if e.get("event") == "disconnected":
         raise Fail("the supervisor went away")
     if e.get("event") == "rejected":

@@ -336,6 +336,12 @@ so you can also start it from there.
 - `couchmix-dev push some.cmx [--launch]` copies any cart over, and
   plays it. Give it a tree and it packs it first.
 
+The first launch of a new dev archive validates and unpacks it in the
+background, with up to 120 seconds for preparation. Status and Cancel stay
+responsive while the card writes and syncs; a cancelled or replaced cart
+cannot start later. Subsequent launches reuse its unpacked tree until the
+cart changes. The game's own launch deadline starts when its process does.
+
 ## On the Pi
 
 Every command takes `--target pi` (or put `"target": "pi"` in

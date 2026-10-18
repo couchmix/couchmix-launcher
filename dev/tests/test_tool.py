@@ -908,6 +908,27 @@ class Cycle(unittest.TestCase):
         self.assertEqual(self.sup.cmds[-1], "launch", "launched again: nothing was running")
 
 
+class PreparationWait(unittest.TestCase):
+    def test_only_an_acknowledged_preparation_gets_the_separate_wait(self):
+        for restarting in (False, True):
+            for preparing in (False, True):
+                with self.subTest(restarting=restarting, preparing=preparing):
+                    agent = mock.Mock()
+                    def sup(command, **kwargs):
+                        if command == "status":
+                            return {"ok": True, "state": "running" if restarting else "idle", "cart": "test.cmx"}
+                        return {"ok": True, "preparing": preparing}
+                    agent.sup.side_effect = sup
+                    agent.mark.return_value = 0
+                    agent.wait.return_value = {"event": "state", "cart": "test.cmx", "state": "running", "t_recv": 0}
+                    with mock.patch.object(cmdev, "stop_game"):
+                        how, _ = cmdev.play(agent, "test.cmx")
+                    self.assertEqual(how, "restarted" if restarting else "launched")
+                    self.assertEqual(agent.wait.call_args.args[2],
+                                     cmdev.LAUNCH_WAIT + (cmdev.PREPARE_WAIT if preparing else 0))
+                    self.assertIn(mock.call("launch", cart="test.cmx", network_grant=[], async_prepare=True), agent.sup.call_args_list)
+
+
 class Ssh(unittest.TestCase):
     def test_a_tilde_in_couchmix_dev_ssh(self):
         with mock.patch.dict(os.environ, {"COUCHMIX_DEV_SSH": "-F '~/.ssh/couchmix config'"}):
