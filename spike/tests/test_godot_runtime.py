@@ -225,7 +225,8 @@ class GodotRuntime(unittest.TestCase):
     def graphics_metrics(self, ready):
         return {"requested": self.render_profile,
                 "actual": {key: ready.get(key) for key in (
-                    "render_method", "render_driver", "scene", "render_thread_model", "render_on_main_thread", "video_adapter_name",
+                    "render_method", "render_driver", "scene", "lighting", "force_vertex_shading",
+                    "render_thread_model", "render_on_main_thread", "video_adapter_name",
                     "video_adapter_vendor", "video_adapter_type", "video_adapter_api_version", "window_size")},
                 "drawn": self.drawn_by_launch.get(ready["launches"]),
                 "scene_window_size": self.scene_window_by_launch.get(ready["launches"]),
@@ -239,6 +240,14 @@ class GodotRuntime(unittest.TestCase):
                          f"Godot changed the requested rendering method: {ready}")
         self.assertEqual(ready["render_driver"], expected["driver"],
                          f"Godot fell back from the requested graphics API: {ready}")
+        if "lighting" in self.cart_build:
+            self.assertEqual(ready.get("lighting"), self.cart_build["lighting"],
+                             f"Godot changed the requested lighting profile: {ready}")
+        if "force_vertex_shading" in self.cart_build:
+            self.assertIsInstance(ready.get("force_vertex_shading"), bool,
+                                  f"Godot vertex-shading telemetry must be a boolean: {ready}")
+            self.assertIs(ready["force_vertex_shading"], self.cart_build["force_vertex_shading"],
+                          f"Godot changed the requested vertex-shading override: {ready}")
         if expected["thread_model"] is not None:
             self.assertEqual(ready.get("render_thread_model"), expected["thread_model"],
                              f"Godot changed the requested rendering thread profile: {ready}")

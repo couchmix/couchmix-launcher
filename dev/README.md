@@ -230,11 +230,18 @@ The probe in [spike/carts/godot](../spike/carts/godot/README.md) is a small
 exported project with graphics, controllers, rumble, audio and saves.
 
 Both Vulkan profiles passed Pi 5 hardware checks with simple unshaded 3D.
-A lit Mobile material failed to finish compiling with a 180-second startup
-allowance in the Pi's V3DV driver; the lit Forward+ scene also exceeded
-the normal startup allowance. The same lit scene passed Mobile and Forward+
-simulator checks. Test each game's
-materials and performance on the target hardware. Advanced Forward+
+Lit Forward+ passed the complete Pi acceptance check with vertex lighting
+and with simplified per-pixel Lambert materials.
+Vertex lighting uses `rendering/shading/overrides/force_vertex_shading=true`,
+set before renderer initialization. It changes lighting quality; the Lambert
+profile disables specular, ambient light, shadow reception, and fog. See the
+[probe profiles](../spike/carts/godot/README.md) for reproducible exports and
+measured startup behavior.
+
+The original PBR materials still exceed the normal startup allowance on the
+Pi's Mesa 26.2.2 V3DV driver. A lit Mobile material also failed to finish
+within a 180-second diagnostic allowance. Both original lit scenes pass the
+simulator checks. Test each game's materials and performance on the target hardware. Advanced Forward+
 features, window resizing/swapchain recreation, separate-thread rendering,
 custom Vulkan loaders, and .NET exports have not been qualified. A
 separate `.pck` is limited to 512 MiB per archive entry; embedding it in

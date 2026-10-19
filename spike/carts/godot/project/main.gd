@@ -14,6 +14,7 @@ var quits: int = 0
 var saved_frames: int = 0
 var mode: String = "normal"
 var scene: String = "unshaded"
+var lighting: String = "pbr"
 var transition_after: float = 3.0
 var transitioned: bool = false
 var quitting: bool = false
@@ -32,6 +33,7 @@ func emit(event: String, fields: Dictionary = {}) -> void:
 func _ready() -> void:
 	get_tree().auto_accept_quit = false
 	Input.mouse_mode = Input.MOUSE_MODE_HIDDEN
+	lighting = str(ProjectSettings.get_setting("couchmix/probe/lighting", "pbr"))
 	for argument in OS.get_cmdline_user_args():
 		if argument.begins_with("--probe-mode="):
 			mode = argument.trim_prefix("--probe-mode=")
@@ -45,6 +47,10 @@ func _ready() -> void:
 		return
 	if scene not in ["lit", "unshaded"]:
 		emit("error", {"message": "unknown scene", "scene": scene})
+		get_tree().quit(2)
+		return
+	if lighting not in ["pbr", "vertex", "lambert"] or (lighting != "pbr" and scene != "lit"):
+		emit("error", {"message": "invalid lighting profile for scene", "scene": scene, "lighting": lighting})
 		get_tree().quit(2)
 		return
 	load_save()
@@ -67,7 +73,8 @@ func _ready() -> void:
 		"render_thread_model": ProjectSettings.get_setting("rendering/driver/threads/thread_model"),
 		"render_on_main_thread": RenderingServer.is_on_render_thread(),
 		"audio_driver": AudioServer.get_driver_name(), "save_path": ProjectSettings.globalize_path(SAVE_PATH),
-		"launches": launches, "quits": quits, "mode": mode, "scene": scene,
+		"launches": launches, "quits": quits, "mode": mode, "scene": scene, "lighting": lighting,
+		"force_vertex_shading": ProjectSettings.get_setting_with_override("rendering/shading/overrides/force_vertex_shading"),
 		"window_size": [DisplayServer.window_get_size().x, DisplayServer.window_get_size().y],
 		"window_mode": DisplayServer.window_get_mode()})
 
@@ -110,11 +117,13 @@ func start_3d_scene() -> void:
 		light.light_energy = 1.5
 		world.add_child(light)
 		var lit_material := StandardMaterial3D.new()
+		configure_lit_material(lit_material)
 		lit_material.albedo_color = Color("76cbb0")
 		lit_material.metallic = 0.25
 		lit_material.roughness = 0.4
 		material = lit_material
 		var lit_floor_material := StandardMaterial3D.new()
+		configure_lit_material(lit_floor_material)
 		lit_floor_material.albedo_color = Color("354f67")
 		floor_material = lit_floor_material
 	else:
@@ -137,6 +146,16 @@ func start_3d_scene() -> void:
 	floor_mesh.mesh = plane
 	floor_mesh.position.y = -1.5
 	world.add_child(floor_mesh)
+
+
+func configure_lit_material(material: StandardMaterial3D) -> void:
+	# Vertex lighting uses the global startup override and keeps PBR materials intact.
+	if lighting == "lambert":
+		material.diffuse_mode = BaseMaterial3D.DIFFUSE_LAMBERT
+		material.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+		material.disable_ambient_light = true
+		material.disable_receive_shadows = true
+		material.disable_fog = true
 
 
 func start_audio() -> void:

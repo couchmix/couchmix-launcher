@@ -12,6 +12,8 @@ python3 spike/carts/godot/build.py
 # /tmp/couchmix-godot/4.7.2-stable/compatibility/release/probe.cmx
 python3 spike/carts/godot/build.py --renderer mobile
 # /tmp/couchmix-godot/4.7.2-stable/mobile/release/probe.cmx
+python3 spike/carts/godot/build.py --renderer forward_plus --scene lit --lighting vertex
+# /tmp/couchmix-godot/4.7.2-stable/forward_plus/release/lit/vertex/probe.cmx
 ```
 
 The builder downloads the official editor ZIP (77 MB) and standard export
@@ -28,7 +30,11 @@ a debug template. `--output /path/probe.cmx` changes the packed output.
 `--renderer compatibility` is the default; `mobile` and `forward_plus`
 select Vulkan and disable fallback to OpenGL. All profiles use safe main-thread
 rendering. Renderer/variant artifacts have separate cache directories, so
-building Vulkan preserves an existing GLES cart. The exported `tree/` is retained
+building Vulkan preserves an existing GLES cart. `--scene lit` selects the lit
+scene; `--lighting pbr` retains the original materials, `vertex` forces vertex
+lighting at renderer startup, and `lambert` simplifies the per-pixel materials.
+Nondefault profiles use `RENDERER/VARIANT/SCENE/LIGHTING/` cache directories.
+The exported `tree/` is retained
 for ELF dependency inspection and the native runtime harness.
 
 `manifest.json` uses the existing `couchmix-1` contract, four players, and
@@ -37,7 +43,7 @@ these files count against the quota along with the game's save. The initial
 probe cache exceeds 1 MiB, so a quota sized only for the save JSON is too small.
 The quota applies normally to every file; the probe has no cache exemption.
 `gamebox-build.json` records the editor/template archive
-hashes and exported engine/PCK hashes. Packaging uses the repository's
+hashes, exported engine/PCK hashes, scene, lighting, and vertex-shading override. Packaging uses the repository's
 `dev/couchmix-pack`, including its normal validation.
 
 ## Probe behavior
@@ -45,7 +51,10 @@ hashes and exported engine/PCK hashes. Packaging uses the repository's
 - A moving yellow bar, frame label, and rotating 3D cube make presentation visible.
   The cube and floor exercise mesh/material pipelines on all renderers. The
   default scene uses unshaded materials; `--probe-scene=lit` enables the lit
-  metallic material as a separate shader-compilation stress case. Four pad
+  metallic material as a separate shader-compilation stress case. The vertex
+  profile retains those material properties and applies Godot's global vertex-lighting
+  setting. Lambert uses per-pixel diffuse lighting with specular, ambient light,
+  shadow reception, and fog disabled on both materials. Four pad
   markers show connections and left-stick motion; every button event is logged.
 - A requests built-in Godot rumble: weak 0.25, strong 0.75, 0.4 seconds.
   The request log proves the API was called; the harness must verify delivery
@@ -65,7 +74,7 @@ with `event` and monotonic `time_ms`. Events:
 | Event | Fields |
 | --- | --- |
 | `loaded`, `saved` | `launches`, `quits`, `frames`; saved also has `reason` |
-| `ready` | `version`, `display`, `render_driver`, `render_method`, adapter name/vendor/type/API version, `render_thread_model`, `audio_driver`, `save_path`, `window_size`, `window_mode`, counters, `mode` |
+| `ready` | `version`, `display`, `render_driver`, `render_method`, adapter name/vendor/type/API version, `render_thread_model`, `audio_driver`, `save_path`, `window_size`, `window_mode`, counters, `mode`, `scene`, `lighting`, `force_vertex_shading` |
 | `frame` | `frames`, `interval_frames`, `interval_ms`, `ticks`, `delta`, `max_delta`, `playback_position`, `audio_playing`, `pads`, `draw_calls`, `primitives`, `window_size` |
 | `audio` | `frequency`, `sample_rate`, `samples`, `loop_seconds`, `loop` |
 | `pad_connection` | `device`, `connected`, `name`, `guid` |
@@ -134,10 +143,84 @@ within a bounded 180-second diagnostic run. A sampled worker was inside
 console's normal watchdog terminates this scene earlier. The same lit
 scene in Forward+ also exceeded the normal ten-second warmup; an isolated
 `V3D_DEBUG=noloopunroll` run did not bring it within that allowance.
-The same lit scene passed the full Mobile and Forward+ suites on Lavapipe. A simple
-unshaded probe does not qualify arbitrary lit materials or Forward+
-features on V3D; those need testing with each game's content. The
-watchdog has not been relaxed to accommodate this stress case.
+The same lit scene passed the full Mobile and Forward+ suites on Lavapipe.
+
+Stock Godot also offers simpler lit Forward+ profiles. Set
+`rendering/shading/overrides/force_vertex_shading=true` in the project before
+export, or put this in `override.cfg` beside the exported executable:
+
+```ini
+[rendering]
+shading/overrides/force_vertex_shading=true
+```
+
+Vertex lighting moves light calculations to vertices, reducing quality on
+coarse geometry and changing supported material effects. It does not require
+a custom engine, SDL, or driver. For per-pixel lighting, the probe's Lambert
+profile sets `diffuse_mode=DIFFUSE_LAMBERT`, `specular_mode=SPECULAR_DISABLED`,
+`disable_ambient_light=true`, `disable_receive_shadows=true`, and
+`disable_fog=true` on each StandardMaterial3D. These are content tradeoffs,
+not a transparent substitute for the original PBR materials.
+
+Cold-start diagnostics on the stock Pi driver passed with global vertex
+lighting (6.821 s to the first scene report), material-level vertex lighting
+(7.027 s), simplified Lambert materials (11.143 s), and a minimal lit
+ShaderMaterial (11.003 s). Reports arrive about once per second; these times
+start at the launch request. The ten-second warmup starts at the first
+presentation, which can be the splash, so it is not a ten-second total-launch
+limit. Each diagnostic used a fresh game/save/Mesa-cache directory, the
+normal watchdog, 64 tasks, 1 GiB memory, and no swap. All stayed at 18 tasks
+and below 280 MiB with no resource-limit refusals. Vertex lighting had more
+startup margin than the per-pixel alternatives.
+
+The final vertex and Lambert exports both passed the complete Pi acceptance
+check on the stock driver:
+
+| Lit Forward+ profile | Cold ready | First scene report | Peak tasks | Peak memory |
+| --- | --- | --- | --- | --- |
+| `--scene lit --lighting vertex` | 2.014 s | 6.642 s | 18 | 268.0 MiB |
+| `--scene lit --lighting lambert` | 2.386 s | 11.136 s | 18 | 280.0 MiB |
+
+Saved-game relaunches reported the scene in 1.890 s (vertex) and 1.931 s (Lambert).
+The harness verified the effective vertex-shading setting, V3D hardware,
+1920×1080 presentation, audio silence under Home, resume timing, controller
+buttons/hotplug, rumble and its stop on Home, durable saves, normal/paused
+clean quits, idle survival, and termination of a busy main-thread hang.
+No resource limit was hit; startup and watchdog policy were unchanged.
+
+The driver symbols identify repeated liveness calculation during register
+spilling as the earlier Mobile stall. A fresh Forward+ capture confirms the
+same path: at 15 seconds the fragment compiler had 717 blocks, 12,553
+temporaries and 40 spills; at 35 seconds it had 13,869 temporaries and 224
+spills. These samples show spill processing continuing.
+That bounded 60-second diagnostic still did not reach the first scene report.
+Mesa's upstream
+[incremental-liveness change](https://gitlab.freedesktop.org/mesa/mesa/-/commit/af333031d549fdfd0b59f611a7fc9165cdac8080)
+addresses this compiler path. An isolated ARM64 Mesa 26.2.2 build with that
+change and its five prerequisite/compiler optimizations still missed the
+normal Forward+ PBR startup allowance. Its Godot engine and PCK matched the
+stock-driver control byte for byte; no installed driver was changed.
+The captured graphics pipeline `2d9ddc4c74c76066` independently reproduces
+the compiler cost: cold `vkCreateGraphicsPipelines` took 72.641 s with the
+stock driver and 5.547 s with the patched driver (13.1× faster). Fragment
+compilation accounted for 72.592 s and 5.512 s respectively. Spill counts
+were similar (676 and 677). These are single-pipeline ARM64 Docker/Fossilize
+replays using V3D 7.1 DRM-shim compilation, with Mesa and application caches
+disabled; they do not measure Pi rendering or whole-scene startup. Combining
+the patched driver with `V3D_DEBUG=noloopunroll` also missed the normal Pi
+startup allowance.
+
+With an isolated 60-second diagnostic warmup, the patched driver did render
+the original PBR scene on the Pi: ready at 2.176 s, first scene report at
+19.822 s, 18 tasks, and 439.8 MiB peak memory. It presented at 1920×1080
+and quit cleanly. This is a rendering/startup diagnostic, not the full PBR
+acceptance suite or a production-policy qualification. The driver was
+selected only inside the test cart; the installed Mesa driver and console
+warmup were unchanged. Full PBR still needs a compiler/scene-loading solution
+that fits the normal startup policy, or a separately designed startup budget.
+
+A simple probe does not qualify arbitrary lit materials or advanced Forward+
+features on V3D; test each game's content. The watchdog remains unchanged.
 
 On 2026-10-19, both stock Vulkan profiles passed the complete Pi 5 check
 with the default unshaded 3D scene, native Wayland, safe main-thread
