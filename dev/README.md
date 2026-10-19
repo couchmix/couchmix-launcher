@@ -229,9 +229,12 @@ before quitting. The console's existing close-window path delivers it.
 The probe in [spike/carts/godot](../spike/carts/godot/README.md) is a small
 exported project with graphics, controllers, rumble, audio and saves.
 
-Both Vulkan profiles passed Pi 5 hardware checks with simple unshaded 3D.
-Lit Forward+ passed the complete Pi acceptance check with vertex lighting
-and with simplified per-pixel Lambert materials.
+Stock Mobile and the requested Forward+ profile passed Pi 5 hardware checks
+with simple unshaded 3D. On this V3D adapter, Godot logs that Forward+ exceeds
+the texture-per-stage limit and selects its internal Mobile renderer. The
+reported `render_method` remains `forward_plus`, so these runs do not qualify
+the clustered Forward+ backend. The requested Forward+ vertex and simplified
+per-pixel Lambert profiles also passed the complete Pi acceptance check.
 Vertex lighting uses `rendering/shading/overrides/force_vertex_shading=true`,
 set before renderer initialization. It changes lighting quality; the Lambert
 profile disables specular, ambient light, shadow reception, and fog. See the

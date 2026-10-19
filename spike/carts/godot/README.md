@@ -136,6 +136,15 @@ loaders, actual window resizing/swapchain recreation, and advanced Forward+
 features are outside the current hardware qualification profile. Stub tests
 cover swapchain recreation, handle reuse, and cursor-buffer interference.
 
+On the tested Pi 5, requesting Forward+ produces a texture-per-stage-limit
+warning and Godot selects its internal Mobile renderer. Godot still reports
+`render_method=forward_plus` through its public telemetry. The Forward+
+results below therefore identify the requested profile and do not establish
+that the clustered Forward+ backend ran. The 1920x1080 drawn size describes
+the output window; the rotating 3D probe occupies a 660x300 SubViewport.
+These checks establish platform and lifecycle behavior, not full-screen 3D
+performance.
+
 The optional lit scene is a separate stress case. On the Pi's Mesa
 26.2.2 V3DV driver, its Mobile material pipeline did not finish compiling
 within a bounded 180-second diagnostic run. A sampled worker was inside
@@ -176,10 +185,10 @@ startup margin than the per-pixel alternatives.
 The final vertex and Lambert exports both passed the complete Pi acceptance
 check on the stock driver:
 
-| Lit Forward+ profile | Cold ready | First scene report | Peak tasks | Peak memory |
+| Requested lit Vulkan profile | Cold ready | First scene report | Peak tasks | Peak memory |
 | --- | --- | --- | --- | --- |
-| `--scene lit --lighting vertex` | 2.014 s | 6.642 s | 18 | 268.0 MiB |
-| `--scene lit --lighting lambert` | 2.386 s | 11.136 s | 18 | 280.0 MiB |
+| Forward+ / `--scene lit --lighting vertex` | 2.014 s | 6.642 s | 18 | 268.0 MiB |
+| Forward+ / `--scene lit --lighting lambert` | 2.386 s | 11.136 s | 18 | 280.0 MiB |
 
 Saved-game relaunches reported the scene in 1.890 s (vertex) and 1.931 s (Lambert).
 The harness verified the effective vertex-shading setting, V3D hardware,
@@ -222,14 +231,14 @@ that fits the normal startup policy, or a separately designed startup budget.
 A simple probe does not qualify arbitrary lit materials or advanced Forward+
 features on V3D; test each game's content. The watchdog remains unchanged.
 
-On 2026-10-19, both stock Vulkan profiles passed the complete Pi 5 check
+On 2026-10-19, both requested stock Vulkan profiles passed the complete Pi 5 check
 with the default unshaded 3D scene, native Wayland, safe main-thread
 rendering, and V3D 7.1.10.2 (Vulkan 1.3.354):
 
-| Renderer | Drawn size | Peak tasks | Peak memory |
+| Requested renderer | Drawn size | Peak tasks | Peak memory |
 | --- | --- | --- | --- |
 | Mobile | 1920×1080 | 18 | 253.5 MiB |
-| Forward+ | 1920×1080 | 18 | 254.9 MiB |
+| Forward+ (internal Mobile fallback on this Pi) | 1920×1080 | 18 | 254.9 MiB |
 
 Each run enforced 64 tasks, 1 GiB memory and no swap, a stricter memory
 limit than the console's current default. Neither hit a resource limit.
