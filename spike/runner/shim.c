@@ -6,7 +6,8 @@
  *   - a line on COUCHMIX_HEARTBEAT_FD after each frame the game presents
  *     (eglSwapBuffers, vkQueuePresentKHR, SDL_GL_SwapWindow,
  *     SDL_RenderPresent, SDL_UpdateWindowSurface[Rects]; by name through
- *     dlsym too, as GLFW takes eglSwapBuffers):
+ *     dlsym too, as GLFW takes eglSwapBuffers, and Vulkan's instance and
+ *     device proc-address queries, as Godot takes vkQueuePresentKHR):
  *       I 1 <save max> <us>   once, before the first frame: loaded
  *       F <frame> <us>        a frame
  *       H <frame> <us>        alive on a still screen: presenting nothing
@@ -14,7 +15,8 @@
  *       S <frame> <us>        paused (the frame loop stops here)
  *       P <frame> <us>        still paused, alive: every 0.5 s
  *       R <frame> <us>        resumed
- *       D <w> <h> <us>        the size the game draws at, its buffers',
+ *       D <w> <h> <us>        the size the game draws at, its presented
+ *                             Vulkan swapchain or Wayland buffers,
  *                             when it changes (not a heartbeat)
  *     us is CLOCK_MONOTONIC in microseconds, the supervisor's clock. A
  *     game that presents only when its picture changes (a menu waiting for
@@ -79,6 +81,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1164,10 +1167,360 @@ PRESENT(int, SDL_GL_SwapWindow, (void *window), (window))
 PRESENT(int, SDL_RenderPresent, (void *renderer), (renderer))
 PRESENT(int, SDL_UpdateWindowSurface, (void *window), (window))
 PRESENT(int, SDL_UpdateWindowSurfaceRects, (void *window, const void *rects, int n), (window, rects, n))
-/* Vulkan: the loader's trampoline, which a program linking libvulkan calls
- * by name (Defold does). One taken through vkGetDeviceProcAddr is the
- * driver's own, past the shim: no such game yet. */
-PRESENT(int, vkQueuePresentKHR, (void *queue, const void *present_info), (queue, present_info))
+
+/* Both Wayland buffer creation and Vulkan presentation report dimensions.
+ * Keeping their deduplication shared lets a known swapchain correct an
+ * earlier cursor buffer notice without manufacturing another frame. */
+static uint64_t drawn;
+static pthread_mutex_t drawn_mu = PTHREAD_MUTEX_INITIALIZER;
+/* Once a tracked swapchain presents, its dimensions outrank incidental
+ * Wayland buffers, including cursor buffers created while paused. */
+static _Atomic int vk_drawn;
+
+static void report_drawn(uint32_t w, uint32_t h, int vulkan)
+{
+    if (hb_fd < 0 || !w || !h)
+        return;
+    pthread_mutex_lock(&drawn_mu);
+    uint64_t wh = (uint64_t)w << 32 | h;
+    /* Recheck priority while serializing notices: a Wayland callback
+     * already in flight must not overwrite a newer Vulkan notice. */
+    if ((vulkan || !atomic_load(&vk_drawn)) && drawn != wh) {
+        drawn = wh;
+        char line[64];
+        int n = snprintf(line, sizeof line, "D %u %u %llu\n", w, h, (unsigned long long)now_us());
+        send_line(line, n);
+    }
+    pthread_mutex_unlock(&drawn_mu);
+}
+
+/* Vulkan's public loader entrypoints. No Vulkan headers or link needed:
+ * calls pass through untouched; only swapchain extents are inspected.
+ * A function from vkGetDeviceProcAddr may only serve that device and its
+ * children, so it must never become a process-wide "next" pointer. The
+ * system loader's exported trampolines already dispatch by queue/device,
+ * through the enabled layers and the right driver. Use them for both a
+ * linked call (Defold) and a proc-address call (Godot).
+ *
+ * This path supports the normal libvulkan.so.1 loader, not a private ICD
+ * called directly. In particular, dlsym on a layer/ICD's similarly named
+ * exports must pass through: redirecting the loader's own layer lookup
+ * back to itself would recurse. */
+typedef void (*vk_proc)(void);
+typedef vk_proc (*vk_get_proc)(void *, const char *);
+/* Vulkan's 64-bit ABI: enums/flags are 32-bit, non-dispatchable handles
+ * occupy 64 bits. These are the complete public structure layouts, so
+ * pNext and fields we do not use still reach the loader unchanged. */
+struct vk_swapchain_info {
+    uint32_t type;
+    const void *next;
+    uint32_t flags;
+    uint64_t surface;
+    uint32_t min_images;
+    int32_t format, color_space;
+    struct { uint32_t width, height; } extent;
+    uint32_t layers, usage;
+    int32_t sharing_mode;
+    uint32_t queue_count;
+    const uint32_t *queues;
+    uint32_t transform, composite_alpha;
+    int32_t present_mode;
+    uint32_t clipped;
+    uint64_t old_swapchain;
+};
+struct vk_present_info {
+    uint32_t type;
+    const void *next;
+    uint32_t wait_count;
+    const uint64_t *waits;
+    uint32_t swapchain_count;
+    const uint64_t *swapchains;
+    const uint32_t *indices;
+    int32_t *results;
+};
+_Static_assert(sizeof(void *) == 8 && sizeof(struct vk_swapchain_info) == 104 &&
+               offsetof(struct vk_swapchain_info, extent) == 44 &&
+               sizeof(struct vk_present_info) == 64 &&
+               offsetof(struct vk_present_info, swapchains) == 40, "Vulkan 64-bit ABI");
+typedef int (*vk_present)(void *, const struct vk_present_info *);
+typedef int (*vk_create_swapchain)(void *, const struct vk_swapchain_info *, const void *, uint64_t *);
+typedef void (*vk_destroy_swapchain)(void *, uint64_t, const void *);
+enum { VK_SUCCESS = 0, VK_SUBOPTIMAL_KHR = 1000001003 };
+
+EXPORT vk_proc vkGetInstanceProcAddr(void *instance, const char *name);
+EXPORT vk_proc vkGetDeviceProcAddr(void *device, const char *name);
+EXPORT int vkQueuePresentKHR(void *queue, const struct vk_present_info *present_info);
+EXPORT int vkCreateSwapchainKHR(void *device, const struct vk_swapchain_info *info,
+                               const void *allocator, uint64_t *swapchain);
+EXPORT void vkDestroySwapchainKHR(void *device, uint64_t swapchain, const void *allocator);
+
+static struct {
+    vk_get_proc instance, device;
+    vk_present present;
+    vk_create_swapchain create;
+    vk_destroy_swapchain destroy;
+    void *lib; /* retained while the cached functions can be called */
+} vk_loader;
+static _Atomic int vk_ready;
+static pthread_mutex_t vk_mu = PTHREAD_MUTEX_INITIALIZER;
+
+struct vk_swapchain {
+    void *device;
+    uint64_t handle;
+    uint32_t width, height;
+    struct vk_swapchain *next;
+};
+static struct vk_swapchain *vk_swapchains;
+static pthread_mutex_t vk_swapchain_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static void vulkan_remember(void *device, uint64_t handle, uint32_t w, uint32_t h)
+{
+    if (hb_fd < 0 || !handle || !w || !h)
+        return;
+    struct vk_swapchain *fresh = malloc(sizeof *fresh);
+    pthread_mutex_lock(&vk_swapchain_mu);
+    struct vk_swapchain *entry;
+    for (entry = vk_swapchains; entry; entry = entry->next)
+        if (entry->device == device && entry->handle == handle)
+            break;
+    if (!entry && fresh) {
+        entry = fresh;
+        fresh = NULL;
+        entry->device = device;
+        entry->handle = handle;
+        entry->next = vk_swapchains;
+        vk_swapchains = entry;
+    }
+    if (entry) {
+        entry->width = w;
+        entry->height = h;
+    }
+    pthread_mutex_unlock(&vk_swapchain_mu);
+    free(fresh); /* allocation failure only loses optional size telemetry */
+}
+
+static void vulkan_forget(void *device, uint64_t handle)
+{
+    struct vk_swapchain *removed = NULL;
+    pthread_mutex_lock(&vk_swapchain_mu);
+    for (struct vk_swapchain **entry = &vk_swapchains; *entry; entry = &(*entry)->next)
+        if ((*entry)->device == device && (*entry)->handle == handle) {
+            removed = *entry;
+            *entry = removed->next;
+            break;
+        }
+    if (!vk_swapchains)
+        atomic_store(&vk_drawn, 0);
+    pthread_mutex_unlock(&vk_swapchain_mu);
+    free(removed);
+}
+
+static int vulkan_presented(int result)
+{
+    return result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR;
+}
+
+static void vulkan_dimensions(const struct vk_present_info *info)
+{
+    if (hb_fd < 0 || !info || !info->swapchain_count || !info->swapchains ||
+        (info->results && !vulkan_presented(info->results[0])))
+        return;
+    uint32_t w = 0, h = 0;
+    int ambiguous = 0;
+    pthread_mutex_lock(&vk_swapchain_mu);
+    for (struct vk_swapchain *entry = vk_swapchains; entry; entry = entry->next) {
+        if (entry->handle != info->swapchains[0])
+            continue;
+        /* Non-dispatchable handles can coincide across devices. Present
+         * supplies no device: report only when all matches agree, rather
+         * than guessing or intercepting more queue/device entrypoints. */
+        if (w && (w != entry->width || h != entry->height)) {
+            ambiguous = 1;
+            break;
+        }
+        w = entry->width;
+        h = entry->height;
+    }
+    if (w && !ambiguous)
+        atomic_store(&vk_drawn, 1);
+    pthread_mutex_unlock(&vk_swapchain_mu);
+    if (!ambiguous)
+        report_drawn(w, h, 1);
+}
+
+static void *vulkan_optional_export(void *lib, void *base, const char *name, void *self)
+{
+    void *(*lookup)(void *, const char *) = libc_dlsym_find();
+    void *fn = lookup(lib, name);
+    if (!fn) {
+        dlerror(); /* an optional lookup must not leak its error to dlsym's caller */
+        return NULL;
+    }
+    Dl_info info;
+    return fn != self && dladdr(fn, &info) && info.dli_fbase == base ? fn : NULL;
+}
+
+static int vulkan_ready(void)
+{
+    if (atomic_load(&vk_ready))
+        return 1;
+    /* NOLOAD: a lookup must not load Vulkan into a game that doesn't use
+     * it. A failed probe is retryable when the game loads the library.
+     * No shim lock is held across dynamic-loader operations. */
+    void *lib = dlopen("libvulkan.so.1", RTLD_LAZY | RTLD_NOLOAD);
+    if (!lib)
+        return 0;
+    void *(*lookup)(void *, const char *) = libc_dlsym_find();
+    vk_get_proc instance = (vk_get_proc)lookup(lib, "vkGetInstanceProcAddr");
+    vk_get_proc device = (vk_get_proc)lookup(lib, "vkGetDeviceProcAddr");
+    vk_present present = (vk_present)lookup(lib, "vkQueuePresentKHR");
+    Dl_info i, d, p;
+    if (!instance || !device || !present || instance == vkGetInstanceProcAddr ||
+        device == vkGetDeviceProcAddr || present == vkQueuePresentKHR ||
+        !dladdr((void *)instance, &i) || !dladdr((void *)device, &d) || !dladdr((void *)present, &p) ||
+        i.dli_fbase != d.dli_fbase || i.dli_fbase != p.dli_fbase) {
+        dlclose(lib);
+        return 0;
+    }
+    vk_create_swapchain create = (vk_create_swapchain)vulkan_optional_export(
+        lib, i.dli_fbase, "vkCreateSwapchainKHR", (void *)vkCreateSwapchainKHR);
+    vk_destroy_swapchain destroy = (vk_destroy_swapchain)vulkan_optional_export(
+        lib, i.dli_fbase, "vkDestroySwapchainKHR", (void *)vkDestroySwapchainKHR);
+    /* Extent tracking needs both ends of the lifetime. A loader without
+     * these exports can still use the original present/resolver hooks. */
+    if (!create || !destroy) {
+        create = NULL;
+        destroy = NULL;
+    }
+    pthread_mutex_lock(&vk_mu);
+    if (!atomic_load(&vk_ready)) {
+        vk_loader.instance = instance;
+        vk_loader.device = device;
+        vk_loader.present = present;
+        vk_loader.create = create;
+        vk_loader.destroy = destroy;
+        vk_loader.lib = lib;
+        lib = NULL;
+        atomic_store(&vk_ready, 1); /* the complete immutable table */
+    }
+    pthread_mutex_unlock(&vk_mu);
+    if (lib)
+        dlclose(lib); /* another caller initialized the same loader */
+    return 1;
+}
+
+/* Only replace a result the loader actually supplied. Unsupported
+ * commands retain NULL, unrelated commands their exact function pointer,
+ * and resolver queries remain hooked when an engine builds its tables. */
+static vk_proc vulkan_proc(vk_proc result, const char *name)
+{
+    if (!result)
+        return NULL;
+    if (strcmp(name, "vkQueuePresentKHR") == 0)
+        return (vk_proc)vkQueuePresentKHR;
+    if (strcmp(name, "vkGetInstanceProcAddr") == 0)
+        return (vk_proc)vkGetInstanceProcAddr;
+    if (strcmp(name, "vkGetDeviceProcAddr") == 0)
+        return (vk_proc)vkGetDeviceProcAddr;
+    if (vk_loader.create && strcmp(name, "vkCreateSwapchainKHR") == 0)
+        return (vk_proc)vkCreateSwapchainKHR;
+    if (vk_loader.destroy && strcmp(name, "vkDestroySwapchainKHR") == 0)
+        return (vk_proc)vkDestroySwapchainKHR;
+    return result;
+}
+
+EXPORT vk_proc vkGetInstanceProcAddr(void *instance, const char *name)
+{
+    return vulkan_ready() ? vulkan_proc(vk_loader.instance(instance, name), name) : NULL;
+}
+
+EXPORT vk_proc vkGetDeviceProcAddr(void *device, const char *name)
+{
+    return vulkan_ready() ? vulkan_proc(vk_loader.device(device, name), name) : NULL;
+}
+
+EXPORT int vkCreateSwapchainKHR(void *device, const struct vk_swapchain_info *info,
+                               const void *allocator, uint64_t *swapchain)
+{
+    if (!vulkan_ready() || !vk_loader.create) {
+        fprintf(stderr, "couchmix-shim: no Vulkan loader to pass vkCreateSwapchainKHR on to\n");
+        abort();
+    }
+    int result = vk_loader.create(device, info, allocator, swapchain);
+    int saved_errno = errno;
+    if (result == VK_SUCCESS && info && swapchain)
+        vulkan_remember(device, *swapchain, info->extent.width, info->extent.height);
+    errno = saved_errno;
+    return result;
+}
+
+EXPORT void vkDestroySwapchainKHR(void *device, uint64_t swapchain, const void *allocator)
+{
+    if (!vulkan_ready() || !vk_loader.destroy) {
+        fprintf(stderr, "couchmix-shim: no Vulkan loader to pass vkDestroySwapchainKHR on to\n");
+        abort();
+    }
+    int saved_errno = errno;
+    vulkan_forget(device, swapchain);
+    errno = saved_errno;
+    vk_loader.destroy(device, swapchain, allocator);
+}
+
+EXPORT int vkQueuePresentKHR(void *queue, const struct vk_present_info *present_info)
+{
+    if (!vulkan_ready()) {
+        fprintf(stderr, "couchmix-shim: no Vulkan loader to pass vkQueuePresentKHR on to\n");
+        abort();
+    }
+    depth++;
+    int result = vk_loader.present(queue, present_info);
+    int saved_errno = errno;
+    /* SUCCESS and SUBOPTIMAL both queued a presentation. An out-of-date
+     * swapchain or lost device is not a frame and cannot finish launch.
+     * The driver's aggregate result and per-swapchain results are intact. */
+    if (vulkan_presented(result))
+        vulkan_dimensions(present_info);
+    if (--depth == 0 && vulkan_presented(result))
+        presented();
+    errno = saved_errno;
+    return result;
+}
+
+static void *vulkan_dlsym(void *result, const char *name)
+{
+    int instance = strcmp(name, "vkGetInstanceProcAddr") == 0;
+    int device = strcmp(name, "vkGetDeviceProcAddr") == 0;
+    int present = strcmp(name, "vkQueuePresentKHR") == 0;
+    int create = strcmp(name, "vkCreateSwapchainKHR") == 0;
+    int destroy = strcmp(name, "vkDestroySwapchainKHR") == 0;
+    if (!instance && !device && !present && !create && !destroy)
+        return result;
+    if (!atomic_load(&vk_ready)) {
+        /* Do not even probe the loader for a layer's successful lookup:
+         * a failed NOLOAD probe would leave a spurious dlerror. Normal
+         * system loaders are libvulkan.so[.1] or its versioned target. */
+        Dl_info info;
+        if (!dladdr(result, &info) || !info.dli_fname)
+            return result;
+        const char *base = strrchr(info.dli_fname, '/');
+        base = base ? base + 1 : info.dli_fname;
+        if (strcmp(base, "libvulkan.so") != 0 && strcmp(base, "libvulkan.so.1") != 0 &&
+            strncmp(base, "libvulkan.so.1.", 15) != 0)
+            return result;
+    }
+    if (!vulkan_ready())
+        return result;
+    void *original = (void *)vk_loader.present;
+    if (instance)
+        original = (void *)vk_loader.instance;
+    else if (device)
+        original = (void *)vk_loader.device;
+    else if (create)
+        original = (void *)vk_loader.create;
+    else if (destroy)
+        original = (void *)vk_loader.destroy;
+    return result == original ? (void *)vulkan_proc((vk_proc)result, name) : result;
+}
 
 /* ── the window's app id, and no cursor ─────────────────────────────────── */
 
@@ -1322,14 +1675,13 @@ static int cursor_request(void *proxy, uint32_t opcode, const struct wl_interfac
     return 1;
 }
 
-/* The size the game draws at, for the supervisor (the D line): its
- * buffers', as they're made, a cursor's and a single pixel's left out. A
- * game makes them as it starts and as its window changes size, not each
- * frame. */
-static _Atomic uint64_t drawn;
-
+/* Wayland sizes are a fallback for games without tracked Vulkan presents.
+ * Its buffer requests alone cannot distinguish a large cursor buffer
+ * from a window, so a known Vulkan swapchain takes precedence. */
 static void buffer_request(void *proxy, uint32_t opcode, union wl_argument *args)
 {
+    if (atomic_load(&vk_drawn))
+        return;
     int32_t w, h;
     if (opcode == 0 && strcmp(proxy_class(proxy), "wl_shm_pool") == 0) {
         w = args[2].i, h = args[3].i; /* create_buffer(id, offset, width, height, stride, format) */
@@ -1341,12 +1693,7 @@ static void buffer_request(void *proxy, uint32_t opcode, union wl_argument *args
     }
     if (w < 64 || h < 64)
         return;
-    uint64_t wh = (uint64_t)(uint32_t)w << 32 | (uint32_t)h;
-    if (atomic_exchange(&drawn, wh) != wh) {
-        char line[64];
-        int n = snprintf(line, sizeof line, "D %d %d %llu\n", w, h, (unsigned long long)now_us());
-        send_line(line, n);
-    }
+    report_drawn((uint32_t)w, (uint32_t)h, 0);
 }
 
 EXPORT void *wl_proxy_marshal_array_flags(void *proxy, uint32_t opcode, const struct wl_interface *iface,
@@ -1783,7 +2130,6 @@ static const struct {
     {"SDL_UpdateWindowSurface", (void *)SDL_UpdateWindowSurface, (void **)&SDL_UpdateWindowSurface_next},
     {"SDL_UpdateWindowSurfaceRects", (void *)SDL_UpdateWindowSurfaceRects,
      (void **)&SDL_UpdateWindowSurfaceRects_next},
-    {"vkQueuePresentKHR", (void *)vkQueuePresentKHR, (void **)&vkQueuePresentKHR_next},
     {"clock_gettime", (void *)clock_gettime, NULL},
     {"nanosleep", (void *)nanosleep, NULL},
     {"poll", (void *)poll, NULL},
@@ -1814,6 +2160,9 @@ EXPORT void *dlsym(void *handle, const char *name)
     void *p = libc_dlsym(handle, name);
     if (!p || handle == RTLD_NEXT || handle == RTLD_DEFAULT)
         return p;
+    void *vulkan = vulkan_dlsym(p, name);
+    if (vulkan != p)
+        return vulkan;
     void *pulse = cm_pulse_hook(p, name);
     if (pulse != p)
         return pulse;

@@ -5,7 +5,8 @@
 #   make -C spike/runner test     (the shim's own tests, against stub SDL2, SDL3, and the
 #                                  EGL, Wayland and OpenAL a GLFW game links, linked
 #                                  or dlopen()ed; PulseAudio, idle checkpoints,
-#                                  the pause clock, its pause notice, and the scale it hides)
+#                                  the pause clock, Vulkan resolver dispatch,
+#                                  its pause notice, and the scale it hides)
 CFLAGS ?= -O2 -g
 CFLAGS += -Wall -Wextra -Wno-unused-parameter -fPIC
 
@@ -47,6 +48,20 @@ tests/shim_pulse_test: tests/shim_pulse_test.c shim_pulse.c shim_pulse.h tests/l
 tests/shim_scale_test: tests/shim_scale_test.c tests/libnative-stub.so
 	$(CC) $(CFLAGS) -o $@ $< -Ltests -lnative-stub -Wl,-rpath,'$$ORIGIN' -ldl
 
+tests/vulkan/libvulkan.so.1: tests/vulkan_stub.c tests/vulkan_fixture.h
+	mkdir -p tests/vulkan
+	$(CC) $(CFLAGS) -shared -Wl,-soname,libvulkan.so.1 -Wl,-Bsymbolic-functions -o $@ $<
+
+tests/vulkan/layer.so: tests/vulkan_layer_stub.c tests/vulkan_fixture.h
+	mkdir -p tests/vulkan
+	$(CC) $(CFLAGS) -shared -Wl,-Bsymbolic-functions -o $@ $<
+
+tests/shim_vulkan_test: tests/shim_vulkan_test.c tests/vulkan_fixture.h
+	$(CC) $(CFLAGS) -o $@ $< -ldl -lpthread
+
+tests/shim_vulkan_direct_test: tests/shim_vulkan_test.c tests/vulkan_fixture.h tests/vulkan/libvulkan.so.1
+	$(CC) $(CFLAGS) -DVULKAN_TEST_DIRECT -o $@ $< -Ltests/vulkan -l:libvulkan.so.1 -Wl,-rpath,'$$ORIGIN/vulkan' -ldl -lpthread
+
 # The same stub under the sonames of what a game dlopen()s, RTLD_LOCAL.
 LOCAL_LIBS = tests/local/libwayland-client.so.0 tests/local/libopenal.so.1 tests/local/libopenal.so.0
 
@@ -58,7 +73,8 @@ tests/shim_local_test: tests/shim_local_test.c
 	$(CC) $(CFLAGS) -o $@ $< -lpthread -ldl
 
 test: couchmix-shim.so tests/shim_test tests/shim3_test tests/shim_native_test tests/shim_notice_test \
-      tests/shim_scale_test tests/shim_local_test tests/shim_idle_test tests/shim_pulse_test $(LOCAL_LIBS)
+      tests/shim_scale_test tests/shim_local_test tests/shim_idle_test tests/shim_pulse_test \
+      tests/shim_vulkan_test tests/shim_vulkan_direct_test tests/vulkan/layer.so $(LOCAL_LIBS)
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_test
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_test quit-playing
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim3_test
@@ -72,6 +88,10 @@ test: couchmix-shim.so tests/shim_test tests/shim3_test tests/shim_native_test t
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_local_test tests/local libopenal.so.0
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_idle_test tests/libnative-stub.so
 	tests/shim_pulse_test tests/libpulse-stub.so
+	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_vulkan_test tests/vulkan/libvulkan.so.1 tests/vulkan/layer.so
+	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_vulkan_direct_test tests/vulkan/libvulkan.so.1 tests/vulkan/layer.so
+	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_vulkan_test tests/vulkan/libvulkan.so.1 tests/vulkan/layer.so inactive
+	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_vulkan_direct_test tests/vulkan/libvulkan.so.1 tests/vulkan/layer.so inactive
 
 # The walls cart (tests/test_runner.py, Walls): needs libsdl2-dev.
 tests/walls/bin/walls: tests/walls.c
@@ -103,6 +123,7 @@ clean:
 	rm -rf couchmix-shim.so tests/libSDL2-stub.so tests/shim_test tests/libSDL3-stub.so tests/shim3_test \
 	  tests/libnative-stub.so tests/shim_native_test tests/shim_notice_test tests/shim_scale_test tests/local \
 	  tests/shim_idle_test tests/libpulse-stub.so tests/shim_pulse_test \
+	  tests/shim_vulkan_test tests/shim_vulkan_direct_test tests/vulkan \
 	  tests/shim_local_test tests/walls tests/toplevel tests/density
 
 .PHONY: all test walls toplevel density clean

@@ -202,15 +202,24 @@ host's clock, as kernel waits and the watchdog require.
 ## Godot
 
 Use a standard Linux ARM64 export with its `.pck` beside the executable;
-no custom Godot or SDL build is needed. The initial supported path is
-Godot 4.7.2's Compatibility renderer, native Wayland, and its default
-main-thread rendering, validated in the ARM64 simulator and on a Pi 5.
+no custom Godot or SDL build is needed. Use native Wayland and safe
+main-thread rendering (`rendering/driver/threads/thread_model=1`).
+Godot 4.7.2 supports Compatibility through GLES3 and Mobile/Forward+ through Vulkan.
 For example, a cart's `exec` can be:
 
 ```json
 ["bin/game", "--display-driver", "wayland", "--rendering-method", "gl_compatibility",
  "--rendering-driver", "opengl3_es", "--audio-driver", "PulseAudio", "--fullscreen"]
 ```
+
+For Mobile or Forward+, replace the rendering method with `mobile` or
+`forward_plus` and driver with `vulkan`. Disable
+`rendering/rendering_device/fallback_to_opengl3` in the project when Vulkan
+is required. The shim intercepts the system Vulkan
+loader's exported calls and the function pointers returned by
+`vkGetInstanceProcAddr` and `vkGetDeviceProcAddr`. Successful and suboptimal
+presentations count as frames; failed presentations do not. Queue dispatch
+stays with the loader, including when an engine uses multiple devices.
 
 Save through `user://`, which resolves under the jail's `/save` because
 `HOME` points there. Godot also keeps its shader cache there, so include
@@ -220,8 +229,14 @@ before quitting. The console's existing close-window path delivers it.
 The probe in [spike/carts/godot](../spike/carts/godot/README.md) is a small
 exported project with graphics, controllers, rumble, audio and saves.
 
-Vulkan's function-pointer presentation path, separate-thread rendering,
-and .NET exports have not been qualified by this implementation. A
+Both Vulkan profiles passed Pi 5 hardware checks with simple unshaded 3D.
+A lit Mobile material failed to finish compiling with a 180-second startup
+allowance in the Pi's V3DV driver; the lit Forward+ scene also exceeded
+the normal startup allowance. The same lit scene passed Mobile and Forward+
+simulator checks. Test each game's
+materials and performance on the target hardware. Advanced Forward+
+features, window resizing/swapchain recreation, separate-thread rendering,
+custom Vulkan loaders, and .NET exports have not been qualified. A
 separate `.pck` is limited to 512 MiB per archive entry; embedding it in
 the executable also counts it against the 256 MiB executable limit.
 

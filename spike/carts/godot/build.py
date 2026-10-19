@@ -14,23 +14,38 @@ from fetch import fetch, sha256
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
+RENDERERS = {
+    "compatibility": ("gl_compatibility", "opengl3_es", "GL Compatibility"),
+    "mobile": ("mobile", "vulkan", "Mobile"),
+    "forward_plus": ("forward_plus", "vulkan", "Forward Plus"),
+}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, help="default: the download cache's probe.cmx")
+    parser.add_argument("--output", type=Path, help="default: CACHE/VERSION/RENDERER/VARIANT/probe.cmx")
     parser.add_argument("--image", default=os.environ.get("GODOT_BUILD_IMAGE", "couchmix-sim:m021"))
     parser.add_argument("--variant", choices=("release", "debug"), default="release")
+    parser.add_argument("--renderer", choices=tuple(RENDERERS), default="compatibility")
     args = parser.parse_args()
     pin = json.loads((HERE / "pin.json").read_text())
     cache = fetch().resolve()
-    output = (args.output or cache / "probe.cmx").resolve()
+    profile_cache = cache / args.renderer / args.variant
+    profile_cache.mkdir(parents=True, exist_ok=True)
+    method, driver, feature = RENDERERS[args.renderer]
+    output = (args.output or profile_cache / "probe.cmx").resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     editor = f'Godot_v{pin["version"]}-stable_linux.arm64'
-    with tempfile.TemporaryDirectory(prefix="export-", dir=cache) as temporary:
+    with tempfile.TemporaryDirectory(prefix="export-", dir=profile_cache) as temporary:
         work = Path(temporary)
         project = work / "project"
         shutil.copytree(HERE / "project", project, ignore=shutil.ignore_patterns(".godot"))
+        settings_path = project / "project.godot"
+        settings = settings_path.read_text()
+        settings = settings.replace('"GL Compatibility"', json.dumps(feature))
+        for key in ("renderer/rendering_method", "renderer/rendering_method.mobile"):
+            settings = settings.replace(f'{key}="gl_compatibility"', f'{key}="{method}"')
+        settings_path.write_text(settings)
         tree = work / "tree"
         (tree / "bin").mkdir(parents=True)
         command = ["docker", "run", "--rm", "--name", f"couchmix-godot-export-{uuid.uuid4().hex[:12]}",
@@ -50,24 +65,27 @@ def main():
         packed_content.chmod(0o644)
         manifest = {
             "couchmix": 1, "name": "Godot Probe", "version": "1.0.0", "creator": "Couchmix",
-            "description": "Stock Godot: native Wayland, Compatibility GLES3, audio, four pads, rumble and saves.",
+            "description": f"Stock Godot: native Wayland, {feature} ({driver}), 3D, audio, four pads, rumble and saves.",
             "players": 4, "runtime": "couchmix-1", "save": {"max_bytes": 16777216},
-            "exec": ["bin/godot-probe", "--display-driver", "wayland", "--rendering-method", "gl_compatibility",
-                     "--rendering-driver", "opengl3_es", "--audio-driver", "PulseAudio", "--fullscreen"],
+            "exec": ["bin/godot-probe", "--display-driver", "wayland", "--rendering-method", method,
+                     "--rendering-driver", driver, "--audio-driver", "PulseAudio", "--fullscreen"],
         }
         (tree / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         build = {"builder": "spike/carts/godot/build.py", "godot": pin["version"], "release": pin["release"],
-                 "variant": args.variant, "platform": "arm64-linux", "graphics": "gl_compatibility/opengl3_es",
+                 "variant": args.variant, "platform": "arm64-linux", "renderer": args.renderer,
+                 "graphics": f"{method}/{driver}", "rendering_thread_model": 1, "fallback_to_opengl3": False,
+                 "default_scene": "unshaded",
                  "engine_sha256": sha256(binary), "pck_sha256": sha256(packed_content),
                  "editor_archive_sha256": pin["editor"]["sha256"], "templates_archive_sha256": pin["templates"]["sha256"]}
         (tree / "gamebox-build.json").write_text(json.dumps(build, indent=2) + "\n")
         subprocess.run(["python3", str(REPO / "dev/couchmix-pack"), str(tree), "-o", str(output)], check=True)
-        retained = cache / "tree"
+        retained = profile_cache / "tree"
         if retained.exists():
             shutil.rmtree(retained)
         shutil.copytree(tree, retained)
-    print(json.dumps({"cart": str(output), "tree": str(cache / "tree"), "binary": str(cache / "tree/bin/godot-probe"),
-                      "version": pin["version"], "sha256": sha256(output)}, sort_keys=True))
+    print(json.dumps({"cart": str(output), "tree": str(retained), "binary": str(retained / "bin/godot-probe"),
+                      "version": pin["version"], "renderer": args.renderer, "variant": args.variant,
+                      "sha256": sha256(output)}, sort_keys=True))
 
 
 if __name__ == "__main__":

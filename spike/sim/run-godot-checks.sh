@@ -6,6 +6,8 @@
 #   spike/sim/run-godot-checks.sh [/path/to/probe.cmx] [unittest selectors...]
 # COUCHMIX_GODOT_SIM_IMAGE selects the prepared image; COUCHMIX_GODOT_RESULTS
 # selects the parent for a fresh result directory (default: temporary files).
+# The cart's packed manifest selects Compatibility, Mobile or Forward+.
+# Vulkan uses Mesa's software adapter here; hardware V3D is checked on Pi.
 set -eu
 
 if [ "${1:-}" = --inside ]; then
@@ -47,7 +49,7 @@ if [ "${1:-}" = --inside ]; then
 fi
 
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
-cart=${1:-/tmp/couchmix-godot/4.7.2-stable/probe.cmx}
+cart=${1:-/tmp/couchmix-godot/4.7.2-stable/compatibility/release/probe.cmx}
 [ $# -eq 0 ] || shift
 if [ ! -f "$cart" ]; then
     echo "No Godot fixture at $cart; run python3 spike/carts/godot/build.py first." >&2

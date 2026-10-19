@@ -32,7 +32,40 @@ from runner import manifest
 
 PREFIX = "GODOT_PROBE "
 HEARTBEAT_DEADLINE = 2.0
+WARMUP = 10.0
+LAUNCH_DEADLINE = 30.0
+PROBE_TRANSITION_AFTER = WARMUP + 3
 PULSE_SOURCE = "couchmix_godot.monitor"
+
+
+def read_probe_profile(cart):
+    """Use the exported fixture's request, not the checkout's default renderer."""
+    with zipfile.ZipFile(cart) as bundle:
+        cart_manifest = json.loads(bundle.read("manifest.json"))
+        build = json.loads(bundle.read("gamebox-build.json"))
+    arguments = cart_manifest["exec"][1:]
+    if "--" in arguments:
+        arguments = arguments[:arguments.index("--")]
+
+    def option(name):
+        values = [arguments[index + 1] for index, value in enumerate(arguments[:-1]) if value == name]
+        if len(values) > 1:
+            raise ValueError(f"the probe manifest repeats {name}: {arguments}")
+        return values[0] if values else None
+
+    method, driver = option("--rendering-method"), option("--rendering-driver")
+    if (method, driver) not in (("gl_compatibility", "opengl3_es"),
+                                ("gl_compatibility", "opengl3"),
+                                ("mobile", "vulkan"), ("forward_plus", "vulkan")):
+        raise ValueError(f"unsupported or missing probe rendering profile: {method}/{driver}")
+    if build.get("graphics") != f"{method}/{driver}":
+        raise ValueError(f"manifest renderer {method}/{driver} disagrees with build metadata: {build}")
+    thread_model = build.get("rendering_thread_model")
+    if driver == "vulkan" and (thread_model != 1 or option("--render-thread") not in (None, "safe")):
+        raise ValueError("Vulkan qualification requires the main-thread safe rendering profile (model 1)")
+    if driver == "vulkan" and build.get("fallback_to_opengl3") is not False:
+        raise ValueError("the Vulkan fixture must disable fallback to OpenGL")
+    return cart_manifest, build, {"method": method, "driver": driver, "thread_model": thread_model}
 
 
 class Recording:
@@ -74,6 +107,8 @@ class Recording:
 
 
 class GodotRuntime(unittest.TestCase):
+    require_hardware_vulkan = False
+
     @classmethod
     def setUpClass(cls):
         cart = os.environ.get("COUCHMIX_TEST_GODOT_CART")
@@ -93,8 +128,8 @@ class GodotRuntime(unittest.TestCase):
             raise RuntimeError(f"the dedicated {PULSE_SOURCE} monitor is missing")
         cls.cart = Path(cart)
         cls.pin = json.loads((Path(SPIKE) / "carts/godot/pin.json").read_text())
+        cls.cart_manifest, cls.cart_build, cls.render_profile = read_probe_profile(cls.cart)
         with zipfile.ZipFile(cls.cart) as bundle:
-            cls.cart_manifest = json.loads(bundle.read("manifest.json"))
             program = cls.cart_manifest["exec"][0]
             with bundle.open(program) as binary:
                 def read(offset, count):
@@ -110,9 +145,13 @@ class GodotRuntime(unittest.TestCase):
         if results:
             Path(results).mkdir(parents=True, exist_ok=True)
         self.root = Path(tempfile.mkdtemp(prefix=self._testMethodName + "-", dir=results))
+        self.drawn_by_launch = {}
+        self.scene_window_by_launch = {}
+        self.startup_by_launch = {}
+        (self.root / "fixture.json").write_text(json.dumps(self.cart_build, indent=2) + "\n")
         self.sup = Supervisor(str(self.root), extra=(
-            "--focus", "wlrctl", "--video-driver", "wayland", "--warmup", "0",
-            "--heartbeat-deadline", str(HEARTBEAT_DEADLINE), "--launch-deadline", "30",
+            "--focus", "wlrctl", "--video-driver", "wayland", "--warmup", str(WARMUP),
+            "--heartbeat-deadline", str(HEARTBEAT_DEADLINE), "--launch-deadline", str(LAUNCH_DEADLINE),
             "--quit-grace", "5", "--tasks-max", "64", "--memory-max", "1G"))
         self.addCleanup(self.cleanup)
         self.client = self.sup.start()
@@ -142,7 +181,9 @@ class GodotRuntime(unittest.TestCase):
     def diagnostics(self):
         log = getattr(self, "log_path", None)
         tail = log.read_text(errors="replace")[-6000:] if log and log.exists() else ""
-        return self.sup.output() + "\n" + tail + f"\nArtifacts: {self.root}"
+        events = [event for event in self.sup.events() if event.get("kind") in ("launch", "drawn", "kill", "terminated")][-8:]
+        return (self.sup.output() + "\n" + tail + "\nLaunch/resource events: "
+                + json.dumps(events, default=str) + f"\nArtifacts: {self.root}")
 
     def until(self, predicate, timeout=5, description="condition"):
         deadline = time.monotonic() + timeout
@@ -181,24 +222,75 @@ class GodotRuntime(unittest.TestCase):
                 result.append((int(fields[0]), int(fields[1])))
         return result
 
-    def launch(self, mode="normal", after=3):
+    def graphics_metrics(self, ready):
+        return {"requested": self.render_profile,
+                "actual": {key: ready.get(key) for key in (
+                    "render_method", "render_driver", "scene", "render_thread_model", "render_on_main_thread", "video_adapter_name",
+                    "video_adapter_vendor", "video_adapter_type", "video_adapter_api_version", "window_size")},
+                "drawn": self.drawn_by_launch.get(ready["launches"]),
+                "scene_window_size": self.scene_window_by_launch.get(ready["launches"]),
+                "startup": self.startup_by_launch.get(ready["launches"]),
+                "hardware_vulkan_required": self.require_hardware_vulkan,
+                "resize_recreate_tested": False}
+
+    def qualify_graphics(self, ready, maps):
+        expected = self.render_profile
+        self.assertEqual(ready["render_method"], expected["method"],
+                         f"Godot changed the requested rendering method: {ready}")
+        self.assertEqual(ready["render_driver"], expected["driver"],
+                         f"Godot fell back from the requested graphics API: {ready}")
+        if expected["thread_model"] is not None:
+            self.assertEqual(ready.get("render_thread_model"), expected["thread_model"],
+                             f"Godot changed the requested rendering thread profile: {ready}")
+            self.assertIs(ready.get("render_on_main_thread"), True,
+                          f"Godot is not rendering on its main thread: {ready}")
+        if expected["driver"] == "vulkan":
+            self.assertIn("libvulkan.so", maps, "the Vulkan loader was not mapped in the game")
+            self.assertTrue(ready.get("video_adapter_name"), f"Vulkan adapter telemetry is missing: {ready}")
+            self.assertTrue(ready.get("video_adapter_api_version"), f"Vulkan API telemetry is missing: {ready}")
+            if self.require_hardware_vulkan:
+                adapter = ready["video_adapter_name"].lower()
+                self.assertIn("v3d", adapter, f"Pi qualification requires the hardware V3D adapter: {ready}")
+                # Godot's RenderingDevice.DEVICE_TYPE_CPU is 4. GL reports
+                # OTHER, so this check deliberately applies only to Vulkan.
+                self.assertIsInstance(ready.get("video_adapter_type"), int, ready)
+                self.assertNotEqual(ready["video_adapter_type"], 4, f"Pi Vulkan used a CPU adapter: {ready}")
+                self.assertFalse(any(name in adapter for name in ("lavapipe", "llvmpipe", "software")), ready)
+
+    def launch(self, mode="normal", after=PROBE_TRANSITION_AFTER):
         mark = self.client.mark()
         launch_count = len(self.kind("launch"))
         self.log_path = self.frames_path = None
         user_args = [f"--probe-mode={mode}", f"--probe-after={after}"]
         if "--" not in self.cart_manifest["exec"]:
             user_args.insert(0, "--")
+        launch_started = time.monotonic()
         reply = self.client.call("launch", game=self.gid, args=user_args)
         self.assertTrue(reply.get("ok"), reply)
         launch = self.until(lambda: self.kind("launch")[launch_count:], description="launch log")[-1]
         self.log_path = Path(launch["log"])
         self.frames_path = Path(launch["frames"])
-        running = self.client.wait_event("state", mark, 30, state="running")
-        self.assertIsNotNone(running, self.diagnostics())
-        ready = self.until(lambda: self.records("ready"), description="Godot ready log")[-1]
+        outcome = self.client.wait(lambda event: event.get("event") == "terminated"
+                                   or (event.get("event") == "state" and event.get("state") == "running"),
+                                   mark, LAUNCH_DEADLINE)
+        self.assertIsNotNone(outcome, self.diagnostics())
+        self.assertEqual(outcome.get("state"), "running",
+                         f"Godot failed before its first frame: {outcome}\n{self.diagnostics()}")
+        ready = self.until(lambda: self.records("ready"), timeout=LAUNCH_DEADLINE,
+                           description="Godot ready log after cold initialization")[-1]
+        startup = {"ready_s": round(time.monotonic() - launch_started, 3),
+                   "warmup_s": WARMUP, "heartbeat_deadline_s": HEARTBEAT_DEADLINE,
+                   "probe_transition_after_s": after}
+        # The first presentation can be Godot's splash. Cold shader
+        # compilation runs before normal scene processing and must use
+        # the same warmup allowance as the production supervisor.
+        scene = self.until(lambda: self.records("frame"), timeout=LAUNCH_DEADLINE,
+                           description="first scene telemetry after cold shader compilation")[-1]
+        startup["scene_ready_s"] = round(time.monotonic() - launch_started, 3)
+        self.startup_by_launch[ready["launches"]] = startup
+        (self.root / f"startup-{ready['launches']}.json").write_text(json.dumps(startup, indent=2) + "\n")
         self.assertTrue(ready["version"].startswith(self.pin["version"]), ready)
         self.assertEqual(ready["display"].lower(), "wayland", ready)
-        self.assertTrue(ready["render_driver"].startswith("opengl3"), ready)
         self.assertEqual(ready["audio_driver"], "PulseAudio", ready)
         self.assertTrue(ready["save_path"].startswith("/save/"), ready)
         self.assertEqual(self.records("error"), [], self.diagnostics())
@@ -207,11 +299,32 @@ class GodotRuntime(unittest.TestCase):
         maps = Path(f"/proc/{pid}/maps").read_text()
         self.assertNotIn("libSDL2", maps, "the fixture must use its bundled SDL")
         self.assertNotIn("libSDL3", maps, "the fixture must use its bundled SDL")
+        self.qualify_graphics(ready, maps)
         status = Path(f"/proc/{pid}/status").read_text()
         (self.root / f"process-{ready['launches']}.status").write_text(status)
         windows = subprocess.check_output(["wlrctl", "toplevel", "list"], text=True, timeout=5)
         self.assertIn("couchmix-game:", windows)
         self.until(self.frames, description="recorded presentation frames")
+        # D telemetry arrives independently of the first presentation.
+        # The compositor can configure fullscreen after _ready. Compare
+        # with the latest scene report, not the initial requested size.
+        # The cold-start wait above already supplied a scene report, so
+        # this short asynchronous wait never waits for initial shaders.
+        def drawn_dimensions():
+            latest = (self.records("frame") or [scene])[-1]
+            expected_size = latest.get("window_size")
+            self.assertTrue(isinstance(expected_size, list) and len(expected_size) == 2
+                            and all(isinstance(v, int) and v > 0 for v in expected_size),
+                            f"the fixture must report configured frame.window_size; rebuild it: {latest}")
+            self.scene_window_by_launch[ready["launches"]] = expected_size
+            drawn = self.client.call("status").get("drawn")
+            if drawn == expected_size:
+                return drawn
+            return None
+        self.drawn_by_launch[ready["launches"]] = self.until(
+            drawn_dimensions, description="the shim's drawn buffer dimensions to match the configured scene window")
+        (self.root / f"graphics-{ready['launches']}.json").write_text(
+            json.dumps(self.graphics_metrics(ready), indent=2) + "\n")
         return mark, ready
 
     def screenshot(self, name):
@@ -326,12 +439,12 @@ class GodotRuntime(unittest.TestCase):
         metrics = {"playing_rms": playing_rms, "paused_rms": paused_rms,
                    "resume_interval_ms": after["interval_ms"], "resume_delta": after["delta"],
                    "audio_phase_error_s": phase_error, "scope_limits_tested": False,
-                   "controller_input_tested": False}
+                   "controller_input_tested": False, "graphics": self.graphics_metrics(ready)}
         (self.root / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
 
     def test_idle_without_presents_stays_alive_and_can_pause(self):
         mark, _ = self.launch("idle")
-        self.until(lambda: self.records("mode"), timeout=8, description="idle transition")
+        self.until(lambda: self.records("mode"), timeout=WARMUP + 15, description="idle transition after warmup")
         time.sleep(0.5)
         before = self.frames()
         time.sleep(HEARTBEAT_DEADLINE * 2 + 0.5)
@@ -346,7 +459,7 @@ class GodotRuntime(unittest.TestCase):
 
     def test_a_real_main_thread_hang_is_not_mistaken_for_idle(self):
         mark, _ = self.launch("hang")
-        self.until(lambda: self.records("mode"), timeout=8, description="hang transition")
+        self.until(lambda: self.records("mode"), timeout=WARMUP + 15, description="hang transition after warmup")
         ended = self.client.wait_event("terminated", mark, HEARTBEAT_DEADLINE + 8)
         self.assertIsNotNone(ended, self.diagnostics())
         self.assertEqual(ended["reason"], "hang", ended)

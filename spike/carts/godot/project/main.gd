@@ -2,6 +2,7 @@ extends Node2D
 
 const SAVE_PATH := "user://probe-save.json"
 const COLORS := [Color("ee6d59"), Color("f0cb5a"), Color("76cbb0"), Color("84b3ed")]
+const UNSHADED_MATERIAL_PATH := "res://unshaded.tres"
 
 var frames: int = 0
 var report_at: int = 0
@@ -12,11 +13,14 @@ var launches: int = 0
 var quits: int = 0
 var saved_frames: int = 0
 var mode: String = "normal"
+var scene: String = "unshaded"
 var transition_after: float = 3.0
 var transitioned: bool = false
 var quitting: bool = false
 var audio: AudioStreamPlayer
 var pad_axes: Dictionary = {}
+var scene_viewport: SubViewport
+var cube: MeshInstance3D
 
 
 func emit(event: String, fields: Dictionary = {}) -> void:
@@ -33,8 +37,14 @@ func _ready() -> void:
 			mode = argument.trim_prefix("--probe-mode=")
 		elif argument.begins_with("--probe-after="):
 			transition_after = float(argument.trim_prefix("--probe-after="))
+		elif argument.begins_with("--probe-scene="):
+			scene = argument.trim_prefix("--probe-scene=")
 	if mode not in ["normal", "idle", "hang"]:
 		emit("error", {"message": "unknown mode", "mode": mode})
+		get_tree().quit(2)
+		return
+	if scene not in ["lit", "unshaded"]:
+		emit("error", {"message": "unknown scene", "scene": scene})
 		get_tree().quit(2)
 		return
 	load_save()
@@ -44,15 +54,89 @@ func _ready() -> void:
 	for device in Input.get_connected_joypads():
 		on_pad_connection(device, true)
 	start_audio()
+	start_3d_scene()
 	started_at = Time.get_ticks_msec()
 	report_at = started_at
 	emit("ready", {"version": Engine.get_version_info()["string"],
 		"display": DisplayServer.get_name(), "render_driver": RenderingServer.get_current_rendering_driver_name(),
 		"render_method": RenderingServer.get_current_rendering_method(),
+		"video_adapter_name": RenderingServer.get_video_adapter_name(),
+		"video_adapter_vendor": RenderingServer.get_video_adapter_vendor(),
+		"video_adapter_type": RenderingServer.get_video_adapter_type(),
+		"video_adapter_api_version": RenderingServer.get_video_adapter_api_version(),
+		"render_thread_model": ProjectSettings.get_setting("rendering/driver/threads/thread_model"),
+		"render_on_main_thread": RenderingServer.is_on_render_thread(),
 		"audio_driver": AudioServer.get_driver_name(), "save_path": ProjectSettings.globalize_path(SAVE_PATH),
-		"launches": launches, "quits": quits, "mode": mode,
+		"launches": launches, "quits": quits, "mode": mode, "scene": scene,
 		"window_size": [DisplayServer.window_get_size().x, DisplayServer.window_get_size().y],
 		"window_mode": DisplayServer.window_get_mode()})
+
+
+func start_3d_scene() -> void:
+	# A small real 3D viewport exercises mesh/material pipelines on every renderer.
+	var container := SubViewportContainer.new()
+	container.position = Vector2(1150, 345)
+	container.size = Vector2(660, 300)
+	container.stretch = true
+	add_child(container)
+	scene_viewport = SubViewport.new()
+	scene_viewport.size = Vector2i(660, 300)
+	scene_viewport.own_world_3d = true
+	scene_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	container.add_child(scene_viewport)
+	var world := Node3D.new()
+	scene_viewport.add_child(world)
+	var environment := Environment.new()
+	environment.background_mode = Environment.BG_COLOR
+	environment.background_color = Color("102536")
+	if scene == "lit":
+		environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+		environment.ambient_light_color = Color("b2c8df")
+		environment.ambient_light_energy = 0.5
+	var world_environment := WorldEnvironment.new()
+	world_environment.environment = environment
+	world.add_child(world_environment)
+	var camera := Camera3D.new()
+	camera.position = Vector3(3.5, 2.5, 5)
+	camera.fov = 42
+	world.add_child(camera)
+	camera.look_at(Vector3.ZERO)
+	camera.make_current()
+	var material: Material
+	var floor_material: Material
+	if scene == "lit":
+		var light := DirectionalLight3D.new()
+		light.rotation_degrees = Vector3(-45, -30, 0)
+		light.light_energy = 1.5
+		world.add_child(light)
+		var lit_material := StandardMaterial3D.new()
+		lit_material.albedo_color = Color("76cbb0")
+		lit_material.metallic = 0.25
+		lit_material.roughness = 0.4
+		material = lit_material
+		var lit_floor_material := StandardMaterial3D.new()
+		lit_floor_material.albedo_color = Color("354f67")
+		floor_material = lit_floor_material
+	else:
+		material = load(UNSHADED_MATERIAL_PATH) as Material
+		floor_material = material
+	var box := BoxMesh.new()
+	box.size = Vector3.ONE * 1.8
+	box.material = material
+	cube = MeshInstance3D.new()
+	if scene == "unshaded":
+		cube.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	cube.mesh = box
+	world.add_child(cube)
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(7, 7)
+	plane.material = floor_material
+	var floor_mesh := MeshInstance3D.new()
+	if scene == "unshaded":
+		floor_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	floor_mesh.mesh = plane
+	floor_mesh.position.y = -1.5
+	world.add_child(floor_mesh)
 
 
 func start_audio() -> void:
@@ -108,8 +192,10 @@ func _process(delta: float) -> void:
 	max_delta = maxf(max_delta, delta)
 	var now := Time.get_ticks_msec()
 	if now - report_at >= 1000:
+		var window_size := DisplayServer.window_get_size()
 		emit("frame", {"frames": frames, "interval_frames": frames - last_report_frame,
 			"interval_ms": now - report_at, "ticks": Engine.get_process_frames(), "delta": delta, "max_delta": max_delta,
+			"window_size": [window_size.x, window_size.y],
 			"playback_position": audio.get_playback_position(), "audio_playing": audio.playing,
 			"pads": Array(Input.get_connected_joypads()),
 			"draw_calls": RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME),
@@ -128,6 +214,10 @@ func _process(delta: float) -> void:
 			var spin: int = 0
 			while true:
 				spin = (spin + 1) % 1048576
+	cube.rotate_y(delta * 0.7)
+	cube.rotate_x(delta * 0.3)
+	# UPDATE_ONCE becomes disabled after drawing, so idle mode can stop presenting.
+	scene_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 	queue_redraw()
 
 
