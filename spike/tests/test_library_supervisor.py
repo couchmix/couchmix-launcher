@@ -30,6 +30,7 @@ import time
 import types
 import unittest
 import zipfile
+from unittest import mock
 
 from test_library_kit import (BENCHCART, DEFAULT_MANIFEST, SPIKE, SUPERVISOR, MiB, Supervisor, build_countcart, cart,
                               countcart, countcart_count, fake_pids, fake_runner, fake_starts, fake_wlrctl,
@@ -819,7 +820,7 @@ class ControlPipeClose(unittest.TestCase):
         self.addCleanup(os.close, r)
         game = types.SimpleNamespace(proc=types.SimpleNamespace(wait=lambda: 0), pid=1 << 30,
                                      jail=types.SimpleNamespace(release=lambda: None), ctl_w=w, hb_thread=None,
-                                     exited=threading.Event(), save_thread=None, sync_thread=None)
+                                     exited=threading.Event(), save_thread=None, sync_thread=None, unit=None)
         ended = threading.Event()
         sup = types.SimpleNamespace(lock=threading.RLock(), args=types.SimpleNamespace(save_sync_wait=5.0),
                                     close_network=lambda g: None,
@@ -827,6 +828,7 @@ class ControlPipeClose(unittest.TestCase):
                                     read_mem_peak=lambda g: None, read_tasks=lambda g, ended=False: None,
                                     behind=lambda g: 0.0, add_playtime=lambda g, s: None,
                                     game_ended=lambda g, rc: ended.set())
+        sup.finish_game_scope = types.MethodType(mod.Supervisor.finish_game_scope, sup)
         t = threading.Thread(target=mod.Supervisor.wait_game, args=(sup, game), daemon=True)
         with sup.lock:
             t.start()
@@ -838,6 +840,197 @@ class ControlPipeClose(unittest.TestCase):
         self.assertIsNone(game.ctl_w)
         self.assertEqual(os.read(r, 8), b"Q")
         self.assertEqual(os.read(r, 8), b"", "closed")
+
+
+class ScopeCleanup(unittest.TestCase):
+    """An exited wrapper must not leave an active scope behind the idle launcher."""
+
+    def setUp(self):
+        self.mod = load_supervisor()
+        self.sup = self.mod.Supervisor.__new__(self.mod.Supervisor)
+        self.sup.lock = threading.RLock()
+        self.sup.args = types.SimpleNamespace(quit_grace=1.0, save_sync_wait=5.0, load_deadline=30.0)
+        self.sup.state = "launching"
+        for name in ("close_network", "read_oom_kills", "read_mem_peak", "read_tasks",
+                     "add_playtime", "write_pidfile", "broadcast", "game_ended"):
+            setattr(self.sup, name, mock.Mock())
+        self.sup.behind = lambda game: False
+        self.sup.events = mock.Mock()
+        self.sup.mem_max = 1 << 30
+        self.game = self.mod.Game("input.cmx", "unused.log", "unused.frames")
+        self.game.proc = mock.Mock()
+        self.game.proc.wait.return_value = self.game.proc.returncode = -signal.SIGKILL
+        self.game.pid = 1 << 30
+        self.game.unit = "couchmix-game-12-3"
+        self.game.jail = mock.Mock()
+        self.game.kill_reason = "cancelled"
+        self.sup.game = self.game
+        self.active = "active"
+        self.result = "success"
+        self.commands = []
+
+    def systemctl(self, command, **arguments):
+        self.commands.append(command)
+        self.assertGreater(arguments["timeout"], 0)
+        if "Result" in command:
+            output = self.result
+        elif "stop" in command or "reset-failed" in command:
+            self.active = "inactive"
+            self.result = "success"
+            output = ""
+        else:
+            output = f"LoadState=loaded\nActiveState={self.active}\nTasksCurrent=0\n"
+        return types.SimpleNamespace(returncode=0, stdout=output, stderr="")
+
+    def wait_game(self):
+        with mock.patch.object(self.mod.subprocess, "run", side_effect=self.systemctl):
+            self.sup.wait_game(self.game)
+
+    def test_empty_active_scope_stops_before_termination(self):
+        def ended(game, rc):
+            self.assertIs(game, self.game)
+            self.assertEqual(self.active, "inactive")
+            self.assertEqual(rc, -signal.SIGKILL)
+
+        self.sup.game_ended.side_effect = ended
+        self.wait_game()
+        self.sup.game_ended.assert_called_once()
+        self.assertIn(["systemctl", "--user", "stop", self.game.unit + ".scope"], self.commands)
+        self.assertIsNone(self.game.scope_cleanup_error)
+
+    def test_active_or_unreadable_scope_retains_ownership_and_nonidle_state(self):
+        for failure in ("active", "timeout", "unreadable", "failed-with-tasks"):
+            with self.subTest(failure=failure):
+                self.commands.clear()
+                self.sup.game_ended.reset_mock()
+                self.game.scope_cleanup_error = None
+
+                def failed(command, **arguments):
+                    reply = self.systemctl(command, **arguments)
+                    if "stop" in command:
+                        self.active = "active"
+                        if failure == "timeout":
+                            raise subprocess.TimeoutExpired(command, arguments["timeout"])
+                    if "LoadState" in command:
+                        if failure == "unreadable":
+                            reply.returncode, reply.stdout = 1, ""
+                        elif failure == "failed-with-tasks":
+                            reply.stdout = "LoadState=loaded\nActiveState=failed\nTasksCurrent=1\n"
+                    return reply
+
+                with mock.patch.object(self.mod.subprocess, "run", side_effect=failed):
+                    self.sup.wait_game(self.game)
+                self.sup.game_ended.assert_not_called()
+                self.assertIs(self.sup.game, self.game)
+                self.assertEqual(self.sup.state, "launching")
+                self.assertIsNotNone(self.game.scope_cleanup_error)
+                self.assertEqual(self.sup.events.write.call_args.args, ("scope_cleanup_failed",))
+
+    def test_collected_scope_needs_no_failure_reset(self):
+        def collected(command, **arguments):
+            reply = self.systemctl(command, **arguments)
+            if "LoadState" in command:
+                reply.stdout = "LoadState=not-found\nActiveState=inactive\n"
+            elif "stop" in command:
+                reply.returncode = 1
+            return reply
+
+        with mock.patch.object(self.mod.subprocess, "run", side_effect=collected):
+            self.sup.wait_game(self.game)
+        self.sup.game_ended.assert_called_once()
+        self.assertFalse(any("reset-failed" in command for command in self.commands))
+
+    def test_failed_empty_scope_is_inactive_before_termination(self):
+        def failed_empty(command, **arguments):
+            reply = self.systemctl(command, **arguments)
+            if "stop" in command:
+                self.active = "failed"
+            return reply
+
+        def ended(game, rc):
+            self.assertEqual(self.active, "inactive")
+
+        self.sup.game_ended.side_effect = ended
+        with mock.patch.object(self.mod.subprocess, "run", side_effect=failed_empty):
+            self.sup.wait_game(self.game)
+        self.sup.game_ended.assert_called_once()
+
+    def test_scope_stop_does_not_hold_the_supervisor_lock(self):
+        entered, finish = threading.Event(), threading.Event()
+
+        def held(command, **arguments):
+            if "stop" in command:
+                entered.set()
+                if not finish.wait(3):
+                    raise RuntimeError("test did not release scope stop")
+            return self.systemctl(command, **arguments)
+
+        with mock.patch.object(self.mod.subprocess, "run", side_effect=held):
+            worker = threading.Thread(target=self.sup.wait_game, args=(self.game,))
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                self.sup.game_ended.assert_not_called()
+                self.assertTrue(self.sup.lock.acquire(timeout=0.2))
+                self.sup.lock.release()
+            finally:
+                finish.set()
+                worker.join(3)
+        self.assertFalse(worker.is_alive())
+        self.sup.game_ended.assert_called_once()
+
+    def test_cleanup_targets_the_old_scope_after_a_same_cart_replacement(self):
+        replacement = self.mod.Game("input.cmx", "unused.log", "unused.frames")
+        replacement.unit = "couchmix-game-12-4"
+        self.sup.game = replacement
+        with mock.patch.object(self.mod.subprocess, "run", side_effect=self.systemctl):
+            self.assertTrue(self.sup.stop_game_scope(self.game))
+        self.assertIs(self.sup.game, replacement)
+        self.assertTrue(all(replacement.unit + ".scope" not in command for command in self.commands))
+
+    def test_quit_retries_cleanup_without_repeating_process_or_save_teardown(self):
+        self.result = "oom-kill"
+        self.game.restart = True
+
+        def timeout(command, **arguments):
+            if "stop" in command:
+                raise subprocess.TimeoutExpired(command, arguments["timeout"])
+            return self.systemctl(command, **arguments)
+
+        with mock.patch.object(self.mod.subprocess, "run", side_effect=timeout):
+            self.sup.wait_game(self.game)
+        self.assertIsNotNone(self.game.scope_cleanup_error)
+        self.assertEqual(self.game.scope_result, "oom-kill")
+        with mock.patch.object(self.mod.subprocess, "run", side_effect=self.systemctl):
+            reply = self.sup.quit()
+            self.game.waiter.join(3)
+        self.assertTrue(reply["ok"])
+        self.assertGreater(reply["within_s"], 0)
+        self.assertFalse(self.game.waiter.is_alive())
+        self.sup.game_ended.assert_called_once_with(self.game, -signal.SIGKILL)
+        self.game.proc.wait.assert_called_once()
+        self.game.jail.release.assert_called_once()
+        self.sup.close_network.assert_called_once()
+        self.assertEqual(self.game.scope_result, "oom-kill")
+        self.assertEqual(self.game.kill_reason, "cancelled")
+        self.assertFalse(self.game.restart, "Quit must cancel a pending restart")
+        self.assertIsNone(self.game.scope_cleanup_error)
+
+    def test_scope_reply_budget_does_not_move_the_process_kill_deadline(self):
+        self.game.started, self.game.term_at = 90.0, 100.0
+        with mock.patch.object(self.mod.time, "monotonic", return_value=100.0):
+            self.assertEqual(self.sup.quit_by(self.game), 101.0)
+            self.assertEqual(self.sup.quit_within(self.game), 31.0)
+            self.assertEqual(self.sup.quit_by(self.game), 101.0)
+        self.assertEqual(self.game.kill_reason, "cancelled")
+
+    def test_stopping_the_scope_preserves_its_oom_result(self):
+        self.result = "oom-kill"
+        self.game.kill_reason = None
+        self.wait_game()
+        self.assertEqual(self.game.scope_result, "oom-kill")
+        self.assertEqual(self.sup.classify_exit(self.game, -signal.SIGKILL),
+                         ("oom", "killed at MemoryMax=1024 MiB"))
 
 
 class OomCount(unittest.TestCase):

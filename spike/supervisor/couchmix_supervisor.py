@@ -349,6 +349,7 @@ LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "di
 
 RAISE_RETRY_S = 0.1  # a raise that failed is tried once more after this
 DEV_PREPARE_SECONDS = 120.0  # unpacking a new dev cart, before the game's launch clock
+SCOPE_QUERY_SECONDS = 1.0
 
 
 class PreparationStopped(Exception):
@@ -687,6 +688,8 @@ class Game:
         self.hb_thread = None       # read_heartbeat's
         self.waiter = None          # wait_game's, which ends it
         self.unit = None
+        self.scope_result = None  # retained before stopping the scope
+        self.scope_cleanup_error = None
         self.log_path = log_path
         self.frames_path, self.frames_max = frames_path, frames_max
         self.frames = None  # a JsonLog from start(): the bench reads it live
@@ -1997,7 +2000,12 @@ class Supervisor:
         as it goes is synced, for up to --save-sync-wait after it exits."""
         a = self.args
         kill = max(a.quit_grace, self.frameless_since(game) + a.load_deadline - time.monotonic())
-        return round(kill + a.save_sync_wait, 1)
+        scope = self.scope_cleanup_within() if game.unit else 0
+        return round(kill + a.save_sync_wait + scope, 1)
+
+    def scope_cleanup_within(self):
+        """The client wait budget for scope stop and its bounded metadata calls."""
+        return max(1, round(self.args.quit_grace)) + 5 * SCOPE_QUERY_SECONDS
 
     def late_detail(self, game, detail, now):
         """detail, and why a load didn't let it end in time."""
@@ -2213,7 +2221,53 @@ class Supervisor:
         self.read_oom_kills(game)
         self.read_mem_peak(game)
         self.read_tasks(game, ended=True)
+        self.finish_game_scope(game, rc)
+
+    def finish_game_scope(self, game, rc):
+        if game.unit and not self.stop_game_scope(game):
+            return
         self.game_ended(game, rc)
+
+    def game_scope_state(self, unit):
+        reply = subprocess.run(["systemctl", "--user", "show", unit,
+                                "-p", "LoadState", "-p", "ActiveState", "-p", "TasksCurrent"],
+                               capture_output=True, text=True, timeout=SCOPE_QUERY_SECONDS)
+        if reply.returncode != 0:
+            raise RuntimeError(f"cannot read {unit}: {reply.stderr.strip()}")
+        return dict(line.split("=", 1) for line in reply.stdout.splitlines() if "=" in line)
+
+    def stop_game_scope(self, game):
+        """Confirm this launch's scope stopped before reporting its end. Off the lock."""
+        unit = game.unit + ".scope"
+        try:
+            # Cancellation can kill systemd-run before the scope gets a process.
+            # Its exit does not prove that the named scope became inactive.
+            if game.scope_result is None:
+                game.scope_result = self.unit_result(game.unit)
+            subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True,
+                           timeout=max(1, round(self.args.quit_grace)) + SCOPE_QUERY_SECONDS)
+            state = self.game_scope_state(unit)
+            active = state.get("ActiveState")
+            # A stop timeout can leave processes in a failed scope. Keep its failure visible.
+            if active == "failed" and state.get("TasksCurrent") != "0":
+                raise RuntimeError(f"{unit} failed with unconfirmed remaining tasks: {state}")
+            if state.get("LoadState") == "loaded" and active in ("inactive", "failed"):
+                subprocess.run(["systemctl", "--user", "reset-failed", unit],
+                               capture_output=True, timeout=SCOPE_QUERY_SECONDS)
+                state = self.game_scope_state(unit)
+            if (state.get("LoadState") not in ("loaded", "not-found")
+                    or state.get("ActiveState") != "inactive"):
+                raise RuntimeError(f"cannot confirm {unit} stopped: {state}")
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            with self.lock:
+                game.scope_cleanup_error = str(error)[:500]
+                self.events.write("scope_cleanup_failed", cart=game.cart, unit=unit,
+                                  detail=game.scope_cleanup_error)
+                self.write_pidfile()  # never keep reaped PIDs for the next supervisor
+                self.broadcast({"event": "scope_cleanup_failed", "cart": game.cart, "unit": unit,
+                                "detail": game.scope_cleanup_error})
+            return False
+        return True
 
     def game_ended(self, game, rc):
         """The end of a launch: its count, its record, terminated, and then
@@ -2253,9 +2307,6 @@ class Supervisor:
             if game.game_id:
                 self.library.record_run(game.game_id, game.started_wall, ran_s, reason, detail, rc,
                                         game.mem_peak, tasks_peak=game.tasks_peak)
-            if game.unit:
-                subprocess.run(["systemctl", "--user", "reset-failed", game.unit + ".scope"],
-                               capture_output=True)
             if self.game is game:
                 self.game = None
             if game.paused and self.args.pause == "sigstop":
@@ -2439,7 +2490,9 @@ class Supervisor:
             log = open(game.log_path, errors="replace").read()[-20000:]
         except OSError:
             pass
-        if game.oom_kills or (game.unit and self.unit_result(game.unit) == "oom-kill"):
+        result = game.scope_result if game.unit and game.scope_result is not None else (
+            self.unit_result(game.unit) if game.unit else None)
+        if game.oom_kills or result == "oom-kill":
             if game.unit:
                 return "oom", f"killed at MemoryMax={self.mem_max >> 20} MiB"
             return "oom", "killed by the kernel OOM killer"
@@ -2462,7 +2515,7 @@ class Supervisor:
 
     def unit_result(self, unit):
         r = subprocess.run(["systemctl", "--user", "show", "-p", "Result", "--value",
-                            unit + ".scope"], capture_output=True, text=True)
+                            unit + ".scope"], capture_output=True, text=True, timeout=SCOPE_QUERY_SECONDS)
         return r.stdout.strip()
 
     # ── control ──
@@ -2606,6 +2659,14 @@ class Supervisor:
             if not self.game:
                 return {"ok": False, "error": "no game"}
             game = self.game
+            if game.exited.is_set() and game.scope_cleanup_error:
+                # Retry only the unconfirmed scope. The process and saves already ended.
+                game.restart = False  # Quit also cancels a restart waiting for cleanup.
+                game.scope_cleanup_error = None
+                game.waiter = threading.Thread(target=self.finish_game_scope,
+                                               args=(game, game.proc.returncode), daemon=True)
+                game.waiter.start()
+                return {"ok": True, "within_s": self.scope_cleanup_within()}
             # Launching with no first frame yet (a restart's old game has had
             # one): the player gave up waiting.
             if (not force and self.state == "launching" and game.first_frame is None
@@ -2796,7 +2857,7 @@ class Supervisor:
 
     def write_pidfile(self):
         try:
-            if self.game and self.game.proc:
+            if self.game and self.game.proc and not self.game.exited.is_set():
                 g = self.game
                 with open(self.pidfile(), "w") as f:
                     f.write(f"{g.pid} {g.unit or '-'} {g.game_pid or 0} {(g.jail and g.jail.child_pid) or 0}\n")
@@ -2908,7 +2969,8 @@ class Supervisor:
                     "game": g.game_id if g else None,
                     "pid": g.pid if g else None, "pause_mode": self.args.pause,
                     "slots": self.slots, "later_slots": self.later_slots, "profile": self.library.active,
-                    "drawn": g.drawn if g else None}
+                    "drawn": g.drawn if g else None,
+                    "scope_cleanup_error": g.scope_cleanup_error if g else None}
         if cmd == "pad_lost":
             return self.pad_lost(msg.get("key"), msg.get("why"), msg.get("t"), msg.get("slot"))
         if cmd == "set_pads":
