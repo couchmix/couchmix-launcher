@@ -40,11 +40,15 @@ import json
 import os
 import re
 import subprocess
+import time
 from dataclasses import dataclass, field
+
+from .scanout import Scanout
 
 AUTO = "auto"
 TRIAL_S = 15  # a chosen mode goes back by itself unless kept within this
 RETRY_S = 300  # a mode that wouldn't apply is asked for again after this, not on every poll
+SCANOUT_SETTLE_S = 0.1  # let a transient post-modeset frame settle before recovery
 SHAPE_SLACK = 0.02  # aspect ratios this close count as the same shape
 # Common names for sizes, for the Settings screen.
 NAMES = {(3840, 2160): "4K", (2560, 1440): "1440p", (1920, 1080): "1080p", (1280, 720): "720p",
@@ -270,6 +274,28 @@ class Randr:
         out, err = self.call(["--output", output, "--scale", scale_arg(scale)])
         return out is not None, err
 
+    def recreate(self, output):
+        """Rebuild one output's resources while retaining its mode and scale.
+        Restore an enabled output if the requested configuration fails."""
+        if not output.enabled or output.current is None:
+            return False, "The output has no enabled mode to restore"
+        out, err = self.call(["--output", output.name, "--off"])
+        if out is None:
+            return False, err
+        args = ["--output", output.name, "--on", "--mode", output.current.arg(),
+                "--scale", scale_arg(output.scale)]
+        out, err = self.call(args)
+        if out is not None:
+            return True, None
+        restored, restore_err = self.call(args)
+        if restored is not None:
+            return False, err
+        enabled, enable_err = self.call(["--output", output.name, "--on"])
+        detail = f"{err}; restoring the output failed: {restore_err}"
+        if enabled is None:
+            detail += f"; enabling the output failed: {enable_err}"
+        return False, detail
+
 
 class Wlopm:
     """wlopm, for wlroots' output power management: an output turned off
@@ -335,8 +361,9 @@ class Display:
     player chooses is a trial first: it goes back by itself after TRIAL_S
     unless kept, in case the TV shows nothing in it."""
 
-    def __init__(self, randr, settings, log, clock, invented=None):
+    def __init__(self, randr, settings, log, clock, invented=None, scanout=None):
         self.randr, self.settings, self.log, self.clock = randr, settings, log, clock
+        self.scanout = scanout
         # connector -> (width, height, Hz) of a mode the kernel command line
         # made up that the TV doesn't list (see edid.py), or None.
         self.invented = invented or (lambda name: None)
@@ -409,9 +436,55 @@ class Display:
                     self.failed[(o.fingerprint(), tried[o.name])] = self.clock()
                 if o.name in scaled and o.scale != scaled[o.name]:
                     self.failed[(o.fingerprint(), ("scale", scaled[o.name]))] = self.clock()
+        if self.recover_scanout(outputs, why):
+            again = self.randr.outputs()
+            if again:
+                self.drop_invented(again)
+                outputs = again
         changed = outputs != self.outputs or self.error is not None
         self.outputs, self.error = outputs, None
         return changed
+
+    def recover_scanout(self, outputs, why):
+        """Recreate a confirmed primary plane that exceeds its HDMI mode.
+        A large source scaled into the mode does not need recovery."""
+        if self.scanout is None:
+            self.scanout = Scanout()
+        attempted = False
+        for o in outputs:
+            if not o.enabled or o.current is None:
+                continue
+            key = ("scanout", o.current)
+            if self.failed_lately(o, key):
+                continue
+            observed = self.oversized_scanout(o)
+            if observed is None:
+                continue
+            time.sleep(SCANOUT_SETTLE_S)
+            confirmed = self.oversized_scanout(o)
+            if confirmed is None or any(observed.get(k) != confirmed.get(k)
+                                        for k in ("connector", "crtc", "mode", "destination", "plane")):
+                continue
+            # Recovery must not blank a persistently failing output every poll.
+            self.failed[(o.fingerprint(), key)] = self.clock()
+            ok, err = self.randr.recreate(o)
+            self.log("scanout_recovery", output=o.name, display=o.display,
+                     mode=o.current.key, scale=o.scale, why=why, observed=confirmed,
+                     ok=ok, error=err)
+            attempted = True
+        return attempted
+
+    def oversized_scanout(self, output):
+        """Return an oversized primary destination in the reported mode."""
+        observed = self.scanout.read(output.name)
+        if observed is None or observed.get("mode") != [output.current.width, output.current.height]:
+            return None
+        destination = observed.get("destination", [])
+        if len(destination) != 4:
+            return None
+        if destination[2] > output.current.width or destination[3] > output.current.height:
+            return observed
+        return None
 
     def failed_lately(self, o, what):
         """A mode (or ("scale", n)) that wouldn't apply on this output

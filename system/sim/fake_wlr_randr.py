@@ -7,6 +7,7 @@ $XDG_RUNTIME_DIR/couchmix-fakes). It prints what wlr-randr 0.4.1 prints,
 with or without --json, and refuses a mode the TV doesn't list as it does.
 """
 
+import argparse
 import json
 import os
 import sys
@@ -70,29 +71,36 @@ def main(argv):
     if not argv or argv == ["--json"]:
         sys.stdout.write(as_json(heads) if argv else text(heads))
         return 0
-    opts = dict(zip(argv[::2], argv[1::2]))
-    if len(argv) % 2 or "--output" not in opts or not set(opts) - {"--output"} or set(opts) - {
-            "--output", "--mode", "--scale"}:
-        print("fake wlr-randr: only --json, or --output NAME [--mode WxH@RHz] [--scale S]", file=sys.stderr)
-        return 1
-    head = next((h for h in heads if h["name"] == opts["--output"]), None)
+    parser = argparse.ArgumentParser(prog="fake wlr-randr")
+    parser.add_argument("--output", required=True)
+    parser.add_argument("--mode")
+    parser.add_argument("--scale", type=float)
+    enabled = parser.add_mutually_exclusive_group()
+    enabled.add_argument("--on", dest="enabled", action="store_const", const=True)
+    enabled.add_argument("--off", dest="enabled", action="store_const", const=False)
+    opts = parser.parse_args(argv)
+    if opts.mode is None and opts.scale is None and opts.enabled is None:
+        parser.error("expected --mode, --scale, --on or --off")
+    head = next((h for h in heads if h["name"] == opts.output), None)
     if head is None:
-        print(f"unknown output {opts['--output']}", file=sys.stderr)
+        print(f"unknown output {opts.output}", file=sys.stderr)
         return 1
     found = None
-    if "--mode" in opts:
-        size, _, rate = opts["--mode"].partition("@")
+    if opts.mode is not None:
+        size, _, rate = opts.mode.partition("@")
         w, h = (int(v) for v in size.split("x"))
         mhz = round(float(rate.removesuffix("Hz")) * 1000) if rate else 0
         found = next((m for m in head["modes"] if (m["width"], m["height"]) == (w, h)
                       and (not mhz or round(m["refresh"] * 1000) == mhz)), None)
         if found is None:
-            print(f"unknown mode: {opts['--mode']}", file=sys.stderr)
+            print(f"unknown mode: {opts.mode}", file=sys.stderr)
             return 1
     if found is not None:
         for m in head["modes"]:
             m["current"] = m is found
-    if "--scale" in opts:
-        head["scale"] = float(opts["--scale"])
+    if opts.scale is not None:
+        head["scale"] = opts.scale
+    if opts.enabled is not None:
+        head["enabled"] = opts.enabled
     save(heads)
     return 0

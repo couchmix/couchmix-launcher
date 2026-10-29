@@ -14,17 +14,19 @@ float, as its source does (59.939999). headless.* is the sim's labwc,
 captured.
 """
 
+import copy
 import json
 import os
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from couchmix_system.display import (AUTO, RETRY_S, Display, Mode, Output, Randr, parse_json,  # noqa: E402
-                                     parse_text, pick, scale_for)
+from couchmix_system.display import (AUTO, RETRY_S, SCANOUT_SETTLE_S, Display, Mode, Output, Randr,  # noqa: E402
+                                     parse_json, parse_text, pick, scale_for)
 
 SAMPLES = os.path.join(HERE, "wlr-randr")
 TVS = ("samsung-4k30", "lg-1080p", "sharp-720p", "vizio-1080p5994")
@@ -65,6 +67,9 @@ class FakeRandr:
         self.scales = []
         self.refuse = set()
         self.refuse_scale = False
+        self.recreates = []
+        self.refuse_recreate = False
+        self.on_recreate = None
         self.error = None
         self.down = False
 
@@ -94,6 +99,28 @@ class FakeRandr:
             return False, "failed to apply configuration"
         next(o for o in self.outs if o.name == name).scale = float(scale)
         return True, None
+
+    def recreate(self, output):
+        self.recreates.append(output.name)
+        if self.refuse_recreate:
+            return False, "failed to recreate output"
+        if self.on_recreate is not None:
+            self.on_recreate(output)
+        return True, None
+
+
+class FakeScanout:
+    def __init__(self, observations=None):
+        self.observations = observations or {}
+        self.reads = []
+        self.error = None
+
+    def read(self, name):
+        self.reads.append(name)
+        value = self.observations.get(name)
+        if isinstance(value, list):
+            value = value.pop(0) if len(value) > 1 else value[0]
+        return copy.deepcopy(value)
 
 
 class Parsing(unittest.TestCase):
@@ -237,6 +264,8 @@ class Wlr(unittest.TestCase):
         def run(args, **kw):
             calls.append(args[1:])
             out = replies[tuple(args[1:])]
+            if isinstance(out, list):
+                out = out.pop(0)
             if isinstance(out, Exception):
                 raise out
             rc, stdout, stderr = out
@@ -285,6 +314,51 @@ class Wlr(unittest.TestCase):
         self.assertEqual(r.set_scale("HDMI-A-1", 1), (True, None))
         self.assertEqual(len(calls), 2)
 
+    def test_recreate_releases_the_output_before_enabling_its_known_mode(self):
+        output = outputs("lg-1080p")[0]
+        off = ("--output", output.name, "--off")
+        on = ("--output", output.name, "--on", "--mode", "1920x1080@60.000Hz", "--scale", "1")
+        run, calls = self.runner({off: (0, "", ""), on: (0, "", "")})
+        self.assertEqual(Randr(run=run).recreate(output), (True, None))
+        self.assertEqual(calls, [list(off), list(on)])
+
+    def test_recreate_disable_failure_does_not_change_the_mode(self):
+        output = outputs("lg-1080p")[0]
+        off = ("--output", output.name, "--off")
+        run, calls = self.runner({off: (1, "", "disable refused")})
+        self.assertEqual(Randr(run=run).recreate(output), (False, "disable refused"))
+        self.assertEqual(calls, [list(off)])
+
+    def test_recreate_enable_failure_restores_the_known_mode(self):
+        output = outputs("lg-1080p")[0]
+        off = ("--output", output.name, "--off")
+        on = ("--output", output.name, "--on", "--mode", "1920x1080@60.000Hz", "--scale", "1")
+        run, calls = self.runner({off: (0, "", ""),
+                                  on: [(1, "", "enable refused"), (0, "", "")]})
+        self.assertEqual(Randr(run=run).recreate(output), (False, "enable refused"))
+        self.assertEqual(calls, [list(off), list(on), list(on)])
+
+    def test_recreate_restore_failure_still_tries_to_enable_the_output(self):
+        output = outputs("lg-1080p")[0]
+        off = ("--output", output.name, "--off")
+        on = ("--output", output.name, "--on", "--mode", "1920x1080@60.000Hz", "--scale", "1")
+        fallback = ("--output", output.name, "--on")
+        run, calls = self.runner({off: (0, "", ""), on: (1, "", "mode refused"),
+                                  fallback: (1, "", "enable refused")})
+        ok, error = Randr(run=run).recreate(output)
+        self.assertFalse(ok)
+        self.assertIn("restoring the output failed: mode refused", error)
+        self.assertIn("enabling the output failed: enable refused", error)
+        self.assertEqual(calls, [list(off), list(on), list(on), list(fallback)])
+
+    def test_recreate_leaves_unknown_or_disabled_outputs_alone(self):
+        for current, enabled in ((None, True), (mode("1920x1080@60000"), False)):
+            with self.subTest(current=current, enabled=enabled):
+                output = Output("HDMI-A-1", enabled=enabled, current=current)
+                run, calls = self.runner({})
+                self.assertFalse(Randr(run=run).recreate(output)[0])
+                self.assertEqual(calls, [])
+
 
 class Keeping(unittest.TestCase):
     def setUp(self):
@@ -292,8 +366,9 @@ class Keeping(unittest.TestCase):
         self.settings = FakeSettings()
         self.logged = []
         self.now = 100.0
+        self.scanout = FakeScanout()
         self.d = Display(self.randr, self.settings, lambda kind, **f: self.logged.append({"kind": kind, **f}),
-                         lambda: self.now)
+                         lambda: self.now, scanout=self.scanout)
 
     def current(self):
         return self.randr.outs[0].current.key
@@ -511,6 +586,113 @@ class Keeping(unittest.TestCase):
         self.assertEqual(out["preferred"]["label"], "4K (3840x2160), 30 Hz")
         self.assertEqual(len(out["modes"]), 39)
         json.dumps(out)  # it goes over a socket
+
+
+class ScanoutRecovery(unittest.TestCase):
+    def setUp(self):
+        self.randr = FakeRandr("lg-1080p")
+        self.scanout = FakeScanout()
+        self.settings = FakeSettings()
+        self.logged = []
+        self.now = 100.0
+        self.d = Display(self.randr, self.settings, lambda kind, **f: self.logged.append({"kind": kind, **f}),
+                         lambda: self.now, scanout=self.scanout)
+
+    def primary(self, destination=(0, 0, 3840, 2160), dimensions=(1920, 1080), plane=83, fb=686):
+        return {"connector": 35, "crtc": 94, "mode": list(dimensions),
+                "destination": list(destination), "plane": plane, "fb": fb, "source": [0, 0, 3840, 2160]}
+
+    def test_reported_1080p_with_a_confirmed_4k_destination_is_recreated(self):
+        bad = self.primary()
+        self.scanout.observations["HDMI-A-1"] = bad
+        self.randr.on_recreate = lambda output: self.scanout.observations.update(
+            {output.name: self.primary(destination=(0, 0, 1920, 1080))})
+        self.d.refresh("poll")
+        self.assertEqual(self.randr.recreates, ["HDMI-A-1"])
+        self.assertEqual(self.randr.sets, [], "the reported mode was already correct")
+        (event,) = [event for event in self.logged if event["kind"] == "scanout_recovery"]
+        self.assertEqual((event["observed"], event["ok"], event["error"]), (bad, True, None))
+        self.d.refresh("poll")
+        self.assertEqual(self.randr.recreates, ["HDMI-A-1"])
+
+    def test_a_4k_source_scaled_to_a_1080p_destination_is_healthy(self):
+        self.scanout.observations["HDMI-A-1"] = self.primary(destination=(0, 0, 1920, 1080))
+        self.d.refresh("poll")
+        self.assertEqual(self.randr.recreates, [])
+
+    def test_confirmation_allows_framebuffer_rotation(self):
+        self.scanout.observations["HDMI-A-1"] = [self.primary(fb=686), self.primary(fb=688)]
+        self.d.refresh("poll")
+        self.assertEqual(self.randr.recreates, ["HDMI-A-1"])
+
+    def test_a_transient_or_changing_mismatch_is_left_alone(self):
+        for second in (None, self.primary(destination=(0, 0, 1920, 1080)),
+                       self.primary(plane=95), self.primary(destination=(0, 0, 2560, 1440)),
+                       {**self.primary(), "connector": 44}, {**self.primary(), "crtc": 106}):
+            with self.subTest(second=second):
+                self.scanout.observations["HDMI-A-1"] = [self.primary(), second]
+                self.d.refresh("poll")
+                self.assertEqual(self.randr.recreates, [])
+
+    def test_a_post_modeset_plane_can_settle_before_confirmation(self):
+        self.scanout.observations["HDMI-A-1"] = self.primary()
+
+        def settle(seconds):
+            self.assertEqual(seconds, SCANOUT_SETTLE_S)
+            self.scanout.observations["HDMI-A-1"] = self.primary(destination=(0, 0, 1920, 1080))
+
+        with patch("couchmix_system.display.time.sleep", side_effect=settle) as waited:
+            self.d.refresh("poll")
+        waited.assert_called_once_with(SCANOUT_SETTLE_S)
+        self.assertEqual(self.randr.recreates, [])
+
+    def test_a_mode_transition_is_left_alone(self):
+        self.scanout.observations["HDMI-A-1"] = self.primary(dimensions=(3840, 2160))
+        self.d.refresh("poll")
+        self.assertEqual(self.randr.recreates, [])
+
+    def test_unavailable_scanout_does_not_reset_the_output(self):
+        self.scanout.error = "Cannot open DRM device"
+        self.d.refresh("poll")
+        self.assertEqual(self.randr.recreates, [])
+
+    def test_disabled_or_unknown_outputs_are_not_inspected(self):
+        self.randr.outs[0].enabled = False
+        self.d.refresh("poll")
+        self.randr.plug("headless")
+        self.randr.outs[0].current = None
+        self.d.refresh("poll")
+        self.assertEqual(self.scanout.reads, [])
+        self.assertEqual(self.randr.recreates, [])
+
+    def test_failed_recovery_is_not_repeated_on_every_poll(self):
+        self.scanout.observations["HDMI-A-1"] = self.primary()
+        self.randr.refuse_recreate = True
+        self.d.refresh("poll")
+        self.d.refresh("poll")
+        self.now += RETRY_S - 1
+        self.d.refresh("poll")
+        self.assertEqual(self.randr.recreates, ["HDMI-A-1"])
+        self.now += 1
+        self.d.refresh("poll")
+        self.assertEqual(self.randr.recreates, ["HDMI-A-1", "HDMI-A-1"])
+        self.assertFalse(self.logged[-1]["ok"])
+
+    def test_a_persistent_mismatch_is_bounded_even_after_success(self):
+        self.scanout.observations["HDMI-A-1"] = self.primary()
+        self.d.refresh("poll")
+        self.d.refresh("poll")
+        self.assertEqual(self.randr.recreates, ["HDMI-A-1"])
+
+    def test_only_the_oversized_output_is_recreated(self):
+        self.randr.plug("lg-1080p", "lg-1080p")
+        self.randr.outs[1].name = "HDMI-A-2"
+        self.scanout.observations = {"HDMI-A-1": self.primary(),
+                                     "HDMI-A-2": self.primary(destination=(0, 0, 1920, 1080), plane=95)}
+        self.d.refresh("poll")
+        self.assertEqual(self.randr.recreates, ["HDMI-A-1"])
+        self.assertTrue(all(output.enabled for output in self.randr.outs))
+        self.assertEqual([output.current for output in self.randr.outs], [mode("1920x1080@60000")] * 2)
 
 
 if __name__ == "__main__":

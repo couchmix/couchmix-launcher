@@ -10,6 +10,7 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 |---|---|
 | `couchmix_system/service.py` | The loop and the socket protocol (its docstring has every command and event), the supervisor link, power. |
 | `couchmix_system/display.py` | wlr-randr's output read (`--json`, or the plain text before 0.4), the mode rules, the player's choice with a 15 s trial; turning the outputs off and on with `wlopm`. |
+| `couchmix_system/scanout.py` | Read-only atomic KMS plane queries through libdrm, without root or DRM master. |
 | `couchmix_system/edid.py` | The mode the kernel command line's `video=` makes up for a TV that doesn't list it, told apart by the TV's EDID, so it's never picked. |
 | `couchmix_system/sound.py` | Which sink is the HDMI one, and volume and mute through `wpctl`, behind an interface tests fake. |
 | `couchmix_system/settings.py` | `~/couchmix/settings.json`, written atomically on a thread of its own. |
@@ -28,6 +29,38 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 | `pi/` | Checks that need the real Pi: `check_sound.py` (volume and mute against a PipeWire recording of the HDMI sink) and `check_restart.py` (a real Restart over a game with a save, timed). |
 
 ## Defaults
+
+The display service also checks the primary KMS plane after mode changes,
+game launch or resume, and screen wake, and during its normal display poll.
+The advertised mode alone cannot detect an oversized scanout plane. A Pi
+failure put a 3840×2160 destination into a 1920×1080 HDMI mode, cropping the
+TV view while compositor screenshots appeared correct.
+
+If two samples 100 ms apart confirm an oversized destination in the same
+mode, the service disables and re-enables that output at its current mode
+and scale. It retries re-enabling on failure and logs `scanout_recovery`.
+Attempts are limited to one per output and mode in five minutes. Healthy
+outputs, legitimate downscaling, and unavailable KMS queries cause no reset.
+The guard does not change the game's camera or require elevated privileges.
+
+For hardware validation, hold the Pi claim and start a game. Run:
+
+```sh
+PYTHONPATH="$HOME/couchmix-system" python3 "$HOME/couchmix-system/pi/check_display.py" \
+  --cycles 3 --exercise-recovery > /tmp/display-check.jsonl
+```
+
+This check samples physical planes across 4K, 1080p, 720p, Home/Resume and
+screen wake. It restores trial settings and wakes/resumes the game on exit.
+The recovery exercise supplies the captured mismatch to the real reset path;
+it does not claim to reproduce the original compositor trigger. Screenshots
+are deliberately excluded because they can temporarily hide this failure.
+
+The 2026-10-28 Pi run passed three cycles and 225 physical-plane samples,
+including wake, Home/Resume and the supplied-observation recovery exercise.
+The system suite passed 323 tests; 21 environment-dependent cases skipped.
+The original compositor trigger remains unconfirmed. This guard detects and
+repairs the observed scanout mismatch rather than patching labwc itself.
 
 - **Display:** 1920x1080 at 60 Hz (or 59.94); else the largest mode up to
   1080p at 50 Hz or more, of the TV's shape if it offers one; else the TV's

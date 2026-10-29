@@ -212,6 +212,7 @@ SUP_RETRY_S = 1.0
 DRM_EVERY_S = 1.0
 HOTPLUG_CHECKS_S = (0.5, 2.0, 5.0)  # labwc takes a moment to bring an output up
 DISPLAY_EVERY_S = 30.0
+DISPLAY_SETTLE_S = 0.5  # check scanout after mode, fullscreen and wake commits
 SOUND_EVERY_S = 60.0
 SOUND_SETTLE_S = 1.0  # PipeWire changes come in bursts
 MONITOR_RETRY_S = (5.0, 60.0)  # PipeWire away: look again after 5 s, then less often
@@ -379,7 +380,8 @@ class Service:
         self.settings = Settings(args.settings, self.log)
         cmdline = edid.read_cmdline(args.kernel_cmdline)
         self.display = Display(randr or Randr(args.wlr_randr, run), self.settings, self.log, time.monotonic,
-                               invented=lambda name: edid.invented(name, cmdline, args.drm))
+                               invented=lambda name: edid.invented(name, cmdline, args.drm),
+                               scanout=display.Scanout(root=args.drm))
         self.audio = audio or Wpctl(run)
         self.sound = Sound(self.audio, self.settings, self.log)
         self.wlopm = Wlopm(args.wlopm, run)
@@ -396,6 +398,7 @@ class Service:
         self.monitor = None
         self.monitor_retry = MONITOR_RETRY_S[0]
         self.sound_due = False
+        self.display_due = False
         self.drm = None
         self.sent = None  # the last state broadcast
         self.versions = {}
@@ -483,7 +486,19 @@ class Service:
             now = self.display.first()
             if (first and first.name) != (now and now.name):
                 self.sound_soon()  # the HDMI sink to use is the one on its port
+            self.check_display_soon()
         self.publish()
+
+    def check_display_soon(self):
+        """Check the physical plane after the compositor has settled."""
+        if not self.display_due:
+            self.display_due = True
+            self.after(DISPLAY_SETTLE_S, self.display_now)
+
+    def display_now(self):
+        self.display_due = False
+        if self.screen_power == "on":
+            self.refresh_display("settled")
 
     def display_poll(self):
         self.refresh_display("poll")
@@ -502,6 +517,7 @@ class Service:
     def trial_due(self, trial):
         if self.display.trial is trial:
             self.display.revert("timeout")
+            self.check_display_soon()
             self.publish()
 
     # ── the screen's power ──
@@ -531,6 +547,8 @@ class Service:
             self.read_screen_power()  # some of it may have taken
         self.log("output_power", on=on, outputs=names, ok=err is None, error=err,
                  took_ms=round((time.monotonic() - t0) * 1000), why=why, power=self.screen_power)
+        if on and err is None:
+            self.check_display_soon()
         return err
 
     # ── sound ──
@@ -806,6 +824,8 @@ class Service:
         if self.sup_state in FRONT_STATES and self.sup_state != was and self.screen_power == "off":
             self.set_screen_power(True, "game")
             self.publish()
+        if self.sup_state in FRONT_STATES and self.sup_state != was:
+            self.check_display_soon()
         # Only a state the supervisor has said counts: any other message can
         # come in before its status reply.
         if (self.power and self.power["state"] == "quitting" and self.sup_state is not None
@@ -843,12 +863,14 @@ class Service:
             if self.display.trial:
                 trial = self.display.trial
                 self.after(TRIAL_S, lambda: self.trial_due(trial))
+            self.check_display_soon()
             return {"ok": False, "error": err} if err else {"ok": True}
         if cmd == "keep_mode":
             err = self.display.keep()
             return {"ok": False, "error": err} if err else {"ok": True}
         if cmd == "revert_mode":
             self.display.revert()
+            self.check_display_soon()
             return {"ok": True}
         if cmd == "volume":
             step, value = msg.get("step"), msg.get("set")
@@ -1011,6 +1033,7 @@ class Service:
         # The mode first: the launcher's unit waits for READY (Before=), so
         # its first frame is already in the right mode.
         self.display_poll()
+        self.check_display_soon()
         power, err = self.read_screen_power()
         self.log("output_power_read", outputs=power, error=err, power=self.screen_power)
         sd_notify("READY=1")

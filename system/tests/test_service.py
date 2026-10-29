@@ -22,7 +22,7 @@ sys.path.insert(0, HERE)
 
 from couchmix_system import display, network, service  # noqa: E402
 from couchmix_system.service import Service  # noqa: E402
-from test_display import FakeRandr  # noqa: E402
+from test_display import FakeRandr, FakeScanout  # noqa: E402
 from test_edid import CMDLINE, TV_720P, sharp_with_the_kernels_mode  # noqa: E402
 from test_sound import HDMI0, HDMI1, FakeAudio  # noqa: E402
 
@@ -408,6 +408,42 @@ class Display(Base):
         first = self.start().wait(lambda m: m.get("event") == "system")
         self.assertEqual(first["sound"]["volume"], 80)
         self.assertTrue(self.logged("settings_unreadable"))
+
+
+class ScanoutRecovery(Base):
+    def setUp(self):
+        super().setUp()
+        self.patch(service, "DISPLAY_SETTLE_S", 0.05)
+
+    def arm_oversized_plane(self):
+        # Let the initial healthy display check finish before the event under test.
+        time.sleep(0.15)
+        probe = FakeScanout({"HDMI-A-1": {
+            "connector": 35, "crtc": 94, "plane": 83, "fb": 686,
+            "mode": [1920, 1080], "destination": [0, 0, 3840, 2160],
+        }})
+        self.svc.display.scanout = probe
+        self.randr.on_recreate = lambda output: probe.observations.update({output.name: None})
+
+    def wait_for_recovery(self):
+        deadline = time.monotonic() + 3
+        while not self.logged("scanout_recovery") and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(self.randr.recreates, ["HDMI-A-1"])
+        self.assertTrue(self.logged("scanout_recovery")[0]["ok"])
+
+    def test_resume_checks_the_physical_plane_without_waiting_for_the_poll(self):
+        self.start(sup_state="paused")
+        self.arm_oversized_plane()
+        self.sup.say({"event": "state", "state": "running"})
+        self.wait_for_recovery()
+
+    def test_screen_wake_checks_the_physical_plane(self):
+        client = self.start(sup_state="paused")
+        self.assertTrue(client.call("screen_power", on=False)["ok"])
+        self.arm_oversized_plane()
+        self.assertTrue(client.call("screen_power", on=True)["ok"])
+        self.wait_for_recovery()
 
 
 class Sound(Base):
