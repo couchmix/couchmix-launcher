@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest import mock
 import zipfile
@@ -86,6 +87,158 @@ class Install(unittest.TestCase):
         self.assertEqual(Path(root, "assets/world.cmxbundle").read_bytes(), b"chunk data")
         self.assertFalse(self.events[-1]["reused"])
         self.assertTrue((candidate / "published.json").is_file())
+
+    def test_cancelled_same_digest_worker_cannot_commit_or_clean_a_new_candidate(self):
+        home = self.trees / ".installed-v1"
+        old_blocked, new_blocked = threading.Event(), threading.Event()
+        release_old, release_new = threading.Event(), threading.Event()
+        lock = threading.Lock()
+        active = {"token": "old"}
+        calls, errors, results = {}, {}, {}
+        real_sync = dev_install.sync_dir
+
+        def held_sync(path):
+            real_sync(path)
+            name = threading.current_thread().name
+            if Path(path) == home and name in ("old", "new"):
+                calls[name] = calls.get(name, 0) + 1
+                if calls[name] == 2:
+                    (old_blocked if name == "old" else new_blocked).set()
+                    gate = release_old if name == "old" else release_new
+                    if not gate.wait(10):
+                        raise TimeoutError("test did not release installation sync")
+
+        def run(name):
+            def progress(*_):
+                if active["token"] != name:
+                    raise InterruptedError("preparation was cancelled")
+            def publish(operation):
+                with lock:
+                    progress()
+                    operation()
+            try:
+                results[name] = dev_install.prepare(
+                    str(self.trees), str(self.source), dev_install.source_key(self.source),
+                    validate.CAPS, 0, progress, publish, lambda **_: None)
+            except BaseException as error:
+                errors[name] = error
+
+        old = threading.Thread(target=run, args=("old",), name="old", daemon=True)
+        new = threading.Thread(target=run, args=("new",), name="new", daemon=True)
+        with mock.patch.object(dev_install, "sync_dir", side_effect=held_sync):
+            try:
+                old.start()
+                self.assertTrue(old_blocked.wait(5))
+                with lock:
+                    active["token"] = "new"
+                new.start()
+                self.assertTrue(new_blocked.wait(5))
+                target = home / validate.sha256_file(self.source)
+                self.assertTrue((target / "previous").is_dir())
+                self.assertFalse((target / "published.json").exists())
+                release_old.set()
+                old.join(5)
+                self.assertFalse(old.is_alive())
+                self.assertIsInstance(errors.get("old"), InterruptedError)
+                self.assertFalse((target / "published.json").exists())
+                self.assertTrue((target / "previous").is_dir())
+            finally:
+                release_old.set()
+                release_new.set()
+                if old.ident is not None:
+                    old.join(5)
+                if new.ident is not None:
+                    new.join(5)
+        self.assertFalse(new.is_alive())
+        self.assertNotIn("new", errors, errors)
+        self.assertEqual(Path(results["new"][1], "assets/world.cmxbundle").read_bytes(), b"chunk data")
+        self.assertTrue((target / "published.json").is_file())
+        self.assertFalse((target / "previous").exists())
+
+    def test_reuse_syncs_a_visible_marker_before_the_cancelled_publisher_finishes(self):
+        digest = validate.sha256_file(self.source)
+        target = self.trees / ".installed-v1" / digest
+        old_blocked, new_blocked = threading.Event(), threading.Event()
+        release_old, release_new = threading.Event(), threading.Event()
+        active = {"token": "old"}
+        lock = threading.Lock()
+        errors, results, reports = {}, {}, {}
+        real_sync = dev_install.os.fsync
+
+        def held_sync(fd):
+            name = threading.current_thread().name
+            marker = target / "published.json"
+            if name in ("old", "new") and marker.exists():
+                owned = dev_install.os.fstat(fd)
+                named = target.stat()
+                if (owned.st_dev, owned.st_ino) == (named.st_dev, named.st_ino):
+                    (old_blocked if name == "old" else new_blocked).set()
+                    gate = release_old if name == "old" else release_new
+                    if not gate.wait(10):
+                        raise TimeoutError("test did not release marker sync")
+            real_sync(fd)
+
+        def run(name):
+            def progress(*_):
+                if active["token"] != name:
+                    raise InterruptedError("preparation was cancelled")
+            def publish(operation):
+                with lock:
+                    progress()
+                    operation()
+            try:
+                results[name] = dev_install.prepare(
+                    str(self.trees), str(self.source), dev_install.source_key(self.source),
+                    validate.CAPS, 0, progress, publish,
+                    lambda **row: reports.setdefault(name, []).append(row))
+            except BaseException as error:
+                errors[name] = error
+
+        old = threading.Thread(target=run, args=("old",), name="old", daemon=True)
+        new = threading.Thread(target=run, args=("new",), name="new", daemon=True)
+        with mock.patch.object(dev_install.os, "fsync", side_effect=held_sync):
+            try:
+                old.start()
+                self.assertTrue(old_blocked.wait(5))
+                with lock:
+                    active["token"] = "new"
+                new.start()
+                self.assertTrue(new_blocked.wait(5))
+                self.assertTrue(new.is_alive())
+                self.assertNotIn("new", results)
+                release_new.set()
+                new.join(5)
+                self.assertFalse(new.is_alive())
+                self.assertNotIn("new", errors, errors)
+                self.assertEqual(reports["new"][-1]["phase"], "installed")
+                self.assertTrue(reports["new"][-1]["reused"])
+                self.assertEqual(reports["new"][-1]["asset_install_bytes"], 0)
+                self.assertTrue(old.is_alive())
+            finally:
+                release_new.set()
+                release_old.set()
+                if old.ident is not None:
+                    old.join(5)
+                if new.ident is not None:
+                    new.join(5)
+        self.assertIsInstance(errors.get("old"), InterruptedError)
+        self.assertEqual(Path(results["new"][1], "assets/world.cmxbundle").read_bytes(), b"chunk data")
+
+    def test_reuse_rejects_a_directory_replaced_during_its_metadata_sync(self):
+        _, root = self.prepare()
+        directory = Path(root).parent
+        before = directory.stat()
+        real_sync = dev_install.os.fsync
+        moved = self.base / "moved-installation"
+        def replace_during_sync(fd):
+            current = dev_install.os.fstat(fd)
+            if (current.st_dev, current.st_ino) == (before.st_dev, before.st_ino):
+                directory.rename(moved)
+                dev_install.shutil.copytree(moved, directory)
+            real_sync(fd)
+        with mock.patch.object(dev_install.os, "fsync", side_effect=replace_during_sync):
+            with self.assertRaisesRegex(ValueError, "replaced during validation"):
+                dev_install.checked_install(str(self.trees), directory.name)
 
     def test_startup_cleanup_removes_only_its_snapshot(self):
         self.trees.mkdir()

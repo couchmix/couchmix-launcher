@@ -69,12 +69,18 @@ def write_json(path, value):
         os.fsync(out.fileno())
 
 
-def read_json(path):
-    st = os.stat(path, follow_symlinks=False)
-    if not stat.S_ISREG(st.st_mode) or st.st_size > RECEIPT_LIMIT:
-        raise ValueError("invalid developer installation receipt")
-    with open(path, "rb") as source:
-        return json.loads(source.read(RECEIPT_LIMIT + 1))
+def read_json(path, dir_fd=None):
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=dir_fd)
+    with os.fdopen(fd, "rb") as source:
+        before = os.fstat(source.fileno())
+        if not stat.S_ISREG(before.st_mode) or before.st_size > RECEIPT_LIMIT:
+            raise ValueError("invalid developer installation receipt")
+        raw = source.read(RECEIPT_LIMIT + 1)
+        after = os.fstat(source.fileno())
+        if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+            raise ValueError("developer installation receipt changed during reading")
+        return json.loads(raw)
 
 
 def fingerprint(path):
@@ -93,14 +99,24 @@ def checked_install(base, digest):
     if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
         raise ValueError("invalid developer installation identity")
     directory = os.path.join(base, ".installed-v1", digest)
+    owned = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+                    | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        return checked_directory(directory, digest, owned)
+    finally:
+        os.close(owned)
+
+
+def checked_directory(directory, digest, owned):
+    before = os.fstat(owned)
     root = os.path.join(directory, "root")
-    for path in (directory, root):
-        if not stat.S_ISDIR(os.stat(path, follow_symlinks=False).st_mode):
-            raise ValueError("invalid developer installation tree")
-    published = read_json(os.path.join(directory, "published.json"))
+    root_before = os.stat("root", dir_fd=owned, follow_symlinks=False)
+    if not stat.S_ISDIR(before.st_mode) or not stat.S_ISDIR(root_before.st_mode):
+        raise ValueError("invalid developer installation tree")
+    published = read_json("published.json", dir_fd=owned)
     if published != {"version": VERSION, "sha256": digest}:
         raise ValueError("the developer installation was not durably published")
-    receipt = read_json(os.path.join(directory, "installed.json"))
+    receipt = read_json("installed.json", dir_fd=owned)
     if receipt["version"] != VERSION or receipt["sha256"] != digest:
         raise ValueError("stale developer installation format")
     files = receipt["required"]
@@ -120,6 +136,14 @@ def checked_install(base, digest):
                 raise ValueError("invalid installed content parent")
         if fingerprint(os.path.join(root, *name.split("/"))) != expected:
             raise ValueError("installed content changed; reinstall the developer cart")
+    # Another request may see the marker while its original publisher is
+    # cancelled in fsync. Complete that metadata sync before accepting reuse.
+    os.fsync(owned)
+    after = os.stat(directory, follow_symlinks=False)
+    root_after = os.stat(root, follow_symlinks=False)
+    if ((before.st_dev, before.st_ino) != (after.st_dev, after.st_ino)
+            or (root_before.st_dev, root_before.st_ino) != (root_after.st_dev, root_after.st_ino)):
+        raise ValueError("developer installation was replaced during validation")
     return receipt["validation"], root
 
 
@@ -201,6 +225,7 @@ def prepare(base, path, key, caps, reserve, progress, publish, report):
         if free < required:
             raise OSError("not enough storage to install the developer cart beside existing content")
     staging = tempfile.mkdtemp(prefix=".prepare-", dir=base)
+    owned_directory = None
     try:
         target = os.path.join(home, digest)
         if existing:
@@ -219,6 +244,10 @@ def prepare(base, path, key, caps, reserve, progress, publish, report):
             receipt = {"version": VERSION, "sha256": digest, "validation": validation,
                        "required": required_files(path, root, validation)}
             write_json(os.path.join(staging, "installed.json"), receipt)
+            write_json(os.path.join(staging, "publication.pending"),
+                       {"version": VERSION, "sha256": digest})
+            owned_directory = os.open(staging, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+                                      | getattr(os, "O_NOFOLLOW", 0))
             sync_dir(staging)
             progress()
             def install():
@@ -237,13 +266,13 @@ def prepare(base, path, key, caps, reserve, progress, publish, report):
             staging = None
             sync_dir(home)
             sync_dir(base)
-            # A renamed candidate is not reusable until both parent syncs
-            # succeeded. A crash here leaves an explicit repair candidate.
-            write_json(os.path.join(target, "published.json"),
-                       {"version": VERSION, "sha256": digest})
-            sync_dir(target)
+            # Commit only this request's directory after both parent syncs.
+            # A cancelled worker cannot mark or clean a newer SHA candidate.
+            publish(lambda: os.replace("publication.pending", "published.json",
+                                       src_dir_fd=owned_directory, dst_dir_fd=owned_directory))
+            os.fsync(owned_directory)
             root = os.path.join(target, "root")
-            shutil.rmtree(os.path.join(target, "previous"), ignore_errors=True)
+            shutil.rmtree("previous", dir_fd=owned_directory, ignore_errors=True)
         progress()
         # A unique temporary receipt belongs only to this preparation.
         fd, pending = tempfile.mkstemp(prefix=".receipt-", dir=sources)
@@ -263,5 +292,7 @@ def prepare(base, path, key, caps, reserve, progress, publish, report):
                asset_install_bytes=0 if existing else validation["unpacked_total"])
         return validation, root
     finally:
+        if owned_directory is not None:
+            os.close(owned_directory)
         if staging is not None:
             shutil.rmtree(staging, ignore_errors=True)
