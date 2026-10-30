@@ -194,7 +194,7 @@ class SettingsScreen(SystemBase):
         c.on_system({"reply_to": "info", "ok": True, "uptime_s": 93784, "temperature_c": 57.4,
                      "throttled": {"raw": "0x50000", "now": [], "since_boot": ["under-voltage", "throttled"]},
                      "versions": {"runner": "440d811b6b0a", "launcher": "11c2ae0f00ba", "system": "11c2ae0f00ba",
-                                  "spike": "11c2ae0f00ba-dirty", "os": "Debian GNU/Linux 13 (trixie)",
+                                  "console": "11c2ae0f00ba-dirty", "os": "Debian GNU/Linux 13 (trixie)",
                                   "kernel": "6.12.47+rpt-rpi-2712", "labwc": None}})
         self.to("about")
         lines = self.rows()

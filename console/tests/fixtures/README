@@ -1,0 +1,11 @@
+Native carts (milestone 021), from console/carts (its Makefile packs them
+here, in the sim image):
+
+  savecart.cmx    counts the frames it presents in its save,
+                  $HOME/savecart.sav: 8 bytes, little-endian, the magic
+                  0x5A5EDA7A then the count. It carries on from the count it
+                  finds there, and writes the save as its first frame is
+                  presented, then once a second, and as it quits (SDL_QUIT,
+                  which a SIGTERM is), each time whole to savecart.sav.part
+                  renamed over the last. With "--save-every 0" after its
+                  program in "exec", it writes only as it quits.

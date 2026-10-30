@@ -24,8 +24,8 @@ set -e
 MODE=${1:-screens}
 APPEARANCE=${APPEARANCE:-light}
 REPO=${REPO:-/repo}
-export SPIKE=$REPO/spike
-. "$SPIKE/sim/start-labwc.sh"
+export CONSOLE=$REPO/console
+. "$CONSOLE/sim/start-labwc.sh"
 wlr-randr --output HEADLESS-1 --custom-mode 1920x1080
 # labwc draws its pointer into the headless output, where grim sees it:
 # out to the bottom-right corner, all but its tip off the screen.
@@ -39,21 +39,21 @@ OUT=$REPO/launcher/results/sim-$MODE
 rm -rf "$RESULTS" "$OUT" && mkdir -p "$RESULTS" "$OUT"
 CARTS=/tmp/couchmix-carts
 rm -rf "$CARTS" && mkdir -p "$CARTS"
-cp "$SPIKE"/carts/out/*.cmx "$CARTS"/
+cp "$CONSOLE"/carts/out/*.cmx "$CARTS"/
 
-python3 "$SPIKE/bt/couchmix_bt.py" --backend fake --results "$RESULTS" > "$RESULTS/bt.out" 2>&1 &
+python3 "$CONSOLE/bt/couchmix_bt.py" --backend fake --results "$RESULTS" > "$RESULTS/bt.out" 2>&1 &
 if [ "$MODE" = screens ]; then
-  python3 "$SPIKE/tests/fake_library_supervisor.py" --carts "$CARTS" --play-seconds 120 \
+  python3 "$CONSOLE/tests/fake_library_supervisor.py" --carts "$CARTS" --play-seconds 120 \
     > "$RESULTS/supervisor.out" 2>&1 &
 elif [ "$MODE" = design ]; then
-  python3 "$SPIKE/tests/fake_library_supervisor.py" --seed design --play-seconds 600 \
+  python3 "$CONSOLE/tests/fake_library_supervisor.py" --seed design --play-seconds 600 \
     > "$RESULTS/supervisor.out" 2>&1 &
 else
-  python3 "$SPIKE/supervisor/couchmix_supervisor.py" --no-scope \
+  python3 "$CONSOLE/supervisor/couchmix_supervisor.py" --no-scope \
     --carts "$CARTS" --results "$RESULTS" --runner-arg=--fullscreen \
     --library /tmp/cm/library --downloads /tmp/cm/downloads --saves /tmp/cm/saves \
     > "$RESULTS/supervisor.out" 2>&1 &
-  python3 "$SPIKE/input/couchmix_input.py" --results "$RESULTS" > "$RESULTS/input.out" 2>&1 &
+  python3 "$CONSOLE/input/couchmix_input.py" --results "$RESULTS" > "$RESULTS/input.out" 2>&1 &
 fi
 # couchmix-system (the repo's system/), with power as a dry run and a
 # stand-in PipeWire; for the screens, a recorded 4K30 TV's wlr-randr too
@@ -93,7 +93,7 @@ status=0
 python3 "$REPO/launcher/sim/drive.py" "$MODE" --results "$RESULTS" --out "$OUT" \
   --appearance "$APPEARANCE" || status=$?
 if [ "$MODE" = real ] && [ $status -eq 0 ]; then
-  python3 "$SPIKE/bench/couchmix_bench.py" checks --only home_resume_coop,home_resume_sigstop \
+  python3 "$CONSOLE/bench/couchmix_bench.py" checks --only home_resume_coop,home_resume_sigstop \
     --pad none --cycles 10 --carts "$CARTS" --results "$RESULTS" || status=$?
 fi
 cp -r "$RESULTS"/. "$OUT"/

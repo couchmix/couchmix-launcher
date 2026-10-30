@@ -1,10 +1,10 @@
 """What the About section says: versions, and how the box is doing.
 
-Versions are read once, at start. The launcher, the spike and this service
+Versions are read once, at start. The launcher, the console services and this service
 are rsync'd copies on the Pi, not git checkouts: their deploy scripts
 write each one's git revision to a REVISION file next to it. A checkout
 (the sim, a laptop) is asked git instead. The runner's revision is its
-shim's (milestone 021): the source's hash, from the stamp spike/pi/setup.sh
+shim's (milestone 021): the source's hash, from the stamp console/pi/setup.sh
 writes when it builds it.
 
 Uptime, temperature and throttling are read on every ask.
@@ -62,7 +62,7 @@ def labwc_version(run=subprocess.run):
 
 
 def versions(dirs, runner_stamp, run=subprocess.run):
-    """dirs: {"launcher": path, "spike": path, "system": path}."""
+    """dirs: {"launcher": path, "console": path, "system": path}."""
     stamp = first_line(runner_stamp)
     return {"runner": stamp[:12] if stamp else None,
             **{name: revision(path, run) for name, path in dirs.items()},

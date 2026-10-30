@@ -7,7 +7,7 @@ against their mockups' screenshots (docs/design/shots), as
 test_launcher_ui's Design checks home.
 
 Against the fake library supervisor's design seed (the mockups' games),
-couchmix-bt's fake (spike/tests/fake_bt.py) with the mockup's Pro
+couchmix-bt's fake (console/tests/fake_bt.py) with the mockup's Pro
 Controller paired, and the real couchmix-system over a TV with the
 mockup's modes. Needs PySide6: in the sim, from the repo root,
 
@@ -26,17 +26,17 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from driver import Driver, SPIKE, qt  # noqa: E402
+from driver import Driver, CONSOLE, qt  # noqa: E402
 from test_settings_ui import System  # noqa: E402
 
-sys.path.insert(0, os.path.join(SPIKE, "tests"))
+sys.path.insert(0, os.path.join(CONSOLE, "tests"))
 
 if qt:
     from couchmix_launcher import console
     from couchmix_system.display import Mode, Output
 
 PRO = "E4:17:D8:00:00:01"
-MOCKS = os.path.join(os.path.dirname(SPIKE), "docs", "design", "shots")
+MOCKS = os.path.join(os.path.dirname(CONSOLE), "docs", "design", "shots")
 
 
 def design_tv():

@@ -532,7 +532,7 @@ class Backend(QObject):
         c = self.console
         if msg.get("event") == "state":
             state = msg.get("state") or "idle"
-            # The stand-in's rule: log the first frame after a state change,
+            # Log the first frame after a state change,
             # unless nothing will be drawn.
             self.pending_paint = None if state in GAME_FRONT else state
         elif msg.get("reply_to") == "status" and msg.get("ok"):

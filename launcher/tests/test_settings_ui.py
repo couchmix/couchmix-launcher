@@ -28,9 +28,9 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(REPO, "system"))
 sys.path.insert(0, os.path.join(REPO, "system", "tests"))
-from driver import Driver, SPIKE, qt  # noqa: E402
+from driver import Driver, CONSOLE, qt  # noqa: E402
 
-sys.path.insert(0, os.path.join(SPIKE, "tests"))
+sys.path.insert(0, os.path.join(CONSOLE, "tests"))
 
 from couchmix_system.service import Service  # noqa: E402
 from test_display import FakeRandr  # noqa: E402
@@ -53,7 +53,7 @@ class System:
         args = types.SimpleNamespace(
             listen=os.path.join(tmp, "system.sock"), socket=sup_sock, results=tmp,
             settings=os.path.join(tmp, "settings.json"), wlr_randr="wlr-randr", wlopm="wlopm", drm=os.path.join(tmp, "no-drm"),
-            kernel_cmdline=os.path.join(tmp, "no-cmdline"), power_dry_run=True, launcher_dir=os.path.join(REPO, "launcher"), spike_dir=SPIKE,
+            kernel_cmdline=os.path.join(tmp, "no-cmdline"), power_dry_run=True, launcher_dir=os.path.join(REPO, "launcher"), console_dir=CONSOLE,
             runner_stamp=os.path.join(tmp, "no-stamp"), **more)
         self.svc = Service(args, randr=self.randr, audio=self.audio, run=self.run)
         self.svc.start()

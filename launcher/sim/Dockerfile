@@ -7,7 +7,7 @@
 #   docker build -t m5-sim-systemd --build-arg BASE=couchmix-sim-systemd \
 #     --build-arg RUN_AS=root -f launcher/sim/Dockerfile launcher
 #
-# Both bases come from spike/sim/ (couchmix-sim, couchmix-sim-systemd).
+# Both bases come from console/sim/ (couchmix-sim, couchmix-sim-systemd).
 
 ARG BASE=couchmix-sim
 FROM ${BASE}

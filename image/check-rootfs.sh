@@ -1,6 +1,6 @@
 #!/bin/bash
 # Check a built image (milestone 020): its filesystems mounted read-only in
-# Docker against what image/customize.sh and spike/pi/steps make (units,
+# Docker against what image/customize.sh and console/pi/steps make (units,
 # the first-time setup's marker, no seed files, no Wi-Fi connections, no
 # SSH, no sudo for the user, the runner at the pin, no caches, no
 # per-device state), and against the dev Pi: its package list and which of
@@ -38,7 +38,7 @@ rm -f "$DIR/$NAME.devpi-packages.txt" "$DIR/$NAME.devpi-files.txt" "$DIR/$NAME.g
 # in it: when that revision is a commit here and the image wasn't -dirty.
 rev=${NAME##*-}
 if [[ $rev =~ ^[0-9a-f]{12}$ ]] && git cat-file -e "$rev^{commit}" 2> /dev/null; then
-  git ls-tree -r --name-only "$rev" spike launcher system > "$DIR/$NAME.git-files.txt"
+  git ls-tree -r --name-only "$rev" console launcher system > "$DIR/$NAME.git-files.txt"
 else
   echo "== $NAME isn't a commit here (or was -dirty): its code isn't compared with git's"
 fi

@@ -1,0 +1,31 @@
+[Unit]
+Description=Couchmix Launcher supervisor
+PartOf=couchmix.target
+# Five failures in a minute means restarting isn't working: reboot.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+OnFailure=couchmix-reboot@%n.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+# Raised from 5 s after a game record's fsync on the supervisor's loop waited
+# 25 s behind 1.5 GB of unflushed writes on the Pi's SD card. Those syncs are
+# now on the library's writer thread and nothing on the loop waits for the
+# disk, so 20 s is margin; still short enough to catch a real hang.
+WatchdogSec=20
+ExecStart=/usr/bin/python3 %h/couchmix-console/supervisor/couchmix_supervisor.py \
+  --carts %h/couchmix/carts --results %h/couchmix/results --runner-arg=--fullscreen
+Restart=on-failure
+RestartSec=1
+# Without this, OnFailure= (the reboot) fires on every crash, not only when
+# the start limit is hit. Needs systemd 254+.
+RestartMode=direct
+# Games run in their own scopes at CPUWeight=50; keep the console responsive.
+CPUWeight=200
+# Games are in separate scopes, so stopping this unit doesn't take them down.
+# The next supervisor reaps them on startup.
+KillMode=mixed
+
+[Install]
+WantedBy=couchmix.target

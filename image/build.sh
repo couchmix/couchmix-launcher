@@ -70,7 +70,7 @@ esac
 # it either way.
 TREE=$(git stash create)
 TREE=${TREE:-HEAD}
-SRC=(spike launcher system image)
+SRC=(console launcher system image)
 NAME=couchmix-launcher-$(date -u +%Y%m%d)-$REV
 
 echo "== builder"

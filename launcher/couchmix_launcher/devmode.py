@@ -26,7 +26,7 @@ mode screen (devmode) says whether it's on, and:
   be trusted with the code, so this is what keeps another key out.
 - on: SSH, keys, the bench's tools; Add a key (a new code) and Turn off,
   which asks first, on Cancel.
-- on a console set up by spike/pi/setup.sh (the dev Pi, or one whose user
+- on a console set up by console/pi/setup.sh (the dev Pi, or one whose user
   can sudo anyway): "On, set up by setup.sh", and no Turn off.
 
 Once it's on, Settings says so (About's section: "Developer mode on"),

@@ -1,18 +1,15 @@
 #!/bin/bash
 # Install the launcher on the Pi: its runtime from apt and its systemd user
-# unit, couchmix-launcher.service, in place of the pygame stand-in's. Run on
-# the Pi as the console user, with launcher/ in ~/couchmix-launcher
-# (spike/pi/setup.sh runs it; so does deploy.sh):
+# unit, couchmix-launcher.service. Run on the Pi as the console user, with launcher/ in ~/couchmix-launcher
+# (console/pi/setup.sh runs it; so does deploy.sh):
 #
-#   bash ~/couchmix-launcher/install-pi.sh [DEBS_DIR] [--units-only] [--standin] [--image]
+#   bash ~/couchmix-launcher/install-pi.sh [DEBS_DIR] [--units-only] [--image]
 #
 # DEBS_DIR: .debs fetched elsewhere, put in apt's cache first so apt
 # downloads only what's missing.
-# --units-only skips the packages. --standin switches back to the stand-in
-# (~/couchmix-spike/pi/systemd/couchmix-launcher.service); this script
-# without it switches to the Qt launcher again. Either way the launcher is
-# restarted if the console session (couchmix.target) is up. --image is for
-# building the SD card image (spike/pi/steps/session.sh): as root in its
+# --units-only skips the packages. The launcher is restarted if the console
+# session (couchmix.target) is up. --image is for
+# building the SD card image (console/pi/steps/session.sh): as root in its
 # chroot, with HOME the console user's, so no sudo, and no user manager to
 # reload or restart.
 
@@ -25,17 +22,14 @@ set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 UNITS="$HOME/.config/systemd/user"
-STANDIN_UNIT="$HOME/couchmix-spike/pi/systemd/couchmix-launcher.service"
 DEBS=""
 PACKAGES=1
-STANDIN=0
 IMAGE=0
 for arg in "$@"; do
   case "$arg" in
     --units-only) PACKAGES=0 ;;
-    --standin) STANDIN=1 ;;
     --image) IMAGE=1 ;;
-    -*) echo "unknown option $arg (usage: install-pi.sh [DEBS_DIR] [--units-only] [--standin] [--image])" >&2; exit 2 ;;
+    -*) echo "unknown option $arg (usage: install-pi.sh [DEBS_DIR] [--units-only] [--image])" >&2; exit 2 ;;
     *) DEBS=$arg ;;
   esac
 done
@@ -50,12 +44,7 @@ fi
 
 say() { printf '\n== %s\n' "$*"; }
 
-if [ $STANDIN = 1 ] && [ ! -f "$STANDIN_UNIT" ]; then
-  echo "no $STANDIN_UNIT: deploy the spike first (spike/pi/deploy.sh)" >&2
-  exit 1
-fi
-
-if [ $PACKAGES = 1 ] && [ $STANDIN = 0 ]; then
+if [ $PACKAGES = 1 ]; then
   say "packages"
   mapfile -t PKGS < <(grep -v '^#' "$HERE/packages.txt" | grep .)
   if [ -n "$DEBS" ]; then
@@ -75,11 +64,7 @@ mkdir -p "$UNITS"
 # ExecStart.
 rm -f "$UNITS/couchmix-launcher.service.d/slice-b.conf"
 rmdir "$UNITS/couchmix-launcher.service.d" 2>/dev/null || true
-if [ $STANDIN = 1 ]; then
-  cp "$STANDIN_UNIT" "$UNITS/couchmix-launcher.service"
-else
-  cp "$HERE/systemd/couchmix-launcher.service" "$UNITS/"
-fi
+cp "$HERE/systemd/couchmix-launcher.service" "$UNITS/"
 if [ $IMAGE = 1 ]; then
   say "done (the image: the launcher starts with the console session)"
   exit 0

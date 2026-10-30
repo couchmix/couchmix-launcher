@@ -1,5 +1,5 @@
 <?xml version="1.0"?>
-<!-- labwc config for the dev console: the Pi's (spike/pi/labwc/rc.xml) plus
+<!-- labwc config for the dev console: the Pi's (console/pi/labwc/rc.xml) plus
      the keys a keyboard over VNC needs, since there's no pad to press Home on.
 
      F1 and Escape send Home to the supervisor, whichever window has focus,
@@ -31,7 +31,7 @@
     <windowRule identifier="couchmix-game">
       <action name="WarpCursor" to="output" x="-1" y="-1" />
     </windowRule>
-    <!-- As on the Pi (spike/pi/labwc/rc.xml): a game's window maps below
+    <!-- As on the Pi (console/pi/labwc/rc.xml): a game's window maps below
          the launcher's, which may still show the starting screen, and the
          supervisor raises it once the launcher says it's clear. -->
     <windowRule identifier="couchmix-game">

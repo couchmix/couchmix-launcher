@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Restart over a paused game, against the real supervisor and runner
-(spike/supervisor running the native savecart in its jail): couchmix-system
+(console/supervisor running the native savecart in its jail): couchmix-system
 has the supervisor quit the game the way Quit does, the game writes its
 save on the way out, and only then is logind called. Needs bwrap with user
 namespaces, so it runs in the sim image with --privileged; from the repo
 root:
 
   docker run --rm --privileged -v "$PWD":/repo -w /repo/system m5-sim:m021 sh -c \
-    'SPIKE=/repo/spike . /repo/spike/sim/start-labwc.sh && python3 -m unittest tests.test_power_real'
+    'CONSOLE=/repo/console . /repo/console/sim/start-labwc.sh && python3 -m unittest tests.test_power_real'
 """
 
 import json
@@ -23,7 +23,7 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HERE)), "spike", "tests"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HERE)), "console", "tests"))
 
 from test_library_kit import FIXTURES, Supervisor  # noqa: E402
 
@@ -57,7 +57,7 @@ def savecart_saving_on_quit(path):
 
 @unittest.skipUnless(jail_works() and os.environ.get("WAYLAND_DISPLAY"),
                      "needs bwrap with user namespaces and a compositor (the sim image, --privileged, "
-                     "after spike/sim/start-labwc.sh)")
+                     "after console/sim/start-labwc.sh)")
 class RestartOverAGame(Base):
     def run_cmd(self, args, **kw):
         if args[0] == "systemctl":

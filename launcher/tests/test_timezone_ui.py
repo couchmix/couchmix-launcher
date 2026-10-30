@@ -30,11 +30,11 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from driver import Driver, SPIKE, qt  # noqa: E402
+from driver import Driver, CONSOLE, qt  # noqa: E402
 
-sys.path.insert(0, os.path.join(SPIKE, "tests"))
-sys.path.insert(0, os.path.join(os.path.dirname(SPIKE), "system", "sim"))
-sys.path.insert(0, os.path.join(os.path.dirname(SPIKE), "system", "tests"))
+sys.path.insert(0, os.path.join(CONSOLE, "tests"))
+sys.path.insert(0, os.path.join(os.path.dirname(CONSOLE), "system", "sim"))
+sys.path.insert(0, os.path.join(os.path.dirname(CONSOLE), "system", "tests"))
 
 ZONEINFO = "/usr/share/zoneinfo"
 

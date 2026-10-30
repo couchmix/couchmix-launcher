@@ -34,7 +34,7 @@ network in use asks twice. No press on the password keyboard is logged
 by name, here or in couchmix-input.
 
 The first-time setup runs while couchmix-system says it's wanted (its
-marker file, which an image for a new household has and spike/pi/setup.sh
+marker file, which an image for a new household has and console/pi/setup.sh
 doesn't write). Four steps, each a screen of the design's own with "Step N
 of 4" in the top bar: the pairing screen; Wi-Fi (skipped if the console is
 online already; its list's focus kept by network, Set up Wi-Fi later

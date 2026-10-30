@@ -3,7 +3,7 @@
 
 Run on the Pi with the console up. The probe cart plays a 440 Hz sine at
 amplitude 0.2; pw-record records the default sink's monitor (milestone
-001's method, spike/bench/couchmix_bench.py) for a few seconds at each
+001's method, console/bench/couchmix_bench.py) for a few seconds at each
 setting, set through couchmix-system's socket, and prints each one's RMS.
 Ends at volume 80, not muted.
 
