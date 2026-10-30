@@ -138,6 +138,8 @@ class Manifest:
         for a in exe:
             if not isinstance(a, str) or len(a.encode()) > MAX_ARG_LEN or "\0" in a:
                 raise Refused("bad_exec", f"\"exec\" has an item that isn't a string of at most {MAX_ARG_LEN} bytes")
+        if any(a == "--script-budget-profile" or a.startswith("--script-budget-profile=") for a in exe):
+            raise Refused("bad_exec", "\"exec\" may not select a developer script budget profile")
         if not path_inside(exe[0]):
             raise Refused("bad_exec", f"the program {exe[0][:200]!r} isn't a path inside the cart")
         self.exec = list(exe)
