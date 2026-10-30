@@ -1,9 +1,10 @@
 #!/bin/sh
-# Run the milestone 001 checks in the sim container (supervisor, Bluetooth
-# manager, couchmix-input, launcher). From console/:
+# Run the bench's checks in the sim container (supervisor, Bluetooth manager,
+# couchmix-input, launcher). From console/, with the launcher mounted (below):
 #
 #   docker run --rm -u root --privileged -v /dev:/dev --memory=1536m --memory-swap=1536m \
-#     -v "$PWD":/console couchmix-sim sh /console/sim/run-checks.sh [bench command and args]
+#     -v "$PWD":/console -v "$PWD/../launcher":/launcher -e COUCHMIX_LAUNCHER=/launcher \
+#     m5-sim sh /console/sim/run-checks.sh [bench command and args]
 #
 # --privileged also lets bwrap make the games' jails (user namespaces).
 #
@@ -20,13 +21,9 @@
 # The container memory limit stands in for the per-game cgroup, since there
 # is no systemd here to make scopes.
 #
-# COUCHMIX_LAUNCHER=<dir> runs the launcher (the repo's launcher/, mounted
-# at <dir>). It needs PySide6: use the m5-sim image (launcher/sim/Dockerfile).
-# Without it no launcher runs, and the checks that need one skip. From console/:
-#
-#   docker run --rm -u root --privileged -v /dev:/dev --memory=1536m --memory-swap=1536m \
-#     -v "$PWD":/console -v "$PWD/../launcher":/launcher -e COUCHMIX_LAUNCHER=/launcher \
-#     m5-sim sh /console/sim/run-checks.sh
+# COUCHMIX_LAUNCHER=<dir> is the launcher (the repo's launcher/, mounted at
+# <dir>), which the checks need. It needs PySide6: the m5-sim image
+# (launcher/sim/Dockerfile).
 #
 # COUCHMIX_SYSTEM=<dir> also runs couchmix-system (the repo's system/,
 # mounted at <dir>), with power as a dry run. Where the image has no
@@ -87,7 +84,8 @@ if [ -n "${COUCHMIX_LAUNCHER:-}" ]; then
   PYTHONPATH="$COUCHMIX_LAUNCHER" python3 -m couchmix_launcher --results "$RESULTS" \
     > "$RESULTS/launcher.out" 2>&1 &
 else
-  echo "no COUCHMIX_LAUNCHER: no launcher runs; its checks skip"
+  echo "set COUCHMIX_LAUNCHER to the launcher's directory (the repo's launcher/, mounted): the checks need it" >&2
+  exit 2
 fi
 
 [ $# -eq 0 ] && set -- checks --pad uinput

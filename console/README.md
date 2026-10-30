@@ -14,7 +14,7 @@ Launcher, Engine, and Studio product boundaries.
 | `bench/couchmix_bench.py` | Runs the milestone checks, perf, and audio tests against a live supervisor, with an optional uinput virtual gamepad. |
 | `bench/soak.py` | Milestone 010's soak: hours of play and kills against the live console, sampled every minute, and its summary (below). |
 | `carts/` | Test carts in C (`probe`, `hang`, `crash`, `memhog`, `hello_gl`, `hello_sdl3`, `static`); packed carts in `carts/out/`. |
-| `pi/` | Pi setup (its steps in `pi/steps/`, which the SD card image, `../image/`, runs too), deploy, the claim that keeps sessions from running on the Pi at once (`claim.sh`), labwc config, systemd user units, and the full run script. |
+| `pi/` | Pi setup (its steps in `pi/steps/`, which the SD card image, `../image/`, runs too), deploy, the claim that keeps sessions from running on the Pi at once (`claim.sh`), labwc config, and systemd user units. |
 | `sim/` | Docker images that stand in for the Pi: headless labwc, software GL, the runner's jail and the couchmix-1 runtime (`PKGS_RUNTIME`, from `pi/steps/packages.sh`), and optionally systemd. |
 
 ## On a Pi 5
@@ -98,15 +98,22 @@ the Pi) doesn't look at the claim: hold yours while you run it. `pi/claim.py` ha
 
 ## In Docker (no Pi)
 
+The checks need the launcher, so they run in the launcher's images
+(`m5-sim` and `m5-sim-systemd`, built on these; `../launcher/sim/Dockerfile`):
+
 ```sh
 docker build -t couchmix-sim -f sim/Dockerfile .
+docker build -t m5-sim -f ../launcher/sim/Dockerfile ../launcher
 docker run --rm -u root --privileged -v /dev:/dev --memory=1536m --memory-swap=1536m \
-  -v "$PWD":/console couchmix-sim sh /console/sim/run-checks.sh
+  -v "$PWD":/console -v "$PWD/../launcher":/launcher -e COUCHMIX_LAUNCHER=/launcher \
+  m5-sim sh /console/sim/run-checks.sh
 
 docker build -t couchmix-sim-systemd -f sim/Dockerfile.systemd .
+docker build -t m5-sim-systemd --build-arg BASE=couchmix-sim-systemd --build-arg RUN_AS=root \
+  -f ../launcher/sim/Dockerfile ../launcher
 docker run -d --name cm-sd --privileged --cgroupns=private -v /dev:/dev \
-  -v "$PWD":/console couchmix-sim-systemd
-docker exec cm-sd /console/sim/systemd-run-checks.sh
+  -v "$PWD":/console -v "$PWD/../launcher":/launcher m5-sim-systemd
+docker exec -e COUCHMIX_LAUNCHER=/launcher cm-sd /console/sim/systemd-run-checks.sh
 ```
 
 The supervisor tests that need real scopes (TasksMax, milestone 011) run

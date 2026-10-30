@@ -1,11 +1,12 @@
 #!/bin/sh
 # Inside the couchmix-sim-systemd container (as root): lay out the console tree the
 # way pi/setup.sh does, start headless labwc and the user units as "couch",
-# then run the checks. Usage: docker exec cm-sd /console/sim/systemd-run-checks.sh [bench args]
+# then run the checks. Usage, with COUCHMIX_LAUNCHER=<dir> (docker exec -e)
+# the repo's launcher/, mounted there, in the m5-sim-systemd image
+# (launcher/sim/Dockerfile): couchmix-launcher.service is its unit
+# (launcher/systemd), and the checks need it.
 #
-# With COUCHMIX_LAUNCHER=<dir> (docker exec -e), couchmix-launcher.service is
-# the Qt launcher's unit (launcher/systemd), run from <dir>: the repo's
-# launcher/, mounted there, in the m5-sim-systemd image (launcher/sim/Dockerfile).
+#   docker exec -e COUCHMIX_LAUNCHER=/launcher cm-sd /console/sim/systemd-run-checks.sh [bench args]
 #
 # couchmix-bt runs its fake backend, as in the plain sim: there's no BlueZ
 # here, so the real one fails until systemd gives up on it, the pairing
@@ -28,10 +29,12 @@ install -d -o $U -g $U $H/couchmix $H/couchmix/results $H/.config/systemd/user $
 ln -sfn /console $H/couchmix-console
 ln -sfn /console/carts/out $H/couchmix/carts
 cp /console/pi/systemd/* $H/.config/systemd/user/
-if [ -n "${COUCHMIX_LAUNCHER:-}" ]; then
-  ln -sfn "$COUCHMIX_LAUNCHER" $H/couchmix-launcher
-  cp "$COUCHMIX_LAUNCHER/systemd/couchmix-launcher.service" $H/.config/systemd/user/
+if [ -z "${COUCHMIX_LAUNCHER:-}" ]; then
+  echo "set COUCHMIX_LAUNCHER to the launcher's directory (the repo's launcher/, mounted): the checks need it" >&2
+  exit 2
 fi
+ln -sfn "$COUCHMIX_LAUNCHER" $H/couchmix-launcher
+cp "$COUCHMIX_LAUNCHER/systemd/couchmix-launcher.service" $H/.config/systemd/user/
 # With COUCHMIX_SYSTEM=<dir> (the repo's system/, mounted there),
 # couchmix-system runs from its own unit, with power as a dry run, and the
 # stand-ins in <dir>/sim/bin for a wlr-randr or PipeWire the image lacks.
