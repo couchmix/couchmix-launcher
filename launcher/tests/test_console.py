@@ -2805,7 +2805,7 @@ class Toasts(Base):
         self.assertEqual(c.toasts_said[-1], "Couldn't save Alpha. Any earlier save is kept.")
 
     def test_a_later_save_takes_back_couldnt_save(self):
-        """As in the stand-in. During a game the toast waits for the window,
+        """During a game the toast waits for the window,
         and a save that worked meanwhile makes it wrong."""
         c = self.connect(state="running")
         c.on_sup({"event": "save_failed", "game": "a1", "cart": "a1", "reason": "write_failed"})

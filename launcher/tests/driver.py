@@ -1,7 +1,7 @@
 """The real launcher, in-process and headless, for tests: the backend and
 its QML in an offscreen window drawn by Qt Quick's software renderer, with
 Qt's event loop pumped by the test. Presses go in the way couchmix-input
-sends them, as the stand-in's tests drove it (spike/tests/test_launcher_ui.py).
+sends them.
 
 Every QML warning is collected: a binding that throws only warns, so tests
 assert there were none. Needs PySide6 (the m5-sim image has it); `qt` is

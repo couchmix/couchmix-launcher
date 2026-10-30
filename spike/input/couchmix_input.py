@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """couchmix-input: every gamepad, for whichever UI is in front (milestone 004).
 
-The pad handling that used to live in the stand-in launcher, as a service
-with no window, so any UI only needs sockets. It reads every pad through
+The pad handling as a service with no window, so any UI only needs
+sockets. It reads every pad through
 SDL2's joystick and game controller subsystems (nothing else is
 initialized: no video, no audio), with the same hints and mapping file the
 runner uses, and:

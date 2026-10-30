@@ -11,7 +11,6 @@ Launcher, Engine, and Studio product boundaries.
 |---|---|
 | `runner/` | The runner (milestone 021): a cart's native program in a bubblewrap jail. `manifest.py` (the cart's manifest and its program's ELF header, shared with the validator), `jail.py` (the bwrap command, the seccomp filter, the game's pid), `wayland.py` (the game's security-context socket), `saves.py` (the save watcher), `pack.py` (a tree into a `.cmx`), `run.py` (`couchmix-run`, the jail from a shell) and `shim.c` (`couchmix-shim.so`, preloaded into every game: the heartbeat, the pause, the audio fade, fullscreen). The supervisor builds the jail itself. |
 | `supervisor/couchmix_supervisor.py` | Launches games in systemd scopes, runs the heartbeat watchdog, pauses (SIGSTOP or cooperative), switches focus with `wlrctl`, rejects bad carts, logs everything to `events.jsonl`. |
-| `launcher/couchmix_launcher.py` | The pygame stand-in launcher, now the fallback for the Qt one in the repo's `launcher/`. |
 | `bt/couchmix_bt.py` | Milestone 002's Bluetooth manager (`couchmix-bt` user service): pairs every gamepad in pairing mode while the launcher's pairing screen is open (milestone 012), forgets pads, and passes BlueZ's authorization requests on as prompts. Own socket, same JSON-lines style as the supervisor. |
 | `bench/couchmix_bench.py` | Runs the milestone checks, perf, and audio tests against a live supervisor, with an optional uinput virtual gamepad. |
 | `bench/soak.py` | Milestone 010's soak: hours of play and kills against the live console, sampled every minute, and its summary (below). |
@@ -42,8 +41,6 @@ Launcher, Engine, and Studio product boundaries.
 
    That copies the repo's `launcher/` too, and setup installs it: the Pi
    boots straight into labwc and the Qt launcher. Reboot if setup says so.
-   The stand-in (`launcher/couchmix_launcher.py`) is the fallback:
-   `bash ~/couchmix-launcher/install-pi.sh --standin` on the Pi.
 4. Pair a Bluetooth controller (`bluetoothctl`, then press the pad's pair button).
 5. Run everything (about 15 minutes).
    Claim the Pi first (Sharing the Pi, below), and run it detached so a

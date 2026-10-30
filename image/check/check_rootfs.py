@@ -351,7 +351,7 @@ def check_code(img, repo):
         check("couchmix-lsto has cap_net_raw, and only it", cap == LSTO_CAP, cap.hex())
     except OSError as e:
         check("couchmix-lsto", False, str(e))
-    r = img.run("python3", "-c", "from PySide6 import QtCore, QtQuick, QtNetwork; import pygame, evdev, dbus_fast; "
+    r = img.run("python3", "-c", "from PySide6 import QtCore, QtQuick, QtNetwork; import evdev, dbus_fast; "
                 "print('PySide6 on Qt', QtCore.qVersion())")
     check("the launcher's and services' Python modules import", r.returncode == 0,
           (r.stdout.strip().splitlines() or [""])[-1] + r.stderr.strip()[-300:])

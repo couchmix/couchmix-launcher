@@ -71,16 +71,13 @@ step_user_units() {
 step_launcher() {
   say "launcher (Qt Quick)"
   # The launcher is the repo's launcher/, which deploy.sh copies to
-  # ~/couchmix-launcher. Its install-pi.sh installs PySide6 and puts its unit
-  # in place of pi/systemd/couchmix-launcher.service, the pygame stand-in's,
-  # which stays the fallback:
-  #   bash ~/couchmix-launcher/install-pi.sh --standin
+  # ~/couchmix-launcher. Its install-pi.sh installs PySide6 and its unit.
   local install="$CM_HOME/couchmix-launcher/install-pi.sh"
   if ! live; then
     HOME="$CM_HOME" bash "$install" --image
   elif [ -f "$install" ]; then
     bash "$install"
   else
-    echo "no ~/couchmix-launcher: the stand-in launcher stays"
+    echo "WARNING: no ~/couchmix-launcher: nothing will start the launcher"
   fi
 }

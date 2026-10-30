@@ -1,8 +1,7 @@
 # Couchmix Launcher UI
 
 The Couchmix Launcher UI, in Qt Quick (QML) with Python for the sockets
-([milestone 005](../docs/MILESTONE_005.md)). It replaces the pygame stand-in
-in `spike/launcher/`, which stays as the fallback.
+([milestone 005](../docs/MILESTONE_005.md)).
 
 The full Launcher product also includes the console services, runner, and SD card
 image in this repository. See the [repository overview](../README.md).
@@ -21,7 +20,7 @@ image in this repository. See the [repository overview](../README.md).
 | `couchmix_launcher/brand.py` | The wordmark (`assets/`, the user's SVGs), drawn at the size it's shown. |
 | `qml/` | The screens: home, All games, Game info, Add a game, Settings and its pickers (the TV mode, Screen off after, a pad's Test and Forget), pairing, Change player order, the controller test, the Options menu, the power menu, dialogs, toasts, the starting screen and the veil a sleeping screen dims under. `Theme.qml` has the colours and type. |
 | `fonts/` | Figtree 600 to 800, and its licence (OFL): loaded at start, so nothing depends on the system's fonts. The screens draw the mockups' 500, 600 and 700 a step heavier (`Theme.qml`), to match the approved screenshots. |
-| `systemd/couchmix-launcher.service` | The user unit, under the stand-in's name, so `couchmix.target` and the bench use it. |
+| `systemd/couchmix-launcher.service` | The user unit, which `couchmix.target` and the bench use. |
 | `sim/` | The Docker image (`m5-sim`) and a headless run under labwc that screenshots every screen. |
 | `tests/` | Unit tests for the Console, the keyboard and the sentences; the launcher headless against the fake supervisor; the end-to-end library flow against the real one. |
 
@@ -127,7 +126,7 @@ bench runs against this launcher when `COUCHMIX_LAUNCHER` is set; see
 It's the default: `spike/pi/deploy.sh` copies `launcher/` to
 `~/couchmix-launcher` along with the spike, and the spike's `pi/setup.sh`
 runs `install-pi.sh`, which installs PySide6 from apt (`packages.txt`) and
-puts this unit in place of the stand-in's. To update only the launcher,
+puts this unit in place. To update only the launcher,
 from the Mac:
 
 ```sh
@@ -137,15 +136,6 @@ launcher/deploy.sh --who "<who>" pi@couchmix.local [--units-only]
 It restarts the launcher, so it waits while someone else holds the Pi's
 claim (`spike/pi/claim.sh`, the repo's `CLAUDE.md`); `--who` is your name
 on yours.
-
-The pygame stand-in is the fallback. On the Pi, switch to it and back:
-
-```sh
-bash ~/couchmix-launcher/install-pi.sh --standin
-bash ~/couchmix-launcher/install-pi.sh --units-only
-```
-
-Either restarts the launcher if the console is up.
 
 ## A keyboard
 

@@ -22,7 +22,7 @@ PKGS_NETWORK=(slirp4netns nftables libnftables1 python3-dnspython iproute2)
 PKGS_CONSOLE=(
   curl ca-certificates rsync
   labwc xwayland wlrctl wlr-randr wlopm grim wtype wayland-utils
-  python3 python3-pygame python3-evdev python3-dbus-fast fonts-dejavu-core
+  python3 python3-evdev python3-dbus-fast fonts-dejavu-core
   pipewire pipewire-pulse wireplumber pipewire-bin
   bluez mesa-utils-bin
   bubblewrap python3-seccomp

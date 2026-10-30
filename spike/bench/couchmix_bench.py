@@ -327,8 +327,8 @@ class Ctx:
         and a launch that beats that first frame leaves it all to be drawn
         from cold by the first Home (about 0.2 s of software rendering in
         the sim), which isn't the Home latency the checks measure. On the
-        Pi the launcher has long been up. Returns the record, or None (the
-        stand-in, or it never came)."""
+        Pi the launcher has long been up. Returns the record, or None (no
+        launcher, or it never came)."""
         deadline = time.monotonic() + timeout
         while True:
             # In file order: timestamps start again at every boot.
@@ -414,8 +414,7 @@ class Ctx:
 def sc_home_resume(ctx, mode):
     """Home and Resume latency over N cycles, and no frames while paused.
     Home suspends the game and the launcher paints its home screen, the
-    game's tile first and focused (milestone 014; the stand-in paints its
-    Home menu, on Resume): A resumes it either way. Without a pad, Home and
+    game's tile first and focused (milestone 014): A resumes it. Without a pad, Home and
     Resume go through the supervisor's socket. The metric names are the
     ones the bench has used since milestone 004 ("menu" is home now)."""
     a = ctx.args
@@ -450,7 +449,7 @@ def sc_home_resume(ctx, mode):
         t_pause_end = time.monotonic()
         m = ctx.sup.mark()
         if ctx.pad:
-            t_res = ctx.pad.tap("a")  # the suspended game's tile (the stand-in: Resume, first on its menu)
+            t_res = ctx.pad.tap("a")  # the suspended game's tile, first and focused
         else:
             t_res = time.monotonic()
             ctx.sup.call("resume", t=t_res)
@@ -505,10 +504,9 @@ def sc_home_resume(ctx, mode):
 
 
 def sc_stale_input(ctx, mode):
-    """Buttons pressed on the home screen over the suspended game (the
-    stand-in's Home menu) must not reach the game after Resume. Up and then
-    down: to the top bar and back to the game's tile (on the stand-in's
-    menu, round to its last item and back to Resume)."""
+    """Buttons pressed on the home screen over the suspended game must
+    not reach the game after Resume. Up and then down: to the top bar and
+    back to the game's tile."""
     if not ctx.pad:
         return {"skipped": "needs --pad uinput"}
     ctx.ensure_idle()
@@ -529,7 +527,7 @@ def sc_stale_input(ctx, mode):
     for b in ("x", "y", "up", "down"):
         pad.tap(b)
         time.sleep(0.15)
-    # A on the game (Resume on the stand-in), held across the resume.
+    # A on the game's tile, held across the resume.
     m = ctx.sup.mark()
     pad.down("a")
     ctx.sup.wait_state("running", m, 3)
@@ -562,12 +560,11 @@ def sc_home_library_resume(ctx):
     """Since milestone 014 Home shows home itself, the game suspended,
     first and focused: browse along the row and back, and A on the game's
     tile resumes it (its resume_press says "tile"). No frames while home is
-    up; the game plays on after. The stand-in keeps its Browse library on
-    the Home menu, which this no longer drives: skipped."""
+    up; the game plays on after."""
     if not ctx.pad:
         return {"skipped": "needs --pad uinput"}
     if not ctx.qt_launcher():
-        return {"skipped": "needs the Qt launcher (milestone 014's home; the stand-in keeps the old Home menu)"}
+        return {"skipped": "needs the launcher"}
     ctx.ensure_idle()
     ctx.sup.call("set_pause_mode", mode="coop")
     r, ev = ctx.launch("probe.cmx")
@@ -624,7 +621,7 @@ def sc_options_close(ctx):
     if not ctx.pad:
         return {"skipped": "needs --pad uinput"}
     if not ctx.qt_launcher():
-        return {"skipped": "needs the Qt launcher (the stand-in keeps the old Home menu)"}
+        return {"skipped": "needs the launcher"}
     ctx.ensure_idle()
     r, ev = ctx.launch("probe.cmx")
     if not ev:
@@ -757,10 +754,9 @@ def sc_launch_progress(ctx):
     supervisor's wlrctl focus, which has to succeed: labwc raises a window
     it activates. The game being active proves nothing here, as it has
     the keyboard from its map on, below the launcher, and a clear
-    launcher over it looks the same as none. The stand-in has no starting
-    screen: skipped."""
+    launcher over it looks the same as none."""
     if not ctx.qt_launcher():
-        return {"skipped": "needs the Qt launcher (the stand-in has no starting screen)"}
+        return {"skipped": "needs the launcher"}
     ctx.ensure_idle()
     time.sleep(1.0)  # the last check's game gone, the library drawn again
 
@@ -1022,8 +1018,7 @@ def bench_cart(path, name, *args, **manifest):
 
 def sc_launch_deadline(ctx):
     """A cart that never draws a frame is killed at the launch deadline, and the
-    launcher says it took too long to start (the Qt launcher's toast; the
-    stand-in's message line isn't logged)."""
+    launcher says it took too long to start (its toast)."""
     ctx.ensure_idle()
     starts = [e for e in ctx.sup_events() if e["kind"] == "supervisor_start"]
     deadline = (starts[-1].get("args") or {}).get("launch_deadline", 15.0) if starts else 15.0
@@ -1049,7 +1044,7 @@ def sc_launch_deadline(ctx):
         if told:
             break
         time.sleep(0.02)
-    # The stand-in says it on its message line, which it doesn't log.
+    # Without a launcher, the kill alone is checked.
     ok = (term and term.get("reason") == "launch_timeout" and killed_after is not None
           and deadline <= killed_after < deadline + 1 and (told or not ctx.qt_launcher()))
     shown = [e for e in ctx.launcher_events(launch["t"]) if e["kind"] == "launch_shown"]
@@ -1798,7 +1793,7 @@ def library_check(ctx):
     if not ctx.pad:
         return "needs --pad uinput"
     if not ctx.qt_launcher():
-        return "needs the Qt launcher (milestone 014's model; the stand-in keeps the old one)"
+        return "needs the launcher"
     if not ctx.sup.call("library").get("ok"):
         return "needs a supervisor with a library"
     return None
@@ -1916,7 +1911,7 @@ def sc_pad_lost_pairing(ctx):
     if not ctx.pad:
         return {"skipped": "needs --pad uinput"}
     if not ctx.qt_launcher():
-        return {"skipped": "needs the Qt launcher (milestone 014's home; the stand-in keeps the old Home menu)"}
+        return {"skipped": "needs the launcher"}
     bt, why = bt_client(ctx, fake=False)
     if why:
         return {"skipped": why}
@@ -2284,7 +2279,7 @@ def sc_launch_cancel(ctx):
     if not ctx.pad:
         return {"skipped": "needs --pad uinput"}
     if not ctx.qt_launcher():
-        return {"skipped": "needs the Qt launcher (the stand-in has no starting screen)"}
+        return {"skipped": "needs the launcher"}
     ctx.ensure_idle()
     wake_screen(ctx)
     time.sleep(1.0)

@@ -1097,8 +1097,7 @@ class Soak:
         self.sleep(self.input_rng.uniform(lo, hi))
 
     def qt_launcher(self):
-        """Whether the launcher is the Qt one (python3 -m couchmix_launcher),
-        not the pygame stand-in (couchmix_launcher.py): only the Qt one has
+        """Whether the launcher (python3 -m couchmix_launcher) is up: it has
         milestone 014's home and logs "painted". By its process, or, if it isn't
         running, its last start in the log (which may have rotated away
         on a console that has been up for days)."""
@@ -1686,7 +1685,7 @@ class Soak:
         ft = FramesTail(self.game["launch"].get("frames"))
         m = self.con.mark()
         if self.hands:
-            t = self.hands.tap("a")  # the suspended game, first and focused on home (Resume on the stand-in's menu)
+            t = self.hands.tap("a")  # the suspended game, first and focused on home
         else:
             t = now()
             self.con.call("resume", t=t)

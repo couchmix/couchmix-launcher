@@ -16,7 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libsdl2-dev libsdl3-dev libegl-dev libgles-dev libwayland-dev \
       labwc wlrctl grim wtype wayland-utils \
       libgl1-mesa-dri libegl-mesa0 libgles2 \
-      python3 python3-pygame python3-evdev python3-seccomp fonts-dejavu-core \
+      python3 python3-evdev python3-seccomp fonts-dejavu-core \
       bubblewrap procps psmisc \
     && rm -rf /var/lib/apt/lists/*
 

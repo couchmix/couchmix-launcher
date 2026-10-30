@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """The launcher itself, headless: the backend and its QML in an offscreen
-window, driven with pad presses and keys against the spike's fake library
-supervisor (spike/tests/fake_library_supervisor.py). The stand-in's
-Headless tests (spike/tests/test_launcher_ui.py), moved over, plus what
-only the Qt launcher has: the clear frame before a launch, the gate
-behind a game, toasts, and QML that never warns.
+window, driven with pad presses and keys against the fake library
+supervisor (spike/tests/fake_library_supervisor.py): the screens, the
+clear frame before a launch, the gate behind a game, toasts, and QML
+that never warns.
 
 Needs PySide6: in the sim, from the repo root,
 

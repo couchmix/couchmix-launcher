@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """The launcher against the real supervisor and library: milestone 003's
-task 7 flow, moved over from the stand-in (spike/tests/test_launcher_library.py)
-to drive the Qt launcher, with presses injected the way couchmix-input
-sends them (driver.py).
+task 7 flow, with presses injected the way couchmix-input sends them
+(driver.py).
 
 Pad presses type a cart's URL on the on-screen keyboard (the presses
 osk.plan() works out), the cart (the native savecart) downloads from the

@@ -1,8 +1,7 @@
 """The launcher's logic, without Qt: what's on screen, what each press does,
 and what goes to the supervisor, couchmix-input and couchmix-bt.
 
-Console is the stand-in launcher's behaviour (spike/launcher) minus the
-drawing. The Qt side (backend.py) feeds it socket messages and presses and
+Console is the launcher's behaviour minus the drawing. The Qt side (backend.py) feeds it socket messages and presses and
 reads its view methods (tiles(), page_view(), ...) after each one; QML only
 draws those and animates between them. So everything a press can do is
 testable here with fake sockets (tests/test_console.py).
