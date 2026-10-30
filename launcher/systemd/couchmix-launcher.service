@@ -1,5 +1,5 @@
 [Unit]
-Description=Couchmix launcher (Qt Quick)
+Description=Couchmix Launcher (Qt Quick)
 PartOf=couchmix.target
 After=couchmix-supervisor.service couchmix-input.service
 # Five failures in a minute means restarting isn't working: reboot, as for

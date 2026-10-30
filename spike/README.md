@@ -1,8 +1,10 @@
-# Milestone 001 spike
+# Couchmix Launcher console services and Pi tooling
 
-Throwaway code for [MILESTONE_001](../docs/MILESTONE_001.md): the Pi display
-model, a stand-in launcher, a supervisor, a patched runner, and test carts.
-What survives is the measurements, the decisions, the carts, and the Pi config.
+This directory started with the [milestone 001 spike](../docs/MILESTONE_001.md).
+It now holds Couchmix Launcher's supervisor, sandboxed runner, library, input and
+Bluetooth services, Pi setup, and test infrastructure. The earlier launcher
+prototypes remain here too. See the [repository overview](../README.md) for the
+Launcher, Engine, and Studio product boundaries.
 
 ## Layout
 

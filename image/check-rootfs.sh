@@ -34,7 +34,7 @@ cd "$(dirname "$0")/.."
 REPO=$(pwd)
 
 rm -f "$DIR/$NAME.devpi-packages.txt" "$DIR/$NAME.devpi-files.txt" "$DIR/$NAME.git-files.txt"
-# git's files at the image's revision (couchmix-<date>-<rev>), for the code
+# git's files at the image's revision (couchmix-launcher-<date>-<rev>), for the code
 # in it: when that revision is a commit here and the image wasn't -dirty.
 rev=${NAME##*-}
 if [[ $rev =~ ^[0-9a-f]{12}$ ]] && git cat-file -e "$rev^{commit}" 2> /dev/null; then

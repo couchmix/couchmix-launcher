@@ -1,3 +1,3 @@
 [Unit]
-Description=Couchmix spike (supervisor, input, launcher, Bluetooth manager and system)
+Description=Couchmix Launcher (supervisor, input, launcher, Bluetooth manager and system)
 Wants=couchmix-supervisor.service couchmix-input.service couchmix-launcher.service couchmix-bt.service couchmix-system.service

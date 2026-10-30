@@ -1,7 +1,9 @@
-# Couchmix launcher feature scope
+# Couchmix Launcher feature scope
 
-Selected features for the native Couchmix console on Raspberry Pi 5 and the native
-Mac development and testing environment. Features marked optional remain optional.
+Selected features for Couchmix Launcher on Raspberry Pi 5 and its Mac development
+and testing environment. Couchmix Engine and Couchmix Studio have separate
+[product scopes](../README.md#the-couchmix-products). Features marked optional
+remain optional.
 Implementation order remains open.
 
 ## Scope decisions
@@ -11,8 +13,8 @@ Implementation order remains open.
   scope.
 - Use the cart's player metadata and the console's controllers (a clone of each
   player's pad) for local multiplayer.
-- Couchmix always has an active local profile. Use the active profile as the game's
-  anchor profile for saves and play history.
+- Couchmix Launcher always has an active local profile. Use the active profile as
+  the game's anchor profile for saves and play history.
 
 ## A First setup and startup
 
@@ -269,6 +271,10 @@ Implementation order remains open.
 - Full console reset.
 
 ## T Mac development and testing
+
+This section covers Launcher's development client and console simulator. The
+current tools stay in this repository; Studio can use them for game-building
+workflows.
 
 MVP:
 

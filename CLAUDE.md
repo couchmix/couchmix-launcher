@@ -1,4 +1,15 @@
-# Couchmix
+# Couchmix Launcher
+
+This repository contains Couchmix Launcher, the Raspberry Pi 5 game launcher
+and its console services: the library, supervisor, sandboxed runner, input,
+Bluetooth, device setup, and SD card image. Couchmix is the umbrella name;
+Couchmix Engine is the custom game engine optimized for the Pi 5 GPU, and
+Couchmix Studio is the toolbox for building games with AI.
+
+The developer tools in `dev/` remain Launcher's development client and cart
+packer. See [README.md](README.md) for the product boundaries and naming rules.
+Keep shared platform identifiers, device paths, and historical milestone names
+as they are when updating product labels.
 
 ## Claim the Pi before you use it
 

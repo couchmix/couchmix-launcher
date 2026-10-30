@@ -1,5 +1,5 @@
 #!/bin/bash
-# Makes Raspberry Pi OS Lite into a Couchmix console for a household: runs
+# Makes Raspberry Pi OS Lite into a Couchmix Launcher console for a household: runs
 # in the image's arm64 chroot, as root (image/inside.sh), with the checkout
 # at $CM_REPO. The console's own steps are setup.sh's (spike/pi/steps, in
 # image mode); what's here is only the image's: its user, Couchmix's code,
@@ -115,7 +115,7 @@ step_launcher
 
 say "what the image is"
 cat > /etc/couchmix-release <<EOF
-# The Couchmix image this console was made from (image/build.sh).
+# The Couchmix Launcher image this console was made from (image/build.sh).
 IMAGE=$CM_IMAGE_NAME
 REVISION=$CM_REVISION
 RUNTIME=couchmix-1
@@ -171,7 +171,7 @@ say "the first boot enables nothing by preset"
 # image is built is what the console runs.
 mkdir -p /etc/systemd/system-preset
 cat > /etc/systemd/system-preset/00-couchmix.preset <<'EOF'
-# The Couchmix image (image/customize.sh): the units enabled when it was
+# The Couchmix Launcher image (image/customize.sh): the units enabled when it was
 # built are the console's; no others are enabled by preset, on the first
 # boot or after.
 disable *

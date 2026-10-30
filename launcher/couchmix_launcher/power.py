@@ -65,7 +65,7 @@ class PowerButton(QObject):
         self.devs = {}  # path -> (InputDevice, QSocketNotifier)
         try:
             self.inhibitor = subprocess.Popen(
-                ["systemd-inhibit", "--what=handle-power-key", "--who=Couchmix launcher",
+                ["systemd-inhibit", "--what=handle-power-key", "--who=Couchmix Launcher",
                  "--why=The power button opens the console's power menu", "--mode=block", "cat"],
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:

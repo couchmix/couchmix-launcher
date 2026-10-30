@@ -1,5 +1,5 @@
 [Unit]
-Description=Couchmix system: display mode, sound, restart and shutdown
+Description=Couchmix Launcher system: display mode, sound, restart and shutdown
 PartOf=couchmix.target
 # The launcher starts once the display mode is set (the service says READY
 # after its first pass), so its first frame is already in that mode.

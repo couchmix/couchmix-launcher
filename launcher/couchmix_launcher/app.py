@@ -1,4 +1,4 @@
-"""Couchmix launcher: home, All games, Game info, Add a game, Settings and
+"""Couchmix Launcher: home, All games, Game info, Add a game, Settings and
 pairing, in Qt Quick (QML) with Python for the sockets.
 
   python3 -m couchmix_launcher [--results DIR] [--windowed --size 1280x720]
@@ -102,7 +102,7 @@ def build(args, log, started=STARTED, power=True):
     view.setFormat(fmt)
     view.setColor(QColor(0, 0, 0, 0))
     view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
-    view.setTitle("Couchmix")
+    view.setTitle("Couchmix Launcher")
     view.setCursor(Qt.BlankCursor)
     gate = Gate(view, backend)
     view.installEventFilter(gate)

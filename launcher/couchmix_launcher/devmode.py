@@ -3,7 +3,7 @@ this in). Without Qt, so a press's effect is testable
 (tests/test_console_devmode.py).
 
 Every console runs the same image: no SSH, and the console's user can't
-sudo. Developer mode turns them on, for someone working on Couchmix, and
+sudo. Developer mode turns them on, for someone working on Couchmix Launcher, and
 couchmix-system does it (its devmode.py, and a root helper it starts
 through polkit); the launcher only draws and asks.
 
@@ -39,7 +39,7 @@ TAPS_SHOWN = 3  # the count-down's toast from this press on
 TAP_GAP_S = 4.0  # presses further apart than this start again
 TITLE = "Developer mode"
 OFF_LINE = ("Developer mode turns on SSH for a computer on this network, and gives it full control of the "
-            "console. It's for working on Couchmix.")
+            "console. It's for working on Couchmix Launcher.")
 NOT_INSTALLED = "This console doesn't have developer mode."
 ERRORS = {"failed": "That didn't work. Try again in a moment.",
           "timeout": "That took too long. Try again in a moment.",
@@ -333,7 +333,7 @@ class DevModeScreen:
             v["note"] = "If it isn't, choose Don't add: something else on this network has the code."
         elif st == "code":
             e = d["enroll"]
-            v["line"] = "On a computer on this network, in a Couchmix checkout:"
+            v["line"] = "On a computer on this network, in a Couchmix Launcher checkout:"
             v["code"] = spaced(e["code"])
             v["command"] = f"dev/couchmix-dev enroll {e['code']}"
             minutes = max(1, round(e["for_s"] / 60))

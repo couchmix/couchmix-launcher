@@ -1,5 +1,5 @@
 [Unit]
-Description=Couchmix input: every gamepad, for whichever UI is in front (spike)
+Description=Couchmix Launcher input: every gamepad, for whichever UI is in front
 PartOf=couchmix.target
 After=couchmix-supervisor.service
 

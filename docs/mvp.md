@@ -1,9 +1,12 @@
-# Couchmix MVP
+# Couchmix Launcher MVP
 
-The smallest useful Couchmix: a Raspberry Pi 5 on a TV where a household can add a
-cart (a `.cmx`, milestone 021) by URL, play it with controllers, keep their saves, and
-recover from a misbehaving game without touching a keyboard. The Mac runs the same
-launcher, supervisor, and runner stack for development.
+The smallest useful Couchmix Launcher: a Raspberry Pi 5 on a TV where a household
+can add a cart (a `.cmx`, milestone 021) by URL, play it with controllers, keep their
+saves, and recover from a misbehaving game without touching a keyboard. The Mac
+runs the same launcher, supervisor, and runner stack for development.
+
+This MVP covers Launcher. Couchmix Engine and Couchmix Studio have separate
+scopes; see the [product boundaries](../README.md#the-couchmix-products).
 
 Section letters match [launcher-features.md](launcher-features.md). Anything in that
 doc and not listed here is deferred.
@@ -161,6 +164,9 @@ supervisor must.
 - Write launcher, supervisor, and game logs to disk.
 
 ## T Mac development and testing
+
+These are Launcher's development-client requirements, implemented by
+`couchmix-dev`. Studio can use this client for its game-building workflows.
 
 - Register a local development project.
 - Watch source files, rebuild/repack, and restart the cartridge.

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the Couchmix SD card image from this checkout (milestone 020), in
+# Build the Couchmix Launcher SD card image from this checkout (milestone 020), in
 # Docker: Raspberry Pi OS Lite at the pin below, made into a household
 # console by image/customize.sh in an arm64 chroot. Needs Docker on an
 # Apple silicon Mac (an x86 host would emulate arm64: slow); nothing is
@@ -7,7 +7,7 @@
 #
 #   image/build.sh [--out DIR] [--cache DIR]
 #
-# --out (image/out by default) gets couchmix-<date>-<rev>.img.xz, its
+# --out (image/out by default) gets couchmix-launcher-<date>-<rev>.img.xz, its
 # .sha256, the build's log, an .info with the time and sizes, and the
 # records (the package list, what was installed for the build only, the
 # files of Couchmix's it took). --cache (image/cache) keeps the base image
@@ -71,7 +71,7 @@ esac
 TREE=$(git stash create)
 TREE=${TREE:-HEAD}
 SRC=(spike launcher system image)
-NAME=couchmix-$(date -u +%Y%m%d)-$REV
+NAME=couchmix-launcher-$(date -u +%Y%m%d)-$REV
 
 echo "== builder"
 docker build -q --platform linux/arm64 -t couchmix-image-builder image/builder

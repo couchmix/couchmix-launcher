@@ -1,14 +1,14 @@
-# The Couchmix SD card image
+# The Couchmix Launcher SD card image
 
-One image for every console (milestone 020): Raspberry Pi OS Lite (trixie,
-arm64) made into a Couchmix console that boots into the first-time setup,
-with SSH off and no sudo. Built in Docker on an Apple silicon Mac; nothing
-is installed on the Mac and none of its disks is written.
+One image for every console (milestone 020): Raspberry Pi OS Lite (trixie, arm64)
+running Couchmix Launcher. It boots into the first-time setup, with SSH off and no
+sudo. Built in Docker on an Apple silicon Mac; nothing is installed on the Mac and
+none of its disks is written.
 
 ```sh
 image/build.sh [--out DIR] [--cache DIR]       # image/out and image/cache by default
-image/check-rootfs.sh OUT/couchmix-<date>-<rev>.img.xz          # read-only, plus the dev Pi's lists
-image/test-firstboot.sh OUT/couchmix-<date>-<rev>.img.xz        # the first boot and developer mode, in a container
+image/check-rootfs.sh OUT/couchmix-launcher-<date>-<rev>.img.xz # read-only, plus the dev Pi's lists
+image/test-firstboot.sh OUT/couchmix-launcher-<date>-<rev>.img.xz # the first boot and developer mode, in a container
 python3 -m unittest discover -s image/tests                     # the scripts, no Docker
 ```
 

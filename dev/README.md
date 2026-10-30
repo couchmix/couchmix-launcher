@@ -1,12 +1,17 @@
-# Making a game on the Mac
+# Developing games with Couchmix Launcher on the Mac
 
-`couchmix-dev` runs your game on a Couchmix console while you work on it:
+`couchmix-dev` runs your game with Couchmix Launcher while you work on it:
 the dev console in Docker, which you see and play in Screen Sharing, or a
 Pi on your network. You need Docker Desktop and macOS's own `python3`;
 nothing else gets installed.
 
+This is Launcher's development client. It and `couchmix-pack` stay in this
+repository as the client and cartridge packer that Couchmix Studio can use for
+its planned AI authoring and game-building workflows. See the
+[product boundaries](../README.md#the-couchmix-products).
+
 ```
-alias couchmix-dev="python3 ~/couchmix/dev/couchmix-dev"    # wherever your checkout is
+alias couchmix-dev="python3 ~/couchmix-launcher/dev/couchmix-dev"    # wherever your checkout is
 couchmix-dev up
 ```
 

@@ -1,5 +1,9 @@
 # Couchmix wordmark
 
+The shared wordmark is Couchmix. Use the product names Couchmix Launcher,
+Couchmix Engine, and Couchmix Studio in documentation and product labels; the
+wordmark assets keep their current names and lettering.
+
 The wordmark uses custom lettering from the approved soft-serif image concept. It is not a typeset font and has no font dependency. The SVG contains editable Bézier outlines, with the reference proportions and spacing preserved and raster edge noise smoothed.
 
 - `couchmix-wordmark.svg`: dark lettering on a transparent background.

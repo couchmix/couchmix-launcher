@@ -1,5 +1,5 @@
 [Unit]
-Description=Couchmix Bluetooth manager (spike)
+Description=Couchmix Launcher Bluetooth manager
 PartOf=couchmix.target
 
 [Service]

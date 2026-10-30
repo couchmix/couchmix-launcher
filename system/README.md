@@ -1,6 +1,6 @@
 # couchmix-system
 
-The box itself, for the launcher ([milestone 006](../docs/MILESTONE_006.md)):
+The device services for Couchmix Launcher ([milestone 006](../docs/MILESTONE_006.md)):
 a user service like couchmix-input that keeps the display in a good mode and
 the sound on HDMI at the player's volume, restarts and shuts the console
 down, and knows its versions and health. The launcher's Settings screen and

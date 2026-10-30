@@ -1,7 +1,7 @@
-# MVP status
+# Couchmix Launcher MVP status
 
-Every item in [mvp.md](mvp.md), checked on 2026-10-03 against the code on
-this branch (milestone 007, task 1), then updated for the gaps built after
+Every item in the [Couchmix Launcher MVP](mvp.md), checked on 2026-10-03 against
+the code on this branch (milestone 007, task 1), then updated for the gaps built after
 it: networking per game, the launcher's reboot fallback, the launch
 deadline's tests, Restart game, Browse library over a paused game, the
 starting screen, and bounded logs. The Mac flow (T, and B's and Q's Mac

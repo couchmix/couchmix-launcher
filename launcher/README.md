@@ -1,8 +1,11 @@
-# Couchmix launcher
+# Couchmix Launcher UI
 
-The console's launcher, in Qt Quick (QML) with Python for the sockets
+The Couchmix Launcher UI, in Qt Quick (QML) with Python for the sockets
 ([milestone 005](../docs/MILESTONE_005.md)). It replaces the pygame stand-in
 in `spike/launcher/`, which stays as the fallback.
+
+The full Launcher product also includes the console services, runner, and SD card
+image in this repository. See the [repository overview](../README.md).
 
 | Path | What |
 |---|---|
