@@ -826,6 +826,8 @@ class Supervisor:
         args.download_reserve = parse_bytes(args.download_reserve)
         self.library = store.Library(self)
         self.dev_checks = {}  # dev cart path -> (source stat identity, validation, unpacked tree)
+        dev_install.set_retirement(args.dev_trees, self.retire_dev_install,
+                                   lambda **fields: self.events.write("dev_install_retirement", **fields))
         # Wakes the serve loop when a client has output waiting.
         self.wake_r, self.wake_w = os.pipe()
         os.set_blocking(self.wake_r, False)
@@ -983,12 +985,6 @@ class Supervisor:
         return ok
 
     # ── launch ──
-    def cached_dev_cart(self, path):
-        cached = self.dev_checks.get(path)
-        if cached and (cached[2] is None or dev_install.cache_valid(cached[3])):
-            return cached
-        return None
-
     def check_dev_cart(self, cart, path):
         """A dev cart: a .cmx in --carts, installed below --dev-trees
         with durable content identity; or a tree there (a
@@ -1006,7 +1002,7 @@ class Supervisor:
                 return info, None, ("manifest_damaged", f"{cart}: {e.strerror}")
             return info, path, None
         key = self.dev_cart_key(path)
-        cached = self.cached_dev_cart(path)
+        cached = self.dev_checks.get(path)
         if cached and cached[0] == key:
             res, tree = cached[1], cached[2]
         else:
@@ -1023,9 +1019,17 @@ class Supervisor:
     def dev_cart_key(path):
         return dev_install.source_key(path)
 
-    @staticmethod
-    def remove_dev_preparations(paths):
+    def retire_dev_install(self, target, operation):
+        with self.lock:
+            game = self.game
+            if (self.library.closing or (game and (game.preparing
+                    or (game.tree and os.path.abspath(game.tree) == os.path.join(target, "root"))))):
+                return False
+            return operation()
+
+    def remove_dev_preparations(self, paths, recovery_paths):
         dev_install.remove_preparations(paths)
+        dev_install.retire_pending(self.args.dev_trees, recover=True, recovery_paths=recovery_paths)
 
     def new_game(self, key, gid, profile, label, save_dir, cache_dir, spec, man=None, tree=None):
         self.launch_seq += 1
@@ -1048,6 +1052,7 @@ class Supervisor:
         in fsync. Late workers can only remove their own staging directory.
         """
         deadline = game.prepare_deadline
+        borrower = dev_install.Borrower(self.args.dev_trees)
 
         def progress(*_):
             if game.prepare_cancel.is_set():
@@ -1074,16 +1079,18 @@ class Supervisor:
 
             res, tree = dev_install.prepare(
                 self.args.dev_trees, path, source_key, self.caps,
-                self.args.download_reserve, progress, publish, report)
+                self.args.download_reserve, progress, publish, report, borrower=borrower)
             progress()
             files = dev_install.cache_files(tree) if tree else {}
+            if files and not dev_install.cache_valid(files):
+                raise OSError("installed content changed during preparation; reinstall the developer cart")
             with self.lock:
                 if (self.game is not game or game.kill_reason or game.prepare_cancel.is_set()
                         or self.library.closing):
                     return
                 if self.dev_cart_key(path) != source_key:
                     raise OSError("the cart changed while it was being prepared; launch it again")
-                self.dev_checks[path] = (source_key, res, tree, files)
+                self.dev_checks[path] = (source_key, res, tree)
                 # Async clients were acknowledged already. Legacy clients get
                 # their one reply here, or from the existing pad-wait owner.
                 r = self.launch(**game.spec, relaunch=relaunch, preparing=game, conn=game.prepare_conn)
@@ -1110,6 +1117,8 @@ class Supervisor:
                     self.reply_preparation(game, r)
                     self.game = None
                     self.back_to_idle()
+        finally:
+            borrower.close()
 
     def check_library_game(self, gid):
         """Returns (rec, info, None) or (rec, info, (reason, detail)), or
@@ -1174,7 +1183,7 @@ class Supervisor:
                 self.dev_build(cart)
                 if not os.path.isdir(path):
                     source_key = self.dev_cart_key(path)
-                    cached = self.cached_dev_cart(path)
+                    cached = self.dev_checks.get(path) if preparing is not None else None
                     if not cached or cached[0] != source_key:
                         if preparing is not None:
                             return self.reject(key, None, "zip_damaged", "the cart changed while it was being prepared; launch it again")
@@ -2703,9 +2712,8 @@ class Supervisor:
             reply = {"ok": True}
             if game.game_id is None:
                 path = os.path.join(self.args.carts, game.cart)
-                cached = self.cached_dev_cart(path)
                 try:
-                    if not os.path.isdir(path) and (not cached or cached[0] != self.dev_cart_key(path)):
+                    if not os.path.isdir(path):
                         reply.update(preparing=True, prepare_within_s=DEV_PREPARE_SECONDS)
                 except OSError:
                     pass  # relaunch reports a missing cart in the usual way
@@ -3023,8 +3031,9 @@ class Supervisor:
         # enter this list. Cleaning a crashed worker's large tree stays off
         # the loop just like cleaning a retired tree after a successful swap.
         stale = dev_install.stale_preparations(self.args.dev_trees)
-        if stale:
-            threading.Thread(target=self.remove_dev_preparations, args=(stale,), daemon=True).start()
+        recoveries = dev_install.retirement_snapshot(self.args.dev_trees)
+        if stale or os.path.isdir(self.args.dev_trees):
+            threading.Thread(target=self.remove_dev_preparations, args=(stale, recoveries), daemon=True).start()
         with self.lock:
             self.library.reap_stale_worker()
             self.library.reconcile()

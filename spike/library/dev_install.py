@@ -13,11 +13,25 @@ import tempfile
 import time
 import zipfile
 
-from library import validate
+from library import dev_retirement, validate
+
+Borrower = dev_retirement.Borrower
+set_retirement = dev_retirement.set_retirement
+retire_pending = dev_retirement.retire_pending
+retirement_snapshot = dev_retirement.retirement_snapshot
 
 VERSION = 1
 RECEIPT_LIMIT = 8 * validate.MiB
-BUNDLE_LIMIT = 4096
+FILE_LIMIT = validate.CAPS["entries"]
+# JSON can expand each ZIP pathname byte into a six-byte escape. Stat fields
+# need at most 128 bytes per regular file under the existing integer bounds.
+INSTALL_RECEIPT_LIMIT = (RECEIPT_LIMIT + 6 * validate.CAPS["directory_bytes"]
+                         + FILE_LIMIT * 128)
+
+
+def receipt_limit(path):
+    return (INSTALL_RECEIPT_LIMIT if os.path.basename(os.fsdecode(path)) == "installed.json"
+            else RECEIPT_LIMIT)
 
 
 def stale_preparations(base):
@@ -60,8 +74,8 @@ def sync_dir(path):
 
 
 def write_json(path, value):
-    raw = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
-    if len(raw) > RECEIPT_LIMIT:
+    raw = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    if len(raw) > receipt_limit(path):
         raise OSError("the developer installation receipt exceeds its bound")
     with open(path, "xb") as out:
         out.write(raw)
@@ -70,12 +84,13 @@ def write_json(path, value):
 
 
 def read_json(path, dir_fd=None):
+    limit = receipt_limit(path)
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=dir_fd)
     with os.fdopen(fd, "rb") as source:
         before = os.fstat(source.fileno())
-        if not stat.S_ISREG(before.st_mode) or before.st_size > RECEIPT_LIMIT:
+        if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
             raise ValueError("invalid developer installation receipt")
-        raw = source.read(RECEIPT_LIMIT + 1)
+        raw = source.read(before.st_size + 1)
         after = os.fstat(source.fileno())
         if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
                 after.st_size, after.st_mtime_ns, after.st_ctime_ns):
@@ -120,7 +135,8 @@ def checked_directory(directory, digest, owned):
     if receipt["version"] != VERSION or receipt["sha256"] != digest:
         raise ValueError("stale developer installation format")
     files = receipt["required"]
-    if not isinstance(files, dict) or len(files) > BUNDLE_LIMIT + 2:
+    if (not isinstance(files, dict) or len(files) > FILE_LIMIT
+            or len(files) != receipt["validation"]["files"]):
         raise ValueError("invalid developer installation files")
     program = receipt["validation"]["program"]["path"]
     if "manifest.json" not in files or program not in files:
@@ -136,6 +152,9 @@ def checked_directory(directory, digest, owned):
                 raise ValueError("invalid installed content parent")
         if fingerprint(os.path.join(root, *name.split("/"))) != expected:
             raise ValueError("installed content changed; reinstall the developer cart")
+    # Known repair leftovers belong to this validated directory, never its
+    # current SHA pathname after replacement.
+    dev_retirement.clean_previous_fd(owned)
     # Another request may see the marker while its original publisher is
     # cancelled in fsync. Complete that metadata sync before accepting reuse.
     os.fsync(owned)
@@ -147,44 +166,94 @@ def checked_directory(directory, digest, owned):
     return receipt["validation"], root
 
 
+def directory_fingerprint(path):
+    st = os.stat(path, follow_symlinks=False)
+    if not stat.S_ISDIR(st.st_mode):
+        raise ValueError("installed content parent is not a directory")
+    return [st.st_size, st.st_mode, st.st_mtime_ns, st.st_ctime_ns, st.st_dev, st.st_ino]
+
+
 def cache_files(root):
-    """Keep bounded required-file metadata for same-process reuse checks."""
-    receipt = os.path.join(os.path.dirname(root), "installed.json")
+    """Keep required file and parent metadata for same-process reuse checks."""
+    directory = os.path.dirname(root)
+    receipt = os.path.join(directory, "installed.json")
     required = read_json(receipt)["required"]
+    if (not isinstance(required, dict) or len(required) > FILE_LIMIT
+            or any(not validate.mf.path_inside(name) for name in required)):
+        raise ValueError("invalid developer installation cache metadata")
     result = {os.path.join(root, *name.split("/")): value for name, value in required.items()}
     result[receipt] = fingerprint(receipt)
-    published = os.path.join(os.path.dirname(root), "published.json")
+    published = os.path.join(directory, "published.json")
     result[published] = fingerprint(published)
+    parents = {directory, root}
+    for name in list(result):
+        parent = os.path.dirname(name)
+        while parent != directory:
+            parents.add(parent)
+            parent = os.path.dirname(parent)
+    for parent in parents:
+        result[parent] = directory_fingerprint(parent)
     return result
 
 
 def cache_valid(files):
     try:
-        return all(fingerprint(path) == value for path, value in files.items())
+        return all((directory_fingerprint(path) if stat.S_ISDIR(value[1]) else fingerprint(path)) == value
+                   for path, value in files.items())
     except (OSError, ValueError):
         return False
 
 
-def reuse(base, path, key):
+def reuse(base, path, key, borrower=None):
     try:
         record = read_json(locator(base, path))
         if record["version"] != VERSION or record["source"] != list(key):
             return None
+        if borrower is not None:
+            borrower.hold(record["sha256"])
         return checked_install(base, record["sha256"])
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
 def required_files(path, root, validation):
-    names = {"manifest.json", validation["program"]["path"]}
     with zipfile.ZipFile(path) as archive:
-        names.update(i.filename for i in archive.infolist() if i.filename.endswith(".cmxbundle"))
-    if len(names) > BUNDLE_LIMIT + 2:
-        raise OSError("the developer cart exceeds the installed bundle count bound")
+        names = {i.filename for i in archive.infolist() if not i.is_dir()}
+    if len(names) > FILE_LIMIT or len(names) != validation["files"]:
+        raise OSError("the developer cart exceeds the installed file count bound")
     return {name: fingerprint(os.path.join(root, *name.split("/"))) for name in sorted(names)}
 
 
-def prepare(base, path, key, caps, reserve, progress, publish, report):
+def receipt_storage_bound(path, validation):
+    """Reserve metadata storage from the actual archive names and file count."""
+    with zipfile.ZipFile(path) as archive:
+        names = [i.filename for i in archive.infolist() if not i.is_dir()]
+    if len(names) > FILE_LIMIT or len(names) != validation["files"]:
+        raise OSError("the developer cart exceeds the installed file count bound")
+    size = 4096 + len(json.dumps(validation, ensure_ascii=False).encode())
+    size += sum(len(json.dumps(name, ensure_ascii=False).encode()) + 128 for name in names)
+    if size > INSTALL_RECEIPT_LIMIT:
+        raise OSError("the developer installation receipt exceeds its bound")
+    return size
+
+
+def prepare(base, path, key, caps, reserve, progress, publish, report, borrower=None):
+    dev_retirement.ensure_retirement(base)
+    owned = borrower is None
+    borrower = borrower or Borrower(base)
+    recoveries = dev_retirement.retirement_snapshot(base)
+    try:
+        progress()
+        # Recover only intents that predate this request. A later cancellation
+        # keeps this request's previous installation until the next recovery.
+        dev_retirement.retire_pending(base, recover=True, recovery_paths=recoveries)
+        return prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, borrower)
+    finally:
+        if owned:
+            borrower.close()
+
+
+def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, borrower):
     """Prepare off the control loop. publish guards each visible rename.
 
     A stale worker may leave a complete, unreferenced immutable installation.
@@ -192,7 +261,7 @@ def prepare(base, path, key, caps, reserve, progress, publish, report):
     """
     started = time.monotonic()
     progress()
-    cached = reuse(base, path, key)
+    cached = reuse(base, path, key, borrower)
     if cached:
         report(phase="reuse", reused=True, took_s=time.monotonic() - started,
                asset_install_bytes=0)
@@ -212,6 +281,7 @@ def prepare(base, path, key, caps, reserve, progress, publish, report):
     digest = validate.sha256_file(path, progress=progress)
     hash_seconds = time.monotonic() - hashed
     progress()
+    borrower.hold(digest)
     try:
         existing = checked_install(base, digest)
     except (OSError, ValueError, KeyError, TypeError):
@@ -219,7 +289,7 @@ def prepare(base, path, key, caps, reserve, progress, publish, report):
     if not existing:
         free = shutil.disk_usage(base).free
         required = (validation["unpacked_total"] + validation["files"] * 4096
-                    + reserve + RECEIPT_LIMIT)
+                    + reserve + receipt_storage_bound(path, validation))
         report(phase="space", required_bytes=required, available_bytes=free,
                replacement_bytes=validation["unpacked_total"], archive_bytes=validation["size"])
         if free < required:
@@ -250,6 +320,8 @@ def prepare(base, path, key, caps, reserve, progress, publish, report):
                                       | getattr(os, "O_NOFOLLOW", 0))
             sync_dir(staging)
             progress()
+            dev_retirement.candidate(base, digest)
+            progress()
             def install():
                 if os.path.lexists(target):
                     # No current game can start this repair while preparation owns
@@ -272,7 +344,7 @@ def prepare(base, path, key, caps, reserve, progress, publish, report):
                                        src_dir_fd=owned_directory, dst_dir_fd=owned_directory))
             os.fsync(owned_directory)
             root = os.path.join(target, "root")
-            shutil.rmtree("previous", dir_fd=owned_directory, ignore_errors=True)
+            dev_retirement.clean_previous_fd(owned_directory)
         progress()
         # A unique temporary receipt belongs only to this preparation.
         fd, pending = tempfile.mkstemp(prefix=".receipt-", dir=sources)
@@ -280,8 +352,12 @@ def prepare(base, path, key, caps, reserve, progress, publish, report):
         os.unlink(pending)
         try:
             write_json(pending, {"version": VERSION, "source": list(key), "sha256": digest})
-            publish(lambda: os.replace(pending, locator(base, path)))
+            retirement = dev_retirement.ticket(base, locator(base, path), digest)
+            publish(lambda: dev_retirement.note_locator(
+                base, lambda: os.replace(pending, locator(base, path))))
             sync_dir(sources)
+            progress()
+            dev_retirement.ready(retirement)
         finally:
             if os.path.exists(pending):
                 os.unlink(pending)

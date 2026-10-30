@@ -36,6 +36,11 @@ def extract(path, *args, **kwargs):
     held("extract", path)
     return result
 mod.validate.validate, mod.validate.extract = validate, extract
+original_cache_valid = mod.dev_install.cache_valid
+def cache_valid(files):
+    held("cache", "receipt")
+    return original_cache_valid(files)
+mod.dev_install.cache_valid = cache_valid
 original_flush = mod.store.Writer.flush
 def flush(self):
     held("shutdown", "writer")
@@ -173,7 +178,7 @@ mod.main()
         self.assertEqual((self.tree() / "assets/version").read_bytes(), b"old")
         self.assertEqual(len(self.starts()), 1)
 
-    def test_cached_relaunch_skips_preparation_and_keeps_the_existing_reply(self):
+    def test_cached_relaunch_reuses_installed_content_through_the_worker(self):
         self.dev_cart()
         mark = self.c.mark()
         self.assertTrue(self.c.call("launch", cart="probe.cmx", async_prepare=True)["preparing"])
@@ -183,11 +188,43 @@ mod.main()
         gate = self.hold()
         mark = self.c.mark()
         reply = self.c.call("launch", cart="probe.cmx", async_prepare=True)
-        self.assertTrue(reply["ok"] and reply["pid"], reply)
-        self.assertNotIn("preparing", reply)
+        self.assertTrue(reply["ok"] and reply["preparing"], reply)
+        self.assertIsNone(reply["pid"])
         self.running(mark)
+        reused = [row for row in self.sup.events() if row["kind"] == "dev_install" and row["phase"] == "reuse"]
+        self.assertTrue(reused)
+        self.assertEqual(reused[-1]["asset_install_bytes"], 0)
         self.assertFalse((Path(self.root) / "entered-extract-probe.cmx").exists())
         gate.unlink()
+
+    def test_slow_cached_metadata_keeps_status_and_cancel_responsive(self):
+        self.dev_cart(data=cart(files=[("assets/world.cmxbundle", b"bundled content")]))
+        mark = self.c.mark()
+        self.c.call("launch", cart="probe.cmx", async_prepare=True)
+        self.running(mark)
+        bundle = self.tree() / "assets/world.cmxbundle"
+        before = bundle.stat()
+        self.c.call("quit")
+        self.ended(mark)
+        gate = self.hold("cache", "receipt")
+        mark = self.c.mark()
+        self.assertTrue(self.c.call("launch", cart="probe.cmx", async_prepare=True)["preparing"])
+        self.entered("cache", "receipt")
+        started = time.monotonic()
+        self.assertEqual(self.c.call("status", timeout=2)["state"], "launching")
+        self.assertTrue(self.c.call("quit", timeout=2)["cancelled"])
+        self.assertLess(time.monotonic() - started, 1)
+        self.assertEqual(self.ended(mark)["reason"], "cancelled")
+        gate.unlink()
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if self.c.call("status")["state"] == "idle":
+                break
+            time.sleep(.01)
+        after = bundle.stat()
+        self.assertEqual((before.st_ino, before.st_mtime_ns, before.st_ctime_ns),
+                         (after.st_ino, after.st_mtime_ns, after.st_ctime_ns))
+        self.assertEqual(len(self.starts()), 1)
 
     def test_supervisor_restart_reuses_a_durable_install_without_extracting(self):
         self.dev_cart(data=cart(files=[("assets/world.cmxbundle", b"bundled content")]))

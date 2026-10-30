@@ -372,8 +372,9 @@ responsive. Cancellation prevents the pending request from starting a game.
 The installation uses the archive SHA-256 and installation format as its
 identity. Validated installations survive supervisor restarts and Pi reboots.
 An unchanged archive reuses its installed tree without extracting or hashing
-its complete payload again. Changed manifest, program, or bundle metadata
-requires reinstallation. The game receives a read-only installed tree through
+its complete payload again. Packed developer launches verify file and parent
+metadata on the preparation worker. Status and Cancel remain available during
+that verification. Changed metadata for any installed file requires reinstallation. The game receives a read-only installed tree through
 the normal jail. Its launch deadline starts when its process does.
 
 Developer installations reside below `dev-trees/.installed-v1/`. Each archive
@@ -386,6 +387,19 @@ locators retain the archive digest and freshness fields, including change time.
 A cancelled or interrupted request cannot publish an incomplete installation.
 Existing installations remain usable if replacement runs out of storage.
 Saved player data remains outside these installation directories.
+
+Replacing an archive at the same source path retires its previous installation
+after the new source locator becomes durable. Other source references, active
+games, and preparation borrowers keep shared content installed. Retirement
+uses a guarded trash rename; synchronization and deletion stay off the control
+loop. A durable ticket records only that source's previous content identity.
+Restart recovery resumes known tickets and reclaims owned abandoned trash.
+A failed or cancelled locator commit keeps the previous installation usable.
+Candidate ownership tickets also precede publication. Cancellation and restart
+recovery reclaim unreferenced candidates through the same guarded trash path.
+Referenced candidates retain their content and remove known repair leftovers.
+Legacy flat developer trees lack content ownership receipts and remain preserved.
+This workflow creates no new flat trees. Confirm their ownership before removal.
 
 Supervisor `dev_install` events separate reuse, required storage, and completed
 installation. Completed events record validation, hashing, extraction, file

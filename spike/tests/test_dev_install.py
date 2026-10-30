@@ -78,7 +78,8 @@ class Install(unittest.TestCase):
                 self.prepare()
         digest = validate.sha256_file(self.source)
         candidate = home / digest
-        self.assertTrue((candidate / "installed.json").is_file())
+        self.assertEqual(home_syncs, 2)
+        self.assertFalse(candidate.exists())
         self.assertFalse((candidate / "published.json").exists())
         self.assertFalse(Path(dev_install.locator(str(self.trees), str(self.source))).exists())
         with self.assertRaises(FileNotFoundError):
