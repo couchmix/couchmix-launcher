@@ -48,16 +48,3 @@ is separate work as Studio takes shape.
   [MVP](docs/mvp.md), and [implementation status](docs/MVP_STATUS.md).
 - [Claim the shared Pi](CLAUDE.md#claim-the-pi-before-you-use-it) before deploying
   or running checks on it.
-
-## Naming
-
-Use **Couchmix Launcher** for this product and repository, **Couchmix Engine** for
-the game engine, and **Couchmix Studio** for the AI game-building tools. The shared
-wordmark remains **Couchmix**.
-
-The repository name is `couchmix-launcher`. Existing platform identifiers keep
-their names: `.cmx`, the `"couchmix"` manifest key, the `"couchmix-1"` runtime,
-`COUCHMIX_*` environment variables, and the console's services and sockets.
-Device usernames, hostnames, and state paths such as `couchmix@couchmix.local`
-and `~/couchmix/` also stay the same. Historical milestone records retain the
-terminology used at the time.
