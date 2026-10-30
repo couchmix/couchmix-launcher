@@ -12,7 +12,7 @@ image in this repository. See the [repository overview](../README.md).
 | `couchmix_launcher/backend.py` | Feeds the Console socket messages, presses and keys, and hands QML whatever changed. |
 | `couchmix_launcher/render.py` | Draws nothing while a game is in front (the gate), and the `painted`, `first_frame` and `frames` records the bench reads. |
 | `couchmix_launcher/app.py` | The window: native Wayland, app_id `couchmix-launcher`, fullscreen from the first frame. |
-| `couchmix_launcher/osk.py`, `library_ui.py` | The on-screen keyboards (a URL, a profile's name, a Wi-Fi password) and every sentence the UI says, moved over from the spike. |
+| `couchmix_launcher/osk.py`, `library_ui.py` | The on-screen keyboards (a URL, a profile's name, a Wi-Fi password) and every sentence the UI says. |
 | `couchmix_launcher/netsetup.py` | Settings > Network, joining and forgetting Wi-Fi, and the first-time setup (milestone 018), with its Wi-Fi country ("Finding Wi-Fi...", and the country list when no network says it: milestone 020), mixed into the Console. |
 | `couchmix_launcher/devmode.py` | Developer mode (milestone 020): the version line's presses, its screen, and Turn off's question, mixed into the Console. |
 | `couchmix_launcher/timezone.py` | The time zone (decided 2026-10-08): Settings > Time zone, its regions and then its cities over Settings (LB and RB a letter at a time), the zone under the setup's last step, mixed into the Console. |
@@ -68,7 +68,7 @@ draws every Settings section, every dialog, the power menu, toasts and the
 starting screen in both.
 
 The rest need PySide6, so they run in the sim image. From the repo root,
-after building `couchmix-sim` (`spike/README.md`):
+after building `couchmix-sim` (`console/README.md`):
 
 ```sh
 docker build -t m5-sim -f launcher/sim/Dockerfile launcher
@@ -79,8 +79,8 @@ docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tes
 docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_timezone_ui
 docker run --rm --network none --security-opt seccomp=unconfined \
   --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
-  -e SPIKE=/repo/spike -v "$PWD":/repo -w /repo/launcher m5-sim sh -c \
-  '. ../spike/sim/start-labwc.sh && python3 -m unittest -v tests.test_launcher_library'
+  -e CONSOLE=/repo/console -v "$PWD":/repo -w /repo/launcher m5-sim sh -c \
+  '. ../console/sim/start-labwc.sh && python3 -m unittest -v tests.test_launcher_library'
 ```
 
 `test_launcher_library` plays its games in the real jail (milestone 021),
@@ -119,12 +119,12 @@ committed).
 
 Screenshots (grim, 1920x1080) and logs land in `launcher/results/`. The
 bench runs against this launcher when `COUCHMIX_LAUNCHER` is set; see
-`spike/sim/run-checks.sh`, and `sim/init.sh` for the systemd sim.
+`console/sim/run-checks.sh`, and `sim/init.sh` for the systemd sim.
 
 ## On the Pi
 
-It's the default: `spike/pi/deploy.sh` copies `launcher/` to
-`~/couchmix-launcher` along with the spike, and the spike's `pi/setup.sh`
+It's the default: `console/pi/deploy.sh` copies `launcher/` to
+`~/couchmix-launcher` along with the console services, and `console/pi/setup.sh`
 runs `install-pi.sh`, which installs PySide6 from apt (`packages.txt`) and
 puts this unit in place. To update only the launcher,
 from the Mac:
@@ -134,7 +134,7 @@ launcher/deploy.sh --who "<who>" pi@couchmix.local [--units-only]
 ```
 
 It restarts the launcher, so it waits while someone else holds the Pi's
-claim (`spike/pi/claim.sh`, the repo's `CLAUDE.md`); `--who` is your name
+claim (`console/pi/claim.sh`, the repo's `CLAUDE.md`); `--who` is your name
 on yours.
 
 ## A keyboard
@@ -254,7 +254,7 @@ password keyboard: in order they'd spell it, so the launcher only counts
 them and couchmix-input logs them unnamed (`quiet`) while it's up.
 
 The first-time setup runs while couchmix-system says so (its marker,
-`~/couchmix/first-setup`, which `spike/pi/setup.sh` doesn't write): the
+`~/couchmix/first-setup`, which `console/pi/setup.sh` doesn't write): the
 pairing screen (A is Next), Wi-Fi (skipped when the console is online
 already, by cable or the Imager's settings; "Set up Wi-Fi later" is always
 the list's last row in view, and Up from the first network goes to it),

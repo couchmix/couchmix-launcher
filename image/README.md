@@ -37,7 +37,7 @@ name then says with `-dirty`) into the container, never the worktree, so
 an untracked or ignored file can't ship. `check-rootfs.sh` compares the
 code in the image with `git ls-tree` at its revision.
 
-`customize.sh` runs `spike/pi/setup.sh`'s own steps (`spike/pi/steps`,
+`customize.sh` runs `console/pi/setup.sh`'s own steps (`console/pi/steps`,
 with `CM_MODE=image`), in setup.sh's order, without the development
 console's (`steps/dev.sh`: test carts, the bench's extras, service
 restarts). Around them, only what's the image's:
@@ -87,7 +87,7 @@ Couchmix's code is the console user's, in its home, as on the dev Pi:
 
 | Path | What |
 |---|---|
-| `~/couchmix-spike`, `~/couchmix-launcher`, `~/couchmix-system` | the code, each with a `REVISION` |
+| `~/couchmix-console`, `~/couchmix-launcher`, `~/couchmix-system` | the code, each with a `REVISION` |
 | `~/couchmix/lib/couchmix-shim.so` (+ `.stamp`) | the runner's shim, preloaded into every game (milestone 021) |
 | `~/couchmix/` (carts, library, saves, results, `first-setup`, `time-zone-auto`, later `time-zone.json`) | state |
 | `~/.config/systemd/user`, `~/.config/labwc`, `~/.bash_profile` | the session |

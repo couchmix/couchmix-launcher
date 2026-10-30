@@ -11,7 +11,7 @@ save. Also: what Game info says for a 404, a cart for a newer format, a
 static program the console can't run, an address that doesn't resolve,
 and a second download while one is going.
 
-Needs the spike's library side (spike/library, tests/fault_server.py,
+Needs the library side (console/library, tests/fault_server.py,
 tests/test_library_kit.py) and PySide6. The play parts also need the real
 jail (the kit's jail_works(): bwrap able to make its namespaces,
 python3-seccomp, the shim, cc with SDL2) and a Wayland compositor for the
@@ -19,14 +19,14 @@ games' windows. It skips what it can't run. In the sim, from the repo root:
 
   docker run --rm --network none --security-opt seccomp=unconfined \\
     --security-opt apparmor=unconfined --security-opt systempaths=unconfined \\
-    -e SPIKE=/repo/spike -v "$PWD":/repo -w /repo/launcher m5-sim sh -c \\
-    '. ../spike/sim/start-labwc.sh && python3 -m unittest -v tests.test_launcher_library'
+    -e CONSOLE=/repo/console -v "$PWD":/repo -w /repo/launcher m5-sim sh -c \\
+    '. ../console/sim/start-labwc.sh && python3 -m unittest -v tests.test_launcher_library'
 
 Docker's seccomp and AppArmor profiles and its masked /proc are off so
 bwrap can make a game's jail; start-labwc.sh starts labwc headless. The
 launcher stays on Qt's offscreen platform. The jail takes the shim from
-COUCHMIX_SHIM if it's set, else spike/runner's own build if there is one
-(make -C spike/runner), else the image's.
+COUCHMIX_SHIM if it's set, else console/runner's own build if there is one
+(make -C console/runner), else the image's.
 
 With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 """
@@ -44,10 +44,10 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from driver import Driver, SPIKE, qt  # noqa: E402
+from driver import Driver, CONSOLE, qt  # noqa: E402
 
-sys.path.insert(0, os.path.join(SPIKE, "tests"))
-sys.path.insert(0, SPIKE)
+sys.path.insert(0, os.path.join(CONSOLE, "tests"))
+sys.path.insert(0, CONSOLE)
 
 from couchmix_launcher import library_ui as lib  # noqa: E402
 from couchmix_launcher import osk  # noqa: E402
@@ -55,7 +55,7 @@ from couchmix_launcher import osk  # noqa: E402
 try:
     from fault_server import FaultServer
     from test_library_kit import (BENCHCART, Supervisor, cart, fake_runner, fixture, jail_works, set_fake_mode,
-                                  spike_cart)
+                                  console_cart)
 except ImportError:  # the library isn't on this branch
     FaultServer = None
 
@@ -73,7 +73,7 @@ def compositor():
 
 
 def slow_cart(seconds, name):
-    """benchcart (spike/bench/benchcart) as a cart that spins for seconds
+    """benchcart (console/bench/benchcart) as a cart that spins for seconds
     before it starts SDL, as the bench's starting-screen check makes it."""
     with zipfile.ZipFile(BENCHCART) as z:
         manifest = json.loads(z.read("manifest.json"))
@@ -83,7 +83,7 @@ def slow_cart(seconds, name):
 
 
 @unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
-@unittest.skipIf(FaultServer is None, "needs the library (spike/library, spike/tests/test_library_kit.py)")
+@unittest.skipIf(FaultServer is None, "needs the library (console/library, console/tests/test_library_kit.py)")
 class Base(Driver):
     runner = None  # the fake runner, unless a class says otherwise
     sup_args = ()  # more of the supervisor's arguments
@@ -93,7 +93,7 @@ class Base(Driver):
         cls.srv = FaultServer().start()
         cls.srv.put("/savecart.cmx", fixture("savecart.cmx"))
         cls.srv.put("/newer.cmx", cart(manifest={"name": "Newer Game", "couchmix": 2, "exec": ["bin/game"]}))
-        cls.srv.put("/static.cmx", spike_cart("static.cmx"))
+        cls.srv.put("/static.cmx", console_cart("static.cmx"))
         cls.srv.put("/game.cmx", cart())
         cls.srv.put("/evil.cmx", cart(manifest={"name": "Evil\u0000Game\ud800", "couchmix": 1,
                                                 "exec": ["bin/game"]}))
@@ -287,7 +287,7 @@ class Errors(Base, unittest.TestCase):
 
 @unittest.skipUnless(JAIL, "needs the real jail: bwrap with user namespaces, python3-seccomp, the shim, and cc "
                            "with SDL2 (m5-sim, with Docker's seccomp, AppArmor and masked /proc off)")
-@unittest.skipUnless(compositor(), "needs a Wayland compositor for the games (spike/sim/start-labwc.sh)")
+@unittest.skipUnless(compositor(), "needs a Wayland compositor for the games (console/sim/start-labwc.sh)")
 class Play(Base, unittest.TestCase):
     """The real bwrap and the shim. savecart counts the frames it presents
     in savecart.sav in its save directory (its HOME): 8 bytes, the magic
@@ -454,7 +454,7 @@ class Play(Base, unittest.TestCase):
         another game asks to close the suspended one, which quits with its
         save, and starts the other."""
         la = self.la
-        self.srv.put("/probe.cmx", spike_cart("probe.cmx"))
+        self.srv.put("/probe.cmx", console_cart("probe.cmx"))
         probe = self.add_by_pasting("/probe.cmx")
         self.assertEqual(self.settle()[1], "Ready to play.")
         gid = self.add_by_pasting("/savecart.cmx")

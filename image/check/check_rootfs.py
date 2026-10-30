@@ -26,7 +26,7 @@ USER = "couchmix"
 UID = 1000
 HOME = f"/home/{USER}"
 # couchmix-lsto's security.capability: VFS_CAP_REVISION_2, effective,
-# permitted cap_net_raw (spike/pi/steps/devices.sh).
+# permitted cap_net_raw (console/pi/steps/devices.sh).
 LSTO_CAP = struct.pack("<5I", 0x02000001, 1 << 13, 0, 0, 0)
 SEEDS = ("user-data", "meta-data", "network-config", "firstrun.sh", "userconf", "userconf.txt",
          "ssh", "ssh.txt", "wpa_supplicant.conf", "custom.toml")
@@ -97,7 +97,7 @@ COUCHMIX_FILES = [
     (f"{HOME}/.config/labwc/autostart", "both"),
     (f"{HOME}/.config/labwc/environment", "both"),
     (f"{HOME}/.bash_profile", "both"),
-    (f"{HOME}/couchmix-spike/REVISION", "both"),
+    (f"{HOME}/couchmix-console/REVISION", "both"),
     (f"{HOME}/couchmix-launcher/REVISION", "both"),
     (f"{HOME}/couchmix-system/REVISION", "both"),
     (f"{HOME}/.ssh/authorized_keys", "devpi"),
@@ -155,10 +155,10 @@ class Image:
 
 def shell_array(text, name, seen=()):
     if name in seen:
-        raise SystemExit(f"recursive array {name} in spike/pi/steps/packages.sh")
+        raise SystemExit(f"recursive array {name} in console/pi/steps/packages.sh")
     m = re.search(rf"^{name}=\((.*?)\)", text, re.S | re.M)
     if not m:
-        raise SystemExit(f"no {name} in spike/pi/steps/packages.sh")
+        raise SystemExit(f"no {name} in console/pi/steps/packages.sh")
     words = []
     for line in m.group(1).splitlines():
         for word in line.split("#", 1)[0].split():
@@ -266,20 +266,20 @@ def check_session(img, repo):
     with open(os.path.join(repo, "launcher/systemd/couchmix-launcher.service")) as f:
         check("the Qt launcher's unit", img.read(f"{units}/couchmix-launcher.service", "") == f.read())
     for f in ("rc.xml", "autostart", "environment"):
-        with open(os.path.join(repo, "spike/pi/labwc", f)) as fh:
+        with open(os.path.join(repo, "console/pi/labwc", f)) as fh:
             check(f"labwc {f}", img.read(f"{HOME}/.config/labwc/{f}", "") == fh.read())
     check("labwc on the autologin tty", "couchmix-labwc" in img.read(f"{HOME}/.bash_profile", ""))
-    with open(os.path.join(repo, "spike/pi/boot/getty-tty1.conf")) as f:
+    with open(os.path.join(repo, "console/pi/boot/getty-tty1.conf")) as f:
         check("getty@tty1 drop-in", img.read("/etc/systemd/system/getty@tty1.service.d/couchmix-boot.conf", "")
               == f.read())
     ours = img.read("/etc/systemd/system/systemd-user-sessions.service", "")
-    check("systemd-user-sessions without network.target", ours.startswith("# Made by couchmix-spike/pi/setup.sh")
+    check("systemd-user-sessions without network.target", ours.startswith("# Made by couchmix-console/pi/setup.sh")
           and "network.target" not in ours.split("\n", 1)[-1])
     # The reboot fallback (decided 2026-10-08): real here, a dry run only on
     # the dev Pi (setup.sh's file) and in developer mode (its extras').
     check("no reboot-dry-run file: a crash-looping launcher reboots the console",
           not img.exists(f"{HOME}/.config/couchmix/reboot-dry-run"))
-    with open(os.path.join(repo, "spike/pi/systemd/couchmix-reboot@.service")) as f:
+    with open(os.path.join(repo, "console/pi/systemd/couchmix-reboot@.service")) as f:
         reboot = f.read()
     check("couchmix-reboot@ as in the repo: systemctl reboot unless the dry-run file is there",
           img.read(f"{units}/couchmix-reboot@.service", "") == reboot and "systemctl reboot" in reboot
@@ -301,12 +301,12 @@ def check_session(img, repo):
 
 def check_code(img, repo):
     revs = {}
-    for d in ("couchmix-spike", "couchmix-launcher", "couchmix-system"):
+    for d in ("couchmix-console", "couchmix-launcher", "couchmix-system"):
         revs[d] = img.read(f"{HOME}/{d}/REVISION", "").strip()
     check("code revisions", len(set(revs.values())) == 1 and "" not in revs.values(),
           ", ".join(f"{k} {v}" for k, v in revs.items()))
     release = img.read("/etc/couchmix-release", "")
-    check("/etc/couchmix-release", f"REVISION={revs['couchmix-spike']}\n" in release,
+    check("/etc/couchmix-release", f"REVISION={revs['couchmix-console']}\n" in release,
           release.replace("\n", " | ").strip())
     check("/etc/couchmix-release names the runtime", "\nRUNTIME=couchmix-1\n" in release)
     not_users, caches = [], []
@@ -368,7 +368,7 @@ def check_system(img, repo):
         check(f"udev {r}", img.exists(f"/etc/udev/rules.d/{r}"))
     check("no 60-couchmix-uhid.rules (developer mode's)", not img.exists("/etc/udev/rules.d/60-couchmix-uhid.rules"))
     pads = img.read("/etc/udev/rules.d/71-couchmix-pads.rules", "")
-    check("the pads' rule as in the repo", pads == open(os.path.join(repo, "spike/pi/udev/71-couchmix-pads.rules")).read())
+    check("the pads' rule as in the repo", pads == open(os.path.join(repo, "console/pi/udev/71-couchmix-pads.rules")).read())
     gid = {l.split(":")[0]: int(l.split(":")[2]) for l in img.read("/etc/group").splitlines() if l}
     for name, src in POLKIT_RULES.items():
         rule = f"/etc/polkit-1/rules.d/{name}"
@@ -457,7 +457,7 @@ def check_system(img, repo):
 
 
 def check_packages(img, repo, records, devpi_packages):
-    steps = open(os.path.join(repo, "spike/pi/steps/packages.sh")).read()
+    steps = open(os.path.join(repo, "console/pi/steps/packages.sh")).read()
     console = shell_array(steps, "PKGS_CONSOLE")
     build = shell_array(steps, "PKGS_BUILD")
     bench = shell_array(steps, "PKGS_BENCH")
@@ -518,7 +518,7 @@ def check_git_files(img, git_files):
     if not git_files:
         return
     want = set(open(git_files).read().split("\n")) - {""}
-    trees = {"spike": "couchmix-spike", "launcher": "couchmix-launcher", "system": "couchmix-system"}
+    trees = {"console": "couchmix-console", "launcher": "couchmix-launcher", "system": "couchmix-system"}
     have = set()
     for src, dest in trees.items():
         top = img.p(f"{HOME}/{dest}")

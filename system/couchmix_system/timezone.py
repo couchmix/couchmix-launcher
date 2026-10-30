@@ -5,7 +5,7 @@ Europe/London, and the household's isn't known until the console is
 online. So, once:
 
   - While the never-chosen marker is there (~/couchmix/time-zone-auto:
-    image/customize.sh writes it; spike/pi/setup.sh doesn't, so a console
+    image/customize.sh writes it; console/pi/setup.sh doesn't, so a console
     set up from a computer, the dev Pi, is never changed by itself) and the
     console is online (NetworkManager's connectivity full, network.py),
     the zone is looked up: one HTTPS GET of LOOKUP_URL, which answers with
@@ -17,7 +17,7 @@ online. So, once:
   - The answer counts only if it's one of the picker's zones (tzdata's
     zone.tab) with its TZif file here. It's set through systemd-timedated
     (`timedatectl set-timezone`), which polkit lets the console's user do
-    and nothing else of timedated's (the rule spike/pi/steps/time.sh
+    and nothing else of timedated's (the rule console/pi/steps/time.sh
     writes). Then the marker goes: it's never looked up again, here or
     after a restart. The how-file (~/couchmix/time-zone.json) says it was
     looked up, so Settings can say so after a restart too.

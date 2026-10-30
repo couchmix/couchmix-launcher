@@ -1,7 +1,7 @@
 #!/bin/bash
 # Install the launcher on the Pi: its runtime from apt and its systemd user
 # unit, couchmix-launcher.service. Run on the Pi as the console user, with launcher/ in ~/couchmix-launcher
-# (spike/pi/setup.sh runs it; so does deploy.sh):
+# (console/pi/setup.sh runs it; so does deploy.sh):
 #
 #   bash ~/couchmix-launcher/install-pi.sh [DEBS_DIR] [--units-only] [--image]
 #
@@ -9,7 +9,7 @@
 # downloads only what's missing.
 # --units-only skips the packages. The launcher is restarted if the console
 # session (couchmix.target) is up. --image is for
-# building the SD card image (spike/pi/steps/session.sh): as root in its
+# building the SD card image (console/pi/steps/session.sh): as root in its
 # chroot, with HOME the console user's, so no sudo, and no user manager to
 # reload or restart.
 

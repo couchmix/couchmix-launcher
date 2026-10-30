@@ -5,9 +5,9 @@
 #   docker run -d -t --name m5-sd --cap-add SYS_ADMIN --cgroupns=private \
 #     --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
 #     --tmpfs /run --tmpfs /run/lock -e container=docker \
-#     -v "$PWD/spike":/spike -v "$PWD/launcher":/launcher \
+#     -v "$PWD/console":/console -v "$PWD/launcher":/launcher \
 #     --entrypoint sh m5-sim-systemd /launcher/sim/init.sh
-#   docker exec -e COUCHMIX_LAUNCHER=/launcher m5-sd sh /spike/sim/systemd-run-checks.sh checks --pad none
+#   docker exec -e COUCHMIX_LAUNCHER=/launcher m5-sd sh /console/sim/systemd-run-checks.sh checks --pad none
 #
 # Docker mounts the cgroup tree read-only without --privileged; systemd
 # needs to write it.

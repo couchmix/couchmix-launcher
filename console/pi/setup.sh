@@ -1,0 +1,49 @@
+#!/bin/bash
+# Set up a Raspberry Pi 5 as a Couchmix console. Run on the Pi as the
+# console user (it uses sudo), from ~/couchmix-console after deploy.sh copied it.
+# Safe to re-run. Prints whether a reboot is needed at the end.
+#
+# The steps are in pi/steps/, which the SD card image runs too
+# (image/customize.sh, in its chroot): this is the order a console takes
+# them in, with the development console's own (pi/steps/dev.sh) among them.
+set -euo pipefail
+
+STEPS=$(cd "$(dirname "$0")" && pwd)/steps
+CM_MODE=device
+. "$STEPS/lib.sh"
+for f in packages boot runner session devices network time helpers dev; do
+  . "$STEPS/$f.sh"
+done
+cd "$HOME"
+
+step_packages
+step_memory_cgroup
+step_console_mode
+step_boot_time
+step_runner
+step_game_network
+step_carts
+step_labwc_session
+step_user_units
+step_input_group
+step_pad_touchpads
+step_virtual_pads
+step_pad_leds
+step_switch_hidraw
+step_wifi_polkit
+step_timezone_polkit
+step_wifi_country_helper
+step_devmode
+step_wifi_powersave
+step_lsto
+step_bench_extras
+step_watchdog
+step_launcher
+step_restart_services
+
+say "done"
+if [ "$need_reboot" = 1 ]; then
+  echo "REBOOT NEEDED: sudo reboot"
+else
+  echo "no reboot needed; if labwc isn't running yet: sudo systemctl restart getty@tty1"
+fi

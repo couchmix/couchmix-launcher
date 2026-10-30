@@ -4382,7 +4382,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         v = i.get("versions") if isinstance(i.get("versions"), dict) else {}
         temp = number(i.get("temperature_c"))
         facts = [("Launcher", v.get("launcher")), ("System", v.get("system")), ("Runner", v.get("runner")),
-                 ("Spike", v.get("spike")), ("OS", v.get("os")), ("Kernel", v.get("kernel")),
+                 ("Console", v.get("console")), ("OS", v.get("os")), ("Kernel", v.get("kernel")),
                  ("labwc", v.get("labwc")), ("Uptime", fmt_uptime(i.get("uptime_s"))),
                  ("Temperature", None if temp is None else f"{temp:.0f} °C"),
                  ("Throttled", self.throttle_text(i.get("throttled")))]

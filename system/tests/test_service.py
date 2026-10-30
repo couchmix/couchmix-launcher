@@ -222,7 +222,7 @@ class Base(unittest.TestCase):
             drm=self.drm, kernel_cmdline=self.cmdline_path(), power_dry_run=dry_run,
             launcher_dir=os.path.join(self.tmp, "launcher"), nmcli="nmcli",
             setup_marker=os.path.join(self.tmp, "first-setup"),
-            spike_dir=os.path.join(self.tmp, "spike"), runner_stamp=os.path.join(self.tmp, "stamp"))
+            console_dir=os.path.join(self.tmp, "console"), runner_stamp=os.path.join(self.tmp, "stamp"))
 
     def cmdline_path(self):
         return os.path.join(self.tmp, "cmdline")
@@ -321,7 +321,7 @@ class Basics(Base):
         c = self.start()
         r = c.call("info")
         self.assertTrue(r["ok"])
-        self.assertEqual(set(r["versions"]), {"runner", "launcher", "spike", "system", "os", "kernel", "labwc"})
+        self.assertEqual(set(r["versions"]), {"runner", "launcher", "console", "system", "os", "kernel", "labwc"})
         self.assertEqual(set(r) - {"ok", "reply_to", "versions"}, {"uptime_s", "temperature_c", "throttled"})
 
     def test_send_from_the_command_line(self):

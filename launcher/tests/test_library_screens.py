@@ -24,9 +24,9 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from driver import Driver, SPIKE, qt  # noqa: E402
+from driver import Driver, CONSOLE, qt  # noqa: E402
 
-sys.path.insert(0, os.path.join(SPIKE, "tests"))
+sys.path.insert(0, os.path.join(CONSOLE, "tests"))
 
 if qt:
     from couchmix_launcher import console, osk
@@ -115,7 +115,7 @@ class Design(Base, unittest.TestCase):
     the same (drive.py design weighs it). 0.70% before that, 1.00% after,
     so a little more room here than the other screens need."""
 
-    MOCKS = os.path.join(os.path.dirname(SPIKE), "docs", "design", "shots")
+    MOCKS = os.path.join(os.path.dirname(CONSOLE), "docs", "design", "shots")
     CLOCK = ((1480, 60, 1650, 116),)
     MOST = 0.0125  # of pixels that may differ by more than 40 in a channel
 

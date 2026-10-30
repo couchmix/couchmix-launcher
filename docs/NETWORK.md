@@ -268,11 +268,11 @@ denials and bandwidth shaping are not implemented.
 
 | File or area | Responsibility |
 |---|---|
-| `spike/runner/network_policy.py` | Shared endpoint validation, canonicalization and grant identity |
-| `spike/runner/network_grant.py` | Explicit developer endpoint grants and exact-set matching |
-| `spike/runner/network.py` | Session process, managed DNS, address leases, route monitoring and resource limits |
-| `spike/runner/network_linux.py` | Python namespace helper, ctypes/libnftables rules, TAP setup, descriptor handoff and slirp sandbox |
-| `spike/runner/jail.py`, `run.py` | Launch barrier, resolver file and standalone-runner lifecycle |
+| `console/runner/network_policy.py` | Shared endpoint validation, canonicalization and grant identity |
+| `console/runner/network_grant.py` | Explicit developer endpoint grants and exact-set matching |
+| `console/runner/network.py` | Session process, managed DNS, address leases, route monitoring and resource limits |
+| `console/runner/network_linux.py` | Python namespace helper, ctypes/libnftables rules, TAP setup, descriptor handoff and slirp sandbox |
+| `console/runner/jail.py`, `run.py` | Launch barrier, resolver file and standalone-runner lifecycle |
 | Supervisor and library | Committed permissions, launch snapshots, revocation and recovery |
 | Launcher | Endpoint display, paged consent and durable permission acknowledgement |
 | Pi setup, image and Docker | Packages, kernel prerequisites and TUN availability |

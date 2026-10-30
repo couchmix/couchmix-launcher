@@ -8,10 +8,10 @@
 # networking inside each game's namespace (JAIL_OPTS there).
 #
 # couchmix-dev up builds and runs it (README.md); by hand, it's built on
-# the launcher's sim image, which is built on the spike's. From the repo
+# the launcher's sim image, which is built on the console's. From the repo
 # root:
 #
-#   docker build -t couchmix-sim -f spike/sim/Dockerfile spike
+#   docker build -t couchmix-sim -f console/sim/Dockerfile console
 #   docker build -t couchmix-dev-base -f launcher/sim/Dockerfile launcher
 #   docker build -t couchmix-dev -f dev/Dockerfile \
 #     --build-arg COUCHMIX_REVISION="$(git describe --always --dirty --abbrev=12)" .
@@ -47,23 +47,23 @@ USER root
 # hands docker stop's SIGTERM to console/start.
 # Base images are reused across dev builds. Install the network worker's
 # dependencies here too so an existing base gains transparent networking.
-COPY spike/pi/steps/packages.sh /tmp/couchmix-packages.sh
+COPY console/pi/steps/packages.sh /tmp/couchmix-packages.sh
 RUN bash -c '. /tmp/couchmix-packages.sh && apt-get update \
       && apt-get install -y --no-install-recommends wayvnc tini "${PKGS_NETWORK[@]}"' \
     && rm -rf /var/lib/apt/lists/* /tmp/couchmix-packages.sh
 USER couch
 WORKDIR /home/couch
 
-# The Pi's layout (spike/pi/deploy.sh): the code beside ~/couchmix, so
+# The Pi's layout (console/pi/deploy.sh): the code beside ~/couchmix, so
 # every service's defaults point where they should.
-COPY --chown=couch:couch spike/supervisor couchmix-spike/supervisor
-COPY --chown=couch:couch spike/library couchmix-spike/library
-COPY --chown=couch:couch spike/input couchmix-spike/input
-COPY --chown=couch:couch spike/runner couchmix-spike/runner
-COPY --chown=couch:couch spike/bench couchmix-spike/bench
+COPY --chown=couch:couch console/supervisor couchmix-console/supervisor
+COPY --chown=couch:couch console/library couchmix-console/library
+COPY --chown=couch:couch console/input couchmix-console/input
+COPY --chown=couch:couch console/runner couchmix-console/runner
+COPY --chown=couch:couch console/bench couchmix-console/bench
 # The bench imports the Pi's claim (pi/claim.py) to wait for it.
-COPY --chown=couch:couch spike/pi/claim.py couchmix-spike/pi/claim.py
-COPY --chown=couch:couch spike/carts/out couchmix-spike/carts/out
+COPY --chown=couch:couch console/pi/claim.py couchmix-console/pi/claim.py
+COPY --chown=couch:couch console/carts/out couchmix-console/carts/out
 COPY --chown=couch:couch launcher/couchmix_launcher couchmix-launcher/couchmix_launcher
 COPY --chown=couch:couch launcher/qml couchmix-launcher/qml
 COPY --chown=couch:couch launcher/fonts couchmix-launcher/fonts
@@ -76,7 +76,7 @@ COPY --chown=couch:couch system/sim/bin/wpctl system/sim/bin/pw-dump system/sim/
   system/sim/bin/wlopm couchmix-system/sim/bin/
 COPY --chown=couch:couch system/sim/fake_pipewire.py system/sim/fake_wlopm.py \
   system/sim/fake_wlr_randr.py couchmix-system/sim/
-COPY --chown=couch:couch spike/pi/labwc/environment .config/labwc/environment
+COPY --chown=couch:couch console/pi/labwc/environment .config/labwc/environment
 COPY --chown=couch:couch dev/console/rc.xml .config/labwc/rc.xml
 COPY --chown=couch:couch dev/console couchmix-dev
 
@@ -85,14 +85,14 @@ COPY --chown=couch:couch dev/console couchmix-dev
 # stamps it (the base image built the shim from the same source).
 # The shim built from this checkout, beside runner/ where the jail looks
 # first: the base image's (/usr/local/lib/couchmix) may be older.
-RUN make -s -C couchmix-spike/runner couchmix-shim.so \
+RUN make -s -C couchmix-console/runner couchmix-shim.so \
     && mkdir -p couchmix/carts couchmix/results \
-    && cat couchmix-spike/runner/shim.c couchmix-spike/runner/shim_pulse.c couchmix-spike/runner/shim_pulse.h couchmix-spike/runner/Makefile | sha256sum | cut -d' ' -f1 \
+    && cat couchmix-console/runner/shim.c couchmix-console/runner/shim_pulse.c couchmix-console/runner/shim_pulse.h couchmix-console/runner/Makefile | sha256sum | cut -d' ' -f1 \
        > couchmix-runner.stamp
 
 # Settings > About reads these, as on the Pi (deploy.sh writes them).
 ARG COUCHMIX_REVISION=unknown
-RUN for d in couchmix-spike couchmix-launcher couchmix-system; do echo "$COUCHMIX_REVISION" > $d/REVISION; done
+RUN for d in couchmix-console couchmix-launcher couchmix-system; do echo "$COUCHMIX_REVISION" > $d/REVISION; done
 
 VOLUME /home/couch/couchmix
 EXPOSE 5900

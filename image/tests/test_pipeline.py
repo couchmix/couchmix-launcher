@@ -3,7 +3,7 @@
 
   python3 -m unittest discover -s image/tests        (from the repo root)
 
-setup.sh and image/customize.sh share spike/pi/steps; these check they
+setup.sh and image/customize.sh share console/pi/steps; these check they
 still agree (every step, in the same order, the development console's own
 left out of the image), that the image lays the code out as deploy.sh does,
 that the base image is pinned to downloads.raspberrypi.com, and that image
@@ -20,7 +20,7 @@ import tempfile
 import unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-STEPS = os.path.join(REPO, "spike", "pi", "steps")
+STEPS = os.path.join(REPO, "console", "pi", "steps")
 
 
 def read(*path):
@@ -30,7 +30,7 @@ def read(*path):
 
 def defined(name):
     """The step_* functions a step file defines, in order."""
-    return re.findall(r"^(step_\w+)\(\) \{", read("spike", "pi", "steps", name), re.M)
+    return re.findall(r"^(step_\w+)\(\) \{", read("console", "pi", "steps", name), re.M)
 
 
 def called(text):
@@ -39,7 +39,7 @@ def called(text):
 
 
 def excludes(text, dest):
-    """The --exclude patterns of the rsync that copies to DEST/ (couchmix-spike, say)."""
+    """The --exclude patterns of the rsync that copies to DEST/ (couchmix-console, say)."""
     for line in text.replace("\\\n", " ").splitlines():
         if line.lstrip().startswith("rsync") and f"{dest}/" in line:
             return sorted(p.strip("'\"") for p in re.findall(r"--exclude\s+(\S+)", line))
@@ -51,7 +51,7 @@ class Steps(unittest.TestCase):
         self.files = sorted(f for f in os.listdir(STEPS) if f.endswith(".sh") and f != "lib.sh")
         self.all = [s for f in self.files for s in defined(f)]
         self.dev = defined("dev.sh")
-        self.setup = called(read("spike", "pi", "setup.sh"))
+        self.setup = called(read("console", "pi", "setup.sh"))
         self.image = called(read("image", "customize.sh"))
 
     def test_setup_runs_every_step_once(self):
@@ -67,7 +67,7 @@ class Steps(unittest.TestCase):
 
     def test_both_source_every_step_file(self):
         names = [f[:-3] for f in self.files]
-        for script, want in ((read("spike", "pi", "setup.sh"), names),
+        for script, want in ((read("console", "pi", "setup.sh"), names),
                              (read("image", "customize.sh"), [n for n in names if n != "dev"])):
             self.assertIn('/lib.sh"', script)
             m = re.search(r"^for f in ([\w ]+); do$", script, re.M)
@@ -77,7 +77,7 @@ class Steps(unittest.TestCase):
         """The dev Pi runs these: nothing in them may stop SSH or change
         sudo. (The image's own SSH and sudo changes are customize.sh's.)"""
         for f in self.files + ["lib.sh"]:
-            text = read("spike", "pi", "steps", f)
+            text = read("console", "pi", "steps", f)
             code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
             for bad in (r"\bssh(d)?(\.service|\.socket)?\b.*\b(stop|disable|mask)\b",
                         r"\b(stop|disable|mask)\b.*\bssh", r"sudoers", r"gpasswd", r"deluser"):
@@ -88,17 +88,17 @@ class Steps(unittest.TestCase):
         must never lose SSH or sudo); the image's can turn it off, and so
         can a console from the image that setup.sh runs on (deploy.sh, in
         developer mode)."""
-        text = read("spike", "pi", "steps", "helpers.sh")
+        text = read("console", "pi", "steps", "helpers.sh")
         self.assertRegex(text, r'if image_console; then\n(\s+echo .*\n)?\s+sudo sh "\$install" "\$CM_USER"\n'
                                r'\s+elif live; then\n\s+sudo sh "\$install" "\$CM_USER" --setup-sh\n'
                                r'\s+else\n\s+sh "\$install" "\$CM_USER"\n')
         self.assertEqual(text.count("--setup-sh"), 2, "the call, and its comment")
-        lib = read("spike", "pi", "steps", "lib.sh")
+        lib = read("console", "pi", "steps", "lib.sh")
         self.assertIn("image_console() { live && [ -f /etc/couchmix-release ]; }", lib)
         self.assertIn("cat > /etc/couchmix-release", read("image", "customize.sh"), "only the image writes it")
         for f in self.files:
             if f != "lib.sh":
-                self.assertNotIn("couchmix-release", read("spike", "pi", "steps", f), f"{f}: lib.sh says what it is")
+                self.assertNotIn("couchmix-release", read("console", "pi", "steps", f), f"{f}: lib.sh says what it is")
 
     def test_an_image_console_leaves_developer_modes_own_to_it(self):
         """setup.sh there: the bench's packages, rules and venv, and the
@@ -106,10 +106,10 @@ class Steps(unittest.TestCase):
         takes away."""
         for f, why in (("packages.sh", "bench=()"), ("dev.sh", "if image_console; then"),
                        ("session.sh", "if live && ! image_console; then")):
-            self.assertIn(why, read("spike", "pi", "steps", f), f)
+            self.assertIn(why, read("console", "pi", "steps", f), f)
 
     def test_setup_waits_for_developer_modes_extras(self):
-        text = read("spike", "pi", "steps", "packages.sh")
+        text = read("console", "pi", "steps", "packages.sh")
         body = text[text.index("step_packages() {"):]
         self.assertLess(body.index("wait_for_devmode_extras"), body.index("apt-get"))
         self.assertIn("systemctl is-active couchmix-devmode@extras.service", text)
@@ -138,16 +138,16 @@ class Steps(unittest.TestCase):
         through timedated (polkit) and nothing else of timedated's; only
         the image marks it never chosen, so setup.sh's console (the dev
         Pi) is never changed by itself."""
-        text = read("spike", "pi", "steps", "time.sh")
+        text = read("console", "pi", "steps", "time.sh")
         self.assertEqual(sorted(set(re.findall(r'"(org\.freedesktop\.[\w.-]+)"', text))),
                          ["org.freedesktop.timedate1.set-timezone"])
         self.assertIn('subject.user == "$CM_USER"', text)
         custom = read("image", "customize.sh")
         self.assertIn('> "$CM/time-zone-auto"', custom)
         for f in self.files + ["lib.sh"]:
-            self.assertNotIn("time-zone-auto", read("spike", "pi", "steps", f), f)
-            self.assertNotRegex(read("spike", "pi", "steps", f), r"timedatectl\s+set|/etc/localtime", f)
-        self.assertNotIn("time-zone-auto", read("spike", "pi", "setup.sh"))
+            self.assertNotIn("time-zone-auto", read("console", "pi", "steps", f), f)
+            self.assertNotRegex(read("console", "pi", "steps", f), r"timedatectl\s+set|/etc/localtime", f)
+        self.assertNotIn("time-zone-auto", read("console", "pi", "setup.sh"))
         self.assertIn('"time-zone-auto"', read("system", "couchmix_system", "service.py"),
                       "couchmix-system's default marker is the one the image writes")
 
@@ -160,47 +160,47 @@ class Steps(unittest.TestCase):
         self.assertIn("apt-get purge -y -qq rpi-connect-lite", custom)
         self.assertIn("removed-from-base.txt", custom)
         for f in self.files + ["lib.sh"]:
-            self.assertNotIn("rpi-connect", read("spike", "pi", "steps", f), f)
+            self.assertNotIn("rpi-connect", read("console", "pi", "steps", f), f)
 
     def test_the_reboot_fallback(self):
         """Decided 2026-10-08: real on a console from the image; the dev
         Pi keeps the dry run setup.sh's file makes."""
-        unit = read("spike", "pi", "systemd", "couchmix-reboot@.service")
+        unit = read("console", "pi", "systemd", "couchmix-reboot@.service")
         self.assertIn("reboot-dry-run", unit)
         self.assertIn("systemctl reboot", unit)
-        session = read("spike", "pi", "steps", "session.sh")
+        session = read("console", "pi", "steps", "session.sh")
         self.assertRegex(session, r'if live && ! image_console; then\n\s+touch "\$CM_HOME/\.config/couchmix/'
                                   r'reboot-dry-run"')
         self.assertNotIn("reboot-dry-run", read("image", "customize.sh"))
-        for name in ("launcher/systemd/couchmix-launcher.service", "spike/pi/systemd/couchmix-supervisor.service"):
+        for name in ("launcher/systemd/couchmix-launcher.service", "console/pi/systemd/couchmix-supervisor.service"):
             self.assertIn("OnFailure=couchmix-reboot@%n.service", read(*name.split("/")), name)
 
     def test_no_wasmcart_runner(self):
-        """Milestone 021: the runner is the repo's own (spike/runner); no
+        """Milestone 021: the runner is the repo's own (console/runner); no
         pin, no libnode, no runner build in the image."""
-        for path in (("spike", "pi", "setup.sh"), ("image", "customize.sh")):
+        for path in (("console", "pi", "setup.sh"), ("image", "customize.sh")):
             text = read(*path)
             for word in ("WASMCART", "LIBNODE", "wasmcart-native", "libnode"):
                 self.assertNotIn(word, text, "/".join(path))
-        runner = read("spike", "pi", "steps", "runner.sh")
+        runner = read("console", "pi", "steps", "runner.sh")
         for word in ("git clone", "cmake", "curl"):
             self.assertNotIn(word, runner, "nothing fetched or built but the shim")
 
     def test_the_shim_is_built_and_stamped(self):
-        runner = read("spike", "pi", "steps", "runner.sh")
+        runner = read("console", "pi", "steps", "runner.sh")
         self.assertIn("make -s -C", runner)
         self.assertIn("couchmix-shim.stamp", runner)
         self.assertIn("RUNTIME=couchmix-1", read("image", "customize.sh"), "recorded in /etc/couchmix-release")
-        packages = read("spike", "pi", "steps", "packages.sh")
+        packages = read("console", "pi", "steps", "packages.sh")
         for pkg in ("bubblewrap", "python3-seccomp", "libsdl2-2.0-0", "libsdl3-0"):
             self.assertIn(pkg, packages)
 
 
 class Layout(unittest.TestCase):
     def test_the_image_copies_the_code_as_deploy_does(self):
-        deploy = read("spike", "pi", "deploy.sh")
+        deploy = read("console", "pi", "deploy.sh")
         image = read("image", "customize.sh")
-        for dest in ("couchmix-spike", "couchmix-launcher", "couchmix-system"):
+        for dest in ("couchmix-console", "couchmix-launcher", "couchmix-system"):
             self.assertEqual(excludes(image, dest), excludes(deploy, dest), dest)
 
     def test_install_pi_has_an_image_mode(self):
@@ -228,21 +228,21 @@ class Build(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp)
         git = ["git", "-C", tmp, "-c", "user.email=t@t", "-c", "user.name=t"]
         subprocess.run(["git", "init", "-q", tmp], check=True)
-        os.makedirs(os.path.join(tmp, "spike"))
-        for name, text in (("spike/kept.py", "x"), ("spike/.gitignore", "*.sav\n")):
+        os.makedirs(os.path.join(tmp, "console"))
+        for name, text in (("console/kept.py", "x"), ("console/.gitignore", "*.sav\n")):
             with open(os.path.join(tmp, name), "w") as f:
                 f.write(text)
         subprocess.run(git + ["add", "-A"], check=True)
         subprocess.run(git + ["commit", "-qm", "x"], check=True)
-        for name in ("spike/stray.key", "spike/game.sav"):
+        for name in ("console/stray.key", "console/game.sav"):
             with open(os.path.join(tmp, name), "w") as f:
                 f.write("secret")
-        with open(os.path.join(tmp, "spike/kept.py"), "w") as f:
+        with open(os.path.join(tmp, "console/kept.py"), "w") as f:
             f.write("changed")
         tree = subprocess.run(git + ["stash", "create"], capture_output=True, text=True).stdout.strip() or "HEAD"
-        names = subprocess.run(git + ["archive", "--format=tar", tree, "spike"], capture_output=True).stdout
+        names = subprocess.run(git + ["archive", "--format=tar", tree, "console"], capture_output=True).stdout
         listed = subprocess.run(["tar", "-tf", "-"], input=names, capture_output=True).stdout.decode().split()
-        self.assertEqual(sorted(listed), ["spike/", "spike/.gitignore", "spike/kept.py"])
+        self.assertEqual(sorted(listed), ["console/", "console/.gitignore", "console/kept.py"])
         self.assertEqual(subprocess.run(git + ["stash", "list"], capture_output=True, text=True).stdout, "",
                          "the stash isn't touched")
 

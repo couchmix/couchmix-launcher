@@ -1,7 +1,7 @@
 # A stand-in for the Pi, for couchmix-dev --target pi's tests
 # (test_tool.FakePi): the dev console (dev/Dockerfile) with sshd, reached
 # as couch with a key the test makes. The Pi's layout is the dev console's
-# already (~/couchmix, ~/couchmix-spike); what this adds is the way in.
+# already (~/couchmix, ~/couchmix-console); what this adds is the way in.
 #
 #   docker build -t couchmix-dev-fakepi --build-arg BASE=couchmix-dev dev/tests/fakepi
 #   docker run -d -p 127.0.0.1:2222:22 -e FAKEPI_KEY="$(cat key.pub)" \

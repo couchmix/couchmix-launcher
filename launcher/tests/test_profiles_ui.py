@@ -23,14 +23,14 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from driver import Driver, SPIKE, qt  # noqa: E402
+from driver import Driver, CONSOLE, qt  # noqa: E402
 
-sys.path.insert(0, os.path.join(SPIKE, "tests"))
+sys.path.insert(0, os.path.join(CONSOLE, "tests"))
 
 if qt:
     from couchmix_launcher import osk, profiles as prof, theme
 
-MOCKS = os.path.join(os.path.dirname(SPIKE), "docs", "design", "shots")
+MOCKS = os.path.join(os.path.dirname(CONSOLE), "docs", "design", "shots")
 SAM = {"id": "p00000001", "name": "Sam", "color": 4}
 KIM = {"id": "p00000002", "name": "Kim", "color": 2}
 ONE = [{"id": "default", "name": "Player 1", "color": 0}]

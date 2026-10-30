@@ -20,7 +20,7 @@ IMAGE = os.environ.get("COUCHMIX_DEV_IMAGE", "couchmix-dev")
 HOME = "/home/couch"
 STATE = HOME + "/couchmix"
 RESULTS = STATE + "/results"
-SPIKE_CARTS = HOME + "/couchmix-spike/carts/out"
+CONSOLE_CARTS = HOME + "/couchmix-console/carts/out"
 REPO = os.path.dirname(os.path.dirname(HERE))
 
 # Run inside the container: one command to the supervisor, its reply.
@@ -71,11 +71,11 @@ class Console:
 
     # ── lifecycle ──
     def seed(self, *carts):
-        """Put the image's own test carts (spike/carts/out) into the
+        """Put the image's own test carts (console/carts/out) into the
         volume's carts/ before up, so the launcher lists them at once."""
         for c in carts:
             docker("run", "--rm", "-v", f"{self.volume}:{STATE}", "--entrypoint", "cp", self.image,
-                   f"{SPIKE_CARTS}/{c}", f"{STATE}/carts/")
+                   f"{CONSOLE_CARTS}/{c}", f"{STATE}/carts/")
 
     def up(self, timeout=30):
         args = ["run", "-d", "--rm", "--name", self.name, "-p", f"127.0.0.1:{self.port}:5900",

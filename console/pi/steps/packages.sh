@@ -1,0 +1,93 @@
+# Packages (see lib.sh). The launcher's own (PySide6, Qt Quick) are in
+# launcher/packages.txt, which its install-pi.sh installs.
+
+# The couchmix-1 runtime (docs/MILESTONE_021.md, "The runtime"): the
+# libraries a cart's program may take for granted, at trixie's versions.
+# Anything else it needs it ships in its lib/.
+PKGS_RUNTIME=(
+  libsdl2-2.0-0 libsdl2-image-2.0-0 libsdl2-mixer-2.0-0 libsdl2-ttf-2.0-0 libsdl2-net-2.0-0
+  libsdl3-0 libsdl3-image0 libsdl3-ttf0
+  libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libgbm1 libvulkan1 mesa-vulkan-drivers
+  libgl1 libopengl0 libglu1-mesa
+  libopenal1 libpipewire-0.3-0t64 libdecor-0-0 libwayland-egl1 libasound2t64 libpulse0
+  # What GLFW links on Linux (Defold's engine, and ports built on it): X11
+  # even on Wayland, and OpenGL ES 1 beside 2. The console has the X11
+  # ones through Xwayland; libgles1 nothing else brings.
+  libx11-6 libxext6 libxi6 libgles1
+)
+# The host-side transport, firewall and DNS worker for a game's private
+# network namespace. Games use ordinary sockets and need none of these.
+PKGS_NETWORK=(slirp4netns nftables libnftables1 python3-dnspython iproute2)
+# What the console runs on. The image has these.
+PKGS_CONSOLE=(
+  curl ca-certificates rsync
+  labwc xwayland wlrctl wlr-randr wlopm grim wtype wayland-utils
+  python3 python3-evdev python3-dbus-fast fonts-dejavu-core
+  pipewire pipewire-pulse wireplumber pipewire-bin
+  bluez mesa-utils-bin
+  bubblewrap python3-seccomp
+  "${PKGS_NETWORK[@]}"
+  "${PKGS_RUNTIME[@]}"
+)
+# What the console builds: the runner's shim (console/runner/shim.c). The
+# image builds it, then removes what these brought in (image/customize.sh).
+PKGS_BUILD=(make gcc libc6-dev)
+# The bench's: not in the image, where developer mode adds them.
+PKGS_BENCH=(evtest iperf3 python3-venv)
+
+# Where image mode lists what PKGS_BUILD brought in, for customize.sh.
+BUILD_ONLY_LIST=/var/lib/couchmix-image/build-only.txt
+
+installed_packages() {
+  dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' | awk '$1 == "ii" { print $2 }' | sort
+}
+
+# Developer mode's extras install from apt in the background as it's
+# turned on (couchmix-devmode@extras.service, a oneshot: "activating" while
+# it runs), and apt takes one at a time: setup.sh run just after enrolling
+# (deploy.sh) waits for them rather than failing on apt's lock.
+wait_for_devmode_extras() {
+  local i state
+  for i in $(seq 1 180); do
+    state=$(systemctl is-active couchmix-devmode@extras.service 2>/dev/null || true)
+    case $state in
+      activating|active|reloading) ;;
+      *) return 0 ;;
+    esac
+    [ "$i" = 1 ] && echo "waiting for developer mode's extras to finish installing (couchmix-devmode@extras)"
+    sleep 5
+  done
+  echo "WARNING: developer mode's extras are still installing after 15 minutes: going on"
+}
+
+step_packages() {
+  say "packages"
+  if live; then
+    wait_for_devmode_extras
+  fi
+  sudo apt-get "${APT_LOCK[@]}" update -qq
+  if live; then
+    local bench=("${PKGS_BENCH[@]}")
+    if image_console; then
+      bench=()  # developer mode's extras, which off takes away
+    fi
+    sudo apt-get "${APT_LOCK[@]}" install -y -qq --no-install-recommends "${PKGS_CONSOLE[@]}" "${PKGS_BUILD[@]}" \
+      "${bench[@]}"
+    return
+  fi
+  apt-get install -y -qq --no-install-recommends "${PKGS_CONSOLE[@]}"
+  # Anything apt would already take away is the base image's business:
+  # kept as it is, so removing the build's packages takes nothing else.
+  local orphans
+  orphans=$(apt-get -s autoremove | awk '$1 == "Remv" { print $2 }')
+  if [ -n "$orphans" ]; then
+    # shellcheck disable=SC2086
+    apt-mark manual $orphans > /dev/null
+  fi
+  local before
+  before=$(installed_packages)
+  apt-get install -y -qq --no-install-recommends "${PKGS_BUILD[@]}"
+  mkdir -p "$(dirname "$BUILD_ONLY_LIST")"
+  comm -13 <(printf '%s\n' "$before") <(installed_packages) > "$BUILD_ONLY_LIST"
+  echo "$(wc -l < "$BUILD_ONLY_LIST") packages for the build only"
+}

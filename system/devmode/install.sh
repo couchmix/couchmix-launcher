@@ -6,7 +6,7 @@
 #   install.sh USER [--setup-sh] [--root DIR]
 #
 # USER is the console's user. --setup-sh marks the console as set up from
-# a computer by spike/pi/setup.sh (the dev Pi): developer mode is on there
+# a computer by console/pi/setup.sh (the dev Pi): developer mode is on there
 # for good, the helper leaves SSH and sudo as they are, and off is
 # refused. The mark goes in before anything else, so there's never a
 # moment the helper could turn a dev console off. --root installs into a
@@ -43,7 +43,7 @@ fi
 install -d -m 755 "$ROOT/etc/couchmix" "$ROOT/var/lib/couchmix-devmode"
 if [ $MARK = 1 ]; then
   cat > "$ROOT/etc/couchmix/devmode-setup-sh" <<EOF
-# Made by spike/pi/setup.sh: this console was set up from a computer, and
+# Made by console/pi/setup.sh: this console was set up from a computer, and
 # is for development. Developer mode is on here for good: its helper leaves
 # SSH and sudo as setup.sh and the Imager made them, and won't turn it off.
 # To turn it off anyway, take this file away by hand first.

@@ -16,7 +16,7 @@ import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LAUNCHER = os.path.dirname(HERE)
-SPIKE = os.path.join(os.path.dirname(LAUNCHER), "spike")
+CONSOLE = os.path.join(os.path.dirname(LAUNCHER), "console")
 sys.path.insert(0, LAUNCHER)
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"

@@ -243,7 +243,7 @@ def run(con):
     print("== setup.sh on it, as deploy.sh runs it", flush=True)
     con.x("cp /boot/firmware.stand-in/cmdline.txt /boot/firmware.stand-in/config.txt /boot/firmware/", check=True)
     r = con.mac(f"install -m 600 /keys/mac /tmp/k && ssh {SSH_OPTS} -i /tmp/k {USER}@{con.ip()} "
-                "bash couchmix-spike/pi/setup.sh", timeout=1800)
+                "bash couchmix-console/pi/setup.sh", timeout=1800)
     con.x("rm -f /boot/firmware/cmdline.txt /boot/firmware/config.txt")
     for _ in range(60):  # setup.sh restarted couchmix-system
         if con.user(f"test -S {RUN}/couchmix-system.sock").returncode == 0 and con.user(

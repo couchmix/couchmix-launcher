@@ -88,7 +88,7 @@ cmdev = load_tool()
 
 def elf(machine=183, interp=True, needed=("libSDL2-2.0.so.0", "libc.so.6")):
     """A program's ELF header, program headers and dynamic section, as
-    spike/runner/manifest.py reads them: enough for pack.py's checks, not
+    console/runner/manifest.py reads them: enough for pack.py's checks, not
     to run. 183 is aarch64, 62 x86-64; no interp is a static program."""
     interp_s = b"/lib/ld-linux-aarch64.so.1\0"
     strtab = b"\0" + b"".join(n.encode() + b"\0" for n in needed)
@@ -505,8 +505,8 @@ class Offline(unittest.TestCase):
 
     def test_the_base_images_build_from_their_contexts(self):
         # What up builds them with: every file their Dockerfiles copy is in
-        # the context (spike/sim's copies the shim's source from runner/,
-        # so its context is spike/).
+        # the context (console/sim's copies the shim's source from runner/,
+        # so its context is console/).
         for name, dockerfile, context, _ in cmdev.BASE_IMAGES:
             with open(os.path.join(REPO, dockerfile)) as f:
                 copies = re.findall(r"^COPY\s+(.+)\s+\S+$", f.read(), re.M)
@@ -1173,7 +1173,7 @@ class Sim(ToolCase):
 
     def test_7_push(self):
         before = len(self.events())
-        out = self.tool("push", os.path.join(REPO, "spike", "carts", "out", "probe.cmx"))
+        out = self.tool("push", os.path.join(REPO, "console", "carts", "out", "probe.cmx"))
         self.assertIn("pushed probe.cmx", out)
         # The launcher heard, and listed the carts again.
         deadline = time.monotonic() + 5
@@ -1184,7 +1184,7 @@ class Sim(ToolCase):
             self.assertLess(time.monotonic(), deadline, cmds)
             time.sleep(0.1)
         self.assertEqual(self.sup("status")["cart"], "scratch.cmx", "push alone doesn't launch")
-        out = self.tool("push", os.path.join(REPO, "spike", "carts", "out", "probe.cmx"), "--launch")
+        out = self.tool("push", os.path.join(REPO, "console", "carts", "out", "probe.cmx"), "--launch")
         self.assertRegex(out, r"probe\.cmx launched: first frame")
         self.assertIsNotNone(self.vnc.wait(is_probe, timeout=10))
 
@@ -1219,7 +1219,7 @@ class Sim(ToolCase):
             docker("exec", self.name, "rm", "-f", "/home/couch/couchmix/carts/newer.cmx",
                    "/home/couch/couchmix/carts/missing.cmx", check=False)
             # test_8 expects the probe running
-            self.tool("push", os.path.join(REPO, "spike", "carts", "out", "probe.cmx"), "--launch")
+            self.tool("push", os.path.join(REPO, "console", "carts", "out", "probe.cmx"), "--launch")
 
     def test_8_check(self):
         r = self.run_tool(["check"], timeout=300)
@@ -1321,7 +1321,7 @@ class FakePi(ToolCase):
         self.assertIn("the Pi's console isn't stopped from here", r.stderr)
 
     def test_2_push_launch_the_probe(self):
-        probe = os.path.join(REPO, "spike", "carts", "out", "probe.cmx")
+        probe = os.path.join(REPO, "console", "carts", "out", "probe.cmx")
         out = self.tool("push", probe, "--launch")
         self.assertIn(f"pushed probe.cmx ({os.path.getsize(probe)} bytes) to the Pi (fakepi)", out)
         self.assertRegex(out, r"probe\.cmx launched: first frame")
@@ -1368,7 +1368,7 @@ PI = os.environ.get("COUCHMIX_DEV_PI")
 @unittest.skipUnless(PI, "COUCHMIX_DEV_PI=user@host checks couchmix-dev against a Pi")
 class OnThePi(ToolCase):
     """Milestone 008's task 4, against a real Pi with the console deployed
-    (spike/pi/deploy.sh), from a Mac with Docker (the scratch project
+    (console/pi/deploy.sh), from a Mac with Docker (the scratch project
     builds in it). Nothing to see here, so the save's counter is read off
     the Pi instead of the screen. From the repo root:
 
@@ -1378,7 +1378,7 @@ class OnThePi(ToolCase):
     It plays the probe, then the scratch game, quits it, and takes its
     cart and saves away again. COUCHMIX_DEV_SSH passes ssh options;
     COUCHMIX_DEV_PI_NO_SCOPE=1 is for a Pi stand-in without systemd. With
-    the Pi claimed (spike/pi/claim.sh), COUCHMIX_WHO is your name on it, or
+    the Pi claimed (console/pi/claim.sh), COUCHMIX_WHO is your name on it, or
     check's bench waits for your claim to run out."""
 
     @classmethod
@@ -1427,7 +1427,7 @@ class OnThePi(ToolCase):
         return n
 
     def test_1_push_launch_and_stats(self):
-        out = self.tool("push", os.path.join(REPO, "spike", "carts", "out", "probe.cmx"), "--launch")
+        out = self.tool("push", os.path.join(REPO, "console", "carts", "out", "probe.cmx"), "--launch")
         self.assertRegex(out, r"probe\.cmx (launched|restarted): first frame")
         time.sleep(4.0)
         s = json.loads(self.tool("stats", "--once", "--json"))

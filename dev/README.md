@@ -123,7 +123,7 @@ command. A `run --watch` invocation keeps its explicit grant for rebuilds,
 and a later invocation without the flag launches offline. Grants aren't
 saved in the project file. The standalone runner supports the same flag:
 `python3 -m runner.run CART --allow-network api.example.com:443/tcp` from
-`spike/`. Games use normal sockets. See [Game networking](../docs/NETWORK.md)
+`console/`. Games use normal sockets. See [Game networking](../docs/NETWORK.md)
 for DNS handling, public-address restrictions and shared-IP limitations.
 
 The shader cache is Mesa's, kept from one launch to the next so a game
@@ -231,7 +231,7 @@ Save through `user://`, which resolves under the jail's `/save` because
 that in the cart's save quota; even the small probe needs more than 1 MiB.
 Handle Godot's window-close notification to save
 before quitting. The console's existing close-window path delivers it.
-The probe in [spike/carts/godot](../spike/carts/godot/README.md) is a small
+The probe in [console/carts/godot](../console/carts/godot/README.md) is a small
 exported project with graphics, controllers, rumble, audio and saves.
 
 Stock Mobile and the requested Forward+ profile passed Pi 5 hardware checks
@@ -243,7 +243,7 @@ per-pixel Lambert profiles also passed the complete Pi acceptance check.
 Vertex lighting uses `rendering/shading/overrides/force_vertex_shading=true`,
 set before renderer initialization. It changes lighting quality; the Lambert
 profile disables specular, ambient light, shadow reception, and fog. See the
-[probe profiles](../spike/carts/godot/README.md) for reproducible exports and
+[probe profiles](../console/carts/godot/README.md) for reproducible exports and
 measured startup behavior.
 
 The original PBR materials still exceed the normal startup allowance on the
@@ -361,7 +361,7 @@ so you can also start it from there.
 - `couchmix-dev check` runs the console's own checks: a malformed cart is
   refused, a hung game is killed and the library comes back, and Home
   pauses and resumes a game. It quits your game first. On a Pi someone
-  has claimed (`spike/pi/claim.sh`), the checks wait for the claim;
+  has claimed (`console/pi/claim.sh`), the checks wait for the claim;
   `COUCHMIX_WHO=<your name on it>` lets yours through.
 - `couchmix-dev push some.cmx [--launch]` copies any cart over, and
   plays it. Give it a tree and it packs it first.
@@ -378,7 +378,7 @@ Every command takes `--target pi` (or put `"target": "pi"` in
 `couchmix-dev.json`), and `--pi user@host` if it isn't
 `couchmix@couchmix.local`. The user is the one the console runs as: the
 supervisor's socket is in that user's runtime directory. It uses ssh, so
-set up a key first; the console must be deployed (`spike/pi/deploy.sh`).
+set up a key first; the console must be deployed (`console/pi/deploy.sh`).
 `COUCHMIX_DEV_SSH`
 passes ssh options, such as `-F` and a config file. `up` and `down` don't
 apply: the Pi's console starts at boot.
@@ -399,7 +399,7 @@ Add key there, and the console takes that key and no other. If it isn't,
 choose Don't add: something else on your network answered for the console
 and has the code (anything on the network can, so the code alone can't be
 trusted to bring your key). Then `ssh couchmix@couchmix.local` works, sudo
-needs no password, and `spike/pi/deploy.sh` works as on the dev Pi; after
+needs no password, and `console/pi/deploy.sh` works as on the dev Pi; after
 a deploy (which installs the test carts) the bench does too. setup.sh
 waits for developer mode's extras if they're still installing. A deploy
 doesn't keep developer mode on for good there, as it does on a console

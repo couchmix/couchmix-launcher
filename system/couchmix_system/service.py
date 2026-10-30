@@ -83,7 +83,7 @@ whenever something in them changes:
 
 Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
   {"cmd": "status"}                     -> display, sound, power
-  {"cmd": "info"}                       -> versions {runner, launcher, spike, system,
+  {"cmd": "info"}                       -> versions {runner, launcher, console, system,
                                            os, kernel, labwc}, uptime_s,
                                            temperature_c, throttled {raw, now, since_boot}
   {"cmd": "refresh"}                    read the outputs and sinks again now
@@ -158,7 +158,7 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
 
 The first-time setup (milestone 018) runs on a console with the marker
 file (--setup-marker, ~/couchmix/first-setup). An image made for a new
-household has it; spike/pi/setup.sh doesn't write it, so a console set up
+household has it; console/pi/setup.sh doesn't write it, so a console set up
 from a computer never sees the setup.
 
 From the supervisor ($XDG_RUNTIME_DIR/couchmix.sock): status on connect,
@@ -1026,7 +1026,7 @@ class Service:
     def start(self):
         self.listen()
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        self.versions = info.versions({"launcher": self.args.launcher_dir, "spike": self.args.spike_dir,
+        self.versions = info.versions({"launcher": self.args.launcher_dir, "console": self.args.console_dir,
                                        "system": here}, self.args.runner_stamp, self.run)
         self.log("system_start", pid=os.getpid(), versions=self.versions, settings=self.settings.data,
                  dry_run=self.args.power_dry_run)
@@ -1190,7 +1190,7 @@ def main(argv=None):
     p.add_argument("--power-dry-run", action="store_true",
                    help="Restart and Shut down only ask logind whether they could")
     p.add_argument("--launcher-dir", default=os.path.join(home, "couchmix-launcher"))
-    p.add_argument("--spike-dir", default=os.path.join(home, "couchmix-spike"))
+    p.add_argument("--console-dir", default=os.path.join(home, "couchmix-console"))
     p.add_argument("--runner-stamp", default=os.path.join(home, "couchmix", "lib", "couchmix-shim.stamp"),
                    help="the runner's revision for About: its shim's source hash, which setup.sh writes")
     p.add_argument("--send", metavar="JSON", help="send one command to a running service and print the reply")
