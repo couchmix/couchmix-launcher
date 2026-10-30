@@ -336,7 +336,7 @@ import time
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from library import store, validate  # noqa: E402
+from library import dev_install, store, validate  # noqa: E402
 from runner import jail as cartjail, manifest as cartmanifest  # noqa: E402
 from runner import network_policy  # noqa: E402
 from runner.saves import SaveWatch, cache_over  # noqa: E402
@@ -983,9 +983,15 @@ class Supervisor:
         return ok
 
     # ── launch ──
+    def cached_dev_cart(self, path):
+        cached = self.dev_checks.get(path)
+        if cached and (cached[2] is None or dev_install.cache_valid(cached[3])):
+            return cached
+        return None
+
     def check_dev_cart(self, cart, path):
-        """A dev cart: a .cmx in --carts, validated and unpacked to
-        --dev-trees, cached until the file changes; or a tree there (a
+        """A dev cart: a .cmx in --carts, installed below --dev-trees
+        with durable content identity; or a tree there (a
         directory with its manifest.json), used as it is.
         Returns (info, tree, None) or (info, None, (reason, detail))."""
         if os.path.isdir(path):
@@ -1000,7 +1006,7 @@ class Supervisor:
                 return info, None, ("manifest_damaged", f"{cart}: {e.strerror}")
             return info, path, None
         key = self.dev_cart_key(path)
-        cached = self.dev_checks.get(path)
+        cached = self.cached_dev_cart(path)
         if cached and cached[0] == key:
             res, tree = cached[1], cached[2]
         else:
@@ -1015,13 +1021,11 @@ class Supervisor:
 
     @staticmethod
     def dev_cart_key(path):
-        st = os.stat(path)
-        return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+        return dev_install.source_key(path)
 
     @staticmethod
     def remove_dev_preparations(paths):
-        for path in paths:
-            shutil.rmtree(path, ignore_errors=True)
+        dev_install.remove_preparations(paths)
 
     def new_game(self, key, gid, profile, label, save_dir, cache_dir, spec, man=None, tree=None):
         self.launch_seq += 1
@@ -1043,7 +1047,6 @@ class Supervisor:
         A cancel detaches the reservation promptly, even if the card is stuck
         in fsync. Late workers can only remove their own staging directory.
         """
-        staging = None
         deadline = game.prepare_deadline
 
         def progress(*_):
@@ -1056,34 +1059,31 @@ class Supervisor:
             progress()
             if self.dev_cart_key(path) != source_key:
                 raise OSError("the cart changed while it was being prepared; launch it again")
-            res = validate.validate(path, caps=self.caps, full=False)
+            def publish(operation):
+                with self.lock:
+                    if (self.game is not game or game.kill_reason or game.prepare_cancel.is_set()
+                            or self.library.closing):
+                        raise PreparationStopped()
+                    progress()
+                    if self.dev_cart_key(path) != source_key:
+                        raise OSError("the cart changed while it was being prepared; launch it again")
+                    operation()
+
+            def report(**fields):
+                self.events.write("dev_install", cart=game.cart, **fields)
+
+            res, tree = dev_install.prepare(
+                self.args.dev_trees, path, source_key, self.caps,
+                self.args.download_reserve, progress, publish, report)
             progress()
-            tree = None
-            if res["ok"]:
-                os.makedirs(self.args.dev_trees, exist_ok=True)
-                staging = tempfile.mkdtemp(prefix=".prepare-", dir=self.args.dev_trees)
-                tree = os.path.join(staging, "root")
-                validate.extract(path, tree, progress=progress)
-            progress()
+            files = dev_install.cache_files(tree) if tree else {}
             with self.lock:
                 if (self.game is not game or game.kill_reason or game.prepare_cancel.is_set()
                         or self.library.closing):
                     return
                 if self.dev_cart_key(path) != source_key:
                     raise OSError("the cart changed while it was being prepared; launch it again")
-                if tree:
-                    target = os.path.join(self.args.dev_trees, os.path.splitext(game.cart)[0])
-                    previous = os.path.join(staging, "previous")
-                    if os.path.lexists(target):
-                        os.replace(target, previous)
-                    try:
-                        os.replace(tree, target)
-                    except BaseException:
-                        if os.path.lexists(previous):
-                            os.replace(previous, target)
-                        raise
-                    tree = target
-                self.dev_checks[path] = (source_key, res, tree)
+                self.dev_checks[path] = (source_key, res, tree, files)
                 # Async clients were acknowledged already. Legacy clients get
                 # their one reply here, or from the existing pad-wait owner.
                 r = self.launch(**game.spec, relaunch=relaunch, preparing=game, conn=game.prepare_conn)
@@ -1110,10 +1110,6 @@ class Supervisor:
                     self.reply_preparation(game, r)
                     self.game = None
                     self.back_to_idle()
-        finally:
-            # Deleting old trees can also wait on the card: no lock here.
-            if staging is not None:
-                shutil.rmtree(staging, ignore_errors=True)
 
     def check_library_game(self, gid):
         """Returns (rec, info, None) or (rec, info, (reason, detail)), or
@@ -1178,7 +1174,7 @@ class Supervisor:
                 self.dev_build(cart)
                 if not os.path.isdir(path):
                     source_key = self.dev_cart_key(path)
-                    cached = self.dev_checks.get(path)
+                    cached = self.cached_dev_cart(path)
                     if not cached or cached[0] != source_key:
                         if preparing is not None:
                             return self.reject(key, None, "zip_damaged", "the cart changed while it was being prepared; launch it again")
@@ -2707,7 +2703,7 @@ class Supervisor:
             reply = {"ok": True}
             if game.game_id is None:
                 path = os.path.join(self.args.carts, game.cart)
-                cached = self.dev_checks.get(path)
+                cached = self.cached_dev_cart(path)
                 try:
                     if not os.path.isdir(path) and (not cached or cached[0] != self.dev_cart_key(path)):
                         reply.update(preparing=True, prepare_within_s=DEV_PREPARE_SECONDS)
@@ -3026,9 +3022,8 @@ class Supervisor:
         # Snapshot before accepting commands, so no current preparation can
         # enter this list. Cleaning a crashed worker's large tree stays off
         # the loop just like cleaning a retired tree after a successful swap.
-        if os.path.isdir(self.args.dev_trees):
-            stale = [os.path.join(self.args.dev_trees, name) for name in os.listdir(self.args.dev_trees)
-                     if name.startswith(".prepare-")]
+        stale = dev_install.stale_preparations(self.args.dev_trees)
+        if stale:
             threading.Thread(target=self.remove_dev_preparations, args=(stale,), daemon=True).start()
         with self.lock:
             self.library.reap_stale_worker()

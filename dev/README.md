@@ -366,11 +366,34 @@ so you can also start it from there.
 - `couchmix-dev push some.cmx [--launch]` copies any cart over, and
   plays it. Give it a tree and it packs it first.
 
-The first launch of a new dev archive validates and unpacks it in the
+The first launch of a new dev archive validates and installs it in the
 background, with up to 120 seconds for preparation. Status and Cancel stay
-responsive while the card writes and syncs; a cancelled or replaced cart
-cannot start later. Subsequent launches reuse its unpacked tree until the
-cart changes. The game's own launch deadline starts when its process does.
+responsive. Cancellation prevents the pending request from starting a game.
+The installation uses the archive SHA-256 and installation format as its
+identity. Validated installations survive supervisor restarts and Pi reboots.
+An unchanged archive reuses its installed tree without extracting or hashing
+its complete payload again. Changed manifest, program, or bundle metadata
+requires reinstallation. The game receives a read-only installed tree through
+the normal jail. Its launch deadline starts when its process does.
+
+Developer installations reside below `dev-trees/.installed-v1/`. Each archive
+identity has a complete `root/`, an `installed.json` validation receipt, and a
+`published.json` commit receipt. Publication follows file and parent directory
+synchronization. A renamed candidate without its commit receipt requires repair.
+Startup snapshots abandoned staging trees and temporary source receipts before
+accepting requests. A background worker removes only that snapshot. Source
+locators retain the archive digest and freshness fields, including change time.
+A cancelled or interrupted request cannot publish an incomplete installation.
+Existing installations remain usable if replacement runs out of storage.
+Saved player data remains outside these installation directories.
+
+Supervisor `dev_install` events separate reuse, required storage, and completed
+installation. Completed events record validation, hashing, extraction, file
+creation, writes, and synchronization costs. Extraction reports CPU time and
+compressed input bytes. These input counts describe archive content, not
+physical storage reads. Reused installations report zero asset installation
+bytes. The cart packer stores `.cmxbundle` files without outer ZIP compression;
+the engine reads their internal chunks directly.
 
 ## On the Pi
 

@@ -604,7 +604,7 @@ def _fsync_path(path):
         os.close(fd)
 
 
-def extract(path, dest, progress=None):
+def extract(path, dest, progress=None, metrics=None):
     """Unpack the cart at path, already validated, into dest, which mustn't
     exist (its parent must). Regular files and directories only, nothing
     else is made: files 0755 when their zip mode has an exec bit or they're
@@ -617,60 +617,81 @@ def extract(path, dest, progress=None):
     manifest refusal) for a cart that isn't what validate() passed, and
     OSError for the disk; either way, and on any BaseException (a cancel),
     dest is removed before it raises."""
-    with zipfile.ZipFile(path) as z:
-        infos = z.infolist()
-        files, dirs = _check_tree(infos)
-        exe = mf.Manifest(_read_manifest(z, files, CAPS)).exec[0]
-        total = sum(i.file_size for i in files.values())
-        os.mkdir(dest, 0o755)
+    started, cpu_started = time.monotonic(), time.process_time()
+    costs = {"read_decode_s": 0.0, "write_s": 0.0, "sync_s": 0.0,
+             "file_create_s": 0.0}
+
+    def timed(stage, operation, *args):
+        before = time.monotonic()
         try:
-            os.chmod(dest, 0o755)
-            for d in sorted(dirs):  # a parent sorts before its children
-                p = os.path.join(dest, *d.split("/"))
-                os.mkdir(p, 0o755)
-                os.chmod(p, 0o755)
-            done = since = 0
-            batch = []
-            for i in infos:
-                if i.filename.endswith("/"):
-                    continue
-                name = i.filename
-                mode = 0o755 if (i.external_attr >> 16) & 0o111 or name == exe else 0o644
-                target = os.path.join(dest, *name.split("/"))
-                fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-                with os.fdopen(fd, "wb") as out:
-                    try:
-                        with z.open(i) as f:
-                            while chunk := f.read(MiB):
-                                out.write(chunk)
-                                done += len(chunk)
-                                since += len(chunk)
-                                if since >= SYNC_BYTES:
-                                    out.flush()
-                                    fdatasync(out.fileno())
-                                    for p in batch:
-                                        _fsync_path(p)
-                                    batch, since = [], 0
-                                if progress:
-                                    progress(done, total)
-                    except (zipfile.BadZipFile, EOFError, ValueError, zlib.error) as e:
-                        raise Refused("zip_damaged", f"{name!r} in the cartridge is damaged ({e})") from None
-                    os.fchmod(out.fileno(), mode)
-                batch.append(target)
-                if len(batch) >= SYNC_FILES:
-                    for p in batch:
-                        _fsync_path(p)
-                    batch, since = [], 0
-            for p in batch:
-                _fsync_path(p)
-            for d in sorted(dirs, reverse=True):  # children before their parent
-                _fsync_path(os.path.join(dest, *d.split("/")))
-            _fsync_path(dest)
-            if progress:
-                progress(total, total)
-        except BaseException:
-            shutil.rmtree(dest, ignore_errors=True)
-            raise
+            return operation(*args)
+        finally:
+            costs[stage] += time.monotonic() - before
+
+    done, files, dirs = 0, {}, set()
+    try:
+        with zipfile.ZipFile(path) as z:
+            infos = z.infolist()
+            files, dirs = _check_tree(infos)
+            exe = mf.Manifest(_read_manifest(z, files, CAPS)).exec[0]
+            total = sum(i.file_size for i in files.values())
+            os.mkdir(dest, 0o755)
+            try:
+                os.chmod(dest, 0o755)
+                for d in sorted(dirs):  # a parent sorts before its children
+                    p = os.path.join(dest, *d.split("/"))
+                    os.mkdir(p, 0o755)
+                    os.chmod(p, 0o755)
+                done = since = 0
+                batch = []
+                for i in infos:
+                    if i.filename.endswith("/"):
+                        continue
+                    name = i.filename
+                    mode = 0o755 if (i.external_attr >> 16) & 0o111 or name == exe else 0o644
+                    target = os.path.join(dest, *name.split("/"))
+                    fd = timed("file_create_s", os.open, target,
+                               os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+                    with os.fdopen(fd, "wb") as out:
+                        try:
+                            with z.open(i) as f:
+                                while chunk := timed("read_decode_s", f.read, MiB):
+                                    timed("write_s", out.write, chunk)
+                                    done += len(chunk)
+                                    since += len(chunk)
+                                    if since >= SYNC_BYTES:
+                                        timed("write_s", out.flush)
+                                        timed("sync_s", fdatasync, out.fileno())
+                                        for p in batch:
+                                            timed("sync_s", _fsync_path, p)
+                                        batch, since = [], 0
+                                    if progress:
+                                        progress(done, total)
+                        except (zipfile.BadZipFile, EOFError, ValueError, zlib.error) as e:
+                            raise Refused("zip_damaged", f"{name!r} in the cartridge is damaged ({e})") from None
+                        timed("write_s", out.flush)
+                        os.fchmod(out.fileno(), mode)
+                    batch.append(target)
+                    if len(batch) >= SYNC_FILES:
+                        for p in batch:
+                            timed("sync_s", _fsync_path, p)
+                        batch, since = [], 0
+                for p in batch:
+                    timed("sync_s", _fsync_path, p)
+                for d in sorted(dirs, reverse=True):  # children before their parent
+                    timed("sync_s", _fsync_path, os.path.join(dest, *d.split("/")))
+                timed("sync_s", _fsync_path, dest)
+                if progress:
+                    progress(total, total)
+            except BaseException:
+                shutil.rmtree(dest, ignore_errors=True)
+                raise
+    finally:
+        if metrics is not None:
+            metrics.update(costs, took_s=time.monotonic() - started,
+                           cpu_s=time.process_time() - cpu_started, files=len(files),
+                           directories=len(dirs), bytes_written=done,
+                           compressed_bytes_read=sum(i.compress_size for i in files.values()))
     return {"files": len(files), "dirs": len(dirs), "bytes": done}
 
 

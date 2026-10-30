@@ -12,6 +12,7 @@ refused here first. Standard library only.
 
 import argparse
 import os
+import shutil
 import stat
 import sys
 import zipfile
@@ -76,11 +77,12 @@ def pack(src, out, check_program=True):
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for rel, full, mode in entries(src):
             zi = zipfile.ZipInfo(rel, DATE)
-            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.compress_type = zipfile.ZIP_STORED if rel.endswith(".cmxbundle") else zipfile.ZIP_DEFLATED
             zi.create_system = 3  # unix: the mode below is read back
             zi.external_attr = (stat.S_IFREG | (0o755 if mode & 0o111 else 0o644)) << 16
-            with open(full, "rb") as f:
-                z.writestr(zi, f.read())
+            zi.file_size = os.path.getsize(full)
+            with open(full, "rb") as f, z.open(zi, "w", force_zip64=zi.file_size >= (1 << 31)) as entry_out:
+                shutil.copyfileobj(f, entry_out, length=1 << 20)
     os.replace(tmp, out)
     return m
 

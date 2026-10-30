@@ -21,7 +21,7 @@
 set -e
 cd "$(dirname "$0")/.."
 [ $# -eq 0 ] && set -- test_library_urls test_library_validator test_library_fetch \
-  test_library_store test_library_supervisor test_dev_preparation test_supervisor_network test_library_crash
+  test_library_store test_library_supervisor test_dev_install test_dev_preparation test_supervisor_network test_library_crash
 exec docker run --rm --init --name "${COUCHMIX_TEST_CONTAINER:-m3lib-tests}-$$" --network none -u root \
   --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
   --tmpfs /small:rw,size=16m,mode=1777 --memory=2g \

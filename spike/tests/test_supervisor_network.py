@@ -323,6 +323,7 @@ class LaunchNetworkPolicy(unittest.TestCase):
         self.record = {"network": None, "network_policy_hash": self.digest, "network_grant_hash": None}
         self.sup = self.mod.Supervisor.__new__(self.mod.Supervisor)
         self.sup.lock = threading.RLock()
+        self.sup.state = "idle"
         self.sup.game = None
         self.sup.args = types.SimpleNamespace(carts=self.tmp.name)
         self.sup.library = types.SimpleNamespace(

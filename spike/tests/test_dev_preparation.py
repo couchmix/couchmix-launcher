@@ -1,5 +1,6 @@
 """Slow dev-cart disk work must not hold the supervisor's control loop."""
 from pathlib import Path
+import json
 import signal
 import time
 import unittest
@@ -62,7 +63,12 @@ mod.main()
         self.assertIsNotNone(self.c.wait_event("state", mark, 5, state="running"), self.sup.output())
 
     def tree(self):
-        return Path(self.root) / "dev-trees/probe"
+        base = Path(self.root) / "dev-trees/.installed-v1"
+        sources = list((base / "sources").glob("*.json"))
+        if not sources:
+            return Path(self.root) / "dev-trees/not-installed"
+        source = json.loads(sources[0].read_text())
+        return base / source["sha256"] / "root"
 
     def clean_staging(self):
         deadline = time.monotonic() + 5
@@ -183,6 +189,66 @@ mod.main()
         self.assertFalse((Path(self.root) / "entered-extract-probe.cmx").exists())
         gate.unlink()
 
+    def test_supervisor_restart_reuses_a_durable_install_without_extracting(self):
+        self.dev_cart(data=cart(files=[("assets/world.cmxbundle", b"bundled content")]))
+        mark = self.c.mark()
+        self.c.call("launch", cart="probe.cmx", async_prepare=True)
+        self.running(mark)
+        installed = self.tree()
+        before = (installed / "assets/world.cmxbundle").stat()
+        self.c.call("quit")
+        self.ended(mark)
+        self.sup.kill()
+        gate = self.hold()
+        self.c = self.sup.start()
+        mark = self.c.mark()
+        self.c.call("launch", cart="probe.cmx", async_prepare=True)
+        self.running(mark)
+        after = (installed / "assets/world.cmxbundle").stat()
+        self.assertEqual((before.st_ino, before.st_mtime_ns, before.st_ctime_ns),
+                         (after.st_ino, after.st_mtime_ns, after.st_ctime_ns))
+        self.assertFalse((Path(self.root) / "entered-extract-probe.cmx").exists())
+        reused = [row for row in self.sup.events() if row["kind"] == "dev_install" and row["phase"] == "reuse"]
+        self.assertTrue(reused)
+        self.assertEqual(reused[-1]["asset_install_bytes"], 0)
+        gate.unlink()
+
+    def test_warm_launch_repairs_a_missing_bundle_before_starting(self):
+        self.dev_cart(data=cart(files=[("assets/world.cmxbundle", b"bundled content")]))
+        mark = self.c.mark()
+        self.c.call("launch", cart="probe.cmx", async_prepare=True)
+        self.running(mark)
+        bundle = self.tree() / "assets/world.cmxbundle"
+        self.c.call("quit")
+        self.ended(mark)
+        bundle.unlink()
+        gate = self.hold()
+        mark = self.c.mark()
+        self.assertTrue(self.c.call("launch", cart="probe.cmx", async_prepare=True)["preparing"])
+        self.entered()
+        self.assertEqual(len(self.starts()), 1)
+        gate.unlink()
+        self.running(mark)
+        self.assertEqual(bundle.read_bytes(), b"bundled content")
+
+    def test_missing_installed_bundle_requires_reinstallation(self):
+        self.dev_cart(data=cart(files=[("assets/world.cmxbundle", b"bundled content")]))
+        mark = self.c.mark()
+        self.c.call("launch", cart="probe.cmx", async_prepare=True)
+        self.running(mark)
+        bundle = self.tree() / "assets/world.cmxbundle"
+        self.c.call("quit")
+        self.ended(mark)
+        self.sup.kill()
+        bundle.unlink()
+        self.c = self.sup.start()
+        mark = self.c.mark()
+        self.c.call("launch", cart="probe.cmx", async_prepare=True)
+        self.running(mark)
+        self.assertEqual(bundle.read_bytes(), b"bundled content")
+        phases = [row["phase"] for row in self.sup.events() if row["kind"] == "dev_install"]
+        self.assertEqual(phases.count("installed"), 2)
+
     def test_restart_of_a_changed_archive_prepares_it_and_retains_arguments(self):
         self.dev_cart(data=cart(files=[("assets/version", b"old")]))
         mark = self.c.mark()
@@ -276,6 +342,29 @@ mod.main()
         self.assertIsNotNone(self.c.wait_event("state", mark, 5, state="idle"))
         self.assertEqual(self.starts(), [])
         self.assertEqual(len([m for m in self.c.msgs[mark:] if m.get("reply_to") == "launch"]), 1)
+
+    def test_sigkill_during_preparation_reclaims_only_the_abandoned_tree(self):
+        self.dev_cart()
+        gate = self.hold()
+        self.c.call("launch", cart="probe.cmx", async_prepare=True)
+        self.entered()
+        stale = list((Path(self.root) / "dev-trees").glob(".prepare-*"))
+        self.assertEqual(len(stale), 1)
+        self.sup.kill()
+        self.assertTrue(stale[0].exists())
+        (Path(self.root) / "entered-extract-probe.cmx").unlink()
+        self.c = self.sup.start()
+        mark = self.c.mark()
+        self.c.call("launch", cart="probe.cmx", async_prepare=True)
+        self.entered()
+        deadline = time.monotonic() + 5
+        while stale[0].exists() and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertFalse(stale[0].exists())
+        self.assertEqual(len(list((Path(self.root) / "dev-trees").glob(".prepare-*"))), 1)
+        gate.unlink()
+        self.running(mark)
+        self.assertEqual(len(self.starts()), 1)
 
     def test_restart_reaps_crashed_preparations_without_removing_a_current_one(self):
         self.sup.kill()

@@ -1623,7 +1623,9 @@ class Launch(Base):
         save = os.path.join(self.sup.dirs["saves"], "default", "dev-probe")
         self.assertEqual(self.read(os.path.join(save, "save.bin")), b"fakesave")
         [a] = self.starts()
-        tree = os.path.join(self.root, "dev-trees", "probe")
+        with open(os.path.join(self.sup.dirs["carts"], "probe.cmx"), "rb") as archive:
+            digest = hashlib.sha256(archive.read()).hexdigest()
+        tree = os.path.join(self.root, "dev-trees", ".installed-v1", digest, "root")
         self.assertEqual((a["binds"]["/app"], a["binds"]["/save"]), (tree, save))
         self.assertTrue(os.path.isfile(os.path.join(tree, "bin", "game")))
         self.assertEqual([e["cart"] for e in self.c.events("saved", m)], ["probe.cmx"])
