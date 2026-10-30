@@ -2745,9 +2745,7 @@ class ButtonNames(Base):
         self.assertEqual(c.hints(), [("≡", "Options"), ("A", "Start")])
         self.pad("ps", "left")
         self.assertEqual(c.hints(), [("≡", "Options"), ("×", "Start")])
-        self.assertEqual(c.buttons_view(), {"A": "×", "B": "○"})
         self.pad("ns", "left")
-        self.assertEqual(c.buttons_view(), {"A": "A", "B": "B"})
         self.assertEqual(c.hints()[0], ("+", "Options"))
         c.open_all()
         c.all_key = ("add",)
@@ -2985,7 +2983,7 @@ class Robustness(Base):
                                                                          "layout": any_(), "silent": any_()}]])})
                 for view in (c.row_tiles, c.all_tiles, c.home_view, c.all_view, c.options_view, c.theme_view,
                              c.header_view, c.settings_view, c.page_status_view, c.page_view, c.kb_view,
-                             c.pairing_view, c.dialog_view, c.buttons_view, c.hints,
+                             c.pairing_view, c.dialog_view, c.hints,
                              c.power_view):
                     json.dumps(view())
 

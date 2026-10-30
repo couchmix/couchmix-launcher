@@ -1138,7 +1138,7 @@ class Country(NetBase):
         self.assertEqual((c.setupwifi_view()["mode"], c.setupwifi_view()["rows"][-2]["detail"]), ("list", "Germany"))
 
     def test_an_announced_country_isnt_offered_again(self):
-        c = self.start("finding")
+        self.start("finding")
         self.state("set", "CA", "announced")
         self.assertNotIn("Wi-Fi country", self.labels())
 

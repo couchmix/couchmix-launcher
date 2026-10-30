@@ -1125,8 +1125,7 @@ the Defold and wat carts go.
 
 Implemented as a follow-up on 2026-10-17; this heading remains for existing
 links. The current architecture is in [Game networking](NETWORK.md).
-The earlier SOCKS/CONNECT proposal remains in
-[Explicit proxy alternative](NETWORK_PROXY.md). The manifest declares:
+The manifest declares:
 
 ```json
 {"net": {"endpoints": [

@@ -9,6 +9,3 @@ here, in the sim image):
                   which a SIGTERM is), each time whole to savecart.sav.part
                   renamed over the last. With "--save-every 0" after its
                   program in "exec", it writes only as it quits.
-  static.cmx      a statically linked program, which the validator refuses
-                  (static_binary). Packed with couchmix-pack
-                  --no-check-program. The same file as spike/carts/out's.

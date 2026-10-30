@@ -49,8 +49,6 @@ RDESC = bytes(
     + _report(0x10, 0x10, 9, 0x91)
     + [0xC0])
 
-SILENT = bytes.fromhex("0001404000014040")
-
 
 def _pack12(a, b):
     return bytes([a & 0xFF, ((a >> 8) & 0x0F) | ((b & 0x0F) << 4), (b >> 4) & 0xFF])

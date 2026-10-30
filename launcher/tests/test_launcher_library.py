@@ -182,7 +182,6 @@ class Errors(Base, unittest.TestCase):
         rec = self.la.page_rec
         # Never downloaded, so nothing from the manifest is known.
         self.assertEqual(lib.players_text(rec), lib.NOT_KNOWN)
-        self.assertEqual(lib.network_text(rec), lib.NOT_KNOWN)
         self.assertEqual(self.backend.views["pageStatus"]["status"], lib.ERRORS["not_found"])
         self.shot("real-not-found")
         # The fault goes away; A on its tile downloads it again.
@@ -364,7 +363,7 @@ class Play(Base, unittest.TestCase):
         self.assertEqual(sub["inputs"], len(osk.plan(url)) - 1)  # all but Start
         self.assertEqual(self.settle()[1], "Ready to play.")
         self.assertEqual(lib.version_text(la.page_rec), "1.0.0")
-        self.assertEqual(lib.save_text(la.page_rec), "No save data")
+        self.assertIsNone(lib.save_fact(la.page_rec))
         self.shot("real-installed")
 
         # Play, and come back with a save.
@@ -373,7 +372,7 @@ class Play(Base, unittest.TestCase):
         self.assertEqual(self.found(), 0)
         first = self.counter(gid)
         self.assertGreater(first, 10)
-        self.assertTrue(lib.save_text(la.game_rec(gid)).startswith("Save data, last written"))
+        self.assertTrue(lib.save_fact(la.game_rec(gid)).startswith("Last written"))
 
         # Delete, from its Options: it asks, on Cancel (A there keeps it);
         # left and A take the game and its cart, and the save stays.
@@ -416,7 +415,7 @@ class Play(Base, unittest.TestCase):
         self.tap("a")
         self.tap("left")
         self.tap("a")
-        self.assertTrue(self.pump(lambda: lib.save_text(la.page_rec) == "Cleared"))
+        self.assertTrue(self.pump(lambda: lib.save_fact(la.page_rec) == "Cleared"))
         self.assertFalse(os.path.exists(self.sup.save_path(gid)))
         saves = os.listdir(os.path.dirname(self.sup.save_path(gid)))
         self.assertIn(gid + ".cleared-1", saves)

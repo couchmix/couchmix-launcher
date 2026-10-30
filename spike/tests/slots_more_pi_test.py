@@ -93,7 +93,6 @@ def main():
     # ── a pad joins while a slow cart loads ──
     bench_cart(os.path.join(CARTS, SLOW), "Slow", "--slow-start", 6)
     sup.call("reset_failures", cart=SLOW)
-    t0 = time.monotonic()
     sup.call("launch", cart=SLOW)
     time.sleep(2.0)  # loading: no first frame yet
     loading = sup.call("status")["state"]

@@ -9,8 +9,8 @@ mockups' own, in the same order, so the colours come out the same hex for
 hex (tests/test_theme.py holds the mockups' values).
 
 Worked out once, when the module loads: THEMES["light"] and
-THEMES["dark"], each {name: "#RRGGBB"} plus "light" (a bool). scrim and dim
-are the ground at 86% and 62%, as "#AARRGGBB" for QML.
+THEMES["dark"], each {name: "#RRGGBB"} plus "light" (a bool). scrim is
+the ground at 86%, as "#AARRGGBB" for QML.
 """
 
 import math
@@ -150,7 +150,7 @@ def theme(mode, pal=GRAPHITE):
     return {"light": light, "ground": ground, "accent": fill, "onAccent": on_accent, "mark": ring,
             "ring": ring, "raised": raised, "raised2": raised2, "text": text, "muted": muted, "sky": sky,
             "coral": coral, "mutedOnFocus": muted_on_focus, "coralOnPanel": coral_on_panel,
-            "scrim": alpha(ground, 0.86), "dim": alpha(ground, 0.62)}
+            "scrim": alpha(ground, 0.86)}
 
 
 def alpha(h, a):

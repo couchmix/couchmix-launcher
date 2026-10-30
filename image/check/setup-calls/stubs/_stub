@@ -43,7 +43,7 @@ case $me in
   systemctl)
     say "systemctl $*"
     if [ "${1:-}" = --user ] && [ "${2:-}" = is-active ]; then echo active; exit 0; fi
-    if [ "${1:-}" = is-active ]; then echo "${SYSTEMCTL_IS_ACTIVE:-inactive}"; exit 3; fi
+    if [ "${1:-}" = is-active ]; then echo inactive; exit 3; fi
     if [ "${1:-}" = --user ] && [ "${2:-}" = show ]; then echo "Couchmix"; exit 0; fi
     exit 0 ;;
   pkill)

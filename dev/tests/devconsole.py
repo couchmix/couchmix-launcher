@@ -83,7 +83,6 @@ class Console:
         if self.mode:
             args += ["-e", f"COUCHMIX_DEV_MODE={self.mode}"]
         docker(*args, self.image)
-        self.t_up = time.monotonic()
         deadline = time.monotonic() + timeout
         while True:
             try:

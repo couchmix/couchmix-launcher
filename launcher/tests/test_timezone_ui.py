@@ -39,7 +39,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(SPIKE), "system", "tests"))
 ZONEINFO = "/usr/share/zoneinfo"
 
 if qt:
-    from couchmix_launcher import console, netsetup, theme, timezone
+    from couchmix_launcher import console, netsetup, theme
     from test_network_ui import NetSystem, PRO
     from test_timezone import Server
     import fake_nmcli

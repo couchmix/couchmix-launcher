@@ -187,22 +187,6 @@ def page_meta(obj, url):
             "cover": None, "notes": notes, "runtime": None, "save_max": None, "endpoints": [], "domains": [], "network_policy_hash": network_policy.policy_hash([])}
 
 
-# Compatibility names; installation and launch use the same implementation.
-def check_host(host):
-    try:
-        network_policy.canonical_host(host)
-    except network_policy.PolicyError as error:
-        return str(error)
-    return None
-
-
-def net_endpoints(obj):
-    try:
-        return network_policy.canonical_endpoints(obj)
-    except network_policy.PolicyError as error:
-        raise Refused("manifest_damaged", str(error)) from None
-
-
 # ─── refusals judged again later ──────────────────────────────────────────
 
 # The refusals for what this console has: the cart format and the runtime

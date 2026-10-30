@@ -59,7 +59,6 @@ Settings (decided 2026-10-07): a console that moves takes the new country
 the same way, by itself.
 """
 
-import time
 import unicodedata
 
 from . import osk
@@ -180,7 +179,7 @@ def join_words(job, b=None):
     the line says how the way back is going (the hands-on finding of
     2026-10-06: "Joining Azule-guest" stayed over "Going back to Azule").
     b: on the join screen, the pad's name for B (on_its_way)."""
-    ssid, back = job.get("ssid") or "the network", job.get("back_to")
+    ssid = job.get("ssid") or "the network"
     error = job.get("error")
     if job.get("state") == "falling_back":
         line = on_its_way(job, b)

@@ -1360,10 +1360,9 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
         self.assertEqual(len(self.calls(ADAPTER_PATH, "StopDiscovery")), 3)
 
     def test_no_discovery_without_a_session(self):
-        # The background watch is gone: idle, nothing scans. Its flags are
-        # still taken, and its commands say they're gone.
-        self.start_manager("--auto-burst", "0.5", "--auto-pause", "0.2", "--no-auto-pair",
-                           "--supervisor-socket", os.path.join(self.tmp, "sup.sock"))
+        # The background watch is gone: idle, nothing scans, and its
+        # commands say they're gone.
+        self.start_manager()
         c = self.client
         for cmd in ("auto_pair", "auto_pair_drop"):
             r = c.cmd(cmd, on=True, address="E4:17:D8:00:00:01")

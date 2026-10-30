@@ -20,7 +20,7 @@ image in this repository. See the [repository overview](../README.md).
 | `couchmix_launcher/theme.py`, `covers.py` | The colours, light and dark, and each game's cover: the milestone 014 mockups' `theme()` and `cover()` ([docs/design](../docs/design)), ported. |
 | `couchmix_launcher/brand.py` | The wordmark (`assets/`, the user's SVGs), drawn at the size it's shown. |
 | `qml/` | The screens: home, All games, Game info, Add a game, Settings and its pickers (the TV mode, Screen off after, a pad's Test and Forget), pairing, Change player order, the controller test, the Options menu, the power menu, dialogs, toasts, the starting screen and the veil a sleeping screen dims under. `Theme.qml` has the colours and type. |
-| `fonts/` | Figtree 500 to 800, and its licence (OFL): loaded at start, so nothing depends on the system's fonts. The screens draw the mockups' 500, 600 and 700 a step heavier (`Theme.qml`), to match the approved screenshots. |
+| `fonts/` | Figtree 600 to 800, and its licence (OFL): loaded at start, so nothing depends on the system's fonts. The screens draw the mockups' 500, 600 and 700 a step heavier (`Theme.qml`), to match the approved screenshots. |
 | `systemd/couchmix-launcher.service` | The user unit, under the stand-in's name, so `couchmix.target` and the bench use it. |
 | `sim/` | The Docker image (`m5-sim`) and a headless run under labwc that screenshots every screen. |
 | `tests/` | Unit tests for the Console, the keyboard and the sentences; the launcher headless against the fake supervisor; the end-to-end library flow against the real one. |
@@ -115,7 +115,8 @@ it from its Options.
 Settings and the pairing screen in light and dark (on the Settings mockup's
 TV, `sim/design-tv.json`), each beside its mockup with the difference (`*-vs-mockup.png`), and
 says in `summary.json` how much of each differs. `compare.py` then lays
-the three runs out beside the mockups in `docs/design/compare/`.
+the three runs out beside the mockups in `docs/design/compare/` (not
+committed).
 
 Screenshots (grim, 1920x1080) and logs land in `launcher/results/`. The
 bench runs against this launcher when `COUCHMIX_LAUNCHER` is set; see

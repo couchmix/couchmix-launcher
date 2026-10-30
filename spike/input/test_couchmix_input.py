@@ -1878,7 +1878,7 @@ class UinputTest(unittest.TestCase):
         uploads a thread answers and records."""
         import select
         import threading
-        from evdev import AbsInfo, InputDevice, UInput, ecodes as e, ff
+        from evdev import AbsInfo, InputDevice, UInput, ecodes as e
         stick = AbsInfo(0, -32768, 32767, 16, 128, 0)
         caps = {e.EV_KEY: [e.BTN_A, e.BTN_B, e.BTN_X, e.BTN_Y, e.BTN_TL, e.BTN_TR, e.BTN_SELECT, e.BTN_START,
                            e.BTN_MODE, e.BTN_THUMBL, e.BTN_THUMBR],

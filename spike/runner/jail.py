@@ -165,7 +165,7 @@ def find_shim():
     return None
 
 
-def dri_nodes(sys_drm="/sys/class/drm"):
+def dri_nodes():
     """The GPU's nodes a game needs (none in the sim: software GL): every
     render node and every card node. On the Pi 5 Mesa renders on v3d's
     render node through the display's card (vc4, kmsro); without that

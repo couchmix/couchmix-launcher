@@ -27,7 +27,7 @@ import time
 import unittest
 from unittest import mock
 
-from test_library_kit import DEFAULT_MANIFEST, SPIKE, MiB, cart
+from test_library_kit import DEFAULT_MANIFEST, SPIKE, cart
 
 from library import store, urls, validate
 from runner import network_policy
@@ -137,9 +137,6 @@ class FakeSupervisor:
 
     def running_game_id(self):
         return None
-
-    def keepalive(self):
-        pass
 
 
 class SlowDisk:

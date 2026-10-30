@@ -36,7 +36,6 @@ import os
 import sys
 import threading
 import time
-import zipfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bench"))
 from fake_switch_pad import FakeSwitchPad, amp_codes  # noqa: E402

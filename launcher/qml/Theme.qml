@@ -24,15 +24,14 @@ QtObject {
     readonly property color mutedOnFocus: v.mutedOnFocus
     readonly property color coralOnPanel: v.coralOnPanel
     readonly property color scrim: v.scrim  // behind a menu: the ground, 86%
-    readonly property color dim: v.dim
     readonly property string sans: "Figtree"  // launcher/fonts, loaded by app.py
     // The mockups' three weights, 500, 600 and 700, each drawn a step
     // heavier. The approved shots are Chrome on macOS, whose font
     // smoothing thickens every stem (light on dark the most); FreeType
     // here doesn't, and at the CSS's weights the words had 80-90% of the
     // mockups' ink (milestone 014's review). A step up: 100-102% in light,
-    // 91-97% in dark (drive.py design weighs it). Back to Font.Medium,
-    // DemiBold and Bold for the CSS's own.
+    // 91-97% in dark (drive.py design weighs it). The CSS's own weights
+    // need Figtree-Medium.ttf back in fonts/.
     readonly property int medium: Font.DemiBold
     readonly property int semibold: Font.Bold
     readonly property int bold: Font.ExtraBold

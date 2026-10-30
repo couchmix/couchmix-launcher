@@ -35,7 +35,6 @@ class Theme(unittest.TestCase):
         light = theme.THEMES["light"]
         self.assertIn("#F4F4F1 86%", REF["theme"]["light"]["scrim"])
         self.assertEqual(light["scrim"], "#DBF4F4F1")
-        self.assertEqual(light["dim"], "#9EF4F4F1")
         self.assertEqual(theme.THEMES["dark"]["scrim"], "#DB121316")
 
     def test_the_ring_and_text_clear_their_contrast(self):

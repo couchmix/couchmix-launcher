@@ -19,7 +19,6 @@ Then it puts the volume back where it was. Prints and writes JSON.
 import argparse
 import array
 import json
-import math
 import os
 import subprocess
 import sys

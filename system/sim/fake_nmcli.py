@@ -93,9 +93,6 @@ class Fake:
     def ap(self, ssid):
         return next((a for a in self.w["aps"] if a["ssid"] == ssid), None)
 
-    def eth_profile(self):
-        return {"id": "netplan-eth0", "uuid": ETH_UUID, "type": "ethernet", "autoconnect": True}
-
     @staticmethod
     def entry(a):
         """An activation under way: {"uuid", "until" (when it would be up),

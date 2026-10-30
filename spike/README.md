@@ -2,8 +2,7 @@
 
 This directory started with the [milestone 001 spike](../docs/MILESTONE_001.md).
 It now holds Couchmix Launcher's supervisor, sandboxed runner, library, input and
-Bluetooth services, Pi setup, and test infrastructure. The earlier launcher
-prototypes remain here too. See the [repository overview](../README.md) for the
+Bluetooth services, Pi setup, and test infrastructure. See the [repository overview](../README.md) for the
 Launcher, Engine, and Studio product boundaries.
 
 ## Layout
@@ -378,8 +377,7 @@ docker run --rm -v "$PWD":/repo -w /repo/spike/carts couchmix-sim:m021 make
 - `hello_gl` draws a GL ES 2 triangle through `SDL_GL_SwapWindow`.
 - `hello_sdl3` draws a moving bar and plays a quiet tone through SDL3.
 - `static` is linked statically, so the validator refuses it
-  (`static_binary`). It's packed with `--no-check-program`, and copied to
-  `tests/fixtures/`.
+  (`static_binary`). It's packed with `--no-check-program`.
 - `savecart`, the library tests' fixture, is packed into `tests/fixtures/`
   (whose README says what it saves).
 

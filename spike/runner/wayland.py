@@ -88,9 +88,8 @@ class SecurityContext:
     """A listening socket at path whose clients the compositor treats as
     sandboxed, until close()."""
 
-    def __init__(self, path, listen, close_w):
+    def __init__(self, path, close_w):
         self.path = path
-        self._listen = listen
         self._close_w = close_w
 
     @classmethod
@@ -144,7 +143,7 @@ class SecurityContext:
             conn.close()
         os.close(close_r)  # the compositor has its own copy now
         listen.close()     # and of the listening socket
-        return cls(path, None, close_w)
+        return cls(path, close_w)
 
     def close(self):
         """The compositor stops accepting on the socket (connections already

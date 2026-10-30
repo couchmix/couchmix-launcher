@@ -22,7 +22,7 @@ sys.path.insert(0, HERE)
 from couchmix_launcher import osk  # noqa: E402
 from couchmix_launcher import profiles as prof  # noqa: E402
 from couchmix_launcher.console import Console  # noqa: E402
-from test_console import GAMES, Base, Sock, game  # noqa: E402
+from test_console import Base, Sock  # noqa: E402
 from test_console_living import screen  # noqa: E402
 
 ONE = [{"id": "default", "name": "Player 1", "color": 0}]

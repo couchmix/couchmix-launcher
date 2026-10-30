@@ -205,7 +205,7 @@ class Headless(Driver, unittest.TestCase):
         self.tap("a")
         self.tap("left")
         self.tap("a")
-        self.assertTrue(self.pump(lambda: lib.save_text(la.page_rec) == "Cleared"))
+        self.assertTrue(self.pump(lambda: lib.save_fact(la.page_rec) == "Cleared"))
         self.assertNotIn("Clear save data", [a[0] for a in la.page_actions()])
 
         # Delete, from its Options: back in All games without it.
@@ -642,7 +642,7 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual([r["key"] for r in b.row_.rows], [":".join(k) for k in on_row])
 
     def test_toasts_come_and_go(self):
-        la = self.ready()
+        self.ready()
         self.fake_call({"cmd": "fake", "op": "event", "event": {"event": "download", "id": "nope",
                                                                 "state": "installed"}})
         self.assertTrue(self.pump(lambda: self.backend.views.get("toast") == "The game is ready to play."))
@@ -822,8 +822,7 @@ class Headless(Driver, unittest.TestCase):
         bt_sock = os.path.join(self.tmp, "bt.sock")
         bt = subprocess.Popen([sys.executable, os.path.join(SPIKE, "bt", "couchmix_bt.py"),
                                "--backend", "fake", "--socket", bt_sock, "--results", self.tmp,
-                               "--supervisor-socket", self.sock, "--input-socket",
-                               os.path.join(self.tmp, "no-input.sock"), "--connect-delay", "0.1"],
+                               "--connect-delay", "0.1"],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(bt.wait)
         self.addCleanup(bt.terminate)
@@ -955,7 +954,6 @@ class Headless(Driver, unittest.TestCase):
         self.shot("home-playstation")
         self.backend.wrap(la.on_bt)({"event": "prompt", "id": 4, "request": "authorize_service",
                                      "address": "1C:A0:B8:00:00:01", "name": "Wireless Controller"})
-        self.assertEqual(self.backend.views["buttons"], {"A": "×", "B": "○"})
         self.shot("prompt-playstation")
         self.backend.wrap(la.on_bt)({"event": "prompt_closed", "id": 4})
 

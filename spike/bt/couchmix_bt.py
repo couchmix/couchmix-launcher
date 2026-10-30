@@ -2512,12 +2512,6 @@ def main():
                    help="the program that sets it (couchmix_lsto.c, with cap_net_raw)")
     p.add_argument("--sys-input", default=SYS_INPUT, help=argparse.SUPPRESS)
     p.add_argument("--dev-input", default=DEV_INPUT, help=argparse.SUPPRESS)
-    # The background watch's, removed in milestone 012. Still taken (and
-    # ignored) so a unit or test that passes them starts.
-    for flag in ("--supervisor-socket", "--input-socket", "--auto-burst", "--auto-pause",
-                 "--auto-rssi-min", "--keep-window", "--drop-cooldown"):
-        p.add_argument(flag, help=argparse.SUPPRESS)
-    p.add_argument("--no-auto-pair", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--send", metavar="JSON", help="send one command to a running manager and print "
                    "what comes back, e.g. --send '{\"cmd\": \"scan\"}'")
     p.add_argument("--follow", type=float, default=0.0,

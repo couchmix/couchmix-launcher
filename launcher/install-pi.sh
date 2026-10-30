@@ -6,8 +6,8 @@
 #
 #   bash ~/couchmix-launcher/install-pi.sh [DEBS_DIR] [--units-only] [--standin] [--image]
 #
-# DEBS_DIR: .debs fetched elsewhere (spike/proto/b/prepare-debs.sh makes the
-# same set), put in apt's cache first so apt downloads only what's missing.
+# DEBS_DIR: .debs fetched elsewhere, put in apt's cache first so apt
+# downloads only what's missing.
 # --units-only skips the packages. --standin switches back to the stand-in
 # (~/couchmix-spike/pi/systemd/couchmix-launcher.service); this script
 # without it switches to the Qt launcher again. Either way the launcher is

@@ -8,8 +8,7 @@ Games need no proxy settings or Couchmix networking SDK. An unapproved
 game retains the offline jail.
 
 This replaces the network proposal in [milestone 021](MILESTONE_021.md).
-The [explicit proxy alternative](NETWORK_PROXY.md) remains a design
-comparison. The implementation and remaining validation work are described
+The implementation and remaining validation work are described
 separately below; source code alone does not establish Pi performance or
 failure behavior under load.
 

@@ -28,7 +28,6 @@ for dark.
 modes, from these files: what the launcher's screenshots are compared
 against.
 
-`compare/` has the launcher beside them, from the Docker sim
-(`launcher/sim/compare.py`): every screen, in both modes, the six with
-mockups next to their mockup. `pi/` has the screens a uinput pad reaches on
-the Pi, grim's shots light beside dark (`spike/bench/pi_shots.py`).
+`launcher/sim/compare.py` writes `compare/` (the launcher beside them, from
+the Docker sim) and `pi/` (the Pi's grim shots, light beside dark). Both are
+generated and not committed.

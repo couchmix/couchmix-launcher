@@ -20,7 +20,6 @@ import os
 from pathlib import Path
 import select
 import signal
-import socket
 import socketserver
 import struct
 import subprocess

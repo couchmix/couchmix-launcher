@@ -358,7 +358,6 @@ class Command(unittest.TestCase):
         self.assertIn("--ro-bind /opt/shim.so /run/couchmix/couchmix-shim.so", s)
         self.assertIn("--seccomp 10 --info-fd 13", s)
         self.assertIn("--file 11 /etc/passwd --file 12 /etc/group", s)
-        self.assertEqual(a[-4:], ["/app/bin/game", "--level", "1"][-4:] if False else a[-4:])
         self.assertEqual(a[a.index("--") + 1:], ["/app/bin/game", "--level", "1"])
         self.assertNotIn("/home", s)
         # The game's environment is only what --setenv gives it.

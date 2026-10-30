@@ -3438,11 +3438,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def glyph(self, label):
         return GLYPHS.get(self.pad_layout(), {}).get(label, label)
 
-    def buttons_view(self):
-        """The names of A and B on the pad in use, for the dialogs' and the
-        pairing screen's buttons."""
-        return {"A": self.glyph("A"), "B": self.glyph("B")}
-
     def launch_view(self):
         """The starting screen, for a game that's slow to start: on the Pi
         a Godot cart took 9 s to its first frame, which was a blank screen."""

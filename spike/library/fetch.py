@@ -447,7 +447,6 @@ class Fetch:
         self.phase = "resolving"
         self.committing = False
         self.reporting = False
-        self.cancel_requested = False
         self.last_progress = time.monotonic()
         self.samples = collections.deque()
         self.last_emit = 0.0
@@ -935,7 +934,6 @@ def main():
         # Not while installing (so "cancelled" never describes an installed
         # cart), and not once the outcome is being reported.
         if fx.committing or fx.reporting:
-            fx.cancel_requested = True
             return
         raise Cancelled()
 

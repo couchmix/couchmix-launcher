@@ -85,7 +85,7 @@ class Pure(unittest.TestCase):
     def test_passwords(self):
         self.assertTrue(password_ok("12345678"))
         self.assertTrue(password_ok("a" * 63))
-        self.assertTrue(password_ok("ab" * 32 if False else "0123456789abcdef" * 4))
+        self.assertTrue(password_ok("0123456789abcdef" * 4))
         for bad in ("1234567", "a" * 65, "g" * 64, "café ole", "tab\there", None, 12345678):
             self.assertFalse(password_ok(bad), bad)
 
@@ -133,7 +133,6 @@ class NetworkTests:
         self.logged = []
         self.w = w or world()
         self.make(self.w)
-        self.probes = 0
         self.net = Network(self.nm, self.log, scan_wait=0, probe=self.truth, back_file=getattr(self, "back_file", None))
         self.net.start()
         self.addCleanup(self.net.stop)
@@ -174,7 +173,6 @@ class NetworkTests:
     def truth(self):
         """The probe of the internet: what the network up reaches, by the
         world (nmcli says which network that is)."""
-        self.probes += 1
         rows, _ = self.nm.rows("-t", "-f", "UUID,TYPE,STATE", "con", "show", "--active")
         for r in rows or []:
             if len(r) >= 3 and r[1] == "802-11-wireless" and r[2] == "activated":

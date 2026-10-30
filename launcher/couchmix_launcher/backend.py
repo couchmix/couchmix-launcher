@@ -65,7 +65,7 @@ class Tiles(QAbstractListModel):
     game wasn't on home's row (past its twelve). Reset only from empty, or
     when most of it changes."""
 
-    ROLES = ("key", "kind", "name", "badge", "brief", "tone", "icon", "progress", "cover")
+    ROLES = ("kind", "name", "badge", "brief", "tone", "icon", "progress", "cover")
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -164,7 +164,6 @@ class Backend(QObject):
     sleepChanged, sleep = view_property("sleep", str)
     pickerChanged, picker = view_property("picker", "QVariantMap")
     dialogChanged, dialog = view_property("dialog", "QVariantMap")
-    buttonsChanged, buttons = view_property("buttons", "QVariantMap")
     launchChanged, launch = view_property("launch", "QVariantMap")
     hintsChanged, hints = view_property("hints", "QVariantList")
     toastChanged, toast = view_property("toast", str)
@@ -197,7 +196,6 @@ class Backend(QObject):
         "sleep": Console.sleep_view,
         "picker": Console.picker_view,
         "dialog": Console.dialog_view,
-        "buttons": Console.buttons_view,
         "launch": Console.launch_view,
         "hints": lambda c: [list(h) for h in c.hints()],
         # Before toast: Toast.qml reads it when the text changes.

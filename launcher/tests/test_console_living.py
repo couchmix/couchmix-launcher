@@ -18,7 +18,7 @@ sys.path.insert(0, HERE)
 
 from couchmix_launcher import library_ui as lib  # noqa: E402
 from couchmix_launcher.console import Console  # noqa: E402
-from test_console import GAMES, Base, Sock, game  # noqa: E402
+from test_console import Base, Sock, game  # noqa: E402
 
 
 def screen(off_s=900, dim_s=None, power="on"):

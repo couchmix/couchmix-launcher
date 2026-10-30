@@ -53,7 +53,7 @@ import library_ui as lib  # noqa: E402
 
 try:
     from fault_server import FaultServer
-    from test_library_kit import Supervisor, cart, fake_runner, fixture, jail_works, set_fake_mode
+    from test_library_kit import Supervisor, cart, fake_runner, fixture, jail_works, set_fake_mode, spike_cart
 except ImportError:  # the library isn't on this branch yet
     FaultServer = None
 
@@ -81,7 +81,7 @@ class Base(Driver):
         cls.srv = FaultServer().start()
         cls.srv.put("/savecart.cmx", fixture("savecart.cmx"))
         cls.srv.put("/newer.cmx", cart(manifest={"name": "Newer Game", "couchmix": 2, "exec": ["bin/game"]}))
-        cls.srv.put("/static.cmx", fixture("static.cmx"))
+        cls.srv.put("/static.cmx", spike_cart("static.cmx"))
         cls.srv.put("/game.cmx", cart())
         cls.srv.put("/evil.cmx", cart(manifest={"name": "Evil\u0000Game\ud800", "couchmix": 1,
                                                 "exec": ["bin/game"]}))

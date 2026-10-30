@@ -6,7 +6,7 @@
 #   docker run --rm -v "$PWD":/repo -w /repo/spike/carts couchmix-sim:m021 make
 #
 # savecart is the library tests' fixture, so it's packed into
-# spike/tests/fixtures; static is theirs too, and copied there.
+# spike/tests/fixtures.
 CFLAGS ?= -O2
 CFLAGS += -Wall -Wextra
 LDFLAGS ?= -s
@@ -18,7 +18,7 @@ GLES2 = $$(pkg-config --cflags --libs glesv2)
 
 CARTS = probe probe4 hang crash memhog hello_gl hello_sdl3 static
 
-all: $(CARTS:%=out/%.cmx) $(FIXTURES)/savecart.cmx $(FIXTURES)/static.cmx
+all: $(CARTS:%=out/%.cmx) $(FIXTURES)/savecart.cmx
 
 # $(call cart,PROGRAM,LIBS[,PACK FLAGS]): the target's cart, from the first
 # prerequisite (its source) and manifests/<name>.json. Its tree is built in
@@ -59,9 +59,6 @@ $(FIXTURES)/savecart.cmx: src/savecart.c manifests/savecart.json
 # without the program's checks.
 out/static.cmx: src/static.c manifests/static.json
 	$(call cart,static,-static,--no-check-program)
-
-$(FIXTURES)/static.cmx: out/static.cmx
-	cp $< $@
 
 clean:
 	rm -rf build

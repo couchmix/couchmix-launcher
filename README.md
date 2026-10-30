@@ -34,7 +34,7 @@ is separate work as Studio takes shape.
 |---|---|
 | [launcher/](launcher/README.md) | The Qt Quick UI and its Python backend. |
 | [system/](system/README.md) | Display, sound, networking, power, and other device services. |
-| [spike/](spike/README.md) | The supervisor, sandboxed runner, library, input and Bluetooth services, Pi setup, and test infrastructure. Active console code still lives here alongside the earlier prototypes. |
+| [spike/](spike/README.md) | The supervisor, sandboxed runner, library, input and Bluetooth services, Pi setup, and test infrastructure. Active console code still lives here. |
 | [image/](image/README.md) | The Raspberry Pi SD card image build and checks. |
 | [dev/](dev/README.md) | The Mac development client, console simulator, and cartridge packer. |
 | [docs/](docs/launcher-features.md) | Product requirements, design references, and milestone records. |

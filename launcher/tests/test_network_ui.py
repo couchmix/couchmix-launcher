@@ -16,7 +16,6 @@ With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 
 import copy
 import os
-import subprocess
 import sys
 import tempfile
 import threading

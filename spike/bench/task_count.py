@@ -396,7 +396,6 @@ def cmd_measure(args):
 
 def cmd_limit(args):
     """One launch through a test supervisor with a low --tasks-max."""
-    rt = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
     out = os.path.join(args.results, "tasks-limit-" + time.strftime("%Y%m%d-%H%M%S"))
     dirs = {k: os.path.join(out, k) for k in ("carts", "results", "library", "downloads", "saves", "run")}
     for d in dirs.values():

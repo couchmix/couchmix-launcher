@@ -320,13 +320,6 @@ def endpoint_pages(rec):
     return pages + ([page] if page else [])
 
 
-def network_text(rec):
-    if not known(rec):
-        return NOT_KNOWN
-    d = endpoint_labels(rec)
-    return ", ".join(d) if d else "None. It plays offline."
-
-
 def network_choice(rec):
     """A choice applies only to the endpoint set the player reviewed."""
     v = rec.get("network")
@@ -370,17 +363,6 @@ def save_state(rec):
         else:
             state = "none"
     return state, when
-
-
-def save_text(rec, now=None):
-    """Says "save data", not "saved": some games write their defaults as
-    they start, so a save can exist before the player saved anything."""
-    state, when = save_state(rec)
-    if state == "saved":
-        return f"Save data, last written {fmt_ago(when, now)}" if when else "Save data"
-    if state == "cleared":
-        return "Cleared"
-    return "No save data"
 
 
 def save_fact(rec, now=None):
@@ -537,14 +519,6 @@ def command_error(msg, name_of=lambda gid: "Another game"):
         return COMMAND_ERRORS[err].format(busy=name_of(msg.get("busy")))
     detail = msg.get("detail")
     return _sentence(detail) if isinstance(detail, str) and detail.strip() else COMMAND_DEFAULT
-
-
-def has_cart(rec):
-    """Is there a cart on disk? The store doesn't say outright, but a cart
-    that was installed and then refused by the runner keeps installed_at."""
-    if "has_cart" in rec:
-        return bool(rec["has_cart"])
-    return bool(rec.get("installed_at"))
 
 
 def checked_percent(dl):

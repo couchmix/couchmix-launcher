@@ -264,7 +264,7 @@ class Network(unittest.TestCase):
 class Facts(unittest.TestCase):
     def test_unknown_until_downloaded(self):
         rec = {"state": "downloading", "url": "https://x.example/g.cmx"}
-        for f in (lib.version_text, lib.players_text, lib.network_text, lib.size_text):
+        for f in (lib.version_text, lib.players_text, lib.size_text):
             self.assertEqual(f(rec), lib.NOT_KNOWN, f.__name__)
         self.assertEqual(lib.size_text(rec, {"total": 2_500_000}), "2.5 MB")
 
@@ -272,7 +272,7 @@ class Facts(unittest.TestCase):
         rec = {"manifest": {}}
         self.assertEqual(lib.version_text(rec), lib.NOT_PROVIDED)
         self.assertEqual(lib.players_text(rec), "1 player")
-        self.assertEqual(lib.network_text(rec), "None. It plays offline.")
+        self.assertEqual(lib.endpoint_labels(rec), [])
 
     def test_players(self):
         for p, want in [(1, "1 player"), (2, "Up to 2 players"), (4, "Up to 4 players"),
@@ -282,24 +282,10 @@ class Facts(unittest.TestCase):
         self.assertEqual(lib.players_text({"players": 3, "manifest": {"players": 1}}), "Up to 3 players")
 
     def test_network(self):
-        self.assertEqual(lib.network_text({"endpoints": NET_ENDPOINTS}), "s.example:443 (TCP)")
-        self.assertEqual(lib.network_text({"manifest": {"net": {"endpoints": NET_ENDPOINTS}}}),
-                         "s.example:443 (TCP)")
-        self.assertEqual(lib.network_text({"manifest": {"net": {"domains": ["m.example"]}}}),
-                         "None. It plays offline.")
-
-    def test_save_text(self):
-        self.assertEqual(lib.save_text({}), "No save data")
-        self.assertEqual(lib.save_text({"has_save": True}), "Save data")
-        self.assertEqual(lib.save_text({"save": {"state": "saved", "mtime": NOW - 30}}, NOW),
-                         "Save data, last written just now")
-        self.assertEqual(lib.save_text({"save": {"state": "saved", "mtime": NOW - 300}}, NOW),
-                         "Save data, last written 5 minutes ago")
-        self.assertEqual(lib.save_text({"has_save": True, "save_mtime": NOW - 7200}, NOW),
-                         "Save data, last written 2 hours ago")
-        self.assertEqual(lib.save_text({"save": {"state": "cleared"}}), "Cleared")
-        self.assertEqual(lib.save_text({"save_cleared": True}), "Cleared")
-        self.assertEqual(lib.save_text({"save": {"state": "none"}, "has_save": True}), "No save data")
+        self.assertEqual(lib.endpoint_labels({"endpoints": NET_ENDPOINTS}), ["s.example:443 (TCP)"])
+        self.assertEqual(lib.endpoint_labels({"manifest": {"net": {"endpoints": NET_ENDPOINTS}}}),
+                         ["s.example:443 (TCP)"])
+        self.assertEqual(lib.endpoint_labels({"manifest": {"net": {"domains": ["m.example"]}}}), [])
 
     def test_save_fact(self):
         """Game info's: left out when there's no save."""
@@ -310,6 +296,10 @@ class Facts(unittest.TestCase):
                          "Last written 5 minutes ago")
         self.assertEqual(lib.save_fact({"save": {"state": "saved", "mtime": NOW - 30}}, NOW), "Last written just now")
         self.assertEqual(lib.save_fact({"save": {"state": "cleared"}}), "Cleared")
+        # A summary's keys, outside "save".
+        self.assertEqual(lib.save_fact({"has_save": True, "save_mtime": NOW - 7200}, NOW),
+                         "Last written 2 hours ago")
+        self.assertEqual(lib.save_fact({"save_cleared": True}), "Cleared")
 
     def test_notes(self):
         stubs = ["glA", "glB", "glC", "glD", "glE", "glF"]
@@ -368,7 +358,7 @@ class StoreRecords(unittest.TestCase):
         rec = store_record(state="failed", error={"kind": "not_found", "retryable": False,
                                                   "detail": "HTTP 404"})
         self.assertFalse(lib.known(rec))
-        for f in (lib.version_text, lib.players_text, lib.network_text):
+        for f in (lib.version_text, lib.players_text):
             self.assertEqual(f(rec), lib.NOT_KNOWN, f.__name__)
 
     def test_facts_after_install(self):
@@ -376,17 +366,17 @@ class StoreRecords(unittest.TestCase):
         self.assertTrue(lib.known(rec))
         self.assertEqual(lib.version_text(rec), "2.0")
         self.assertEqual(lib.players_text(rec), "Up to 2 players")
-        self.assertEqual(lib.network_text(rec), "scores.example:443 (TCP)")
+        self.assertEqual(lib.endpoint_labels(rec), ["scores.example:443 (TCP)"])
         # The store's None means the manifest's players wasn't 1 to 4.
         self.assertEqual(lib.players_text(installed(players=None)), lib.NOT_PROVIDED)
         self.assertEqual(lib.version_text(installed(version=None)), lib.NOT_PROVIDED)
 
     def test_save_times(self):
         rec = installed(save={"state": "saved", "last_saved": NOW - 300, "bytes": 8}, has_save=True)
-        self.assertEqual(lib.save_text(rec, NOW), "Save data, last written 5 minutes ago")
+        self.assertEqual(lib.save_fact(rec, NOW), "Last written 5 minutes ago")
         summary = {"id": "g", "has_save": True, "last_saved": NOW - 7200}
-        self.assertEqual(lib.save_text(summary, NOW), "Save data, last written 2 hours ago")
-        self.assertEqual(lib.save_text(installed(save={"state": "cleared", "last_saved": None})), "Cleared")
+        self.assertEqual(lib.save_fact(summary, NOW), "Last written 2 hours ago")
+        self.assertEqual(lib.save_fact(installed(save={"state": "cleared", "last_saved": None})), "Cleared")
 
     def test_unplayable_says_why(self):
         # Refused at validation: the store keeps the reason in unplayable,

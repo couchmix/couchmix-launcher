@@ -20,10 +20,8 @@ import io
 import json
 import re
 import os
-import random
 import shutil
 import socket
-import statistics
 import struct
 import subprocess
 import sys
@@ -31,7 +29,6 @@ import threading
 import time
 import wave
 import zipfile
-import zlib
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pi"))
 import claim  # noqa: E402  (pi/claim.py: who's using the Pi)

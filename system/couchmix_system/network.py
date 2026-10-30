@@ -117,7 +117,6 @@ SCAN_WAIT_S = 4.0  # a rescan's results take a few seconds to come in
 SCAN_EVERY_S = 10.0  # at most one scan this often
 TRIAL = "couchmix-trial-"
 WIFI_TYPES = ("802-11-wireless", "wifi")
-ETHERNET_TYPES = ("802-3-ethernet", "ethernet")
 CONNECTIVITY = ("full", "limited", "portal", "none", "unknown")
 SSID_MAX = 32  # bytes
 
