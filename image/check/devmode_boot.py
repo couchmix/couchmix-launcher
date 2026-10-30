@@ -237,7 +237,7 @@ def run(con):
     check("the reboot fallback in dry run", con.x(f"test -f {HOME}/.config/couchmix/reboot-dry-run").returncode == 0)
     check("the user in systemd-journal", "systemd-journal" in con.out(f"id -nG {USER}").split())
     r = ssh_works(con, "mac", "journalctl -b -n 1 --no-pager -q")
-    check("the user reads the journal (the bench's boot_time.py does)", r.returncode == 0
+    check("the user reads the journal", r.returncode == 0
           and "insufficient permissions" not in r.stderr, r.stderr)
 
     print("== setup.sh on it, as deploy.sh runs it", flush=True)

@@ -3162,7 +3162,7 @@ def main():
                         "with 600M)")
     p.add_argument("--tasks-max", type=int, default=64,
                    help="each game scope's TasksMax, bwrap and its jail included: room for several "
-                        "times what a game uses (bench/task_count.py measures them)")
+                        "times what a game uses (milestone 011 measured them)")
     p.add_argument("--game-cpu-weight", type=int, default=50)
     p.add_argument("--heartbeat-deadline", type=float, default=2.0)
     p.add_argument("--launch-deadline", type=float, default=15.0)

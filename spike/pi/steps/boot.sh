@@ -30,7 +30,7 @@ step_console_mode() {
 step_boot_time() {
   say "boot time"
   # Milestone 011: the launcher on screen within 12 s of the kernel starting.
-  # spike/bench/boot_time.py profile shows where a boot's time goes. Undo:
+  # Undo:
   #   sudo rm /etc/cloud/cloud-init.disabled \
   #     /etc/systemd/system/getty@tty1.service.d/couchmix-boot.conf \
   #     /etc/systemd/system/systemd-user-sessions.service

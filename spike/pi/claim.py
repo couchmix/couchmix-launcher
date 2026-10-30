@@ -8,8 +8,7 @@ the Pi:
 
   {"who": "<who>", "what": "<what>", "until": <epoch s>, "since": <epoch s>}
 
-couchmix_bench.py, soak.py, cart_sweep.py, pi/run-milestone.sh and the
-deploy scripts (pi/deploy.sh, launcher/deploy.sh, system/deploy.sh) wait
+couchmix_bench.py, soak.py, cart_sweep.py and the deploy scripts (pi/deploy.sh, launcher/deploy.sh, system/deploy.sh) wait
 while someone else holds an unexpired claim, and say who and what;
 --no-wait gives up instead (exit 75). An expired claim counts as none.
 --who (or $COUCHMIX_WHO) is your own name on it, so your claim doesn't

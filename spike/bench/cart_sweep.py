@@ -288,8 +288,7 @@ def add_cart(sup, url, have, fresh=False, timeout=600):
     found by adding it again: add says it's a duplicate. That game is kept
     only if it's this build of the file, installed; another build, one that
     didn't install, or any with fresh, is removed (its saves stay) and
-    added again. Kept as it was, a new build of a cart would never come in
-    (task_count.py and the sweep share this)."""
+    added again. Kept as it was, a new build of a cart would never come in."""
     r = sup.call("add", url=url, timeout=10)
     if r.get("ok") and r.get("duplicate"):
         rec = sup.call("game", id=r["id"]).get("game") or {}

@@ -120,9 +120,8 @@ It uses the console's normal ten-second startup warmup for cold shader
 compilation, then checks idle and hang behavior with the two-second watchdog.
 The container shares no host devices and does not enforce per-game systemd
 scopes. Vulkan uses Mesa's CPU driver there; the Pi harness requires the
-hardware V3D adapter. Controller routing, rumble and enforced resource limits have a
-separate claimed-Pi check, `spike/tests/godot_pi_check.py`; read its setup
-requirements before running it. An export alone does not establish runtime
+hardware V3D adapter. Controller routing, rumble and enforced resource
+limits are not checked here. An export alone does not establish runtime
 or hardware compatibility.
 
 The Vulkan hooks cover the system `libvulkan.so.1` loader, including

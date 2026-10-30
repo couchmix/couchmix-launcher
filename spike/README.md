@@ -14,8 +14,6 @@ Launcher, Engine, and Studio product boundaries.
 | `bt/couchmix_bt.py` | Milestone 002's Bluetooth manager (`couchmix-bt` user service): pairs every gamepad in pairing mode while the launcher's pairing screen is open (milestone 012), forgets pads, and passes BlueZ's authorization requests on as prompts. Own socket, same JSON-lines style as the supervisor. |
 | `bench/couchmix_bench.py` | Runs the milestone checks, perf, and audio tests against a live supervisor, with an optional uinput virtual gamepad. |
 | `bench/soak.py` | Milestone 010's soak: hours of play and kills against the live console, sampled every minute, and its summary (below). |
-| `bench/task_count.py` | Milestone 011's TasksMax check: `measure` plays each cart `bench/carts.json` expects to play (served on the loopback and added by URL, as the sweep adds them) through launch, play, Home, Restart and Quit and samples the game's threads and its scope's `pids.peak` every 5 ms; `limit --tasks-max N` launches one cart through a second supervisor at a low limit and says how it ended. |
-| `bench/boot_time.py` | Milestone 011's boot profile: `profile`, run on the Pi after a boot, lists when each stage was reached (systemd's units, the autologin, labwc, each couchmix service, the launcher's first frame), from the kernel's start, and the time before it when the restart was pressed with `system/pi/check_restart.py press`. |
 | `carts/` | Test carts in C (`probe`, `hang`, `crash`, `memhog`, `hello_gl`, `hello_sdl3`, `static`); packed carts in `carts/out/`. |
 | `pi/` | Pi setup (its steps in `pi/steps/`, which the SD card image, `../image/`, runs too), deploy, the claim that keeps sessions from running on the Pi at once (`claim.sh`), labwc config, systemd user units, and the full run script. |
 | `sim/` | Docker images that stand in for the Pi: headless labwc, software GL, the runner's jail and the couchmix-1 runtime (`PKGS_RUNTIME`, from `pi/steps/packages.sh`), and optionally systemd. |
@@ -42,18 +40,17 @@ Launcher, Engine, and Studio product boundaries.
    That copies the repo's `launcher/` too, and setup installs it: the Pi
    boots straight into labwc and the Qt launcher. Reboot if setup says so.
 4. Pair a Bluetooth controller (`bluetoothctl`, then press the pad's pair button).
-5. Run everything (about 15 minutes).
+5. Run the bench (about 15 minutes).
    Claim the Pi first (Sharing the Pi, below), and run it detached so a
    dropped SSH connection doesn't kill it. A detached run doesn't see your
    shell's `COUCHMIX_WHO`, so give it `--who`, or it waits for your own
    claim to run out:
 
    ```sh
-   pi/claim.sh pi@couchmix.local "<who>" "milestone 001 run" 30
-   ssh pi@couchmix.local 'systemd-run --user --unit=couchmix-milestone --collect \
-     -p StandardOutput=file:$HOME/couchmix/results/milestone.log \
-     bash couchmix-spike/pi/run-milestone.sh --who "<who>"'
-   pi/collect.sh pi@couchmix.local    # once milestone.log ends with "done"
+   pi/claim.sh pi@couchmix.local "<who>" "bench run" 30
+   ssh pi@couchmix.local 'systemd-run --user --unit=couchmix-bench --collect \
+     -p StandardOutput=file:$HOME/couchmix/results/bench.log \
+     python3 couchmix-spike/bench/couchmix_bench.py checks --who "<who>"'
    pi/claim.sh pi@couchmix.local release "<who>"
    ```
 
@@ -69,12 +66,7 @@ reboots it; developer mode's extras put the file there while it's on.
 Setup also trims the boot for a console (milestone 011): cloud-init off
 after the Imager's first boot, the autologin no longer waits for idle jobs
 or for NetworkManager, and `quiet` on the kernel command line. The
-launcher's first frame comes about 8 s after the kernel starts. To see
-where a boot's time went:
-
-```sh
-ssh pi@couchmix.local python3 couchmix-spike/bench/boot_time.py profile
-```
+launcher's first frame comes about 8 s after the kernel starts.
 
 ## Sharing the Pi
 
@@ -91,8 +83,8 @@ The claim is `~/couchmix/claim.json` on the Pi: who, what, and until when
 (epoch seconds, by the Pi's clock). An expired claim counts as none. While
 someone else holds one, `claim.sh`, the three deploy scripts
 (`pi/deploy.sh`, `../launcher/deploy.sh`, `../system/deploy.sh`), the
-bench, the soak (`run` and `clean`), the cart sweep and
-`pi/run-milestone.sh` say who and what and wait; `--no-wait` gives up
+bench, the soak (`run` and `clean`) and the cart sweep say who and what
+and wait; `--no-wait` gives up
 instead, with exit 75. They go ahead under your own claim when they know
 your name: `--who "<who>"`, or `COUCHMIX_WHO` in their environment (on
 the Pi's side of an ssh, for the bench, the soak and the sweep; a
@@ -101,9 +93,8 @@ line). `<who>` has to be yours alone: two agents under one name don't
 wait for each other, and either one's release ends the claim for both.
 `claim.sh` and the deploy scripts wait on the Mac, one short ssh call
 every 15 s (`COUCHMIX_CLAIM_POLL`), so stopping them leaves nothing on the
-Pi that would take it later. `task_count.py`, `pi_shots.py` and
-`system/pi/check_restart.py` (which restarts the Pi) don't look at the
-claim: hold yours while you run them. `pi/claim.py` has the rest, and
+Pi that would take it later. `system/pi/check_restart.py` (which restarts
+the Pi) doesn't look at the claim: hold yours while you run it. `pi/claim.py` has the rest, and
 `tests/test_pi_claim.py` tries it all against a fake ssh.
 
 ## In Docker (no Pi)

@@ -82,7 +82,7 @@ VENV_PACKAGES = ("hid-tools==0.12", "pyudev")
 RULES = {
     "uhid": 'KERNEL=="uhid", GROUP="input", MODE="0660"\n',
 }
-# The bench reads the journal (spike/bench/boot_time.py). Raspberry Pi OS
+# Developer tools read the journal. Raspberry Pi OS
 # keeps it in memory, one file for everyone, which root, adm and this group
 # may read; the image's user is in neither.
 EXTRA_GROUPS = ("systemd-journal",)
