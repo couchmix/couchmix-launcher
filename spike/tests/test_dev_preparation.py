@@ -1,5 +1,6 @@
 """Slow dev-cart disk work must not hold the supervisor's control loop."""
 from pathlib import Path
+import hashlib
 import json
 import signal
 import time
@@ -75,8 +76,16 @@ mod.main()
         source = json.loads(sources[0].read_text())
         return base / source["sha256"] / "root"
 
-    def clean_staging(self):
+    def clean_staging(self, retired_sha=None):
         deadline = time.monotonic() + 5
+        if retired_sha is not None:
+            def retired():
+                return any(row.get("kind") == "dev_install_retirement"
+                           and row.get("phase") == "retired" and row.get("sha256") == retired_sha
+                           for row in self.sup.events())
+            while not retired() and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertTrue(retired(), self.sup.output())
         while list((Path(self.root) / "dev-trees").glob(".prepare-*")) and time.monotonic() < deadline:
             time.sleep(.01)
         self.assertEqual(list((Path(self.root) / "dev-trees").glob(".prepare-*")), [])
@@ -163,7 +172,8 @@ mod.main()
         self.running(mark)
         self.c.call("quit")
         self.ended(mark)
-        self.dev_cart(data=cart(files=[("assets/version", b"candidate")]))
+        candidate = cart(files=[("assets/version", b"candidate")])
+        self.dev_cart(data=candidate)
         gate = self.hold()
         mark = self.c.mark()
         self.c.call("launch", cart="probe.cmx", async_prepare=True)
@@ -174,7 +184,9 @@ mod.main()
         self.assertIsNotNone(rejected, self.sup.output())
         self.assertIn("changed", rejected["detail"])
         self.assertIsNotNone(self.c.wait_event("state", mark, 5, state="idle"))
-        self.clean_staging()
+        # Idle precedes Borrower.close, which can create retirement trash after
+        # the preparation staging directory has already disappeared.
+        self.clean_staging(retired_sha=hashlib.sha256(candidate).hexdigest())
         self.assertEqual((self.tree() / "assets/version").read_bytes(), b"old")
         self.assertEqual(len(self.starts()), 1)
 
