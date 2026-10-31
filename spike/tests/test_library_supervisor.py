@@ -808,6 +808,36 @@ class CatchesSigterm(unittest.TestCase):
         self.assertIsNone(sup.catches_sigterm(p.pid), "gone")
 
 
+class SaveWorkerObservations(unittest.TestCase):
+    def test_sync_phases_are_launch_scoped_and_do_not_take_the_control_lock(self):
+        mod = load_supervisor()
+        with tempfile.TemporaryDirectory() as root:
+            watch = mod.SaveWatch(root, 1 << 20)
+            with open(os.path.join(root, "slot.bin"), "wb") as stream:
+                stream.write(b"state")
+            watch.poll()
+            self.assertEqual(watch.poll(), (True, None))
+            game = types.SimpleNamespace(cart="game.cmx", game_id="game", game_pid=1234,
+                                         unit="couchmix-game-7", stem="007", saves=watch)
+            supervisor = types.SimpleNamespace(events=mock.Mock(), lock=threading.RLock())
+            with supervisor.lock, mock.patch("runner.saves._fsync", return_value=True):
+                worker = threading.Thread(target=mod.Supervisor.sync_saves,
+                                          args=(supervisor, game), daemon=True)
+                worker.start()
+                worker.join(1.0)
+                self.assertFalse(worker.is_alive(), "save synchronization took the control lock")
+            calls = supervisor.events.write.call_args_list
+            phases = [call.kwargs for call in calls if call.args[0] == "save_sync_phase"]
+            self.assertTrue(phases)
+            self.assertTrue(all(record["pid"] == 1234 and record["unit"] == game.unit
+                                and record["run"] == "007" for record in phases))
+            self.assertEqual(phases[0]["event"], "start")
+            self.assertEqual(phases[-1]["event"], "end")
+            summary = next(call.kwargs for call in calls if call.args[0] == "save_synced")
+            self.assertEqual(summary["progress"]["current"]["phase"], "batch")
+            self.assertEqual(summary["progress"]["current"]["event"], "end")
+
+
 class ControlPipeClose(unittest.TestCase):
     """wait_game closes the game's control pipe, which to_game and
     close_window write S, R and Q to under the lock, only under the lock:

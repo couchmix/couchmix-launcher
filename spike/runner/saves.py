@@ -19,10 +19,80 @@ fails (EIO, ENOSPC) raises, once the rest is synced.
 """
 
 import errno
+import hashlib
 import os
 import stat
+import threading
+import time
 
 from runner.manifest import SAVE_FILES_CAP
+
+SYNC_HISTORY_LIMIT = 16
+SYNC_EVENT_LIMIT = 128
+SYNC_PATH_LIMIT = 256
+
+
+class SyncProgress:
+    """Bounded observations, readable while the save worker waits in fsync."""
+
+    def __init__(self):
+        self.sync_id = 0
+        self.operation_id = 0
+        self.current = {}
+        self.history = ()
+        self.history_dropped = 0
+        self.event_dropped = 0
+        self.observer_failed = 0
+        self.emitted = 0
+        self.observer = None
+        self.published = {"current": {}, "recent": (), "history_dropped": 0,
+                          "event_dropped": 0, "observer_failed": 0}
+
+    def begin(self, observer):
+        self.sync_id += 1
+        self.operation_id = 0
+        self.history = ()
+        self.history_dropped = self.event_dropped = self.observer_failed = self.emitted = 0
+        self.observer = observer
+        self.record("batch", "start", ".", boundary=True)
+
+    def record(self, phase, event, path, *, boundary=False, **fields):
+        if event == "start" and phase != "batch":
+            self.operation_id += 1
+        record = {"sync_id": self.sync_id,
+                  "operation_id": 0 if phase == "batch" else self.operation_id,
+                  "phase": phase, "event": event, "monotonic_ns": time.monotonic_ns(),
+                  "thread_id": threading.get_native_id(), "path": path[:SYNC_PATH_LIMIT],
+                  "path_truncated": len(path) > SYNC_PATH_LIMIT,
+                  "path_sha256": hashlib.sha256(os.fsencode(path)).hexdigest(), **fields}
+        self.current = record
+        if len(self.history) == SYNC_HISTORY_LIMIT:
+            self.history_dropped += 1
+        self.history = (*self.history[-(SYNC_HISTORY_LIMIT - 1):], record)
+        self.publish()
+        if self.observer is None:
+            return
+        if not boundary and self.emitted >= SYNC_EVENT_LIMIT - 1:
+            self.event_dropped += 1
+            self.publish()
+            return
+        self.emitted += 1
+        try:
+            self.observer({**record, "event_dropped": self.event_dropped,
+                           "observer_failed": self.observer_failed})
+        except Exception:  # diagnostic failure cannot change save durability
+            self.observer_failed += 1
+            self.publish()
+
+    def publish(self):
+        self.published = {"current": self.current, "recent": self.history,
+                          "history_dropped": self.history_dropped, "event_dropped": self.event_dropped,
+                          "observer_failed": self.observer_failed}
+
+    def snapshot(self):
+        published = self.published
+        return {**published, "current": dict(published["current"]),
+                "recent": [dict(record) for record in published["recent"]]}
 
 
 def scan(path, max_files=SAVE_FILES_CAP):
@@ -53,7 +123,7 @@ def scan(path, max_files=SAVE_FILES_CAP):
                     continue
                 files += 1
                 total += st.st_size
-                fp.append((e.path, st.st_size, st.st_mtime_ns))
+                fp.append((e.path, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_dev, st.st_ino))
                 if files + dirs > max_files:
                     return total, files + dirs, None
     return total, files, tuple(sorted(fp))
@@ -139,6 +209,7 @@ class SaveWatch:
         self.synced = self.reported  # what the last sync made durable (what was there at the start is)
         self.parent_synced = False  # the save directory's own name, in its profile's
         self.total = 0
+        self.progress = SyncProgress()
 
     def poll(self):
         total, files, fp = scan(self.path, self.max_files)
@@ -153,7 +224,11 @@ class SaveWatch:
         self.last = fp
         return saved, None
 
-    def sync(self):
+    def sync_progress(self):
+        """Return a bounded snapshot without waiting for the save worker."""
+        return self.progress.snapshot()
+
+    def sync(self, observer=None):
         """The last reported save made durable: each file new or changed
         since the last sync fsynced, then each directory a file was added
         to, changed or removed from, and the ones over it up to the save
@@ -161,12 +236,15 @@ class SaveWatch:
         parent), and the first time the profile's directory, which has the
         save directory's name. -> (files, directories) synced. A failed
         fsync doesn't stop the others, and is raised once they're done;
-        what it covered is synced again next time."""
+        what it covered is synced again next time. An optional nonblocking
+        observer receives bounded phase events. Diagnostic failures do not
+        change the save result; sync_progress reports them."""
         now = self.reported  # poll()'s, on another thread: one read of a tuple
         if now is None or now == self.synced:
             return 0, 0
-        before = {p: (s, m) for p, s, m in self.synced or ()}
-        after = {p: (s, m) for p, s, m in now}
+        self.progress.begin(observer)
+        before = {entry[0]: entry[1:] for entry in self.synced or ()}
+        after = {entry[0]: entry[1:] for entry in now}
         changed = sorted(p for p, v in after.items() if before.get(p) != v)
         removed = [p for p in before if p not in after]
         dirs = set()
@@ -180,28 +258,40 @@ class SaveWatch:
         files = synced_dirs = 0
         failed = []
 
-        def sync_one(fn, *a, **kw):
+        def sync_one(phase, path, fn, *a, **kw):
+            started = time.monotonic_ns()
+            self.progress.record(phase, "start", path)
             try:
-                return fn(*a, **kw)
+                result = fn(*a, **kw)
             except OSError as e:
                 failed.append(e)
+                self.progress.record(phase, "error", path, errno=e.errno,
+                                     duration_ns=time.monotonic_ns() - started)
                 return False
+            self.progress.record(phase, "end", path, synchronized=bool(result),
+                                 duration_ns=time.monotonic_ns() - started)
+            return result
         try:
             root_fd = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-        except OSError:
-            return 0, 0
+        except OSError as e:
+            self.progress.record("batch", "error", ".", boundary=True, errno=e.errno)
+            raise
         try:
             for p in changed:
-                files += sync_one(fsync_under, root_fd, os.path.relpath(p, self.path))
+                relative = os.path.relpath(p, self.path)
+                files += sync_one("file_sync", relative, fsync_under, root_fd, relative)
             depth = lambda d: 0 if d == "." else d.count(os.sep) + 1  # noqa: E731
             for d in sorted(dirs, key=lambda d: (-depth(d), d)):
-                synced_dirs += sync_one(fsync_under, root_fd, d, directory=True)
+                synced_dirs += sync_one("directory_sync", d, fsync_under, root_fd, d, directory=True)
         finally:
             os.close(root_fd)
         if not self.parent_synced:
-            self.parent_synced = sync_one(fsync_dir, os.path.dirname(os.path.abspath(self.path)))
+            self.parent_synced = sync_one("profile_sync", "..", fsync_dir,
+                                          os.path.dirname(os.path.abspath(self.path)))
             synced_dirs += self.parent_synced
         if failed:
+            self.progress.record("batch", "error", ".", boundary=True, errno=failed[0].errno)
             raise failed[0]  # self.synced stays: the next sync does these again
         self.synced = now
+        self.progress.record("batch", "end", ".", boundary=True, files=files, directories=synced_dirs)
         return files, synced_dirs

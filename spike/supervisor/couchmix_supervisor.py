@@ -325,12 +325,10 @@ import json
 import os
 import re
 import selectors
-import shutil
 import signal
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import traceback
@@ -1681,14 +1679,20 @@ class Supervisor:
         lock: on the Pi's card an fsync can wait seconds behind someone
         else's writes."""
         t0 = time.monotonic()
+
+        def progress(record):
+            self.events.write("save_sync_phase", cart=game.cart, game=game.game_id,
+                              pid=game.game_pid, unit=game.unit, run=game.stem, **record)
+
         try:
-            files, dirs = game.saves.sync()
+            files, dirs = game.saves.sync(observer=progress)
         except OSError as e:
-            self.events.write("save_sync_failed", cart=game.cart, game=game.game_id, error=str(e))
+            self.events.write("save_sync_failed", cart=game.cart, game=game.game_id, error=str(e),
+                              errno=e.errno, progress=game.saves.sync_progress())
             return
         if files or dirs:
             self.events.write("save_synced", cart=game.cart, game=game.game_id, files=files, dirs=dirs,
-                              s=round(time.monotonic() - t0, 4))
+                              s=round(time.monotonic() - t0, 4), progress=game.saves.sync_progress())
 
     # ── signals to the game in its jail ──
     def to_game(self, game, sig):
@@ -2221,7 +2225,8 @@ class Supervisor:
                 t.join(max(0.0, self.args.save_sync_wait - (time.monotonic() - t0)))
         if any(t is not None and t.is_alive() for t in (game.save_thread, game.sync_thread)):
             self.events.write("save_sync_late", cart=game.cart, game=game.game_id,
-                              waited=round(time.monotonic() - t0, 3))
+                              waited=round(time.monotonic() - t0, 3),
+                              progress=game.saves.sync_progress() if game.saves else None)
         self.read_oom_kills(game)
         self.read_mem_peak(game)
         self.read_tasks(game, ended=True)
