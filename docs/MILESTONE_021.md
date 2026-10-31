@@ -902,6 +902,20 @@ quit on its own isn't a `hang` at the heartbeat's deadline, nor one that
 obeyed Close game a `quit_timeout` at `--quit-grace`. Clear save moves
 the directory aside, as it moved the file.
 
+Save fingerprints include device, inode, and change time. Atomic replacements
+still require synchronization when size and modification time remain unchanged.
+The `save_sync_phase` events identify each file, directory, or profile sync by
+launch, worker thread, sync request, operation, and monotonic time. Error records
+retain the filesystem error number. Relative paths have bounded text and a full
+path digest.
+
+Each sync emits at most 128 phase records. Its latest progress and last 16
+records remain readable while the worker waits. Diagnostics report dropped
+records and observer failures explicitly. `save_synced`, `save_sync_failed`,
+and `save_sync_late` include that bounded progress snapshot. Observations never
+replace the required file and directory synchronization or extend lifecycle
+deadlines.
+
 **The shader cache.** Caches aren't saves: `XDG_CACHE_HOME` is in `/tmp`.
 Mesa's shader cache is the game's own, though, kept between launches as
 the old runner's was: `caches/<id>/`, bound at `/var/cache/mesa`, with

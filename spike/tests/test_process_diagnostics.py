@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from runner import diagnostics
+from runner import diagnostics, saves
 from test_library_supervisor import load_supervisor
 
 
@@ -154,6 +154,45 @@ class SnapshotTests(unittest.TestCase):
             row["save_progress"], {"observer_failed": True, "error": "bad"}
         )
         self.assertEqual(row["sample_status"], "incomplete")
+
+    def test_blocked_real_save_worker_remains_visible_in_cached_kill_evidence(self):
+        with tempfile.TemporaryDirectory() as root:
+            watch = saves.SaveWatch(root, 1 << 20)
+            (Path(root) / "slot.bin").write_bytes(b"state")
+            watch.poll()
+            self.assertEqual(watch.poll(), (True, None))
+            self.game.saves = watch
+            entered, release = threading.Event(), threading.Event()
+            errors = []
+
+            def blocked(_descriptor):
+                entered.set()
+                release.wait()
+                return True
+
+            def sync():
+                try:
+                    watch.sync()
+                except Exception as error:
+                    errors.append(error)
+
+            with mock.patch.object(saves, "_fsync", side_effect=blocked):
+                worker = threading.Thread(target=sync, daemon=True)
+                worker.start()
+                try:
+                    self.assertTrue(entered.wait(1.0))
+                    self.sampler.capture(self.game)
+                    row = self.sampler.snapshot(self.game, 30)
+                    self.assertEqual(row["sample_status"], "ready")
+                    current = row["save_progress"]["current"]
+                    self.assertEqual((current["phase"], current["event"]), ("file_sync", "start"))
+                    self.assertEqual(current["path"], "slot.bin")
+                    self.assertGreater(current["thread_id"], 0)
+                finally:
+                    release.set()
+                    worker.join(1.0)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(errors, [])
 
 
 class ProcBoundsTests(unittest.TestCase):

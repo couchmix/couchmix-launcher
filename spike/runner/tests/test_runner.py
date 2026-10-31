@@ -21,8 +21,10 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from unittest import mock
 
 SPIKE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, SPIKE)
@@ -298,6 +300,127 @@ class Saves(unittest.TestCase):
         self.assertEqual(saves.cache_over(self.save, 1 << 20, max_files=3),
                          "its shader cache is over 3 files and directories")
         self.assertIsNone(saves.cache_over(self.save, 1 << 20, max_files=4))
+
+
+class SaveProgress(unittest.TestCase):
+    def setUp(self):
+        self.top = tempfile.TemporaryDirectory()
+        self.addCleanup(self.top.cleanup)
+        self.save = os.path.join(self.top.name, "save")
+        os.mkdir(self.save)
+
+    def write(self, name="slot.bin", data=b"one"):
+        path = os.path.join(self.save, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as stream:
+            stream.write(data)
+        return path
+
+    def settled(self, watch):
+        watch.poll()
+        self.assertEqual(watch.poll(), (True, None))
+
+    def test_atomic_replacement_with_same_size_and_mtime_is_synced(self):
+        path = self.write()
+        prior = os.stat(path)
+        watch = saves.SaveWatch(self.save, 1 << 20)
+        replacement = os.path.join(self.top.name, "replacement")
+        with open(replacement, "wb") as stream:
+            stream.write(b"two")
+        os.utime(replacement, ns=(prior.st_atime_ns, prior.st_mtime_ns))
+        os.replace(replacement, path)
+        self.settled(watch)
+        with mock.patch.object(saves, "_fsync", return_value=True):
+            self.assertEqual(watch.sync()[0], 1)
+        self.assertEqual(watch.sync_progress()["current"]["event"], "end")
+
+    def test_in_progress_sync_remains_observable_without_waiting(self):
+        watch = saves.SaveWatch(self.save, 1 << 20)
+        self.write()
+        self.settled(watch)
+        entered, release = threading.Event(), threading.Event()
+        errors, records = [], []
+
+        def blocked(_fd):
+            if not entered.is_set():
+                entered.set()
+                release.wait()
+            return True
+
+        def sync():
+            try:
+                watch.sync(observer=records.append)
+            except Exception as error:
+                errors.append(error)
+
+        with mock.patch.object(saves, "_fsync", side_effect=blocked):
+            thread = threading.Thread(target=sync, daemon=True)
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(1.0))
+                progress = watch.sync_progress()
+                current = progress["current"]
+                self.assertEqual((current["phase"], current["event"]), ("file_sync", "start"))
+                self.assertEqual(current["path"], "slot.bin")
+                self.assertGreater(current["thread_id"], 0)
+                self.assertEqual(watch.poll(), (False, None))
+            finally:
+                release.set()
+                thread.join(1.0)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(watch.sync_progress()["current"]["event"], "end")
+        start = next(record for record in records if record["phase"] == "file_sync")
+        end = next(record for record in records
+                   if record["phase"] == "file_sync" and record["event"] == "end")
+        self.assertEqual(start["operation_id"], end["operation_id"])
+        self.assertGreaterEqual(end["monotonic_ns"], start["monotonic_ns"])
+
+    def test_error_preserves_unsynced_snapshot_and_retry_identity(self):
+        watch = saves.SaveWatch(self.save, 1 << 20)
+        self.write()
+        self.settled(watch)
+        prior = watch.synced
+        with mock.patch.object(saves, "_fsync", side_effect=[OSError(errno.EIO, "fault"), True, True]):
+            with self.assertRaises(OSError):
+                watch.sync()
+        self.assertEqual(watch.synced, prior)
+        failed = watch.sync_progress()["current"]
+        self.assertEqual((failed["event"], failed["errno"]), ("error", errno.EIO))
+        with mock.patch.object(saves, "_fsync", return_value=True):
+            self.assertEqual(watch.sync()[0], 1)
+        current = watch.sync_progress()["current"]
+        self.assertGreater(current["sync_id"], failed["sync_id"])
+        self.assertEqual(current["event"], "end")
+
+    def test_diagnostic_bounds_and_observer_failure_preserve_sync(self):
+        watch = saves.SaveWatch(self.save, 1 << 20)
+        directory = "a" * 200 + "/" + "b" * 100
+        for index in range(80):
+            self.write(f"{directory}/item{index:03}")
+        self.settled(watch)
+        observer = mock.Mock(side_effect=RuntimeError("lost diagnostics"))
+        with mock.patch.object(saves, "_fsync", return_value=True):
+            self.assertEqual(watch.sync(observer=observer)[0], 80)
+        progress = watch.sync_progress()
+        self.assertLessEqual(observer.call_count, saves.SYNC_EVENT_LIMIT)
+        self.assertLessEqual(len(progress["recent"]), saves.SYNC_HISTORY_LIMIT)
+        self.assertGreater(progress["history_dropped"], 0)
+        self.assertGreater(progress["event_dropped"], 0)
+        self.assertEqual(progress["observer_failed"], observer.call_count)
+        self.assertTrue(any(record["path_truncated"] for record in progress["recent"]))
+        self.assertTrue(all(len(record["path"]) <= saves.SYNC_PATH_LIMIT for record in progress["recent"]))
+        self.assertEqual(progress["current"]["event"], "end")
+
+    def test_missing_save_root_is_a_visible_sync_failure(self):
+        watch = saves.SaveWatch(self.save, 1 << 20)
+        self.write()
+        self.settled(watch)
+        os.rename(self.save, self.save + "-removed")
+        with self.assertRaises(OSError) as error:
+            watch.sync()
+        self.assertEqual(error.exception.errno, errno.ENOENT)
+        self.assertEqual(watch.sync_progress()["current"]["errno"], errno.ENOENT)
 
 
 class Command(unittest.TestCase):
