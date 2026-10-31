@@ -325,12 +325,10 @@ import json
 import os
 import re
 import selectors
-import shutil
 import signal
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import traceback
@@ -340,6 +338,8 @@ from library import dev_install, store, validate  # noqa: E402
 from runner import jail as cartjail, manifest as cartmanifest  # noqa: E402
 from runner import network_policy  # noqa: E402
 from runner.saves import SaveWatch, cache_over  # noqa: E402
+from runner.diagnostics import ThreadSampler, launcher_identity, process_stat  # noqa: E402
+from runner.diagnostics import threads_of as threads_of  # noqa: E402
 
 LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "discard_download",
                     "uninstall", "remove",
@@ -460,48 +460,6 @@ def catches_sigterm(pid):
     except (OSError, ValueError, IndexError):
         pass
     return None
-
-
-def threads_of(pid, limit=64):
-    """What each thread of a game is doing, for a kill that would destroy the
-    evidence: the main thread's state, wait channel and CPU time, every
-    thread's state and wait channel counted, and each thread (up to limit)
-    as "name state wchan". A main thread running (R, no wait channel) is a
-    game spinning in its own code (Planetoid's chase after hyperspace,
-    milestone 010); one asleep (S or D, in a futex or a poll) is the game
-    or a library waiting on something (the main thread in a join, a
-    worker in epoll). None once the process is gone."""
-    tick = os.sysconf("SC_CLK_TCK")
-    states, waits, running, each, main = {}, {}, [], [], None
-    try:
-        tids = sorted(os.listdir(f"/proc/{pid}/task"), key=int)
-    except (OSError, ValueError):
-        return None
-    for tid in tids:
-        d = f"/proc/{pid}/task/{tid}"
-        try:
-            with open(f"{d}/stat") as f:
-                stat = f.read()
-            comm = stat[stat.index("(") + 1:stat.rindex(")")]
-            fields = stat[stat.rindex(")") + 2:].split()
-            state, cpu = fields[0], (int(fields[11]) + int(fields[12])) / tick
-        except (OSError, ValueError, IndexError):
-            continue
-        try:
-            with open(f"{d}/wchan") as f:
-                wchan = f.read().strip() or "0"
-        except OSError:
-            wchan = "?"
-        states[state] = states.get(state, 0) + 1
-        if wchan != "0":
-            waits[wchan] = waits.get(wchan, 0) + 1
-        if state == "R":
-            running.append(comm)
-        if len(each) < limit:
-            each.append(f"{comm} {state} {wchan}")
-        if int(tid) == pid:
-            main = {"state": state, "wchan": wchan, "cpu_s": round(cpu, 2)}
-    return {"main": main, "states": states, "waits": waits, "running": running, "each": each}
 
 
 def parse_bytes(s):
@@ -675,6 +633,7 @@ class Game:
         self.man, self.tree = man, tree  # its manifest and its tree, for the jail
         self.stem = stem  # its run's files in runs/, <stem>.log and .frames
         self.started_wall = time.time()
+        self.launch_id = f"{stem or 'launch'}-{time.monotonic_ns()}"
         self.mem_peak = None        # the scope's memory.peak, when there's a scope
         self.proc = None
         self.preparing = False
@@ -752,6 +711,7 @@ class Game:
         self.network_starting = False
         self.ctl_w = None  # the control pipe's write end: S, R, Q to the shim
         self.game_pid = None
+        self.game_start_ticks = None
         self.save_dir = None
         self.saves = None  # SaveWatch
         self.save_thread = None  # watch_saves'; joined before terminated
@@ -797,6 +757,9 @@ class Supervisor:
         self.frames_max = parse_bytes(args.frames_max)
         self.run_log_max = parse_bytes(args.run_log_max)
         self.prune_lock = threading.Lock()
+        self.thread_sampler = ThreadSampler(
+            launcher_identity(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        )
         self.lock = threading.RLock()
         self.clients = []
         # Player slots: {"0": {"key": ..., "connected": bool}}, the library's
@@ -1075,7 +1038,18 @@ class Supervisor:
                     operation()
 
             def report(**fields):
-                self.events.write("dev_install", cart=game.cart, **fields)
+                self.events.write(
+                    "dev_install", cart=game.cart, launch_id=game.launch_id, **fields
+                )
+                self.broadcast(
+                    {
+                        "event": "dev_install",
+                        "t": time.monotonic(),
+                        "cart": game.cart,
+                        "launch_id": game.launch_id,
+                        **fields,
+                    }
+                )
 
             res, tree = dev_install.prepare(
                 self.args.dev_trees, path, source_key, self.caps,
@@ -1425,13 +1399,27 @@ class Supervisor:
         logf.close()
         g.start(proc, r, unit, oom_base=oom_base, tasks_where=tasks_where, tasks_base=tasks_base)
         g.jail, g.ctl_w, g.save_dir = j, ctl_w, save_dir
+        self.thread_sampler.watch(g)
         g.saves = SaveWatch(save_dir, man.save_max)
         self.write_pidfile()
         self.save_failures(key)  # the launch is pending
-        self.events.write("launch", cart=key, game=gid, pid=proc.pid, unit=unit, cmd=cmd,
-                          video_driver=env.get("SDL_VIDEODRIVER"), log=g.log_path, frames=g.frames_path,
-                          save=save_dir, cache=g.cache_path, profile=profile,
-                          network="starting" if g.network_endpoints else "none")
+        self.events.write(
+            "launch",
+            cart=key,
+            game=gid,
+            pid=proc.pid,
+            unit=unit,
+            cmd=cmd,
+            video_driver=env.get("SDL_VIDEODRIVER"),
+            log=g.log_path,
+            frames=g.frames_path,
+            save=save_dir,
+            cache=g.cache_path,
+            profile=profile,
+            network="starting" if g.network_endpoints else "none",
+            launch_id=g.launch_id,
+            **self.thread_sampler.identity,
+        )
         if gid:
             g.played_before = self.library.mark_played(gid, profile)
         g.hb_thread = threading.Thread(target=self.read_heartbeat, args=(g,), daemon=True)
@@ -1449,7 +1437,13 @@ class Supervisor:
         g.sync_thread.start()
         # Off the loop: deleting files on the card can take a while.
         threading.Thread(target=self.prune_runs, args=(g.stem,), daemon=True).start()
-        return {"ok": True, "pid": proc.pid, "unit": unit}
+        return {
+            "ok": True,
+            "pid": proc.pid,
+            "unit": unit,
+            "launch_id": g.launch_id,
+            **self.thread_sampler.identity,
+        }
 
     def start_network(self, game):
         """Configure the held jail off the supervisor loop, then let it run.
@@ -1598,9 +1592,26 @@ class Supervisor:
         """The game's pid outside the jail, from bwrap's info fd: the pid
         signals go to. Then the pidfile says it too."""
         pid = game.jail.game_pid(timeout=10.0)
+        identity = process_stat(pid)
+        verified = identity and identity["parent"] == game.jail.child_pid
         with self.lock:
+            game.game_start_ticks = identity["start_ticks"] if verified else None
             game.game_pid = pid
-            self.events.write("game_pid", cart=game.cart, pid=pid, jail_pid=game.jail.child_pid)
+            sampler = getattr(self, "thread_sampler", None)
+            source = sampler.identity.get("launcher_source_sha256") if sampler else None
+            fields = {
+                "cart": game.cart,
+                "pid": pid,
+                "game_pid": pid,
+                "wrapper_pid": game.pid,
+                "jail_pid": game.jail.child_pid,
+                "process_start_ticks": game.game_start_ticks,
+                "unit": game.unit,
+                "launch_id": game.launch_id,
+                "launcher_source_sha256": source,
+            }
+            self.events.write("game_pid", **fields)
+            self.broadcast({"event": "game_pid", "t": time.monotonic(), **fields})
             if self.game is game:
                 self.write_pidfile()
 
@@ -2535,33 +2546,43 @@ class Supervisor:
         game.kill_reason, game.kill_detail = reason, detail
         if not game.network_cancel.is_set():
             game.network_cancel.set()
-            threading.Thread(target=self.close_network, args=(game,), daemon=True).start()
+            threading.Thread(
+                target=self.close_network, args=(game,), daemon=True
+            ).start()
         if game.proc is None:
             # Still waiting for its pads: it never starts, and the launch
             # ends with this reason (start_when_ready).
-            self.events.write("kill", cart=game.cart, reason=reason, detail=detail, sig=None, started=False)
+            self.events.write(
+                "kill",
+                cart=game.cart,
+                reason=reason,
+                detail=detail,
+                sig=None,
+                started=False,
+            )
             game.go.set()
             if game.preparing:
                 game.prepare_cancel.set()
-                self.reply_preparation(game, {"ok": True, "pid": None, "unit": None, "ended": reason})
+                self.reply_preparation(
+                    game, {"ok": True, "pid": None, "unit": None, "ended": reason}
+                )
                 self.game_ended(game, None)
             return
-        extra = {}
-        if reason in ("quit_timeout", "hang", "launch_timeout", "tasks_max") or (
-                reason in ("cancelled", "quit") and sig == signal.SIGKILL):
-            # Where it was stuck, before the kill takes that away (see
-            # threads_of).
-            extra["threads"] = threads_of(game.game_pid or game.pid)
+        capture = reason in ("quit_timeout", "hang", "launch_timeout", "tasks_max") or (
+            reason in ("cancelled", "quit") and sig == signal.SIGKILL
+        )
         if sig == signal.SIGTERM and game.term_at is None:
             game.term_at = time.monotonic()
         # A game closed already is closing: a second quit (the power button
         # during Close game, B on a restart's starting screen) lets it
         # finish. Its window may be down while it saves, and wlrctl, finding
         # none, would have it SIGTERMed mid-save.
-        closed = sig == signal.SIGTERM and reason in ("quit", "cancelled") and (
-            game.closed or self.close_window(game))
-        self.events.write("kill", cart=game.cart, reason=reason, detail=detail, sig="close" if closed else sig.name,
-                          **extra)
+        closed = (
+            sig == signal.SIGTERM
+            and reason in ("quit", "cancelled")
+            and (game.closed or self.close_window(game))
+        )
+        signal_ns = time.monotonic_ns()
         try:
             if not closed:
                 self.to_game(game, sig)
@@ -2570,6 +2591,48 @@ class Supervisor:
                 self.continued(game)
         except ProcessLookupError:
             pass
+        finally:
+            # Diagnostic failures cannot prevent the signal request.
+            extra = self.kill_evidence(game, signal_ns) if capture else {}
+            self.events.write(
+                "kill",
+                cart=game.cart,
+                reason=reason,
+                detail=detail,
+                sig="close" if closed else sig.name,
+                **extra,
+            )
+            self.broadcast(
+                {
+                    "event": "kill",
+                    "t": time.monotonic(),
+                    "cart": game.cart,
+                    "reason": reason,
+                    "detail": detail,
+                    "sig": "close" if closed else sig.name,
+                    **extra,
+                }
+            )
+
+    def kill_evidence(self, game, signal_ns):
+        """Read cached evidence after enforcing the deadline."""
+        sampler = getattr(self, "thread_sampler", None)
+        try:
+            captured = sampler.snapshot(game, signal_ns) if sampler else None
+        except Exception as error:
+            captured = {
+                "version": 1,
+                "launch_id": game.launch_id,
+                "cart": game.cart,
+                "wrapper_pid": game.pid,
+                "game_pid": game.game_pid,
+                "unit": game.unit,
+                "signal_ns": signal_ns,
+                "sample_status": "observer_failed",
+                "sampler_error": str(error)[:160],
+            }
+        return {"diagnostics": captured,
+                "threads": captured.get("threads") if captured else None}
 
     def close_window(self, game):
         """A quit (Close game, a restart, a cancel) for a game with no
@@ -2968,12 +3031,26 @@ class Supervisor:
             if msg.get("makes_pads") is True:
                 conn.makes_pads = True
             g = self.game
-            return {"ok": True, "state": self.state, "cart": g.cart if g else None,
-                    "game": g.game_id if g else None,
-                    "pid": g.pid if g else None, "pause_mode": self.args.pause,
-                    "slots": self.slots, "later_slots": self.later_slots, "profile": self.library.active,
-                    "drawn": g.drawn if g else None,
-                    "scope_cleanup_error": g.scope_cleanup_error if g else None}
+            sampler = getattr(self, "thread_sampler", None)
+            source = sampler.identity.get("launcher_source_sha256") if sampler else None
+            return {
+                "ok": True,
+                "state": self.state,
+                "cart": g.cart if g else None,
+                "game": g.game_id if g else None,
+                "pid": g.pid if g else None,
+                "pause_mode": self.args.pause,
+                "game_pid": g.game_pid if g else None,
+                "unit": g.unit if g else None,
+                "process_start_ticks": g.game_start_ticks if g else None,
+                "launch_id": g.launch_id if g else None,
+                "launcher_source_sha256": source,
+                "slots": self.slots,
+                "later_slots": self.later_slots,
+                "profile": self.library.active,
+                "drawn": g.drawn if g else None,
+                "scope_cleanup_error": g.scope_cleanup_error if g else None,
+            }
         if cmd == "pad_lost":
             return self.pad_lost(msg.get("key"), msg.get("why"), msg.get("t"), msg.get("slot"))
         if cmd == "set_pads":

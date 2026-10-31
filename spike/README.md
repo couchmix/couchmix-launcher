@@ -21,6 +21,33 @@ Launcher, Engine, and Studio product boundaries.
 | `pi/` | Pi setup (its steps in `pi/steps/`, which the SD card image, `../image/`, runs too), deploy, the claim that keeps sessions from running on the Pi at once (`claim.sh`), labwc config, systemd user units, and the full run script. |
 | `sim/` | Docker images that stand in for the Pi: headless labwc, software GL, the runner's jail and the couchmix-1 runtime (`PKGS_RUNTIME`, from `pi/steps/packages.sh`), and optionally systemd. |
 
+## Failure evidence
+
+Launch replies and events include a `launch_id` and a source fingerprint. The
+fingerprint covers the named Python files in `supervisor/`, `runner/`, and
+`library/`. The supervisor computes it once before accepting launches.
+The `game_pid` event and `status` response bind the game PID and process start
+ticks to that launch, its wrapper PID, and its scope. Collectors use this
+identity instead of searching for another process with the same executable.
+
+One background worker samples the current game's threads every 250 ms. It
+retains one bounded sample, including process start time, states, and wait
+channels. Samples contain at most 64 threads. Truncation and unreadable threads
+remain explicit. The worker never holds the supervisor lock.
+
+Deadline kills use that cached sample. They never read proc files or wait for
+sampling. The signal precedes diagnostic serialization and log submission.
+The existing `kill` event retains `threads` and adds versioned `diagnostics`.
+Its identity includes the launch, cart, profile, wrapper PID, game PID, and
+scope. Observation, completion, and signal-request timestamps use monotonic
+nanoseconds. `signal_ns` names the signal-request boundary, not kernel delivery.
+
+Only a complete, verified sample observed less than one second ago has status
+`ready`.
+Stale, missing, truncated, unverified, and wrapper-only evidence remains marked.
+Such evidence cannot establish a passing diagnostic capture. Sampling records
+save-worker progress when that service provides a nonblocking snapshot.
+
 ## On a Pi 5
 
 1. Flash 64-bit Raspberry Pi OS Lite with Raspberry Pi Imager (under

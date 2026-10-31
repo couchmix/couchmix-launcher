@@ -1,0 +1,308 @@
+"""Keep process evidence bounded and independent of kill deadlines."""
+
+import json
+import signal
+import tempfile
+import threading
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from runner import diagnostics
+from test_library_supervisor import load_supervisor
+
+
+def game():
+    return types.SimpleNamespace(
+        pid=100,
+        game_pid=101,
+        game_start_ticks=42,
+        launch_id="launch-01",
+        cart="game.cmx",
+        game_id=None,
+        profile="default",
+        unit="game.scope",
+        exited=threading.Event(),
+        saves=None,
+    )
+
+
+def stat(start=42):
+    return {
+        "pid": 101,
+        "parent": 100,
+        "start_ticks": start,
+        "state": "S",
+        "name": "game",
+        "cpu_ticks": 0,
+    }
+
+
+def threads(truncated=False):
+    return {
+        "main": {"state": "D", "wchan": "jbd2_log_wait_commit", "cpu_s": 0},
+        "states": {"D": 1},
+        "waits": {"jbd2_log_wait_commit": 1},
+        "running": [],
+        "each": ["game D jbd2_log_wait_commit"],
+        "sampled_threads": 1,
+        "truncated": truncated,
+    }
+
+
+class SnapshotTests(unittest.TestCase):
+    def setUp(self):
+        self.game = game()
+        self.sampler = diagnostics.ThreadSampler(
+            {"launcher_source_sha256": "source"},
+            sample=lambda _pid: threads(),
+            stat=lambda _pid: stat(),
+            clock=mock.Mock(side_effect=[10, 20]),
+        )
+        self.sampler.current = self.game
+
+    def test_snapshot_binds_completed_pre_signal_sample_to_the_launch(self):
+        self.sampler.capture(self.game)
+        row = self.sampler.snapshot(self.game, 30)
+        self.assertEqual(row["sample_status"], "ready")
+        self.assertEqual(
+            (row["observed_ns"], row["completed_ns"], row["signal_ns"]), (10, 20, 30)
+        )
+        self.assertEqual(row["process_start_ticks"], 42)
+        self.assertEqual(row["sampled_pid"], self.game.game_pid)
+        self.assertEqual(row["wrapper_pid"], self.game.pid)
+        self.assertEqual(row["launch_id"], self.game.launch_id)
+        self.assertEqual(row["unit"], self.game.unit)
+        self.assertEqual(row["threads"]["main"]["state"], "D")
+
+    def test_reused_pid_and_a_different_launch_never_get_ready_evidence(self):
+        self.sampler.stat = mock.Mock(side_effect=[stat(), stat(43)])
+        self.sampler.capture(self.game)
+        self.assertEqual(
+            self.sampler.snapshot(self.game, 30)["sample_status"], "unavailable"
+        )
+        self.assertEqual(self.sampler.failures, 1)
+        self.sampler.stat = lambda _pid: stat()
+        self.sampler.clock = mock.Mock(side_effect=[40, 50])
+        self.sampler.capture(self.game)
+        replacement = game()
+        self.assertEqual(
+            self.sampler.snapshot(replacement, 60)["sample_status"], "unavailable"
+        )
+
+    def test_stale_truncated_and_unverified_samples_cannot_be_ready(self):
+        self.sampler.capture(self.game)
+        self.assertEqual(
+            self.sampler.snapshot(self.game, diagnostics.FRESH_NS + 21)[
+                "sample_status"
+            ],
+            "stale",
+        )
+        self.sampler.sample = lambda _pid: threads(truncated=True)
+        self.sampler.clock = mock.Mock(side_effect=[40, 50])
+        self.sampler.capture(self.game)
+        self.assertEqual(
+            self.sampler.snapshot(self.game, 60)["sample_status"], "truncated"
+        )
+        self.game.game_start_ticks = None
+        self.sampler.clock = mock.Mock(side_effect=[70, 80])
+        self.sampler.capture(self.game)
+        self.assertEqual(
+            self.sampler.snapshot(self.game, 90)["sample_status"], "unverified_process"
+        )
+
+    def test_a_slow_completed_sample_is_still_stale(self):
+        self.sampler.clock = mock.Mock(side_effect=[10, diagnostics.FRESH_NS + 20])
+        self.sampler.capture(self.game)
+        row = self.sampler.snapshot(self.game, diagnostics.FRESH_NS + 30)
+        self.assertEqual(row["sample_status"], "stale")
+        self.assertEqual(row["age_ns"], diagnostics.FRESH_NS + 20)
+
+    def test_replaced_process_identity_invalidates_the_cached_sample(self):
+        self.sampler.capture(self.game)
+        self.game.game_start_ticks = 43
+        self.assertEqual(
+            self.sampler.snapshot(self.game, 30)["sample_status"], "process_changed"
+        )
+
+    def test_samples_in_progress_during_exit_are_discarded(self):
+        def capture(_pid):
+            self.game.exited.set()
+            return threads()
+
+        self.sampler.sample = capture
+        self.sampler.capture(self.game)
+        self.assertIsNone(self.sampler.latest)
+
+    def test_failure_counts_do_not_leak_from_the_previous_launch(self):
+        self.sampler.stat = lambda _pid: None
+        self.sampler.capture(self.game)
+        replacement = game()
+        self.sampler.current = replacement
+        row = self.sampler.snapshot(replacement, 30)
+        self.assertEqual(row["sample_failures"], 0)
+        self.assertIsNone(row["sampling_started_ns"])
+
+    def test_save_progress_is_optional_and_observer_errors_are_explicit(self):
+        self.game.saves = types.SimpleNamespace(
+            sync_progress=mock.Mock(side_effect=RuntimeError("bad"))
+        )
+        self.sampler.capture(self.game)
+        row = self.sampler.snapshot(self.game, 30)
+        self.assertEqual(
+            row["save_progress"], {"observer_failed": True, "error": "bad"}
+        )
+        self.assertEqual(row["sample_status"], "incomplete")
+
+
+class ProcBoundsTests(unittest.TestCase):
+    def write_stat(self, path, pid, start=42):
+        fields = ["S"] + ["0"] * 19
+        fields[1], fields[11], fields[12], fields[19] = "100", "2", "3", str(start)
+        path.write_text(f"{pid} (worker) " + " ".join(fields))
+
+    def test_thread_sampling_bounds_work_and_reports_omitted_threads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for pid in range(101, 105):
+                task = root / "101/task" / str(pid)
+                task.mkdir(parents=True)
+                self.write_stat(task / "stat", pid)
+                (task / "wchan").write_text("futex_wait")
+            row = diagnostics.threads_of(101, limit=2, proc=root)
+            self.assertTrue(row["truncated"])
+            self.assertEqual(row["sampled_threads"], 2)
+            self.assertEqual(len(row["each"]), 2)
+            self.assertEqual(row["main"]["state"], "S")
+            self.assertIsNone(diagnostics.threads_of(999, proc=root))
+
+    def test_source_identity_binds_named_deployed_helpers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("runner/diagnostics.py", "supervisor/couchmix_supervisor.py"):
+                path = root / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_text("original")
+            first = diagnostics.launcher_identity(root)
+            (root / "runner/diagnostics.py").write_text("changed")
+            second = diagnostics.launcher_identity(root)
+            self.assertNotEqual(
+                first["launcher_source_sha256"], second["launcher_source_sha256"]
+            )
+            self.assertEqual(
+                first["launcher_source_files"],
+                ["runner/diagnostics.py", "supervisor/couchmix_supervisor.py"],
+            )
+
+
+class KillDeadlineTests(unittest.TestCase):
+    def setUp(self):
+        self.module = load_supervisor()
+        self.sup = self.module.Supervisor.__new__(self.module.Supervisor)
+        self.game = self.module.Game(
+            "game.cmx", "unused.log", "unused.frames", stem="run-01"
+        )
+        self.game.proc, self.game.pid, self.game.game_pid = object(), 100, 101
+        self.game.game_start_ticks = 42
+        self.game.network_cancel.set()
+        self.sup.game = self.game
+        self.sup.args = types.SimpleNamespace(pause="coop")
+        self.sup.to_game = mock.Mock()
+        self.sup.events = mock.Mock()
+        self.sup.broadcast = mock.Mock()
+
+    def test_pid_discovery_and_status_bind_the_exact_game_process(self):
+        self.sup.thread_sampler = diagnostics.ThreadSampler(
+            {"launcher_source_sha256": "source"}
+        )
+        self.game.jail = types.SimpleNamespace(
+            game_pid=lambda **_kw: 101, child_pid=100
+        )
+        self.sup.lock = threading.RLock()
+        self.sup.write_pidfile = mock.Mock()
+        self.sup.state, self.sup.slots, self.sup.later_slots = "running", {}, None
+        self.sup.library = types.SimpleNamespace(active="default")
+        with mock.patch.object(self.module, "process_stat", return_value=stat()):
+            self.sup.find_game(self.game)
+        event = self.sup.events.write.call_args.kwargs
+        self.assertEqual(
+            (event["game_pid"], event["wrapper_pid"], event["process_start_ticks"]),
+            (101, 100, 42),
+        )
+        self.assertEqual(event["launch_id"], self.game.launch_id)
+        self.assertEqual(self.sup.broadcast.call_args.args[0]["event"], "game_pid")
+        self.assertEqual(
+            self.sup.broadcast.call_args.args[0]["process_start_ticks"], 42
+        )
+        row = self.sup.handle(None, {"cmd": "status"})
+        self.assertEqual(
+            (row["pid"], row["game_pid"], row["process_start_ticks"]), (100, 101, 42)
+        )
+        self.assertEqual(row["launch_id"], self.game.launch_id)
+        self.assertEqual(row["launcher_source_sha256"], "source")
+
+    def test_signal_precedes_diagnostic_output(self):
+        def logged(kind, **record):
+            self.sup.to_game.assert_called_once_with(self.game, signal.SIGKILL)
+            self.assertEqual(kind, "kill")
+            self.assertEqual(record["reason"], "quit_timeout")
+
+        self.sup.events.write.side_effect = logged
+        self.sup.broadcast.side_effect = (
+            lambda _row: self.sup.to_game.assert_called_once_with(
+                self.game, signal.SIGKILL
+            )
+        )
+        self.sup.kill_game("quit_timeout", "deadline")
+
+    def test_snapshot_failure_cannot_prevent_the_deadline_signal(self):
+        self.sup.thread_sampler = types.SimpleNamespace(
+            snapshot=mock.Mock(side_effect=RuntimeError("broken snapshot"))
+        )
+        self.sup.kill_game("quit_timeout", "deadline")
+        self.sup.to_game.assert_called_once_with(self.game, signal.SIGKILL)
+        row = self.sup.events.write.call_args.kwargs["diagnostics"]
+        self.assertEqual(row["sample_status"], "observer_failed")
+        self.assertEqual(row["sampler_error"], "broken snapshot")
+        self.assertEqual(row["launch_id"], self.game.launch_id)
+
+    def test_a_blocked_sampler_cannot_delay_kill_or_sample_a_new_process(self):
+        entered, release, killed = (
+            threading.Event(),
+            threading.Event(),
+            threading.Event(),
+        )
+
+        def blocked(_pid):
+            entered.set()
+            release.wait(2)
+            return stat()
+
+        sampler = diagnostics.ThreadSampler(
+            {}, stat=blocked, sample=lambda _pid: threads()
+        )
+        sampler.current = self.game
+        self.sup.thread_sampler = sampler
+        worker = threading.Thread(target=sampler.capture, args=(self.game,))
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            self.sup.to_game.side_effect = lambda *_args: killed.set()
+            killer = threading.Thread(
+                target=self.sup.kill_game, args=("quit_timeout", "deadline")
+            )
+            killer.start()
+            self.assertTrue(killed.wait(1), "Kill waited for a proc read")
+            killer.join(1)
+            self.assertFalse(killer.is_alive())
+            row = self.sup.events.write.call_args.kwargs["diagnostics"]
+            self.assertEqual(row["sample_status"], "unavailable")
+            json.dumps(row)
+        finally:
+            release.set()
+            worker.join(2)
+
+
+if __name__ == "__main__":
+    unittest.main()
