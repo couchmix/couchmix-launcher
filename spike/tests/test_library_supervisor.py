@@ -742,6 +742,32 @@ class ShaderCache(Base):
             self.assertIn(("cache_removed", name), notes)
 
 
+class HeartbeatDeadline(unittest.TestCase):
+    def test_configured_deadline_reaches_the_actual_jail_environment(self):
+        mod = load_supervisor()
+        args = types.SimpleNamespace(video_driver=None, game_env=[
+            "COUCHMIX_HEARTBEAT_DEADLINE_NS=999999999999", "GAME_CASE=kept"],
+            heartbeat_deadline=0.125, runner_arg=[], bwrap="/fake-bwrap")
+        sup = types.SimpleNamespace(args=args, abandon=mock.Mock(return_value={"ok": False}))
+        game = types.SimpleNamespace(cart="control", game_id="game", profile="default",
+            save_path="/save", man=object(), tree="/cart", cache_path=None, network_endpoints=[])
+        jailed = mock.Mock()
+        jailed.build.side_effect = RuntimeError("Stop after the real environment handoff")
+        with mock.patch.object(mod.cartjail, "Jail", return_value=jailed) as factory:
+            mod.Supervisor.spawn_game(sup, game)
+        environment = factory.call_args.kwargs["extra_env"]
+        self.assertEqual(environment["COUCHMIX_HEARTBEAT_DEADLINE_NS"], "125000000")
+        self.assertEqual(environment["GAME_CASE"], "kept")
+        jailed.release.assert_called_once()
+
+    def test_deadlines_must_fit_the_runtime_wire_unit(self):
+        mod = load_supervisor()
+        self.assertEqual(mod.heartbeat_deadline("0.125"), 0.125)
+        for value in ("0", "-1", "nan", "inf", "1e-12", "1e99"):
+            with self.subTest(value=value), self.assertRaises(mod.argparse.ArgumentTypeError):
+                mod.heartbeat_deadline(value)
+
+
 class ClassifyExit(unittest.TestCase):
     """Why a game ended (milestone 021): the loader's line for a library
     the console lacks, bwrap's own for a jail it couldn't build, both only

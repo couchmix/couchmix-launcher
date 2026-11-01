@@ -466,6 +466,10 @@ class Command(unittest.TestCase):
         self.assertIn("--bind /caches/x /var/cache/mesa", s)
         self.assertNotIn("/var/cache/mesa", " ".join(self.jail().argv(10, 11, 12, 13)))
 
+    def test_supervisor_deadline_reaches_the_game(self):
+        environment = self.jail(extra_env={"COUCHMIX_HEARTBEAT_DEADLINE_NS": "125000000"}).env()
+        self.assertEqual(environment["COUCHMIX_HEARTBEAT_DEADLINE_NS"], "125000000")
+
     def test_argv(self):
         j = self.jail()
         a = j.argv(10, 11, 12, 13)

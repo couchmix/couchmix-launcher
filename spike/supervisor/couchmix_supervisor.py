@@ -322,6 +322,7 @@ import argparse
 import copy
 import errno
 import json
+import math
 import os
 import re
 import selectors
@@ -475,6 +476,13 @@ def profile_id(s):
     if not store.valid_profile_id(s):
         raise argparse.ArgumentTypeError(f"not a profile id: {s!r}")
     return s
+
+
+def heartbeat_deadline(s):
+    seconds = float(s)
+    if not math.isfinite(seconds) or seconds < 2e-9 or seconds * 1e9 >= 1 << 64:
+        raise argparse.ArgumentTypeError("heartbeat deadline must fit two or more uint64 nanoseconds")
+    return seconds
 
 
 def later(seconds, fn, *args):
@@ -1349,6 +1357,7 @@ class Supervisor:
         for kv in self.args.game_env:
             k, _, v = kv.partition("=")
             extra_env[k] = v
+        extra_env["COUCHMIX_HEARTBEAT_DEADLINE_NS"] = str(int(self.args.heartbeat_deadline * 1e9))
         j = cartjail.Jail(g.tree, save_dir, man, heartbeat_fd=w, control_fd=ctl_r,
                           fullscreen="--fullscreen" in self.args.runner_arg, environ=env,
                           extra_env=extra_env, bwrap=self.args.bwrap, die_with_parent=False,
@@ -3252,7 +3261,7 @@ def main():
                    help="each game scope's TasksMax, bwrap and its jail included: room for several "
                         "times what a game uses (bench/task_count.py measures them)")
     p.add_argument("--game-cpu-weight", type=int, default=50)
-    p.add_argument("--heartbeat-deadline", type=float, default=2.0)
+    p.add_argument("--heartbeat-deadline", type=heartbeat_deadline, default=2.0)
     p.add_argument("--launch-deadline", type=float, default=15.0)
     p.add_argument("--warmup", type=float, default=10.0,
                    help="seconds after the first frame during which the launch deadline still applies")
