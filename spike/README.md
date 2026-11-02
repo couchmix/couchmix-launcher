@@ -25,7 +25,10 @@ Launcher, Engine, and Studio product boundaries.
 
 Launch replies and events include a `launch_id` and a source fingerprint. The
 fingerprint covers the named Python files in `supervisor/`, `runner/`, and
-`library/`. The supervisor computes it once before accepting launches.
+`library/`, the shim sources in `runner/`, and the preload shim binary that the
+jail uses. The identity also records the shim path and digest. When no shim is
+found, `launcher_shim_error` says so. The supervisor computes it once before
+accepting launches.
 The `game_pid` event and `status` response bind the game PID and process start
 ticks to that launch, its wrapper PID, and its scope. Collectors use this
 identity instead of searching for another process with the same executable.
@@ -36,14 +39,15 @@ channels. Samples contain at most 64 threads. Truncation and unreadable threads
 remain explicit. The worker never holds the supervisor lock.
 
 Deadline kills use that cached sample. They never read proc files or wait for
-sampling. The signal precedes diagnostic serialization and log submission.
+sampling. A `tasks_max` kill sends SIGTERM first and has no deadline, so it
+takes one bounded sample after the trigger and before the signal. The signal precedes diagnostic serialization and log submission.
 The existing `kill` event retains `threads` and adds versioned `diagnostics`.
 Its identity includes the launch, cart, profile, wrapper PID, game PID, and
 scope. Observation, completion, and signal-request timestamps use monotonic
 nanoseconds. `signal_ns` names the signal-request boundary, not kernel delivery.
 
 Only a complete, verified sample observed less than one second ago has status
-`ready`.
+`ready`. A sample observed before such a trigger has status `cached`.
 Stale, missing, truncated, unverified, and wrapper-only evidence remains marked.
 Such evidence cannot establish a passing diagnostic capture. Sampling records
 save-worker progress when that service provides a nonblocking snapshot.

@@ -1364,6 +1364,7 @@ class TasksMax(Base):
         # threads were doing.
         self.assertEqual([(k["reason"], k["sig"]) for k in kills], [("tasks_max", "SIGTERM")])
         self.assertEqual(len(kills[0]["threads"]["each"]), 12 - 2, kills[0])
+        self.assertEqual(kills[0]["diagnostics"]["sample_status"], "ready", kills[0])
         first = [e for e in self.sup.events() if e["kind"] == "first_frame"][-1]
         self.assertLess(kills[0]["t"] - first["t"], 2.0)  # frame 30, then within a tick
         self.assertEqual(tterm["rc"], 0)

@@ -76,6 +76,12 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(row["unit"], self.game.unit)
         self.assertEqual(row["threads"]["main"]["state"], "D")
 
+    def test_a_sample_from_before_the_trigger_is_only_cached(self):
+        self.sampler.capture(self.game)
+        row = self.sampler.snapshot(self.game, 30, trigger_ns=15)
+        self.assertEqual(row["sample_status"], "cached")
+        self.assertEqual(row["trigger_ns"], 15)
+
     def test_reused_pid_and_a_different_launch_never_get_ready_evidence(self):
         self.sampler.stat = mock.Mock(side_effect=[stat(), stat(43)])
         self.sampler.capture(self.game)
@@ -219,20 +225,31 @@ class ProcBoundsTests(unittest.TestCase):
     def test_source_identity_binds_named_deployed_helpers(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name in ("runner/diagnostics.py", "supervisor/couchmix_supervisor.py"):
+            for name in (
+                "runner/diagnostics.py",
+                "runner/shim.c",
+                "supervisor/couchmix_supervisor.py",
+                "runner/couchmix-shim.so",
+            ):
                 path = root / name
                 path.parent.mkdir(exist_ok=True)
                 path.write_text("original")
-            first = diagnostics.launcher_identity(root)
-            (root / "runner/diagnostics.py").write_text("changed")
-            second = diagnostics.launcher_identity(root)
-            self.assertNotEqual(
-                first["launcher_source_sha256"], second["launcher_source_sha256"]
-            )
+            shim = str(root / "runner/couchmix-shim.so")
+            identities = [diagnostics.launcher_identity(root, shim)]
+            for name in ("runner/diagnostics.py", "runner/shim.c", "runner/couchmix-shim.so"):
+                (root / name).write_text(f"changed {name}")
+                identities.append(diagnostics.launcher_identity(root, shim))
+            digests = {row["launcher_source_sha256"] for row in identities}
+            self.assertEqual(len(digests), 4, "A source or shim change kept the identity")
+            self.assertEqual(identities[0]["launcher_shim_path"], shim)
             self.assertEqual(
-                first["launcher_source_files"],
-                ["runner/diagnostics.py", "supervisor/couchmix_supervisor.py"],
+                identities[0]["launcher_source_files"],
+                ["runner/diagnostics.py", "runner/shim.c", "supervisor/couchmix_supervisor.py"],
             )
+            missing = diagnostics.launcher_identity(root, None)
+            self.assertIsNone(missing["launcher_shim_sha256"])
+            self.assertEqual(missing["launcher_shim_error"], "no preload shim found")
+            self.assertNotIn(missing["launcher_source_sha256"], digests)
 
 
 class KillDeadlineTests(unittest.TestCase):
@@ -294,6 +311,25 @@ class KillDeadlineTests(unittest.TestCase):
             )
         )
         self.sup.kill_game("quit_timeout", "deadline")
+
+    def test_a_sigterm_first_kill_samples_after_its_trigger(self):
+        sampler = diagnostics.ThreadSampler(
+            {}, sample=lambda _pid: threads(), stat=lambda _pid: stat()
+        )
+        sampler.current = self.game
+        sampler.latest = (self.game, {"observed_ns": 1})  # from before the trigger
+        self.sup.thread_sampler = sampler
+        self.sup.close_window = mock.Mock(return_value=False)
+        self.sup.continued = mock.Mock()
+        self.sup.to_game.side_effect = lambda *_args: self.assertIsNotNone(
+            sampler.latest[1].get("threads")
+        )
+        self.sup.kill_game("tasks_max", "refused", signal.SIGTERM)
+        self.sup.to_game.assert_called_once_with(self.game, signal.SIGTERM)
+        row = self.sup.events.write.call_args.kwargs["diagnostics"]
+        self.assertEqual(row["sample_status"], "ready")
+        self.assertLessEqual(row["trigger_ns"], row["observed_ns"])
+        self.assertLessEqual(row["completed_ns"], row["signal_ns"])
 
     def test_snapshot_failure_cannot_prevent_the_deadline_signal(self):
         self.sup.thread_sampler = types.SimpleNamespace(

@@ -766,7 +766,8 @@ class Supervisor:
         self.run_log_max = parse_bytes(args.run_log_max)
         self.prune_lock = threading.Lock()
         self.thread_sampler = ThreadSampler(
-            launcher_identity(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            launcher_identity(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                              cartjail.find_shim())
         )
         self.lock = threading.RLock()
         self.clients = []
@@ -2598,6 +2599,12 @@ class Supervisor:
             and reason in ("quit", "cancelled")
             and (game.closed or self.close_window(game))
         )
+        trigger_ns = fresh = None
+        if capture and sig == signal.SIGTERM:
+            # A SIGTERM-first kill (tasks_max) has no deadline: sample once
+            # after the trigger, so the evidence shows the game at the refusal.
+            trigger_ns = time.monotonic_ns()
+            fresh = self.fresh_evidence(game)
         signal_ns = time.monotonic_ns()
         try:
             if not closed:
@@ -2609,7 +2616,7 @@ class Supervisor:
             pass
         finally:
             # Diagnostic failures cannot prevent the signal request.
-            extra = self.kill_evidence(game, signal_ns) if capture else {}
+            extra = self.kill_evidence(game, signal_ns, trigger_ns, fresh) if capture else {}
             self.events.write(
                 "kill",
                 cart=game.cart,
@@ -2630,11 +2637,20 @@ class Supervisor:
                 }
             )
 
-    def kill_evidence(self, game, signal_ns):
+    def fresh_evidence(self, game):
+        """One bounded sample on the kill path, never for a SIGKILL."""
+        sampler = getattr(self, "thread_sampler", None)
+        try:
+            return sampler.capture(game) if sampler else None
+        except Exception as error:
+            sampler.failed(game, error)
+            return None
+
+    def kill_evidence(self, game, signal_ns, trigger_ns=None, fresh=None):
         """Read cached evidence after enforcing the deadline."""
         sampler = getattr(self, "thread_sampler", None)
         try:
-            captured = sampler.snapshot(game, signal_ns) if sampler else None
+            captured = sampler.snapshot(game, signal_ns, trigger_ns, fresh) if sampler else None
         except Exception as error:
             captured = {
                 "version": 1,

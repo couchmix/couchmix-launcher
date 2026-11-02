@@ -94,34 +94,55 @@ def threads_of(pid, limit=THREAD_LIMIT, proc="/proc"):
     }
 
 
-def launcher_identity(root):
-    """Hash the deployed Python services once, before launch deadlines."""
+def file_sha256(path):
+    with open(path, "rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def launcher_identity(root, shim):
+    """Hash the deployed services and the preloaded shim once, before launch
+    deadlines. The shim runs inside the game and sets heartbeat, pause and
+    checkpoint timing, so its binary is part of the identity."""
     root = Path(root)
     paths = sorted(
         path
-        for directory in ("supervisor", "runner", "library")
-        for path in (root / directory).glob("*.py")
+        for directory, pattern in (
+            ("supervisor", "*.py"),
+            ("runner", "*.py"),
+            ("runner", "*.c"),
+            ("runner", "*.h"),
+            ("library", "*.py"),
+        )
+        for path in (root / directory).glob(pattern)
     )
     digest = hashlib.sha256()
     names = []
+    record = {"launcher_shim_path": shim, "launcher_shim_sha256": None}
     try:
         for path in paths:
             name = path.relative_to(root).as_posix()
             digest.update(name.encode() + b"\0")
-            with path.open("rb") as stream:
-                digest.update(hashlib.file_digest(stream, "sha256").digest())
+            digest.update(bytes.fromhex(file_sha256(path)))
             names.append(name)
         if not names:
             raise OSError("no deployed Python service sources")
+        if shim is None:
+            record["launcher_shim_error"] = "no preload shim found"
+            digest.update(b"shim\0missing")
+        else:
+            record["launcher_shim_sha256"] = file_sha256(shim)
+            digest.update(b"shim\0" + bytes.fromhex(record["launcher_shim_sha256"]))
         return {
             "launcher_source_sha256": digest.hexdigest(),
             "launcher_source_files": names,
+            **record,
         }
     except OSError as error:
         return {
             "launcher_source_sha256": None,
             "launcher_source_files": names,
             "launcher_source_error": str(error)[:160],
+            **record,
         }
 
 
@@ -172,10 +193,12 @@ class ThreadSampler:
             game.diagnostic_error = str(error)[:160]
 
     def capture(self, game):
-        """Never publish a sample after its target launch or process changed."""
+        """Never publish a sample after its target launch or process changed.
+        Return the published sample, or None. The kill path also calls this
+        for a SIGTERM-first kill, so keep the start time local."""
         pid = game.game_pid or game.pid
         self.sampling_game = game
-        self.started_ns = self.clock()
+        started = self.started_ns = self.clock()
         before = self.stat(pid)
         if before is None:
             self.failed(game)
@@ -207,16 +230,19 @@ class ThreadSampler:
             {
                 "sampled_pid": pid,
                 "process_start_ticks": before["start_ticks"],
-                "observed_ns": self.started_ns,
+                "observed_ns": started,
                 "completed_ns": completed,
                 "threads": threads,
                 "save_progress": saved,
                 "verified_process": expected is not None,
             },
         )
+        return self.latest
 
-    def snapshot(self, game, signal_ns):
-        """Read cached evidence without locks, process reads, or output."""
+    def snapshot(self, game, signal_ns, trigger_ns=None, latest=None):
+        """Read evidence without locks, process reads, or output. A sample
+        observed before trigger_ns is only "cached": the trigger can change
+        the threads after it. latest is a sample the kill path just took."""
         record = {
             "version": 1,
             **self.identity,
@@ -228,6 +254,7 @@ class ThreadSampler:
             "game_pid": game.game_pid,
             "unit": game.unit,
             "signal_ns": signal_ns,
+            "trigger_ns": trigger_ns,
             "sampling_started_ns": self.started_ns
             if self.sampling_game is game
             else None,
@@ -235,7 +262,7 @@ class ThreadSampler:
             "sampler_error": getattr(game, "diagnostic_error", None),
             "sample_status": "unavailable",
         }
-        latest = self.latest
+        latest = latest or self.latest
         if latest is None or latest[0] is not game:
             return record
         sample = latest[1]
@@ -256,6 +283,8 @@ class ThreadSampler:
             record["sample_status"] = "invalid_time"
         elif record["age_ns"] > FRESH_NS:
             record["sample_status"] = "stale"
+        elif trigger_ns is not None and sample["observed_ns"] < trigger_ns:
+            record["sample_status"] = "cached"
         elif (
             (sample["save_progress"] or {}).get("observer_failed")
             or sample["threads"].get("unreadable_threads")
