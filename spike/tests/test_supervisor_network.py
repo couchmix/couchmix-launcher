@@ -247,7 +247,8 @@ class NetworkLaunchThreads(unittest.TestCase):
                 with self.subTest(online=online):
                     sup = mod.Supervisor.__new__(mod.Supervisor)
                     sup.args = types.SimpleNamespace(video_driver=None, game_env=[], runner_arg=[],
-                                                     bwrap="bwrap", scope=False)
+                                                     bwrap="bwrap", scope=False, heartbeat_deadline=2.0)
+                    sup.thread_sampler = mod.ThreadSampler({})
                     sup.events = mock.Mock()
                     for name in ("cgroup_of", "tasks_fallback", "write_pidfile", "save_failures",
                                  "read_heartbeat", "wait_game", "start_network", "find_game", "watch_saves",
