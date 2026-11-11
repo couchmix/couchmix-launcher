@@ -21,22 +21,37 @@ check_hardware_gpu() {
       return 0
     fi
   fi
-  local gpu status
-  for gpu in "$dt"/gpu@* "$dt"/soc/gpu@*; do
+  # Armbian's RK3588 vendor DTB carries both legacy gpu@fb000000 (mali-bifrost)
+  # and gpu-panthor@fb000000; overlays=panthor-gpu disables gpu@fb000000 and
+  # enables gpu-panthor@fb000000. Fail only when GPU nodes exist in DT and
+  # none of them are enabled.
+  local gpu status any_gpu=0 any_enabled=0 bad_node= bad_status=
+  for gpu in "$dt"/gpu@* "$dt"/gpu-panthor@* "$dt"/soc/gpu@* "$dt"/soc/gpu-panthor@*; do
+    [ -d "$gpu" ] || continue
+    any_gpu=1
     if [ -r "$gpu/status" ]; then
       status=$(tr -d '\0\r\n ' < "$gpu/status" 2> /dev/null || true)
       case $status in
         disabled|fail|fail-*)
-          if [ "$need_reboot" = 1 ] && [ "$(board)" = rock5c ]; then
-            echo "WARNING: GPU node $(basename "$gpu") is '$status' before reboot; reboot required for overlays=panthor-gpu"
-            return 0
-          fi
-          echo "ERROR: hardware GPU ($(basename "$gpu")) is '$status' in device tree: GPU-less boards (ROCK 5C Lite / RK3582) are unsupported, or overlays=panthor-gpu is missing" >&2
-          return 1
+          bad_node=$(basename "$gpu")
+          bad_status=$status
+          ;;
+        *)
+          any_enabled=1
           ;;
       esac
+    else
+      any_enabled=1
     fi
   done
+  if [ "$any_gpu" = 1 ] && [ "$any_enabled" = 0 ]; then
+    if [ "$need_reboot" = 1 ] && [ "$(board)" = rock5c ]; then
+      echo "WARNING: GPU node $bad_node is '$bad_status' before reboot; reboot required for overlays=panthor-gpu"
+      return 0
+    fi
+    echo "ERROR: hardware GPU ($bad_node) is '$bad_status' in device tree: GPU-less boards (ROCK 5C Lite / RK3582) are unsupported, or overlays=panthor-gpu is missing" >&2
+    return 1
+  fi
   if compgen -G "$dri/renderD*" > /dev/null; then
     echo "hardware GPU render node: $(ls "$dri"/renderD* | tr '\n' ' ')"
     return 0

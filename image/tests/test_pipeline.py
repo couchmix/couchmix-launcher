@@ -457,6 +457,16 @@ class MultiBoard(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("renderD128", r.stdout)
 
+        # Vendor RK3588 DTB with overlays=panthor-gpu: legacy gpu@fb000000 is
+        # disabled while gpu-panthor@fb000000 is okay and renderD128 is up.
+        panthor_dir = os.path.join(dt, "gpu-panthor@fb000000")
+        os.makedirs(panthor_dir)
+        with open(os.path.join(panthor_dir, "status"), "wb") as f:
+            f.write(b"okay\x00")
+        r = run_gpu_check(b"disabled\x00", has_render=True, need_reboot=0)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("renderD128", r.stdout)
+
     def test_wifi_powersave_discovers_non_wlan0_wireless_interfaces(self):
         tmp = tempfile.mkdtemp(prefix="m-wifi-")
         self.addCleanup(shutil.rmtree, tmp)
