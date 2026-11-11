@@ -13,6 +13,17 @@ step_labwc_session() {
   fi
   # Console autologin on tty1, which then execs labwc (replaces Pi-only
   # raspi-config do_boot_behaviour B2 so Pi 5 and ROCK 5C share the exact setup).
+  # Armbian ships /etc/systemd/system/getty@.service.d/override.conf with
+  # --autologin root for its first-login wizard, which sorts after autologin.conf
+  # and would override tty1 autologin to root.
+  local armbian_override=/etc/systemd/system/getty@.service.d/override.conf
+  if [ -f "$armbian_override" ] && grep -q -- '--autologin root' "$armbian_override" 2>/dev/null; then
+    sudo rm -f "$armbian_override"
+    sudo rmdir /etc/systemd/system/getty@.service.d 2>/dev/null || true
+    if live; then
+      sudo systemctl daemon-reload
+    fi
+  fi
   local autologin=/etc/systemd/system/getty@tty1.service.d/autologin.conf
   local tmp
   tmp=$(mktemp)

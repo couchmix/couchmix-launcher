@@ -199,6 +199,8 @@ def check_user(img):
     check("no placeholder user pi", "pi" not in passwd)
     pw = shadow.get(USER, ["", ""])[1]
     check("no password (locked)", pw.startswith("!") or pw.startswith("*"), f"shadow field {pw[:2]!r}...")
+    rpw = shadow.get("root", ["", ""])[1]
+    check("root has no password (locked)", rpw.startswith("!") or rpw.startswith("*"), f"shadow field {rpw[:2]!r}...")
     member = sorted(g[0] for g in groups if USER in g[3].split(","))
     check("not in group sudo", "sudo" not in member, ", ".join(member))
     check("not in group adm", "adm" not in member)
@@ -235,6 +237,28 @@ def check_units(img, board):
     check("getty@tty1 enabled", bool(img.wanted("getty@tty1.service")), ", ".join(img.wanted("getty@tty1.service")))
     auto = img.read("/etc/systemd/system/getty@tty1.service.d/autologin.conf", "")
     check("autologin as the user on tty1", f"--autologin {USER} " in auto, auto.strip().replace("\n", " | "))
+    bad_dropins = []
+    tty1_exec = None
+    merged_dropins = {}
+    for d in ("/usr/lib/systemd/system/getty@.service.d", "/usr/lib/systemd/system/getty@tty1.service.d",
+              "/etc/systemd/system/getty@.service.d", "/etc/systemd/system/getty@tty1.service.d"):
+        for f in sorted(glob.glob(img.p(d + "/*.conf"))):
+            merged_dropins[os.path.basename(f)] = d + "/" + os.path.basename(f)
+    for name in sorted(merged_dropins):
+        rel = merged_dropins[name]
+        txt = img.read(rel, "")
+        if "--autologin root" in txt:
+            bad_dropins.append(rel)
+        for line in txt.splitlines():
+            if line.startswith("ExecStart=") and line != "ExecStart=":
+                tty1_exec = f"{rel}: {line}"
+    for f in sorted(glob.glob(img.p("/etc/systemd/system/serial-getty@.service.d/*.conf"))):
+        rel = "/etc/systemd/system/serial-getty@.service.d/" + os.path.basename(f)
+        if "--autologin root" in img.read(rel, ""):
+            bad_dropins.append(rel)
+    check("no root autologin drop-ins", not bad_dropins, ", ".join(bad_dropins))
+    check("effective tty1 ExecStart autologins as the user",
+          tty1_exec is not None and f"--autologin {USER} " in tty1_exec, tty1_exec or "none")
     fb = img.wanted("couchmix-firstboot.service")
     check("couchmix-firstboot enabled", fb == ["multi-user.target.wants/couchmix-firstboot.service"], ", ".join(fb))
     unit = img.read("/etc/systemd/system/couchmix-firstboot.service", "")

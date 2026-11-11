@@ -33,10 +33,17 @@ if [ "$BOARD" = pi5 ]; then
   # console's branch.
   /usr/lib/userconf-pi/userconf "$CM_USER" ""
 else
-  # Armbian prompts interactively on tty1 while /root/.not_logged_in_yet is
-  # present (armbian-firstrun), and armbian-ramlog puts /var/log in RAM,
-  # taking memory away from games on 2 GB ROCK 5C boards. Turn both off.
-  rm -f /root/.not_logged_in_yet
+  # Armbian prompts interactively on tty1/serial while /root/.not_logged_in_yet
+  # is present (armbian-firstrun / armbian-firstlogin), autologging in root via
+  # getty@.service.d and serial-getty@.service.d override.conf and shipping a
+  # default root password; armbian-ramlog puts /var/log in RAM, taking memory
+  # away from games on 2 GB ROCK 5C boards. Clear the overrides, lock root (as
+  # Raspberry Pi OS does), and turn both services off.
+  rm -f /root/.not_logged_in_yet \
+    /etc/systemd/system/getty@.service.d/override.conf \
+    /etc/systemd/system/serial-getty@.service.d/override.conf
+  rmdir /etc/systemd/system/getty@.service.d /etc/systemd/system/serial-getty@.service.d 2> /dev/null || true
+  usermod -p '!' root
   if [ -f /etc/default/armbian-ramlog ]; then
     sed -i 's/^ENABLED=.*/ENABLED=false/' /etc/default/armbian-ramlog
   fi
@@ -306,7 +313,7 @@ say "records"
 mkdir -p "$RECORD"
 mv "$BUILD_ONLY_LIST" "$RECORD/build-only-packages.txt"
 dpkg-query -W -f '${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\n' \
-  | awk -F'\t' '$1 ~ /^ii/ { print $2 "\t" $3 "\t" $4 }' > "$RECORD/packages.tsv"
+  | awk -F'\t' '$1 ~ /^[hi]i/ { print $2 "\t" $3 "\t" $4 }' > "$RECORD/packages.tsv"
 echo "$(wc -l < "$RECORD/packages.tsv") packages"
 
 say "clean"
