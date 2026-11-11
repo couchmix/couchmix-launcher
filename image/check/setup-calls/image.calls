@@ -13,9 +13,14 @@ sudo modprobe nf_conncount
 sudo modprobe nft_connlimit
 sudo modprobe nf_conntrack_netlink
 pkill -HUP -x -u 1000 labwc
-sudo raspi-config nonint do_boot_behaviour B2
+sudo install -D -m 644 TMP /etc/systemd/system/getty@tty1.service.d/autologin.conf <2c3dba7a7e59>
+sudo systemctl daemon-reload
+sudo systemctl set-default multi-user.target
+sudo systemctl enable getty@tty1.service
 sudo loginctl enable-linger couchmix
 systemctl --user daemon-reload
+sudo tee /etc/udev/rules.d/64-couchmix-aic8800-usb.rules <187d47b41222>
+sudo udevadm control --reload
 sudo tee /etc/udev/rules.d/61-couchmix-pad-touchpad.rules <0b4a0f06b0f1>
 sudo udevadm control --reload
 sudo tee /etc/udev/rules.d/60-couchmix-uinput.rules <85abd3fb5c03>

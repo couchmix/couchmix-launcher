@@ -463,12 +463,41 @@ def catches_sigterm(pid):
     return None
 
 
+MEMORY_MAX_MIN = 512 << 20
+MEMORY_MAX_CEILING = 3584 << 20  # 3.5 GiB: the couchmix-1 game ceiling on 8 GB+ consoles
+MEMORY_RESERVE = 950 << 20       # OS, labwc, launcher, PipeWire and GPU driver headroom
+
+
 def parse_bytes(s):
     s = str(s).strip().upper()
     mult = {"K": 1 << 10, "M": 1 << 20, "G": 1 << 30}
     if s and s[-1] in mult:
         return int(float(s[:-1]) * mult[s[-1]])
     return int(s)
+
+
+def memtotal_bytes(meminfo="/proc/meminfo"):
+    """Total system RAM in bytes from /proc/meminfo, or None when unreadable."""
+    try:
+        with open(meminfo) as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def resolve_memory_max(spec, meminfo="/proc/meminfo"):
+    """Each game scope's MemoryMax in bytes: explicit --memory-max, or 'auto'
+    scaled from MemTotal (reserving 950 MiB, clamped to [512 MiB, 3.5 GiB])."""
+    if str(spec).strip().lower() != "auto":
+        return parse_bytes(spec)
+    total = memtotal_bytes(meminfo)
+    if total is None:
+        return MEMORY_MAX_CEILING
+    usable = ((total - MEMORY_RESERVE) // (1 << 20)) << 20
+    return max(MEMORY_MAX_MIN, min(MEMORY_MAX_CEILING, usable))
 
 
 def profile_id(s):
@@ -789,7 +818,9 @@ class Supervisor:
         self.dev_failures_data = None  # what was last read or queued for it
         self.dev_builds = {}  # dev cart -> [size, mtime_ns] of the file last launched (dev_build)
         self.launch_seq = self.last_run()
-        self.mem_max = parse_bytes(args.memory_max)
+        self.mem_max = resolve_memory_max(args.memory_max)
+        if self.thread_sampler.identity.get("gpu_render_error"):
+            self.events.write("gpu_render_error", detail=self.thread_sampler.identity["gpu_render_error"])
         self.max_cart = parse_bytes(args.max_cart_bytes) if args.max_cart_bytes else validate.CAPS["cart_bytes"]
         max_entry = parse_bytes(args.max_entry_bytes) if args.max_entry_bytes else validate.CAPS["entry_bytes"]
         # One set of caps for every check of a cart: the download's, a cart
@@ -3264,8 +3295,9 @@ def main():
                    help="at most this long after a game's first frame, the launcher on top (hold_raise)")
     p.add_argument("--scope", action=argparse.BooleanOptionalAction, default=True,
                    help="run each game in a systemd user scope (default on)")
-    p.add_argument("--memory-max", default="3.5G",
-                   help="each game scope's memory limit (default: 3.5 GiB; ignored with --no-scope)")
+    p.add_argument("--memory-max", default="auto",
+                   help="each game scope's memory limit, or 'auto' to scale from MemTotal up to 3.5 GiB "
+                        "(ignored with --no-scope)")
     p.add_argument("--max-cart-bytes", default=None,
                    help="the largest cart to download or launch (default: the validator's, "
                         f"{validate.CAPS['cart_bytes'] >> 30}G)")

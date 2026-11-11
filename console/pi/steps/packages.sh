@@ -34,6 +34,14 @@ PKGS_CONSOLE=(
 PKGS_BUILD=(make gcc libc6-dev)
 # The bench's: not in the image, where developer mode adds them.
 PKGS_BENCH=(evtest iperf3 python3-venv)
+# Board-specific packages for Radxa ROCK 5C (GPT partitioning tools for
+# first-boot rootfs expansion, and base system services omitted from
+# Armbian's minimal image; Mali-G610 CSF firmware comes from armbian-firmware
+# on Armbian or firmware-misc-nonfree on plain Debian trixie).
+PKGS_ROCK5C=(
+  gdisk cloud-guest-utils
+  network-manager avahi-daemon libnss-mdns iw sudo polkitd
+)
 
 # Where image mode lists what PKGS_BUILD brought in, for customize.sh.
 BUILD_ONLY_LIST=/var/lib/couchmix-image/build-only.txt
@@ -65,17 +73,40 @@ step_packages() {
   if live; then
     wait_for_devmode_extras
   fi
+  local board_pkgs=()
+  if [ "$(board)" = rock5c ]; then
+    board_pkgs=("${PKGS_ROCK5C[@]}")
+    if [ ! -f /lib/firmware/arm/mali/arch10.8/mali_csffw.bin ] \
+        && [ ! -f /usr/lib/firmware/arm/mali/arch10.8/mali_csffw.bin ]; then
+      board_pkgs=(firmware-misc-nonfree "${board_pkgs[@]}")
+    fi
+    if grep -rqs 'trixie-backports' /etc/apt/sources.list /etc/apt/sources.list.d/ 2> /dev/null; then
+      local pref=/etc/apt/preferences.d/50-couchmix-mesa-backports.pref
+      local tmp
+      tmp=$(mktemp)
+      cat > "$tmp" <<'PREF'
+# Prefer newer Mesa (panfrost / panvk for Mali-G610) when trixie-backports is configured.
+Package: libegl-mesa0 libgbm1 libgl1-mesa-dri libglapi-mesa libglx-mesa0 mesa-vulkan-drivers mesa-libgallium
+Pin: release n=trixie-backports
+Pin-Priority: 990
+PREF
+      if ! sudo cmp -s "$tmp" "$pref"; then
+        sudo install -D -o root -g root -m 644 "$tmp" "$pref"
+      fi
+      rm -f "$tmp"
+    fi
+  fi
   sudo apt-get "${APT_LOCK[@]}" update -qq
   if live; then
     local bench=("${PKGS_BENCH[@]}")
     if image_console; then
       bench=()  # developer mode's extras, which off takes away
     fi
-    sudo apt-get "${APT_LOCK[@]}" install -y -qq --no-install-recommends "${PKGS_CONSOLE[@]}" "${PKGS_BUILD[@]}" \
-      "${bench[@]}"
+    sudo apt-get "${APT_LOCK[@]}" install -y -qq --no-install-recommends "${PKGS_CONSOLE[@]}" \
+      ${board_pkgs[@]+"${board_pkgs[@]}"} "${PKGS_BUILD[@]}" ${bench[@]+"${bench[@]}"}
     return
   fi
-  apt-get install -y -qq --no-install-recommends "${PKGS_CONSOLE[@]}"
+  apt-get install -y -qq --no-install-recommends "${PKGS_CONSOLE[@]}" ${board_pkgs[@]+"${board_pkgs[@]}"}
   # Anything apt would already take away is the base image's business:
   # kept as it is, so removing the build's packages takes nothing else.
   local orphans

@@ -251,6 +251,54 @@ class ProcBoundsTests(unittest.TestCase):
             self.assertEqual(missing["launcher_shim_error"], "no preload shim found")
             self.assertNotIn(missing["launcher_source_sha256"], digests)
 
+    def test_gpu_render_status_catches_gpuless_rock5c_lite_and_missing_firmware(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dri = root / "dri"
+            dri.mkdir()
+            (dri / "card0").write_text("")
+            no_release = str(root / "no-release")
+            no_dt = str(root / "no-dt")
+
+            # Display card0 without renderD* (e.g. ROCK 5C Lite RK3582 or missing panthor firmware).
+            lite = diagnostics.gpu_render_status(
+                str(dri), environ={}, release=no_release, dt_compatible=no_dt
+            )
+            self.assertIs(lite["gpu_render_ok"], False)
+            self.assertEqual(lite["dri_cards"], ["card0"])
+            self.assertEqual(lite["dri_render_nodes"], [])
+            self.assertIn("renderD*", lite["gpu_render_error"])
+            self.assertIn("ROCK 5C Lite", lite["gpu_render_error"])
+
+            # Console device-tree compatible with /dev/dri completely absent.
+            dt = root / "compatible"
+            dt.write_bytes(b"radxa,rock-5c\0rockchip,rk3588s\0")
+            missing_dri = diagnostics.gpu_render_status(
+                str(root / "missing-dri"), environ={}, release=no_release, dt_compatible=str(dt)
+            )
+            self.assertIs(missing_dri["gpu_render_ok"], False)
+            self.assertIn("renderD*", missing_dri["gpu_render_error"])
+
+            # Software/headless sim suppresses hardware renderD* errors even when card0 is bound in.
+            sim = diagnostics.gpu_render_status(
+                str(dri),
+                environ={"LIBGL_ALWAYS_SOFTWARE": "1"},
+                release=no_release,
+                dt_compatible=str(dt),
+            )
+            self.assertIsNone(sim["gpu_render_ok"])
+            self.assertIsNone(sim["gpu_render_error"])
+
+            # Healthy split-DRM console (rockchip card0 + panthor card1 + renderD128).
+            (dri / "card1").write_text("")
+            (dri / "renderD128").write_text("")
+            healthy = diagnostics.gpu_render_status(
+                str(dri), environ={}, release=no_release, dt_compatible=str(dt)
+            )
+            self.assertIs(healthy["gpu_render_ok"], True)
+            self.assertIsNone(healthy["gpu_render_error"])
+            self.assertEqual(healthy["dri_render_nodes"], ["renderD128"])
+
 
 class KillDeadlineTests(unittest.TestCase):
     def setUp(self):

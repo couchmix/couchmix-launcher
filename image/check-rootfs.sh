@@ -15,11 +15,12 @@
 set -euo pipefail
 usage="usage: image/check-rootfs.sh [--devpi USER@HOST | --no-devpi] IMAGE.img.xz"
 DEVPI=couchmix@couchmix.local
+DEVPI_EXPLICIT=0
 IMAGE=
 while [ $# -gt 0 ]; do
   case $1 in
-    --devpi) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; DEVPI=$2; shift 2 ;;
-    --no-devpi) DEVPI=; shift ;;
+    --devpi) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; DEVPI=$2; DEVPI_EXPLICIT=1; shift 2 ;;
+    --no-devpi) DEVPI=; DEVPI_EXPLICIT=1; shift ;;
     -*) echo "$usage" >&2; exit 2 ;;
     *) [ -z "$IMAGE" ] || { echo "$usage" >&2; exit 2; }; IMAGE=$1; shift ;;
   esac
@@ -30,6 +31,9 @@ case $IMAGE in
 esac
 DIR=$(cd "$(dirname "$IMAGE")" && pwd)
 NAME=$(basename "$IMAGE" .img.xz)
+if [ "$DEVPI_EXPLICIT" = 0 ] && [[ $NAME == couchmix-launcher-rock5c-* ]]; then
+  DEVPI=
+fi
 cd "$(dirname "$0")/.."
 REPO=$(pwd)
 

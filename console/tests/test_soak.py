@@ -828,7 +828,62 @@ class Summary(unittest.TestCase):
         self.rewrite_samples(lambda i, s: s.update(thermal={"temp_c": 60.0, "throttled": 0x10001 if i == 9 else
                                                             0x10000 if i > 9 else 0}))
         flags = " / ".join(soak.summarize(self.d)["flags"])
-        self.assertIn("under-voltage during the run (0x10001)", flags)
+        self.assertIn("the console reported throttling or under-voltage during the run (0x10001)", flags)
+
+    def test_non_pi_thermal_summary_and_linux_cooling_throttling(self):
+        self.run_dir()
+        # Temperature zones only (no vcgencmd): never claim "throttled bits seen: 0x0".
+        self.rewrite_samples(lambda i, s: s.update(thermal={"temp_c": 55.0 + i / 10}))
+        res = soak.summarize(self.d)
+        md = read(os.path.join(self.d, "soak.md")).decode()
+        self.assertNotIn("throttled bits seen", md)
+        self.assertIn("55.0 to 57.0 °C", md)
+        self.assertEqual([f for f in res["flags"] if "throttl" in f], [])
+
+        # Linux passive cooling / cpufreq sampled with zero throttling.
+        self.rewrite_samples(lambda i, s: s.update(thermal={"temp_c": 62.0, "linux_throttled": False}))
+        res = soak.summarize(self.d)
+        md = read(os.path.join(self.d, "soak.md")).decode()
+        self.assertNotIn("throttled bits seen", md)
+        self.assertIn("thermal throttling: none seen.", md)
+        self.assertEqual([f for f in res["flags"] if "throttl" in f], [])
+
+        # Active Linux thermal throttling flags the run with board-neutral wording.
+        self.rewrite_samples(lambda i, s: s.update(thermal={"temp_c": 82.0, "linux_throttled": i in (4, 5)}))
+        res = soak.summarize(self.d)
+        md = read(os.path.join(self.d, "soak.md")).decode()
+        self.assertNotIn("throttled bits seen", md)
+        self.assertIn("thermal throttling seen in 2/21 samples.", md)
+        self.assertIn("the console reported thermal throttling during the run (2/21 samples)", " / ".join(res["flags"]))
+
+        # Verify thermal_sample sysfs fallback ignores pwm-fan and detects cpufreq/devfreq capping.
+        def put(path, data):
+            with open(path, "wb") as f:
+                f.write(data)
+
+        with tempfile.TemporaryDirectory() as sysfs:
+            thermal = os.path.join(sysfs, "thermal")
+            cpufreq = os.path.join(sysfs, "cpufreq")
+            os.makedirs(os.path.join(thermal, "thermal_zone0"))
+            os.makedirs(os.path.join(thermal, "cooling_device0"))
+            os.makedirs(os.path.join(thermal, "cooling_device1"))
+            os.makedirs(os.path.join(cpufreq, "policy4"))
+            put(os.path.join(thermal, "thermal_zone0", "temp"), b"64500\n")
+            put(os.path.join(thermal, "cooling_device0", "type"), b"pwm-fan\n")
+            put(os.path.join(thermal, "cooling_device0", "cur_state"), b"3\n")
+            put(os.path.join(thermal, "cooling_device1", "type"), b"thermal-cpufreq-0\n")
+            put(os.path.join(thermal, "cooling_device1", "cur_state"), b"0\n")
+            put(os.path.join(cpufreq, "policy4", "scaling_max_freq"), b"2400000\n")
+            put(os.path.join(cpufreq, "policy4", "cpuinfo_max_freq"), b"2400000\n")
+            sample = soak.thermal_sample({"vcgencmd": False}, thermal, cpufreq)
+            self.assertEqual(sample, {"temp_c": 64.5, "linux_throttled": False})
+
+            put(os.path.join(thermal, "cooling_device1", "cur_state"), b"2\n")
+            self.assertIs(soak.thermal_sample({"vcgencmd": False}, thermal, cpufreq)["linux_throttled"], True)
+
+            put(os.path.join(thermal, "cooling_device1", "cur_state"), b"0\n")
+            put(os.path.join(cpufreq, "policy4", "scaling_max_freq"), b"1800000\n")
+            self.assertIs(soak.thermal_sample({"vcgencmd": False}, thermal, cpufreq)["linux_throttled"], True)
 
     def test_a_save_on_quit_with_no_saved_event_is_counted(self):
         self.run_dir()

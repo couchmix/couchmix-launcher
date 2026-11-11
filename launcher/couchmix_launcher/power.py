@@ -23,7 +23,7 @@ import subprocess
 
 from PySide6.QtCore import QFileSystemWatcher, QObject, QSocketNotifier, QTimer
 
-POWER_BUTTONS = ("pwr_button", "Couchmix Test Power Button")  # the Pi 5's, and the bench's
+POWER_BUTTONS = ("pwr_button", "rk805 pwrkey", "Couchmix Test Power Button")  # Pi 5, ROCK 5C, and the bench
 INPUT_DIR = "/dev/input"
 SYS_INPUT = "/sys/class/input"
 # After /dev/input changes: a new node's permissions come a moment later

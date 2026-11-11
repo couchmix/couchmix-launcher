@@ -28,14 +28,15 @@ from unittest import mock
 
 CONSOLE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, CONSOLE)
-from runner import jail, manifest, saves, wayland  # noqa: E402
+from runner import jail, manifest, pack, saves, wayland  # noqa: E402
 
 WALLS = os.path.join(CONSOLE, "runner", "tests", "walls")
 TOPLEVEL = os.path.join(CONSOLE, "runner", "tests", "toplevel", "bin", "toplevel")
 DENSITY = os.path.join(CONSOLE, "runner", "tests", "density", "bin", "density")
 
 
-def elf(machine=manifest.EM_AARCH64, interp=True, needed=("libSDL2-2.0.so.0",), elf_type=3):
+def elf(machine=manifest.EM_AARCH64, interp=True, needed=("libSDL2-2.0.so.0",), elf_type=3,
+        align=0x10000, vaddr_skew=0):
     """A minimal ELF64: a PT_LOAD covering the file, PT_INTERP, PT_DYNAMIC
     with DT_NEEDED entries and their string table."""
     strtab = b"\0" + b"".join(n.encode() + b"\0" for n in needed)
@@ -51,14 +52,15 @@ def elf(machine=manifest.EM_AARCH64, interp=True, needed=("libSDL2-2.0.so.0",), 
         offs.append(o)
         o += len(n) + 1
     dyn = b"".join(struct.pack("<qQ", 1, x) for x in offs)
-    dyn += struct.pack("<qQ", 5, str_off) + struct.pack("<qQ", 10, len(strtab)) + struct.pack("<qQ", 0, 0)
+    dyn += struct.pack("<qQ", 5, str_off + vaddr_skew) + struct.pack("<qQ", 10, len(strtab)) + struct.pack("<qQ", 0, 0)
     size = dyn_off + len(dyn)
     head = b"\x7fELF" + bytes([2, 1, 1, 0]) + bytes(8)
     head += struct.pack("<HHIQQQIHHHHHH", elf_type, machine, 1, 0, phoff, 0, 0, 64, 56, phnum, 64, 0, 0)
-    ph = struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, size, size, 0x1000)
+    ph = struct.pack("<IIQQQQQQ", 1, 5, 0, vaddr_skew, vaddr_skew, size, size, align)
     if interp:
-        ph += struct.pack("<IIQQQQQQ", 3, 4, interp_off, interp_off, interp_off, len(interp_s), len(interp_s), 1)
-    ph += struct.pack("<IIQQQQQQ", 2, 6, dyn_off, dyn_off, dyn_off, len(dyn), len(dyn), 8)
+        ph += struct.pack("<IIQQQQQQ", 3, 4, interp_off, interp_off + vaddr_skew, interp_off + vaddr_skew,
+                          len(interp_s), len(interp_s), 1)
+    ph += struct.pack("<IIQQQQQQ", 2, 6, dyn_off, dyn_off + vaddr_skew, dyn_off + vaddr_skew, len(dyn), len(dyn), 8)
     out = bytearray(size)
     out[:64] = head
     out[64:64 + len(ph)] = ph
@@ -151,6 +153,47 @@ class Elf(unittest.TestCase):
                 info = info_of(elf(needed=needed))
                 manifest.check_interp(info)
                 self.assertEqual(info["needed"], list(needed))
+
+    def test_16kib_page_alignment_enforced_for_pi5_and_rock5c_portability(self):
+        for align in (0x4000, 0x10000):
+            with self.subTest(align=hex(align)):
+                manifest.check_interp(info_of(elf(align=align)))
+        for bad in (elf(align=0x1000), elf(align=0x2000), elf(align=0x4000, vaddr_skew=0x1000)):
+            with self.assertRaises(manifest.Refused) as c:
+                info_of(bad)
+            self.assertEqual(c.exception.reason, "bad_elf")
+            self.assertIn("16 KiB", c.exception.detail)
+
+    def test_pack_enforces_16kib_alignment_on_program_and_bundled_libs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "tree")
+            os.makedirs(os.path.join(src, "bin"))
+            os.makedirs(os.path.join(src, "lib"))
+            with open(os.path.join(src, "manifest.json"), "w") as f:
+                json.dump({"couchmix": 1, "name": "PackTest", "exec": ["bin/game"]}, f)
+            with open(os.path.join(src, "bin", "game"), "wb") as f:
+                f.write(elf(align=0x4000))
+            with open(os.path.join(src, "lib", "libhelper.so.1"), "wb") as f:
+                f.write(elf(interp=False, align=0x10000))
+            out = os.path.join(tmp, "ok.cmx")
+            pack.pack(src, out)
+            self.assertTrue(os.path.isfile(out))
+
+            with open(os.path.join(src, "lib", "libhelper.so.1"), "wb") as f:
+                f.write(elf(interp=False, align=0x1000))
+            with self.assertRaises(manifest.Refused) as c:
+                pack.pack(src, os.path.join(tmp, "badlib.cmx"))
+            self.assertEqual(c.exception.reason, "bad_elf")
+            self.assertIn("lib/libhelper.so.1", c.exception.detail)
+            self.assertIn("16 KiB", c.exception.detail)
+
+            os.remove(os.path.join(src, "lib", "libhelper.so.1"))
+            with open(os.path.join(src, "bin", "game"), "wb") as f:
+                f.write(elf(align=0x1000))
+            with self.assertRaises(manifest.Refused) as c:
+                pack.pack(src, os.path.join(tmp, "badprog.cmx"))
+            self.assertEqual(c.exception.reason, "bad_elf")
+            self.assertIn("bin/game", c.exception.detail)
 
 
 class Tree(unittest.TestCase):
@@ -469,6 +512,20 @@ class Command(unittest.TestCase):
     def test_supervisor_deadline_reaches_the_game(self):
         environment = self.jail(extra_env={"COUCHMIX_HEARTBEAT_DEADLINE_NS": "125000000"}).env()
         self.assertEqual(environment["COUCHMIX_HEARTBEAT_DEADLINE_NS"], "125000000")
+
+    def test_panfrost_and_v3d_env_prefixes_and_etc_vulkan_reach_the_jail(self):
+        j = jail.Jail(
+            "/carts/x",
+            "/saves/x",
+            manifest.Manifest({"couchmix": 1, "exec": ["bin/game"]}),
+            environ={"V3D_DEBUG": "perf", "PAN_MESA_DEBUG": "sync", "PANFROST_DEBUG": "1", "OTHER_DEBUG": "no"},
+            dri=["/dev/dri/card0", "/dev/dri/renderD128"],
+            shim="/opt/shim.so",
+        )
+        e = j.env()
+        self.assertEqual((e["V3D_DEBUG"], e["PAN_MESA_DEBUG"], e["PANFROST_DEBUG"]), ("perf", "sync", "1"))
+        self.assertNotIn("OTHER_DEBUG", e)
+        self.assertIn("--ro-bind-try /etc/vulkan /etc/vulkan", " ".join(j.argv(10, 11, 12, 13)))
 
     def test_argv(self):
         j = self.jail()

@@ -6,16 +6,25 @@
 #
 # Decompresses the base image, grows its root filesystem for the build,
 # runs image/customize.sh in an arm64 chroot of it, then shrinks the root
-# filesystem back to what it holds (Raspberry Pi OS grows it to the card on
-# first boot), zeroes its free blocks and compresses it.
+# filesystem back to what it holds (grown to the card on first boot),
+# zeroes its free blocks and compresses it. Supports both MBR (pi5) and GPT
+# with raw Rockchip U-Boot sectors (rock5c).
 set -euo pipefail
 : "${BASE_XZ:?}" "${BASE_SHA256:?}" "${OUT_NAME:?}" "${CM_REVISION:?}"
+BOARD=${BOARD:-pi5}
 GROW_MIB=${GROW_MIB:-6144}   # room for the build: packages, the runner's source, libnode
 SLACK_MIB=${SLACK_MIB:-256}  # free space left in the image's root filesystem
 IMG=/work/$OUT_NAME.img
 MNT=/mnt/image
 RECORD=/var/lib/couchmix-image   # in the image: what customize.sh leaves for /out
 REPO=/work/repo
+# Save CLI/env overrides before sourcing the board profile.
+cli_url=${BASE_URL:-}
+cli_sha=$BASE_SHA256
+# shellcheck source=image/boards/pi5.conf
+. "$REPO/image/boards/$BOARD.conf"
+BASE_URL=${cli_url:-$BASE_URL}
+BASE_SHA256=$cli_sha
 . "$REPO/image/loop.sh"
 trap detach_all EXIT
 
@@ -26,31 +35,63 @@ fsck_ext4() {  # e2fsck's 1 is "errors corrected"
   [ "$rc" -le 1 ] || { echo "e2fsck $* exited $rc" >&2; exit 1; }
 }
 
-step "base image $BASE_XZ"
+step "base image $BASE_XZ ($BOARD)"
 echo "$BASE_SHA256  /cache/$BASE_XZ" | sha256sum -c --quiet
 xz -dc -T0 "/cache/$BASE_XZ" > "$IMG"
-read -r boot_start boot_size < <(part 1)
-read -r root_start root_size < <(part 2)
-echo "boot: sectors $boot_start+$boot_size, root: $root_start+$root_size"
+tbl=$(part_label)
+nparts=$(part_count)
+read -r first_start _ < <(part 1)
+if [ "$first_start" -lt "${MIN_FIRST_SECTOR:-2048}" ]; then
+  echo "partition 1 starts at sector $first_start (< ${MIN_FIRST_SECTOR:-2048}): refusing to touch bootloader space" >&2
+  exit 1
+fi
+uboot_sum=
+if [ "$BOARD" = rock5c ]; then
+  uboot_sum=$(dd if="$IMG" bs=512 skip=64 count=$((first_start - 64)) status=none | sha256sum | cut -d' ' -f1)
+fi
+if [ "$nparts" -ge 2 ]; then
+  BOOT_PART=1
+  ROOT_PART=2
+  read -r boot_start boot_size < <(part "$BOOT_PART")
+  read -r root_start root_size < <(part "$ROOT_PART")
+  echo "table: $tbl, boot (p$BOOT_PART -> $BOOT_MNT): sectors $boot_start+$boot_size, root (p$ROOT_PART): $root_start+$root_size"
+elif [ "$nparts" -eq 1 ]; then
+  BOOT_PART=
+  ROOT_PART=1
+  read -r root_start root_size < <(part "$ROOT_PART")
+  echo "table: $tbl, single partition root (p$ROOT_PART, $BOOT_MNT inside rootfs): sectors $root_start+$root_size"
+else
+  echo "no partitions in $IMG" >&2
+  exit 1
+fi
 
 step "root filesystem grown by $GROW_MIB MiB for the build"
 truncate -s +"${GROW_MIB}M" "$IMG"
-echo "$root_start,+" | sfdisk -q --no-reread --no-tell-kernel -N 2 "$IMG"
-read -r root_start root_size < <(part 2)
+if [ "$tbl" = gpt ]; then
+  sgdisk -e "$IMG"
+fi
+echo "$root_start,+" | sfdisk -q --no-reread --no-tell-kernel -N "$ROOT_PART" "$IMG"
+read -r root_start root_size < <(part "$ROOT_PART")
 loop root "$root_start" "$root_size"
 fsck_ext4 -fy "$root"
 resize2fs "$root"
-loop boot "$boot_start" "$boot_size"
+if [ -n "$BOOT_PART" ]; then
+  loop boot "$boot_start" "$boot_size"
+fi
 
 step "chroot"
 mkdir -p "$MNT"
 mnt "$root" "$MNT"
-mnt "$boot" "$MNT/boot/firmware"
+if [ -n "$BOOT_PART" ]; then
+  mkdir -p "$MNT$BOOT_MNT"
+  mnt "$boot" "$MNT$BOOT_MNT"
+fi
 mnt --bind /dev "$MNT/dev"
 mnt --bind /dev/pts "$MNT/dev/pts"
 mnt -t proc proc "$MNT/proc"
 mnt -t sysfs sysfs "$MNT/sys"
 mnt -t tmpfs tmpfs "$MNT/run"
+rm -rf "$MNT/tmp/"* "$MNT/tmp/".[!.]* "$MNT/tmp/"..?* 2> /dev/null || true
 mnt -t tmpfs tmpfs "$MNT/tmp"
 mkdir -p "$MNT/tmp/couchmix-repo"
 mnt --bind "$REPO" "$MNT/tmp/couchmix-repo"
@@ -65,18 +106,28 @@ chmod 755 "$MNT/usr/sbin/policy-rc.d"
 step "customize.sh"
 chroot "$MNT" /usr/bin/env -i \
   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=dumb LANG=C.UTF-8 \
+  BOARD="$BOARD" BOOT_MNT="$BOOT_MNT" \
   CM_REPO=/tmp/couchmix-repo CM_REVISION="$CM_REVISION" CM_IMAGE_NAME="$OUT_NAME" \
   BASE_URL="${BASE_URL:-}" BASE_SHA256="$BASE_SHA256" \
   /bin/bash /tmp/couchmix-repo/image/customize.sh
 
 step "out of the chroot"
 rm -f "$MNT/usr/sbin/policy-rc.d"
-cp --remove-destination /work/resolv.conf.image "$MNT/etc/resolv.conf"
+if [ -L /work/resolv.conf.image ] && [ ! -e "$MNT/etc/systemd/system/sysinit.target.wants/systemd-resolved.service" ]; then
+  rm -f "$MNT/etc/resolv.conf"
+  printf 'nameserver 8.8.8.8\n' > "$MNT/etc/resolv.conf"
+else
+  cp --remove-destination /work/resolv.conf.image "$MNT/etc/resolv.conf"
+fi
 mkdir -p "/out/$OUT_NAME.records"
 cp -a "$MNT$RECORD/." "/out/$OUT_NAME.records/"
 (cd "$REPO" && find console launcher system -type f | sort) > "/out/$OUT_NAME.records/couchmix-files.txt"
 rm -rf "${MNT:?}$RECORD"
-df -h "$MNT" "$MNT/boot/firmware"
+if [ -n "$BOOT_PART" ]; then
+  df -h "$MNT" "$MNT$BOOT_MNT"
+else
+  df -h "$MNT"
+fi
 # Whatever the build started in the chroot (gpg's agents, say) goes first:
 # a mount it holds wouldn't come off.
 for p in /proc/[0-9]*; do
@@ -99,15 +150,40 @@ resize2fs "$root" "$((blocks * bs / 1024))K"
 detach_all
 # The partition: the filesystem, rounded up to 4 MiB.
 sectors=$(( (blocks * bs / 512 + 8191) / 8192 * 8192 ))
-echo "$root_start,$sectors" | sfdisk -q --no-reread --no-tell-kernel -N 2 "$IMG"
-truncate -s $(((root_start + sectors) * 512)) "$IMG"
+echo "$root_start,$sectors" | sfdisk -q --no-reread --no-tell-kernel -N "$ROOT_PART" "$IMG"
+if [ "$tbl" = gpt ]; then
+  # Truncating chops off the old backup GPT header and leaves last-lba past
+  # EOF: dump the updated GPT without last-lba, leave >= 64 trailing sectors
+  # for the 33-sector backup GPT table + header, rewrite the headers at the
+  # new disk end, and verify with sgdisk -v.
+  gpt_dump=$(sfdisk -d "$IMG" | grep -v '^last-lba:')
+  truncate -s $(((root_start + sectors + 64) * 512)) "$IMG"
+  printf '%s\n' "$gpt_dump" | sfdisk -q --no-reread --no-tell-kernel "$IMG"
+  sgdisk -v "$IMG"
+else
+  truncate -s $(((root_start + sectors) * 512)) "$IMG"
+fi
+if [ -n "$uboot_sum" ]; then
+  after_uboot=$(dd if="$IMG" bs=512 skip=64 count=$((first_start - 64)) status=none | sha256sum | cut -d' ' -f1)
+  if [ "$after_uboot" != "$uboot_sum" ]; then
+    echo "U-Boot sectors (64..$((first_start - 1))) changed during build!" >&2
+    exit 1
+  fi
+  echo "U-Boot sectors 64..$((first_start - 1)) intact (sha256 $uboot_sum)"
+fi
 sfdisk -d "$IMG"
-read -r root_start root_size < <(part 2)
+read -r root_start root_size < <(part "$ROOT_PART")
 loop root "$root_start" "$root_size"
 zerofree "$root"
 fsck_ext4 -fn "$root"
-loop boot "$boot_start" "$boot_size"
-fsck.vfat -n "$boot" || echo "WARNING: fsck.vfat -n on the boot partition exited $?"
+if [ -n "$BOOT_PART" ]; then
+  loop boot "$boot_start" "$boot_size"
+  boot_fs=$(blkid -s TYPE -o value "$boot" 2> /dev/null || true)
+  case $boot_fs in
+    vfat) fsck.vfat -n "$boot" || echo "WARNING: fsck.vfat -n on the boot partition exited $?" ;;
+    ext2|ext3|ext4) fsck_ext4 -fn "$boot" ;;
+  esac
+fi
 detach_all
 
 step "compressed"

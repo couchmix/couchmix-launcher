@@ -549,8 +549,56 @@ def disk_sample(results, library, downloads, saves=None):
     return out
 
 
-def thermal_sample(state):
-    """{temp_c, throttled}: vcgencmd on a Pi, else the hottest thermal zone."""
+PASSIVE_COOLING_TYPES = ("cpufreq", "devfreq", "processor", "gpu")
+
+
+def _linux_throttled(thermal_root="/sys/class/thermal", cpufreq_root="/sys/devices/system/cpu/cpufreq"):
+    """Detect active CPU/GPU thermal frequency capping on non-Pi Linux consoles
+    (e.g. Radxa ROCK 5C RK3588S2). Returns True/False when cooling devices or
+    cpufreq policies are readable, else None."""
+    seen = False
+    try:
+        for entry in os.listdir(thermal_root):
+            if not entry.startswith("cooling_device"):
+                continue
+            cdir = os.path.join(thermal_root, entry)
+            try:
+                with open(os.path.join(cdir, "type")) as f:
+                    ctype = f.read().strip().lower()
+                if "fan" in ctype or not any(kind in ctype for kind in PASSIVE_COOLING_TYPES):
+                    continue
+                with open(os.path.join(cdir, "cur_state")) as f:
+                    cur = int(f.read().strip())
+                seen = True
+                if cur > 0:
+                    return True
+            except (OSError, ValueError):
+                pass
+    except OSError:
+        pass
+    try:
+        for entry in os.listdir(cpufreq_root):
+            if not entry.startswith("policy"):
+                continue
+            pdir = os.path.join(cpufreq_root, entry)
+            try:
+                with open(os.path.join(pdir, "scaling_max_freq")) as f:
+                    smax = int(f.read().strip())
+                with open(os.path.join(pdir, "cpuinfo_max_freq")) as f:
+                    cmax = int(f.read().strip())
+                if cmax > 0 and smax > 0:
+                    seen = True
+                    if smax < cmax:
+                        return True
+            except (OSError, ValueError):
+                pass
+    except OSError:
+        pass
+    return False if seen else None
+
+
+def thermal_sample(state, thermal_root="/sys/class/thermal", cpufreq_root="/sys/devices/system/cpu/cpufreq"):
+    """{temp_c, throttled | linux_throttled}: vcgencmd on a Pi, else sysfs thermal zones and cooling."""
     out = {}
     if state.get("vcgencmd", True) and shutil.which("vcgencmd"):
         try:
@@ -563,10 +611,10 @@ def thermal_sample(state):
     if "temp_c" not in out:
         temps = []
         try:
-            for z in os.listdir("/sys/class/thermal"):
+            for z in os.listdir(thermal_root):
                 if z.startswith("thermal_zone"):
                     try:
-                        with open(f"/sys/class/thermal/{z}/temp") as f:
+                        with open(os.path.join(thermal_root, z, "temp")) as f:
                             temps.append(int(f.read()) / 1000)
                     except (OSError, ValueError):
                         pass
@@ -574,6 +622,9 @@ def thermal_sample(state):
             pass
         if temps:
             out["temp_c"] = max(temps)
+        linux_th = _linux_throttled(thermal_root, cpufreq_root)
+        if linux_th is not None:
+            out["linux_throttled"] = linux_th
     return out
 
 
@@ -2301,17 +2352,28 @@ def summarize(d):
     heat = [s["thermal"] for s in samples if s.get("thermal")]
     temps = [h["temp_c"] for h in heat if h.get("temp_c") is not None]
     bits = [h["throttled"] for h in heat if h.get("throttled") is not None]
-    throttled = functools.reduce(lambda a, b: a | b, bits, 0)
-    # get_throttled's low bits are now (under-voltage, capped, throttled,
-    # soft limit); bits 16-19 are the same since boot, so an under-voltage
-    # before the run shows in every sample: only new ones count.
-    new = (throttled & 0xF) | (throttled & 0xF0000 & ~(bits[0] if bits else 0))
+    linux_th = [bool(h["linux_throttled"]) for h in heat if h.get("linux_throttled") is not None]
     heat_line = "No temperature readings (no vcgencmd or thermal zones here)."
     if temps:
-        heat_line = (f"{min(temps):.1f} to {max(temps):.1f} °C, median {statistics.median(temps):.1f}; "
-                     f"throttled bits seen: 0x{throttled:x} (0x{bits[0] if bits else 0:x} at the start).")
-        if new:
-            flags.append(f"the Pi reported throttling or under-voltage during the run (0x{new:x})")
+        span = f"{min(temps):.1f} to {max(temps):.1f} °C, median {statistics.median(temps):.1f}"
+        if bits:
+            throttled = functools.reduce(lambda a, b: a | b, bits, 0)
+            # get_throttled's low bits are now (under-voltage, capped, throttled,
+            # soft limit); bits 16-19 are the same since boot, so an under-voltage
+            # before the run shows in every sample: only new ones count.
+            new = (throttled & 0xF) | (throttled & 0xF0000 & ~bits[0])
+            heat_line = f"{span}; throttled bits seen: 0x{throttled:x} (0x{bits[0]:x} at the start)."
+            if new:
+                flags.append(f"the console reported throttling or under-voltage during the run (0x{new:x})")
+        elif linux_th:
+            throttled_n = sum(linux_th)
+            if throttled_n:
+                heat_line = f"{span}; thermal throttling seen in {throttled_n}/{len(linux_th)} samples."
+                flags.append(f"the console reported thermal throttling during the run ({throttled_n}/{len(linux_th)} samples)")
+            else:
+                heat_line = f"{span}; thermal throttling: none seen."
+        else:
+            heat_line = f"{span}."
 
     # ── failures ──
     fail_kinds = Counter(f.get("kind") for f in failures)

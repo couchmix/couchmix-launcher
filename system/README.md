@@ -10,11 +10,11 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 |---|---|
 | `couchmix_system/service.py` | The loop and the socket protocol (its docstring has every command and event), the supervisor link, power. |
 | `couchmix_system/display.py` | wlr-randr's output read (`--json`, or the plain text before 0.4), the mode rules, the player's choice with a 15 s trial; turning the outputs off and on with `wlopm`. |
-| `couchmix_system/scanout.py` | Read-only atomic KMS plane queries through libdrm, without root or DRM master. |
+| `couchmix_system/scanout.py` | Read-only atomic KMS plane queries through libdrm (`vc4` on Pi 5, `rockchip` VOP2 on ROCK 5C), without root or DRM master. |
 | `couchmix_system/edid.py` | The mode the kernel command line's `video=` makes up for a TV that doesn't list it, told apart by the TV's EDID, so it's never picked. |
-| `couchmix_system/sound.py` | Which sink is the HDMI one, and volume and mute through `wpctl`, behind an interface tests fake. |
+| `couchmix_system/sound.py` | Which sink is the HDMI one (`vc4-hdmi-0`/`1` on Pi 5, `rockchiphdmi0`/`rockchip-hdmi0`/`hdmi0-sound` on ROCK 5C), and volume and mute through `wpctl`, behind an interface tests fake. |
 | `couchmix_system/settings.py` | `~/couchmix/settings.json`, written atomically on a thread of its own. |
-| `couchmix_system/info.py` | Versions, uptime, temperature, throttling. |
+| `couchmix_system/info.py` | Versions, board `model` (`/proc/device-tree/model`), uptime, temperature, throttling (`vcgencmd` on Pi 5; `None` when absent on ROCK 5C). |
 | `couchmix_system/network.py` | Wi-Fi and Ethernet through NetworkManager's `nmcli` (milestone 018): the network in use and what's nearby, joining (the network in use kept until the new one works, and brought back if it doesn't), forgetting. |
 | `couchmix_system/devmode.py` | Developer mode (milestone 020): its state, turning it on and off through the root helper, and enrolling a key with the code on the TV. |
 | `couchmix_system/devhelper.py` | Developer mode's root helper, installed as root's own copy (`/usr/local/libexec/couchmix-devmode`): SSH for keys only, the sudo rule, the bench's extras, off, and the boot partition's key. Also the public key checks `devmode.py` uses. |
@@ -104,10 +104,12 @@ repairs the observed scanout mismatch rather than patching labwc itself.
   runs it (`setup` in the state); it asks for the marker's removal when
   it's done. `{"cmd": "setup", "run": true}` makes it again.
 - **Wi-Fi country (milestone 020):** Raspberry Pi OS keeps Wi-Fi blocked
-  until a country is set (raspberrypi-sys-mods' `rfkill default_state=0`).
-  A console with one (the Imager's `cfg80211.ieee80211_regdom=` on
-  `cmdline.txt`, or a country in the kernel's global domain) is left
-  alone. One with none (the image) has the root helper unblock Wi-Fi in
+  until a country is set (raspberrypi-sys-mods' `rfkill default_state=0`;
+  Armbian on ROCK 5C leaves it unblocked in the world domain).
+  A console with one (`cfg80211.ieee80211_regdom=` in `/boot/firmware/cmdline.txt`
+  on Pi 5, `/boot/armbianEnv.txt` `extraargs=` or `/boot/extlinux/extlinux.conf`
+  on ROCK 5C, or `/proc/cmdline`, or a country in the kernel's global domain)
+  is left alone. One with none (the image) has the root helper unblock Wi-Fi in
   the world domain, asks NetworkManager to scan, and reads the Country
   element of each access point's beacon from the kernel (`iw dev wlan0
   scan dump`, no privilege needed): the country most of them announce
@@ -143,11 +145,13 @@ repairs the observed scanout mismatch rather than patching labwc itself.
   only as `couchmix-wifi-country@<XX|world>.service`, a sandboxed oneshot
   that polkit lets the console's user start, no other verb, unit or user.
   XX does what `raspi-config nonint do_wifi_country XX` does on trixie
-  with NetworkManager: the country on `cmdline.txt`, `iw reg set`, Wi-Fi
-  unblocked (`nmcli radio wifi on`, and `rfkill unblock wifi`), and
-  systemd-rfkill's saved Wi-Fi state unblocked. world refuses a console
+  with NetworkManager: persists `cfg80211.ieee80211_regdom=XX` to the board's
+  boot config (`/boot/firmware/cmdline.txt` on Pi 5, `/boot/armbianEnv.txt`
+  `extraargs=` or `/boot/extlinux/extlinux.conf` on ROCK 5C), runs `iw reg set`,
+  unblocks Wi-Fi (`nmcli radio wifi on`, and `rfkill unblock wifi`), and
+  writes systemd-rfkill's saved Wi-Fi state unblocked. world refuses a console
   with a country, and otherwise only unblocks Wi-Fi in the world domain,
-  setting no country and leaving `cmdline.txt` alone. It's root's, apart
+  setting no country and leaving the boot config alone. It's root's, apart
   from Couchmix's own code, which the console's user may replace.
   `root/install.sh USER` installs it; setup.sh runs that, and so can the
   image's build.
@@ -198,9 +202,10 @@ pressed 7 times on the version line (the first row), then Turn on.
   installed, with `/dev/uinput` and `/dev/uhid` given back to root alone
   (a udev reload leaves a node's group and mode as they were).
 - **Recovery:** a public key in `couchmix-dev.pub` on the card's boot
-  partition: at boot, `couchmix-devmode-boot.service` adds it and turns
-  developer mode on, and renames the file `couchmix-dev.pub.used` (`.bad`
-  without a key).
+  partition (`/boot/firmware/couchmix-dev.pub` on Pi 5 or
+  `/boot/couchmix-dev.pub` on ROCK 5C): at boot,
+  `couchmix-devmode-boot.service` adds it and turns developer mode on, and
+  renames the file `couchmix-dev.pub.used` (`.bad` without a key).
 - **A dev console** (set up by `console/pi/setup.sh`, which runs
   `install.sh --setup-sh`, or whose user is in the sudo group, as the
   Imager's first user is): developer mode reads as on, for good. The

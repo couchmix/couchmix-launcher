@@ -186,12 +186,13 @@ Fader {
         property bool first
         readonly property string kind: row.kind || ""
         readonly property bool fact: kind === "info"
+        readonly property real factH: (group.rows.length > 10 ? 58 : 64) * set.u
         readonly property real pad: 32 * set.u
         readonly property bool net: kind === "net"
         readonly property bool iconed: (row.icon || "") !== "" || net
         objectName: "setRow"
         width: side.width
-        height: (fact ? 64 : kind === "bar" ? 112 : 80) * set.u
+        height: r.fact ? r.factH : (kind === "bar" ? 112 : 80) * set.u
         z: focused ? 1 : 0  // its ring over the rows around it
         focused: row.focused === true
         fill: focused ? Theme.raised2 : "transparent"  // the panel's, at rest
@@ -231,12 +232,12 @@ Fader {
             stroke: r.net && (r.row.icon || "") === "" ? 1.9 : 1.7
         }
 
-        // The words, on a line 80 px high (64 for a fact) at the top.
+        // The words, on a line 80 px high (64 for a fact, 58 past ten) at the top.
         Item {
             id: line
             x: r.iconed ? icon.x + icon.width + 20 * set.u : r.pad
             width: r.width - x - r.pad
-            height: (r.fact ? 64 : 80) * set.u
+            height: r.fact ? r.factH : 80 * set.u
 
             Text {
                 id: label

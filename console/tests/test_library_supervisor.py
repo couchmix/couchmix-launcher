@@ -1300,13 +1300,54 @@ class MemoryMax(Base):
         self.assertEqual(self.ended(mark)["reason"], "quit")
 
     def test_default_is_three_and_a_half_gib(self):
-        self.assert_memory_limits(3758096384)
+        self.assert_memory_limits(load_supervisor().resolve_memory_max("auto"))
 
     def test_explicit_one_gib_overrides_the_default(self):
         self.sup.kill()
         self.sup.cmd.extend(["--memory-max", "1G"])
         self.c = self.sup.start()
         self.assert_memory_limits(1073741824)
+
+
+class MemoryMaxScaling(unittest.TestCase):
+    """Dynamic MemoryMax scaling across 2 GB - 32 GB RAM console variants."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = load_supervisor()
+
+    def meminfo(self, kb):
+        d = tempfile.mkdtemp(prefix="meminfo-")
+        self.addCleanup(shutil.rmtree, d, True)
+        p = os.path.join(d, "meminfo")
+        with open(p, "w") as f:
+            f.write(f"MemTotal:       {kb} kB\nMemFree:        262144 kB\n")
+        return p
+
+    def test_auto_scales_for_2gb_4gb_8gb_16gb_and_32gb_boards(self):
+        resolve = self.mod.resolve_memory_max
+        # 1 GB edge case clamps at the 512 MiB floor.
+        self.assertEqual(resolve("auto", self.meminfo(1024 * 1024)), 512 << 20)
+        # 2 GB ROCK 5C (~1.90 GiB usable after kernel/CMA carveouts -> 995 MiB; raw 2 GiB -> 1098 MiB).
+        self.assertEqual(resolve("auto", self.meminfo(1945 * 1024)), 995 << 20)
+        self.assertEqual(resolve("auto", self.meminfo(2048 * 1024)), 1098 << 20)
+        # 4 GB ROCK 5C / Pi 5 (~3.70 GiB usable -> ~2.75 GiB = 2838 MiB; raw 4 GiB -> 3146 MiB).
+        self.assertEqual(resolve("auto", self.meminfo(3788 * 1024)), 2838 << 20)
+        self.assertEqual(resolve("auto", self.meminfo(4096 * 1024)), 3146 << 20)
+        # 8 GB, 16 GB, and 32 GB boards all cap at the 3.5 GiB couchmix-1 ceiling.
+        for gib in (8, 16, 32):
+            with self.subTest(gib=gib):
+                self.assertEqual(resolve("auto", self.meminfo(gib * 1024 * 1024)), 3758096384)
+        # Unreadable /proc/meminfo falls back to the 3.5 GiB ceiling.
+        self.assertEqual(resolve("auto", "/nonexistent/meminfo"), 3758096384)
+
+    def test_explicit_memory_max_overrides_auto(self):
+        resolve = self.mod.resolve_memory_max
+        two_gb = self.meminfo(1945 * 1024)
+        self.assertEqual(resolve("1G", two_gb), 1 << 30)
+        self.assertEqual(resolve("768M", two_gb), 768 << 20)
+        self.assertEqual(resolve("3.5G", two_gb), 3758096384)
+        self.assertEqual(resolve("536870912", two_gb), 536870912)
 
 
 @unittest.skipUnless(SCOPES, "needs a systemd user manager for scopes (tests/run-scope-tests.sh)")

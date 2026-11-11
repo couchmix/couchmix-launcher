@@ -86,7 +86,7 @@ def load_tool():
 cmdev = load_tool()
 
 
-def elf(machine=183, interp=True, needed=("libSDL2-2.0.so.0", "libc.so.6")):
+def elf(machine=183, interp=True, needed=("libSDL2-2.0.so.0", "libc.so.6"), align=0x10000):
     """A program's ELF header, program headers and dynamic section, as
     console/runner/manifest.py reads them: enough for pack.py's checks, not
     to run. 183 is aarch64, 62 x86-64; no interp is a static program."""
@@ -102,7 +102,7 @@ def elf(machine=183, interp=True, needed=("libSDL2-2.0.so.0", "libc.so.6")):
     size = dyn_off + len(dyn)
     head = b"\x7fELF" + bytes([2, 1, 1]) + bytes(9)
     head += struct.pack("<HHIQQQIHHHHHH", 3, machine, 1, 0, 64, 0, 0, 64, 56, nph, 0, 0, 0)
-    ph = struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, size, size, 0x1000)  # PT_LOAD: the whole file
+    ph = struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, size, size, align)  # PT_LOAD: the whole file
     if interp:
         ph += struct.pack("<IIQQQQQQ", 3, 4, interp_off, interp_off, 0, len(interp_s), len(interp_s), 1)
     ph += struct.pack("<IIQQQQQQ", 2, 6, dyn_off, dyn_off, 0, len(dyn), len(dyn), 8)
@@ -261,6 +261,7 @@ class Offline(unittest.TestCase):
     def test_a_tree_the_console_would_refuse_isnt_packed(self):
         cases = [("static", dict(program=elf(interp=False)), "static_binary"),
                  ("x86", dict(program=elf(machine=62)), "bad_elf"),
+                 ("4k-page", dict(program=elf(align=0x1000)), "bad_elf"),
                  ("newer", dict(manifest={"couchmix": 2, "exec": ["bin/game"]}), "format_unsupported"),
                  ("no-program", dict(manifest={"couchmix": 1, "exec": ["bin/nothere"]}), "bad_exec")]
         for name, kw, reason in cases:

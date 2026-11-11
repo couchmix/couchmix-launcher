@@ -2,8 +2,8 @@
 
 `couchmix-dev` runs your game with Couchmix Launcher while you work on it:
 the dev console in Docker, which you see and play in Screen Sharing, or a
-Pi on your network. You need Docker Desktop and macOS's own `python3`;
-nothing else gets installed.
+Raspberry Pi 5 or Radxa ROCK 5C on your network. You need Docker Desktop and
+macOS's own `python3`; nothing else gets installed.
 
 This is Launcher's development client. It and `couchmix-pack` stay in this
 repository as the client and cartridge packer that Couchmix Studio can use for
@@ -41,10 +41,14 @@ keyboard is player 1.
 
 ## Your game
 
-A game is an ordinary Linux program for the Pi: an aarch64 executable,
-dynamically linked against Raspberry Pi OS trixie's libraries (the
-`couchmix-1` runtime: SDL 2.32, Mesa 26, glibc 2.41), with
-`/lib/ld-linux-aarch64.so.1` as its interpreter. It opens one window with
+A game is an ordinary Linux program for the console: an aarch64 executable,
+dynamically linked against Debian trixie's libraries (the shared
+`couchmix-1` runtime on both Raspberry Pi 5 and Radxa ROCK 5C: SDL 2.32 / SDL3,
+Mesa, glibc 2.41), with `/lib/ld-linux-aarch64.so.1` as its interpreter.
+Every executable and bundled `lib/*.so` must have 16 KiB-aligned `PT_LOAD`
+segments (`p_align >= 16384` and `(p_vaddr - p_offset) % 16384 == 0`, which
+Debian's GCC toolchain emits by default) so the same cart runs on both Pi 5's
+16 KiB-page kernel and ROCK 5C's 4 KiB-page kernel. It opens one window with
 SDL2, SDL3, EGL or Vulkan: the console sees its frames through those libraries'
 present calls. The program may load its graphics libraries with `dlopen`;
 they need not appear in its link dependencies. Bundling SDL inside an
@@ -249,7 +253,10 @@ measured startup behavior.
 The original PBR materials still exceed the normal startup allowance on the
 Pi's Mesa 26.2.2 V3DV driver. A lit Mobile material also failed to finish
 within a 180-second diagnostic allowance. Both original lit scenes pass the
-simulator checks. Test each game's materials and performance on the target hardware. Advanced Forward+
+simulator checks. On Radxa ROCK 5C, Godot's Compatibility renderer runs on
+Mali-G610 through Mesa `panfrost` (`opengl3_es`) and Mobile / Forward+ run on
+`panthor` + Mesa `panvk` (`vulkan`, without proprietary `libmali`). Test each
+game's materials and performance on the target hardware. Advanced Forward+
 features, window resizing/swapchain recreation, separate-thread rendering,
 custom Vulkan loaders, and .NET exports have not been qualified. A
 separate `.pck` is limited to 512 MiB per archive entry; embedding it in
@@ -317,7 +324,7 @@ the end of the game's log. The reasons:
 | `runtime_unsupported` | `runtime` isn't `couchmix-1` |
 | `bad_exec` | `exec` isn't a list, or its program isn't a file in the tree |
 | `bad_env` | `env` sets something the console owns |
-| `bad_elf` | the program isn't an aarch64 ELF64 executable |
+| `bad_elf` | the program (or a bundled `.so`) isn't a 16 KiB-page-aligned aarch64 ELF64 binary |
 | `static_binary` | the program is statically linked |
 | `bad_tree` | a symlink, or a path out of the tree |
 | `save_too_large` | `save.max_bytes` is over 256 MiB, or the saves grew past it |
@@ -353,8 +360,10 @@ so you can also start it from there.
   memory and the size the game draws at (`drawn at 1920x1080 on a
   3840x2160 screen at scale 2`) every second. In the dev console expect
   52-57 fps where the Pi gives 60: Docker Desktop's timers oversleep.
-  Memory there is the game's resident set; on the Pi it's the game's
-  scope, which is what its 1 GB limit applies to. `couchmix-dev up
+  Memory there is the game's resident set; on hardware it's the game's
+  systemd scope, whose `MemoryMax` scales automatically from system RAM
+  (`~950 MiB–1 GiB` on 2 GB boards, `~2.75 GiB` on 4 GB boards, and capped
+  at `3.5 GiB` on 8 GB – 32 GB boards). `couchmix-dev up
   --mode 3840x2160` gives the dev console a 4K screen; its labwc scales
   the game up in software, so a game there runs slower at 4K than at
   1080p though it draws 1920x1080 either way.
@@ -409,16 +418,17 @@ physical storage reads. Reused installations report zero asset installation
 bytes. The cart packer stores `.cmxbundle` files without outer ZIP compression;
 the engine reads their internal chunks directly.
 
-## On the Pi
+## On the Pi (or Radxa ROCK 5C)
 
 Every command takes `--target pi` (or put `"target": "pi"` in
-`couchmix-dev.json`), and `--pi user@host` if it isn't
+`couchmix-dev.json` — the `"pi"` target identifier is kept stable across both
+Raspberry Pi 5 and Radxa ROCK 5C), and `--pi user@host` if it isn't
 `couchmix@couchmix.local`. The user is the one the console runs as: the
 supervisor's socket is in that user's runtime directory. It uses ssh, so
 set up a key first; the console must be deployed (`console/pi/deploy.sh`).
 `COUCHMIX_DEV_SSH`
 passes ssh options, such as `-F` and a config file. `up` and `down` don't
-apply: the Pi's console starts at boot.
+apply: a hardware console starts at boot.
 
 A console from the Couchmix image has no SSH until you turn on developer
 mode: Settings > About, press A on the version line (the first row) 7
@@ -449,7 +459,8 @@ works for 5 minutes; three wrong tries bring a new one, and the TV waits
 the keys, sudo and SSH away (and the bench's extras, not what setup.sh
 built: the runner's build packages stay). A console that can't reach its
 screen: put the public key on the card's boot partition as
-`couchmix-dev.pub`, and it's on at the next boot.
+`couchmix-dev.pub` (`/boot/firmware/couchmix-dev.pub` on Pi 5, or
+`/boot/couchmix-dev.pub` on ROCK 5C), and it's on at the next boot.
 
 ## Tests
 

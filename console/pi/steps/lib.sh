@@ -30,7 +30,6 @@ case $CM_MODE in
     [ -n "$CM_HOME" ] || { echo "no user $CM_USER in the image" >&2; exit 1; }
     # Everything runs as root here already: sudo is the command itself.
     sudo() { "$@"; }
-    # raspi-config takes the user it configures from SUDO_USER.
     export SUDO_USER=$CM_USER
     ;;
   *)
@@ -41,10 +40,38 @@ esac
 CM_GROUP=$(id -gn "$CM_USER")
 CONSOLE="$CM_HOME/couchmix-console"
 CM="$CM_HOME/couchmix"
-CMDLINE=/boot/firmware/cmdline.txt
+CMDLINE=${CMDLINE:-/boot/firmware/cmdline.txt}
+ARMBIAN_ENV=${ARMBIAN_ENV:-/boot/armbianEnv.txt}
+EXTLINUX_CONF=${EXTLINUX_CONF:-/boot/extlinux/extlinux.conf}
 need_reboot=0
 
 say() { printf '\n== %s\n' "$*"; }
+# Target board ("pi5" or "rock5c"): explicit CM_BOARD (image chroot), then
+# BOARD= in /etc/couchmix-release, then /proc/device-tree/compatible.
+board() {
+  if [ -n "${CM_BOARD:-}" ]; then
+    printf '%s\n' "$CM_BOARD"
+    return
+  fi
+  if [ -f /etc/couchmix-release ]; then
+    local b
+    b=$(sed -n 's/^BOARD=//p' /etc/couchmix-release | head -n 1)
+    if [ -n "$b" ]; then
+      printf '%s\n' "$b"
+      return
+    fi
+  fi
+  local dt_compat=${CM_DT_COMPATIBLE:-/proc/device-tree/compatible}
+  if [ -r "$dt_compat" ]; then
+    local compat
+    compat=$(tr '\0' '\n' < "$dt_compat" 2> /dev/null || true)
+    case $compat in
+      *radxa,rock-5c*|*rockchip,rk3588*|*rockchip,rk3582*) printf 'rock5c\n'; return ;;
+      *raspberrypi,*) printf 'pi5\n'; return ;;
+    esac
+  fi
+  printf 'pi5\n'
+}
 # True on a running console; false while building the image.
 live() { [ "$CM_MODE" = device ]; }
 # True on a running console made from the image (image/customize.sh writes

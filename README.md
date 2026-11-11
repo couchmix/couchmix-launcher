@@ -1,9 +1,9 @@
 # Couchmix Launcher
 
-Couchmix Launcher turns a Raspberry Pi 5 into a game console for the TV. Players
-add games by URL, play with controllers, keep their saves, and return to the
-launcher when a game stops responding. This repository contains the launcher UI
-and the console services that run it.
+Couchmix Launcher turns a Raspberry Pi 5 or Radxa ROCK 5C into a game console
+for the TV. Players add games by URL, play with controllers, keep their saves,
+and return to the launcher when a game stops responding. This repository
+contains the launcher UI and the console services that run it.
 
 ## The Couchmix products
 
@@ -11,7 +11,7 @@ Couchmix is the umbrella name for three products:
 
 | Product | Scope |
 |---|---|
-| Couchmix Launcher | The Raspberry Pi 5 game launcher and console software in this repository. |
+| Couchmix Launcher | The Raspberry Pi 5 and Radxa ROCK 5C game launcher and console software in this repository. |
 | Couchmix Engine | A custom game engine optimized for the Raspberry Pi 5 GPU. |
 | Couchmix Studio | A toolbox for building games with AI. |
 
@@ -34,16 +34,16 @@ is separate work as Studio takes shape.
 |---|---|
 | [launcher/](launcher/README.md) | The Qt Quick UI and its Python backend. |
 | [system/](system/README.md) | Display, sound, networking, power, and other device services. |
-| [console/](console/README.md) | The supervisor, sandboxed runner, library, input and Bluetooth services, Pi setup, and test infrastructure. |
-| [image/](image/README.md) | The Raspberry Pi SD card image build and checks. |
+| [console/](console/README.md) | The supervisor, sandboxed runner, library, input and Bluetooth services, console setup (`pi/`), and test infrastructure. |
+| [image/](image/README.md) | The Raspberry Pi 5 and Radxa ROCK 5C SD card image builds (`--board pi5\|rock5c`) and checks. |
 | [dev/](dev/README.md) | The Mac development client, console simulator, and cartridge packer. |
 | [docs/](docs/launcher-features.md) | Product requirements, design references, and milestone records. |
 
 ## Getting started
 
 - [Run the development console on a Mac](dev/README.md).
-- [Build and flash the Raspberry Pi image](image/README.md).
-- [Set up a development Pi](console/README.md#on-a-pi-5).
+- [Build and flash the console SD card image](image/README.md) (`pi5` or `rock5c`).
+- [Set up a development Pi 5](console/README.md#on-a-pi-5) or [Radxa ROCK 5C](console/README.md#on-a-radxa-rock-5c).
 - Read the [Launcher feature scope](docs/launcher-features.md),
   [MVP](docs/mvp.md), and [implementation status](docs/MVP_STATUS.md).
 - [Claim the shared Pi](CLAUDE.md#claim-the-pi-before-you-use-it) before deploying

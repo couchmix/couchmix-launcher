@@ -1167,7 +1167,8 @@ def main(argv=None):
                    help="while this file is there the launcher runs the first-time setup")
     p.add_argument("--iw", default=wificountry.IW, help="the iw command, for the Wi-Fi country (wificountry.py)")
     p.add_argument("--boot-cmdline", default=wificountry.BOOT_CMDLINE,
-                   help="the boot partition's cmdline.txt, where the Wi-Fi country is kept")
+                   help="the boot config (cmdline.txt, with fallback to /boot/armbianEnv.txt and "
+                        "/boot/extlinux/extlinux.conf) where the Wi-Fi country is kept")
     p.add_argument("--time-zone-marker", default=os.path.join(home, "couchmix", "time-zone-auto"),
                    help="while this file is there the time zone was never chosen, and it's looked up once "
                         "the console is online (timezone.py); the image writes it, setup.sh doesn't")

@@ -51,7 +51,7 @@ def entries(src):
 
 
 def check(src):
-    """The tree's manifest and program, checked as the runner would."""
+    """The tree's manifest, program and bundled shared libraries, checked as the runner would."""
     with open(os.path.join(src, "manifest.json"), "rb") as f:
         m = manifest.Manifest(manifest.loads(f.read()))
     prog = os.path.join(src, *m.exec[0].split("/"))
@@ -64,6 +64,12 @@ def check(src):
             return f.read(n)
         info = manifest.elf_info(read, size, f"the program {m.exec[0]}")
     manifest.check_interp(info, f"the program {m.exec[0]}")
+    for rel, full, _mode in entries(src):
+        if rel != m.exec[0] and manifest.is_bundled_lib(rel):
+            lib_size = os.path.getsize(full)
+            with open(full, "rb") as lf:
+                manifest.check_shared_lib(lambda off, n, _f=lf: (_f.seek(off), _f.read(n))[1],
+                                          lib_size, f"the library {rel}")
     return m, info
 
 

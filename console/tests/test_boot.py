@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Milestone 011's boot changes in console/pi/setup.sh, off the Pi.
+"""Milestone 011's and ROCK 5C's boot changes in console/pi/setup.sh, off the device.
 
   tests/run-scope-tests.sh test_boot          (from console/: the systemd sim)
+  python3 console/tests/test_boot.py          (portable: runs on Linux and macOS)
 
-SetupBoot runs setup.sh's "boot time" step (step_boot_time in
-pi/steps/boot.sh, which the SD card image runs too) against a fake root: it
-needs bash and GNU sed, so Linux. GettyRetries needs a systemd user manager: it
-starts a stand-in for getty@ with Debian's restart settings and the drop-in
-setup.sh installs on the Pi, and makes "labwc" fail until "vc4" appears, as
-it does when the autologin wins the race with the display's DRM device.
+SetupBoot, SetupBootRock5c, and SetupBootExtlinux run setup.sh's boot steps
+(step_memory_cgroup, step_console_mode, and step_boot_time in pi/steps/boot.sh,
+which the OS image runs too) against a fake root across Raspberry Pi OS
+cmdline.txt, Armbian armbianEnv.txt, and U-Boot extlinux.conf. GettyRetries
+needs a systemd user manager: it starts a stand-in for getty@ with Debian's
+restart settings and the drop-in setup.sh installs, and makes "labwc" fail
+until "vc4" appears, as it does when the autologin wins the race with the
+display's DRM device.
 """
 
 import os
@@ -42,32 +45,38 @@ ExecStop={root}/lib/systemd-user-sessions stop
 
 
 def boot_section():
-    """step_boot_time's definition."""
+    """boot.sh's helpers and boot steps (everything before step_watchdog)."""
     with open(STEP) as f:
         text = f.read()
-    start = text.index("step_boot_time() {")
-    return text[start:text.index("\nstep_watchdog() {", start)]
+    return text[:text.index("\nstep_watchdog() {")]
 
 
-@unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("bash"), "needs bash and GNU sed")
+@unittest.skipUnless(bool(shutil.which("bash")), "needs bash")
 class SetupBoot(unittest.TestCase):
+    BOARD = "pi5"
+
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="m11-boot-")
         self.addCleanup(shutil.rmtree, self.root, True)
-        for d in ("etc/cloud", "etc/systemd/system", "usr/lib/systemd/system", "lib", "boot"):
+        for d in ("etc/cloud", "etc/systemd/system", "usr/lib/systemd/system", "lib", "boot", "sys/fs/cgroup"):
             os.makedirs(os.path.join(self.root, d))
         self.exe = self.path("lib/systemd-user-sessions")
         self.write("lib/systemd-user-sessions", "#!/bin/sh\n")
         os.chmod(self.exe, 0o755)
         self.write("usr/lib/systemd/system/systemd-user-sessions.service", VENDOR.format(root=self.root))
-        self.write("boot/cmdline.txt", "console=tty1 root=PARTUUID=x rootwait cgroup_enable=memory")
+        self.write("sys/fs/cgroup/cgroup.controllers", "cpuset cpu io memory pids\n")
+        self.init_boot_files()
         self.ours = self.path("etc/systemd/system/systemd-user-sessions.service")
         self.dropin = self.path("etc/systemd/system/getty@tty1.service.d/couchmix-boot.conf")
+
+    def init_boot_files(self):
+        self.write("boot/cmdline.txt", "console=tty1 root=PARTUUID=x rootwait cgroup_enable=memory")
 
     def path(self, rel):
         return os.path.join(self.root, rel)
 
     def write(self, rel, text):
+        os.makedirs(os.path.dirname(self.path(rel)), exist_ok=True)
         with open(self.path(rel), "w") as f:
             f.write(text)
 
@@ -75,19 +84,38 @@ class SetupBoot(unittest.TestCase):
         with open(self.path(rel)) as f:
             return f.read()
 
-    def run_section(self, live=True):
-        """The step with its absolute paths under the fake root, sudo
-        running the command itself and systemctl doing nothing; live=False
-        as the image's build runs it. -> (output, need_reboot)."""
+    def run_section(self, live=True, steps=("step_boot_time",), board=None):
+        """Run the requested step(s) with absolute paths under the fake root,
+        sudo running the command itself (with portable install -D handling for
+        macOS BSD install) and systemctl doing nothing; live=False as the
+        image's build runs it. -> (output, need_reboot)."""
         body = boot_section()
-        for p in ("/usr/lib/systemd/system/", "/etc/"):
+        for p in ("/usr/lib/systemd/system/", "/etc/", "/sys/fs/cgroup/"):
             body = body.replace(p, self.root + p)
-        script = ("set -euo pipefail\n"
-                  "say() { printf '== %s\\n' \"$*\"; }\n"
-                  "sudo() { [ \"$1\" = systemctl ] || \"$@\"; }\n"
-                  f"live() {{ {'true' if live else 'false'}; }}\n"
-                  f"CONSOLE={CONSOLE}\nCMDLINE={self.path('boot/cmdline.txt')}\nneed_reboot=0\n"
-                  + body + "\nstep_boot_time\necho need_reboot=$need_reboot\n")
+        chosen_board = board or self.BOARD
+        calls = "\n".join(steps)
+        script = (
+            "set -euo pipefail\n"
+            "say() { printf '== %s\\n' \"$*\"; }\n"
+            "sudo() {\n"
+            "  if [ \"$1\" = systemctl ]; then return 0; fi\n"
+            "  if [ \"$1\" = install ] && [ \"${2:-}\" = -D ]; then\n"
+            "    mkdir -p \"$(dirname \"${!#}\")\"\n"
+            "    shift 2\n"
+            "    install \"$@\"\n"
+            "    return\n"
+            "  fi\n"
+            "  \"$@\"\n"
+            "}\n"
+            f"live() {{ {'true' if live else 'false'}; }}\n"
+            f"board() {{ printf '%s\\n' '{chosen_board}'; }}\n"
+            f"CONSOLE={CONSOLE}\n"
+            f"CMDLINE={self.path('boot/cmdline.txt')}\n"
+            f"ARMBIAN_ENV={self.path('boot/armbianEnv.txt')}\n"
+            f"EXTLINUX_CONF={self.path('boot/extlinux/extlinux.conf')}\n"
+            "need_reboot=0\n"
+            + body + f"\n{calls}\necho need_reboot=$need_reboot\n"
+        )
         r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         out = r.stdout
@@ -163,6 +191,153 @@ class SetupBoot(unittest.TestCase):
         self.assertIn("left alone", out)
         self.assertEqual(self.read("etc/systemd/system/systemd-user-sessions.service"),
                          "[Unit]\nDescription=mine\n")
+
+    def test_pi5_all_boot_steps_and_custom_video_preserved(self):
+        self.write("boot/cmdline.txt", "console=tty1 root=PARTUUID=x rootwait video=HDMI-A-1:1280x720@60")
+        self.write("sys/fs/cgroup/cgroup.controllers", "cpuset cpu io pids\n")
+        steps = ("step_memory_cgroup", "step_console_mode", "step_boot_time")
+        out, reboot = self.run_section(live=False, steps=steps)
+        self.assertTrue(reboot, out)
+        words = self.read("boot/cmdline.txt").split()
+        self.assertEqual(words.count("cgroup_enable=memory"), 1)
+        self.assertEqual(words.count("quiet"), 1)
+        self.assertIn("video=HDMI-A-1:1280x720@60", words)
+        self.assertNotIn("video=HDMI-A-1:1920x1080@60", words)
+        # Once memory cgroup is active after reboot, a second live run changes nothing.
+        self.write("sys/fs/cgroup/cgroup.controllers", "cpuset cpu io memory pids\n")
+        time.sleep(0.01)
+        before = os.stat(self.path("boot/cmdline.txt")).st_mtime_ns
+        out, reboot = self.run_section(live=True, steps=steps)
+        self.assertFalse(reboot, out)
+        self.assertEqual(os.stat(self.path("boot/cmdline.txt")).st_mtime_ns, before)
+
+
+@unittest.skipUnless(bool(shutil.which("bash")), "needs bash")
+class SetupBootRock5c(SetupBoot):
+    BOARD = "rock5c"
+
+    def init_boot_files(self):
+        self.write(
+            "boot/armbianEnv.txt",
+            "verbosity=4\n"
+            "bootlogo=true\n"
+            "console=both\n"
+            "rootdev=UUID=11111111-2222-3333-4444-555555555555\n"
+            "rootfstype=ext4\n"
+            "overlays=rk3588-uart7-m2\n"
+            "extraargs=swiotlb=65536\n",
+        )
+
+    def test_first_run_then_nothing(self):
+        steps = ("step_memory_cgroup", "step_console_mode", "step_boot_time")
+        self.write("sys/fs/cgroup/cgroup.controllers", "cpuset cpu io pids\n")
+        out, reboot = self.run_section(live=False, steps=steps)
+        self.assertTrue(reboot, out)
+        env_lines = dict(
+            line.split("=", 1)
+            for line in self.read("boot/armbianEnv.txt").splitlines()
+            if "=" in line
+        )
+        self.assertEqual(env_lines["overlay_prefix"], "rockchip-rk3588")
+        self.assertEqual(env_lines["overlays"].split(), ["rk3588-uart7-m2", "panthor-gpu"])
+        self.assertEqual(
+            env_lines["extraargs"].split(),
+            ["swiotlb=65536", "cgroup_enable=memory", "video=HDMI-A-1:1920x1080@60", "quiet"],
+        )
+        self.assertEqual(env_lines["verbosity"], "1")
+        self.assertEqual(env_lines["console"], "serial")
+        self.assertEqual(env_lines["bootlogo"], "false")
+        self.assertEqual(env_lines["rootdev"], "UUID=11111111-2222-3333-4444-555555555555")
+        # Second run with memory controller live: completely idempotent.
+        self.write("sys/fs/cgroup/cgroup.controllers", "cpuset cpu io memory pids\n")
+        before = {p: os.stat(p).st_mtime_ns for p in (self.ours, self.dropin, self.path("boot/armbianEnv.txt"))}
+        out, reboot = self.run_section(live=True, steps=steps)
+        self.assertFalse(reboot, out)
+        self.assertEqual({p: os.stat(p).st_mtime_ns for p in before}, before)
+
+    def test_the_image_gets_the_same(self):
+        steps = ("step_memory_cgroup", "step_console_mode", "step_boot_time")
+        self.run_section(live=False, steps=steps)
+        made = {p: self.read(p) for p in ("etc/systemd/system/systemd-user-sessions.service",
+                                           "etc/systemd/system/getty@tty1.service.d/couchmix-boot.conf",
+                                           "boot/armbianEnv.txt")}
+        out, reboot = self.run_section(live=True, steps=steps)
+        self.assertFalse(reboot, out)
+        self.assertEqual({p: self.read(p) for p in made}, made)
+
+    def test_pi5_all_boot_steps_and_custom_video_preserved(self):
+        # Covered by SetupBoot on cmdline.txt; here verify custom HDMI mode in extraargs.
+        self.write(
+            "boot/armbianEnv.txt",
+            "overlay_prefix=rockchip-rk3588\noverlays=panthor-gpu\nextraargs=video=HDMI-A-1:3840x2160@60\n",
+        )
+        steps = ("step_memory_cgroup", "step_console_mode", "step_boot_time")
+        self.run_section(live=False, steps=steps)
+        env_lines = dict(line.split("=", 1) for line in self.read("boot/armbianEnv.txt").splitlines() if "=" in line)
+        extra = env_lines["extraargs"].split()
+        self.assertIn("video=HDMI-A-1:3840x2160@60", extra)
+        self.assertNotIn("video=HDMI-A-1:1920x1080@60", extra)
+        self.assertEqual(extra.count("cgroup_enable=memory"), 1)
+        self.assertEqual(extra.count("quiet"), 1)
+
+    def test_overlay_prefix_repaired_when_panthor_dtbo_uses_rockchip_rk3588(self):
+        self.write(
+            "boot/armbianEnv.txt",
+            "overlay_prefix=rockchip\nrootdev=UUID=x\n",
+        )
+        self.write("boot/dtb/rockchip/overlay/rockchip-rk3588-panthor-gpu.dtbo", "dtbo")
+        out, reboot = self.run_section(live=False, steps=("step_console_mode",))
+        self.assertTrue(reboot, out)
+        env_lines = dict(line.split("=", 1) for line in self.read("boot/armbianEnv.txt").splitlines() if "=" in line)
+        self.assertEqual(env_lines["overlay_prefix"], "rockchip-rk3588")
+        self.assertEqual(env_lines["overlays"], "panthor-gpu")
+
+
+@unittest.skipUnless(bool(shutil.which("bash")), "needs bash")
+class SetupBootExtlinux(SetupBoot):
+    BOARD = "rock5c"
+
+    def init_boot_files(self):
+        self.write(
+            "boot/extlinux/extlinux.conf",
+            "label linux\n"
+            "    kernel /Image\n"
+            "    fdt /rk3588s-rock-5c.dtb\n"
+            "    append root=UUID=abcd rw rootwait\n",
+        )
+
+    def test_first_run_then_nothing(self):
+        steps = ("step_memory_cgroup", "step_console_mode", "step_boot_time")
+        out, reboot = self.run_section(live=False, steps=steps)
+        self.assertTrue(reboot, out)
+        conf = self.read("boot/extlinux/extlinux.conf")
+        append = [l.strip() for l in conf.splitlines() if l.strip().startswith("append ")][0].split()
+        self.assertEqual(append.count("cgroup_enable=memory"), 1)
+        self.assertEqual(append.count("video=HDMI-A-1:1920x1080@60"), 1)
+        self.assertEqual(append.count("quiet"), 1)
+        before = os.stat(self.path("boot/extlinux/extlinux.conf")).st_mtime_ns
+        out, reboot = self.run_section(live=True, steps=steps)
+        self.assertFalse(reboot, out)
+        self.assertEqual(os.stat(self.path("boot/extlinux/extlinux.conf")).st_mtime_ns, before)
+
+    def test_the_image_gets_the_same(self):
+        steps = ("step_memory_cgroup", "step_console_mode", "step_boot_time")
+        self.run_section(live=False, steps=steps)
+        made = self.read("boot/extlinux/extlinux.conf")
+        out, reboot = self.run_section(live=True, steps=steps)
+        self.assertFalse(reboot, out)
+        self.assertEqual(self.read("boot/extlinux/extlinux.conf"), made)
+
+    def test_pi5_all_boot_steps_and_custom_video_preserved(self):
+        self.write(
+            "boot/extlinux/extlinux.conf",
+            "label linux\n    APPEND root=UUID=abcd video=HDMI-A-1:1280x720@60\n",
+        )
+        self.run_section(live=False, steps=("step_console_mode", "step_boot_time"))
+        conf = self.read("boot/extlinux/extlinux.conf")
+        self.assertIn("video=HDMI-A-1:1280x720@60", conf)
+        self.assertNotIn("video=HDMI-A-1:1920x1080@60", conf)
+        self.assertIn("quiet", conf)
 
 
 SCOPES = os.environ.get("COUCHMIX_TEST_SCOPE") == "1"

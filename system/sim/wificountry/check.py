@@ -29,6 +29,8 @@ SYS = "/system"
 HERE = os.path.join(SYS, "sim", "wificountry")
 IW_DIR = os.path.join(SYS, "tests", "iw")
 CMDLINE = "/boot/firmware/cmdline.txt"
+ARMBIAN_ENV = "/boot/armbianEnv.txt"
+EXTLINUX = "/boot/extlinux/extlinux.conf"
 FRESH = ("console=serial0,115200 console=tty1 root=PARTUUID=8b185d7a-02 rootfstype=ext4 fsck.repair=yes rootwait "
          "cgroup_enable=memory video=HDMI-A-1:1920x1080@60 quiet\n")
 RFK = "/var/lib/systemd/rfkill"
@@ -82,7 +84,7 @@ class Helper(unittest.TestCase):
         write(BT, "1\n")
         write(NM_STATE, NM_STATE_TEXT)
         write("/etc/fake-iw/reg", "00\n")
-        for f in ("/etc/fake-iw/dump",):
+        for f in ("/etc/fake-iw/dump", ARMBIAN_ENV, EXTLINUX):
             if os.path.exists(f):
                 os.remove(f)
         sh("systemctl", "stop", "NetworkManager.service")
@@ -201,6 +203,16 @@ class Helper(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0, "world, with a country set: the helper refuses, the unit fails")
         self.assertIn("failed", r.stderr)
         self.assertEqual(read(CMDLINE), FRESH[:-1] + " cfg80211.ieee80211_regdom=DE\n")
+
+    def test_armbian_env_in_the_sandbox(self):
+        os.remove(CMDLINE)
+        write(ARMBIAN_ENV, "verbosity=1\nextraargs=cgroup_enable=memory quiet\n")
+        r = self.start("couchmix-wifi-country@DE.service")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(read(ARMBIAN_ENV),
+                         "verbosity=1\nextraargs=cgroup_enable=memory quiet cfg80211.ieee80211_regdom=DE\n")
+        r = self.start("couchmix-wifi-country@world.service")
+        self.assertNotEqual(r.returncode, 0)
 
     def test_what_polkit_refuses(self):
         for unit, user, verb in (("couchmix-wifi-country@DE.service", "other", "start"),

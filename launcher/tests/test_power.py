@@ -97,6 +97,14 @@ class PowerScanTest(unittest.TestCase):
         self.assertEqual(self.opened, [])
         self.assertEqual(pb.devs, {})
 
+    def test_rock5c_rk805_pwrkey_is_watched(self):
+        self.add("event0", "rk3588-es8316 Headphones", [2])
+        self.add("event1", "Microsoft X-Box 360 pad", [KEY_POWER, 304])
+        button = self.add("event2", "rk805 pwrkey", [KEY_POWER])
+        pb = power.PowerButton(lambda: None)
+        self.assertEqual(self.opened, [button])
+        self.assertEqual(list(pb.devs), [button])
+
 
 @unittest.skipIf(QCoreApplication is None, "needs PySide6")
 class ImportTest(unittest.TestCase):

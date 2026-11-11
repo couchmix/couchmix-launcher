@@ -6,9 +6,10 @@
 setup.sh and image/customize.sh share console/pi/steps; these check they
 still agree (every step, in the same order, the development console's own
 left out of the image), that the image lays the code out as deploy.sh does,
-that the base image is pinned to downloads.raspberrypi.com, and that image
-mode won't run on a console. The image itself is checked by
-image/check-rootfs.sh and image/test-firstboot.sh.
+that both pi5 and rock5c board profiles are pinned with SHA-256, that GPT /
+Rockchip U-Boot sectors are protected, and that image mode won't run on a
+console. The image itself is checked by image/check-rootfs.sh and
+image/test-firstboot.sh.
 """
 
 import os
@@ -83,6 +84,14 @@ class Steps(unittest.TestCase):
                         r"\b(stop|disable|mask)\b.*\bssh", r"sudoers", r"gpasswd", r"deluser"):
                 self.assertIsNone(re.search(bad, code), f"{f}: {bad}")
 
+    def test_no_raspi_config_in_steps(self):
+        """Autologin is configured directly via systemd getty@tty1 drop-in so
+        Pi 5 and ROCK 5C share the exact session setup."""
+        for f in self.files + ["lib.sh"]:
+            code = "\n".join(l for l in read("console", "pi", "steps", f).splitlines()
+                             if not l.lstrip().startswith("#"))
+            self.assertNotIn("raspi-config", code, f)
+
     def test_only_setup_sh_marks_a_dev_console(self):
         """setup.sh's console keeps developer mode on for good (the dev Pi
         must never lose SSH or sudo); the image's can turn it off, and so
@@ -116,21 +125,28 @@ class Steps(unittest.TestCase):
         self.assertEqual(len(re.findall(r'apt-get "\$\{APT_LOCK\[@\]\}"', body)), 2)
 
     def test_the_calls_written_down(self):
-        """image/check/setup-calls.sh's (Docker) record: the dev Pi marked,
-        a console from the image not."""
+        """image/check/setup-calls.sh's (Docker) record: devpi and rock5c
+        marked, a console from the image not."""
         devpi = read("image", "check", "setup-calls", "devpi.calls")
         image = read("image", "check", "setup-calls", "image.calls")
+        rock5c = read("image", "check", "setup-calls", "rock5c.calls")
         self.assertIn("devmode/install.sh couchmix --setup-sh", devpi)
+        self.assertIn("devmode/install.sh couchmix --setup-sh", rock5c)
         self.assertNotIn("--setup-sh", image)
         self.assertIn("devmode/install.sh couchmix ", image)
-        self.assertTrue(devpi.rstrip().endswith("exit 0") and image.rstrip().endswith("exit 0"))
-        for calls in (devpi, image):
-            # uinput on every console since milestone 021: couchmix-input
-            # clones the pads a game plays with, and their nodes are made
-            # where the game's jail sees them.
+        self.assertIn("firmware-misc-nonfree gdisk cloud-guest-utils", rock5c)
+        self.assertNotIn("firmware-misc-nonfree", devpi)
+        self.assertNotIn("firmware-misc-nonfree", image)
+        for g in ("input", "video", "render", "audio", "netdev"):
+            self.assertIn(f"sudo usermod -aG {g} couchmix", rock5c)
+        for calls in (devpi, image, rock5c):
+            self.assertTrue(calls.rstrip().endswith("exit 0"))
+            self.assertNotIn("raspi-config", calls)
+            self.assertIn("/etc/systemd/system/getty@tty1.service.d/autologin.conf", calls)
             self.assertIn("60-couchmix-uinput.rules", calls)
+            self.assertIn("64-couchmix-aic8800-usb.rules", calls)
             self.assertIn("71-couchmix-pads.rules", calls)
-            self.assertIn("/etc/polkit-1/rules.d/50-couchmix-timedate.rules", calls, "the time zone's rule, on both")
+            self.assertIn("/etc/polkit-1/rules.d/50-couchmix-timedate.rules", calls, "the time zone's rule, on all")
             self.assertNotRegex(calls, r"timedatectl|/etc/localtime|time-zone-auto", "no zone set, no marker")
 
     def test_the_time_zone(self):
@@ -152,7 +168,7 @@ class Steps(unittest.TestCase):
                       "couchmix-system's default marker is the one the image writes")
 
     def test_rpi_connect_out_of_the_image_only(self):
-        """Decided 2026-10-08: purged from the image, with what only it
+        """Decided 2026-10-08: purged from the Pi image, with what only it
         brought, and nothing else may go with it; the dev Pi's is left."""
         custom = read("image", "customize.sh")
         self.assertIn("apt-get -s purge rpi-connect-lite", custom)
@@ -221,6 +237,33 @@ class Build(unittest.TestCase):
         self.assertNotIn('"$REPO":/repo', text, "the checkout isn't mounted into the build")
         inside = read("image", "inside.sh")
         self.assertNotRegex(inside, r"(^|[\s\"])/repo\b", "nothing read from /repo")
+
+    def test_gpt_and_uboot_protection_in_inside_sh(self):
+        """ROCK 5C uses GPT with raw U-Boot sectors at 64..32767: inside.sh
+        must relocate backup GPT headers on grow/shrink, leave >=64 trailing
+        sectors before truncate, and verify U-Boot sectors are untouched."""
+        inside = read("image", "inside.sh")
+        self.assertIn('sgdisk -e "$IMG"', inside)
+        self.assertIn('sgdisk -v "$IMG"', inside)
+        self.assertIn("MIN_FIRST_SECTOR", inside)
+        self.assertIn("skip=64 count=$((first_start - 64))", inside)
+        self.assertIn("truncate -s $(((root_start + sectors + 64) * 512))", inside)
+        dockerfile = read("image", "builder", "Dockerfile")
+        self.assertIn("gdisk", dockerfile)
+        self.assertIn("cloud-guest-utils", dockerfile)
+
+    @unittest.skipUnless(shutil.which("bash"), "needs bash")
+    def test_build_cli_rejects_bad_board_and_unpaired_overrides(self):
+        build_sh = os.path.join(REPO, "image", "build.sh")
+        for args, msg in (
+            (["--board", "rk3588-unknown"], "unknown board"),
+            (["--base-url", "https://example.com/os.img.xz"], "must be given together"),
+            (["--base-sha256", "0" * 64], "must be given together"),
+            (["--base-url", "https://example.com/os.img.xz", "--base-sha256", "not-a-sha"], "invalid sha256"),
+        ):
+            r = subprocess.run(["bash", build_sh, *args], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 2, f"{args}: {r.stdout} {r.stderr}")
+            self.assertIn(msg, r.stderr)
 
     @unittest.skipUnless(shutil.which("git"), "needs git")
     def test_git_archive_leaves_untracked_and_ignored_files_out(self):
@@ -291,13 +334,30 @@ class ImagerGuard(unittest.TestCase):
 
 
 class Pins(unittest.TestCase):
-    def test_the_base_image_is_pinned(self):
-        text = read("image", "build.sh")
-        url = re.search(r"^BASE_URL=(\S+)$", text, re.M).group(1)
-        sha = re.search(r"^BASE_SHA256=(\S+)$", text, re.M).group(1)
-        self.assertTrue(url.startswith("https://downloads.raspberrypi.com/raspios_lite_arm64/images/"), url)
-        self.assertRegex(url, r"/\d{4}-\d{2}-\d{2}-raspios-trixie-arm64-lite\.img\.xz$")
-        self.assertRegex(sha, r"^[0-9a-f]{64}$")
+    def test_the_base_images_are_pinned(self):
+        build = read("image", "build.sh")
+        self.assertIn("BOARD=pi5", build)
+        self.assertIn('. "$REPO/image/boards/$BOARD.conf"', build)
+
+        pi5 = read("image", "boards", "pi5.conf")
+        pi_url = re.search(r"^BASE_URL=(\S+)$", pi5, re.M).group(1)
+        pi_sha = re.search(r"^BASE_SHA256=(\S+)$", pi5, re.M).group(1)
+        self.assertTrue(pi_url.startswith("https://downloads.raspberrypi.com/raspios_lite_arm64/images/"), pi_url)
+        self.assertRegex(pi_url, r"/\d{4}-\d{2}-\d{2}-raspios-trixie-arm64-lite\.img\.xz$")
+        self.assertRegex(pi_sha, r"^[0-9a-f]{64}$")
+        self.assertIn("PART_TABLE=mbr\n", pi5)
+        self.assertIn("BOOT_MNT=/boot/firmware\n", pi5)
+
+        rock5c = read("image", "boards", "rock5c.conf")
+        rk_url = re.search(r"^BASE_URL=(\S+)$", rock5c, re.M).group(1)
+        rk_sha = re.search(r"^BASE_SHA256=(\S+)$", rock5c, re.M).group(1)
+        self.assertTrue(rk_url.startswith("https://dl.armbian.com/rock-5c/"), rk_url)
+        self.assertRegex(rk_url, r"_Rock-5c_trixie_vendor_[\d.]+_minimal\.img\.xz$")
+        self.assertRegex(rk_sha, r"^[0-9a-f]{64}$")
+        self.assertIn("PART_TABLE=gpt\n", rock5c)
+        self.assertIn("BOOT_MNT=/boot\n", rock5c)
+        self.assertIn("MIN_FIRST_SECTOR=32768\n", rock5c)
+        self.assertIn("gdisk cloud-guest-utils", rock5c)
 
 
 class ImageMode(unittest.TestCase):
@@ -319,6 +379,123 @@ class ImageMode(unittest.TestCase):
     def test_customize_wont_run_on_a_console(self):
         text = read("image", "customize.sh")
         self.assertLess(text.index("if ! ischroot; then"), text.index("userconf"))
+
+
+@unittest.skipUnless(shutil.which("bash"), "needs bash")
+class MultiBoard(unittest.TestCase):
+    def test_board_detection(self):
+        tmp = tempfile.mkdtemp(prefix="m-board-")
+        self.addCleanup(shutil.rmtree, tmp)
+        rk_dt = os.path.join(tmp, "rk-compat")
+        pi_dt = os.path.join(tmp, "pi-compat")
+        with open(rk_dt, "wb") as f:
+            f.write(b"radxa,rock-5c\x00rockchip,rk3588s\x00")
+        with open(pi_dt, "wb") as f:
+            f.write(b"raspberrypi,5-model-b\x00brcm,bcm2712\x00")
+
+        def detect(extra_env):
+            r = subprocess.run(
+                ["bash", "-c", f'. "{STEPS}/lib.sh"; board'],
+                capture_output=True, text=True,
+                env={**os.environ, "USER": os.environ.get("USER", "x"), **extra_env},
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout.strip()
+
+        self.assertEqual(detect({"CM_BOARD": "rock5c", "CM_DT_COMPATIBLE": pi_dt}), "rock5c")
+        self.assertEqual(detect({"CM_DT_COMPATIBLE": rk_dt}), "rock5c")
+        self.assertEqual(detect({"CM_DT_COMPATIBLE": pi_dt}), "pi5")
+        self.assertEqual(detect({"CM_DT_COMPATIBLE": os.path.join(tmp, "missing")}), "pi5")
+
+    def test_check_hardware_gpu_rejects_gpuless_rk3582_and_missing_render_node(self):
+        tmp = tempfile.mkdtemp(prefix="m-gpu-")
+        self.addCleanup(shutil.rmtree, tmp)
+        dt = os.path.join(tmp, "dt")
+        dri = os.path.join(tmp, "dri")
+        gpu_dir = os.path.join(dt, "gpu@fb000000")
+        os.makedirs(gpu_dir)
+        os.makedirs(dri)
+        with open(os.path.join(dt, "compatible"), "wb") as f:
+            f.write(b"radxa,rock-5c\x00rockchip,rk3588s\x00")
+
+        def run_gpu_check(status_bytes, has_render, need_reboot=0, board="rock5c"):
+            with open(os.path.join(gpu_dir, "status"), "wb") as f:
+                f.write(status_bytes)
+            render = os.path.join(dri, "renderD128")
+            if has_render:
+                open(render, "w").close()
+            elif os.path.exists(render):
+                os.remove(render)
+            script = (
+                f'CM_BOARD={board} CM_DT_ROOT="{dt}" CM_DRI_DIR="{dri}"; '
+                f'. "{STEPS}/lib.sh"; . "{STEPS}/devices.sh"; '
+                f'need_reboot={need_reboot}; check_hardware_gpu'
+            )
+            return subprocess.run(
+                ["bash", "-c", script],
+                capture_output=True, text=True,
+                env={**os.environ, "USER": os.environ.get("USER", "x")},
+            )
+
+        # ROCK 5C Lite (RK3582) or missing panthor-gpu after reboot: rejected!
+        r = run_gpu_check(b"disabled\x00", has_render=False, need_reboot=0)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("ROCK 5C Lite / RK3582", r.stderr)
+
+        # First setup.sh run on ROCK 5C before rebooting for overlays=panthor-gpu: warns, exits 0.
+        r = run_gpu_check(b"disabled\x00", has_render=False, need_reboot=1)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("WARNING", r.stdout)
+
+        # GPU enabled in DT, no reboot pending, but missing /dev/dri/renderD* (e.g. missing firmware): rejected!
+        r = run_gpu_check(b"okay\x00", has_render=False, need_reboot=0)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no hardware GPU render node", r.stderr)
+
+        # GPU enabled in DT and /dev/dri/renderD128 present: passes!
+        r = run_gpu_check(b"okay\x00", has_render=True, need_reboot=0)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("renderD128", r.stdout)
+
+    def test_wifi_powersave_discovers_non_wlan0_wireless_interfaces(self):
+        tmp = tempfile.mkdtemp(prefix="m-wifi-")
+        self.addCleanup(shutil.rmtree, tmp)
+        sys_net = os.path.join(tmp, "net")
+        os.makedirs(os.path.join(sys_net, "lo"))
+        os.makedirs(os.path.join(sys_net, "eth0"))
+        os.makedirs(os.path.join(sys_net, "wlP1p1s0", "wireless"))
+        conf = os.path.join(tmp, "50-couchmix-wifi-powersave.conf")
+        script = (
+            f'CM_SYS_NET="{sys_net}"; '
+            f'. "{STEPS}/lib.sh"; '
+            'sudo() { echo "SUDO $*"; }; '
+            + read("console", "pi", "steps", "network.sh").replace(
+                "/etc/NetworkManager/conf.d/50-couchmix-wifi-powersave.conf", conf
+            )
+            + "\nstep_wifi_powersave\n"
+        )
+        r = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True, text=True,
+            env={**os.environ, "USER": os.environ.get("USER", "x")},
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("SUDO iw dev wlP1p1s0 set power_save off", r.stdout)
+        self.assertNotIn("eth0", r.stdout)
+        self.assertNotIn(" dev lo ", r.stdout)
+
+    def test_rock5c_customize_and_firstboot_contracts(self):
+        custom = read("image", "customize.sh")
+        self.assertIn("BOARD=$BOARD\n", custom)
+        self.assertIn("systemctl mask armbian-firstrun.service armbian-ramlog.service", custom)
+        self.assertIn("/boot/armbianEnv.txt", custom)
+        firstboot = read("image", "firstboot", "couchmix-firstboot")
+        self.assertIn("ssh-keygen -A", firstboot)
+        self.assertIn("growpart", firstboot)
+        self.assertIn("sgdisk -e", firstboot)
+        self.assertIn("resize2fs", firstboot)
+        unit = read("image", "firstboot", "couchmix-firstboot.service")
+        self.assertIn("Before=couchmix-devmode-boot.service ssh.service\n", unit)
 
 
 if __name__ == "__main__":

@@ -1,14 +1,16 @@
 #!/bin/bash
 # Build the Couchmix Launcher SD card image from this checkout (milestone 020), in
-# Docker: Raspberry Pi OS Lite at the pin below, made into a household
-# console by image/customize.sh in an arm64 chroot. Needs Docker on an
-# Apple silicon Mac (an x86 host would emulate arm64: slow); nothing is
-# installed on the Mac, and no disk of the Mac's is written.
+# Docker: Raspberry Pi OS Lite (pi5) or Armbian Debian trixie (rock5c) at the
+# pin in image/boards/<board>.conf, made into a household console by
+# image/customize.sh in an arm64 chroot. Needs Docker on an Apple silicon Mac
+# (an x86 host would emulate arm64: slow); nothing is installed on the Mac, and
+# no disk of the Mac's is written.
 #
-#   image/build.sh [--out DIR] [--cache DIR]
+#   image/build.sh [--board pi5|rock5c] [--out DIR] [--cache DIR]
+#                  [--base-url URL --base-sha256 SHA256]
 #
-# --out (image/out by default) gets couchmix-launcher-<date>-<rev>.img.xz, its
-# .sha256, the build's log, an .info with the time and sizes, and the
+# --out (image/out by default) gets couchmix-launcher-<board>-<date>-<rev>.img.xz,
+# its .sha256, the build's log, an .info with the time and sizes, and the
 # records (the package list, what was installed for the build only, the
 # files of Couchmix's it took). --cache (image/cache) keeps the base image
 # between builds. Only git's files go in, as the checkout has them (changes
@@ -18,23 +20,44 @@
 # check it first with image/check-rootfs.sh.
 set -euo pipefail
 
-# Raspberry Pi OS Lite (64-bit), trixie, from downloads.raspberrypi.com
-# only, and only with this sha256 (the .sha256 published beside it).
-BASE_URL=https://downloads.raspberrypi.com/raspios_lite_arm64/images/raspios_lite_arm64-2026-10-06/2026-10-06-raspios-trixie-arm64-lite.img.xz
-BASE_SHA256=483db18a48da399b5b7022ffae9a07bc6d99daab30e593aedac09b69ff422843
-
-usage="usage: image/build.sh [--out DIR] [--cache DIR]"
+usage="usage: image/build.sh [--board pi5|rock5c] [--out DIR] [--cache DIR] [--base-url URL --base-sha256 SHA256]"
 cd "$(dirname "$0")/.."
 REPO=$(pwd)
+BOARD=pi5
 OUT=image/out
 CACHE=image/cache
+OVERRIDE_URL=
+OVERRIDE_SHA256=
 while [ $# -gt 0 ]; do
   case $1 in
+    --board) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; BOARD=$2; shift 2 ;;
     --out) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; OUT=$2; shift 2 ;;
     --cache) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; CACHE=$2; shift 2 ;;
+    --base-url) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; OVERRIDE_URL=$2; shift 2 ;;
+    --base-sha256) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; OVERRIDE_SHA256=$2; shift 2 ;;
     *) echo "$usage" >&2; exit 2 ;;
   esac
 done
+case $BOARD in
+  pi5|rock5c) ;;
+  *) echo "unknown board '$BOARD' (expected pi5 or rock5c)" >&2; exit 2 ;;
+esac
+if [ -n "$OVERRIDE_URL" ] || [ -n "$OVERRIDE_SHA256" ]; then
+  if [ -z "$OVERRIDE_URL" ] || [ -z "$OVERRIDE_SHA256" ]; then
+    echo "--base-url and --base-sha256 must be given together" >&2
+    exit 2
+  fi
+fi
+# shellcheck source=image/boards/pi5.conf
+. "$REPO/image/boards/$BOARD.conf"
+if [ -n "$OVERRIDE_URL" ]; then
+  BASE_URL=$OVERRIDE_URL
+  BASE_SHA256=$OVERRIDE_SHA256
+fi
+if ! printf '%s' "$BASE_SHA256" | grep -Eq '^[0-9a-f]{64}$'; then
+  echo "invalid sha256 '$BASE_SHA256' (expected 64 lowercase hex characters)" >&2
+  exit 2
+fi
 mkdir -p "$OUT" "$CACHE"
 OUT=$(cd "$OUT" && pwd)
 CACHE=$(cd "$CACHE" && pwd)
@@ -44,10 +67,17 @@ sha256() {
 }
 
 BASE_XZ=$(basename "$BASE_URL")
-case $BASE_URL in
-  https://downloads.raspberrypi.com/*) ;;
-  *) echo "the base image comes from downloads.raspberrypi.com only" >&2; exit 1 ;;
-esac
+if [ -n "$OVERRIDE_URL" ]; then
+  case $BASE_URL in
+    https://*) ;;
+    *) echo "--base-url must use https://" >&2; exit 1 ;;
+  esac
+else
+  case $BASE_URL in
+    "$ALLOWED_URL_PREFIX"*) ;;
+    *) echo "the $BOARD base image comes from $ALLOWED_URL_PREFIX only" >&2; exit 1 ;;
+  esac
+fi
 if [ ! -f "$CACHE/$BASE_XZ" ] || [ "$(sha256 "$CACHE/$BASE_XZ")" != "$BASE_SHA256" ]; then
   echo "== downloading $BASE_URL"
   curl -fL --proto '=https' --tlsv1.2 -o "$CACHE/$BASE_XZ.part" "$BASE_URL"
@@ -58,7 +88,7 @@ if [ ! -f "$CACHE/$BASE_XZ" ] || [ "$(sha256 "$CACHE/$BASE_XZ")" != "$BASE_SHA25
   fi
   mv "$CACHE/$BASE_XZ.part" "$CACHE/$BASE_XZ"
 fi
-echo "== base $BASE_XZ (sha256 $BASE_SHA256)"
+echo "== board $BOARD, base $BASE_XZ (sha256 $BASE_SHA256)"
 
 REV=$(git describe --always --dirty --abbrev=12)
 case $REV in
@@ -71,7 +101,7 @@ esac
 TREE=$(git stash create)
 TREE=${TREE:-HEAD}
 SRC=(console launcher system image)
-NAME=couchmix-launcher-$(date -u +%Y%m%d)-$REV
+NAME=couchmix-launcher-$BOARD-$(date -u +%Y%m%d)-$REV
 
 echo "== builder"
 docker build -q --platform linux/arm64 -t couchmix-image-builder image/builder
@@ -82,7 +112,7 @@ trap 'docker volume rm -f "$VOL" > /dev/null 2>&1 || true' EXIT
 started=$(date +%s)
 git archive --format=tar "$TREE" "${SRC[@]}" | docker run -i --rm --privileged --platform linux/arm64 --name "$VOL" \
   -v "$CACHE":/cache:ro -v "$OUT":/out -v "$VOL":/work \
-  -e BASE_XZ="$BASE_XZ" -e BASE_SHA256="$BASE_SHA256" -e BASE_URL="$BASE_URL" \
+  -e BOARD="$BOARD" -e BASE_XZ="$BASE_XZ" -e BASE_SHA256="$BASE_SHA256" -e BASE_URL="$BASE_URL" \
   -e OUT_NAME="$NAME" -e CM_REVISION="$REV" \
   couchmix-image-builder bash -c 'mkdir -p /work/repo && tar -xf - -C /work/repo && exec bash /work/repo/image/inside.sh' \
   2>&1 | tee "$OUT/$NAME.log"
@@ -93,6 +123,7 @@ raw=$(sed -n 's/^raw \([0-9]*\) bytes$/\1/p' "$OUT/$NAME.log" | tail -n 1)
 sum=$(cut -d' ' -f1 "$OUT/$NAME.img.xz.sha256")
 cat > "$OUT/$NAME.info" <<EOF
 image        $NAME.img.xz
+board        $BOARD
 built        $(date -u +%Y-%m-%dT%H:%M:%SZ) in ${took} s, on $(uname -sm), docker $(docker version -f '{{.Server.Version}}')
 revision     $REV
 base         $BASE_URL

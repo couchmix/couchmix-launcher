@@ -60,14 +60,14 @@ SHIM_PLACES = (
 
 # Files from the host's /etc a game's libraries read.
 ETC = ("/etc/ld.so.cache", "/etc/localtime", "/etc/drirc", "/etc/fonts", "/etc/alsa",
-       "/etc/pipewire", "/etc/gai.conf")
+       "/etc/pipewire", "/etc/gai.conf", "/etc/vulkan")
 
 # What Mesa needs to find the GPU from its render node (libdrm reads the
 # device's sysfs entry). Read-only.
 SYSFS = ("/sys/dev/char", "/sys/devices", "/sys/class/drm", "/sys/bus/platform")
 
 # Passed on from the runner's own environment.
-PASS_PREFIXES = ("SDL_", "MESA_", "LIBGL_", "GALLIUM_", "EGL_", "LC_", "V3D_")
+PASS_PREFIXES = ("SDL_", "MESA_", "LIBGL_", "GALLIUM_", "EGL_", "LC_", "V3D_", "PAN_", "PANFROST_")
 PASS_KEYS = ("LANG", "LANGUAGE", "TZ")
 
 # The seccomp filter: allow by default, deny these (Flatpak's list, plus
@@ -167,16 +167,18 @@ def find_shim():
 
 def dri_nodes():
     """The GPU's nodes a game needs (none in the sim: software GL): every
-    render node and every card node. On the Pi 5 Mesa renders on v3d's
-    render node through the display's card (vc4, kmsro); without that
-    card it falls back to llvmpipe (4 fps for 34 on the GPU, 2026-10-16).
+    render node and every card node. Both Pi 5 (vc4 display + v3d render)
+    and Radxa ROCK 5C (rockchip VOP2 display + panthor Mali-G610 render)
+    use Mesa kmsro across split DRM nodes; without the display's card Mesa
+    falls back to llvmpipe (4 fps for 34 on the GPU, 2026-10-16).
     The compositor is that card's DRM master, and a client that didn't
     open it first can't become master, so a game can't set modes or take
-    the screen. v3d's own card (card0) has no connector: nothing to set a
-    mode on, and none of v3d's ioctls needs master, so a game may have it
-    too. Mesa's v3dv asks libdrm for each GPU's primary node and opens it
-    (VK_EXT_physical_device_drm's hasPrimary); without it, it logged
-    "Opening  failed" with an empty path at every start (2026-10-16)."""
+    the screen. The GPU's own card node has no connector: nothing to set a
+    mode on, and none of its ioctls needs master, so a game may have it
+    too. Mesa's Vulkan drivers (v3dv, panvk) ask libdrm for each GPU's
+    primary node and open it (VK_EXT_physical_device_drm's hasPrimary);
+    without it, v3dv logged "Opening  failed" with an empty path at every
+    start (2026-10-16)."""
     try:
         names = os.listdir("/dev/dri")
     except OSError:

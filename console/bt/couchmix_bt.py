@@ -928,7 +928,7 @@ class FakeBackend:
         self.args = args
         self.core = None
         self.owner = "fake"
-        self.adapter_path = "/org/bluez/hci0"
+        self.adapter_path = f"/org/bluez/{args.adapter or 'hci0'}"
         self.adapter = {"Address": "D8:3A:DD:00:00:01", "Alias": "couchmix", "Powered": True,
                         "Pairable": False, "PairableTimeout": 0, "Discoverable": False,
                         "Connectable": False, "Discovering": False}
@@ -2444,13 +2444,16 @@ def send(path, line, follow):
     return 0
 
 
-def main():
-    rt = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+def parse_args(argv=None, environ=None):
+    env = os.environ if environ is None else environ
+    rt = env.get("XDG_RUNTIME_DIR", "/tmp")
+    env_adapter = (env.get("COUCHMIX_BT_ADAPTER") or "").strip() or None
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--backend", choices=["bluez", "fake"], default="bluez")
     p.add_argument("--socket", default=os.path.join(rt, "couchmix-bt.sock"))
     p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))
-    p.add_argument("--adapter", default=None, help="adapter name, e.g. hci0 (default: the first)")
+    p.add_argument("--adapter", default=env_adapter,
+                   help="adapter name, e.g. hci0 (default: COUCHMIX_BT_ADAPTER, else the first)")
     p.add_argument("--transport", choices=TRANSPORTS, default="bredr",
                    help="discovery transport; bredr finds classic pads fastest, auto adds LE pads")
     p.add_argument("--rssi-min", type=int, default=-80,
@@ -2516,7 +2519,14 @@ def main():
                    "what comes back, e.g. --send '{\"cmd\": \"scan\"}'")
     p.add_argument("--follow", type=float, default=0.0,
                    help="with --send: keep printing events for this many seconds")
-    args = p.parse_args()
+    args = p.parse_args(argv)
+    if args.adapter is not None:
+        args.adapter = args.adapter.strip() or None
+    return args
+
+
+def main():
+    args = parse_args()
     if args.send:
         sys.exit(send(args.socket, args.send, args.follow))
     backend = FakeBackend(args) if args.backend == "fake" else BluezBackend(args)

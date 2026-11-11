@@ -56,8 +56,9 @@ class Sink:
 
     @property
     def port(self):
-        """The HDMI port's index, from a card name like vc4-hdmi-1."""
-        m = re.search(r"hdmi-?(\d+)$", self.card or "")
+        """The HDMI port's index, from a card name like vc4-hdmi-1,
+        rockchiphdmi0, or hdmi0-sound."""
+        m = re.search(r"hdmi-?(\d+)(?:$|\b|-|_)", self.card or "", re.I)
         return int(m[1]) if m else None
 
 

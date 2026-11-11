@@ -125,6 +125,20 @@ class Picking(unittest.TestCase):
                          (0, 1, None, None))
         self.assertEqual((HDMI0.port, HDMI1.port, USB.port), (0, 1, None))
 
+    def test_rock5c_hdmi_over_es8316_headphone_jack(self):
+        """ROCK 5C exposes HDMI0 audio alongside the onboard ES8316 3.5mm
+        codec; card names across vendor/mainline kernels include
+        rockchiphdmi0, rockchip-hdmi0, and hdmi0-sound."""
+        es8316 = Sink(51, "alsa_output.platform-es8316-sound.stereo-fallback",
+                      "Built-in Audio Stereo", "rk3588-es8316")
+        for card in ("rockchiphdmi0", "rockchip-hdmi0", "hdmi0-sound", "ROCKCHIP-HDMI0"):
+            rk_hdmi0 = Sink(52, "alsa_output.platform-hdmi0-sound.stereo-fallback",
+                            "Built-in Audio Stereo", card)
+            self.assertFalse(es8316.hdmi)
+            self.assertTrue(rk_hdmi0.hdmi, card)
+            self.assertEqual(rk_hdmi0.port, 0, card)
+            self.assertEqual(pick_sink([es8316, USB, BT, rk_hdmi0], "HDMI-A-1", default=es8316.name), rk_hdmi0, card)
+
     def test_volume_steps(self):
         self.assertEqual([clamp(v) for v in (-5, 0, 3, 52, 97.6, 104, 200)], [0, 0, 5, 50, 100, 100, 100])
 

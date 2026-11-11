@@ -4381,11 +4381,17 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         i = self.sys_info or {}
         v = i.get("versions") if isinstance(i.get("versions"), dict) else {}
         temp = number(i.get("temperature_c"))
+        model = v.get("model").strip() if isinstance(v.get("model"), str) else ""
+        throttled = self.throttle_text(i.get("throttled"))
         facts = [("Launcher", v.get("launcher")), ("System", v.get("system")), ("Runner", v.get("runner")),
-                 ("Console", v.get("console")), ("OS", v.get("os")), ("Kernel", v.get("kernel")),
-                 ("labwc", v.get("labwc")), ("Uptime", fmt_uptime(i.get("uptime_s"))),
-                 ("Temperature", None if temp is None else f"{temp:.0f} °C"),
-                 ("Throttled", self.throttle_text(i.get("throttled")))]
+                 ("Console", v.get("console"))]
+        if model:
+            facts.append(("Model", model))
+        facts += [("OS", v.get("os")), ("Kernel", v.get("kernel")),
+                  ("labwc", v.get("labwc")), ("Uptime", fmt_uptime(i.get("uptime_s"))),
+                  ("Temperature", None if temp is None else f"{temp:.0f} °C")]
+        if throttled is not None or not self.sys_info:
+            facts.append(("Throttled", throttled))
         # The first, the launcher's version, is the version line: A on it 7
         # times opens developer mode (milestone 020), as a phone's build
         # number does. Nothing says so.

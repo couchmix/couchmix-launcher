@@ -4,14 +4,50 @@
 # console and the image's chroot couldn't, then disables its unit
 # (couchmix-firstboot.service). A first boot cut short runs it again.
 #
-# Machine ID, SSH host keys, the root filesystem grown to the card and the
-# disk ID are Raspberry Pi OS's own first-boot work, not this.
+# systemd initializes /etc/machine-id. On Raspberry Pi OS, rpi-resize and
+# regenerate_ssh_host_keys grow the root filesystem and make SSH host keys;
+# on ROCK 5C / Armbian (where rpi-resize is absent and armbian-firstrun is
+# disabled), this script ensures SSH host keys exist and expands a shrunk
+# GPT/MBR root partition across mmcblk1, mmcblk0 or nvme0n1.
 set -eu
 user=${1:?usage: couchmix-firstboot USER}
 log=/var/log/couchmix-firstboot.log
 say() { echo "$(date -Is) $*" | tee -a "$log"; }
 
 say "first boot of $(cat /etc/couchmix-release 2> /dev/null | sed -n 's/^IMAGE=//p'), for $user"
+if ! systemd-detect-virt --container --quiet 2> /dev/null \
+    && ! [ -e /usr/lib/systemd/system/rpi-resize.service ] \
+    && ! [ -e /lib/systemd/system/rpi-resize.service ]; then
+  root_dev=$(findmnt -no SOURCE / 2> /dev/null || true)
+  case $root_dev in
+    /dev/*)
+      if [ -b "$root_dev" ]; then
+        pkname=$(lsblk -no PKNAME "$root_dev" 2> /dev/null | head -n 1 || true)
+        partnum=$(cat "/sys/class/block/${root_dev#/dev/}/partition" 2> /dev/null || true)
+        if [ -n "$pkname" ] && [ -n "$partnum" ] && [ -b "/dev/$pkname" ]; then
+          pttype=$(blkid -p -s PTTYPE -o value "/dev/$pkname" 2> /dev/null || true)
+          if [ "$pttype" = gpt ] && command -v sgdisk > /dev/null 2>&1; then
+            sgdisk -e "/dev/$pkname" > /dev/null 2>&1 || true
+          fi
+          if command -v growpart > /dev/null 2>&1; then
+            if out=$(growpart "/dev/$pkname" "$partnum" 2>&1); then
+              say "grown $root_dev: $out"
+            else
+              say "growpart $root_dev: $out"
+            fi
+          fi
+          if command -v resize2fs > /dev/null 2>&1; then
+            resize2fs "$root_dev" > /dev/null 2>&1 && say "resized filesystem on $root_dev" || true
+          fi
+        fi
+      fi
+      ;;
+  esac
+fi
+if ! ls /etc/ssh/ssh_host_*_key > /dev/null 2>&1 && command -v ssh-keygen > /dev/null 2>&1; then
+  ssh-keygen -A > /dev/null 2>&1
+  say "SSH host keys generated"
+fi
 # Keep the user manager up when the console session stops, as setup.sh's
 # step_user_units does: runs started with systemd-run --user survive it.
 loginctl enable-linger "$user"
@@ -19,7 +55,7 @@ say "linger on for $user"
 if grep -qw memory /sys/fs/cgroup/cgroup.controllers; then
   say "memory controller on"
 else
-  say "WARNING: no memory controller: is cgroup_enable=memory in cmdline.txt?"
+  say "WARNING: no memory controller: is cgroup_enable=memory on the kernel command line?"
 fi
 systemctl disable couchmix-firstboot.service
 say "done: couchmix-firstboot.service disabled"

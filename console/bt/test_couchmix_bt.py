@@ -2383,5 +2383,24 @@ class LogFile(unittest.TestCase):
         log.close()
 
 
+class AdapterEnvFallback(unittest.TestCase):
+    def test_couchmix_bt_adapter_env_is_used_unless_overridden_on_cli(self):
+        sys.path.insert(0, HERE)
+        import couchmix_bt
+
+        self.assertIsNone(couchmix_bt.parse_args([], environ={}).adapter)
+        self.assertIsNone(couchmix_bt.parse_args([], environ={"COUCHMIX_BT_ADAPTER": "  "}).adapter)
+        self.assertEqual(couchmix_bt.parse_args([], environ={"COUCHMIX_BT_ADAPTER": "hci1"}).adapter, "hci1")
+        self.assertEqual(
+            couchmix_bt.parse_args(["--adapter", "hci0"], environ={"COUCHMIX_BT_ADAPTER": "hci1"}).adapter,
+            "hci0",
+        )
+        self.assertIsNone(
+            couchmix_bt.parse_args(["--adapter", ""], environ={"COUCHMIX_BT_ADAPTER": "hci1"}).adapter
+        )
+        fake = couchmix_bt.FakeBackend(couchmix_bt.parse_args([], environ={"COUCHMIX_BT_ADAPTER": "hci1"}))
+        self.assertEqual(fake.adapter_path, "/org/bluez/hci1")
+
+
 if __name__ == "__main__":
     unittest.main()

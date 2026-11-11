@@ -87,7 +87,13 @@ CONF
     echo "installed $conf"
   fi
   rm -f "$tmp"
-  if live && [ -e /sys/class/net/wlan0 ]; then
-    sudo /usr/sbin/iw dev wlan0 set power_save off
+  if live; then
+    local net iface
+    for net in "${CM_SYS_NET:-/sys/class/net}"/*; do
+      if [ -d "$net/wireless" ] || [ -d "$net/phy80211" ]; then
+        iface=${net##*/}
+        sudo iw dev "$iface" set power_save off || true
+      fi
+    done
   fi
 }

@@ -321,7 +321,7 @@ class Basics(Base):
         c = self.start()
         r = c.call("info")
         self.assertTrue(r["ok"])
-        self.assertEqual(set(r["versions"]), {"runner", "launcher", "console", "system", "os", "kernel", "labwc"})
+        self.assertEqual(set(r["versions"]), {"runner", "launcher", "console", "system", "model", "os", "kernel", "labwc"})
         self.assertEqual(set(r) - {"ok", "reply_to", "versions"}, {"uptime_s", "temperature_c", "throttled"})
 
     def test_send_from_the_command_line(self):

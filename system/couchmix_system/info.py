@@ -17,6 +17,7 @@ import subprocess
 
 # vcgencmd get_throttled's bits: 0-3 now, 16-19 at some point since boot.
 THROTTLE_BITS = {0: "under-voltage", 1: "frequency capped", 2: "throttled", 3: "soft temperature limit"}
+DEVICE_MODEL = "/proc/device-tree/model"
 
 
 def first_line(path):
@@ -61,11 +62,24 @@ def labwc_version(run=subprocess.run):
     return m[1] if m else None
 
 
-def versions(dirs, runner_stamp, run=subprocess.run):
+def model_name(path=DEVICE_MODEL):
+    """The board's device-tree model string (NUL-padded in /proc/device-tree/model),
+    or None off an SBC / in a container."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(256)
+    except OSError:
+        return None
+    text = raw.decode("utf-8", "replace").replace("\x00", "").strip()
+    return text or None
+
+
+def versions(dirs, runner_stamp, run=subprocess.run, model_path=DEVICE_MODEL):
     """dirs: {"launcher": path, "console": path, "system": path}."""
     stamp = first_line(runner_stamp)
     return {"runner": stamp[:12] if stamp else None,
             **{name: revision(path, run) for name, path in dirs.items()},
+            "model": model_name(model_path),
             "os": os_name(), "kernel": platform.release() or None, "labwc": labwc_version(run)}
 
 

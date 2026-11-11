@@ -1,15 +1,161 @@
-# The kernel command line, the boot's ordering and the watchdog (see lib.sh).
+# The kernel command line, DT overlays, the boot's ordering and the watchdog
+# (see lib.sh). Supports Raspberry Pi OS's single-line /boot/firmware/cmdline.txt,
+# Armbian's /boot/armbianEnv.txt (unquoted key=value lines with space-separated
+# extraargs= and overlays=), and /boot/extlinux/extlinux.conf (append lines).
+
+# Ensure kernel argument $1 is present (matched by exact word when $2 is
+# omitted, or by prefix $2 such as "video=HDMI-A-1:"). Sets need_reboot=1 when
+# a boot file changes.
+boot_ensure_karg() {
+  local token=$1 prefix=${2:-} tmp
+  local cmdline=${CMDLINE:-/boot/firmware/cmdline.txt}
+  local armbian=${ARMBIAN_ENV:-/boot/armbianEnv.txt}
+  local extlinux=${EXTLINUX_CONF:-/boot/extlinux/extlinux.conf}
+  if [ -f "$cmdline" ]; then
+    local line
+    line=$(head -n 1 "$cmdline")
+    if [ -n "$prefix" ]; then
+      printf '%s\n' "$line" | tr ' ' '\n' | grep -q "^$prefix" && return 0
+    else
+      printf '%s\n' "$line" | tr ' ' '\n' | grep -qxF "$token" && return 0
+    fi
+    tmp=$(mktemp)
+    awk -v tok="$token" '
+      NR == 1 { sub(/[[:space:]]+$/, ""); print $0 (length($0) ? " " : "") tok; next }
+      { print }
+    ' "$cmdline" > "$tmp"
+    sudo install -m 644 "$tmp" "$cmdline"
+    rm -f "$tmp"
+    echo "added $token to $cmdline"
+    need_reboot=1
+  elif [ -f "$armbian" ]; then
+    local extra
+    extra=$(awk -F= '$1 == "extraargs" { print substr($0, 11) }' "$armbian")
+    if [ -n "$prefix" ]; then
+      printf '%s\n' "$extra" | tr ' ' '\n' | grep -q "^$prefix" && return 0
+    else
+      printf '%s\n' "$extra" | tr ' ' '\n' | grep -qxF "$token" && return 0
+    fi
+    tmp=$(mktemp)
+    awk -v tok="$token" '
+      /^extraargs=/ {
+        val = substr($0, 11)
+        sub(/^[[:space:]]+/, "", val)
+        sub(/[[:space:]]+$/, "", val)
+        print "extraargs=" (length(val) ? val " " tok : tok)
+        found = 1
+        next
+      }
+      { print }
+      END { if (!found) print "extraargs=" tok }
+    ' "$armbian" > "$tmp"
+    sudo install -m 644 "$tmp" "$armbian"
+    rm -f "$tmp"
+    echo "added $token to extraargs in $armbian"
+    need_reboot=1
+  elif [ -f "$extlinux" ]; then
+    local missing
+    missing=$(awk -v tok="$token" -v pfx="$prefix" '
+      /^[[:space:]]*(append|APPEND)[[:space:]]/ {
+        seen = 1
+        n = split($0, w, /[[:space:]]+/)
+        ok = 0
+        for (i = 2; i <= n; i++) {
+          if ((pfx != "" && index(w[i], pfx) == 1) || (pfx == "" && w[i] == tok)) ok = 1
+        }
+        if (!ok) bad = 1
+      }
+      END { if (!seen || bad) print "yes" }
+    ' "$extlinux")
+    [ -z "$missing" ] && return 0
+    tmp=$(mktemp)
+    awk -v tok="$token" -v pfx="$prefix" '
+      /^[[:space:]]*(append|APPEND)[[:space:]]/ {
+        n = split($0, w, /[[:space:]]+/)
+        ok = 0
+        for (i = 2; i <= n; i++) {
+          if ((pfx != "" && index(w[i], pfx) == 1) || (pfx == "" && w[i] == tok)) ok = 1
+        }
+        if (!ok) { sub(/[[:space:]]+$/, ""); print $0 " " tok; next }
+      }
+      { print }
+    ' "$extlinux" > "$tmp"
+    if ! cmp -s "$tmp" "$extlinux"; then
+      sudo install -m 644 "$tmp" "$extlinux"
+      echo "added $token to $extlinux"
+      need_reboot=1
+    fi
+    rm -f "$tmp"
+  fi
+}
+
+# Ensure key=$2 in /boot/armbianEnv.txt when $ARMBIAN_ENV is present.
+armbian_set_kv() {
+  local key=$1 val=$2 tmp
+  local armbian=${ARMBIAN_ENV:-/boot/armbianEnv.txt}
+  [ -f "$armbian" ] || return 0
+  tmp=$(mktemp)
+  awk -v k="$key" -v v="$val" '
+    index($0, k "=") == 1 { print k "=" v; found = 1; next }
+    { print }
+    END { if (!found) print k "=" v }
+  ' "$armbian" > "$tmp"
+  if ! cmp -s "$tmp" "$armbian"; then
+    sudo install -m 644 "$tmp" "$armbian"
+    echo "set $key=$val in $armbian"
+    need_reboot=1
+  fi
+  rm -f "$tmp"
+}
+
+# Ensure DT overlay $1 is enabled in /boot/armbianEnv.txt without clobbering
+# existing overlays, and ensure overlay_prefix matches rockchip-rk3588 when
+# needed for panthor-gpu.
+armbian_ensure_overlay() {
+  local ov=$1 tmp
+  local armbian=${ARMBIAN_ENV:-/boot/armbianEnv.txt}
+  [ -f "$armbian" ] || return 0
+  local cur_prefix boot_dir
+  cur_prefix=$(awk -F= '$1 == "overlay_prefix" { print substr($0, 16) }' "$armbian" | head -n 1)
+  boot_dir=$(dirname "$armbian")
+  if [ -z "$cur_prefix" ]; then
+    armbian_set_kv overlay_prefix rockchip-rk3588
+  elif [ "$ov" = "panthor-gpu" ] && [ "$cur_prefix" != "rockchip-rk3588" ] \
+      && [ -f "$boot_dir/dtb/rockchip/overlay/rockchip-rk3588-panthor-gpu.dtbo" ] \
+      && [ ! -f "$boot_dir/dtb/rockchip/overlay/${cur_prefix}-panthor-gpu.dtbo" ]; then
+    armbian_set_kv overlay_prefix rockchip-rk3588
+  fi
+  local cur_ov
+  cur_ov=$(awk -F= '$1 == "overlays" { print substr($0, 10) }' "$armbian")
+  if printf '%s\n' "$cur_ov" | tr ' ' '\n' | grep -qxF "$ov"; then
+    return 0
+  fi
+  tmp=$(mktemp)
+  awk -v ov="$ov" '
+    /^overlays=/ {
+      val = substr($0, 10)
+      sub(/^[[:space:]]+/, "", val)
+      sub(/[[:space:]]+$/, "", val)
+      print "overlays=" (length(val) ? val " " ov : ov)
+      found = 1
+      next
+    }
+    { print }
+    END { if (!found) print "overlays=" ov }
+  ' "$armbian" > "$tmp"
+  sudo install -m 644 "$tmp" "$armbian"
+  rm -f "$tmp"
+  echo "added overlay $ov to $armbian"
+  need_reboot=1
+}
 
 step_memory_cgroup() {
   say "memory cgroup"
-  # The image's chroot sees the build machine's cgroups, not the Pi's.
+  # The image's chroot sees the build machine's cgroups, not the console's.
   if live && grep -qw memory /sys/fs/cgroup/cgroup.controllers; then
     echo "memory controller enabled"
   else
-    if ! grep -q cgroup_enable=memory "$CMDLINE"; then
-      sudo sed -i '1 s/$/ cgroup_enable=memory/' "$CMDLINE"
-      echo "added cgroup_enable=memory to $CMDLINE"
-    fi
+    boot_ensure_karg cgroup_enable=memory
     need_reboot=1
   fi
 }
@@ -20,10 +166,9 @@ step_console_mode() {
   # couchmix-system picks the mode for whatever TV is connected. The kernel
   # adds this mode even to a TV that doesn't list it; couchmix-system reads
   # the EDID and leaves such a made-up mode out (system/couchmix_system/edid.py).
-  if ! grep -q 'video=HDMI-A-1:' "$CMDLINE"; then
-    sudo sed -i '1 s/$/ video=HDMI-A-1:1920x1080@60/' "$CMDLINE"
-    echo "added video=HDMI-A-1:1920x1080@60 to $CMDLINE"
-    need_reboot=1
+  boot_ensure_karg video=HDMI-A-1:1920x1080@60 video=HDMI-A-1:
+  if [ "$(board)" = rock5c ] || [ -f "${ARMBIAN_ENV:-/boot/armbianEnv.txt}" ]; then
+    armbian_ensure_overlay panthor-gpu
   fi
 }
 
@@ -34,7 +179,7 @@ step_boot_time() {
   #   sudo rm /etc/cloud/cloud-init.disabled \
   #     /etc/systemd/system/getty@tty1.service.d/couchmix-boot.conf \
   #     /etc/systemd/system/systemd-user-sessions.service
-  # and take quiet out of cmdline.txt.
+  # and take quiet out of cmdline.txt / armbianEnv.txt.
   #
   # cloud-init did the Imager's first-boot setup (user, ssh, Wi-Fi) and has
   # nothing left to do, but ran on every boot: about 1 s in the chain to
@@ -74,12 +219,25 @@ step_boot_time() {
   tmp=$(mktemp)
   if [ -f "$vendor" ]; then
     { echo "$made from $vendor: the same, without After=network.target."
-      sed -E '/^After=/ s/ ?\bnetwork\.target\b//' "$vendor"; } > "$tmp"
+      awk '
+        /^After=/ {
+          line = substr($0, 7)
+          n = split(line, words, /[[:space:]]+/)
+          out = ""
+          for (i = 1; i <= n; i++) {
+            if (words[i] != "" && words[i] != "network.target")
+              out = (out == "" ? words[i] : out " " words[i])
+          }
+          print "After=" out
+          next
+        }
+        { print }
+      ' "$vendor"; } > "$tmp"
   fi
   # Only the After= line may differ, and it must still start the same way.
   if [ -s "$tmp" ] && diff <(grep -v '^After=' "$vendor") <(grep -v -e '^After=' -e "^$made" "$tmp") > /dev/null \
       && grep -q '^ExecStart=/' "$tmp" && [ -x "$(sed -n 's/^ExecStart=\([^ ]*\).*/\1/p' "$tmp" | head -n 1)" ] \
-      && ! grep '^After=' "$tmp" | grep -qw 'network\.target'; then
+      && ! grep '^After=' "$tmp" | tr '= ' '\n\n' | grep -qxF 'network.target'; then
     if ! cmp -s "$tmp" "$ours"; then
       sudo install -m 644 "$tmp" "$ours"
       echo "systemd-user-sessions: no longer after network.target"
@@ -95,10 +253,13 @@ step_boot_time() {
   rm -f "$tmp"
   # No kernel or systemd boot messages on the TV: they scrolled past on the
   # console (and its serial port) until labwc took over.
-  if ! grep -qw quiet "$CMDLINE"; then
-    sudo sed -i '1 s/$/ quiet/' "$CMDLINE"
-    echo "added quiet to $CMDLINE"
-    need_reboot=1
+  boot_ensure_karg quiet
+  if [ -f "${ARMBIAN_ENV:-/boot/armbianEnv.txt}" ]; then
+    armbian_set_kv verbosity 1
+    armbian_set_kv console serial
+    if grep -qx 'bootlogo=true' "${ARMBIAN_ENV:-/boot/armbianEnv.txt}"; then
+      armbian_set_kv bootlogo false
+    fi
   fi
   if live; then
     sudo systemctl daemon-reload

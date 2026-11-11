@@ -1,7 +1,7 @@
-# Couchmix Launcher console services and Pi tooling
+# Couchmix Launcher console services and console tooling
 
 This directory holds Couchmix Launcher's supervisor, sandboxed runner, library, input and
-Bluetooth services, Pi setup, and test infrastructure. See the [repository overview](../README.md) for the
+Bluetooth services, device setup (`pi/`, supporting both Raspberry Pi 5 and Radxa ROCK 5C), and test infrastructure. See the [repository overview](../README.md) for the
 Launcher, Engine, and Studio product boundaries.
 
 ## Layout
@@ -9,13 +9,13 @@ Launcher, Engine, and Studio product boundaries.
 | Path | What |
 |---|---|
 | `runner/` | The runner (milestone 021): a cart's native program in a bubblewrap jail. `manifest.py` (the cart's manifest and its program's ELF header, shared with the validator), `jail.py` (the bwrap command, the seccomp filter, the game's pid), `wayland.py` (the game's security-context socket), `saves.py` (the save watcher), `pack.py` (a tree into a `.cmx`), `run.py` (`couchmix-run`, the jail from a shell) and `shim.c` (`couchmix-shim.so`, preloaded into every game: the heartbeat, the pause, the audio fade, fullscreen). The supervisor builds the jail itself. |
-| `supervisor/couchmix_supervisor.py` | Launches games in systemd scopes, runs the heartbeat watchdog, pauses (SIGSTOP or cooperative), switches focus with `wlrctl`, rejects bad carts, logs everything to `events.jsonl`. |
-| `bt/couchmix_bt.py` | Milestone 002's Bluetooth manager (`couchmix-bt` user service): pairs every gamepad in pairing mode while the launcher's pairing screen is open (milestone 012), forgets pads, and passes BlueZ's authorization requests on as prompts. Own socket, same JSON-lines style as the supervisor. |
+| `supervisor/couchmix_supervisor.py` | Launches games in systemd scopes (with dynamic `MemoryMax` scaled across 2 GB – 32 GB RAM boards), runs the heartbeat watchdog, pauses (SIGSTOP or cooperative), switches focus with `wlrctl`, rejects bad carts, logs everything to `events.jsonl`. |
+| `bt/couchmix_bt.py` | Milestone 002's Bluetooth manager (`couchmix-bt` user service): pairs every gamepad in pairing mode while the launcher's pairing screen is open (milestone 012), forgets pads, and passes BlueZ's authorization requests on as prompts. Own socket, same JSON-lines style as the supervisor. Honors `COUCHMIX_BT_ADAPTER` when `--adapter` isn't passed. |
 | `bench/couchmix_bench.py` | Runs the milestone checks, perf, and audio tests against a live supervisor, with an optional uinput virtual gamepad. |
 | `bench/soak.py` | Milestone 010's soak: hours of play and kills against the live console, sampled every minute, and its summary (below). |
 | `carts/` | Test carts in C (`probe`, `hang`, `crash`, `memhog`, `hello_gl`, `hello_sdl3`, `static`); packed carts in `carts/out/`. |
-| `pi/` | Pi setup (its steps in `pi/steps/`, which the SD card image, `../image/`, runs too), deploy, the claim that keeps sessions from running on the Pi at once (`claim.sh`), labwc config, and systemd user units. |
-| `sim/` | Docker images that stand in for the Pi: headless labwc, software GL, the runner's jail and the couchmix-1 runtime (`PKGS_RUNTIME`, from `pi/steps/packages.sh`), and optionally systemd. |
+| `pi/` | Console setup for Raspberry Pi 5 and Radxa ROCK 5C (its steps in `pi/steps/`, which the SD card image, `../image/`, runs too; paths stay `pi/` per `CLAUDE.md`), deploy, the claim that keeps sessions from running on a shared console at once (`claim.sh`), labwc config, and systemd user units. |
+| `sim/` | Docker images that stand in for the console: headless labwc, software GL, the runner's jail and the couchmix-1 runtime (`PKGS_RUNTIME`, from `pi/steps/packages.sh`), and optionally systemd. |
 
 ## Failure evidence
 
@@ -97,6 +97,51 @@ Setup also trims the boot for a console (milestone 011): cloud-init off
 after the Imager's first boot, the autologin no longer waits for idle jobs
 or for NetworkManager, and `quiet` on the kernel command line. The
 launcher's first frame comes about 8 s after the kernel starts.
+
+## On a Radxa ROCK 5C
+
+Couchmix supports the standard **Radxa ROCK 5C** (`RK3588S2`, Mali-G610 MC4 GPU,
+2 GB – 32 GB RAM). The cost-down **ROCK 5C Lite** (`RK3582`) fuses off the Mali
+GPU and has no hardware 3D acceleration; `pi/steps/devices.sh` and runner
+diagnostics require `/dev/dri/renderD*` and reject GPU-less boards.
+
+Hardware setup before booting:
+- **External IPEX antenna (mandatory)**: ROCK 5C has no PCB trace antenna for
+  its soldered AIC8800D80 Wi-Fi 6 / Bluetooth chip. Attach a 2.4/5 GHz IPEX
+  antenna, or Wi-Fi scans and Bluetooth pairing (`-85 dBm` floor) will fail.
+- **USB-C power**: Use a **fixed 5V / 3A–5A** USB-C supply (ROCK 5C does not
+  negotiate higher PD voltages; never attach a dumb fixed 9V/12V adapter).
+- **Cooling**: Attach a heatsink (and PWM fan on the 2-pin header for sustained
+  3D play).
+
+To provision a development ROCK 5C:
+1. Flash **Armbian Debian 13 (Trixie) Minimal** (`vendor` 6.1 LTS kernel) for
+   `rock-5c` (or build a ready-to-boot image with `image/build.sh --board rock5c`).
+   Create your console user (`couchmix`) with SSH key access and passwordless sudo:
+
+   ```sh
+   ssh -t couchmix@<host> 'echo "$USER ALL=(ALL) NOPASSWD: ALL" | sudo tee /etc/sudoers.d/010-$USER-nopasswd'
+   ```
+
+2. From the Mac, in `console/`:
+
+   ```sh
+   pi/deploy.sh couchmix@<host>
+   ```
+
+   `pi/setup.sh` detects `rock5c` via `/etc/couchmix-release` or
+   `/proc/device-tree/compatible`, enables `overlays=panthor-gpu` in
+   `/boot/armbianEnv.txt`, ensures Mali-G610 CSF firmware (`mali_csffw.bin`
+   from `armbian-firmware` or `firmware-misc-nonfree`)
+   and upstream Debian Trixie Mesa (`panfrost` + `panvk`, without proprietary
+   `libmali`), disables USB autosuspend for the AIC8800D80 wireless module, and
+   sets up `labwc` and the Qt launcher. Reboot when `setup.sh` asks so the
+   `panthor-gpu` overlay and kernel args take effect.
+3. The supervisor automatically scales each game scope's `MemoryMax` from
+   `/proc/meminfo` (`~950 MiB–1 GiB` on 2 GB boards, `~2.75 GiB` on 4 GB
+   boards, capped at `3.5 GiB` on 8 GB – 32 GB boards). `couchmix-lsto` uses
+   standard Bluetooth Core Spec HCI opcodes (`0x0c36`/`0x0c37`) and works
+   without vendor-specific HCI commands.
 
 ## Sharing the Pi
 

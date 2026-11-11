@@ -598,6 +598,39 @@ class Boot(HelperBase):
             self.helper().boot()
         self.assertTrue(self.exists(self.paths.boot_key + ".used"), "never again at every boot")
 
+    def test_boot_key_under_boot_without_firmware_mount(self):
+        """Armbian / ROCK 5C keeps boot files directly under /boot rather
+        than /boot/firmware."""
+        alt = os.path.join(self.root, "boot", "couchmix-dev.pub")
+        os.makedirs(os.path.dirname(alt), exist_ok=True)
+        with open(alt, "w") as f:
+            f.write(ED + "\n")
+        self.assertEqual(self.helper().boot(), "on")
+        with open(self.keys()) as f:
+            self.assertEqual(f.read(), ED + "\n")
+        self.assertFalse(self.exists(alt))
+        self.assertTrue(self.exists(alt + ".used"))
+        self.assertEqual(self.state()["how"], "boot")
+
+    def test_bad_boot_key_under_boot_is_renamed_bad(self):
+        alt = os.path.join(self.root, "boot", "couchmix-dev.pub")
+        os.makedirs(os.path.dirname(alt), exist_ok=True)
+        with open(alt, "w") as f:
+            f.write("not a public key\n")
+        with self.assertRaises(Failed):
+            self.helper().boot()
+        self.assertFalse(self.exists(alt))
+        self.assertTrue(self.exists(alt + ".bad"))
+
+    def test_boot_unit_accepts_both_key_paths_without_requiring_firmware_mount(self):
+        unit = os.path.join(os.path.dirname(HERE), "devmode", "couchmix-devmode-boot.service")
+        with open(unit) as f:
+            text = f.read()
+        self.assertIn("ConditionPathExists=|/boot/firmware/couchmix-dev.pub\n", text)
+        self.assertIn("ConditionPathExists=|/boot/couchmix-dev.pub\n", text)
+        self.assertIn("After=local-fs.target", text)
+        self.assertNotIn("RequiresMountsFor=/boot/firmware", text)
+
 
 class Install(unittest.TestCase):
     """install.sh as far as it goes without root: it refuses what isn't a

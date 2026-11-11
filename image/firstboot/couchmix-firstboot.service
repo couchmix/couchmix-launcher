@@ -6,6 +6,7 @@
 Description=Couchmix: the first boot of a new console
 After=systemd-logind.service
 Wants=systemd-logind.service
+Before=couchmix-devmode-boot.service ssh.service
 
 [Service]
 Type=oneshot

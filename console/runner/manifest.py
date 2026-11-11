@@ -187,12 +187,22 @@ DT_NULL, DT_NEEDED, DT_STRTAB, DT_STRSZ = 0, 1, 5, 10
 ELF_HEAD = 64
 MAX_PHDRS = 256
 MAX_DYNAMIC = 64 * 1024
+MIN_PAGE_ALIGN = 16 * 1024  # 16 KiB: Pi 5's kernel_2712 page size, so couchmix-1 carts run on every board
 
 
-def elf_info(read, size, what="the program"):
+def is_bundled_lib(rel):
+    """Whether rel names a shared library in the cart's lib/ directory."""
+    if not rel.startswith("lib/"):
+        return False
+    base = rel.rsplit("/", 1)[-1]
+    return base.endswith(".so") or ".so." in base
+
+
+def elf_info(read, size, what="the program", *, require_interp=True):
     """The program's ELF facts: {"machine", "interp", "needed"}, from
     read(offset, n) -> bytes (a file, or a zip member read into memory).
-    Refused if it isn't a dynamically linked ELF64 for this machine.
+    Refused if it isn't a dynamically linked ELF64 for this machine whose
+    loadable segments satisfy 16 KiB page alignment (Pi 5 + ROCK 5C).
     DT_NEEDED is diagnostic, not a rendering check: engines can load EGL
     or Vulkan with dlopen. The launch deadline requires an actual present
     through the shim, whichever libraries the program links at startup."""
@@ -206,8 +216,8 @@ def elf_info(read, size, what="the program"):
     if e_machine != MACHINE:
         raise Refused("bad_elf", f"{what} is built for another machine (ELF machine {e_machine}, "
                                  f"this console is {MACHINE}, aarch64)")
-    if e_type not in (2, 3):
-        raise Refused("bad_elf", f"{what} isn't an executable")
+    if e_type not in ((2, 3) if require_interp else (3,)):
+        raise Refused("bad_elf", f"{what} isn't an executable" if require_interp else f"{what} isn't a shared library")
     if e_phentsize != 56 or not 0 < e_phnum <= MAX_PHDRS or e_phoff + e_phnum * 56 > size:
         raise Refused("bad_elf", f"{what} has a damaged header")
     ph = read(e_phoff, e_phnum * 56)
@@ -215,14 +225,25 @@ def elf_info(read, size, what="the program"):
         raise Refused("bad_elf", f"{what} has a damaged header")
     loads, interp, dynamic = [], None, None
     for i in range(e_phnum):
-        p_type, _, p_offset, p_vaddr, _, p_filesz, _, _ = struct.unpack_from("<IIQQQQQQ", ph, i * 56)
+        p_type, _, p_offset, p_vaddr, _, p_filesz, p_memsz, p_align = struct.unpack_from("<IIQQQQQQ", ph, i * 56)
         if p_type == PT_LOAD:
+            if (p_filesz > 0 or p_memsz > 0) and (
+                p_align < MIN_PAGE_ALIGN or (p_vaddr - p_offset) % MIN_PAGE_ALIGN != 0
+            ):
+                raise Refused(
+                    "bad_elf",
+                    f"{what} isn't aligned for 16 KiB pages (PT_LOAD p_align=0x{p_align:x}, "
+                    f"(p_vaddr - p_offset) mod {MIN_PAGE_ALIGN} = {(p_vaddr - p_offset) % MIN_PAGE_ALIGN}; "
+                    "link with -Wl,-z,max-page-size=16384)",
+                )
             loads.append((p_vaddr, p_offset, p_filesz))
         elif p_type == PT_INTERP and p_filesz < 256 and p_offset + p_filesz <= size:
             interp = read(p_offset, p_filesz).rstrip(b"\0").decode("utf-8", "replace")
         elif p_type == PT_DYNAMIC and p_filesz <= MAX_DYNAMIC and p_offset + p_filesz <= size:
             dynamic = read(p_offset, p_filesz)
-    if interp is None:
+    if not loads:
+        raise Refused("bad_elf", f"{what} has no loadable segments")
+    if require_interp and interp is None:
         raise Refused("static_binary", f"{what} is statically linked; a cart's program is dynamically linked, "
                                        "so the console can see its frames")
     needed = []
@@ -248,6 +269,14 @@ def elf_info(read, size, what="the program"):
                     if 0 <= o < len(table) and end > o:
                         needed.append(table[o:end].decode("utf-8", "replace"))
     return {"machine": e_machine, "interp": interp, "needed": needed}
+
+
+def check_shared_lib(read, size, what="the library"):
+    """Validate an ELF shared library in lib/ for architecture and 16 KiB page
+    alignment. Non-ELF files (linker scripts or tiny test fixtures) are ignored."""
+    if size < ELF_HEAD or read(0, 4) != b"\x7fELF":
+        return None
+    return elf_info(read, size, what, require_interp=False)
 
 
 def check_interp(info, what="the program"):

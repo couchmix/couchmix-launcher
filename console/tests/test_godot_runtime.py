@@ -36,6 +36,51 @@ WARMUP = 10.0
 LAUNCH_DEADLINE = 30.0
 PROBE_TRANSITION_AFTER = WARMUP + 3
 PULSE_SOURCE = "couchmix_godot.monitor"
+SOFTWARE_VULKAN_NAMES = ("lavapipe", "llvmpipe", "softpipe", "software")
+BOARD_VULKAN_GPUS = {
+    "pi5": ("v3d",),
+    "rock5c": ("mali", "panfrost", "panvk"),
+}
+
+
+def detect_console_board(release="/etc/couchmix-release", dt_compatible="/proc/device-tree/compatible"):
+    """Return 'pi5', 'rock5c', or None when running on an unspecified host."""
+    try:
+        with open(release, errors="replace") as stream:
+            for line in stream:
+                if line.startswith("BOARD="):
+                    board = line.partition("=")[2].strip().strip("\"'")
+                    if board in BOARD_VULKAN_GPUS:
+                        return board
+    except OSError:
+        pass
+    try:
+        with open(dt_compatible, "rb") as stream:
+            compat = stream.read(512).decode("utf-8", "replace").lower()
+        if "raspberrypi,5-model-b" in compat:
+            return "pi5"
+        if "radxa,rock-5c" in compat or "rockchip,rk3588" in compat:
+            return "rock5c"
+    except OSError:
+        pass
+    return None
+
+
+def verify_hardware_vulkan(case, ready, board=None):
+    """Assert Godot's Vulkan RenderingDevice opened the board's hardware GPU."""
+    adapter = (ready.get("video_adapter_name") or "").lower()
+    # Godot's RenderingDevice.DEVICE_TYPE_CPU is 4. GL reports OTHER, so this
+    # check deliberately applies only to Vulkan.
+    case.assertIsInstance(ready.get("video_adapter_type"), int, ready)
+    case.assertNotEqual(ready["video_adapter_type"], 4, f"hardware Vulkan used a CPU adapter: {ready}")
+    case.assertFalse(any(name in adapter for name in SOFTWARE_VULKAN_NAMES),
+                     f"hardware Vulkan used a software renderer: {ready}")
+    resolved = detect_console_board() if board is None else board
+    expected = BOARD_VULKAN_GPUS.get(resolved, ("v3d", "mali", "panfrost", "panvk"))
+    case.assertTrue(
+        any(token in adapter for token in expected),
+        f"hardware qualification on {resolved or 'console'} requires {expected} Vulkan adapter: {ready}",
+    )
 
 
 def read_probe_profile(cart):
@@ -258,13 +303,7 @@ class GodotRuntime(unittest.TestCase):
             self.assertTrue(ready.get("video_adapter_name"), f"Vulkan adapter telemetry is missing: {ready}")
             self.assertTrue(ready.get("video_adapter_api_version"), f"Vulkan API telemetry is missing: {ready}")
             if self.require_hardware_vulkan:
-                adapter = ready["video_adapter_name"].lower()
-                self.assertIn("v3d", adapter, f"Pi qualification requires the hardware V3D adapter: {ready}")
-                # Godot's RenderingDevice.DEVICE_TYPE_CPU is 4. GL reports
-                # OTHER, so this check deliberately applies only to Vulkan.
-                self.assertIsInstance(ready.get("video_adapter_type"), int, ready)
-                self.assertNotEqual(ready["video_adapter_type"], 4, f"Pi Vulkan used a CPU adapter: {ready}")
-                self.assertFalse(any(name in adapter for name in ("lavapipe", "llvmpipe", "software")), ready)
+                verify_hardware_vulkan(self, ready)
 
     def launch(self, mode="normal", after=PROBE_TRANSITION_AFTER):
         mark = self.client.mark()
@@ -474,6 +513,24 @@ class GodotRuntime(unittest.TestCase):
         self.assertEqual(ended["reason"], "hang", ended)
         self.assertIsNotNone(self.client.wait_event("state", mark, 5, state="idle"))
         self.assertEqual(self.records("close"), [], "the deliberate main-thread hang unexpectedly handled close")
+
+
+class HardwareVulkanAdapterCheck(unittest.TestCase):
+    def test_accepts_pi5_v3d_and_rock5c_mali_panvk_and_rejects_software(self):
+        verify_hardware_vulkan(self, {"video_adapter_name": "V3D 7.1.10.2", "video_adapter_type": 1}, board="pi5")
+        verify_hardware_vulkan(self, {"video_adapter_name": "Mali-G610 (Panfrost)", "video_adapter_type": 1},
+                               board="rock5c")
+        verify_hardware_vulkan(self, {"video_adapter_name": "Arm Mali-G610 MC4", "video_adapter_type": 1},
+                               board="")
+        for bad, board in (
+            ({"video_adapter_name": "llvmpipe (LLVM 19.1.7, 128 bits)", "video_adapter_type": 4}, "rock5c"),
+            ({"video_adapter_name": "lavapipe", "video_adapter_type": 1}, "pi5"),
+            ({"video_adapter_name": "softpipe", "video_adapter_type": 1}, "rock5c"),
+            ({"video_adapter_name": "V3D 7.1.10.2", "video_adapter_type": 1}, "rock5c"),
+            ({"video_adapter_name": "Mali-G610", "video_adapter_type": 1}, "pi5"),
+        ):
+            with self.subTest(bad=bad, board=board), self.assertRaises(AssertionError):
+                verify_hardware_vulkan(self, bad, board=board)
 
 
 if __name__ == "__main__":

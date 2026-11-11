@@ -143,12 +143,27 @@ class About(unittest.TestCase):
     def test_versions(self):
         d = tempfile.mkdtemp(prefix="m6-ver-")
         stamp = os.path.join(d, "couchmix-shim.stamp")
+        model = os.path.join(d, "model")
         with open(stamp, "w") as f:
             f.write("440d811b6b0a882f3b1f892880e90ebb1c022fbc\n")
+        with open(model, "wb") as f:
+            f.write(b"Radxa ROCK 5C\x00")
         run = runner({("labwc", "--version"): (0, "labwc 0.8.4 (+xwayland +nls +rsvg +libsfdo)\n")})
-        v = info.versions({"launcher": d}, stamp, run)
-        self.assertEqual((v["runner"], v["labwc"], v["launcher"]), ("440d811b6b0a", "0.8.4", None))
+        v = info.versions({"launcher": d}, stamp, run, model_path=model)
+        self.assertEqual((v["runner"], v["labwc"], v["launcher"], v["model"]),
+                         ("440d811b6b0a", "0.8.4", None, "Radxa ROCK 5C"))
         self.assertTrue(v["kernel"])
+
+    def test_device_model(self):
+        d = tempfile.mkdtemp(prefix="m6-model-")
+        p = os.path.join(d, "model")
+        with open(p, "wb") as f:
+            f.write(b"Raspberry Pi 5 Model B Rev 1.0\x00\n")
+        self.assertEqual(info.model_name(p), "Raspberry Pi 5 Model B Rev 1.0")
+        with open(p, "wb") as f:
+            f.write(b"\x00  \x00")
+        self.assertIsNone(info.model_name(p))
+        self.assertIsNone(info.model_name(os.path.join(d, "missing")))
 
     def test_os_release(self):
         d = tempfile.mkdtemp(prefix="m6-os-")

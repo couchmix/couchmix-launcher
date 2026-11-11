@@ -17,6 +17,20 @@ p = json.load(sys.stdin)["partitiontable"]["partitions"][int(sys.argv[1]) - 1]
 print(p["start"], p["size"])' "$1"
 }
 
+# part_count -> number of partitions in $IMG.
+part_count() {
+  sfdisk -J "$IMG" | python3 -c '
+import json, sys
+print(len(json.load(sys.stdin)["partitiontable"]["partitions"]))'
+}
+
+# part_label -> partition table label ("dos" for MBR, "gpt" for GPT).
+part_label() {
+  sfdisk -J "$IMG" | python3 -c '
+import json, sys
+print(json.load(sys.stdin)["partitiontable"]["label"])'
+}
+
 # loop VAR START SIZE [losetup options]: a loop device over those sectors
 # of the image, in $VAR. (Not $(loop ...): the list of devices to detach
 # would stay in the subshell.)

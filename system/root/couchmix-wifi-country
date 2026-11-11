@@ -51,6 +51,8 @@ import sys
 ISO3166 = "/usr/share/zoneinfo/iso3166.tab"
 REGDB = "/lib/firmware/regulatory.db"
 CMDLINE = "/boot/firmware/cmdline.txt"
+ARMBIAN_ENV = "/boot/armbianEnv.txt"
+EXTLINUX = "/boot/extlinux/extlinux.conf"
 RFKILL_STATE = "/var/lib/systemd/rfkill"
 NM_STATE = "/var/lib/NetworkManager/NetworkManager.state"
 IW = "/usr/sbin/iw"
@@ -102,14 +104,40 @@ def known(code):
     return False
 
 
-def boot_country():
-    try:
-        with open(CMDLINE, encoding="utf-8") as f:
-            text = f.read()
-    except OSError:
-        return None
+def last_regdom(text):
     m = re.findall(r"(?:^|\s)cfg80211\.ieee80211_regdom=(\S*)", text)
     return m[-1] if m and m[-1] and m[-1] != "00" else None
+
+
+def boot_country():
+    """(where, code) from the active boot config, or (None, None)."""
+    if os.path.exists(CMDLINE):
+        try:
+            with open(CMDLINE, encoding="utf-8") as f:
+                return "cmdline.txt", last_regdom(f.read())
+        except OSError:
+            return "cmdline.txt", None
+    if os.path.exists(ARMBIAN_ENV):
+        try:
+            with open(ARMBIAN_ENV, encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            return "armbianEnv.txt", None
+        code = None
+        for m in re.finditer(r"(?m)^\s*extraargs=(.*)$", text):
+            code = last_regdom(m.group(1)) or code
+        return "armbianEnv.txt", code
+    if os.path.exists(EXTLINUX):
+        try:
+            with open(EXTLINUX, encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            return "extlinux.conf", None
+        code = None
+        for m in re.finditer(r"(?im)^\s*append\s+(.*)$", text):
+            code = last_regdom(m.group(1)) or code
+        return "extlinux.conf", code
+    return None, None
 
 
 def kernel_country():
@@ -127,9 +155,94 @@ def kernel_country():
     return None
 
 
+def write_atomic(path, label, text):
+    tmp = path + ".couchmix-new"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        d = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
+        try:
+            os.fsync(d)
+        finally:
+            os.close(d)
+        did.append(label)
+    except OSError as e:
+        failed.append(f"{label}: {e}")
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def update_armbian_env(text, code):
+    lines = text.split("\n")
+    found = False
+    for i, line in enumerate(lines):
+        m = re.match(r"^(\s*extraargs=)(.*)$", line)
+        if m:
+            found = True
+            cleaned = REGDOM.sub("", m.group(2)).strip()
+            arg = f"{cleaned} cfg80211.ieee80211_regdom={code}" if cleaned else f"cfg80211.ieee80211_regdom={code}"
+            lines[i] = m.group(1) + arg
+    if found:
+        return "\n".join(lines)
+    entry = f"extraargs=cfg80211.ieee80211_regdom={code}"
+    if not text:
+        return entry + "\n"
+    if text.endswith("\n"):
+        return text + entry + "\n"
+    return text + "\n" + entry
+
+
+def update_extlinux(text, code):
+    lines = text.split("\n")
+    found = False
+    for i, line in enumerate(lines):
+        m = re.match(r"^(\s*append\b)(.*)$", line, re.I)
+        if m:
+            found = True
+            cleaned = REGDOM.sub("", m.group(2)).strip()
+            arg = f" {cleaned} cfg80211.ieee80211_regdom={code}" if cleaned else f" cfg80211.ieee80211_regdom={code}"
+            lines[i] = m.group(1) + arg
+    return "\n".join(lines) if found else None
+
+
 def write_cmdline(code):
-    """raspi-config's sed: any cfg80211.ieee80211_regdom= out, then it
-    appended to the line. Written beside it and renamed over it."""
+    """Persist cfg80211.ieee80211_regdom=XX in /boot/firmware/cmdline.txt (Pi
+    OS), /boot/armbianEnv.txt (Armbian / ROCK 5C), or /boot/extlinux/extlinux.conf,
+    written beside the file and renamed over it."""
+    if not os.path.exists(CMDLINE) and os.path.exists(ARMBIAN_ENV):
+        try:
+            with open(ARMBIAN_ENV, encoding="utf-8") as f:
+                text = f.read()
+        except OSError as e:
+            failed.append(f"armbianEnv.txt: {e}")
+            return
+        new = update_armbian_env(text, code)
+        if new == text:
+            did.append("armbianEnv.txt: as it was")
+            return
+        write_atomic(ARMBIAN_ENV, "armbianEnv.txt", new)
+        return
+    if not os.path.exists(CMDLINE) and os.path.exists(EXTLINUX):
+        try:
+            with open(EXTLINUX, encoding="utf-8") as f:
+                text = f.read()
+        except OSError as e:
+            failed.append(f"extlinux.conf: {e}")
+            return
+        new = update_extlinux(text, code)
+        if new is None:
+            failed.append(f"extlinux.conf: no append line in {EXTLINUX}")
+            return
+        if new == text:
+            did.append("extlinux.conf: as it was")
+            return
+        write_atomic(EXTLINUX, "extlinux.conf", new)
+        return
     try:
         with open(CMDLINE, encoding="utf-8") as f:
             text = f.read()
@@ -142,25 +255,7 @@ def write_cmdline(code):
     if new == text:
         did.append("cmdline: as it was")
         return
-    tmp = CMDLINE + ".couchmix-new"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(new)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, CMDLINE)
-        d = os.open(os.path.dirname(CMDLINE), os.O_RDONLY)
-        try:
-            os.fsync(d)
-        finally:
-            os.close(d)
-        did.append("cmdline")
-    except OSError as e:
-        failed.append(f"cmdline: {e}")
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
+    write_atomic(CMDLINE, "cmdline", new)
 
 
 def unblock():
@@ -194,7 +289,8 @@ def keep_unblocked():
 def main(argv):
     arg = argv[1] if len(argv) == 2 else ""
     if arg == "world":
-        for where, code in (("cmdline.txt", boot_country()), ("the kernel", kernel_country())):
+        boot_where, boot_code = boot_country()
+        for where, code in ((boot_where or "cmdline.txt", boot_code), ("the kernel", kernel_country())):
             if code and code != "00":
                 print(json.dumps({"ok": False, "arg": arg, "refused": f"a country is set already: {code} ({where})"}))
                 return 3

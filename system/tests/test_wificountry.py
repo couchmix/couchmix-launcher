@@ -88,6 +88,90 @@ class Parsing(unittest.TestCase):
                          "the last, as the kernel takes it")
         self.assertIsNone(wc.cmdline_regdom("xcfg80211.ieee80211_regdom=GB"))
 
+    def test_armbian_extlinux_and_proc_cmdline_fallbacks(self):
+        armbian = "verbosity=1\nextraargs=cgroup_enable=memory video=HDMI-A-1:1920x1080@60 cfg80211.ieee80211_regdom=DE quiet\n"
+        self.assertEqual(wc.armbian_regdom(armbian), "DE")
+        self.assertIsNone(wc.armbian_regdom("verbosity=1\nextraargs=cgroup_enable=memory quiet\n"))
+        self.assertIsNone(wc.armbian_regdom("verbosity=1\n# extraargs=cfg80211.ieee80211_regdom=DE\n"))
+        extlinux = ("label Linux\n"
+                    "  kernel /vmlinuz\n"
+                    "  append root=UUID=abc rootwait cfg80211.ieee80211_regdom=JP quiet\n")
+        self.assertEqual(wc.extlinux_regdom(extlinux), "JP")
+        self.assertIsNone(wc.extlinux_regdom("label Linux\n  append root=UUID=abc quiet\n"))
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = os.path.join(tmp, "cmdline.txt")
+            env_path = os.path.join(tmp, "armbianEnv.txt")
+            ext_path = os.path.join(tmp, "extlinux.conf")
+            proc_path = os.path.join(tmp, "proc-cmdline")
+            with open(proc_path, "w") as f:
+                f.write("root=/dev/mmcblk1p1 cfg80211.ieee80211_regdom=CA quiet\n")
+            # No boot config files -> falls back to /proc/cmdline.
+            self.assertEqual(wc.boot_regdom(missing, env_path, ext_path, proc_path), "CA")
+            # extlinux.conf present without regdom -> takes precedence over /proc/cmdline.
+            with open(ext_path, "w") as f:
+                f.write("label Linux\n  append root=UUID=abc quiet\n")
+            self.assertIsNone(wc.boot_regdom(missing, env_path, ext_path, proc_path))
+            with open(ext_path, "w") as f:
+                f.write(extlinux)
+            self.assertEqual(wc.boot_regdom(missing, env_path, ext_path, proc_path), "JP")
+            # armbianEnv.txt present -> takes precedence over extlinux.conf.
+            with open(env_path, "w") as f:
+                f.write(armbian)
+            self.assertEqual(wc.boot_regdom(missing, env_path, ext_path, proc_path), "DE")
+
+    def test_root_helper_writes_armbian_env_and_extlinux(self):
+        import importlib.machinery
+        import importlib.util
+        helper_path = os.path.join(os.path.dirname(HERE), "root", "couchmix-wifi-country")
+        loader = importlib.machinery.SourceFileLoader("couchmix_wifi_country_helper", helper_path)
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as tmp:
+            mod.CMDLINE = os.path.join(tmp, "no-cmdline.txt")
+            mod.ARMBIAN_ENV = os.path.join(tmp, "armbianEnv.txt")
+            mod.EXTLINUX = os.path.join(tmp, "extlinux.conf")
+            # 1) armbianEnv.txt without extraargs= adds unquoted extraargs= line.
+            with open(mod.ARMBIAN_ENV, "w") as f:
+                f.write("verbosity=1\nbootlogo=false\n")
+            mod.did.clear()
+            mod.failed.clear()
+            mod.write_cmdline("US")
+            self.assertEqual((mod.did, mod.failed), (["armbianEnv.txt"], []))
+            with open(mod.ARMBIAN_ENV) as f:
+                self.assertEqual(f.read(), "verbosity=1\nbootlogo=false\nextraargs=cfg80211.ieee80211_regdom=US\n")
+            self.assertEqual(mod.boot_country(), ("armbianEnv.txt", "US"))
+            # 2) armbianEnv.txt with existing extraargs= replaces regdom cleanly and preserves other args.
+            with open(mod.ARMBIAN_ENV, "w") as f:
+                f.write("verbosity=1\nextraargs=cgroup_enable=memory cfg80211.ieee80211_regdom=US video=HDMI-A-1:1920x1080@60 quiet\n")
+            mod.did.clear()
+            mod.write_cmdline("GB")
+            with open(mod.ARMBIAN_ENV) as f:
+                self.assertEqual(
+                    f.read(),
+                    "verbosity=1\nextraargs=cgroup_enable=memory video=HDMI-A-1:1920x1080@60 quiet cfg80211.ieee80211_regdom=GB\n")
+            # Repeating same country is a no-op.
+            mod.did.clear()
+            mod.write_cmdline("GB")
+            self.assertEqual(mod.did, ["armbianEnv.txt: as it was"])
+            os.remove(mod.ARMBIAN_ENV)
+            # 3) extlinux.conf updates append lines atomically.
+            with open(mod.EXTLINUX, "w") as f:
+                f.write("default Linux\nlabel Linux\n\tappend root=UUID=123 cfg80211.ieee80211_regdom=DE quiet\n")
+            mod.did.clear()
+            mod.write_cmdline("FR")
+            self.assertEqual((mod.did, mod.failed), (["extlinux.conf"], []))
+            with open(mod.EXTLINUX) as f:
+                self.assertEqual(f.read(),
+                                 "default Linux\nlabel Linux\n\tappend root=UUID=123 quiet cfg80211.ieee80211_regdom=FR\n")
+            self.assertEqual(mod.boot_country(), ("extlinux.conf", "FR"))
+            # Unit file allows writing both /boot/firmware and /boot optionally.
+            unit_path = os.path.join(os.path.dirname(HERE), "root", "couchmix-wifi-country@.service")
+            with open(unit_path) as f:
+                unit_text = f.read()
+            self.assertIn("-/boot/firmware", unit_text)
+            self.assertIn("-/boot", unit_text)
+
     def test_what_a_beacon_can_say(self):
         """A beacon is anyone's to send: only two capitals of a country the
         console knows count, each access point once."""

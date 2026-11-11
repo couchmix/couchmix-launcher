@@ -569,6 +569,14 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None):
         if elf["interp"] != INTERP:
             raise Refused("bad_elf", f"{what} asks for the loader {elf['interp'][:200]}; "
                                      f"this console's is {INTERP}")
+        for rel, lib_info in sorted(files.items()):
+            if rel != exe and mf.is_bundled_lib(rel):
+                lib_what = f"the library {rel}"
+                lib_member = _Member(z, lib_info, lib_what)
+                try:
+                    mf.check_shared_lib(lib_member.read, lib_info.file_size, lib_what)
+                finally:
+                    lib_member.close()
         meta["cover"] = _cover(obj, files, z, meta["notes"])
         if full:
             _inflate_all(z, progress)

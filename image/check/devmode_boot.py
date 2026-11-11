@@ -57,6 +57,7 @@ def sh(*args, check=True, timeout=900, input=None):
 class Console:
     def __init__(self, a):
         self.c, self.net, self.tag, self.keys, self.repo = a.container, a.network, a.image, a.keys, a.repo
+        self.boot_dir = a.boot_dir.rstrip("/")
 
     def x(self, cmd, check=False, timeout=900):
         """A shell command in the console, as root."""
@@ -166,7 +167,8 @@ def run(con):
 
     print("== developer mode from a key on the boot partition (a third boot)", flush=True)
     check("off before: no sudo, SSH not running", not con.can_sudo() and con.out("systemctl is-active ssh") != "active")
-    sh("docker", "exec", "-i", con.c, "sh", "-c", "cat > /boot/firmware/couchmix-dev.pub", input=boot_pub + "\n")
+    sh("docker", "exec", "-i", con.c, "sh", "-c", f"mkdir -p {con.boot_dir} && cat > {con.boot_dir}/couchmix-dev.pub",
+       input=boot_pub + "\n")
     print(f"booted: {con.restart()}", flush=True)
     for _ in range(60):
         if con.out("systemctl is-active ssh") == "active":
@@ -175,7 +177,9 @@ def run(con):
     check("couchmix-devmode-boot ran and succeeded",
           con.out("systemctl show -P Result couchmix-devmode-boot.service") == "success",
           con.out("journalctl -b -u couchmix-devmode-boot -o cat --no-pager | tail -5"))
-    check("the key file renamed .used", con.out("ls /boot/firmware") == "couchmix-dev.pub.used", con.out("ls /boot/firmware"))
+    check("the key file renamed .used",
+          con.x(f"test -f {con.boot_dir}/couchmix-dev.pub.used && test ! -e {con.boot_dir}/couchmix-dev.pub").returncode == 0,
+          con.out(f"ls {con.boot_dir}"))
     check("SSH running and enabled", con.out("systemctl is-active ssh") == "active"
           and con.out("systemctl is-enabled ssh") == "enabled")
     conf = con.out(f"sshd -T -C user={USER},host=x,addr=10.0.0.1").lower()
@@ -241,10 +245,24 @@ def run(con):
           and "insufficient permissions" not in r.stderr, r.stderr)
 
     print("== setup.sh on it, as deploy.sh runs it", flush=True)
-    con.x("cp /boot/firmware.stand-in/cmdline.txt /boot/firmware.stand-in/config.txt /boot/firmware/", check=True)
-    r = con.mac(f"install -m 600 /keys/mac /tmp/k && ssh {SSH_OPTS} -i /tmp/k {USER}@{con.ip()} "
-                "bash couchmix-console/pi/setup.sh", timeout=1800)
-    con.x("rm -f /boot/firmware/cmdline.txt /boot/firmware/config.txt")
+    con.x(f"mkdir -p {con.boot_dir} && cp -a {con.boot_dir}.stand-in/. {con.boot_dir}/", check=True)
+    stub_modprobe = con.x("test -d /lib/modules/$(uname -r)").returncode != 0
+    if stub_modprobe:
+        con.x("printf '#!/bin/sh\\nexit 0\\n' > /usr/local/sbin/modprobe && chmod 755 /usr/local/sbin/modprobe",
+              check=True)
+    masked_getty = con.x("test -L /run/systemd/system/getty@tty1.service").returncode == 0
+    if masked_getty:
+        con.x("rm -f /run/systemd/system/getty@tty1.service && systemctl daemon-reload", check=True)
+    try:
+        r = con.mac(f"install -m 600 /keys/mac /tmp/k && ssh {SSH_OPTS} -i /tmp/k {USER}@{con.ip()} "
+                    "bash couchmix-console/pi/setup.sh", timeout=1800)
+    finally:
+        if stub_modprobe:
+            con.x("rm -f /usr/local/sbin/modprobe")
+        if masked_getty:
+            con.x("ln -sf /dev/null /run/systemd/system/getty@tty1.service && systemctl daemon-reload")
+    if con.boot_dir != "/boot":
+        con.x(f"for f in $(ls -A {con.boot_dir}.stand-in 2>/dev/null); do rm -rf {con.boot_dir}/\"$f\"; done")
     for _ in range(60):  # setup.sh restarted couchmix-system
         if con.user(f"test -S {RUN}/couchmix-system.sock").returncode == 0 and con.user(
                 f"PYTHONPATH={HOME}/couchmix-system python3 -m couchmix_system --send "
@@ -278,9 +296,11 @@ def run(con):
           con.out("ls /etc/sudoers.d/couchmix-dev /etc/ssh/sshd_config.d/00-couchmix-dev.conf 2>/dev/null") == "")
     left = [p for p in ("iperf3", "libiperf0", "evtest", "python3-venv") if p not in had and con.x(
         f"dpkg-query -W -f '${{db:Status-Abbrev}}' {p} 2> /dev/null | grep -q '^ii'").returncode == 0]
-    left += [f for f in ("/etc/udev/rules.d/60-couchmix-uhid.rules", "/etc/udev/rules.d/60-couchmix-uinput.rules",
+    left += [f for f in ("/etc/udev/rules.d/60-couchmix-uhid.rules",
                          f"{HOME}/couchmix/venv", f"{HOME}/.config/couchmix/reboot-dry-run")
              if con.x(f"test -e {f}").returncode == 0]
+    if con.x("test -f /etc/udev/rules.d/60-couchmix-uinput.rules").returncode != 0:
+        left.append("missing:60-couchmix-uinput.rules")
     if "systemd-journal" in con.out(f"id -nG {USER}").split():
         left.append("systemd-journal")
     check(f"off: no extras (the image had {', '.join(sorted(had)) or 'none of them'}: kept)", not left,
@@ -300,6 +320,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     for a in ("container", "network", "image", "keys", "repo"):
         p.add_argument(f"--{a}", required=True)
+    p.add_argument("--boot-dir", default="/boot/firmware")
     con = Console(p.parse_args())
     try:
         run(con)

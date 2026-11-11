@@ -215,6 +215,30 @@ class SettingsScreen(SystemBase):
         self.assertEqual(Console.throttle_text({"now": ["under-voltage"], "since_boot": []}), "Yes: under-voltage")
         self.assertEqual(Console.throttle_text({"now": [], "since_boot": []}), "No")
 
+    def test_about_model_and_non_pi_throttled(self):
+        c = self.settings()
+        # ROCK 5C: model present, throttled is None (no vcgencmd).
+        c.on_system({"reply_to": "info", "ok": True, "uptime_s": 120, "temperature_c": 44.2, "throttled": None,
+                     "versions": {"runner": "440d811b6b0a", "launcher": "11c2ae0f00ba", "system": "11c2ae0f00ba",
+                                  "console": "11c2ae0f00ba", "model": "Radxa ROCK 5C",
+                                  "os": "Armbian 25.02 (trixie)", "kernel": "6.12.20-rockchip64", "labwc": "0.8.4"}})
+        self.to("about")
+        lines = self.rows()
+        self.assertEqual(list(lines)[:3], ["Launcher", "System", "Runner"])
+        self.assertEqual(lines["Model"], "Radxa ROCK 5C")
+        self.assertEqual(lines["Temperature"], "44 °C")
+        self.assertNotIn("Throttled", lines)
+        # Pi 5: both Model and Throttled are shown.
+        c.on_system({"reply_to": "info", "ok": True, "uptime_s": 120, "temperature_c": 51.0,
+                     "throttled": {"raw": "0x0", "now": [], "since_boot": []},
+                     "versions": {"runner": "440d811b6b0a", "launcher": "11c2ae0f00ba", "system": "11c2ae0f00ba",
+                                  "console": "11c2ae0f00ba", "model": "Raspberry Pi 5 Model B Rev 1.0",
+                                  "os": "Debian GNU/Linux 13 (trixie)", "kernel": "6.12.47+rpt-rpi-2712",
+                                  "labwc": "0.8.4"}})
+        lines = self.rows()
+        self.assertEqual(lines["Model"], "Raspberry Pi 5 Model B Rev 1.0")
+        self.assertEqual(lines["Throttled"], "No")
+
     def test_storage(self):
         c = self.settings()
         self.to("storage")

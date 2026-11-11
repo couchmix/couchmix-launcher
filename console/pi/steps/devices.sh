@@ -8,15 +8,70 @@ udev_reload() {
   fi
 }
 
+# Reject GPU-less boards (e.g. ROCK 5C Lite / RK3582, which boots the same
+# rk3588s-rock-5c.dtb with Mali disabled via OTP fuses) and surface missing
+# GPU drivers/firmware on real hardware. Skipped in containers.
+check_hardware_gpu() {
+  local dt=${CM_DT_ROOT:-/proc/device-tree}
+  local dri=${CM_DRI_DIR:-/dev/dri}
+  if [ -z "${CM_DT_ROOT:-}" ]; then
+    if [ -f /.dockerenv ] || [ -f /run/.containerenv ] \
+        || systemd-detect-virt --container --quiet 2> /dev/null \
+        || [ ! -r "$dt/compatible" ]; then
+      return 0
+    fi
+  fi
+  local gpu status
+  for gpu in "$dt"/gpu@* "$dt"/soc/gpu@*; do
+    if [ -r "$gpu/status" ]; then
+      status=$(tr -d '\0\r\n ' < "$gpu/status" 2> /dev/null || true)
+      case $status in
+        disabled|fail|fail-*)
+          if [ "$need_reboot" = 1 ] && [ "$(board)" = rock5c ]; then
+            echo "WARNING: GPU node $(basename "$gpu") is '$status' before reboot; reboot required for overlays=panthor-gpu"
+            return 0
+          fi
+          echo "ERROR: hardware GPU ($(basename "$gpu")) is '$status' in device tree: GPU-less boards (ROCK 5C Lite / RK3582) are unsupported, or overlays=panthor-gpu is missing" >&2
+          return 1
+          ;;
+      esac
+    fi
+  done
+  if compgen -G "$dri/renderD*" > /dev/null; then
+    echo "hardware GPU render node: $(ls "$dri"/renderD* | tr '\n' ' ')"
+    return 0
+  fi
+  if [ "$need_reboot" = 1 ]; then
+    echo "WARNING: no $dri/renderD* yet; reboot required so the GPU driver and firmware load"
+    return 0
+  fi
+  echo "ERROR: no hardware GPU render node ($dri/renderD*): Couchmix requires hardware GPU acceleration (check armbian-firmware or firmware-misc-nonfree / overlays=panthor-gpu; ROCK 5C Lite RK3582 has no GPU)" >&2
+  return 1
+}
+
 step_input_group() {
-  say "the input group: pads, the power button, motion sensors"
+  say "device groups, wireless USB power and GPU check"
   # The supervisor, couchmix-input, the runner and the launcher read the
   # pads' event nodes, and the launcher the power button's: root:input
-  # 0660, and uaccess covers only joysticks. The LED, hidraw and uinput
-  # rules give the input group their nodes too.
-  if ! id -nG "$CM_USER" | grep -qw input; then
-    sudo usermod -aG input "$CM_USER"
-    need_reboot=1
+  # 0660, and uaccess covers only joysticks. video, render, audio and netdev
+  # come pre-populated on Raspberry Pi OS's pi user, so non-Pi bases need
+  # them added explicitly when present.
+  local g
+  for g in input video render audio netdev; do
+    if getent group "$g" > /dev/null && ! id -nG "$CM_USER" | grep -qw "$g"; then
+      sudo usermod -aG "$g" "$CM_USER"
+      need_reboot=1
+    fi
+  done
+  # ROCK 5C's onboard AIC8800D80 Wi-Fi/Bluetooth sits on an internal USB 2.0
+  # bus: keep USB autosuspend off so Bluetooth pads and Wi-Fi never stall.
+  cat <<'RULES' | sudo tee /etc/udev/rules.d/64-couchmix-aic8800-usb.rules > /dev/null
+ACTION=="add|bind", SUBSYSTEM=="usb", ATTR{idVendor}=="a69c", TEST=="power/control", ATTR{power/control}="on"
+ACTION=="add|bind", SUBSYSTEM=="usb", ATTR{idVendor}=="368b", TEST=="power/control", ATTR{power/control}="on"
+RULES
+  udev_reload
+  if live; then
+    check_hardware_gpu
   fi
 }
 

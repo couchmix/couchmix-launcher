@@ -99,7 +99,83 @@ def file_sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def launcher_identity(root, shim):
+CONSOLE_COMPATIBLE = ("raspberrypi,", "radxa,rock-5c", "rockchip,rk3588", "rockchip,rk3582")
+
+
+def _is_console_hardware(release="/etc/couchmix-release", dt_compatible="/proc/device-tree/compatible"):
+    try:
+        with open(release, errors="replace") as stream:
+            for line in stream:
+                if line.startswith("BOARD=") and line.partition("=")[2].strip():
+                    return True
+    except OSError:
+        pass
+    try:
+        with open(dt_compatible, "rb") as stream:
+            compat = stream.read(512).decode("utf-8", "replace").lower()
+        return any(token in compat for token in CONSOLE_COMPATIBLE)
+    except OSError:
+        return False
+
+
+def gpu_render_status(
+    dri="/dev/dri",
+    environ=None,
+    *,
+    release="/etc/couchmix-release",
+    dt_compatible="/proc/device-tree/compatible",
+):
+    """Inspect /dev/dri for a hardware GPU render node (renderD*).
+
+    Surfaces GPU-less sibling boards (e.g. Radxa ROCK 5C Lite RK3582, where
+    VOP2 creates card0 while Mali is fused off) and missing GPU firmware or
+    DT overlays (panthor / v3d) when not running the headless software sim.
+    """
+    env = os.environ if environ is None else environ
+    software_sim = (
+        env.get("LIBGL_ALWAYS_SOFTWARE") == "1"
+        or env.get("WLR_BACKENDS") == "headless"
+        or env.get("WLR_RENDERER") == "pixman"
+    )
+    try:
+        entries = sorted(os.listdir(dri))
+    except OSError:
+        entries = []
+    cards = [name for name in entries if name.startswith("card")]
+    renders = [name for name in entries if name.startswith("renderD")]
+    if software_sim:
+        return {
+            "dri_cards": cards,
+            "dri_render_nodes": renders,
+            "gpu_render_ok": None,
+            "gpu_render_error": None,
+        }
+    if renders:
+        return {
+            "dri_cards": cards,
+            "dri_render_nodes": renders,
+            "gpu_render_ok": True,
+            "gpu_render_error": None,
+        }
+    if cards or _is_console_hardware(release, dt_compatible):
+        return {
+            "dri_cards": cards,
+            "dri_render_nodes": [],
+            "gpu_render_ok": False,
+            "gpu_render_error": (
+                f"no hardware GPU render node ({dri}/renderD*): "
+                "unsupported GPU-less board (e.g. ROCK 5C Lite RK3582) or missing GPU driver/firmware"
+            ),
+        }
+    return {
+        "dri_cards": [],
+        "dri_render_nodes": [],
+        "gpu_render_ok": None,
+        "gpu_render_error": None,
+    }
+
+
+def launcher_identity(root, shim, *, dri="/dev/dri", environ=None):
     """Hash the deployed services and the preloaded shim once, before launch
     deadlines. The shim runs inside the game and sets heartbeat, pause and
     checkpoint timing, so its binary is part of the identity."""
@@ -117,7 +193,13 @@ def launcher_identity(root, shim):
     )
     digest = hashlib.sha256()
     names = []
-    record = {"launcher_shim_path": shim, "launcher_shim_sha256": None}
+    gpu = gpu_render_status(dri=dri, environ=environ)
+    record = {
+        "launcher_shim_path": shim,
+        "launcher_shim_sha256": None,
+        "dri_render_nodes": gpu["dri_render_nodes"],
+        "gpu_render_error": gpu["gpu_render_error"],
+    }
     try:
         for path in paths:
             name = path.relative_to(root).as_posix()

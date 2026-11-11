@@ -46,6 +46,7 @@ The work is slow (seconds of scanning), so it runs on a thread of its own,
 one job at a time; changed() tells the service's loop.
 """
 
+import os
 import queue
 import re
 import subprocess
@@ -56,6 +57,9 @@ import unicodedata
 ISO3166 = "/usr/share/zoneinfo/iso3166.tab"  # tzdata's: what raspi-config checks a country against
 REGDB = "/lib/firmware/regulatory.db"  # wireless-regdb's: the countries the kernel knows
 BOOT_CMDLINE = "/boot/firmware/cmdline.txt"
+ARMBIAN_ENV = "/boot/armbianEnv.txt"
+EXTLINUX_CONF = "/boot/extlinux/extlinux.conf"
+PROC_CMDLINE = "/proc/cmdline"
 # By its path: /usr/sbin isn't on a user's PATH on Debian, and this runs as
 # the console's user.
 IW = "/usr/sbin/iw"
@@ -146,6 +150,45 @@ def cmdline_regdom(text):
     for m in REGDOM_ARG.finditer(text or ""):
         pass  # the last one counts, as the kernel takes it
     return m.group(1) if m else None
+
+
+def armbian_regdom(text):
+    """cfg80211.ieee80211_regdom= on extraargs= in /boot/armbianEnv.txt, or None."""
+    code = None
+    for m in re.finditer(r"(?m)^\s*extraargs=(.*)$", text or ""):
+        found = cmdline_regdom(m.group(1))
+        if found is not None:
+            code = found
+    return code
+
+
+def extlinux_regdom(text):
+    """cfg80211.ieee80211_regdom= on append lines in extlinux.conf, or None."""
+    code = None
+    for m in re.finditer(r"(?im)^\s*append\s+(.*)$", text or ""):
+        found = cmdline_regdom(m.group(1))
+        if found is not None:
+            code = found
+    return code
+
+
+def boot_regdom(boot_cmdline=BOOT_CMDLINE, armbian_env=None, extlinux_conf=None, proc_cmdline=None):
+    """The regdom persisted in the active boot config (cmdline.txt, armbianEnv.txt,
+    or extlinux.conf), falling back to /proc/cmdline only when no boot config
+    file exists."""
+    for path in (boot_cmdline, armbian_env, extlinux_conf):
+        if not path:
+            continue
+        text = read_text(path)
+        if text is None:
+            continue
+        base = os.path.basename(path)
+        if base == "armbianEnv.txt":
+            return armbian_regdom(text)
+        if base == "extlinux.conf":
+            return extlinux_regdom(text)
+        return cmdline_regdom(text)
+    return cmdline_regdom(read_text(proc_cmdline)) if proc_cmdline else None
 
 
 def reg_get_country(text):
@@ -267,11 +310,16 @@ class WifiCountry:
 
     def __init__(self, run, log, changed=lambda: None, nm=None, net_state=lambda: {}, scanned=lambda: None,
                  iw=IW, systemctl="systemctl", boot_cmdline=BOOT_CMDLINE, iso_path=ISO3166, regdb_path=REGDB,
-                 scan_wait=SCAN_WAIT_S, sleep=None, setup_running=lambda: False):
+                 scan_wait=SCAN_WAIT_S, sleep=None, setup_running=lambda: False,
+                 armbian_env=None, extlinux_conf=None, proc_cmdline=None):
         self.run, self.log, self.changed = run, log, changed
         self.setup_running = setup_running
         self.nm, self.net_state, self.scanned = nm, net_state, scanned
         self.iw, self.systemctl, self.boot_cmdline = iw, systemctl, boot_cmdline
+        default_boot = boot_cmdline == BOOT_CMDLINE
+        self.armbian_env = ARMBIAN_ENV if (armbian_env is None and default_boot) else armbian_env
+        self.extlinux_conf = EXTLINUX_CONF if (extlinux_conf is None and default_boot) else extlinux_conf
+        self.proc_cmdline = PROC_CMDLINE if (proc_cmdline is None and default_boot) else proc_cmdline
         self.iso_path, self.regdb_path = iso_path, regdb_path
         self.scan_wait = scan_wait
         self.stopping = threading.Event()
@@ -397,7 +445,7 @@ class WifiCountry:
         domain, a known country either way (00, the world, isn't one)."""
         if self.known is None:
             self.known = countries(self.iso_path, self.regdb_path)
-        boot = cmdline_regdom(read_text(self.boot_cmdline))
+        boot = boot_regdom(self.boot_cmdline, self.armbian_env, self.extlinux_conf, self.proc_cmdline)
         rc, out, _ = self.call([self.iw, "reg", "get"])
         now = reg_get_country(out) if rc == 0 else None
         rc_dev, dev_out, _ = self.call([self.iw, "dev"])

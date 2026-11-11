@@ -278,6 +278,7 @@ class Paths:
         self.sshd_conf = j("etc", "ssh", "sshd_config.d", "00-couchmix-dev.conf")
         self.rules = {name: j("etc", "udev", "rules.d", f"60-couchmix-{name}.rules") for name in RULES}
         self.boot_key = j("boot", "firmware", "couchmix-dev.pub")
+        self.boot_keys = (self.boot_key, j("boot", "couchmix-dev.pub"))
         self.dev = j("dev")  # /dev/uhid, which the rule gave the input group
         # sshd -t wants its privilege separation directory, which ssh.service
         # makes only as it starts: on a console where SSH never ran, it's not there.
@@ -750,11 +751,18 @@ class Helper:
     def boot(self):
         """The boot partition's key: in, developer mode on, the file renamed."""
         self.check_user()
-        path = self.paths.boot_key
-        try:
-            with open(path, "rb") as f:
-                text = f.read(BOOT_KEY_MAX).decode("utf-8", "replace")
-        except FileNotFoundError:
+        candidates = [self.paths.boot_key] + [p for p in getattr(self.paths, "boot_keys", ())
+                                              if p != self.paths.boot_key]
+        path = text = None
+        for candidate in candidates:
+            try:
+                with open(candidate, "rb") as f:
+                    text = f.read(BOOT_KEY_MAX).decode("utf-8", "replace")
+                path = candidate
+                break
+            except FileNotFoundError:
+                continue
+        if path is None:
             return "no key file"
         keys = key_lines(text)
         if not keys:

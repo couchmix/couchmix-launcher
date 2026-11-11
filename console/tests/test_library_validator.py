@@ -659,10 +659,42 @@ class ProgramRules(Base):
                      caps={"program_bytes": 1000})
         self.accepted(patch_declared_size(data, "bin/game", 256 * MiB), full=False)
 
+    @staticmethod
+    def _with_pt_load(raw, align, vaddr=None):
+        import struct
+        buf = bytearray(raw)
+        e_phoff, = struct.unpack_from("<Q", buf, 32)
+        e_phentsize, e_phnum = struct.unpack_from("<HH", buf, 54)
+        for i in range(e_phnum):
+            off = e_phoff + i * e_phentsize
+            p_type, p_flags, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, _ = struct.unpack_from("<IIQQQQQQ", buf, off)
+            if p_type == 1:
+                va = p_vaddr if vaddr is None else vaddr
+                struct.pack_into("<IIQQQQQQ", buf, off, p_type, p_flags, p_offset, va, va, p_filesz, p_memsz, align)
+        return bytes(buf)
+
+    def test_16kib_page_alignment(self):
+        # 16 KiB and 64 KiB PT_LOAD alignments run on both Pi 5 (16 KiB) and ROCK 5C (4 KiB).
+        self.accepted(cart(program=self._with_pt_load(elf(), 0x4000)))
+        self.accepted(cart(program=self._with_pt_load(elf(), 0x10000)))
+        # 4 KiB-only binaries (e.g. built with -z max-page-size=4096 on ROCK 5C) fail on Pi 5.
+        r = self.refused(cart(program=self._with_pt_load(elf(), 0x1000)), "bad_elf")
+        self.assertIn("16 KiB", r["detail"])
+        r = self.refused(cart(program=self._with_pt_load(elf(), 0x4000, vaddr=0x11000)), "bad_elf")
+        self.assertIn("16 KiB", r["detail"])
+
     def test_libraries_it_ships(self):
-        # lib/*.so beside the program: files like any other.
-        r = self.accepted(cart(files=[("lib/libfoo.so.1", elf(etype=3, needed=("libc.so.6",)), 0o100755)]))
-        self.assertEqual(r["files"], 3)
+        # Valid 16 KiB/64 KiB aarch64 shared libraries in lib/ (including ET_DYN without PT_INTERP) are accepted;
+        # 4 KiB-only or foreign-architecture ELF shared libraries in lib/ are refused as bad_elf.
+        r = self.accepted(cart(files=[("lib/libfoo.so.1", elf(etype=3, interp=None, needed=("libc.so.6",)), 0o100755),
+                                      ("lib/libbar.so", self._with_pt_load(elf(etype=3, interp=None), 0x4000), 0o100755)]))
+        self.assertEqual(r["files"], 4)
+        bad_4k = self._with_pt_load(elf(etype=3, interp=None, needed=("libc.so.6",)), 0x1000)
+        r = self.refused(cart(files=[("lib/libfoo.so.1", bad_4k, 0o100755)]), "bad_elf")
+        self.assertIn("lib/libfoo.so.1", r["detail"])
+        self.assertIn("16 KiB", r["detail"])
+        r = self.refused(cart(files=[("lib/libx86.so", x86_program(), 0o100755)]), "bad_elf")
+        self.assertIn("lib/libx86.so", r["detail"])
 
 
 class RuntimeRefusal(unittest.TestCase):
@@ -938,7 +970,9 @@ class RealCarts(Base):
     .cmx (milestone 021, task 2). A static one is there to be refused."""
 
     def carts(self):
-        found = sorted(glob.glob(os.path.join(CARTS, "*.cmx")) + glob.glob(os.path.join(FIXTURES, "*.cmx")))
+        bench = os.path.join(CONSOLE, "bench", "benchcart", "benchcart.cmx")
+        extra = [bench] if os.path.isfile(bench) else []
+        found = sorted(glob.glob(os.path.join(CARTS, "*.cmx")) + glob.glob(os.path.join(FIXTURES, "*.cmx")) + extra)
         if not found:
             self.skipTest("no .cmx carts built yet")
         return found

@@ -5,10 +5,11 @@ Documentation=file:///usr/local/libexec/couchmix-devmode
 # couchmix-dev.pub on the card's boot partition goes into the console
 # user's authorized_keys and turns developer mode on. The file is then
 # renamed couchmix-dev.pub.used (or .bad), so this runs once.
-ConditionPathExists=/boot/firmware/couchmix-dev.pub
-RequiresMountsFor=/boot/firmware
-# Raspberry Pi OS makes the host keys on a card's first boot.
-After=regenerate_ssh_host_keys.service
+ConditionPathExists=|/boot/firmware/couchmix-dev.pub
+ConditionPathExists=|/boot/couchmix-dev.pub
+# Wait for local filesystems (/boot/firmware or /boot); Raspberry Pi OS
+# makes the host keys on a card's first boot.
+After=local-fs.target regenerate_ssh_host_keys.service
 
 [Service]
 Type=oneshot

@@ -11,8 +11,25 @@ step_labwc_session() {
   if live && pkill -HUP -x -u "$(id -u)" labwc; then
     echo "labwc reloaded its config"
   fi
-  # Console autologin on tty1, which then execs labwc.
-  sudo raspi-config nonint do_boot_behaviour B2
+  # Console autologin on tty1, which then execs labwc (replaces Pi-only
+  # raspi-config do_boot_behaviour B2 so Pi 5 and ROCK 5C share the exact setup).
+  local autologin=/etc/systemd/system/getty@tty1.service.d/autologin.conf
+  local tmp
+  tmp=$(mktemp)
+  cat > "$tmp" <<EOF
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin $CM_USER --noclear %I \$TERM
+EOF
+  if ! sudo cmp -s "$tmp" "$autologin"; then
+    sudo install -D -m 644 "$tmp" "$autologin"
+    if live; then
+      sudo systemctl daemon-reload
+    fi
+  fi
+  rm -f "$tmp"
+  sudo systemctl set-default multi-user.target
+  sudo systemctl enable getty@tty1.service
   if ! grep -q couchmix-labwc "$CM_HOME/.bash_profile" 2>/dev/null; then
     cat >> "$CM_HOME/.bash_profile" <<'EOF'
 

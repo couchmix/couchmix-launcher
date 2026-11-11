@@ -121,19 +121,19 @@ Screenshots (grim, 1920x1080) and logs land in `launcher/results/`. The
 bench runs against this launcher when `COUCHMIX_LAUNCHER` is set; see
 `console/sim/run-checks.sh`, and `sim/init.sh` for the systemd sim.
 
-## On the Pi
+## On the Pi or ROCK 5C
 
-It's the default: `console/pi/deploy.sh` copies `launcher/` to
-`~/couchmix-launcher` along with the console services, and `console/pi/setup.sh`
-runs `install-pi.sh`, which installs PySide6 from apt (`packages.txt`) and
-puts this unit in place. To update only the launcher,
-from the Mac:
+It's the default on both Raspberry Pi 5 and Radxa ROCK 5C: `console/pi/deploy.sh`
+copies `launcher/` to `~/couchmix-launcher` along with the console services, and
+`console/pi/setup.sh` runs `install-pi.sh` (path kept stable on both boards),
+which installs PySide6 from apt (`packages.txt`) and puts this unit in place. To
+update only the launcher, from the Mac:
 
 ```sh
 launcher/deploy.sh --who "<who>" pi@couchmix.local [--units-only]
 ```
 
-It restarts the launcher, so it waits while someone else holds the Pi's
+It restarts the launcher, so it waits while someone else holds the console's
 claim (`console/pi/claim.sh`, the repo's `CLAUDE.md`); `--who` is your name
 on yours.
 
@@ -141,8 +141,8 @@ on yours.
 
 For development: arrows, Enter (A), Escape (B), Backspace (X), Page Up and
 Down (LB, RB), F1 or Home (Home), F2 (Y), F3 or the Menu key (Start, the
-Options button), and the power key (the power menu, as the Pi's power
-button). On Add a game, typing and
+Options button), and the power key (the power menu, as the Pi 5's `pwr_button`
+or ROCK 5C's `rk805 pwrkey` physical power button). On Add a game, typing and
 Ctrl+V go into the field and Home and End move the caret.
 
 ## Home and the buttons
@@ -232,7 +232,9 @@ The Developer mode screen, laid out as the pairing screen:
 
 With it on, Settings says so beside About ("Developer mode on"), and one
 A on the version line opens the screen. couchmix-system does the work
-(its `devmode.py`).
+(its `devmode.py`). About also shows the board's `Model` (from
+`/proc/device-tree/model`, such as Raspberry Pi 5 or Radxa ROCK 5C) when
+known, along with uptime, temperature, and throttling on boards that report it.
 
 ## Wi-Fi and the first-time setup
 
@@ -343,8 +345,9 @@ the library a pad that's gone silent still counts as connected: the kernel
 drops one that's really gone, within the 5 s link supervision timeout
 couchmix-bt gives each gamepad. Mid-game one silent for about 5 s counts as
 gone: the game is paused at once, and the pairing screen comes over it
-without waiting for the kernel (milestone 015). The Pi's power button
-opens the power menu (Restart, Shut down, Cancel). Restart and Shut down's
+without waiting for the kernel (milestone 015). The console's physical power
+button (`pwr_button` on Pi 5, `rk805 pwrkey` on ROCK 5C) opens the power menu
+(Restart, Shut down, Cancel), including while a game is in front. Restart and Shut down's
 confirm, there and in Settings, opens on Cancel: A presses the focused
 button.
 
