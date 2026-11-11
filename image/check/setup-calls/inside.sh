@@ -21,17 +21,17 @@ else
   printf 'IMAGE=couchmix-test\nREVISION=test\n' > /etc/couchmix-release
 fi
 # The code, as deploy.sh lays it out (its excludes).
-for d in spike:couchmix-spike launcher:couchmix-launcher system:couchmix-system; do
+for d in console:couchmix-console launcher:couchmix-launcher system:couchmix-system; do
   cp -a "/repo/${d%%:*}" "$H/${d#*:}"
   echo test > "$H/${d#*:}/REVISION"
 done
 find "$H" -name __pycache__ -prune -exec rm -rf {} +
-rm -rf "$H/couchmix-spike/results" "$H/couchmix-launcher/results" "$H/couchmix-spike/carts/thirdparty"
+rm -rf "$H/couchmix-console/results" "$H/couchmix-launcher/results" "$H/couchmix-console/carts/thirdparty"
 # What's there already: the shim built from this source, cloud-init off, a
 # command line with what setup.sh adds (the dev Pi's).
 mkdir -p "$H/couchmix/lib"
 touch "$H/couchmix/lib/couchmix-shim.so"
-cat "$H/couchmix-spike/runner/shim.c" "$H/couchmix-spike/runner/shim_pulse.c" "$H/couchmix-spike/runner/shim_pulse.h" "$H/couchmix-spike/runner/Makefile" | sha256sum | cut -d' ' -f1 \
+cat "$H/couchmix-console/runner/shim.c" "$H/couchmix-console/runner/shim_pulse.c" "$H/couchmix-console/runner/shim_pulse.h" "$H/couchmix-console/runner/Makefile" | sha256sum | cut -d' ' -f1 \
   > "$H/couchmix/lib/couchmix-shim.stamp"
 chown -R "$U:$U" "$H"
 mkdir -p /etc/cloud /boot/firmware
@@ -42,7 +42,7 @@ touch /tmp/calls.log
 chmod 666 /tmp/calls.log
 rc=0
 runuser -u "$U" -- env -i HOME="$H" USER="$U" LOGNAME="$U" PATH=/repo/image/check/setup-calls/stubs:/usr/bin:/bin \
-  CALLS=/tmp/calls.log TERM=dumb bash -c "cd $H && bash couchmix-spike/pi/setup.sh" > /tmp/setup.out 2>&1 || rc=$?
+  CALLS=/tmp/calls.log TERM=dumb bash -c "cd $H && bash couchmix-console/pi/setup.sh" > /tmp/setup.out 2>&1 || rc=$?
 cat /tmp/calls.log
 echo "exit $rc"
 if [ "$rc" != 0 ]; then

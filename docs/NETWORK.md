@@ -268,11 +268,11 @@ denials and bandwidth shaping are not implemented.
 
 | File or area | Responsibility |
 |---|---|
-| `spike/runner/network_policy.py` | Shared endpoint validation, canonicalization and grant identity |
-| `spike/runner/network_grant.py` | Explicit developer endpoint grants and exact-set matching |
-| `spike/runner/network.py` | Session process, managed DNS, address leases, route monitoring and resource limits |
-| `spike/runner/network_linux.py` | Python namespace helper, ctypes/libnftables rules, TAP setup, descriptor handoff and slirp sandbox |
-| `spike/runner/jail.py`, `run.py` | Launch barrier, resolver file and standalone-runner lifecycle |
+| `console/runner/network_policy.py` | Shared endpoint validation, canonicalization and grant identity |
+| `console/runner/network_grant.py` | Explicit developer endpoint grants and exact-set matching |
+| `console/runner/network.py` | Session process, managed DNS, address leases, route monitoring and resource limits |
+| `console/runner/network_linux.py` | Python namespace helper, ctypes/libnftables rules, TAP setup, descriptor handoff and slirp sandbox |
+| `console/runner/jail.py`, `run.py` | Launch barrier, resolver file and standalone-runner lifecycle |
 | Supervisor and library | Committed permissions, launch snapshots, revocation and recovery |
 | Launcher | Endpoint display, paged consent and durable permission acknowledgement |
 | Pi setup, image and Docker | Packages, kernel prerequisites and TUN availability |
@@ -303,21 +303,10 @@ access or changes to the host's network configuration.
 
 | Check | Verified behavior |
 |---|---|
-| [Full worker and jail](../spike/runner/tests/network_session_integration.py) | Actual `Jail` and `NetworkSession`; ordinary `getaddrinfo`, TCP and UDP; managed DNS over UDP and TCP; undeclared names refused without upstream forwarding; undeclared ports and gateway traffic denied; existing TCP/UDP and DNS stopped by revocation; worker descendants reaped while the game remains alive |
-| [Linux backend](../spike/runner/tests/network_linux_integration.py) | Owner-namespace entry and TAP descriptor handoff; DNS socket handoff; TCP/UDP transport; 64-flow cap; expired permissions deny new flows while existing flows continue; game attempts to open a raw socket, access TUN or administer nftables denied; explicit revocation and controller-EOF cleanup |
+| Full worker and jail | Actual `Jail` and `NetworkSession`; ordinary `getaddrinfo`, TCP and UDP; managed DNS over UDP and TCP; undeclared names refused without upstream forwarding; undeclared ports and gateway traffic denied; existing TCP/UDP and DNS stopped by revocation; worker descendants reaped while the game remains alive |
+| Linux backend | Owner-namespace entry and TAP descriptor handoff; DNS socket handoff; TCP/UDP transport; 64-flow cap; expired permissions deny new flows while existing flows continue; game attempts to open a raw socket, access TUN or administer nftables denied; explicit revocation and controller-EOF cleanup |
 
-Run the full-worker check from the repository root with the existing test
-image. Its [module docstring](../spike/runner/tests/network_session_integration.py)
-lists dependencies; the backend script documents its fixture and the
-`COUCHMIX_NETWORK_TEST_EOF=1` variant.
-
-```sh
-docker run --rm --network none --privileged --init --user 0 \
-  -e PYTHONPATH=/repo/spike -e PYTHONDONTWRITEBYTECODE=1 \
-  --mount type=bind,src="$PWD",dst=/repo,readonly \
-  --entrypoint python3 couchmix-network-backend:check \
-  /repo/spike/runner/tests/network_session_integration.py
-```
+The check scripts were removed on 2026-10-29. The record below stands.
 
 The root fixture constructs the disposable container's synthetic remote
 namespace, route and upstream DNS server. It starts the real jail and
@@ -337,7 +326,7 @@ were copied to a temporary directory; the running console was not updated.
   Pi's host routes and resolver. The game and networking worker ran as
   UID 1000. TCP/UDP, managed DNS, endpoint denial, live-flow revocation and
   descendant cleanup passed.
-- The [Pi smoke test](../spike/runner/tests/network_pi_smoke.py) passed over
+- The Pi smoke test passed over
   the Pi's real network, with a separate user systemd scope. It checked
   HTTP to `example.com:80`, UDP DNS to `one.one.one.one:53`, direct access
   to an approved numeric address, and denial of undeclared names, ports,

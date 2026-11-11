@@ -1,0 +1,582 @@
+"""The jail a game runs in (docs/MILESTONE_021.md, "The jail"): the bwrap
+command line, the seccomp filter, and finding the game's pid.
+
+    j = Jail(root, save_dir, manifest.Manifest(...), heartbeat_fd=w, control_fd=r)
+    argv, fds = j.build()        # run argv with pass_fds=fds, then j.close()
+    pid = j.game_pid(timeout)    # the game's pid outside, once bwrap has said
+
+bwrap runs the game as the only thing in new user, pid, network, ipc, uts
+and cgroup namespaces: /usr read-only, the cart's tree read-only at /app,
+its saves at /save, its shader cache at /var/cache/mesa (when it's given
+one), a tmpfs /tmp, the GPU's nodes, its pads (the clones in
+/dev/couchmix-pads, as /dev/input), the Wayland, PipeWire and PipeWire's
+PulseAudio sockets, the shim, and nothing else. No capabilities, and a
+seccomp filter on top. Needs bubblewrap and python3-seccomp.
+"""
+
+import errno
+import json
+import os
+import pwd
+import select
+import stat
+import threading
+import time
+
+from runner import wayland
+
+try:
+    import seccomp
+except ImportError:  # the Mac's Python: build() needs it, the rest doesn't
+    seccomp = None
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BWRAP = "bwrap"
+JAIL_SHIM = "/run/couchmix/couchmix-shim.so"
+JAIL_DISK_AUDIO = "/run/couchmix/disk-audio.raw"
+TMP_BYTES = 256 << 20
+# The game's own shader cache (the supervisor's caches/<id>/): Mesa's
+# compiled shaders and pipelines, kept from one launch to the next so a
+# game doesn't compile them all again each time. Not saves: apart from
+# them, not counted in their space, not synced, cleared when the game is
+# removed. Mesa keeps it under CACHE_MESA_MAX; anything past CACHE_CAP is
+# the game's own doing, and the supervisor ends it for that.
+JAIL_CACHE = "/var/cache/mesa"
+CACHE_MESA_MAX = "128M"
+CACHE_CAP = 256 << 20
+# The game's pads: couchmix-input's clones of the real ones, whose nodes are
+# made here (console/input/virtualpad.py). The jail's /dev/input is this, so
+# a game never sees a real pad or a keyboard.
+PADS_DIR = "/dev/couchmix-pads"
+APP_ID = "couchmix-game"
+
+# Where the shim is looked for, first found wins.
+SHIM_PLACES = (
+    os.environ.get("COUCHMIX_SHIM") or "",
+    os.path.join(HERE, "couchmix-shim.so"),
+    os.path.expanduser("~/couchmix/lib/couchmix-shim.so"),
+    "/usr/local/lib/couchmix/couchmix-shim.so",
+)
+
+# Files from the host's /etc a game's libraries read.
+ETC = ("/etc/ld.so.cache", "/etc/localtime", "/etc/drirc", "/etc/fonts", "/etc/alsa",
+       "/etc/pipewire", "/etc/gai.conf")
+
+# What Mesa needs to find the GPU from its render node (libdrm reads the
+# device's sysfs entry). Read-only.
+SYSFS = ("/sys/dev/char", "/sys/devices", "/sys/class/drm", "/sys/bus/platform")
+
+# Passed on from the runner's own environment.
+PASS_PREFIXES = ("SDL_", "MESA_", "LIBGL_", "GALLIUM_", "EGL_", "LC_", "V3D_")
+PASS_KEYS = ("LANG", "LANGUAGE", "TZ")
+
+# The seccomp filter: allow by default, deny these (Flatpak's list, plus
+# io_uring, whose operations seccomp can't see). (syscall, errno, why)
+DENY = (
+    ("io_uring_setup", errno.ENOSYS, "io_uring bypasses seccomp"),
+    ("io_uring_enter", errno.ENOSYS, "io_uring bypasses seccomp"),
+    ("io_uring_register", errno.ENOSYS, "io_uring bypasses seccomp"),
+    ("clone3", errno.ENOSYS, "its flags are behind a pointer: glibc falls back to clone"),
+    ("ptrace", errno.EPERM, "another process's memory"),
+    ("process_vm_readv", errno.EPERM, "another process's memory"),
+    ("process_vm_writev", errno.EPERM, "another process's memory"),
+    ("mount", errno.EPERM, "mounts"),
+    ("umount2", errno.EPERM, "mounts"),
+    ("pivot_root", errno.EPERM, "mounts"),
+    ("chroot", errno.EPERM, "mounts"),
+    ("mount_setattr", errno.EPERM, "mounts"),
+    ("move_mount", errno.EPERM, "mounts"),
+    ("open_tree", errno.EPERM, "mounts"),
+    ("fsopen", errno.EPERM, "mounts"),
+    ("fsconfig", errno.EPERM, "mounts"),
+    ("fsmount", errno.EPERM, "mounts"),
+    ("fspick", errno.EPERM, "mounts"),
+    ("unshare", errno.EPERM, "new namespaces"),
+    ("setns", errno.EPERM, "other namespaces"),
+    ("keyctl", errno.EPERM, "the kernel keyring"),
+    ("add_key", errno.EPERM, "the kernel keyring"),
+    ("request_key", errno.EPERM, "the kernel keyring"),
+    ("userfaultfd", errno.EPERM, "a common exploit primitive"),
+    ("bpf", errno.EPERM, "kernel programs"),
+    ("perf_event_open", errno.EPERM, "kernel profiling"),
+    ("init_module", errno.EPERM, "kernel modules"),
+    ("finit_module", errno.EPERM, "kernel modules"),
+    ("delete_module", errno.EPERM, "kernel modules"),
+    ("kexec_load", errno.EPERM, "another kernel"),
+    ("kexec_file_load", errno.EPERM, "another kernel"),
+    ("reboot", errno.EPERM, "the machine"),
+    ("swapon", errno.EPERM, "the machine"),
+    ("swapoff", errno.EPERM, "the machine"),
+    ("quotactl", errno.EPERM, "the machine"),
+    ("settimeofday", errno.EPERM, "the clock"),
+    ("clock_settime", errno.EPERM, "the clock"),
+    ("clock_adjtime", errno.EPERM, "the clock"),
+    ("adjtimex", errno.EPERM, "the clock"),
+    ("syslog", errno.EPERM, "the kernel log"),
+    ("acct", errno.EPERM, "process accounting"),
+    ("vhangup", errno.EPERM, "terminals"),
+    ("open_by_handle_at", errno.EPERM, "files outside the jail"),
+    ("name_to_handle_at", errno.EPERM, "files outside the jail"),
+    ("fanotify_init", errno.EPERM, "watching the filesystem"),
+)
+CLONE_NEWUSER = 0x10000000
+TIOCSTI = 0x5412
+TIOCLINUX = 0x541C
+FALLOC_FL_KEEP_SIZE = 0x01
+
+
+def check_program(root, man):
+    """The tree's program checked as the validator does: a regular file in
+    the tree (no symlink on the way), a dynamically linked aarch64 ELF that
+    may load its graphics libraries at runtime. Refused if not; returns
+    its ELF facts. The first-frame deadline verifies presentation."""
+    from runner import manifest
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        parts = man.exec[0].split("/")
+        for part in parts[:-1]:
+            try:
+                nfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            except OSError:
+                raise manifest.Refused("bad_exec", f"the program {man.exec[0]} isn't in the cart") from None
+            os.close(fd)
+            fd = nfd
+        try:
+            pfd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+        except OSError:
+            raise manifest.Refused("bad_exec", f"the program {man.exec[0]} isn't in the cart") from None
+    finally:
+        os.close(fd)
+    try:
+        st = os.fstat(pfd)
+        if not stat.S_ISREG(st.st_mode):
+            raise manifest.Refused("bad_exec", f"the program {man.exec[0]} isn't a file")
+        info = manifest.elf_info(lambda off, n: os.pread(pfd, n, off), st.st_size, f"the program {man.exec[0]}")
+    finally:
+        os.close(pfd)
+    manifest.check_interp(info, f"the program {man.exec[0]}")
+    return info
+
+
+def find_shim():
+    for p in SHIM_PLACES:
+        if p and os.path.isfile(p):
+            return p
+    return None
+
+
+def dri_nodes():
+    """The GPU's nodes a game needs (none in the sim: software GL): every
+    render node and every card node. On the Pi 5 Mesa renders on v3d's
+    render node through the display's card (vc4, kmsro); without that
+    card it falls back to llvmpipe (4 fps for 34 on the GPU, 2026-10-16).
+    The compositor is that card's DRM master, and a client that didn't
+    open it first can't become master, so a game can't set modes or take
+    the screen. v3d's own card (card0) has no connector: nothing to set a
+    mode on, and none of v3d's ioctls needs master, so a game may have it
+    too. Mesa's v3dv asks libdrm for each GPU's primary node and opens it
+    (VK_EXT_physical_device_drm's hasPrimary); without it, it logged
+    "Opening  failed" with an empty path at every start (2026-10-16)."""
+    try:
+        names = os.listdir("/dev/dri")
+    except OSError:
+        return []
+    return [os.path.join("/dev/dri", n) for n in sorted(names) if n.startswith(("renderD", "card"))]
+
+
+def seccomp_filter_fd():
+    """A memfd holding the filter's BPF program, at offset 0, inheritable."""
+    if seccomp is None:
+        raise RuntimeError("python3-seccomp isn't installed")
+    f = seccomp.SyscallFilter(defaction=seccomp.ALLOW)
+    for name, err, _ in DENY:
+        try:
+            f.add_rule(seccomp.ERRNO(err), name)
+        except (RuntimeError, ValueError, OSError):
+            pass  # not on this machine
+    # Only clone without CLONE_NEWUSER (bwrap's --disable-userns also says so).
+    f.add_rule(seccomp.ERRNO(errno.EPERM), "clone", seccomp.Arg(0, seccomp.MASKED_EQ, CLONE_NEWUSER, CLONE_NEWUSER))
+    # No pushing keys into a terminal.
+    for cmd in (TIOCSTI, TIOCLINUX):
+        f.add_rule(seccomp.ERRNO(errno.EPERM), "ioctl", seccomp.Arg(1, seccomp.MASKED_EQ, 0xFFFFFFFF, cmd))
+    # The default persona only (no ADDR_NO_RANDOMIZE, READ_IMPLIES_EXEC...).
+    f.add_rule(seccomp.ERRNO(errno.EPERM), "personality", seccomp.Arg(0, seccomp.NE, 0))
+    # No blocks past a file's size (fallocate with FALLOC_FL_KEEP_SIZE, which
+    # a hole punched needs too): the save and cache caps count sizes, and
+    # these would fill the card where they don't look. EOPNOTSUPP, as a
+    # filesystem without them says; mode 0 (posix_fallocate, GLib's), which
+    # grows the size, still works.
+    f.add_rule(seccomp.ERRNO(errno.EOPNOTSUPP), "fallocate",
+               seccomp.Arg(1, seccomp.MASKED_EQ, FALLOC_FL_KEEP_SIZE, FALLOC_FL_KEEP_SIZE))
+    fd = os.memfd_create("couchmix-seccomp", 0)
+    with os.fdopen(os.dup(fd), "wb") as out:
+        f.export_bpf(out)
+    os.lseek(fd, 0, os.SEEK_SET)
+    return fd
+
+
+def _memfd(name, data):
+    fd = os.memfd_create(name, 0)
+    os.write(fd, data)
+    os.lseek(fd, 0, os.SEEK_SET)
+    return fd
+
+
+class Jail:
+    """One launch's jail. build() makes the fds bwrap reads and returns the
+    command; close() closes them once bwrap has started (or failed to)."""
+
+    def __init__(self, root, save_dir, man, *, heartbeat_fd=None, control_fd=None, fullscreen=False,
+                 environ=None, extra_env=None, input_dir=PADS_DIR, dri=None, bwrap=BWRAP, shim=None,
+                 die_with_parent=True, cache_dir=None, network=False):
+        self.root = os.path.abspath(root)
+        self.save_dir = os.path.abspath(save_dir)
+        # Without one, Mesa's cache is in /tmp with the rest, and goes with it.
+        self.cache_dir = os.path.abspath(cache_dir) if cache_dir else None
+        self.man = man
+        self.heartbeat_fd = heartbeat_fd
+        self.control_fd = control_fd
+        self.fullscreen = fullscreen
+        self.environ = dict(os.environ if environ is None else environ)
+        self.extra_env = dict(extra_env or {})
+        self.input_dir = input_dir
+        self.dri = dri_nodes() if dri is None else list(dri)
+        self.bwrap = bwrap
+        # The supervisor's jails outlive it, as the old runner did: the next
+        # supervisor SIGTERMs a game left behind, so it saves (reap_stale).
+        self.die_with_parent = die_with_parent
+        self.network = network
+        self.network_block_r = None
+        self.network_block_w = None
+        self.resolv_fd = None
+        self.network_lock = threading.Lock()
+        self.shim = shim or find_shim()
+        self.uid, self.gid = os.getuid(), os.getgid()
+        try:
+            self.user = pwd.getpwuid(self.uid).pw_name
+        except KeyError:
+            self.user = "couch"
+        self.fds = []
+        self.wayland = None  # the game's security-context socket, until release()
+        # bwrap's info fd, read once (read_info): what it has said so far,
+        # and one reader at a time.
+        self.info_r = None
+        self.info_buf = b""
+        self.info_lock = threading.Lock()
+        self.child_pid = None  # the jail's first process, outside: bwrap's reaper
+        self.namespace_ids = {}
+
+    def env(self):
+        """The game's whole environment."""
+        uid = self.uid
+        e = {}
+        for k, v in self.environ.items():
+            if k.startswith(PASS_PREFIXES) or k in PASS_KEYS:
+                e[k] = v
+        e.update({
+            "HOME": "/save", "PATH": "/usr/bin:/bin", "USER": self.user, "LOGNAME": self.user,
+            "TMPDIR": "/tmp", "XDG_RUNTIME_DIR": f"/run/user/{uid}",
+            # Caches (fontconfig's, a game's own) aren't saves: they'd
+            # count against the save space, and come back on their own.
+            # Mesa's shaders are kept in the game's cache, when it has one.
+            "XDG_CACHE_HOME": "/tmp/.cache",
+            "SDL_VIDEO_WAYLAND_WMCLASS": APP_ID, "SDL_VIDEO_X11_WMCLASS": APP_ID, "SDL_APP_ID": APP_ID,
+            "SDL_APP_NAME": APP_ID, "SDL_AUDIO_DEVICE_APP_NAME": APP_ID,
+            # Pads through evdev only: with hidraw, SDL's HIDAPI drivers
+            # and couchmix-input would each send pads their own commands.
+            "SDL_JOYSTICK_HIDAPI": "0",
+            # The bottom face button is A, whatever is printed on it.
+            "SDL_GAMECONTROLLER_USE_BUTTON_LABELS": "0",
+            # SDL drops pad input without keyboard focus otherwise.
+            "SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS": "1",
+            # No udev events cross the user namespace: SDL watches
+            # /dev/input with inotify instead.
+            "SDL_JOYSTICK_DISABLE_UDEV": "1",
+            "LD_LIBRARY_PATH": "/app/lib",
+            "COUCHMIX_SAVE_DIR": "/save", "COUCHMIX_SAVE_MAX": str(self.man.save_max),
+            # The shim gives every window the game makes this app id, SDL's
+            # or not (GLFW sets none): labwc's rules and the supervisor's
+            # focus and close find the game's window by it.
+            "COUCHMIX_APP_ID": APP_ID,
+            # No pointer on the couch: the shim hides the cursor over the
+            # game's windows, whichever way it sets one.
+            "COUCHMIX_HIDE_CURSOR": "1",
+        })
+        if not self.man.native_scale:
+            # Every output at scale 1, at its logical size: a 4K TV, which
+            # couchmix-system runs at scale 2, is a 1920x1080 screen to
+            # the game, and labwc scales what it draws up to the TV.
+            e["COUCHMIX_HIDE_SCALE"] = "1"
+        if self.shim:
+            e["LD_PRELOAD"] = JAIL_SHIM
+        if self.cache_dir:
+            e["MESA_SHADER_CACHE_DIR"] = JAIL_CACHE
+            e["MESA_SHADER_CACHE_MAX_SIZE"] = CACHE_MESA_MAX
+        if self.wayland_socket():
+            e["WAYLAND_DISPLAY"] = "wayland-0"
+            e["XDG_SESSION_TYPE"] = "wayland"
+            e.setdefault("SDL_VIDEODRIVER", "wayland")
+        if self.heartbeat_fd is not None:
+            e["COUCHMIX_HEARTBEAT_FD"] = str(self.heartbeat_fd)
+        if self.control_fd is not None:
+            e["COUCHMIX_CONTROL_FD"] = str(self.control_fd)
+        if self.fullscreen:
+            e["COUCHMIX_FULLSCREEN"] = "1"
+        if self.disk_audio():
+            # SDL2's name for the file, and SDL3's (which otherwise writes
+            # to its working directory, /app, read-only).
+            e["SDL_DISKAUDIOFILE"] = JAIL_DISK_AUDIO
+            e["SDL_AUDIO_DISK_OUTPUT_FILE"] = JAIL_DISK_AUDIO
+        e.update(self.extra_env)
+        e.update(self.man.env)  # the manifest can't set any key above
+        return e
+
+    def runtime_dir(self):
+        return self.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{self.uid}"
+
+    def display_socket(self):
+        """The compositor's own socket, or None."""
+        d = self.environ.get("WAYLAND_DISPLAY")
+        if not d:
+            return None
+        p = d if d.startswith("/") else os.path.join(self.runtime_dir(), d)
+        return p if os.path.exists(p) else None
+
+    def wayland_socket(self):
+        """The socket the game gets as its wayland-0: its security context's
+        once build() has made it (labwc keeps screen capture, a virtual
+        keyboard and the like from clients on it)."""
+        if self.wayland is not None:
+            return self.wayland.path
+        return self.display_socket()
+
+    def disk_audio(self):
+        p = self.environ.get("SDL_DISKAUDIOFILE")
+        return p if p and self.environ.get("SDL_AUDIODRIVER") == "disk" else None
+
+    def argv(self, seccomp_fd, passwd_fd, group_fd, info_fd):
+        rt = f"/run/user/{self.uid}"
+        a = [self.bwrap,
+             "--unshare-user", "--unshare-pid", "--unshare-net", "--unshare-ipc", "--unshare-uts",
+             "--unshare-cgroup-try", "--disable-userns", "--assert-userns-disabled",
+             "--hostname", "couchmix", "--clearenv",
+             "--ro-bind", "/usr", "/usr",
+             "--symlink", "usr/lib", "/lib", "--symlink", "usr/bin", "/bin", "--symlink", "usr/sbin", "/sbin"]
+        if self.die_with_parent:
+            a.insert(1, "--die-with-parent")
+        if os.path.isdir("/usr/lib64"):
+            a += ["--symlink", "usr/lib64", "/lib64"]
+        for p in ETC:
+            a += ["--ro-bind-try", p, p]
+        if self.network:
+            a += ["--ro-bind-data", str(self.resolv_fd), "/etc/resolv.conf",
+                  "--block-fd", str(self.network_block_r)]
+        a += ["--file", str(passwd_fd), "/etc/passwd", "--file", str(group_fd), "/etc/group",
+              "--ro-bind", self.root, "/app", "--bind", self.save_dir, "/save",
+              "--size", str(TMP_BYTES), "--tmpfs", "/tmp",
+              "--proc", "/proc", "--dev", "/dev"]
+        if self.cache_dir:
+            a += ["--bind", self.cache_dir, JAIL_CACHE]
+        for node in self.dri:
+            a += ["--dev-bind", node, node]
+        if self.dri:
+            for p in SYSFS:
+                a += ["--ro-bind-try", p, p]
+        if self.input_dir and os.path.isdir(self.input_dir):
+            a += ["--dev-bind", self.input_dir, "/dev/input"]
+        else:  # no pads to give it: an empty /dev/input, which SDL watches
+            a += ["--dir", "/dev/input"]
+        a += ["--tmpfs", "/run", "--perms", "0700", "--dir", rt]
+        way = self.wayland_socket()
+        if way:
+            a += ["--ro-bind", way, f"{rt}/wayland-0"]
+        # Sound: PipeWire's own socket, and its PulseAudio one, which SDL2
+        # tries before PipeWire's (then ALSA, which has no device here),
+        # as do libpulse and OpenAL. Both are the same PipeWire.
+        a += ["--ro-bind-try", os.path.join(self.runtime_dir(), "pipewire-0"), f"{rt}/pipewire-0",
+              "--ro-bind-try", os.path.join(self.runtime_dir(), "pulse", "native"), f"{rt}/pulse/native"]
+        if self.shim:
+            a += ["--ro-bind", self.shim, JAIL_SHIM]
+        audio = self.disk_audio()
+        if audio:
+            a += ["--bind", audio, JAIL_DISK_AUDIO]
+        # The jail's own root (where /etc's files and the mount points
+        # are) read-only too; /tmp, /save, /var/cache/mesa, /run and /dev
+        # stay writable.
+        a += ["--remount-ro", "/", "--chdir", "/app"]
+        for k, v in sorted(self.env().items()):
+            a += ["--setenv", k, v]
+        a += ["--seccomp", str(seccomp_fd), "--info-fd", str(info_fd),
+              "--", "/app/" + self.man.exec[0]] + self.man.exec[1:]
+        return a
+
+    def build(self):
+        """(argv, pass_fds): run argv with these fds inherited. With a
+        compositor, the game's Wayland socket is a security context made
+        here; release() ends it once the game has. Raises
+        wayland.WaylandError if the compositor won't make one."""
+        display = self.display_socket()
+        if display and self.wayland is None:
+            path = os.path.join(self.runtime_dir(), f"couchmix-game-{os.getpid()}-{id(self) & 0xFFFFFF:x}.wayland")
+            self.wayland = wayland.SecurityContext.open(display, path)
+        audio = self.disk_audio()
+        if audio and not os.path.exists(audio):
+            open(audio, "ab").close()
+        passwd = (f"{self.user}:x:{self.uid}:{self.gid}:Couchmix game:/save:/usr/sbin/nologin\n"
+                  "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n").encode()
+        group = f"{self.user}:x:{self.gid}:\nnogroup:x:65534:\n".encode()
+        sec = seccomp_filter_fd()
+        pw = _memfd("couchmix-passwd", passwd)
+        gr = _memfd("couchmix-group", group)
+        self.info_r, info_w = os.pipe()
+        os.set_inheritable(info_w, True)
+        for fd in (sec, pw, gr):
+            os.set_inheritable(fd, True)
+        self.fds = [sec, pw, gr, info_w]
+        if self.network:
+            self.network_block_r, self.network_block_w = os.pipe()
+            self.resolv_fd = _memfd("couchmix-resolv", b"nameserver 127.0.0.53\noptions timeout:1 attempts:2\n")
+            self.fds.extend((self.network_block_r, self.resolv_fd))
+        argv = self.argv(sec, pw, gr, info_w)
+        fds = list(self.fds)
+        for fd in (self.heartbeat_fd, self.control_fd):
+            if fd is not None:
+                os.set_inheritable(fd, True)
+                fds.append(fd)
+        return argv, fds
+
+    def release(self):
+        """The game is over: its Wayland socket goes (and close()), and
+        bwrap's info fd unless a reader has it, which closes it as bwrap's
+        end goes."""
+        self.close()
+        self.release_network()
+        if self.wayland is not None:
+            self.wayland.close()
+            self.wayland = None
+        if self.info_lock.acquire(blocking=False):
+            try:
+                self._close_info()
+            finally:
+                self.info_lock.release()
+
+    def close(self):
+        """Closes the fds bwrap was given (once it has been started)."""
+        for fd in self.fds:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        self.fds = []
+
+    def release_network(self):
+        """Release bwrap only after network setup or complete teardown.
+
+        EOF also releases bwrap's barrier: callers must tear down any
+        partial transport before releasing a failed launch offline.
+        """
+        with self.network_lock:
+            fd, self.network_block_w = self.network_block_w, None
+            if fd is not None:
+                try:
+                    os.write(fd, b"1")
+                except OSError:
+                    pass
+                finally:
+                    os.close(fd)
+
+    def read_info(self, timeout):
+        """The jail's first process's pid outside it, from bwrap's info fd,
+        or None if it didn't say within timeout (it failed, or is slow).
+
+        From any thread (the supervisor's find_game, and whatever else asks
+        game_pid): one reads at a time, since two readers of the fd would
+        each get part of what bwrap wrote, and the others wait for it, up
+        to their own timeout. What's read is kept, so a later call goes on
+        from it; the fd is closed once bwrap has said, or gone."""
+        deadline = time.monotonic() + timeout
+        if not self.info_lock.acquire(timeout=max(0.0, timeout)):
+            return self.child_pid
+        try:
+            while self.child_pid is None and self.info_r is not None:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                r, _, _ = select.select([self.info_r], [], [], left)
+                if not r:
+                    break
+                chunk = os.read(self.info_r, 4096)
+                if not chunk:  # bwrap's gone, or closed it without a word
+                    self._close_info()
+                    break
+                self.info_buf += chunk
+                try:
+                    info = json.loads(self.info_buf)
+                    self.child_pid = int(info["child-pid"])
+                    self.namespace_ids = {k: v for k, v in info.items() if k.endswith("-namespace")}
+                except (ValueError, KeyError, TypeError):
+                    continue
+            if self.child_pid is not None:
+                self._close_info()
+            return self.child_pid
+        finally:
+            self.info_lock.release()
+
+    def _close_info(self):
+        """Under info_lock."""
+        if self.info_r is not None:
+            try:
+                os.close(self.info_r)
+            except OSError:
+                pass
+            self.info_r = None
+
+    def game_pid(self, timeout=2.0):
+        """The game's pid outside the jail: the only child of bwrap's
+        reaper. None if there's none within timeout."""
+        deadline = time.monotonic() + timeout
+        child = self.read_info(timeout)
+        if child is None:
+            return None
+        while True:
+            kids = children(child)
+            if kids:
+                return kids[0]
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.01)
+
+
+def children(pid):
+    """pid's children, from /proc (the kernel's list, else a scan)."""
+    try:
+        with open(f"/proc/{pid}/task/{pid}/children") as f:
+            return [int(x) for x in f.read().split()]
+    except OSError:
+        pass
+    out = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat") as f:
+                stat = f.read()
+        except OSError:
+            continue
+        # comm can hold spaces and parentheses: the fields start after the last ")".
+        fields = stat[stat.rfind(")") + 2:].split()
+        if len(fields) > 1 and fields[1] == str(pid):
+            out.append(int(name))
+    return sorted(out)
+
+
+def exit_reason(rc):
+    """bwrap's exit status as (signal number or None, exit code or None):
+    bwrap exits 128 + n for a game killed by signal n."""
+    if rc is None:
+        return None, None
+    if rc < 0:
+        return -rc, None
+    if 128 < rc < 128 + 65:
+        return rc - 128, None
+    return None, rc

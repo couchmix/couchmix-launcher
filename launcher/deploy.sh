@@ -1,10 +1,10 @@
 #!/bin/sh
-# From the Mac: copy the launcher to the Pi and install it there. The spike
-# (spike/pi/deploy.sh) must be on the Pi already: it has the services the
-# launcher talks to.
+# From the Mac: copy the launcher to the Pi and install it there. The console
+# services (console/pi/deploy.sh) must be on the Pi already: the launcher
+# talks to them.
 #   launcher/deploy.sh [--who WHO] [--no-wait] pi@couchmix.local [install-pi.sh args]
 # It restarts the launcher, so it waits while someone else holds the Pi's
-# claim (spike/pi/claim.sh); --who, or $COUCHMIX_WHO, is your name on it,
+# claim (console/pi/claim.sh); --who, or $COUCHMIX_WHO, is your name on it,
 # and --no-wait gives up instead (exit 75).
 set -eu
 usage="usage: launcher/deploy.sh [--who WHO] [--no-wait] user@host [install-pi.sh args]"
@@ -22,7 +22,7 @@ done
 HOST=$1
 shift
 cd "$(dirname "$0")"
-../spike/pi/claim.sh "$HOST" wait ${WHO:+"$WHO"} $NOWAIT
+../console/pi/claim.sh "$HOST" wait ${WHO:+"$WHO"} $NOWAIT
 rsync -az --delete --exclude results/ --exclude '__pycache__/' ./ "$HOST:couchmix-launcher/"
 # The copy on the Pi has no .git: Settings > About reads this.
 git describe --always --dirty --abbrev=12 | ssh "$HOST" 'cat > couchmix-launcher/REVISION'

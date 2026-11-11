@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """The launcher itself, headless: the backend and its QML in an offscreen
-window, driven with pad presses and keys against the spike's fake library
-supervisor (spike/tests/fake_library_supervisor.py). The stand-in's
-Headless tests (spike/tests/test_launcher_ui.py), moved over, plus what
-only the Qt launcher has: the clear frame before a launch, the gate
-behind a game, toasts, and QML that never warns.
+window, driven with pad presses and keys against the fake library
+supervisor (console/tests/fake_library_supervisor.py): the screens, the
+clear frame before a launch, the gate behind a game, toasts, and QML
+that never warns.
 
 Needs PySide6: in the sim, from the repo root,
 
@@ -28,9 +27,9 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import driver  # noqa: E402
-from driver import Driver, SPIKE, qt  # noqa: E402
+from driver import Driver, CONSOLE, qt  # noqa: E402
 
-sys.path.insert(0, os.path.join(SPIKE, "tests"))
+sys.path.insert(0, os.path.join(CONSOLE, "tests"))
 
 if qt:
     from PySide6.QtCore import Qt
@@ -743,7 +742,7 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(self.fake.launches[-1], (gid, "allow"))
 
     def fake_bt(self):
-        """couchmix-bt's pairing protocol, from spike/tests/fake_bt.py."""
+        """couchmix-bt's pairing protocol, from console/tests/fake_bt.py."""
         import fake_bt
         bt = fake_bt.FakeBt(os.path.join(self.tmp, "bt.sock"))
         self.addCleanup(bt.close)
@@ -820,7 +819,7 @@ class Headless(Driver, unittest.TestCase):
         """The same screen against couchmix_bt.py's fake backend: a pad put
         in pairing mode pairs on it, and B closes it and its session."""
         bt_sock = os.path.join(self.tmp, "bt.sock")
-        bt = subprocess.Popen([sys.executable, os.path.join(SPIKE, "bt", "couchmix_bt.py"),
+        bt = subprocess.Popen([sys.executable, os.path.join(CONSOLE, "bt", "couchmix_bt.py"),
                                "--backend", "fake", "--socket", bt_sock, "--results", self.tmp,
                                "--connect-delay", "0.1"],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1384,7 +1383,7 @@ class Design(Driver, unittest.TestCase):
     left is the clock, which says the time, and the edges of shapes and
     letters, drawn by Qt here and by Chrome there."""
 
-    MOCKS = os.path.join(os.path.dirname(SPIKE), "docs", "design", "shots")
+    MOCKS = os.path.join(os.path.dirname(CONSOLE), "docs", "design", "shots")
     CLOCK = ((1480, 60, 1650, 116),)
     MOST = 0.01  # of pixels that may differ by more than 40 in a channel
 

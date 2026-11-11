@@ -41,7 +41,7 @@ from test_vnc_proxy import ScreenSharingLike
 
 SHOTS = os.environ.get("COUCHMIX_DEV_SHOTS")
 
-# What the screens are made of. The probe (spike/carts) draws on (16, 16,
+# What the screens are made of. The probe (console/carts) draws on (16, 16,
 # 32), a bar that moves every frame, and a cell per button, lit while it's
 # down.
 PROBE_BG = (16, 16, 32)
@@ -337,7 +337,7 @@ class Persistence(Base):
         scratch.make(cls.tmp, "3050c0")
         subprocess.run(scratch.build_command(IMAGE), shell=True, cwd=cls.tmp, check=True, capture_output=True,
                        timeout=120)
-        sys.path.insert(0, os.path.join(REPO, "spike"))
+        sys.path.insert(0, os.path.join(REPO, "console"))
         from runner import pack
         cls.cart = os.path.join(cls.tmp, "scratch.cmx")
         pack.pack(os.path.join(cls.tmp, "out", "scratch"), cls.cart)

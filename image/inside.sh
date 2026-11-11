@@ -74,7 +74,7 @@ rm -f "$MNT/usr/sbin/policy-rc.d"
 cp --remove-destination /work/resolv.conf.image "$MNT/etc/resolv.conf"
 mkdir -p "/out/$OUT_NAME.records"
 cp -a "$MNT$RECORD/." "/out/$OUT_NAME.records/"
-(cd "$REPO" && find spike launcher system -type f | sort) > "/out/$OUT_NAME.records/couchmix-files.txt"
+(cd "$REPO" && find console launcher system -type f | sort) > "/out/$OUT_NAME.records/couchmix-files.txt"
 rm -rf "${MNT:?}$RECORD"
 df -h "$MNT" "$MNT/boot/firmware"
 # Whatever the build started in the chroot (gpg's agents, say) goes first:

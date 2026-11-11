@@ -1,7 +1,7 @@
 #!/bin/bash
 # Makes Raspberry Pi OS Lite into a Couchmix Launcher console for a household: runs
 # in the image's arm64 chroot, as root (image/inside.sh), with the checkout
-# at $CM_REPO. The console's own steps are setup.sh's (spike/pi/steps, in
+# at $CM_REPO. The console's own steps are setup.sh's (console/pi/steps, in
 # image mode); what's here is only the image's: its user, Couchmix's code,
 # SSH off and no sudo, the first-boot unit, the first-time setup's marker,
 # the time zone's never-chosen marker, rpi-connect-lite out, and leaving
@@ -41,7 +41,7 @@ echo couchmix > /etc/hostname
 sed -i 's/\braspberrypi\b/couchmix/g' /etc/hosts
 id "$CM_USER"
 
-say "Couchmix's code, as spike/pi/deploy.sh lays it out"
+say "Couchmix's code, as console/pi/deploy.sh lays it out"
 # The user's own, beside its state in ~/couchmix, so it can be replaced
 # without root (docs/MILESTONE_020.md, the image's layout). The excludes
 # are deploy.sh's (image/tests checks they stay the same).
@@ -49,10 +49,10 @@ rsync -a --exclude results/ --exclude 'carts/thirdparty/' --exclude '__pycache__
   --exclude 'runner/couchmix-shim.so' --exclude 'runner/tests/walls/' --exclude 'runner/tests/*-stub.so' \
   --exclude 'runner/tests/shim*_test' --exclude 'runner/tests/local/' \
   --exclude 'runner/tests/toplevel/' \
-  "$CM_REPO/spike/" "$CM_HOME/couchmix-spike/"
+  "$CM_REPO/console/" "$CM_HOME/couchmix-console/"
 rsync -a --exclude results/ --exclude '__pycache__/' "$CM_REPO/launcher/" "$CM_HOME/couchmix-launcher/"
 rsync -a --exclude '__pycache__/' "$CM_REPO/system/" "$CM_HOME/couchmix-system/"
-for d in couchmix-spike couchmix-launcher couchmix-system; do
+for d in couchmix-console couchmix-launcher couchmix-system; do
   echo "$CM_REVISION" > "$CM_HOME/$d/REVISION"
 done
 
@@ -84,7 +84,7 @@ echo "removed: rpi-connect-lite $(echo $only)"
 
 # setup.sh's steps, in its order, without the development console's own
 # (pi/steps/dev.sh: test carts, the bench's extras, restarting services).
-STEPS="$CM_HOME/couchmix-spike/pi/steps"
+STEPS="$CM_HOME/couchmix-console/pi/steps"
 CM_MODE=image
 . "$STEPS/lib.sh"
 for f in packages boot runner session devices network time helpers; do

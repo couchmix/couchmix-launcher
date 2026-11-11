@@ -2,7 +2,7 @@
 """Drives the launcher in the Docker sim under headless labwc (run.sh) and
 checks it. Screenshots are grim's, of the whole 1920x1080 output.
 
-  screens  against spike/tests/fake_library_supervisor.py and couchmix-bt's
+  screens  against console/tests/fake_library_supervisor.py and couchmix-bt's
            fake backend, with presses from a fake couchmix-input socket:
            every screen, screenshotted, in light or dark (--appearance,
            which run.sh starts the launcher in).
@@ -13,7 +13,7 @@ checks it. Screenshots are grim's, of the whole 1920x1080 output.
            nothing is drawn while the game is in front; Close game from
            its Options.
   systemd  under the user manager, with the unit from launcher/systemd
-           (after spike/sim/systemd-run-checks.sh; see init.sh): kill and
+           (after console/sim/systemd-run-checks.sh; see init.sh): kill and
            restart, a restart while a game is in front, and Home the
            moment one has drawn its first frame.
   design   against the fake's design seed: the screens the milestone 014
@@ -1253,7 +1253,7 @@ def restart(ctx, content=True):
 
 
 def systemd(ctx):
-    """Under the user manager (spike/sim/systemd-run-checks.sh has set it
+    """Under the user manager (console/sim/systemd-run-checks.sh has set it
     up with launcher/systemd's unit): kill and restart, and a restart while
     a game is in front, which must draw nothing over it and leave it focused."""
     a = ctx.args
@@ -1472,7 +1472,7 @@ def all_games(ctx, pad, shot, appearance):
     time.sleep(0.3)
 
 
-# The fake's design seed, recently played first (spike/tests/fake_library_supervisor.py).
+# The fake's design seed, recently played first (console/tests/fake_library_supervisor.py).
 DESIGN_GAMES = ["Breakout", "Planetoid", "Snowline", "Mansion", "Pathfinder", "Exolon", "Pixelcrypt", "Sub Strike",
                 "Unit 4", "Blocks4", "Columns"]
 

@@ -1,0 +1,15 @@
+# Test image for the Bluetooth manager: Debian trixie (what Raspberry Pi OS is
+# built on) with the same dbus-fast the Pi gets from apt, python-dbusmock's
+# bluez5 template, and a dbus-daemon for a private system bus.
+#
+#   docker build -t cmbt-test -f bt/Dockerfile.test bt     (from console/)
+
+FROM debian:trixie
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      python3 python3-dbus-fast python3-dbusmock dbus-daemon \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN useradd -m couch
+USER couch
+WORKDIR /home/couch

@@ -36,7 +36,7 @@ user: the verb is in the unit's name, the user's name in a root-owned file.
           For a console that can't reach its screen.
   status  the state, as JSON.
 
-A console set up from a computer by spike/pi/setup.sh (the dev Pi) is
+A console set up from a computer by console/pi/setup.sh (the dev Pi) is
 marked (/etc/couchmix/devmode-setup-sh), and so is one whose user is in
 the sudo group (Raspberry Pi Imager's first user is): developer mode is on
 there for good. on and boot change nothing on it but a key, and off
@@ -75,14 +75,14 @@ COMMENT_MAX = 100
 BOOT_KEY_MAX = 65536  # the boot partition's key file, read at most this much
 USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 
-# What the bench needs (spike/bench, spike/tests), as spike/pi/setup.sh
+# What the bench needs (console/bench, console/tests), as console/pi/setup.sh
 # installs it. The packages too: apt lists may be gone on an image.
 EXTRA_PACKAGES = ("iperf3", "evtest", "python3-venv")
 VENV_PACKAGES = ("hid-tools==0.12", "pyudev")
 RULES = {
     "uhid": 'KERNEL=="uhid", GROUP="input", MODE="0660"\n',
 }
-# The bench reads the journal (spike/bench/boot_time.py). Raspberry Pi OS
+# Developer tools read the journal. Raspberry Pi OS
 # keeps it in memory, one file for everyone, which root, adm and this group
 # may read; the image's user is in neither.
 EXTRA_GROUPS = ("systemd-journal",)
@@ -93,7 +93,7 @@ EXTRAS_UNIT = "couchmix-devmode@extras.service"
 APT_ENV = {"DEBIAN_FRONTEND": "noninteractive", "PATH": "/usr/sbin:/usr/bin:/sbin:/bin"}
 APT_RETRY_S = (10, 20, 30)  # apt-get update tried again after these, for a network still coming up
 # Waits for apt and dpkg's locks rather than failing at once: setup.sh may
-# be installing too (spike/pi/steps/packages.sh waits for the extras, and
+# be installing too (console/pi/steps/packages.sh waits for the extras, and
 # this for it).
 APT_LOCK = ("-o", "DPkg::Lock::Timeout=600")
 

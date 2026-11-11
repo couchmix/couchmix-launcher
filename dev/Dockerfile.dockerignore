@@ -1,14 +1,14 @@
 # The context is the repo root: send only what dev/Dockerfile copies.
 *
-!spike/supervisor
-!spike/library
-!spike/input
-!spike/runner
-!spike/bench
-!spike/carts/out
-!spike/pi/labwc/environment
-!spike/pi/claim.py
-!spike/pi/steps/packages.sh
+!console/supervisor
+!console/library
+!console/input
+!console/runner
+!console/bench
+!console/carts/out
+!console/pi/labwc/environment
+!console/pi/claim.py
+!console/pi/steps/packages.sh
 !launcher/couchmix_launcher
 !launcher/qml
 !launcher/fonts

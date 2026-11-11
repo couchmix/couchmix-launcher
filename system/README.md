@@ -19,7 +19,7 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 | `couchmix_system/devmode.py` | Developer mode (milestone 020): its state, turning it on and off through the root helper, and enrolling a key with the code on the TV. |
 | `couchmix_system/devhelper.py` | Developer mode's root helper, installed as root's own copy (`/usr/local/libexec/couchmix-devmode`): SSH for keys only, the sudo rule, the bench's extras, off, and the boot partition's key. Also the public key checks `devmode.py` uses. |
 | `couchmix_system/mdns.py` | Advertises the enrolling listener over mDNS through avahi's D-Bus API (avahi-publish's arguments; Raspberry Pi OS Lite has no avahi-utils). |
-| `devmode/` | `install.sh USER [--setup-sh] [--root DIR]`, the helper's units and the polkit rule: what an image (and `spike/pi/setup.sh`) installs. |
+| `devmode/` | `install.sh USER [--setup-sh] [--root DIR]`, the helper's units and the polkit rule: what an image (and `console/pi/setup.sh`) installs. |
 | `couchmix_system/wificountry.py` | The Wi-Fi country (milestone 020): on a console with none, the one the access points nearby announce, else the household's pick in the setup, set through the root helper. |
 | `couchmix_system/timezone.py` | The time zone (decided 2026-10-08): looked up once, the first time a console from the image is online, and the household's choice from Settings, both set through timedated. |
 | `root/` | The Wi-Fi country's root helper (`couchmix-wifi-country`), its oneshot system unit and the polkit rule that lets the console's user start it and nothing more; `install.sh USER` puts them in place, as root (setup.sh, the image's build). |
@@ -83,7 +83,7 @@ repairs the observed scanout mismatch rather than patching labwc itself.
   10 s to exit, then `systemctl --no-ask-password reboot` (or `poweroff`).
   `--power-dry-run` asks logind `CanReboot`/`CanPowerOff` instead.
 - **Wi-Fi:** NetworkManager does it, through `nmcli`, as the console's user
-  (`spike/pi/setup.sh` installs a polkit rule for exactly that). A new
+  (`console/pi/setup.sh` installs a polkit rule for exactly that). A new
   network gets a connection of its own, autoconnect off until it works;
   then it's named as the network and used from then on, after a reboot
   too. A join that fails (a wrong password, out of range, no internet when
@@ -119,7 +119,7 @@ repairs the observed scanout mismatch rather than patching labwc itself.
   Never in Settings.
 - **Time zone (decided 2026-10-08):** the one `/etc/localtime` points
   to. While `~/couchmix/time-zone-auto` is there (the image writes it;
-  `spike/pi/setup.sh` doesn't, so the dev Pi keeps America/Los_Angeles)
+  `console/pi/setup.sh` doesn't, so the dev Pi keeps America/Los_Angeles)
   it has never been chosen, and once the console is online (connectivity
   full) it's looked up: one HTTPS GET of GeoJS's
   `https://get.geojs.io/v1/ip/geo.json` (free, no key, and its terms
@@ -129,7 +129,7 @@ repairs the observed scanout mismatch rather than patching labwc itself.
   counts only if it's one of the picker's zones (tzdata's `zone.tab`).
   It's set with `timedatectl set-timezone`, which polkit lets the
   console's user do and nothing else of timedated's
-  (`spike/pi/steps/time.sh`), and the marker goes: never looked up
+  (`console/pi/steps/time.sh`), and the marker goes: never looked up
   again. A look that fails is tried again 1, 5 and 30 minutes later,
   then hourly, while online, 8 requests at most; then Settings is the
   way. The failures are kept in the marker, so a restart neither hurries
@@ -201,7 +201,7 @@ pressed 7 times on the version line (the first row), then Turn on.
   partition: at boot, `couchmix-devmode-boot.service` adds it and turns
   developer mode on, and renames the file `couchmix-dev.pub.used` (`.bad`
   without a key).
-- **A dev console** (set up by `spike/pi/setup.sh`, which runs
+- **A dev console** (set up by `console/pi/setup.sh`, which runs
   `install.sh --setup-sh`, or whose user is in the sudo group, as the
   Imager's first user is): developer mode reads as on, for good. The
   helper changes nothing of SSH or sudo there and refuses off;
@@ -248,7 +248,7 @@ the sim image (skipped elsewhere):
 
 ```sh
 docker run --rm --privileged -v "$PWD":/repo -w /repo/system m5-sim:m021 sh -c \
-  'SPIKE=/repo/spike . /repo/spike/sim/start-labwc.sh && python3 -m unittest tests.test_power_real'
+  'CONSOLE=/repo/console . /repo/console/sim/start-labwc.sh && python3 -m unittest tests.test_power_real'
 ```
 
 The EDID reading against edid-decode, over its corpus of real TVs' and
@@ -300,10 +300,10 @@ docker rm -f m20-country
 
 ## Running it
 
-On the Pi, `spike/pi/deploy.sh` copies this directory to `~/couchmix-system`
+On the Pi, `console/pi/deploy.sh` copies this directory to `~/couchmix-system`
 and `pi/setup.sh` installs the unit; `system/deploy.sh --who "<who>"
 pi@couchmix.local` updates just this, waiting while someone else holds
-the Pi's claim (`spike/pi/claim.sh`). To ask it things over SSH:
+the Pi's claim (`console/pi/claim.sh`). To ask it things over SSH:
 
 ```sh
 python3 -m couchmix_system --send '{"cmd": "status"}'             # from ~/couchmix-system
@@ -330,5 +330,5 @@ unless `monitor.channel-volumes` is on: `check_sound.py` turns it on for the
 recording and off after.
 
 In the Docker sims it runs with `COUCHMIX_SYSTEM` set (see
-`spike/sim/run-checks.sh` and `systemd-run-checks.sh`), and always in
+`console/sim/run-checks.sh` and `systemd-run-checks.sh`), and always in
 `launcher/sim/run.sh`.

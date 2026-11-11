@@ -39,7 +39,7 @@ anything running as the console's user, which polkit lets start the
 helper (the launcher is such a thing). The code keeps the network out;
 it can't keep out code already running as that user.
 
-A console set up by spike/pi/setup.sh (the dev Pi), or whose user is in
+A console set up by console/pi/setup.sh (the dev Pi), or whose user is in
 the sudo group, has developer mode on for good ("locked"): off is refused
 here and in the helper, and enrolling only adds a key.
 
