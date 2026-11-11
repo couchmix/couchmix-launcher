@@ -1,7 +1,9 @@
 /* Godot-style idle loops: a native executable with no linked graphics or
  * SDL library, taking eglSwapBuffers from dlopen(RTLD_LOCAL). Its main
- * thread's short nanosleeps keep a still screen alive and can pause it;
- * a sleeping worker must not hide a main thread stuck in its own code.
+ * thread's short nanosleeps and nonblocking polls keep a still screen alive
+ * and can pause it, whether the main thread presents directly (thread_model=1)
+ * or a dedicated render thread presents (thread_model=2); a sleeping worker
+ * or driver/library wait must not hide a main thread stuck in its own code.
  * CLOCK_MONOTONIC_RAW is game time, excluding a pause, while the clocks
  * used for host deadlines and wall time keep advancing. Fresh and
  * infrequent clock readers share that game clock, including after the
@@ -266,27 +268,113 @@ static void *clock_reader(void *arg)
     return NULL;
 }
 
+struct render_ctx {
+    unsigned int (*swap)(void *, void *);
+    void (*library_idle)(void);
+    int ready_fd;
+    int continuous;
+    int library_loop;
+    _Atomic int stop;
+    _Atomic int swaps;
+    struct clocks before;
+};
+
+static void *render_worker(void *arg)
+{
+    struct render_ctx *r = arg;
+    if (r->swap(NULL, NULL) != 1)
+        _exit(2);
+    r->before = clocks_now();
+    atomic_fetch_add(&r->swaps, 1);
+    if (write(r->ready_fd, "1", 1) != 1)
+        _exit(2);
+    while (!atomic_load(&r->stop)) {
+        if (r->continuous) {
+            poll(NULL, 0, 15); /* blocking poll: not an idle checkpoint */
+            if (atomic_load(&r->stop))
+                break;
+            if (r->swap(NULL, NULL) != 1)
+                _exit(2);
+            atomic_fetch_add(&r->swaps, 1);
+        } else if (r->library_loop) {
+            r->library_idle();
+            atomic_fetch_add(&worker_sleeps, 1);
+        } else {
+            poll(NULL, 0, 20); /* idle render thread waiting for main thread work */
+        }
+    }
+    if (r->continuous)
+        report_delta(progress_fd, 'R', r->before);
+    return NULL;
+}
+
 static int child_main(const char *library, const char *mode)
 {
-    alarm(20);
+    alarm(30);
     progress_fd = atoi(getenv("TEST_IDLE_PROGRESS"));
     int command = atoi(getenv("TEST_IDLE_COMMAND"));
     void *lib = dlopen(library, RTLD_NOW | RTLD_LOCAL);
     unsigned int (*swap)(void *, void *) = lib ? dlsym(lib, "eglSwapBuffers") : NULL;
-    if (!swap) {
+    void (*library_idle)(void) = lib ? dlsym(lib, "stub_library_idle") : NULL;
+    if (!swap || !library_idle) {
         fprintf(stderr, "shim idle test: cannot load %s: %s\n", library, dlerror());
         return 2;
     }
-    if (strcmp(mode, "before-present") && swap(NULL, NULL) != 1)
+    int separate_render = !strncmp(mode, "render-thread-", 14) || !strcmp(mode, "library-caller");
+    pthread_t render_thread;
+    int render_ready[2] = {-1, -1};
+    struct render_ctx render = {
+        .swap = swap,
+        .library_idle = library_idle,
+        .continuous = !strcmp(mode, "render-thread-both-pause"),
+        .library_loop = !strcmp(mode, "library-caller"),
+    };
+    if (separate_render) {
+        if (pipe(render_ready))
+            return 2;
+        render.ready_fd = render_ready[1];
+        if (pthread_create(&render_thread, NULL, render_worker, &render))
+            return 2;
+        char ready = 0;
+        if (read(render_ready[0], &ready, 1) != 1)
+            return 2;
+        close(render_ready[0]);
+        close(render_ready[1]);
+    } else if (strcmp(mode, "before-present") && swap(NULL, NULL) != 1) {
         return 2;
+    }
     struct clocks before = clocks_now();
     dprintf(progress_fd, "B\n");
 
     if (!strcmp(mode, "inactive") || !strcmp(mode, "before-present")) {
         int loops = !strcmp(mode, "inactive") ? 6 : 70;
-        for (int i = 0; i < loops; i++)
+        for (int i = 0; i < loops; i++) {
+            poll(NULL, 0, 0);
             if (sleep_ms(10, NULL))
                 return 2;
+        }
+        report_clocks(progress_fd, before);
+        return 0;
+    }
+    if (!strcmp(mode, "render-thread-both-pause")) {
+        for (;;) {
+            if (poll(NULL, 0, 0) < 0 || sleep_ms(10, NULL))
+                return 2;
+            dprintf(progress_fd, "T\n");
+            struct pollfd p = {command, POLLIN, 0};
+            if (poll(&p, 1, 1) > 0) {
+                char request;
+                if (read(command, &request, 1) != 1)
+                    return 2;
+                if (request == 'C') {
+                    report_clocks(progress_fd, before);
+                    continue;
+                }
+                break;
+            }
+        }
+        atomic_store(&render.stop, 1);
+        pthread_join(render_thread, NULL);
         report_clocks(progress_fd, before);
         return 0;
     }
@@ -339,7 +427,7 @@ static int child_main(const char *library, const char *mode)
         dprintf(progress_fd, "L\n");
         return fails != 0;
     }
-    if (!strcmp(mode, "poll-idle")) {
+    if (!strcmp(mode, "poll-idle") || !strcmp(mode, "render-thread-poll")) {
         for (;;) {
             struct pollfd p = {command, POLLIN, 0};
             int rc = poll(&p, 1, 0);
@@ -352,10 +440,14 @@ static int child_main(const char *library, const char *mode)
              * checkpoint: only the zero-timeout poll may acknowledge S. */
             poll(NULL, 0, 10);
         }
+        if (separate_render) {
+            atomic_store(&render.stop, 1);
+            pthread_join(render_thread, NULL);
+        }
         report_clocks(progress_fd, before);
         return 0;
     }
-    if (!strcmp(mode, "sleep-stall") || !strcmp(mode, "epipe")) {
+    if (!strcmp(mode, "sleep-stall") || !strcmp(mode, "render-thread-sleep") || !strcmp(mode, "epipe")) {
         for (;;) {
             if (sleep_ms(10, NULL))
                 return 2;
@@ -375,6 +467,10 @@ static int child_main(const char *library, const char *mode)
                 }
                 break;
             }
+        }
+        if (separate_render) {
+            atomic_store(&render.stop, 1);
+            pthread_join(render_thread, NULL);
         }
         report_clocks(progress_fd, before);
         return 0;
@@ -415,17 +511,27 @@ static int child_main(const char *library, const char *mode)
     if (sigaction(SIGUSR1, &sa, NULL))
         return 2;
     pthread_t thread;
-    int polling = !strcmp(mode, "poll-background");
+    int polling = !strcmp(mode, "poll-background") || !strcmp(mode, "render-thread-busy");
     int background = polling || !strcmp(mode, "background");
     if (background && pthread_create(&thread, NULL, worker, &polling))
         return 2;
-    /* No sleep, event pump, or present on the thread that last presented. */
+    /* No sleep, event pump, or present in executable text on main or render thread. */
     volatile unsigned long spins = 0;
-    while (!stop_main)
-        spins++;
+    while (!stop_main) {
+        if (!strcmp(mode, "library-caller")) {
+            library_idle();
+            atomic_fetch_add(&worker_sleeps, 1);
+        } else {
+            spins++;
+        }
+    }
     atomic_store(&stop_worker, 1);
     if (background)
         pthread_join(thread, NULL);
+    if (separate_render) {
+        atomic_store(&render.stop, 1);
+        pthread_join(render_thread, NULL);
+    }
     dprintf(progress_fd, "C %d\n", atomic_load(&worker_sleeps));
     return 0;
 }
@@ -475,11 +581,16 @@ static void idle_case(const char *library, const char *mode)
 
 static void busy_case(const char *library, int background)
 {
-    const char *mode = background == 2 ? "poll-background" : background ? "background" : "busy";
+    const char *mode = background == 4 ? "library-caller"
+                     : background == 3 ? "render-thread-busy"
+                     : background == 2 ? "poll-background"
+                     : background      ? "background"
+                                       : "busy";
     struct child c = start_child(library, mode);
     char line[256] = "";
     expect_first_frame(&c);
-    CHECK(wait_kind(&c.progress, background ? 'W' : 'B', 1000, line, sizeof line), "busy case started");
+    int has_worker = background == 1 || background == 2 || background == 3;
+    CHECK(wait_kind(&c.progress, has_worker ? 'W' : 'B', 1000, line, sizeof line), "busy case started");
     CHECK(!read_line(&c.heartbeat, 750, line, sizeof line),
           "%s hides a stuck main thread with %s", mode, line);
     send_byte(c.control, 'S');
@@ -493,6 +604,101 @@ static void busy_case(const char *library, int background)
         int sleeps = 0;
         CHECK(sscanf(line, "C %d", &sleeps) == 1 && sleeps >= 10, "worker completed iterations: %s", line);
     }
+    finish_child(&c);
+}
+
+static void dual_thread_pause_case(const char *library)
+{
+    struct child c = start_child(library, "render-thread-both-pause");
+    char line[256] = "";
+    expect_first_frame(&c);
+    CHECK(wait_kind(&c.heartbeat, 'F', 1000, line, sizeof line), "render thread presents further frames");
+    CHECK(wait_kind(&c.progress, 'T', 1000, line, sizeof line), "main thread runs event/idle loop");
+
+    send_byte(c.control, 'S');
+    CHECK(wait_kind(&c.heartbeat, 'S', 1500, line, sizeof line), "pause acknowledged");
+    double paused_at = clock_ms(CLOCK_MONOTONIC);
+    /* Wait past 100 ms so the main thread's pump checkpoint also enters pause_here(). */
+    sleep_ms(220, NULL);
+    while (read_line(&c.progress, 0, line, sizeof line))
+        ;
+    int extra_s = 0, frames_during_pause = 0, got_p = 0;
+    double wait_until = clock_ms(CLOCK_MONOTONIC) + 750;
+    while (clock_ms(CLOCK_MONOTONIC) < wait_until) {
+        if (!read_line(&c.heartbeat, 100, line, sizeof line))
+            continue;
+        if (line[0] == 'S')
+            extra_s++;
+        else if (line[0] == 'F')
+            frames_during_pause++;
+        else if (line[0] == 'P')
+            got_p = 1;
+    }
+    CHECK(extra_s == 0, "second thread entering pause_here does not emit duplicate S: %d", extra_s);
+    CHECK(frames_during_pause == 0, "render thread stopped presenting during pause: %d", frames_during_pause);
+    CHECK(got_p, "paused heartbeat emitted while both threads stopped");
+    CHECK(!read_line(&c.progress, 150, line, sizeof line), "main thread stayed paused: %s", line);
+
+    send_byte(c.control, 'R');
+    int r_count = 0, resumed_frames = 0;
+    double resume_until = clock_ms(CLOCK_MONOTONIC) + 600;
+    double paused_ms = 0;
+    while (clock_ms(CLOCK_MONOTONIC) < resume_until && (r_count == 0 || resumed_frames == 0)) {
+        if (!read_line(&c.heartbeat, 100, line, sizeof line))
+            continue;
+        if (line[0] == 'R') {
+            if (++r_count == 1)
+                paused_ms = clock_ms(CLOCK_MONOTONIC) - paused_at;
+        } else if (line[0] == 'F') {
+            resumed_frames++;
+        }
+    }
+    /* Check briefly that no second R follows while frames resume every 15 ms. */
+    double check_r_until = clock_ms(CLOCK_MONOTONIC) + 120;
+    while (clock_ms(CLOCK_MONOTONIC) < check_r_until) {
+        if (!read_line(&c.heartbeat, 30, line, sizeof line))
+            break;
+        if (line[0] == 'R')
+            r_count++;
+    }
+    CHECK(r_count == 1, "exactly one R heartbeat when two threads resume: %d", r_count);
+    CHECK(resumed_frames >= 1, "render thread resumed presenting");
+    while (read_line(&c.progress, 0, line, sizeof line))
+        ;
+    CHECK(wait_kind(&c.progress, 'T', 1000, line, sizeof line), "main thread resumed");
+
+    send_byte(c.command, 'C');
+    int got_c = wait_kind(&c.progress, 'D', 1000, line, sizeof line);
+    CHECK(got_c, "main thread clock report after dual-thread pause");
+    if (got_c) {
+        double raw = 0, mono = 0, real = 0;
+        CHECK(sscanf(line, "D %lf %lf %lf", &raw, &mono, &real) == 3, "clock report: %s", line);
+        CHECK(mono - raw >= paused_ms - 180 && mono - raw <= paused_ms + 220,
+              "RAW excludes pause once across two paused threads: raw %.3f mono %.3f pause %.3f ms",
+              raw, mono, paused_ms);
+    }
+
+    /* Second pause ended by Q (Close game while both threads stopped): no R. */
+    send_byte(c.control, 'S');
+    CHECK(wait_kind(&c.heartbeat, 'S', 1500, line, sizeof line), "second pause acknowledged");
+    sleep_ms(220, NULL);
+    while (read_line(&c.heartbeat, 0, line, sizeof line))
+        ;
+    send_byte(c.control, 'Q');
+    send_byte(c.command, 'D');
+    int r_after_quit = 0;
+    while (read_line(&c.heartbeat, 150, line, sizeof line))
+        if (line[0] == 'R')
+            r_after_quit++;
+    CHECK(r_after_quit == 0, "quit from dual-thread pause emits no R: %d", r_after_quit);
+    int got_r = wait_kind(&c.progress, 'R', 1000, line, sizeof line);
+    CHECK(got_r, "render thread exited cleanly after quit");
+    if (got_r) {
+        double raw = 0, mono = 0, real = 0;
+        CHECK(sscanf(line, "R %lf %lf %lf", &raw, &mono, &real) == 3, "render clock report: %s", line);
+        CHECK(mono - raw >= paused_ms, "render thread RAW also excludes pauses: raw %.3f mono %.3f ms", raw, mono);
+    }
+    CHECK(wait_kind(&c.progress, 'D', 1000, line, sizeof line), "main thread exited cleanly after quit");
     finish_child(&c);
 }
 
@@ -688,18 +894,23 @@ int main(int argc, char **argv)
         return child_main(argv[1], argv[3]);
     if (argc != 2)
         return 2;
-    alarm(45);
+    alarm(90);
     signal(SIGPIPE, SIG_IGN); /* a failed child should report a test failure */
     passthrough_case(argv[1], "inactive");
     passthrough_case(argv[1], "before-present");
     idle_case(argv[1], "sleep-stall");
     idle_case(argv[1], "poll-idle");
+    idle_case(argv[1], "render-thread-sleep");
+    idle_case(argv[1], "render-thread-poll");
+    dual_thread_pause_case(argv[1]);
     poll_semantics_case(argv[1]);
     clock_readers_case(argv[1]);
     epipe_case(argv[1]);
     busy_case(argv[1], 0);
     busy_case(argv[1], 1);
     busy_case(argv[1], 2);
+    busy_case(argv[1], 3);
+    busy_case(argv[1], 4);
     long_sleep_case(argv[1]);
     blocking_poll_case(argv[1], 0);
     blocking_poll_case(argv[1], 1);

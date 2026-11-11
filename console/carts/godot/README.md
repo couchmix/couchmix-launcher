@@ -28,12 +28,14 @@ finds its resources without path overrides.
 `GODOT_BUILD_IMAGE` overrides `couchmix-sim:m021`. `--variant debug` exports
 a debug template. `--output /path/probe.cmx` changes the packed output.
 `--renderer compatibility` is the default; `mobile` and `forward_plus`
-select Vulkan and disable fallback to OpenGL. All profiles use safe main-thread
-rendering. Renderer/variant artifacts have separate cache directories, so
+select Vulkan and disable fallback to OpenGL. `--thread-model 1` (safe
+main-thread rendering) is the default; `--thread-model 2` exports separate
+render-thread mode (`--render-thread separate`), supported by the shim's
+main-thread and presenting-thread checkpoints. Renderer/variant artifacts have separate cache directories, so
 building Vulkan preserves an existing GLES cart. `--scene lit` selects the lit
 scene; `--lighting pbr` retains the original materials, `vertex` forces vertex
 lighting at renderer startup, and `lambert` simplifies the per-pixel materials.
-Nondefault profiles use `RENDERER/VARIANT/SCENE/LIGHTING/` cache directories.
+Nondefault profiles use `RENDERER/VARIANT[/SCENE/LIGHTING][/threads-2]/` cache directories.
 The exported `tree/` is retained
 for ELF dependency inspection and the native runtime harness.
 
@@ -95,7 +97,9 @@ idle control: after three seconds it logs `mode`, enables low processor usage
 and stops animation processing/redraw requests. Input and close events still
 work. Audio continues. Append `-- --probe-mode=hang --probe-after=3` for
 the negative control: after logging `mode`, the main thread spins forever
-without pumping events or drawing. The harness must terminate that process.
+without pumping events or drawing. Running games are not auto-killed for
+missing frames; the harness verifies it stays running, pauses on Home via
+the 0.3 s `SIGSTOP` fallback, and terminates within `--quit-grace` on Quit.
 Normal mode is the default. These modes are fixture controls, not application
 requirements.
 
@@ -115,9 +119,9 @@ console/sim/run-godot-checks.sh /tmp/couchmix-godot/4.7.2-stable/mobile/release/
 ```
 
 It checks rendered output, recorded sound, Home/resume timing, clean saves,
-idle mode and a main-thread hang using the real jail and stock export.
-It uses the console's normal ten-second startup warmup for cold shader
-compilation, then checks idle and hang behavior with the two-second watchdog.
+idle mode, and Home (`SIGSTOP` fallback) + Close game recovery on a
+main-thread hang using the real jail and stock export. Once the first frame
+arrives, running and paused games have no two-second frame watchdog.
 The container shares no host devices and does not enforce per-game systemd
 scopes. Vulkan uses Mesa's CPU driver there; the Pi harness requires the
 hardware V3D adapter. Controller routing, rumble and enforced resource
@@ -130,10 +134,13 @@ Presentation forwards through its queue-dispatching trampoline, preserving
 layers and device selection. Failed presentation results do not create a
 frame heartbeat. Same-name exports from layers and ICDs pass through.
 Swapchain extents are reported after successful presentation and take
-precedence over cursor buffers. Separate-thread rendering, private Vulkan
-loaders, actual window resizing/swapchain recreation, and advanced Forward+
-features are outside the current hardware qualification profile. Stub tests
-cover swapchain recreation, handle reuse, and cursor-buffer interference.
+precedence over cursor buffers. The shim's idle and cooperative-pause
+checkpoints accept both the initial main thread and the presenting thread
+(covering `thread_model=2`); Pi hardware qualification runs below used
+`thread_model=1`, and private Vulkan loaders, actual window
+resizing/swapchain recreation, and advanced Forward+ features remain outside
+the hardware qualification profile. Stub tests cover swapchain recreation,
+handle reuse, and cursor-buffer interference.
 
 On the tested Pi 5, requesting Forward+ produces a texture-per-stage-limit
 warning and Godot selects its internal Mobile renderer. Godot still reports
@@ -147,11 +154,13 @@ performance.
 The optional lit scene is a separate stress case. On the Pi's Mesa
 26.2.2 V3DV driver, its Mobile material pipeline did not finish compiling
 within a bounded 180-second diagnostic run. A sampled worker was inside
-`libvulkan_broadcom.so`; recorded peaks were 18 tasks and 457.6 MiB. The
-console's normal watchdog terminates this scene earlier. The same lit
-scene in Forward+ also exceeded the normal ten-second warmup; an isolated
-`V3D_DEBUG=noloopunroll` run did not bring it within that allowance.
-The same lit scene passed the full Mobile and Forward+ suites on Lavapipe.
+`libvulkan_broadcom.so`; recorded peaks were 18 tasks and 457.6 MiB. Under
+the earlier runtime watchdog that run was terminated earlier; under the
+current policy post-first-frame shader compilation is not auto-killed, and
+Home (`SIGSTOP` fallback) + Close game recovers control if a scene stalls.
+The same lit scene in Forward+ also exceeded a ten-second post-splash budget
+in those diagnostics (even with `V3D_DEBUG=noloopunroll`), while passing the
+full Mobile and Forward+ suites on Lavapipe.
 
 Stock Godot also offers simpler lit Forward+ profiles. Set
 `rendering/shading/overrides/force_vertex_shading=true` in the project before
@@ -228,7 +237,9 @@ warmup were unchanged. Full PBR still needs a compiler/scene-loading solution
 that fits the normal startup policy, or a separately designed startup budget.
 
 A simple probe does not qualify arbitrary lit materials or advanced Forward+
-features on V3D; test each game's content. The watchdog remains unchanged.
+features on V3D; test each game's content. Post-first-frame shader compilation
+and level loads are no longer auto-killed after 2 s; Home (`SIGSTOP` fallback)
+and Close game recover control when a game stops responding.
 
 On 2026-10-19, both requested stock Vulkan profiles passed the complete Pi 5 check
 with the default unshaded 3D scene, native Wayland, safe main-thread

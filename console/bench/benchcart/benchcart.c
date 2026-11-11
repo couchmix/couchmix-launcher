@@ -11,9 +11,9 @@
  *   --load-seconds S      the load takes S seconds (default 6)
  *   --load-bytes N        and is N bytes (default 600 MiB)
  *   --load-stall S        its bytes stop moving S seconds in (the same
- *                         line from then on): a hang
+ *                         line from then on)
  *   --load-loop           instead, a new 1 MiB load every 250 ms for ever,
- *                         never a frame again (the load deadline)
+ *                         never a frame again
  *   --frames N            exits after N frames (default: never)
  *
  * Logs "benchcart: ..." lines; quits on SDL_QUIT (SIGTERM). */

@@ -185,8 +185,13 @@ spot (GLFW has none: Defold's engine, many a port), so the console closes
 its window instead, as a player closing it would: save as the window
 closes, and exit within the same 3 seconds, or the game is killed.
 
-Home pauses the game in its next present (on a still screen, its next
-pump of SDL's events) until Resume. Its sound pauses with it: SDL2's
+Home pauses the game cooperatively in its next present (on a still screen,
+its next pump of SDL's events or idle checkpoint) until Resume. If a busy
+or frozen game hasn't acknowledged the pause (`S`) within 0.3 s
+(`--coop-pause-fallback`), the supervisor automatically falls back to
+`SIGSTOP` and mutes controller rumble (`pause_fallback`), so Home always
+opens promptly and quietly and Close game recovers control. On a
+cooperative pause the game's sound pauses with it: SDL2's
 audio callbacks, SDL3's audio devices and OpenAL's fade out and back in,
 and after Close game they stay silent while the game saves. A quit while
 it plays (`run`'s restarts) fades its sound out first, so the game's own
@@ -199,20 +204,23 @@ sound played straight to PipeWire or ALSA, aren't handled by that hook.
 
 An engine with bundled SDL may never call the shared SDL event pump.
 After its first present, a nonblocking `poll` or short `nanosleep` (at most
-100 ms) called directly by the executable on its presenting thread is
-also an idle checkpoint. This covers Godot's low-CPU main loop. Background threads,
-driver waits, and long script sleeps do not keep a stuck game alive.
-These are cooperative checkpoints: a loop that repeatedly polls or
-sleeps briefly counts as alive, even if it stops handling events.
+100 ms) called directly by the executable on either its initial main thread
+or its presenting thread is also an idle checkpoint. This covers Godot's
+low-CPU main loop under both single-thread (`thread_model=1`) and
+separate-thread (`thread_model=2`) rendering. Background worker threads,
+driver/library waits outside the executable, and long script sleeps do not
+trigger cooperative checkpoints.
 During a cooperative pause `CLOCK_MONOTONIC_RAW`, Godot's elapsed-time
 clock, excludes the pause. Wall time and `CLOCK_MONOTONIC` stay on the
-host's clock, as kernel waits and the watchdog require.
+host's clock, as kernel waits and the supervisor require.
 
 ## Godot
 
 Use a standard Linux ARM64 export with its `.pck` beside the executable;
-no custom Godot or SDL build is needed. Use native Wayland and safe
-main-thread rendering (`rendering/driver/threads/thread_model=1`).
+no custom Godot or SDL build is needed. Native Wayland works with safe
+main-thread rendering (`rendering/driver/threads/thread_model=1`, the
+hardware-qualified default) and separate-thread rendering (`thread_model=2`,
+`--render-thread separate`).
 Godot 4.7.2 supports Compatibility through GLES3 and Mobile/Forward+ through Vulkan.
 For example, a cart's `exec` can be:
 
@@ -257,8 +265,8 @@ simulator checks. On Radxa ROCK 5C, Godot's Compatibility renderer runs on
 Mali-G610 through Mesa `panfrost` (`opengl3_es`) and Mobile / Forward+ run on
 `panthor` + Mesa `panvk` (`vulkan`, without proprietary `libmali`). Test each
 game's materials and performance on the target hardware. Advanced Forward+
-features, window resizing/swapchain recreation, separate-thread rendering,
-custom Vulkan loaders, and .NET exports have not been qualified. A
+features, window resizing/swapchain recreation, separate-thread rendering on hardware,
+custom Vulkan loaders, and .NET exports have not been qualified on hardware. A
 separate `.pck` is limited to 512 MiB per archive entry; embedding it in
 the executable also counts it against the 256 MiB executable limit.
 
@@ -290,20 +298,27 @@ pause ended with no resume counted: a Resume that came before the pause
 stopped the game, or Close game, before or after the stop, which closes
 the window or sends SIGTERM next.
 
-A long load: the console ends a game that shows no frame within 15 s of
-starting, or none for 2 s once it's running. A game that loads for longer
-without presenting can say how far it's got. About four times a second,
-write a line to the file descriptor in `COUCHMIX_HEARTBEAT_FD`, each in
-one `write` of under 512 bytes:
+Startup and long loads: the console ends a launch (`launch_timeout`) that
+shows no first frame within 15 s (`--launch-deadline`), and B cancels on
+the starting screen. Once the first frame has been shown, there is no 2 s
+runtime frame watchdog—running games can compile shaders or load levels for
+more than 2 s without false kills. If a running game freezes, pressing Home
+falls back to `SIGSTOP` after 0.3 s (`--coop-pause-fallback`) and Close
+game (`SIGTERM` or window close, then `SIGKILL` after `--quit-grace`, 3 s)
+recovers control. During initial launch before the first frame (or so a
+Close game mid-load waits for active progress), a game that loads for
+longer than 15 s can report progress about four times a second on the file
+descriptor in `COUCHMIX_HEARTBEAT_FD`, each in one `write` of under 512
+bytes:
 
 ```
 A <load> <us> <done> <total>
 ```
 
 `<load>` numbers the load, `<us>` is `CLOCK_MONOTONIC` in microseconds,
-and `<done>` and `<total>` are bytes. A line counts when its bytes have
-moved on from the last one, and then the game may go up to 30 s without
-a frame. It's optional: without it, the deadlines above apply.
+and `<done>` and `<total>` are bytes. When `<done>` advances, an initial
+launch may take up to 30 s (`--load-deadline`) before its first frame. It's
+optional: without it, the 15 s first-frame launch deadline applies.
 
 A cart the console can't run doesn't start, and `run` says why.
 couchmix-dev checks a tree as it packs it, before anything is copied:
@@ -368,8 +383,8 @@ so you can also start it from there.
   the game up in software, so a game there runs slower at 4K than at
   1080p though it draws 1920x1080 either way.
 - `couchmix-dev check` runs the console's own checks: a malformed cart is
-  refused, a hung game is killed and the library comes back, and Home
-  pauses and resumes a game. It quits your game first. On a Pi someone
+  refused, Home pauses and closes a hung game so the library comes back,
+  and Home pauses and resumes a game. It quits your game first. On a Pi someone
   has claimed (`console/pi/claim.sh`), the checks wait for the claim;
   `COUCHMIX_WHO=<your name on it>` lets yours through.
 - `couchmix-dev push some.cmx [--launch]` copies any cart over, and

@@ -891,26 +891,56 @@ def sc_force_quit_paused(ctx):
 
 
 def sc_hang(ctx):
-    """A cart that stops drawing frames (spinning in its own code) is detected and killed."""
+    """A cart that stops drawing frames stays running until Home pauses it (via
+    the SIGSTOP fallback) and Quit recovers the console to idle."""
     ctx.ensure_idle()
-    m = ctx.sup.mark()
+    ctx.sup.call("set_pause_mode", mode="coop")
     r, ev = ctx.launch("hang.cmx")
     if not ev:
         return {"passed": False, "error": f"hang cart did not start: {r}"}
-    term = ctx.sup.wait_terminated(m, 30)
-    ctx.sup.wait_state("idle", m, 5)
     launch = ctx.last_launch()
+    deadline = time.monotonic() + 20.0
+    hung_at = None
+    while time.monotonic() < deadline:
+        try:
+            with open(launch["log"], errors="replace") as f:
+                if "hang: hanging now" in f.read():
+                    hung_at = time.monotonic()
+                    break
+        except OSError:
+            pass
+        time.sleep(0.1)
+    if hung_at is None:
+        return {"passed": False, "error": "hang cart did not enter its spin loop"}
+    time.sleep(ctx.args.heartbeat_deadline + 1.5)
+    still_running = ctx.sup.call("status").get("state") == "running"
+    mh = ctx.sup.mark()
+    t_home = ctx.press_home()
+    paused = ctx.sup.wait_state("paused", mh, 3)
+    fallback = None
+    fb_deadline = time.monotonic() + 2.0
+    while time.monotonic() < fb_deadline and fallback is None:
+        fallback = next((e for e in ctx.sup_events(launch["t"]) if e["kind"] == "pause_fallback"), None)
+        if fallback is None:
+            time.sleep(0.05)
+    mq = ctx.sup.mark()
+    t_quit = time.monotonic()
+    ctx.sup.call("quit")
+    term = ctx.sup.wait_terminated(mq, 10)
+    idle = ctx.sup.wait_state("idle", mq, 5)
     frames = read_frames(launch["frames"])
-    kills = [e for e in ctx.sup_events(launch["t"]) if e["kind"] == "kill"]
-    shown = ctx.wait_launcher("painted", kills[0]["t"] if kills else 0, timeout=3, state="idle")
+    kills = [e for e in ctx.sup_events(launch["t"]) if e["kind"] == "kill" and e.get("sig") == "SIGKILL"]
+    shown = ctx.wait_launcher("painted", t_quit, timeout=3, state="idle")
     last = frames[-1][1] if frames else None
-    # The kill says whose hang it was: this cart spins on the main thread.
     main = ((kills[0].get("threads") or {}).get("main") or {}) if kills else {}
-    ok = term and term.get("reason") == "hang" and main.get("state") == "R"
+    ok = (still_running and paused and fallback and fallback.get("mode") == "sigstop"
+          and term and term.get("reason") in ("quit", "quit_timeout") and idle and bool(kills))
     return {"passed": bool(ok), "metrics": {
+        "still_running_after_hang": still_running,
+        "pause_fallback_s": round(fallback["t"] - t_home, 3) if fallback else None,
         "reason": term and term.get("reason"), "detail": term and term.get("detail"),
         "main_thread": main or None,
-        "detect_s": round(kills[0]["t"] - last, 2) if kills and last else None,
+        "quit_to_terminated_s": round(term["t_recv"] - t_quit, 2) if term and "t_recv" in term else None,
         "last_frame_to_library_painted_s": round(shown["t"] - last, 2) if shown and last else None,
         "launcher_active": ctx.active("couchmix-launcher")}}
 
@@ -1097,12 +1127,12 @@ def sup_args(ctx):
     return {}
 
 
-def loads_run(ctx, sa, name, *args, until=60, home_at=None, resume_at=None):
+def loads_run(ctx, sa, name, *args, until=60, home_at=None, resume_at=None, home_quit=False):
     """benchcart with args through the supervisor, in coop pause mode:
     (terminated, the launch, its events, what Home found) once it ends or
     until seconds pass (then it's quit). home_at: seconds after the first
     frame to press Home; resume_at: when to Resume (1.5 s after Home if
-    not given)."""
+    not given), unless home_quit is True (stay paused and let Quit end it)."""
     ctx.ensure_idle()
     ctx.sup.call("set_pause_mode", mode="coop")
     cart = f"zz-{name}.cmx"
@@ -1121,21 +1151,26 @@ def loads_run(ctx, sa, name, *args, until=60, home_at=None, resume_at=None):
         t_first = time.monotonic()
         if home_at is not None:
             time.sleep(max(0.0, t_first + home_at - time.monotonic()))
+            home["running_before_home"] = ctx.sup.call("status").get("state") == "running"
             home["t"] = ctx.press_home()
             home["paused"] = bool(ctx.sup.wait_state("paused", m, 3))
-            if resume_at is None:
-                time.sleep(1.5)
+            if home_quit:
+                time.sleep(0.6)
             else:
-                time.sleep(max(0.0, t_first + resume_at - time.monotonic()))
-            mr = ctx.sup.mark()
-            home["t_resume"] = time.monotonic()
-            ctx.sup.call("resume")
-            home["resumed"] = bool(ctx.sup.wait_state("running", mr, 3))
+                if resume_at is None:
+                    time.sleep(1.5)
+                else:
+                    time.sleep(max(0.0, t_first + resume_at - time.monotonic()))
+                mr = ctx.sup.mark()
+                home["t_resume"] = time.monotonic()
+                ctx.sup.call("resume")
+                home["resumed"] = bool(ctx.sup.wait_state("running", mr, 3))
         term = ctx.sup.wait_terminated(m, max(0.0, t_first + until - time.monotonic()))
         if not term:
             mq = ctx.sup.mark()
             ctx.sup.call("quit")
-            term = ctx.sup.wait_terminated(mq, 10)
+            quit_wait = max(10.0, float(sa.get("load_deadline", 30.0)) + 10.0)
+            term = ctx.sup.wait_terminated(mq, quit_wait)
         ctx.sup.wait_state("idle", m, 5)
         return term, launch, ctx.sup_events(launch["t"]), home
     finally:
@@ -1144,60 +1179,55 @@ def loads_run(ctx, sa, name, *args, until=60, home_at=None, resume_at=None):
 
 
 def sc_loads(ctx):
-    """A game's load progress (the A lines, milestone 019's protocol, which
-    a native game sends itself; docs/MILESTONE_021.md): a long load mid-game
-    with its bytes moving isn't a hang; one whose bytes stop is, at the
-    heartbeat deadline; and one that loads for ever without a frame is ended
-    at --load-deadline. benchcart does each, after the warm-up (so the
-    heartbeat deadline is the one that applies).
+    """A game's runtime load progress (the A lines, milestone 019's protocol)
+    and long frameless stretches after launch: running games are never auto-killed
+    for missing frames, while Home falls back to SIGSTOP after --coop-pause-fallback
+    when a load hasn't reached a frame, and Quit recovers control.
 
-    Moving: 6 s of progress 11 s in, with Home pressed 2 s into it and
-    Resume 2 s after it's over. Passes if it ends only at the bench's Quit,
-    the supervisor logged its loading, the pause took effect only once the
-    load was over (the shim pauses at the next frame), and frames came back
-    after Resume.
-    Stalled: its bytes stop 1 s into a 10 s load: a hang, with where the
-    load stopped in the detail, within the deadline plus a second.
-    Looping: a hang "loading for ..." at --load-deadline after its last
-    frame, within a second past it."""
+    Moving: 6 s of progress 11 s in, with Home pressed 2 s into it (falling
+    back to SIGSTOP while mid-load) and Resume at 19 s. Passes if loading is
+    logged, Home pauses and resumes cleanly, frames come back after Resume, and
+    the game ends only at Quit.
+    Stalled: its bytes stop 1 s into a 6 s load (well past the old 2 s deadline):
+    stays alive without false hang kills, resumes frames once the stall ends,
+    and exits cleanly on Quit.
+    Looping: loads forever without a frame past --load-deadline: stays running
+    until Home (SIGSTOP fallback) + Quit recovers the console to idle."""
     sa = sup_args(ctx)
-    deadline = float(sa.get("heartbeat_deadline", ctx.args.heartbeat_deadline))
     load_deadline = float(sa.get("load_deadline", 30.0))
     out = {}
 
     term, launch, evs, home = loads_run(ctx, sa, "load", "--load-at", 11, "--load-seconds", 6,
                                         until=24, home_at=13, resume_at=19)
     loading = [e for e in evs if e["kind"] == "loading"]
-    susp = next((e for e in evs if e["kind"] == "runner_suspended"), None)
-    load_end = max((e["t"] for e in loading if e.get("done") == e.get("total")), default=None)
+    fallback = next((e for e in evs if e["kind"] == "pause_fallback"), None)
     frames_after = [f for f in read_frames(launch["frames"]) if home.get("t_resume") and f[1] > home["t_resume"]] \
         if launch else []
     out["moving"] = {"reason": term and term.get("reason"), "loading_records": len(loading),
-                     "paused": home.get("paused"), "resumed": home.get("resumed"),
-                     "suspend_after_load_end_s": round(susp["t"] - load_end, 2) if susp and load_end else None,
+                     "paused": home.get("paused"), "pause_fallback": bool(fallback),
+                     "resumed": home.get("resumed"),
                      "frames_after_resume": len(frames_after), **({"error": home["error"]} if "error" in home else {})}
-    moving_ok = (out["moving"]["reason"] == "quit" and loading and home.get("paused") and home.get("resumed")
-                 and susp and load_end and 0 <= susp["t"] - load_end < 0.5 and frames_after)
+    moving_ok = (out["moving"]["reason"] == "quit" and loading and home.get("paused") and fallback
+                 and home.get("resumed") and frames_after)
 
-    term, launch, evs, _ = loads_run(ctx, sa, "load-stall", "--load-at", 11, "--load-seconds", 10,
-                                     "--load-stall", 1, until=30)
-    kills = [e for e in evs if e["kind"] == "kill"]
+    term, launch, evs, _ = loads_run(ctx, sa, "load-stall", "--load-at", 11, "--load-seconds", 6,
+                                     "--load-stall", 1, until=20)
+    kills = [e for e in evs if e["kind"] == "kill" and e.get("sig") == "SIGKILL"]
     moved = max((e["t"] for e in evs if e["kind"] == "loading"), default=None)
-    out["stalled"] = {"reason": term and term.get("reason"), "detail": term and term.get("detail"),
-                      "kill_after_last_move_s": round(kills[0]["t"] - moved, 2) if kills and moved else None}
-    stall_ok = (out["stalled"]["reason"] == "hang" and "loading stopped at" in (out["stalled"]["detail"] or "")
-                and kills and moved and kills[0]["t"] - moved < deadline + 1.5)
+    frames_post_stall = [f for f in read_frames(launch["frames"]) if moved and f[1] > moved + 4.0] if launch else []
+    out["stalled"] = {"reason": term and term.get("reason"), "sigkills": len(kills),
+                      "frames_after_stall": len(frames_post_stall)}
+    stall_ok = out["stalled"]["reason"] == "quit" and not kills and bool(frames_post_stall)
 
-    term, launch, evs, _ = loads_run(ctx, sa, "load-loop", "--load-at", 11, "--load-loop",
-                                     until=11 + load_deadline + 10)
-    kills = [e for e in evs if e["kind"] == "kill"]
-    frames = read_frames(launch["frames"]) if launch else []
-    last = frames[-1][1] if frames else None
-    out["looping"] = {"reason": term and term.get("reason"), "detail": term and term.get("detail"),
-                      "kill_after_last_frame_s": round(kills[0]["t"] - last, 2) if kills and last else None}
-    after = out["looping"]["kill_after_last_frame_s"]
-    loop_ok = (out["looping"]["reason"] == "hang" and (out["looping"]["detail"] or "").startswith("loading for ")
-               and after is not None and load_deadline <= after < load_deadline + 1.0)
+    loop_home = 11 + min(load_deadline, 6.0) + 1.0
+    term, launch, evs, home = loads_run(ctx, sa, "load-loop", "--load-at", 11, "--load-loop",
+                                        until=loop_home + 1.0, home_at=loop_home, home_quit=True)
+    loop_fb = next((e for e in evs if e["kind"] == "pause_fallback"), None)
+    out["looping"] = {"running_before_home": home.get("running_before_home"),
+                      "paused": home.get("paused"), "pause_fallback": bool(loop_fb),
+                      "reason": term and term.get("reason")}
+    loop_ok = (home.get("running_before_home") and home.get("paused") and loop_fb
+               and out["looping"]["reason"] in ("quit", "quit_timeout"))
     return {"passed": bool(moving_ok and stall_ok and loop_ok), "metrics": out}
 
 

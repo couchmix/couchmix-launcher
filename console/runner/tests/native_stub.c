@@ -6,17 +6,26 @@
  * contexts, their listener gain, ALC_SOFT_pause_device and
  * ALC_EXT_thread_local_context. It records what reached it. The local
  * test loads it under libwayland-client's and OpenAL's sonames. */
+#include <poll.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 int stub_swaps;
 unsigned int eglSwapBuffers(void *dpy, void *surface)
 {
     stub_swaps++;
     return 1;
+}
+
+void stub_library_idle(void)
+{
+    struct timespec ts = {0, 10000000};
+    poll(NULL, 0, 0);
+    nanosleep(&ts, NULL);
 }
 
 /* ── Wayland ── */

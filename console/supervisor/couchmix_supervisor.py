@@ -242,19 +242,19 @@ and its crash, hang or exit becomes tasks_max with what happened in the
 detail. terminated carries tasks_peak (the scope's pids.peak) and
 tasks_refused; a game's record keeps tasks_peak_max.
 
-Hangs: a running game is ended (reason hang) after --heartbeat-deadline
-seconds without a sign of life on its heartbeat fd, or a paused one in
-coop mode; the launch deadline still applies for --warmup seconds after
-the first frame. A paused game is judged as a running one until it has
-stopped (its S): the frame Home came in, or the one more a pause notice
-gives it, is still a frame. A frame is one (or the shim's H line on a
-still screen); so is a long load's progress (milestone 019, a game's own
-since milestone 021): a game that loads without presenting may send
+Hangs and pause fallback: once a game has drawn its first frame, the
+supervisor never kills it merely for going quiet or loading for a long time;
+the player owns recovery via Home -> Close game / Force quit. On Home in
+--pause coop mode, the shim is asked to pause cooperatively (fading audio and
+replying S); if S has not arrived within --coop-pause-fallback seconds (a
+shader compile, blocking load, or main-thread hang), the watchdog escalates
+the pause to SIGSTOP, mutes pad rumble, and logs pause_fallback so Home stays
+trustworthy while responsive games keep smooth audio fade. During launch (and
+during a quit, restart, cancel, or tasks_max), a game that loads without
+presenting may send
 "A <load> <us> <done> <total>" about four times a second instead of
 frames, and a line counts only when its bytes have moved on from the last
-(more of the same load, or a new load with some in). A load whose bytes
-stop is ended at the same deadline as a cart stuck in its own code, which
-sends nothing, and the hang's detail says where the load stopped. The
+(more of the same load, or a new load with some in). The
 progress goes to events.jsonl as "loading" (load, done, total, runner_us),
 at most once a second, and the end of a load whose start was logged. A
 quit (or restart, cancel, tasks_max) waits for a load as the runner does:
@@ -266,15 +266,12 @@ events.jsonl as "drawn" (width, height, runner_us) when it changes, once
 a second at most; a change inside the second is written at the
 heartbeat's first line after it, or its end.
 
-Moving loads extend things only so far: --load-deadline (30 s) is the
-longest a game may go without a frame while it loads, counted from its
-last frame (or other line from between frames, or its start). Past it the
-game is a hang ("loading for N s without a frame"), and a quit is a
-quit_timeout. A cart stuck in a loop that loads inside one frame (one that
-retries a load failing its CRC, say) sends progress with a new load number
-four times a second for ever; it's ended there. 30 s is about 1.9 GiB at
-the Pi's cold rate, twice a game's memory. Time stopped under a SIGSTOP
-pause doesn't count. A launch whose loads move (the runner reports
+Moving loads extend launches and quits only so far: --load-deadline (30 s) is
+the longest a launch or quit waits without a frame while loads move, counted
+from its last frame (or other line from between frames, or its start). Past it
+a launch is a launch_timeout and a quit is a quit_timeout. 30 s is about
+1.9 GiB at the Pi's cold rate, twice a game's memory. Time stopped under a
+SIGSTOP pause doesn't count. A launch whose loads move (the runner reports
 wc_init's too) may go past --launch-deadline up to --load-deadline from its
 start. The run's log is cut (--run-log-max) during loads as during frames.
 
@@ -721,6 +718,8 @@ class Game:
         self.term_at = None
         self.closed = False  # asked to close its window for a quit (close_window), not SIGTERMed
         self.paused = False
+        self.paused_at = None
+        self.sigstop_fallback = False
         self.suspended = False  # this coop pause's S has come: the game has stopped (read_heartbeat)
         self.raise_pending = False  # first frame out, held below the launcher
         self.kill_reason = None  # set when the supervisor decides to kill
@@ -1932,7 +1931,8 @@ class Supervisor:
             except ValueError:
                 continue
             now = time.monotonic()
-            game.last_beat = game.frame_beat = now
+            game.last_beat = now
+            game.frame_beat = game.stopped_at or now
             game.in_load = False
             if kind == "F":
                 game.frames.write_line(f"{frame} {us}\n")
@@ -1955,8 +1955,11 @@ class Supervisor:
                                 self.raise_window(game)
                 self.check_log(game, now)
             elif kind in ("S", "R"):  # not `in "SR"`, which an "SR" line would pass
-                if kind == "S" and game.paused:
-                    game.suspended = True
+                with self.lock:
+                    if kind == "S" and game.paused:
+                        game.suspended = True
+                        if game.stopped_at is not None:
+                            game.frame_beat = game.stopped_at
                 self.events.write("runner_" + {"S": "suspended", "R": "resumed"}[kind],
                                   frame=frame, runner_us=us)
         self.log_drawn(game, last=True)
@@ -2026,9 +2029,6 @@ class Supervisor:
             game.load_logged = (load, now)
             self.events.write("loading", cart=game.cart, game=game.game_id, load=load, done=done,
                               total=total, runner_us=us)
-
-    def hang_detail(self, game, what, now):
-        return self.load_stopped(game, f"{what} for {now - game.last_beat:.1f}s")
 
     @staticmethod
     def frameless_since(game):
@@ -2372,7 +2372,7 @@ class Supervisor:
                                         game.mem_peak, tasks_peak=game.tasks_peak)
             if self.game is game:
                 self.game = None
-            if game.paused and self.args.pause == "sigstop":
+            if game.paused and (self.args.pause == "sigstop" or game.sigstop_fallback):
                 self.mute_rumble(False)
             self.write_pidfile()
             self.broadcast({"event": "terminated", "cart": rec["cart"], "game": game.game_id,
@@ -2640,7 +2640,7 @@ class Supervisor:
         try:
             if not closed:
                 self.to_game(game, sig)
-            if game.paused and sig != signal.SIGKILL and self.args.pause == "sigstop":
+            if game.paused and sig != signal.SIGKILL and (self.args.pause == "sigstop" or game.sigstop_fallback):
                 self.to_game(game, signal.SIGCONT)
                 self.continued(game)
         except ProcessLookupError:
@@ -2742,10 +2742,14 @@ class Supervisor:
                 return {"ok": False, "error": "the game has ended"}  # terminated is on its way
             t0 = time.monotonic()
             game.suspended = False
+            game.sigstop_fallback = False
             self.to_game(game, signal.SIGSTOP if self.args.pause == "sigstop" else signal.SIGUSR1)
             game.paused = True
             if self.args.pause == "sigstop":
                 game.stopped_at = time.monotonic()
+                game.paused_at = None
+            else:
+                game.paused_at = time.monotonic()
             played = self.behind(game)
             self.events.write("pause", mode=self.args.pause, t_press=t_press)
             self.set_state("paused")
@@ -2773,14 +2777,24 @@ class Supervisor:
                 # would be told it's running (milestone 014's review).
                 return {"ok": False, "error": f"the game is closing ({game.kill_reason})"}
             self.focus("couchmix-game")
-            self.to_game(game, signal.SIGCONT if self.args.pause == "sigstop" else signal.SIGUSR2)
+            was_fallback = game.sigstop_fallback
+            if self.args.pause == "sigstop":
+                self.to_game(game, signal.SIGCONT)
+            elif was_fallback:
+                self.to_game(game, signal.SIGUSR2)
+                self.to_game(game, signal.SIGCONT)
+            else:
+                self.to_game(game, signal.SIGUSR2)
             self.continued(game)
             game.paused = False
+            game.paused_at = None
+            game.sigstop_fallback = False
+            game.suspended = False
             game.last_beat = time.monotonic()  # the watchdog restarts from now
             self.events.write("resume", mode=self.args.pause, t_press=t_press)
             self.set_state("running")
             self.front(game)
-            if self.args.pause == "sigstop":
+            if self.args.pause == "sigstop" or was_fallback:
                 self.mute_rumble(False)
             return {"ok": True}
 
@@ -2950,35 +2964,15 @@ class Supervisor:
                         if game.in_load and now - game.last_beat <= a.heartbeat_deadline:
                             detail += f"; still loading (--load-deadline {a.load_deadline}s)"
                         self.kill_game("launch_timeout", self.load_stopped(game, detail))
-                elif self.state == "running" and self.load_overrun(game, now):
-                    self.kill_game("hang", self.load_overrun(game, now))
-                elif self.state == "running" and game.last_beat and now - game.last_beat > self.deadline(game, now):
-                    self.kill_game("hang", self.hang_detail(game, "no frame", now))
-                elif self.state == "paused" and a.pause == "coop" and self.load_overrun(game, now):
-                    self.kill_game("hang", self.load_overrun(game, now) + " while paused")
-                elif (self.state == "paused" and a.pause == "coop" and game.last_beat
-                      and now - game.last_beat > self.paused_deadline(game, now)):
-                    self.kill_game("hang", self.hang_detail(game, "no heartbeat while paused", now))
-
-    def deadline(self, game, now):
-        """Heartbeat deadline for a running game. Engines compile shaders and
-        stream assets during their first frames (a Godot cart on the Pi 5 went
-        2s+ between its first and second frame), so the launch deadline still
-        applies for --warmup seconds after the first frame."""
-        a = self.args
-        if game.first_frame and now - game.first_frame < a.warmup:
-            return max(a.heartbeat_deadline, a.launch_deadline)
-        return a.heartbeat_deadline
-
-    def paused_deadline(self, game, now):
-        """Heartbeat deadline for a cooperatively paused game. Once it has
-        stopped (its S) it sends a P every half second. Until then it's
-        still in a frame, which gets a running game's deadline, warmup and
-        all: the frame Home came in, or the one more a pause notice gives
-        it (couchmix_pause_notice), in which a Defold game saves. That
-        frame used to be judged by the paused 2 s, so a slow one early on
-        (shaders compiling) was a hang."""
-        return self.args.heartbeat_deadline if game.suspended else self.deadline(game, now)
+                elif (self.state == "paused" and a.pause == "coop" and not game.suspended
+                      and not game.sigstop_fallback and not game.kill_reason
+                      and game.paused_at is not None and now - game.paused_at >= a.coop_pause_fallback):
+                    self.to_game(game, signal.SIGSTOP)
+                    game.sigstop_fallback = True
+                    game.stopped_at = now
+                    pads = self.mute_rumble(True)
+                    self.events.write("pause_fallback", cart=game.cart, game=game.game_id,
+                                      mode="sigstop", waited=round(now - game.paused_at, 4), pads=pads)
 
     # ── stale games from a previous supervisor ──
     def pidfile(self):
@@ -3287,6 +3281,8 @@ def main():
     p.add_argument("--video-driver", default="wayland" if os.environ.get("WAYLAND_DISPLAY") else "",
                    help="SDL video driver for games (default: wayland when WAYLAND_DISPLAY is set)")
     p.add_argument("--pause", choices=["sigstop", "coop"], default="coop")
+    p.add_argument("--coop-pause-fallback", type=float, default=0.3,
+                   help="seconds Home waits for cooperative pause before falling back to SIGSTOP")
     p.add_argument("--focus", choices=["wlrctl", "none"], default="wlrctl")
     p.add_argument("--pads-wait", type=float, default=1.0,
                    help="the longest a launch waits for couchmix-input's pads_ready before bwrap starts "

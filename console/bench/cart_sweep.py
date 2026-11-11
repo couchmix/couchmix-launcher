@@ -67,7 +67,9 @@ yours, --no-wait gives up (exit 75).
 
 A cart the list expects refused must be refused for the reason the list
 names, with a sentence, and the console must be idle after. One it expects
-to end (crash, hang, memhog) must end by itself for the reason it names.
+to end (crash, memhog) must end by itself for the reason it names; one it
+expects to hang (hang) must stay running when its frames stop, pause via
+Home's SIGSTOP fallback, and end cleanly on Quit.
 
 Writes <results>/sweep-<time>/summary.{json,md}, a screenshot of each cart
 playing, and the screenshot that showed the input. Exits 1 if a cart
@@ -104,7 +106,7 @@ MASK_PAIRS, NOISE_PAIRS = 6, 3  # input: shot pairs that learn the picture, then
 SILENCE_RMS = 1e-3  # -60 dBFS: below it a 100 ms block is silence
 PRESSES = ["start", "a", "right", "down", "left", "up", "x", "y", "b", "lstick_left", "lstick_right"]
 PORT = 8720  # --source url's server: one port, so a cart's URL (its identity) stays the same
-EXPECT = ("plays", "refused", "ends")
+EXPECT = ("plays", "refused", "ends", "hangs")
 # The supervisor's saved event for a save written on Quit comes a poll or
 # two (0.25 s each) after the game has gone: the sweep waits this long for it.
 QUIT_SAVE_WAIT_S = 2.0
@@ -685,7 +687,8 @@ class Sweep:
                 res["input"]["pad_open"] = pad_nodes_open(pid)
 
         # fps, and the memory high-water mark as it goes
-        window = (now(), now() + a.seconds)
+        play_seconds = max(a.seconds, 17.0) if cart["expect"] == "hangs" else a.seconds
+        window = (now(), now() + play_seconds)
         while now() < window[1]:
             peak = max(filter(None, [peak, mem_peak(pid) if pid else None]), default=None)
             if not self.ours():
@@ -874,6 +877,7 @@ class Sweep:
             return {"result": "no", "detail": f"never paused: {r}", "t_home": t_home}
         time.sleep(1.0)
         sus = self.wait_ev("runner_suspended", t_home, 1.0)
+        fb = self.wait_ev("pause_fallback", t_home, 0.2)
         start = sus["runner_us"] / 1e6 if sus else t_home
         t_res = now()
         while_paused = [f for f in read_frames(frames_path) if start + 0.005 < f[1] < t_res]
@@ -893,7 +897,7 @@ class Sweep:
         r = self.wait_ev("runner_resumed", t_res, 0.1)
         resumed = r["runner_us"] / 1e6 - t_res if r else None
         ok = not while_paused and (first is not None or (still and resumed is not None))
-        return {"result": "yes" if ok else "no", "suspended": bool(sus),
+        return {"result": "yes" if ok else "no", "suspended": bool(sus), "fallback": bool(fb),
                 "frames_while_paused": len(while_paused),
                 "resume_to_frame_ms": ms(first), "resumed_ms": ms(resumed), "t_home": t_home}
 
@@ -934,6 +938,21 @@ class Sweep:
                 problems.append("ended without a sentence")
             if self.sup.call("status").get("state") != "idle":
                 problems.append("console not idle after")
+        elif cart["expect"] == "hangs":
+            ended = res.get("ended") or {}
+            home = res.get("home") or {}
+            if v.get("result") not in ("ok", None):
+                problems.append(f"validator: {v.get('reason')}: {v.get('detail')}")
+            elif not (res.get("launch") or {}).get("ok"):
+                problems.append(f"launch: {res.get('launch')}")
+            elif not res.get("ran"):
+                problems.append(f"no first frame: {ended.get('reason')}")
+            elif not home.get("fallback"):
+                problems.append(f"home did not fall back to SIGSTOP: {home}")
+            elif ended.get("reason") not in ("quit", "quit_timeout"):
+                problems.append(f"ended as {ended.get('reason')}, not quit/quit_timeout")
+            if self.sup.call("status").get("state") != "idle":
+                problems.append("console not idle after")
         else:
             if v.get("result") not in ("ok", None):
                 problems.append(f"validator: {v.get('reason')}: {v.get('detail')}")
@@ -961,6 +980,8 @@ class Sweep:
             res["result"] = "refused, as expected"
         elif cart["expect"] == "ends":
             res["result"] = f"ended ({cart.get('reason')}), as expected"
+        elif cart["expect"] == "hangs":
+            res["result"] = f"hung and recovered ({(res.get('ended') or {}).get('reason')}), as expected"
         else:
             res["result"] = "plays" + (" (check notes)" if notes else "")
         return res

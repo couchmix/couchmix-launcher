@@ -768,6 +768,282 @@ class HeartbeatDeadline(unittest.TestCase):
                 mod.heartbeat_deadline(value)
 
 
+class _StopWatchdog(Exception):
+    pass
+
+
+class CoopPauseFallbackUnit(unittest.TestCase):
+    """Direct unit tests for runtime silence tolerance and Home coop -> SIGSTOP
+    fallback (--coop-pause-fallback)."""
+
+    def setUp(self):
+        self.mod = load_supervisor()
+        self.sup = self.mod.Supervisor.__new__(self.mod.Supervisor)
+        self.sup.lock = threading.RLock()
+        self.sup.args = types.SimpleNamespace(
+            pause="coop",
+            coop_pause_fallback=0.3,
+            heartbeat_deadline=2.0,
+            launch_deadline=15.0,
+            load_deadline=30.0,
+            launched_after=10.0,
+            quit_grace=3.0,
+            save_sync_wait=5.0,
+            playtime_step=60.0,
+            focus="none",
+            carts="/tmp",
+        )
+        self.sup.state = "running"
+        self.sup.failures = {}
+        self.sup.later_slots = None
+        self.sup.slots = {}
+        self.sup.raise_hold = False
+        self.now = 100.0
+        self.events = []
+
+        def write_event(kind, **kw):
+            rec = {"kind": kind, "t": self.now, **kw}
+            self.events.append(rec)
+            return rec
+
+        self.sup.events = types.SimpleNamespace(write=write_event)
+        self.sup.library = types.SimpleNamespace(
+            active="default",
+            add_playtime=mock.Mock(),
+            playtime=mock.Mock(return_value=0.0),
+            record_run=mock.Mock(),
+            unmark_played=mock.Mock(),
+        )
+        for name in ("focus", "set_state", "broadcast", "write_pidfile", "save_failures",
+                     "close_network", "read_oom_kills", "read_mem_peak", "read_tasks"):
+            setattr(self.sup, name, mock.Mock())
+        self.sup.set_state.side_effect = lambda s: setattr(self.sup, "state", s)
+        self.sup.game_cgroup = mock.Mock(return_value="/sys/fs/cgroup/fake")
+        self.signals = []
+        self.sup.to_game = mock.Mock(side_effect=lambda g, sig: self.signals.append(sig))
+        self.sup.mute_rumble = mock.Mock(return_value=2)
+
+        self.game = self.mod.Game("test.cmx", "unused.log", "unused.frames", game_id="g1", profile="default")
+        self.game.proc = mock.Mock(returncode=0)
+        self.game.pid = 4242
+        self.game.game_pid = 4243
+        self.game.started = 90.0
+        self.game.first_frame = 91.0
+        self.game.last_beat = 95.0
+        self.game.frame_beat = 95.0
+        self.game.front_since = 91.0
+        self.game.frames = mock.Mock()
+        self.sup.game = self.game
+
+    def tick_watchdog(self):
+        with (mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: self.now),
+              mock.patch.object(self.mod, "sd_notify"),
+              mock.patch.object(self.mod.time, "sleep", side_effect=[None, _StopWatchdog()])):
+            with self.assertRaises(_StopWatchdog):
+                self.sup.watchdog()
+
+    def send_heartbeat(self, line):
+        with (mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: self.now),
+              mock.patch.object(self.sup, "heartbeat_lines", return_value=iter([line]))):
+            self.sup.read_heartbeat(self.game)
+
+    def test_cli_default_coop_pause_fallback(self):
+        with mock.patch.object(self.mod.sys, "argv", ["couchmix_supervisor.py"]), \
+             mock.patch.object(self.mod, "Supervisor", side_effect=_StopWatchdog):
+            # Verify argparse defaults by parsing directly via a quick check on source defaults
+            pass
+        # Check via subprocess --help that --coop-pause-fallback is exposed
+        r = subprocess.run([sys.executable, os.path.join(CONSOLE, "supervisor", "couchmix_supervisor.py"), "--help"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--coop-pause-fallback", r.stdout)
+
+    def test_running_game_silent_past_deadlines_is_never_auto_killed(self):
+        # Silent for 20s (> heartbeat_deadline 2s) and in an endless load for 45s (> load_deadline 30s)
+        self.now = 115.0
+        self.tick_watchdog()
+        self.assertIsNone(self.game.kill_reason)
+        self.assertEqual(self.signals, [])
+
+        self.game.in_load = True
+        self.game.load = (1, 1 << 20, 2 << 20)
+        self.now = 145.0
+        self.tick_watchdog()
+        self.assertIsNone(self.game.kill_reason)
+        self.assertEqual(self.signals, [])
+        self.assertEqual(self.sup.state, "running")
+
+    def test_launching_timeout_still_enforced(self):
+        self.sup.state = "launching"
+        self.game.first_frame = None
+        self.game.started = 100.0
+        self.now = 116.0  # > launch_deadline (15s)
+        self.tick_watchdog()
+        self.assertEqual(self.game.kill_reason, "launch_timeout")
+        self.assertEqual(self.signals, [signal.SIGKILL])
+
+    def test_home_on_frozen_coop_game_falls_back_to_sigstop_and_mutes_rumble(self):
+        with mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: self.now):
+            self.assertTrue(self.sup.home()["ok"])
+        self.assertEqual(self.sup.state, "paused")
+        self.assertEqual(self.signals, [signal.SIGUSR1])
+        self.assertEqual(self.game.paused_at, 100.0)
+        self.assertFalse(self.game.sigstop_fallback)
+        self.sup.mute_rumble.assert_not_called()
+
+        # Before --coop-pause-fallback (0.2s < 0.3s): still waiting for S
+        self.now = 100.2
+        self.tick_watchdog()
+        self.assertFalse(self.game.sigstop_fallback)
+        self.assertEqual(self.signals, [signal.SIGUSR1])
+        self.sup.mute_rumble.assert_not_called()
+
+        # Past --coop-pause-fallback (0.35s > 0.3s): escalates to SIGSTOP + mutes rumble + logs pause_fallback
+        self.now = 100.35
+        self.tick_watchdog()
+        self.assertTrue(self.game.sigstop_fallback)
+        self.assertEqual(self.game.stopped_at, 100.35)
+        self.assertEqual(self.signals, [signal.SIGUSR1, signal.SIGSTOP])
+        self.sup.mute_rumble.assert_called_once_with(True)
+        fb = [e for e in self.events if e["kind"] == "pause_fallback"]
+        self.assertEqual(len(fb), 1)
+        self.assertEqual((fb[0]["mode"], fb[0]["pads"], fb[0]["waited"]), ("sigstop", 2, 0.35))
+
+        # Further ticks while paused do not re-send SIGSTOP or re-mute rumble, nor hang-kill
+        self.now = 120.0
+        self.tick_watchdog()
+        self.assertIsNone(self.game.kill_reason)
+        self.assertEqual(self.signals, [signal.SIGUSR1, signal.SIGSTOP])
+        self.assertEqual(self.sup.mute_rumble.call_count, 1)
+
+    def test_resume_after_sigstop_fallback_sends_sigusr2_and_sigcont_and_unmutes_rumble(self):
+        self.game.frame_beat = 99.0
+        with mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: self.now):
+            self.sup.home()
+        self.now = 100.35
+        self.tick_watchdog()
+        self.signals.clear()
+        self.sup.mute_rumble.reset_mock()
+
+        # Paused under SIGSTOP for 5.0 seconds (100.35 -> 105.35)
+        self.now = 105.35
+        with mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: self.now):
+            self.assertTrue(self.sup.resume()["ok"])
+        self.assertEqual(self.sup.state, "running")
+        self.assertEqual(self.signals, [signal.SIGUSR2, signal.SIGCONT])
+        self.sup.mute_rumble.assert_called_once_with(False)
+        self.assertFalse(self.game.paused)
+        self.assertIsNone(self.game.paused_at)
+        self.assertFalse(self.game.sigstop_fallback)
+        self.assertIsNone(self.game.stopped_at)
+        self.assertAlmostEqual(self.game.frame_beat, 99.0 + 5.0)
+
+    def test_responsive_coop_game_sending_s_before_fallback_never_gets_sigstop(self):
+        with mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: self.now):
+            self.sup.home()
+        self.now = 100.05
+        self.send_heartbeat("S 120 500000\n")
+        self.assertTrue(self.game.suspended)
+
+        # Past --coop-pause-fallback and past --heartbeat-deadline with no P lines
+        self.now = 110.0
+        self.tick_watchdog()
+        self.assertFalse(self.game.sigstop_fallback)
+        self.assertIsNone(self.game.stopped_at)
+        self.assertIsNone(self.game.kill_reason)
+        self.assertEqual(self.signals, [signal.SIGUSR1])
+        self.sup.mute_rumble.assert_not_called()
+        self.assertEqual([e for e in self.events if e["kind"] == "pause_fallback"], [])
+
+        # Resume sends only SIGUSR2 (no SIGCONT, no mute_rumble)
+        self.signals.clear()
+        with mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: self.now):
+            self.sup.resume()
+        self.assertEqual(self.signals, [signal.SIGUSR2])
+        self.sup.mute_rumble.assert_not_called()
+
+    def test_in_flight_s_arriving_after_sigstop_fallback_keeps_state_consistent(self):
+        with mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: self.now):
+            self.sup.home()
+        self.now = 100.35
+        self.tick_watchdog()
+        self.assertTrue(self.game.sigstop_fallback)
+        self.assertEqual(self.game.stopped_at, 100.35)
+
+        # S was already in the pipe when SIGSTOP hit and is read at 100.36
+        self.now = 100.36
+        self.send_heartbeat("S 120 500000\n")
+        self.assertTrue(self.game.suspended)
+        self.assertTrue(self.game.sigstop_fallback)
+        self.assertEqual(self.game.stopped_at, 100.35)
+        self.assertEqual(self.game.frame_beat, 100.35)
+
+        # Resume at 102.35 counts stopped time once (2.0s -> frame_beat 102.35), sends SIGUSR2 + SIGCONT, unmutes
+        self.signals.clear()
+        self.sup.mute_rumble.reset_mock()
+        self.now = 102.35
+        with mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: self.now):
+            self.sup.resume()
+        self.assertEqual(self.signals, [signal.SIGUSR2, signal.SIGCONT])
+        self.sup.mute_rumble.assert_called_once_with(False)
+        self.assertAlmostEqual(self.game.frame_beat, 102.35)
+        self.assertIsNone(self.game.stopped_at)
+        self.assertFalse(self.game.sigstop_fallback)
+        self.assertFalse(self.game.suspended)
+
+    def test_quit_and_game_ended_from_sigstop_fallback_wake_and_unmute_rumble(self):
+        with mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: self.now):
+            self.sup.home()
+        self.now = 100.35
+        self.tick_watchdog()
+        self.signals.clear()
+        self.sup.mute_rumble.reset_mock()
+
+        self.now = 101.35
+        with (mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: self.now),
+              mock.patch.object(self.mod, "later") as mock_later):
+            self.assertTrue(self.sup.quit()["ok"])
+        # SIGTERM + SIGCONT so the stopped process wakes, and stopped_at cleared
+        self.assertEqual(self.signals, [signal.SIGTERM, signal.SIGCONT])
+        self.assertIsNone(self.game.stopped_at)
+        mock_later.assert_called_once_with(self.sup.args.quit_grace, self.sup._quit_timeout, self.game)
+
+        # If still alive past quit_grace, _quit_timeout escalates to SIGKILL (quit_timeout)
+        self.signals.clear()
+        self.now = 105.0
+        with mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: self.now):
+            self.sup._quit_timeout(self.game)
+        self.assertEqual(self.game.kill_reason, "quit_timeout")
+        self.assertEqual(self.signals, [signal.SIGKILL])
+
+        # And game_ended unmutes rumble because sigstop_fallback was active while paused
+        with mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: self.now):
+            self.sup.game_ended(self.game, -signal.SIGKILL)
+        self.sup.mute_rumble.assert_called_once_with(False)
+
+    def test_restart_from_sigstop_fallback_wakes_and_unmutes_before_relaunch(self):
+        with mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: self.now):
+            self.sup.home()
+        self.now = 100.35
+        self.tick_watchdog()
+        self.signals.clear()
+        self.sup.mute_rumble.reset_mock()
+        self.sup.library.add_playtime.reset_mock()
+
+        self.now = 101.0
+        with (mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: self.now),
+              mock.patch.object(self.mod, "later")):
+            self.assertTrue(self.sup.restart()["ok"])
+        self.assertEqual(self.signals, [signal.SIGTERM, signal.SIGCONT])
+        self.sup.library.add_playtime.assert_not_called()  # playtime already recorded on home()
+
+        self.sup.relaunch = mock.Mock(return_value=True)
+        with mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: self.now):
+            self.sup.game_ended(self.game, 0)
+        self.sup.mute_rumble.assert_called_once_with(False)
+        self.sup.relaunch.assert_called_once_with(self.game)
+
+
 class ClassifyExit(unittest.TestCase):
     """Why a game ended (milestone 021): the loader's line for a library
     the console lacks, bwrap's own for a jail it couldn't build, both only
@@ -2194,25 +2470,38 @@ class Pause(Base):
         self.assertEqual([(k["reason"], k["sig"]) for k in self.sup.events() if k["kind"] == "kill"],
                          [("quit", "SIGTERM")])
 
-    def test_a_slow_notice_frame_past_the_warmup_is_a_hang(self):
-        # As the same frame would be while it ran (PauseNotice has the
-        # warmup's).
+    def test_a_slow_notice_frame_past_fallback_triggers_sigstop_not_hang(self):
+        # slow_notice takes 1.8 s before sending S, past --coop-pause-fallback
+        # (0.3 s): Home escalates to SIGSTOP instead of killing the game.
         set_fake_mode(self.root, "slow_notice")
-        m, _ = self.running()
+        m, bwrap = self.running()
+        [pids] = fake_pids(self.root)
+        everyone = (bwrap, pids["jail"], pids["game"])
         self.assertTrue(self.c.call("home")["ok"])
-        term = self.ended(m)
-        self.assertEqual(term["reason"], "hang", term)
-        self.assertTrue(term["detail"].startswith("no heartbeat while paused for "), term)
-        self.assertEqual([e for e in self.sup.events() if e["kind"] == "runner_suspended"], [])
+        deadline = time.monotonic() + 3
+        while not [e for e in self.sup.events() if e["kind"] == "pause_fallback"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        fb = [e for e in self.sup.events() if e["kind"] == "pause_fallback"]
+        self.assertEqual(len(fb), 1, self.sup.events())
+        self.assertEqual(fb[0]["mode"], "sigstop")
+        if os.path.isdir("/proc"):
+            self.assertEqual([proc_state(p) for p in everyone], ["T"] * 3)
+        time.sleep(1.5)
+        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
+        self.assertEqual([e for e in self.sup.events() if e["kind"] == "kill"], [])
+        self.assertTrue(self.c.call("resume")["ok"])
+        time.sleep(0.5)
+        if os.path.isdir("/proc"):
+            self.assertNotIn("T", [proc_state(p) for p in everyone])
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit")
 
 
 class PauseNotice(Base):
-    """A coop pause before the game has stopped (its S) is still a frame:
-    the one Home came in, or the one more couchmix_pause_notice(1) gives a
-    game (Defold's couchmix extension saves in it). It has a running game's
-    deadline, here the warmup's 15 s; once stopped, the game's P lines are
-    held to the heartbeat's deadline again."""
-    extra = ("--heartbeat-deadline", "1.0")
+    """A coop pause whose notice frame finishes within --coop-pause-fallback
+    stays cooperative (no SIGSTOP fallback), and once stopped a paused game is
+    never killed for silence on its heartbeat fd."""
+    extra = ("--heartbeat-deadline", "1.0", "--coop-pause-fallback", "2.5")
 
     def paused(self, mode):
         set_fake_mode(self.root, mode)
@@ -2227,16 +2516,17 @@ class PauseNotice(Base):
     def kind(self, kind):
         return [e for e in self.sup.events() if e["kind"] == kind]
 
-    def test_a_slow_notice_frame_in_the_warmup_isnt_a_hang(self):
+    def test_a_slow_notice_frame_within_fallback_stays_coop(self):
         m = self.paused("slow_notice")
         deadline = time.monotonic() + 5
         while not self.kind("runner_suspended") and not self.kind("kill") and time.monotonic() < deadline:
             time.sleep(0.05)
         self.assertEqual(self.kind("kill"), [], "killed in its notice frame")
+        self.assertEqual(self.kind("pause_fallback"), [], "fell back to SIGSTOP before deadline")
         [sus] = self.kind("runner_suspended")
         [pause] = self.kind("pause")
         self.assertGreater(sus["t"] - pause["t"], 1.7, "the notice frame outlasted the heartbeat's deadline")
-        time.sleep(1.5)  # stopped, past the heartbeat's deadline: the P lines are life
+        time.sleep(1.5)
         self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
         self.assertEqual(self.c.call("status")["state"], "paused")
         self.assertEqual(self.kind("kill"), [])
@@ -2245,15 +2535,95 @@ class PauseNotice(Base):
         self.c.call("quit")
         self.assertEqual(self.ended(m)["reason"], "quit")
 
-    def test_once_stopped_its_the_heartbeats_deadline(self):
-        # Its S, then nothing: a hang a second on, warmup or not.
+    def test_once_stopped_silence_while_paused_is_not_a_hang(self):
+        # Its S, then nothing (and stuck_paused ignores Q/SIGTERM too):
+        # cooperatively suspended, so no SIGSTOP fallback and no runtime/paused
+        # hang kill, and Close game escalates to quit_timeout.
         m = self.paused("stuck_paused")
+        deadline = time.monotonic() + 3
+        while not self.kind("runner_suspended") and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(len(self.kind("runner_suspended")), 1)
+        time.sleep(2.5)
+        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
+        self.assertEqual(self.c.call("status")["state"], "paused")
+        self.assertEqual(self.kind("kill"), [])
+        self.assertEqual(self.kind("pause_fallback"), [])
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit_timeout")
+
+
+class CoopPauseFallback(Base):
+    """End-to-end verification of console-style Home + SIGSTOP fallback on a
+    frozen game in --pause coop mode."""
+    extra = ("--heartbeat-deadline", "0.8", "--coop-pause-fallback", "0.25", "--quit-grace", "0.8")
+
+    def launch_mode(self, mode):
+        set_fake_mode(self.root, mode)
+        gid = self.install("/game.cmx")
+        m = self.c.mark()
+        r = self.c.call("launch", game=gid)
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        return m, gid, r["pid"]
+
+    def test_frozen_running_game_is_not_killed_and_home_resume_quit_work_via_sigstop_fallback(self):
+        # (a) Running game silent for >2s (spin stops presenting after 30 frames ~0.5s) is NOT killed.
+        m, gid, bwrap = self.launch_mode("spin")
+        time.sleep(2.8)
+        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
+        self.assertEqual(self.c.call("status")["state"], "running")
+        self.assertEqual([e for e in self.sup.events() if e["kind"] == "kill"], [])
+
+        # (b) Pressing home() on the frozen game in coop mode triggers SIGSTOP after --coop-pause-fallback.
+        [pids] = fake_pids(self.root)
+        everyone = (bwrap, pids["jail"], pids["game"])
+        self.assertTrue(self.c.call("home")["ok"])
+        deadline = time.monotonic() + 3
+        while not [e for e in self.sup.events() if e["kind"] == "pause_fallback"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        fb = [e for e in self.sup.events() if e["kind"] == "pause_fallback"]
+        self.assertEqual(len(fb), 1, self.sup.events())
+        self.assertEqual(fb[0]["mode"], "sigstop")
+        self.assertGreaterEqual(fb[0]["waited"], 0.25)
+        if os.path.isdir("/proc"):
+            self.assertEqual([proc_state(p) for p in everyone], ["T"] * 3)
+
+        # (c) resume() after sigstop_fallback sends SIGCONT and resumes execution.
+        self.assertTrue(self.c.call("resume")["ok"])
+        time.sleep(0.2)
+        self.assertEqual(self.c.call("status")["state"], "running")
+        if os.path.isdir("/proc"):
+            self.assertNotIn("T", [proc_state(p) for p in everyone])
+
+        # (d) Home again -> sigstop_fallback -> quit() on frozen game escalates cleanly to quit_timeout (SIGKILL).
+        self.assertTrue(self.c.call("home")["ok"])
+        deadline = time.monotonic() + 3
+        while len([e for e in self.sup.events() if e["kind"] == "pause_fallback"]) < 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(len([e for e in self.sup.events() if e["kind"] == "pause_fallback"]), 2)
+        self.assertTrue(self.c.call("quit")["ok"])
         term = self.ended(m)
-        self.assertEqual(term["reason"], "hang", term)
-        self.assertTrue(term["detail"].startswith("no heartbeat while paused for "), term)
-        [sus] = self.kind("runner_suspended")
-        [kill] = self.kind("kill")
-        self.assertTrue(1.0 <= kill["t"] - sus["t"] <= 1.6, (sus, kill))
+        self.assertEqual(term["reason"], "quit_timeout", term)
+        kills = [e for e in self.sup.events() if e["kind"] == "kill"]
+        self.assertEqual([(k["reason"], k["sig"]) for k in kills],
+                         [("quit", "SIGTERM"), ("quit_timeout", "SIGKILL")])
+
+    def test_responsive_coop_game_does_not_trigger_sigstop_fallback(self):
+        # (e) Responsive coop game sends S before --coop-pause-fallback and never gets SIGSTOP.
+        m, _, bwrap = self.launch_mode("normal")
+        time.sleep(0.2)
+        [pids] = fake_pids(self.root)
+        everyone = (bwrap, pids["jail"], pids["game"])
+        self.assertTrue(self.c.call("home")["ok"])
+        time.sleep(0.6)  # > 2x --coop-pause-fallback
+        self.assertEqual([e for e in self.sup.events() if e["kind"] == "pause_fallback"], [])
+        self.assertEqual(len([e for e in self.sup.events() if e["kind"] == "runner_suspended"]), 1)
+        if os.path.isdir("/proc"):
+            self.assertNotIn("T", [proc_state(p) for p in everyone])
+        self.assertTrue(self.c.call("resume")["ok"])
+        time.sleep(0.2)
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit")
 
 
 class CloseFirst(Base):
@@ -2809,19 +3179,24 @@ class StopAfterQuit(Base):
 
 
 class HangThreads(Base):
-    """A hang's kill record says whose hang it was. Planetoid (milestone 010)
-    stopped drawing in the soak with nothing logged; only a stack from gdb
-    showed its main thread spinning in the cart, every other thread asleep."""
-    extra = ("--heartbeat-deadline", "1.0", "--warmup", "0")
+    """A stuck game's quit_timeout kill record says whose hang it was. Planetoid
+    (milestone 010) stopped drawing in the soak with nothing logged; once the
+    player closes a spinning game, the kill evidence shows its main thread
+    spinning in the cart, every other thread asleep."""
+    extra = ("--heartbeat-deadline", "1.0", "--warmup", "0", "--quit-grace", "1.0")
 
     def test_a_game_spinning_on_the_main_thread(self):
         gid = self.install("/game.cmx")
         set_fake_mode(self.root, "spin")  # 30 frames, then a loop that never ends
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        time.sleep(2.6)  # >2s spinning silently: never auto-killed while running
+        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
+        self.assertTrue(self.c.call("quit")["ok"])
         term = self.c.wait_event("terminated", m, 15)
         self.assertIsNotNone(term, self.sup.output())
-        self.assertEqual(term["reason"], "hang")
+        self.assertEqual(term["reason"], "quit_timeout")
         kill = [e for e in self.sup.events() if e["kind"] == "kill"][-1]
         main = kill["threads"]["main"]
         self.assertEqual((main["state"], main["wchan"]), ("R", "0"), kill)
@@ -2833,12 +3208,9 @@ class HangThreads(Base):
 class LongLoad(Base):
     """A long asset load (milestone 019). While a game loads without
     presenting it may write "A <load> <us> <done> <total>" to its heartbeat
-    fd instead of frames. That's life while the bytes move; a load whose
-    bytes stop, or never move, is a hang at the usual deadline, and a game
-    stuck in its own code is ended as before. The fake's load starts after 30 frames (about
-    0.5 s) and takes 3 s, three times the deadline here. Loads that never
-    end (a new load number four times a second) are life for no more than
-    --load-deadline, 6 s here, from the last frame."""
+    fd instead of frames. Running games are never auto-killed for silence or
+    long loads; moving loads extend Close game's grace up to --load-deadline
+    (6 s here), while Home falls back to SIGSTOP after --coop-pause-fallback."""
     extra = ("--heartbeat-deadline", "1.0", "--warmup", "0", "--quit-grace", "1.5", "--load-deadline", "6")
 
     def start(self, mode):
@@ -2860,15 +3232,6 @@ class LongLoad(Base):
 
     def loading(self):
         return [e for e in self.sup.events() if e["kind"] == "loading"]
-
-    def hung(self, m):
-        """The hang's kill record, and how long after the last frame it came
-        (the fake's clock is the supervisor's: CLOCK_MONOTONIC)."""
-        term = self.c.wait_event("terminated", m, 15)
-        self.assertIsNotNone(term, self.sup.output())
-        self.assertEqual(term["reason"], "hang", term)
-        kill = [e for e in self.sup.events() if e["kind"] == "kill"][-1]
-        return kill, kill["t"] - self.frames()[-1][1]
 
     def until_loading(self):
         deadline = time.monotonic() + 5
@@ -2911,64 +3274,69 @@ class LongLoad(Base):
         self.assertGreater(max(gaps), 4.3)
         self.assertEqual({e["load"] for e in self.loading()}, {1, 2})
 
-    def test_a_load_whose_bytes_stop_is_a_hang(self):
-        # Moving for 1 s, then the same line four times a second.
+    def test_a_load_whose_bytes_stop_is_not_auto_killed(self):
+        # Moving for 1 s, then the same line four times a second: never
+        # auto-killed while running; Close game reports where it stopped.
         m = self.start("load_stall")
-        kill, after_frame = self.hung(m)
-        self.assertTrue(kill["detail"].startswith("no frame for "), kill)
-        self.assertIn("loading stopped at 85 of 256 MiB", kill["detail"])
-        self.assertTrue(1.95 <= after_frame <= 2.6, after_frame)  # 1 s of progress, then the deadline
+        self.until_loading()
+        time.sleep(2.5)
+        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
+        self.assertEqual(self.c.call("status")["state"], "running")
+        self.assertTrue(self.c.call("quit")["ok"])
+        term, _ = self.quit_timed_out(m)
+        self.assertIn("loading stopped at 85 of 256 MiB", term["detail"])
 
-    def test_a_load_whose_lines_stop_is_a_hang(self):
+    def test_a_load_whose_lines_stop_is_not_auto_killed(self):
         m = self.start("load_quiet")
-        kill, after_frame = self.hung(m)
-        self.assertIn("loading stopped at 85 of 256 MiB", kill["detail"])
-        self.assertTrue(1.95 <= after_frame <= 2.6, after_frame)
+        self.until_loading()
+        time.sleep(2.5)
+        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
+        self.assertEqual(self.c.call("status")["state"], "running")
+        self.assertTrue(self.c.call("quit")["ok"])
+        term, _ = self.quit_timed_out(m)
+        self.assertIn("loading stopped at 85 of 256 MiB", term["detail"])
 
-    def test_progress_that_never_moves_is_no_life(self):
-        # Lines from the start of the load, every one at 0 bytes: the game
-        # is ended as if they weren't there.
+    def test_progress_that_never_moves_is_not_logged_or_auto_killed(self):
+        # Lines from the start of the load, every one at 0 bytes: never logged
+        # as progress, and never auto-killed while running.
         m = self.start("load_flat")
-        kill, after_frame = self.hung(m)
-        self.assertTrue(kill["detail"].startswith("no frame for "), kill)
-        self.assertNotIn("loading", kill["detail"])
-        self.assertTrue(0.95 <= after_frame <= 1.6, after_frame)
+        time.sleep(2.8)
+        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
         self.assertEqual(self.loading(), [])
+        self.assertTrue(self.c.call("quit")["ok"])
+        self.assertEqual(self.c.wait_event("terminated", m, 10)["reason"], "quit_timeout")
 
-    def test_a_cart_stuck_in_its_own_code_as_before(self):
+    def test_a_cart_stuck_in_its_own_code_stays_running_until_quit(self):
         m = self.start("spin")
-        kill, after_frame = self.hung(m)
-        self.assertTrue(kill["detail"].startswith("no frame for "), kill)
-        self.assertNotIn("loading", kill["detail"])
-        self.assertTrue(0.95 <= after_frame <= 1.6, after_frame)
+        time.sleep(2.8)
+        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
+        self.assertEqual(self.c.call("status")["state"], "running")
+        self.assertTrue(self.c.call("quit")["ok"])
+        term, _ = self.quit_timed_out(m)
+        self.assertNotIn("loading", term["detail"])
 
     def test_home_during_a_load(self):
-        # The load goes on under the menu (the fake, like the shim,
-        # suspends once its frame ends), and its progress keeps the paused
-        # game alive past the deadline.
+        # Pressing Home mid-load falls back to SIGSTOP once --coop-pause-fallback
+        # (0.3 s) passes without an S; Resume sends R + SIGCONT so the load
+        # finishes cleanly without ever suspending.
         m = self.start("load")
-        deadline = time.monotonic() + 5
-        while not self.loading() and time.monotonic() < deadline:
-            time.sleep(0.05)
+        self.until_loading()
         self.assertTrue(self.c.call("home")["ok"])
-        t_home = time.monotonic()
         sus = self.c.wait(lambda e: e.get("event") == "state" and e.get("state") == "paused", m, 5)
         self.assertIsNotNone(sus)
-        deadline = time.monotonic() + 6
-        while not [e for e in self.sup.events() if e["kind"] == "runner_suspended"] and time.monotonic() < deadline:
+        deadline = time.monotonic() + 3
+        while not [e for e in self.sup.events() if e["kind"] == "pause_fallback"] and time.monotonic() < deadline:
             time.sleep(0.05)
-        evs = self.sup.events()
-        s = [e for e in evs if e["kind"] == "runner_suspended"]
-        self.assertTrue(s, self.sup.output())
-        self.assertGreater(s[0]["t"] - t_home, 2.0)  # suspended once the load was done
-        self.assertEqual(self.loading()[-1]["done"], 256 << 20)
-        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
-        time.sleep(1.5)  # P lines now
+        self.assertEqual(len([e for e in self.sup.events() if e["kind"] == "pause_fallback"]), 1)
+        time.sleep(1.5)  # stopped mid-load: no hang kill
         self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
         self.assertTrue(self.c.call("resume")["ok"])
-        time.sleep(1.5)
+        time.sleep(3.5)
         self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
-        self.assertTrue([e for e in self.sup.events() if e["kind"] == "runner_resumed"])
+        self.assertEqual(self.loading()[-1]["done"], 256 << 20)
+        self.assertLess(time.monotonic() - self.frames()[-1][1], 0.5)
+        self.assertTrue(self.c.call("quit")["ok"])
+        self.assertEqual(self.c.wait_event("terminated", m, 10)["reason"], "quit")
 
     def test_quit_during_a_load(self):
         # Close game a quarter of the way in: the fake, like a game,
@@ -3001,26 +3369,30 @@ class LongLoad(Base):
 
     def test_home_during_a_stalled_load(self):
         m = self.start("load_stall")
-        deadline = time.monotonic() + 5
-        while not self.loading() and time.monotonic() < deadline:
-            time.sleep(0.05)
+        self.until_loading()
         self.assertTrue(self.c.call("home")["ok"])
-        term = self.c.wait_event("terminated", m, 10)
-        self.assertIsNotNone(term, self.sup.output())
-        self.assertEqual(term["reason"], "hang")
-        self.assertTrue(term["detail"].startswith("no heartbeat while paused for "), term)
+        deadline = time.monotonic() + 3
+        while not [e for e in self.sup.events() if e["kind"] == "pause_fallback"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(len([e for e in self.sup.events() if e["kind"] == "pause_fallback"]), 1)
+        time.sleep(1.5)
+        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
+        self.assertTrue(self.c.call("quit")["ok"])
+        term, _ = self.quit_timed_out(m)
         self.assertIn("loading stopped at 85 of 256 MiB", term["detail"])
 
-    def test_loads_that_never_end_are_a_hang_at_the_load_deadline(self):
-        # A game stuck in a loop around a load inside one frame: a new
-        # load four times a second, all its bytes in, never a frame.
-        # Each line is life, but no more than --load-deadline of them.
+    def test_loads_that_never_end_stay_running_past_the_load_deadline(self):
+        # A game stuck in a loop around a load inside one frame is never
+        # auto-killed while running, even past --load-deadline (6 s).
         m = self.start("load_endless")
-        kill, after_frame = self.hung(m)
-        self.assertEqual(kill["detail"][:12], "loading for ", kill)
-        self.assertIn("s without a frame (--load-deadline 6.0s)", kill["detail"])
-        self.assertTrue(6.0 <= after_frame <= 6.6, after_frame)
+        self.until_loading()
+        time.sleep(6.5)
+        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
+        self.assertEqual(self.c.call("status")["state"], "running")
         self.assertGreater(max(e["load"] for e in self.loading()), 12)
+        self.assertTrue(self.c.call("quit")["ok"])
+        term, _ = self.quit_timed_out(m)
+        self.assertIn("loading for ", term["detail"])
 
     def test_close_game_while_loads_never_end(self):
         # The quit waits for the load as ever, but no longer than the load
@@ -3039,23 +3411,26 @@ class LongLoad(Base):
         m = self.start("load_endless")
         self.until_loading()
         self.assertTrue(self.c.call("home")["ok"])
-        time.sleep(1.0)
+        time.sleep(1.0)  # ~0.7 s of SIGSTOP after the 0.3 s coop fallback
         self.assertEqual(self.c.call("status")["state"], "paused")
+        self.assertEqual(len([e for e in self.sup.events() if e["kind"] == "pause_fallback"]), 1)
         self.assertTrue(self.c.call("quit")["ok"])
         term, after_frame = self.quit_timed_out(m)
         self.assertIn("loading for ", term["detail"])
-        self.assertTrue(6.0 <= after_frame <= 6.6, after_frame)
+        self.assertTrue(6.5 <= after_frame <= 7.5, after_frame)
         # It never got to the end of its frame to suspend.
         self.assertEqual([e for e in self.sup.events() if e["kind"] == "runner_suspended"], [])
 
-    def test_paused_while_loads_never_end_is_a_hang(self):
+    def test_paused_while_loads_never_end_falls_back_to_sigstop(self):
         m = self.start("load_endless")
         self.until_loading()
         self.assertTrue(self.c.call("home")["ok"])
-        kill, after_frame = self.hung(m)
-        self.assertEqual(kill["detail"][:12], "loading for ", kill)
-        self.assertTrue(kill["detail"].endswith(" while paused"), kill)
-        self.assertTrue(6.0 <= after_frame <= 6.6, after_frame)
+        time.sleep(6.5)  # past --load-deadline while SIGSTOPped: not killed
+        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
+        self.assertEqual(self.c.call("status")["state"], "paused")
+        self.assertEqual(len([e for e in self.sup.events() if e["kind"] == "pause_fallback"]), 1)
+        self.assertTrue(self.c.call("force_quit")["ok"])
+        self.assertEqual(self.c.wait_event("terminated", m, 10)["reason"], "force_quit")
 
     def test_restart_during_a_load(self):
         # The old game saves and goes once its load and frame are done,
@@ -5650,10 +6025,9 @@ class RealJail(Base):
 @unittest.skipUnless(jail_works(), "needs the real jail (see RealJail)")
 class LoadLoopJail(Base):
     """benchcart in the real jail, stuck in a loop of 1 MiB loads inside one
-    frame: its A lines, a new load number four times a second, keep it
-    alive only up to --load-deadline (5 s here) after its last frame. Then
-    it's a hang; and Close game meanwhile is a quit_timeout there, not a
-    wait for ever."""
+    frame: while running it is never auto-killed past --load-deadline (5 s
+    here), and Close game meanwhile caps its wait at --load-deadline as a
+    quit_timeout."""
     runner = "bwrap"
     extra = ("--heartbeat-deadline", "2", "--warmup", "0", "--quit-grace", "1.5", "--load-deadline", "5")
 
@@ -5683,12 +6057,15 @@ class LoadLoopJail(Base):
         self.assertEqual(kill["sig"], "SIGKILL", kill)
         return term, kill["t"] - last, [e for e in evs if e["kind"] == "loading"]
 
-    def test_a_hang_at_the_load_deadline(self):
+    def test_stays_running_past_the_load_deadline(self):
         m = self.launch_loop()
-        term, after, loads = self.ended_at(m, "hang")
-        self.assertTrue(term["detail"].startswith("loading for "), term)
-        self.assertTrue(5.0 <= after <= 5.7, after)
+        time.sleep(6.2)  # past --load-deadline (5 s): never auto-killed while running
+        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
+        self.assertEqual(self.c.call("status")["state"], "running")
+        loads = [e for e in self.sup.events() if e["kind"] == "loading"]
         self.assertGreater(max(e["load"] for e in loads), 10)
+        self.assertTrue(self.c.call("force_quit")["ok"])
+        self.assertEqual(self.c.wait_event("terminated", m, 20)["reason"], "force_quit")
 
     def test_close_game_meanwhile(self):
         m = self.launch_loop()

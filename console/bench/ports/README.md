@@ -108,8 +108,8 @@ GPL-2+. SDL2 (and SDL2_net, in the runtime). 4.6 MB.
 - `lib/`: nothing.
 - It presents only when its picture changes: on its title menu, nothing
   for as long as nobody presses anything. It pumps SDL's events all the
-  while, which the shim counts as alive (its H line) and where it pauses
-  it, so the supervisor no longer ends it as a hang on a still screen.
+  while, which gives the shim a cooperative pause checkpoint (and an H
+  line) on a still screen.
   The sweep's entry says `still`: no frames in its fps window, and no
   frame after Resume (the shim's R line is enough), aren't failures.
 

@@ -77,7 +77,7 @@ Cut features with workarounds:
 - Prevent accidental duplicate launches.
 - Open a Home menu during gameplay.
 - Resume, restart, return to the library, or force quit.
-- Pause when opening Home.
+- Pause when opening Home, with a `SIGSTOP` fallback if the game does not respond.
 - Restore the launcher after a crash.
 - Restart a crashed launcher.
 - Release stuck inputs when switching between game and launcher.
@@ -140,7 +140,8 @@ supervisor must.
   default memory limit is 3.5 GiB (3584 MiB), overridable with `--memory-max`;
   game scopes have swap disabled.
 - Give the launcher and supervisor a higher `CPUWeight` than the game.
-- Kill a game that misses its frame heartbeat deadline.
+- Stop a launch that misses its first-frame deadline, and recover from a frozen
+  running game through Home (`SIGSTOP` fallback) and Close game.
 - Reject carts over the size cap, and end a game whose saves pass the space its
   manifest asks for. `MemoryMax` is what limits memory (see MILESTONE_001).
 - Reject malformed or unsupported cartridges with a useful explanation.
@@ -151,7 +152,8 @@ supervisor must.
 - Show a game's source URL and requested network destinations.
 - Allow or deny game networking per game.
 - Keep save data isolated by game and profile.
-- On the Mac, enforce only the heartbeat, pre-launch checks, and kill on timeout.
+- On the Mac, enforce pre-launch checks, the first-frame launch deadline, and
+  Home (`SIGSTOP` fallback) + Close game timeout recovery.
 
 ## R Notifications and help
 
@@ -183,6 +185,6 @@ These are Launcher's development-client requirements, implemented by
 
 These carry the most risk:
 
-- The Pi supervisor: cgroup scopes, heartbeat watchdog, and recovery.
+- The Pi supervisor: cgroup scopes, launch watchdog, Home `SIGSTOP` fallback, and recovery.
 - Switching between a running game and the Home menu.
 - Bluetooth pairing driven only by a controller.

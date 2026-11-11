@@ -108,7 +108,7 @@ Implementation order remains open.
 - Force quit.
 - View connected players and controller status.
 - Show download or connection status.
-- Pause when opening Home where appropriate.
+- Pause when opening Home, falling back to an OS stop when a game is unresponsive.
 - Pause when a required controller disconnects, subject to the game's online-session
   pause policy.
 - Allow a game to disable automatic pausing for an online session while Home

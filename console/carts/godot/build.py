@@ -30,6 +30,7 @@ def main():
     parser.add_argument("--renderer", choices=tuple(RENDERERS), default="compatibility")
     parser.add_argument("--scene", choices=("unshaded", "lit"), default="unshaded")
     parser.add_argument("--lighting", choices=("pbr", "vertex", "lambert"), default="pbr")
+    parser.add_argument("--thread-model", type=int, choices=(1, 2), default=1)
     args = parser.parse_args()
     if args.lighting != "pbr" and args.scene != "lit":
         parser.error("--lighting vertex and --lighting lambert require --scene lit")
@@ -38,6 +39,8 @@ def main():
     profile_cache = cache / args.renderer / args.variant
     if args.scene != "unshaded" or args.lighting != "pbr":
         profile_cache = profile_cache / args.scene / args.lighting
+    if args.thread_model != 1:
+        profile_cache = profile_cache / f"threads-{args.thread_model}"
     profile_cache.mkdir(parents=True, exist_ok=True)
     method, driver, feature = RENDERERS[args.renderer]
     force_vertex_shading = args.lighting == "vertex"
@@ -53,6 +56,7 @@ def main():
         settings = settings.replace('"GL Compatibility"', json.dumps(feature))
         for key in ("renderer/rendering_method", "renderer/rendering_method.mobile"):
             settings = settings.replace(f'{key}="gl_compatibility"', f'{key}="{method}"')
+        settings = settings.replace("driver/threads/thread_model=1", f"driver/threads/thread_model={args.thread_model}")
         # This override is read during renderer initialization, before _ready().
         settings = settings.replace("[rendering]\n", "[rendering]\n"
                                     f"shading/overrides/force_vertex_shading={str(force_vertex_shading).lower()}\n")
@@ -82,12 +86,14 @@ def main():
             "exec": ["bin/godot-probe", "--display-driver", "wayland", "--rendering-method", method,
                      "--rendering-driver", driver, "--audio-driver", "PulseAudio", "--fullscreen"],
         }
+        if args.thread_model == 2:
+            manifest["exec"] += ["--render-thread", "separate"]
         if args.scene == "lit":
             manifest["exec"] += ["--", "--probe-scene=lit"]
         (tree / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         build = {"builder": "console/carts/godot/build.py", "godot": pin["version"], "release": pin["release"],
                  "variant": args.variant, "platform": "arm64-linux", "renderer": args.renderer,
-                 "graphics": f"{method}/{driver}", "rendering_thread_model": 1, "fallback_to_opengl3": False,
+                 "graphics": f"{method}/{driver}", "rendering_thread_model": args.thread_model, "fallback_to_opengl3": False,
                  "default_scene": args.scene, "scene": args.scene, "lighting": args.lighting,
                  "force_vertex_shading": force_vertex_shading,
                  "engine_sha256": sha256(binary), "pck_sha256": sha256(packed_content),

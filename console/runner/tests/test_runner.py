@@ -664,6 +664,39 @@ class WaylandRequests(unittest.TestCase):
         self.assertRegex(r.stdout, r"JUMP_SLOT\s+\S+\s+wl_proxy_marshal_array_flags")
 
 
+@unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("cc"), "needs Linux ELF toolchain")
+class ShimIdle(unittest.TestCase):
+    def test_idle_and_separate_render_thread_pause(self):
+        """The shim's idle checkpoints and cooperative pause work both when
+        the main thread presents directly and when a dedicated render thread
+        presents while the initial main thread runs the event/sleep loop."""
+        runner_dir = os.path.join(CONSOLE, "runner")
+        with tempfile.TemporaryDirectory() as build:
+            shim_so = os.path.join(build, "couchmix-shim.so")
+            stub_so = os.path.join(build, "libnative-stub.so")
+            idle_bin = os.path.join(build, "shim_idle_test")
+            cflags = ["-O2", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter", "-fPIC"]
+            subprocess.run(
+                ["cc", *cflags, "-fvisibility=hidden", "-shared", "-o", shim_so,
+                 os.path.join(runner_dir, "shim.c"), os.path.join(runner_dir, "shim_pulse.c"),
+                 "-ldl", "-lpthread"],
+                check=True, capture_output=True, text=True,
+            )
+            subprocess.run(
+                ["cc", *cflags, "-shared", "-o", stub_so, os.path.join(runner_dir, "tests", "native_stub.c")],
+                check=True, capture_output=True, text=True,
+            )
+            subprocess.run(
+                ["cc", *cflags, "-o", idle_bin, os.path.join(runner_dir, "tests", "shim_idle_test.c"),
+                 "-lpthread", "-ldl"],
+                check=True, capture_output=True, text=True,
+            )
+            env = dict(os.environ, LD_PRELOAD=shim_so)
+            r = subprocess.run([idle_bin, stub_so], env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("shim idle test: ok", r.stdout)
+
+
 @unittest.skipUnless(os.environ.get("WAYLAND_DISPLAY") and os.environ.get("XDG_RUNTIME_DIR"),
                      "needs a compositor (the sim's labwc: . sim/start-labwc.sh)")
 class SecurityContext(unittest.TestCase):

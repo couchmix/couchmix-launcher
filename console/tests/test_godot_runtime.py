@@ -106,8 +106,14 @@ def read_probe_profile(cart):
     if build.get("graphics") != f"{method}/{driver}":
         raise ValueError(f"manifest renderer {method}/{driver} disagrees with build metadata: {build}")
     thread_model = build.get("rendering_thread_model")
-    if driver == "vulkan" and (thread_model != 1 or option("--render-thread") not in (None, "safe")):
-        raise ValueError("Vulkan qualification requires the main-thread safe rendering profile (model 1)")
+    render_thread = option("--render-thread")
+    if driver == "vulkan" and (
+        thread_model not in (1, 2)
+        or render_thread not in (None, "safe", "separate")
+        or (thread_model == 1 and render_thread == "separate")
+        or (thread_model == 2 and render_thread == "safe")
+    ):
+        raise ValueError("Vulkan qualification requires safe (model 1) or separate (model 2) thread_model")
     if driver == "vulkan" and build.get("fallback_to_opengl3") is not False:
         raise ValueError("the Vulkan fixture must disable fallback to OpenGL")
     return cart_manifest, build, {"method": method, "driver": driver, "thread_model": thread_model}
@@ -296,8 +302,9 @@ class GodotRuntime(unittest.TestCase):
         if expected["thread_model"] is not None:
             self.assertEqual(ready.get("render_thread_model"), expected["thread_model"],
                              f"Godot changed the requested rendering thread profile: {ready}")
-            self.assertIs(ready.get("render_on_main_thread"), True,
-                          f"Godot is not rendering on its main thread: {ready}")
+            expected_on_main = not (expected["driver"] == "vulkan" and expected["thread_model"] == 2)
+            self.assertIs(ready.get("render_on_main_thread"), expected_on_main,
+                          f"Godot rendering thread placement disagrees with thread_model: {ready}")
         if expected["driver"] == "vulkan":
             self.assertIn("libvulkan.so", maps, "the Vulkan loader was not mapped in the game")
             self.assertTrue(ready.get("video_adapter_name"), f"Vulkan adapter telemetry is missing: {ready}")
@@ -508,11 +515,60 @@ class GodotRuntime(unittest.TestCase):
     def test_a_real_main_thread_hang_is_not_mistaken_for_idle(self):
         mark, _ = self.launch("hang")
         self.until(lambda: self.records("mode"), timeout=WARMUP + 15, description="hang transition after warmup")
-        ended = self.client.wait_event("terminated", mark, HEARTBEAT_DEADLINE + 8)
+        time.sleep(HEARTBEAT_DEADLINE * 2 + 0.5)
+        self.assertEqual(self.client.call("status")["state"], "running", self.diagnostics())
+        self.assertEqual(self.client.events("terminated", mark), [], self.diagnostics())
+        pids = self.sup.pidfile()
+        fallback_count = len(self.kind("pause_fallback"))
+        kill_count = len(self.kind("kill"))
+        self.assertTrue(self.client.call("home")["ok"])
+        self.assertEqual(self.client.call("status")["state"], "paused", self.diagnostics())
+        fallback = self.until(lambda: self.kind("pause_fallback")[fallback_count:], timeout=3,
+                              description="SIGSTOP pause fallback for hung game")[-1]
+        self.assertEqual(fallback.get("mode"), "sigstop", fallback)
+        self.assertTrue(self.client.call("quit")["ok"])
+        ended = self.client.wait_event("terminated", mark, 10)
         self.assertIsNotNone(ended, self.diagnostics())
-        self.assertEqual(ended["reason"], "hang", ended)
+        self.assertIn(ended["reason"], ("quit", "quit_timeout"), ended)
         self.assertIsNotNone(self.client.wait_event("state", mark, 5, state="idle"))
         self.assertEqual(self.records("close"), [], "the deliberate main-thread hang unexpectedly handled close")
+        killed = [event for event in self.kind("kill")[kill_count:] if event.get("sig") == "SIGKILL"]
+        self.assertTrue(killed, f"hung quit did not escalate to SIGKILL after --quit-grace: {self.diagnostics()}")
+        if pids:
+            self.until(lambda: not any(Path(f"/proc/{pid}").exists() for key, pid in pids.items()
+                                       if key in ("game", "jail", "bwrap") and pid),
+                       description="all game processes to exit")
+
+
+class ProbeProfile(unittest.TestCase):
+    def make_cart(self, exec_args, thread_model=1, graphics="mobile/vulkan", fallback=False):
+        directory = tempfile.mkdtemp(prefix="godot-profile-")
+        self.addCleanup(shutil.rmtree, directory, True)
+        path = Path(directory) / "probe.cmx"
+        with zipfile.ZipFile(path, "w") as bundle:
+            bundle.writestr("manifest.json", json.dumps({"exec": exec_args}))
+            bundle.writestr("gamebox-build.json", json.dumps({
+                "graphics": graphics,
+                "rendering_thread_model": thread_model,
+                "fallback_to_opengl3": fallback,
+            }))
+        return path
+
+    def test_accepts_safe_and_separate_vulkan_thread_models(self):
+        base = ["bin/godot-probe", "--rendering-method", "mobile", "--rendering-driver", "vulkan"]
+        _, _, safe = read_probe_profile(self.make_cart(base, thread_model=1))
+        self.assertEqual(safe, {"method": "mobile", "driver": "vulkan", "thread_model": 1})
+        _, _, separate = read_probe_profile(self.make_cart(base + ["--render-thread", "separate"], thread_model=2))
+        self.assertEqual(separate, {"method": "mobile", "driver": "vulkan", "thread_model": 2})
+
+    def test_rejects_unsupported_or_mismatched_vulkan_thread_model(self):
+        base = ["bin/godot-probe", "--rendering-method", "mobile", "--rendering-driver", "vulkan"]
+        with self.assertRaises(ValueError):
+            read_probe_profile(self.make_cart(base, thread_model=0))
+        with self.assertRaises(ValueError):
+            read_probe_profile(self.make_cart(base + ["--render-thread", "separate"], thread_model=1))
+        with self.assertRaises(ValueError):
+            read_probe_profile(self.make_cart(base + ["--render-thread", "safe"], thread_model=2))
 
 
 class HardwareVulkanAdapterCheck(unittest.TestCase):

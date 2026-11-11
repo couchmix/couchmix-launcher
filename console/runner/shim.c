@@ -23,7 +23,7 @@
  *     a key) is alive while it pumps events (SDL_PollEvent, SDL_PumpEvents,
  *     SDL_WaitEvent[Timeout], the waits taken a quarter second at a time);
  *     Bundled engines can instead use a nonblocking poll or short sleep
- *     on their presenting thread. These are cooperative checkpoints,
+ *     on their main or presenting thread. These are cooperative checkpoints,
  *     not proof of useful work; a loop that keeps polling counts alive.
  *   - a pause: COUCHMIX_CONTROL_FD carries one byte at a time from the
  *     supervisor, S (pause), R (resume), Q (quitting: let a paused game
@@ -119,14 +119,15 @@ typedef struct {
 
 /* ── state ─────────────────────────────────────────────────────────────── */
 
-static int hb_fd = -1, ctl_fd = -1;
+static _Atomic int hb_fd = -1;
+static int ctl_fd = -1;
 static long long save_max;
 static int fullscreen;
 static const char *app_id; /* COUCHMIX_APP_ID: every window's, whatever the game asks */
 static int hide_cursor;    /* COUCHMIX_HIDE_CURSOR=1: no pointer over the game */
 static int hide_scale;     /* COUCHMIX_HIDE_SCALE=1: every output at scale 1, its logical size */
-static uint64_t frame;
-static int started;
+static _Atomic uint64_t frame;
+static _Atomic int started;
 static uint64_t last_line_us; /* when a line last went out: the pump's clock */
 static __thread int depth; /* a hooked call inside another counts once */
 
@@ -137,7 +138,10 @@ static int pause_wanted, quitting;
 static int notice_frames;    /* asked for: 0, stop at the next present, or 1 */
 static int notice_left = -1; /* presents left before this pause stops the game; -1: no notice under way */
 static unsigned resumes;     /* pauses the game was let go from, other than for a quit */
+static unsigned pause_seq, active_pause_seq, done_seq;
 static int stopped;          /* threads stopped in the pause (pause_here) */
+static int pumper, resuming;
+static uint64_t pause_beat_us;
 
 /* Godot's Unix game clock is CLOCK_MONOTONIC_RAW. Keep its elapsed time
  * still while presentation is suspended. MONOTONIC and REALTIME retain
@@ -199,10 +203,14 @@ EXPORT int clock_gettime(clockid_t clock, struct timespec *ts)
 }
 
 /* A stock Godot bundles SDL, so SDL's pump isn't interposable. Its main
- * loop polls events without waiting; some paths also sleep briefly.
- * Only calls directly from the executable on the presenting
- * thread is a checkpoint. Wayland's background dispatcher and Mesa's
- * internal waits cannot keep a stuck game alive or acknowledge Home. */
+ * loop polls events without waiting; some paths also sleep briefly. With
+ * separate-thread rendering (Godot thread_model=2), presentation runs on a
+ * render thread while the initial main thread runs that loop. Only calls
+ * directly from the executable on the initial main thread or the presenting
+ * thread are checkpoints; Wayland's background dispatcher, worker threads,
+ * and driver/library waits cannot keep a stuck game alive or acknowledge Home. */
+static pthread_t main_thread;
+static _Atomic int have_main_thread;
 static pthread_t presenting_thread;
 static _Atomic int have_presenting_thread;
 static struct { uintptr_t begin, end; } game_text[16];
@@ -224,8 +232,11 @@ static int executable_text(struct dl_phdr_info *info, size_t size, void *data)
 
 static int main_loop_caller(void *caller)
 {
-    if (hb_fd < 0 || !atomic_load(&have_presenting_thread) ||
-        !pthread_equal(pthread_self(), presenting_thread))
+    if (atomic_load(&hb_fd) < 0 || !atomic_load(&have_presenting_thread))
+        return 0;
+    pthread_t self = pthread_self();
+    if (!((atomic_load(&have_main_thread) && pthread_equal(self, main_thread)) ||
+          pthread_equal(self, presenting_thread)))
         return 0;
     uintptr_t addr = (uintptr_t)caller;
     for (int i = 0; i < game_text_count; i++)
@@ -258,9 +269,9 @@ static void send_line(const char *line, int n)
     ssize_t r;
     while ((r = write(fd, line, (size_t)n)) < 0 && errno == EINTR)
         ;
-    __atomic_store_n(&last_line_us, now_us(), __ATOMIC_RELAXED);
+    __atomic_store_n(&last_line_us, now_us(), __ATOMIC_RELEASE);
     if (r < 0 && errno == EPIPE) {
-        hb_fd = -1;
+        atomic_store(&hb_fd, -1);
         struct timespec zero = {0, 0};
         sigset_t pending;
         sigpending(&pending);
@@ -289,9 +300,12 @@ static long envnum(const char *k, long dflt)
 
 __attribute__((constructor)) static void shim_init(void)
 {
-    hb_fd = (int)envnum("COUCHMIX_HEARTBEAT_FD", -1);
-    atomic_store(&raw_clock_enabled, hb_fd >= 0);
-    cm_pulse_enable(hb_fd >= 0);
+    main_thread = pthread_self();
+    atomic_store(&have_main_thread, 1);
+    int fd = (int)envnum("COUCHMIX_HEARTBEAT_FD", -1);
+    atomic_store(&hb_fd, fd);
+    atomic_store(&raw_clock_enabled, fd >= 0);
+    cm_pulse_enable(fd >= 0);
     ctl_fd = (int)envnum("COUCHMIX_CONTROL_FD", -1);
     save_max = envnum("COUCHMIX_SAVE_MAX", 0);
     fullscreen = envnum("COUCHMIX_FULLSCREEN", 0) == 1;
@@ -402,9 +416,11 @@ static void *control(void *arg)
             break; /* the supervisor is gone: the next one SIGTERMs the game */
         int fade_now = 0;
         pthread_mutex_lock(&mu);
-        if (c == 'S')
+        if (c == 'S') {
+            if (!pause_wanted && !quitting)
+                pause_seq++;
             pause_wanted = 1;
-        else if (c == 'R')
+        } else if (c == 'R')
             pause_wanted = 0;
         else if (c == 'Q') {
             fade_now = !quitting && !stopped; /* playing: no pause to let go silent */
@@ -1018,55 +1034,84 @@ static void pause_here(void)
     void (*pump)(void) = dlsym(RTLD_NEXT, "SDL_PumpEvents");
     int (*has_event)(uint32_t) = dlsym(RTLD_NEXT, "SDL_HasEvent");
     pthread_mutex_lock(&mu);
-    if (stopped++ == 0) {
+    while (resuming || (stopped > 0 && active_pause_seq != pause_seq))
+        pthread_cond_wait(&cv, &mu);
+    if (!pause_wanted || quitting) {
+        if (!pause_wanted)
+            notice_left = -1;
+        pthread_mutex_unlock(&mu);
+        return;
+    }
+    unsigned seq = pause_seq;
+    int first = stopped++ == 0;
+    if (first) {
+        active_pause_seq = seq;
         raw_pause_start = raw_ns();
         atomic_store(&raw_clock_state, RAW_FROZEN | (raw_pause_start - raw_pause_total));
+        pause_beat_us = now_us();
     }
     if (notice_left < 0)
-        notice_left = 0; /* stopped in SDL's pump: no notice, but the pause shows (couchmix_pause_state) */
-    pthread_mutex_unlock(&mu);
-    beat('S', frame, now_us());
-    audio_pause(1, 0);
-    uint64_t last = now_us();
-    pthread_mutex_lock(&mu);
-    while (pause_wanted && !quitting) {
+        notice_left = 0; /* stopped in a pump: no notice, but the pause shows (couchmix_pause_state) */
+    if (first) {
+        pthread_mutex_unlock(&mu);
+        beat('S', atomic_load(&frame), now_us());
+        audio_pause(1, 0);
+        pthread_mutex_lock(&mu);
+    }
+    while (pause_wanted && !quitting && pause_seq == seq) {
         struct timespec until;
         clock_gettime(CLOCK_REALTIME, &until);
         until.tv_nsec += 100 * 1000000L;
         if (until.tv_nsec >= 1000000000L)
             until.tv_sec++, until.tv_nsec -= 1000000000L;
         pthread_cond_timedwait(&cv, &mu, &until);
+        if (!pause_wanted || quitting || pause_seq != seq || pumper)
+            continue;
+        pumper = 1;
         pthread_mutex_unlock(&mu);
         if (pump)
             pump();
         /* SIGTERM to a paused SDL game: SDL's handler queues SDL_QUIT,
          * which the game can only see once it's let go. */
-        if (has_event && has_event(SDL_QUIT_EVENT)) {
-            pthread_mutex_lock(&mu);
-            quitting = 1;
-            break;
-        }
-        if (now_us() - last >= 500000) {
-            last = now_us();
-            beat('P', frame, last);
+        int sdl_quit = has_event && has_event(SDL_QUIT_EVENT);
+        uint64_t now = now_us();
+        if (!sdl_quit && now > pause_beat_us && now - pause_beat_us >= 500000) {
+            pause_beat_us = now;
+            beat('P', atomic_load(&frame), now);
         }
         pthread_mutex_lock(&mu);
+        pumper = 0;
+        if (sdl_quit) {
+            quitting = 1;
+            pthread_cond_broadcast(&cv);
+            break;
+        }
     }
     int quit = quitting;
-    if (--stopped == 0) { /* the last thread out: one pause */
-        uint64_t end = raw_ns();
-        if (raw_pause_start && end > raw_pause_start)
-            raw_pause_total += end - raw_pause_start;
-        atomic_store(&raw_clock_state, raw_pause_total);
-        notice_left = -1;
-        resumes += !quit;
+    if (--stopped > 0) {
+        while ((int)(seq - done_seq) > 0)
+            pthread_cond_wait(&cv, &mu);
+        pthread_mutex_unlock(&mu);
+        return;
     }
+    uint64_t end = raw_ns();
+    if (raw_pause_start && end > raw_pause_start)
+        raw_pause_total += end - raw_pause_start;
+    atomic_store(&raw_clock_state, raw_pause_total);
+    notice_left = -1;
+    resumes += !quit;
+    resuming = 1;
     pthread_mutex_unlock(&mu);
     if (pump)
         pump();
     audio_pause(0, quit);
     if (!quit)
-        beat('R', frame, now_us());
+        beat('R', atomic_load(&frame), now_us());
+    pthread_mutex_lock(&mu);
+    resuming = 0;
+    done_seq = seq;
+    pthread_cond_broadcast(&cv);
+    pthread_mutex_unlock(&mu);
 }
 
 /* The pause notice, for a game that wants to know of a pause: to save, to
@@ -1113,24 +1158,34 @@ static void presented(void)
         }
         pthread_mutex_unlock(&mu);
     }
-    if (hb_fd < 0)
+    if (atomic_load(&hb_fd) < 0)
         return;
-    if (!started) {
-        started = 1;
-        char line[80];
-        int n = snprintf(line, sizeof line, "I 1 %lld %llu\n", save_max, (unsigned long long)now_us());
-        send_line(line, n);
-        if (ctl_fd >= 0) {
-            pthread_t t;
-            pthread_attr_t at;
-            pthread_attr_init(&at);
-            pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
-            pthread_create(&t, &at, control, NULL);
-            pthread_attr_destroy(&at);
+    if (!atomic_load(&started)) {
+        pthread_mutex_lock(&mu);
+        if (!atomic_load(&started)) {
+            char line[80];
+            int n = snprintf(line, sizeof line, "I 1 %lld %llu\n", save_max, (unsigned long long)now_us());
+            send_line(line, n);
+            if (ctl_fd >= 0) {
+                pthread_t t;
+                pthread_attr_t at;
+                pthread_attr_init(&at);
+                pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+                pthread_create(&t, &at, control, NULL);
+                pthread_attr_destroy(&at);
+            }
+            uint64_t f = atomic_fetch_add(&frame, 1) + 1;
+            beat('F', f, now_us());
+            atomic_store(&started, 1);
+        } else {
+            uint64_t f = atomic_fetch_add(&frame, 1) + 1;
+            beat('F', f, now_us());
         }
+        pthread_mutex_unlock(&mu);
+    } else {
+        uint64_t f = atomic_fetch_add(&frame, 1) + 1;
+        beat('F', f, now_us());
     }
-    frame++;
-    beat('F', frame, now_us());
     pthread_mutex_lock(&mu);
     int p = pause_wanted && !quitting;
     if (!p)
@@ -2211,24 +2266,24 @@ EXPORT void *SDL_CreateWindow(uint64_t r0, uint64_t r1, uint64_t r2, uint64_t r3
  * its low byte. */
 static void pumped(void)
 {
-    if (hb_fd < 0 || !started)
+    if (atomic_load(&hb_fd) < 0 || !atomic_load(&started))
         return;
-    uint64_t t = now_us(), last = __atomic_load_n(&last_line_us, __ATOMIC_RELAXED);
+    uint64_t last = __atomic_load_n(&last_line_us, __ATOMIC_ACQUIRE), t = now_us();
     pthread_mutex_lock(&mu);
     int p = pause_wanted && !quitting;
     pthread_mutex_unlock(&mu);
-    if (p && t - last >= 100000)
+    if (p && t > last && t - last >= 100000)
         pause_here();
-    else if (t - last >= 500000)
-        beat('H', frame, t);
+    else if (t > last && t - last >= 500000)
+        beat('H', atomic_load(&frame), t);
 }
 
 /* Godot's low-CPU main loop sleeps for a few milliseconds even when no
  * frame changes. Its statically bundled SDL and background Wayland
  * thread cannot provide our SDL pump checkpoint. A short sleep made by
- * the presenting thread in the executable is an idle checkpoint instead.
- * Long script sleeps, another thread's sleeps, and driver/library waits
- * do not prove the game is healthy. The original return and interrupted
+ * the main or presenting thread in the executable is an idle checkpoint
+ * instead. Long script sleeps, another thread's sleeps, and driver/library
+ * waits do not prove the game is healthy. The original return and interrupted
  * remainder are preserved; a failed sleep isn't a checkpoint. */
 EXPORT int nanosleep(const struct timespec *requested, struct timespec *remaining)
 {
@@ -2248,10 +2303,11 @@ EXPORT int nanosleep(const struct timespec *requested, struct timespec *remainin
 
 /* Godot's Wayland low-CPU loop can wait for compositor frames instead of
  * sleeping. Its nonblocking event poll still runs on the main thread.
- * A successful poll with timeout zero is a cooperative checkpoint; do
- * not touch blocking polls, driver waits or the background event thread.
- * As with SDL_PollEvent, an empty poll counts, but a loop that polls
- * without doing useful work cannot be distinguished from healthy idle. */
+ * A successful poll with timeout zero on the main or presenting thread in
+ * the executable is a cooperative checkpoint; do not touch blocking polls,
+ * driver waits or background threads. As with SDL_PollEvent, an empty poll
+ * counts, but a loop that polls without doing useful work cannot be
+ * distinguished from healthy idle. */
 EXPORT int poll(struct pollfd *fds, nfds_t count, int timeout)
 {
     typedef int (*poll_fn)(struct pollfd *, nfds_t, int);
