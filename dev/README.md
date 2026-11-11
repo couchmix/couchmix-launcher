@@ -418,11 +418,10 @@ physical storage reads. Reused installations report zero asset installation
 bytes. The cart packer stores `.cmxbundle` files without outer ZIP compression;
 the engine reads their internal chunks directly.
 
-## On the Pi (or Radxa ROCK 5C)
+## On a hardware console (Raspberry Pi 5 or Radxa ROCK 5C)
 
-Every command takes `--target pi` (or put `"target": "pi"` in
-`couchmix-dev.json` — the `"pi"` target identifier is kept stable across both
-Raspberry Pi 5 and Radxa ROCK 5C), and `--pi user@host` if it isn't
+Every command takes `--target console` (or put `"target": "console"` in
+`couchmix-dev.json`), and `--console user@host` if it isn't
 `couchmix@couchmix.local`. The user is the one the console runs as: the
 supervisor's socket is in that user's runtime directory. It uses ssh, so
 set up a key first; the console must be deployed (`console/pi/deploy.sh`).

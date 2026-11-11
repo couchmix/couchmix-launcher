@@ -19,8 +19,8 @@
                                        with the fingerprint printed here and
                                        add there
 
-Every command takes --target sim|pi (default: the project's "target", else
-sim) and --pi USER@HOST (default: the project's "pi", else
+Every command takes --target sim|console (default: the project's "target", else
+sim) and --console USER@HOST (default: the project's "console", else
 couchmix@couchmix.local), and -C DIR to run as if from DIR.
 
 A project is a directory with a couchmix-dev.json, which init writes:
@@ -72,7 +72,7 @@ import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 PROJECT_FILE = "couchmix-dev.json"
-DEFAULT_PI = "couchmix@couchmix.local"
+DEFAULT_CONSOLE = "couchmix@couchmix.local"
 IMAGE = os.environ.get("COUCHMIX_DEV_IMAGE", "couchmix-dev")
 CONTAINER = os.environ.get("COUCHMIX_DEV_CONTAINER", "couchmix-dev")
 VOLUME = os.environ.get("COUCHMIX_DEV_VOLUME", "couchmix-dev-state")
@@ -604,15 +604,15 @@ class Sim:
             raise Fail("the sim console isn't up: couchmix-dev up")
 
 
-class Pi:
-    """The Pi, over ssh, with the console deployed (console/pi/deploy.sh)."""
-    name = "pi"
+class Console:
+    """A hardware console over ssh (Pi 5 or ROCK 5C), deployed via console/pi/deploy.sh."""
+    name = "console"
 
     def __init__(self, host):
         self.host = host
 
     def __str__(self):
-        return f"the Pi ({self.host})"
+        return f"the console ({self.host})"
 
     def ssh(self):
         # ~ expanded here: in quotes the shell leaves it, and ssh -F doesn't.
@@ -621,7 +621,7 @@ class Pi:
 
     def python(self, script, *args):
         # The console's session isn't this login's: its socket and Wayland
-        # display are where the Pi's user manager has them.
+        # display are where the console's user manager has them.
         cmd = ('export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" '
                'WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"; exec '
                + " ".join(shlex.quote(a) for a in ["python3", "-c", script, *args]))
@@ -1116,8 +1116,8 @@ def cmd_init(args, project):
     cfg = {"name": name, "build": args.build or "", "cart": cart, "watch": watch}
     if args.target:
         cfg["target"] = args.target
-    if args.pi:
-        cfg["pi"] = args.pi
+    if args.console:
+        cfg["console"] = args.console
     with open(path, "w") as f:
         json.dump(cfg, f, indent=2)
         f.write("\n")
@@ -1189,14 +1189,14 @@ def vnc_answers(port):
 
 
 def cmd_up(args, target, project):
-    if isinstance(target, Pi):
+    if isinstance(target, Console):
         agent = Agent(target)
         try:
             st = agent.sup("status")
         finally:
             agent.close()
         say(f"{target} is up: {st.get('state')}{' ' + st['cart'] if st.get('cart') else ''}"
-            " (the Pi's console starts at boot; console/pi/deploy.sh updates it)")
+            " (a hardware console starts at boot; console/pi/deploy.sh updates it)")
         return
     docker_ok()
     build_images(target)
@@ -1244,8 +1244,8 @@ def cmd_up(args, target, project):
 
 
 def cmd_down(args, target, project):
-    if isinstance(target, Pi):
-        raise Fail("the Pi's console isn't stopped from here")
+    if isinstance(target, Console):
+        raise Fail("a hardware console isn't stopped from here")
     docker_ok()
     if not target.running():
         say(f"{target} isn't up")
@@ -1846,10 +1846,10 @@ def cmd_enroll(args):
 
 def main(argv=None):
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--target", choices=["sim", "pi"], default=argparse.SUPPRESS,
+    common.add_argument("--target", choices=["sim", "console"], default=argparse.SUPPRESS,
                         help="where the console is (default: the project's, else sim)")
-    common.add_argument("--pi", metavar="USER@HOST", default=argparse.SUPPRESS,
-                        help=f"the Pi (default: the project's, else {DEFAULT_PI})")
+    common.add_argument("--console", metavar="USER@HOST", default=argparse.SUPPRESS,
+                        help=f"the console over SSH (default: the project's, else {DEFAULT_CONSOLE})")
     common.add_argument("-C", dest="dir", metavar="DIR", default=argparse.SUPPRESS,
                         help="run as if from DIR")
     p = argparse.ArgumentParser(prog="couchmix-dev", parents=[common],
@@ -1914,7 +1914,7 @@ def main(argv=None):
     s.set_defaults(fn=cmd_enroll)
 
     args = p.parse_args(argv)
-    args.target, args.pi = getattr(args, "target", None), getattr(args, "pi", None)
+    args.target, args.console = getattr(args, "target", None), getattr(args, "console", None)
     try:
         if getattr(args, "dir", None):
             os.chdir(args.dir)
@@ -1925,9 +1925,9 @@ def main(argv=None):
         project = find_project(".")
         cfg = project.cfg if project else {}
         args.target = args.target or cfg.get("target") or "sim"
-        if args.target not in ("sim", "pi"):
-            raise Fail(f"target {args.target!r} in {PROJECT_FILE}: sim or pi")
-        target = Sim() if args.target == "sim" else Pi(args.pi or cfg.get("pi") or DEFAULT_PI)
+        if args.target not in ("sim", "console"):
+            raise Fail(f"target {args.target!r} in {PROJECT_FILE}: sim or console")
+        target = Sim() if args.target == "sim" else Console(args.console or cfg.get("console") or DEFAULT_CONSOLE)
         return args.fn(args, target, project)
     except Fail as e:
         say(f"couchmix-dev: {e}", sys.stderr)

@@ -168,10 +168,10 @@ class Offline(unittest.TestCase):
         r = self.tool("init", "--build", "make", cwd=d)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("--force", r.stderr)
-        r = self.tool("init", "--cart", "game.cmx", "--target", "pi", "--pi", "me@pi.local", "--force", cwd=d)
+        r = self.tool("init", "--cart", "game.cmx", "--target", "console", "--console", "me@pi.local", "--force", cwd=d)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(scratch.config(d), {"name": "My-Game", "build": "", "cart": "game.cmx",
-                                             "watch": ["game.cmx"], "target": "pi", "pi": "me@pi.local"})
+                                             "watch": ["game.cmx"], "target": "console", "console": "me@pi.local"})
         # Built elsewhere, a tree: every file in it is watched.
         r = self.tool("init", "--cart", "cart/", "--force", cwd=d)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -933,7 +933,7 @@ class PreparationWait(unittest.TestCase):
 class Ssh(unittest.TestCase):
     def test_a_tilde_in_couchmix_dev_ssh(self):
         with mock.patch.dict(os.environ, {"COUCHMIX_DEV_SSH": "-F '~/.ssh/couchmix config'"}):
-            ssh = cmdev.Pi("pi").ssh()
+            ssh = cmdev.Console("pi").ssh()
         self.assertEqual(ssh[-2:], ["-F", os.path.expanduser("~/.ssh/couchmix config")])
 
 
@@ -1261,7 +1261,7 @@ FAKEPI_IMAGE = os.environ.get("COUCHMIX_DEV_FAKEPI_IMAGE", "couchmix-dev-fakepi"
 
 @need_console
 class FakePi(ToolCase):
-    """--target pi against a container that plays the Pi over ssh
+    """--target console against a container that plays the console over ssh
     (fakepi/Dockerfile): push --launch with the probe, run --watch, logs,
     stats and check, all through ssh. The ssh client gets its own config,
     key and known_hosts through COUCHMIX_DEV_SSH; ~/.ssh isn't touched."""
@@ -1299,7 +1299,7 @@ class FakePi(ToolCase):
         cls.dir = os.path.join(cls.tmp, "game")
         scratch.make(cls.dir, "3050c0")
         r = cls.run_tool(["init", "--name", "scratch", "--build", scratch.build_command(IMAGE),
-                          "--cart", "out/scratch", "--watch", "src/**/*", "--target", "pi", "--pi", "fakepi"])
+                          "--cart", "out/scratch", "--watch", "src/**/*", "--target", "console", "--console", "fakepi"])
         assert r.returncode == 0, r.stderr
 
     @classmethod
@@ -1316,21 +1316,21 @@ class FakePi(ToolCase):
     scratch_on_screen, counter_now = Sim.scratch_on_screen, Sim.counter_now
 
     def test_1_up_and_down(self):
-        self.assertRegex(self.tool("up"), r"the Pi \(fakepi\) is up: idle")
+        self.assertRegex(self.tool("up"), r"the console \(fakepi\) is up: idle")
         r = self.run_tool(["down"])
         self.assertEqual(r.returncode, 1)
-        self.assertIn("the Pi's console isn't stopped from here", r.stderr)
+        self.assertIn("a hardware console isn't stopped from here", r.stderr)
 
     def test_2_push_launch_the_probe(self):
         probe = os.path.join(REPO, "console", "carts", "out", "probe.cmx")
         out = self.tool("push", probe, "--launch")
-        self.assertIn(f"pushed probe.cmx ({os.path.getsize(probe)} bytes) to the Pi (fakepi)", out)
+        self.assertIn(f"pushed probe.cmx ({os.path.getsize(probe)} bytes) to the console (fakepi)", out)
         self.assertRegex(out, r"probe\.cmx launched: first frame")
         self.assertIsNotNone(self.vnc.wait(is_probe, timeout=10))
 
     def test_3_run_watch(self):
         w = self.bg("run", "--watch")
-        w.wait_for(r"scratch\.cmx launched on the Pi \(fakepi\)")
+        w.wait_for(r"scratch\.cmx launched on the console \(fakepi\)")
         w.wait_for(r"watching src/\*\*/\* \(1 files\)")
         self.scratch_on_screen("3050c0")
         time.sleep(1.0)
@@ -1340,7 +1340,7 @@ class FakePi(ToolCase):
         scratch.set_color(self.dir, "c05030")
         f = self.scratch_on_screen("c05030")
         seen = time.monotonic() - t0
-        built = float(w.wait_for(r"restarted on the Pi \(fakepi\): built in ([\d.]+) s", m).group(1))
+        built = float(w.wait_for(r"restarted on the console \(fakepi\): built in ([\d.]+) s", m).group(1))
         self.assertGreaterEqual(scratch.counter(f), before, "the save didn't carry over")
         self.assertLess(seen - built, 5.0)
         sys.stderr.write(f"\n  over ssh, edit to screen: {seen:.2f} s (build {built:.2f}) ")
@@ -1391,12 +1391,12 @@ class OnThePi(ToolCase):
             cmdev.build_images(cmdev.Sim(image=IMAGE))
         cls.env = dict(os.environ)
         r = cls.run_tool(["init", "--name", "scratch", "--build", scratch.build_command(IMAGE),
-                          "--cart", "out/scratch", "--watch", "src/**/*", "--target", "pi", "--pi", PI])
+                          "--cart", "out/scratch", "--watch", "src/**/*", "--target", "console", "--console", PI])
         assert r.returncode == 0, r.stderr
 
     @classmethod
     def tearDownClass(cls):
-        agent = cmdev.Agent(cmdev.Pi(PI))
+        agent = cmdev.Agent(cmdev.Console(PI))
         try:
             st = agent.sup("status")
             if st.get("state") != "idle":
@@ -1412,7 +1412,7 @@ class OnThePi(ToolCase):
     @staticmethod
     def profile():
         """The Pi's active profile, whose saves a dev cart's are."""
-        agent = cmdev.Agent(cmdev.Pi(PI))
+        agent = cmdev.Agent(cmdev.Console(PI))
         try:
             return agent.sup("status").get("profile") or "default"
         finally:
@@ -1420,7 +1420,7 @@ class OnThePi(ToolCase):
 
     def counter(self):
         """The scratch game's counter in its save on the Pi."""
-        r = subprocess.run(cmdev.Pi(PI).ssh() + [PI, f"cat couchmix/saves/{self.profile()}/dev-scratch/"
+        r = subprocess.run(cmdev.Console(PI).ssh() + [PI, f"cat couchmix/saves/{self.profile()}/dev-scratch/"
                                                      + scratch.SAVE_FILE],
                            capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
         n = scratch.read_save(r.stdout)
@@ -1439,21 +1439,21 @@ class OnThePi(ToolCase):
 
     def test_2_run_watch_keeps_the_save(self):
         w = self.bg("run", "--watch", "--reset-save")
-        w.wait_for(r"scratch\.cmx launched on the Pi")
+        w.wait_for(r"scratch\.cmx launched on the console")
         w.wait_for(r"watching")
         time.sleep(3.0)
         m = w.mark()
         scratch.set_color(self.dir, "c05030")
-        line = w.wait_for(r"restarted on the Pi .*: built in ([\d.]+) s, first frame ([\d.]+) s later, "
+        line = w.wait_for(r"restarted on the console .*: built in ([\d.]+) s, first frame ([\d.]+) s later, "
                           r"([\d.]+) s after the change", m)
         built, after = float(line.group(1)), float(line.group(3))
-        sys.stderr.write(f"\n  on the Pi, edit to first frame: {after:.2f} s (build {built:.2f}) ")
+        sys.stderr.write(f"\n  on the console, edit to first frame: {after:.2f} s (build {built:.2f}) ")
         self.assertLess(after - built, 5.0)
         written = self.counter()  # by the restart, as the old build quit
         self.assertGreater(written, 60, "three seconds of frames")
         time.sleep(3.0)
         self.assertEqual(w.interrupt(), 130)
-        agent = cmdev.Agent(cmdev.Pi(PI))
+        agent = cmdev.Agent(cmdev.Console(PI))
         try:
             cmdev.stop_game(agent)  # it saves
         finally:

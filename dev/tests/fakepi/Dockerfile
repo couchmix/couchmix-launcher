@@ -1,4 +1,4 @@
-# A stand-in for the Pi, for couchmix-dev --target pi's tests
+# A stand-in for a hardware console, for couchmix-dev --target console's tests
 # (test_tool.FakePi): the dev console (dev/Dockerfile) with sshd, reached
 # as couch with a key the test makes. The Pi's layout is the dev console's
 # already (~/couchmix, ~/couchmix-console); what this adds is the way in.
