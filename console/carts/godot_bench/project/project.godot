@@ -14,8 +14,7 @@ config/features=PackedStringArray("4.7", "GL Compatibility")
 window/size/viewport_width=1920
 window/size/viewport_height=1080
 window/size/mode=3
-window/stretch/mode="canvas_items"
-window/stretch/aspect="keep"
+window/stretch/mode="disabled"
 window/vsync/vsync_mode=1
 
 [rendering]
@@ -27,6 +26,8 @@ rendering_device/driver="vulkan"
 rendering_device/driver.linuxbsd="vulkan"
 rendering_device/fallback_to_opengl3=false
 gl_compatibility/driver.linuxbsd="opengl3_es"
+gl_compatibility/item_buffer_size=32768
+viewport/hdr_2d=false
 textures/default_filters/use_nearest_mipmap_filter=false
 environment/defaults/default_clear_color=Color(0.04, 0.05, 0.08, 1)
 
