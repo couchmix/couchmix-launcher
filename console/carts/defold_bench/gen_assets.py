@@ -52,6 +52,38 @@ def write_rgba_png(path: Path, width: int, height: int, rgba_bytes: bytes) -> No
     path.write_bytes(png)
 
 
+def read_rgba_png(path: Path) -> tuple[int, int, bytes]:
+    data = path.read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"not a PNG file: {path}")
+    pos = 8
+    width = height = 0
+    idat_parts: list[bytes] = []
+    while pos < len(data):
+        length = struct.unpack(">I", data[pos : pos + 4])[0]
+        tag = data[pos + 4 : pos + 8]
+        chunk_data = data[pos + 8 : pos + 8 + length]
+        pos += 12 + length
+        if tag == b"IHDR":
+            width, height, bit_depth, color_type, _, _, _ = struct.unpack(">IIBBBBB", chunk_data)
+            if (bit_depth, color_type) != (8, 6):
+                raise ValueError(f"expected RGBA8 PNG in {path}, got bit_depth={bit_depth} color_type={color_type}")
+        elif tag == b"IDAT":
+            idat_parts.append(chunk_data)
+        elif tag == b"IEND":
+            break
+    raw_scanlines = zlib.decompress(b"".join(idat_parts))
+    stride = width * 4
+    out = bytearray(width * height * 4)
+    for y in range(height):
+        src = y * (stride + 1)
+        if raw_scanlines[src] != 0:
+            raise ValueError(f"unsupported PNG scanline filter {raw_scanlines[src]} in {path}")
+        dst = y * stride
+        out[dst : dst + stride] = raw_scanlines[src + 1 : src + 1 + stride]
+    return width, height, bytes(out)
+
+
 def gen_checker_circle(size_px: int, tint: tuple[float, float, float]) -> bytes:
     buf = bytearray(size_px * size_px * 4)
     half = (size_px - 1) * 0.5
@@ -257,6 +289,11 @@ def generate_all(out_dir: Path = ASSETS_DIR) -> None:
         write_rgba_png(out_dir / f"sprite_{i}.png", 32, 32, gen_checker_circle(32, rgb))
         write_rgba_png(out_dir / f"glow_{i}.png", 256, 256, gen_radial_overdraw(256, rgb))
         write_rgba_png(out_dir / f"pal_{i}.png", 4, 4, gen_solid_rgba(4, rgb))
+
+    white = (1.0, 1.0, 1.0)
+    write_rgba_png(out_dir / "sprite_white.png", 32, 32, gen_checker_circle(32, white))
+    write_rgba_png(out_dir / "glow_white.png", 256, 256, gen_radial_overdraw(256, white))
+    write_rgba_png(out_dir / "pal_white.png", 4, 4, gen_solid_rgba(4, white))
 
     sphere = gen_sphere_gltf()
     (out_dir / "sphere.gltf").write_text(json.dumps(sphere, indent=2) + "\n")

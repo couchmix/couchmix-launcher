@@ -340,8 +340,24 @@ class TestCartInspectionAndArgs(unittest.TestCase):
                 ["--", "--workload=lit3d", "--mode=ramp", "--vsync=on", "--step-seconds=2.5"],
             )
             self.assertEqual(
+                sbc_bench.build_cart_args(info2, "lit3d", "warm_uncapped", fixed_seconds=8.0),
+                ["--", "--workload=lit3d", "--mode=fixed", "--vsync=off", "--duration=8"],
+            )
+            self.assertEqual(
                 sbc_bench.build_cart_args(info3, "overdraw", "warm_uncapped", fixed_seconds=8.0, entities=400),
-                ["--workload=overdraw", "--mode=fixed", "--vsync=off", "--duration=8", "--entities=400"],
+                [
+                    "--workload=overdraw",
+                    "--mode=fixed",
+                    "--vsync=off",
+                    "--config=display.vsync=0",
+                    "--config=display.swap_interval=0",
+                    "--duration=8",
+                    "--entities=400",
+                ],
+            )
+            self.assertEqual(
+                sbc_bench.build_cart_args(info3, "lit3d", "warm_fixed", fixed_seconds=8.0),
+                ["--workload=lit3d", "--mode=fixed", "--vsync=on", "--duration=8"],
             )
             self.assertEqual(
                 sbc_bench.build_cart_args(info1, "lit3d", "soak", soak_seconds=180.0),

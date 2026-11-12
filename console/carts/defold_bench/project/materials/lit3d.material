@@ -4,16 +4,8 @@ vertex_program: "/materials/lit3d.vp"
 fragment_program: "/materials/lit3d.fp"
 vertex_space: VERTEX_SPACE_LOCAL
 vertex_constants {
-  name: "mtx_world"
-  type: CONSTANT_TYPE_WORLD
-}
-vertex_constants {
-  name: "mtx_view"
-  type: CONSTANT_TYPE_VIEW
-}
-vertex_constants {
-  name: "mtx_proj"
-  type: CONSTANT_TYPE_PROJECTION
+  name: "mtx_viewproj"
+  type: CONSTANT_TYPE_VIEWPROJ
 }
 vertex_constants {
   name: "vs_light_mode"
@@ -144,3 +136,18 @@ samplers {
   max_anisotropy: 1.0
 }
 max_page_count: 0
+attributes {
+  name: "inst_color"
+  semantic_type: SEMANTIC_TYPE_NONE
+  element_count: 4
+  normalize: false
+  data_type: TYPE_FLOAT
+  coordinate_space: COORDINATE_SPACE_LOCAL
+  double_values {
+    v: 1.0
+    v: 1.0
+    v: 1.0
+    v: 1.0
+  }
+  step_function: VERTEX_STEP_FUNCTION_INSTANCE
+}

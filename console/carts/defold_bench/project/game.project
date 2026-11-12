@@ -35,6 +35,19 @@ subpixels = 1
 [model]
 max_count = 4096
 
+[mesh]
+max_count = 16
+
+[particle_fx]
+max_count = 0
+
+[sound]
+max_sound_instances = 0
+
+[physics]
+max_collisions = 0
+max_contacts = 0
+
 [factory]
 max_count = 32
 

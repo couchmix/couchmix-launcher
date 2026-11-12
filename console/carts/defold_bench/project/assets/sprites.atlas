@@ -1,20 +1,26 @@
 images {
   image: "/assets/sprite_0.png"
+  sprite_trim_mode: SPRITE_TRIM_MODE_8
 }
 images {
   image: "/assets/sprite_1.png"
+  sprite_trim_mode: SPRITE_TRIM_MODE_8
 }
 images {
   image: "/assets/sprite_2.png"
+  sprite_trim_mode: SPRITE_TRIM_MODE_8
 }
 images {
   image: "/assets/sprite_3.png"
+  sprite_trim_mode: SPRITE_TRIM_MODE_8
 }
 images {
   image: "/assets/sprite_4.png"
+  sprite_trim_mode: SPRITE_TRIM_MODE_8
 }
 images {
   image: "/assets/sprite_5.png"
+  sprite_trim_mode: SPRITE_TRIM_MODE_8
 }
 extrude_borders: 1
 inner_padding: 1

@@ -537,6 +537,11 @@ def build_cart_args(
         f"--mode={cart_mode}",
         f"--vsync={vsync}",
     ]
+    if cart_info.get("engine") == "defold" and vsync == "off":
+        flags.extend([
+            "--config=display.vsync=0",
+            "--config=display.swap_interval=0",
+        ])
     if cart_mode == "ramp":
         flags.append(f"--step-seconds={step_seconds:g}")
     else:

@@ -46,8 +46,6 @@ function init(self)
 
     self.clear_2d = {
         [graphics.BUFFER_TYPE_COLOR0_BIT] = vmath.vector4(0.04, 0.05, 0.08, 1.0),
-        [graphics.BUFFER_TYPE_DEPTH_BIT] = 1,
-        [graphics.BUFFER_TYPE_STENCIL_BIT] = 0,
     }
     self.clear_rt = {
         [graphics.BUFFER_TYPE_COLOR0_BIT] = vmath.vector4(0.04, 0.05, 0.08, 1.0),
@@ -55,7 +53,6 @@ function init(self)
     self.clear_3d = {
         [graphics.BUFFER_TYPE_COLOR0_BIT] = vmath.vector4(0.04, 0.06, 0.09, 1.0),
         [graphics.BUFFER_TYPE_DEPTH_BIT] = 1,
-        [graphics.BUFFER_TYPE_STENCIL_BIT] = 0,
     }
 
     self.cam_pos = vmath.vector3(0.0, 2.2, 24.0)
@@ -127,9 +124,6 @@ function update(self)
         -- Pass 2: Fullscreen 5-tap post-FX quad (scanline + chromatic aberration + vignette)
         render.set_render_target()
         render.set_viewport(0, 0, win_w, win_h)
-        render.set_depth_mask(true)
-        render.set_stencil_mask(0xff)
-        render.clear(self.clear_2d)
 
         render.set_view(self.identity_mtx)
         render.set_projection(self.identity_mtx)
@@ -146,7 +140,6 @@ function update(self)
         render.set_render_target()
         render.set_viewport(0, 0, win_w, win_h)
         render.set_depth_mask(true)
-        render.set_stencil_mask(0xff)
         render.clear(self.clear_3d)
 
         render.set_view(self.view_3d)
@@ -163,13 +156,11 @@ function update(self)
     -- Default: sprite2d
     render.set_render_target()
     render.set_viewport(0, 0, win_w, win_h)
-    render.set_depth_mask(true)
-    render.set_stencil_mask(0xff)
+    render.set_depth_mask(false)
     render.clear(self.clear_2d)
 
     render.set_view(self.identity_mtx)
     render.set_projection(self.proj_2d)
-    render.set_depth_mask(false)
     render.disable_state(graphics.STATE_DEPTH_TEST)
     render.disable_state(graphics.STATE_CULL_FACE)
     render.enable_state(graphics.STATE_BLEND)

@@ -20,6 +20,20 @@ Stock `dmengine_release` on `arm64-linux` links **both**:
    - Selected via `--graphics-adapter=vulkan` in `manifest.json` `exec` with SPIR-V shaders (`--debug-output-glsl=false --debug-output-spirv=true`), reporting `"renderer": "vulkan"` and `"graphics_api": "vulkan"`.
    - At startup, `bench.script` checks `graphics.get_adapter_info().family` against `bench.expected_family` and exits with code `2` on mismatch so Vulkan never silently falls back to GLES.
 
+## Stock Defold 1.14.1 Optimizations
+
+All optimizations use 100% unmodified stock `dmengine_release` `1.14.1` and standard Defold APIs:
+- **2D Dynamic `Mesh` + `buffer.create()` Batching (`--batching=mesh`, default)**:
+  - Packs all `sprite2d` or `overdraw` quads into a single dynamic `buffer` (`position`, `texcoord0`, `color`) rendered via `/materials/batch2d.material` (`VERTEX_SPACE_WORLD`) and untinted `/assets/sprite_white.png` / `/assets/glow_white.png` textures, updating vertex `(x, y)` coordinates in pure LuaJIT arrays and uploading once per frame via `resource.set_buffer()` with zero per-frame Lua heap allocations.
+  - `--batching=gos` retains individual `factory.create` GameObjects with `SPRITE_TRIM_MODE_8` octagon-trimmed sprites (`sprites.atlas`), flat `z = 0` on `sprite2d`, and in-place `vmath.quat` mutation.
+- **3D Hardware Instancing & Shader ALU (`lit3d`)**:
+  - Uses Defold 1.14.1 built-in GPU hardware instancing (`in highp mat4 mtx_world;` + per-instance `inst_color` attribute with `VERTEX_STEP_FUNCTION_INSTANCE`), `CONSTANT_TYPE_VIEWPROJ` (`mtx_viewproj`), and exact polynomial Schlick Fresnel `(1 - VdotH)^5` in `lit3d.fp` (eliminating 5 `pow()` SFU ops per pixel).
+  - Under `--batching=mesh`, all spheres share one mesh, material, and `/assets/pal_white.png` texture (`inst_color` tinted per instance) for a single hardware-instanced draw call.
+- **Render Target & Subsystem Trim (`bench.render_script`, `game.project`)**:
+  - Skips the redundant swapchain clear in `overdraw` Pass 2 (where the opaque fullscreen post-FX quad overwrites all `1920x1080` pixels), drops unused depth/stencil clears on 2D passes and unused stencil clears on 3D, and trims unused particle/sound/physics pools in `game.project`.
+- **Frame-0 Uncapped Swapchain (`sbc_bench.py`)**:
+  - Passes `--config=display.vsync=0` and `--config=display.swap_interval=0` alongside `--vsync=off` on `warm_uncapped` runs so `dmengine_release` creates the Wayland Vulkan swapchain uncapped at startup without mid-startup `FIFO -> IMMEDIATE` swapchain recreation.
+
 ## Building Carts
 
 `build.py` bundles offline (`--network none`) inside an ARM64 Linux Java 25 container (`couchmix-defold-bob:25`, auto-built from [Dockerfile](Dockerfile) on `eclipse-temurin:25-jdk-noble` + `libx11-6 libxext6 libxi6` required by `bob.jar`'s native `libmodelc_shared.so` / `libshaderc_shared.so` / `libtexc_shared.so`).
@@ -38,7 +52,8 @@ python3 console/carts/defold_bench/build.py --renderer vulkan
 Parsed from `/proc/self/cmdline` (with `--config=bench.*` fallbacks):
 - `--workload=sprite2d|overdraw|lit3d` (default `sprite2d`)
 - `--mode=ramp|fixed` (default `ramp`)
-- `--vsync=on|off` (default `on`; `off` sets `sys.set_vsync_swap_interval(0)`, `msg.post("@system:", "set_vsync", { swap_interval = 0 })`, and `sys.set_update_frequency(0)`)
+- `--batching=mesh|gos` (default `mesh`; `mesh` uses dynamic 2D `Mesh` buffer batching and single-draw 3D hardware instancing, `gos` uses per-entity `sprite` GameObjects / 6-material instanced 3D models)
+- `--vsync=on|off` (default `on`; `off` sets `sys.set_vsync_swap_interval(0)`, `msg.post("@system:", "set_vsync", { swap_interval = 0 })` when needed, and `sys.set_update_frequency(0)`, with `--config=display.vsync=0 --config=display.swap_interval=0` initializing uncapped presentation from boot)
 - `--entities=<int>` (override `fixed` entity count)
 - `--step-seconds=<float>` (default `2.5`s per ramp step, first `0.25`s settle excluded from samples)
 - `--duration=<float>` (default `8.0`s for `fixed` mode)

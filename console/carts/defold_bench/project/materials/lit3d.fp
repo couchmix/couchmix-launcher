@@ -4,6 +4,7 @@ in highp vec3 var_world_pos;
 in mediump vec3 var_world_normal;
 in mediump vec2 var_texcoord0;
 in mediump vec3 var_vertex_light;
+in mediump vec3 var_inst_color;
 
 out vec4 out_fragColor;
 
@@ -52,7 +53,10 @@ mediump vec3 eval_light_pbr(
     mediump float G_L = NdotL / (NdotL * (1.0 - k) + k);
     mediump float G = G_V * G_L;
 
-    mediump vec3 F = F0 + (vec3(1.0) - F0) * pow(1.0 - VdotH, 5.0);
+    mediump float omv = 1.0 - VdotH;
+    mediump float omv2 = omv * omv;
+    mediump float omv5 = omv2 * omv2 * omv;
+    mediump vec3 F = F0 + (vec3(1.0) - F0) * omv5;
     mediump vec3 specular = (D * G * F) / max(4.0 * NdotV * NdotL, 0.001);
     mediump vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
     return (kD * albedo / PI + specular) * radiance * NdotL;
@@ -98,7 +102,7 @@ mediump vec3 eval_point_lambert(highp vec3 wpos, mediump vec3 N, highp vec4 lpos
 
 void main()
 {
-    mediump vec3 albedo = texture(tex0, var_texcoord0).rgb;
+    mediump vec3 albedo = texture(tex0, var_texcoord0).rgb * var_inst_color;
     mediump float mode = camera_and_mode.w;
 
     if (mode > 1.5) {
