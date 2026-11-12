@@ -9,11 +9,12 @@ Launcher, Engine, and Studio product boundaries.
 | Path | What |
 |---|---|
 | `runner/` | The runner (milestone 021): a cart's native program in a bubblewrap jail. `manifest.py` (the cart's manifest and its program's ELF header, shared with the validator), `jail.py` (the bwrap command, the seccomp filter, the game's pid), `wayland.py` (the game's security-context socket), `saves.py` (the save watcher), `pack.py` (a tree into a `.cmx`), `run.py` (`couchmix-run`, the jail from a shell) and `shim.c` (`couchmix-shim.so`, preloaded into every game: the heartbeat, the pause, the audio fade, fullscreen). The supervisor builds the jail itself. |
-| `supervisor/couchmix_supervisor.py` | Launches games in systemd scopes (with dynamic `MemoryMax` scaled across 2 GB – 32 GB RAM boards), runs the heartbeat watchdog, pauses (SIGSTOP or cooperative), switches focus with `wlrctl`, rejects bad carts, logs everything to `events.jsonl`. |
+| `supervisor/couchmix_supervisor.py` | Launches games in systemd scopes (with dynamic `MemoryMax` scaled across 2 GB – 32 GB RAM boards), runs the launch watchdog and DRM display-loss auto-pause (`--drm`, `--display-loss-pause`), pauses (`SIGSTOP` or cooperative with `SIGSTOP` fallback), switches focus with `wlrctl`, rejects bad carts, logs everything to `events.jsonl`. |
 | `bt/couchmix_bt.py` | Milestone 002's Bluetooth manager (`couchmix-bt` user service): pairs every gamepad in pairing mode while the launcher's pairing screen is open (milestone 012), forgets pads, and passes BlueZ's authorization requests on as prompts. Own socket, same JSON-lines style as the supervisor. Honors `COUCHMIX_BT_ADAPTER` when `--adapter` isn't passed. |
 | `bench/couchmix_bench.py` | Runs the milestone checks, perf, and audio tests against a live supervisor, with an optional uinput virtual gamepad. |
+| `bench/sbc_bench.py` | Cross-SBC engine benchmark and comparison harness (`SBC_BENCH.md`, `ROCK5C_BENCHMARK.md`) for evaluating Godot and Defold cartridges across Raspberry Pi 5 and Radxa ROCK 5C. |
 | `bench/soak.py` | Milestone 010's soak: hours of play and kills against the live console, sampled every minute, and its summary (below). |
-| `carts/` | Test carts in C (`probe`, `hang`, `crash`, `memhog`, `hello_gl`, `hello_sdl3`, `static`); packed carts in `carts/out/`. |
+| `carts/` | Test carts in C (`probe`, `hang`, `crash`, `memhog`, `hello_gl`, `hello_sdl3`, `static`), packed carts in `carts/out/`, plus engine qualification and benchmark builders (`carts/godot/`, `carts/godot_bench/`, `carts/defold_bench/`). |
 | `pi/` | Console setup for Raspberry Pi 5 and Radxa ROCK 5C (its steps in `pi/steps/`, which the SD card image, `../image/`, runs too; paths stay `pi/` per `CLAUDE.md`), deploy, the claim that keeps sessions from running on a shared console at once (`claim.sh`), labwc config, and systemd user units. |
 | `sim/` | Docker images that stand in for the console: headless labwc, software GL, the runner's jail and the couchmix-1 runtime (`PKGS_RUNTIME`, from `pi/steps/packages.sh`), and optionally systemd. |
 
@@ -141,7 +142,9 @@ To provision a development ROCK 5C:
    `/proc/meminfo` (`~950 MiB–1 GiB` on 2 GB boards, `~2.75 GiB` on 4 GB
    boards, capped at `3.5 GiB` on 8 GB – 32 GB boards). `couchmix-lsto` uses
    standard Bluetooth Core Spec HCI opcodes (`0x0c36`/`0x0c37`) and works
-   without vendor-specific HCI commands.
+   without vendor-specific HCI commands. See
+   [`bench/ROCK5C_BENCHMARK.md`](bench/ROCK5C_BENCHMARK.md) for Defold 1.14.1
+   and Godot 4.7.2 hardware benchmark results on ROCK 5C vs. Raspberry Pi 5.
 
 ## Sharing the Pi
 

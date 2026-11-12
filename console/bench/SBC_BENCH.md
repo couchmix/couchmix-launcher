@@ -1,6 +1,6 @@
 # SBC Engine Benchmark Harness (`sbc_bench.py`)
 
-`console/bench/sbc_bench.py` is a standard-library-only benchmark and side-by-side comparison harness for evaluating **Godot** and **Defold** `.cmx` cartridges on **Radxa ROCK 5C** (`rock5c`) and **Raspberry Pi 5** (`pi5`) under the live `couchmix-supervisor`.
+`console/bench/sbc_bench.py` is a standard-library-only benchmark and side-by-side comparison harness for evaluating **Godot** and **Defold** `.cmx` cartridges on **Radxa ROCK 5C** (`rock5c`) and **Raspberry Pi 5** (`pi5`) under the live `couchmix-supervisor`. See [`ROCK5C_BENCHMARK.md`](ROCK5C_BENCHMARK.md) for the full Defold `1.14.1` and Godot `4.7.2` ROCK 5C vs. Pi 5 benchmark results and analysis.
 
 It honors `console/pi/claim.py` / `console/pi/claim.sh` (`--who`, `--no-wait`) whenever driving a live console so parallel sessions never step on each other.
 
@@ -16,7 +16,7 @@ Claim the console first with `claim.sh`, then run the benchmark matrix directly 
 python3 console/bench/sbc_bench.py run \
   --cart godot-compat=/tmp/couchmix-godot-bench/compatibility/godot-bench.cmx \
   --cart godot-mobile=/tmp/couchmix-godot-bench/mobile/godot-bench.cmx \
-  --cart defold-gl=/tmp/couchmix-defold-bench/opengl/defold-bench.cmx \
+  --cart defold-gles=/tmp/couchmix-defold-bench/opengles/defold-bench.cmx \
   --cart defold-vk=/tmp/couchmix-defold-bench/vulkan/defold-bench.cmx \
   --workloads sprite2d,overdraw,lit3d \
   --modes cold_fixed,warm_fixed,warm_uncapped,warm_ramp,soak \
@@ -36,7 +36,7 @@ python3 console/bench/sbc_bench.py remote \
   --transport ssh \
   --cart godot-compat=/tmp/couchmix-godot-bench/compatibility/godot-bench.cmx \
   --cart godot-compat-gl=/tmp/couchmix-godot-bench/compatibility_gl/godot-bench.cmx \
-  --cart defold-gl=/tmp/couchmix-defold-bench/opengl/defold-bench.cmx \
+  --cart defold-gles=/tmp/couchmix-defold-bench/opengles/defold-bench.cmx \
   --cart defold-vk=/tmp/couchmix-defold-bench/vulkan/defold-bench.cmx \
   --workloads sprite2d,overdraw,lit3d \
   --modes cold_fixed,warm_fixed,warm_uncapped,warm_ramp,soak \
