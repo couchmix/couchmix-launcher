@@ -1,0 +1,9 @@
+mesh: "/assets/postfx_quad.gltf"
+materials {
+  name: "default"
+  material: "/materials/postfx.material"
+  textures {
+    sampler: "screen_tex"
+    texture: "/assets/pal_0.png"
+  }
+}

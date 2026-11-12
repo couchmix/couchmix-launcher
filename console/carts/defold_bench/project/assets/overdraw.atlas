@@ -1,0 +1,20 @@
+images {
+  image: "/assets/glow_0.png"
+}
+images {
+  image: "/assets/glow_1.png"
+}
+images {
+  image: "/assets/glow_2.png"
+}
+images {
+  image: "/assets/glow_3.png"
+}
+images {
+  image: "/assets/glow_4.png"
+}
+images {
+  image: "/assets/glow_5.png"
+}
+extrude_borders: 1
+inner_padding: 1

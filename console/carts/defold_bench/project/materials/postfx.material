@@ -1,0 +1,34 @@
+name: "postfx"
+tags: "postfx"
+vertex_program: "/materials/postfx.vp"
+fragment_program: "/materials/postfx.fp"
+vertex_space: VERTEX_SPACE_LOCAL
+vertex_constants {
+  name: "uv_params"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "screen_params"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0005208333
+    y: 0.0009259259
+    z: 1920.0
+    w: 1080.0
+  }
+}
+samplers {
+  name: "screen_tex"
+  wrap_u: WRAP_MODE_CLAMP_TO_EDGE
+  wrap_v: WRAP_MODE_CLAMP_TO_EDGE
+  filter_min: FILTER_MODE_MIN_LINEAR
+  filter_mag: FILTER_MODE_MAG_LINEAR
+  max_anisotropy: 1.0
+}
+max_page_count: 0

@@ -1,0 +1,59 @@
+#version 140
+
+in highp vec4 position;
+in mediump vec2 texcoord0;
+in mediump vec3 normal;
+
+out highp vec3 var_world_pos;
+out mediump vec3 var_world_normal;
+out mediump vec2 var_texcoord0;
+out mediump vec3 var_vertex_light;
+
+uniform vs_uniforms
+{
+    highp mat4 mtx_world;
+    highp mat4 mtx_view;
+    highp mat4 mtx_proj;
+    highp vec4 vs_light_mode;
+    highp vec4 vs_dir_light;
+    highp vec4 vs_point_pos0;
+    highp vec4 vs_point_pos1;
+    highp vec4 vs_point_pos2;
+    highp vec4 vs_point_pos3;
+};
+
+mediump vec3 eval_point_vertex(highp vec3 wpos, mediump vec3 nrm, highp vec3 lpos, mediump vec3 lcol)
+{
+    highp vec3 to_l = lpos - wpos;
+    highp float dist = length(to_l);
+    highp float inv_d = 1.0 / max(dist, 0.001);
+    mediump vec3 ldir = to_l * inv_d;
+    highp float norm_d = clamp(1.0 - dist / 30.0, 0.0, 1.0);
+    highp float atten = pow(norm_d, 1.1) * 2.4;
+    mediump float ndotl = max(dot(nrm, ldir), 0.0);
+    return lcol * (ndotl * atten);
+}
+
+void main()
+{
+    highp vec4 wp = mtx_world * vec4(position.xyz, 1.0);
+    mediump vec3 wn = normalize((mtx_world * vec4(normal, 0.0)).xyz);
+    var_world_pos = wp.xyz;
+    var_world_normal = wn;
+    var_texcoord0 = texcoord0;
+
+    if (vs_light_mode.x > 1.5) {
+        mediump vec3 L_dir = normalize(vs_dir_light.xyz);
+        mediump vec3 acc = vec3(0.55, 0.64, 0.78) * 0.35;
+        acc += vec3(1.0, 0.97, 0.92) * (max(dot(wn, L_dir), 0.0) * 1.25);
+        acc += eval_point_vertex(wp.xyz, wn, vs_point_pos0.xyz, vec3(1.0, 0.4196, 0.4196));
+        acc += eval_point_vertex(wp.xyz, wn, vs_point_pos1.xyz, vec3(1.0, 0.8196, 0.4));
+        acc += eval_point_vertex(wp.xyz, wn, vs_point_pos2.xyz, vec3(0.0235, 0.8392, 0.6275));
+        acc += eval_point_vertex(wp.xyz, wn, vs_point_pos3.xyz, vec3(0.298, 0.7882, 0.9412));
+        var_vertex_light = acc;
+    } else {
+        var_vertex_light = vec3(1.0);
+    }
+
+    gl_Position = mtx_proj * (mtx_view * wp);
+}

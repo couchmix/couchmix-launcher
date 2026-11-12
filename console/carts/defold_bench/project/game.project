@@ -1,0 +1,52 @@
+[project]
+title = Couchmix Defold Bench
+version = 0.1.0
+
+[bootstrap]
+main_collection = /main/main.collectionc
+render = /render/bench.renderc
+
+[display]
+width = 1920
+height = 1080
+fullscreen = 1
+high_dpi = 0
+vsync = 1
+swap_interval = 1
+update_frequency = 0
+
+[render]
+clear_color_red = 0.04
+clear_color_green = 0.05
+clear_color_blue = 0.08
+clear_color_alpha = 1.0
+
+[input]
+game_binding = /builtins/input/all.input_bindingc
+
+[collection]
+max_instances = 32768
+max_input_stack_entries = 16
+
+[sprite]
+max_count = 32768
+subpixels = 1
+
+[model]
+max_count = 4096
+
+[factory]
+max_count = 32
+
+[graphics]
+max_draw_calls = 8192
+max_characters = 2048
+verify_graphics_calls = 0
+
+[engine]
+run_while_iconified = 1
+fixed_update_frequency = 60
+max_time_step = 0.5
+
+[script]
+shared_state = 1

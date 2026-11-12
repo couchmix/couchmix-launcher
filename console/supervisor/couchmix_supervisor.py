@@ -275,6 +275,13 @@ SIGSTOP pause doesn't count. A launch whose loads move (the runner reports
 wc_init's too) may go past --launch-deadline up to --load-deadline from its
 start. The run's log is cut (--run-log-max) during loads as during frames.
 
+Display loss: when --drm has non-Writeback card*-*/status files and none read
+"connected" (a TV turned off, an HDMI input switch, or an AVR ALLM resync),
+launch timeouts are held off, with a full deadline's grace once a connector
+comes back; a running game with no display for --display-loss-pause seconds is
+paused (display_loss_pause in events.jsonl), escalating via
+--coop-pause-fallback if blocked waiting on a Wayland output.
+
 Repeated failures: --max-failures abnormal exits in a row (a crash, trap,
 hang, OOM kill, tasks_max, save_too_large, cache_too_large, launch timeout
 or force quit;
@@ -376,6 +383,33 @@ DEV_REASONS = ("format_unsupported", "runtime_unsupported", "bad_elf", "static_b
 # loader's, and bwrap's own (the jail couldn't be built).
 MISSING_LIBRARY = re.compile(r"error while loading shared libraries: ([^:\n]+)")
 JAIL_FAILED = re.compile(r"^bwrap: (.*)$", re.M)
+DRM_CONNECTOR = re.compile(r"^card\d+-(.+)$")
+
+
+def has_connected_display(drm_root="/sys/class/drm"):
+    """Whether at least one real DRM connector in drm_root is connected, or True
+    when drm_root is disabled, absent, or has no non-Writeback connector status
+    files (headless / Docker / unit tests)."""
+    if not drm_root:
+        return True
+    try:
+        entries = sorted(os.listdir(drm_root))
+    except OSError:
+        return True
+    saw_connector = False
+    for name in entries:
+        m = DRM_CONNECTOR.match(name)
+        if not m or m.group(1).lower().startswith("writeback"):
+            continue
+        try:
+            with open(os.path.join(drm_root, name, "status")) as f:
+                status = f.read().strip()
+        except OSError:
+            continue
+        saw_connector = True
+        if status == "connected":
+            return True
+    return not saw_connector
 
 
 def oom_kills_in(cgroup):
@@ -809,6 +843,8 @@ class Supervisor:
         self.later_slots = None
         self.state = "idle"
         self.game = None
+        self.display_lost_since = None
+        self.display_resumed_at = None
         self.raise_hold = False  # the launcher asked: see hold_raise()
         # Cart or game id -> consecutive abnormal exits, never 0. On disk
         # (save_failures), and read back at start (load_failures).
@@ -825,7 +861,10 @@ class Supervisor:
         # One set of caps for every check of a cart: the download's, a cart
         # adopted after a crash, a dev cart.
         self.caps = {**validate.CAPS, "cart_bytes": self.max_cart, "entry_bytes": max_entry}
-        args.download_reserve = parse_bytes(args.download_reserve)
+        args.download_reserve = (parse_bytes(args.download_reserve)
+                                 if isinstance(args.download_reserve, str) else args.download_reserve)
+        if args.dev_trees is None:
+            args.dev_trees = os.path.join(os.path.dirname(os.path.abspath(args.carts)), "dev-trees")
         self.library = store.Library(self)
         self.dev_checks = {}  # dev cart path -> (source stat identity, validation, unpacked tree)
         dev_install.set_retirement(args.dev_trees, self.retire_dev_install,
@@ -1034,6 +1073,8 @@ class Supervisor:
         dev_install.retire_pending(self.args.dev_trees, recover=True, recovery_paths=recovery_paths)
 
     def new_game(self, key, gid, profile, label, save_dir, cache_dir, spec, man=None, tree=None):
+        self.display_lost_since = None
+        self.display_resumed_at = None
         self.launch_seq += 1
         os.makedirs(self.run_dir, exist_ok=True)
         stem = f"{self.launch_seq:06d}-{label}"
@@ -2383,6 +2424,8 @@ class Supervisor:
 
     def back_to_idle(self):
         """No game, and none coming: the library's again. Under the lock."""
+        self.display_lost_since = None
+        self.display_resumed_at = None
         if self.later_slots is not None:
             # The order set during the game, for the next one, even if
             # couchmix-input isn't there to say it again.
@@ -2791,6 +2834,7 @@ class Supervisor:
             game.sigstop_fallback = False
             game.suspended = False
             game.last_beat = time.monotonic()  # the watchdog restarts from now
+            self.display_lost_since = None
             self.events.write("resume", mode=self.args.pause, t_press=t_press)
             self.set_state("running")
             self.front(game)
@@ -2913,66 +2957,102 @@ class Supervisor:
         self.kill_game("tasks_max", self.tasks_detail(game), signal.SIGTERM)
         game.kill_by = now + self.args.quit_grace
 
+    def update_display_loss(self, game, now):
+        """Track DRM connector loss while a game is active, returning whether
+        all non-Writeback connectors are currently disconnected."""
+        if not game or self.state not in ("launching", "running", "paused"):
+            self.display_lost_since = None
+            self.display_resumed_at = None
+            return False
+        if not has_connected_display(getattr(self.args, "drm", "")):
+            if getattr(self, "display_lost_since", None) is None:
+                self.display_lost_since = now
+            return True
+        if getattr(self, "display_lost_since", None) is not None:
+            self.display_lost_since = None
+            self.display_resumed_at = now
+        return False
+
     # ── watchdog ──
     def watchdog(self):
-        a = self.args
         last_ping = 0.0
         while True:
             time.sleep(0.05)
-            if time.monotonic() - last_ping > 1.0:
+            now = time.monotonic()
+            if now - last_ping > 1.0:
                 sd_notify("WATCHDOG=1")
-                last_ping = time.monotonic()
-            with self.lock:
-                game = self.game
-                if game and game.preparing and time.monotonic() > game.prepare_deadline:
-                    self.reject(game.cart, None, "launch_timeout", "preparing the dev cart took too long")
-                    self.kill_game("launch_timeout", "preparing the dev cart took too long")
-                    continue
-                if game and (game.proc is None or game.exited.is_set()):
-                    # Waiting for its pads, nothing running yet; or exited,
-                    # its last save syncing before wait_game says so.
-                    continue
-                if game and game.network_starting and not game.kill_reason:
-                    continue  # namespace and DNS setup have their own deadlines
-                if game and game.kill_by and time.monotonic() > max(game.kill_by, self.quit_by(game)):
-                    game.kill_by = None
-                    still = f"{game.kill_detail}; still running {a.quit_grace}s after SIGTERM"
-                    self.kill_game("tasks_max", self.late_detail(game, still, time.monotonic()))
-                if game and game.front_since is not None:
-                    self.playtime_tick(game, time.monotonic())
-                if not game or game.kill_reason:
-                    continue
-                if game.cgroup is None:
-                    game.cgroup = self.game_cgroup(game)
-                self.read_oom_kills(game)
-                self.read_mem_peak(game)
-                self.read_tasks(game)
+                last_ping = now
+            self.watchdog_tick()
+
+    def watchdog_tick(self, now=None):
+        a = self.args
+        with self.lock:
+            t0 = time.monotonic() if now is None else now
+            game = self.game
+            if game and game.preparing and t0 > game.prepare_deadline:
+                self.reject(game.cart, None, "launch_timeout", "preparing the dev cart took too long")
+                self.kill_game("launch_timeout", "preparing the dev cart took too long")
+                return
+            if game and (game.proc is None or game.exited.is_set()):
+                # Waiting for its pads, nothing running yet; or exited,
+                # its last save syncing before wait_game says so.
+                return
+            if game and game.network_starting and not game.kill_reason:
+                return  # namespace and DNS setup have their own deadlines
+            if game and game.kill_by and t0 > max(game.kill_by, self.quit_by(game)):
+                game.kill_by = None
+                still = f"{game.kill_detail}; still running {a.quit_grace}s after SIGTERM"
+                self.kill_game("tasks_max", self.late_detail(game, still, t0))
+            if game and game.front_since is not None:
+                self.playtime_tick(game, t0)
+            if not game or game.kill_reason:
+                self.update_display_loss(None, t0)
+                return
+            if game.cgroup is None:
+                game.cgroup = self.game_cgroup(game)
+            self.read_oom_kills(game)
+            self.read_mem_peak(game)
+            self.read_tasks(game)
+            if now is None:
                 now = time.monotonic()
-                if game.tasks_refused:
-                    self.tasks_max_hit(game, now)
-                    continue
-                if game.pending and game.first_frame and now - game.first_frame >= a.launched_after:
-                    self.launched(game, now)
-                if self.state == "launching":
-                    # Loads whose bytes move (wc_init's, or the first
-                    # frame's) hold it off, up to --load-deadline.
-                    limit = a.launch_deadline
-                    if game.in_load and now - game.last_beat <= a.heartbeat_deadline:
-                        limit = max(limit, a.load_deadline)
-                    if now - game.started > limit:
-                        detail = f"no frame within {limit}s"
-                        if game.in_load and now - game.last_beat <= a.heartbeat_deadline:
-                            detail += f"; still loading (--load-deadline {a.load_deadline}s)"
-                        self.kill_game("launch_timeout", self.load_stopped(game, detail))
-                elif (self.state == "paused" and a.pause == "coop" and not game.suspended
-                      and not game.sigstop_fallback and not game.kill_reason
-                      and game.paused_at is not None and now - game.paused_at >= a.coop_pause_fallback):
-                    self.to_game(game, signal.SIGSTOP)
-                    game.sigstop_fallback = True
-                    game.stopped_at = now
-                    pads = self.mute_rumble(True)
-                    self.events.write("pause_fallback", cart=game.cart, game=game.game_id,
-                                      mode="sigstop", waited=round(now - game.paused_at, 4), pads=pads)
+            if game.tasks_refused:
+                self.tasks_max_hit(game, now)
+                return
+            if game.pending and game.first_frame is not None and now - game.first_frame >= a.launched_after:
+                self.launched(game, now)
+            display_lost = self.update_display_loss(game, now)
+            pause_after = getattr(a, "display_loss_pause", 0.0)
+            if (display_lost and self.state == "running" and pause_after > 0
+                    and now - self.display_lost_since >= pause_after):
+                disconnected_s = round(now - self.display_lost_since, 3)
+                self.events.write("display_loss_pause", cart=game.cart, game=game.game_id,
+                                  disconnected_s=disconnected_s)
+                if self.home().get("ok"):
+                    self.broadcast({"event": "display_loss_pause", "cart": game.cart,
+                                    "game": game.game_id, "disconnected_s": disconnected_s})
+            resumed_at = getattr(self, "display_resumed_at", None)
+            effective_started = max(game.started, resumed_at) if resumed_at is not None else game.started
+            if self.state == "launching":
+                # Loads whose bytes move (wc_init's, or the first
+                # frame's) hold it off, up to --load-deadline.
+                moving_load = (game.in_load and game.last_beat is not None
+                               and now - game.last_beat <= a.heartbeat_deadline)
+                limit = max(a.launch_deadline, a.load_deadline) if moving_load else a.launch_deadline
+                if moving_load and now - game.started > limit:
+                    detail = f"no frame within {limit}s; still loading (--load-deadline {a.load_deadline}s)"
+                    self.kill_game("launch_timeout", self.load_stopped(game, detail))
+                elif not display_lost and now - effective_started > limit:
+                    detail = f"no frame within {limit}s"
+                    self.kill_game("launch_timeout", self.load_stopped(game, detail))
+            elif (self.state == "paused" and a.pause == "coop" and not game.suspended
+                  and not game.sigstop_fallback and not game.kill_reason
+                  and game.paused_at is not None and now - game.paused_at >= a.coop_pause_fallback):
+                self.to_game(game, signal.SIGSTOP)
+                game.sigstop_fallback = True
+                game.stopped_at = now
+                pads = self.mute_rumble(True)
+                self.events.write("pause_fallback", cart=game.cart, game=game.game_id,
+                                  mode="sigstop", waited=round(now - game.paused_at, 4), pads=pads)
 
     # ── stale games from a previous supervisor ──
     def pidfile(self):
@@ -3246,7 +3326,7 @@ class Supervisor:
                             self.reply(c, resp)
 
 
-def main():
+def arg_parser():
     rt = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
@@ -3315,6 +3395,11 @@ def main():
     p.add_argument("--load-deadline", type=float, default=30.0,
                    help="the longest a game may go without a frame while its loads' bytes move: past it, "
                         "a hang; a quit waits for a load no longer (milestone 019)")
+    p.add_argument("--drm", default="/sys/class/drm",
+                   help="sysfs DRM class directory to check connector status (empty disables checks)")
+    p.add_argument("--display-loss-pause", type=float, default=5.0,
+                   help="seconds with zero connected DRM display connectors before a running game is "
+                        "paused (<= 0 disables auto-pause while still holding off launch timeouts)")
     p.add_argument("--max-failures", type=int, default=3,
                    help="abnormal exits in a row before a game is refused until reset_failures")
     p.add_argument("--launched-after", type=float, default=10.0,
@@ -3326,7 +3411,11 @@ def main():
     p.add_argument("--runs-max-bytes", default="100M", help="and no more than this of them")
     p.add_argument("--frames-max", default="16M", help="a run's .frames rotates to .frames.1 past this")
     p.add_argument("--run-log-max", default="16M", help="a run's .log is cut back past this")
-    args = p.parse_args()
+    return p
+
+
+def main():
+    args = arg_parser().parse_args()
     if args.dev_trees is None:
         args.dev_trees = os.path.join(os.path.dirname(os.path.abspath(args.carts)), "dev-trees")
     slow_fsync_for_tests()

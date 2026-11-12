@@ -1,0 +1,20 @@
+images {
+  image: "/assets/sprite_0.png"
+}
+images {
+  image: "/assets/sprite_1.png"
+}
+images {
+  image: "/assets/sprite_2.png"
+}
+images {
+  image: "/assets/sprite_3.png"
+}
+images {
+  image: "/assets/sprite_4.png"
+}
+images {
+  image: "/assets/sprite_5.png"
+}
+extrude_borders: 1
+inner_padding: 1
