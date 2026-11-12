@@ -1,0 +1,6 @@
+material: "/materials/batch2d.material"
+vertices: "/entities/batch_quads.buffer"
+textures: "/assets/glow_white.png"
+primitive_type: PRIMITIVE_TRIANGLES
+position_stream: "position"
+normal_stream: ""

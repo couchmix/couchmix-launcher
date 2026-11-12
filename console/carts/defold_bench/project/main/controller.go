@@ -11,12 +11,24 @@ components {
   component: "/entities/overdraw.factory"
 }
 components {
+  id: "batch_sprite_factory"
+  component: "/entities/batch_sprite.factory"
+}
+components {
+  id: "batch_overdraw_factory"
+  component: "/entities/batch_overdraw.factory"
+}
+components {
   id: "postfx_factory"
   component: "/entities/postfx.factory"
 }
 components {
   id: "cluster_factory"
   component: "/entities/cluster.factory"
+}
+components {
+  id: "sphere_inst_factory"
+  component: "/entities/sphere_inst.factory"
 }
 components {
   id: "sphere_factory_0"

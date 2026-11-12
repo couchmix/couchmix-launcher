@@ -1,10 +1,21 @@
 local T0 = socket.gettime()
 
+local math_cos = math.cos
+local math_sin = math.sin
+local math_floor = math.floor
+local math_min = math.min
+local math_max = math.max
+local math_sqrt = math.sqrt
+local math_abs = math.abs
+local go_set_position = go.set_position
+local go_set_rotation = go.set_rotation
+local resource_set_buffer = resource.set_buffer
+
 local LOGICAL_W = 1920.0
 local LOGICAL_H = 1080.0
 local SETTLE_SECONDS = 0.25
 local TAU = math.pi * 2.0
-local GOLDEN_ANGLE = math.pi * (3.0 - math.sqrt(5.0))
+local GOLDEN_ANGLE = math.pi * (3.0 - math_sqrt(5.0))
 
 local RAMP_STEPS = {
     sprite2d = { 500, 1500, 3000, 6000, 10000, 15000, 22000 },
@@ -16,6 +27,25 @@ local DEFAULT_FIXED = {
     sprite2d = 5000,
     overdraw = 300,
     lit3d = 500,
+}
+
+-- Exact palette RGB matching #ee6d59, #f0cb5a, #76cbb0, #84b3ed, #c77dff, #56cfe1
+local PALETTE = {
+    { 238.0 / 255.0, 109.0 / 255.0, 89.0 / 255.0 },
+    { 240.0 / 255.0, 203.0 / 255.0, 90.0 / 255.0 },
+    { 118.0 / 255.0, 203.0 / 255.0, 176.0 / 255.0 },
+    { 132.0 / 255.0, 179.0 / 255.0, 237.0 / 255.0 },
+    { 199.0 / 255.0, 125.0 / 255.0, 255.0 / 255.0 },
+    { 86.0 / 255.0, 207.0 / 255.0, 225.0 / 255.0 },
+}
+
+local PALETTE_VEC4 = {
+    vmath.vector4(238.0 / 255.0, 109.0 / 255.0, 89.0 / 255.0, 1.0),
+    vmath.vector4(240.0 / 255.0, 203.0 / 255.0, 90.0 / 255.0, 1.0),
+    vmath.vector4(118.0 / 255.0, 203.0 / 255.0, 176.0 / 255.0, 1.0),
+    vmath.vector4(132.0 / 255.0, 179.0 / 255.0, 237.0 / 255.0, 1.0),
+    vmath.vector4(199.0 / 255.0, 125.0 / 255.0, 255.0 / 255.0, 1.0),
+    vmath.vector4(86.0 / 255.0, 207.0 / 255.0, 225.0 / 255.0, 1.0),
 }
 
 local SPRITE_ANIMS = {
@@ -45,19 +75,34 @@ local SPHERE_FACTORIES = {
     "#sphere_factory_5",
 }
 
+local HASH_POSITION = hash("position")
+local HASH_TEXCOORD0 = hash("texcoord0")
+local HASH_COLOR = hash("color")
+local HASH_AABB = hash("AABB")
+local HASH_VERTICES = hash("vertices")
+local HASH_INST_COLOR = hash("inst_color")
+
+local MESH_STREAM_DECL = {
+    { name = HASH_POSITION, type = buffer.VALUE_TYPE_FLOAT32, count = 3 },
+    { name = HASH_TEXCOORD0, type = buffer.VALUE_TYPE_FLOAT32, count = 2 },
+    { name = HASH_COLOR, type = buffer.VALUE_TYPE_FLOAT32, count = 4 },
+}
+
+local MESH_AABB = { -1024.0, -1024.0, -16.0, 4096.0, 4096.0, 16.0 }
+
 local MSG_CONFIGURE_BENCH = hash("configure_bench")
 local MSG_UPDATE_LIGHTS = hash("update_lights")
 local MSG_SET_VSYNC = hash("set_vsync")
 
 local function now_ms()
-    return math.floor((socket.gettime() - T0) * 1000.0 + 0.5)
+    return math_floor((socket.gettime() - T0) * 1000.0 + 0.5)
 end
 
 local function snap(val, step)
-    return math.floor(val / step + 0.5) * step
+    return math_floor(val / step + 0.5) * step
 end
 
--- Deterministic 32-bit xorshift PRNG seeded identically across runs (0xC00C4D17)
+-- Deterministic 32-bit LCG PRNG seeded identically across runs (0xC00C4D17)
 local function new_rng(seed)
     local state = seed % 4294967296
     if state == 0 then
@@ -65,7 +110,7 @@ local function new_rng(seed)
     end
     local rng = {}
     function rng:next_u32()
-        -- Linear congruential + bit-mix in pure Lua 5.1/LuaJIT float64-safe integer ops
+        -- Linear congruential in pure Lua 5.1/LuaJIT float64-safe integer ops
         -- 1664525 * (2^32-1) < 2^53 so exact in IEEE-754 double!
         state = (state * 1664525 + 1013904223) % 4294967296
         return state
@@ -94,7 +139,7 @@ end
 local function is_json_array(t)
     local count = 0
     for k, _ in pairs(t) do
-        if type(k) ~= "number" or k < 1 or math.floor(k) ~= k then
+        if type(k) ~= "number" or k < 1 or math_floor(k) ~= k then
             return false, 0
         end
         if k > count then
@@ -119,7 +164,7 @@ local function encode_json(val)
         if val ~= val or val == math.huge or val == -math.huge then
             return "0"
         end
-        if math.floor(val) == val and math.abs(val) < 1e15 then
+        if math_floor(val) == val and math_abs(val) < 1e15 then
             return string.format("%.0f", val)
         end
         local s = string.format("%.6f", val):gsub("0+$", ""):gsub("%.$", ".0")
@@ -180,9 +225,11 @@ end
 local function parse_args(self)
     self.workload = sys.get_config_string("bench.workload", "sprite2d")
     self.mode = sys.get_config_string("bench.mode", "ramp")
+    self.batching = sys.get_config_string("bench.batching", "mesh")
     local cfg_vsync = sys.get_config_int("display.vsync", 1)
     local cfg_swap = sys.get_config_int("display.swap_interval", 1)
-    self.vsync_enabled = (cfg_vsync ~= 0) and (cfg_swap ~= 0)
+    self.boot_vsync = (cfg_vsync ~= 0) and (cfg_swap ~= 0)
+    self.vsync_enabled = self.boot_vsync
     self.entities_override = sys.get_config_int("bench.entities", -1)
     self.step_seconds = tonumber(sys.get_config_string("bench.step_seconds", "2.5")) or 2.5
     self.duration_s = tonumber(sys.get_config_string("bench.duration", "8.0")) or 8.0
@@ -213,6 +260,8 @@ local function parse_args(self)
                 self.workload = val
             elseif key == "--mode" then
                 self.mode = val
+            elseif key == "--batching" then
+                self.batching = val
             elseif key == "--vsync" then
                 if val == "off" or val == "0" or val == "false" then
                     self.vsync_enabled = false
@@ -223,11 +272,11 @@ local function parse_args(self)
                     return false
                 end
             elseif key == "--entities" then
-                self.entities_override = math.floor(tonumber(val) or -1)
+                self.entities_override = math_floor(tonumber(val) or -1)
             elseif key == "--step-seconds" then
-                self.step_seconds = math.max(0.1, tonumber(val) or 2.5)
+                self.step_seconds = math_max(0.1, tonumber(val) or 2.5)
             elseif key == "--duration" then
-                self.duration_s = math.max(0.1, tonumber(val) or 8.0)
+                self.duration_s = math_max(0.1, tonumber(val) or 8.0)
             elseif key == "--lighting" then
                 self.lighting = val
             elseif key == "--keep-open" then
@@ -244,6 +293,10 @@ local function parse_args(self)
         emit_bench({ event = "error", message = "invalid --mode", value = self.mode })
         return false
     end
+    if self.batching ~= "mesh" and self.batching ~= "gos" then
+        emit_bench({ event = "error", message = "invalid --batching", value = self.batching })
+        return false
+    end
     if self.lighting ~= "pbr" and self.lighting ~= "lambert" and self.lighting ~= "vertex" then
         emit_bench({ event = "error", message = "invalid --lighting", value = self.lighting })
         return false
@@ -251,20 +304,18 @@ local function parse_args(self)
     return true
 end
 
-local function quat_from_euler_xy(rx, ry)
+local function set_quat_euler_xy(q, rx, ry)
     local hx = rx * 0.5
     local hy = ry * 0.5
-    local cx = math.cos(hx)
-    local sx = math.sin(hx)
-    local cy = math.cos(hy)
-    local sy = math.sin(hy)
+    local cx = math_cos(hx)
+    local sx = math_sin(hx)
+    local cy = math_cos(hy)
+    local sy = math_sin(hy)
     -- Y * X rotation matching Godot MeshInstance3D Euler order (YXZ with z=0)
-    return vmath.quat(
-        cy * sx,
-        sy * cx,
-        -sy * sx,
-        cy * cx
-    )
+    q.x = cy * sx
+    q.y = sy * cx
+    q.z = -sy * sx
+    q.w = cy * cx
 end
 
 local function update_orbiting_lights(self, t)
@@ -272,25 +323,149 @@ local function update_orbiting_lights(self, t)
     local pts = self.light_vecs
     for idx = 0, 3 do
         local phase = t * (0.85 + idx * 0.15) + idx * (TAU * 0.25)
-        local lx = math.cos(phase) * orbit_r
-        local lz = math.sin(phase) * orbit_r
-        local ly = math.sin(t * 1.1 + idx * 1.4) * 5.0
+        local lx = math_cos(phase) * orbit_r
+        local lz = math_sin(phase) * orbit_r
+        local ly = math_sin(t * 1.1 + idx * 1.4) * 5.0
         local v = pts[idx + 1]
         v.x = lx
         v.y = ly
         v.z = lz
         v.w = 30.0
     end
-    msg.post("@render:", MSG_UPDATE_LIGHTS, {
-        p0 = pts[1],
-        p1 = pts[2],
-        p2 = pts[3],
-        p3 = pts[4],
-    })
+    msg.post("@render:", MSG_UPDATE_LIGHTS, self.light_msg)
 end
 
 local function set_2d_count(self, target)
-    local current = #self.entities
+    local current = self.entity_count
+    local is_overdraw = (self.workload == "overdraw")
+    local margin_x = is_overdraw and 120.0 or 16.0
+    local margin_y = is_overdraw and 120.0 or 16.0
+    local rng = self.rng
+
+    if self.batching == "mesh" then
+        if not self.mesh_go_id then
+            local mesh_fac = is_overdraw and "#batch_overdraw_factory" or "#batch_sprite_factory"
+            self.mesh_go_id = factory.create(mesh_fac, vmath.vector3(0.0, 0.0, 0.0))
+            self.mesh_res = go.get(msg.url(nil, self.mesh_go_id, "mesh"), HASH_VERTICES)
+        end
+        if target == current and self.mesh_buf ~= nil then
+            return
+        end
+        if target < current then
+            for i = current, target + 1, -1 do
+                self.pos_x[i] = nil
+                self.pos_y[i] = nil
+                self.vel_x[i] = nil
+                self.vel_y[i] = nil
+                self.rot_z[i] = nil
+                self.vel_rot[i] = nil
+            end
+        elseif target > current then
+            for i = current + 1, target do
+                local x = rng:randf_range(margin_x, LOGICAL_W - margin_x)
+                local y = rng:randf_range(margin_y, LOGICAL_H - margin_y)
+                local angle = rng:randf_range(0.0, TAU)
+                local speed = is_overdraw and rng:randf_range(70.0, 180.0) or rng:randf_range(120.0, 320.0)
+                local r = rng:randf_range(0.0, TAU)
+                local vr = is_overdraw and rng:randf_range(-0.6, 0.6) or rng:randf_range(-2.4, 2.4)
+
+                self.pos_x[i] = x
+                self.pos_y[i] = y
+                self.vel_x[i] = math_cos(angle) * speed
+                self.vel_y[i] = math_sin(angle) * speed
+                self.rot_z[i] = r
+                self.vel_rot[i] = vr
+            end
+        end
+
+        self.entity_count = target
+        local buf = buffer.create(math_max(1, target) * 6, MESH_STREAM_DECL)
+        buffer.set_metadata(buf, HASH_AABB, MESH_AABB, buffer.VALUE_TYPE_FLOAT32)
+        local pstream = buffer.get_stream(buf, HASH_POSITION)
+        local tstream = buffer.get_stream(buf, HASH_TEXCOORD0)
+        local cstream = buffer.get_stream(buf, HASH_COLOR)
+        self.mesh_buf = buf
+        self.pos_stream = pstream
+
+        local px = self.pos_x
+        local py = self.pos_y
+        local rz = self.rot_z
+        local half = is_overdraw and 192.0 or 16.0
+        local pbase = 0
+        local tbase = 0
+        local cbase = 0
+        for i = 1, target do
+            local x = px[i]
+            local y = py[i]
+            local r = rz[i]
+            local c = math_cos(r) * half
+            local s = math_sin(r) * half
+            local dx0 = -c + s
+            local dy0 = -s - c
+            local dx1 = c + s
+            local dy1 = s - c
+            local x0 = x + dx0
+            local y0 = y + dy0
+            local x1 = x + dx1
+            local y1 = y + dy1
+            local x2 = x - dx0
+            local y2 = y - dy0
+            local x3 = x - dx1
+            local y3 = y - dy1
+
+            pstream[pbase + 1] = x0
+            pstream[pbase + 2] = y0
+            pstream[pbase + 3] = 0.0
+            pstream[pbase + 4] = x1
+            pstream[pbase + 5] = y1
+            pstream[pbase + 6] = 0.0
+            pstream[pbase + 7] = x2
+            pstream[pbase + 8] = y2
+            pstream[pbase + 9] = 0.0
+            pstream[pbase + 10] = x0
+            pstream[pbase + 11] = y0
+            pstream[pbase + 12] = 0.0
+            pstream[pbase + 13] = x2
+            pstream[pbase + 14] = y2
+            pstream[pbase + 15] = 0.0
+            pstream[pbase + 16] = x3
+            pstream[pbase + 17] = y3
+            pstream[pbase + 18] = 0.0
+            pbase = pbase + 18
+
+            -- Two CCW triangles: (0,0)-(1,0)-(1,1) and (0,0)-(1,1)-(0,1)
+            tstream[tbase + 1] = 0.0
+            tstream[tbase + 2] = 0.0
+            tstream[tbase + 3] = 1.0
+            tstream[tbase + 4] = 0.0
+            tstream[tbase + 5] = 1.0
+            tstream[tbase + 6] = 1.0
+            tstream[tbase + 7] = 0.0
+            tstream[tbase + 8] = 0.0
+            tstream[tbase + 9] = 1.0
+            tstream[tbase + 10] = 1.0
+            tstream[tbase + 11] = 0.0
+            tstream[tbase + 12] = 1.0
+            tbase = tbase + 12
+
+            local col = PALETTE[((i - 1) % 6) + 1]
+            local cr = col[1]
+            local cg = col[2]
+            local cb = col[3]
+            for v = 0, 5 do
+                local o = cbase + v * 4
+                cstream[o + 1] = cr
+                cstream[o + 2] = cg
+                cstream[o + 3] = cb
+                cstream[o + 4] = 1.0
+            end
+            cbase = cbase + 24
+        end
+        resource_set_buffer(self.mesh_res, buf)
+        return
+    end
+
+    -- Diagnostic fallback: individual GameObject + Sprite components (--batching=gos)
     if target < current then
         for i = current, target + 1, -1 do
             go.delete(self.entities[i])
@@ -302,19 +477,18 @@ local function set_2d_count(self, target)
             self.rot_z[i] = nil
             self.vel_rot[i] = nil
         end
+        self.entity_count = target
         return
     end
     if target == current then
         return
     end
 
-    local is_overdraw = (self.workload == "overdraw")
-    local margin_x = is_overdraw and 120.0 or 16.0
-    local margin_y = is_overdraw and 120.0 or 16.0
     local fac = is_overdraw and "#overdraw_factory" or "#sprite_factory"
     local anims = is_overdraw and GLOW_ANIMS or SPRITE_ANIMS
     local scale_v = is_overdraw and vmath.vector3(1.5, 1.5, 1.0) or nil
-    local rng = self.rng
+    local tmp_pos = self.tmp_pos
+    local tmp_rot = self.tmp_rot
 
     for i = current + 1, target do
         local x = rng:randf_range(margin_x, LOGICAL_W - margin_x)
@@ -324,25 +498,31 @@ local function set_2d_count(self, target)
         local r = rng:randf_range(0.0, TAU)
         local vr = is_overdraw and rng:randf_range(-0.6, 0.6) or rng:randf_range(-2.4, 2.4)
 
-        local z = (i % 1000) * 0.0005
-        local pos = vmath.vector3(x, y, z)
-        local rot = vmath.quat_rotation_z(r)
-        local id = factory.create(fac, pos, rot, nil, scale_v)
+        tmp_pos.x = x
+        tmp_pos.y = y
+        tmp_pos.z = is_overdraw and ((i % 1000) * 0.0005) or 0.0
+        local hr = r * 0.5
+        tmp_rot.x = 0.0
+        tmp_rot.y = 0.0
+        tmp_rot.z = math_sin(hr)
+        tmp_rot.w = math_cos(hr)
+        local id = factory.create(fac, tmp_pos, tmp_rot, nil, scale_v)
         local anim = anims[((i - 1) % 6) + 1]
         sprite.play_flipbook(msg.url(nil, id, "sprite"), anim)
 
         self.entities[i] = id
         self.pos_x[i] = x
         self.pos_y[i] = y
-        self.vel_x[i] = math.cos(angle) * speed
-        self.vel_y[i] = math.sin(angle) * speed
+        self.vel_x[i] = math_cos(angle) * speed
+        self.vel_y[i] = math_sin(angle) * speed
         self.rot_z[i] = r
         self.vel_rot[i] = vr
     end
+    self.entity_count = target
 end
 
 local function set_3d_count(self, target)
-    local current = #self.entities
+    local current = self.entity_count
     if target < current then
         for i = current, target + 1, -1 do
             go.delete(self.entities[i])
@@ -352,6 +532,7 @@ local function set_3d_count(self, target)
             self.vrot3d_x[i] = nil
             self.vrot3d_y[i] = nil
         end
+        self.entity_count = target
         return
     end
     if target == current then
@@ -362,27 +543,36 @@ local function set_3d_count(self, target)
         self.cluster_id = factory.create("#cluster_factory", vmath.vector3(0.0, 0.0, 0.0))
     end
 
+    local use_inst = (self.batching == "mesh")
     local rng = self.rng
+    local tmp_pos = self.tmp_pos
+    local tmp_rot = self.tmp_rot
     for i = current + 1, target do
         local idx0 = i - 1
         local u = (idx0 * 0.6180339887 + 0.13) % 1.0
         local v = (idx0 * 0.3819660113 + 0.29) % 1.0
         local ny = 1.0 - 2.0 * v
-        local ring_r = math.sqrt(math.max(0.0, 1.0 - ny * ny))
+        local ring_r = math_sqrt(math_max(0.0, 1.0 - ny * ny))
         local theta = idx0 * GOLDEN_ANGLE
         local radius = 2.2 + 9.0 * (u ^ 0.55)
-        local pos = vmath.vector3(
-            math.cos(theta) * ring_r * radius,
-            ny * radius * 0.68,
-            math.sin(theta) * ring_r * radius
-        )
+        tmp_pos.x = math_cos(theta) * ring_r * radius
+        tmp_pos.y = ny * radius * 0.68
+        tmp_pos.z = math_sin(theta) * ring_r * radius
 
         local rx = rng:randf_range(0.0, TAU)
         local ry = rng:randf_range(0.0, TAU)
-        local rot = quat_from_euler_xy(rx, ry)
-        local fac = SPHERE_FACTORIES[(idx0 % 6) + 1]
-        local id = factory.create(fac, pos, rot)
-        go.set_parent(id, self.cluster_id, false)
+        set_quat_euler_xy(tmp_rot, rx, ry)
+
+        local id
+        if use_inst then
+            id = factory.create("#sphere_inst_factory", tmp_pos, tmp_rot)
+            go.set_parent(id, self.cluster_id, false)
+            go.set(msg.url(nil, id, "model"), HASH_INST_COLOR, PALETTE_VEC4[(idx0 % 6) + 1])
+        else
+            local fac = SPHERE_FACTORIES[(idx0 % 6) + 1]
+            id = factory.create(fac, tmp_pos, tmp_rot)
+            go.set_parent(id, self.cluster_id, false)
+        end
 
         self.entities[i] = id
         self.rot3d_x[i] = rx
@@ -390,6 +580,7 @@ local function set_3d_count(self, target)
         self.vrot3d_x[i] = rng:randf_range(-1.8, 1.8)
         self.vrot3d_y[i] = rng:randf_range(-2.2, 2.2)
     end
+    self.entity_count = target
 end
 
 local function set_entity_count(self, target)
@@ -408,60 +599,146 @@ local function update_workload(self, dt)
         local max_x = LOGICAL_W - min_x
         local min_y = is_overdraw and 120.0 or 16.0
         local max_y = LOGICAL_H - min_y
-        local entities = self.entities
         local px = self.pos_x
         local py = self.pos_y
         local vx = self.vel_x
         local vy = self.vel_y
         local rz = self.rot_z
         local vr = self.vel_rot
-        local tmp_pos = self.tmp_pos
-        local n = #entities
-        for i = 1, n do
-            local x = px[i] + vx[i] * dt
-            local y = py[i] + vy[i] * dt
-            if x < min_x then
-                x = min_x
-                vx[i] = -vx[i]
-            elseif x > max_x then
-                x = max_x
-                vx[i] = -vx[i]
+        local n = self.entity_count
+
+        if self.batching == "mesh" then
+            local pstream = self.pos_stream
+            local half = is_overdraw and 192.0 or 16.0
+            local base = 0
+            for i = 1, n do
+                local x = px[i] + vx[i] * dt
+                local y = py[i] + vy[i] * dt
+                if x < min_x then
+                    x = min_x
+                    vx[i] = -vx[i]
+                elseif x > max_x then
+                    x = max_x
+                    vx[i] = -vx[i]
+                end
+                if y < min_y then
+                    y = min_y
+                    vy[i] = -vy[i]
+                elseif y > max_y then
+                    y = max_y
+                    vy[i] = -vy[i]
+                end
+                local r = rz[i] + vr[i] * dt
+                px[i] = x
+                py[i] = y
+                rz[i] = r
+
+                local c = math_cos(r) * half
+                local s = math_sin(r) * half
+                local dx0 = -c + s
+                local dy0 = -s - c
+                local dx1 = c + s
+                local dy1 = s - c
+                local x0 = x + dx0
+                local y0 = y + dy0
+                local x1 = x + dx1
+                local y1 = y + dy1
+                local x2 = x - dx0
+                local y2 = y - dy0
+                local x3 = x - dx1
+                local y3 = y - dy1
+
+                pstream[base + 1] = x0
+                pstream[base + 2] = y0
+                pstream[base + 4] = x1
+                pstream[base + 5] = y1
+                pstream[base + 7] = x2
+                pstream[base + 8] = y2
+                pstream[base + 10] = x0
+                pstream[base + 11] = y0
+                pstream[base + 13] = x2
+                pstream[base + 14] = y2
+                pstream[base + 16] = x3
+                pstream[base + 17] = y3
+                base = base + 18
             end
-            if y < min_y then
-                y = min_y
-                vy[i] = -vy[i]
-            elseif y > max_y then
-                y = max_y
-                vy[i] = -vy[i]
+            if n > 0 then
+                resource_set_buffer(self.mesh_res, self.mesh_buf)
             end
-            local r = rz[i] + vr[i] * dt
-            px[i] = x
-            py[i] = y
-            rz[i] = r
-            tmp_pos.x = x
-            tmp_pos.y = y
-            tmp_pos.z = (i % 1000) * 0.0005
-            local id = entities[i]
-            go.set_position(tmp_pos, id)
-            go.set_rotation(vmath.quat_rotation_z(r), id)
+        else
+            local entities = self.entities
+            local tmp_pos = self.tmp_pos
+            local tmp_rot = self.tmp_rot
+            tmp_pos.z = 0.0
+            for i = 1, n do
+                local x = px[i] + vx[i] * dt
+                local y = py[i] + vy[i] * dt
+                if x < min_x then
+                    x = min_x
+                    vx[i] = -vx[i]
+                elseif x > max_x then
+                    x = max_x
+                    vx[i] = -vx[i]
+                end
+                if y < min_y then
+                    y = min_y
+                    vy[i] = -vy[i]
+                elseif y > max_y then
+                    y = max_y
+                    vy[i] = -vy[i]
+                end
+                local r = rz[i] + vr[i] * dt
+                px[i] = x
+                py[i] = y
+                rz[i] = r
+
+                tmp_pos.x = x
+                tmp_pos.y = y
+                tmp_pos.z = is_overdraw and ((i % 1000) * 0.0005) or 0.0
+                local hr = r * 0.5
+                tmp_rot.x = 0.0
+                tmp_rot.y = 0.0
+                tmp_rot.z = math_sin(hr)
+                tmp_rot.w = math_cos(hr)
+                local id = entities[i]
+                go_set_position(tmp_pos, id)
+                go_set_rotation(tmp_rot, id)
+            end
         end
     elseif self.workload == "lit3d" then
         update_orbiting_lights(self, self.elapsed_total)
         if self.cluster_id then
-            go.set_rotation(vmath.quat_rotation_y(self.elapsed_total * 0.18), self.cluster_id)
+            local chy = (self.elapsed_total * 0.18) * 0.5
+            local cluster_rot = self.cluster_rot
+            cluster_rot.x = 0.0
+            cluster_rot.y = math_sin(chy)
+            cluster_rot.z = 0.0
+            cluster_rot.w = math_cos(chy)
+            go_set_rotation(cluster_rot, self.cluster_id)
         end
         local entities = self.entities
         local rx_arr = self.rot3d_x
         local ry_arr = self.rot3d_y
         local vrx_arr = self.vrot3d_x
         local vry_arr = self.vrot3d_y
-        local n = #entities
+        local tmp_rot = self.tmp_rot
+        local n = self.entity_count
         for i = 1, n do
             local rx = rx_arr[i] + vrx_arr[i] * dt
             local ry = ry_arr[i] + vry_arr[i] * dt
             rx_arr[i] = rx
             ry_arr[i] = ry
-            go.set_rotation(quat_from_euler_xy(rx, ry), entities[i])
+            local hx = rx * 0.5
+            local hy = ry * 0.5
+            local cx = math_cos(hx)
+            local sx = math_sin(hx)
+            local cy = math_cos(hy)
+            local sy = math_sin(hy)
+            tmp_rot.x = cy * sx
+            tmp_rot.y = sy * cx
+            tmp_rot.z = -sy * sx
+            tmp_rot.w = cy * cx
+            go_set_rotation(tmp_rot, entities[i])
         end
     end
 end
@@ -475,8 +752,8 @@ local function percentile(sorted_vals, p)
         return sorted_vals[1]
     end
     local rank = (p / 100.0) * (n - 1)
-    local lo = math.floor(rank)
-    local hi = math.min(lo + 1, n - 1)
+    local lo = math_floor(rank)
+    local hi = math_min(lo + 1, n - 1)
     local frac = rank - lo
     return sorted_vals[lo + 1] + (sorted_vals[hi + 1] - sorted_vals[lo + 1]) * frac
 end
@@ -546,9 +823,14 @@ function init(self)
     self.finished = false
     self.total_frames = 0
     self.elapsed_total = 0.0
+    self.entity_count = 0
     self.rng = new_rng(0xC00C4D17)
 
     self.entities = {}
+    self.mesh_go_id = nil
+    self.mesh_res = nil
+    self.mesh_buf = nil
+    self.pos_stream = nil
     self.pos_x = {}
     self.pos_y = {}
     self.vel_x = {}
@@ -560,11 +842,19 @@ function init(self)
     self.vrot3d_x = {}
     self.vrot3d_y = {}
     self.tmp_pos = vmath.vector3(0.0, 0.0, 0.0)
+    self.tmp_rot = vmath.quat(0.0, 0.0, 0.0, 1.0)
+    self.cluster_rot = vmath.quat(0.0, 0.0, 0.0, 1.0)
     self.light_vecs = {
         vmath.vector4(13.5, 0.0, 0.0, 30.0),
         vmath.vector4(0.0, 0.0, 13.5, 30.0),
         vmath.vector4(-13.5, 0.0, 0.0, 30.0),
         vmath.vector4(0.0, 0.0, -13.5, 30.0),
+    }
+    self.light_msg = {
+        p0 = self.light_vecs[1],
+        p1 = self.light_vecs[2],
+        p2 = self.light_vecs[3],
+        p3 = self.light_vecs[4],
     }
 
     if not parse_args(self) then
@@ -598,20 +888,16 @@ function init(self)
         graphics_api = "opengl"
     end
 
-    -- Apply VSync & uncapped frame pacing
+    -- Apply VSync & uncapped frame pacing without redundant swapchain recreation
     if sys.set_update_frequency then
         sys.set_update_frequency(0)
     end
-    if self.vsync_enabled then
+    if self.vsync_enabled ~= self.boot_vsync then
+        local interval = self.vsync_enabled and 1 or 0
         if sys.set_vsync_swap_interval then
-            sys.set_vsync_swap_interval(1)
+            sys.set_vsync_swap_interval(interval)
         end
-        msg.post("@system:", MSG_SET_VSYNC, { swap_interval = 1 })
-    else
-        if sys.set_vsync_swap_interval then
-            sys.set_vsync_swap_interval(0)
-        end
-        msg.post("@system:", MSG_SET_VSYNC, { swap_interval = 0 })
+        msg.post("@system:", MSG_SET_VSYNC, { swap_interval = interval })
     end
 
     if self.mode == "fixed" then
@@ -671,6 +957,7 @@ function init(self)
         graphics_api = graphics_api,
         workload = self.workload,
         mode = self.mode,
+        batching = self.batching,
         vsync = self.vsync_enabled,
         entities = self.steps[1],
         step_seconds = active_step_s,
@@ -689,7 +976,7 @@ function update(self, dt)
     -- Allow one rendered frame before starting step 0 timing so cold shader compilation
     -- happens during initial presentation rather than distorting step 0 frame stats.
     if not self.warmup_done then
-        update_workload(self, math.min(dt, 0.05))
+        update_workload(self, math_min(dt, 0.05))
         self.warmup_done = true
         self.last_frame_s = socket.gettime()
         return
@@ -697,25 +984,25 @@ function update(self, dt)
 
     if not self.step_active then
         begin_step(self, 1)
-        update_workload(self, math.min(dt, 0.05))
+        update_workload(self, math_min(dt, 0.05))
         return
     end
 
     if self.finished then
-        update_workload(self, math.min(dt, 0.05))
+        update_workload(self, math_min(dt, 0.05))
         return
     end
 
     local now_s = socket.gettime()
-    local dt_s = math.max(0.000001, now_s - self.last_frame_s)
+    local dt_s = math_max(0.000001, now_s - self.last_frame_s)
     local frame_ms = dt_s * 1000.0
     self.last_frame_s = now_s
     self.total_frames = self.total_frames + 1
 
-    update_workload(self, math.min(dt_s, 0.1))
+    update_workload(self, math_min(dt_s, 0.1))
 
     local step_target_s = (self.mode == "fixed") and self.duration_s or self.step_seconds
-    local settle_s = math.min(SETTLE_SECONDS, step_target_s * 0.5)
+    local settle_s = math_min(SETTLE_SECONDS, step_target_s * 0.5)
     local elapsed_s = now_s - self.step_start_s
     if elapsed_s > settle_s then
         local samples = self.frame_ms_samples
