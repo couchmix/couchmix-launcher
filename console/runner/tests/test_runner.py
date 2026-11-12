@@ -104,9 +104,10 @@ class Manifest(unittest.TestCase):
 
     def test_env(self):
         self.assertEqual(self.ok(env={"GAME_DATA": "/app/assets"}).env, {"GAME_DATA": "/app/assets"})
-        for k in ("LD_PRELOAD", "COUCHMIX_HEARTBEAT_FD", "HOME", "PATH", "SDL_VIDEODRIVER", "XDG_RUNTIME_DIR",
-                  "WAYLAND_DISPLAY", "MESA_SHADER_CACHE_DIR", "MESA_SHADER_CACHE_MAX_SIZE",
-                  "MESA_DISK_CACHE_MULTI_FILE", "MESA_GLSL_CACHE_DISABLE", "1X", "A-B", ""):
+        for k in ("LD_PRELOAD", "COUCHMIX_HEARTBEAT_FD", "COUCHMIX_VRAM_BUDGET", "HOME", "PATH",
+                  "SDL_VIDEODRIVER", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "MESA_SHADER_CACHE_DIR",
+                  "MESA_SHADER_CACHE_MAX_SIZE", "MESA_DISK_CACHE_MULTI_FILE", "MESA_GLSL_CACHE_DISABLE",
+                  "1X", "A-B", ""):
             self.refused("bad_env", {"couchmix": 1, "exec": ["bin/game"], "env": {k: "x"}})
         self.refused("bad_env", {"couchmix": 1, "exec": ["bin/game"], "env": {"A": 1}})
 
@@ -513,6 +514,28 @@ class Command(unittest.TestCase):
         environment = self.jail(extra_env={"COUCHMIX_HEARTBEAT_DEADLINE_NS": "125000000"}).env()
         self.assertEqual(environment["COUCHMIX_HEARTBEAT_DEADLINE_NS"], "125000000")
 
+    def test_vram_budget_passthrough_and_supervisor_override(self):
+        m = manifest.Manifest({"couchmix": 1, "exec": ["bin/game"]})
+        unset_jail = jail.Jail("/carts/x", "/saves/x", m, environ={}, dri=[], shim="/opt/shim.so")
+        self.assertNotIn("COUCHMIX_VRAM_BUDGET", unset_jail.env())
+
+        forwarded_jail = jail.Jail(
+            "/carts/x", "/saves/x", m,
+            environ={"COUCHMIX_VRAM_BUDGET": "1073741824", "UNRELATED": "x"},
+            dri=[], shim="/opt/shim.so",
+        )
+        self.assertEqual(forwarded_jail.env()["COUCHMIX_VRAM_BUDGET"], "1073741824")
+        self.assertNotIn("UNRELATED", forwarded_jail.env())
+        self.assertIn("--setenv COUCHMIX_VRAM_BUDGET 1073741824", " ".join(forwarded_jail.argv(10, 11, 12, 13)))
+
+        overridden_jail = jail.Jail(
+            "/carts/x", "/saves/x", m,
+            environ={"COUCHMIX_VRAM_BUDGET": "1073741824"},
+            extra_env={"COUCHMIX_VRAM_BUDGET": "1415577600"},
+            dri=[], shim="/opt/shim.so",
+        )
+        self.assertEqual(overridden_jail.env()["COUCHMIX_VRAM_BUDGET"], "1415577600")
+
     def test_panfrost_and_v3d_env_prefixes_and_etc_vulkan_reach_the_jail(self):
         j = jail.Jail(
             "/carts/x",
@@ -695,6 +718,76 @@ class ShimIdle(unittest.TestCase):
             r = subprocess.run([idle_bin, stub_so], env=env, capture_output=True, text=True, timeout=120)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn("shim idle test: ok", r.stdout)
+
+
+class ShimVram(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("cc"), "needs C compiler")
+    def test_portable_vram_budget_parsing_and_clamping(self):
+        """Exercises shim.c's _Static_assert Vulkan ABI checks, COUCHMIX_VRAM_BUDGET
+        parsing, VkPhysicalDeviceMemoryProperties clamping, and
+        VkPhysicalDeviceMemoryProperties2 + VK_EXT_memory_budget pNext clamping."""
+        runner_dir = os.path.join(CONSOLE, "runner")
+        with tempfile.TemporaryDirectory() as build:
+            portable_bin = os.path.join(build, "shim_vram_portable")
+            subprocess.run(
+                ["cc", "-O2", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter",
+                 "-DCOUCHMIX_VRAM_PORTABLE_TEST", "-DSHIM_VRAM_PORTABLE_MAIN",
+                 "-o", portable_bin,
+                 os.path.join(runner_dir, "shim.c"),
+                 os.path.join(runner_dir, "tests", "shim_vram_test.c")],
+                check=True, capture_output=True, text=True,
+            )
+            r = subprocess.run([portable_bin], capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("shim portable vram test: ok", r.stdout)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("cc"), "needs Linux ELF toolchain")
+    def test_vulkan_loader_preload_vram_clamping(self):
+        """Exercises LD_PRELOAD Vulkan heap clamping across unset/0/invalid,
+        standalone COUCHMIX_VRAM_BUDGET, heartbeat-active COUCHMIX_VRAM_BUDGET,
+        RTLD_LOCAL dlopen, dlsym, vkGetInstanceProcAddr (including hidden KHR),
+        direct PLT symbol calls, and layer/ICD pass-through."""
+        runner_dir = os.path.join(CONSOLE, "runner")
+        test_src = os.path.join(runner_dir, "tests", "shim_vram_test.c")
+        with tempfile.TemporaryDirectory() as build:
+            shim_so = os.path.join(build, "couchmix-shim.so")
+            loader_so = os.path.join(build, "libvulkan.so.1")
+            layer_so = os.path.join(build, "layer.so")
+            local_bin = os.path.join(build, "shim_vram_test")
+            direct_bin = os.path.join(build, "shim_vram_direct_test")
+            cflags = ["-O2", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter", "-fPIC"]
+            subprocess.run(
+                ["cc", *cflags, "-fvisibility=hidden", "-shared", "-o", shim_so,
+                 os.path.join(runner_dir, "shim.c"), os.path.join(runner_dir, "shim_pulse.c"),
+                 "-ldl", "-lpthread"],
+                check=True, capture_output=True, text=True,
+            )
+            subprocess.run(
+                ["cc", *cflags, "-shared", "-Wl,-soname,libvulkan.so.1", "-Wl,-Bsymbolic-functions",
+                 "-DSHIM_VRAM_STUB_LOADER", "-o", loader_so, test_src],
+                check=True, capture_output=True, text=True,
+            )
+            subprocess.run(
+                ["cc", *cflags, "-shared", "-Wl,-Bsymbolic-functions",
+                 "-DSHIM_VRAM_STUB_LAYER", "-o", layer_so, test_src],
+                check=True, capture_output=True, text=True,
+            )
+            subprocess.run(
+                ["cc", *cflags, "-o", local_bin, test_src, "-ldl", "-lpthread"],
+                check=True, capture_output=True, text=True,
+            )
+            subprocess.run(
+                ["cc", *cflags, "-DSHIM_VRAM_TEST_DIRECT", "-o", direct_bin, test_src,
+                 f"-L{build}", "-l:libvulkan.so.1", "-Wl,-rpath,$ORIGIN", "-ldl", "-lpthread"],
+                check=True, capture_output=True, text=True,
+            )
+            env = dict(os.environ, LD_PRELOAD=shim_so)
+            for binary, mode in ((local_bin, "RTLD_LOCAL"), (direct_bin, "linked")):
+                with self.subTest(mode=mode):
+                    r = subprocess.run([binary, loader_so, layer_so], env=env,
+                                       capture_output=True, text=True, timeout=60)
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertIn(f"shim vram preload test ({mode}): ok", r.stdout)
 
 
 @unittest.skipUnless(os.environ.get("WAYLAND_DISPLAY") and os.environ.get("XDG_RUNTIME_DIR"),

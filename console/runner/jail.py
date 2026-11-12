@@ -68,7 +68,7 @@ SYSFS = ("/sys/dev/char", "/sys/devices", "/sys/class/drm", "/sys/bus/platform")
 
 # Passed on from the runner's own environment.
 PASS_PREFIXES = ("SDL_", "MESA_", "LIBGL_", "GALLIUM_", "EGL_", "LC_", "V3D_", "PAN_", "PANFROST_")
-PASS_KEYS = ("LANG", "LANGUAGE", "TZ")
+PASS_KEYS = ("LANG", "LANGUAGE", "TZ", "COUCHMIX_VRAM_BUDGET")
 
 # The seccomp filter: allow by default, deny these (Flatpak's list, plus
 # io_uring, whose operations seccomp can't see). (syscall, errno, why)

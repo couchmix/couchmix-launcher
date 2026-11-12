@@ -1604,12 +1604,13 @@ class MemoryMaxScaling(unittest.TestCase):
         resolve = self.mod.resolve_memory_max
         # 1 GB edge case clamps at the 512 MiB floor.
         self.assertEqual(resolve("auto", self.meminfo(1024 * 1024)), 512 << 20)
-        # 2 GB ROCK 5C (~1.90 GiB usable after kernel/CMA carveouts -> 995 MiB; raw 2 GiB -> 1098 MiB).
-        self.assertEqual(resolve("auto", self.meminfo(1945 * 1024)), 995 << 20)
-        self.assertEqual(resolve("auto", self.meminfo(2048 * 1024)), 1098 << 20)
-        # 4 GB ROCK 5C / Pi 5 (~3.70 GiB usable -> ~2.75 GiB = 2838 MiB; raw 4 GiB -> 3146 MiB).
-        self.assertEqual(resolve("auto", self.meminfo(3788 * 1024)), 2838 << 20)
-        self.assertEqual(resolve("auto", self.meminfo(4096 * 1024)), 3146 << 20)
+        # 2 GB ROCK 5C (~1.90-1.92 GiB usable after kernel/CMA carveouts -> 1177-1199 MiB; raw 2 GiB -> 1280 MiB).
+        self.assertEqual(resolve("auto", self.meminfo(1945 * 1024)), 1177 << 20)
+        self.assertEqual(resolve("auto", self.meminfo(1967 * 1024)), 1199 << 20)
+        self.assertEqual(resolve("auto", self.meminfo(2048 * 1024)), 1280 << 20)
+        # 4 GB ROCK 5C / Pi 5 (~3.70 GiB usable -> ~2.95 GiB = 3020 MiB; raw 4 GiB -> 3328 MiB).
+        self.assertEqual(resolve("auto", self.meminfo(3788 * 1024)), 3020 << 20)
+        self.assertEqual(resolve("auto", self.meminfo(4096 * 1024)), 3328 << 20)
         # 8 GB, 16 GB, and 32 GB boards all cap at the 3.5 GiB couchmix-1 ceiling.
         for gib in (8, 16, 32):
             with self.subTest(gib=gib):

@@ -64,6 +64,13 @@
  *   - COUCHMIX_FULLSCREEN=1: SDL2 and SDL3 windows are made fullscreen:
  *     a window SDL2 opens is made desktop fullscreen, unless the game
  *     asked for fullscreen itself (its own mode, scaled to the screen).
+ *   - COUCHMIX_VRAM_BUDGET=<bytes>: statelessly clamps each Vulkan
+ *     physical-device memory heap's reported size
+ *     (vkGetPhysicalDeviceMemoryProperties and
+ *     vkGetPhysicalDeviceMemoryProperties2[KHR]) and any chained
+ *     VK_EXT_memory_budget heapBudget to at most <bytes>, so Vulkan
+ *     allocators on unified-memory boards size pools to the game's budget
+ *     instead of total board RAM.
  *
  * SDL2 and SDL3 share some names with other arguments (SDL_CreateWindow,
  * SDL_OpenAudioDevice): those hooks take the arguments as raw registers
@@ -72,28 +79,154 @@
  * Without COUCHMIX_HEARTBEAT_FD it does nothing but pass the calls on,
  * give windows the app id in COUCHMIX_APP_ID if there is one, hide the
  * cursor with COUCHMIX_HIDE_CURSOR=1 and the scale with
- * COUCHMIX_HIDE_SCALE=1. */
+ * COUCHMIX_HIDE_SCALE=1, and clamp Vulkan memory heaps with
+ * COUCHMIX_VRAM_BUDGET. */
 
 #define _GNU_SOURCE
-#include <dlfcn.h>
 #include <errno.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+
+#define EXPORT __attribute__((visibility("default")))
+
+/* ── Vulkan physical-device heap clamping (COUCHMIX_VRAM_BUDGET) ───────── */
+
+#define VK_MAX_MEMORY_TYPES 32
+#define VK_MAX_MEMORY_HEAPS 16
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2 1000059006
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT 1000237000
+
+struct vk_memory_type {
+    uint32_t property_flags;
+    uint32_t heap_index;
+};
+struct vk_memory_heap {
+    uint64_t size;
+    uint32_t flags;
+};
+struct vk_physical_device_memory_properties {
+    uint32_t memory_type_count;
+    struct vk_memory_type memory_types[VK_MAX_MEMORY_TYPES];
+    uint32_t memory_heap_count;
+    struct vk_memory_heap memory_heaps[VK_MAX_MEMORY_HEAPS];
+};
+struct vk_base_out {
+    int32_t type;
+    struct vk_base_out *next;
+};
+struct vk_physical_device_memory_properties2 {
+    int32_t type;
+    void *next;
+    struct vk_physical_device_memory_properties memory_properties;
+};
+struct vk_memory_budget_properties_ext {
+    int32_t type;
+    void *next;
+    uint64_t heap_budget[VK_MAX_MEMORY_HEAPS];
+    uint64_t heap_usage[VK_MAX_MEMORY_HEAPS];
+};
+_Static_assert(sizeof(void *) == 8 &&
+               sizeof(struct vk_memory_type) == 8 &&
+               sizeof(struct vk_memory_heap) == 16 &&
+               offsetof(struct vk_memory_heap, size) == 0 &&
+               offsetof(struct vk_memory_heap, flags) == 8 &&
+               sizeof(struct vk_physical_device_memory_properties) == 520 &&
+               offsetof(struct vk_physical_device_memory_properties, memory_type_count) == 0 &&
+               offsetof(struct vk_physical_device_memory_properties, memory_types) == 4 &&
+               offsetof(struct vk_physical_device_memory_properties, memory_heap_count) == 260 &&
+               offsetof(struct vk_physical_device_memory_properties, memory_heaps) == 264 &&
+               sizeof(struct vk_physical_device_memory_properties2) == 536 &&
+               offsetof(struct vk_physical_device_memory_properties2, type) == 0 &&
+               offsetof(struct vk_physical_device_memory_properties2, next) == 8 &&
+               offsetof(struct vk_physical_device_memory_properties2, memory_properties) == 16 &&
+               sizeof(struct vk_memory_budget_properties_ext) == 272 &&
+               offsetof(struct vk_memory_budget_properties_ext, type) == 0 &&
+               offsetof(struct vk_memory_budget_properties_ext, next) == 8 &&
+               offsetof(struct vk_memory_budget_properties_ext, heap_budget) == 16 &&
+               offsetof(struct vk_memory_budget_properties_ext, heap_usage) == 144,
+               "Vulkan memory properties 64-bit ABI");
+
+static uint64_t parse_vram_budget(const char *v)
+{
+    if (!v || *v < '0' || *v > '9')
+        return 0;
+    int saved_errno = errno;
+    errno = 0;
+    char *end = NULL;
+    unsigned long long n = strtoull(v, &end, 10);
+    int err = errno;
+    errno = saved_errno;
+    if (end == v || *end != '\0' || err == ERANGE)
+        return 0;
+    return (uint64_t)n;
+}
+
+static void vulkan_clamp_memory_properties(struct vk_physical_device_memory_properties *props,
+                                           uint64_t budget)
+{
+    if (!budget || !props)
+        return;
+    uint32_t count = props->memory_heap_count;
+    if (count > VK_MAX_MEMORY_HEAPS)
+        count = VK_MAX_MEMORY_HEAPS;
+    for (uint32_t i = 0; i < count; i++) {
+        if (props->memory_heaps[i].size > budget)
+            props->memory_heaps[i].size = budget;
+    }
+}
+
+static void vulkan_clamp_memory_properties2(struct vk_physical_device_memory_properties2 *props,
+                                            uint64_t budget)
+{
+    if (!budget || !props)
+        return;
+    vulkan_clamp_memory_properties(&props->memory_properties, budget);
+    uint32_t count = props->memory_properties.memory_heap_count;
+    if (count > VK_MAX_MEMORY_HEAPS)
+        count = VK_MAX_MEMORY_HEAPS;
+    struct vk_base_out *ext = props->next;
+    for (int guard = 0; ext && guard < 64; guard++, ext = ext->next) {
+        if (ext->type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT) {
+            struct vk_memory_budget_properties_ext *mb =
+                (struct vk_memory_budget_properties_ext *)ext;
+            for (uint32_t i = 0; i < count; i++) {
+                if (mb->heap_budget[i] > budget)
+                    mb->heap_budget[i] = budget;
+            }
+        }
+    }
+}
+
+#ifdef COUCHMIX_VRAM_PORTABLE_TEST
+EXPORT uint64_t couchmix_test_parse_vram_budget(const char *v)
+{
+    return parse_vram_budget(v);
+}
+EXPORT void couchmix_test_clamp_memory_properties(struct vk_physical_device_memory_properties *props,
+                                                  uint64_t budget)
+{
+    vulkan_clamp_memory_properties(props, budget);
+}
+EXPORT void couchmix_test_clamp_memory_properties2(struct vk_physical_device_memory_properties2 *props,
+                                                   uint64_t budget)
+{
+    vulkan_clamp_memory_properties2(props, budget);
+}
+#else
+#include <dlfcn.h>
 #include <link.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
-#include <stddef.h>
 #include <stdatomic.h>
-#include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
 #include "shim_pulse.h"
-
-#define EXPORT __attribute__((visibility("default")))
 
 /* ── SDL2's ABI, as much as the shim needs ─────────────────────────────── */
 
@@ -126,6 +259,7 @@ static int fullscreen;
 static const char *app_id; /* COUCHMIX_APP_ID: every window's, whatever the game asks */
 static int hide_cursor;    /* COUCHMIX_HIDE_CURSOR=1: no pointer over the game */
 static int hide_scale;     /* COUCHMIX_HIDE_SCALE=1: every output at scale 1, its logical size */
+static uint64_t vram_budget; /* COUCHMIX_VRAM_BUDGET: max bytes per Vulkan heap; 0 disables */
 static _Atomic uint64_t frame;
 static _Atomic int started;
 static uint64_t last_line_us; /* when a line last went out: the pump's clock */
@@ -315,6 +449,7 @@ __attribute__((constructor)) static void shim_init(void)
     hide_cursor = envnum("COUCHMIX_HIDE_CURSOR", 0) == 1;
     dl_iterate_phdr(executable_text, NULL);
     hide_scale = envnum("COUCHMIX_HIDE_SCALE", 0) == 1;
+    vram_budget = parse_vram_budget(getenv("COUCHMIX_VRAM_BUDGET"));
 }
 
 /* 2 or 3: the SDL whose function fn is (0: neither, or can't tell). */
@@ -1300,6 +1435,8 @@ _Static_assert(sizeof(void *) == 8 && sizeof(struct vk_swapchain_info) == 104 &&
 typedef int (*vk_present)(void *, const struct vk_present_info *);
 typedef int (*vk_create_swapchain)(void *, const struct vk_swapchain_info *, const void *, uint64_t *);
 typedef void (*vk_destroy_swapchain)(void *, uint64_t, const void *);
+typedef void (*vk_get_mem_props)(void *, struct vk_physical_device_memory_properties *);
+typedef void (*vk_get_mem_props2)(void *, struct vk_physical_device_memory_properties2 *);
 enum { VK_SUCCESS = 0, VK_SUBOPTIMAL_KHR = 1000001003 };
 
 EXPORT vk_proc vkGetInstanceProcAddr(void *instance, const char *name);
@@ -1308,12 +1445,20 @@ EXPORT int vkQueuePresentKHR(void *queue, const struct vk_present_info *present_
 EXPORT int vkCreateSwapchainKHR(void *device, const struct vk_swapchain_info *info,
                                const void *allocator, uint64_t *swapchain);
 EXPORT void vkDestroySwapchainKHR(void *device, uint64_t swapchain, const void *allocator);
+EXPORT void vkGetPhysicalDeviceMemoryProperties(void *physical_device,
+                                                struct vk_physical_device_memory_properties *props);
+EXPORT void vkGetPhysicalDeviceMemoryProperties2(void *physical_device,
+                                                 struct vk_physical_device_memory_properties2 *props);
+EXPORT void vkGetPhysicalDeviceMemoryProperties2KHR(void *physical_device,
+                                                    struct vk_physical_device_memory_properties2 *props);
 
 static struct {
     vk_get_proc instance, device;
     vk_present present;
     vk_create_swapchain create;
     vk_destroy_swapchain destroy;
+    _Atomic(void *) mem_props, mem_props2, mem_props2_khr;
+    void *base;
     void *lib; /* retained while the cached functions can be called */
 } vk_loader;
 static _Atomic int vk_ready;
@@ -1447,6 +1592,15 @@ static int vulkan_ready(void)
         create = NULL;
         destroy = NULL;
     }
+    void *mem_props = vulkan_optional_export(
+        lib, i.dli_fbase, "vkGetPhysicalDeviceMemoryProperties",
+        (void *)vkGetPhysicalDeviceMemoryProperties);
+    void *mem_props2 = vulkan_optional_export(
+        lib, i.dli_fbase, "vkGetPhysicalDeviceMemoryProperties2",
+        (void *)vkGetPhysicalDeviceMemoryProperties2);
+    void *mem_props2_khr = vulkan_optional_export(
+        lib, i.dli_fbase, "vkGetPhysicalDeviceMemoryProperties2KHR",
+        (void *)vkGetPhysicalDeviceMemoryProperties2KHR);
     pthread_mutex_lock(&vk_mu);
     if (!atomic_load(&vk_ready)) {
         vk_loader.instance = instance;
@@ -1454,6 +1608,10 @@ static int vulkan_ready(void)
         vk_loader.present = present;
         vk_loader.create = create;
         vk_loader.destroy = destroy;
+        atomic_store(&vk_loader.mem_props, mem_props);
+        atomic_store(&vk_loader.mem_props2, mem_props2);
+        atomic_store(&vk_loader.mem_props2_khr, mem_props2_khr);
+        vk_loader.base = i.dli_fbase;
         vk_loader.lib = lib;
         lib = NULL;
         atomic_store(&vk_ready, 1); /* the complete immutable table */
@@ -1464,10 +1622,27 @@ static int vulkan_ready(void)
     return 1;
 }
 
+/* Extension trampolines such as vkGetPhysicalDeviceMemoryProperties2KHR
+ * have hidden visibility in Khronos libvulkan.so.1 and are surfaced only
+ * through vkGetInstanceProcAddr. Cache a loader-owned trampoline the first
+ * time an instance resolves it so our wrapper forwards back to the loader. */
+static int vulkan_cache_loader_fn(_Atomic(void *) *slot, vk_proc result, void *self)
+{
+    if (atomic_load(slot))
+        return 1;
+    Dl_info info;
+    if (!result || (void *)result == self || !dladdr((void *)result, &info) ||
+        info.dli_fbase != vk_loader.base)
+        return 0;
+    void *expected = NULL;
+    atomic_compare_exchange_strong(slot, &expected, (void *)result);
+    return 1;
+}
+
 /* Only replace a result the loader actually supplied. Unsupported
  * commands retain NULL, unrelated commands their exact function pointer,
  * and resolver queries remain hooked when an engine builds its tables. */
-static vk_proc vulkan_proc(vk_proc result, const char *name)
+static vk_proc vulkan_proc(vk_proc result, const char *name, int instance_level)
 {
     if (!result)
         return NULL;
@@ -1481,17 +1656,82 @@ static vk_proc vulkan_proc(vk_proc result, const char *name)
         return (vk_proc)vkCreateSwapchainKHR;
     if (vk_loader.destroy && strcmp(name, "vkDestroySwapchainKHR") == 0)
         return (vk_proc)vkDestroySwapchainKHR;
+    if (instance_level && vram_budget) {
+        if (strcmp(name, "vkGetPhysicalDeviceMemoryProperties") == 0) {
+            if (vulkan_cache_loader_fn(&vk_loader.mem_props, result,
+                                       (void *)vkGetPhysicalDeviceMemoryProperties))
+                return (vk_proc)vkGetPhysicalDeviceMemoryProperties;
+        } else if (strcmp(name, "vkGetPhysicalDeviceMemoryProperties2") == 0) {
+            if (vulkan_cache_loader_fn(&vk_loader.mem_props2, result,
+                                       (void *)vkGetPhysicalDeviceMemoryProperties2))
+                return (vk_proc)vkGetPhysicalDeviceMemoryProperties2;
+        } else if (strcmp(name, "vkGetPhysicalDeviceMemoryProperties2KHR") == 0) {
+            if (vulkan_cache_loader_fn(&vk_loader.mem_props2_khr, result,
+                                       (void *)vkGetPhysicalDeviceMemoryProperties2KHR))
+                return (vk_proc)vkGetPhysicalDeviceMemoryProperties2KHR;
+        }
+    }
     return result;
 }
 
 EXPORT vk_proc vkGetInstanceProcAddr(void *instance, const char *name)
 {
-    return vulkan_ready() ? vulkan_proc(vk_loader.instance(instance, name), name) : NULL;
+    return vulkan_ready() ? vulkan_proc(vk_loader.instance(instance, name), name, 1) : NULL;
 }
 
 EXPORT vk_proc vkGetDeviceProcAddr(void *device, const char *name)
 {
-    return vulkan_ready() ? vulkan_proc(vk_loader.device(device, name), name) : NULL;
+    return vulkan_ready() ? vulkan_proc(vk_loader.device(device, name), name, 0) : NULL;
+}
+
+EXPORT void vkGetPhysicalDeviceMemoryProperties(void *physical_device,
+                                                struct vk_physical_device_memory_properties *props)
+{
+    vk_get_mem_props fn = vulkan_ready() ? (vk_get_mem_props)atomic_load(&vk_loader.mem_props) : NULL;
+    if (!fn) {
+        fprintf(stderr, "couchmix-shim: no Vulkan loader to pass vkGetPhysicalDeviceMemoryProperties on to\n");
+        abort();
+    }
+    fn(physical_device, props);
+    if (vram_budget && props) {
+        int saved_errno = errno;
+        vulkan_clamp_memory_properties(props, vram_budget);
+        errno = saved_errno;
+    }
+}
+
+EXPORT void vkGetPhysicalDeviceMemoryProperties2(void *physical_device,
+                                                 struct vk_physical_device_memory_properties2 *props)
+{
+    vk_get_mem_props2 fn = vulkan_ready() ? (vk_get_mem_props2)atomic_load(&vk_loader.mem_props2) : NULL;
+    if (!fn) {
+        fprintf(stderr, "couchmix-shim: no Vulkan loader to pass vkGetPhysicalDeviceMemoryProperties2 on to\n");
+        abort();
+    }
+    fn(physical_device, props);
+    if (vram_budget && props) {
+        int saved_errno = errno;
+        vulkan_clamp_memory_properties2(props, vram_budget);
+        errno = saved_errno;
+    }
+}
+
+EXPORT void vkGetPhysicalDeviceMemoryProperties2KHR(void *physical_device,
+                                                    struct vk_physical_device_memory_properties2 *props)
+{
+    vk_get_mem_props2 fn = vulkan_ready() ? (vk_get_mem_props2)atomic_load(&vk_loader.mem_props2_khr) : NULL;
+    if (!fn && atomic_load(&vk_ready))
+        fn = (vk_get_mem_props2)atomic_load(&vk_loader.mem_props2);
+    if (!fn) {
+        fprintf(stderr, "couchmix-shim: no Vulkan loader to pass vkGetPhysicalDeviceMemoryProperties2KHR on to\n");
+        abort();
+    }
+    fn(physical_device, props);
+    if (vram_budget && props) {
+        int saved_errno = errno;
+        vulkan_clamp_memory_properties2(props, vram_budget);
+        errno = saved_errno;
+    }
 }
 
 EXPORT int vkCreateSwapchainKHR(void *device, const struct vk_swapchain_info *info,
@@ -1548,7 +1788,10 @@ static void *vulkan_dlsym(void *result, const char *name)
     int present = strcmp(name, "vkQueuePresentKHR") == 0;
     int create = strcmp(name, "vkCreateSwapchainKHR") == 0;
     int destroy = strcmp(name, "vkDestroySwapchainKHR") == 0;
-    if (!instance && !device && !present && !create && !destroy)
+    int mem = vram_budget && strcmp(name, "vkGetPhysicalDeviceMemoryProperties") == 0;
+    int mem2 = vram_budget && strcmp(name, "vkGetPhysicalDeviceMemoryProperties2") == 0;
+    int mem2_khr = vram_budget && strcmp(name, "vkGetPhysicalDeviceMemoryProperties2KHR") == 0;
+    if (!instance && !device && !present && !create && !destroy && !mem && !mem2 && !mem2_khr)
         return result;
     if (!atomic_load(&vk_ready)) {
         /* Do not even probe the loader for a layer's successful lookup:
@@ -1574,7 +1817,13 @@ static void *vulkan_dlsym(void *result, const char *name)
         original = (void *)vk_loader.create;
     else if (destroy)
         original = (void *)vk_loader.destroy;
-    return result == original ? (void *)vulkan_proc((vk_proc)result, name) : result;
+    else if (mem)
+        original = atomic_load(&vk_loader.mem_props);
+    else if (mem2)
+        original = atomic_load(&vk_loader.mem_props2);
+    else if (mem2_khr)
+        original = atomic_load(&vk_loader.mem_props2_khr);
+    return result == original ? (void *)vulkan_proc((vk_proc)result, name, 1) : result;
 }
 
 /* ── the window's app id, and no cursor ─────────────────────────────────── */
@@ -2382,3 +2631,4 @@ EXPORT uint64_t SDL_WaitEvent(uint64_t ev)
 {
     return wait_sliced(ev, -1);
 }
+#endif /* !COUCHMIX_VRAM_PORTABLE_TEST */
