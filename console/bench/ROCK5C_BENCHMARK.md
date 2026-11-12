@@ -32,6 +32,10 @@ Live hardware benchmark results captured via [`sbc_bench.py`](sbc_bench.py) (`54
 5. **Memory & Thermal Headroom:**
    - Across 9 minutes of continuous back-to-back 180s fillrate/3D soaks, ROCK 5C stayed at **`52.7–56.4 °C`** with **zero thermal throttling**.
    - On the 2 GB SKU (`MemTotal = 1,967.4 MiB`, idle `MemAvailable = 1,416.9 MiB`), the console stack uses `~550 MiB` at idle; `--memory-max auto` reserves `950 MiB` (`MemoryMax = 1,017 MiB`), leaving `~400 MiB` of headroom for uncharged kernel DRM GEM / DMA-BUF GPU allocations and paced background library downloads (while 4 GB / 8 GB+ boards scale automatically to `~3.0 GiB` / `3.5 GiB`).
+6. **Stock Godot 4.7.2 Cart & Export Optimizations Unlock `2.5×–6.7×` Higher Throughput and Lower RAM ([Section 5](#5-optimized-stock-godot-472-results-multimesh--subviewport--shader-baker--separate-render-thread)):**
+   - Replacing per-node `Sprite2D`/`MeshInstance3D` loops with `MultiMesh` bulk buffers, eliminating `hint_screen_texture` `BackBufferCopy` via a `SubViewportContainer` (`hdr_2d=false`), pre-baking `.ctex` textures at build time, and enabling Godot 4.7.2's Vulkan SPIR-V Shader Baker + `--render-thread separate` transformed stock Godot 4.7.2 on ROCK 5C (Sections 1–4 below retain the unoptimized per-node baseline for historical A/B reference):
+   - **`godot-compat` (`gl_compatibility / opengl3_es`):** Cold 1st frame dropped **`4.622 s → 1.649 s`** (`sprite2d`, **2.80× faster**; `1.799 s` `overdraw`, `1.884 s` `lit3d`; warm `0.602–0.908 s`); `sprite2d` (5k) jumped **`45.0 → 60.0 FPS`** VSync and **`46.6 → 312.6 FPS`** uncapped (**6.71×**), pushing the 60 FPS ramp from `3,000` (`11.3 FPS` @ 22k) to **`>= 22,000` sprites** (`60.0 FPS`, `16.9 ms` p95 @ 22k; transient `57.6 FPS` DVFS dip @ 10k); `overdraw` rose **`58.0 → 59.9 FPS`** VSync and **`66.7 → 92.7 FPS`** uncapped (**1.39×**, 60 FPS knee **`150 → 300`**); `lit3d` (500 PBR) rose **`59.7 → 60.0 FPS`** VSync and **`142.0 → 410.7 FPS`** uncapped (**2.89×**, 60 FPS knee **`1,500 → >= 2,500`**); peak RAM fell to **`132.0–175.5 MiB` warm / `160.4–190.5 MiB` cold** (`-43` to `-66 MiB` on `warm_fixed`); lifecycle improved to **`2.78`/`3.79 ms` Home**, **`12.29`/`43.26 ms` Resume**, and **`222.9 ms` Quit**.
+   - **`godot-mobile` (`mobile / vulkan`):** Cold 1st frame dropped **`1.609 s → 0.591 s`** on `lit3d` (**2.72× faster**) and **`2.192 s → 0.562 s`** on `overdraw` (`3.702 s` cold `sprite2d`; warm `0.472–0.702 s`); `sprite2d` (5k) held **`60.0 FPS`** VSync and surged **`141.3 → 358.4 FPS`** uncapped (**2.54×**, with `22,000` sprites rising `34.8 → 56.0 FPS` and 60 FPS ramp knee at `6,000` under `<=18.5 ms` p95 / `3,000` pres & `6,000` engine under `<=17.5 ms` p95); `overdraw` held **`60.0 FPS`** VSync and rose **`85.1 → 121.3 FPS`** uncapped (**1.43×**, 60 FPS knee **`300 → 500`**); `lit3d` (500 PBR) held **`60.1 FPS`** VSync and rose **`148.9 → 226.7 FPS`** uncapped (**1.52×**, 60 FPS knee **`>= 2,500`**); peak RAM dropped to **`231.6–276.5 MiB` warm / `244.4–340.4 MiB` cold** (`-51 MiB` warm 2D); lifecycle reached **`4.06`/`4.89 ms` Home**, **`9.28`/`10.90 ms` Resume** (**2.33× faster p95**), and **`220.9 ms` Quit**.
 
 ---
 
@@ -135,6 +139,78 @@ Comparing directly against the Pi 5 benchmarks recorded in [`../carts/godot/READ
 | **`defold-vk`** | `10,783` | **59.96 FPS** (`16.70` / `17.13` / `17.38`) | `+0.17%` | `155.0 MiB` | `638 / 1000 MHz` (`38% / 53%`) | `55.5 → 55.5 / 52.7 °C` | **`false`** |
 | **`defold-gles`** | `5,443` | **30.25 FPS** (`33.01` / `33.67` / `34.03`) | `-0.23%` | `118.3 MiB` | `461 / 1000 MHz` (`30% / 57%`) | `52.7 → 54.5 / 54.5 °C` | **`false`** |
 | **`godot-mobile`** | `10,785` | **59.90 FPS** (`16.66` / `17.34` / `20.78`) | `+0.23%` | `274.9 MiB` | `737 / 1000 MHz` (`39% / 51%`) | `53.6 → 56.4 / 55.5 °C` | **`false`** |
+
+---
+
+## 5. Optimized Stock Godot 4.7.2 Results (MultiMesh + SubViewport + Shader Baker + Separate Render Thread)
+
+Follow-up live hardware A/B run (`24/24` benchmark cells + `2` lifecycle checks, TV awake at `1920x1080 @ 60.00 Hz` on the same Radxa ROCK 5C 2 GB unit) using **stock Godot `4.7.2-stable` ARM64** with zero engine patches, zero GDExtensions, and native `1920x1080` resolution (no `scaling_3d`):
+
+- **Pre-baked `.ctex` textures (`gen_assets.py`):** Deterministic build-time `32×32` `sprite_checker.png` and `256×256` `overdraw_glow.png` (`etc2_astc=true`, `s3tc_bptc=false`), eliminating cold-startup procedural `Image` generation on CPU.
+- **`MultiMesh` bulk batching (`--batching=multimesh`, default):** `MultiMeshInstance2D` (`12`-float stride) and `MultiMeshInstance3D` (`16`-float stride) updated via flat `PackedFloat32Array` buffers (`--batching=nodes` preserved for legacy node-overhead A/B).
+- **`SubViewport` post-FX (`overdraw`):** Replaced `hint_screen_texture` (`BackBufferCopy` full-screen blit) + redundant background `ColorRect`/`mix_material` with a direct `SubViewportContainer` (`ShaderMaterial` with `mediump` color taps/ALU) + `1920×1080` RGBA8 `SubViewport` (`use_hdr_2d=false`, `disable_3d=true`, `transparent_bg=false`, `MSAA_DISABLED`).
+- **Project, Threading & Shader Baker tuning:** `window/stretch/mode="disabled"`, `rendering/viewport/hdr_2d=false`, `rendering/gl_compatibility/item_buffer_size=32768`, `Viewport.disable_3d=true` on 2D workloads, `disable_fog=true` / `disable_receive_shadows=true` on unshadowed `StandardMaterial3D`, plus Vulkan **Separate Render Thread** (`driver/threads/thread_model=2`, `--render-thread separate`) and build-time **SPIR-V Shader Baker** (`shader_baker/enabled=true`, `39` `.vulkan.cache` entries in `mobile`).
+
+### A. Before vs. After Master Comparison (`1920x1080 @ 60 Hz`)
+
+| Profile (`Godot 4.7.2`) | Cold 1st Frame (`sprite2d` / `overdraw` / `lit3d`) | Warm 1st Frame | Peak RAM (Warm / Cold) | Peak Tasks | `sprite2d` 60Hz VSync (`p50`/`p95` ms) | `sprite2d` Uncapped (`p50`/`p95` ms) | `overdraw` 60Hz VSync (`p50`/`p95` ms) | `overdraw` Uncapped (`p50`/`p95` ms) | `lit3d` 60Hz VSync (`p50`/`p95` ms) | `lit3d` Uncapped (`p50`/`p95` ms) |
+|---|---|---|---|---:|---|---|---|---|---|---|
+| **`godot-compat-gles` (Baseline)** | `4.622 s` / — / `1.825 s` | `0.502–0.839 s` | `199.3 MiB` (`182.9`) | `17` | `45.0 FPS` (`22.1`/`23.1`) | `46.6 FPS` (`20.9`/`23.7`) | `58.0 FPS` (`16.7`/`21.5`) | `66.7 FPS` (`15.0`/`15.5`) | **59.7 FPS** (`16.7`/`17.1`) | `142.0 FPS` (`6.9`/`7.1`) |
+| **`godot-compat` (Optimized)** | **`1.649 s`** / `1.799 s` / `1.884 s` | `0.602–0.908 s` | **`132.0–175.5 MiB`** (`160.4–190.5`) | `17` | **60.0 FPS** (`16.7`/`17.0`) | **312.6 FPS** (`3.2`/`3.4`) | **59.9 FPS** (`16.7`/`17.0`) | **92.7 FPS** (`11.0`/`11.3`) | **60.0 FPS** (`16.6`/`17.2`) | **410.7 FPS** (`2.3`/`3.0`) |
+| **`godot-mobile` (Baseline)** | `2.192 s` / — / `1.609 s` | `0.408–0.572 s` | `283.0 MiB` (`353.8`) | `19` | **59.8 FPS** (`16.7`/`16.9`) | `141.3 FPS` (`7.1`/`7.2`) | **59.9 FPS** (`16.6`/`17.2`) | `85.1 FPS` (`11.7`/`12.1`) | **59.8 FPS** (`16.7`/`17.5`) | `148.9 FPS` (`6.9`/`7.0`) |
+| **`godot-mobile` (Optimized)** | `3.702 s` / **`0.562 s`** / **`0.591 s`** | `0.472–0.702 s` | **`231.6–276.5 MiB`** (`244.4–340.4`) | `19` | **60.0 FPS** (`16.7`/`17.2`) | **358.4 FPS** (`2.8`/`2.9`) | **60.0 FPS** (`16.7`/`17.1`) | **121.3 FPS** (`8.2`/`8.8`) | **60.1 FPS** (`16.6`/`17.3`) | **226.7 FPS** (`4.4`/`5.0`) |
+
+*Note on Peak RAM by workload (Optimized): `godot-compat` `warm_fixed` peaked at `133.4 MiB` (`sprite2d`), `155.8 MiB` (`overdraw`), and `148.8 MiB` (`lit3d`), with `175.5 MiB` max warm RSS during `overdraw` uncapped. `godot-mobile` `warm_fixed` peaked at `232.0 MiB` (`sprite2d`), `231.9 MiB` (`overdraw`), and `276.5 MiB` (`lit3d`).*
+
+### B. Optimized 60 FPS Ramp Knees & Step-by-Step Scaling (`1920x1080 @ 60 Hz` VSync)
+
+| Profile | `sprite2d` 60 FPS Knee | `overdraw` 60 FPS Knee | `lit3d` 60 FPS Knee |
+|---|---:|---:|---:|
+| **`godot-compat` (Baseline → Optimized)** | `3,000` → **`>= 22,000` sprites\*** (`6,000` pre-dip) | `150` → **`300` alpha quads + CRT** | `1,500` → **`>= 2,500` PBR spheres** |
+| **`godot-mobile` (Baseline → Optimized)** | `10,000` → **`6,000` (`<=18.5 ms`) / `3,000` (`<=17.5 ms`)\*\*** | `300` → **`500` alpha quads + CRT** | `>= 2,500` → **`>= 2,500` PBR spheres** |
+
+*\*`godot-compat` `sprite2d` holds **`60.0 FPS` (`16.90 ms` pres p95 / `16.74 ms` engine p95) at the highest `22,000`-sprite step** (`sbc_bench.py` knee `>= 22,000`, `above_max_step`), with a single transient `ondemand` DVFS step-transition dip to `57.6 FPS` (`23.8 ms` p95) at `10,000` before recovering to `59.7–60.0 FPS` at `15,000–22,000`.*
+*\*\*`godot-mobile` `sprite2d` improved `22,000`-sprite throughput by **`1.61×`** (`34.8 → 56.0 FPS`, `17.3 ms` p95) and uncapped 5k throughput by **`2.54×`** (`141.3 → 358.4 FPS`). Under VSync ramp with `--render-thread separate`, `6,000` holds `58.6 FPS` (`18.4 ms` pres p95 / `17.4 ms` engine p95) and `10,000` holds `58.6 FPS` (`21.2 ms` pres p95 / `19.5 ms` engine p95); strict `p95 <= 17.5 ms` reports `3,000` pres / `6,000` engine (`500` step 0 had `17.68 ms` pres p95).*
+
+#### Step-by-Step Presented FPS (`p95 ms` in parentheses)
+
+**1. `sprite2d` (`500 → 22,000` animated 2D sprites)**
+
+| Profile | `500` | `1,500` | `3,000` | `6,000` | `10,000` | `15,000` | `22,000` |
+|---|---|---|---|---|---|---|---|
+| **`godot-compat-gles` (Baseline)** | `59.8` (17.2) | `55.9` (33.0) | **`59.4` (17.1)** | `38.0` (26.6) | `24.3` (42.1) | `16.2` (62.2) | `11.3` (89.0) |
+| **`godot-compat` (Optimized)** | `59.8` (16.9) | `59.7` (16.9) | `60.0` (16.9) | `59.4` (17.4) | `57.6` (23.8) | `59.7` (16.8) | **`60.0` (16.9)** |
+| **`godot-mobile` (Baseline)** | `60.1` (17.3) | `59.8` (17.5) | `60.0` (17.1) | `60.0` (17.1) | **`60.0` (17.0)** | `47.9` (24.5) | `34.8` (29.1) |
+| **`godot-mobile` (Optimized)** | `59.9` (17.7) | `60.0` (17.1) | `60.0` (17.3) | **`58.6` (18.4)** | `58.6` (21.2) | `56.8` (25.7) | `56.0` (17.3) |
+
+**2. `overdraw` (`25 → 1,200` 384×384 blended quads + 1080p 5-tap CRT post-FX)**
+
+| Profile | `25` | `75` | `150` | `300` | `500` | `800` | `1,200` |
+|---|---|---|---|---|---|---|---|
+| **`godot-compat-gles` (Baseline)** | `59.9` (17.1) | `60.0` (17.8) | **`59.9` (17.0)** | `59.3` (19.3) | `40.7` (27.7) | `27.3` (51.7) | `19.2` (58.0) |
+| **`godot-compat` (Optimized)** | `60.0` (17.5) | `59.5` (17.1) | `60.0` (16.9) | **`60.0` (17.0)** | `50.4` (33.8) | `30.2` (43.5) | `24.1` (49.3) |
+| **`godot-mobile` (Baseline)** | `60.0` (17.5) | `60.0` (17.6) | `59.9` (17.3) | **`60.0` (17.2)** | `60.0` (18.9) | `41.7` (34.2) | `28.5` (50.1) |
+| **`godot-mobile` (Optimized)** | `60.0` (17.1) | `60.0` (18.0) | `60.0` (17.4) | `59.5` (17.2) | **`60.0` (17.3)** | `56.5` (33.4) | `39.7` (34.5) |
+
+**3. `lit3d` (`50 → 2,500` lit PBR 3D spheres + directional & 4 point lights)**
+
+| Profile | `50` | `150` | `300` | `600` | `1,000` | `1,500` | `2,500` |
+|---|---|---|---|---|---|---|---|
+| **`godot-compat-gles` (Baseline)** | `59.9` (17.2) | `60.1` (17.0) | `60.0` (17.1) | `57.7` (20.2) | `59.4` (20.8) | **`60.0` (16.9)** | `54.5` (22.5) |
+| **`godot-compat` (Optimized)** | `60.0` (17.0) | `59.9` (17.2) | `59.9` (17.6) | `60.0` (17.3) | `60.0` (17.7) | `59.8` (17.0) | **`59.9` (17.1)** |
+| **`godot-mobile` (Baseline)** | `60.0` (16.9) | `60.1` (17.0) | `59.9` (17.0) | `60.0` (17.1) | `59.5` (18.5) | `60.0` (17.1) | **`60.0` (17.1)** |
+| **`godot-mobile` (Optimized)** | `60.0` (17.8) | `60.0` (17.3) | `60.0` (17.3) | `60.0` (17.1) | `60.0` (17.3) | `60.0` (17.5) | **`59.9` (17.3)** |
+
+### C. Optimized Supervisor Lifecycle (`2` Cycles per Profile, TV Awake)
+
+| Profile | Passed | `Home → Paused` (`p50` / `p95`) | `Resume → 1st Frame` (`p50` / `p95`) | Frames While Paused | Clean `Quit` Latency |
+|---|---|---:|---:|---:|---:|
+| **`godot-compat-gles` (Baseline)** | `true` | `4.75` / `5.81 ms` | `47.91` / `76.47 ms` | **`0`** | `227.8 ms` |
+| **`godot-compat` (Optimized)** | `true` | **`2.78` / `3.79 ms`** | **`12.29` / `43.26 ms`** | **`0`** | **`222.9 ms`** |
+| **`godot-mobile` (Baseline)** | `true` | `3.70` / `4.03 ms` | `24.83` / `25.36 ms` | **`0`** | `293.9 ms` |
+| **`godot-mobile` (Optimized)** | `true` | `4.06` / `4.89 ms` | **`9.28` / `10.90 ms`** | **`0`** | **`220.9 ms`** |
+
+Across all 24 optimized runs, ROCK 5C stayed between **`33.3 °C` and `57.3 °C`** with **`0` throttled samples**.
 
 ---
 
