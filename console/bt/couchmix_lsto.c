@@ -245,8 +245,22 @@ static int command(int fd, uint16_t opcode, const uint8_t *params, uint8_t plen,
             fail("read_failed", strerror(errno));
         if (r <= 0)
             continue;
+        if (p.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            int so_err = 0;
+            socklen_t elen = sizeof so_err;
+            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &elen) == 0 && so_err != 0)
+                fail("read_failed", strerror(so_err));
+            fail("read_failed", "the controller went away");
+        }
         uint8_t buf[260];
         ssize_t n = read(fd, buf, sizeof buf);
+        if (n < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
+                continue;
+            fail("read_failed", strerror(errno));
+        }
+        if (n == 0)
+            fail("read_failed", "the controller went away");
         /* An event: its type, its code, and its parameters' length, which
          * has to be what came. */
         if (n < 3 || buf[0] != HCI_EVENT_PKT || buf[2] != n - 3)

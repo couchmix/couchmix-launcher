@@ -513,5 +513,108 @@ class MultiBoard(unittest.TestCase):
         self.assertIn("Before=couchmix-devmode-boot.service ssh.service\n", unit)
 
 
+class HardeningAndAudioTest(unittest.TestCase):
+    def test_audio_capture_dropins_and_libpipewire_runtime_kept(self):
+        wp = read("console", "pi", "wireplumber", "50-couchmix-no-capture.conf")
+        for needle in ("monitor.alsa.rules", "~alsa_input.*",
+                       "monitor.bluez.rules", "~bluez_input.*",
+                       "Audio/Source", "node.disabled = true"):
+            self.assertIn(needle, wp)
+
+        pw_pulse = read("console", "pi", "pipewire", "50-couchmix-no-record.conf")
+        for needle in ("pulse.rules", "quirks = [ block-record-stream ]"):
+            self.assertIn(needle, pw_pulse)
+
+        devices = read("console", "pi", "steps", "devices.sh")
+        self.assertIn("step_no_audio_capture() {", devices)
+        self.assertIn("/etc/wireplumber/wireplumber.conf.d/50-couchmix-no-capture.conf", devices)
+        self.assertIn("/etc/pipewire/pipewire-pulse.conf.d/50-couchmix-no-record.conf", devices)
+
+        for calls_name in ("devpi.calls", "image.calls", "rock5c.calls"):
+            calls = read("image", "check", "setup-calls", calls_name)
+            self.assertIn("/etc/wireplumber/wireplumber.conf.d/50-couchmix-no-capture.conf", calls, calls_name)
+            self.assertIn("/etc/pipewire/pipewire-pulse.conf.d/50-couchmix-no-record.conf", calls, calls_name)
+
+        # libpipewire-0.3-0t64 must stay in PKGS_RUNTIME (ld.so load-time dep of libsdl3-0/libopenal1).
+        sys.path.insert(0, os.path.join(REPO, "image", "check"))
+        import check_rootfs
+        pkgs_text = read("console", "pi", "steps", "packages.sh")
+        self.assertIn("libpipewire-0.3-0t64", check_rootfs.shell_array(pkgs_text, "PKGS_RUNTIME"))
+        self.assertIn(
+            ("/etc/wireplumber/wireplumber.conf.d/50-couchmix-no-capture.conf", "both"),
+            check_rootfs.COUCHMIX_FILES,
+        )
+        self.assertIn(
+            ("/etc/pipewire/pipewire-pulse.conf.d/50-couchmix-no-record.conf", "both"),
+            check_rootfs.COUCHMIX_FILES,
+        )
+        check_src = read("image", "check", "check_rootfs.py")
+        self.assertIn("50-couchmix-no-capture.conf", check_src)
+        self.assertIn("50-couchmix-no-record.conf", check_src)
+
+    def test_udev_and_systemd_quoting_hardening(self):
+        devices = read("console", "pi", "steps", "devices.sh")
+        self.assertIn("/bin/chgrp -- input '/sys%p/brightness'", devices)
+        self.assertIn("/bin/chmod -- g+w '/sys%p/brightness'", devices)
+
+        pads_rule = read("console", "pi", "udev", "71-couchmix-pads.rules")
+        self.assertIn("'$attr{phys}'", pads_rule)
+        self.assertNotRegex(pads_rule, r'(?<!\')\$attr\{phys\}')
+
+        pad_node = read("console", "pi", "udev", "couchmix-pad-node")
+        self.assertIn("case $major in\n  ''|*[!0-9]*)", pad_node)
+        self.assertIn("case $minor in\n  ''|*[!0-9]*)", pad_node)
+
+        reboot = read("console", "pi", "systemd", "couchmix-reboot@.service")
+        self.assertIn('_ "%i" "%h"', reboot)
+        self.assertNotIn("'%i'", reboot)
+        # Verify the sh -c snippet treats $1 as data even if it contains quotes/command substitutions.
+        m = re.search(r"ExecStart=/bin/sh -c '(.*)' _ \"%i\" \"%h\"$", reboot.replace("\\\n", "\n"), re.S)
+        self.assertIsNotNone(m, reboot)
+        tmp = tempfile.mkdtemp(prefix="m-reboot-")
+        self.addCleanup(shutil.rmtree, tmp)
+        os.makedirs(os.path.join(tmp, ".config", "couchmix"))
+        open(os.path.join(tmp, ".config", "couchmix", "reboot-dry-run"), "w").close()
+        pwned = os.path.join(tmp, "pwned")
+        evil_instance = f"unit'; touch {pwned}; $(touch {pwned})"
+        r = subprocess.run(
+            ["/bin/sh", "-c", m.group(1), "_", evil_instance, tmp],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(pwned), "metacharacters in %i must not execute")
+        with open(os.path.join(tmp, "couchmix", "results", "reboot.log")) as f:
+            self.assertIn(evil_instance, f.read())
+
+    @unittest.skipUnless(shutil.which("bash"), "needs bash")
+    def test_ssh_and_rsync_host_hardening_in_deploy_claim_and_check_rootfs(self):
+        for rel in (("console", "pi", "deploy.sh"), ("console", "pi", "claim.sh")):
+            text = read(*rel)
+            self.assertIn("-*)", text, "/".join(rel))
+            for line in text.replace("\\\n", " ").splitlines():
+                stripped = line.lstrip()
+                if stripped.startswith("ssh ") or stripped.startswith("rsync "):
+                    self.assertIn(" -- ", f" {stripped} ", f"{'/'.join(rel)}: {stripped}")
+            r = subprocess.run(
+                ["bash", os.path.join(REPO, *rel), "-oProxyCommand=evil"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 2, f"{rel}: {r.stdout} {r.stderr}")
+
+        check_sh = read("image", "check-rootfs.sh")
+        self.assertIn("case $2 in ''|-*) echo \"$usage\" >&2; exit 2 ;; esac", check_sh)
+        self.assertIn('ssh -o BatchMode=yes -o ConnectTimeout=15 -- "$DEVPI"', check_sh)
+        tmp_img = tempfile.NamedTemporaryFile(prefix="m-fakeimg-", suffix=".img.xz", delete=False)
+        tmp_img.close()
+        self.addCleanup(os.unlink, tmp_img.name)
+        for bad_devpi in (["--devpi", "-oProxyCommand=evil"], ["--devpi", ""], ["--devpi"]):
+            r = subprocess.run(
+                ["bash", os.path.join(REPO, "image", "check-rootfs.sh"), *bad_devpi, tmp_img.name],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 2, f"{bad_devpi}: {r.stdout} {r.stderr}")
+            self.assertIn("usage: image/check-rootfs.sh", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

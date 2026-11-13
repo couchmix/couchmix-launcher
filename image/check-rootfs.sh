@@ -19,7 +19,10 @@ DEVPI_EXPLICIT=0
 IMAGE=
 while [ $# -gt 0 ]; do
   case $1 in
-    --devpi) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; DEVPI=$2; DEVPI_EXPLICIT=1; shift 2 ;;
+    --devpi)
+      [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
+      case $2 in ''|-*) echo "$usage" >&2; exit 2 ;; esac
+      DEVPI=$2; DEVPI_EXPLICIT=1; shift 2 ;;
     --no-devpi) DEVPI=; DEVPI_EXPLICIT=1; shift ;;
     -*) echo "$usage" >&2; exit 2 ;;
     *) [ -z "$IMAGE" ] || { echo "$usage" >&2; exit 2; }; IMAGE=$1; shift ;;
@@ -48,11 +51,11 @@ else
 fi
 if [ -n "$DEVPI" ]; then
   echo "== the dev Pi ($DEVPI): its packages, and which of Couchmix's files it has (read-only)"
-  ssh -o BatchMode=yes -o ConnectTimeout=15 "$DEVPI" \
+  ssh -o BatchMode=yes -o ConnectTimeout=15 -- "$DEVPI" \
     "dpkg-query -W -f='\${db:Status-Abbrev} \${Package}\n'" \
     | awk '$1 == "ii" { print $2 }' > "$DIR/$NAME.devpi-packages.txt"
-  paths=$(python3 image/check/check_rootfs.py --paths | tr '\n' ' ')
-  ssh -o BatchMode=yes -o ConnectTimeout=15 "$DEVPI" \
+  paths=$(python3 image/check/check_rootfs.py --paths | sed "s/'/'\\\\''/g; s/.*/'&'/" | tr '\n' ' ')
+  ssh -o BatchMode=yes -o ConnectTimeout=15 -- "$DEVPI" \
     "for p in $paths; do [ -e \"\$p\" ] && echo \"\$p\"; done; true" > "$DIR/$NAME.devpi-files.txt"
   echo "$(wc -l < "$DIR/$NAME.devpi-packages.txt" | tr -d ' ') packages, $(wc -l < "$DIR/$NAME.devpi-files.txt" | tr -d ' ') of the files"
 fi

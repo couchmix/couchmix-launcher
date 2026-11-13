@@ -170,7 +170,31 @@ ssize_t write(int fd, const void *buf, size_t n) {
         if (*script == ',')
             script++;
     }
+    if (getenv("FAKE_HCI_HUP")) {
+        close(peer);
+        peer = -1;
+    }
     return (ssize_t)n;
+}
+
+ssize_t read(int fd, void *buf, size_t n) {
+    static ssize_t (*real)(int, void *, size_t);
+    static int eintr_done = 0;
+    if (!real)
+        real = dlsym(RTLD_NEXT, "read");
+    if (fd == fake) {
+        if (getenv("FAKE_HCI_EINTR_ONCE") && !eintr_done) {
+            eintr_done = 1;
+            errno = EINTR;
+            return -1;
+        }
+        const char *err = getenv("FAKE_HCI_READ_ERR");
+        if (err && *err) {
+            errno = atoi(err);
+            return -1;
+        }
+    }
+    return real(fd, buf, n);
 }
 """
 
@@ -247,7 +271,7 @@ class Helper(unittest.TestCase):
         self.assertLessEqual(len(r.stdout.splitlines()), 1, r.stdout)
         return r.returncode, (json.loads(r.stdout) if r.stdout.strip() else None)
 
-    def fake(self, *args, conn="12,c", script=()):
+    def fake(self, *args, conn="12,c", script=(), extra_env=None):
         """The helper against the fake controller: (exit code, its JSON,
         [(what, effective caps, permitted caps, hex)] the shim saw)."""
         log = os.path.join(self.tmp, "hci.log")
@@ -256,6 +280,8 @@ class Helper(unittest.TestCase):
         env = {"LD_PRELOAD": self.shim, "FAKE_HCI_LOG": log, "FAKE_HCI_SCRIPT": ";".join(script)}
         if conn:
             env["FAKE_HCI_CONN"] = conn
+        if extra_env:
+            env.update(extra_env)
         code, out = self.run_it(*args, env=env)
         seen = []
         if os.path.exists(log):
@@ -399,6 +425,27 @@ class Helper(unittest.TestCase):
         code, out, seen = self.fake(ADDR, "8000", script=[lsto(READ, 0x02, 12)])
         self.assertEqual((code, out["error"]), (1, "read_failed"))
         self.assertEqual(len(self.cmds(seen)), 1, "no write after it")
+
+    def test_adapter_disconnect_fails_at_once_without_spinning(self):
+        """POLLHUP/EOF or a fatal read() error (ENODEV) fails immediately
+        instead of busy-spinning until the 2 s deadline; EINTR retries."""
+        import errno as errno_mod
+        import time
+
+        t0 = time.monotonic()
+        code, out, _ = self.fake(ADDR, extra_env={"FAKE_HCI_HUP": "1"})
+        took_hup = time.monotonic() - t0
+        self.assertEqual((code, out["error"]), (1, "read_failed"))
+        self.assertLess(took_hup, 0.5, f"POLLHUP/EOF spun for {took_hup:.2f} s")
+
+        t0 = time.monotonic()
+        code, out, _ = self.fake(ADDR, script=["04"], extra_env={"FAKE_HCI_READ_ERR": str(errno_mod.ENODEV)})
+        took_err = time.monotonic() - t0
+        self.assertEqual((code, out["error"]), (1, "read_failed"))
+        self.assertLess(took_err, 0.5, f"ENODEV read spun for {took_err:.2f} s")
+
+        code, out, _ = self.fake(ADDR, script=[lsto(READ, 0, 12, 32000)], extra_env={"FAKE_HCI_EINTR_ONCE": "1"})
+        self.assertEqual((code, out["ok"], out["was"]), (0, True, 32000))
 
     def test_without_the_capability(self):
         """Not permitted, it says so, and the read alone still works."""

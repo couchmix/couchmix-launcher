@@ -26,17 +26,20 @@ sudo udevadm control --reload
 sudo tee /etc/udev/rules.d/60-couchmix-uinput.rules <85abd3fb5c03>
 sudo tee /etc/modules-load.d/couchmix-uinput.conf <a771c9695d72>
 sudo tee /etc/tmpfiles.d/couchmix-pads.conf <3e83db187ede>
-sudo install -D -m 755 ~/couchmix-console/pi/udev/couchmix-pad-node /usr/local/libexec/couchmix-pad-node <8f6cb9d961e1>
-sudo install -m 644 ~/couchmix-console/pi/udev/71-couchmix-pads.rules /etc/udev/rules.d/71-couchmix-pads.rules <1ddced950116>
+sudo install -D -m 755 ~/couchmix-console/pi/udev/couchmix-pad-node /usr/local/libexec/couchmix-pad-node <1f526d79b49e>
+sudo install -m 644 ~/couchmix-console/pi/udev/71-couchmix-pads.rules /etc/udev/rules.d/71-couchmix-pads.rules <afe866ca5ed8>
 sudo udevadm control --reload
 sudo modprobe uinput
 sudo systemd-tmpfiles --create /etc/tmpfiles.d/couchmix-pads.conf
 sudo udevadm trigger /dev/uinput
-sudo tee /etc/udev/rules.d/62-couchmix-pad-leds.rules <4338b4bf37dd>
+sudo tee /etc/udev/rules.d/62-couchmix-pad-leds.rules <875a1cf94ad2>
 sudo udevadm control --reload
 sudo tee /etc/udev/rules.d/63-couchmix-switch-hidraw.rules <7fa3eef8fa97>
 sudo udevadm control --reload
 sudo udevadm trigger --action=change --subsystem-match=hidraw
+sudo install -D -o root -g root -m 644 ~/couchmix-console/pi/wireplumber/50-couchmix-no-capture.conf /etc/wireplumber/wireplumber.conf.d/50-couchmix-no-capture.conf <6b74cedbefbe>
+sudo install -D -o root -g root -m 644 ~/couchmix-console/pi/pipewire/50-couchmix-no-record.conf /etc/pipewire/pipewire-pulse.conf.d/50-couchmix-no-record.conf <72ea776011fb>
+systemctl --user try-restart wireplumber.service pipewire-pulse.service
 sudo install -o root -g polkitd -m 640 TMP /etc/polkit-1/rules.d/50-couchmix-network.rules <317484248877>
 sudo install -o root -g polkitd -m 640 TMP /etc/polkit-1/rules.d/50-couchmix-timedate.rules <ad3e20e1d2d7>
 sudo sh ~/couchmix-system/root/install.sh couchmix <12866af2880f>

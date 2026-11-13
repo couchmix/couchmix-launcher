@@ -191,9 +191,11 @@ way it found it.
 import argparse
 import asyncio
 import json
+import math
 import os
 import signal
 import socket
+import stat
 import sys
 import threading
 import time
@@ -2265,19 +2267,32 @@ class Manager:
         if transport not in TRANSPORTS:
             return {"ok": False, "error": f"transport must be one of {', '.join(TRANSPORTS)}"}
         if mode == "scan":
-            window = float(msg.get("seconds", self.args.scan_seconds))
+            raw_window = msg.get("seconds", self.args.scan_seconds)
+            if (isinstance(raw_window, bool) or not isinstance(raw_window, (int, float))
+                    or not math.isfinite(raw_window) or raw_window <= 0):
+                return {"ok": False, "error": "seconds must be a finite number above 0"}
+            window = float(raw_window)
             rssi_min = None
         else:
-            window = None if multi else float(msg.get("timeout", self.args.pair_window))
+            if multi:
+                window = None
+            else:
+                raw_window = msg.get("timeout", self.args.pair_window)
+                if (isinstance(raw_window, bool) or not isinstance(raw_window, (int, float))
+                        or not math.isfinite(raw_window) or raw_window <= 0):
+                    return {"ok": False, "error": "timeout must be a finite number above 0"}
+                window = float(raw_window)
             rssi_min = msg.get("rssi_min", self.args.multi_rssi_min if multi else self.args.rssi_min)
             # Checked here: a bad value would fail in the signal handler on
             # every reading, and the session would just never find anything.
-            if rssi_min is not None and (isinstance(rssi_min, bool) or not isinstance(rssi_min, (int, float))):
+            if rssi_min is not None and (isinstance(rssi_min, bool) or not isinstance(rssi_min, (int, float))
+                                         or not math.isfinite(rssi_min)):
                 return {"ok": False, "error": "rssi_min must be a number or null"}
-        burst = tuple(msg.get(k, getattr(self.args, k))
-                      for k in ("burst_on", "burst_off", "idle_on", "idle_off", "fast_for"))
-        if multi and (any(isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0 for v in burst)
-                      or not burst[0] or not burst[2]):
+        burst_keys = ("burst_on", "burst_off", "idle_on", "idle_off", "fast_for")
+        burst = tuple((msg.get(k, getattr(self.args, k)) if multi else getattr(self.args, k))
+                      for k in burst_keys)
+        if (any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0 for v in burst)
+                or not burst[0] or not burst[2]):
             return {"ok": False, "error": "burst_on and idle_on must be numbers above 0; burst_off, "
                                           "idle_off and fast_for 0 or more"}
         if self.stopping:
@@ -2360,7 +2375,13 @@ class Manager:
                 remaining = round(max(0.0, p.deadline - time.monotonic()), 1)
                 self.send(writer, (json.dumps({"event": "prompt", **p.event, "timeout": remaining}) + "\n").encode())
         try:
-            while line := await reader.readline():
+            while True:
+                try:
+                    line = await reader.readline()
+                except (asyncio.LimitOverrunError, ValueError):
+                    break
+                if not line:
+                    break
                 try:
                     msg = json.loads(line)
                     if not isinstance(msg, dict):
@@ -2391,28 +2412,43 @@ class Manager:
 
     async def run(self):
         path = self.args.socket
-        if os.path.exists(path):
-            os.remove(path)
-        server = await asyncio.start_unix_server(self.on_client, path=path)
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        old_umask = os.umask(0o177)
+        try:
+            server = await asyncio.start_unix_server(self.on_client, path=path)
+        finally:
+            os.umask(old_umask)
+        os.chmod(path, 0o600)
         self.log("start", pid=os.getpid(), args=vars(self.args))
-        await self.backend.start(self)
-        sd_notify("READY=1")
-        print(f"couchmix-bt: listening on {path} ({self.backend.name} backend)", flush=True)
-        stop = asyncio.get_running_loop().create_future()
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            asyncio.get_running_loop().add_signal_handler(sig, lambda: stop.done() or stop.set_result(0))
-        closed = asyncio.ensure_future(self.backend.wait_closed())
-        await asyncio.wait([stop, closed], return_when=asyncio.FIRST_COMPLETED)
-        code = 0 if stop.done() else 1
-        if closed.done():
-            self.log("bus_lost", detail="the system bus connection closed")
-        self.stopping = True
-        s = self.session
-        if s and s.task:
-            s.cancel()
-            await asyncio.gather(s.task, return_exceptions=True)
-        await self.backend.stop()
-        server.close()
+        try:
+            await self.backend.start(self)
+            sd_notify("READY=1")
+            print(f"couchmix-bt: listening on {path} ({self.backend.name} backend)", flush=True)
+            stop = asyncio.get_running_loop().create_future()
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                asyncio.get_running_loop().add_signal_handler(sig, lambda: stop.done() or stop.set_result(0))
+            closed = asyncio.ensure_future(self.backend.wait_closed())
+            await asyncio.wait([stop, closed], return_when=asyncio.FIRST_COMPLETED)
+            code = 0 if stop.done() else 1
+            if closed.done():
+                self.log("bus_lost", detail="the system bus connection closed")
+            self.stopping = True
+            s = self.session
+            if s and s.task:
+                s.cancel()
+                await asyncio.gather(s.task, return_exceptions=True)
+            await self.backend.stop()
+        finally:
+            server.close()
+            for w in list(self.clients):
+                w.close()
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
         self.log("stop", code=code)
         return code
 
@@ -2444,9 +2480,26 @@ def send(path, line, follow):
     return 0
 
 
+def runtime_dir(environ=None, uid=None, run_user_dir="/run/user"):
+    env = os.environ if environ is None else environ
+    xdg = env.get("XDG_RUNTIME_DIR")
+    if xdg:
+        return xdg
+    if uid is None:
+        uid = os.getuid()
+    cand = os.path.join(run_user_dir, str(uid))
+    try:
+        st = os.lstat(cand)
+        if stat.S_ISDIR(st.st_mode) and st.st_uid == uid:
+            return cand
+    except OSError:
+        pass
+    return "/tmp"
+
+
 def parse_args(argv=None, environ=None):
     env = os.environ if environ is None else environ
-    rt = env.get("XDG_RUNTIME_DIR", "/tmp")
+    rt = runtime_dir(env)
     env_adapter = (env.get("COUCHMIX_BT_ADAPTER") or "").strip() or None
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--backend", choices=["bluez", "fake"], default="bluez")

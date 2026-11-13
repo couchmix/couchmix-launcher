@@ -2302,6 +2302,14 @@ class FakeBackendTest(unittest.TestCase):
         self.assertEqual(done["paired"], [own, "E4:17:D8:00:07:01", "E4:17:D8:00:07:03"])
         self.assertFalse(c.cmd("status")["adapter"]["discovering"])
 
+    def test_socket_permissions_and_cleanup_on_stop(self):
+        import stat
+        wait_until(lambda: self.client.cmd("status"))
+        self.assertEqual(stat.S_IMODE(os.stat(self.mgr.sock).st_mode), 0o600)
+        self.client.close()
+        self.mgr.stop()
+        self.assertFalse(os.path.exists(self.mgr.sock))
+
 
 class FakeStaleTest(unittest.TestCase):
     """The hands-on case in the sim's fake backend (milestone 018): its own
@@ -2400,6 +2408,204 @@ class AdapterEnvFallback(unittest.TestCase):
         )
         fake = couchmix_bt.FakeBackend(couchmix_bt.parse_args([], environ={"COUCHMIX_BT_ADAPTER": "hci1"}))
         self.assertEqual(fake.adapter_path, "/org/bluez/hci1")
+
+
+class ValidationAndSocketTest(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, HERE)
+        import couchmix_bt
+        self.bt = couchmix_bt
+        self.tmp = tempfile.mkdtemp(prefix="cmbt-val-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def make_manager(self, extra_argv=()):
+        args = self.bt.parse_args([
+            "--backend", "fake",
+            "--socket", os.path.join(self.tmp, "bt.sock"),
+            "--results", self.tmp,
+            "--input-wait", "0",
+            "--settle", "0",
+            "--link-timeout", "0",
+            *extra_argv,
+        ], environ={})
+        backend = self.bt.FakeBackend(args)
+        mgr = self.bt.Manager(args, backend)
+        self.addCleanup(mgr.events.close)
+        return mgr, backend
+
+    def test_start_session_rejects_non_finite_and_invalid_windows_rssi_and_bursts(self):
+        import asyncio
+
+        async def check():
+            mgr, backend = self.make_manager()
+            await backend.start(mgr)
+            bad_numbers = (float("nan"), float("inf"), float("-inf"), True, False, "5")
+
+            # scan seconds
+            for bad in (*bad_numbers, 0, -1):
+                resp = await mgr.handle({"cmd": "scan", "seconds": bad})
+                self.assertFalse(resp["ok"], f"scan seconds={bad!r}")
+                self.assertIn("seconds", resp["error"])
+
+            # single pair_start timeout
+            for bad in (*bad_numbers, 0, -1):
+                resp = await mgr.handle({"cmd": "pair_start", "timeout": bad})
+                self.assertFalse(resp["ok"], f"pair_start timeout={bad!r}")
+                self.assertIn("timeout", resp["error"])
+
+            # rssi_min on both single and multi sessions
+            for multi in (False, True):
+                for bad in bad_numbers:
+                    resp = await mgr.handle({"cmd": "pair_start", "multi": multi, "rssi_min": bad})
+                    self.assertFalse(resp["ok"], f"multi={multi} rssi_min={bad!r}")
+                    self.assertIn("rssi_min", resp["error"])
+
+            # multi burst parameters
+            for key in ("burst_on", "idle_on"):
+                for bad in (*bad_numbers, 0, -0.5):
+                    resp = await mgr.handle({"cmd": "pair_start", "multi": True, key: bad})
+                    self.assertFalse(resp["ok"], f"multi {key}={bad!r}")
+                    self.assertIn("burst_on", resp["error"])
+            for key in ("burst_off", "idle_off", "fast_for"):
+                for bad in (*bad_numbers, -0.5):
+                    resp = await mgr.handle({"cmd": "pair_start", "multi": True, key: bad})
+                    self.assertFalse(resp["ok"], f"multi {key}={bad!r}")
+                    self.assertIn("burst_off", resp["error"])
+
+            # non-multi pair_start ignores caller burst_* fields consistently
+            for val in (0, "bad", float("nan")):
+                resp = await mgr.handle({"cmd": "pair_start", "timeout": 0.2, "burst_on": val})
+                self.assertTrue(resp["ok"], f"single pair_start burst_on={val!r}: {resp}")
+                await mgr.handle({"cmd": "pair_cancel"})
+                await asyncio.wait([mgr.session.task], timeout=2) if mgr.session and mgr.session.task else None
+                while mgr.session is not None:
+                    await asyncio.sleep(0.01)
+
+            await backend.stop()
+
+        asyncio.run(check())
+
+        # Non-finite CLI burst default is also rejected cleanly.
+        async def check_cli_nan():
+            mgr, backend = self.make_manager(["--burst-on", "nan"])
+            await backend.start(mgr)
+            resp = await mgr.handle({"cmd": "pair_start", "timeout": 0.5})
+            self.assertFalse(resp["ok"])
+            self.assertIn("burst_on", resp["error"])
+            await backend.stop()
+
+        asyncio.run(check_cli_nan())
+
+    def test_on_client_handles_limit_overrun_cleanly(self):
+        import asyncio
+
+        class DummyWriter:
+            def __init__(self):
+                self.buf = []
+                self.closed = False
+
+            def is_closing(self):
+                return self.closed
+
+            def write(self, data):
+                self.buf.append(data)
+
+            def close(self):
+                self.closed = True
+
+        async def check():
+            mgr, backend = self.make_manager()
+            await backend.start(mgr)
+
+            # 1. Real StreamReader with small limit fed an oversized line without newline:
+            #    StreamReader.readline() converts LimitOverrunError -> ValueError internally;
+            #    verify client is closed cleanly, owned multi session is canceled, and no error is logged.
+            reader = asyncio.StreamReader(limit=64)
+            writer = DummyWriter()
+            task = asyncio.create_task(mgr.on_client(reader, writer))
+            reader.feed_data(b'{"cmd": "pair_start", "multi": true}\n')
+            await asyncio.sleep(0.05)
+            self.assertIsNotNone(mgr.session)
+            session_task = mgr.session.task
+            reader.feed_data(b"x" * 256)
+            reader.feed_eof()
+            await asyncio.wait_for(task, timeout=2.0)
+            self.assertTrue(writer.closed)
+            self.assertNotIn(writer, mgr.clients)
+            await asyncio.wait_for(session_task, timeout=2.0)
+            self.assertIsNone(mgr.session)
+
+            # 2. Direct LimitOverrunError from reader.readline() is also caught without traceback/error log.
+            class OverrunReader:
+                async def readline(self):
+                    raise asyncio.LimitOverrunError("Separator is not found", 128)
+
+            writer2 = DummyWriter()
+            await asyncio.wait_for(mgr.on_client(OverrunReader(), writer2), timeout=2.0)
+            self.assertTrue(writer2.closed)
+            self.assertNotIn(writer2, mgr.clients)
+
+            await asyncio.get_running_loop().run_in_executor(None, mgr.events.flush)
+            with open(os.path.join(self.tmp, "bt-events.jsonl")) as f:
+                errors = [json.loads(line) for line in f if json.loads(line).get("kind") == "error"]
+            self.assertEqual(errors, [])
+            await backend.stop()
+
+        asyncio.run(check())
+
+    def test_runtime_dir_and_socket_permissions_and_unlink(self):
+        import asyncio
+        import signal
+        import stat
+
+        uid = os.getuid()
+        run_user = os.path.join(self.tmp, "run-user")
+        cand = os.path.join(run_user, str(uid))
+        os.makedirs(cand, mode=0o700)
+
+        self.assertEqual(self.bt.runtime_dir({"XDG_RUNTIME_DIR": "/custom/rt"}, uid=uid, run_user_dir=run_user),
+                         "/custom/rt")
+        self.assertEqual(self.bt.runtime_dir({}, uid=uid, run_user_dir=run_user), cand)
+        self.assertEqual(self.bt.runtime_dir({"XDG_RUNTIME_DIR": ""}, uid=uid, run_user_dir=run_user), cand)
+        self.assertEqual(self.bt.runtime_dir({}, uid=uid + 1, run_user_dir=run_user), "/tmp")
+
+        link_run = os.path.join(self.tmp, "run-link")
+        os.makedirs(link_run)
+        os.symlink(cand, os.path.join(link_run, str(uid)))
+        self.assertEqual(self.bt.runtime_dir({}, uid=uid, run_user_dir=link_run), "/tmp")
+
+        # Verify Manager.run() sets 0o600 on the socket and unlinks it on shutdown.
+        sock_dir = tempfile.mkdtemp(prefix="cmbt-s-", dir="/tmp")
+        self.addCleanup(shutil.rmtree, sock_dir, True)
+        sock_path = os.path.join(sock_dir, "bt.sock")
+
+        async def check_run():
+            args = self.bt.parse_args([
+                "--backend", "fake",
+                "--socket", sock_path,
+                "--results", self.tmp,
+                "--input-wait", "0",
+                "--settle", "0",
+                "--link-timeout", "0",
+            ], environ={})
+            backend = self.bt.FakeBackend(args)
+            mgr = self.bt.Manager(args, backend)
+            try:
+                run_task = asyncio.create_task(mgr.run())
+                for _ in range(100):
+                    if os.path.exists(sock_path):
+                        break
+                    await asyncio.sleep(0.01)
+                self.assertTrue(os.path.exists(sock_path))
+                self.assertEqual(stat.S_IMODE(os.stat(sock_path).st_mode), 0o600)
+                os.kill(os.getpid(), signal.SIGTERM)
+                code = await asyncio.wait_for(run_task, timeout=3.0)
+                self.assertEqual(code, 0)
+                self.assertFalse(os.path.exists(sock_path))
+            finally:
+                mgr.events.close()
+
+        asyncio.run(check_run())
 
 
 if __name__ == "__main__":

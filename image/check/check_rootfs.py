@@ -66,6 +66,8 @@ COUCHMIX_FILES = [
     ("/etc/udev/rules.d/62-couchmix-pad-leds.rules", "both"),
     ("/etc/udev/rules.d/63-couchmix-switch-hidraw.rules", "both"),
     ("/etc/udev/rules.d/64-couchmix-aic8800-usb.rules", "both"),
+    ("/etc/wireplumber/wireplumber.conf.d/50-couchmix-no-capture.conf", "both"),
+    ("/etc/pipewire/pipewire-pulse.conf.d/50-couchmix-no-record.conf", "both"),
     ("/etc/udev/rules.d/60-couchmix-uhid.rules", "devpi"),
     ("/etc/NetworkManager/conf.d/50-couchmix-wifi-powersave.conf", "both"),
     ("/etc/systemd/system.conf.d/couchmix-watchdog.conf", "both"),
@@ -416,6 +418,22 @@ def check_system(img, repo, board):
     check("no 60-couchmix-uhid.rules (developer mode's)", not img.exists("/etc/udev/rules.d/60-couchmix-uhid.rules"))
     pads = img.read("/etc/udev/rules.d/71-couchmix-pads.rules", "")
     check("the pads' rule as in the repo", pads == open(os.path.join(repo, "console/pi/udev/71-couchmix-pads.rules")).read())
+    for audio_path, audio_src, label in (
+        ("/etc/wireplumber/wireplumber.conf.d/50-couchmix-no-capture.conf",
+         "console/pi/wireplumber/50-couchmix-no-capture.conf",
+         "WirePlumber capture disabled (50-couchmix-no-capture.conf, root's 0644)"),
+        ("/etc/pipewire/pipewire-pulse.conf.d/50-couchmix-no-record.conf",
+         "console/pi/pipewire/50-couchmix-no-record.conf",
+         "pipewire-pulse record streams blocked (50-couchmix-no-record.conf, root's 0644)"),
+    ):
+        try:
+            st = os.stat(img.p(audio_path))
+            with open(os.path.join(repo, audio_src), "rb") as f:
+                audio_same = f.read() == open(img.p(audio_path), "rb").read()
+            check(label, st.st_uid == 0 and st.st_gid == 0 and stat.S_IMODE(st.st_mode) == 0o644 and audio_same,
+                  f"{st.st_uid}:{st.st_gid} {oct(stat.S_IMODE(st.st_mode))}{'' if audio_same else ', differs'}")
+        except OSError as e:
+            check(label, False, str(e))
     gid = {l.split(":")[0]: int(l.split(":")[2]) for l in img.read("/etc/group").splitlines() if l}
     for name, src in POLKIT_RULES.items():
         rule = f"/etc/polkit-1/rules.d/{name}"

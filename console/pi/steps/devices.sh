@@ -127,8 +127,8 @@ step_pad_leds() {
   # The launcher writes each pad's player LEDs (and a DualShock 4's lightbar)
   # from its slot. The kernel creates the LED files root-only.
   cat <<'RULES' | sudo tee /etc/udev/rules.d/62-couchmix-pad-leds.rules > /dev/null
-SUBSYSTEM=="leds", KERNEL=="*:player-*", RUN+="/bin/chgrp input /sys%p/brightness", RUN+="/bin/chmod g+w /sys%p/brightness"
-SUBSYSTEM=="leds", KERNEL=="input*:red|input*:green|input*:blue", RUN+="/bin/chgrp input /sys%p/brightness", RUN+="/bin/chmod g+w /sys%p/brightness"
+SUBSYSTEM=="leds", KERNEL=="*:player-*", RUN+="/bin/chgrp -- input '/sys%p/brightness'", RUN+="/bin/chmod -- g+w '/sys%p/brightness'"
+SUBSYSTEM=="leds", KERNEL=="input*:red|input*:green|input*:blue", RUN+="/bin/chgrp -- input '/sys%p/brightness'", RUN+="/bin/chmod -- g+w '/sys%p/brightness'"
 RULES
   udev_reload
 }
@@ -146,6 +146,24 @@ step_switch_hidraw() {
   udev_reload
   if live; then
     sudo udevadm trigger --action=change --subsystem-match=hidraw 2>/dev/null || true
+  fi
+}
+
+step_no_audio_capture() {
+  say "no microphone capture in PipeWire or pipewire-pulse (pad and USB mics off)"
+  # Games in the bwrap jail receive pulse/native for sound playback, and a USB
+  # DualSense or DualShock 4 brings an ALSA capture node. WirePlumber leaves
+  # Audio/Source capture nodes disabled and pipewire-pulse blocks record
+  # streams, while keeping HDMI Audio/Sink outputs and native pipewire-0
+  # (sound.py's pw-dump/wpctl/pw-play, check_sound/cart_sweep's pw-record) intact.
+  sudo install -D -o root -g root -m 644 \
+    "$CONSOLE/pi/wireplumber/50-couchmix-no-capture.conf" \
+    /etc/wireplumber/wireplumber.conf.d/50-couchmix-no-capture.conf
+  sudo install -D -o root -g root -m 644 \
+    "$CONSOLE/pi/pipewire/50-couchmix-no-record.conf" \
+    /etc/pipewire/pipewire-pulse.conf.d/50-couchmix-no-record.conf
+  if live; then
+    systemctl --user try-restart wireplumber.service pipewire-pulse.service 2>/dev/null || true
   fi
 }
 

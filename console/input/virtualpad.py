@@ -228,22 +228,28 @@ class VirtualPad:
             return plays
         for ev in events:
             if ev.type == EV_UINPUT and ev.code == UI_FF_UPLOAD:
-                up = self.ui.begin_upload(ev.value)
-                eff = up.effect
-                if eff.type == FF_RUMBLE:
-                    r = eff.u.ff_rumble_effect
-                    self.effects[eff.id] = (r.strong_magnitude, r.weak_magnitude, eff.ff_replay.length)
-                    up.retval = 0
-                else:
-                    up.retval = -22  # EINVAL: rumble only
-                self.ui.end_upload(up)
+                try:
+                    up = self.ui.begin_upload(ev.value)
+                    eff = up.effect
+                    if eff.type == FF_RUMBLE:
+                        r = eff.u.ff_rumble_effect
+                        self.effects[eff.id] = (r.strong_magnitude, r.weak_magnitude, eff.ff_replay.length)
+                        up.retval = 0
+                    else:
+                        up.retval = -22  # EINVAL: rumble only
+                    self.ui.end_upload(up)
+                except OSError:
+                    continue
             elif ev.type == EV_UINPUT and ev.code == UI_FF_ERASE:
-                er = self.ui.begin_erase(ev.value)
-                if self.effects.pop(er.effect_id, None) is not None and er.effect_id == self.playing:
-                    plays.append((0, 0, 0))  # erased while it plays (the game let go of the pad): stop
-                    self.playing = None
-                er.retval = 0
-                self.ui.end_erase(er)
+                try:
+                    er = self.ui.begin_erase(ev.value)
+                    if self.effects.pop(er.effect_id, None) is not None and er.effect_id == self.playing:
+                        plays.append((0, 0, 0))  # erased while it plays (the game let go of the pad): stop
+                        self.playing = None
+                    er.retval = 0
+                    self.ui.end_erase(er)
+                except OSError:
+                    continue
             elif ev.type == EV_FF:
                 eff = self.effects.get(ev.code)
                 plays.append(eff if eff and ev.value > 0 else (0, 0, 0))
@@ -334,38 +340,56 @@ class ForceFeedback:
 
     def run(self):
         bad = set()  # fds poll says are broken, till the pads change
-        while True:
+        try:
+            while True:
+                with self.lock:
+                    if self.closed:
+                        return
+                    if self.seen != self.gen:
+                        bad = set()
+                    pads, self.seen = dict(self.pads), self.gen
+                    self.lock.notify_all()
+                poller = select.poll()
+                poller.register(self.poke_r, select.POLLIN)
+                for fd in pads:
+                    if fd not in bad:
+                        try:
+                            poller.register(fd, select.POLLIN)
+                        except (OSError, ValueError):
+                            bad.add(fd)
+                for fd, ev in poller.poll():
+                    if fd == self.poke_r:
+                        self.drain(fd)
+                    elif ev & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
+                        bad.add(fd)
+                    else:
+                        vp = pads[fd]
+                        try:
+                            plays = vp.read_ff()
+                        except OSError:
+                            bad.add(fd)
+                            continue
+                        if plays:
+                            with self.lock:
+                                self.played.append((vp, plays))
+                            self.poke(self.ready_w)
+        finally:
             with self.lock:
-                if self.closed:
-                    return
-                if self.seen != self.gen:
-                    bad = set()
-                pads, self.seen = dict(self.pads), self.gen
+                self.closed = True
                 self.lock.notify_all()
-            poller = select.poll()
-            poller.register(self.poke_r, select.POLLIN)
-            for fd in pads:
-                if fd not in bad:
-                    poller.register(fd, select.POLLIN)
-            for fd, ev in poller.poll():
-                if fd == self.poke_r:
-                    self.drain(fd)
-                elif ev & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
-                    bad.add(fd)
-                else:
-                    vp = pads[fd]
-                    plays = vp.read_ff()
-                    if plays:
-                        with self.lock:
-                            self.played.append((vp, plays))
-                        self.poke(self.ready_w)
 
     def close(self):
         with self.lock:
             self.closed = True
             self.lock.notify_all()
-        self.poke(self.poke_w)
+        try:
+            self.poke(self.poke_w)
+        except OSError:
+            pass
         self.thread.join(2.0)
         if not self.thread.is_alive():
             for fd in (self.poke_r, self.poke_w, self.fd, self.ready_w):
-                os.close(fd)
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass

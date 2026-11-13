@@ -157,6 +157,7 @@ import os
 import selectors
 import signal
 import socket
+import stat
 import struct
 import sys
 import threading
@@ -1160,6 +1161,19 @@ class Service:
         self.inotify = None
         self.listener = None
         self.running = True
+        self.closed = False
+        self.wake_r, self.wake_w = os.pipe()
+        for fd in (self.wake_r, self.wake_w):
+            os.set_blocking(fd, False)
+        self.sel.register(self.wake_r, selectors.EVENT_READ, ("wake", None))
+
+    def stop(self):
+        self.running = False
+        if self.wake_w is not None:
+            try:
+                os.write(self.wake_w, b"x")
+            except OSError:
+                pass
 
     def log(self, kind, **fields):
         self.log_f.write_line(json.dumps({"t": time.monotonic(), "kind": kind, **fields}) + "\n")
@@ -1167,10 +1181,17 @@ class Service:
     # ── setup ──
     def listen(self):
         path = self.args.listen
-        if os.path.exists(path):
-            os.remove(path)
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.bind(path)
+        old_umask = os.umask(0o177)
+        try:
+            s.bind(path)
+        finally:
+            os.umask(old_umask)
+        os.chmod(path, 0o600)
         s.listen(8)
         s.setblocking(False)
         self.listener = s
@@ -1418,11 +1439,12 @@ class Service:
         return vp
 
     def drop_virtual(self):
-        for slot, vp in sorted(self.virtual.items()):
-            self.ff.remove(vp)
+        for slot, vp in list(sorted(self.virtual.items())):
+            self.virtual.pop(slot, None)
+            if self.ff:
+                self.ff.remove(vp)
             vp.close()
             self.log("virtual_pad", slot=slot, gone=True)
-        self.virtual = {}
 
     def game_started(self):
         """A game launches: the library's numbering is its, and each
@@ -2040,6 +2062,14 @@ class Service:
                 self.client_io(obj, mask)
             elif kind == "sup":
                 self.sup_io(mask)
+            elif kind == "wake":
+                try:
+                    while os.read(self.wake_r, 64):
+                        pass
+                except OSError:
+                    pass
+        if not self.running:
+            return
         now = time.monotonic()
         if self.pump_at and self.pump_at[0] <= now:
             self.pump_at = [t for t in self.pump_at if t > now]
@@ -2116,37 +2146,61 @@ class Service:
                 self.handle_sup(msg)
 
     def run(self):
-        self.listen()
-        if self.sdl:
-            self.start_sdl()
-        self.log("input_start", pads=len(self.pads), pid=os.getpid())
         try:
+            self.listen()
+            if self.sdl:
+                self.start_sdl()
+            self.log("input_start", pads=len(self.pads), pid=os.getpid())
             while self.running:
                 self.step()
         finally:
             self.close()
 
     def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        self.running = False
         for c in list(self.clients):
             self.drop_client(c)
         now = time.monotonic()
         for p in self.pads.values():
             self.stop_motors(p, now)
             if p.switch:
-                os.close(p.switch.fd)
+                try:
+                    os.close(p.switch.fd)
+                except OSError:
+                    pass
                 p.switch = None
         self.sup_lost()
         if self.listener:
             self.listener.close()
+            self.listener = None
             try:
                 os.remove(self.args.listen)
             except OSError:
                 pass
         self.drop_virtual()
         if self.ff:
-            self.sel.unregister(self.ff.fd)
+            try:
+                self.sel.unregister(self.ff.fd)
+            except (KeyError, ValueError):
+                pass
             self.ff.close()
             self.ff = None
+        if self.wake_r is not None:
+            try:
+                self.sel.unregister(self.wake_r)
+            except (KeyError, ValueError):
+                pass
+        for attr in ("wake_r", "wake_w"):
+            fd = getattr(self, attr, None)
+            if fd is not None:
+                setattr(self, attr, None)
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
         for fd in [p.fd for p in self.pads.values() if p.fd is not None] + [self.inotify]:
             if fd is not None:
                 try:
@@ -2159,8 +2213,25 @@ class Service:
         self.log_f.close()
 
 
-def main():
-    rt = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+def runtime_dir(environ=None, uid=None, run_user_dir="/run/user"):
+    env = os.environ if environ is None else environ
+    xdg = env.get("XDG_RUNTIME_DIR")
+    if xdg:
+        return xdg
+    if uid is None:
+        uid = os.getuid()
+    cand = os.path.join(run_user_dir, str(uid))
+    try:
+        st = os.lstat(cand)
+        if stat.S_ISDIR(st.st_mode) and st.st_uid == uid:
+            return cand
+    except OSError:
+        pass
+    return "/tmp"
+
+
+def parse_args(argv=None, environ=None):
+    rt = runtime_dir(environ)
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--listen", default=os.path.join(rt, "couchmix-input.sock"))
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"), help="the supervisor's")
@@ -2170,14 +2241,31 @@ def main():
                         "'' for SDL's built-in mappings only)")
     p.add_argument("--pads-dir", default=virtualpad.PADS_DIR,
                    help="where a game's jail finds its virtual pads' nodes (made here as root, else by udev)")
-    args = p.parse_args()
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    return p.parse_args(argv)
+
+
+def main():
+    args = parse_args()
+    stopped = False
+    svc = None
+
+    def on_stop(*_):
+        nonlocal stopped
+        stopped = True
+        if svc is not None:
+            svc.stop()
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, on_stop)
     try:
         sdl = SDL()
     except OSError as e:
         print(f"couchmix-input: {e}", file=sys.stderr)
         return 1
-    Service(args, sdl).run()
+    svc = Service(args, sdl)
+    if stopped:
+        svc.stop()
+    svc.run()
     return 0
 
 

@@ -23,7 +23,10 @@ case $node in
   *) echo "couchmix-pad-node: not an event node: $node" >&2; exit 2 ;;
 esac
 major=${3:-}; minor=${4:-}
-case $major$minor in
+case $major in
+  ''|*[!0-9]*) echo "couchmix-pad-node: $node: no device number" >&2; exit 2 ;;
+esac
+case $minor in
   ''|*[!0-9]*) echo "couchmix-pad-node: $node: no device number" >&2; exit 2 ;;
 esac
 case $1 in

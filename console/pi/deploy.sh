@@ -19,16 +19,17 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$HOST" ] || { echo "$usage" >&2; exit 2; }
 cd "$(dirname "$0")/.."
-pi/claim.sh "$HOST" wait ${WHO:+"$WHO"} $NOWAIT
+pi/claim.sh "$HOST" wait ${WHO:+"$WHO"} ${NOWAIT:+"$NOWAIT"}
 rsync -az --delete \
   --exclude results/ --exclude 'carts/thirdparty/' --exclude '__pycache__/' \
   --exclude 'runner/couchmix-shim.so' --exclude 'runner/tests/walls/' --exclude 'runner/tests/*-stub.so' \
   --exclude 'runner/tests/shim*_test' --exclude 'runner/tests/local/' \
   --exclude 'runner/tests/toplevel/' \
-  ./ "$HOST:couchmix-console/"
-rsync -az --delete --exclude results/ --exclude '__pycache__/' ../launcher/ "$HOST:couchmix-launcher/"
-rsync -az --delete --exclude '__pycache__/' ../system/ "$HOST:couchmix-system/"
+  -- ./ "$HOST:couchmix-console/"
+rsync -az --delete --exclude results/ --exclude '__pycache__/' -- ../launcher/ "$HOST:couchmix-launcher/"
+rsync -az --delete --exclude '__pycache__/' -- ../system/ "$HOST:couchmix-system/"
 # The copies on the Pi have no .git: Settings > About reads these.
 rev=$(git describe --always --dirty --abbrev=12)
-ssh "$HOST" "for d in couchmix-console couchmix-launcher couchmix-system; do echo $rev > \$d/REVISION; done"
-ssh -t "$HOST" bash couchmix-console/pi/setup.sh
+rev_q="'"$(printf %s "$rev" | sed "s/'/'\\\\''/g")"'"
+ssh -- "$HOST" "for d in couchmix-console couchmix-launcher couchmix-system; do printf '%s\n' $rev_q > \"\$d/REVISION\"; done"
+ssh -t -- "$HOST" bash couchmix-console/pi/setup.sh

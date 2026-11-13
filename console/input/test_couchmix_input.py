@@ -2180,7 +2180,9 @@ class PadNodeTest(unittest.TestCase):
     def test_refusals(self):
         for args in (("add", "event17", 13, 81, "m4in-test/pad0"), ("add", "event17", 13, 81, "couchmix/pad10"),
                      ("add", "js0", 13, 81, "couchmix/pad0"), ("add", "event17", "x", 81, "couchmix/pad0"),
-                     ("eat", "event17", 13, 81)):
+                     ("add", "event17", 13, "x", "couchmix/pad0"), ("add", "event17", 13, "", "couchmix/pad0"),
+                     ("add", "event17", "", 81, "couchmix/pad0"), ("remove", "event17", 13),
+                     ("remove", "event17", 13, ""), ("eat", "event17", 13, 81)):
             self.assertEqual(self.run_node(*args).returncode, 2, args)
         self.assertEqual(self.nodes(), {})
 
@@ -2378,6 +2380,253 @@ class LogFile(unittest.TestCase):
         with open(path) as f:
             self.assertEqual([json.loads(line)["t"] for line in f], list(range(50)))
         log.close()
+
+
+class PadNodeValidationTest(unittest.TestCase):
+    """couchmix-pad-node argument validation before mknod (needs only sh)."""
+
+    SCRIPT = os.path.join(os.path.dirname(HERE), "pi", "udev", "couchmix-pad-node")
+
+    @unittest.skipUnless(shutil.which("sh"), "needs sh")
+    def test_major_and_minor_validated_separately(self):
+        tmp = tempfile.mkdtemp(prefix="m4in-padval-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        pads_dir = os.path.join(tmp, "pads")
+        for args in (
+            ("add", "event0", "13", "", "couchmix/pad0"),
+            ("add", "event0", "", "81", "couchmix/pad0"),
+            ("add", "event0", "13a", "81", "couchmix/pad0"),
+            ("add", "event0", "13", "81b", "couchmix/pad0"),
+            ("add", "event0", "-1", "81", "couchmix/pad0"),
+            ("remove", "event0", "13"),
+            ("remove", "event0", "13", ""),
+            ("remove", "event0", "", "81"),
+        ):
+            r = subprocess.run(["sh", self.SCRIPT, *args],
+                               env=dict(os.environ, COUCHMIX_PADS_DIR=pads_dir),
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 2, (args, r.stderr))
+            self.assertIn("no device number", r.stderr, args)
+
+
+class ForceFeedbackResilienceTest(unittest.TestCase):
+    """VirtualPad.read_ff() and ForceFeedback survive mid-rumble OSErrors."""
+
+    def make_vp_stub(self, ui):
+        import virtualpad
+        if not hasattr(ui, "fd"):
+            ui.fd = -1
+        vp = object.__new__(virtualpad.VirtualPad)
+        vp.slot = 0
+        vp.ui = ui
+        vp.effects = {}
+        vp.playing = None
+        vp.published = None
+        return vp
+
+    def test_read_ff_catches_oserror_on_upload_and_erase(self):
+        import virtualpad
+
+        ev_upload = types.SimpleNamespace(type=virtualpad.EV_UINPUT, code=virtualpad.UI_FF_UPLOAD, value=1)
+        ev_erase = types.SimpleNamespace(type=virtualpad.EV_UINPUT, code=virtualpad.UI_FF_ERASE, value=2)
+        ev_play = types.SimpleNamespace(type=virtualpad.EV_FF, code=7, value=1)
+
+        class FailBeginUI:
+            def read(self):
+                return [ev_upload, ev_erase, ev_play]
+
+            def begin_upload(self, _):
+                raise OSError(19, "No such device")
+
+            def begin_erase(self, _):
+                raise OSError(19, "No such device")
+
+        vp = self.make_vp_stub(FailBeginUI())
+        vp.effects[7] = (0x8000, 0x4000, 200)
+        self.assertEqual(vp.read_ff(), [(0x8000, 0x4000, 200)])
+
+        class FailEndUI:
+            def read(self):
+                return [ev_upload, ev_erase]
+
+            def begin_upload(self, _):
+                rumble = types.SimpleNamespace(strong_magnitude=0xAAAA, weak_magnitude=0x5555)
+                eff = types.SimpleNamespace(
+                    id=3,
+                    type=virtualpad.FF_RUMBLE,
+                    u=types.SimpleNamespace(ff_rumble_effect=rumble),
+                    ff_replay=types.SimpleNamespace(length=100),
+                )
+                return types.SimpleNamespace(effect=eff, retval=0)
+
+            def end_upload(self, _):
+                raise OSError(19, "No such device")
+
+            def begin_erase(self, _):
+                return types.SimpleNamespace(effect_id=3, retval=0)
+
+            def end_erase(self, _):
+                raise OSError(19, "No such device")
+
+        vp2 = self.make_vp_stub(FailEndUI())
+        vp2.playing = 3
+        self.assertEqual(vp2.read_ff(), [(0, 0, 0)])
+
+    @unittest.skipUnless(hasattr(__import__("select"), "poll"), "needs select.poll")
+    def test_force_feedback_isolates_per_pad_oserror_and_wakes_waiters_on_exit(self):
+        import select
+        import virtualpad
+
+        r_bad, w_bad = os.pipe()
+        r_good, w_good = os.pipe()
+        for fd in (r_bad, w_bad, r_good, w_good):
+            os.set_blocking(fd, False)
+            self.addCleanup(lambda f=fd: os.close(f) if not self._closed_fd(f) else None)
+
+        class BadPad:
+            fd = r_bad
+
+            def read_ff(self):
+                os.read(r_bad, 64)
+                raise OSError(19, "No such device")
+
+        class GoodPad:
+            fd = r_good
+
+            def read_ff(self):
+                os.read(r_good, 64)
+                return [(0xC000, 0x2000, 150)]
+
+        fb = virtualpad.ForceFeedback()
+        self.addCleanup(fb.close)
+        bad, good = BadPad(), GoodPad()
+        fb.add(bad)
+        fb.add(good)
+
+        os.write(w_bad, b"1")
+        time.sleep(0.05)
+        self.assertTrue(fb.thread.is_alive(), "per-pad OSError must not kill force-feedback thread")
+
+        os.write(w_good, b"1")
+        deadline = time.monotonic() + 2.0
+        got = []
+        while not got and time.monotonic() < deadline:
+            if select.select([fb.fd], [], [], 0.05)[0]:
+                got = fb.plays()
+        self.assertEqual(got, [(good, [(0xC000, 0x2000, 150)])])
+
+        t0 = time.monotonic()
+        fb.remove(bad, timeout=2.0)
+        self.assertLess(time.monotonic() - t0, 0.3)
+        fb.close()
+
+        # Simulate unexpected fatal error inside ForceFeedback.run: finally must
+        # set closed=True and wake remove() immediately instead of hanging.
+        class CrashPad:
+            fd = r_good
+
+            def read_ff(self):
+                os.read(r_good, 64)
+                raise RuntimeError("boom")
+
+        fb2 = virtualpad.ForceFeedback()
+        self.addCleanup(fb2.close)
+        crash = CrashPad()
+        old_hook = threading.excepthook
+        threading.excepthook = lambda _args: None
+        try:
+            fb2.add(crash)
+            os.write(w_good, b"1")
+            fb2.thread.join(1.0)
+        finally:
+            threading.excepthook = old_hook
+        self.assertFalse(fb2.thread.is_alive())
+        self.assertTrue(fb2.closed)
+        t0 = time.monotonic()
+        fb2.remove(crash, timeout=2.0)
+        self.assertLess(time.monotonic() - t0, 0.2)
+
+    @staticmethod
+    def _closed_fd(fd):
+        try:
+            os.fstat(fd)
+            return False
+        except OSError:
+            return True
+
+
+class RuntimeAndShutdownTest(unittest.TestCase):
+    """runtime_dir fallback, 0600 socket mode, and clean SIGTERM virtual-pad cleanup."""
+
+    def test_runtime_dir_prefers_xdg_then_run_user_uid_then_tmp(self):
+        tmp = tempfile.mkdtemp(prefix="m4in-rt-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        uid = os.getuid()
+        user_dir = os.path.join(tmp, str(uid))
+        os.makedirs(user_dir, mode=0o700)
+
+        self.assertEqual(ci.runtime_dir({"XDG_RUNTIME_DIR": "/custom/xdg"}, uid=uid, run_user_dir=tmp), "/custom/xdg")
+        self.assertEqual(ci.runtime_dir({}, uid=uid, run_user_dir=tmp), user_dir)
+        self.assertEqual(ci.runtime_dir({"XDG_RUNTIME_DIR": ""}, uid=uid, run_user_dir=tmp), user_dir)
+        # Wrong UID falls back to /tmp.
+        self.assertEqual(ci.runtime_dir({}, uid=uid + 1, run_user_dir=tmp), "/tmp")
+        # Symlink is rejected in favor of /tmp.
+        sym_root = os.path.join(tmp, "sym")
+        os.makedirs(sym_root)
+        os.symlink(user_dir, os.path.join(sym_root, str(uid)))
+        self.assertEqual(ci.runtime_dir({}, uid=uid, run_user_dir=sym_root), "/tmp")
+
+    def test_listen_socket_is_mode_0600_and_stop_cleans_virtual_pads(self):
+        import stat as stat_mod
+
+        tmp = tempfile.mkdtemp(prefix="m4in-stop-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        sock_path = os.path.join(tmp, "input.sock")
+        pads_dir = os.path.join(tmp, "pads")
+        os.makedirs(pads_dir)
+        fake_node = os.path.join(pads_dir, "event0")
+        with open(fake_node, "w") as f:
+            f.write("clone")
+
+        closed_slots = []
+
+        class FakeVP:
+            slot = 0
+
+            def close(self):
+                closed_slots.append(self.slot)
+                if os.path.exists(fake_node):
+                    os.remove(fake_node)
+
+        args = types.SimpleNamespace(listen=sock_path, socket=os.path.join(tmp, "sup.sock"),
+                                     results=tmp, mappings="", pads_dir=pads_dir)
+        svc = ci.Service(args)
+        svc.virtual[0] = FakeVP()
+        started = threading.Event()
+        orig_listen = svc.listen
+
+        def listen_and_flag():
+            orig_listen()
+            started.set()
+
+        svc.listen = listen_and_flag
+        t = threading.Thread(target=svc.run, daemon=True)
+        t.start()
+        self.assertTrue(started.wait(2.0))
+        self.assertEqual(stat_mod.S_IMODE(os.stat(sock_path).st_mode), 0o600)
+
+        # Repeated stop() calls (as from repeated SIGTERMs) wake select() cleanly
+        # and run close() -> drop_virtual() exactly once.
+        svc.stop()
+        svc.stop()
+        t.join(2.0)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(closed_slots, [0])
+        self.assertFalse(os.path.exists(fake_node))
+        self.assertFalse(os.path.exists(sock_path))
+        # Idempotent close().
+        svc.close()
+        self.assertEqual(closed_slots, [0])
 
 
 if __name__ == "__main__":

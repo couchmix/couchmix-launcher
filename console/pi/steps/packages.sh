@@ -9,6 +9,9 @@ PKGS_RUNTIME=(
   libsdl3-0 libsdl3-image0 libsdl3-ttf0
   libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libgbm1 libvulkan1 mesa-vulkan-drivers
   libgl1 libopengl0 libglu1-mesa
+  # libpipewire-0.3-0t64 stays here even though games only receive pulse/native:
+  # libsdl3-0 and libopenal1 link against it at load time before falling back
+  # to PulseAudio.
   libopenal1 libpipewire-0.3-0t64 libdecor-0-0 libwayland-egl1 libasound2t64 libpulse0
   # What GLFW links on Linux (Defold's engine, and ports built on it): X11
   # even on Wayland, and OpenGL ES 1 beside 2. The console has the X11

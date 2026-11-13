@@ -14,7 +14,11 @@
 # look at the Pi is a short ssh call, so a claim.sh stopped halfway leaves
 # nothing on the Pi that would take it later.
 set -eu
-HOST=${1:?usage: pi/claim.sh user@host [WHO WHAT MINUTES | release WHO | wait [WHO]] [--no-wait]}
+usage="usage: pi/claim.sh user@host [WHO WHAT MINUTES | release WHO | wait [WHO]] [--no-wait]"
+HOST=${1:?$usage}
+case $HOST in
+  -*) echo "$usage" >&2; exit 2 ;;
+esac
 shift
 PY="$(dirname "$0")/claim.py"
 POLL=${COUCHMIX_CLAIM_POLL:-15}
@@ -30,7 +34,7 @@ cmd="$cmd --no-wait"
 
 last=
 while :; do
-  out=$(ssh "$HOST" "$cmd" < "$PY") && rc=0 || rc=$?
+  out=$(ssh -- "$HOST" "$cmd" < "$PY") && rc=0 || rc=$?
   if [ "$rc" -ne 75 ]; then
     [ -z "$last" ] || [ "$rc" -ne 0 ] || echo "The Pi's claim is gone; going on."
     [ -z "$out" ] || printf '%s\n' "$out"
