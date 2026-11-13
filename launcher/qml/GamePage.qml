@@ -50,6 +50,7 @@ Fader {
         Text {
             objectName: "pageName"
             width: parent.width
+            textFormat: Text.PlainText
             text: page.info.name || ""
             color: Theme.text
             font.family: Theme.sans
@@ -85,6 +86,7 @@ Fader {
                 objectName: "pageState"
                 x: stateLine.marked ? 44 * page.u : 0
                 width: parent.width - x
+                textFormat: Text.PlainText
                 text: page.status.status || ""
                 color: page.toneColor(page.status.tone)
                 font.family: Theme.sans
@@ -99,6 +101,7 @@ Fader {
         Text {
             width: parent.width
             visible: text !== ""
+            textFormat: Text.PlainText
             text: page.status.detail || ""
             color: Theme.muted
             font.family: Theme.sans
@@ -181,6 +184,7 @@ Fader {
                     anchors.verticalCenter: parent.verticalCenter
                     width: parent.width - 62 * page.u
                     elide: Text.ElideRight
+                    textFormat: Text.PlainText
                     text: parent.modelData
                     color: Theme.text
                     font.family: Theme.sans
@@ -213,6 +217,7 @@ Fader {
                 Text {
                     id: label
                     width: 200 * page.u
+                    textFormat: Text.PlainText
                     text: parent.modelData.label
                     color: Theme.muted
                     font.family: Theme.sans
@@ -224,6 +229,7 @@ Fader {
                     id: value
                     x: 220 * page.u
                     width: parent.width - x
+                    textFormat: Text.PlainText
                     text: parent.modelData.value
                     color: Theme.text
                     font.family: Theme.sans
@@ -244,6 +250,7 @@ Fader {
                 required property string modelData
                 width: details.width
                 opacity: y + height <= details.room ? 1 : 0
+                textFormat: Text.PlainText
                 text: modelData
                 color: Theme.muted
                 font.family: Theme.sans

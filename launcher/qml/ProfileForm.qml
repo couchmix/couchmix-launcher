@@ -29,6 +29,7 @@ Fader {
     Text {
         x: form.edge
         y: 160 * form.u
+        textFormat: Text.PlainText
         text: form.f.title || ""
         color: Theme.text
         font.family: Theme.sans
@@ -39,6 +40,7 @@ Fader {
     Text {
         x: form.edge
         y: 222 * form.u
+        textFormat: Text.PlainText
         text: form.f.line || ""
         color: Theme.muted
         font.family: Theme.sans
@@ -70,12 +72,13 @@ Fader {
         TextMetrics {
             id: before
             font: nameText.font
-            text: (form.f.text || "").substring(0, form.f.cursor || 0)
+            text: form.f.before !== undefined ? form.f.before : (form.f.text || "").substring(0, form.f.cursor || 0)
         }
         Text {
             id: nameText
             x: 31 * form.u
             anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
             text: form.f.text || ""
             color: Theme.text
             font.family: Theme.sans
@@ -116,6 +119,7 @@ Fader {
             x: note.bad ? 40 * form.u : 0
             anchors.verticalCenter: parent.verticalCenter
             width: parent.width - x
+            textFormat: Text.PlainText
             text: form.f.note || ""
             color: form.toneColor(form.f.tone)
             font.family: Theme.sans
@@ -168,6 +172,7 @@ Fader {
             Text {
                 id: delText
                 anchors.centerIn: parent
+                textFormat: Text.PlainText
                 text: "Delete profile"
                 color: Theme.coralOnPanel
                 font.family: Theme.sans
@@ -204,6 +209,7 @@ Fader {
                     width: parent.width - 16 * form.u
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideRight
+                    textFormat: Text.PlainText
                     // Done reads Next in the first-time setup (f.done).
                     text: parent.done && form.f.done ? form.f.done
                           : form.shift ? parent.modelData.upper : parent.modelData.label

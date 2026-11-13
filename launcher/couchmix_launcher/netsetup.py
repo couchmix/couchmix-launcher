@@ -391,7 +391,7 @@ class NetSetup:
         j = self.net_job
         if not j or j.get("n") is not None or j.get("done") or j["kind"] != rt[5:]:
             return
-        if msg.get("ok") and isinstance(msg.get("n"), int):
+        if msg.get("ok") and isinstance(msg.get("n"), int) and not isinstance(msg.get("n"), bool):
             j["n"] = msg["n"]
             job = (self.net or {}).get("job") or {}
             if job.get("n") == j["n"] and job.get("state") == "done":
@@ -401,6 +401,16 @@ class NetSetup:
             self.log("system_refused", cmd=rt, error=err)
             self.job_over({"kind": j["kind"], "ssid": j["ssid"], "state": "done", "result": "failed",
                            "error": "busy" if err == "busy" else "failed", "back_to": None})
+
+    def on_net_down(self):
+        """couchmix-system disconnected: any in-flight join or forget is over
+        as lost, even before its reply gave it an n or after leaving the
+        join screen."""
+        j = self.net_job
+        if j and not j.get("done"):
+            self.log("wifi_job_lost", n=j.get("n"), now=None)
+            self.job_over({"n": j.get("n"), "kind": j["kind"], "ssid": j["ssid"], "state": "done",
+                           "result": "failed", "error": "lost", "back_to": None, "failed": j.get("failed")})
 
     def net_busy(self):
         """A join or forget of ours is under way: said, and nothing else
@@ -711,7 +721,8 @@ class NetSetup:
             note, tone = "", "dim"
         shown = kb.shown()
         return {"title": self.safe_text(w["ssid"], 64), "line": "Type the network's password. A keyboard works too.",
-                "text": shown, "cursor": kb.cursor, "shift": kb.shift, "hidden": kb.hidden,
+                "text": shown, "cursor": kb.cursor, "before": kb.before(), "after": kb.after(),
+                "utf16_cursor": kb.utf16_cursor(), "shift": kb.shift, "hidden": kb.hidden,
                 "show": "Show" if kb.hidden else "Hide",
                 "row": -1 if k is None else kb.row, "col": 0 if k is None else k.col,
                 "span": osk.COLS if k is None else k.span, "note": note, "tone": tone,
@@ -778,11 +789,15 @@ class NetSetup:
 
     def join_screen_closed(self):
         """The join screen closed by something besides its own buttons:
-        Home, or Who's playing as the screen wakes from off. A result that
-        came in while the screen was dark hasn't been seen: it's said."""
+        Home, pairing, or Who's playing as the screen wakes from off. A
+        result that came in while the screen was dark hasn't been seen: it's
+        said; one already seen on the screen is cleared."""
         j = self.net_job
-        if j and j.get("done") and j.get("dark") and j["kind"] == "join":
-            self.say_join(j)
+        if j and j.get("done") and j["kind"] == "join":
+            if j.get("dark"):
+                self.say_join(j)
+            else:
+                self.net_job = None
 
     def join_screen_seen(self):
         """Woken with the join screen still up: its result is seen there."""

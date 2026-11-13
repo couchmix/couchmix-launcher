@@ -81,6 +81,7 @@ Item {
         transformOrigin: Item.Left
         elide: Text.ElideRight
         maximumLineCount: 1
+        textFormat: Text.PlainText
         text: tile.name
         color: tile.art ? (tile.cover.title || Theme.text) : Theme.text
         font.family: Theme.sans
@@ -123,6 +124,7 @@ Item {
             width: badge.width - 70 * tile.u
             elide: Text.ElideRight
             visible: !badge.bare
+            textFormat: Text.PlainText
             text: badge.words
             color: Theme.tone(tile.tone)
             font.family: Theme.sans

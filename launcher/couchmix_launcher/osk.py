@@ -287,6 +287,17 @@ class Keyboard:
         """The field as it's drawn: a hidden password as dots."""
         return "\u2022" * len(self.text) if self.password and self.hidden else self.text
 
+    def before(self):
+        """What's before the caret, as drawn (so QML never slices UTF-16 by
+        a Python codepoint offset)."""
+        return self.shown()[:self.cursor]
+
+    def after(self):
+        return self.shown()[self.cursor:]
+
+    def utf16_cursor(self):
+        return len(self.before().encode("utf-16-le")) // 2
+
     def ready(self):
         """Something to submit: more than a bare scheme."""
         v = self.value()

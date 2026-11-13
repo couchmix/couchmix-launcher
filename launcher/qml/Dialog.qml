@@ -45,6 +45,7 @@ Item {
                 objectName: "dialogTitle"
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
+                textFormat: Text.PlainText
                 text: dlg.info.title || ""
                 color: Theme.text
                 font.family: Theme.sans
@@ -75,6 +76,7 @@ Item {
                     anchors.horizontalCenter: parent.horizontalCenter
                     width: dlg.info.kind === "network" ? parent.width : Theme.balanced(text, parent.width, bodyFm)
                     horizontalAlignment: Text.AlignHCenter
+                    textFormat: Text.PlainText
                     text: dlg.info.body || ""
                     color: Theme.muted
                     font.family: Theme.sans
@@ -131,6 +133,7 @@ Item {
             width: Math.min(implicitWidth, a.width - 60 * dlg.u)
             horizontalAlignment: Text.AlignHCenter
             elide: Text.ElideRight
+            textFormat: Text.PlainText
             text: a.text
             color: Theme.text
             font.family: Theme.sans

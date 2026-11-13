@@ -30,8 +30,12 @@ posting, never sending.
 import threading
 import time
 
-from PySide6.QtCore import QEvent, QObject, QSize, QTimer
-from PySide6.QtGui import QExposeEvent, QGuiApplication, QRegion, QResizeEvent, QWindow
+try:
+    from PySide6.QtCore import QEvent, QObject, QSize, QTimer
+    from PySide6.QtGui import QExposeEvent, QGuiApplication, QRegion, QResizeEvent, QWindow
+except ImportError:  # the logic tests run without Qt
+    QObject = object
+    QEvent = QSize = QTimer = QExposeEvent = QGuiApplication = QRegion = QResizeEvent = QWindow = None
 
 FRAMES_EVERY_S = 3.0
 SLOW_SWAP_S = 0.08
@@ -58,8 +62,8 @@ class Gate(QObject):
     covered window never gets: the GUI thread stopped for 100 ms after
     every Resume."""
 
-    HELD = (QEvent.Type.UpdateRequest, QEvent.Type.Expose, QEvent.Type.Resize)
-    HELD_STILL = (QEvent.Type.Expose, QEvent.Type.Resize)
+    HELD = (QEvent.Type.UpdateRequest, QEvent.Type.Expose, QEvent.Type.Resize) if QEvent is not None else ()
+    HELD_STILL = (QEvent.Type.Expose, QEvent.Type.Resize) if QEvent is not None else ()
 
     def __init__(self, view, backend):
         super().__init__()
@@ -200,6 +204,8 @@ class Frames:
         self.sync_frozen = False
         self.sync_look = None
         self.sync_seq = 0
+        self.sync_state = "idle"
+        self.sync_launch_cmd = False
         self.launch_seq = None  # the look_seq whose starting screen was logged
         self.sync_sleep = 0  # the backend's sleep_done at the sync: a veil whose fade is over
         self.sleep_said = 0  # the last of those reported out
@@ -216,9 +222,12 @@ class Frames:
 
     def synced(self):
         b = self.b
+        c = b.console
         self.sync_frozen = b.gate.closed
         self.sync_look = b.look_
         self.sync_seq = b.look_seq
+        self.sync_state = c.state
+        self.sync_launch_cmd = bool(c.launch_cmd)
         self.sync_sleep = b.sleep_done
         self.sync_anims = bool(b.anims)
         self.sync_ui = any(n not in b.LOOPS for n in b.anims)
@@ -240,7 +249,7 @@ class Frames:
         rendered, self.rendered = self.rendered, None
         if rendered is not None and t - rendered >= SLOW_SWAP_S:
             self.log("slow_swap", t=t, ms=round((t - rendered) * 1000, 1), look=self.sync_look,
-                     state=self.b.console.state)
+                     state=self.sync_state)
         if self.first:
             self.first = False
             self.log("first_frame", t=t, since_start_s=round(t - self.b.started, 3),
@@ -252,13 +261,13 @@ class Frames:
             self.log("first_content", t=t, since_start_s=round(t - self.b.started, 3))
         if self.sync_frozen:
             self.frozen_count += 1
-            self.log("hidden_frame", t=t, state=self.b.console.state, swaps=self.count)
+            self.log("hidden_frame", t=t, state=self.sync_state, swaps=self.count)
         if self.paint is not None:
             self.log("painted", t=t, state=self.paint)
             self.paint = None
         if self.sync_look == "clear":
             self.b.clearDrawn.emit(self.sync_seq)
-            if self.b.console.launch_cmd:
+            if self.sync_launch_cmd:
                 self.b.cleared.emit()
         if self.sync_sleep != self.sleep_said:
             # The screen's veil at its end (dim, or black before the output
@@ -267,7 +276,7 @@ class Frames:
             self.b.sleepDrawn.emit(self.sync_sleep)
         if self.sync_look == "launching" and self.launch_seq != self.sync_seq:
             self.launch_seq = self.sync_seq
-            self.log("launch_shown", t=t, state=self.b.console.state)
+            self.log("launch_shown", t=t, state=self.sync_state)
             self.b.launchDrawn.emit()
         if self.last is not None and self.prev_anims and self.sync_anims:
             self.dts.append(t - self.last)

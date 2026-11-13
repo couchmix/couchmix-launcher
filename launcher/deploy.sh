@@ -14,16 +14,24 @@ while [ $# -gt 0 ]; do
   case $1 in
     --who) [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }; WHO=$2; shift 2 ;;
     --no-wait) NOWAIT=--no-wait; shift ;;
+    --) shift; break ;;
     -*) echo "$usage" >&2; exit 2 ;;
     *) break ;;
   esac
 done
 [ $# -ge 1 ] || { echo "$usage" >&2; exit 2; }
 HOST=$1
+case $HOST in
+  -*) echo "$usage" >&2; exit 2 ;;
+esac
 shift
 cd "$(dirname "$0")"
-../console/pi/claim.sh "$HOST" wait ${WHO:+"$WHO"} $NOWAIT
-rsync -az --delete --exclude results/ --exclude '__pycache__/' ./ "$HOST:couchmix-launcher/"
+../console/pi/claim.sh "$HOST" wait ${WHO:+"$WHO"} ${NOWAIT:+"$NOWAIT"}
+rsync -az --delete --exclude results/ --exclude '__pycache__/' -- ./ "$HOST:couchmix-launcher/"
 # The copy on the Pi has no .git: Settings > About reads this.
-git describe --always --dirty --abbrev=12 | ssh "$HOST" 'cat > couchmix-launcher/REVISION'
-ssh -t "$HOST" bash couchmix-launcher/install-pi.sh "$@"
+git describe --always --dirty --abbrev=12 | ssh -- "$HOST" 'cat > couchmix-launcher/REVISION'
+cmd="bash couchmix-launcher/install-pi.sh"
+for a in "$@"; do
+  cmd="$cmd '$(printf %s "$a" | sed "s/'/'\\\\''/g")'"
+done
+ssh -t -- "$HOST" "$cmd"

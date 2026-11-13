@@ -44,6 +44,7 @@ Fader {
             Text {
                 objectName: "devTitle"
                 anchors.centerIn: parent
+                textFormat: Text.PlainText
                 text: dev.info.title || ""
                 color: Theme.text
                 font.family: Theme.sans
@@ -74,6 +75,7 @@ Fader {
                 wrapMode: Text.Wrap
                 lineHeightMode: Text.FixedHeight
                 lineHeight: 44.8 * dev.u
+                textFormat: Text.PlainText
                 text: dev.info.line || ""
                 color: Theme.muted
                 font.family: Theme.sans
@@ -96,6 +98,7 @@ Fader {
                 objectName: "devCodeDigits"
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: 28 * dev.u
+                textFormat: Text.PlainText
                 text: dev.info.code || ""
                 color: Theme.text
                 font.family: Theme.sans
@@ -107,6 +110,7 @@ Fader {
                 objectName: "devCommand"
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: 172 * dev.u
+                textFormat: Text.PlainText
                 text: dev.info.command || ""
                 color: Theme.muted
                 font.family: Theme.sans
@@ -136,6 +140,7 @@ Fader {
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideRight
+                    textFormat: Text.PlainText
                     text: dev.key.comment || ""
                     color: Theme.muted
                     font.family: Theme.sans
@@ -147,6 +152,7 @@ Fader {
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WrapAnywhere
+                    textFormat: Text.PlainText
                     text: dev.key.fingerprint || ""
                     color: Theme.text
                     font.family: Theme.sans
@@ -159,6 +165,7 @@ Fader {
                     visible: text !== ""
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
+                    textFormat: Text.PlainText
                     text: dev.key.peer || ""
                     color: Theme.muted
                     font.family: Theme.sans
@@ -222,6 +229,7 @@ Fader {
                     objectName: "devStatusText"
                     width: parent.width
                     wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
                     text: dev.status.text || ""
                     color: dev.ink(dev.status.tone === "busy" ? "muted" : dev.status.tone)
                     font.family: Theme.sans
@@ -233,6 +241,7 @@ Fader {
                     visible: text !== ""
                     width: parent.width
                     elide: Text.ElideMiddle
+                    textFormat: Text.PlainText
                     text: dev.status.detail || ""
                     color: Theme.muted
                     font.family: Theme.sans
@@ -277,6 +286,7 @@ Fader {
                             id: label
                             x: 32 * dev.u
                             anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
                             text: parent.modelData.label
                             color: Theme.text
                             font.family: Theme.sans
@@ -291,6 +301,7 @@ Fader {
                             width: Math.min(implicitWidth, parent.width - label.width - 96 * dev.u)
                             horizontalAlignment: Text.AlignRight
                             elide: Text.ElideMiddle
+                            textFormat: Text.PlainText
                             text: parent.modelData.detail
                             color: dev.ink(parent.modelData.tone)
                             font.family: Theme.sans
@@ -320,6 +331,7 @@ Fader {
                 width: Theme.balanced(text, parent.width, noteFm)
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
+                textFormat: Text.PlainText
                 text: dev.info.note || ""
                 color: dev.info.tone === "bad" ? Theme.coral : Theme.muted
                 font.family: Theme.sans
@@ -347,6 +359,7 @@ Fader {
                     fill: Theme.raised
                     Text {
                         anchors.centerIn: parent
+                        textFormat: Text.PlainText
                         text: parent.modelData
                         color: Theme.text
                         font.family: Theme.sans

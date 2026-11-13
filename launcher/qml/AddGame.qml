@@ -25,6 +25,7 @@ Fader {
     Text {
         x: kbs.edge
         y: 160 * kbs.u
+        textFormat: Text.PlainText
         text: "Add a game"
         color: Theme.text
         font.family: Theme.sans
@@ -37,6 +38,7 @@ Fader {
         y: 222 * kbs.u
         width: kbs.width - 2 * kbs.edge
         elide: Text.ElideRight
+        textFormat: Text.PlainText
         text: "Type the address of a .cmx file. A keyboard works too, and Ctrl+V pastes."
         color: Theme.muted
         font.family: Theme.sans
@@ -57,7 +59,7 @@ Fader {
         TextMetrics {
             id: before
             font: fieldText.font
-            text: (kbs.kb.text || "").substring(0, kbs.kb.cursor || 0)
+            text: kbs.kb.before !== undefined ? kbs.kb.before : (kbs.kb.text || "").substring(0, kbs.kb.cursor || 0)
         }
 
         // The address scrolls so the caret stays in the field; scrolled, a
@@ -75,6 +77,7 @@ Fader {
                 id: dots
                 visible: inside.over
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: "…"
                 color: Theme.muted
                 font: fieldText.font
@@ -91,6 +94,7 @@ Fader {
                     id: fieldText
                     x: -clipper.shift
                     anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
                     text: kbs.kb.text || ""
                     color: Theme.text
                     font.family: Theme.sans
@@ -134,6 +138,7 @@ Fader {
             x: note.bad ? 40 * kbs.u : 0
             anchors.verticalCenter: parent.verticalCenter
             width: parent.width - x
+            textFormat: Text.PlainText
             text: kbs.kb.note || ""
             color: kbs.toneColor(kbs.kb.tone)
             font.family: Theme.sans
@@ -170,6 +175,7 @@ Fader {
                     width: parent.width - 16 * kbs.u
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideRight
+                    textFormat: Text.PlainText
                     text: kbs.shift ? parent.modelData.upper : parent.modelData.label
                     color: parent.done ? Theme.onAccent : parent.lit ? Theme.ground : Theme.text
                     font.family: Theme.sans

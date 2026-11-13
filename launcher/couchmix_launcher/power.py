@@ -21,7 +21,14 @@ device three times after each pad came or went held the GUI thread for
 import os
 import subprocess
 
-from PySide6.QtCore import QFileSystemWatcher, QObject, QSocketNotifier, QTimer
+try:
+    from PySide6.QtCore import QFileSystemWatcher, QObject, QSocketNotifier, QTimer
+except ImportError:  # the logic tests run without Qt
+    class QObject:
+        def __init__(self, parent=None):
+            self._parent = parent
+
+    QFileSystemWatcher = QSocketNotifier = QTimer = None
 
 POWER_BUTTONS = ("pwr_button", "rk805 pwrkey", "Couchmix Test Power Button")  # Pi 5, ROCK 5C, and the bench
 INPUT_DIR = "/dev/input"
@@ -62,7 +69,11 @@ class PowerButton(QObject):
         super().__init__(parent)
         self.on_press = on_press
         self.inhibitor = None
+        self.watcher = None
         self.devs = {}  # path -> (InputDevice, QSocketNotifier)
+        self.closed = False
+        if not load_evdev():
+            return
         try:
             self.inhibitor = subprocess.Popen(
                 ["systemd-inhibit", "--what=handle-power-key", "--who=Couchmix Launcher",
@@ -70,19 +81,63 @@ class PowerButton(QObject):
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             pass
-        if not load_evdev():
-            return
         self.watcher = QFileSystemWatcher(self)
         if os.path.isdir(INPUT_DIR):
             self.watcher.addPath(INPUT_DIR)
         self.watcher.directoryChanged.connect(self.changed)
         self.rescan()
 
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        if self.watcher is not None:
+            try:
+                self.watcher.directoryChanged.disconnect(self.changed)
+            except (RuntimeError, TypeError):
+                pass
+            dirs = list(self.watcher.directories())
+            if dirs:
+                self.watcher.removePaths(dirs)
+            self.watcher.deleteLater()
+            self.watcher = None
+        for _path, (d, n) in list(self.devs.items()):
+            n.setEnabled(False)
+            n.deleteLater()
+            try:
+                d.close()
+            except OSError:
+                pass
+        self.devs.clear()
+        if self.inhibitor is not None:
+            inh, self.inhibitor = self.inhibitor, None
+            if inh.stdin is not None:
+                try:
+                    inh.stdin.close()
+                except OSError:
+                    pass
+            try:
+                if inh.poll() is None:
+                    inh.terminate()
+                inh.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                try:
+                    inh.kill()
+                    inh.wait(timeout=0.5)
+                except OSError:
+                    pass
+            except OSError:
+                pass
+
     def changed(self, _path):
+        if self.closed:
+            return
         for ms in RESCAN_AFTER_MS:
-            QTimer.singleShot(ms, self.rescan)
+            QTimer.singleShot(ms, self, self.rescan)
 
     def rescan(self):
+        if self.closed:
+            return
         try:
             paths = list_devices()
         except OSError:
@@ -106,6 +161,8 @@ class PowerButton(QObject):
             self.devs[path] = (d, n)
 
     def read(self, path):
+        if self.closed or path not in self.devs:
+            return
         d, n = self.devs[path]
         hit = False
         try:

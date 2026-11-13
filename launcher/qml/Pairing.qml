@@ -48,6 +48,7 @@ Fader {
             Text {
                 objectName: "pairTitle"
                 anchors.centerIn: parent
+                textFormat: Text.PlainText
                 text: pair.info.title || ""
                 color: Theme.text
                 font.family: Theme.sans
@@ -87,6 +88,7 @@ Fader {
                 wrapMode: Text.Wrap
                 lineHeightMode: Text.FixedHeight
                 lineHeight: 44.8 * pair.u
+                textFormat: Text.PlainText
                 text: pair.info.line || ""
                 color: Theme.muted
                 font.family: Theme.sans
@@ -154,6 +156,7 @@ Fader {
                                 objectName: "pairRowLabel"
                                 width: Math.min(implicitWidth, words.room - player.width)
                                 elide: Text.ElideRight
+                                textFormat: Text.PlainText
                                 text: row.modelData.label
                                 color: Theme.text
                                 font.family: Theme.sans
@@ -163,6 +166,7 @@ Fader {
                             Text {
                                 id: player
                                 visible: text !== ""
+                                textFormat: Text.PlainText
                                 text: row.modelData.player ? " · " + row.modelData.player : ""
                                 color: Theme.text
                                 font.family: Theme.sans
@@ -191,6 +195,7 @@ Fader {
                             anchors.verticalCenter: parent.verticalCenter
                             width: Math.min(implicitWidth, parent.width * 0.55)
                             elide: Text.ElideRight
+                            textFormat: Text.PlainText
                             text: row.modelData.status
                             color: pair.ink(row.modelData.tone)
                             font.family: Theme.sans
@@ -262,6 +267,7 @@ Fader {
                         anchors.verticalCenter: parent.verticalCenter
                         width: parent.width - x - 32 * pair.u
                         wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
                         text: pair.info.status || ""
                         color: pair.bad ? Theme.coralOnPanel : Theme.muted
                         font.family: Theme.sans
@@ -283,6 +289,7 @@ Fader {
             fill: Theme.raised
             Text {
                 anchors.centerIn: parent
+                textFormat: Text.PlainText
                 text: pair.info.done || "Done"
                 color: Theme.text
                 font.family: Theme.sans

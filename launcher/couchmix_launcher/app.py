@@ -49,25 +49,29 @@ os.environ.setdefault("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1")
 # (milestone 014's review).
 os.environ.setdefault("QSG_DISTANCEFIELD_ANTIALIASING", "gray")
 
-from PySide6.QtCore import QUrl, Qt  # noqa: E402
-from PySide6.QtGui import QColor, QFontDatabase, QGuiApplication  # noqa: E402
-from PySide6.QtQuick import QQuickView  # noqa: E402
+try:
+    from PySide6.QtCore import QUrl, Qt  # noqa: E402
+    from PySide6.QtGui import QColor, QFontDatabase, QGuiApplication  # noqa: E402
+    from PySide6.QtQuick import QQuickView  # noqa: E402
+except ImportError:
+    QUrl = Qt = QColor = QFontDatabase = QGuiApplication = QQuickView = None
 
 from . import brand  # noqa: E402
-from .backend import Backend, default_socket  # noqa: E402
+from .backend import Backend, default_socket, runtime_dir  # noqa: E402
 from .log import Log  # noqa: E402
 from .render import Frames, Gate  # noqa: E402
 
 
 def parse_args(argv=None):
+    rt = runtime_dir()
     p = argparse.ArgumentParser(prog="couchmix_launcher", description=__doc__.split("\n")[0])
-    p.add_argument("--socket", default=default_socket("couchmix.sock"))
-    p.add_argument("--input-socket", default=default_socket("couchmix-input.sock"))
-    p.add_argument("--bt-socket", default=default_socket("couchmix-bt.sock"))
-    p.add_argument("--system-socket", default=default_socket("couchmix-system.sock"))
+    p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
+    p.add_argument("--input-socket", default=os.path.join(rt, "couchmix-input.sock"))
+    p.add_argument("--bt-socket", default=os.path.join(rt, "couchmix-bt.sock"))
+    p.add_argument("--system-socket", default=os.path.join(rt, "couchmix-system.sock"))
     p.add_argument("--state", default=os.path.expanduser("~/couchmix/launcher-state.json"),
                    help="where home's place and the appearance are kept across restarts")
-    p.add_argument("--boot-mark", default=default_socket("couchmix-whos-playing"),
+    p.add_argument("--boot-mark", default=os.path.join(rt, "couchmix-whos-playing"),
                    help="made once Who's playing has come up; the runtime directory empties at boot")
     p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))
     p.add_argument("--windowed", action="store_true")

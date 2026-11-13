@@ -22,6 +22,7 @@ Fader {
         objectName: "whosTitle"
         anchors.horizontalCenter: parent.horizontalCenter
         y: 228 * who.u
+        textFormat: Text.PlainText
         text: who.info.title || ""
         color: Theme.text
         font.family: Theme.sans
@@ -55,7 +56,14 @@ Fader {
                     scale: person.focused ? 1.08 : 1
                     Behavior on scale {
                         enabled: who.animate
-                        NumberAnimation { duration: Theme.quick; easing.type: Easing.OutCubic; onRunningChanged: backend.anim("focus", running) }
+                        NumberAnimation { id: grow; duration: Theme.quick; easing.type: Easing.OutCubic; onRunningChanged: backend.anim("focus", running) }
+                    }
+                    Connections {
+                        target: who
+                        function onAnimateChanged() {
+                            if (!who.animate && grow.running)
+                                grow.complete()
+                        }
                     }
 
                     // The ring: 6 px of accent, 5 px of ground inside it.
@@ -76,6 +84,7 @@ Fader {
                         ink: person.modelData.ink || Theme.text
                     }
                 }
+                Component.onDestruction: if (grow.running) backend.anim("focus", false)
                 Text {
                     objectName: "whosName"
                     anchors.horizontalCenter: parent.horizontalCenter
@@ -83,6 +92,7 @@ Fader {
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideRight
+                    textFormat: Text.PlainText
                     text: person.modelData.name || ""
                     color: person.focused ? Theme.text : Theme.muted
                     font.family: Theme.sans

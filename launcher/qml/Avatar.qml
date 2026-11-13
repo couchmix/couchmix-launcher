@@ -18,6 +18,7 @@ Rectangle {
     Text {
         objectName: "avatarInitial"
         anchors.centerIn: parent
+        textFormat: Text.PlainText
         text: av.initial
         color: av.ink
         font.family: Theme.sans

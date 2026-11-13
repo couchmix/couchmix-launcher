@@ -77,6 +77,8 @@ its region and city pickers, and the zone on the setup's last step.
 import json
 import math
 import os
+import stat
+import tempfile
 import time
 
 from . import covers
@@ -429,6 +431,60 @@ def write_place(path, place):
         except OSError:
             pass
         raise
+
+
+def runtime_dir():
+    """Where the runtime sockets and --boot-mark live when nothing says:
+    XDG_RUNTIME_DIR if set, else /run/user/<uid> if owned by us, else a
+    0o700 per-uid directory in the temp directory."""
+    rt = os.environ.get("XDG_RUNTIME_DIR")
+    if rt:
+        return rt
+    uid = os.getuid()
+    run_user = f"/run/user/{uid}"
+    try:
+        st = os.lstat(run_user)
+    except OSError:
+        st = None
+    if st is not None and stat.S_ISDIR(st.st_mode) and st.st_uid == uid and (st.st_mode & 0o022) == 0:
+        return run_user
+    fallback = os.path.join(tempfile.gettempdir(), f"couchmix-{uid}")
+    try:
+        os.mkdir(fallback, 0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(fallback)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
+        raise RuntimeError(f"unsafe runtime directory: {fallback}")
+    if (st.st_mode & 0o777) != 0o700:
+        os.chmod(fallback, 0o700)
+    return fallback
+
+
+def default_socket(name):
+    return os.path.join(runtime_dir(), name)
+
+
+def write_boot_mark(path, text):
+    """Write --boot-mark without following symlinks or touching anything
+    that isn't our own regular file."""
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        st = None
+    if st is not None and (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()):
+        raise OSError(f"unsafe boot mark path: {path}")
+    flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | os.O_TRUNC
+    fd = os.open(path, flags, 0o600)
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode) or fst.st_uid != os.getuid():
+            raise OSError(f"unsafe boot mark file: {path}")
+        os.fchmod(fd, 0o600)
+        os.write(fd, text.encode("utf-8"))
+    finally:
+        os.close(fd)
 
 
 class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens):
@@ -1099,8 +1155,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return max(0, min(idx, len(items) - 1))
 
     def row_index(self, items=None):
-        self.row_idx = self.find(self.row_items() if items is None else items, self.row_key, self.row_idx)
-        return self.row_idx
+        idx = self.find(self.row_items() if items is None else items, self.row_key, self.row_idx)
+        if self.place_pending is None:
+            self.row_idx = idx
+        return idx
 
     def all_index(self, items=None):
         self.all_idx = self.find(self.all_items() if items is None else items, self.all_key, self.all_idx)
@@ -1168,6 +1226,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.open_options(items[i][0], "home")
         if j != i:
             self.row_key, self.row_idx = items[j][0], j
+            self.place_pending = None
             self.log("focus_moved", screen="home", **{"from": i, "to": j})
 
     def press_bar(self, action):
@@ -1259,6 +1318,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.to_home()
         self.row_key = self.paused_key()
         self.row_idx = 0
+        self.place_pending = None
 
     def start_switch(self):
         """Yes to closing the suspended game for another: Quit (it saves),
@@ -1330,6 +1390,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def open_options(self, key, on):
         if key[0] not in ("game", "cart") or not self.option_items(key):
             return
+        if on == "home":
+            self.row_key = key
+            self.place_pending = None
+            self.row_index()
+        elif on == "all":
+            self.all_key = key
+            self.all_index()
         self.opts = {"key": key, "on": on, "idx": 0}
         self.log("options_open", key=list(key), on=on)
 
@@ -1390,6 +1457,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def close_all(self):
         self.row_key = ("all",)
+        self.place_pending = None
         self.set_screen("home")
 
     def press_all(self, action):
@@ -1468,6 +1536,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.all_key = ("game", gid)
         else:
             self.row_key = ("game", gid)
+            self.place_pending = None
         self.set_screen("game")
         self.send_game_cmd("game", gid)
         err = lib.error_of(self.page_rec, self.downloads.get(gid))
@@ -1659,6 +1728,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.launch_cmd = cmd
         self.begin_launch({k: cmd[k] for k in ("game", "cart") if k in cmd})
         self.log("play", **{k: v for k, v in cmd.items() if k != "cmd"})
+        self.check_sleep()
 
     def begin_launch(self, what):
         """What the starting screen names. Its clock starts with the first
@@ -1702,6 +1772,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.launch_cmd:  # not sent yet: nothing to stop
             self.launch_cmd = None
             self.starting = None
+            self.check_sleep()
             return
         if self.sup.send(cmd="quit", t=self.clock()):
             self.cancelling = True
@@ -1893,13 +1964,16 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.places[old] = {"focus": self.row_key, "index": self.row_idx}
         p = self.places.pop(new, None) or {"focus": None, "index": 0}
         self.row_key, self.row_idx = p["focus"], p["index"]
+        if self.place_pending is not None:
+            self.place_pending = dict(p)
         self.log("profile", id=new, **{"from": old}, ours=self.profile_sent == new)
         if self.profile_sent == new:
             self.profile_sent = None
             if self.at_screens() and self.screen in ("home", "whos", "profile"):
                 self.to_home()
                 self.row_key, self.row_idx = p["focus"], p["index"]
-        self.keep_place()
+        if self.place_pending is None:
+            self.keep_place()
 
     def check_boot(self):
         """Who's playing, once a boot, when the profiles first come in with
@@ -1908,14 +1982,22 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return
         self.boot_checked = True
         if self.boot_path:
-            if os.path.exists(self.boot_path):
-                return
             try:
-                os.makedirs(os.path.dirname(self.boot_path) or ".", exist_ok=True)
-                with open(self.boot_path, "w") as f:
-                    f.write(f"{self.profile or ''}\n")
+                st = os.lstat(self.boot_path)
+            except FileNotFoundError:
+                st = None
             except OSError as e:
                 self.log("boot_mark_error", error=str(e))
+                st = None
+            if st is not None:
+                if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid():
+                    return
+                self.log("boot_mark_error", error=f"unsafe boot mark path: {self.boot_path}")
+            else:
+                try:
+                    write_boot_mark(self.boot_path, f"{self.profile or ''}\n")
+                except OSError as e:
+                    self.log("boot_mark_error", error=str(e))
         if len(self.profiles) >= 2 and self.at_screens() and not self.powering and not self.setup_wanted:
             self.open_whos("boot")
 
@@ -1940,6 +2022,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.to_home()
                 if paused:
                     self.row_key, self.row_idx = paused, 0
+                    self.place_pending = None
             return
         if self.state == "paused":
             self.confirm = {"cmd": "profile_switch", "id": pid, "name": self.profile_name(pid),
@@ -2187,7 +2270,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.close_padtest("pairing")
         elif self.screen == "profile":
             self.close_pform("pairing") if not (self.pform and self.pform.setup) else None
-        elif self.screen in ("wifipass", "wifijoin"):
+        elif self.screen == "wifipass":
+            self.inp.send(cmd="quiet", on=False)
+            self.wifi = None
+        elif self.screen == "wifijoin":
+            self.join_screen_closed()
             self.wifi = None
         self.page = self.page_rec = None
         self.pair_why = why
@@ -3251,7 +3338,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         c = prof.color(f.color)
         return {"title": "Who's playing?" if f.setup else "Edit profile" if f.pid else "Add profile",
                 "line": "Type your name and choose a colour." if f.setup else "Type a name and choose a colour.",
-                "text": kb.text, "cursor": kb.cursor, "shift": kb.shift, "area": f.area,
+                "text": kb.text, "cursor": kb.cursor, "before": kb.before(), "after": kb.after(),
+                "utf16_cursor": kb.utf16_cursor(), "shift": kb.shift, "area": f.area,
                 "row": kb.row if k else -1, "col": k.col if k else 0, "span": k.span if k else osk.COLS,
                 "colors": [{"fill": x["fill"], "ink": x["ink"], "chosen": i == f.color}
                            for i, x in enumerate(prof.COLORS)],
@@ -3321,7 +3409,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             note, tone = "This is what you typed last time. Clear starts over.", "dim"
         else:
             note, tone = "", "dim"
-        return {"text": kb.text, "cursor": kb.cursor, "shift": kb.shift,
+        return {"text": kb.text, "cursor": kb.cursor, "before": kb.before(), "after": kb.after(),
+                "utf16_cursor": kb.utf16_cursor(), "shift": kb.shift,
                 "row": -1 if k is None else kb.row, "col": 0 if k is None else k.col,
                 "span": osk.COLS if k is None else k.span, "note": note, "tone": tone}
 
@@ -3696,6 +3785,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.dev = {}  # developer mode: not known until it's back
         self.tz = {}
         self.trial_until = self.trial_id = None
+        self.on_net_down()
         # A restart takes the service down with everything else, so the
         # screen stays as it is; if the service comes back instead, its
         # first state ends it.
@@ -4493,8 +4583,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         """The library is in. A restored game that's gone leaves focus at
         its position."""
         p, self.place_pending = self.place_pending, None
-        if p and self.row_key not in [k for k, _ in self.row_items()]:
-            self.row_idx = p["index"]
+        if p:
+            if self.row_key not in [k for k, _ in self.row_items()]:
+                self.row_idx = p["index"]
+            self.row_index()
+            self.keep_place()
 
     def place(self):
         """Home's place for the profile playing (and which it is, once the

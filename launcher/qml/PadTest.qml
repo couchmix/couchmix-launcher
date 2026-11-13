@@ -35,6 +35,7 @@ Fader {
             Text {
                 objectName: "testTitle"
                 anchors.centerIn: parent
+                textFormat: Text.PlainText
                 text: test.info.title || ""
                 color: Theme.text
                 font.family: Theme.sans
@@ -51,6 +52,7 @@ Fader {
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
             elide: Text.ElideRight
+            textFormat: Text.PlainText
             text: test.info.line || ""
             color: Theme.muted
             font.family: Theme.sans
@@ -66,6 +68,7 @@ Fader {
             topPadding: 6 * test.u
             horizontalAlignment: Text.AlignHCenter
             elide: Text.ElideRight
+            textFormat: Text.PlainText
             text: test.info.motors || ""
             color: Theme.muted
             font.family: Theme.sans
@@ -126,6 +129,7 @@ Fader {
 
             Text {
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: hold.info.before || ""
                 color: Theme.text
                 font.family: Theme.sans
@@ -178,10 +182,29 @@ Fader {
                         function onHeldChanged() {
                             fill.stop()
                             ring.progress = 0
-                            if (hold.held && root.live)
+                            if (hold.held && test.active && root.live)
                                 fill.start()
                         }
                     }
+                    Connections {
+                        target: root
+                        function onLiveChanged() {
+                            if (!root.live) {
+                                fill.stop()
+                                ring.progress = 0
+                            }
+                        }
+                    }
+                    Connections {
+                        target: test
+                        function onActiveChanged() {
+                            if (!test.active) {
+                                fill.stop()
+                                ring.progress = 0
+                            }
+                        }
+                    }
+                    Component.onDestruction: if (fill.running) backend.anim("hold", false)
                 }
                 Glyph {
                     anchors.centerIn: parent
@@ -190,6 +213,7 @@ Fader {
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: hold.info.after || ""
                 color: Theme.text
                 font.family: Theme.sans
@@ -219,6 +243,7 @@ Fader {
         Text {
             visible: k.arrow < 0 && k.label !== "≡"
             anchors.centerIn: parent
+            textFormat: Text.PlainText
             text: k.label
             color: k.on ? Theme.onAccent : Theme.text
             font.family: Theme.sans
@@ -257,6 +282,7 @@ Fader {
         }
         Text {
             anchors.centerIn: parent
+            textFormat: Text.PlainText
             text: test.labels[t.name] || ""
             color: t.level > 0.5 ? Theme.onAccent : Theme.text
             font.family: Theme.sans
@@ -298,6 +324,7 @@ Fader {
             color: on ? Theme.accent : Theme.raised2
             Text {
                 anchors.centerIn: parent
+                textFormat: Text.PlainText
                 text: test.labels[s.name] || ""
                 color: parent.on ? Theme.onAccent : Theme.text
                 font.family: Theme.sans

@@ -57,6 +57,7 @@ Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     width: parent.width - 62 * menu.u
                     elide: Text.ElideRight
+                    textFormat: Text.PlainText
                     text: row.modelData
                     color: Theme.text
                     font.family: Theme.sans

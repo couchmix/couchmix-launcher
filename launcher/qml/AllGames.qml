@@ -16,11 +16,11 @@ Fader {
     id: all
 
     readonly property real u: root.u
-    readonly property int sel: backend.allGames.focus || 0
-    readonly property int firstRow: backend.allGames.row || 0
-    readonly property bool ringOn: backend.allGames.ring === true
     readonly property var opts: backend.options
     readonly property bool menuOpen: opts.on === "all"
+    readonly property int sel: menuOpen && opts.index !== undefined ? opts.index : (backend.allGames.focus || 0)
+    readonly property int firstRow: backend.allGames.row || 0
+    readonly property bool ringOn: backend.allGames.ring === true
     readonly property bool animate: active && root.live
     readonly property int cols: 6
     readonly property real tile: 246 * u
@@ -43,6 +43,7 @@ Fader {
     Text {
         x: all.edge
         y: (160 + 0.55 * 48) * all.u - height / 2
+        textFormat: Text.PlainText
         text: "All games"
         color: Theme.text
         font.family: Theme.sans
@@ -66,6 +67,7 @@ Fader {
         }
         Text {
             anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
             text: "Recently played"
             color: Theme.muted
             font.family: Theme.sans

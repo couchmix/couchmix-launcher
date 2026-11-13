@@ -35,6 +35,7 @@ Fader {
             Text {
                 objectName: "orderTitle"
                 anchors.centerIn: parent
+                textFormat: Text.PlainText
                 text: ord.info.title || ""
                 color: Theme.text
                 font.family: Theme.sans
@@ -64,6 +65,7 @@ Fader {
                 wrapMode: Text.Wrap
                 lineHeightMode: Text.FixedHeight
                 lineHeight: 44.8 * ord.u
+                textFormat: Text.PlainText
                 text: ord.info.line || ""
                 color: Theme.muted
                 font.family: Theme.sans
@@ -85,6 +87,7 @@ Fader {
                 width: Math.min(implicitWidth, 820 * ord.u)
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
+                textFormat: Text.PlainText
                 text: ord.info.note || ""
                 color: Theme.muted
                 font.family: Theme.sans
@@ -152,6 +155,7 @@ Fader {
                                 objectName: "orderRowLabel"
                                 width: Math.min(implicitWidth, words.room - player.width)
                                 elide: Text.ElideRight
+                                textFormat: Text.PlainText
                                 text: row.modelData.label
                                 color: Theme.text
                                 font.family: Theme.sans
@@ -161,6 +165,7 @@ Fader {
                             Text {
                                 id: player
                                 visible: text !== ""
+                                textFormat: Text.PlainText
                                 text: row.modelData.player ? " · " + row.modelData.player : ""
                                 color: Theme.text
                                 font.family: Theme.sans
@@ -187,6 +192,7 @@ Fader {
                             anchors.right: parent.right
                             anchors.rightMargin: 32 * ord.u
                             anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
                             text: row.modelData.status
                             color: Theme.muted
                             font.family: Theme.sans
@@ -216,6 +222,7 @@ Fader {
                 fill: Theme.raised
                 Text {
                     anchors.centerIn: parent
+                    textFormat: Text.PlainText
                     text: ord.info.done || ""
                     color: Theme.text
                     font.family: Theme.sans

@@ -45,6 +45,7 @@ Item {
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
             elide: Text.ElideRight
+            textFormat: Text.PlainText
             text: launching.info.title || ""
             color: Theme.text
             font.family: Theme.sans
@@ -92,6 +93,7 @@ Item {
             objectName: "launchNote"
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
+            textFormat: Text.PlainText
             text: launching.info.note || " "
             color: Theme.muted
             font.family: Theme.sans

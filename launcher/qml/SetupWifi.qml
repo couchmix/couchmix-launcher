@@ -34,6 +34,7 @@ Fader {
             Text {
                 objectName: "setupWifiTitle"
                 anchors.centerIn: parent
+                textFormat: Text.PlainText
                 text: sw.info.title || ""
                 color: Theme.text
                 font.family: Theme.sans
@@ -61,6 +62,7 @@ Fader {
                 wrapMode: Text.Wrap
                 lineHeightMode: Text.FixedHeight
                 lineHeight: 44.8 * sw.u
+                textFormat: Text.PlainText
                 text: sw.info.line || ""
                 color: Theme.muted
                 font.family: Theme.sans
@@ -77,6 +79,7 @@ Fader {
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 6 * sw.u
+                textFormat: Text.PlainText
                 text: sw.info.more || ""
                 color: Theme.muted
                 font.family: Theme.sans
@@ -153,6 +156,7 @@ Fader {
                             width: Math.min(implicitWidth, row.width - x - 32 * sw.u - detail.implicitWidth
                                             - 24 * sw.u - (lock.visible ? lock.width + 14 * sw.u : 0))
                             elide: Text.ElideRight
+                            textFormat: Text.PlainText
                             text: row.modelData.label
                             color: Theme.text
                             font.family: Theme.sans
@@ -175,6 +179,7 @@ Fader {
                             anchors.right: parent.right
                             anchors.rightMargin: 32 * sw.u
                             anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
                             text: row.modelData.detail || ""
                             color: row.focused ? Theme.mutedOnFocus : Theme.muted
                             font.family: Theme.sans
@@ -194,6 +199,7 @@ Fader {
             topPadding: 24 * sw.u
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
+            textFormat: Text.PlainText
             text: sw.info.status || ""
             color: sw.info.tone === "bad" ? Theme.coral : Theme.muted
             font.family: Theme.sans

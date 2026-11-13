@@ -18,11 +18,11 @@ Fader {
     id: home
 
     readonly property real u: root.u
-    readonly property int sel: backend.home.focus || 0
-    readonly property bool ringOn: backend.home.ring === true
-    readonly property bool barOn: (backend.home.bar || "") !== ""
     readonly property var opts: backend.options
     readonly property bool menuOpen: opts.on === "home"
+    readonly property int sel: menuOpen && opts.index !== undefined ? opts.index : (backend.home.focus || 0)
+    readonly property bool ringOn: backend.home.ring === true
+    readonly property bool barOn: (backend.home.bar || "") !== ""
     readonly property bool animate: active && root.live
     readonly property real big: 520 * u
     readonly property real small: 368 * u

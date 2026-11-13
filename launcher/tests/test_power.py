@@ -104,6 +104,15 @@ class PowerScanTest(unittest.TestCase):
         pb = power.PowerButton(lambda: None)
         self.assertEqual(self.opened, [button])
         self.assertEqual(list(pb.devs), [button])
+        pb.close()
+        self.assertEqual(self.closed, [button])
+
+    def test_missing_evdev_does_not_spawn_inhibitor(self):
+        with mock.patch.object(power, "load_evdev", return_value=False), \
+                mock.patch.object(power.subprocess, "Popen") as popen:
+            pb = power.PowerButton(lambda: None)
+            popen.assert_not_called()
+            pb.close()
 
 
 @unittest.skipIf(QCoreApplication is None, "needs PySide6")

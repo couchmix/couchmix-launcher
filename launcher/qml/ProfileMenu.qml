@@ -116,6 +116,7 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         width: parent.width - x - 80 * pm.u
                         elide: Text.ElideRight
+                        textFormat: Text.PlainText
                         text: row.modelData.label
                         color: Theme.text
                         font.family: Theme.sans

@@ -4,10 +4,18 @@ couchmix-input and couchmix-bt all speak this."""
 import json
 import time
 
-from PySide6.QtCore import QObject, QTimer
-from PySide6.QtNetwork import QLocalSocket
+try:
+    from PySide6.QtCore import QObject, QTimer
+    from PySide6.QtNetwork import QLocalSocket
+except ImportError:  # the logic tests run without Qt
+    class QObject:
+        def __init__(self, parent=None):
+            self._parent = parent
+
+    QTimer = QLocalSocket = None
 
 RETRY_MS = 500
+LINE_MAX = 1 << 20  # 1 MiB per JSON line before resetting the frame
 
 
 class LineSocket(QObject):
@@ -27,7 +35,7 @@ class LineSocket(QObject):
         # while the socket still says Connecting, and a retry keyed on it
         # never happens if the server wasn't up yet.
         self.sock.stateChanged.connect(self._state)
-        self.sock.readyRead.connect(self._read)
+        self.sock.readyRead.connect(self.ready)
         self.retry = QTimer(self)
         self.retry.setSingleShot(True)
         self.retry.setInterval(RETRY_MS)
@@ -67,19 +75,42 @@ class LineSocket(QObject):
     def close(self):
         """Stop for good (tests make several launchers in one process)."""
         self.closed = True
+        self.buf = b""
         self.retry.stop()
         self.sock.abort()
 
-    def _read(self):
-        self.buf += bytes(self.sock.readAll().data())
-        while b"\n" in self.buf:
-            line, self.buf = self.buf.split(b"\n", 1)
-            try:
-                msg = json.loads(line)
-            except (ValueError, RecursionError):  # not JSON, or nested past Python's stack
-                continue
-            if isinstance(msg, dict):
-                self.on_message(msg)
+    def ready(self):
+        while not self.closed:
+            if hasattr(self.sock, "bytesAvailable") and hasattr(self.sock, "read"):
+                if self.sock.bytesAvailable() <= 0:
+                    break
+                raw = self.sock.read(LINE_MAX + 1)
+            else:
+                raw = self.sock.readAll()
+            chunk = bytes(raw.data() if hasattr(raw, "data") else raw)
+            if not chunk:
+                break
+            self.buf += chunk
+            while not self.closed and b"\n" in self.buf:
+                line, self.buf = self.buf.split(b"\n", 1)
+                if len(line) > LINE_MAX:
+                    self.buf = b""
+                    self.sock.abort()
+                    return
+                try:
+                    msg = json.loads(line)
+                except (ValueError, RecursionError):  # not JSON, or nested past Python's stack
+                    continue
+                if isinstance(msg, dict):
+                    self.on_message(msg)
+            if len(self.buf) > LINE_MAX:
+                self.buf = b""
+                self.sock.abort()
+                return
+            if not (hasattr(self.sock, "bytesAvailable") and hasattr(self.sock, "read")):
+                break
+
+    _read = ready
 
     def send(self, **msg):
         """True if it went, as far as we can tell: False if we're not

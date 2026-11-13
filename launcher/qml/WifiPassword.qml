@@ -28,6 +28,7 @@ Fader {
         y: 160 * pw.u
         width: pw.width - 2 * pw.edge
         elide: Text.ElideRight
+        textFormat: Text.PlainText
         text: pw.info.title || ""
         color: Theme.text
         font.family: Theme.sans
@@ -38,6 +39,7 @@ Fader {
     Text {
         x: pw.edge
         y: 222 * pw.u
+        textFormat: Text.PlainText
         text: pw.info.line || ""
         color: Theme.muted
         font.family: Theme.sans
@@ -58,7 +60,7 @@ Fader {
         TextMetrics {
             id: before
             font: fieldText.font
-            text: (pw.info.text || "").substring(0, pw.info.cursor || 0)
+            text: pw.info.before !== undefined ? pw.info.before : (pw.info.text || "").substring(0, pw.info.cursor || 0)
         }
         Item {
             id: inside
@@ -72,6 +74,7 @@ Fader {
                 objectName: "passText"
                 x: -inside.shift
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: pw.info.text || ""
                 color: Theme.text
                 font.family: Theme.sans
@@ -113,6 +116,7 @@ Fader {
             x: note.bad ? 40 * pw.u : 0
             anchors.verticalCenter: parent.verticalCenter
             width: parent.width - x
+            textFormat: Text.PlainText
             text: pw.info.note || ""
             color: pw.toneColor(pw.info.tone)
             font.family: Theme.sans
@@ -150,6 +154,7 @@ Fader {
                     width: parent.width - 16 * pw.u
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideRight
+                    textFormat: Text.PlainText
                     text: parent.modelData.action === "show" ? (pw.info.show || "Show")
                           : pw.shift ? parent.modelData.upper : parent.modelData.label
                     color: parent.done ? Theme.onAccent : parent.lit ? Theme.ground : Theme.text

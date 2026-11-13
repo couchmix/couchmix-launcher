@@ -27,6 +27,7 @@ Fader {
             Text {
                 objectName: "setupTvTitle"
                 anchors.centerIn: parent
+                textFormat: Text.PlainText
                 text: tv.info.title || ""
                 color: Theme.text
                 font.family: Theme.sans
@@ -55,6 +56,7 @@ Fader {
                 wrapMode: Text.Wrap
                 lineHeightMode: Text.FixedHeight
                 lineHeight: 44.8 * tv.u
+                textFormat: Text.PlainText
                 text: tv.info.line || ""
                 color: Theme.muted
                 font.family: Theme.sans
@@ -80,6 +82,7 @@ Fader {
                     fill: Theme.raised
                     Text {
                         anchors.centerIn: parent
+                        textFormat: Text.PlainText
                         text: parent.modelData
                         color: Theme.text
                         font.family: Theme.sans
@@ -110,6 +113,7 @@ Fader {
                 wrapMode: Text.Wrap
                 lineHeightMode: Text.FixedHeight
                 lineHeight: 39.2 * tv.u
+                textFormat: Text.PlainText
                 text: tv.info.zone || ""
                 color: Theme.muted
                 font.family: Theme.sans

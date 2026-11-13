@@ -32,11 +32,45 @@ Rectangle {
             label.text = text
             quiet = backend.toastQuiet
             out.stop()
-            into.restart()
+            if (root.frozen) {
+                opacity = 1
+                offset = 0
+            } else {
+                into.restart()
+            }
         } else {
             into.stop()
-            out.restart()
+            if (root.frozen) {
+                opacity = 0
+                offset = 40 * u
+            } else {
+                out.restart()
+            }
         }
+    }
+
+    Connections {
+        target: root
+        function onFrozenChanged() {
+            if (!root.frozen)
+                return
+            if (into.running) {
+                into.stop()
+                toast.opacity = 1
+                toast.offset = 0
+            }
+            if (out.running) {
+                out.stop()
+                toast.opacity = 0
+                toast.offset = 40 * toast.u
+            }
+        }
+    }
+    Component.onDestruction: {
+        if (into.running)
+            backend.anim("toast", false)
+        if (out.running)
+            backend.anim("toast", false)
     }
 
     FontMetrics {
@@ -53,6 +87,7 @@ Rectangle {
         wrapMode: Text.Wrap
         maximumLineCount: 2
         elide: Text.ElideRight
+        textFormat: Text.PlainText
         color: toast.quiet ? Theme.text : Theme.ground
         font.family: Theme.sans
         font.weight: Theme.semibold

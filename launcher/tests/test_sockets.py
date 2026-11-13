@@ -18,8 +18,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 try:
     from PySide6.QtCore import QCoreApplication
 
-    from couchmix_launcher.sockets import LineSocket
+    from couchmix_launcher.sockets import LINE_MAX, LineSocket
 except ImportError:
+    LINE_MAX = 0
     LineSocket = None
 
 
@@ -84,6 +85,36 @@ class LineSocketTest(unittest.TestCase):
         self.ls.close()
         self.pump(lambda: False, timeout=0.3)
         self.assertEqual(self.kinds("down"), [])
+
+    def test_oversized_frame_resets_and_reconnects_cleanly(self):
+        self.assertTrue(self.pump(lambda: self.kinds("up")))
+        conn, _ = self.srv.accept()
+        try:
+            conn.sendall(b"x" * (LINE_MAX + 64))
+        except OSError:
+            pass
+        self.assertTrue(self.pump(lambda: self.kinds("down")))
+        self.assertEqual(self.ls.buf, b"")
+        conn.close()
+        self.assertTrue(self.pump(lambda: len(self.kinds("up")) == 2))
+        conn2, _ = self.srv.accept()
+        conn2.sendall(b'{"event": "after_reset"}\n')
+        self.assertTrue(self.pump(lambda: ("msg", "after_reset") in self.calls))
+        conn2.close()
+
+    def test_close_inside_on_message_stops_reading_and_clears_buf(self):
+        seen = []
+        ls2 = LineSocket(self.path, lambda m: (seen.append(m.get("n")), ls2.close() if m.get("n") == 1 else None))
+        self.addCleanup(ls2.close)
+        self.assertTrue(self.pump(lambda: self.kinds("up") and ls2.up))
+        _c1, _ = self.srv.accept()
+        c2, _ = self.srv.accept()
+        c2.sendall(b'{"n": 1}\n{"n": 2}\npartial')
+        self.assertTrue(self.pump(lambda: bool(seen)))
+        self.assertEqual(seen, [1])
+        self.assertEqual(ls2.buf, b"")
+        _c1.close()
+        c2.close()
 
 
 if __name__ == "__main__":

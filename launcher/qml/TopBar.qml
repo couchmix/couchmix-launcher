@@ -40,6 +40,7 @@ Item {
         visible: bar.step !== ""
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
         text: bar.step
         color: Theme.muted
         font.family: Theme.sans
@@ -57,6 +58,7 @@ Item {
             id: clock
             objectName: "clock"
             anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
             color: Theme.text
             font.family: Theme.sans
             font.weight: Theme.semibold
@@ -89,6 +91,7 @@ Item {
             Text {
                 objectName: "avatarInitial"
                 anchors.centerIn: parent
+                textFormat: Text.PlainText
                 text: backend.header.initial || ""
                 color: backend.header.ink || Theme.text
                 font.family: Theme.sans

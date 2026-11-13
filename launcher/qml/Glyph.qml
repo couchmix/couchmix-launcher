@@ -22,6 +22,7 @@ Rectangle {
         id: name
         anchors.centerIn: parent
         visible: glyph.drawn[glyph.label] === undefined
+        textFormat: Text.PlainText
         text: glyph.label
         color: glyph.ink
         font.family: Theme.sans

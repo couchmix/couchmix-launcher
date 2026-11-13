@@ -33,6 +33,7 @@ Fader {
                 anchors.centerIn: parent
                 width: Math.min(implicitWidth, parent.width)
                 elide: Text.ElideRight
+                textFormat: Text.PlainText
                 text: join.info.title || ""
                 color: Theme.text
                 font.family: Theme.sans
@@ -95,6 +96,7 @@ Fader {
                 anchors.verticalCenter: parent.verticalCenter
                 width: parent.width - x - 32 * join.u
                 wrapMode: Text.Wrap
+                textFormat: Text.PlainText
                 text: join.info.line || (join.done ? "Connected" : "")
                 color: join.bad ? Theme.coralOnPanel : join.done ? Theme.text : Theme.muted
                 font.family: Theme.sans
@@ -120,6 +122,7 @@ Fader {
                 fill: Theme.raised
                 Text {
                     anchors.centerIn: parent
+                    textFormat: Text.PlainText
                     text: join.info.button || ""
                     color: Theme.text
                     font.family: Theme.sans

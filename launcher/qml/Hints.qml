@@ -23,6 +23,7 @@ Row {
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: parent.modelData[1]
                 color: Theme.text
                 font.family: Theme.sans

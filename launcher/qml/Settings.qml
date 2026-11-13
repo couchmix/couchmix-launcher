@@ -32,6 +32,7 @@ Fader {
         objectName: "setTitle"
         x: 120 * set.u
         y: (160 + 26.4) * set.u - height / 2  // a 48 px line 1.1 high, from 160
+        textFormat: Text.PlainText
         text: set.info.title || ""
         color: Theme.text
         font.family: Theme.sans
@@ -64,6 +65,7 @@ Fader {
                     anchors.verticalCenter: parent.verticalCenter
                     width: parent.width - 62 * set.u - (detail.visible ? detail.width + 20 * set.u : 0)
                     elide: Text.ElideRight
+                    textFormat: Text.PlainText
                     text: parent.modelData.label
                     color: Theme.text
                     font.family: Theme.sans
@@ -76,6 +78,7 @@ Fader {
                     anchors.rightMargin: 31 * set.u
                     anchors.verticalCenter: parent.verticalCenter
                     visible: text !== ""
+                    textFormat: Text.PlainText
                     text: parent.modelData.detail
                     color: Theme.muted
                     font.family: Theme.sans
@@ -113,6 +116,7 @@ Fader {
                     Text {
                         objectName: "setLabel"
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: group.modelData.label
                         color: Theme.muted
                         font.family: Theme.sans
@@ -122,6 +126,7 @@ Fader {
                     Text {
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: group.modelData.more
                         color: Theme.muted
                         font.family: Theme.sans
@@ -161,6 +166,7 @@ Fader {
                     objectName: "setNote"
                     visible: text !== ""
                     width: parent.width
+                    textFormat: Text.PlainText
                     text: group.modelData.note
                     color: set.ink(group.modelData.tone)
                     font.family: Theme.sans
@@ -249,6 +255,7 @@ Fader {
                                 - (chevron.visible ? chevron.width + 20 * set.u : 0) - player.implicitWidth
                                 - (lock.visible ? lock.width + 14 * set.u : 0))
                 elide: Text.ElideRight
+                textFormat: Text.PlainText
                 text: r.row.label || ""
                 color: Theme.text
                 font.family: Theme.sans
@@ -261,6 +268,7 @@ Fader {
                 visible: text !== ""
                 x: label.width
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: r.row.player ? " · " + r.row.player : ""
                 color: Theme.text
                 font: label.font
@@ -286,6 +294,7 @@ Fader {
                 visible: mine && text !== ""
                 x: label.width + 20 * set.u
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: mine ? r.row.detail || "" : ""
                 color: set.panelInk("muted", r.focused)
                 font.family: Theme.sans
@@ -302,6 +311,7 @@ Fader {
                 width: Math.min(implicitWidth, parent.width * 0.6)
                 horizontalAlignment: Text.AlignRight
                 elide: Text.ElideRight
+                textFormat: Text.PlainText
                 text: !inline.mine ? r.row.detail || "" : ""
                 color: set.panelInk(r.row.tone || "muted", r.focused)
                 font.family: Theme.sans

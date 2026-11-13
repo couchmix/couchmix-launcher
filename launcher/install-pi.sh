@@ -48,8 +48,13 @@ if [ $PACKAGES = 1 ]; then
   say "packages"
   mapfile -t PKGS < <(grep -v '^#' "$HERE/packages.txt" | grep .)
   if [ -n "$DEBS" ]; then
-    echo "seeding apt's cache with $(find "$DEBS" -maxdepth 1 -name '*.deb' | wc -l) .debs from $DEBS"
-    $SUDO cp "$DEBS"/*.deb /var/cache/apt/archives/
+    shopt -s nullglob
+    debs=("$DEBS"/*.deb)
+    shopt -u nullglob
+    echo "seeding apt's cache with ${#debs[@]} .debs from $DEBS"
+    if [ "${#debs[@]}" -gt 0 ]; then
+      $SUDO cp -- "${debs[@]}" /var/cache/apt/archives/
+    fi
   fi
   # Waits for apt's lock rather than failing: developer mode's extras may
   # be installing.

@@ -37,6 +37,7 @@ Item {
             objectName: "powerTitle"
             x: 47 * pwr.u  // the rows' words: 16 px of panel, then 31 into the row
             y: (16 + 42) * pwr.u - height / 2
+            textFormat: Text.PlainText
             text: pwr.info.title || ""
             color: Theme.text
             font.family: Theme.sans
@@ -62,6 +63,7 @@ Item {
                     Text {
                         x: 31 * pwr.u
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: parent.modelData
                         color: Theme.text
                         font.family: Theme.sans
@@ -95,6 +97,7 @@ Item {
             spacing: 24 * pwr.u
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
+                textFormat: Text.PlainText
                 text: pwr.info.title || ""
                 color: Theme.text
                 font.family: Theme.sans
@@ -105,6 +108,7 @@ Item {
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
                 visible: text !== ""
+                textFormat: Text.PlainText
                 text: pwr.info.detail || ""
                 color: Theme.muted
                 font.family: Theme.sans

@@ -39,6 +39,7 @@ Item {
             width: Math.min(implicitWidth, parent.width - 2 * 47 * pick.u
                             - (pickerMore.text !== "" ? pickerMore.implicitWidth + 24 * pick.u : 0))
             elide: Text.ElideRight
+            textFormat: Text.PlainText
             text: pick.info.title || ""
             color: Theme.text
             font.family: Theme.sans
@@ -51,6 +52,7 @@ Item {
             anchors.right: parent.right
             anchors.rightMargin: 47 * pick.u
             y: (16 + 42) * pick.u - height / 2
+            textFormat: Text.PlainText
             text: pick.info.more || ""
             color: Theme.muted
             font.family: Theme.sans
@@ -81,6 +83,7 @@ Item {
                         width: Math.min(implicitWidth, row.width - 62 * pick.u - 56 * pick.u
                                         - (detail.visible ? detail.implicitWidth + 20 * pick.u : 0))
                         elide: Text.ElideRight
+                        textFormat: Text.PlainText
                         text: row.modelData.label
                         color: Theme.text
                         font.family: Theme.sans
@@ -93,6 +96,7 @@ Item {
                         visible: text !== ""
                         x: label.x + label.width + 20 * pick.u
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: row.modelData.detail || ""
                         // Muted as fitted against the panel and its focused row.
                         color: row.focused ? Theme.mutedOnFocus : Theme.muted
