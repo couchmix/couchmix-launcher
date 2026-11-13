@@ -2157,8 +2157,9 @@ class Launch(Base):
         self.assertEqual(a["env"]["COUCHMIX_SAVE_MAX"], str(64 * 1024))
         kill = [e for e in self.sup.events() if e["kind"] == "kill"][-1]
         self.assertEqual((kill["reason"], kill["sig"]), ("save_too_large", "SIGKILL"))
-        # Its saves are the player's, too big or not: left where they are.
-        self.assertEqual(os.path.getsize(os.path.join(self.sup.save_path(gid), "huge.bin")), 64 * 1024 + 1)
+        # Uncommitted over-quota bursts are cleaned up so a cart cannot leave
+        # files past save.max_bytes on disk.
+        self.assertFalse(os.path.exists(os.path.join(self.sup.save_path(gid), "huge.bin")))
         g = self.game(gid)
         self.assertEqual((g["state"], g["unplayable"], g["last_run"]["reason"]), ("installed", None, "save_too_large"))
         self.assertEqual(g["failures"], 1, "the game's doing: it counts")
@@ -5415,7 +5416,7 @@ class Restart(Base):
         os.makedirs(os.path.join(self.sup.dirs["library"], gid))
         worker = subprocess.Popen([sys.executable, "-B", os.path.join(CONSOLE, "library", "fetch.py"),
                                    "--url", url, "--id", gid, "--library", self.sup.dirs["library"],
-                                   "--downloads", self.sup.dirs["downloads"], "--reserve", "0"],
+                                   "--downloads", self.sup.dirs["downloads"], "--reserve", "0", "--allow-private"],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             time.sleep(0.5)

@@ -42,7 +42,10 @@ def _read(path, dir_fd=None):
         st = os.fstat(source.fileno())
         if not stat.S_ISREG(st.st_mode) or st.st_size > RECORD_LIMIT:
             raise ValueError("invalid developer retirement metadata")
-        return json.loads(source.read(RECORD_LIMIT + 1))
+        try:
+            return json.loads(source.read(RECORD_LIMIT + 1))
+        except RecursionError:
+            raise ValueError("developer retirement metadata is nested too deeply") from None
 
 
 def _source(path):

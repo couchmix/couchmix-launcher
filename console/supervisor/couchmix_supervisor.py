@@ -332,6 +332,7 @@ import re
 import selectors
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -912,6 +913,11 @@ class Game:
         self.unit = None
         self.scope_result = None  # retained before stopping the scope
         self.scope_cleanup_error = None
+        self.exit_rc = None
+        self.reaped = False
+        self.scope_retrying = False
+        self.scope_retry_at = 0.0
+        self.scope_retry_delay = 0.5
         self.log_path = log_path
         self.frames_path, self.frames_max = frames_path, frames_max
         self.frames = None  # a JsonLog from start(): the bench reads it live
@@ -976,8 +982,10 @@ class Game:
         self.network_cancel = threading.Event()
         self.network_starting = False
         self.ctl_w = None  # the control pipe's write end: S, R, Q to the shim
+        self.pid_start_ticks = None
         self.game_pid = None
         self.game_start_ticks = None
+        self.jail_start_ticks = None
         self.save_dir = None
         self.saves = None  # SaveWatch
         self.save_thread = None  # watch_saves'; joined before terminated
@@ -1068,6 +1076,7 @@ class Supervisor:
         dev_install.set_retirement(args.dev_trees, self.retire_dev_install,
                                    lambda **fields: self.events.write("dev_install_retirement", **fields))
         # Wakes the serve loop when a client has output waiting.
+        self.stopping = False
         self.wake_r, self.wake_w = os.pipe()
         os.set_blocking(self.wake_r, False)
         os.set_blocking(self.wake_w, False)
@@ -1224,17 +1233,158 @@ class Supervisor:
         return ok
 
     # ── launch ──
-    def check_dev_cart(self, cart, path):
+    @staticmethod
+    def _valid_dev_cart_name(cart):
+        return (
+            isinstance(cart, str)
+            and cart not in ("", ".", "..")
+            and "/" not in cart
+            and "\\" not in cart
+            and "\0" not in cart
+            and os.path.basename(cart) == cart
+        )
+
+    def dev_cart_path(self, cart):
+        """Validated path under --carts for a dev cart, or None if invalid or a symlink."""
+        if not self._valid_dev_cart_name(cart):
+            return None
+        path = os.path.join(self.args.carts, cart)
+        if os.path.islink(path):
+            return None
+        return path
+
+    @staticmethod
+    def _read_manifest_nofollow(tree):
+        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        tfd = os.open(tree, flags | getattr(os, "O_DIRECTORY", 0))
+        try:
+            mfd = os.open("manifest.json", flags, dir_fd=tfd)
+        finally:
+            os.close(tfd)
+        try:
+            st = os.fstat(mfd)
+            if not stat.S_ISREG(st.st_mode):
+                raise cartmanifest.Refused("bad_tree", "manifest.json isn't a regular file")
+            raw = os.pread(mfd, cartmanifest.MANIFEST_MAX + 1, 0)
+        finally:
+            os.close(mfd)
+        return cartmanifest.Manifest(cartmanifest.loads(raw))
+
+    @staticmethod
+    def _check_dev_tree_libs(tree, exe):
+        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        dir_flags = flags | getattr(os, "O_DIRECTORY", 0)
+        tfd = os.open(tree, dir_flags)
+        try:
+            try:
+                lst = os.stat("lib", dir_fd=tfd, follow_symlinks=False)
+            except FileNotFoundError:
+                return
+            if stat.S_ISLNK(lst.st_mode):
+                raise cartmanifest.Refused("bad_tree", "lib is a symlink")
+            if not stat.S_ISDIR(lst.st_mode):
+                return
+            lib_fd = os.open("lib", dir_flags, dir_fd=tfd)
+        finally:
+            os.close(tfd)
+
+        def walk_dir(dfd, prefix):
+            try:
+                names = sorted(os.listdir(dfd))
+                for name in names:
+                    rel = f"{prefix}/{name}"
+                    st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                    if stat.S_ISLNK(st.st_mode):
+                        raise cartmanifest.Refused("bad_tree", f"the library {rel} is a symlink")
+                    if stat.S_ISDIR(st.st_mode):
+                        sub_fd = os.open(name, dir_flags, dir_fd=dfd)
+                        walk_dir(sub_fd, rel)
+                    elif stat.S_ISREG(st.st_mode) and rel != exe and cartmanifest.is_bundled_lib(rel):
+                        lfd = os.open(name, flags, dir_fd=dfd)
+                        try:
+                            fst = os.fstat(lfd)
+                            if not stat.S_ISREG(fst.st_mode):
+                                raise cartmanifest.Refused("bad_tree", f"the library {rel} isn't a regular file")
+                            cartmanifest.check_shared_lib(
+                                lambda off, n, _fd=lfd: os.pread(_fd, n, off),
+                                fst.st_size,
+                                f"the library {rel}",
+                            )
+                        finally:
+                            os.close(lfd)
+            finally:
+                os.close(dfd)
+
+        walk_dir(lib_fd, "lib")
+
+    @staticmethod
+    def _rmtree_nofollow(path):
+        dir_flags = (os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+                     | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_DIRECTORY", 0))
+
+        def clear_dir(dfd):
+            try:
+                for name in os.listdir(dfd):
+                    st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                    if stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode):
+                        sub_fd = os.open(name, dir_flags, dir_fd=dfd)
+                        clear_dir(sub_fd)
+                        os.rmdir(name, dir_fd=dfd)
+                    else:
+                        os.unlink(name, dir_fd=dfd)
+            finally:
+                os.close(dfd)
+
+        top_fd = os.open(path, dir_flags)
+        clear_dir(top_fd)
+        os.rmdir(path)
+
+    def delete_dev_cart(self, cart):
+        path = self.dev_cart_path(cart)
+        if not path:
+            return {"ok": False, "error": "bad_cart", "detail": f"invalid dev cart: {cart!r}"}
+        with self.lock:
+            if self.game and self.game.cart == cart:
+                return {"ok": False, "error": "game_running", "detail": "close the game first"}
+            try:
+                st = os.lstat(path)
+            except FileNotFoundError:
+                return {"ok": False, "error": f"no such cart: {cart}"}
+            except OSError as e:
+                return {"ok": False, "error": "disk_error", "detail": str(e)}
+            if stat.S_ISLNK(st.st_mode):
+                return {"ok": False, "error": "bad_cart", "detail": f"refusing symlinked dev cart: {cart!r}"}
+            try:
+                if stat.S_ISDIR(st.st_mode):
+                    self._rmtree_nofollow(path)
+                else:
+                    os.unlink(path)
+            except OSError as e:
+                return {"ok": False, "error": "disk_error", "detail": str(e)}
+            self.dev_checks.pop(path, None)
+            self.dev_builds.pop(cart, None)
+            if self.failures.pop(cart, None) is not None:
+                self.save_failures(cart)
+            self.broadcast({"event": "carts_changed"})
+            return {"ok": True}
+
+    def check_dev_cart(self, cart, path=None):
         """A dev cart: a .cmx in --carts, installed below --dev-trees
         with durable content identity; or a tree there (a
         directory with its manifest.json), used as it is.
         Returns (info, tree, None) or (info, None, (reason, detail))."""
+        info = {"bytes": None}
+        if not self._valid_dev_cart_name(cart):
+            return info, None, ("bad_tree", f"{cart!r}: invalid dev cart name")
+        if path is None:
+            path = os.path.join(self.args.carts, cart)
+        if os.path.islink(path):
+            return info, None, ("bad_tree", f"{cart}: symlinked dev carts are refused")
         if os.path.isdir(path):
-            info = {"bytes": None}
             try:
-                with open(os.path.join(path, "manifest.json"), "rb") as f:
-                    man = cartmanifest.Manifest(cartmanifest.loads(f.read()))
+                man = self._read_manifest_nofollow(path)
                 cartjail.check_program(path, man)
+                self._check_dev_tree_libs(path, man.exec[0])
             except cartmanifest.Refused as e:
                 return info, None, (e.reason, e.detail)
             except OSError as e:
@@ -1399,6 +1549,27 @@ class Supervisor:
         self.broadcast({"event": "rejected", "cart": key, "game": gid, "reason": reason, "detail": detail})
         return {"ok": False, "reason": reason, "detail": detail}
 
+    @staticmethod
+    def _validate_extra_args(extra_args):
+        if not isinstance(extra_args, (list, tuple)):
+            return None, "args must be a list of strings"
+        if len(extra_args) > cartmanifest.MAX_ARGS:
+            return None, f"args has more than {cartmanifest.MAX_ARGS} items"
+        cleaned = []
+        for a in extra_args:
+            if not isinstance(a, str) or "\0" in a:
+                return None, f"args has an item that isn't a valid string"
+            try:
+                encoded = a.encode("utf-8")
+            except UnicodeEncodeError:
+                return None, "args contains characters that aren't valid UTF-8"
+            if len(encoded) > cartmanifest.MAX_ARG_LEN:
+                return None, f"args has an item over {cartmanifest.MAX_ARG_LEN} bytes"
+            if a == "--script-budget-profile" or a.startswith("--script-budget-profile="):
+                return None, "args may not select a developer script budget profile"
+            cleaned.append(a)
+        return cleaned, None
+
     def launch(self, cart=None, extra_args=(), game=None, profile=None, conn=None, relaunch=False,
                network_grant=None, preparing=None, async_prepare=False):
         """profile: the active one's, but for a restart's relaunch, which is
@@ -1409,6 +1580,9 @@ class Supervisor:
         with self.lock:
             if self.game and self.game is not preparing:
                 return {"ok": False, "error": "a game is already running"}
+            extra_args, arg_err = self._validate_extra_args(extra_args)
+            if arg_err is not None:
+                return {"ok": False, "error": "bad_args", "detail": arg_err}
             profile = profile or self.library.active
             if not self.library.profile(profile):
                 return {"ok": False, "error": f"no such profile: {profile}"}
@@ -1424,9 +1598,8 @@ class Supervisor:
                 label = game
                 problem = problem or self.precheck_limits(key, info)
             else:
-                cart = os.path.basename(cart or "")
-                path = os.path.join(self.args.carts, cart)
-                if not cart or not os.path.exists(path):
+                path = self.dev_cart_path(cart)
+                if not path or not os.path.exists(path):
                     return {"ok": False, "error": f"no such cart: {cart}"}
                 key, gid = cart, None
                 label = os.path.splitext(cart)[0]
@@ -1458,8 +1631,7 @@ class Supervisor:
             man = None
             if not problem:
                 try:
-                    with open(os.path.join(tree, "manifest.json"), "rb") as f:
-                        man = cartmanifest.Manifest(cartmanifest.loads(f.read()))
+                    man = self._read_manifest_nofollow(tree)
                 except cartmanifest.Refused as e:
                     problem = (e.reason, e.detail)
                 except OSError as e:
@@ -1467,6 +1639,9 @@ class Supervisor:
             self.events.write("precheck", cart=key, game=gid, info=info, problem=problem)
             if problem:
                 return self.reject(key, gid, *problem)
+            if len(man.exec) + len(extra_args) > cartmanifest.MAX_ARGS:
+                return {"ok": False, "error": "bad_args",
+                        "detail": f"command line exceeds {cartmanifest.MAX_ARGS} items"}
             endpoints = []
             if gid:
                 if network_policy.grant_matches(rec, man.network_policy_hash):
@@ -1481,7 +1656,7 @@ class Supervisor:
                             "detail": "the explicit network grant must match this cart's endpoints"}
                 endpoints = man.endpoints
             if extra_args:
-                man.exec = man.exec + [str(a) for a in extra_args]
+                man.exec = man.exec + list(extra_args)
             os.makedirs(save_dir, exist_ok=True)
             os.makedirs(cache_dir, exist_ok=True)
 
@@ -1664,16 +1839,21 @@ class Supervisor:
         # Appending, so cut_run_log can truncate it under the game.
         logf = open(g.log_path, "a")
         try:
-            proc = subprocess.Popen(cmd, env=env, pass_fds=fds, stdout=logf,
-                                    stderr=subprocess.STDOUT, start_new_session=True)
-        except OSError as e:
+            proc = subprocess.Popen(cmd, env=env, pass_fds=fds, stdin=subprocess.DEVNULL,
+                                    stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
+        except BaseException as e:
             logf.close()
             for fd in (r, w, ctl_r, ctl_w):
-                os.close(fd)
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
             j.close()
             j.release()
             g.jail = None
-            return self.abandon(g, "jail_failed", f"bwrap didn't start: {e}")
+            if isinstance(e, OSError):
+                return self.abandon(g, "jail_failed", f"bwrap didn't start: {e}")
+            raise
         os.close(w)
         os.close(ctl_r)
         j.close()
@@ -1739,21 +1919,19 @@ class Supervisor:
         release = True
         with game.network_lock:
             try:
-                if game.network_cancel.is_set():
-                    return
-                from runner.network import NetworkSession
-                pid = game.jail.read_info(3.0)
-                if not pid:
-                    raise RuntimeError("bwrap did not report its network namespace")
-                if game.network_cancel.is_set() or game.proc.poll() is not None:
-                    return
-                game.network = NetworkSession(pid, game.network_endpoints,
-                                              namespace_ids=game.jail.namespace_ids,
-                                              launch_id=game.stem, scope=self.args.scope)
-                game.network.start(timeout=10.0)
-                if game.network_cancel.is_set() or game.proc.poll() is not None:
-                    game.network.close()
-                    game.network = None
+                if not game.network_cancel.is_set():
+                    from runner.network import NetworkSession
+                    pid = game.jail.read_info(3.0)
+                    if not pid:
+                        raise RuntimeError("bwrap did not report its network namespace")
+                    if not game.network_cancel.is_set() and game.proc.poll() is None:
+                        game.network = NetworkSession(pid, game.network_endpoints,
+                                                      namespace_ids=game.jail.namespace_ids,
+                                                      launch_id=game.stem, scope=self.args.scope)
+                        game.network.start(timeout=10.0)
+                        if game.network_cancel.is_set() or game.proc.poll() is not None:
+                            game.network.close()
+                            game.network = None
             except Exception as e:  # setup failure leaves the cart offline
                 detail = str(e)[:300]
                 if game.network is not None:
@@ -1877,17 +2055,21 @@ class Supervisor:
         signals go to. Then the pidfile says it too."""
         pid = game.jail.game_pid(timeout=10.0)
         oom_adj = getattr(getattr(self, "args", None), "oom_score_adj", 0)
+        proc_root = getattr(self, "proc_root", "/proc")
         if oom_adj != 0:
-            proc_root = getattr(self, "proc_root", "/proc")
             child_pid = getattr(game.jail, "child_pid", None)
             if child_pid:
                 set_oom_score_adj(child_pid, oom_adj, proc_root)
             if pid and pid != child_pid:
                 set_oom_score_adj(pid, oom_adj, proc_root)
-        identity = process_stat(pid)
+        identity = process_stat(pid, proc_root)
         verified = identity and identity["parent"] == game.jail.child_pid
+        jail_child_pid = getattr(game.jail, "child_pid", None)
+        jail_identity = process_stat(jail_child_pid, proc_root) if jail_child_pid else None
         with self.lock:
             game.game_start_ticks = identity["start_ticks"] if verified else None
+            if jail_identity:
+                game.jail_start_ticks = jail_identity["start_ticks"]
             game.game_pid = pid
             sampler = getattr(self, "thread_sampler", None)
             source = sampler.identity.get("launcher_source_sha256") if sampler else None
@@ -1933,12 +2115,13 @@ class Supervisor:
 
     def _watch_saves(self, game):
         while True:
-            gone = game.proc.poll() is not None
+            gone = game.proc.poll() is not None or game.exited.is_set()
             if not gone:
                 game.exited.wait(0.25)
+                gone = game.proc.poll() is not None or game.exited.is_set()
             try:
                 saved, over = game.saves.poll()
-                if gone and not saved:
+                if gone and not saved and not over:
                     saved, over = game.saves.poll()  # nothing more to come
             except OSError:
                 saved, over = False, None
@@ -1948,11 +2131,20 @@ class Supervisor:
                     self.events.write("saved", cart=game.cart, game=game.game_id, bytes=game.saves.total)
                     self.broadcast({"event": "saved", "cart": game.cart, "game": game.game_id,
                                     "id": game.game_id, "frame": None})
-                if over and not gone and self.game is game and not game.kill_reason:
-                    self.kill_game("save_too_large", over)
-                    return
-                if cache_full and not gone and self.game is game and not game.kill_reason:
-                    self.kill_game("cache_too_large", cache_full)
+                if over and self.game is game and not game.kill_reason:
+                    if gone:
+                        game.kill_reason, game.kill_detail = "save_too_large", over
+                    else:
+                        self.kill_game("save_too_large", over)
+                        if game.exited.is_set() and not game.kill_reason:
+                            game.kill_reason, game.kill_detail = "save_too_large", over
+                if cache_full and self.game is game and not game.kill_reason:
+                    if gone:
+                        game.kill_reason, game.kill_detail = "cache_too_large", cache_full
+                    else:
+                        self.kill_game("cache_too_large", cache_full)
+                        if game.exited.is_set() and not game.kill_reason:
+                            game.kill_reason, game.kill_detail = "cache_too_large", cache_full
                 if cache_full and gone:
                     self.events.write("cache_cleared", cart=game.cart, game=game.game_id, detail=cache_full)
                     try:
@@ -1962,7 +2154,108 @@ class Supervisor:
             if saved:
                 game.sync_wanted.set()
             if gone:
+                if over or game.kill_reason == "save_too_large":
+                    try:
+                        os.killpg(game.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                    self.clean_over_quota_saves(game)
                 return
+
+    def clean_over_quota_saves(self, game):
+        """Remove uncommitted over-quota save bursts while keeping settled
+        within-quota saves intact. Never follows symlinks."""
+        if not game.save_dir or not game.saves:
+            return
+        settled = {}
+        keep_dirs = set()
+        for entry in game.saves.reported or ():
+            rel = os.path.relpath(entry[0], game.save_dir)
+            if rel == "." or rel.startswith(".."):
+                continue
+            settled[rel] = entry[1:]
+            d = os.path.dirname(rel)
+            while d and d != ".":
+                keep_dirs.add(d)
+                d = os.path.dirname(d)
+        dir_flags = (os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+                     | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_DIRECTORY", 0))
+        removed = 0
+        modified = []
+        remaining_bytes = 0
+
+        def walk_clean(dfd, prefix):
+            nonlocal removed, remaining_bytes
+            try:
+                for name in os.listdir(dfd):
+                    rel = f"{prefix}/{name}" if prefix else name
+                    try:
+                        st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode):
+                        try:
+                            sub_fd = os.open(name, dir_flags, dir_fd=dfd)
+                        except OSError:
+                            continue
+                        walk_clean(sub_fd, rel)
+                        if rel not in keep_dirs:
+                            try:
+                                os.rmdir(name, dir_fd=dfd)
+                                removed += 1
+                            except OSError:
+                                pass
+                    elif rel not in settled:
+                        try:
+                            os.unlink(name, dir_fd=dfd)
+                            removed += 1
+                        except OSError:
+                            pass
+                    else:
+                        remaining_bytes += st.st_size
+                        cur = (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_dev, st.st_ino)
+                        if cur != settled[rel]:
+                            modified.append((st.st_size, rel))
+            finally:
+                os.close(dfd)
+
+        try:
+            root_fd = os.open(game.save_dir, dir_flags)
+        except OSError:
+            return
+        walk_clean(root_fd, "")
+
+        if remaining_bytes > game.saves.max_bytes and modified:
+            modified.sort(reverse=True)
+            for sz, rel in modified:
+                if remaining_bytes <= game.saves.max_bytes:
+                    break
+                if self._unlink_save_rel_nofollow(game.save_dir, rel, dir_flags):
+                    remaining_bytes -= sz
+                    removed += 1
+        if removed:
+            self.events.write("save_quota_cleaned", cart=game.cart, game=game.game_id, removed=removed)
+
+    @staticmethod
+    def _unlink_save_rel_nofollow(root, rel, dir_flags):
+        parts = [p for p in rel.split(os.sep) if p and p not in (".", "..")]
+        if not parts:
+            return False
+        try:
+            dfd = os.open(root, dir_flags)
+        except OSError:
+            return False
+        try:
+            for part in parts[:-1]:
+                nfd = os.open(part, dir_flags, dir_fd=dfd)
+                os.close(dfd)
+                dfd = nfd
+            os.unlink(parts[-1], dir_fd=dfd)
+            return True
+        except OSError:
+            return False
+        finally:
+            os.close(dfd)
 
     def sync_loop(self, game):
         """The saves watch_saves says have settled, synced one sync after
@@ -2354,14 +2647,28 @@ class Supervisor:
         the library's, never had (the old runner's L lines put it there).
         From an older couchmix-input that doesn't say it, self.slots'.
         """
+        valid_slot = type(game_slot) is int and 0 <= game_slot < 64
+        valid_key = isinstance(key, str) and bool(key) and "\0" not in key and len(key) <= 256
+        if not valid_slot and not valid_key:
+            return {"ok": False, "error": "bad_pad", "detail": "pad_lost requires a valid key or slot"}
+        if key is not None and not valid_key:
+            return {"ok": False, "error": "bad_pad", "detail": "invalid pad key"}
+        if game_slot is not None and not valid_slot:
+            return {"ok": False, "error": "bad_pad", "detail": "invalid pad slot"}
+        clean_why = why if isinstance(why, str) and len(why) <= 64 else None
+        clean_t = t_seen if isinstance(t_seen, (int, float)) and not isinstance(t_seen, bool) else None
         with self.lock:
-            slot = game_slot if type(game_slot) is int and game_slot >= 0 else next(
-                (int(s) for s, v in self.slots.items() if v["key"] == key), None)
-            self.events.write("pad_lost", key=key, slot=slot, why=why, t_seen=t_seen)
+            slot = game_slot if valid_slot else next(
+                (int(s) for s, v in self.slots.items()
+                 if isinstance(s, str) and s.isascii() and s.isdigit()
+                 and isinstance(v, dict) and v.get("key") == key),
+                None,
+            )
+            self.events.write("pad_lost", key=key, slot=slot, why=clean_why, t_seen=clean_t)
             if slot is None or self.state != "running":
                 return {"ok": True, "paused": False}
-            r = self.home(t_seen)
-            self.broadcast({"event": "pad_lost", "key": key, "slot": slot, "why": why})
+            r = self.home(clean_t)
+            self.broadcast({"event": "pad_lost", "key": key, "slot": slot, "why": clean_why})
             return {"ok": True, "paused": r.get("ok", False)}
 
     def mute_rumble(self, mute):
@@ -2559,7 +2866,28 @@ class Supervisor:
         self.finish_game_scope(game, rc)
 
     def finish_game_scope(self, game, rc):
-        if game.unit and not self.stop_game_scope(game):
+        with self.lock:
+            exit_rc = getattr(game, "exit_rc", None)
+            if exit_rc is None and rc is not None:
+                game.exit_rc = rc
+                exit_rc = rc
+            rc = exit_rc if rc is None else rc
+            if getattr(game, "reaped", False) or getattr(game, "scope_retrying", False):
+                return
+            if not getattr(game, "unit", None):
+                self.game_ended(game, rc)
+                return
+            game.scope_retrying = True
+        try:
+            stopped = self.stop_game_scope(game)
+        finally:
+            with self.lock:
+                game.scope_retrying = False
+        if not stopped:
+            with self.lock:
+                delay = getattr(game, "scope_retry_delay", 0.5)
+                game.scope_retry_at = time.monotonic() + delay
+                game.scope_retry_delay = min(delay * 2.0, 5.0)
             return
         self.game_ended(game, rc)
 
@@ -2577,21 +2905,24 @@ class Supervisor:
         try:
             # Cancellation can kill systemd-run before the scope gets a process.
             # Its exit does not prove that the named scope became inactive.
-            if game.scope_result is None:
+            if getattr(game, "scope_result", None) is None:
                 game.scope_result = self.unit_result(game.unit)
             subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True,
                            timeout=max(1, round(self.args.quit_grace)) + SCOPE_QUERY_SECONDS)
             state = self.game_scope_state(unit)
             active = state.get("ActiveState")
             # A stop timeout can leave processes in a failed scope. Keep its failure visible.
-            if active == "failed" and state.get("TasksCurrent") != "0":
+            if active == "failed" and state.get("TasksCurrent") not in ("0", "", None, "[not set]"):
                 raise RuntimeError(f"{unit} failed with unconfirmed remaining tasks: {state}")
             if state.get("LoadState") == "loaded" and active in ("inactive", "failed"):
                 subprocess.run(["systemctl", "--user", "reset-failed", unit],
                                capture_output=True, timeout=SCOPE_QUERY_SECONDS)
                 state = self.game_scope_state(unit)
-            if (state.get("LoadState") not in ("loaded", "not-found")
-                    or state.get("ActiveState") != "inactive"):
+            load = state.get("LoadState")
+            active = state.get("ActiveState")
+            if load == "not-found" and active in ("inactive", "", None):
+                pass
+            elif load != "loaded" or active != "inactive":
                 raise RuntimeError(f"cannot confirm {unit} stopped: {state}")
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             with self.lock:
@@ -2602,6 +2933,8 @@ class Supervisor:
                 self.broadcast({"event": "scope_cleanup_failed", "cart": game.cart, "unit": unit,
                                 "detail": game.scope_cleanup_error})
             return False
+        with self.lock:
+            game.scope_cleanup_error = None
         return True
 
     def game_ended(self, game, rc):
@@ -2609,6 +2942,10 @@ class Supervisor:
         idle or a restart's relaunch. rc is bwrap's, or None for a launch
         killed while it waited for its pads, which never started."""
         with self.lock:
+            if getattr(game, "reaped", False):
+                return
+            game.reaped = True
+            game.scope_cleanup_error = None
             reason, detail = game.kill_reason, game.kill_detail
             if not reason:
                 reason, detail = self.classify_exit(game, rc)
@@ -2766,7 +3103,7 @@ class Supervisor:
             dev = json.loads(self.dev_failures_data)
         except FileNotFoundError:
             self.dev_failures_data = b"{}\n"
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, RecursionError) as e:
             self.events.write("failures_unreadable", path=self.dev_failures_path, error=str(e))
         for cart, v in (dev.items() if isinstance(dev, dict) else ()):
             if not isinstance(v, dict) or cart in found:
@@ -2794,11 +3131,14 @@ class Supervisor:
 
     def dev_build_of(self, cart):
         """[size, mtime_ns] of the dev cart's file, or None without one."""
-        if not isinstance(cart, str) or not cart or os.path.basename(cart) != cart:
+        path = self.dev_cart_path(cart)
+        if not path:
             return None
         try:
-            st = os.stat(os.path.join(self.args.carts, cart))
+            st = os.lstat(path)
         except OSError:
+            return None
+        if stat.S_ISLNK(st.st_mode):
             return None
         return [st.st_size, st.st_mtime_ns]
 
@@ -2826,11 +3166,16 @@ class Supervisor:
         exit code (bwrap exits 128 + n for a game killed by signal n)."""
         log = ""
         try:
-            log = open(game.log_path, errors="replace").read()[-20000:]
+            with open(game.log_path, errors="replace") as logf:
+                log = logf.read()[-20000:]
         except OSError:
             pass
-        result = game.scope_result if game.unit and game.scope_result is not None else (
-            self.unit_result(game.unit) if game.unit else None)
+        result = getattr(game, "scope_result", None)
+        if game.unit and result is None:
+            try:
+                result = self.unit_result(game.unit)
+            except (OSError, subprocess.SubprocessError):
+                result = None
         if game.oom_kills or result == "oom-kill":
             if game.unit:
                 return "oom", f"killed at MemoryMax={self.mem_max >> 20} MiB"
@@ -3083,10 +3428,12 @@ class Supervisor:
             if game.exited.is_set() and game.scope_cleanup_error:
                 # Retry only the unconfirmed scope. The process and saves already ended.
                 game.restart = False  # Quit also cancels a restart waiting for cleanup.
-                game.scope_cleanup_error = None
-                game.waiter = threading.Thread(target=self.finish_game_scope,
-                                               args=(game, game.proc.returncode), daemon=True)
-                game.waiter.start()
+                if not game.scope_retrying and not game.reaped:
+                    game.scope_cleanup_error = None
+                    rc = game.exit_rc if game.exit_rc is not None else game.proc.returncode
+                    game.waiter = threading.Thread(target=self.finish_game_scope,
+                                                   args=(game, rc), daemon=True)
+                    game.waiter.start()
                 return {"ok": True, "within_s": self.scope_cleanup_within()}
             # Launching with no first frame yet (a restart's old game has had
             # one): the player gave up waiting.
@@ -3131,9 +3478,9 @@ class Supervisor:
             self.add_playtime(game, played)
             reply = {"ok": True}
             if game.game_id is None:
-                path = os.path.join(self.args.carts, game.cart)
+                path = self.dev_cart_path(game.cart)
                 try:
-                    if not os.path.isdir(path):
+                    if path and not os.path.isdir(path):
                         reply.update(preparing=True, prepare_within_s=DEV_PREPARE_SECONDS)
                 except OSError:
                     pass  # relaunch reports a missing cart in the usual way
@@ -3258,6 +3605,12 @@ class Supervisor:
             if game and (game.proc is None or game.exited.is_set()):
                 # Waiting for its pads, nothing running yet; or exited,
                 # its last save syncing before wait_game says so.
+                if (game.exited.is_set() and getattr(game, "scope_cleanup_error", None)
+                        and not getattr(game, "reaped", False) and not getattr(game, "scope_retrying", False)
+                        and t0 >= getattr(game, "scope_retry_at", 0.0)):
+                    game.scope_retry_at = t0 + getattr(game, "scope_retry_delay", 0.5)
+                    threading.Thread(target=self.finish_game_scope,
+                                     args=(game, getattr(game, "exit_rc", None)), daemon=True).start()
                 return
             if game and game.network_starting and not game.kill_reason:
                 return  # namespace and DNS setup have their own deadlines
@@ -3342,12 +3695,56 @@ class Supervisor:
     def pidfile(self):
         return os.path.join(self.args.runtime_dir, "couchmix-game.pid")
 
+    def _start_ticks_of(self, pid):
+        if not pid or pid <= 0:
+            return 0
+        st = process_stat(pid, getattr(self, "proc_root", "/proc"))
+        return (st.get("start_ticks") or 0) if st else 0
+
+    def _pgrp_reused(self, pid, expected_ticks):
+        if not pid or pid <= 0:
+            return True
+        if expected_ticks and expected_ticks > 0:
+            st = process_stat(pid, getattr(self, "proc_root", "/proc"))
+            if st is not None and st.get("start_ticks") != expected_ticks:
+                return True
+        return False
+
+    def _stale_pid_alive(self, pid, expected_ticks):
+        if not pid or pid <= 0:
+            return False
+        if expected_ticks and expected_ticks > 0:
+            proc_root = getattr(self, "proc_root", "/proc")
+            st = process_stat(pid, proc_root)
+            if st is not None:
+                return st.get("start_ticks") == expected_ticks
+            if os.path.isdir(proc_root):
+                return False
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return not (expected_ticks and expected_ticks > 0)
+
     def write_pidfile(self):
         try:
             if self.game and self.game.proc and not self.game.exited.is_set():
                 g = self.game
+                jail_pid = (g.jail and g.jail.child_pid) or 0
+                pid_ticks = g.pid_start_ticks
+                if not pid_ticks:
+                    pid_ticks = self._start_ticks_of(g.pid)
+                    g.pid_start_ticks = pid_ticks
+                game_ticks = g.game_start_ticks or self._start_ticks_of(g.game_pid)
+                jail_ticks = g.jail_start_ticks
+                if not jail_ticks and jail_pid:
+                    jail_ticks = self._start_ticks_of(jail_pid)
+                    g.jail_start_ticks = jail_ticks
                 with open(self.pidfile(), "w") as f:
-                    f.write(f"{g.pid} {g.unit or '-'} {g.game_pid or 0} {(g.jail and g.jail.child_pid) or 0}\n")
+                    f.write(f"{g.pid} {g.unit or '-'} {g.game_pid or 0} {jail_pid} "
+                            f"{pid_ticks or 0} {game_ticks or 0} {jail_ticks or 0}\n")
             elif os.path.exists(self.pidfile()):
                 os.remove(self.pidfile())
         except OSError:
@@ -3368,58 +3765,132 @@ class Supervisor:
                                     "--signal=SIGKILL", unit], capture_output=True)
                 subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True)
         try:
-            # bwrap's pid, its unit, the game's pid and the jail's first
-            # process (see write_pidfile).
-            f = open(self.pidfile()).read().split()
+            # bwrap's pid, its unit, the game's pid, the jail's first
+            # process, and their start_ticks (see write_pidfile).
+            with open(self.pidfile()) as pf:
+                f = pf.read().split()
             pid = int(f[0])
             game_pid = int(f[2]) if len(f) > 2 else 0
             jail_pid = int(f[3]) if len(f) > 3 else 0
-            try:
-                os.killpg(pid, signal.SIGCONT)
-            except OSError:
-                pass
+            pid_ticks = int(f[4]) if len(f) > 4 else 0
+            game_ticks = int(f[5]) if len(f) > 5 else 0
+            jail_ticks = int(f[6]) if len(f) > 6 else 0
+
+            pgrp_ok = not self._pgrp_reused(pid, pid_ticks)
+            game_ok = self._stale_pid_alive(game_pid, game_ticks) if game_pid else False
+
+            if pgrp_ok:
+                try:
+                    os.killpg(pid, signal.SIGCONT)
+                except OSError:
+                    pass
+
             def to_game(sig):
                 # Without the game's pid (the last supervisor went before
                 # bwrap said it), bwrap's process group, which the game is in.
                 if game_pid:
+                    if not self._stale_pid_alive(game_pid, game_ticks):
+                        raise ProcessLookupError
                     os.kill(game_pid, sig)
-                else:
+                elif pgrp_ok and not self._pgrp_reused(pid, pid_ticks):
                     os.killpg(pid, sig)
+                else:
+                    raise ProcessLookupError
+
             # The game saves on SIGTERM (a paused one too: the shim lets
             # it go on SDL's quit); bwrap alone would just die.
-            to_game(signal.SIGTERM)
-            self.events.write("reap_stale", pid=pid, game_pid=game_pid)
-            for _ in range(30):
-                time.sleep(0.1)
-                to_game(0)
-            for p in (jail_pid, pid):
-                if p:
+            if game_ok or (not game_pid and pgrp_ok):
+                try:
+                    to_game(signal.SIGTERM)
+                    self.events.write("reap_stale", pid=pid, game_pid=game_pid)
+                    for _ in range(30):
+                        time.sleep(0.1)
+                        try:
+                            to_game(0)
+                        except ProcessLookupError:
+                            break
+                except (ProcessLookupError, PermissionError):
+                    pass
+            for p, ticks in ((jail_pid, jail_ticks), (pid, pid_ticks)):
+                if p and self._stale_pid_alive(p, ticks):
                     try:
                         os.kill(p, signal.SIGKILL)
                     except OSError:
                         pass
             if not jail_pid:
-                to_game(signal.SIGKILL)
+                try:
+                    to_game(signal.SIGKILL)
+                except OSError:
+                    pass
         except (OSError, ValueError, IndexError):
             pass
         self.write_pidfile()
+
+    @staticmethod
+    def _validate_pads(raw_pads):
+        if not isinstance(raw_pads, dict):
+            return None, "pads must be an object"
+        if len(raw_pads) > 64:
+            return None, "too many pad slots"
+        slots = {}
+        for k, v in raw_pads.items():
+            if type(k) is int:
+                idx = k
+            elif isinstance(k, str) and k.isascii() and k.isdigit():
+                idx = int(k)
+            else:
+                return None, f"invalid slot key: {k!r}"
+            if idx < 0 or idx >= 64:
+                return None, f"slot out of range: {idx}"
+            slot_key = str(idx)
+            if slot_key in slots:
+                return None, f"duplicate slot key: {k!r}"
+            if isinstance(v, str):
+                if not v or "\0" in v or len(v) > 256:
+                    return None, "pad key must be a non-empty string"
+                slots[slot_key] = {"key": v, "connected": True}
+            elif isinstance(v, dict):
+                pkey = v.get("key")
+                if not isinstance(pkey, str) or not pkey or "\0" in pkey or len(pkey) > 256:
+                    return None, "pad key must be a non-empty string"
+                slots[slot_key] = {"key": pkey, "connected": bool(v.get("connected", True))}
+            else:
+                return None, "pad entry must be a key string or object"
+        return slots, None
 
     # ── main loop ──
     def handle(self, conn, msg):
         cmd = msg.get("cmd")
         self.events.write("cmd", **{k: v for k, v in msg.items() if k != "t"}, t_client=msg.get("t"))
         if cmd == "list":
-            carts = sorted(c for c in os.listdir(self.args.carts)
-                           if c.endswith(".cmx") or os.path.isfile(os.path.join(self.args.carts, c, "manifest.json")))
+            try:
+                entries = os.listdir(self.args.carts)
+            except FileNotFoundError:
+                return {"ok": True, "carts": [], "failures": self.failures}
+            carts = []
+            for c in sorted(entries):
+                p = self.dev_cart_path(c)
+                if not p:
+                    continue
+                if c.endswith(".cmx") and os.path.isfile(p):
+                    carts.append(c)
+                elif os.path.isdir(p):
+                    mp = os.path.join(p, "manifest.json")
+                    if not os.path.islink(mp) and os.path.isfile(mp):
+                        carts.append(c)
             return {"ok": True, "carts": carts, "failures": self.failures}
+        if cmd == "delete_dev_cart":
+            return self.delete_dev_cart(msg.get("cart"))
         if cmd == "carts_changed":
             # The launcher lists dev carts when it connects and after each
             # game; a cart copied in meanwhile would wait for one of those.
             self.broadcast({"event": "carts_changed"})
             return {"ok": True}
         if cmd == "launch":
-            return self.launch(msg.get("cart", ""), msg.get("args", []), game=msg.get("game"), conn=conn,
-                               network_grant=msg.get("network_grant"), async_prepare=msg.get("async_prepare") is True)
+            return self.launch(msg.get("cart", ""), msg["args"] if "args" in msg else [],
+                               game=msg.get("game"), conn=conn,
+                               network_grant=msg.get("network_grant"),
+                               async_prepare=msg.get("async_prepare") is True)
         if cmd == "pads_ready":
             return self.pads_ready(msg.get("pads"))
         if cmd in LIBRARY_COMMANDS:
@@ -3475,9 +3946,12 @@ class Supervisor:
         if cmd == "pad_lost":
             return self.pad_lost(msg.get("key"), msg.get("why"), msg.get("t"), msg.get("slot"))
         if cmd == "set_pads":
-            pads = msg.get("pads") or {}
-            slots = {str(k): (v if isinstance(v, dict) else {"key": v, "connected": True})
-                     for k, v in pads.items()}
+            raw_pads = msg["pads"] if "pads" in msg and msg["pads"] is not None else (
+                {} if "pads" not in msg else None
+            )
+            slots, pad_err = self._validate_pads(raw_pads)
+            if pad_err is not None:
+                return {"ok": False, "error": "bad_pads", "detail": pad_err}
             if msg.get("later") and self.game:
                 # Change player order with a game suspended: the game keeps
                 # its numbering, and the next one gets this (wait_game).
@@ -3516,102 +3990,137 @@ class Supervisor:
 
     def serve(self):
         path = self.args.socket
-        if os.path.exists(path):
+        if os.path.lexists(path):
             os.remove(path)
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        srv.bind(path)
+        old_umask = os.umask(0o177)
+        try:
+            srv.bind(path)
+        finally:
+            os.umask(old_umask)
+        os.chmod(path, 0o600)
         srv.listen(8)
         sel = selectors.DefaultSelector()
         sel.register(srv, selectors.EVENT_READ, "listen")
         sel.register(self.wake_r, selectors.EVENT_READ, "wake")
-        self.reap_stale()
-        # Snapshot before accepting commands, so no current preparation can
-        # enter this list. Cleaning a crashed worker's large tree stays off
-        # the loop just like cleaning a retired tree after a successful swap.
-        stale = dev_install.stale_preparations(self.args.dev_trees)
-        recoveries = dev_install.retirement_snapshot(self.args.dev_trees)
-        if stale or os.path.isdir(self.args.dev_trees):
-            threading.Thread(target=self.remove_dev_preparations, args=(stale, recoveries), daemon=True).start()
-        with self.lock:
-            self.library.reap_stale_worker()
-            self.library.reconcile()
-            self.load_failures()
-        # What reconcile repaired, and the launches load_failures counted,
-        # are on disk before anyone is answered.
-        self.library.writer.flush()
-        threading.Thread(target=self.watchdog, daemon=True).start()
-        self.events.write("supervisor_start", pid=os.getpid(), args=vars(self.args))
-        sd_notify("READY=1")
-        print(f"couchmix-supervisor: listening on {path}", flush=True)
-        while True:
-            # Ask for writability only where output is waiting.
+        try:
+            self.reap_stale()
+            # Snapshot before accepting commands, so no current preparation can
+            # enter this list. Cleaning a crashed worker's large tree stays off
+            # the loop just like cleaning a retired tree after a successful swap.
+            stale = dev_install.stale_preparations(self.args.dev_trees)
+            recoveries = dev_install.retirement_snapshot(self.args.dev_trees)
+            if stale or os.path.isdir(self.args.dev_trees):
+                threading.Thread(target=self.remove_dev_preparations, args=(stale, recoveries), daemon=True).start()
             with self.lock:
-                for key in list(sel.get_map().values()):
-                    c = key.data
-                    if isinstance(c, Client):
-                        want = selectors.EVENT_READ | (selectors.EVENT_WRITE if c.out else 0)
-                        if key.events != want:
-                            sel.modify(c.sock, want, c)
-            for key, events in sel.select(timeout=1.0):
-                if key.data == "listen":
-                    sock, _ = srv.accept()
-                    sock.setblocking(False)
-                    c = Client(sock)
-                    sel.register(sock, selectors.EVENT_READ, c)
-                    with self.lock:
-                        self.clients.append(c)
-                    continue
-                if key.data == "wake":
-                    try:
-                        while os.read(self.wake_r, 4096):
-                            pass
-                    except BlockingIOError:
-                        pass
-                    continue
-                c = key.data
-                if events & selectors.EVENT_WRITE:
-                    with self.lock:
-                        self.flush_client(c)
-                if not events & selectors.EVENT_READ:
-                    continue
-                try:
-                    data = c.sock.recv(65536)
-                except (BlockingIOError, InterruptedError):
-                    continue
-                except OSError:
-                    data = b""
-                c.inbuf += data
-                if not data or len(c.inbuf) > CLIENT_MAX_LINE and b"\n" not in c.inbuf:
-                    sel.unregister(c.sock)
-                    with self.lock:
-                        self.drop_client(c)
-                    c.sock.close()
-                    continue
-                while b"\n" in c.inbuf:
-                    line, c.inbuf = c.inbuf.split(b"\n", 1)
-                    try:
-                        msg = json.loads(line)
-                        if not isinstance(msg, dict):
-                            raise ValueError("not an object")
-                    except ValueError:
-                        self.reply(c, {"ok": False, "error": "bad json"})
+                self.library.reap_stale_worker()
+                self.library.reconcile()
+                self.load_failures()
+            # What reconcile repaired, and the launches load_failures counted,
+            # are on disk before anyone is answered.
+            self.library.writer.flush()
+            threading.Thread(target=self.watchdog, daemon=True).start()
+            self.events.write("supervisor_start", pid=os.getpid(), args=vars(self.args))
+            sd_notify("READY=1")
+            print(f"couchmix-supervisor: listening on {path}", flush=True)
+            while not self.stopping:
+                # Ask for writability only where output is waiting.
+                with self.lock:
+                    for key in list(sel.get_map().values()):
+                        c = key.data
+                        if isinstance(c, Client):
+                            want = selectors.EVENT_READ | (selectors.EVENT_WRITE if c.out else 0)
+                            if key.events != want:
+                                sel.modify(c.sock, want, c)
+                for key, events in sel.select(timeout=1.0):
+                    if key.data == "listen":
+                        if self.stopping:
+                            break
+                        sock, _ = srv.accept()
+                        sock.setblocking(False)
+                        c = Client(sock)
+                        sel.register(sock, selectors.EVENT_READ, c)
+                        with self.lock:
+                            self.clients.append(c)
                         continue
-                    with self.lock:
+                    if key.data == "wake":
                         try:
-                            resp = self.handle(c, msg)
-                        except Exception as e:  # noqa: BLE001
-                            # A bug in one command is that command's error,
-                            # not the end of every game and download.
-                            self.events.write("command_crashed", cmd=msg.get("cmd"), error=repr(e),
-                                              trace=traceback.format_exc())
-                            resp = {"ok": False, "error": "internal_error", "detail": repr(e)}
-                        if resp is not None:  # None: answered later
-                            resp["reply_to"] = msg.get("cmd")
-                            self.reply(c, resp)
+                            while os.read(self.wake_r, 4096):
+                                pass
+                        except BlockingIOError:
+                            pass
+                        if self.stopping:
+                            break
+                        continue
+                    c = key.data
+                    if events & selectors.EVENT_WRITE:
+                        with self.lock:
+                            self.flush_client(c)
+                    if not events & selectors.EVENT_READ:
+                        continue
+                    try:
+                        data = c.sock.recv(65536)
+                    except (BlockingIOError, InterruptedError):
+                        continue
+                    except OSError:
+                        data = b""
+                    c.inbuf += data
+                    if not data or len(c.inbuf) > CLIENT_MAX_LINE and b"\n" not in c.inbuf:
+                        sel.unregister(c.sock)
+                        with self.lock:
+                            self.drop_client(c)
+                        c.sock.close()
+                        continue
+                    while b"\n" in c.inbuf:
+                        line, c.inbuf = c.inbuf.split(b"\n", 1)
+                        try:
+                            msg = json.loads(line)
+                            if not isinstance(msg, dict):
+                                raise ValueError("not an object")
+                        except (ValueError, RecursionError):
+                            self.reply(c, {"ok": False, "error": "bad json"})
+                            continue
+                        with self.lock:
+                            try:
+                                resp = self.handle(c, msg)
+                            except Exception as e:  # noqa: BLE001
+                                # A bug in one command is that command's error,
+                                # not the end of every game and download.
+                                self.events.write("command_crashed", cmd=msg.get("cmd"), error=repr(e),
+                                                  trace=traceback.format_exc())
+                                resp = {"ok": False, "error": "internal_error", "detail": repr(e)}
+                            if resp is not None:  # None: answered later
+                                resp["reply_to"] = msg.get("cmd")
+                                self.reply(c, resp)
+        finally:
+            for key in list(sel.get_map().values()):
+                c = key.data
+                if isinstance(c, Client):
+                    try:
+                        sel.unregister(c.sock)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    c.sock.close()
+            sel.close()
+            srv.close()
+
+
+def default_runtime_dir():
+    env = os.environ.get("XDG_RUNTIME_DIR")
+    if env:
+        return env
+    run_user = f"/run/user/{os.getuid()}"
+    try:
+        st = os.lstat(run_user)
+        if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid():
+            return run_user
+    except OSError:
+        pass
+    return "/tmp"
 
 
 def arg_parser():
-    rt = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+    rt = default_runtime_dir()
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
     p.add_argument("--runtime-dir", default=rt)
@@ -3701,12 +4210,22 @@ def arg_parser():
                    help="seconds after its first frame at which a launch has worked: the count is cleared")
     # Tests only: playtime reaches the record each time it passes a whole one of these.
     p.add_argument("--playtime-step", type=float, default=60.0, help=argparse.SUPPRESS)
+    p.add_argument("--allow-private", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--log-max", default="8M", help="events.jsonl rotates to events.jsonl.1 past this")
     p.add_argument("--runs-keep", type=int, default=40, help="the newest games' run logs kept in runs/")
     p.add_argument("--runs-max-bytes", default="100M", help="and no more than this of them")
     p.add_argument("--frames-max", default="16M", help="a run's .frames rotates to .frames.1 past this")
     p.add_argument("--run-log-max", default="16M", help="a run's .log is cut back past this")
     return p
+
+
+def install_sigterm_handler(sup):
+    def on_sigterm(*_):
+        sup.stopping = True
+        sup.wake_serve()
+
+    signal.signal(signal.SIGTERM, on_sigterm)
+    return on_sigterm
 
 
 def main():
@@ -3717,10 +4236,13 @@ def main():
     # Tests only: each log append waits while this file exists, like one on
     # the Pi's SD card behind a big synced write (JsonLog).
     JsonLog.gate = os.environ.get("COUCHMIX_TEST_LOG_GATE") or None
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     sup = Supervisor(args)
+    install_sigterm_handler(sup)
     try:
-        sup.serve()
+        try:
+            sup.serve()
+        except KeyboardInterrupt:
+            pass
     finally:
         # Stopped (SIGTERM from systemd, or ^C): what the writer has queued
         # reaches the disk before we go, and no download starts meanwhile.

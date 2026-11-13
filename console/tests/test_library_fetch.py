@@ -208,12 +208,13 @@ class FetchBase(unittest.TestCase):
         return url, gid
 
     def run_worker(self, url, stall=2.0, reserve=0, extra=(), on_line=None, timeout=60, downloads=None,
-                   wrapper=None):
+                   wrapper=None, allow_private=True):
         url, gid = self.game(url)
         self.gid = gid
         start = [sys.executable, "-c", wrapper] if wrapper else [sys.executable, WORKER]
         cmd = [*start, "--url", url, "--id", gid, "--library", self.lib,
-               "--downloads", downloads or self.dl, "--stall", str(stall), "--reserve", str(reserve), *extra]
+               "--downloads", downloads or self.dl, "--stall", str(stall), "--reserve", str(reserve),
+               *(("--allow-private",) if allow_private else ()), *extra]
         t0 = time.monotonic()
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         killer = threading.Timer(timeout, p.kill)
@@ -348,11 +349,20 @@ class Success(FetchBase):
         self.assertEqual(len(r.last["redirects"]), 5)
 
     def test_redirect_to_another_host_keeps_identity(self):
-        # 127.0.0.1 -> localhost: the game is still the URL that was typed.
-        self.srv.script("/game.cmx", {"kind": "redirect", "to": self.srv.url("/other.cmx", host="localhost")})
-        r = self.run_worker(self.srv.url("/game.cmx"))
+        # 127.0.0.1 -> cdn.example.com: the game is still the URL that was typed.
+        cdn_wrapper = """
+import socket
+real = socket.getaddrinfo
+def fake(host, port, *a, **kw):
+    if host == "cdn.example.com":
+        return real("127.0.0.1", port, *a, **kw)
+    return real(host, port, *a, **kw)
+socket.getaddrinfo = fake
+""" + _RUN_WORKER
+        self.srv.script("/game.cmx", {"kind": "redirect", "to": self.srv.url("/other.cmx", host="cdn.example.com")})
+        r = self.run_worker(self.srv.url("/game.cmx"), wrapper=cdn_wrapper)
         self.assertInstalled(r, self.other)
-        self.assertIn("localhost", r.last["final_url"])
+        self.assertIn("cdn.example.com", r.last["final_url"])
 
     def test_redirect_with_an_endless_body(self):
         # urllib reads a redirect's body to its end before following it;
@@ -392,6 +402,7 @@ class HttpErrors(FetchBase):
         self.retry_ok("/game.cmx", self.small)
 
     def test_access_denied(self):
+        self.assertFailed(self.run_worker(self.srv.url("/game.cmx"), allow_private=False), "access_denied")
         for code in (401, 403):
             self.srv.script("/game.cmx", {"kind": "status", "code": code})
             self.assertFailed(self.run_worker(self.srv.url("/game.cmx")), "access_denied")
@@ -1134,7 +1145,7 @@ class Interrupted(FetchBase):
         url, gid = self.game(self.srv.url("/big.cmx"))
         self.gid = gid
         cmd = [sys.executable, WORKER, "--url", url, "--id", gid, "--library", self.lib, "--downloads", self.dl,
-               "--reserve", "0"]
+               "--reserve", "0", "--allow-private"]
         first = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         try:
             self.assertEqual(json.loads(first.stdout.readline())["state"], "connecting")
@@ -1152,7 +1163,7 @@ class Interrupted(FetchBase):
         url, gid = self.game(self.srv.url("/game.cmx"))
         os.rmdir(os.path.join(self.lib, gid))
         cmd = [sys.executable, WORKER, "--url", url, "--id", gid, "--library", self.lib, "--downloads", self.dl,
-               "--reserve", "0"]
+               "--reserve", "0", "--allow-private"]
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
         last = json.loads(p.stdout.splitlines()[-1])
         self.assertEqual((last["state"], last["error"]["kind"]), ("interrupted", "interrupted"))

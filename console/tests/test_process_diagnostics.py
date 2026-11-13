@@ -9,8 +9,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from runner import diagnostics, saves
 from test_library_supervisor import load_supervisor
+from runner import diagnostics, saves
 
 
 def game():

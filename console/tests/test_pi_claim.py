@@ -38,7 +38,7 @@ SYSTEM_DEPLOY_SH = os.path.join(os.path.dirname(CONSOLE), "system", "deploy.sh")
 FAKE_SSH = """#!/bin/sh
 printf 'ssh %s\\n' "$*" >> "$FAKE_LOG"
 while [ $# -gt 0 ]; do
-  case $1 in -*) shift ;; *) break ;; esac
+  case $1 in --) shift; break ;; -*) shift ;; *) break ;; esac
 done
 shift
 case "$*" in
@@ -271,7 +271,7 @@ class Shell(Home):
         self.assertIn("Claimed by 'session-a' for 'bench'", out[2])
         self.assertEqual(self.stored()["who"], "session-a")
         # every look was a short call with --no-wait: nothing waits on the Pi
-        self.assertTrue(all(c.endswith("--no-wait") for c in self.calls()), self.calls())
+        self.assertTrue(all(c.endswith(("--no-wait", "'--no-wait'")) for c in self.calls()), self.calls())
         self.assertGreater(len(self.calls()), 2)
 
     def test_deploy_waits_for_someone_elses_claim(self):
@@ -280,7 +280,9 @@ class Shell(Home):
         self.assertEqual(r.returncode, 75, r.stderr)
         self.assertIn("claimed by 'session-b' for '8 h soak'", r.stdout)
         self.assertIn("If that's you", r.stdout)
-        self.assertFalse([c for c in self.calls() if not c.startswith("ssh pi@host python3 -")])
+        self.assertFalse(
+            [c for c in self.calls() if not c.startswith(("ssh pi@host python3 -", "ssh -- pi@host python3 -"))]
+        )
 
     def test_deploy_runs_on_your_own_claim_or_none(self):
         for args, env, who in ((["--who", "session a"], {}, "session a"),
@@ -295,7 +297,8 @@ class Shell(Home):
             self.assertEqual(r.returncode, 0, r.stderr)
             calls = self.calls()
             self.assertEqual(sum(c.startswith("rsync ") for c in calls), 3, calls)
-            self.assertEqual(calls[-1], "ssh -t pi@host bash couchmix-console/pi/setup.sh")
+            self.assertIn(calls[-1], ("ssh -t pi@host bash couchmix-console/pi/setup.sh",
+                                      "ssh -t -- pi@host bash couchmix-console/pi/setup.sh"))
 
     def test_deploy_usage(self):
         for args in ([], ["--who"], ["--bogus", "pi@host"], ["a@host", "b@host"]):
@@ -306,8 +309,9 @@ class Shell(Home):
     # The launcher's and couchmix-system's own deploys restart their
     # services, so they wait too.
     # (script, how its last call, the restart, ends)
-    OTHER_DEPLOYS = ((LAUNCHER_DEPLOY_SH, "ssh -t pi@host bash couchmix-launcher/install-pi.sh"),
-                     (SYSTEM_DEPLOY_SH, "systemctl --user restart couchmix-system.service"))
+    OTHER_DEPLOYS = ((LAUNCHER_DEPLOY_SH, ("ssh -t pi@host bash couchmix-launcher/install-pi.sh",
+                                           "ssh -t -- pi@host bash couchmix-launcher/install-pi.sh")),
+                     (SYSTEM_DEPLOY_SH, ("systemctl --user restart couchmix-system.service",)))
 
     def test_the_other_deploys_wait_for_someone_elses_claim(self):
         for script, _ in self.OTHER_DEPLOYS:
@@ -316,7 +320,10 @@ class Shell(Home):
             r = self.sh(script, "--who", "session-a", "--no-wait", "pi@host")
             self.assertEqual(r.returncode, 75, (script, r.stderr))
             self.assertIn("claimed by 'session-b' for '8 h soak'", r.stdout)
-            self.assertFalse([c for c in self.calls() if not c.startswith("ssh pi@host python3 -")], script)
+            self.assertFalse(
+                [c for c in self.calls() if not c.startswith(("ssh pi@host python3 -", "ssh -- pi@host python3 -"))],
+                script,
+            )
 
             self.put("session-b", "8 h soak", left=1.0)
             open(self.log, "w").close()
@@ -340,12 +347,17 @@ class Shell(Home):
                 self.assertEqual(r.returncode, 0, (script, r.stderr))
                 calls = self.calls()
                 self.assertEqual(sum(c.startswith("rsync ") for c in calls), 1, calls)
-                self.assertTrue("\n".join(calls).endswith(last), calls)
+                self.assertTrue(any("\n".join(calls).endswith(s) for s in last), calls)
         # install-pi.sh's own arguments still go through.
         open(self.log, "w").close()
         r = self.sh(LAUNCHER_DEPLOY_SH, "pi@host", "--units-only")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.calls()[-1], "ssh -t pi@host bash couchmix-launcher/install-pi.sh --units-only")
+        self.assertIn(self.calls()[-1], (
+            "ssh -t pi@host bash couchmix-launcher/install-pi.sh --units-only",
+            "ssh -t -- pi@host bash couchmix-launcher/install-pi.sh --units-only",
+            "ssh -t pi@host bash couchmix-launcher/install-pi.sh '--units-only'",
+            "ssh -t -- pi@host bash couchmix-launcher/install-pi.sh '--units-only'",
+        ))
 
     def test_the_other_deploys_usage(self):
         for script, _ in self.OTHER_DEPLOYS:

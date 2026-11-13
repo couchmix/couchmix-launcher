@@ -86,6 +86,21 @@ BAD = [
     ("https://example.com/\ud800", "bad_chars"),
     ("https://example.com/?q=\udcff", "bad_chars"),
     ("http://[fe80::1%25eth0]/x", "bad_host"),
+    # Numeric, hex, and octal IPv4 shorthand hostnames and localhost names.
+    ("http://2130706433/", "bad_host"),
+    ("http://0x7f000001/", "bad_host"),
+    ("http://0177.0.0.1/", "bad_host"),
+    ("http://127.0.0.01/", "bad_host"),
+    ("http://127.1/", "bad_host"),
+    ("http://127.0.1/", "bad_host"),
+    ("http://0x7f.0.0.1/", "bad_host"),
+    ("http://256.0.0.1/", "bad_host"),
+    ("http://127.0.0.1./", "bad_host"),
+    ("http://localhost/game.cmx", "bad_host"),
+    ("http://LOCALHOST:8000/game.cmx", "bad_host"),
+    ("http://localhost./game.cmx", "bad_host"),
+    ("https://sub.localhost/game.cmx", "bad_host"),
+    ("https://sub.localhost./game.cmx", "bad_host"),
 ]
 
 

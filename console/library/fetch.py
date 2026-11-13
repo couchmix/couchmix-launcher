@@ -76,6 +76,7 @@ import fcntl
 import hashlib
 import http.client
 import io
+import ipaddress
 import json
 import os
 import shutil
@@ -174,6 +175,117 @@ class RedirectRefused(urllib.error.URLError):
     pass
 
 
+def _private_ip(ip):
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return _private_ip(ip.ipv4_mapped)
+    return (
+        not ip.is_global
+        or ip.is_loopback
+        or ip.is_private
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_unspecified
+        or ip.is_reserved
+    )
+
+
+def check_peer_ip(addr, host, allow_private=False):
+    if allow_private:
+        return
+    try:
+        ip = ipaddress.ip_address(str(addr).split("%", 1)[0])
+    except ValueError:
+        raise Fail("access_denied", f"refused invalid address {addr!r} for {host}") from None
+    if _private_ip(ip):
+        raise Fail("access_denied", f"refused non-public address {addr} for {host}")
+
+
+def _connect_checked(host, port, timeout, source_address=None, allow_private=False):
+    infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+    if not infos:
+        raise OSError("getaddrinfo returned an empty result")
+    for _, _, _, _, sockaddr in infos:
+        check_peer_ip(sockaddr[0], host, allow_private=allow_private)
+    err = None
+    for af, socktype, proto, _, sockaddr in infos:
+        sock = None
+        try:
+            sock = socket.socket(af, socktype, proto)
+            if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sock.settimeout(timeout)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(sockaddr)
+            return sock
+        except OSError as e:
+            err = e
+            if sock is not None:
+                sock.close()
+    if err is not None:
+        raise err
+    raise OSError("unable to connect")
+
+
+class SafeHTTPConnection(http.client.HTTPConnection):
+    allow_private = False
+
+    def connect(self):
+        self.sock = _connect_checked(self.host, self.port, self.timeout,
+                                     self.source_address, self.allow_private)
+        if self._tunnel_host:
+            self._tunnel()
+
+
+class SafeHTTPSConnection(http.client.HTTPSConnection):
+    allow_private = False
+
+    def connect(self):
+        sock = _connect_checked(self.host, self.port, self.timeout,
+                                self.source_address, self.allow_private)
+        try:
+            if self._tunnel_host:
+                self.sock = sock
+                self._tunnel()
+                server_hostname = self._tunnel_host
+            else:
+                server_hostname = self.host
+            self.sock = self._context.wrap_socket(sock, server_hostname=server_hostname)
+        except BaseException:
+            sock.close()
+            raise
+
+
+class SafeHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, allow_private=False):
+        super().__init__()
+        self.allow_private = allow_private
+
+    def http_open(self, req):
+        return self.do_open(self._conn, req)
+
+    def _conn(self, host, **kwargs):
+        c = SafeHTTPConnection(host, **kwargs)
+        c.allow_private = self.allow_private
+        return c
+
+
+class SafeHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, context, allow_private=False):
+        super().__init__(context=context)
+        self.allow_private = allow_private
+
+    def https_open(self, req):
+        kw = {"context": self._context}
+        if hasattr(self, "_check_hostname"):
+            kw["check_hostname"] = self._check_hostname
+        return self.do_open(self._conn, req, **kw)
+
+    def _conn(self, host, **kwargs):
+        c = SafeHTTPSConnection(host, **kwargs)
+        c.allow_private = self.allow_private
+        return c
+
+
 class Redirects(urllib.request.HTTPRedirectHandler):
     max_redirections = MAX_REDIRECTS
 
@@ -185,6 +297,10 @@ class Redirects(urllib.request.HTTPRedirectHandler):
         scheme = urllib.parse.urlsplit(newurl).scheme.lower()
         if scheme not in ("http", "https"):
             raise RedirectRefused(f"redirected to a {scheme}: address ({newurl}); only http and https are followed")
+        try:
+            urls.normalize(newurl)
+        except urls.BadURL as e:
+            raise Fail("access_denied", f"refused redirect to {newurl}: {e.detail}") from None
         self.log.append(newurl)
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new is not None:
@@ -195,12 +311,12 @@ class Redirects(urllib.request.HTTPRedirectHandler):
         return new
 
 
-def build_opener(hops):
+def build_opener(hops, allow_private=False):
     """http and https only (urlopen's default opener also reads file:// and
     ftp://), no proxies, our own redirect limit."""
     o = urllib.request.OpenerDirector()
-    for h in (urllib.request.UnknownHandler(), urllib.request.HTTPHandler(),
-              urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+    for h in (urllib.request.UnknownHandler(), SafeHTTPHandler(allow_private=allow_private),
+              SafeHTTPSHandler(context=ssl.create_default_context(), allow_private=allow_private),
               Redirects(hops), urllib.request.HTTPDefaultErrorHandler(),
               urllib.request.HTTPErrorProcessor()):
         o.add_handler(h)
@@ -453,6 +569,9 @@ class Fetch:
         self.etag = self.last_modified = None
         self.final_url = a.url
         self.hops = []
+        self.prior_hops = []
+        self.prior_insecure = False
+        self.allow_private = bool(getattr(a, "allow_private", False))
         self.prechecked = False
         # Verifying's pace: whether a game is in front (--front-flag), looked
         # at every PACE_LOOK s, and pace_mark (when, bytes read) as pacing began.
@@ -478,7 +597,7 @@ class Fetch:
             with open(self.side) as f:
                 sc = json.load(f)
             return sc if isinstance(sc, dict) else None
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
 
     def discard(self):
@@ -509,10 +628,12 @@ class Fetch:
         self.phase = "resolving"
         u = urllib.parse.urlsplit(self.url)
         try:
-            socket.getaddrinfo(u.hostname, u.port or (443 if u.scheme == "https" else 80),
-                               type=socket.SOCK_STREAM)
+            infos = socket.getaddrinfo(u.hostname, u.port or (443 if u.scheme == "https" else 80),
+                                       0, socket.SOCK_STREAM)
         except socket.gaierror as e:
             raise classify_os(e, self.host, False) from None
+        for _, _, _, _, sockaddr in infos:
+            check_peer_ip(sockaddr[0], self.host, allow_private=self.allow_private)
 
     def request(self, have, sc):
         self.phase = "connecting"
@@ -524,7 +645,7 @@ class Fetch:
         req = urllib.request.Request(self.url, headers=headers)
         self.hops.clear()
         try:
-            return build_opener(self.hops).open(req, timeout=self.a.stall)
+            return build_opener(self.hops, allow_private=self.allow_private).open(req, timeout=self.a.stall)
         except urllib.error.HTTPError as e:
             if e.code == 416:
                 return e
@@ -547,7 +668,7 @@ class Fetch:
                    "Range": f"bytes={start}-{end - 1}", "If-Range": validator}
         req = urllib.request.Request(self.url, headers=headers)
         try:
-            resp = build_opener([]).open(req, timeout=self.a.stall)
+            resp = build_opener([], allow_private=self.allow_private).open(req, timeout=self.a.stall)
         except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
             raise PrecheckSkipped(f"a range request failed ({describe(e)})") from None
         data = bytearray()
@@ -600,41 +721,70 @@ class Fetch:
         # lock file to clean up, and the kernel drops it when we die.
         self.lock_fd = os.open(self.dest_dir, os.O_RDONLY)
         try:
-            fcntl.flock(self.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Fail("interrupted", "another download of this game is still running; "
-                                      "try again in a moment") from None
-        # A worker killed while writing the sidecar leaves its temp file,
-        # and one killed while unpacking or installing its tree.
-        for f in os.listdir(self.a.downloads):
-            if f.startswith(self.a.id + ".json.tmp-"):
-                unlink(os.path.join(self.a.downloads, f))
-        for f in os.listdir(self.dest_dir):
-            if f.startswith("installed.json.tmp-"):
-                unlink(os.path.join(self.dest_dir, f))
-        if os.path.lexists(self.root_part):
-            shutil.rmtree(self.root_part)
-        emit(state="connecting")
-        self.check_space()
-        self.resolve()
-
-        sc = self.load_sidecar()
-        have = os.path.getsize(self.part) if os.path.exists(self.part) else 0
-        if have and not (sc and sc.get("url") == self.url and (sc.get("etag") or sc.get("last_modified"))):
-            self.discard()  # can't resume safely without a validator
-            have, sc = 0, None
-        if have and sc.get("total") is not None and have > sc["total"]:
-            self.discard()
-            have, sc = 0, None
-
-        for attempt in range(2):
             try:
-                return self.transfer(have, sc)
-            except Restart:
-                if attempt:
-                    raise Fail("interrupted", f"{self.host} keeps changing the file; try again") from None
+                fcntl.flock(self.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Fail("interrupted", "another download of this game is still running; "
+                                          "try again in a moment") from None
+            # A worker killed while writing the sidecar leaves its temp file,
+            # and one killed while unpacking or installing its tree.
+            for f in os.listdir(self.a.downloads):
+                if f.startswith(self.a.id + ".json.tmp-"):
+                    unlink(os.path.join(self.a.downloads, f))
+            for f in os.listdir(self.dest_dir):
+                if f.startswith("installed.json.tmp-"):
+                    unlink(os.path.join(self.dest_dir, f))
+            if os.path.lexists(self.root_part):
+                shutil.rmtree(self.root_part)
+            emit(state="connecting")
+            self.check_space()
+            self.resolve()
+
+            sc = self.load_sidecar()
+            have = os.path.getsize(self.part) if os.path.exists(self.part) else 0
+            if have and not (sc and sc.get("url") == self.url and (sc.get("etag") or sc.get("last_modified"))):
+                self.discard()  # can't resume safely without a validator
+                have, sc = 0, None
+            if have and sc.get("total") is not None and have > sc["total"]:
                 self.discard()
                 have, sc = 0, None
+
+            for attempt in range(2):
+                try:
+                    return self.transfer(have, sc)
+                except Restart:
+                    if attempt:
+                        raise Fail("interrupted", f"{self.host} keeps changing the file; try again") from None
+                    self.discard()
+                    self.prior_hops = []
+                    self.prior_insecure = False
+                    have, sc = 0, None
+        finally:
+            os.close(self.lock_fd)
+
+    def restore_sidecar_hops(self, sc):
+        prior = sc.get("redirects")
+        prior_hops = [u for u in prior if isinstance(u, str)] if isinstance(prior, list) else []
+        self.prior_insecure = bool(sc.get("insecure"))
+        self.prior_hops = list(prior_hops)
+        if not self.hops:
+            self.hops = list(prior_hops)
+        else:
+            self.hops = [u for u in prior_hops if u not in self.hops] + list(self.hops)
+        if self.final_url == self.url and isinstance(sc.get("final_url"), str) and sc["final_url"]:
+            self.final_url = sc["final_url"]
+
+    def write_sidecar(self, started=None):
+        write_json_atomic(self.side, {
+            "url": self.url,
+            "etag": self.etag,
+            "last_modified": self.last_modified,
+            "total": self.total,
+            "final_url": self.final_url,
+            "redirects": list(self.hops),
+            "insecure": self.insecure(),
+            "started": started if isinstance(started, (int, float)) else time.time(),
+        })
 
     def transfer(self, have, sc):
         resp = self.request(have, sc)
@@ -653,6 +803,7 @@ class Fetch:
             if have and sc and sc.get("total") == have:
                 self.total, self.got = have, have
                 self.etag, self.last_modified = sc.get("etag"), sc.get("last_modified")
+                self.restore_sidecar_hops(sc)
                 return self.verify(None)
             raise Restart()
 
@@ -678,9 +829,12 @@ class Fetch:
                 raise Restart()
             self.total = total
             self.etag, self.last_modified = sc.get("etag"), sc.get("last_modified")
+            self.restore_sidecar_hops(sc)
         elif code == 200:
             if have:
                 self.discard()  # the server sent it all again (If-Range said it changed)
+                self.prior_hops = []
+                self.prior_insecure = False
                 have = 0
             cl = h.get("Content-Length")
             self.total = int(cl) if cl and cl.strip().isdigit() else None
@@ -706,8 +860,10 @@ class Fetch:
             return self.transfer(0, None)
 
         if not have:
-            write_json_atomic(self.side, {"url": self.url, "etag": self.etag, "last_modified": self.last_modified,
-                                          "total": self.total, "final_url": self.final_url, "started": time.time()})
+            self.write_sidecar()
+        elif sc and (self.hops != sc.get("redirects") or self.insecure() != bool(sc.get("insecure"))
+                     or self.final_url != sc.get("final_url")):
+            self.write_sidecar(started=sc.get("started"))
         # A resumed download is hashed whole at verify instead: hashing the
         # part here, with the server's answer waiting and nothing for the
         # stall deadline to see, took longer than the deadline from ~2.7 GiB
@@ -884,8 +1040,9 @@ class Fetch:
             fsync_dir(self.dest_dir)
             write_json_atomic(self.installed, {
                 "version": 1, "url": self.url, "size": size, "sha256": sha, "etag": self.etag,
-                "last_modified": self.last_modified, "final_url": self.final_url, "installed_at": time.time(),
-                "validation": res}, sync=True)
+                "last_modified": self.last_modified, "final_url": self.final_url,
+                "redirects": list(self.hops), "insecure": self.insecure(),
+                "installed_at": time.time(), "validation": res}, sync=True)
             fsync_dir(self.dest_dir)
             unlink(self.part)
             unlink(self.side)
@@ -902,7 +1059,20 @@ class Fetch:
     def insecure(self):
         """Whether any hop was plain http. urllib follows https -> http
         without a word, so a game added as https can arrive over http."""
-        return any(urllib.parse.urlsplit(u).scheme.lower() == "http" for u in [self.url, *self.hops])
+        return bool(getattr(self, "prior_insecure", False)) or any(
+            urllib.parse.urlsplit(u).scheme.lower() == "http"
+            for u in [self.url, *getattr(self, "prior_hops", ()), *self.hops]
+        )
+
+
+def _parse_caps(raw):
+    try:
+        val = json.loads(raw)
+    except (ValueError, RecursionError) as e:
+        raise argparse.ArgumentTypeError(f"invalid --caps JSON: {e}") from None
+    if not isinstance(val, dict):
+        raise argparse.ArgumentTypeError("--caps must be a JSON object")
+    return val
 
 
 def main():
@@ -915,7 +1085,7 @@ def main():
                    help="give up after this many seconds without progress, DNS included")
     p.add_argument("--max-bytes", type=int, default=None,
                    help="the largest cart to download (default: --caps' cart_bytes)")
-    p.add_argument("--caps", type=json.loads, default={},
+    p.add_argument("--caps", type=_parse_caps, default={},
                    help="the validator's caps, as JSON: validate.CAPS's keys, any of them")
     p.add_argument("--reserve", type=int, default=256 * MiB,
                    help="free space to leave for saves and logs")
@@ -924,6 +1094,8 @@ def main():
                    help="check a cart this big from its server before downloading it (see precheck)")
     p.add_argument("--front-flag", help="a file that's there while a game is in front: verify at --slow-rate")
     p.add_argument("--slow-rate", type=int, default=SLOW_RATE, help="bytes a second")
+    p.add_argument("--allow-private", action="store_true",
+                   help="allow loopback and private peer addresses (tests only)")
     a = p.parse_args()
     if urls.normalize(a.url) != a.url or urls.game_id(a.url) != a.id:
         p.error("--url must be normalized and --id must be its id")

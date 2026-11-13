@@ -125,6 +125,8 @@ class NetworkLifecycle(unittest.TestCase):
         self.module.NetworkSession.assert_not_called()
         self.game.jail.release_network.assert_called_once_with()
         self.assertFalse(self.game.network_starting)
+        self.assertEqual(self.network_event()["state"], "offline")
+        self.sup.find_game.assert_called_once_with(self.game)
 
     def test_cancel_while_waiting_for_namespace_never_constructs_transport(self):
         def namespace_ready(timeout):
@@ -135,6 +137,35 @@ class NetworkLifecycle(unittest.TestCase):
         self.start()
         self.module.NetworkSession.assert_not_called()
         self.game.jail.release_network.assert_called_once_with()
+        self.assertEqual(self.network_event()["state"], "offline")
+        self.sup.find_game.assert_called_once_with(self.game)
+
+    def test_early_cancel_runs_find_game_so_subsequent_quit_uses_sigterm(self):
+        self.game.network_cancel.set()
+        found = threading.Event()
+
+        def populate_game_pid(g):
+            with self.sup.lock:
+                g.game_pid = 4321
+            found.set()
+
+        self.sup.find_game.side_effect = populate_game_pid
+        self.sup.to_game = self.mod.Supervisor.to_game.__get__(self.sup, self.mod.Supervisor)
+        self.sup.args.quit_grace = 3.0
+        self.sup.args.save_sync_wait = 5.0
+        self.sup.args.load_deadline = 30.0
+        self.sup.args.pause = "coop"
+        self.sup.args.focus = "none"
+        self.sup.clients = []
+        self.start()
+        self.assertTrue(found.wait(2.0))
+        self.assertEqual(self.game.game_pid, 4321)
+        self.sup.state = "running"
+        self.game.first_frame = 1.0
+        with mock.patch("os.kill") as kill_mock, mock.patch.object(self.mod, "later"):
+            reply = self.sup.quit(force=False)
+        self.assertTrue(reply["ok"])
+        kill_mock.assert_called_once_with(4321, signal.SIGTERM)
 
     def test_missing_namespace_stays_offline(self):
         self.game.jail.read_info.return_value = None

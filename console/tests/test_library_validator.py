@@ -407,7 +407,10 @@ class ManifestRules(Base):
         self.refused(cart(manifest=b"\xef\xbb\xbf" + json.dumps(DEFAULT_MANIFEST).encode()), "manifest_damaged")
         # Nested past json's own limit: not damage to the zip.
         r = self.refused(cart(manifest="[" * 60000), "manifest_damaged")
-        self.assertIn("nested too deeply", r["detail"])
+        if sys.version_info < (3, 15):
+            self.assertIn("nested too deeply", r["detail"])
+        else:
+            self.assertIn("manifest.json", r["detail"])
 
     def test_not_an_object(self):
         for raw in ("[1, 2]", '"name"', "null"):

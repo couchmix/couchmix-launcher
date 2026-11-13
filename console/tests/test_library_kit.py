@@ -446,7 +446,7 @@ class Supervisor:
     scope=True runs each game in a systemd user scope, as on the Pi: that
     needs a user manager (the systemd sim, run-scope-tests.sh)."""
 
-    def __init__(self, root, runner="bwrap", extra=(), env=None, scope=False):
+    def __init__(self, root, runner="bwrap", extra=(), env=None, scope=False, allow_private=True):
         """runner: the bwrap the supervisor runs (fake_runner's stand-in, or
         the real one in the sim with user namespaces)."""
         self.root = root
@@ -455,6 +455,12 @@ class Supervisor:
                      ("carts", "results", "library", "downloads", "saves", "run")}
         for d in self.dirs.values():
             os.makedirs(d, exist_ok=True)
+        if runner != "bwrap" and "COUCHMIX_SHIM" not in self.env:
+            from runner import jail
+            if jail.find_shim() is None:
+                shim = os.path.join(self.dirs["run"], "couchmix-shim.so")
+                open(shim, "wb").close()
+                self.env["COUCHMIX_SHIM"] = shim
         self.sock = os.path.join(self.dirs["run"], "s.sock")
         self.cmd = [sys.executable, "-B", SUPERVISOR, "--scope" if scope else "--no-scope", "--focus", "none",
                     "--socket", self.sock, "--runtime-dir", self.dirs["run"],
@@ -467,7 +473,8 @@ class Supervisor:
                     "--video-driver", "offscreen", "--game-env", "SDL_AUDIODRIVER=dummy",
                     "--game-env", "LP_NUM_THREADS=0",
                     "--download-stall", "3",
-                    "--download-reserve", "0", "--launch-deadline", "20", *extra]
+                    "--download-reserve", "0", "--launch-deadline", "20",
+                    *(("--allow-private",) if allow_private else ()), *extra]
         self.proc = None
         self.clients = []
         self.log_client = None  # sync_log's own connection
@@ -514,7 +521,7 @@ class Supervisor:
         "game", "jail"} (pids 0 when it didn't know them yet), or None."""
         try:
             with open(os.path.join(self.dirs["run"], "couchmix-game.pid")) as f:
-                b, unit, game, jail = f.read().split()
+                b, unit, game, jail = f.read().split()[:4]
             return {"bwrap": int(b), "unit": None if unit == "-" else unit, "game": int(game), "jail": int(jail)}
         except (OSError, ValueError):
             return None

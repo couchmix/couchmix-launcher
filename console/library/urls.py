@@ -73,6 +73,18 @@ def _host(raw):
     labels = host[:-1].split(".") if host.endswith(".") else host.split(".")
     if len(host) > 253 or not all(len(lb) <= 63 and _HOST_LABEL.match(lb) for lb in labels):
         raise BadURL("bad_host", f"{raw!r} is not a valid host name")
+    bare = host[:-1] if host.endswith(".") else host
+    if bare == "localhost" or bare.endswith(".localhost"):
+        raise BadURL("bad_host", f"{raw!r} is a local host name")
+    if not host.endswith("."):
+        try:
+            ip = ipaddress.IPv4Address(host)
+        except ValueError:
+            pass
+        else:
+            return str(ip), False
+    if re.match(r"^(?:0x[0-9a-f]*|[0-9]+)$", labels[-1]):
+        raise BadURL("bad_host", f"{raw!r} is not a valid host name")
     return host, False
 
 

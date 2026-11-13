@@ -95,7 +95,10 @@ def read_json(path, dir_fd=None):
         if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
                 after.st_size, after.st_mtime_ns, after.st_ctime_ns):
             raise ValueError("developer installation receipt changed during reading")
-        return json.loads(raw)
+        try:
+            return json.loads(raw)
+        except RecursionError:
+            raise ValueError("developer installation receipt is nested too deeply") from None
 
 
 def fingerprint(path):

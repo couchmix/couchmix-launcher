@@ -188,7 +188,7 @@ class Crash(unittest.TestCase):
             os.makedirs(os.path.join(lib, gid))
             installed = os.path.join(lib, gid, "installed.json")
             cmd = [sys.executable, "-B", WORKER, "--url", url, "--id", gid, "--library", lib, "--downloads", dl,
-                   "--reserve", "0", "--stall", "5"]
+                   "--reserve", "0", "--stall", "5", "--allow-private"]
             for k in range(rng.randint(1, 3)):
                 if os.path.exists(installed):
                     break  # installed: the supervisor wouldn't start another

@@ -1166,6 +1166,8 @@ class Library:
                    "--stall", str(a.download_stall), "--reserve", str(a.download_reserve),
                    "--caps", json.dumps(self.sup.caps, sort_keys=True)]
             cmd += ["--front-flag", self.front_flag()]
+            if getattr(a, "allow_private", False):
+                cmd.append("--allow-private")
             unit = None
             self.seq += 1
             if a.scope:
@@ -1261,7 +1263,7 @@ class Library:
         for line in dl.proc.stdout:
             try:
                 msg = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             with self.sup.lock:
                 self.on_line(dl, msg)
@@ -1364,7 +1366,7 @@ class Library:
         try:
             with open(self.sidecar(gid)) as f:
                 total = json.load(f).get("total")
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, RecursionError, AttributeError):
             pass
         return {"got": got, "total": total}
 
@@ -1649,7 +1651,7 @@ class Library:
                 url = rec.get("normalized_url")
                 if not isinstance(url, str) or urls.game_id(url) != name:
                     raise ValueError("its URL isn't this game's")
-            except (OSError, ValueError) as e:
+            except (OSError, ValueError, RecursionError) as e:
                 # No record: the add was cut off before game.json landed
                 # (the directory comes first). Without the URL there's no
                 # game; an empty or cart-only directory is left for a person.
@@ -1783,10 +1785,21 @@ class Library:
                 return
             self.apply_validation(rec, res)
             installed_at = inst.get("installed_at")
+            redirects = inst.get("redirects")
+            if not isinstance(redirects, list) or not all(isinstance(u, str) for u in redirects):
+                redirects = rec.get("redirects") or []
+            if "insecure" in inst and isinstance(inst["insecure"], bool):
+                insecure = inst["insecure"]
+            elif "insecure" in inst:
+                insecure = bool(inst["insecure"])
+            else:
+                insecure = bool(rec.get("insecure"))
             rec.update(state="installed", size=inst["size"], sha256=inst["sha256"],
                        etag=inst.get("etag", rec.get("etag")),
                        last_modified=inst.get("last_modified", rec.get("last_modified")),
                        final_url=inst.get("final_url") or rec.get("final_url"),
+                       redirects=redirects,
+                       insecure=insecure,
                        installed_at=installed_at if type(installed_at) in (int, float) else time.time(),
                        error=None, unplayable=None, partial=None)
             # The worker deletes its download once installed.json is down;
