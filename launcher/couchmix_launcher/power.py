@@ -103,6 +103,10 @@ class PowerButton(QObject):
             self.watcher = None
         for _path, (d, n) in list(self.devs.items()):
             n.setEnabled(False)
+            try:
+                n.activated.disconnect()
+            except (RuntimeError, TypeError):
+                pass
             n.deleteLater()
             try:
                 d.close()

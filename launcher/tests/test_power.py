@@ -38,9 +38,14 @@ class FakeDev:
     def capabilities(self):
         return {EV_KEY: self.keys}
 
+    def read_one(self):
+        return None
+
     def close(self):
-        self.world.closed.append(self.path)
-        os.close(self.fd)
+        if self.fd is not None:
+            self.world.closed.append(self.path)
+            os.close(self.fd)
+            self.fd = None
 
 
 @unittest.skipIf(QCoreApplication is None, "needs PySide6")
@@ -70,11 +75,16 @@ class PowerScanTest(unittest.TestCase):
             f.write(name + "\n")
         return path
 
+    def watch(self, on_press=lambda: None):
+        pb = power.PowerButton(on_press)
+        self.addCleanup(pb.close)
+        return pb
+
     def test_opens_only_the_button(self):
         button = self.add("event0", "pwr_button", [KEY_POWER])
         self.add("event1", "vc4-hdmi-0", [1, 2])
         self.add("event2", "Microsoft X-Box 360 pad", [304, 305])
-        pb = power.PowerButton(lambda: None)
+        pb = self.watch()
         self.assertEqual(self.opened, [button])
         self.assertEqual(list(pb.devs), [button])
         # Pads coming and going rescan; nothing is opened again.
@@ -86,14 +96,14 @@ class PowerScanTest(unittest.TestCase):
 
     def test_a_namesake_without_the_key_is_let_go(self):
         fake = self.add("event0", "pwr_button", [1])
-        pb = power.PowerButton(lambda: None)
+        pb = self.watch()
         self.assertEqual(self.opened, [fake])
         self.assertEqual(self.closed, [fake])
         self.assertEqual(pb.devs, {})
 
     def test_a_node_gone_before_its_name_is_read(self):
         self.devices["/dev/input/event7"] = ("pwr_button", [KEY_POWER])  # no sysfs entry
-        pb = power.PowerButton(lambda: None)
+        pb = self.watch()
         self.assertEqual(self.opened, [])
         self.assertEqual(pb.devs, {})
 
@@ -101,7 +111,7 @@ class PowerScanTest(unittest.TestCase):
         self.add("event0", "rk3588-es8316 Headphones", [2])
         self.add("event1", "Microsoft X-Box 360 pad", [KEY_POWER, 304])
         button = self.add("event2", "rk805 pwrkey", [KEY_POWER])
-        pb = power.PowerButton(lambda: None)
+        pb = self.watch()
         self.assertEqual(self.opened, [button])
         self.assertEqual(list(pb.devs), [button])
         pb.close()

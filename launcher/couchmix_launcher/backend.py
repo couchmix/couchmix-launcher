@@ -810,8 +810,10 @@ class Backend(QObject):
         self.closed = True
         self.power_wanted = False
         if self.power is not None:
-            self.power.close()
-            self.power = None
+            power, self.power = self.power, None
+            close = getattr(power, "close", None)
+            if callable(close):
+                close()
         for s in (self.sup, self.inp, self.bt, self.system):
             s.close()
         for t in (self.launch_timer, self.freeze_timer, self.nudge_timer, self.sleep_fade, self.toast_timer):

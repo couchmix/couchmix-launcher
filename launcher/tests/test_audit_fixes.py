@@ -525,6 +525,9 @@ class PowerAndBackendLifecycleTest(unittest.TestCase):
             self.assertTrue(watcher.deleted)
 
     def test_backend_close_and_schedule_toast_drop_countdown(self):
+        if backend.QGuiApplication is not None:
+            os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+            backend.QGuiApplication.instance() or backend.QGuiApplication([])
         tmp = tempfile.mkdtemp(prefix="backend-test-")
         self.addCleanup(shutil.rmtree, tmp, True)
 
@@ -579,10 +582,13 @@ class PowerAndBackendLifecycleTest(unittest.TestCase):
                 self.assertTrue(s.closed)
             for t in (b.launch_timer, b.freeze_timer, b.nudge_timer, b.sleep_fade, b.toast_timer):
                 self.assertFalse(t.isActive())
-            # Late watch_power() after close() is a no-op.
+            # Late watch_power() after close() is a no-op, and close() tolerates a stub power object without close().
             with mock.patch.object(backend, "PowerButton") as pb_cls:
                 b.watch_power()
                 pb_cls.assert_not_called()
+            b.power = object()
+            b.close()
+            self.assertIsNone(b.power)
 
 
 class ConsoleAuditFixesTest(Base):

@@ -1104,6 +1104,10 @@ class Headless(Driver, unittest.TestCase):
             def __init__(self, on_press, parent=None):
                 made.append(time.monotonic())
                 self.on_press = on_press
+                self.closed = False
+
+            def close(self):
+                self.closed = True
 
         with mock.patch.object(be, "PowerButton", Button):
             self.start_fake()
