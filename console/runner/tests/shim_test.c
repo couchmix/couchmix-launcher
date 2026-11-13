@@ -34,6 +34,8 @@ int SDL_PollEvent(void *ev);
 int SDL_WaitEvent(void *ev);
 int SDL_WaitEventTimeout(void *ev, int ms);
 extern int stub_swaps, stub_pumps, stub_flushes, stub_queue_up_a, stub_events, stub_wait_longest;
+extern int stub_wait_fail_immediate;
+extern const char *stub_error;
 extern uint32_t stub_flush_lo, stub_flush_hi, stub_window_flags;
 extern audio_cb stub_cb;
 extern void *stub_userdata;
@@ -279,6 +281,31 @@ int main(int argc, char **argv)
     long ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
     CHECK(r == 0 && ms >= 650 && ms < 1000, "a 700 ms wait: %d after %ld ms", r, ms);
     CHECK(stub_wait_longest <= 250, "waits of %d ms", stub_wait_longest);
+    /* A stale SDL_GetError() must not abort a normal timed wait early. */
+    stub_error = "stale prior SDL error";
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    r = SDL_WaitEventTimeout(NULL, 300);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+    CHECK(r == 0 && ms >= 250, "stale SDL_GetError still waits full timeout: %d after %ld ms", r, ms);
+    /* Immediate error in SDL_WaitEventTimeout (with or without SDL_GetError)
+     * returns 0 cleanly without spinning forever in wait_sliced. */
+    stub_error = "";
+    stub_wait_fail_immediate = 1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    r = SDL_WaitEvent(NULL);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+    CHECK(r == 0 && ms < 200, "immediate SDL_WaitEvent error returns 0 quickly: %d after %ld ms", r, ms);
+    stub_error = "";
+    stub_wait_fail_immediate = 2;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    r = SDL_WaitEvent(NULL);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+    CHECK(r == 0 && ms < 200, "immediate zero return without error string bails out: %d after %ld ms", r, ms);
+    stub_wait_fail_immediate = 0;
+    stub_error = "";
     while (line(50)[0])
         ; /* its H lines */
 

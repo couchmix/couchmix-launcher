@@ -24,11 +24,12 @@ import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from unittest import mock
 
 CONSOLE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, CONSOLE)
-from runner import jail, manifest, pack, saves, wayland  # noqa: E402
+from runner import jail, manifest, pack, run, saves, wayland  # noqa: E402
 
 WALLS = os.path.join(CONSOLE, "runner", "tests", "walls")
 TOPLEVEL = os.path.join(CONSOLE, "runner", "tests", "toplevel", "bin", "toplevel")
@@ -563,6 +564,11 @@ class Command(unittest.TestCase):
         self.assertIn("--dev-bind /dev/dri/renderD128 /dev/dri/renderD128", s)
         self.assertIn("--dev-bind /dev/dri/card1 /dev/dri/card1", s)
         self.assertIn("--ro-bind /opt/shim.so /run/couchmix/couchmix-shim.so", s)
+        self.assertIn(f"--size {jail.TMP_BYTES} --tmpfs /tmp", s)
+        self.assertIn(f"--size {jail.RUN_BYTES} --tmpfs /run", s)
+        self.assertIn(f"--ro-bind-try /nonexistent/pulse/native /run/user/{os.getuid()}/pulse/native", s)
+        self.assertNotIn("pipewire-0", s)
+        self.assertNotIn("/etc/pipewire", s)
         self.assertIn("--seccomp 10 --info-fd 13", s)
         self.assertIn("--file 11 /etc/passwd --file 12 /etc/group", s)
         self.assertEqual(a[a.index("--") + 1:], ["/app/bin/game", "--level", "1"])
@@ -570,6 +576,37 @@ class Command(unittest.TestCase):
         # The game's environment is only what --setenv gives it.
         setenv = {a[i + 1]: a[i + 2] for i, x in enumerate(a) if x == "--setenv"}
         self.assertEqual(setenv, j.env())
+
+    def test_missing_shim_fails_closed_unless_unrequired(self):
+        m = manifest.Manifest({"couchmix": 1, "exec": ["bin/game"]})
+        with tempfile.NamedTemporaryFile(suffix=".so") as custom:
+            with mock.patch.object(jail, "SHIM_PLACES", ()):
+                self.assertEqual(jail.find_shim({"COUCHMIX_SHIM": custom.name}), custom.name)
+                found = jail.Jail("/carts/x", "/saves/x", m, environ={"COUCHMIX_SHIM": custom.name}, dri=[])
+                self.assertEqual(found.shim, custom.name)
+
+                missing = jail.Jail("/carts/x", "/saves/x", m, environ={}, dri=[], shim=None)
+                self.assertIsNone(missing.shim)
+                with self.assertRaisesRegex(RuntimeError, "couchmix-shim.so"):
+                    missing.build()
+
+                unreq = jail.Jail("/carts/x", "/saves/x", m, environ={}, dri=[], shim=None, require_shim=False)
+                r1, w1 = os.pipe()
+                r2, w2 = os.pipe()
+                r3, w3 = os.pipe()
+                try:
+                    os.close(w1)
+                    os.close(w2)
+                    os.close(w3)
+                    with (
+                        mock.patch.object(jail, "seccomp_filter_fd", return_value=r1),
+                        mock.patch.object(jail, "_memfd", side_effect=[r2, r3]),
+                    ):
+                        argv, _fds = unreq.build()
+                    self.assertNotIn(jail.JAIL_SHIM, argv)
+                    self.assertNotIn("LD_PRELOAD", unreq.env())
+                finally:
+                    unreq.release()
 
     def test_exit_reason(self):
         self.assertEqual(jail.exit_reason(0), (None, 0))
@@ -718,6 +755,249 @@ class ShimIdle(unittest.TestCase):
             r = subprocess.run([idle_bin, stub_so], env=env, capture_output=True, text=True, timeout=120)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn("shim idle test: ok", r.stdout)
+
+
+class RunUnpackSafety(unittest.TestCase):
+    def _write_zip(self, path, entries):
+        with zipfile.ZipFile(path, "w") as zf:
+            for item in entries:
+                name, data = item[0], item[1]
+                compress_type = item[2] if len(item) > 2 else zipfile.ZIP_DEFLATED
+                external_attr = item[3] if len(item) > 3 else (0o100644 << 16)
+                zi = zipfile.ZipInfo(name)
+                zi.compress_type = compress_type
+                zi.external_attr = external_attr
+                zf.writestr(zi, data)
+
+    def _manifest_bytes(self, **extra):
+        obj = {"couchmix": 1, "name": "UnpackSafety", "exec": ["bin/game"]}
+        obj.update(extra)
+        return json.dumps(obj).encode()
+
+    def test_valid_cmx_unpacks_and_checks_bundled_libs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "src")
+            os.makedirs(os.path.join(src, "bin"))
+            os.makedirs(os.path.join(src, "lib"))
+            with open(os.path.join(src, "manifest.json"), "wb") as f:
+                f.write(self._manifest_bytes())
+            with open(os.path.join(src, "bin", "game"), "wb") as f:
+                f.write(elf(align=0x4000))
+            with open(os.path.join(src, "lib", "libhelper.so.1"), "wb") as f:
+                f.write(elf(interp=False, align=0x4000))
+            cmx = os.path.join(tmp, "ok.cmx")
+            pack.pack(src, cmx)
+            dest = os.path.join(tmp, "dest")
+            os.mkdir(dest)
+            man = run.unpack(cmx, dest)
+            self.assertEqual(man.exec, ["bin/game"])
+            self.assertTrue(os.access(os.path.join(dest, "bin", "game"), os.X_OK))
+            self.assertTrue(os.path.isfile(os.path.join(dest, "lib", "libhelper.so.1")))
+
+    def test_entry_count_entry_size_and_total_size_caps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cmx = os.path.join(tmp, "caps.cmx")
+            self._write_zip(cmx, [
+                ("manifest.json", self._manifest_bytes()),
+                ("bin/game", elf(), zipfile.ZIP_DEFLATED, 0o100755 << 16),
+                ("assets/a.bin", b"x" * 900),
+                ("assets/b.bin", b"y" * 900),
+            ])
+
+            with self.assertRaises(manifest.Refused) as c:
+                run.unpack(cmx, os.path.join(tmp, "d1"), max_entries=3)
+            self.assertEqual(c.exception.reason, "too_large")
+
+            with self.assertRaises(manifest.Refused) as c:
+                run.unpack(cmx, os.path.join(tmp, "d2"), max_entry_bytes=512)
+            self.assertEqual(c.exception.reason, "file_too_large")
+
+            with self.assertRaises(manifest.Refused) as c:
+                run.unpack(cmx, os.path.join(tmp, "d3"), max_total_bytes=1500)
+            self.assertEqual(c.exception.reason, "too_large")
+
+    def test_lying_zip_header_stream_cap_refused(self):
+        import zlib
+        with tempfile.TemporaryDirectory() as tmp:
+            cmx = os.path.join(tmp, "bomb.cmx")
+            self._write_zip(cmx, [
+                ("manifest.json", self._manifest_bytes()),
+                ("bin/game", elf(), zipfile.ZIP_DEFLATED, 0o100755 << 16),
+                ("assets/bomb.bin", b"A" * 8192, zipfile.ZIP_DEFLATED),
+            ])
+            with zipfile.ZipFile(cmx) as zf:
+                bomb_zi = zf.getinfo("assets/bomb.bin")
+                local_off = bomb_zi.header_offset
+            with open(cmx, "rb") as f:
+                raw = bytearray(f.read())
+            self.assertEqual(struct.unpack_from("<I", raw, local_off + 22)[0], 8192)
+            struct.pack_into("<I", raw, local_off + 22, 512)
+            cd_needle = b"assets/bomb.bin"
+            cd_name_off = raw.rfind(cd_needle)
+            cd_hdr_off = cd_name_off - 46
+            self.assertEqual(raw[cd_hdr_off:cd_hdr_off + 4], b"PK\x01\x02")
+            self.assertEqual(struct.unpack_from("<I", raw, cd_hdr_off + 24)[0], 8192)
+            struct.pack_into("<I", raw, cd_hdr_off + 24, 512)
+            with open(cmx, "wb") as f:
+                f.write(raw)
+
+            d_crc = os.path.join(tmp, "d_crc")
+            os.mkdir(d_crc)
+            with self.assertRaises(manifest.Refused) as c:
+                run.unpack(cmx, d_crc, max_entry_bytes=1024)
+            self.assertEqual(c.exception.reason, "zip_damaged")
+            self.assertEqual(os.path.getsize(os.path.join(d_crc, "assets", "bomb.bin")), 0)
+
+            forged_crc = zlib.crc32(b"A" * 512) & 0xFFFFFFFF
+            struct.pack_into("<I", raw, local_off + 14, forged_crc)
+            struct.pack_into("<I", raw, cd_hdr_off + 16, forged_crc)
+            with open(cmx, "wb") as f:
+                f.write(raw)
+
+            d_forged = os.path.join(tmp, "d_forged")
+            os.mkdir(d_forged)
+            with self.assertRaises(manifest.Refused) as c:
+                run.unpack(cmx, d_forged, max_entry_bytes=1024)
+            self.assertEqual(c.exception.reason, "zip_damaged")
+
+    def test_manifest_max_enforced_before_json_load(self):
+        huge = b'{"couchmix": 1, "exec": ["bin/game"], "pad": "' + (b"x" * manifest.MANIFEST_MAX) + b'"}'
+        with tempfile.TemporaryDirectory() as tmp:
+            cmx = os.path.join(tmp, "huge_man.cmx")
+            self._write_zip(cmx, [
+                ("manifest.json", huge),
+                ("bin/game", elf(), zipfile.ZIP_DEFLATED, 0o100755 << 16),
+            ])
+            dest = os.path.join(tmp, "dest")
+            os.mkdir(dest)
+            with self.assertRaises(manifest.Refused) as c:
+                run.unpack(cmx, dest)
+            self.assertEqual(c.exception.reason, "manifest_damaged")
+
+            cart_dir = os.path.join(tmp, "cart_dir")
+            os.makedirs(os.path.join(cart_dir, "bin"))
+            with open(os.path.join(cart_dir, "manifest.json"), "wb") as f:
+                f.write(huge)
+            with open(os.path.join(cart_dir, "bin", "game"), "wb") as f:
+                f.write(elf())
+            with self.assertRaises(manifest.Refused) as c:
+                run.read_manifest(cart_dir)
+            self.assertEqual(c.exception.reason, "manifest_damaged")
+            self.assertEqual(run.main([cart_dir, "--print"]), 64)
+
+    def test_bundled_shared_libs_checked_in_cmx_and_dir_cart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for bad_so in (elf(interp=False, align=0x1000), elf(interp=False, machine=62)):
+                cmx = os.path.join(tmp, "badlib.cmx")
+                self._write_zip(cmx, [
+                    ("manifest.json", self._manifest_bytes()),
+                    ("bin/game", elf(), zipfile.ZIP_DEFLATED, 0o100755 << 16),
+                    ("lib/libbad.so.1", bad_so),
+                ])
+                dest = os.path.join(tmp, "dest")
+                shutil.rmtree(dest, ignore_errors=True)
+                os.mkdir(dest)
+                with self.assertRaises(manifest.Refused) as c:
+                    run.unpack(cmx, dest)
+                self.assertEqual(c.exception.reason, "bad_elf")
+
+            cart_dir = os.path.join(tmp, "cart_dir")
+            os.makedirs(os.path.join(cart_dir, "bin"))
+            os.makedirs(os.path.join(cart_dir, "lib"))
+            with open(os.path.join(cart_dir, "manifest.json"), "wb") as f:
+                f.write(self._manifest_bytes())
+            with open(os.path.join(cart_dir, "bin", "game"), "wb") as f:
+                f.write(elf())
+            with open(os.path.join(cart_dir, "lib", "libbad.so.1"), "wb") as f:
+                f.write(elf(interp=False, align=0x1000))
+            man = run.read_manifest(cart_dir)
+            with self.assertRaises(manifest.Refused) as c:
+                run.check_bundled_libs(cart_dir, man)
+            self.assertEqual(c.exception.reason, "bad_elf")
+            self.assertEqual(run.main([cart_dir, "--print"]), 64)
+
+    def test_symlinks_rejected_in_cmx_and_bundled_libs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cmx = os.path.join(tmp, "symlink.cmx")
+            self._write_zip(cmx, [
+                ("manifest.json", self._manifest_bytes()),
+                ("bin/game", elf(), zipfile.ZIP_DEFLATED, 0o100755 << 16),
+                ("lib/libevil.so.1", b"/etc/passwd", zipfile.ZIP_STORED, 0o120777 << 16),
+            ])
+            dest = os.path.join(tmp, "dest")
+            os.mkdir(dest)
+            with self.assertRaises(manifest.Refused) as c:
+                run.unpack(cmx, dest)
+            self.assertEqual(c.exception.reason, "bad_tree")
+
+            cart_dir = os.path.join(tmp, "cart_dir")
+            os.makedirs(os.path.join(cart_dir, "bin"))
+            os.makedirs(os.path.join(cart_dir, "lib"))
+            with open(os.path.join(cart_dir, "manifest.json"), "wb") as f:
+                f.write(self._manifest_bytes())
+            with open(os.path.join(cart_dir, "bin", "game"), "wb") as f:
+                f.write(elf())
+            os.symlink("/etc/passwd", os.path.join(cart_dir, "lib", "libevil.so.1"))
+            man = run.read_manifest(cart_dir)
+            with self.assertRaises(manifest.Refused) as c:
+                run.check_bundled_libs(cart_dir, man)
+            self.assertEqual(c.exception.reason, "bad_tree")
+
+
+@unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("cc"), "needs Linux ELF toolchain")
+class ShimAuditFixes(unittest.TestCase):
+    def test_sdl2_sdl3_and_rtld_local_hooks_and_wait_sliced_errors(self):
+        """Compiles shim.c and SDL2/SDL3/RTLD_LOCAL tests cleanly without warnings
+        and verifies RTLD_LOCAL dlsym hook storage, SDL_WaitEvent error bailout,
+        SDL3 _Bool return masking, COUCHMIX_APP_ID strdup anti-spoofing, and
+        CLOCK_MONOTONIC pause condvar."""
+        runner_dir = os.path.join(CONSOLE, "runner")
+        with tempfile.TemporaryDirectory() as build:
+            local_dir = os.path.join(build, "local")
+            os.mkdir(local_dir)
+            shim_so = os.path.join(build, "couchmix-shim.so")
+            sdl2_stub = os.path.join(build, "libSDL2-stub.so")
+            sdl3_stub = os.path.join(build, "libSDL3-stub.so")
+            shim_test = os.path.join(build, "shim_test")
+            shim3_test = os.path.join(build, "shim3_test")
+            shim_local_test = os.path.join(build, "shim_local_test")
+            cflags = ["-O2", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror", "-fPIC"]
+
+            def cc(*args):
+                r = subprocess.run(["cc", *cflags, *args], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(r.stderr, "")
+
+            cc("-fvisibility=hidden", "-shared", "-o", shim_so,
+               os.path.join(runner_dir, "shim.c"), os.path.join(runner_dir, "shim_pulse.c"),
+               "-ldl", "-lpthread")
+            cc("-shared", "-o", sdl2_stub, os.path.join(runner_dir, "tests", "sdl_stub.c"))
+            cc("-shared", "-o", sdl3_stub, os.path.join(runner_dir, "tests", "sdl3_stub.c"))
+            cc("-o", shim_test, os.path.join(runner_dir, "tests", "shim_test.c"),
+               f"-L{build}", "-lSDL2-stub", f"-Wl,-rpath,{build}", "-lpthread", "-ldl")
+            cc("-o", shim3_test, os.path.join(runner_dir, "tests", "shim3_test.c"),
+               f"-L{build}", "-lSDL3-stub", f"-Wl,-rpath,{build}", "-lpthread")
+            for soname in ("libwayland-client.so.0", "libopenal.so.1", "libopenal.so.0"):
+                cc("-shared", f"-Wl,-soname,{soname}", "-o", os.path.join(local_dir, soname),
+                   os.path.join(runner_dir, "tests", "native_stub.c"))
+            cc("-shared", "-Wl,-soname,libSDL2-2.0.so.0", "-o", os.path.join(local_dir, "libSDL2-2.0.so.0"),
+               os.path.join(runner_dir, "tests", "sdl_stub.c"))
+            cc("-shared", "-Wl,-soname,libSDL3.so.0", "-o", os.path.join(local_dir, "libSDL3.so.0"),
+               os.path.join(runner_dir, "tests", "sdl3_stub.c"))
+            cc("-o", shim_local_test, os.path.join(runner_dir, "tests", "shim_local_test.c"),
+               "-lpthread", "-ldl")
+
+            env = dict(os.environ, LD_PRELOAD=shim_so)
+            for cmd in (
+                [shim_test],
+                [shim_test, "quit-playing"],
+                [shim3_test],
+                [shim3_test, "quit-playing"],
+                [shim_local_test, local_dir, "libopenal.so.1"],
+                [shim_local_test, local_dir, "libopenal.so.0"],
+            ):
+                r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, 0, f"{cmd}: {r.stdout}{r.stderr}")
 
 
 class ShimVram(unittest.TestCase):

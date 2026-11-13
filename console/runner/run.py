@@ -21,10 +21,14 @@ import os
 import resource
 import shutil
 import signal
+import stat
+import string
+import struct
 import subprocess
 import sys
 import tempfile
 import zipfile
+import zlib
 
 try:
     from runner import jail, manifest, network_grant, network_policy
@@ -32,25 +36,248 @@ except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from runner import jail, manifest, network_grant, network_policy
 
+MiB = 1 << 20
+GiB = 1 << 30
+CART_MAX_BYTES = 16 * GiB
+ENTRY_MAX_BYTES = 512 * MiB
+TOTAL_MAX_BYTES = 64 * GiB
+DIRECTORY_MAX_BYTES = 64 * MiB
+MAX_ENTRIES = 100_000
+NAME_PART_MAX = 255
+NAME_MAX = 4000
+ZIP_MAGIC = b"PK\x03\x04"
+_ZIP32_MAX = 0xFFFFFFFF
+_LOCAL_HEADER = 30
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
-def unpack(cmx, dest):
-    """A .cmx into dest: regular files and directories, inside the tree."""
-    with zipfile.ZipFile(cmx) as z:
-        for zi in z.infolist():
-            name = zi.filename.rstrip("/")
-            if not manifest.path_inside(name):
+
+def _check_central_directory(cmx, archive_size, *, max_entries, max_directory_bytes):
+    with open(cmx, "rb") as f:
+        if f.read(4) != ZIP_MAGIC:
+            raise manifest.Refused("not_a_zip", "this isn't a cartridge (it isn't a zip archive)")
+        try:
+            end = zipfile._EndRecData(f)
+        except OSError:
+            end = None
+        if not end:
+            raise manifest.Refused("zip_damaged", "the cartridge's archive is damaged (no central directory)")
+        size_cd, offset_cd = end[zipfile._ECD_SIZE], end[zipfile._ECD_OFFSET]
+        if size_cd > max_directory_bytes:
+            raise manifest.Refused("too_large", f"the cartridge's directory is over {max_directory_bytes} bytes")
+        if end[zipfile._ECD_SIGNATURE] == zipfile.stringEndArchive64:
+            start = offset_cd
+            f.seek(start)
+            if size_cd and f.read(4) != b"PK\x01\x02":
+                raise manifest.Refused("zip_ambiguous", "the cartridge has data in front of its archive")
+        else:
+            start = end[zipfile._ECD_LOCATION] - size_cd
+        if start < 0:
+            raise manifest.Refused("zip_damaged", "the cartridge's archive is damaged (bad central directory)")
+        f.seek(start)
+        n = pos = 0
+        while pos < size_cd:
+            hdr = f.read(46)
+            if len(hdr) < 46 or hdr[:4] != b"PK\x01\x02":
+                raise manifest.Refused("zip_damaged", "the cartridge's archive is damaged (bad central directory)")
+            name_len, extra_len, comment_len = struct.unpack_from("<HHH", hdr, 28)
+            comp, = struct.unpack_from("<I", hdr, 20)
+            local, = struct.unpack_from("<I", hdr, 42)
+            if comp != _ZIP32_MAX and local != _ZIP32_MAX and local + _LOCAL_HEADER + comp > archive_size:
+                nm = f.read(name_len).decode("utf-8", "replace")
+                raise manifest.Refused("zip_damaged", f"the cartridge's archive is damaged ({nm!r} is past its end)")
+            f.seek(name_len + extra_len + comment_len, os.SEEK_CUR)
+            pos += 46 + name_len + extra_len + comment_len
+            n += 1
+            if n > max_entries:
+                raise manifest.Refused("too_large", f"the cartridge has more than {max_entries} files")
+
+
+def read_manifest(root):
+    """Read and parse root/manifest.json with MANIFEST_MAX enforced before full read."""
+    mpath = os.path.join(root, "manifest.json")
+    try:
+        fd = os.open(mpath, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as e:
+        raise manifest.Refused("manifest_damaged", f"can't read manifest.json ({e.strerror})") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise manifest.Refused("manifest_damaged", "manifest.json isn't a regular file")
+        if st.st_size > manifest.MANIFEST_MAX:
+            raise manifest.Refused("manifest_damaged", f"manifest.json is over {manifest.MANIFEST_MAX >> 10} KiB")
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            raw = f.read(manifest.MANIFEST_MAX + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    return manifest.Manifest(manifest.loads(raw))
+
+
+def check_bundled_libs(root, man):
+    """Validate every bundled lib/*.so* in root with manifest.check_shared_lib."""
+    lib_root = os.path.join(root, "lib")
+    try:
+        st_lib = os.lstat(lib_root)
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(st_lib.st_mode) or not stat.S_ISDIR(st_lib.st_mode):
+        raise manifest.Refused("bad_tree", "lib isn't a directory")
+    for dirpath, dirnames, filenames in os.walk(lib_root, followlinks=False):
+        for d in list(dirnames):
+            full_d = os.path.join(dirpath, d)
+            if os.path.islink(full_d):
+                rel_d = os.path.relpath(full_d, root).replace(os.sep, "/")
+                raise manifest.Refused("bad_tree", f"{rel_d} is a symlink")
+        dirnames.sort()
+        for fn in sorted(filenames):
+            full = os.path.join(dirpath, fn)
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            st = os.lstat(full)
+            if stat.S_ISLNK(st.st_mode):
+                raise manifest.Refused("bad_tree", f"{rel} is a symlink")
+            if not stat.S_ISREG(st.st_mode):
+                raise manifest.Refused("bad_tree", f"{rel} isn't a regular file")
+            if rel != man.exec[0] and manifest.is_bundled_lib(rel):
+                fd = os.open(full, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+                try:
+                    fstat = os.fstat(fd)
+                    manifest.check_shared_lib(lambda off, n, _fd=fd: os.pread(_fd, n, off),
+                                              fstat.st_size, f"the library {rel}")
+                finally:
+                    os.close(fd)
+
+
+def unpack(cmx, dest, *, max_cart_bytes=CART_MAX_BYTES, max_entries=MAX_ENTRIES,
+           max_entry_bytes=ENTRY_MAX_BYTES, max_total_bytes=TOTAL_MAX_BYTES,
+           max_directory_bytes=DIRECTORY_MAX_BYTES):
+    """A .cmx into dest: archive caps, manifest cap, and bundled shared libraries enforced."""
+    archive_size = os.path.getsize(cmx)
+    if archive_size > max_cart_bytes:
+        raise manifest.Refused("too_large", f"the cartridge is over {max_cart_bytes} bytes")
+    _check_central_directory(cmx, archive_size, max_entries=max_entries, max_directory_bytes=max_directory_bytes)
+    try:
+        z = zipfile.ZipFile(cmx)
+    except (zipfile.BadZipFile, OSError, ValueError, EOFError) as e:
+        raise manifest.Refused("zip_damaged", f"the cartridge's archive is damaged ({e})") from None
+    with z:
+        infos = z.infolist()
+        if len(infos) > max_entries:
+            raise manifest.Refused("too_large", f"the cartridge has {len(infos)} files; the limit is {max_entries}")
+        names, folded, files, dirs = set(), set(), {}, set()
+        declared_total = 0
+        for zi in infos:
+            if zi.filename in names:
+                raise manifest.Refused("zip_ambiguous", f"the cartridge has two files named {zi.filename!r}")
+            keys = {zi.filename.translate(_ASCII_LOWER), zi.filename.casefold()}
+            if keys & folded:
+                raise manifest.Refused("zip_ambiguous",
+                                       f"the cartridge has two files whose names differ only in case ({zi.filename!r})")
+            names.add(zi.filename)
+            folded |= keys
+            if zi.flag_bits & 0x1:
+                raise manifest.Refused("zip_unsupported", f"{zi.filename!r} in the cartridge is encrypted")
+            if zi.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                raise manifest.Refused("zip_unsupported",
+                                       f"{zi.filename!r} uses unsupported compression method {zi.compress_type}")
+            if zi.file_size > max_entry_bytes:
+                raise manifest.Refused("file_too_large",
+                                       f"{zi.filename!r} unpacks to {zi.file_size} bytes; the limit is {max_entry_bytes}")
+            declared_total += zi.file_size
+            if declared_total > max_total_bytes:
+                raise manifest.Refused("too_large",
+                                       f"the cartridge unpacks to over {max_total_bytes} bytes")
+            is_dir = zi.filename.endswith("/")
+            rel = zi.filename[:-1] if is_dir else zi.filename
+            if not manifest.path_inside(rel):
                 raise manifest.Refused("bad_tree", f"{zi.filename!r} isn't a path inside the cart")
-            mode = zi.external_attr >> 16
-            if mode and (mode & 0o170000) not in (0, 0o100000, 0o040000):
-                raise manifest.Refused("bad_tree", f"{name} isn't a regular file")
-            path = os.path.join(dest, *name.split("/"))
-            if zi.is_dir():
-                os.makedirs(path, exist_ok=True)
+            if len(rel.encode()) > NAME_MAX or any(len(p.encode()) > NAME_PART_MAX for p in rel.split("/")):
+                raise manifest.Refused("bad_tree", f"{zi.filename[:200]!r} in the cartridge is too long")
+            kind = stat.S_IFMT(zi.external_attr >> 16)
+            if kind == stat.S_IFLNK:
+                raise manifest.Refused("bad_tree", f"{rel} is a symlink")
+            if kind not in (0, stat.S_IFREG, stat.S_IFDIR):
+                raise manifest.Refused("bad_tree", f"{rel} isn't a regular file")
+            if kind and (kind == stat.S_IFDIR) != is_dir:
+                raise manifest.Refused("bad_tree", f"{rel} has a mismatched file type")
+            if is_dir:
+                if zi.file_size:
+                    raise manifest.Refused("bad_tree", f"{zi.filename!r} is a directory with data in it")
+                dirs.add(rel)
+            else:
+                files[rel] = zi
+            parts = rel.split("/")
+            dirs.update("/".join(parts[:k]) for k in range(1, len(parts)))
+        if infos and min(i.header_offset for i in infos) != 0:
+            raise manifest.Refused("zip_ambiguous", "the cartridge has data in front of its archive")
+        both = dirs & files.keys()
+        if both:
+            raise manifest.Refused("bad_tree", f"{min(both)!r} is both a file and a directory")
+
+        man_info = files.get("manifest.json")
+        if man_info is None:
+            raise manifest.Refused("manifest_damaged", "the cartridge has no manifest.json")
+        if man_info.file_size > manifest.MANIFEST_MAX:
+            raise manifest.Refused("manifest_damaged",
+                                   f"manifest.json is over {manifest.MANIFEST_MAX >> 10} KiB")
+        try:
+            with z.open(man_info) as mf_stream:
+                man_raw = mf_stream.read(manifest.MANIFEST_MAX + 1)
+        except (zipfile.BadZipFile, OSError, EOFError, ValueError, zlib.error) as e:
+            raise manifest.Refused("zip_damaged", f"manifest.json can't be read ({e})") from None
+        man = manifest.Manifest(manifest.loads(man_raw))
+
+        for d in sorted(dirs):
+            os.makedirs(os.path.join(dest, *d.split("/")), mode=0o755, exist_ok=True)
+        total_written = 0
+        for zi in infos:
+            if zi.filename.endswith("/"):
                 continue
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with z.open(zi) as src, open(path, "xb") as out:
-                shutil.copyfileobj(src, out)
-            os.chmod(path, 0o755 if mode & 0o111 else 0o644)
+            rel = zi.filename
+            mode = zi.external_attr >> 16
+            fmode = 0o755 if (mode & 0o111) or rel == man.exec[0] else 0o644
+            path = os.path.join(dest, *rel.split("/"))
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            with os.fdopen(fd, "wb") as out:
+                entry_written = 0
+                try:
+                    with z.open(zi) as src:
+                        while True:
+                            step = min(
+                                MiB,
+                                zi.file_size - entry_written + 1,
+                                max_entry_bytes - entry_written + 1,
+                                max_total_bytes - total_written + 1,
+                            )
+                            chunk = src.read(max(1, step))
+                            if not chunk:
+                                break
+                            entry_written += len(chunk)
+                            total_written += len(chunk)
+                            if entry_written > max_entry_bytes:
+                                raise manifest.Refused("file_too_large",
+                                                       f"{rel!r} unpacks to over {max_entry_bytes} bytes")
+                            if total_written > max_total_bytes:
+                                raise manifest.Refused("too_large",
+                                                       f"the cartridge unpacks to over {max_total_bytes} bytes")
+                            if entry_written > zi.file_size:
+                                raise manifest.Refused("zip_damaged",
+                                                       f"{rel!r} in the cartridge exceeds its declared size")
+                            out.write(chunk)
+                        if (zi.compress_type == zipfile.ZIP_DEFLATED
+                                and hasattr(src, "_decompressor")
+                                and not src._decompressor.eof):
+                            raise manifest.Refused("zip_damaged",
+                                                   f"{rel!r} in the cartridge exceeds its declared size")
+                except (zipfile.BadZipFile, EOFError, ValueError, zlib.error) as e:
+                    raise manifest.Refused("zip_damaged", f"{rel!r} in the cartridge is damaged ({e})") from None
+                if entry_written != zi.file_size:
+                    raise manifest.Refused("zip_damaged",
+                                           f"{rel!r} in the cartridge is shorter than its declared size")
+                out.flush()
+                os.fchmod(out.fileno(), fmode)
+        check_bundled_libs(dest, man)
+        return man
 
 
 def grant_endpoint(value):
@@ -103,9 +330,10 @@ def main(argv=None):
         if os.path.isfile(root):
             root = os.path.join(tmp, "root")
             os.mkdir(root)
-            unpack(a.cart, root)
-        with open(os.path.join(root, "manifest.json"), "rb") as f:
-            man = manifest.Manifest(manifest.loads(f.read()))
+            man = unpack(a.cart, root)
+        else:
+            man = read_manifest(root)
+            check_bundled_libs(root, man)
         enabled = network_grant.matches_manifest(a.allow_network, man.endpoints)
         jail.check_program(root, man)
         save = a.save_dir or os.path.join(tmp, "save")
@@ -144,7 +372,7 @@ def main(argv=None):
             except OSError:
                 pass
 
-        proc = subprocess.Popen(args, pass_fds=fds, start_new_session=True)
+        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, pass_fds=fds, start_new_session=True)
         j.close()
         os.close(ctl_r)
         ctl_r = None

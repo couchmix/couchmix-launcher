@@ -621,6 +621,84 @@ class ManagedDNS(unittest.TestCase):
         self.assertEqual(self.worker.clients[client]["output"], b"")
         self.worker._resolve.assert_not_called()
 
+    def test_tcp_malformed_and_nonquery_packets_drop_client_slot(self):
+        response = self.query()
+        response.flags |= dns.flags.QR
+        nonquery = self.query()
+        nonquery.set_opcode(1)
+        no_question = self.query()
+        no_question.question.clear()
+        multiple_questions = self.query()
+        multiple_questions.question.append(self.query("other.example.com").question[0])
+        for payload in (b"x" * 12, response.to_wire(), nonquery.to_wire(),
+                        no_question.to_wire(), multiple_questions.to_wire()):
+            with self.subTest(payload=payload):
+                client = self.tcp_client()
+                client.input.extend(struct.pack("!H", len(payload)) + payload)
+                self.worker._client_io(client, selectors.EVENT_READ)
+                self.assertTrue(client.closed)
+                self.assertNotIn(client, self.worker.clients)
+                self.assertNotIn(client, self.worker.selector.entries)
+
+
+class DNSClientSlotCleanup(unittest.TestCase):
+    """Exercises _Worker._query / _dispatch_client TCP slot cleanup without needing dnspython."""
+
+    def setUp(self):
+        self.clock = Clock()
+        self.worker = network._Worker.__new__(network._Worker)
+        self.worker.selector = FakeSelector()
+        self.worker.waiters = {}
+        self.worker.clients = {}
+        self.worker.counts = {"dns_queries": 0, "dns_refused": 0, "dns_failures": 0}
+
+        class StubMessage:
+            def __init__(self, flags=0, opcode=0, questions=1):
+                self.flags = flags
+                self._opcode = opcode
+                self.question = [object()] * questions
+
+            def opcode(self):
+                return self._opcode
+
+        def from_wire(wire, ignore_trailing=False):
+            if wire.startswith(b"BAD"):
+                raise ValueError("malformed DNS wire")
+            if wire.startswith(b"QR"):
+                return StubMessage(flags=0x8000, opcode=0, questions=1)
+            if wire.startswith(b"OP1"):
+                return StubMessage(flags=0, opcode=1, questions=1)
+            if wire.startswith(b"Q0"):
+                return StubMessage(flags=0, opcode=0, questions=0)
+            if wire.startswith(b"Q2"):
+                return StubMessage(flags=0, opcode=0, questions=2)
+            raise AssertionError(wire)
+
+        self.worker.dns = mock.Mock()
+        self.worker.dns.flags.QR = 0x8000
+        self.worker.dns.message.from_wire.side_effect = from_wire
+
+    def test_tcp_early_return_closes_client_and_frees_slot_while_udp_stays_open(self):
+        for tag in (b"BAD", b"QR", b"OP1", b"Q0", b"Q2"):
+            payload = tag.ljust(12, b"\0")
+            with self.subTest(tag=tag):
+                tcp_client = FakeDNSClient()
+                self.worker.clients[tcp_client] = {
+                    "input": bytearray(),
+                    "output": bytearray(),
+                    "deadline": self.clock() + network.DNS_CLIENT_TIMEOUT,
+                }
+                self.worker.selector.register(tcp_client, selectors.EVENT_READ, ("client", None))
+                tcp_client.input.extend(struct.pack("!H", len(payload)) + payload)
+                self.worker._client_io(tcp_client, selectors.EVENT_READ)
+                self.assertTrue(tcp_client.closed)
+                self.assertNotIn(tcp_client, self.worker.clients)
+                self.assertNotIn(tcp_client, self.worker.selector.entries)
+
+                udp_sock = FakeDNSClient()
+                self.worker._query(payload, udp_sock, ("127.0.0.1", 53000))
+                self.assertFalse(udp_sock.closed)
+
 
 if __name__ == "__main__":
     unittest.main()

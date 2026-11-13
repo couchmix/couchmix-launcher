@@ -97,10 +97,15 @@ int main(int argc, char **argv)
         setenv("TEST_CTL_WRITE", v, 1);
         setenv("COUCHMIX_APP_ID", "couchmix-game", 1);
         setenv("COUCHMIX_HIDE_CURSOR", "1", 1);
+        setenv("COUCHMIX_FULLSCREEN", "1", 1);
         execv("/proc/self/exe", argv);
         return 2;
     }
     int ctl = atoi(getenv("TEST_CTL_WRITE"));
+    /* Mutate and unset COUCHMIX_APP_ID after shim_init() to verify strdup()
+     * prevents UAF and app_id spoofing on subsequent Wayland toplevels. */
+    setenv("COUCHMIX_APP_ID", "spoofed-game-id", 1);
+    unsetenv("COUCHMIX_APP_ID");
     char path[512];
     snprintf(path, sizeof path, "%s/libwayland-client.so.0", argv[1]);
     void *wl = dlopen(path, RTLD_NOW | RTLD_LOCAL);
@@ -165,6 +170,93 @@ int main(int argc, char **argv)
     pthread_join(t, NULL);
     CHECK(*resumes == 1 && gain[(intptr_t)ctx] == 0.8f, "resumed at the game's gain: %d, %g", *resumes,
           gain[(intptr_t)ctx]);
+
+    /* SDL2 and SDL3 loaded RTLD_LOCAL (Defold, PySDL2, MonoGame): dlsym()
+     * stores per-hook *_next pointers atomically so none of the 10 SDL
+     * hooks abort on RTLD_NEXT, and SDL_WaitEvent resolves
+     * SDL_WaitEventTimeout beside SDL_WaitEvent_next even when
+     * SDL_WaitEventTimeout was never dlsym()ed directly. */
+    if (!strcmp(argv[2], "libopenal.so.1")) {
+        snprintf(path, sizeof path, "%s/libSDL2-2.0.so.0", argv[1]);
+        void *sdl2 = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+        CHECK(sdl2 != NULL, "%s: %s", path, dlerror());
+        if (sdl2) {
+            void *(*create_win)(const char *, int, int, int, int, uint32_t) = need(sdl2, "SDL_CreateWindow");
+            uint32_t (*open_dev)(const char *, int, const void *, void *, int) = need(sdl2, "SDL_OpenAudioDevice");
+            void (*close_dev)(uint32_t) = need(sdl2, "SDL_CloseAudioDevice");
+            int (*open_aud)(void *, void *) = need(sdl2, "SDL_OpenAudio");
+            void (*close_aud)(void) = need(sdl2, "SDL_CloseAudio");
+            int (*poll_ev)(void *) = need(sdl2, "SDL_PollEvent");
+            void (*pump_ev)(void) = need(sdl2, "SDL_PumpEvents");
+            int (*wait_ev)(void *) = need(sdl2, "SDL_WaitEvent");
+            uint32_t *win_flags = need(sdl2, "stub_window_flags");
+            int *pumps_cnt = need(sdl2, "stub_pumps");
+            int *open_cnt = need(sdl2, "stub_open_audio_calls");
+            int *close_cnt = need(sdl2, "stub_close_audio_calls");
+            int *close_dev_cnt = need(sdl2, "stub_close_device_calls");
+            int *events = need(sdl2, "stub_events");
+            int *fail_imm = need(sdl2, "stub_wait_fail_immediate");
+
+            create_win("t", 0, 0, 640, 480, 0x2);
+            CHECK(*win_flags == (0x2 | 0x1001), "RTLD_LOCAL SDL2 fullscreen flags: %#x", *win_flags);
+            uint32_t dev_id = open_dev(NULL, 0, NULL, NULL, 0);
+            CHECK(dev_id == 2, "RTLD_LOCAL SDL_OpenAudioDevice: %u", dev_id);
+            close_dev(dev_id);
+            CHECK(*close_dev_cnt == 1, "RTLD_LOCAL SDL_CloseAudioDevice: %d", *close_dev_cnt);
+            CHECK(open_aud(NULL, NULL) == -1 && *open_cnt == 1, "RTLD_LOCAL SDL_OpenAudio: %d", *open_cnt);
+            close_aud();
+            CHECK(*close_cnt == 1, "RTLD_LOCAL SDL_CloseAudio: %d", *close_cnt);
+            CHECK(poll_ev(NULL) == 0, "RTLD_LOCAL SDL_PollEvent");
+            int before_pumps = *pumps_cnt;
+            pump_ev();
+            CHECK(*pumps_cnt == before_pumps + 1, "RTLD_LOCAL SDL_PumpEvents: %d", *pumps_cnt);
+            /* Call SDL_WaitEvent BEFORE dlsym(sdl2, "SDL_WaitEventTimeout")! */
+            __atomic_store_n(events, 1, __ATOMIC_SEQ_CST);
+            CHECK(wait_ev(NULL) == 1, "RTLD_LOCAL SDL_WaitEvent without prior SDL_WaitEventTimeout dlsym");
+            *fail_imm = 1;
+            CHECK(wait_ev(NULL) == 0, "RTLD_LOCAL SDL_WaitEvent immediate error returns 0");
+            *fail_imm = 0;
+            int (*wait_to)(void *, int) = need(sdl2, "SDL_WaitEventTimeout");
+            CHECK(wait_to(NULL, 20) == 0, "RTLD_LOCAL SDL_WaitEventTimeout timeout");
+        }
+    } else {
+        snprintf(path, sizeof path, "%s/libSDL3.so.0", argv[1]);
+        void *sdl3 = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+        CHECK(sdl3 != NULL, "%s: %s", path, dlerror());
+        if (sdl3) {
+            void *(*create_win)(const char *, int, int, uint64_t) = need(sdl3, "SDL_CreateWindow");
+            uint32_t (*open_dev)(uint32_t, const void *) = need(sdl3, "SDL_OpenAudioDevice");
+            void *(*open_stream)(uint32_t, const void *, void *, void *) = need(sdl3, "SDL_OpenAudioDeviceStream");
+            void (*close_dev)(uint32_t) = need(sdl3, "SDL_CloseAudioDevice");
+            _Bool (*poll_ev)(void *) = need(sdl3, "SDL_PollEvent");
+            void (*pump_ev)(void) = need(sdl3, "SDL_PumpEvents");
+            _Bool (*wait_ev)(void *) = need(sdl3, "SDL_WaitEvent");
+            uint64_t *win_flags = need(sdl3, "stub3_window_flags");
+            int *closed_cnt = need(sdl3, "stub3_closed_devices");
+            int *pumps_cnt = need(sdl3, "stub3_pumps");
+            int *events = need(sdl3, "stub3_events");
+            int *wait_fail = need(sdl3, "stub3_wait_fail");
+
+            create_win("t", 640, 480, 0x20);
+            CHECK(*win_flags == (0x20 | 0x1), "RTLD_LOCAL SDL3 fullscreen flags: %#llx",
+                  (unsigned long long)*win_flags);
+            CHECK(open_dev(0, NULL) == 3, "RTLD_LOCAL SDL3 SDL_OpenAudioDevice");
+            CHECK(open_stream(0, NULL, NULL, NULL) == (void *)4, "RTLD_LOCAL SDL3 SDL_OpenAudioDeviceStream");
+            close_dev(3);
+            CHECK(*closed_cnt == 1, "RTLD_LOCAL SDL3 SDL_CloseAudioDevice: %d", *closed_cnt);
+            *events = 1;
+            CHECK(poll_ev(NULL) == 1 && poll_ev(NULL) == 0, "RTLD_LOCAL SDL3 SDL_PollEvent");
+            pump_ev();
+            CHECK(*pumps_cnt >= 1, "RTLD_LOCAL SDL3 SDL_PumpEvents: %d", *pumps_cnt);
+            *events = 1;
+            CHECK(wait_ev(NULL) == 1, "RTLD_LOCAL SDL3 SDL_WaitEvent");
+            *wait_fail = 1;
+            CHECK(wait_ev(NULL) == 0, "RTLD_LOCAL SDL3 SDL_WaitEvent immediate error");
+            *wait_fail = 0;
+            _Bool (*wait_to)(void *, int32_t) = need(sdl3, "SDL_WaitEventTimeout");
+            CHECK(wait_to(NULL, 20) == 0, "RTLD_LOCAL SDL3 SDL_WaitEventTimeout");
+        }
+    }
 
     printf(fails ? "shim local test (%s): %d failed\n" : "shim local test (%s): ok\n", argv[2], fails);
     return fails != 0;

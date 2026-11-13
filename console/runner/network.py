@@ -504,11 +504,15 @@ class _Worker:
         try:
             query = self.dns.message.from_wire(wire, ignore_trailing=False)
         except Exception:
+            if peer is None and client is not None:
+                self._drop_client(client)
             return
         if (query.flags & self.dns.flags.QR or query.opcode() != 0
                 or len(query.question) != 1):
             # Not a supported query. In particular, make_response() refuses QR
             # packets, and echoing many questions could exceed response bounds.
+            if peer is None and client is not None:
+                self._drop_client(client)
             return
         question = query.question[0]
         try:

@@ -725,10 +725,11 @@ inside:
 | `/save` | `saves/<profile>/<id>/` | read-write; `HOME=/save` |
 | `/var/cache/mesa` | `caches/<id>/` (a dev cart's `caches/dev-<name>/`) | read-write: Mesa's shader cache, kept between launches |
 | `/tmp` | tmpfs | 256 MiB |
+| `/run` | tmpfs | 16 MiB |
 | `/dev` | a minimal devtmpfs | plus the GPU's render nodes and the display's card node (below) |
 | `/dev/input` | `/dev/couchmix-pads` | the game's pads alone: clones of the real ones (Pads) |
 | `/run/user/UID/wayland-0` | a security context's socket | the game's own, made for it (below) |
-| `/run/user/UID/pipewire-0`, `/run/user/UID/pulse/native` | the session's PipeWire | read-only, on a fresh tmpfs runtime dir; SDL2 (and libpulse, OpenAL) tries PulseAudio's before PipeWire's |
+| `/run/user/UID/pulse/native` | the session's `pipewire-pulse` | read-only, on the jail's `/run` tmpfs: the sole `couchmix-1` audio socket (below) |
 | `/sys/dev/char`, `/sys/devices`, `/sys/class/drm`, `/sys/bus/platform` | the host | read-only: Mesa finds the GPU through them |
 | `/proc` | new | its own PID namespace |
 | the network | a new namespace | loopback only by default; approved launches add TAP, managed DNS and a destination firewall |
@@ -767,6 +768,16 @@ game gets what an app needs: `wl_compositor`, `xdg_wm_base`, `wl_seat`,
 `wl_output`, dmabuf and the like. Checked on the Pi and in the sim
 (`runner/tests/test_runner.py`). A compositor that won't make one is a
 `jail_failed` launch, not a plain socket.
+
+**Audio.** `pulse/native` (served by the session's `pipewire-pulse`) is
+the sole supported audio socket in `couchmix-1`: SDL2, SDL3, OpenAL Soft
+and `libpulse` clients all connect through `pulse/native`. Raw
+`pipewire-0` (and `/etc/pipewire`) is omitted from the jail for PipeWire
+graph isolation and so every audio path stays under the shim's Home-menu
+pause and fade (`shim.c` and `shim_pulse.c`). `libpipewire-0.3-0t64`
+remains installed in the host runtime image so `libsdl3-0` and
+`libopenal1` resolve their `DT_NEEDED` symbols at load time before
+falling back cleanly to `pulse/native`.
 
 The shim is bound at `/run/couchmix/couchmix-shim.so`. What the runner
 sets: `SDL_VIDEODRIVER=wayland`;

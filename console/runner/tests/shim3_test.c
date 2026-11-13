@@ -16,7 +16,7 @@ _Bool SDL_GL_SwapWindow(void *w);
 _Bool SDL_PauseAudioDevice(uint32_t id);
 _Bool SDL_PollEvent(void *ev);
 _Bool SDL_WaitEventTimeout(void *ev, int32_t ms);
-extern int stub3_events;
+extern int stub3_events, stub3_dirty_bool;
 extern uint64_t stub3_window_flags;
 extern float stub3_gain[8];
 extern int stub3_paused[8], stub3_gain_sets;
@@ -71,6 +71,7 @@ int main(int argc, char **argv)
     stub3_gain[4] = 0.5f;
     SDL_GL_SwapWindow(NULL); /* the first frame starts the control thread */
     SDL_PauseAudioDevice(4); /* the game paused this one itself */
+    stub3_dirty_bool = 1;    /* dirty upper bytes in rax/x0 on SDL3 _Bool returns */
     write(ctl, "S", 1);
     usleep(50000);
     pthread_t t;

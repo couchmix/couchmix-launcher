@@ -9,8 +9,8 @@ bwrap runs the game as the only thing in new user, pid, network, ipc, uts
 and cgroup namespaces: /usr read-only, the cart's tree read-only at /app,
 its saves at /save, its shader cache at /var/cache/mesa (when it's given
 one), a tmpfs /tmp, the GPU's nodes, its pads (the clones in
-/dev/couchmix-pads, as /dev/input), the Wayland, PipeWire and PipeWire's
-PulseAudio sockets, the shim, and nothing else. No capabilities, and a
+/dev/couchmix-pads, as /dev/input), the Wayland and PipeWire PulseAudio
+(pulse/native) sockets, the shim, and nothing else. No capabilities, and a
 seccomp filter on top. Needs bubblewrap and python3-seccomp.
 """
 
@@ -35,6 +35,7 @@ BWRAP = "bwrap"
 JAIL_SHIM = "/run/couchmix/couchmix-shim.so"
 JAIL_DISK_AUDIO = "/run/couchmix/disk-audio.raw"
 TMP_BYTES = 256 << 20
+RUN_BYTES = 16 << 20
 # The game's own shader cache (the supervisor's caches/<id>/): Mesa's
 # compiled shaders and pipelines, kept from one launch to the next so a
 # game doesn't compile them all again each time. Not saves: apart from
@@ -52,7 +53,6 @@ APP_ID = "couchmix-game"
 
 # Where the shim is looked for, first found wins.
 SHIM_PLACES = (
-    os.environ.get("COUCHMIX_SHIM") or "",
     os.path.join(HERE, "couchmix-shim.so"),
     os.path.expanduser("~/couchmix/lib/couchmix-shim.so"),
     "/usr/local/lib/couchmix/couchmix-shim.so",
@@ -60,7 +60,7 @@ SHIM_PLACES = (
 
 # Files from the host's /etc a game's libraries read.
 ETC = ("/etc/ld.so.cache", "/etc/localtime", "/etc/drirc", "/etc/fonts", "/etc/alsa",
-       "/etc/pipewire", "/etc/gai.conf", "/etc/vulkan")
+       "/etc/gai.conf", "/etc/vulkan")
 
 # What Mesa needs to find the GPU from its render node (libdrm reads the
 # device's sysfs entry). Read-only.
@@ -158,8 +158,10 @@ def check_program(root, man):
     return info
 
 
-def find_shim():
-    for p in SHIM_PLACES:
+def find_shim(environ=None):
+    env = os.environ if environ is None else environ
+    override = env.get("COUCHMIX_SHIM") or ""
+    for p in (override, *SHIM_PLACES):
         if p and os.path.isfile(p):
             return p
     return None
@@ -230,7 +232,7 @@ class Jail:
 
     def __init__(self, root, save_dir, man, *, heartbeat_fd=None, control_fd=None, fullscreen=False,
                  environ=None, extra_env=None, input_dir=PADS_DIR, dri=None, bwrap=BWRAP, shim=None,
-                 die_with_parent=True, cache_dir=None, network=False):
+                 die_with_parent=True, cache_dir=None, network=False, require_shim=True):
         self.root = os.path.abspath(root)
         self.save_dir = os.path.abspath(save_dir)
         # Without one, Mesa's cache is in /tmp with the rest, and goes with it.
@@ -252,7 +254,8 @@ class Jail:
         self.network_block_w = None
         self.resolv_fd = None
         self.network_lock = threading.Lock()
-        self.shim = shim or find_shim()
+        self.require_shim = require_shim
+        self.shim = shim or find_shim(self.environ)
         self.uid, self.gid = os.getuid(), os.getgid()
         try:
             self.user = pwd.getpwuid(self.uid).pw_name
@@ -388,15 +391,15 @@ class Jail:
             a += ["--dev-bind", self.input_dir, "/dev/input"]
         else:  # no pads to give it: an empty /dev/input, which SDL watches
             a += ["--dir", "/dev/input"]
-        a += ["--tmpfs", "/run", "--perms", "0700", "--dir", rt]
+        a += ["--size", str(RUN_BYTES), "--tmpfs", "/run", "--perms", "0700", "--dir", rt]
         way = self.wayland_socket()
         if way:
             a += ["--ro-bind", way, f"{rt}/wayland-0"]
-        # Sound: PipeWire's own socket, and its PulseAudio one, which SDL2
-        # tries before PipeWire's (then ALSA, which has no device here),
-        # as do libpulse and OpenAL. Both are the same PipeWire.
-        a += ["--ro-bind-try", os.path.join(self.runtime_dir(), "pipewire-0"), f"{rt}/pipewire-0",
-              "--ro-bind-try", os.path.join(self.runtime_dir(), "pulse", "native"), f"{rt}/pulse/native"]
+        # Sound: only PipeWire's PulseAudio socket (pulse/native) is exposed to
+        # couchmix-1 carts (SDL2, SDL3, OpenAL, and libpulse all use or fall back
+        # to pulse/native). Raw pipewire-0 is omitted for graph isolation and
+        # guaranteed Home-menu pause/fade via shim_pulse.c.
+        a += ["--ro-bind-try", os.path.join(self.runtime_dir(), "pulse", "native"), f"{rt}/pulse/native"]
         if self.shim:
             a += ["--ro-bind", self.shim, JAIL_SHIM]
         audio = self.disk_audio()
@@ -416,7 +419,10 @@ class Jail:
         """(argv, pass_fds): run argv with these fds inherited. With a
         compositor, the game's Wayland socket is a security context made
         here; release() ends it once the game has. Raises
-        wayland.WaylandError if the compositor won't make one."""
+        wayland.WaylandError if the compositor won't make one, or
+        RuntimeError if couchmix-shim.so is missing."""
+        if self.require_shim and not self.shim:
+            raise RuntimeError("couchmix-shim.so isn't installed")
         display = self.display_socket()
         if display and self.wayland is None:
             path = os.path.join(self.runtime_dir(), f"couchmix-game-{os.getpid()}-{id(self) & 0xFFFFFF:x}.wayland")

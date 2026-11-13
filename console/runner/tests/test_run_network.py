@@ -96,6 +96,7 @@ class Runner(unittest.TestCase):
         self.assertEqual(self.launch(), 0)
         self.assertFalse(self.jail_cls.call_args.kwargs["network"])
         self.assertTrue(self.popen.call_args.kwargs["start_new_session"])
+        self.assertEqual(self.popen.call_args.kwargs["stdin"], run.subprocess.DEVNULL)
         self.session_cls.assert_not_called()
         self.jail.release_network.assert_not_called()
 

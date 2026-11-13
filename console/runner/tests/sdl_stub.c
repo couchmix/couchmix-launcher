@@ -17,14 +17,21 @@ typedef struct {
 } spec_t;
 
 int stub_swaps, stub_pumps, stub_flushes;
+int stub_open_audio_calls, stub_close_audio_calls, stub_close_device_calls;
 uint32_t stub_flush_lo, stub_flush_hi, stub_window_flags;
 audio_cb stub_cb;
 void *stub_userdata;
 uint8_t stub_buttons[32];
 int stub_queue_up_a; /* SDL_PollEvent returns an A up once */
+const char *stub_error = "";
+int stub_wait_fail_immediate;
+
+const char *SDL_GetError(void) { return stub_error; }
 
 void SDL_GL_SwapWindow(void *w) { stub_swaps++; }
 void SDL_RenderPresent(void *r) { stub_swaps++; }
+int SDL_UpdateWindowSurface(void *w) { stub_swaps++; return 0; }
+int SDL_UpdateWindowSurfaceRects(void *w, const void *rects, int n) { stub_swaps++; return 0; }
 void SDL_PumpEvents(void) { stub_pumps++; }
 void SDL_FlushEvents(uint32_t lo, uint32_t hi) { stub_flushes++, stub_flush_lo = lo, stub_flush_hi = hi; }
 void *SDL_CreateWindow(const char *t, int x, int y, int w, int h, uint32_t flags)
@@ -35,15 +42,15 @@ void *SDL_CreateWindow(const char *t, int x, int y, int w, int h, uint32_t flags
 
 uint32_t SDL_OpenAudioDevice(const char *d, int cap, const spec_t *want, spec_t *got, int changes)
 {
-    stub_cb = want->callback;
-    stub_userdata = want->userdata;
-    if (got)
+    stub_cb = want ? want->callback : 0;
+    stub_userdata = want ? want->userdata : 0;
+    if (got && want)
         *got = *want;
     return 2;
 }
-void SDL_CloseAudioDevice(uint32_t id) { stub_cb = 0; }
-int SDL_OpenAudio(spec_t *want, spec_t *got) { return -1; }
-void SDL_CloseAudio(void) {}
+void SDL_CloseAudioDevice(uint32_t id) { stub_cb = 0; stub_close_device_calls++; }
+int SDL_OpenAudio(spec_t *want, spec_t *got) { stub_open_audio_calls++; return -1; }
+void SDL_CloseAudio(void) { stub_close_audio_calls++; }
 
 void *SDL_GameControllerOpen(int i) { return (void *)(uintptr_t)(0x100 + i); }
 void SDL_GameControllerClose(void *gc) {}
@@ -71,6 +78,12 @@ int SDL_PollEvent(void *ev)
 int stub_events, stub_wait_longest;
 int SDL_WaitEventTimeout(void *ev, int ms)
 {
+    if (stub_wait_fail_immediate == 1) {
+        stub_error = "Video subsystem has not been initialized";
+        return 0;
+    }
+    if (stub_wait_fail_immediate == 2)
+        return 0;
     if (ms > stub_wait_longest || ms < 0)
         stub_wait_longest = ms < 0 ? 1 << 30 : ms;
     for (int waited = 0;; waited += 10) {

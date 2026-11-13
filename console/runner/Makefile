@@ -63,7 +63,16 @@ tests/shim_vulkan_direct_test: tests/shim_vulkan_test.c tests/vulkan_fixture.h t
 	$(CC) $(CFLAGS) -DVULKAN_TEST_DIRECT -o $@ $< -Ltests/vulkan -l:libvulkan.so.1 -Wl,-rpath,'$$ORIGIN/vulkan' -ldl -lpthread
 
 # The same stub under the sonames of what a game dlopen()s, RTLD_LOCAL.
-LOCAL_LIBS = tests/local/libwayland-client.so.0 tests/local/libopenal.so.1 tests/local/libopenal.so.0
+LOCAL_LIBS = tests/local/libwayland-client.so.0 tests/local/libopenal.so.1 tests/local/libopenal.so.0 \
+             tests/local/libSDL2-2.0.so.0 tests/local/libSDL3.so.0
+
+tests/local/libSDL2-2.0.so.0: tests/sdl_stub.c
+	mkdir -p tests/local
+	$(CC) $(CFLAGS) -shared -Wl,-soname,libSDL2-2.0.so.0 -o $@ $<
+
+tests/local/libSDL3.so.0: tests/sdl3_stub.c
+	mkdir -p tests/local
+	$(CC) $(CFLAGS) -shared -Wl,-soname,libSDL3.so.0 -o $@ $<
 
 tests/local/%: tests/native_stub.c
 	mkdir -p tests/local

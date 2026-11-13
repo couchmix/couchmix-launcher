@@ -289,17 +289,17 @@ static _Atomic int raw_clock_enabled;
 static uint64_t raw_pause_start, raw_pause_total; /* under mu */
 static __thread uint64_t raw_last;
 typedef int (*clock_fn)(clockid_t, struct timespec *);
-static _Atomic(clock_fn) clock_next;
+static clock_fn clock_next;
 
 static int host_clock(clockid_t clock, struct timespec *ts)
 {
-    clock_fn fn = atomic_load(&clock_next);
+    clock_fn fn = __atomic_load_n(&clock_next, __ATOMIC_ACQUIRE);
     if (!fn) {
         static const char *const versions[] = {"GLIBC_2.17", "GLIBC_2.2.5", "GLIBC_2.0", NULL};
         for (int i = 0; versions[i] && !fn; i++)
             fn = (clock_fn)dlvsym(RTLD_NEXT, "clock_gettime", versions[i]);
         if (fn)
-            atomic_store(&clock_next, fn);
+            __atomic_store_n(&clock_next, fn, __ATOMIC_RELEASE);
     }
     return fn ? fn(clock, ts) : (int)syscall(SYS_clock_gettime, clock, ts);
 }
@@ -434,6 +434,12 @@ static long envnum(const char *k, long dflt)
 
 __attribute__((constructor)) static void shim_init(void)
 {
+    pthread_condattr_t cattr;
+    if (pthread_condattr_init(&cattr) == 0) {
+        pthread_condattr_setclock(&cattr, CLOCK_MONOTONIC);
+        pthread_cond_init(&cv, &cattr);
+        pthread_condattr_destroy(&cattr);
+    }
     main_thread = pthread_self();
     atomic_store(&have_main_thread, 1);
     int fd = (int)envnum("COUCHMIX_HEARTBEAT_FD", -1);
@@ -443,9 +449,8 @@ __attribute__((constructor)) static void shim_init(void)
     ctl_fd = (int)envnum("COUCHMIX_CONTROL_FD", -1);
     save_max = envnum("COUCHMIX_SAVE_MAX", 0);
     fullscreen = envnum("COUCHMIX_FULLSCREEN", 0) == 1;
-    app_id = getenv("COUCHMIX_APP_ID");
-    if (app_id && !*app_id)
-        app_id = NULL;
+    const char *aid = getenv("COUCHMIX_APP_ID");
+    app_id = aid && *aid ? strdup(aid) : NULL;
     hide_cursor = envnum("COUCHMIX_HIDE_CURSOR", 0) == 1;
     dl_iterate_phdr(executable_text, NULL);
     hide_scale = envnum("COUCHMIX_HIDE_SCALE", 0) == 1;
@@ -461,31 +466,42 @@ static int sdl_major(void *fn)
     return strstr(info.dli_fname, "libSDL3") ? 3 : strstr(info.dli_fname, "libSDL2") ? 2 : 0;
 }
 
-static void *real(const char *name)
-{
-    void *p = dlsym(RTLD_NEXT, name);
-    if (!p) {
-        fprintf(stderr, "couchmix-shim: no %s to pass the call on to\n", name);
-        abort();
-    }
-    return p;
-}
-
 /* libc's dlsym: by version, since dlsym itself would find this one.
  * (2.34 moved it from libdl into libc; the older versions are its
  * aliases there, and libdl's before.) */
-static void *(*libc_dlsym)(void *, const char *);
+typedef void *(*dlsym_fn)(void *, const char *);
+static dlsym_fn libc_dlsym;
 
-static void *libc_dlsym_find(void)
+static dlsym_fn libc_dlsym_find(void)
 {
     static const char *const versions[] = {"GLIBC_2.34", "GLIBC_2.17", "GLIBC_2.2.5", "GLIBC_2.0", NULL};
     for (int i = 0; versions[i]; i++) {
         void *p = dlvsym(RTLD_NEXT, "dlsym", versions[i]);
         if (p)
-            return p;
+            return (dlsym_fn)p;
     }
     fprintf(stderr, "couchmix-shim: no dlsym to pass the call on to\n");
     abort();
+}
+
+static dlsym_fn get_libc_dlsym(void)
+{
+    dlsym_fn fn = __atomic_load_n(&libc_dlsym, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        fn = libc_dlsym_find();
+        __atomic_store_n(&libc_dlsym, fn, __ATOMIC_RELEASE);
+    }
+    return fn;
+}
+
+static void *real(const char *name)
+{
+    void *p = get_libc_dlsym()(RTLD_NEXT, name);
+    if (!p) {
+        fprintf(stderr, "couchmix-shim: no %s to pass the call on to\n", name);
+        abort();
+    }
+    return p;
 }
 
 /* name in the library soname, already loaded: through RTLD_NEXT, or, for
@@ -495,13 +511,12 @@ static void *libc_dlsym_find(void)
  * here. NULL if it isn't loaded. */
 static void *find_in(const char *soname, const char *name)
 {
-    if (!libc_dlsym)
-        libc_dlsym = libc_dlsym_find();
-    void *p = libc_dlsym(RTLD_NEXT, name);
+    dlsym_fn fn = get_libc_dlsym();
+    void *p = fn(RTLD_NEXT, name);
     if (!p) {
         void *lib = dlopen(soname, RTLD_LAZY | RTLD_NOLOAD);
         if (lib) {
-            p = libc_dlsym(lib, name);
+            p = fn(lib, name);
             dlclose(lib); /* still loaded: whoever called us has it */
         }
     }
@@ -519,9 +534,7 @@ static void *beside(void *fn, const char *name)
     if (!fn || !dladdr(fn, &info) || !info.dli_fname || !*info.dli_fname ||
         !(lib = dlopen(info.dli_fname, RTLD_LAZY | RTLD_NOLOAD)))
         return NULL;
-    if (!libc_dlsym)
-        libc_dlsym = libc_dlsym_find();
-    void *p = libc_dlsym(lib, name);
+    void *p = get_libc_dlsym()(lib, name);
     dlclose(lib); /* still loaded: fn is in it */
     return p;
 }
@@ -534,6 +547,58 @@ static void *real_in(const char *soname, const char *name)
         abort();
     }
     return p;
+}
+
+/* Per-hook target pointers for SDL symbols (populated via dlsym() when SDL
+ * is dlopen()ed with RTLD_LOCAL, or via RTLD_NEXT on direct link). */
+typedef uint64_t (*raw1)(uint64_t);
+typedef uint64_t (*raw2)(uint64_t, uint64_t);
+typedef uint64_t (*raw5)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+typedef void *(*raw6)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+
+static int (*SDL_GL_SwapWindow_next)(void *);
+static int (*SDL_RenderPresent_next)(void *);
+static int (*SDL_UpdateWindowSurface_next)(void *);
+static int (*SDL_UpdateWindowSurfaceRects_next)(void *, const void *, int);
+static raw6 SDL_CreateWindow_next;
+static raw5 SDL_OpenAudioDevice_next;
+static int (*SDL_OpenAudio_next)(sdl_audio_spec *, sdl_audio_spec *);
+static void (*SDL_CloseAudioDevice_next)(uint32_t);
+static void (*SDL_CloseAudio_next)(void);
+static void *(*SDL_OpenAudioDeviceStream_next)(uint32_t, const void *, void *, void *);
+static raw1 SDL_PollEvent_next;
+static void (*SDL_PumpEvents_next)(void);
+static raw1 SDL_WaitEvent_next;
+static raw2 SDL_WaitEventTimeout_next;
+
+/* Find an SDL symbol via RTLD_NEXT, or beside any SDL hook already resolved
+ * when libSDL2/libSDL3 was dlopen()ed with RTLD_LOCAL. */
+static void *sdl_find(const char *name)
+{
+    void *p = get_libc_dlsym()(RTLD_NEXT, name);
+    if (p)
+        return p;
+    void *anchors[] = {
+        (void *)__atomic_load_n(&SDL_WaitEvent_next, __ATOMIC_ACQUIRE),
+        (void *)__atomic_load_n(&SDL_WaitEventTimeout_next, __ATOMIC_ACQUIRE),
+        (void *)__atomic_load_n(&SDL_PollEvent_next, __ATOMIC_ACQUIRE),
+        (void *)__atomic_load_n(&SDL_PumpEvents_next, __ATOMIC_ACQUIRE),
+        (void *)__atomic_load_n(&SDL_CreateWindow_next, __ATOMIC_ACQUIRE),
+        (void *)__atomic_load_n(&SDL_GL_SwapWindow_next, __ATOMIC_ACQUIRE),
+        (void *)__atomic_load_n(&SDL_RenderPresent_next, __ATOMIC_ACQUIRE),
+        (void *)__atomic_load_n(&SDL_UpdateWindowSurface_next, __ATOMIC_ACQUIRE),
+        (void *)__atomic_load_n(&SDL_UpdateWindowSurfaceRects_next, __ATOMIC_ACQUIRE),
+        (void *)__atomic_load_n(&SDL_OpenAudioDevice_next, __ATOMIC_ACQUIRE),
+        (void *)__atomic_load_n(&SDL_OpenAudioDeviceStream_next, __ATOMIC_ACQUIRE),
+        (void *)__atomic_load_n(&SDL_OpenAudio_next, __ATOMIC_ACQUIRE),
+        (void *)__atomic_load_n(&SDL_CloseAudioDevice_next, __ATOMIC_ACQUIRE),
+        (void *)__atomic_load_n(&SDL_CloseAudio_next, __ATOMIC_ACQUIRE),
+    };
+    for (size_t i = 0; i < sizeof anchors / sizeof anchors[0]; i++) {
+        if (anchors[i] && (p = beside(anchors[i], name)))
+            return p;
+    }
+    return NULL;
 }
 
 /* ── the control thread ────────────────────────────────────────────────── */
@@ -687,17 +752,20 @@ static void opened(struct device *d, uint32_t id, const sdl_audio_spec *obtained
 
 static void track3(uint32_t dev);
 
-typedef uint64_t (*raw5)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
-
 EXPORT uint64_t SDL_OpenAudioDevice(uint64_t r0, uint64_t r1, uint64_t r2, uint64_t r3, uint64_t r4)
 {
-    static raw5 next;
     static int major;
+    raw5 next = __atomic_load_n(&SDL_OpenAudioDevice_next, __ATOMIC_ACQUIRE);
     if (!next) {
         next = (raw5)real("SDL_OpenAudioDevice");
-        major = sdl_major((void *)next);
+        __atomic_store_n(&SDL_OpenAudioDevice_next, next, __ATOMIC_RELEASE);
     }
-    if (major == 3) { /* (devid, spec): a logical device, ours to pause */
+    int m = __atomic_load_n(&major, __ATOMIC_ACQUIRE);
+    if (!m) {
+        m = sdl_major((void *)next);
+        __atomic_store_n(&major, m ? m : -1, __ATOMIC_RELEASE);
+    }
+    if (m == 3) { /* (devid, spec): a logical device, ours to pause */
         uint32_t id = (uint32_t)next(r0, r1, r2, r3, r4);
         track3(id);
         return id;
@@ -723,9 +791,11 @@ EXPORT uint64_t SDL_OpenAudioDevice(uint64_t r0, uint64_t r1, uint64_t r2, uint6
 
 EXPORT int SDL_OpenAudio(sdl_audio_spec *desired, sdl_audio_spec *obtained)
 {
-    static int (*next)(sdl_audio_spec *, sdl_audio_spec *);
-    if (!next)
+    int (*next)(sdl_audio_spec *, sdl_audio_spec *) = __atomic_load_n(&SDL_OpenAudio_next, __ATOMIC_ACQUIRE);
+    if (!next) {
         next = real("SDL_OpenAudio");
+        __atomic_store_n(&SDL_OpenAudio_next, next, __ATOMIC_RELEASE);
+    }
     sdl_audio_spec copy;
     struct device *d = wrap_spec(desired, &copy);
     sdl_audio_spec got;
@@ -748,9 +818,11 @@ static void untrack3(uint32_t dev);
 
 EXPORT void SDL_CloseAudioDevice(uint32_t id)
 {
-    static void (*next)(uint32_t);
-    if (!next)
+    void (*next)(uint32_t) = __atomic_load_n(&SDL_CloseAudioDevice_next, __ATOMIC_ACQUIRE);
+    if (!next) {
         next = real("SDL_CloseAudioDevice");
+        __atomic_store_n(&SDL_CloseAudioDevice_next, next, __ATOMIC_RELEASE);
+    }
     next(id); /* the callback is done once this returns */
     untrack3(id);
     pthread_mutex_lock(&dev_mu);
@@ -762,9 +834,11 @@ EXPORT void SDL_CloseAudioDevice(uint32_t id)
 
 EXPORT void SDL_CloseAudio(void)
 {
-    static void (*next)(void);
-    if (!next)
+    void (*next)(void) = __atomic_load_n(&SDL_CloseAudio_next, __ATOMIC_ACQUIRE);
+    if (!next) {
         next = real("SDL_CloseAudio");
+        __atomic_store_n(&SDL_CloseAudio_next, next, __ATOMIC_RELEASE);
+    }
     next();
     pthread_mutex_lock(&dev_mu);
     for (int i = 0; i < MAX_DEVICES; i++)
@@ -808,15 +882,26 @@ static void untrack3(uint32_t id)
 
 EXPORT void *SDL_OpenAudioDeviceStream(uint32_t devid, const void *spec, void *callback, void *userdata)
 {
-    static void *(*next)(uint32_t, const void *, void *, void *);
     static uint32_t (*device_of)(void *);
+    static int device_of_checked;
+    void *(*next)(uint32_t, const void *, void *, void *) =
+        __atomic_load_n(&SDL_OpenAudioDeviceStream_next, __ATOMIC_ACQUIRE);
     if (!next) {
         next = real("SDL_OpenAudioDeviceStream");
-        device_of = dlsym(RTLD_NEXT, "SDL_GetAudioStreamDevice");
+        __atomic_store_n(&SDL_OpenAudioDeviceStream_next, next, __ATOMIC_RELEASE);
+    }
+    uint32_t (*dev_fn)(void *) = __atomic_load_n(&device_of, __ATOMIC_ACQUIRE);
+    if (!dev_fn && !__atomic_load_n(&device_of_checked, __ATOMIC_ACQUIRE)) {
+        dev_fn = beside((void *)next, "SDL_GetAudioStreamDevice");
+        if (!dev_fn)
+            dev_fn = sdl_find("SDL_GetAudioStreamDevice");
+        if (dev_fn)
+            __atomic_store_n(&device_of, dev_fn, __ATOMIC_RELEASE);
+        __atomic_store_n(&device_of_checked, 1, __ATOMIC_RELEASE);
     }
     void *stream = next(devid, spec, callback, userdata);
-    if (stream && device_of)
-        track3(device_of(stream));
+    if (stream && dev_fn)
+        track3(dev_fn(stream));
     return stream;
 }
 
@@ -854,9 +939,14 @@ static alc_bool (*alc_close_next)(void *);
  * finds the shim's), each fails as OpenAL's would. */
 EXPORT void *alcCreateContext(void *dev, const int *attrs)
 {
-    if (!alc_create_next && !(alc_create_next = find_in(AL_LIB, "alcCreateContext")))
-        return NULL;
-    void *ctx = alc_create_next(dev, attrs);
+    void *(*next)(void *, const int *) = __atomic_load_n(&alc_create_next, __ATOMIC_ACQUIRE);
+    if (!next) {
+        next = find_in(AL_LIB, "alcCreateContext");
+        if (!next)
+            return NULL;
+        __atomic_store_n(&alc_create_next, next, __ATOMIC_RELEASE);
+    }
+    void *ctx = next(dev, attrs);
     if (ctx && hb_fd >= 0) {
         pthread_mutex_lock(&dev_mu);
         for (int i = 0; i < MAX_DEVICES; i++)
@@ -871,17 +961,27 @@ EXPORT void *alcCreateContext(void *dev, const int *attrs)
 
 EXPORT void alcDestroyContext(void *ctx)
 {
-    if (!alc_destroy_next && !(alc_destroy_next = find_in(AL_LIB, "alcDestroyContext")))
-        return;
-    alc_destroy_next(ctx);
+    void (*next)(void *) = __atomic_load_n(&alc_destroy_next, __ATOMIC_ACQUIRE);
+    if (!next) {
+        next = find_in(AL_LIB, "alcDestroyContext");
+        if (!next)
+            return;
+        __atomic_store_n(&alc_destroy_next, next, __ATOMIC_RELEASE);
+    }
+    next(ctx);
     al_untrack(ctx, NULL);
 }
 
 EXPORT alc_bool alcCloseDevice(void *dev)
 {
-    if (!alc_close_next && !(alc_close_next = find_in(AL_LIB, "alcCloseDevice")))
-        return 0;
-    alc_bool r = alc_close_next(dev);
+    alc_bool (*next)(void *) = __atomic_load_n(&alc_close_next, __ATOMIC_ACQUIRE);
+    if (!next) {
+        next = find_in(AL_LIB, "alcCloseDevice");
+        if (!next)
+            return 0;
+        __atomic_store_n(&alc_close_next, next, __ATOMIC_RELEASE);
+    }
+    alc_bool r = next(dev);
     if (r)
         al_untrack(NULL, dev); /* OpenAL Soft destroys any contexts left */
     return r;
@@ -903,8 +1003,9 @@ static pthread_once_t oal_once = PTHREAD_ONCE_INIT;
  * before the shim paused it: never an abort. */
 static void oal_init(void)
 {
-    void *(*proc)(void *, const char *) = beside((void *)alc_create_next, "alcGetProcAddress");
-    alc_bool (*has_ext)(void *, const char *) = beside((void *)alc_create_next, "alcIsExtensionPresent");
+    void *create_fn = (void *)__atomic_load_n(&alc_create_next, __ATOMIC_ACQUIRE);
+    void *(*proc)(void *, const char *) = beside(create_fn, "alcGetProcAddress");
+    alc_bool (*has_ext)(void *, const char *) = beside(create_fn, "alcIsExtensionPresent");
     if (!proc || !has_ext)
         return;
     oal.pause = proc(NULL, "alcDevicePauseSOFT");
@@ -912,8 +1013,8 @@ static void oal_init(void)
     if (has_ext(NULL, "ALC_EXT_thread_local_context")) {
         oal.set_ctx = proc(NULL, "alcSetThreadContext");
         oal.get_ctx = proc(NULL, "alcGetThreadContext");
-        oal.gain = beside((void *)alc_create_next, "alListenerf");
-        oal.get_gain = beside((void *)alc_create_next, "alGetListenerf");
+        oal.gain = beside(create_fn, "alListenerf");
+        oal.get_gain = beside(create_fn, "alGetListenerf");
     }
     oal.has_ext = has_ext;
 }
@@ -948,8 +1049,8 @@ struct fade {
 
 static struct {
     float (*get_gain)(uint32_t);
-    int (*set_gain)(uint32_t, float);
-    int (*pause)(uint32_t), (*resume)(uint32_t), (*paused)(uint32_t);
+    _Bool (*set_gain)(uint32_t, float);
+    _Bool (*pause)(uint32_t), (*resume)(uint32_t), (*paused)(uint32_t);
 } sdl3;
 
 /* pause: the devices the game hasn't paused, at their gains (marked
@@ -957,11 +1058,11 @@ static struct {
 static void sdl3_begin(struct fade *f, int pause, int quit)
 {
     if (!sdl3.set_gain) {
-        sdl3.get_gain = dlsym(RTLD_NEXT, "SDL_GetAudioDeviceGain");
-        sdl3.set_gain = dlsym(RTLD_NEXT, "SDL_SetAudioDeviceGain");
-        sdl3.pause = dlsym(RTLD_NEXT, "SDL_PauseAudioDevice");
-        sdl3.resume = dlsym(RTLD_NEXT, "SDL_ResumeAudioDevice");
-        sdl3.paused = dlsym(RTLD_NEXT, "SDL_AudioDevicePaused");
+        sdl3.get_gain = sdl_find("SDL_GetAudioDeviceGain");
+        sdl3.set_gain = sdl_find("SDL_SetAudioDeviceGain");
+        sdl3.pause = sdl_find("SDL_PauseAudioDevice");
+        sdl3.resume = sdl_find("SDL_ResumeAudioDevice");
+        sdl3.paused = sdl_find("SDL_AudioDevicePaused");
         if (!sdl3.set_gain || !sdl3.get_gain || !sdl3.pause || !sdl3.resume || !sdl3.paused ||
             sdl_major((void *)sdl3.set_gain) != 3) {
             sdl3.set_gain = NULL;
@@ -1166,8 +1267,12 @@ static void audio_quit(void)
 
 static void pause_here(void)
 {
-    void (*pump)(void) = dlsym(RTLD_NEXT, "SDL_PumpEvents");
-    int (*has_event)(uint32_t) = dlsym(RTLD_NEXT, "SDL_HasEvent");
+    void (*pump)(void) = __atomic_load_n(&SDL_PumpEvents_next, __ATOMIC_ACQUIRE);
+    if (!pump)
+        pump = sdl_find("SDL_PumpEvents");
+    /* SDL2 returns SDL_bool (int 0/1); SDL3 returns C99 _Bool (low byte only,
+     * upper register bytes undefined). Mask & 0xff to handle both ABIs. */
+    uint64_t (*has_event)(uint32_t) = sdl_find("SDL_HasEvent");
     pthread_mutex_lock(&mu);
     while (resuming || (stopped > 0 && active_pause_seq != pause_seq))
         pthread_cond_wait(&cv, &mu);
@@ -1195,7 +1300,7 @@ static void pause_here(void)
     }
     while (pause_wanted && !quitting && pause_seq == seq) {
         struct timespec until;
-        clock_gettime(CLOCK_REALTIME, &until);
+        host_clock(CLOCK_MONOTONIC, &until);
         until.tv_nsec += 100 * 1000000L;
         if (until.tv_nsec >= 1000000000L)
             until.tv_sec++, until.tv_nsec -= 1000000000L;
@@ -1208,7 +1313,7 @@ static void pause_here(void)
             pump();
         /* SIGTERM to a paused SDL game: SDL's handler queues SDL_QUIT,
          * which the game can only see once it's let go. */
-        int sdl_quit = has_event && has_event(SDL_QUIT_EVENT);
+        int sdl_quit = has_event && (has_event(SDL_QUIT_EVENT) & 0xff) != 0;
         uint64_t now = now_us();
         if (!sdl_quit && now > pause_beat_us && now - pause_beat_us >= 500000) {
             pause_beat_us = now;
@@ -1339,14 +1444,18 @@ static void presented(void)
 
 /* Each passes the call on and returns what it returned: SDL2's void and
  * SDL3's bool both come back in the return register. */
+static unsigned int (*eglSwapBuffers_next)(void *, void *);
+
 #define PRESENT(ret, name, params, args)                                                                          \
-    static ret (*name##_next) params;                                                                            \
     EXPORT ret name params                                                                                       \
     {                                                                                                            \
-        if (!name##_next)                                                                                        \
-            name##_next = real(#name);                                                                           \
+        ret (*next) params = __atomic_load_n(&name##_next, __ATOMIC_ACQUIRE);                                    \
+        if (!next) {                                                                                             \
+            next = real(#name);                                                                                  \
+            __atomic_store_n(&name##_next, next, __ATOMIC_RELEASE);                                              \
+        }                                                                                                        \
         depth++;                                                                                                 \
-        ret r = name##_next args;                                                                                \
+        ret r = next args;                                                                                       \
         if (--depth == 0)                                                                                        \
             presented();                                                                                         \
         return r;                                                                                                \
@@ -1941,10 +2050,13 @@ static void shape_forget(void *proxy)
  * does: without them, no app id, but the requests go. */
 static void wl_init(void)
 {
-    if (!marshal_next)
-        marshal_next = real_in(WL_LIB, "wl_proxy_marshal_array_flags");
-    proxy_class = beside((void *)marshal_next, "wl_proxy_get_class");
-    proxy_version = beside((void *)marshal_next, "wl_proxy_get_version");
+    marshal_fn m = __atomic_load_n(&marshal_next, __ATOMIC_ACQUIRE);
+    if (!m) {
+        m = real_in(WL_LIB, "wl_proxy_marshal_array_flags");
+        __atomic_store_n(&marshal_next, m, __ATOMIC_RELEASE);
+    }
+    proxy_class = beside((void *)m, "wl_proxy_get_class");
+    proxy_version = beside((void *)m, "wl_proxy_get_version");
 }
 
 /* The cursor requests, hidden: -> 1 if this request was one, its
@@ -1955,11 +2067,12 @@ static int cursor_request(void *proxy, uint32_t opcode, const struct wl_interfac
     *made = NULL;
     if (opcode > 1)
         return 0;
+    marshal_fn m = __atomic_load_n(&marshal_next, __ATOMIC_ACQUIRE);
     const char *cls = proxy_class(proxy);
     if (strcmp(cls, "wl_pointer") == 0) {
         if (opcode == WL_POINTER_SET_CURSOR) { /* (serial, surface, hotspot x, y) */
             union wl_argument none[4] = {{.u = args[0].u}, {.o = NULL}, {.i = 0}, {.i = 0}};
-            marshal_next(proxy, opcode, iface, version, flags, none);
+            m(proxy, opcode, iface, version, flags, none);
             return 1;
         }
         shape_forget(proxy); /* release: its devices are no use now */
@@ -1974,7 +2087,7 @@ static int cursor_request(void *proxy, uint32_t opcode, const struct wl_interfac
     void *pointer = shape_pointer(proxy); /* set_shape(serial, shape) */
     if (pointer) {
         union wl_argument none[4] = {{.u = args[0].u}, {.o = NULL}, {.i = 0}, {.i = 0}};
-        marshal_next(pointer, WL_POINTER_SET_CURSOR, NULL, proxy_version(pointer), 0, none);
+        m(pointer, WL_POINTER_SET_CURSOR, NULL, proxy_version(pointer), 0, none);
     }
     return 1;
 }
@@ -2004,20 +2117,21 @@ EXPORT void *wl_proxy_marshal_array_flags(void *proxy, uint32_t opcode, const st
                                           uint32_t version, uint32_t flags, union wl_argument *args)
 {
     pthread_once(&wl_once, wl_init);
+    marshal_fn m = __atomic_load_n(&marshal_next, __ATOMIC_ACQUIRE);
     if (hb_fd >= 0 && proxy_class && opcode <= 3)
         buffer_request(proxy, opcode, args);
     if (flags & WL_MARSHAL_FLAG_DESTROY)
         wrap_forget(proxy); /* a destructor request (release, destroy): libwayland-client frees it within */
     if ((!app_id && !hide_cursor) || !proxy_class || !proxy_version)
-        return marshal_next(proxy, opcode, iface, version, flags, args);
+        return m(proxy, opcode, iface, version, flags, args);
     void *made;
     if (hide_cursor && cursor_request(proxy, opcode, iface, version, flags, args, &made))
         return made;
     union wl_argument ours = {.s = app_id};
     int op = atomic_load(&set_app_id_op);
     if (app_id && op >= 0 && (int)opcode == op && strcmp(proxy_class(proxy), "xdg_toplevel") == 0)
-        return marshal_next(proxy, opcode, iface, version, flags, &ours);
-    made = marshal_next(proxy, opcode, iface, version, flags, args);
+        return m(proxy, opcode, iface, version, flags, &ours);
+    made = m(proxy, opcode, iface, version, flags, args);
     if (made && hide_cursor && iface && iface->name && strcmp(iface->name, "wp_cursor_shape_device_v1") == 0 &&
         strcmp(proxy_class(proxy), "wp_cursor_shape_manager_v1") == 0)
         shape_remember(made, args[1].o); /* get_pointer(new id, wl_pointer) */
@@ -2026,7 +2140,7 @@ EXPORT void *wl_proxy_marshal_array_flags(void *proxy, uint32_t opcode, const st
             if (strcmp(iface->methods[i].name, "set_app_id") != 0)
                 continue;
             atomic_store(&set_app_id_op, i);
-            marshal_next(made, (uint32_t)i, NULL, proxy_version(made), 0, &ours);
+            m(made, (uint32_t)i, NULL, proxy_version(made), 0, &ours);
             break;
         }
     }
@@ -2118,7 +2232,8 @@ static const void *(*get_listener_next)(void *);
  * have gone, or the soname's. */
 static void *wl_next(const char *name)
 {
-    void *p = marshal_next ? beside((void *)marshal_next, name) : NULL;
+    marshal_fn m = __atomic_load_n(&marshal_next, __ATOMIC_ACQUIRE);
+    void *p = m ? beside((void *)m, name) : NULL;
     return p ? p : real_in(WL_LIB, name);
 }
 
@@ -2303,9 +2418,12 @@ static struct wrap *wrap_start(void *proxy, void (**theirs)(void), dispatcher_fn
     int kind, n = 0;
     if (!proxy_class || !proxy_version || !(kind = wrap_kind(proxy, &n)))
         return NULL;
-    if (!get_listener_next)
-        get_listener_next = (const void *(*)(void *))wl_next("wl_proxy_get_listener");
-    if (get_listener_next(proxy))
+    const void *(*gl_next)(void *) = __atomic_load_n(&get_listener_next, __ATOMIC_ACQUIRE);
+    if (!gl_next) {
+        gl_next = (const void *(*)(void *))wl_next("wl_proxy_get_listener");
+        __atomic_store_n(&get_listener_next, gl_next, __ATOMIC_RELEASE);
+    }
+    if (gl_next(proxy))
         return NULL;
     pthread_mutex_lock(&wrap_mu);
     struct wrap **p = &wraps;
@@ -2359,33 +2477,43 @@ static void wrap_end(struct wrap *w, int r)
 
 EXPORT int wl_proxy_add_listener(void *proxy, void (**impl)(void), void *data)
 {
-    if (!add_listener_next)
-        add_listener_next = (int (*)(void *, void (**)(void), void *))wl_next("wl_proxy_add_listener");
+    int (*next)(void *, void (**)(void), void *) = __atomic_load_n(&add_listener_next, __ATOMIC_ACQUIRE);
+    if (!next) {
+        next = (int (*)(void *, void (**)(void), void *))wl_next("wl_proxy_add_listener");
+        __atomic_store_n(&add_listener_next, next, __ATOMIC_RELEASE);
+    }
     struct wrap *w = impl ? wrap_start(proxy, impl, NULL, NULL) : NULL;
     if (!w)
-        return add_listener_next(proxy, impl, data);
-    int r = add_listener_next(proxy, w->table, data);
+        return next(proxy, impl, data);
+    int r = next(proxy, w->table, data);
     wrap_end(w, r);
     return r;
 }
 
 EXPORT int wl_proxy_add_dispatcher(void *proxy, dispatcher_fn dispatcher, const void *impl, void *data)
 {
-    if (!add_dispatcher_next)
-        add_dispatcher_next = (int (*)(void *, dispatcher_fn, const void *, void *))wl_next("wl_proxy_add_dispatcher");
+    int (*next)(void *, dispatcher_fn, const void *, void *) =
+        __atomic_load_n(&add_dispatcher_next, __ATOMIC_ACQUIRE);
+    if (!next) {
+        next = (int (*)(void *, dispatcher_fn, const void *, void *))wl_next("wl_proxy_add_dispatcher");
+        __atomic_store_n(&add_dispatcher_next, next, __ATOMIC_RELEASE);
+    }
     struct wrap *w = dispatcher ? wrap_start(proxy, NULL, dispatcher, impl) : NULL;
     if (!w)
-        return add_dispatcher_next(proxy, dispatcher, impl, data);
-    int r = add_dispatcher_next(proxy, scale_dispatcher, w->table, data);
+        return next(proxy, dispatcher, impl, data);
+    int r = next(proxy, scale_dispatcher, w->table, data);
     wrap_end(w, r);
     return r;
 }
 
 EXPORT const void *wl_proxy_get_listener(void *proxy)
 {
-    if (!get_listener_next)
-        get_listener_next = (const void *(*)(void *))wl_next("wl_proxy_get_listener");
-    const void *l = get_listener_next(proxy);
+    const void *(*next)(void *) = __atomic_load_n(&get_listener_next, __ATOMIC_ACQUIRE);
+    if (!next) {
+        next = (const void *(*)(void *))wl_next("wl_proxy_get_listener");
+        __atomic_store_n(&get_listener_next, next, __ATOMIC_RELEASE);
+    }
+    const void *l = next(proxy);
     if (!l || !atomic_load(&live_wraps))
         return l;
     pthread_mutex_lock(&wrap_mu);
@@ -2401,107 +2529,41 @@ EXPORT const void *wl_proxy_get_listener(void *proxy)
  * Everything else straight through. */
 EXPORT void wl_proxy_destroy(void *proxy)
 {
-    if (!proxy_destroy_next)
-        proxy_destroy_next = (void (*)(void *))(marshal_next ? beside((void *)marshal_next, "wl_proxy_destroy") : NULL);
-    if (!proxy_destroy_next)
-        proxy_destroy_next = (void (*)(void *))real_in(WL_LIB, "wl_proxy_destroy");
+    void (*next)(void *) = __atomic_load_n(&proxy_destroy_next, __ATOMIC_ACQUIRE);
+    if (!next) {
+        marshal_fn m = __atomic_load_n(&marshal_next, __ATOMIC_ACQUIRE);
+        next = (void (*)(void *))(m ? beside((void *)m, "wl_proxy_destroy") : NULL);
+        if (!next)
+            next = (void (*)(void *))real_in(WL_LIB, "wl_proxy_destroy");
+        __atomic_store_n(&proxy_destroy_next, next, __ATOMIC_RELEASE);
+    }
     shape_forget(proxy);
     wrap_forget(proxy);
-    proxy_destroy_next(proxy);
-}
-
-/* ── dlsym: a game that takes its present call by name ─────────────────── */
-
-/* A preloaded symbol stands in for a library's only where the dynamic
- * linker resolves the name: a program's own references, and
- * dlsym(RTLD_DEFAULT, ...). GLFW (Defold's window, and many a port's)
- * dlopen()s libEGL and takes eglSwapBuffers with dlsym(handle, ...), a
- * lookup in that library's own scope, where the shim isn't: the game
- * presents, and the runner sees no frame. So the shim takes dlsym too, and
- * answers a hooked name with its own wrapper, whoever asks for it, with
- * the library's own as what the wrapper passes the call on to (a cart
- * might bring its own EGL). Its own lookups, RTLD_NEXT, go through to
- * libc's. The names with no slot here resolve theirs through RTLD_NEXT,
- * as before. */
-static const struct {
-    const char *name;
-    void *fn;
-    void **next;
-} HOOKS[] = {
-    {"eglSwapBuffers", (void *)eglSwapBuffers, (void **)&eglSwapBuffers_next},
-    {"SDL_GL_SwapWindow", (void *)SDL_GL_SwapWindow, (void **)&SDL_GL_SwapWindow_next},
-    {"SDL_RenderPresent", (void *)SDL_RenderPresent, (void **)&SDL_RenderPresent_next},
-    {"SDL_UpdateWindowSurface", (void *)SDL_UpdateWindowSurface, (void **)&SDL_UpdateWindowSurface_next},
-    {"SDL_UpdateWindowSurfaceRects", (void *)SDL_UpdateWindowSurfaceRects,
-     (void **)&SDL_UpdateWindowSurfaceRects_next},
-    {"clock_gettime", (void *)clock_gettime, NULL},
-    {"nanosleep", (void *)nanosleep, NULL},
-    {"poll", (void *)poll, NULL},
-    {"SDL_CreateWindow", NULL, NULL},
-    {"SDL_OpenAudioDevice", NULL, NULL},
-    {"SDL_OpenAudio", NULL, NULL},
-    {"SDL_CloseAudioDevice", NULL, NULL},
-    {"SDL_CloseAudio", NULL, NULL},
-    {"SDL_OpenAudioDeviceStream", NULL, NULL},
-    {"SDL_PollEvent", NULL, NULL},
-    {"SDL_PumpEvents", NULL, NULL},
-    {"SDL_WaitEvent", NULL, NULL},
-    {"SDL_WaitEventTimeout", NULL, NULL},
-    {"wl_proxy_marshal_array_flags", (void *)wl_proxy_marshal_array_flags, (void **)&marshal_next},
-    {"wl_proxy_destroy", (void *)wl_proxy_destroy, (void **)&proxy_destroy_next},
-    {"wl_proxy_add_listener", (void *)wl_proxy_add_listener, (void **)&add_listener_next},
-    {"wl_proxy_add_dispatcher", (void *)wl_proxy_add_dispatcher, (void **)&add_dispatcher_next},
-    {"wl_proxy_get_listener", (void *)wl_proxy_get_listener, (void **)&get_listener_next},
-    {"alcCreateContext", (void *)alcCreateContext, (void **)&alc_create_next},
-    {"alcDestroyContext", (void *)alcDestroyContext, (void **)&alc_destroy_next},
-    {"alcCloseDevice", (void *)alcCloseDevice, (void **)&alc_close_next},
-};
-
-EXPORT void *dlsym(void *handle, const char *name)
-{
-    if (!libc_dlsym)
-        libc_dlsym = libc_dlsym_find();
-    void *p = libc_dlsym(handle, name);
-    if (!p || handle == RTLD_NEXT || handle == RTLD_DEFAULT)
-        return p;
-    void *vulkan = vulkan_dlsym(p, name);
-    if (vulkan != p)
-        return vulkan;
-    void *pulse = cm_pulse_hook(p, name);
-    if (pulse != p)
-        return pulse;
-    for (size_t i = 0; i < sizeof HOOKS / sizeof HOOKS[0]; i++) {
-        if (strcmp(HOOKS[i].name, name) != 0)
-            continue;
-        void *fn = HOOKS[i].fn ? HOOKS[i].fn : libc_dlsym(RTLD_DEFAULT, name);
-        if (!fn || fn == p)
-            return p; /* the shim's own, or not the shim's at all */
-        if (HOOKS[i].next && !*HOOKS[i].next)
-            *HOOKS[i].next = p;
-        return fn;
-    }
-    return p;
+    next(proxy);
 }
 
 /* ── fullscreen ────────────────────────────────────────────────────────── */
 
-typedef void *(*raw6)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
-
 EXPORT void *SDL_CreateWindow(uint64_t r0, uint64_t r1, uint64_t r2, uint64_t r3, uint64_t r4, uint64_t r5)
 {
-    static raw6 next;
     static int major;
+    raw6 next = __atomic_load_n(&SDL_CreateWindow_next, __ATOMIC_ACQUIRE);
     if (!next) {
         next = (raw6)real("SDL_CreateWindow");
-        major = sdl_major((void *)next);
+        __atomic_store_n(&SDL_CreateWindow_next, next, __ATOMIC_RELEASE);
+    }
+    int m = __atomic_load_n(&major, __ATOMIC_ACQUIRE);
+    if (!m) {
+        m = sdl_major((void *)next);
+        __atomic_store_n(&major, m ? m : -1, __ATOMIC_RELEASE);
     }
     /* (title, x, y, w, h, Uint32 flags). A game's own fullscreen (its
      * mode, which SDL scales to the screen) stays: made desktop
      * fullscreen, a game that sets its viewport once draws in a corner. */
-    if (fullscreen && major == 2 && !((uint32_t)r5 & SDL_WINDOW_FULLSCREEN))
+    if (fullscreen && m == 2 && !((uint32_t)r5 & SDL_WINDOW_FULLSCREEN))
         r5 = (uint32_t)r5 | SDL_WINDOW_FULLSCREEN_DESKTOP;
-    else if (fullscreen && major == 3) /* (title, w, h, SDL_WindowFlags flags) */
-        r3 |= 0x1;                    /* SDL_WINDOW_FULLSCREEN */
+    else if (fullscreen && m == 3) /* (title, w, h, SDL_WindowFlags flags) */
+        r3 |= 0x1;                 /* SDL_WINDOW_FULLSCREEN */
     return next(r0, r1, r2, r3, r4, r5);
 }
 
@@ -2534,11 +2596,16 @@ static void pumped(void)
  * instead. Long script sleeps, another thread's sleeps, and driver/library
  * waits do not prove the game is healthy. The original return and interrupted
  * remainder are preserved; a failed sleep isn't a checkpoint. */
+static int (*nanosleep_next)(const struct timespec *, struct timespec *);
+
 EXPORT int nanosleep(const struct timespec *requested, struct timespec *remaining)
 {
-    static int (*next)(const struct timespec *, struct timespec *);
-    if (!next)
+    int (*next)(const struct timespec *, struct timespec *) =
+        __atomic_load_n(&nanosleep_next, __ATOMIC_ACQUIRE);
+    if (!next) {
         next = real("nanosleep");
+        __atomic_store_n(&nanosleep_next, next, __ATOMIC_RELEASE);
+    }
     int checkpoint = requested && requested->tv_sec == 0 && requested->tv_nsec >= 0 &&
                      requested->tv_nsec <= 100000000L &&
                      main_loop_caller(__builtin_return_address(0));
@@ -2557,14 +2624,15 @@ EXPORT int nanosleep(const struct timespec *requested, struct timespec *remainin
  * driver waits or background threads. As with SDL_PollEvent, an empty poll
  * counts, but a loop that polls without doing useful work cannot be
  * distinguished from healthy idle. */
+typedef int (*poll_fn)(struct pollfd *, nfds_t, int);
+static poll_fn poll_next;
+
 EXPORT int poll(struct pollfd *fds, nfds_t count, int timeout)
 {
-    typedef int (*poll_fn)(struct pollfd *, nfds_t, int);
-    static _Atomic(poll_fn) next_fn;
-    poll_fn next = atomic_load(&next_fn);
+    poll_fn next = __atomic_load_n(&poll_next, __ATOMIC_ACQUIRE);
     if (!next) {
         next = (poll_fn)real("poll");
-        atomic_store(&next_fn, next);
+        __atomic_store_n(&poll_next, next, __ATOMIC_RELEASE);
     }
     int checkpoint = timeout == 0 && main_loop_caller(__builtin_return_address(0));
     int rc = next(fds, count, timeout);
@@ -2575,40 +2643,70 @@ EXPORT int poll(struct pollfd *fds, nfds_t count, int timeout)
     return rc;
 }
 
-typedef uint64_t (*raw1)(uint64_t);
-typedef uint64_t (*raw2)(uint64_t, uint64_t);
-
 EXPORT uint64_t SDL_PollEvent(uint64_t ev)
 {
-    static raw1 next;
-    if (!next)
+    raw1 next = __atomic_load_n(&SDL_PollEvent_next, __ATOMIC_ACQUIRE);
+    if (!next) {
         next = (raw1)real("SDL_PollEvent");
+        __atomic_store_n(&SDL_PollEvent_next, next, __ATOMIC_RELEASE);
+    }
     pumped();
     return next(ev);
 }
 
 EXPORT void SDL_PumpEvents(void)
 {
-    static void (*next)(void);
-    if (!next)
+    void (*next)(void) = __atomic_load_n(&SDL_PumpEvents_next, __ATOMIC_ACQUIRE);
+    if (!next) {
         next = (void (*)(void))real("SDL_PumpEvents");
+        __atomic_store_n(&SDL_PumpEvents_next, next, __ATOMIC_RELEASE);
+    }
     pumped();
     next();
 }
 
 #define WAIT_SLICE_MS 250
 
+typedef const char *(*sdl_get_error_fn)(void);
+static sdl_get_error_fn sdl_get_error_next;
+static int sdl_get_error_checked;
+
 /* SDL_WaitEventTimeout(event, ms), ms -1 for ever (SDL2 and SDL3): waited
  * a quarter second at a time, so a game waiting on a key stays alive and
  * can be paused. */
 static uint64_t wait_sliced(uint64_t ev, int32_t ms)
 {
-    static raw2 next;
-    if (!next)
-        next = (raw2)real("SDL_WaitEventTimeout");
-    if (hb_fd < 0)
+    raw2 next = __atomic_load_n(&SDL_WaitEventTimeout_next, __ATOMIC_ACQUIRE);
+    if (!next) {
+        void *p = sdl_find("SDL_WaitEventTimeout");
+        if (p) {
+            next = (raw2)p;
+            __atomic_store_n(&SDL_WaitEventTimeout_next, next, __ATOMIC_RELEASE);
+        } else if (ms < 0) {
+            raw1 wait_fn = __atomic_load_n(&SDL_WaitEvent_next, __ATOMIC_ACQUIRE);
+            if (wait_fn) {
+                pumped();
+                return wait_fn(ev);
+            }
+        }
+        if (!next) {
+            next = (raw2)real("SDL_WaitEventTimeout");
+            __atomic_store_n(&SDL_WaitEventTimeout_next, next, __ATOMIC_RELEASE);
+        }
+    }
+    if (atomic_load(&hb_fd) < 0)
         return next(ev, (uint64_t)(int64_t)ms);
+    sdl_get_error_fn get_err = __atomic_load_n(&sdl_get_error_next, __ATOMIC_ACQUIRE);
+    if (!get_err && !__atomic_load_n(&sdl_get_error_checked, __ATOMIC_ACQUIRE)) {
+        get_err = (sdl_get_error_fn)beside((void *)next, "SDL_GetError");
+        if (!get_err)
+            get_err = (sdl_get_error_fn)sdl_find("SDL_GetError");
+        if (get_err)
+            __atomic_store_n(&sdl_get_error_next, get_err, __ATOMIC_RELEASE);
+        __atomic_store_n(&sdl_get_error_checked, 1, __ATOMIC_RELEASE);
+    }
     uint64_t end = ms < 0 ? 0 : now_us() + (uint64_t)ms * 1000u;
+    int fast_zeros = 0;
     for (;;) {
         pumped();
         int32_t slice = WAIT_SLICE_MS;
@@ -2616,9 +2714,25 @@ static uint64_t wait_sliced(uint64_t ev, int32_t ms)
             uint64_t t = now_us();
             slice = t >= end ? 0 : (end - t) / 1000u < WAIT_SLICE_MS ? (int32_t)((end - t) / 1000u) : WAIT_SLICE_MS;
         }
+        uint64_t t0 = now_us();
         uint64_t r = next(ev, (uint64_t)(int64_t)slice);
-        if ((r & 0xff) || (ms >= 0 && now_us() >= end))
+        uint64_t t1 = now_us();
+        if ((r & 0xff) || (ms >= 0 && t1 >= end))
             return r;
+        /* SDL_WaitEventTimeout returns 0 on both timeout and error (e.g.
+         * video subsystem uninitialized). A normal timeout sleeps for the
+         * slice; an error returns right away with SDL_GetError() set (or
+         * repeatedly without sleeping). */
+        uint64_t elapsed_us = t1 >= t0 ? t1 - t0 : 0;
+        if (slice >= 10 && elapsed_us < (uint64_t)slice * 500u) {
+            const char *err = get_err ? get_err() : NULL;
+            if (err && *err)
+                return r;
+        }
+        if (slice > 0 && elapsed_us < (uint64_t)slice * 200u && ++fast_zeros >= 3)
+            return r;
+        if (elapsed_us >= (uint64_t)slice * 500u)
+            fast_zeros = 0;
     }
 }
 
@@ -2630,5 +2744,77 @@ EXPORT uint64_t SDL_WaitEventTimeout(uint64_t ev, uint64_t ms)
 EXPORT uint64_t SDL_WaitEvent(uint64_t ev)
 {
     return wait_sliced(ev, -1);
+}
+
+/* ── dlsym: a game that takes its present or SDL calls by name ─────────── */
+
+/* A preloaded symbol stands in for a library's only where the dynamic
+ * linker resolves the name: a program's own references, and
+ * dlsym(RTLD_DEFAULT, ...). GLFW (Defold's window, and many a port's)
+ * dlopen()s libEGL and takes eglSwapBuffers with dlsym(handle, ...), and
+ * engines like Defold, PySDL2 and MonoGame dlopen() SDL with RTLD_LOCAL,
+ * where neither the shim's symbol nor RTLD_NEXT reaches. So the shim takes
+ * dlsym too, stores the library's target pointer atomically into the hook's
+ * *_next slot, and returns the shim's own wrapper. Its own lookups,
+ * RTLD_NEXT, go through to libc's. */
+static const struct {
+    const char *name;
+    void *fn;
+    void **next;
+} HOOKS[] = {
+    {"eglSwapBuffers", (void *)eglSwapBuffers, (void **)&eglSwapBuffers_next},
+    {"SDL_GL_SwapWindow", (void *)SDL_GL_SwapWindow, (void **)&SDL_GL_SwapWindow_next},
+    {"SDL_RenderPresent", (void *)SDL_RenderPresent, (void **)&SDL_RenderPresent_next},
+    {"SDL_UpdateWindowSurface", (void *)SDL_UpdateWindowSurface, (void **)&SDL_UpdateWindowSurface_next},
+    {"SDL_UpdateWindowSurfaceRects", (void *)SDL_UpdateWindowSurfaceRects,
+     (void **)&SDL_UpdateWindowSurfaceRects_next},
+    {"clock_gettime", (void *)clock_gettime, (void **)&clock_next},
+    {"nanosleep", (void *)nanosleep, (void **)&nanosleep_next},
+    {"poll", (void *)poll, (void **)&poll_next},
+    {"SDL_CreateWindow", (void *)SDL_CreateWindow, (void **)&SDL_CreateWindow_next},
+    {"SDL_OpenAudioDevice", (void *)SDL_OpenAudioDevice, (void **)&SDL_OpenAudioDevice_next},
+    {"SDL_OpenAudio", (void *)SDL_OpenAudio, (void **)&SDL_OpenAudio_next},
+    {"SDL_CloseAudioDevice", (void *)SDL_CloseAudioDevice, (void **)&SDL_CloseAudioDevice_next},
+    {"SDL_CloseAudio", (void *)SDL_CloseAudio, (void **)&SDL_CloseAudio_next},
+    {"SDL_OpenAudioDeviceStream", (void *)SDL_OpenAudioDeviceStream, (void **)&SDL_OpenAudioDeviceStream_next},
+    {"SDL_PollEvent", (void *)SDL_PollEvent, (void **)&SDL_PollEvent_next},
+    {"SDL_PumpEvents", (void *)SDL_PumpEvents, (void **)&SDL_PumpEvents_next},
+    {"SDL_WaitEvent", (void *)SDL_WaitEvent, (void **)&SDL_WaitEvent_next},
+    {"SDL_WaitEventTimeout", (void *)SDL_WaitEventTimeout, (void **)&SDL_WaitEventTimeout_next},
+    {"wl_proxy_marshal_array_flags", (void *)wl_proxy_marshal_array_flags, (void **)&marshal_next},
+    {"wl_proxy_destroy", (void *)wl_proxy_destroy, (void **)&proxy_destroy_next},
+    {"wl_proxy_add_listener", (void *)wl_proxy_add_listener, (void **)&add_listener_next},
+    {"wl_proxy_add_dispatcher", (void *)wl_proxy_add_dispatcher, (void **)&add_dispatcher_next},
+    {"wl_proxy_get_listener", (void *)wl_proxy_get_listener, (void **)&get_listener_next},
+    {"alcCreateContext", (void *)alcCreateContext, (void **)&alc_create_next},
+    {"alcDestroyContext", (void *)alcDestroyContext, (void **)&alc_destroy_next},
+    {"alcCloseDevice", (void *)alcCloseDevice, (void **)&alc_close_next},
+};
+
+EXPORT void *dlsym(void *handle, const char *name)
+{
+    dlsym_fn real_dlsym = get_libc_dlsym();
+    void *p = real_dlsym(handle, name);
+    if (!p || handle == RTLD_NEXT || handle == RTLD_DEFAULT)
+        return p;
+    void *vulkan = vulkan_dlsym(p, name);
+    if (vulkan != p)
+        return vulkan;
+    void *pulse = cm_pulse_hook(p, name);
+    if (pulse != p)
+        return pulse;
+    for (size_t i = 0; i < sizeof HOOKS / sizeof HOOKS[0]; i++) {
+        if (strcmp(HOOKS[i].name, name) != 0)
+            continue;
+        void *fn = HOOKS[i].fn ? HOOKS[i].fn : real_dlsym(RTLD_DEFAULT, name);
+        if (!fn || fn == p)
+            return p; /* the shim's own, or not the shim's at all */
+        if (HOOKS[i].next) {
+            void *expected = NULL;
+            __atomic_compare_exchange_n(HOOKS[i].next, &expected, p, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE);
+        }
+        return fn;
+    }
+    return p;
 }
 #endif /* !COUCHMIX_VRAM_PORTABLE_TEST */
