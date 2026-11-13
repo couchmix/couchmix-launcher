@@ -154,8 +154,25 @@ class Parsing(unittest.TestCase):
             mod.did.clear()
             mod.write_cmdline("GB")
             self.assertEqual(mod.did, ["armbianEnv.txt: as it was"])
+            # Later extraargs= without regdom or with regdom=00 resets earlier country.
+            with open(mod.ARMBIAN_ENV, "w") as f:
+                f.write("extraargs=cfg80211.ieee80211_regdom=US\nextraargs=quiet\n")
+            self.assertEqual(mod.boot_country(), ("armbianEnv.txt", None))
+            self.assertIsNone(wc.armbian_regdom("extraargs=cfg80211.ieee80211_regdom=US\nextraargs=quiet\n"))
+            with open(mod.ARMBIAN_ENV, "w") as f:
+                f.write("extraargs=cfg80211.ieee80211_regdom=US\nextraargs=cfg80211.ieee80211_regdom=00 quiet\n")
+            self.assertEqual(mod.boot_country(), ("armbianEnv.txt", None))
+            self.assertIsNone(wc.armbian_regdom(
+                "extraargs=cfg80211.ieee80211_regdom=US\nextraargs=cfg80211.ieee80211_regdom=00 quiet\n"))
+            # Trailing newline preserved when present, and not added when absent.
+            with open(mod.ARMBIAN_ENV, "w") as f:
+                f.write("verbosity=1")
+            mod.did.clear()
+            mod.write_cmdline("CA")
+            with open(mod.ARMBIAN_ENV) as f:
+                self.assertEqual(f.read(), "verbosity=1\nextraargs=cfg80211.ieee80211_regdom=CA")
             os.remove(mod.ARMBIAN_ENV)
-            # 3) extlinux.conf updates append lines atomically.
+            # 3) extlinux.conf updates append lines atomically, and regdom=00 resets earlier append regdom.
             with open(mod.EXTLINUX, "w") as f:
                 f.write("default Linux\nlabel Linux\n\tappend root=UUID=123 cfg80211.ieee80211_regdom=DE quiet\n")
             mod.did.clear()
@@ -165,6 +182,13 @@ class Parsing(unittest.TestCase):
                 self.assertEqual(f.read(),
                                  "default Linux\nlabel Linux\n\tappend root=UUID=123 quiet cfg80211.ieee80211_regdom=FR\n")
             self.assertEqual(mod.boot_country(), ("extlinux.conf", "FR"))
+            with open(mod.EXTLINUX, "w") as f:
+                f.write("label a\n  append root=UUID=1 cfg80211.ieee80211_regdom=FR\n"
+                        "label b\n  append root=UUID=1 cfg80211.ieee80211_regdom=00\n")
+            self.assertEqual(mod.boot_country(), ("extlinux.conf", None))
+            self.assertIsNone(wc.extlinux_regdom(
+                "label a\n  append root=UUID=1 cfg80211.ieee80211_regdom=FR\n"
+                "label b\n  append root=UUID=1 cfg80211.ieee80211_regdom=00\n"))
             # Unit file allows writing both /boot/firmware and /boot optionally.
             unit_path = os.path.join(os.path.dirname(HERE), "root", "couchmix-wifi-country@.service")
             with open(unit_path) as f:

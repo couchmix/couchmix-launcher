@@ -27,14 +27,15 @@ class Grants(unittest.TestCase):
     def test_launch_explicitly_sends_empty_grant_by_default(self):
         agent = self.agent()
         cmdev.play(agent, "game.cmx")
-        self.assertIn(mock.call("launch", cart="game.cmx", network_grant=[]), agent.sup.call_args_list)
+        self.assertIn(mock.call("launch", cart="game.cmx", network_grant=[], async_prepare=True),
+                      agent.sup.call_args_list)
 
     def test_running_cart_is_stopped_before_new_grant(self):
         agent = self.agent("running")
         cmdev.play(agent, "game.cmx", [ENDPOINT])
         calls = agent.sup.call_args_list
         self.assertLess(calls.index(mock.call("quit")),
-                        calls.index(mock.call("launch", cart="game.cmx", network_grant=[ENDPOINT])))
+                        calls.index(mock.call("launch", cart="game.cmx", network_grant=[ENDPOINT], async_prepare=True)))
         self.assertNotIn(mock.call("restart"), calls)
 
     def test_push_without_launch_cannot_create_standing_grant(self):

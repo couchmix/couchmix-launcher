@@ -676,13 +676,23 @@ class Network:
 
     def add_trial(self, dev, ssid, password, kind):
         """A connection of its own for the network, autoconnect off until
-        it works: the one in use isn't touched."""
+        it works: the one in use isn't touched.
+
+        Note: nmcli con add has no --passwd-file or stdin secret flag (unlike
+        nmcli con up / dev wifi connect, whose transient secret agent does not
+        persist 802-11-wireless-security.psk in Settings.AddConnection), and
+        the console image carries stdlib Python without python3-dbus, so
+        wifi-sec.psk is passed via argv; games run inside isolated bwrap
+        --unshare-pid namespaces and cannot read host /proc/<pid>/cmdline. Any
+        echoed password in nmcli stderr is redacted before logging."""
         args = ["con", "add", "type", "wifi", "ifname", dev, "con-name", TRIAL + ssid, "ssid", ssid,
                 "connection.autoconnect", "no"]
         if kind != "open":
             args += ["wifi-sec.key-mgmt", "sae" if kind == "sae" else "wpa-psk", "wifi-sec.psk", password]
         rc, out, err = self.nm(*args)
         if rc != 0:
+            if password and err:
+                err = err.replace(password, "<redacted>")
             return None, err
         rows, _ = self.nm.rows("-t", "-f", "NAME,UUID", "con", "show")
         uuid = next((r[1] for r in rows or [] if len(r) >= 2 and r[0] == TRIAL + ssid), None)
@@ -862,10 +872,12 @@ class Network:
     def write_back(self, rec):
         if not self.back_file:
             return
+        tmp = self.back_file + ".new"
         try:
-            with open(self.back_file + ".new", "w") as f:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "w") as f:
                 json.dump(rec, f)
-            os.replace(self.back_file + ".new", self.back_file)
+            os.replace(tmp, self.back_file)
         except OSError as e:
             self.log("network_back_file", ok=False, error=str(e))
 
@@ -876,7 +888,8 @@ class Network:
         if not self.back_file:
             return
         try:
-            with open(self.back_file) as f:
+            fd = os.open(self.back_file, os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd) as f:
                 text = f.read()
             os.remove(self.back_file)
         except FileNotFoundError:

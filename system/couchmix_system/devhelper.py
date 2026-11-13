@@ -61,6 +61,7 @@ import os
 import pwd
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -527,18 +528,22 @@ class Helper:
                           f"Take {self.paths.marker} away by hand first to turn it off.")
         # The extras' install, if it's still going: stopped before anything.
         self.sh("systemctl", "stop", EXTRAS_UNIT, check=False)
+        key_err = None
         with self.locked():
             if self.why_locked():  # marked meanwhile
                 raise Refused("developer mode stays on here")
             s = self.state()
             s["turning_off"] = True
             self.save(s)
-            self.as_user(self.remove_keys_fn())
             with contextlib.suppress(FileNotFoundError):
                 os.remove(self.paths.sudoers)
             self.ssh_off()
+            try:
+                self.as_user(self.remove_keys_fn())
+            except (Failed, OSError) as e:
+                key_err = self.remove_keys_fallback(e)
             self.extras_off(s)
-            s.update(on=False, how=None, since=None, error=None, turning_off=False)
+            s.update(on=False, how=None, since=None, error=key_err, turning_off=False)
             self.save(s)
         self.say("off: no SSH, no keys, no sudo, no extras")
         return "off"
@@ -551,6 +556,33 @@ class Helper:
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(p)
         return remove
+
+    def remove_keys_fallback(self, orig_err):
+        """Root fallback when unprivileged key removal fails (e.g. broken ~/.ssh
+        permissions): unlink via O_NOFOLLOW directory fds without following
+        symlinks, returning None on success or a recorded error string."""
+        home_fd = ssh_fd = None
+        try:
+            home_fd = os.open(self.home(), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                ssh_fd = os.open(".ssh", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=home_fd)
+            except FileNotFoundError:
+                return None
+            st = os.fstat(ssh_fd)
+            if (st.st_mode & 0o700) != 0o700:
+                with contextlib.suppress(OSError):
+                    os.fchmod(ssh_fd, 0o700)
+            for name in ("authorized_keys", "authorized_keys2"):
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(name, dir_fd=ssh_fd)
+            return None
+        except OSError as e:
+            return f"couldn't remove authorized_keys ({orig_err}; {e})"[:300]
+        finally:
+            for fd in (ssh_fd, home_fd):
+                if fd is not None:
+                    with contextlib.suppress(OSError):
+                        os.close(fd)
 
     def ssh_off(self):
         self.sh("systemctl", "disable", "--now", SSH_UNIT, check=False)
@@ -738,14 +770,16 @@ class Helper:
                 self.sh("gpasswd", "-d", self.user, g, check=False)
         if x.get("venv"):
             v = self.venv_path()
-            self.as_user(lambda: shutil.rmtree(v, ignore_errors=True))
+            with contextlib.suppress(Failed, OSError):
+                self.as_user(lambda: shutil.rmtree(v, ignore_errors=True))
         if x.get("dry_run"):
             dry = self.dry_run_path()
 
             def undo():
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(dry)
-            self.as_user(undo)
+            with contextlib.suppress(Failed, OSError):
+                self.as_user(undo)
         s["extras"] = {"state": "none"}
 
     def boot(self):
@@ -793,6 +827,7 @@ def main(argv=None):
     if os.geteuid() != 0:
         print("couchmix-devmode: only root runs this (couchmix-system starts it through systemd)", file=sys.stderr)
         return 2
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
     try:
         getattr(h, verb)()
     except Refused as e:

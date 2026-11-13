@@ -183,6 +183,7 @@ import selectors
 import shlex
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -616,6 +617,8 @@ class Service:
                 pass
         except (BlockingIOError, OSError):
             pass
+        if not self.running:
+            return
         self.tz.poke()  # online now, perhaps: the time zone's look-up
         self.publish()
 
@@ -1014,10 +1017,17 @@ class Service:
     # ── the loop ──
     def listen(self):
         path = self.args.listen
-        if os.path.exists(path):
+        try:
             os.remove(path)
+        except FileNotFoundError:
+            pass
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.bind(path)
+        old_umask = os.umask(0o177)
+        try:
+            s.bind(path)
+        finally:
+            os.umask(old_umask)
+        os.chmod(path, 0o600)
         s.listen(8)
         s.setblocking(False)
         self.listener = s
@@ -1079,9 +1089,13 @@ class Service:
             except Exception as e:  # noqa: BLE001
                 self.log("error", error=repr(e), trace=traceback.format_exc()[-2000:])
 
+    def request_stop(self, *_):
+        self.running = False
+        self.net_changed()
+
     def run_forever(self):
-        self.start()
         try:
+            self.start()
             while self.running:
                 self.step()
         finally:
@@ -1148,8 +1162,26 @@ def send(path, line, follow=0.0):
     return 0 if replied else 1
 
 
+def default_runtime_dir(env=None, uid=None):
+    """Prefer XDG_RUNTIME_DIR, then /run/user/<uid> when owned by <uid>,
+    falling back to /tmp."""
+    env = os.environ if env is None else env
+    uid = os.getuid() if uid is None else uid
+    rt = env.get("XDG_RUNTIME_DIR")
+    if rt:
+        return rt
+    run_user = f"/run/user/{uid}"
+    try:
+        st = os.stat(run_user)
+        if stat.S_ISDIR(st.st_mode) and st.st_uid == uid:
+            return run_user
+    except OSError:
+        pass
+    return "/tmp"
+
+
 def main(argv=None):
-    rt = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+    rt = default_runtime_dir()
     home = os.path.expanduser("~")
     p = argparse.ArgumentParser(prog="couchmix_system", description=__doc__.split("\n")[0])
     p.add_argument("--listen", default=os.path.join(rt, "couchmix-system.sock"))
@@ -1199,6 +1231,7 @@ def main(argv=None):
     args = p.parse_args(argv)
     if args.send:
         return send(args.listen, args.send, args.follow)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    Service(args).run_forever()
+    svc = Service(args)
+    signal.signal(signal.SIGTERM, svc.request_stop)
+    svc.run_forever()
     return 0

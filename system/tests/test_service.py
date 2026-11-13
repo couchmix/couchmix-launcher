@@ -719,6 +719,9 @@ class Power(Base):
         self.assertTrue(c.call("power", action="reboot")["ok"])
         self.assertTrue(c.state(lambda m: (m["power"] or {}).get("state") == "going", timeout=3))
         self.assertEqual(self.sup.cmds, ["status", "quit"])
+        deadline = time.monotonic() + 1.0
+        while not self.systemctl() and time.monotonic() < deadline:
+            time.sleep(0.01)
         calls = self.systemctl()
         self.assertGreaterEqual(calls[0][0], self.sup.idle_at, "logind after the game was gone")
         self.assertEqual(self.logged("power_go")[0]["why"], "game_quit")
@@ -759,6 +762,79 @@ class LogFile(unittest.TestCase):
         log.write_line(json.dumps({"t": 100, "kind": "x", "pad": "p" * 400}) + "\n")
         log.close()
         self.assertLessEqual(os.path.getsize(path), 600)
+
+
+class Hardening(Base):
+    def test_socket_mode_is_0600_even_under_permissive_umask(self):
+        import stat
+        old = os.umask(0)
+        try:
+            self.start()
+        finally:
+            os.umask(old)
+        mode = stat.S_IMODE(os.stat(self.svc.args.listen).st_mode)
+        self.assertEqual(mode, 0o600)
+
+    def test_default_runtime_dir_prefers_xdg_then_owned_run_user_over_tmp(self):
+        from unittest import mock
+        uid = os.getuid()
+        self.assertEqual(service.default_runtime_dir({"XDG_RUNTIME_DIR": "/custom/rt"}, uid), "/custom/rt")
+        with mock.patch("os.stat") as mstat:
+            mstat.return_value = os.stat_result((0o040700, 1, 1, 1, uid, uid, 0, 0, 0, 0))
+            self.assertEqual(service.default_runtime_dir({}, uid), f"/run/user/{uid}")
+            mstat.return_value = os.stat_result((0o040700, 1, 1, 1, uid + 1, uid + 1, 0, 0, 0, 0))
+            self.assertEqual(service.default_runtime_dir({}, uid), "/tmp")
+            mstat.side_effect = FileNotFoundError
+            self.assertEqual(service.default_runtime_dir({}, uid), "/tmp")
+
+    def test_sigterm_stops_loop_cleanly_and_finishes_close(self):
+        import signal
+        sock_path = os.path.join(self.tmp, "system.sock")
+        sup_path = os.path.join(self.tmp, "sup.sock")
+        settings_path = os.path.join(self.tmp, "settings.json")
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "couchmix_system",
+             "--listen", sock_path,
+             "--socket", sup_path,
+             "--results", self.tmp,
+             "--settings", settings_path,
+             "--wlr-randr", "/nonexistent-wlr-randr",
+             "--wlopm", "/nonexistent-wlopm",
+             "--drm", self.drm,
+             "--nmcli", "/nonexistent-nmcli",
+             "--way-back", os.path.join(self.tmp, "way-back.json"),
+             "--iw", "/nonexistent-iw",
+             "--boot-cmdline", os.path.join(self.tmp, "no-cmdline"),
+             "--timedatectl", "/nonexistent-timedatectl",
+             "--devmode-root", self.tmp,
+             "--devmode-helper", os.path.join(self.tmp, "no-helper")],
+            env={**os.environ, "PYTHONPATH": os.path.dirname(HERE)},
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        deadline = time.monotonic() + 5
+        while not os.path.exists(sock_path):
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.02)
+        proc.send_signal(signal.SIGTERM)
+        proc.send_signal(signal.SIGTERM)
+        rc = proc.wait(timeout=5)
+        proc.stdout.close()
+        err = proc.stderr.read()
+        proc.stderr.close()
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(os.path.exists(sock_path), "close() finished and removed system.sock")
+
+    def test_deploy_sh_rejects_option_injection_and_passes_double_dash(self):
+        deploy = os.path.join(os.path.dirname(HERE), "deploy.sh")
+        for bad in ("-oProxyCommand=id", "--help", "pi@-oProxyCommand=id", "-pi@host", "pi@host -oProxyCommand=id",
+                    "pi@host\nid", "@host", "pi@", "a@b@c", "host..bad", ".bad", "foo:bar"):
+            r = subprocess.run(["sh", deploy, bad], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 2, (bad, r.stderr))
+        with open(deploy) as f:
+            text = f.read()
+        self.assertIn('ssh -- "$HOST"', text)
+        self.assertEqual(text.count('ssh -- "$HOST"'), 2)
 
 
 if __name__ == "__main__":

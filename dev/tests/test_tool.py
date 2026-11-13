@@ -936,6 +936,26 @@ class Ssh(unittest.TestCase):
             ssh = cmdev.Console("pi").ssh()
         self.assertEqual(ssh[-2:], ["-F", os.path.expanduser("~/.ssh/couchmix config")])
 
+    def test_python_passes_double_dash_before_host(self):
+        cmd = cmdev.Console("couchmix@couchmix.local").python("print(1)", "arg1")
+        idx = cmd.index("--")
+        self.assertEqual(cmd[idx + 1], "couchmix@couchmix.local")
+
+    def test_console_rejects_option_injection_and_bad_hosts(self):
+        for good in ("pi", "fakepi", "couchmix@couchmix.local", "pi@192.168.1.42", "couch_1@rock-5c.lan",
+                     "[fe80::1%en0]", "couchmix@[2001:db8::1]"):
+            self.assertEqual(cmdev.Console(good).host, good)
+        for bad in ("", "-oProxyCommand=id", "--help", "user@-oProxyCommand=id", "-user@host",
+                    "user@host -oProxyCommand=id", "user@host\tid", "user@host\nid", "user@host\x00",
+                    "@host", "user@", "a@b@c", "host..bad", ".bad", "pi@[127.0.0.1]"):
+            with self.subTest(bad=bad), self.assertRaises(cmdev.Fail):
+                cmdev.Console(bad)
+        tmp = tempfile.mkdtemp(prefix="cmdev-init-bad-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with mock.patch("os.path.abspath", return_value=tmp), self.assertRaises(cmdev.Fail):
+            cmdev.cmd_init(argparse.Namespace(force=True, name="g", cart="g.cmx", build="", watch=None,
+                                              target="console", console="-oProxyCommand=id"), None)
+
 
 # ─── against the dev console ──────────────────────────────────────────────
 
@@ -1420,8 +1440,8 @@ class OnThePi(ToolCase):
 
     def counter(self):
         """The scratch game's counter in its save on the Pi."""
-        r = subprocess.run(cmdev.Console(PI).ssh() + [PI, f"cat couchmix/saves/{self.profile()}/dev-scratch/"
-                                                     + scratch.SAVE_FILE],
+        r = subprocess.run(cmdev.Console(PI).ssh() + ["--", PI, f"cat couchmix/saves/{self.profile()}/dev-scratch/"
+                                                      + scratch.SAVE_FILE],
                            capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
         n = scratch.read_save(r.stdout)
         self.assertIsNotNone(n, r.stderr)

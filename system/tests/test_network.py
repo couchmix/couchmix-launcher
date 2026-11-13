@@ -842,6 +842,41 @@ class Fake(NetworkTests, unittest.TestCase):
         self.assertFalse(os.path.exists(path))
         self.assertTrue([r for r in self.logged if r["kind"] == "network_back_resumed" and r["ok"]])
 
+    def test_way_back_refuses_symlinks_with_o_nofollow_and_redacts_stderr_psk(self):
+        import stat
+        import tempfile
+        self.logged = []
+        tmp = tempfile.mkdtemp(prefix="m18-nofollow-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        victim = os.path.join(tmp, "victim.txt")
+        with open(victim, "w") as f:
+            f.write("untouched")
+        back = os.path.join(tmp, "way-back.json")
+        os.symlink(victim, back + ".new")
+        net = Network(Nmcli("fake", run=lambda *a, **k: subprocess.CompletedProcess(a[0], 0, "", "")),
+                      self.log, scan_wait=0, probe=self.truth, back_file=back)
+        net.write_back({"uuid": HOME_UUID, "ssid": HOME, "was_online": True})
+        with open(victim) as f:
+            self.assertEqual(f.read(), "untouched", "symlink .new was not followed")
+        self.assertFalse(os.path.exists(back))
+        os.unlink(back + ".new")
+        net.write_back({"uuid": HOME_UUID, "ssid": HOME, "was_online": True})
+        self.assertEqual(stat.S_IMODE(os.stat(back).st_mode), 0o600)
+        os.unlink(back)
+        os.symlink(victim, back)
+        net.resume_back()
+        with open(victim) as f:
+            self.assertEqual(f.read(), "untouched", "symlink way-back.json was not read or removed")
+        # Any password echoed by nmcli stderr on add_trial failure is redacted.
+        secret = "SuperSecretPSK!"
+        bad_nm = Nmcli("fake", run=lambda argv, **k: subprocess.CompletedProcess(
+            argv, 2, "", f"Error: invalid wifi-sec.psk '{secret}'\n"))
+        net2 = Network(bad_nm, self.log, scan_wait=0, probe=self.truth)
+        u, err = net2.add_trial("wlan0", UP, secret, "psk")
+        self.assertIsNone(u)
+        self.assertNotIn(secret, err)
+        self.assertIn("<redacted>", err)
+
     def test_forgetting_another_network_leaves_the_way_back_going(self):
         """A forget of another network during a way back is the state's job,
         so the way back's own job isn't: back says what's coming back."""

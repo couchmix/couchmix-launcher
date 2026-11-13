@@ -201,10 +201,13 @@ class RFB:
             x, y, w, h, enc = self.unpack(">HHHHi")
             if enc == RAW:
                 data = self.recv(w * h * 4)
-                stride = self.width * 4
-                for j in range(h):
-                    at = (y + j) * stride + x * 4
-                    self.fb[at:at + w * 4] = data[j * w * 4:(j + 1) * w * 4]
+                cw = min(w, max(0, self.width - x))
+                ch = min(h, max(0, self.height - y))
+                if cw > 0 and ch > 0:
+                    stride = self.width * 4
+                    for j in range(ch):
+                        at = (y + j) * stride + x * 4
+                        self.fb[at:at + cw * 4] = data[j * w * 4:j * w * 4 + cw * 4]
             elif enc == DESKTOP_SIZE:
                 self.width, self.height = w, h
                 self.fb = bytearray(w * h * 4)

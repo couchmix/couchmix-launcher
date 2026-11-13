@@ -149,6 +149,26 @@ class Client(unittest.TestCase):
         f = c.frame()
         self.assertEqual((f.width, f.height, f.pixel(1, 0)), (2, 1, WHITE))
 
+    def test_out_of_bounds_raw_rectangles_are_clipped_without_resizing_fb(self):
+        """A RAW rectangle overflowing width/height (e.g. a resize race)
+        must consume its wire bytes, clip in-bounds pixels, and never alter
+        len(self.fb)."""
+        srv = FakeServer(updates=[
+            [(0, 0, 4, 2, 0, bgrx(*BLUE) * 8)],
+            [
+                # Shrinks desktop to 2x1, followed by a stale 4x2 RAW rect and completely OOB rects.
+                (0, 0, 2, 1, -223, b""),
+                (1, 0, 4, 2, 0, bgrx(*RED) + bgrx(*GREEN) * 7),
+                (5, 0, 2, 2, 0, bgrx(*WHITE) * 4),
+                (0, 3, 2, 2, 0, bgrx(*WHITE) * 4),
+            ],
+        ])
+        c = self.connect(srv)
+        f = c.frame()
+        self.assertEqual(len(c.fb), 2 * 1 * 4)
+        self.assertEqual((f.width, f.height), (2, 1))
+        self.assertEqual([f.pixel(0, 0), f.pixel(1, 0)], [(0, 0, 0), RED])
+
     def test_png_round_trip(self):
         whole = b"".join(bgrx(*p) for p in [RED, GREEN, BLUE, WHITE, WHITE, BLUE, GREEN, RED])
         c = self.connect(FakeServer(updates=[[(0, 0, 4, 2, 0, whole)]]))
@@ -187,6 +207,25 @@ class Client(unittest.TestCase):
     def test_unknown_keys(self):
         with self.assertRaises(ValueError):
             rfb.keysym("Hyper_Q")
+
+    def test_update_clips_oob_raw_rect_in_memory(self):
+        import io
+        import struct
+        wire = io.BytesIO(
+            b"\x00\x00" + struct.pack(">H", 3)
+            + struct.pack(">HHHHi", 1, 0, 4, 2, 0) + (bgrx(*RED) + bgrx(*GREEN) * 7)
+            + struct.pack(">HHHHi", 5, 0, 2, 2, 0) + bgrx(*WHITE) * 4
+            + struct.pack(">HHHHi", 0, 3, 2, 2, 0) + bgrx(*WHITE) * 4
+        )
+        c = object.__new__(rfb.RFB)
+        c.width, c.height = 2, 1
+        c.fb = bytearray(2 * 1 * 4)
+        c.recv = lambda n: wire.read(n)
+        c.update()
+        self.assertEqual(wire.read(), b"", "all wire bytes consumed")
+        self.assertEqual(len(c.fb), 2 * 1 * 4, "framebuffer length unchanged")
+        f = c.snapshot()
+        self.assertEqual([f.pixel(0, 0), f.pixel(1, 0)], [(0, 0, 0), RED])
 
 
 if __name__ == "__main__":

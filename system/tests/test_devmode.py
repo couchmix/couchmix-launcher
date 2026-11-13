@@ -281,10 +281,14 @@ class Enrolling(DevBase):
         self.start()
         self.turn_on()
         e = self.enroll()
+        wrong = f"{(int(e['code']) + 1) % 1_000_000:06d}"
         for bad in ('command="sh" ' + ED, "ssh-dss AAAAB3NzaC1kc3MAAACBAP", "hello", ED.replace("A", "!", 1)):
             time.sleep(0.06)
             r = self.send(e["port"], {"code": e["code"], "key": bad})
             self.assertEqual(r["error"], "bad_key", bad)
+            time.sleep(0.06)
+            r_wrong = self.send(e["port"], {"code": wrong, "key": bad})
+            self.assertEqual(r_wrong["error"], "bad_key", "bad key checked before code: no code oracle")
         time.sleep(0.06)
         self.assertEqual(self.send(e["port"], {"code": e["code"]})["error"], "bad_request")
         time.sleep(0.06)
@@ -330,6 +334,29 @@ class Enrolling(DevBase):
             self.send(e["port"], {"code": e["code"], "key": ED})
         e2 = self.enroll()
         self.assertIsNone(e2["ended"])
+
+    def test_code_timer_does_not_cut_short_tv_confirmation(self):
+        """Once a valid code puts a key on the TV (pending), the initial
+        CODE_S timer expiring must not abort confirmation before CONFIRM_S."""
+        self.patch(devmode, "CODE_S", 0.35)
+        self.patch(devmode, "CONFIRM_S", 5.0)
+        self.start()
+        self.turn_on()
+        e = self.enroll()
+        with socket.create_connection(("127.0.0.1", e["port"]), timeout=3) as s:
+            s.sendall((json.dumps({"code": e["code"], "key": ED}) + "\n").encode())
+            f = s.makefile("rb")
+            first = json.loads(f.readline())
+            self.assertTrue(first["pending"])
+            self.dev(lambda d: d["enroll"]["pending"] is not None)
+            time.sleep(0.55)  # past CODE_S while still waiting on the TV
+            d_mid = self.c.call("devmode")["devmode"]
+            self.assertIsNotNone(d_mid["enroll"]["pending"], "still pending on the TV past CODE_S")
+            self.assertIsNone(d_mid["enroll"]["ended"])
+            self.assertTrue(self.c.call("devmode_enroll", accept=True)["ok"])
+            last = json.loads(f.readline())
+        self.assertTrue(last["ok"], last)
+        self.assertTrue(os.path.exists(self.keys))
 
     def test_slow_long_and_crowding_clients(self):
         self.patch(devmode, "CONN_S", 0.3)

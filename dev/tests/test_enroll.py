@@ -111,6 +111,58 @@ class Dns(unittest.TestCase):
         for junk in (b"", b"\x00" * 11, os.urandom(40), b"\x12\x34\x84\x00\x00\x00\x00\x01\x00\x00\x00\x00\xc0\x0c"):
             self.assertIsInstance(cd.dns_records(junk), list)
 
+    def test_browse_conflicts_and_random_qids_without_network(self):
+        from unittest import mock
+        inst = f"Couchmix on couchmix.{cd.DEV_SERVICE}"
+
+        def pkt(ip):
+            ans = [
+                rr(cd.DEV_SERVICE, 12, name(inst)),
+                rr(inst, 33, struct.pack("!HHH", 0, 0, 7979) + name("couchmix.local")),
+                rr(inst, 16, b"\x0duser=couchmix\x03v=1"),
+                rr("couchmix.local", 1, socket.inet_aton(ip)),
+            ]
+            return struct.pack("!HHHHHH", 1, 0x8400, 0, len(ans), 0, 0) + b"".join(ans)
+
+        sent_qids = []
+        replies = [(pkt("10.0.0.66"), ("10.0.0.66", 5353)), (pkt("10.0.0.7"), ("10.0.0.7", 5353))]
+
+        class FakeUDP:
+            def setsockopt(self, *a): pass
+            def bind(self, *a): pass
+            def settimeout(self, *a): pass
+            def close(self): pass
+            def sendto(self, data, _dest):
+                sent_qids.append(struct.unpack("!H", data[:2])[0])
+            def recvfrom(self, _n):
+                if replies:
+                    return replies.pop(0)
+                time.sleep(0.02)
+                raise socket.timeout
+
+        with mock.patch.object(cd.socket, "socket", return_value=FakeUDP()):
+            found = cd.browse(seconds=0.15)
+            replies.extend([(pkt("10.0.0.66"), ("10.0.0.66", 5353))])
+            cd.browse(seconds=0.5)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["conflict"], [("10.0.0.66", 7979), ("10.0.0.7", 7979)])
+        self.assertGreaterEqual(len(sent_qids), 2)
+        self.assertTrue(all(q != 0 for q in sent_qids), sent_qids)
+        self.assertGreater(len(set(sent_qids)), 1, sent_qids)
+        # Enroll refuses to transmit the 6-digit code when browse reports a conflict.
+        tmp = tempfile.mkdtemp(prefix="m20-conflict-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        pub = os.path.join(tmp, "id_ed25519.pub")
+        with open(pub, "w") as f:
+            f.write(ED + "\n")
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(cd, "browse", return_value=found), \
+             mock.patch.object(cd.socket, "create_connection", side_effect=AssertionError("must not connect")), \
+             contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as ctx:
+                cd.main(["enroll", "123456", "--key", pub])
+        self.assertEqual(ctx.exception.code, 1)
+
     def test_one_console_in_one_answer(self):
         r = Responder([{"name": "Couchmix on couchmix", "host": "couchmix.local", "addr": "192.168.1.40",
                         "port": 7979}])
@@ -149,6 +201,59 @@ class Dns(unittest.TestCase):
         found = cd.browse(seconds=0.8, dest=relay.getsockname())
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]["conflict"], [("couchmix.local", 7979), ("spoof.local", 7979)])
+
+    def test_conflicting_ipv4_a_records_for_same_srv_target_flagged(self):
+        """Two responders claiming the same SRV target host:port with
+        different IPv4 A records must set conflict instead of trusting the
+        first IP."""
+        first = Responder([{"name": "Couchmix on couchmix", "host": "couchmix.local", "addr": "10.0.0.66",
+                            "port": 7979}])
+        second = Responder([{"name": "Couchmix on couchmix", "host": "couchmix.local", "addr": "10.0.0.7",
+                             "port": 7979}])
+        self.addCleanup(first.close)
+        self.addCleanup(second.close)
+        relay = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        relay.bind(("127.0.0.1", 0))
+        self.addCleanup(relay.close)
+
+        def fan():
+            while True:
+                try:
+                    data, peer = relay.recvfrom(9000)
+                except OSError:
+                    return
+                for r in (first, second):
+                    fwd = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    fwd.bind(("127.0.0.1", 0))
+                    fwd.sendto(data, r.addr)
+                    resp, _ = fwd.recvfrom(9000)
+                    relay.sendto(resp, peer)
+                    fwd.close()
+        threading.Thread(target=fan, daemon=True).start()
+        found = cd.browse(seconds=0.8, dest=relay.getsockname())
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["conflict"], [("10.0.0.66", 7979), ("10.0.0.7", 7979)])
+
+    def test_query_ids_are_randomized(self):
+        qids = []
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.bind(("127.0.0.1", 0))
+        self.addCleanup(s.close)
+
+        def collect():
+            while True:
+                try:
+                    data, _ = s.recvfrom(9000)
+                except OSError:
+                    return
+                if len(data) >= 2:
+                    qids.append(struct.unpack("!H", data[:2])[0])
+        threading.Thread(target=collect, daemon=True).start()
+        cd.browse(seconds=0.6, dest=s.getsockname())
+        cd.browse(seconds=0.6, dest=s.getsockname())
+        self.assertGreaterEqual(len(qids), 4)
+        self.assertTrue(all(q != 0 for q in qids), qids)
+        self.assertGreater(len(set(qids)), 1, qids)
 
     def test_the_rest_asked_for(self):
         r = Responder([{"name": "Couchmix on den", "host": "den.local", "addr": "10.0.0.7", "port": 7979}],
@@ -311,6 +416,41 @@ class Enroll(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("more than one machine answered as couchmix on couchmix", said)
         self.assertEqual(self.con.en.tries, 3, "nothing sent")
+
+    def test_conflicting_a_records_abort_before_sending_code(self):
+        first = Responder([{"name": "Couchmix on couchmix", "host": "couchmix.local", "addr": "127.0.0.1",
+                            "port": self.con.en.port}])
+        second = Responder([{"name": "Couchmix on couchmix", "host": "couchmix.local", "addr": "10.0.0.66",
+                             "port": self.con.en.port}])
+        self.addCleanup(first.close)
+        self.addCleanup(second.close)
+        relay = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        relay.bind(("127.0.0.1", 0))
+        self.addCleanup(relay.close)
+
+        def fan():
+            while True:
+                try:
+                    data, peer = relay.recvfrom(9000)
+                except OSError:
+                    return
+                for r in (first, second):
+                    fwd = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    fwd.bind(("127.0.0.1", 0))
+                    fwd.sendto(data, r.addr)
+                    resp, _ = fwd.recvfrom(9000)
+                    relay.sendto(resp, peer)
+                    fwd.close()
+        threading.Thread(target=fan, daemon=True).start()
+        real = cd.browse
+        cd.browse = lambda seconds=2.0: real(seconds=0.6, dest=relay.getsockname())
+        self.addCleanup(setattr, cd, "browse", real)
+        rc, said = self.enroll(self.con.en.code, "--key", self.pub)
+        self.assertEqual(rc, 1, said)
+        self.assertIn("more than one machine answered as couchmix on couchmix", said)
+        self.assertIn("10.0.0.66", said)
+        self.assertEqual(self.con.en.tries, 3, "enrollment code never transmitted")
+        self.assertEqual(self.con.shown, [])
 
     def test_a_wrong_code_says_how_many_tries_are_left(self):
         wrong = f"{(int(self.con.en.code) + 1) % 1_000_000:06d}"

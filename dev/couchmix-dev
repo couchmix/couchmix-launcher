@@ -57,9 +57,11 @@ import argparse
 import base64
 import glob
 import hashlib
+import ipaddress
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import socket
@@ -604,12 +606,38 @@ class Sim:
             raise Fail("the sim console isn't up: couchmix-dev up")
 
 
+def check_console_host(host):
+    """Validate [user@]host for ssh: reject leading '-', whitespace and
+    control characters, and require a valid user and host or IP."""
+    if not isinstance(host, str) or not host or len(host) > 255 or host.startswith("-"):
+        raise Fail(f"bad console host {host!r}: expected [user@]host")
+    if any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7f for c in host) or host.count("@") > 1:
+        raise Fail(f"bad console host {host!r}: expected [user@]host")
+    user, addr = host.split("@", 1) if "@" in host else (None, host)
+    if user is not None and not re.fullmatch(r"[A-Za-z0-9._][A-Za-z0-9._-]*", user):
+        raise Fail(f"bad console host {host!r}: expected [user@]host")
+    if not addr or addr.startswith("-"):
+        raise Fail(f"bad console host {host!r}: expected [user@]host")
+    if addr.startswith("[") and addr.endswith("]"):
+        ip_part, sep, zone = addr[1:-1].partition("%")
+        try:
+            if ipaddress.ip_address(ip_part).version != 6:
+                raise ValueError
+        except ValueError:
+            raise Fail(f"bad console host {host!r}: expected [user@]host") from None
+        if sep and not re.fullmatch(r"[A-Za-z0-9._-]+", zone):
+            raise Fail(f"bad console host {host!r}: expected [user@]host")
+    elif not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", addr) or ".." in addr:
+        raise Fail(f"bad console host {host!r}: expected [user@]host")
+    return host
+
+
 class Console:
     """A hardware console over ssh (Pi 5 or ROCK 5C), deployed via console/pi/deploy.sh."""
     name = "console"
 
     def __init__(self, host):
-        self.host = host
+        self.host = check_console_host(host)
 
     def __str__(self):
         return f"the console ({self.host})"
@@ -625,7 +653,7 @@ class Console:
         cmd = ('export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" '
                'WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"; exec '
                + " ".join(shlex.quote(a) for a in ["python3", "-c", script, *args]))
-        return self.ssh() + [self.host, cmd]
+        return self.ssh() + ["--", self.host, cmd]
 
     def ready(self):
         pass  # the agent's hello says whether it's there
@@ -1117,7 +1145,7 @@ def cmd_init(args, project):
     if args.target:
         cfg["target"] = args.target
     if args.console:
-        cfg["console"] = args.console
+        cfg["console"] = check_console_host(args.console)
     with open(path, "w") as f:
         json.dump(cfg, f, indent=2)
         f.write("\n")
@@ -1670,9 +1698,8 @@ def browse(service=DEV_SERVICE, seconds=2.0, dest=MDNS):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
     s.bind(("", 0))
-    qid = int.from_bytes(os.urandom(2), "big")
-    ptr, srv, txt, addrs = set(), {}, {}, {}
-    srv_all = {}  # every (host, port) any machine gave for a name
+    ptr, srv, txt, addrs, a_all = set(), {}, {}, {}, {}
+    srv_all, srv_peers = {}, {}  # every (host, port), IPv4 A record and responder IP seen
     deadline = time.monotonic() + seconds
     asks = [0.0, 0.4, 1.0]
     start = time.monotonic()
@@ -1681,10 +1708,11 @@ def browse(service=DEV_SERVICE, seconds=2.0, dest=MDNS):
             now = time.monotonic()
             if asks and now - start >= asks[0]:
                 asks.pop(0)
-                if not (ptr and all(n in srv and srv[n][0] in addrs for n in ptr)):
+                if not (ptr and all(n in srv and srv[n][0] in a_all for n in ptr)):
                     qs = [(service, 12)]
                     qs += [(n, 33) for n in ptr if n not in srv]
-                    qs += [(h, 1) for h, _ in srv.values() if h not in addrs]
+                    qs += [(h, 1) for h, _ in srv.values() if h not in a_all]
+                    qid = secrets.randbelow(65535) + 1
                     try:
                         s.sendto(dns_query(qid, qs[:8]), dest)
                     except OSError:
@@ -1694,7 +1722,7 @@ def browse(service=DEV_SERVICE, seconds=2.0, dest=MDNS):
                 break
             s.settimeout(min(left, 0.1))
             try:
-                data, _ = s.recvfrom(9000)
+                data, peer = s.recvfrom(9000)
             except socket.timeout:
                 continue
             except OSError:
@@ -1705,9 +1733,12 @@ def browse(service=DEV_SERVICE, seconds=2.0, dest=MDNS):
                 elif rtype == 33:
                     srv[name] = (value[0].lower().rstrip("."), value[1])
                     srv_all.setdefault(name, set()).add(srv[name])
+                    srv_peers.setdefault(name, set()).add(peer[0])
                 elif rtype == 16:
                     txt[name] = value
                 elif rtype in (1, 28):
+                    if rtype == 1:
+                        a_all.setdefault(name, set()).add(value)
                     addrs.setdefault(name, [])
                     if value not in addrs[name]:
                         addrs[name].append(value)
@@ -1721,6 +1752,10 @@ def browse(service=DEV_SERVICE, seconds=2.0, dest=MDNS):
                           "port": port, "addrs": addrs.get(host, []), "txt": txt.get(n, {})})
             if len(srv_all.get(n, ())) > 1:
                 found[-1]["conflict"] = sorted(srv_all[n])
+            elif len(a_all.get(host, ())) > 1:
+                found[-1]["conflict"] = [(ip, port) for ip in sorted(a_all[host])]
+            elif len(srv_peers.get(n, ())) > 1:
+                found[-1]["conflict"] = [(ip, port) for ip in sorted(srv_peers[n])]
     return found
 
 

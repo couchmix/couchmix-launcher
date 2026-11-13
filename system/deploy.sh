@@ -18,11 +18,19 @@ while [ $# -gt 0 ]; do
     *) [ -z "$HOST" ] || { echo "$usage" >&2; exit 2; }; HOST=$1; shift ;;
   esac
 done
-[ -n "$HOST" ] || { echo "$usage" >&2; exit 2; }
+case $HOST in
+  ""|-*|.*|@*|*@|*@-*|*@.*|*@*@*|*..*|*[!][A-Za-z0-9._@:%-]*)
+    echo "$usage" >&2; exit 2 ;;
+  *:*)
+    case $HOST in
+      \[*\]|?*@\[*\]) ;;
+      *) echo "$usage" >&2; exit 2 ;;
+    esac ;;
+esac
 cd "$(dirname "$0")"
-../console/pi/claim.sh "$HOST" wait ${WHO:+"$WHO"} $NOWAIT
-rsync -az --delete --exclude '__pycache__/' ./ "$HOST:couchmix-system/"
+../console/pi/claim.sh "$HOST" wait ${WHO:+"$WHO"} ${NOWAIT:+"$NOWAIT"}
+rsync -az --delete --exclude '__pycache__/' -- ./ "$HOST:couchmix-system/"
 # The copy on the Pi has no .git: Settings > About reads this.
-git describe --always --dirty --abbrev=12 | ssh "$HOST" 'cat > couchmix-system/REVISION'
-ssh "$HOST" 'cp couchmix-system/systemd/couchmix-system.service ~/.config/systemd/user/ &&
+git describe --always --dirty --abbrev=12 | ssh -- "$HOST" 'cat > couchmix-system/REVISION'
+ssh -- "$HOST" 'cp couchmix-system/systemd/couchmix-system.service ~/.config/systemd/user/ &&
   systemctl --user daemon-reload && systemctl --user restart couchmix-system.service'

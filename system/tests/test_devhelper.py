@@ -531,6 +531,80 @@ class Off(HelperBase):
         self.helper().off()
         self.assertFalse(self.exists(self.keys() + "2"))
 
+    def test_off_revokes_sudo_and_ssh_before_removing_keys(self):
+        self.on_with_everything()
+        events = []
+        h = self.helper()
+        orig_ssh_off = h.ssh_off
+        orig_remove_keys_fn = h.remove_keys_fn
+
+        def tracked_ssh_off():
+            self.assertFalse(self.exists(self.paths.sudoers), "sudoers unlinked before ssh_off")
+            events.append("ssh_off")
+            orig_ssh_off()
+
+        def tracked_remove_keys_fn():
+            fn = orig_remove_keys_fn()
+
+            def run():
+                self.assertFalse(self.exists(self.paths.sudoers), "sudoers unlinked before key removal")
+                self.assertIn("ssh_off", events, "ssh_off ran before key removal")
+                events.append("remove_keys")
+                return fn()
+
+            return run
+
+        h.ssh_off = tracked_ssh_off
+        h.remove_keys_fn = tracked_remove_keys_fn
+        self.assertEqual(h.off(), "off")
+        self.assertEqual(events, ["ssh_off", "remove_keys"])
+
+    def test_off_finishes_cleanup_when_authorized_keys_permissions_are_broken(self):
+        # 1) Read-only ~/.ssh causes unprivileged remove to fail; root fallback cleans keys & finishes off.
+        self.on_with_everything()
+        ssh_dir = os.path.dirname(self.keys())
+        os.chmod(ssh_dir, 0o500)
+        self.addCleanup(lambda: os.path.isdir(ssh_dir) and not os.path.islink(ssh_dir) and os.chmod(ssh_dir, 0o700))
+        h = self.helper()
+        self.assertEqual(h.off(), "off")
+        self.assertFalse(self.exists(self.paths.sudoers))
+        self.assertFalse(self.exists(self.paths.sshd_conf))
+        self.assertFalse(self.exists(self.keys()))
+        self.assertEqual((self.state()["on"], self.state()["turning_off"], self.state()["error"]),
+                         (False, False, None))
+        # 2) Even if ~/.ssh was replaced with a symlink (O_NOFOLLOW refuses traversal), off never follows the
+        # symlink, still runs extras_off, and resets state.json to on=False with the error recorded.
+        self.on_with_everything()
+        victim_dir = os.path.join(self.root, "outside")
+        os.makedirs(victim_dir)
+        victim_key = os.path.join(victim_dir, "authorized_keys")
+        with open(victim_key, "w") as f:
+            f.write("keep me\n")
+        shutil.rmtree(ssh_dir)
+        os.symlink(victim_dir, ssh_dir)
+        h2 = self.helper()
+        h2.remove_keys_fn = lambda: (lambda: (_ for _ in ()).throw(PermissionError("permission denied")))
+        self.assertEqual(h2.off(), "off")
+        self.assertTrue(os.path.exists(victim_key), "symlink target was not touched")
+        self.assertFalse(self.exists(self.paths.sudoers))
+        self.assertFalse(self.exists(self.paths.sshd_conf))
+        self.assertFalse(self.exists(self.paths.rules["uhid"]))
+        st = self.state()
+        self.assertEqual((st["on"], st["turning_off"], st["extras"]), (False, False, {"state": "none"}))
+        self.assertIn("couldn't remove authorized_keys", st["error"])
+
+    def test_main_ignores_sighup_for_root_verbs(self):
+        import signal as sig_mod
+        from unittest import mock
+        calls = []
+        old_handler = sig_mod.getsignal(sig_mod.SIGHUP)
+        self.addCleanup(sig_mod.signal, sig_mod.SIGHUP, old_handler)
+        with mock.patch.object(os, "geteuid", return_value=0), \
+             mock.patch.object(devhelper, "Helper") as mock_cls:
+            mock_cls.return_value.off.side_effect = lambda: calls.append(sig_mod.getsignal(sig_mod.SIGHUP))
+            self.assertEqual(devhelper.main(["off"]), 0)
+        self.assertEqual(calls, [sig_mod.SIG_IGN])
+
     def test_a_setup_sh_console_refuses_and_nothing_happens(self):
         self.on_with_everything()
         self.mark()

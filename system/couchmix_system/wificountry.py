@@ -149,16 +149,15 @@ def cmdline_regdom(text):
     m = None
     for m in REGDOM_ARG.finditer(text or ""):
         pass  # the last one counts, as the kernel takes it
-    return m.group(1) if m else None
+    val = m.group(1) if m else None
+    return val if val and val != WORLD else None
 
 
 def armbian_regdom(text):
     """cfg80211.ieee80211_regdom= on extraargs= in /boot/armbianEnv.txt, or None."""
     code = None
     for m in re.finditer(r"(?m)^\s*extraargs=(.*)$", text or ""):
-        found = cmdline_regdom(m.group(1))
-        if found is not None:
-            code = found
+        code = cmdline_regdom(m.group(1))
     return code
 
 
@@ -166,9 +165,9 @@ def extlinux_regdom(text):
     """cfg80211.ieee80211_regdom= on append lines in extlinux.conf, or None."""
     code = None
     for m in re.finditer(r"(?im)^\s*append\s+(.*)$", text or ""):
-        found = cmdline_regdom(m.group(1))
-        if found is not None:
-            code = found
+        vals = REGDOM_ARG.findall(m.group(1))
+        if vals:
+            code = vals[-1] if vals[-1] and vals[-1] != WORLD else None
     return code
 
 

@@ -236,7 +236,7 @@ class Enroller:
             self.log("devmode_mdns", ok=False, error=str(e)[:200])
 
     def expire(self, n):
-        if self.live and self.n == n:
+        if self.live and not self.pending and self.n == n:
             self.stop("expired")
             self.changed()
 
@@ -345,8 +345,8 @@ class Enroller:
 
     def attempt(self, line, peer, sock=None):
         """One try: the reply, or None when the key is on the TV, waiting
-        for Add key (its connection kept for the answer). The code first,
-        then the key."""
+        for Add key (its connection kept for the answer). The key first,
+        then the code."""
         now = self.clock()
         if not self.live:
             return {"ok": False, "error": "not_enrolling"}
@@ -363,6 +363,11 @@ class Enroller:
         if not isinstance(msg, dict) or not isinstance(msg.get("code"), str) or not isinstance(msg.get("key"), str):
             self.log("devmode_enroll_try", peer=peer, result="bad_request")
             return {"ok": False, "error": "bad_request"}
+        try:
+            key = devhelper.parse_key(msg["key"])
+        except ValueError as e:
+            self.log("devmode_enroll_try", peer=peer, result="bad_key", detail=str(e)[:200])
+            return {"ok": False, "error": "bad_key", "detail": str(e)[:200]}
         code = "".join(ch for ch in msg["code"] if not ch.isspace())
         if not hmac.compare_digest(code.encode(), self.code.encode()):
             self.tries -= 1
@@ -376,11 +381,6 @@ class Enroller:
                     self.next_code("tries")
             self.changed()
             return out
-        try:
-            key = devhelper.parse_key(msg["key"])
-        except ValueError as e:
-            self.log("devmode_enroll_try", peer=peer, result="bad_key", detail=str(e)[:200])
-            return {"ok": False, "error": "bad_key", "detail": str(e)[:200]}
         # The right code: the key goes on the TV, to be added there.
         self.log("devmode_enroll_try", peer=peer, result="pending", fingerprint=key.fingerprint(),
                  comment=key.comment)
@@ -542,7 +542,7 @@ class DevMode:
                 for p in (self.keys_path, self.keys_path + "2"):
                     try:
                         os.remove(p)
-                    except FileNotFoundError:
+                    except OSError:
                         pass
             r = self.run(["systemctl", "--no-ask-password", "start", UNIT.format("on" if on else "off")],
                          capture_output=True, text=True, timeout=JOB_S)
