@@ -377,7 +377,7 @@ so you can also start it from there.
   52-57 fps where the Pi gives 60: Docker Desktop's timers oversleep.
   Memory there is the game's resident set; on hardware it's the game's
   systemd scope, whose `MemoryMax` scales automatically from system RAM
-  (`~950 MiB–1 GiB` on 2 GB boards, `~2.75 GiB` on 4 GB boards, and capped
+  (`~1.2 GiB` on 2 GB boards, `~3 GiB` on 4 GB boards, and capped
   at `3.5 GiB` on 8 GB – 32 GB boards). `couchmix-dev up
   --mode 3840x2160` gives the dev console a 4K screen; its labwc scales
   the game up in software, so a game there runs slower at 4K than at

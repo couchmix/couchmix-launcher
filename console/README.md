@@ -139,8 +139,11 @@ To provision a development ROCK 5C:
    sets up `labwc` and the Qt launcher. Reboot when `setup.sh` asks so the
    `panthor-gpu` overlay and kernel args take effect.
 3. The supervisor automatically scales each game scope's `MemoryMax` from
-   `/proc/meminfo` (`~950 MiB–1 GiB` on 2 GB boards, `~2.75 GiB` on 4 GB
-   boards, capped at `3.5 GiB` on 8 GB – 32 GB boards). `couchmix-lsto` uses
+   `/proc/meminfo` (`~1.2 GiB` on 2 GB boards, `~3 GiB` on 4 GB boards,
+   capped at `3.5 GiB` on 8 GB – 32 GB boards). The cap includes the game's
+   GPU buffers: the kernel charges them to the game's scope. The supervisor
+   adds the GPU driver memory that the kernel does not charge (panthor's
+   tiler heaps). `couchmix-lsto` uses
    standard Bluetooth Core Spec HCI opcodes (`0x0c36`/`0x0c37`) and works
    without vendor-specific HCI commands. See
    [`bench/ROCK5C_BENCHMARK.md`](bench/ROCK5C_BENCHMARK.md) for Defold 1.14.1
