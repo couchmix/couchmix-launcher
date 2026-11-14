@@ -1463,6 +1463,7 @@ class TasksCount(unittest.TestCase):
         self.sup.Supervisor.read_tasks(None, g)
         self.assertEqual((g.tasks_refused, g.tasks_peak), (2, 64))
         shutil.rmtree(self.scope)  # gone with the game: what was read stays
+        g.pid = None  # and so is its process: our own threads aren't its peak
         self.sup.Supervisor.read_tasks(None, g)
         self.assertEqual((g.tasks_refused, g.tasks_peak), (2, 64))
 
