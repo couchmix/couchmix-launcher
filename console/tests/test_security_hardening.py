@@ -441,7 +441,6 @@ class SupervisorHardeningTests(unittest.TestCase):
             "--downloads", self.downloads,
             "--saves", self.saves,
             "--drm", "",
-            "--gpu-mem-poll", "0",
         ])
         self.sup = sup_mod.Supervisor(self.args)
 

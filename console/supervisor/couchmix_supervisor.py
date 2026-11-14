@@ -559,169 +559,36 @@ def set_oom_score_adj(pid, score=300, proc_root="/proc"):
         return False
 
 
-def cgroup_memory_current(cgroup):
-    """Current charged memory in bytes from <cgroup>/memory.current, or 0 when unreadable."""
-    if not cgroup:
-        return 0
-    val = read_number(os.path.join(cgroup, "memory.current"))
-    return val if val is not None and val > 0 else 0
+FDINFO_UNITS = {"": 1, "KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30}
 
 
-_DRM_SIZE_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*([A-Za-z]*)$")
-_DRM_UNITS = {
-    "": 1,
-    "b": 1,
-    "k": 1 << 10,
-    "kb": 1 << 10,
-    "kib": 1 << 10,
-    "m": 1 << 20,
-    "mb": 1 << 20,
-    "mib": 1 << 20,
-    "g": 1 << 30,
-    "gb": 1 << 30,
-    "gib": 1 << 30,
-    "t": 1 << 40,
-    "tb": 1 << 40,
-    "tib": 1 << 40,
-}
-
-
-def _parse_drm_size(raw):
-    m = _DRM_SIZE_RE.match(raw.strip())
-    if not m:
-        return None
-    mult = _DRM_UNITS.get(m.group(2).lower())
-    if mult is None:
-        return None
-    num = m.group(1)
-    if "." in num:
-        val = float(num)
-        return int(val * mult) if math.isfinite(val) else None
-    return int(num) * mult
-
-
-FDINFO_LIMIT = 256
-FDINFO_READ_MAX = 8192
-
-
-def drm_memory_bytes(pid, proc_root="/proc", max_fds=FDINFO_LIMIT):
-    """Active unshared DRM GPU memory in bytes across unique DRM clients in
-    /proc/<pid>/fdinfo, or None if /proc/<pid>/fdinfo is unreadable or has
-    zero DRM fdinfo files.
-
-    Scans at most max_fds numeric fd entries in ascending fd order (reading at
-    most FDINFO_READ_MAX bytes per entry), deduplicates dup()'d render-node fds
-    by (driver, client_id) (falling back to fd name only when drm-client-id is
-    absent), uses drm-resident-* (falling back to drm-total-* only when no
-    drm-resident* key exists), subtracts drm-purgeable-* and drm-shared-*
-    clamped at >= 0, and adds panthor-resident-memory (driver-owned CSF tiler
-    heap / ringbuffer BOs on Mali-G610 panthor)."""
-    if not pid or (max_fds is not None and max_fds <= 0):
-        return None
-    fdinfo_dir = os.path.join(str(proc_root), str(int(pid)), "fdinfo")
+def panthor_kernel_bytes(pid, proc_root="/proc"):
+    """The panthor driver's own buffers for pid's GPU contexts (tiler heaps,
+    ring buffers), from fdinfo's panthor-resident-memory; 0 on other GPUs.
+    Panthor grows tiler heaps from a kernel thread, so the kernel charges
+    those pages to no game's scope and MemoryMax doesn't hold them. The
+    game's other GPU buffers are in its scope's memory.current already."""
     try:
-        raw_entries = os.listdir(fdinfo_dir)
+        fds = os.listdir(f"{proc_root}/{int(pid)}/fdinfo")
     except OSError:
-        return None
-    entries = sorted((e for e in raw_entries if e.isdigit()), key=int)
-    if max_fds is not None:
-        entries = entries[:max_fds]
-    clients = {}
-    saw_drm = False
-    for entry in entries:
+        return 0
+    total, seen = 0, set()
+    for fd in fds:
         try:
-            with open(os.path.join(fdinfo_dir, entry), errors="replace") as f:
-                content = f.read(FDINFO_READ_MAX)
-        except OSError:
+            with open(f"{proc_root}/{int(pid)}/fdinfo/{fd}") as f:
+                info = dict(line.rstrip("\n").split(":", 1) for line in f if ":" in line)
+        except (OSError, ValueError):
             continue
-        driver = None
-        client_id = None
-        is_drm = False
-        resident_mem = None
-        resident_regions = 0
-        has_resident = False
-        total_mem = None
-        total_regions = 0
-        has_total = False
-        purgeable_mem = None
-        purgeable_regions = 0
-        shared_mem = None
-        shared_regions = 0
-        panthor_resident = 0
-        for line in content.splitlines():
-            key, sep, val = line.partition(":")
-            if not sep:
-                continue
-            key = key.strip()
-            val = val.strip()
-            if key == "panthor-resident-memory":
-                is_drm = True
-                sz = _parse_drm_size(val)
-                if sz is not None:
-                    panthor_resident += sz
-                continue
-            if not key.startswith("drm-"):
-                continue
-            if key == "drm-driver":
-                driver = val
-                is_drm = True
-            elif key == "drm-client-id":
-                client_id = val
-                is_drm = True
-            elif key.startswith("drm-resident-"):
-                is_drm = True
-                sz = _parse_drm_size(val)
-                if sz is not None:
-                    has_resident = True
-                    if key == "drm-resident-memory":
-                        resident_mem = sz
-                    else:
-                        resident_regions += sz
-            elif key.startswith("drm-total-"):
-                is_drm = True
-                sz = _parse_drm_size(val)
-                if sz is not None:
-                    has_total = True
-                    if key == "drm-total-memory":
-                        total_mem = sz
-                    else:
-                        total_regions += sz
-            elif key.startswith("drm-purgeable-"):
-                is_drm = True
-                sz = _parse_drm_size(val)
-                if sz is not None:
-                    if key == "drm-purgeable-memory":
-                        purgeable_mem = sz
-                    else:
-                        purgeable_regions += sz
-            elif key.startswith("drm-shared-"):
-                is_drm = True
-                sz = _parse_drm_size(val)
-                if sz is not None:
-                    if key == "drm-shared-memory":
-                        shared_mem = sz
-                    else:
-                        shared_regions += sz
-            elif key.endswith("-memory"):
-                is_drm = True
-        if not is_drm:
-            continue
-        saw_drm = True
-        dedup_key = ("client", driver or "", client_id) if client_id else ("fd", entry)
-        if dedup_key in clients:
-            continue
-        if has_resident:
-            base = resident_mem if resident_mem is not None else resident_regions
-        elif has_total:
-            base = total_mem if total_mem is not None else total_regions
-        else:
-            base = 0
-        purgeable = purgeable_mem if purgeable_mem is not None else purgeable_regions
-        shared = shared_mem if shared_mem is not None else shared_regions
-        clients[dedup_key] = max(0, base - purgeable - shared) + panthor_resident
-    if not saw_drm:
-        return None
-    return sum(clients.values())
+        size, client = info.get("panthor-resident-memory"), info.get("drm-client-id")
+        if size is None or client in seen:
+            continue  # not a GPU context, or a dup() of one already counted
+        seen.add(client)
+        num, _, unit = size.strip().partition(" ")
+        try:
+            total += int(num) * FDINFO_UNITS[unit]
+        except (ValueError, KeyError):
+            pass
+    return total
 
 
 def profile_id(s):
@@ -896,10 +763,7 @@ class Game:
         self.started_wall = time.time()
         self.launch_id = f"{stem or 'launch'}-{time.monotonic_ns()}"
         self.mem_peak = None        # the scope's memory.peak, when there's a scope
-        self.gpu_mem_current = None
-        self.gpu_mem_peak = None
-        self.combined_mem_peak = None
-        self.gpu_mem_checked = 0.0
+        self.gpu_check_at = 0.0     # when the watchdog next reads its GPU driver memory
         self.proc = None
         self.preparing = False
         self.prepare_cancel = threading.Event()
@@ -2734,25 +2598,6 @@ class Supervisor:
         if game.cgroup:
             game.oom_kills = max(game.oom_kills, oom_kills_in(game.cgroup) - game.oom_base)
 
-    def game_cgroup_memory_current(self, game, cgroup=None):
-        """The game cgroup's current memory in bytes, when the cgroup is the
-        game's own (a scope, or a dedicated cgroup in tests) rather than the
-        supervisor's shared cgroup under --no-scope."""
-        cg = game.cgroup if cgroup is None else cgroup
-        if not cg:
-            return 0
-        if not game.unit and cg == self.cgroup_of(os.getpid()):
-            return 0
-        return cgroup_memory_current(cg)
-
-    def read_gpu_mem(self, game, pid=None):
-        """Active unshared DRM GPU memory in bytes for the game process, or
-        None when it has no DRM fds (or /proc is unavailable)."""
-        target_pid = pid or game.game_pid or game.pid
-        if not target_pid:
-            return None
-        return drm_memory_bytes(target_pid, getattr(self, "proc_root", "/proc"))
-
     # ── TasksMax (milestone 011) ──
     def tasks_fallback(self, unit, ours):
         """Where to count a game's refused tasks if it dies before the
@@ -2972,7 +2817,6 @@ class Supervisor:
             ran_s = time.monotonic() - game.started
             rec = self.events.write("terminated", cart=game.cart, game=game.game_id, rc=rc, reason=reason,
                                     detail=detail, ran_s=ran_s, memory_peak=game.mem_peak,
-                                    gpu_mem_peak=game.gpu_mem_peak,
                                     tasks_peak=game.tasks_peak, tasks_refused=game.tasks_refused,
                                     **({"after": after} if after else {}),
                                     **({} if game.proc else {"started": False}),
@@ -2986,8 +2830,7 @@ class Supervisor:
                 self.mute_rumble(False)
             self.write_pidfile()
             self.broadcast({"event": "terminated", "cart": rec["cart"], "game": game.game_id,
-                            "reason": reason, "detail": detail, "restart": game.restart,
-                            "gpu_mem_peak": game.gpu_mem_peak})
+                            "reason": reason, "detail": detail, "restart": game.restart})
             if game.restart and self.relaunch(game):
                 return
             self.back_to_idle()
@@ -3442,7 +3285,7 @@ class Supervisor:
                 return self.cancel(game)
             self.game.restart = False  # quit wins over a restart under way
             if self.game.kill_reason == "oom":
-                # Already SIGKILLed for combined cgroup + GPU VRAM OOM: preserve reason and detail.
+                # Already SIGKILLed over its GPU driver memory: keep why.
                 return {"ok": True} if force else {"ok": True, "within_s": self.quit_within(game)}
             if self.game.kill_reason == "tasks_max":
                 # Already on its way out, and that's why it ended: Force
@@ -3569,32 +3412,13 @@ class Supervisor:
 
     def watchdog_tick(self, now=None):
         a = self.args
-        gpu_sample = None
-        sample_game = sample_pid = sample_wrapper_pid = sample_unit = sample_cg = None
-        gpu_poll = getattr(a, "gpu_mem_poll", 0.5)
-        if gpu_poll > 0:
-            with self.lock:
-                t_check = time.monotonic() if now is None else now
-                g = self.game
-                if (g and not g.preparing and g.proc is not None and not g.exited.is_set()
-                        and not (g.network_starting and not g.kill_reason) and not g.kill_reason
-                        and (g.gpu_mem_checked == 0.0 or t_check - g.gpu_mem_checked >= gpu_poll)):
-                    g.gpu_mem_checked = t_check
-                    sample_game = g
-                    sample_pid = g.game_pid or g.pid
-                    sample_wrapper_pid = g.pid
-                    sample_unit = g.unit
-                    sample_cg = g.cgroup
-        if sample_game is not None:
-            # Sample /proc/<pid>/fdinfo and cgroup memory.current outside self.lock
-            # so socket commands (home, resume, status, quit) never wait on procfs.
-            if sample_cg is None and sample_wrapper_pid:
-                path = self.cgroup_of(sample_wrapper_pid)
-                if not sample_unit or (path and os.path.basename(path) in (sample_unit, sample_unit + ".scope")):
-                    sample_cg = path
-            gpu_bytes = self.read_gpu_mem(sample_game, pid=sample_pid)
-            cg_cur = self.game_cgroup_memory_current(sample_game, cgroup=sample_cg)
-            gpu_sample = (sample_game, sample_cg, gpu_bytes, cg_cur)
+        # Read the GPU driver's memory once a second, outside the lock: with
+        # many open files /proc can be slow, and commands wait on the lock.
+        g, kernel_gpu = self.game, 0
+        t = time.monotonic() if now is None else now
+        if g and g.unit and g.game_pid and t >= g.gpu_check_at:
+            g.gpu_check_at = t + 1.0
+            kernel_gpu = panthor_kernel_bytes(g.game_pid, self.proc_root)
         with self.lock:
             t0 = time.monotonic() if now is None else now
             game = self.game
@@ -3624,34 +3448,18 @@ class Supervisor:
                 self.update_display_loss(None, t0)
                 return
             if game.cgroup is None:
-                game.cgroup = (
-                    gpu_sample[1]
-                    if (gpu_sample is not None and gpu_sample[0] is game and gpu_sample[1] is not None)
-                    else self.game_cgroup(game)
-                )
+                game.cgroup = self.game_cgroup(game)
             self.read_oom_kills(game)
             self.read_mem_peak(game)
             self.read_tasks(game)
+            if kernel_gpu and game is g and game.cgroup:
+                used = (read_number(os.path.join(game.cgroup, "memory.current")) or 0) + kernel_gpu
+                if used > self.mem_max:
+                    self.kill_game("oom", f"{used >> 20} MiB with {kernel_gpu >> 20} MiB of GPU driver memory "
+                                          f"outside the scope, over MemoryMax={self.mem_max >> 20} MiB")
+                    return
             if now is None:
                 now = time.monotonic()
-            if gpu_sample is not None and gpu_sample[0] is game and not game.exited.is_set() and not game.kill_reason:
-                _, _, gpu_bytes, cg_cur = gpu_sample
-                game.gpu_mem_current = gpu_bytes
-                if gpu_bytes is not None:
-                    game.gpu_mem_peak = (
-                        gpu_bytes if game.gpu_mem_peak is None else max(game.gpu_mem_peak, gpu_bytes)
-                    )
-                if gpu_bytes is not None or cg_cur > 0:
-                    game.combined_mem_peak = max(game.combined_mem_peak or 0, cg_cur + (gpu_bytes or 0))
-                mem_max = getattr(self, "mem_max", MEMORY_MAX_CEILING)
-                if getattr(a, "enforce_gpu_oom", True) and gpu_bytes is not None and (cg_cur + gpu_bytes) > mem_max:
-                    self.kill_game(
-                        "oom",
-                        f"combined memory + GPU VRAM ({(cg_cur + gpu_bytes) >> 20} MiB: "
-                        f"{cg_cur >> 20} MiB cgroup + {gpu_bytes >> 20} MiB VRAM) "
-                        f"exceeded MemoryMax={mem_max >> 20} MiB",
-                    )
-                    return
             if game.tasks_refused:
                 self.tasks_max_hit(game, now)
                 return
@@ -4173,11 +3981,6 @@ def arg_parser():
     p.add_argument("--oom-score-adj", type=int, default=300,
                    help="oom_score_adj written to /proc/<pid>/oom_score_adj for game processes (0 leaves "
                         "unchanged)")
-    p.add_argument("--gpu-mem-poll", type=float, default=0.5,
-                   help="seconds between /proc/<pid>/fdinfo DRM memory polls (<= 0 disables fdinfo polling)")
-    p.add_argument("--enforce-gpu-oom", action=argparse.BooleanOptionalAction, default=True,
-                   help="kill the game as OOM when cgroup memory + DRM GPU VRAM exceeds MemoryMax "
-                        "(default on)")
     p.add_argument("--max-cart-bytes", default=None,
                    help="the largest cart to download or launch (default: the validator's, "
                         f"{validate.CAPS['cart_bytes'] >> 30}G)")
