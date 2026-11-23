@@ -25,9 +25,8 @@ this folder (`python3 -m http.server`) and open a file, with `?mode=dark`
 for dark.
 
 `shots/` has the screenshot comparison references at 1920x1080 in both
-modes. The Home, Suspended, Options and AllGames references now capture
-the illustrated launcher rendered by Qt. Settings and Pairing retain the
-original Chrome references.
+modes. The references capture the launcher rendered by Qt. AllGames, Settings and
+Pairing use the Midday room background for deterministic comparisons.
 
 `launcher/sim/compare.py` writes `compare/` (the launcher beside them, from
 the Docker sim) and `pi/` (the Pi's grim shots, light beside dark). Both are

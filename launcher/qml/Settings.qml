@@ -12,20 +12,26 @@ import QtQuick
 Fader {
     id: set
 
+    property string roomScene
+    readonly property url glassTexture: visible && roomScene ? "../assets/room/glass/" + roomScene + ".jpg" : ""
     readonly property real u: root.u
     readonly property var info: backend.settings
     readonly property var sections: info.sections || []
     readonly property var groups: info.groups || []
     readonly property bool pane: info.pane === true
+    // Lift dark controls off the room glass while keeping white labels and
+    // amber status text legible on both the resting and focused surfaces.
+    readonly property color rowFill: Theme.light ? Qt.alpha(Theme.raised, 0.58) : "#dc414a5d"
+    readonly property color focusedFill: Theme.light ? Theme.raised2 : "#495166"
 
     function ink(tone) {
-        return tone === "coral" || tone === "bad" ? Theme.coral : tone === "muted" ? Theme.muted : Theme.text
+        return tone === "coral" || tone === "bad" ? Theme.coral : Theme.text
     }
     // On a group's panel (raised), or its focused row (raised2): muted and
     // coral as fitted against those, so they hold 4.5:1 in light too.
     function panelInk(tone, focused) {
         return tone === "coral" || tone === "bad" ? Theme.coralOnPanel
-             : tone === "muted" ? (focused ? Theme.mutedOnFocus : Theme.muted) : Theme.text
+             : Theme.text
     }
 
     Text {
@@ -41,7 +47,20 @@ Fader {
         font.letterSpacing: -0.48 * set.u
     }
 
+    RoomGlass {
+        anchors.fill: sectionsColumn
+        anchors.margins: -20 * set.u
+        texture: set.glassTexture
+    }
+    RoomGlass {
+        anchors.fill: side
+        anchors.margins: -20 * set.u
+        texture: set.glassTexture
+        visible: side.height > 0
+    }
+
     Column {
+        id: sectionsColumn
         objectName: "setSections"
         x: 120 * set.u
         y: 270 * set.u
@@ -58,7 +77,7 @@ Fader {
                 width: 480 * set.u
                 height: 84 * set.u
                 focused: here && !set.pane
-                fill: here ? Theme.raised : "transparent"
+                fill: !here ? "transparent" : Theme.light ? Qt.alpha(Theme.raised, 0.78) : set.focusedFill
 
                 Text {
                     x: 31 * set.u
@@ -80,7 +99,7 @@ Fader {
                     visible: text !== ""
                     textFormat: Text.PlainText
                     text: parent.modelData.detail
-                    color: Theme.muted
+                    color: Theme.text
                     font.family: Theme.sans
                     font.weight: Theme.medium
                     font.pixelSize: 28 * set.u
@@ -96,7 +115,7 @@ Fader {
         x: 720 * set.u
         y: 270 * set.u
         width: set.width - x - 120 * set.u
-        spacing: 48 * set.u
+        spacing: (set.info.focus === 0 ? 22 : 48) * set.u
 
         Repeater {
             model: set.groups
@@ -118,7 +137,7 @@ Fader {
                         anchors.verticalCenter: parent.verticalCenter
                         textFormat: Text.PlainText
                         text: group.modelData.label
-                        color: Theme.muted
+                        color: Theme.text
                         font.family: Theme.sans
                         font.weight: Theme.semibold
                         font.pixelSize: 28 * set.u
@@ -128,7 +147,7 @@ Fader {
                         anchors.verticalCenter: parent.verticalCenter
                         textFormat: Text.PlainText
                         text: group.modelData.more
-                        color: Theme.muted
+                        color: Theme.text
                         font.family: Theme.sans
                         font.weight: Theme.medium
                         font.pixelSize: 28 * set.u
@@ -144,7 +163,7 @@ Fader {
                     Rectangle {
                         anchors.fill: parent
                         radius: 20 * set.u
-                        color: Theme.raised
+                        color: set.rowFill
                     }
                     Column {
                         id: list
@@ -201,7 +220,7 @@ Fader {
         height: r.fact ? r.factH : (kind === "bar" ? 112 : 80) * set.u
         z: focused ? 1 : 0  // its ring over the rows around it
         focused: row.focused === true
-        fill: focused ? Theme.raised2 : "transparent"  // the panel's, at rest
+        fill: focused ? set.focusedFill : "transparent"
 
         Rectangle {
             visible: !r.first

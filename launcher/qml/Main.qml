@@ -35,6 +35,8 @@ Item {
 
     readonly property int fade: Theme.fade  // Fader.qml's
     readonly property color ground: Theme.ground  // what test_settings_ui reads
+    // Frame the night room from the bottom right to keep its moon above the avatar.
+    readonly property real roomZoom: bar.roomScene === "late-night" ? 1.075 : 1
 
     Item {
         id: content
@@ -44,6 +46,22 @@ Item {
         Rectangle {
             anchors.fill: parent
             color: Theme.ground
+        }
+
+        Image {
+            objectName: "roomFallback"
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            width: parent.width * root.roomZoom
+            height: parent.height * root.roomZoom
+            readonly property bool onHome: root.screen === "home"
+            visible: !onHome || !backend.home.hasBackdrop
+            source: visible ? "../assets/room/" + (onHome ? "home/" : "menu/") + bar.roomScene + ".jpg" : ""
+            fillMode: Image.PreserveAspectCrop
+            // Settings has text directly on the art. Even pure black or white
+            // in a scene must leave 4.5:1 contrast for Theme.text.
+            opacity: root.screen === "settings" ? (Theme.light ? 0.46 : 0.36)
+                                                : (Theme.light ? 0.61 : 0.57)
         }
 
         Item {
@@ -114,6 +132,7 @@ Item {
 
         // Under home's scrim when its Options menu is open.
         TopBar {
+            id: bar
             objectName: "topBar"
             visible: root.screen === "home" || root.screen === "all"
                      || root.screen === "game" || root.screen === "add"
@@ -132,7 +151,7 @@ Item {
         GamePage { anchors.fill: parent; active: root.screen === "game" }
         AddGame { anchors.fill: parent; active: root.screen === "add" }
         Pairing { anchors.fill: parent; active: root.screen === "pairing" }
-        Settings { anchors.fill: parent; active: root.screen === "settings" }
+        Settings { anchors.fill: parent; active: root.screen === "settings"; roomScene: bar.roomScene }
         Order { anchors.fill: parent; active: root.screen === "order" }
         PadTest { anchors.fill: parent; active: root.screen === "padtest" }
         WhosPlaying { anchors.fill: parent; active: root.screen === "whos" }

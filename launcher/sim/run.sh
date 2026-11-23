@@ -83,6 +83,9 @@ PATH="$FAKES:$PATH" PYTHONPATH="$REPO/system" python3 -m couchmix_system --resul
 STATE=/tmp/couchmix-launcher-state.json
 rm -f "$STATE"
 [ "$APPEARANCE" = dark ] && echo '{"appearance": "dark"}' > "$STATE"
+if [ "$MODE" = design ]; then
+  printf '{"appearance":"%s","background":"midday"}\n' "$APPEARANCE" > "$STATE"
+fi
 # A keyboard on the seat before the launcher's window exists, for wtype.
 wtype -s 3600000 &
 sleep 0.5

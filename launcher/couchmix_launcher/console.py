@@ -133,6 +133,8 @@ PROFILE_ERRORS = {"bad_name": "That name can't be used. Try another.",
                   "no_such_profile": "That profile isn't there anymore.",
                   "last_profile": "The last profile can't be deleted."}
 APPEARANCES = ("light", "dark")
+ROOM_BACKGROUNDS = {"auto": "Automatic", "dawn": "Dawn", "midday": "Midday",
+                    "golden-hour": "Golden hour", "dusk": "Dusk", "late-night": "Late night"}
 NOT_ANSWERING = "The console isn't answering. Try again in a moment."
 
 REASONS = {
@@ -406,8 +408,10 @@ def read_place(path):
     if not isinstance(p, dict):
         return None
     look = p.get("appearance")
+    background = string(p.get("background"))
     places = p.get("places") if isinstance(p.get("places"), dict) else {}
     return {"focus": focus_of(p.get("focus")), "index": slot_of(p.get("index")) or 0,
+            "background": background if background in ROOM_BACKGROUNDS else "auto",
             "appearance": look if look in APPEARANCES else APPEARANCES[0], "profile": string(p.get("profile")),
             "places": {k: {"focus": focus_of(v.get("focus")), "index": slot_of(v.get("index")) or 0}
                        for k, v in places.items() if string(k) and isinstance(v, dict)}}
@@ -426,7 +430,8 @@ def write_place(path, place):
     try:
         with open(tmp, "w") as f:
             json.dump({"focus": list(place["focus"]) if place["focus"] else None, "index": place["index"],
-                       "appearance": place["appearance"], "profile": place.get("profile"),
+                       "appearance": place["appearance"], "background": place.get("background", "auto"),
+                       "profile": place.get("profile"),
                        "places": places}, f)
         os.replace(tmp, path)
     except OSError:
@@ -584,6 +589,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.page_sel = None  # the focused button's label
         self.page_idx = 0
         self.page_from = "home"  # where B on Game info goes
+        self.background = "auto"
         self.appearance = APPEARANCES[0]  # light, unless launcher-state.json says dark
         self.confirm = None  # {"cmd", "id", "name"} while asking; "network" also has the launch
         # The dialog on screen (dialog_key) and its focused button, "yes"
@@ -3296,6 +3302,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # The first-time setup: "Step 2 of 4" where the buttons are. The
         # zone: the clock is drawn again as soon as it changes.
         step = {"step": self.step_text()} if self.setup else {}
+        if self.background != "auto":
+            step["background"] = self.background
         if self.tz.get("zone"):
             step["zone"] = self.tz["zone"]
         if not p:
@@ -4138,7 +4146,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def setting_do(self, act):
         what = act[0]
-        if what in ("modes", "screen_off"):
+        if what in ("modes", "screen_off", "background"):
             self.open_picker(what)
         elif what == "padmenu":
             self.open_picker("pad", address=act[1], key=act[2])
@@ -4183,6 +4191,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         first, saying what it would pick (and that mode not listed again
         unless it's the player's own), then every mode the TV offers."""
         kind = kind or (self.picker or {}).get("kind", "modes")
+        if kind == "background":
+            return [(key, label, "Local time" if key == "auto" else "") for key, label in ROOM_BACKGROUNDS.items()]
         if kind == "screen_off":
             return [(s, label, "") for s, label in SCREEN_OFF_CHOICES]
         if kind == "pad":
@@ -4206,6 +4216,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         """The id ticked: the mode in use, or Screen off after's setting;
         a pad's list has none."""
         kind = kind or (self.picker or {}).get("kind", "modes")
+        if kind == "background":
+            return self.background
         if kind == "screen_off":
             return self.screen_setting()[0]
         if kind in ("pad", "net"):
@@ -4253,7 +4265,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             p, self.picker = self.picker, None
             chosen = items[i][0]
             self.log("picker_close", why="chosen", list=p["kind"], chosen=chosen)
-            if p["kind"] == "screen_off":
+            if p["kind"] == "background":
+                self.background = chosen
+                self.keep_place()
+            elif p["kind"] == "screen_off":
                 self.send_system("set_screen_off", seconds=chosen)
             elif p["kind"] == "pad" and chosen == "test":
                 self.open_padtest(p["key"])
@@ -4275,6 +4290,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def picker_title(self):
         p = self.picker or {}
+        if p.get("kind") == "background":
+            return "Room background"
         if p.get("kind") == "screen_off":
             return "Screen off after"
         if p.get("kind") == "pad":
@@ -4378,7 +4395,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # opens the choices. It dims a third of the way in.
         off = self.screen_setting()[0]
         label = dict(SCREEN_OFF_CHOICES).get(off) or lib.plural(round(off / 60), "minute")
-        return [modes, G("Appearance", looks), G("Screen off after", [R("picker", label, "", ("screen_off",))])]
+        return [modes, G("Appearance", looks), G("Screen off after", [R("picker", label, "", ("screen_off",))]),
+                G("Room background", [R("picker", ROOM_BACKGROUNDS[self.background], "", ("background",))])]
 
     def sound_groups(self):
         R, G = self.setting_row, self.setting_group
@@ -4578,6 +4596,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         p = read_place(self.place_path) if self.place_path else None
         if not p:
             return
+        self.background = p["background"]
         self.row_key, self.row_idx, self.appearance = p["focus"], p["index"], p["appearance"]
         self.places = {k: dict(v) for k, v in p["places"].items() if k != p["profile"]}
         self.place_pending = self.place_saved = p
@@ -4598,6 +4617,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         """Home's place for the profile playing (and which it is, once the
         supervisor has said), the other profiles' places, the appearance."""
         return {"focus": self.row_key, "index": self.row_idx, "appearance": self.appearance,
+                "background": self.background,
                 "profile": self.profile if self.profile is not None else (self.place_saved or {}).get("profile"),
                 "places": {k: dict(v) for k, v in self.places.items()}}
 

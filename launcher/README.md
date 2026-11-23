@@ -25,6 +25,8 @@ image in this repository. See the [repository overview](../README.md).
 | `sim/` | The Docker image (`m5-sim`) and a headless run under labwc that screenshots every screen. |
 | `tests/` | Unit tests for the Console, the keyboard and the sentences; the launcher headless against the fake supervisor; the end-to-end library flow against the real one. |
 
+The room behind setup, menus and home tiles without backdrop art follows the console’s local clock. Dawn starts at 05:00, Midday at 09:00, Golden hour at 16:00, Dusk at 19:00 and Late night at 21:00. Settings → Display → Room background can pin any scene or return to Automatic.
+
 ## Tests
 
 The unit tests need only Python:

@@ -612,6 +612,9 @@ class Backend(QObject):
         for name, fn in self.VIEWS.items():
             try:
                 v = fn(c)
+                if name == "home":
+                    rows = self.row_.rows
+                    v["hasBackdrop"] = bool(rows and rows[v["focus"]]["cover"].get("backdrop"))
             except Exception as e:  # noqa: BLE001
                 self.error(name, e)
                 continue

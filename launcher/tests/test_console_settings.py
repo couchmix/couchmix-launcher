@@ -108,7 +108,8 @@ class SettingsScreen(SystemBase):
         self.assertEqual([(s["label"], s["detail"]) for s in v["sections"]],
                          [("Display", ""), ("Sound", ""), ("Controllers", ""), ("Network", ""),
                           ("Storage", "41.2 GB free"), ("Time zone", ""), ("About", ""), ("Power", "")])
-        modes, looks, screen = v["groups"]
+        modes, looks, screen, background = v["groups"]
+        self.assertEqual(background["label"], "Room background")
         self.assertEqual((modes["label"], looks["label"]), ("TV mode", "Appearance"))
         self.assertEqual([(r["kind"], r["label"], r["detail"], r["check"]) for r in modes["rows"]],
                          [("picker", "Automatic", "1920 × 1080 at 60 Hz", False)])
@@ -327,7 +328,7 @@ class DisplayModes(SystemBase):
         c = self.settings()
         self.press("confirm", "down")
         self.assertEqual(self.focused(), "Light")
-        self.assertEqual([g["label"] for g in c.settings_view()["groups"]], ["TV mode", "Appearance", "Screen off after"])
+        self.assertEqual([g["label"] for g in c.settings_view()["groups"]], ["TV mode", "Appearance", "Screen off after", "Room background"])
 
     def test_choose_then_keep(self):
         c = self.settings()
@@ -830,11 +831,28 @@ class Place(Base):
         c.home_view()
         self.advance(PLACE_SAVE_S)
         self.assertEqual(read_place(self.path), {"focus": ("game", "g03"), "index": 3, "appearance": "light",
-                                                "profile": None, "places": {}})
+                                                "background": "auto", "profile": None, "places": {}})
         self.c = c = self.console()
         self.connect(games=self.many())
         self.assertEqual(c.row_index(), 3)
         self.assertTrue(self.kinds("place_restored"))
+
+    def test_room_background_override_survives_restart(self):
+        c = self.connect()
+        c.open_settings()
+        c.setting_do(("background",))
+        self.assertEqual(c.picker_chosen(), "auto")
+        self.press("down", "confirm")
+        self.assertEqual(c.header_view()["background"], "dawn")
+        self.advance(PLACE_SAVE_S)
+        self.c = c = self.console()
+        self.assertEqual(c.background, "dawn")
+        self.connect()
+        c.open_settings()
+        c.setting_do(("background",))
+        self.press("up", "confirm")
+        self.advance(PLACE_SAVE_S)
+        self.assertEqual(self.console().background, "auto")
 
     def test_the_appearance_is_kept_too(self):
         c = self.connect()
@@ -922,7 +940,7 @@ class Place(Base):
         with open(self.path, "w") as f:
             json.dump({"focus": ["settings"], "index": 2, "first_row": 1}, f)
         self.assertEqual(read_place(self.path), {"focus": None, "index": 2, "appearance": "light", "profile": None,
-                                                "places": {}})
+                                                "background": "auto", "places": {}})
         self.c = c = self.console()
         self.connect()
         self.assertEqual(c.row_index(), 2)

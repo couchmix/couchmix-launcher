@@ -129,6 +129,7 @@ class Design(Base, unittest.TestCase):
 
     def test_all_games_in_both_modes(self):
         la = self.start("design")
+        la.background = "midday"  # stable screenshot reference
         self.assertTrue(self.pump(lambda: la.downloads.get("snowline")))
         # From home: its last tile.
         self.tap("right", len(la.row_items()) - 1)

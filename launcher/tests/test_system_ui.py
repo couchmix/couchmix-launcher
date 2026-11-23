@@ -163,6 +163,7 @@ class Screens(Driver, unittest.TestCase):
         down), and the pairing screen's looking row is as tall
         as a pad's, which moves Done down."""
         la = self.ready()
+        la.background = "midday"  # stable screenshot reference in every time zone
         self.open_settings()
         v = la.settings_view()
         self.assertEqual([(r["label"], r["detail"]) for r in v["groups"][0]["rows"]],
@@ -276,7 +277,7 @@ class Screens(Driver, unittest.TestCase):
         self.assertGreater(len(la.output()["modes"]), 30)
         self.open_settings()
         self.assertEqual([g["label"] for g in la.settings_view()["groups"]],
-                         ["TV mode", "Appearance", "Screen off after"])
+                         ["TV mode", "Appearance", "Screen off after", "Room background"])
         self.on_screen("setPane")
         self.tap("a")
         self.tap("a")  # the picker
@@ -656,6 +657,30 @@ class Screens(Driver, unittest.TestCase):
         self.assertFalse(self.fake.running)
         self.shot("cancelled-home")
 
+    def test_room_background_follows_clock_and_picker(self):
+        la = self.ready()
+        self.open_settings()
+        bar = self.item("topBar")
+        room = self.item("roomFallback")
+        for hour, scene in [(0, "late-night"), (5, "dawn"), (9, "midday"), (16, "golden-hour"),
+                            (19, "dusk"), (21, "late-night")]:
+            bar.setProperty("localHour", hour)
+            self.assertTrue(room.property("source").toString().endswith(f"/menu/{scene}.jpg"))
+        self.tap("a")
+        self.tap("down", 4)
+        self.tap("a")
+        self.assertEqual(la.picker_view()["title"], "Room background")
+        self.tap("down")
+        self.tap("a")
+        bar.setProperty("localHour", 12)
+        self.assertTrue(room.property("source").toString().endswith("/menu/dawn.jpg"))
+        self.tap("b", 2)
+        self.assertFalse(room.isVisible())
+        self.tap("down")
+        self.tap("right", len(la.row_items()) - 1)
+        self.assertTrue(room.isVisible())
+        self.assertTrue(room.property("source").toString().endswith("/home/dawn.jpg"))
+
     def test_screen_off_after(self):
         la = self.ready()
         self.open_settings()
@@ -673,7 +698,7 @@ class Screens(Driver, unittest.TestCase):
         self.tap("up")
         self.tap("a")  # 5 minutes
         self.assertTrue(self.pump(lambda: la.screen_setting()[0] == 300))
-        self.assertEqual(la.settings_view()["groups"][-1]["rows"][0]["label"], "5 minutes")
+        self.assertEqual(la.settings_view()["groups"][2]["rows"][0]["label"], "5 minutes")
         self.assertEqual(la.sleep_times(), (120, 300))
 
     def test_a_pads_test_and_forget(self):
