@@ -30,7 +30,7 @@ Item {
     readonly property bool art: kind === "game" || kind === "cart"
     readonly property real s: size / u  // the side in the mockups' pixels
     readonly property real t: target / u
-    readonly property real radius: Math.round(s * 0.08) * u
+    readonly property real radius: size * 0.08
     readonly property real pad: Math.round(s * 0.075) * u
     readonly property real k: size / target
 
@@ -141,5 +141,6 @@ Item {
         visible: tile.ring
         corner: tile.radius
         stroke: 6 * tile.u
+        overlap: tile.u
     }
 }

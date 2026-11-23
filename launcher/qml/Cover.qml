@@ -59,10 +59,6 @@ Canvas {
         const ctx = getContext("2d")
         ctx.reset()
         if (!width || !height) return
-        ctx.save()
-        ctx.beginPath()
-        ctx.roundedRect(0, 0, width, height, width * .08, height * .08)
-        ctx.clip()
         ctx.fillStyle = spec.bg || paper
         ctx.fillRect(0, 0, width, height)
         if (texture.toString() && isImageLoaded(texture)) {
@@ -87,6 +83,14 @@ Canvas {
             ctx.fillStyle = ink
             ctx.fillRect(0, height - trackHeight, width * Math.min(progress, 1), trackHeight)
         }
-        ctx.restore()
+        // A motif can set its own rectangular clip. Cut the jacket after
+        // composing all its layers so those clips cannot expose a corner.
+        ctx.beginPath()
+        ctx.rect(0, 0, width, height)
+        ctx.roundedRect(0, 0, width, height, width * .08, height * .08)
+        ctx.fillRule = Qt.OddEvenFill
+        ctx.globalCompositeOperation = "destination-out"
+        ctx.fillStyle = "black"
+        ctx.fill()
     }
 }

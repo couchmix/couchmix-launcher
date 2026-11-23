@@ -5,6 +5,7 @@ Loader {
     id: foil
     property real corner: 18 * root.u
     property real stroke: 5 * root.u
+    property real overlap: 0  // tuck the inner edge over antialiased artwork
     property url silhouette
     readonly property real margin: stroke + 4 * root.u
     active: visible && width > 0 && height > 0
@@ -79,9 +80,9 @@ Loader {
             const ctx = getContext("2d")
             ctx.reset()
             const w = width, h = height, s = foil.stroke
-            const edge = foil.margin - s / 2
+            const edge = foil.margin - s / 2 + foil.overlap
             const masked = mask.toString() !== ""
-            const radius = Math.min(foil.corner + s / 2, w / 2 - edge, h / 2 - edge)
+            const radius = Math.min(foil.corner + s / 2 - foil.overlap, w / 2 - edge, h / 2 - edge)
             if (masked) {
                 if (!isImageLoaded(mask)) return
                 const pad = foil.margin - s

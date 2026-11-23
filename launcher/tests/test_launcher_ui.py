@@ -118,6 +118,25 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
         return la
 
+    def test_generated_cover_stays_inside_the_foil_corners(self):
+        carts = os.path.join(self.tmp, "carts")
+        os.mkdir(carts)
+        # This cart's generated motif has a rectangular clip at the top right.
+        open(os.path.join(carts, "base-profile.cmx"), "w").close()
+        self.start_fake(seed="empty", carts=carts)
+        la = self.launcher()
+        self.assertTrue(self.pump(lambda: la.carts and la.look() == "content"))
+        row = self.item("homeRow")
+        tile = next(item for item in row.parentItem().childItems() if item.property("name") == "Base Profile")
+        left, top, right, bottom = map(round, self.box(tile))
+        shown = self.draw()
+        tile.setVisible(False)
+        background = self.draw()
+        for x in (left + 2, right - 3):
+            for y in (top + 2, bottom - 3):
+                self.assertEqual(shown.pixel(x, y), background.pixel(x, y))
+        self.assertNotEqual(shown.pixel(right - 30, top + 30), background.pixel(right - 30, top + 30))
+
     def test_add_a_game_with_the_pad_then_play_and_remove_it(self):
         la = self.ready()
         self.assertEqual(la.row_items()[0][1]["name"], "Probe")  # played most recently
