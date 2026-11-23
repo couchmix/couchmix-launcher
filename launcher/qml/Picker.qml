@@ -17,24 +17,22 @@ Item {
 
     visible: shown && open
 
-    Rectangle {
-        anchors.fill: parent
-        color: Theme.scrim
-    }
+    ModalBackdrop {}
 
     RoomGlass {
+        id: panel
         objectName: "picker"
         anchors.centerIn: parent
         width: 760 * pick.u
-        height: list.y + list.height + 16 * pick.u
+        height: list.y + list.height + padding
 
         Text {
             objectName: "pickerTitle"
-            x: 47 * pick.u  // the rows' words: 16 px of panel, then 31 into the row
-            y: (16 + 42) * pick.u - height / 2
+            x: panel.padding + 31 * pick.u
+            y: panel.padding + 42 * pick.u - height / 2
             // A network's name can be 32 characters: cut short inside the
             // panel, clear of "1–7 of 44" (milestone 018's review).
-            width: Math.min(implicitWidth, parent.width - 2 * 47 * pick.u
+            width: Math.min(implicitWidth, parent.width - 2 * x
                             - (pickerMore.text !== "" ? pickerMore.implicitWidth + 24 * pick.u : 0))
             elide: Text.ElideRight
             textFormat: Text.PlainText
@@ -48,8 +46,8 @@ Item {
             id: pickerMore
             objectName: "pickerMore"
             anchors.right: parent.right
-            anchors.rightMargin: 47 * pick.u
-            y: (16 + 42) * pick.u - height / 2
+            anchors.rightMargin: panel.padding + 31 * pick.u
+            y: panel.padding + 42 * pick.u - height / 2
             textFormat: Text.PlainText
             text: pick.info.more || ""
             color: Theme.muted
@@ -60,8 +58,9 @@ Item {
 
         Column {
             id: list
-            x: 16 * pick.u
-            y: 100 * pick.u
+            x: panel.padding
+            y: panel.padding + 84 * pick.u
+            width: panel.width - 2 * panel.padding
             spacing: 10 * pick.u
             Repeater {
                 model: pick.rows
@@ -69,7 +68,7 @@ Item {
                     id: row
                     required property var modelData
                     objectName: "pickerRow"
-                    width: 728 * pick.u
+                    width: list.width
                     height: 84 * pick.u
                     focused: modelData.focused === true
                     fill: focused ? Theme.raised2 : "transparent"

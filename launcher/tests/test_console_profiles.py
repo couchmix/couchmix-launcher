@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Unit tests for milestone 017 in console.py: profiles. The avatar, the
-profile menu, Add and Edit profile with the keyboard and the colours,
+profile menu, Add and Edit profile with the keyboard and avatar picker,
 Delete, Who's playing at boot and after the screen was off, a switch with a
 game suspended, and home's place per profile. With one profile nothing
 asks anything. Standard library only:
@@ -25,12 +25,12 @@ from couchmix_launcher.console import Console  # noqa: E402
 from test_console import Base, Sock  # noqa: E402
 from test_console_living import screen  # noqa: E402
 
-ONE = [{"id": "default", "name": "Player 1", "color": 0, "avatar": 0}]
-TWO = ONE + [{"id": "p1", "name": "Sam", "color": 4, "avatar": 19}]
+ONE = [{"id": "default", "name": "Player 1", "avatar": 0}]
+TWO = ONE + [{"id": "p1", "name": "Sam", "avatar": 19}]
 
 
 def profiles_msg(ps, active="default", reply=True):
-    m = {"profiles": [dict(p) for p in ps], "active": active, "max": 8, "colors": 8}
+    m = {"profiles": [dict(p) for p in ps], "active": active, "max": 8}
     return {"reply_to": "profiles", "ok": True, **m} if reply else {"event": "profiles", **m}
 
 
@@ -78,9 +78,7 @@ class OneProfile(ProfileBase):
         self.assertIn("profiles", self.sup.cmds())
         self.assertEqual(c.header_view(), {"initial": "C"}, "the mockups' until the supervisor says")
         c.on_sup(profiles_msg(ONE))
-        red = prof.COLORS[0]
-        self.assertEqual(c.header_view(), {"art": "Fox", "fill": red["fill"],
-                                           "name": "Player 1"})
+        self.assertEqual(c.header_view(), {"art": "Fox", "name": "Player 1"})
 
     def test_nothing_asks_at_boot(self):
         c = self.join()
@@ -267,7 +265,7 @@ class Menu(ProfileBase):
         self.assertEqual(c.toasts_said[-1], "Close The game first.")
 
     def test_no_add_at_eight(self):
-        ps = [{"id": f"p{i}", "name": f"P{i}", "color": i} for i in range(8)]
+        ps = [{"id": f"p{i}", "name": f"P{i}"} for i in range(8)]
         c = self.join(ps, active="p0")
         c.whos = None
         c.set_screen("home")
@@ -317,23 +315,19 @@ class Form(ProfileBase):
                     self.press("right" if f.kb.focused().col < target.col else "left")
             self.press("confirm")
 
-    def test_add_types_a_name_and_a_colour_then_switches(self):
+    def test_add_types_a_name_and_switches(self):
         c = self.open_add()
         v = c.pform_view()
         self.assertEqual((v["title"], v["text"], v["area"], v["deletable"]), ("Add profile", "", "keys", False))
-        self.assertEqual([x["chosen"] for x in v["colors"]], [False, True] + [False] * 6,
-                         "the first colour nobody has")
+        self.assertNotIn("colors", v)
         self.assertTrue(v["shift"], "a name starts with a capital")
         self.type_name("Sam")
         self.assertEqual(c.pform.kb.text, "Sam", "a capital, then small letters")
-        while c.pform.area != "colors":
+        while c.pform.area != "avatar":
             self.press("up")
-        self.press("right", "right", "right", "confirm")  # colour 4
-        v = c.pform_view()
-        self.assertEqual((v["at"], v["avatar"]["art"], v["avatar"]["fill"]), (4, prof.AVATARS[c.pform.avatar], prof.COLORS[4]["fill"]))
         self.assertEqual(c.hints()[-1], ("A", "Select"))
         self.press("start")
-        self.assertEqual(self.sup.last("add_profile"), {"cmd": "add_profile", "name": "Sam", "color": 4,
+        self.assertEqual(self.sup.last("add_profile"), {"cmd": "add_profile", "name": "Sam",
                                                        "avatar": c.pform.avatar})
         self.assertEqual(c.pform_view()["note"], "Adding...")
         self.press("x")
@@ -344,11 +338,18 @@ class Form(ProfileBase):
         self.switch_to(TWO, "p1")
         self.assertEqual((c.screen, c.profile, c.whos), ("home", "p1", None), "no Who's playing for the new one")
 
-    def test_focus_goes_round_field_colours_and_keys(self):
+    def test_add_with_an_older_supervisor(self):
+        c = self.open_add([dict(ONE[0], color=6)])
+        c.type_text("Sam")
+        self.press("start")
+        self.assertEqual(self.sup.last("add_profile")["color"], 0)
+        self.assertNotIn("fill", c.header_view())
+
+    def test_focus_goes_round_field_avatar_and_keys(self):
         c = self.open_add()
         f = c.pform
         self.press("up")
-        self.assertEqual(f.area, "colors")
+        self.assertEqual(f.area, "avatar")
         self.press("up")
         self.assertEqual((f.area, c.pform_view()["row"]), ("field", -1))
         self.assertEqual(c.hints()[-1], ("A", "Add"))
@@ -358,12 +359,9 @@ class Form(ProfileBase):
         self.press("down")
         self.assertEqual(f.area, "field")
         self.press("down", "left", "left")
-        self.assertEqual((f.area, f.at), ("colors", 0))
-        self.press("left")
-        self.assertEqual(f.at, 0, "no further")
-        for _ in range(9):
-            self.press("right")
-        self.assertEqual(f.at, len(prof.COLORS), "Choose avatar is last on Add profile")
+        self.assertEqual(f.area, "avatar")
+        self.press("right")
+        self.assertEqual(f.area, "avatar", "Add has only the avatar action")
         self.press("down")
         self.assertEqual((f.area, f.kb.row), ("keys", 0))
 
@@ -384,10 +382,10 @@ class Form(ProfileBase):
 
     def test_the_plan_types_it(self):
         """profiles.plan's presses, which the sim, the bench and the Pi's
-        shots use, type the name and choose the colour."""
+        shots use, type the name."""
         c = self.open_add()
-        self.press(*prof.plan("Jo Ann-2", color=6, start=c.pform.color))
-        self.assertEqual((c.pform.kb.text, c.pform.color), ("Jo Ann-2", 6))
+        self.press(*prof.plan("Jo Ann-2"))
+        self.assertEqual(c.pform.kb.text, "Jo Ann-2")
 
     def test_sixteen_characters_at_most(self):
         c = self.open_add()
@@ -400,7 +398,7 @@ class Form(ProfileBase):
         self.press("back")
         self.assertEqual((c.screen, c.bar, c.pform, self.sup.last("add_profile")), ("home", "avatar", None, None))
 
-    def test_edit_saves_the_name_and_colour(self):
+    def test_edit_saves_the_name_and_avatar(self):
         c = self.join()
         self.press("up", "confirm", "down", "down", "confirm")
         v = c.pform_view()
@@ -411,8 +409,8 @@ class Form(ProfileBase):
         self.type_name("Chris")
         self.press("start")
         self.assertEqual(self.sup.last("edit_profile"),
-                         {"cmd": "edit_profile", "id": "default", "name": "Chris", "color": 0, "avatar": 0})
-        c.on_sup(profiles_msg([{"id": "default", "name": "Chris", "color": 0, "avatar": 0}], reply=False))
+                         {"cmd": "edit_profile", "id": "default", "name": "Chris", "avatar": 0})
+        c.on_sup(profiles_msg([{"id": "default", "name": "Chris", "avatar": 0}], reply=False))
         c.on_sup({"reply_to": "edit_profile", "ok": True})
         self.assertEqual((c.screen, c.bar, c.header_view()["art"]), ("home", "avatar", "Fox"))
 
@@ -430,11 +428,10 @@ class Delete(ProfileBase):
 
     def to_delete(self):
         f = self.c.pform
-        while f.area != "colors":
+        while f.area != "avatar":
             self.press("up")
-        for _ in range(9):
-            self.press("right")
-        self.assertTrue(f.on_delete())
+        self.press("right")
+        self.assertEqual(f.area, "delete")
 
     def test_asks_starting_on_cancel_then_deletes(self):
         c = self.edit()
@@ -458,7 +455,7 @@ class Delete(ProfileBase):
         self.assertEqual(c.toasts_said[-1], "Deleted Sam.")
 
     def test_with_two_left_who_is_playing_now(self):
-        three = TWO + [{"id": "p2", "name": "Kim", "color": 2}]
+        three = TWO + [{"id": "p2", "name": "Kim"}]
         c = self.edit(three, active="p2")
         self.to_delete()
         self.press("confirm", "left", "confirm")

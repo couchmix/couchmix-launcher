@@ -937,7 +937,7 @@ class NetSetup:
             # On the first profile, renamed. Before the supervisor's list is
             # in there's none yet: the form waits for it (setup_profiles).
             p = self.current()
-            self.pform = prof.Form(self.profile, p["name"] if p else "", p["color"] if p else 0,
+            self.pform = prof.Form(self.profile, p["name"] if p else "",
                                    avatar=p["avatar"] if p else None)
             self.pform.setup = True
             self.set_screen("profile")

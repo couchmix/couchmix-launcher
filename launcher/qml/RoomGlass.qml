@@ -10,6 +10,9 @@ Canvas {
     readonly property bool light: Theme.light
     readonly property real u: root.u
 
+    // Shared outer inset in the launcher's 1080p design coordinates.
+    readonly property real padding: 28 * u
+
     function updateTexture() {
         if (loadedTexture.toString())
             unloadImage(loadedTexture)
@@ -21,6 +24,8 @@ Canvas {
     onTextureChanged: updateTexture()
     onImageLoaded: requestPaint()
     onTintChanged: requestPaint()
+    onWidthChanged: requestPaint()
+    onHeightChanged: requestPaint()
     onXChanged: requestPaint()
     onYChanged: requestPaint()
     Connections {

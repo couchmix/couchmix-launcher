@@ -121,15 +121,15 @@ Library commands (milestone 003; see library/store.py):
 
 Profile commands (milestone 017; see library/store.py). Errors are
 {"ok": false, "error": code, "detail": words}:
-  {"cmd": "profiles"}                  -> profiles [{id, name, color, avatar}], active,
-                                       max (8), colors (8)
-  {"cmd": "add_profile", "name": ..., "color": n, "avatar"?: 0-31}
+  {"cmd": "profiles"}                  -> profiles [{id, name, avatar}], active,
+                                       max (8)
+  {"cmd": "add_profile", "name": ..., "avatar"?: 0-31}
                                        -> {id}; doesn't switch. Errors bad_name
                                        (1-16 printable characters), name_taken
-                                       (case aside), bad_color (0-7), too_many
-  {"cmd": "edit_profile", "id": ..., "name"?: ..., "color"?: n, "avatar"?: 0-31}
+                                       (case aside), bad_avatar (0-31), too_many
+  {"cmd": "edit_profile", "id": ..., "name"?: ..., "avatar"?: 0-31}
                                        errors no_such_profile, bad_name,
-                                       name_taken, bad_color
+                                       name_taken, bad_avatar
   {"cmd": "set_profile", "id": ...}    -> {active, changed}; launches, saves and
                                        the library's history are its from now.
                                        Refused ("game") while there's a game,

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Milestone 017's screens in the launcher, headless (as test_system_ui):
 the avatar, the profile menu, Add and Edit profile with the keyboard and
-the colour row, Delete's question, Who's playing, and the question before
+the avatar chooser, Delete's question, Who's playing, and the question before
 a switch with a game suspended, in light and dark. Against the fake
 library supervisor's design seed (the mockups' games) and its profiles.
 
@@ -31,9 +31,9 @@ if qt:
     from couchmix_launcher import osk, profiles as prof, theme
 
 MOCKS = os.path.join(os.path.dirname(CONSOLE), "docs", "design", "shots")
-SAM = {"id": "p00000001", "name": "Sam", "color": 4, "avatar": 7}
-KIM = {"id": "p00000002", "name": "Kim", "color": 2, "avatar": 22}
-ONE = [{"id": "default", "name": "Player 1", "color": 0}]
+SAM = {"id": "p00000001", "name": "Sam", "avatar": 7}
+KIM = {"id": "p00000002", "name": "Kim", "avatar": 22}
+ONE = [{"id": "default", "name": "Player 1"}]
 
 
 @unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
@@ -154,9 +154,9 @@ class Profiles(Driver, unittest.TestCase):
         def menu_fill(it, fill):
             t = self.backend.views["theme"]
             if it.objectName() == "profileMenu":
-                return t["raised"]
-            if it.objectName() == "profileRow":
-                return t["raised2"] if it.property("focused") else t["raised"]
+                return t["ground"]
+            if it.objectName() == "profileRow" and it.property("focused"):
+                return t["raised2"]
             return fill
         self.both("profile-menu", lambda m: (self.on_screen("profileMenu"),
                                              self.readable("profileMenu", menu_fill)))
@@ -167,12 +167,8 @@ class Profiles(Driver, unittest.TestCase):
         self.both("profile-add", lambda m: self.clear_of_hints("profileKeys"))
         original_art = self.item("headerAvatar").property("art")
         self.type_name("Sam")
-        while la.pform.area != "colors":
+        while la.pform.area != "avatar":
             self.tap("up")
-        self.tap("right", 3)
-        self.tap("a")  # Blue
-        self.assertEqual(la.pform.color, 4)
-        self.tap("right", 4)
         self.tap("a")
         self.assertEqual(la.pform.area, "avatars")
         self.tap("left", 7)
@@ -188,11 +184,11 @@ class Profiles(Driver, unittest.TestCase):
         self.tap("b")
         self.assertEqual(self.item("profilePreview").property("art"), "Robot")
         self.both("profile-add-typed", lambda m: (self.clear_of_hints("profileKeys"),
-                                                  self.on_screen("profileColors")))
+                                                  self.on_screen("profileActions")))
         self.tap("start")
         self.assertTrue(self.pump(lambda: la.profile and la.profile != "default" and la.screen == "home"))
         self.assertEqual((self.fake.active, self.item("headerAvatar").property("art")), (la.profile, "Robot"))
-        self.assertEqual(self.backend.views["header"]["fill"], prof.COLORS[4]["fill"])
+        self.assertNotIn("fill", self.backend.views["header"])
         self.assertIsNone(la.whos, "nobody asked who's playing")
         # Sam's home: nothing played yet, so not Player 1's order.
         self.assertTrue(self.pump(lambda: not any(g.get("last_played") for g in la.games)))
@@ -203,11 +199,11 @@ class Profiles(Driver, unittest.TestCase):
         self.tap("a")  # Edit profile: Sam's
         v = self.backend.views["pform"]
         self.assertEqual((v["title"], v["text"], v["deletable"]), ("Edit profile", "Sam", True))
-        while la.pform.area != "colors":
+        while la.pform.area != "avatar":
             self.tap("up")
-        self.tap("right", 9)
-        self.assertTrue(la.pform.on_delete())
-        self.both("profile-edit", lambda m: (self.on_screen("profileColors"), self.clear_of_hints("profileKeys")))
+        self.tap("right")
+        self.assertEqual(la.pform.area, "delete")
+        self.both("profile-edit", lambda m: (self.on_screen("profileActions"), self.clear_of_hints("profileKeys")))
         self.tap("a")
         d = self.backend.views["dialog"]
         self.assertEqual((d["title"], d["focus"]), ("Delete Sam and Sam's saves?", "no"))
@@ -237,12 +233,65 @@ class Profiles(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.profile == KIM["id"] and la.screen == "home"))
         self.assertEqual(self.item("headerAvatar").property("art"), "Wizard")
 
+    def test_focus_outline_follows_the_avatar_art(self):
+        from PySide6.QtGui import QColor, QImage
+
+        self.ready(ONE + [SAM], active=SAM["id"])
+        self.look("light")
+        frame = self.draw()
+        art = next(it for it, _ in self.drawn(self.item("whosRow"))
+                   if it.objectName() == "avatarArt" and it.parentItem().property("highlighted"))
+        source = QImage(os.path.join(HERE, "../assets/avatars/otter.png"))
+        left, top, right, bottom = self.box(art)
+        ring = QColor(self.backend.views["theme"]["ring"]).getRgb()[:3]
+
+        # The otter narrows below its whiskers and widens at its shoulder.
+        # At both heights the accent should sit immediately outside the painted edge.
+        for fraction in (0.58, 0.72):
+            source_y = int(fraction * source.height())
+            edge = max(x for x in range(source.width()) if source.pixelColor(x, source_y).alpha() > 128)
+            x = round(left + (edge + 1) * (right - left) / source.width())
+            y = round(top + fraction * (bottom - top))
+            samples = [frame.pixelColor(x + dx, y).getRgb()[:3] for dx in range(7)]
+            self.assertTrue(any(max(abs(a - b) for a, b in zip(rgb, ring)) <= 10 for rgb in samples),
+                            f"Missing focus outline at the avatar edge near {(x, y)}")
+
+        # Only the whisker tips occupy this part of the otter's 192px artwork.
+        # Stroking each hair turns the gaps between them into a solid accent.
+        for sy in range(30, 60):
+            for sx in range(176, 190):
+                x = round(left + sx * (right - left) / source.width())
+                y = round(top + sy * (bottom - top) / source.height())
+                rgb = frame.pixelColor(x, y).getRgb()[:3]
+                self.assertGreater(max(abs(a - b) for a, b in zip(rgb, ring)), 10,
+                                   f"Focus outline on the whisker tips at {(x, y)}")
+
+    def test_focus_stroke_is_solid_for_every_avatar(self):
+        from PySide6.QtCore import QSize
+        from PySide6.QtGui import QImage
+        from couchmix_launcher.avatar_outline import AvatarOutlines
+
+        provider = AvatarOutlines()
+        for avatar in prof.AVATARS:
+            with self.subTest(avatar=avatar):
+                image = provider.requestImage(f"{avatar}/5/f06216", QSize(), QSize())
+                rgba = image.convertToFormat(QImage.Format_RGBA8888)
+                self.assertEqual(set(bytes(rgba.constBits())[3::4]), {0, 255})
+
     def test_eight_fit(self):
-        people = ONE + [{"id": f"p{i}", "name": n, "color": i}
+        people = ONE + [{"id": f"p{i}", "name": n}
                         for i, n in enumerate(["Sam", "Kim", "Alexandra-Maria", "Jo", "Ravi", "Ana", "Lee"], 1)]
         la = self.ready(people)
         self.assertEqual(la.screen, "whos")
         self.both("whos-playing-eight", lambda m: self.on_screen("whosRow"))
+        self.tap("a")
+        self.tap("up")
+        self.tap("a")
+        menu = self.item("profileMenu")
+        self.assertTrue(menu.isVisible())
+        self.assertEqual(len(la.pmenu_view()["rows"]), 9)
+        self.assertLess(self.box(menu)[3], self.box(self.item("hints"))[1])
+        self.clear_of_hints("profileMenu")
 
     def test_a_switch_with_a_game_suspended_asks(self):
         la = self.ready(ONE + [SAM])

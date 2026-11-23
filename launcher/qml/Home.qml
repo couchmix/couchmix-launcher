@@ -115,11 +115,9 @@ Fader {
     }
 
     // The Options menu: home dimmed behind it, its tile kept clear.
-    Rectangle {
-        anchors.fill: parent
+    ModalBackdrop {
         z: 1
         visible: home.menuOpen
-        color: Theme.scrim
     }
     OptionsMenu {
         objectName: "homeOptions"

@@ -23,13 +23,14 @@ Fader {
     }
 
     RoomGlass {
-        x: kbs.edge - 24 * kbs.u
-        y: 136 * kbs.u
+        x: kbs.edge - padding
+        y: heading.y - padding
         width: kbs.width - 2 * x
-        height: keys.y + keys.height + 24 * kbs.u - y
+        height: keys.y + keys.height + padding - y
     }
 
     Text {
+        id: heading
         x: kbs.edge
         y: 160 * kbs.u
         textFormat: Text.PlainText

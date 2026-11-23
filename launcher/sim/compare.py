@@ -97,7 +97,7 @@ SCREENS = [
     # Milestone 017.
     ("profile-menu", "57-profile-menu", "The profile menu, one profile"),
     ("profile-add", "58-profile-add", "Add profile"),
-    ("profile-add-typed", "59-profile-add-typed", "Add profile: a name typed on the pad, a colour chosen"),
+    ("profile-add-typed", "59-profile-add-typed", "Add profile: a name typed on the pad"),
     ("home-new-profile", "60-home-new-profile", "Home as the new profile"),
     ("profile-menu-two", "61-profile-menu-two", "The profile menu, two profiles"),
     ("profile-edit", "62-profile-edit", "Edit profile, on Delete profile"),

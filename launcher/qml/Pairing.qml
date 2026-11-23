@@ -7,8 +7,7 @@
 // B, or Done (its one button, so it always has the focus).
 //
 // Centred, 960 px wide: the title, what to do, the pads and the line that's
-// looking (104 px rows; 80 px from three on, with less room around them,
-// and less again for five), then Done. It moves up to fit, but Done stays 32 px clear of the hints'
+// looking (104 px rows, 80 px from three on, and 68 px for five), then Done. It moves up to fit, but Done stays 32 px clear of the hints'
 // band (milestone 014's review).
 import QtQuick
 
@@ -20,7 +19,7 @@ Fader {
     readonly property var pads: info.pads || []
     readonly property bool roomy: pads.length <= 2
     readonly property bool tight: pads.length >= 5
-    readonly property real rowH: (roomy ? 104 : 80) * u
+    readonly property real rowH: (roomy ? 104 : tight ? 68 : 80) * u
     readonly property bool bad: info.tone === "bad"
     readonly property bool turning: info.active === true && !bad && pair.active && root.live
     // The spinner's ring and the arc that turns on it (the mockup's).
@@ -34,7 +33,7 @@ Fader {
 
     RoomGlass {
         anchors.fill: page
-        anchors.margins: -28 * root.u
+        anchors.margins: -padding
     }
 
     Column {

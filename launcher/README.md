@@ -276,16 +276,15 @@ the marker goes. To run it again, a hidden command:
 Each player gets an illustrated avatar and can pick from 32 designs in
 **Choose avatar** during setup or in **Add profile** or **Edit profile**.
 The console assigns an unused avatar at random to new and existing profiles
-that need one. The name (up to 16 characters) and eight badge colours can
-be edited independently. The supervisor remembers the active player and up to
+that need one. Players can edit their name (up to 16 characters) and avatar. The supervisor remembers the active player and up to
 eight profiles. Each profile has its own saves, playtime and recent games.
 The library, settings and player order are shared. The top bar's avatar is the active profile's,
 and A on it opens the profile menu: every profile (the one playing
 ticked), Add profile and Edit profile. Choosing another switches to it;
 with a game suspended it asks "Close X and switch to Y?" first, as the save
 is its profile's. Add and Edit are one screen: the name on a keyboard of
-letters, digits and a space (a capital starts each word), the colour row
-under the name, and, in Edit, Delete profile at the row's right end, which
+letters, digits and a space (a capital starts each word), Choose avatar
+under the name, and, in Edit, Delete profile at the right, which
 asks "Delete Sam and Sam's saves?" on Cancel. The last profile has no
 Delete, and neither has one whose game is suspended. Home's place is kept
 per profile in `launcher-state.json`.

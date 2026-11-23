@@ -89,7 +89,7 @@ class RestartOverAGame(Base):
         self.addCleanup(real.cleanup)
         pid = "default"
         if profile:
-            pid = sup.call("add_profile", name=profile, color=2)["id"]
+            pid = sup.call("add_profile", name=profile)["id"]
             self.assertTrue(sup.call("set_profile", id=pid)["ok"])
         self.save = os.path.join(real.dirs["saves"], pid, "dev-savecart", "savecart.sav")
         os.symlink(real.sock, os.path.join(self.tmp, "sup.sock"))  # where the service looks

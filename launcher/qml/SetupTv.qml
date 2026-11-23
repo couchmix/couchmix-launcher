@@ -17,7 +17,7 @@ Fader {
 
     RoomGlass {
         anchors.fill: page
-        anchors.margins: -28 * root.u
+        anchors.margins: -padding
     }
 
     Column {
@@ -84,7 +84,7 @@ Fader {
                     objectName: "setupTvButton"
                     width: 380 * tv.u
                     height: 84 * tv.u
-                    focused: index === (tv.info.focus || 0)
+                    focused: !root.modalOpen && index === (tv.info.focus || 0)
                     fill: Theme.raised
                     Text {
                         anchors.centerIn: parent

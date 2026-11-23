@@ -31,6 +31,11 @@ Fader {
         return tone === "coral" || tone === "bad" ? Theme.coralOnPanel : tone === "muted" ? Theme.muted : Theme.text
     }
 
+    RoomGlass {
+        anchors.fill: page
+        anchors.margins: -padding
+    }
+
     Column {
         id: page
         objectName: "devPage"

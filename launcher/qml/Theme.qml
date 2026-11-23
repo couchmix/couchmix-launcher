@@ -20,7 +20,7 @@ QtObject {
     // raised2, coral on a raised panel or its focused row.
     readonly property color mutedOnFocus: v.mutedOnFocus
     readonly property color coralOnPanel: v.coralOnPanel
-    readonly property color scrim: v.scrim  // behind a menu: the ground, 86%
+    readonly property color scrim: v.scrim  // behind a menu: translucent charcoal
     readonly property string sans: "Figtree"  // launcher/fonts, loaded by app.py
     // The mockups' three weights, 500, 600 and 700, each drawn a step
     // heavier. The approved shots are Chrome on macOS, whose font

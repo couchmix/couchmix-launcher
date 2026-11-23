@@ -20,6 +20,13 @@ Fader {
     readonly property bool tight: pads.length >= 5
     readonly property real rowH: (roomy ? 104 : 80) * u
 
+    RoomGlass {
+        anchors.fill: page
+        anchors.margins: -padding
+        // Keep the list stationary while the panel grows to include Done.
+        anchors.bottomMargin: done.visible ? -padding : page.height - padList.y - padList.height - padding
+    }
+
     Column {
         id: page
         objectName: "orderPage"
@@ -101,6 +108,7 @@ Fader {
         // The pads, in their new order, on one raised panel, rounded, 2 px
         // of ground between them.
         Item {
+            id: padList
             width: parent.width
             height: rows.height
 
@@ -213,6 +221,7 @@ Fader {
             width: parent.width
             height: 84 * ord.u
             Ringed {
+                id: done
                 objectName: "orderDone"
                 visible: (ord.info.done || "") !== ""
                 anchors.horizontalCenter: parent.horizontalCenter

@@ -48,9 +48,8 @@ playtime_s is the profile's time in front, all told, in seconds (milestone
 record from milestone 016 kept these at the top; reconcile moves them,
 unchanged, to the --profile one, whose saves they were played with.
 
-Profiles (milestone 017): up to PROFILE_MAX, each a name and one of
-PROFILE_COLORS colours, in profiles.json with the active one. A profile's
-saves are saves/<id>/; the first one, from before there were profiles, is
+Profiles (milestone 017): up to PROFILE_MAX, each with a name and avatar.
+profiles.json keeps the profiles and the active ID. A profile's saves are saves/<id>/; the first one, from before there were profiles, is
 "default", so nothing on disk moves. Launches, and the saves and history
 in replies, are the active profile's.
 """
@@ -77,7 +76,6 @@ FETCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fetch.py")
 PROGRESS_EVERY = 0.25  # at most ~4 download events a second
 KILL_GRACE = 3.0
 PROFILE_MAX = 8
-PROFILE_COLORS = 8  # the theme's palette: a profile's colour is 0 to 7
 PROFILE_AVATARS = 32  # stable catalogue indices shared with the launcher
 PROFILE_NAME_MAX = 16
 def save_files(path):
@@ -103,10 +101,6 @@ PLAYED = ("last_played", "playtime_s", "play_count")
 
 def valid_profile_id(pid):
     return isinstance(pid, str) and PROFILE_ID.fullmatch(pid) is not None
-
-
-def valid_color(c):
-    return type(c) is int and 0 <= c < PROFILE_COLORS
 
 
 def valid_avatar(value):
@@ -159,11 +153,9 @@ def parse_profiles(data):
         name = clean_profile_name(p.get("name"))
         if name is None or name.casefold() in names:
             raise ValueError(f"profile {p['id']} has a bad or taken name")
-        if not valid_color(p.get("color")):
-            raise ValueError(f"profile {p['id']} has a bad colour")
         names.add(name.casefold())
         created = p.get("created")
-        out.append({"id": p["id"], "name": name, "color": p["color"], "avatar": p.get("avatar"),
+        out.append({"id": p["id"], "name": name, "avatar": p.get("avatar"),
                     "created": created if type(created) in (int, float) else None})
     active = data.get("active")
     if not any(p["id"] == active for p in out):
@@ -431,7 +423,7 @@ class Library:
             os.path.dirname(os.path.abspath(a.saves)), "caches")
         self.profiles_path = getattr(a, "profiles", None) or os.path.join(
             os.path.dirname(os.path.abspath(a.saves)), "profiles.json")
-        self.profiles = []  # [{"id", "name", "color", "created"}], in the order they were made
+        self.profiles = []  # [{"id", "name", "avatar", "created"}], in the order they were made
         self.active = a.profile
         self.games = {}
         self.network_pending = {}  # gid -> uncommitted choice; never in records
@@ -949,7 +941,8 @@ class Library:
             with open(self.profiles_path, "rb") as f:
                 data = json.loads(f.read())
             self.profiles, self.active = parse_profiles(data)
-            if data.get("active") != self.active or any(not valid_avatar(p["avatar"]) for p in self.profiles):
+            needs_migration = any("color" in p or not valid_avatar(p.get("avatar")) for p in data["profiles"])
+            if data.get("active") != self.active or needs_migration:
                 assign_avatars(self.profiles)
                 self.write_profiles()
             return
@@ -982,7 +975,7 @@ class Library:
             if pid and pid not in ids and os.path.isdir(os.path.join(self.saves_root, n)):
                 ids.append(pid)
         now = time.time()
-        self.profiles = [{"id": pid, "name": f"Player {i + 1}", "color": i % PROFILE_COLORS, "created": now}
+        self.profiles = [{"id": pid, "name": f"Player {i + 1}", "created": now}
                          for i, pid in enumerate(ids)]
         assign_avatars(self.profiles)
         self.active = first
@@ -998,7 +991,7 @@ class Library:
         return next((p for p in self.profiles if p["id"] == pid), None)
 
     def profile_list(self):
-        return [{k: p[k] for k in ("id", "name", "color", "avatar")} for p in self.profiles]
+        return [{k: p[k] for k in ("id", "name", "avatar")} for p in self.profiles]
 
     def no_saves_dir(self, pid):
         """True if the profile has no saves directory (an empty one is
@@ -1048,24 +1041,17 @@ class Library:
         return clean, None
 
     @staticmethod
-    def bad_color():
-        return {"ok": False, "error": "bad_color", "detail": f"a colour is 0 to {PROFILE_COLORS - 1}"}
-
-    @staticmethod
     def no_such_profile():
         return {"ok": False, "error": "no_such_profile", "detail": "there's no such profile"}
 
     def cmd_profiles(self, msg):
-        return {"ok": True, "profiles": self.profile_list(), "active": self.active, "max": PROFILE_MAX,
-                "colors": PROFILE_COLORS}
+        return {"ok": True, "profiles": self.profile_list(), "active": self.active, "max": PROFILE_MAX}
 
     def cmd_add_profile(self, msg):
         """Only profiles.json: saves/<id>/ is made by its first launch."""
         name, err = self.check_name(msg.get("name"))
         if err:
             return err
-        if not valid_color(msg.get("color")):
-            return self.bad_color()
         if len(self.profiles) >= PROFILE_MAX:
             return {"ok": False, "error": "too_many", "detail": f"{PROFILE_MAX} profiles at most"}
         if "avatar" in msg and not valid_avatar(msg["avatar"]):
@@ -1073,11 +1059,11 @@ class Library:
         pid = None
         while pid is None or self.profile(pid) or os.path.lexists(self.profile_dir(pid)):
             pid = "p" + secrets.token_hex(4)  # never someone's saves left behind
-        self.profiles.append({"id": pid, "name": name, "color": msg["color"], "avatar": msg.get("avatar"),
+        self.profiles.append({"id": pid, "name": name, "avatar": msg.get("avatar"),
                               "created": time.time()})
         assign_avatars(self.profiles)
         self.write_profiles()
-        self.sup.events.write("profile_added", id=pid, name=name, color=msg["color"])
+        self.sup.events.write("profile_added", id=pid, name=name, avatar=self.profiles[-1]["avatar"])
         self.profiles_changed()
         return {"ok": True, "id": pid}
 
@@ -1085,22 +1071,18 @@ class Library:
         p = self.profile(msg.get("id"))
         if not p:
             return self.no_such_profile()
-        name, color = p["name"], p["color"]
+        name = p["name"]
         if msg.get("name") is not None:
             name, err = self.check_name(msg["name"], skip=p["id"])
             if err:
                 return err
-        if msg.get("color") is not None:
-            if not valid_color(msg["color"]):
-                return self.bad_color()
-            color = msg["color"]
         avatar = msg.get("avatar", p["avatar"])
         if not valid_avatar(avatar):
             return {"ok": False, "error": "bad_avatar", "detail": f"an avatar is 0 to {PROFILE_AVATARS - 1}"}
-        if (name, color, avatar) != (p["name"], p["color"], p["avatar"]):
-            p.update(name=name, color=color, avatar=avatar)
+        if (name, avatar) != (p["name"], p["avatar"]):
+            p.update(name=name, avatar=avatar)
             self.write_profiles()
-            self.sup.events.write("profile_edited", id=p["id"], name=name, color=color)
+            self.sup.events.write("profile_edited", id=p["id"], name=name, avatar=avatar)
             self.profiles_changed()
         return {"ok": True}
 

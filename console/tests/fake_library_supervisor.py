@@ -228,7 +228,7 @@ class Fake:
         # the seed's (its games' last_played, playtime_s and save); another
         # profile's are in each game's "_by", so its recent order and saves
         # are its own.
-        self.profiles = [{"id": "default", "name": "Player 1", "color": 0, "avatar": secrets.randbelow(32)}]
+        self.profiles = [{"id": "default", "name": "Player 1", "avatar": secrets.randbelow(32)}]
         self.active = "default"
         self.profile_seq = 0
         for gid, g in self.games.items():
@@ -694,7 +694,7 @@ class Fake:
         return {"ok": False, "error": f"unknown command {cmd!r}"}
 
     def profiles_said(self):
-        return {"profiles": [dict(p) for p in self.profiles], "active": self.active, "max": 8, "colors": 8}
+        return {"profiles": [dict(p) for p in self.profiles], "active": self.active, "max": 8}
 
     def profile_cmd(self, cmd, msg):
         """The real supervisor's profile commands (milestone 017), in memory."""
@@ -704,7 +704,7 @@ class Fake:
         p = next((x for x in self.profiles if x["id"] == pid), None)
         if cmd != "add_profile" and not p:
             return {"ok": False, "error": "no_such_profile", "detail": "no such profile"}
-        name, color = msg.get("name"), msg.get("color")
+        name = msg.get("name")
         if cmd in ("add_profile", "edit_profile"):
             if "avatar" in msg and (type(msg["avatar"]) is not int or not 0 <= msg["avatar"] < 32):
                 return {"ok": False, "error": "bad_avatar"}
@@ -714,14 +714,11 @@ class Fake:
                     return {"ok": False, "error": "bad_name", "detail": "1 to 16 characters"}
                 if any(x["name"].lower() == name.lower() and x is not p for x in self.profiles):
                     return {"ok": False, "error": "name_taken", "detail": "another profile has it"}
-            if color is not None or cmd == "add_profile":
-                if not isinstance(color, int) or isinstance(color, bool) or not 0 <= color < 8:
-                    return {"ok": False, "error": "bad_color", "detail": "0 to 7"}
         if cmd == "add_profile":
             if len(self.profiles) >= 8:
                 return {"ok": False, "error": "too_many", "detail": "8 at most"}
             self.profile_seq += 1
-            p = {"id": f"p{self.profile_seq:08x}", "name": name, "color": color}
+            p = {"id": f"p{self.profile_seq:08x}", "name": name}
             p["avatar"] = msg["avatar"] if "avatar" in msg else secrets.randbelow(32)
             self.profiles.append(p)
             out = {"ok": True, "id": p["id"]}
@@ -730,8 +727,6 @@ class Fake:
                 p["avatar"] = msg["avatar"]
             if name is not None:
                 p["name"] = name
-            if color is not None:
-                p["color"] = color
             out = {"ok": True}
         elif cmd == "set_profile":
             if pid == self.active:

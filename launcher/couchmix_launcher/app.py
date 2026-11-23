@@ -93,10 +93,13 @@ def load_fonts(log=None):
 
 def build(args, log, started=STARTED, power=True):
     """The backend and its window, not yet shown. Needs a QGuiApplication."""
+    from .avatar_outline import AvatarOutlines
+
     load_fonts(log)
     backend = Backend(args, log, started=started, power=power)
     view = QQuickView()
     view.engine().addImageProvider("brand", brand.Images())
+    view.engine().addImageProvider("avataroutline", AvatarOutlines())
     fmt = view.requestedFormat()
     fmt.setAlphaBufferSize(8)  # what's frozen behind a game is clear
     # Qt Quick draws opaque items front to back against the depth buffer;

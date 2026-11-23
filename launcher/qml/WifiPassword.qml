@@ -23,13 +23,14 @@ Fader {
     }
 
     RoomGlass {
-        x: pw.edge - 24 * pw.u
-        y: 136 * pw.u
+        x: pw.edge - padding
+        y: heading.y - padding
         width: pw.width - 2 * x
-        height: keys.y + keys.height + 24 * pw.u - y
+        height: keys.y + keys.height + padding - y
     }
 
     Text {
+        id: heading
         objectName: "passTitle"
         x: pw.edge
         y: 160 * pw.u

@@ -2643,7 +2643,7 @@ class BenchProfiles:
         said = ctx.sup.call("profiles")
         self.first = said["active"]
         self.before = [p["id"] for p in said["profiles"]]
-        r = ctx.sup.call("add_profile", name=name, color=5)
+        r = ctx.sup.call("add_profile", name=name)
         if not r.get("ok"):
             raise RuntimeError(f"add_profile: {r}")
         self.other = r["id"]
@@ -2851,11 +2851,10 @@ def sc_profile_delete(ctx):
         t = time.monotonic()
         menu_choose(ctx, "edit")
         opened = ctx.wait_launcher("profile_form_open", t, timeout=2, id=bp.other, deletable=True)
-        ctx.pad.tap("up")  # the colour row
+        ctx.pad.tap("up")  # Choose avatar
         time.sleep(0.2)
-        for _ in range(9):
-            ctx.pad.tap("right")
-            time.sleep(0.08)
+        ctx.pad.tap("right")  # Delete profile
+        time.sleep(0.08)
         t = ctx.pad.tap("a")
         asked = ctx.wait_launcher("confirm_open", t, timeout=2, cmd="delete_profile")
         time.sleep(0.4)

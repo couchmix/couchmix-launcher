@@ -16,47 +16,37 @@ Item {
 
     visible: shown && rows.length > 0
 
-    Rectangle {
-        anchors.fill: parent
-        color: Theme.scrim
-    }
+    ModalBackdrop {}
 
     // The avatar, where the top bar has it (TopBar.qml: 120 px in, the
     // gear 56 px, 28 px between), over the scrim and ringed.
-    Item {
+    Avatar {
         x: pm.width - (120 + 56 + 28 + 56) * pm.u
         y: 60 * pm.u
         width: 56 * pm.u
-        height: width
-        Rectangle {
-            anchors.centerIn: parent
-            width: parent.width + 22 * pm.u
-            height: width
-            radius: width / 2
-            color: "transparent"
-            border.width: 6 * pm.u
-            border.color: Theme.ring
-        }
-        Avatar {
-            anchors.fill: parent
-            art: backend.header.art || ""
-            fill: backend.header.fill || Theme.raised2
-        }
+        highlighted: true
+        art: backend.header.art || ""
+
     }
 
-    Rectangle {
+    RoomGlass {
         id: panel
         objectName: "profileMenu"
         x: pm.width - 120 * pm.u - width
         y: 136 * pm.u
         width: 560 * pm.u
-        height: (32 + pm.rows.length * 84 + Math.max(0, pm.rows.length - 1) * 10) * pm.u
-        radius: 30 * pm.u
-        color: Theme.raised
+        height: actions.height + 2 * padding
+
+        // Fit the full player list between the avatar and the footer hints.
+        readonly property real rowHeight: Math.min(84 * pm.u,
+            (pm.height - y - 120 * pm.u - 2 * padding - (pm.rows.length - 1) * actions.spacing)
+            / Math.max(1, pm.rows.length))
 
         Column {
-            x: 16 * pm.u
-            y: 16 * pm.u
+            id: actions
+            x: panel.padding
+            y: panel.padding
+            width: panel.width - 2 * panel.padding
             spacing: 10 * pm.u
 
             Repeater {
@@ -68,8 +58,8 @@ Item {
                     readonly property bool focused: index === pm.current
                     readonly property bool person: modelData.kind === "profile"
                     objectName: "profileRow"
-                    width: 528 * pm.u
-                    height: 84 * pm.u
+                    width: actions.width
+                    height: panel.rowHeight
 
                     Rectangle {
                         visible: row.focused
@@ -96,7 +86,7 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         width: 48 * pm.u
                         art: row.modelData.art || ""
-                        fill: row.modelData.fill || Theme.raised2
+
                     }
                     Icon {
                         visible: !row.person

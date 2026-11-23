@@ -21,23 +21,20 @@ Item {
 
     visible: shown
 
-    Rectangle {
-        anchors.fill: parent
-        color: Theme.scrim
-    }
+    ModalBackdrop {}
 
     RoomGlass {
         id: box
         objectName: "dialogBox"
         anchors.centerIn: parent
-        width: 1040 * dlg.u
-        height: col.height + 112 * dlg.u
+        width: 928 * dlg.u + 2 * padding
+        height: col.height + 2 * padding
 
         Column {
             id: col
-            x: 56 * dlg.u
-            y: 56 * dlg.u
-            width: parent.width - 112 * dlg.u
+            x: box.padding
+            y: box.padding
+            width: parent.width - 2 * box.padding
 
             Text {
                 objectName: "dialogTitle"

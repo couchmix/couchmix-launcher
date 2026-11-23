@@ -30,11 +30,11 @@ Fader {
     }
 
     RoomGlass {
-        x: page.edge - 28 * page.u
-        y: page.headY - 24 * page.u
+        x: page.edge - padding
+        y: page.headY - padding
         width: page.width - 2 * x
         height: Math.min(page.floor, Math.max(buttons.y + buttons.height,
-                                              details.y + details.height)) + 24 * page.u - y
+                                              details.y + details.height)) + padding - y
     }
 
     Tile {

@@ -47,11 +47,11 @@ Fader {
 
     RoomGlass {
         anchors.fill: sectionsColumn
-        anchors.margins: -20 * set.u
+        anchors.margins: -padding
     }
     RoomGlass {
         anchors.fill: side
-        anchors.margins: -20 * set.u
+        anchors.margins: -padding
         visible: side.height > 0
     }
 
@@ -72,7 +72,7 @@ Fader {
                 objectName: "setSection"
                 width: 480 * set.u
                 height: 84 * set.u
-                focused: here && !set.pane
+                focused: !root.modalOpen && here && !set.pane
                 fill: !here ? "transparent" : Theme.light ? Qt.alpha(Theme.raised, 0.78) : set.focusedFill
 
                 Text {
@@ -215,7 +215,7 @@ Fader {
         width: side.width
         height: r.fact ? r.factH : (kind === "bar" ? 112 : 80) * set.u
         z: focused ? 1 : 0  // its ring over the rows around it
-        focused: row.focused === true
+        focused: !root.modalOpen && row.focused === true
         fill: focused ? set.focusedFill : "transparent"
 
         Rectangle {

@@ -31,11 +31,12 @@ class Theme(unittest.TestCase):
                     continue
                 self.assertEqual(ours[k], v, f"{mode} {k}")
 
-    def test_the_scrims_are_the_ground_part_see_through(self):
-        light = theme.THEMES["light"]
-        self.assertIn("#F4F4F1 86%", REF["theme"]["light"]["scrim"])
-        self.assertEqual(light["scrim"], "#DBF4F4F1")
-        self.assertEqual(theme.THEMES["dark"]["scrim"], "#DB121316")
+    def test_menus_dim_the_scene_in_both_palettes(self):
+        for mode in ("light", "dark"):
+            scrim = theme.THEMES[mode]["scrim"]
+            self.assertEqual(scrim[3:], theme.GRAPHITE["dark"][1:])
+            self.assertLess(int(scrim[1:3], 16), 128)
+            self.assertGreater(int(scrim[1:3], 16), 0)
 
     def test_the_ring_and_text_clear_their_contrast(self):
         for mode in ("light", "dark"):

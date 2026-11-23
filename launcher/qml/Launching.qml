@@ -20,17 +20,16 @@ Item {
     visible: shown
 
     RoomGlass {
-        anchors.centerIn: launchContent
-        width: Math.min(launching.width - 160 * launching.u,
-                        Math.max(504 * launching.u, title.implicitWidth + 96 * launching.u,
-                                 note.implicitWidth + 96 * launching.u))
-        height: launchContent.height + 72 * launching.u
+        anchors.fill: launchContent
+        anchors.margins: -padding
     }
 
     Column {
         id: launchContent
-        anchors.centerIn: parent
-        width: 960 * launching.u
+        anchors.horizontalCenter: parent.horizontalCenter
+        // Keep the cover and progress bar stationary when the slow-start note arrives.
+        y: (launching.height - track.y - track.height) / 2
+        width: Math.min(960 * launching.u, Math.max(track.width, title.implicitWidth, note.implicitWidth))
 
         Tile {
             objectName: "launchCover"
@@ -90,17 +89,17 @@ Item {
             }
         }
 
-        Item { width: 1; height: 36 * launching.u }
+        Item { width: 1; height: 36 * launching.u; visible: note.visible }
 
-        // Some games take a while: said from LAUNCH_SLOW_S. The space is
-        // kept, so nothing moves when it comes.
+        // Some games take a while: said from LAUNCH_SLOW_S.
         Text {
             id: note
             objectName: "launchNote"
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
             textFormat: Text.PlainText
-            text: launching.info.note || " "
+            visible: text !== ""
+            text: launching.info.note || ""
             color: Theme.text
             font.family: Theme.sans
             font.weight: Theme.medium

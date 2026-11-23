@@ -1,11 +1,4 @@
-// Add profile and Edit profile (milestone 017), built as Add a game is: the
-// heading and a line on what to do, the name's field with the avatar as it
-// will be beside it, one line under it (what went wrong, what's
-// happening), then the colour row and the name keyboard (osk.NAMES). The
-// chosen colour has a tick in its ink. Edit profile has Delete profile at
-// the colour row's right end. The focus is the ring with its gap of
-// ground, on the field, a colour, Delete profile or a key, moving in
-// 150 ms. The logic is couchmix_launcher/profiles.py, run by the backend.
+// Name keyboard, avatar chooser and profile actions. Controller navigation lives in profiles.py.
 import QtQuick
 
 Fader {
@@ -16,25 +9,22 @@ Fader {
     readonly property real gap: 12 * u
     readonly property real colW: (width - 2 * edge - 11 * gap) / 12
     readonly property real keyH: 72 * u
-    readonly property real dot: 64 * u
-    readonly property real dotGap: 24 * u
     readonly property var f: backend.pform
     readonly property bool shift: f.shift === true
-    readonly property var colors: f.colors || []
 
     function toneColor(t) {
         return t === "busy" ? Theme.sky : t === "bad" ? Theme.coral : t === "dim" ? Theme.muted : Theme.text
     }
 
     RoomGlass {
-        x: form.edge - 24 * form.u
-        y: 136 * form.u
+        x: form.edge - padding
+        y: heading.y - padding
         width: form.width - 2 * x
-        height: keys.y + keys.height + 24 * form.u - y
-        visible: form.f.area !== "avatars"
+        height: (form.f.area === "avatars" ? avatarGrid.y + avatarGrid.height : keys.y + keys.height) + padding - y
     }
 
     Text {
+        id: heading
         x: form.edge
         y: 160 * form.u
         textFormat: Text.PlainText
@@ -66,7 +56,7 @@ Fader {
             y: 276 * form.u
             width: 96 * form.u
             art: (form.f.avatar || {}).art || ""
-            fill: (form.f.avatar || {}).fill || Theme.raised2
+
         }
 
         Rectangle {
@@ -139,42 +129,18 @@ Fader {
             }
         }
 
-        // The colours, and Edit profile's Delete profile at the right.
         Item {
-            id: swatches
-            objectName: "profileColors"
+            id: actions
+            objectName: "profileActions"
             x: form.edge
             y: 440 * form.u
             width: form.width - 2 * form.edge
-            height: form.dot
+            height: 64 * form.u
 
-            Repeater {
-                model: form.colors
-                delegate: Rectangle {
-                    required property int index
-                    required property var modelData
-                    objectName: "profileColor"
-                    x: index * (form.dot + form.dotGap)
-                    width: form.dot
-                    height: width
-                    radius: width / 2
-                    color: modelData.fill
-                    Icon {
-                        visible: parent.modelData.chosen === true
-                        anchors.centerIn: parent
-                        width: 36 * form.u
-                        height: width
-                        path: Theme.icons.check
-                        color: parent.modelData.ink
-                        stroke: 2.6
-                    }
-                }
-            }
             Rectangle {
                 id: chooseAvatar
-                x: form.colors.length * (form.dot + form.dotGap)
                 width: avatarLabel.implicitWidth + 56 * form.u
-                height: form.dot
+                height: actions.height
                 radius: height / 2
                 color: Theme.raised
                 Text {
@@ -194,7 +160,7 @@ Fader {
                 visible: form.f.deletable === true
                 anchors.right: parent.right
                 width: delText.implicitWidth + 64 * form.u
-                height: form.dot
+                height: actions.height
                 radius: height / 2
                 color: Theme.raised
                 Text {
@@ -256,21 +222,16 @@ Fader {
             id: ring
             objectName: "profileFocus"
             readonly property string area: form.f.area || "keys"
-            readonly property int at: form.f.at || 0
-            readonly property bool onDelete: area === "colors" && at > form.colors.length
-            readonly property bool onAvatar: area === "colors" && at === form.colors.length
+            readonly property Item action: area === "avatar" ? chooseAvatar : area === "delete" ? del : null
             readonly property bool animate: form.active && root.live
-            readonly property real r: area === "field" ? field.radius
-                                      : area === "colors" ? height / 2 : 14 * form.u
-            x: area === "field" ? field.x
-               : onDelete ? swatches.x + del.x
-               : area === "colors" ? swatches.x + at * (form.dot + form.dotGap)
+            readonly property real r: area === "field" ? field.radius : action ? action.radius : 14 * form.u
+            x: area === "field" ? field.x : action ? actions.x + action.x
                : keys.x + (form.f.col || 0) * (form.colW + form.gap)
-            y: area === "field" ? field.y : area === "colors" ? swatches.y
+            y: area === "field" ? field.y : action ? actions.y
                : keys.y + Math.max(0, form.f.row || 0) * (form.keyH + form.gap)
-            width: area === "field" ? field.width : onDelete ? del.width : onAvatar ? chooseAvatar.width : area === "colors" ? form.dot
+            width: area === "field" ? field.width : action ? action.width
                    : (form.f.span || 1) * form.colW + ((form.f.span || 1) - 1) * form.gap
-            height: area === "field" ? field.height : area === "colors" ? form.dot : form.keyH
+            height: area === "field" ? field.height : action ? action.height : form.keyH
             Behavior on x { enabled: ring.animate; NumberAnimation { duration: Theme.quick; easing.type: Easing.OutCubic; onRunningChanged: backend.anim("focus", running) } }
             Behavior on y { enabled: ring.animate; NumberAnimation { duration: Theme.quick; easing.type: Easing.OutCubic; onRunningChanged: backend.anim("focus", running) } }
             Behavior on width { enabled: ring.animate; NumberAnimation { duration: Theme.quick; easing.type: Easing.OutCubic } }
@@ -294,12 +255,6 @@ Fader {
                 border.color: Theme.ground
             }
         }
-    }
-
-    RoomGlass {
-        anchors.fill: avatarGrid
-        anchors.margins: -22 * form.u
-        visible: form.f.area === "avatars"
     }
 
     Grid {
@@ -326,21 +281,13 @@ Fader {
                 Avatar {
                     anchors.centerIn: parent
                     width: 102 * form.u
+                    highlighted: choice.current
                     art: choice.modelData
                     scale: choice.current ? 1.18 : 1
                     Behavior on scale {
                         enabled: form.active && root.live
                         NumberAnimation { duration: Theme.quick; easing.type: Easing.OutCubic }
                     }
-                }
-                Rectangle {
-                    visible: choice.current
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.bottom: parent.bottom
-                    width: 44 * form.u
-                    height: 5 * form.u
-                    radius: height / 2
-                    color: Theme.text
                 }
             }
         }

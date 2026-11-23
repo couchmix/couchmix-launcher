@@ -7,18 +7,19 @@ Fader {
     readonly property var labels: info.labels || ({})
     readonly property color edge: Theme.light ? "#938878" : "#626368"
 
-    RoomGlass { anchors.fill: page }
+    RoomGlass {
+        anchors.fill: page
+        anchors.margins: -padding
+    }
 
     Item {
         id: page
         objectName: "testPage"
-        width: 1680 * test.u
-        height: 624 * test.u
+        width: 1560 * test.u
+        height: 540 * test.u
         anchors.centerIn: parent
 
         Column {
-            x: 64 * test.u
-            y: 54 * test.u
             width: 540 * test.u
             spacing: 12 * test.u
             Text {
@@ -44,8 +45,7 @@ Fader {
         }
 
         Column {
-            x: 64 * test.u
-            y: 239 * test.u
+            y: 185 * test.u
             width: 470 * test.u
             spacing: 25 * test.u
             Pressure { name: "lt"; level: test.info.lt || 0 }
@@ -67,7 +67,6 @@ Fader {
             objectName: "testPad"
             active: test.visible
             anchors.right: parent.right
-            anchors.rightMargin: 52 * test.u
             anchors.verticalCenter: parent.verticalCenter
             width: 920 * test.u
             height: 540 * test.u
@@ -85,9 +84,7 @@ Fader {
             objectName: "testHold"
             readonly property var info: test.info.hold || ({})
             readonly property bool held: info.held === true
-            x: 64 * test.u
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: 42 * test.u
             height: 84 * test.u
             spacing: 16 * test.u
 

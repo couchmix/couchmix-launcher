@@ -1,8 +1,8 @@
 // Who's playing? (milestone 017): with two or more profiles, at boot and
 // when the screen wakes from off. The title as the pairing screen's (64 px,
 // centred), then every profile's avatar in a row across the middle, its
-// name under it. The one playing last has the focus: the accent ring with
-// a gap of ground, and the scale a focused tile has, so one A carries on.
+// name under it. The one playing last has the focus: the outlined artwork
+// grows like a focused tile, so one A carries on.
 import QtQuick
 
 Fader {
@@ -13,15 +13,24 @@ Fader {
     readonly property var people: info.profiles || []
     readonly property int sel: info.focus || 0
     readonly property bool animate: active && root.live
+    readonly property real rowGap: 64 * u
     readonly property real gap: 40 * u
     // Up to five at full size; eight fit the 1680 px between the margins.
     readonly property real cell: Math.min(232 * u, (1680 * u - (people.length - 1) * gap) / Math.max(1, people.length))
     readonly property real side: Math.min(176 * u, cell - 40 * u)
 
+    RoomGlass {
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: heading.y - padding
+        width: Math.max(heading.width, players.width) + 2 * padding
+        height: players.y + players.height + padding - y
+    }
+
     Text {
+        id: heading
         objectName: "whosTitle"
         anchors.horizontalCenter: parent.horizontalCenter
-        y: 228 * who.u
+        y: (who.height - height - who.rowGap - players.height) / 2
         textFormat: Text.PlainText
         text: who.info.title || ""
         color: Theme.text
@@ -32,9 +41,10 @@ Fader {
     }
 
     Row {
+        id: players
         objectName: "whosRow"
         anchors.horizontalCenter: parent.horizontalCenter
-        y: 548 * who.u - who.side / 2 - 40 * who.u
+        y: heading.y + heading.height + who.rowGap
         spacing: who.gap
 
         Repeater {
@@ -46,7 +56,7 @@ Fader {
                 readonly property bool focused: index === who.sel
                 objectName: "whosProfile"
                 width: who.cell
-                height: who.side + 120 * who.u
+                height: name.y + name.height
 
                 Item {
                     id: disc
@@ -66,25 +76,16 @@ Fader {
                         }
                     }
 
-                    // The ring: 6 px of accent, 5 px of ground inside it.
-                    Rectangle {
-                        visible: person.focused
-                        anchors.centerIn: parent
-                        width: parent.width + 22 * who.u
-                        height: width
-                        radius: width / 2
-                        color: "transparent"
-                        border.width: 6 * who.u
-                        border.color: Theme.ring
-                    }
                     Avatar {
                         anchors.fill: parent
+                        highlighted: person.focused
                         art: person.modelData.art || ""
-                        fill: person.modelData.fill || Theme.raised2
+
                     }
                 }
                 Component.onDestruction: if (grow.running) backend.anim("focus", false)
                 Text {
+                    id: name
                     objectName: "whosName"
                     anchors.horizontalCenter: parent.horizontalCenter
                     y: who.side + 44 * who.u

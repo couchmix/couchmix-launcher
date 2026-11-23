@@ -20,7 +20,7 @@ Fader {
 
     RoomGlass {
         anchors.fill: page
-        anchors.margins: -28 * root.u
+        anchors.margins: -padding
     }
 
     Column {
@@ -111,15 +111,15 @@ Fader {
             }
         }
 
-        Item { width: 1; height: 64 * join.u }
+        Item { width: 1; height: 64 * join.u; visible: action.visible }
 
-        // Its place is kept while it joins, so nothing moves when it comes.
         Item {
+            id: action
+            visible: join.done && (join.info.button || "") !== ""
             width: parent.width
             height: 84 * join.u
             Ringed {
                 objectName: "joinButton"
-                visible: join.done && (join.info.button || "") !== ""
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: 300 * join.u
                 height: 84 * join.u

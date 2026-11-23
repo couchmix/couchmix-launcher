@@ -840,7 +840,7 @@ def living_room(ctx, pad, sup, system, to, probe, blocks):
 
 def profiles_part(ctx, pad, sup, system, to, probe):
     """Milestone 017: the avatar's profile menu, Add profile typed on the
-    pad with a colour, home as the new profile, Edit profile with Delete
+    pad, home as the new profile, Edit profile with Delete
     and its question, a switch with a game suspended and its question,
     Who's playing after the screen was off and at boot (the launcher
     started again with the runtime directory's mark gone), and the new
@@ -857,13 +857,14 @@ def profiles_part(ctx, pad, sup, system, to, probe):
     t = pad.press("confirm", 0.3)  # Add profile
     ctx.check("add_profile_opens", ctx.wait_log("profile_form_open", t, timeout=2, id=None))
     ctx.shot("58-profile-add")
-    for a in prof.plan("Sam", color=4, start=1):  # Blue; Player 1 has the first
+    for a in prof.plan("Sam"):
         pad.press(a, 0.05)
     time.sleep(0.3)
     ctx.shot("59-profile-add-typed")
     t = pad.press("start", 0.1)
     sub = ctx.wait_log("profile_submit", t, timeout=2)
-    ctx.check("add_profile_sends_the_name_and_colour", sub and (sub["name"], sub["color"]) == ("Sam", 4), sub)
+    ctx.check("add_profile_sends_the_name_and_avatar", sub and sub["name"] == "Sam"
+              and sub["avatar"] in range(len(prof.AVATARS)), sub)
     switched = ctx.wait_log("profile", t, timeout=3, ours=True)
     sam = switched and switched["id"]
     ctx.check("switches_to_the_new_profile", sam and sup.call("status").get("profile") == sam, switched)
@@ -879,8 +880,7 @@ def profiles_part(ctx, pad, sup, system, to, probe):
     t = pad.press("confirm", 0.3)  # Edit profile
     ctx.check("edit_profile_opens", ctx.wait_log("profile_form_open", t, timeout=2, id=sam, deletable=True))
     pad.press("up", 0.1)
-    for _ in range(9):
-        pad.press("right", 0.04)
+    pad.press("right", 0.1)
     ctx.shot("62-profile-edit")
     t = pad.press("confirm", 0.3)
     ctx.check("delete_asks", ctx.wait_log("confirm_open", t, timeout=2, cmd="delete_profile"))

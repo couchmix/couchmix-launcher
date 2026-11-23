@@ -32,6 +32,7 @@ Item {
     // Something to choose is on screen: dialogs, the power menu and toasts
     // go only over it.
     readonly property bool screens: look === "content"
+    readonly property bool modalOpen: picker.visible || dialog.visible || power.visible
 
     readonly property int fade: Theme.fade  // Fader.qml's
     readonly property color ground: Theme.ground  // what test_settings_ui reads
@@ -210,11 +211,13 @@ Item {
     // The TV's modes, over Settings (under a dialog: the Keep question
     // follows a choice, once the picker has closed).
     Picker {
+        id: picker
         anchors.fill: parent
         shown: root.screens && (root.screen === "settings" || root.screen === "setuptv")
     }
 
     Dialog {
+        id: dialog
         anchors.fill: parent
         shown: root.screens && backend.dialog.kind !== undefined
     }
@@ -222,6 +225,7 @@ Item {
     // The power menu, and the screen while the console restarts or shuts
     // down.
     Power {
+        id: power
         anchors.fill: parent
         shown: root.screens
     }

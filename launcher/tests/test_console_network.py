@@ -738,7 +738,7 @@ class Setup(NetBase):
         c.type_text("Sam")
         self.press("start")
         self.assertEqual(self.sup.last("edit_profile"), {"cmd": "edit_profile", "id": "default", "name": "Sam",
-                                                         "color": 0, "avatar": c.current()["avatar"]})
+                                                         "avatar": c.current()["avatar"]})
         c.on_sup({"reply_to": "edit_profile", "ok": True})
         # The TV check.
         self.assertEqual(c.screen, "setuptv")
@@ -902,7 +902,7 @@ class Setup(NetBase):
         self.assertEqual((c.pform.pid, c.pform.kb.text), ("default", "Sam"))
         self.press("start")
         self.assertEqual(self.sup.last("edit_profile"), {"cmd": "edit_profile", "id": "default", "name": "Sam",
-                                                         "color": 0, "avatar": c.current()["avatar"]})
+                                                         "avatar": c.current()["avatar"]})
         c.on_sup({"reply_to": "edit_profile", "ok": True})
         self.assertEqual((c.screen, c.step_text()), ("setuptv", "Step 4 of 4"))
 

@@ -55,7 +55,7 @@ with your own password), and the setup is undone at its step 3.
      nothing; on a pad with analogue triggers it follows the pull. Does
      ZL light ZL on screen (not ZR)?
    - No Rumble button any more.
-4. **Edit profile's hints.** Avatar > Edit profile, up to the colours and
+4. **Edit profile's hints.** Avatar > Edit profile, up to Choose avatar and
    right to Delete profile: the hints say "A Delete profile" (and "X
    Delete" for a letter). B leaves.
 5. **The Network screen.** Settings > Network: Azule, Connected, its
@@ -88,7 +88,7 @@ with your own password), and the setup is undone at its step 3.
    '{"cmd": "setup", "run": true}'`. Then, with "Step N of 4" at the top:
    1. the pairing screen, the 8BitDo listed: A is Next;
    2. Wi-Fi is skipped (the Pi is online);
-   3. Who's playing: the profile playing, its name and colour as they
+   3. Who's playing: the profile playing, its name and avatar as they
       are, the keyboard's last key reading Next. Press + (Start) to keep
       them, so the console ends as it was;
    4. "Does this look right?": Keep. Choose another opens the TV modes;
@@ -112,11 +112,11 @@ From the sofa, with the 8BitDo. The console has one profile, Player 1
 (your saves and playtime from before). Afterwards keep the second profile
 or delete it, as you like.
 
-1. **One profile looks as before.** Home is as it was, but the avatar is a
-   red P (Player 1). Up, then A on it: the menu has Player 1 (ticked), Add
+1. **One profile looks as before.** Home is as it was, but the avatar is the
+   illustration for Player 1. Up, then A on it: the menu has Player 1 (ticked), Add
    profile and Edit profile. B closes it.
 2. **Make a second profile.** Add profile: type a name with the pad (Y is
-   Shift; a name starts with a capital by itself), go up to the colours
+   Shift; a name starts with a capital by itself), go up to Choose avatar
    and pick one, then Done (or + on the pad). It switches to the new
    profile at once: home is in the library's order, nothing played.
 3. **Play the same game as both.** As the new profile, start Planetoid,
@@ -129,10 +129,9 @@ or delete it, as you like.
 5. **Who's playing.** Restart the console (Settings > Power): with two
    profiles, "Who's playing?" comes up, the last one focused, and one A
    carries on. It also comes up when the screen wakes from off.
-6. **Edit and delete.** Edit profile: change the name or colour. Delete
-   profile is at the colour row's right end and asks "Delete X and X's
-   saves?", starting on Cancel. Does the form read right, and are the
-   eight colours the right ones?
+6. **Edit and delete.** Edit profile: change the name or avatar. Delete
+   profile is to the right of Choose avatar and asks "Delete X and X's
+   saves?", starting on Cancel.
 
 ## Milestone 016: dim and wake, and the test screen (about 10 minutes)
 

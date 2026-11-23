@@ -273,6 +273,12 @@ class Screens(Driver, unittest.TestCase):
         self.tap("a")
         self.tap("a")  # the picker
         self.assertTrue(self.item("picker").isVisible())
+
+        def has_focus_ring(name):
+            return any(it.objectName() == "ring" for it, _ in self.drawn(self.item(name)))
+
+        self.assertFalse(has_focus_ring("setPane"))
+        self.assertTrue(has_focus_ring("picker"))
         v = self.backend.views["picker"]
         self.assertEqual((len(v["rows"]), v["more"]), (7, f"1–7 of {len(la.output()['modes'])}"))
         self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["A", "Select"]])
@@ -286,6 +292,7 @@ class Screens(Driver, unittest.TestCase):
         self.both("settings-display-picker-scrolled", lambda m: self.readable("picker"))
         self.tap("b")
         self.assertFalse(self.item("picker").isVisible())
+        self.assertTrue(has_focus_ring("setPane"))
         self.assertEqual((la.screen, la.pane_key), ("settings", ("modes",)))
 
     def test_a_display_mode_tried_kept_and_undone(self):

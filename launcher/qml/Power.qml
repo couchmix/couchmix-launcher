@@ -18,25 +18,22 @@ Item {
 
     visible: shown && (menu || going)
 
-    Rectangle {
-        anchors.fill: parent
+    ModalBackdrop {
         visible: pwr.menu
-        color: Theme.scrim
     }
 
-    Rectangle {
+    RoomGlass {
+        id: panel
         objectName: "powerMenu"
         visible: pwr.menu
         anchors.centerIn: parent
         width: 560 * pwr.u
-        height: rows.y + rows.height + 16 * pwr.u
-        radius: 30 * pwr.u
-        color: Theme.raised
+        height: rows.y + rows.height + padding
 
         Text {
             objectName: "powerTitle"
-            x: 47 * pwr.u  // the rows' words: 16 px of panel, then 31 into the row
-            y: (16 + 42) * pwr.u - height / 2
+            x: panel.padding + 31 * pwr.u
+            y: panel.padding + 42 * pwr.u - height / 2
             textFormat: Text.PlainText
             text: pwr.info.title || ""
             color: Theme.text
@@ -47,8 +44,9 @@ Item {
 
         Column {
             id: rows
-            x: 16 * pwr.u
-            y: 100 * pwr.u
+            x: panel.padding
+            y: panel.padding + 84 * pwr.u
+            width: panel.width - 2 * panel.padding
             spacing: 10 * pwr.u
             Repeater {
                 model: pwr.items
@@ -56,7 +54,7 @@ Item {
                     required property int index
                     required property string modelData
                     objectName: "powerRow"
-                    width: 528 * pwr.u
+                    width: rows.width
                     height: 84 * pwr.u
                     focused: index === (pwr.info.focus || 0)
                     fill: focused ? Theme.raised2 : "transparent"

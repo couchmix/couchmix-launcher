@@ -23,7 +23,7 @@ Fader {
 
     RoomGlass {
         anchors.fill: page
-        anchors.margins: -28 * root.u
+        anchors.margins: -padding
     }
 
     Column {

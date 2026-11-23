@@ -57,7 +57,7 @@ Profiles (milestone 017): the supervisor keeps them and the active one, and
 saves, playtime and the library's recent order are the active profile's.
 The top bar's avatar is the active profile's; A on it opens the profile
 menu (pmenu): every profile, Add profile, Edit profile. Add and Edit are a
-screen of their own (profile): the name on the keyboard and a colour, and
+screen of their own (profile): a name keyboard and an avatar picker, and
 Edit has Delete profile. Choosing another profile with a game suspended
 asks to close it first. With two or more profiles, Who's playing (whos)
 comes up at boot and when the screen wakes from off. With one profile it
@@ -129,7 +129,6 @@ WHOS_TITLE = "Who's playing?"
 PROFILE_ERRORS = {"bad_name": "That name can't be used. Try another.",
                   "name_taken": "Another profile has that name.",
                   "too_many": f"There can be {prof.MAX} profiles at most.",
-                  "bad_color": "That colour can't be used.",
                   "no_such_profile": "That profile isn't there anymore.",
                   "last_profile": "The last profile can't be deleted."}
 ROOM_BACKGROUNDS = {"auto": "Automatic", "dawn": "Dawn", "midday": "Midday",
@@ -668,12 +667,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # are back (look), with nothing to press until the launch is gone.
         self.cancelling = False
         # Profiles (milestone 017), as the supervisor says: [{id, name,
-        # color}], the active one's id, and whether it has profiles at all
+        # avatar}], the active one's id, and whether it has profiles at all
         # (None: not said yet; False: one from before them).
         self.profiles = []
         self.profile = None
         self.has_profiles = None
         self.pmenu = None  # the profile menu, under the avatar: {"idx"}
+        self.legacy_profile_colors = False  # older supervisors require a colour on add_profile
         self.pform = None  # Add or Edit profile (profiles.Form), the "profile" screen
         self.whos = None  # Who's playing: {"idx", "why"}, up or due once the pairing screen closes
         self.profile_sent = None  # a set_profile of ours on its way: the id
@@ -1920,7 +1920,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     # ── profiles (milestone 017) ──
     def current(self):
-        """The active profile, {id, name, color}, or None."""
+        """The active profile, {id, name, avatar}, or None."""
         return next((p for p in self.profiles if p["id"] == self.profile), None)
 
     def profile_name(self, pid):
@@ -1936,13 +1936,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return
         old = self.profile
         ps = []
-        for p in dicts(msg.get("profiles"))[:prof.MAX * 2]:
+        listed = dicts(msg.get("profiles"))[:prof.MAX * 2]
+        for p in listed:
             pid = string(p.get("id"))
             if pid and pid not in {q["id"] for q in ps}:
-                c = p.get("color")
                 ps.append({"id": safe(pid, 64), "name": safe(p.get("name") or "Player", 40),
-                           "color": c if isinstance(c, int) and not isinstance(c, bool) else 0,
                            "avatar": prof.avatar_index(p)})
+        self.legacy_profile_colors = any("color" in p for p in listed)
         self.profiles = ps
         self.has_profiles = True
         ids = [p["id"] for p in ps]
@@ -2122,19 +2122,17 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     # Add profile and Edit profile.
     def open_pform(self, pid):
-        """The name on the keyboard and a colour. Edit has Delete profile,
+        """The name keyboard and avatar chooser. Edit has Delete profile,
         unless it's the last profile, or its game is suspended (that save
         is its)."""
         if pid:
             p = next((p for p in self.profiles if p["id"] == pid), None)
             if not p:
                 return
-            self.pform = prof.Form(pid, p["name"], p["color"],
+            self.pform = prof.Form(pid, p["name"],
                                    deletable=len(self.profiles) > 1 and self.state != "paused", avatar=p["avatar"])
         else:
-            used = {p["color"] for p in self.profiles}
-            free = [i for i in range(len(prof.COLORS)) if i not in used]
-            self.pform = prof.Form(None, "", free[0] if free else 0, avatar=prof.random_avatar(self.profiles))
+            self.pform = prof.Form(avatar=prof.random_avatar(self.profiles))
         self.bar = "avatar"  # where B comes back to
         self.set_screen("profile")
         self.log("profile_form_open", id=pid, deletable=self.pform.deletable)
@@ -2151,7 +2149,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.set_screen("home")
         if f.area == "avatars":
             if action == "back":
-                f.area = "colors"
+                f.area = "avatar"
             elif action == "confirm":
                 f.press()
             elif action in osk.MOVES:
@@ -2208,8 +2206,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             f.error = netsetup.WAITING
             return
         cmd = {"cmd": "edit_profile", "id": f.pid} if f.pid else {"cmd": "add_profile"}
-        self.log("profile_submit", id=f.pid, name=name, color=f.color)
-        if self.sup.send(**cmd, name=name, color=f.color, avatar=f.avatar):
+        if not f.pid and self.legacy_profile_colors:
+            cmd["color"] = 0
+        self.log("profile_submit", id=f.pid, name=name, avatar=f.avatar)
+        if self.sup.send(**cmd, name=name, avatar=f.avatar):
             sent = f.pending = self.clock()
             self.timer(ADD_TIMEOUT_S, lambda: self.pform_timeout(sent))
         else:
@@ -3327,7 +3327,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if not p:
             return {"initial": PROFILE_INITIAL, **step}
         a = prof.avatar(p)
-        return {"art": a["art"], "fill": a["fill"], "name": safe(a["name"], 40), **step}
+        return {"art": a["art"], "name": safe(a["name"], 40), **step}
 
     def pmenu_view(self):
         """The profile menu: its rows ({kind: profile, add or edit, label,
@@ -3338,8 +3338,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         for kind, pid in self.pmenu_items():
             if kind == "profile":
                 p = next(p for p in self.profiles if p["id"] == pid)
-                rows.append({"kind": kind, "label": p["name"], "check": pid == self.profile, **{
-                    k: v for k, v in prof.avatar(p).items() if k in ("art", "fill")}})
+                rows.append({"kind": kind, "label": p["name"], "check": pid == self.profile,
+                             "art": prof.avatar(p)["art"]})
             else:
                 rows.append({"kind": kind, "label": "Add profile" if kind == "add" else "Edit profile",
                              "check": False})
@@ -3354,8 +3354,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def pform_view(self):
         """Add or Edit profile: the name (as kb_view has the address), the
-        avatar as it will be, the colours, and where the focus is (area
-        "field", "colors" or "keys")."""
+        avatar preview and current focus."""
         f = self.pform
         if self.screen != "profile" or not f:
             return {}
@@ -3366,21 +3365,18 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             note, tone = f.error, "bad"
         else:
             note, tone = "", "dim"
-        c = prof.color(f.color)
         return {"title": "Who's playing?" if f.setup else "Edit profile" if f.pid else "Add profile",
-                "line": "Choose a name, avatar and colour.",
+                "line": "Choose a name and avatar.",
                 "avatars": list(prof.AVATARS) if f.area == "avatars" else [],
                 "avatarCursor": f.avatar_cursor, "avatarColumns": prof.AVATAR_COLUMNS,
                 "text": kb.text, "cursor": kb.cursor, "before": kb.before(), "after": kb.after(),
                 "utf16_cursor": kb.utf16_cursor(), "shift": kb.shift, "area": f.area,
                 "row": kb.row if k else -1, "col": k.col if k else 0, "span": k.span if k else osk.COLS,
-                "colors": [{"fill": x["fill"], "ink": x["ink"], "chosen": i == f.color}
-                           for i, x in enumerate(prof.COLORS)],
-                "at": f.at, "deletable": f.deletable, "note": note, "tone": tone,
+                "deletable": f.deletable, "note": note, "tone": tone,
                 # The keyboard's Done key, as the hints have it: the setup's
                 # step goes on, it isn't done (milestone 018's review).
                 "done": "Next" if f.setup else "",
-                "avatar": {"art": prof.AVATARS[f.avatar], "fill": c["fill"]}}
+                "avatar": {"art": prof.AVATARS[f.avatar]}}
 
     def page_status_view(self):
         """Game info's state line and progress, apart from the rest of

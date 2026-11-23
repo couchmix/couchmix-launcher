@@ -32,8 +32,11 @@ Fader {
     // The grid's window: from the top of the focus ring on the first row
     // to a quarter of the way into the third.
     readonly property real peek: Math.round(tile / u / 4) * u
-    readonly property real viewTop: rowTop - grow - 18 * u
-    readonly property real viewBottom: rowTop + 2 * pitch + peek
+    readonly property real focusInset: grow + 18 * u
+    readonly property real viewTop: rowTop - focusInset
+    readonly property int lastVisibleRow: Math.max(0, rowOf(tiles.count - 1) - firstRow)
+    readonly property real viewBottom: rowTop + Math.min(2 * pitch + peek,
+                                                         lastVisibleRow * pitch + tile + focusInset)
 
     function colOf(i) { return i % cols }
     function rowOf(i) { return Math.floor(i / cols) }
@@ -41,14 +44,15 @@ Fader {
     // The heading's line is 1.1 high, from 160 px down; the sort order sits
     // on its baseline.
     RoomGlass {
-        x: all.edge - 28 * all.u
-        y: 136 * all.u
+        x: all.edge - all.focusInset - padding
+        y: heading.y - padding
         width: all.width - 2 * x
-        height: all.viewBottom + 16 * all.u - y
+        height: all.viewBottom + padding - y
     }
 
     Text {
-        x: all.edge
+        id: heading
+        x: all.edge - all.focusInset
         y: (160 + 0.55 * 48) * all.u - height / 2
         textFormat: Text.PlainText
         text: "All games"
@@ -62,7 +66,7 @@ Fader {
     Row {
         objectName: "allSort"
         anchors.right: parent.right
-        anchors.rightMargin: all.edge
+        anchors.rightMargin: all.edge - all.focusInset
         y: 172.6 * all.u
         spacing: 12 * all.u
         Icon {
@@ -83,13 +87,10 @@ Fader {
         }
     }
 
-    // Behind the Options menu: the ground's scrim over the heading and the
-    // top bar. The grid has one of its own, under the focused tile.
-    Rectangle {
-        anchors.fill: parent
+    // Keep the selected game clear above the menu backdrop.
+    ModalBackdrop {
         z: 1
         visible: all.menuOpen
-        color: Theme.scrim
     }
 
     Item {
@@ -112,6 +113,7 @@ Fader {
             }
 
             Repeater {
+                id: tiles
                 model: backend.allTiles
 
                 delegate: Tile {
@@ -140,6 +142,7 @@ Fader {
                     // the grid slides, the row on its way out too.
                     visible: r >= all.firstRow - (slide.running ? 1 : 0) && r <= all.firstRow + (slide.running ? 3 : 2)
                     z: focused && all.menuOpen ? 2 : 0
+                    opacity: all.menuOpen && !focused ? 0.22 : 1
                     ring: focused && all.ringOn
 
                     Behavior on size {
@@ -148,16 +151,6 @@ Fader {
                     }
                     Component.onDestruction: if (grow.running) backend.anim("focus", false)
                 }
-            }
-
-            // The menu's scrim over the other tiles, under the focused one.
-            Rectangle {
-                y: -grid.y
-                width: view.width
-                height: view.height
-                z: 1
-                visible: all.menuOpen
-                color: Theme.scrim
             }
         }
     }

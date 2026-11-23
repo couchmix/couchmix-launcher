@@ -1074,6 +1074,7 @@ class Headless(Driver, unittest.TestCase):
         drawn = clear_of_hints("pairPage")
         self.assertEqual(len([it for it in self.item("pairRows").childItems() if it.objectName() == "pairRow"]),
                          console.PAIR_ROWS)
+        self.assertGreaterEqual(self.box(self.item("pairTitle"))[1], 160, "clear of a two-line notification")
         self.shot("pairing-full")
 
     def test_a_bug_on_one_message_doesnt_stop_the_screen(self):

@@ -18,7 +18,7 @@ from couchmix_bench import BenchProfiles  # noqa: E402
 
 class FakeSup:
     def __init__(self, names):
-        self.profiles = [{"id": f"p{i}", "name": n, "color": 0} for i, n in enumerate(names)]
+        self.profiles = [{"id": f"p{i}", "name": n, "avatar": i} for i, n in enumerate(names)]
         self.active = "p0"
         self.deleted = []
 
@@ -31,7 +31,7 @@ class FakeSup:
             return {"ok": True}
         if cmd == "add_profile":
             pid = f"p{len(self.profiles) + 10}"
-            self.profiles.append({"id": pid, "name": kw["name"], "color": kw["color"]})
+            self.profiles.append({"id": pid, "name": kw["name"], "avatar": 0})
             return {"ok": True, "id": pid}
         if cmd == "status":
             return {"ok": True, "profile": self.active}

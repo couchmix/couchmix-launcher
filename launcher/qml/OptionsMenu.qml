@@ -9,11 +9,13 @@ RoomGlass {
     property int current: 0
 
     width: 560 * u
-    height: (32 + items.length * 84 + Math.max(0, items.length - 1) * 10) * u
+    height: actions.height + 2 * padding
 
     Column {
-        x: 16 * menu.u
-        y: 16 * menu.u
+        id: actions
+        x: menu.padding
+        y: menu.padding
+        width: menu.width - 2 * menu.padding
         spacing: 10 * menu.u
 
         Repeater {
@@ -24,7 +26,7 @@ RoomGlass {
                 required property string modelData
                 readonly property bool focused: index === menu.current
                 objectName: "optionRow"
-                width: 528 * menu.u
+                width: actions.width
                 height: 84 * menu.u
 
                 // The ring: 6 px of accent outside the row.
