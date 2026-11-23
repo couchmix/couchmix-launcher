@@ -38,6 +38,7 @@ import threading
 import time
 import types
 import unittest
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -166,6 +167,23 @@ class Layouts(unittest.TestCase):
             pos = ci.Pad(1, None, "k", None, "Pad", 5, True, layout).buttons
             self.assertEqual([pos[b] for b in range(4)], ["confirm", "back", "x", "y"], layout)
         self.assertEqual({b: a for b, a in nin.items() if b > 3}, {b: a for b, a in ci.BUTTONS.items() if b > 3})
+
+    def test_switch_pro_with_legacy_sdl_face_bindings_on_rock(self):
+        sdl = object.__new__(ci.SDL)
+        binds = [types.SimpleNamespace(type=1, a=1), types.SimpleNamespace(type=1, a=0)]
+        sdl.lib = types.SimpleNamespace(SDL_GameControllerGetBindForButton=lambda gc, b: binds[b])
+        identity = {"vendor": "057e", "product": "2009", "version": "8000",
+                    "name": "Nintendo Switch Pro Controller"}
+        p = ci.Pad(1, None, "k", "event4", "Pro Controller", 12, True, "nintendo")
+        with patch.object(ci, "read_sys", lambda path: identity[os.path.basename(path)]):
+            p.swap_ab = sdl.switch_ab_reversed(p.gc, p.node)
+            self.assertEqual([p.buttons[p.position(b)] for b in (0, 1, 3, 2)],
+                             ["confirm", "back", "x", "y"])
+            binds.reverse()
+            self.assertFalse(sdl.switch_ab_reversed(p.gc, p.node))
+            binds.reverse()
+            identity["version"] = "0001"
+            self.assertFalse(sdl.switch_ab_reversed(p.gc, p.node))
 
     def test_reports_in_what_was_read(self):
         ev = ci.EVENT.pack
@@ -470,6 +488,9 @@ class FakeSDL:
 
     def identity(self, gc):
         return next(d[2] for d in self.devices.values() if f"gc{d[0]}" == gc)
+
+    def switch_ab_reversed(self, gc, node):
+        return False
 
     def remapped(self, gc):
         return 8, True
