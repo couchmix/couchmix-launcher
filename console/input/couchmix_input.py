@@ -775,6 +775,18 @@ class SDL:
         guide = bind.a if bind.type == 1 else None
         return gc, name, node, guide, bind.type != 0
 
+    def switch_ab_reversed(self, gc, node):
+        # On the ROCK's version-8000 hid-nintendo device the kernel reports
+        # bottom/right as BTN_SOUTH/EAST (raw buttons 0/1). Some SDL2 DBs
+        # still map those raw buttons as if the driver reported letters.
+        base = f"/sys/class/input/{node}/device"
+        if (read_sys(base + "/id/vendor") != "057e" or read_sys(base + "/id/product") != "2009"
+                or read_sys(base + "/id/version") != "8000"
+                or read_sys(base + "/name") != "Nintendo Switch Pro Controller"):
+            return False
+        south, east = (self.lib.SDL_GameControllerGetBindForButton(gc, b) for b in (0, 1))
+        return south.type == east.type == 1 and (south.a, east.a) == (1, 0)
+
     def remapped(self, gc):
         bind = self.lib.SDL_GameControllerGetBindForButton(gc, GUIDE)
         return (bind.a if bind.type == 1 else None), bind.type != 0
@@ -1018,6 +1030,7 @@ class Pad:
         self.guide = guide  # the raw joystick button Home is mapped from, or None
         self.has_home = has_home
         self.layout = layout
+        self.swap_ab = False
         self.buttons = LAYOUT_BUTTONS.get(layout, BUTTONS)  # SDL button -> action
         self.identity = {}  # SDL's type, vendor and product, for the log
         self.fd = None  # our own read-only handle on its event node, to wake on
@@ -1044,6 +1057,9 @@ class Pad:
         self.rumble_path = None  # "hidraw" or "sdl", once worked out
         self.sdl_due = None
         self.triggers_moved = False
+
+    def position(self, button):
+        return 1 - button if self.swap_ab and button in (0, 1) else button
 
     def state(self):
         return {"event": "pad_state", "key": self.key, "layout": self.layout,
@@ -1299,6 +1315,8 @@ class Service:
             elif typ == S.CREMAPPED and which in self.pads:
                 p = self.pads[which]
                 p.guide, p.has_home = self.sdl.remapped(p.gc)
+                if p.node and p.layout == "nintendo":
+                    p.swap_ab = self.sdl.switch_ab_reversed(p.gc, p.node)
             elif typ in (S.CBUTTONDOWN, S.CBUTTONUP):
                 p = self.pads.get(which)
                 if not p:
@@ -1308,6 +1326,7 @@ class Service:
                         self.pad_moved(p, button=a, down=b == 1)
                         self.emit(self.actions.button(which, "home", b == 1, time.monotonic()))
                 else:
+                    a = p.position(a)
                     self.pad_moved(p, button=a, down=b == 1)
                     if a in p.buttons:
                         self.emit(self.actions.button(which, p.buttons[a], b == 1, time.monotonic(),
@@ -1348,6 +1367,8 @@ class Service:
             key = (node_key(node) if node else "") or f"sdl-{iid}"
             ctype, vendor, product = self.sdl.identity(gc)
             p = Pad(iid, gc, key, node, name, guide, has_home, layout_of(ctype, vendor))
+            if node and p.layout == "nintendo":
+                p.swap_ab = self.sdl.switch_ab_reversed(gc, node)
             p.identity = {"type": ctype, "vendor": f"{vendor:04x}", "product": f"{product:04x}"}
             self.pad_added(p)
 
@@ -1589,7 +1610,7 @@ class Service:
         if self.sdl and p.gc:
             # From SDL itself, which reads the raw buttons through the
             # mapping: Guide too, without the hold on its events' release.
-            p.down = {b for b in range(len(PAD_BUTTONS)) if self.sdl.button(p.gc, b)}
+            p.down = {p.position(b) for b in range(len(PAD_BUTTONS)) if self.sdl.button(p.gc, b)}
             p.axes = [self.sdl.axis(p.gc, a) for a in range(len(PAD_AXES))]
         self.testing[c] = key
         self.log("pad_test", key=key)
