@@ -59,15 +59,12 @@ class Base(Driver):
         self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
         return la
 
-    def mode(self, mode):
-        self.backend.wrap(self.la.set_appearance)(mode)
-
     def both(self, name):
         """A shot of what's on screen in light and in dark, back in light."""
         for mode in MODES:
-            self.mode(mode)
+            self.look(mode)
             self.shot(f"{name}-{mode}")
-        self.mode("light")
+        self.look("light")
 
     def fake_call(self, msg):
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -129,7 +126,6 @@ class Design(Base, unittest.TestCase):
 
     def test_all_games_in_both_modes(self):
         la = self.start("design")
-        la.background = "midday"  # stable screenshot reference
         self.assertTrue(self.pump(lambda: la.downloads.get("snowline")))
         # From home: its last tile.
         self.tap("right", len(la.row_items()) - 1)
@@ -141,7 +137,7 @@ class Design(Base, unittest.TestCase):
         self.assertEqual((snow["brief"], snow["tone"], snow["icon"], snow["progress"]), ("35%", "sky", "busy", 0.35))
         self.assertEqual(la.hints(), [("+", "Options"), ("B", "Back"), ("A", "Start")])
         for mode in MODES:
-            self.mode(mode)
+            self.look(mode)
             self.matches(f"G-AllGames-{mode}", f"design-all-{mode}")
 
 

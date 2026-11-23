@@ -614,7 +614,7 @@ class Backend(QObject):
                 v = fn(c)
                 if name == "home":
                     rows = self.row_.rows
-                    v["hasBackdrop"] = bool(rows and rows[v["focus"]]["cover"].get("backdrop"))
+                    v["backdrop"] = rows[v["focus"]]["cover"].get("backdrop", "") if rows else ""
             except Exception as e:  # noqa: BLE001
                 self.error(name, e)
                 continue
@@ -645,6 +645,15 @@ class Backend(QObject):
                  "action": k.action or ""} for r, row in enumerate(osk.PASSWORD) for k in row]
 
     passLayout = Property("QVariantList", _pass_layout, constant=True)
+
+    @Slot(int)
+    def setLocalHour(self, hour):
+        if hour != self.console.local_hour:
+            self.console.local_hour = hour
+            theme = self.console.theme_view()
+            if theme != self.views["theme"]:
+                self.views["theme"] = theme
+                self.themeChanged.emit()
 
     @Slot(str, bool)
     def anim(self, name, running):

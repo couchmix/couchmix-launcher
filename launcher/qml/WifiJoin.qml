@@ -18,6 +18,11 @@ Fader {
     readonly property string track: "M12 4a8 8 0 1 1 0 16a8 8 0 1 1 0-16z"
     readonly property string arcPath: "M12 4a8 8 0 0 1 8 8"
 
+    RoomGlass {
+        anchors.fill: page
+        anchors.margins: -28 * root.u
+    }
+
     Column {
         id: page
         objectName: "joinPage"

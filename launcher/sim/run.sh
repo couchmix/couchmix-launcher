@@ -79,12 +79,13 @@ fi
 PATH="$FAKES:$PATH" PYTHONPATH="$REPO/system" python3 -m couchmix_system --results "$RESULTS" \
   --settings /tmp/couchmix-settings.json --power-dry-run --setup-marker /tmp/couchmix-first-setup \
   > "$RESULTS/system.out" 2>&1 &
-# The appearance it starts in: launcher-state.json's, as after a restart.
+# Pin a room for reproducible screenshots at any local time.
 STATE=/tmp/couchmix-launcher-state.json
 rm -f "$STATE"
-[ "$APPEARANCE" = dark ] && echo '{"appearance": "dark"}' > "$STATE"
-if [ "$MODE" = design ]; then
-  printf '{"appearance":"%s","background":"midday"}\n' "$APPEARANCE" > "$STATE"
+if [ "$MODE" = screens ] || [ "$MODE" = design ]; then
+  scene=midday
+  if [ "$MODE" = screens ] && [ "$APPEARANCE" = dark ]; then scene=late-night; fi
+  printf '{"background":"%s"}\n' "$scene" > "$STATE"
 fi
 # A keyboard on the seat before the launcher's window exists, for wtype.
 wtype -s 3600000 &

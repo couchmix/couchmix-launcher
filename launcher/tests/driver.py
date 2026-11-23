@@ -127,6 +127,10 @@ class Driver:
                         "key": "test-pad"})
         self.pump(timeout=0.03)
 
+    def look(self, mode):
+        scene = "midday" if mode == "light" else "late-night"
+        self.backend.wrap(self.la.set_background)(scene)
+
     def tap(self, name, n=1):
         """A button by name; "confirm" is A, as osk.plan() says it."""
         action = {"a": "confirm", "b": "back"}.get(name, name)

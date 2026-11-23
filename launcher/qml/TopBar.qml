@@ -17,16 +17,6 @@ Item {
     readonly property string zone: backend.header.zone || ""
     readonly property real u: root.u
 
-    property int localHour: 0
-    function sceneForHour(hour) {
-        if (hour < 5 || hour >= 21) return "late-night"
-        if (hour < 9) return "dawn"
-        if (hour < 16) return "midday"
-        if (hour < 19) return "golden-hour"
-        return "dusk"
-    }
-    readonly property string roomScene: backend.header.background || sceneForHour(localHour)
-
     onZoneChanged: clock.tick()
 
     x: 120 * u
@@ -76,7 +66,7 @@ Item {
 
             function tick() {
                 const now = new Date()
-                bar.localHour = Number(Qt.formatTime(now, "HH"))
+                backend.setLocalHour(Number(Qt.formatTime(now, "HH")))
                 text = Qt.formatTime(now, "h:mm AP")
                 // Wake again at the next minute, not before.
                 minute.interval = 60000 - (now.getSeconds() * 1000 + now.getMilliseconds()) + 50
@@ -87,7 +77,7 @@ Item {
             // is drawn then, and nothing should wake.
             Timer {
                 id: minute
-                running: bar.visible && !root.frozen && !root.asleep
+                running: (root.screens || root.look === "launching") && !root.frozen && !root.asleep
                 repeat: true  // a new interval each time: to the next minute
                 onTriggered: clock.tick()
                 onRunningChanged: if (running) clock.tick()

@@ -188,22 +188,22 @@ class Headless(Driver, unittest.TestCase):
         self.tap("left")
         self.assertTrue(self.pump(lambda: la.sys["sound"]["volume"] == 85 and not la.sys["sound"]["muted"]))
 
-    def test_appearance_switches_the_theme_at_once(self):
-        """Light by default; Dark, under Display's Appearance, switches
-        every colour at once, no restart; kept in launcher-state.json."""
+    def test_room_changes_theme_immediately_and_survives_restart(self):
         state = os.path.join(self.tmp, "launcher-state.json")
         la = self.ready(state=state, system=False)
-        theme = self.view.rootObject().property("ground").name()
-        self.assertEqual(theme, "#f4f4f1")
+        self.backend.setLocalHour(12)
+        self.assertEqual(self.view.rootObject().property("ground").name(), "#f4f4f1")
         self.open_settings()
-        self.tap("a")  # among Display's: with no couchmix-system, on Light
+        self.tap("a")  # Screen off after, with no TV modes available
         self.tap("down")
+        self.tap("a")
+        self.tap("down", 4)  # Dusk
         self.tap("a")
         self.assertEqual(self.backend.views["theme"]["ground"], "#121316")
         self.pump(timeout=0.1)
         self.assertEqual(self.view.rootObject().property("ground").name(), "#121316")
         self.shot("settings-appearance-dark")
-        self.assertTrue(self.pump(lambda: (read_place(state) or {}).get("appearance") == "dark", timeout=2))
+        self.assertTrue(self.pump(lambda: (read_place(state) or {}).get("background") == "dusk", timeout=2))
         self.tap("b")
         self.tap("b")
         self.assertEqual(la.screen, "home")
@@ -321,8 +321,8 @@ class Headless(Driver, unittest.TestCase):
         la.open_settings()
         self.pump(timeout=0.1)
         self.shot("settings-no-system")
-        self.tap("a")  # Display: no modes to choose, only the appearance
-        self.assertEqual(la.pane_key, ("look", "light"))
+        self.tap("a")  # Display without a TV mode row
+        self.assertEqual(la.pane_key, ("screen_off",))
 
     def test_the_place_survives_a_restart(self):
         state = os.path.join(self.tmp, "launcher-state.json")

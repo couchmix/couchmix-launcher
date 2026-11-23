@@ -515,7 +515,7 @@ class Place(ProfileBase):
             json.dump({"focus": ["game", "c3"], "index": 1, "appearance": "dark"}, f)
         self.c = c = self.console(place=path)
         self.join()
-        self.assertEqual((c.row_items()[c.row_index()][0], c.appearance), (("game", "c3"), "dark"))
+        self.assertEqual((c.row_items()[c.row_index()][0], c.background), (("game", "c3"), "auto"))
 
     def test_a_deleted_profiles_place_goes(self):
         c = self.join(TWO)

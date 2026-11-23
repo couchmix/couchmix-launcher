@@ -225,7 +225,7 @@ def readme(rows):
               "second pixel each way, the clock left out (`drive.py`'s `differs`).",
               "Milestone 015 changed two of them on purpose, and those parts are left",
               "out too: Settings' Display pane (the TV mode is one row now, its",
-              "modes in a picker, with Appearance under it) and the pairing screen's",
+              "modes in a picker) and the pairing screen's",
               "looking row, as tall as a pad's, which moves Done down.",
               "That can't see a whole weight's change, so the ink of the words on the",
               "ground is weighed too (`drive.py`'s `ink`): 100% is the mockup's.", "",

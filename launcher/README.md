@@ -177,12 +177,13 @@ at the right; A or
 right goes in among them, B or left comes back out. Display has the TV
 mode, one row saying what's in use ("Automatic  1920 × 1080 at 60 Hz"),
 whose A opens a picker with every mode the TV offers (Automatic first,
-seven at a time), and Appearance under it, light or dark: the launcher's
-own setting, applied at once and kept in `launcher-state.json` with home's
-place, so it's there from the first frame (couchmix-system's
-`settings.json` holds what that service applies). Sound's volume plays a
-short tick at the new level on each step (couchmix-system). Display's
-last row is Screen off after (5, 15 or 30 minutes, 1 hour, or Never;
+seven at a time). Room background defaults to Automatic and follows local
+time. Dawn, Midday and Golden hour use the light palette. Dusk and Late
+night use the dark palette. Choosing a room fixes both the artwork and
+palette until Automatic is selected again. The launcher saves the room
+choice in `launcher-state.json` alongside home's place. Sound's volume plays a
+short tick at the new level on each step (couchmix-system). Display also
+has Screen off after (5, 15 or 30 minutes, 1 hour, or Never;
 15 by default), kept in couchmix-system's `settings.json`. Controllers
 has Pair a controller, Change player order (with a pad connected) and the
 pads, by player number. A on a connected paired pad offers Test and

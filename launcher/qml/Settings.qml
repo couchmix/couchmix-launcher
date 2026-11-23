@@ -1,7 +1,7 @@
 // Settings, as the milestone 014 mockup (docs/design/G-Settings.dc.html):
 // the sections at the left, 480 px wide, 84 px rows; the focused one's
 // settings at the right, from 720 px, in groups under a muted label (TV
-// mode, Appearance), each group's rows 2 px apart on the ground with its
+// mode, Room background), each group's rows 2 px apart on the ground with its
 // corners rounded. The focused section has its fill and, while the focus
 // is on the sections, the ring; once A takes it in among the settings,
 // the focused row there has it. A tick marks what's chosen. All of it is

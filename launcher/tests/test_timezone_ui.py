@@ -143,9 +143,6 @@ class TimeZone(Driver, unittest.TestCase):
         self.la.toast_queue.clear()
         self.la.toast = None
 
-    def look(self, mode):
-        self.backend.wrap(self.la.set_appearance)(mode)
-
     def both(self, name, then=None):
         self.backend.wrap(self.no_toasts)()
         for mode in ("light", "dark"):
@@ -271,8 +268,10 @@ class TimeZone(Driver, unittest.TestCase):
         self.assertEqual(self.focused(), "Tokyo")
         self.assertEqual(next(r["detail"] for r in self.backend.views["picker"]["rows"] if r["focused"]), "Japan")
         self.both("tz-cities", lambda m: (self.on_screen("picker"), self.readable("picker")))
+        self.backend.wrap(la.set_background)("auto")
+        self.assertTrue(self.pump(lambda: self.item("clock").property("text") == clock_text(), timeout=2),
+                        "London's time")
         before = self.item("clock").property("text")
-        self.assertEqual(before, clock_text(), "London's time")
         self.tap("a")
         self.assertTrue(self.pump(lambda: la.tz.get("zone") == "Asia/Tokyo", timeout=5))
         self.assertEqual(self.sys.set_calls, ["Asia/Tokyo"])
@@ -281,6 +280,8 @@ class TimeZone(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: self.item("clock").property("text") == clock_text(), timeout=2),
                         (self.item("clock").property("text"), clock_text()))
         self.assertNotEqual(self.item("clock").property("text"), before)
+        self.assertEqual(la.local_hour, time.localtime().tm_hour)
+        self.assertEqual(self.backend.views["theme"]["light"], 5 <= la.local_hour < 19)
         v = self.backend.views["settings"]
         self.assertEqual({s["label"]: s["detail"] for s in v["sections"]}["Time zone"], "Tokyo")
         self.assertEqual(v["groups"][0]["rows"][0]["label"], "Tokyo")

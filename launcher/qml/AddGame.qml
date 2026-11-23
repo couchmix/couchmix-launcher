@@ -22,6 +22,13 @@ Fader {
         return t === "busy" ? Theme.sky : t === "bad" ? Theme.coral : t === "dim" ? Theme.muted : Theme.text
     }
 
+    RoomGlass {
+        x: kbs.edge - 24 * kbs.u
+        y: 136 * kbs.u
+        width: kbs.width - 2 * x
+        height: keys.y + keys.height + 24 * kbs.u - y
+    }
+
     Text {
         x: kbs.edge
         y: 160 * kbs.u
@@ -40,7 +47,7 @@ Fader {
         elide: Text.ElideRight
         textFormat: Text.PlainText
         text: "Type the address of a .cmx file. A keyboard works too, and Ctrl+V pastes."
-        color: Theme.muted
+        color: Theme.text
         font.family: Theme.sans
         font.weight: Theme.medium
         font.pixelSize: 28 * kbs.u

@@ -1,13 +1,10 @@
-// The launcher's colours and type: graphite with signal orange, light or
-// dark as Settings' Appearance says (milestone 014). The colours are the
-// mockups' theme() (docs/design/), worked out in Python
-// (couchmix_launcher/theme.py) and handed over as backend.theme; switching
-// the appearance hands over the other set, and every binding follows.
+// The room scene determines the palette handed over by backend.theme.
 pragma Singleton
 import QtQuick
 
 QtObject {
     readonly property var v: backend.theme
+    readonly property string roomScene: v.scene
     readonly property bool light: v.light === true
     readonly property color ground: v.ground  // the background
     readonly property color raised: v.raised  // panels, a step from the ground
@@ -59,6 +56,7 @@ QtObject {
         arrow: "M6 14.5 12 8.5l6 6",
         // The buttons that aren't letters: the Menu/Options button's lines
         // and a PlayStation pad's symbols.
+        home: "M3 10.5L12 3l9 7.5M5.5 9v11h5v-6h3v6h5V9",
         menu: "M5 7h14M5 12h14M5 17h14",
         cross: "M7 7l10 10M17 7L7 17",
         circle: "M12 5a7 7 0 1 1 0 14a7 7 0 1 1 0-14z",

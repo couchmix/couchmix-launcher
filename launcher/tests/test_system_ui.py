@@ -94,9 +94,6 @@ class Screens(Driver, unittest.TestCase):
         self.la.toast_queue.clear()
         self.la.toast = None
 
-    def look(self, mode):
-        self.backend.wrap(self.la.set_appearance)(mode)
-
     def matches(self, mock, name, skip=()):
         img = self.draw()
         if self.shots:
@@ -158,12 +155,11 @@ class Screens(Driver, unittest.TestCase):
         """Settings on Display and Connect a controller with the Pro
         Controller connected, in light and dark, each within 1% of its
         mockup, but for what milestone 015 changed on purpose: Display's
-        TV mode is one row now, with Appearance under it (the pane at the
+        TV mode is one row now, with the room background choice below (the pane at the
         right is left out, and since milestone 018 the sections from Network
         down), and the pairing screen's looking row is as tall
         as a pad's, which moves Done down."""
         la = self.ready()
-        la.background = "midday"  # stable screenshot reference in every time zone
         self.open_settings()
         v = la.settings_view()
         self.assertEqual([(r["label"], r["detail"]) for r in v["groups"][0]["rows"]],
@@ -216,15 +212,10 @@ class Screens(Driver, unittest.TestCase):
         self.assertTrue([it for it, _ in self.drawn(self.item("setPane")) if it.objectName() == "setChevron"],
                         "A opens a list")
         self.both("settings-display-in", lambda m: (self.clear_of_hints("setPane"), self.readable("setPane")))
-        self.tap("down")  # Appearance, the next row down
-        self.assertEqual(la.pane_key, ("look", "light"))
         self.tap("down")
-        self.tap("a")  # Dark, at once
-        self.assertEqual(self.backend.views["theme"]["ground"], "#121316")
-        self.shot("settings-display-dark-chosen")
-        self.tap("up")
-        self.tap("a")  # and Light again
-        self.assertEqual(self.backend.views["theme"]["ground"], "#F4F4F1")
+        self.assertEqual(la.pane_key, ("screen_off",))
+        self.tap("down")
+        self.assertEqual(la.pane_key, ("background",))
         self.tap("b")
         self.to_section("sound")
         self.both("settings-sound")
@@ -272,12 +263,12 @@ class Screens(Driver, unittest.TestCase):
     def test_the_picker_with_a_long_list_of_modes(self):
         """A TV with 39 modes: the picker shows seven at a time, scrolled
         to the focus, and how far it has gone at the title's right;
-        Appearance stays in reach under the one TV mode row."""
+        Room background stays in reach under the one TV mode row."""
         la = self.ready(tv="samsung-4k30")
         self.assertGreater(len(la.output()["modes"]), 30)
         self.open_settings()
         self.assertEqual([g["label"] for g in la.settings_view()["groups"]],
-                         ["TV mode", "Appearance", "Screen off after", "Room background"])
+                         ["TV mode", "Screen off after", "Room background"])
         self.on_screen("setPane")
         self.tap("a")
         self.tap("a")  # the picker
@@ -362,8 +353,8 @@ class Screens(Driver, unittest.TestCase):
         la = self.ready(system=False)
         la.open_settings()
         self.both("settings-no-system")
-        self.tap("a")  # into Display: Appearance still works
-        self.assertEqual(la.pane_key, ("look", "light"))
+        self.tap("a")
+        self.assertEqual(la.pane_key, ("screen_off",))
         self.to_section("sound")
         self.both("settings-sound-no-system")
 
@@ -455,7 +446,7 @@ class Screens(Driver, unittest.TestCase):
             elif it.objectName() in ("pairRow", "pairLooking", "orderRow", "picker", "testPad"):
                 fill = t["raised"]
             elif it.objectName() == "testKey":  # the test screen's buttons: lit while held
-                fill = t["accent"] if it.property("on") else t["raised2"]
+                fill = it.property("faceColor").name()
             elif it.objectName() == "testTrigger":
                 fill = t["accent"] if it.property("level") > 0.5 else t["ground"]
             if not it.isVisible():
@@ -638,7 +629,12 @@ class Screens(Driver, unittest.TestCase):
         self.assertEqual(self.item("launchTitle").property("text"), "Starting Breakout...")
         self.assertTrue(self.item("launchCover").isVisible())
         self.assertEqual(self.backend.views["hints"], [["B", "Cancel"]])
-        self.both("starting", lambda m: self.on_screen("launchHints"))
+        def check_launch(mode):
+            backdrop = self.item("gameBackdrop")
+            self.assertTrue(backdrop.isVisible())
+            self.assertTrue(backdrop.property("source").toString().endswith(f"/covers/{mode}/breakout.jpg"))
+            self.on_screen("launchHints")
+        self.both("starting", check_launch)
         self.assertTrue(self.pump(lambda: la.state == "running" and self.backend.frozen_, timeout=6))
         self.fake_quit()
 
@@ -660,19 +656,20 @@ class Screens(Driver, unittest.TestCase):
     def test_room_background_follows_clock_and_picker(self):
         la = self.ready()
         self.open_settings()
-        bar = self.item("topBar")
         room = self.item("roomFallback")
         for hour, scene in [(0, "late-night"), (5, "dawn"), (9, "midday"), (16, "golden-hour"),
                             (19, "dusk"), (21, "late-night")]:
-            bar.setProperty("localHour", hour)
+            self.backend.setLocalHour(hour)
+            self.assertEqual(self.backend.views["theme"]["light"], scene not in ("dusk", "late-night"))
             self.assertTrue(room.property("source").toString().endswith(f"/menu/{scene}.jpg"))
         self.tap("a")
-        self.tap("down", 4)
+        self.tap("down", 2)
         self.tap("a")
         self.assertEqual(la.picker_view()["title"], "Room background")
         self.tap("down")
         self.tap("a")
-        bar.setProperty("localHour", 12)
+        self.backend.setLocalHour(23)
+        self.assertTrue(self.backend.views["theme"]["light"])
         self.assertTrue(room.property("source").toString().endswith("/menu/dawn.jpg"))
         self.tap("b", 2)
         self.assertFalse(room.isVisible())
@@ -685,7 +682,7 @@ class Screens(Driver, unittest.TestCase):
         la = self.ready()
         self.open_settings()
         self.tap("a")
-        self.tap("down", 3)  # past the TV mode and Appearance's two
+        self.tap("down")  # past the TV mode
         self.assertEqual(la.pane_key, ("screen_off",))
         self.both("settings-display-screen-off", lambda m: (self.clear_of_hints("setPane"),
                                                             self.readable("setPane")))
@@ -698,7 +695,7 @@ class Screens(Driver, unittest.TestCase):
         self.tap("up")
         self.tap("a")  # 5 minutes
         self.assertTrue(self.pump(lambda: la.screen_setting()[0] == 300))
-        self.assertEqual(la.settings_view()["groups"][2]["rows"][0]["label"], "5 minutes")
+        self.assertEqual(la.settings_view()["groups"][1]["rows"][0]["label"], "5 minutes")
         self.assertEqual(la.sleep_times(), (120, 300))
 
     def test_a_pads_test_and_forget(self):
@@ -719,6 +716,21 @@ class Screens(Driver, unittest.TestCase):
         self.assertTrue(self.item("testHold").isVisible())
         self.both("padtest", lambda m: (self.above_the_hints("testPage"), self.readable("testPage"),
                                         self.fits_under_the_bar("testPage")))
+        model = self.item("controllerModel")
+
+        def pull(left, right, buttons=()):
+            self.input({"event": "pad_state", "key": PRO.lower(), "buttons": list(buttons),
+                        "axes": {"lt": left, "rt": right}})
+
+        pull(0, 0, ["lb", "rb"])
+        self.assertFalse(model.property("rearView"))
+        for left, right in [(16000, 0), (16000, 32767), (0, 32767)]:
+            pull(left, right)
+            self.assertTrue(self.pump(lambda: model.property("pitch") == 54))
+        pull(0, 1200)  # Hysteresis keeps slight changes near release steady.
+        self.assertTrue(model.property("rearView"))
+        pull(0, 0)
+        self.assertTrue(self.pump(lambda: model.property("pitch") == 0))
         self.input({"event": "pad_state", "key": PRO.lower(), "buttons": ["b", "lb", "up", "ls"],
                     "axes": {"lx": -24000, "ly": -20000, "rx": 30000, "ry": 0, "lt": 16000, "rt": 32767}})
         self.assertEqual(self.backend.views["padtest"]["held"], ["b", "lb", "ls", "up"])

@@ -35,14 +35,20 @@ Item {
 
     readonly property int fade: Theme.fade  // Fader.qml's
     readonly property color ground: Theme.ground  // what test_settings_ui reads
-    // Frame the night room from the bottom right to keep its moon above the avatar.
-    readonly property url roomGlassTexture: "../assets/room/glass/" + bar.roomScene + ".jpg"
-    readonly property real roomZoom: bar.roomScene === "late-night" ? 1.075 : 1
+    function coverTexture(filename) {
+        return filename ? "../assets/covers/" + (Theme.light ? "light/" : "dark/") + filename : ""
+    }
+
+    readonly property string gameArt: look === "launching" ? ((backend.launch.cover || {}).backdrop || "")
+                                      : screen === "game" ? ((backend.page.cover || {}).backdrop || "")
+                                      : screen === "home" ? (backend.home.backdrop || "") : ""
+    readonly property url glassTexture: gameArt ? coverTexture(gameArt) : "../assets/room/glass/" + Theme.roomScene + ".jpg"
+    // Keep the night room’s moon above the avatar.
+    readonly property real roomZoom: Theme.roomScene === "late-night" ? 1.075 : 1
 
     Item {
-        id: content
         anchors.fill: parent
-        visible: root.look === "content"
+        visible: root.screens || root.look === "launching"
 
         Rectangle {
             anchors.fill: parent
@@ -55,15 +61,31 @@ Item {
             anchors.bottom: parent.bottom
             width: parent.width * root.roomZoom
             height: parent.height * root.roomZoom
-            readonly property bool onHome: root.screen === "home"
-            visible: !onHome || !backend.home.hasBackdrop
-            source: visible ? "../assets/room/" + (onHome ? "home/" : "menu/") + bar.roomScene + ".jpg" : ""
+            readonly property bool onHome: root.screens && root.screen === "home"
+            visible: !root.gameArt
+            source: visible ? "../assets/room/" + (onHome ? "home/" : "menu/") + Theme.roomScene + ".jpg" : ""
             fillMode: Image.PreserveAspectCrop
             // Settings has text directly on the art. Even pure black or white
             // in a scene must leave 4.5:1 contrast for Theme.text.
             opacity: root.screen === "settings" ? (Theme.light ? 0.46 : 0.36)
                                                 : (Theme.light ? 0.61 : 0.57)
         }
+
+        // Home animates between covers. Launch and Game info show the cover
+        // belonging to their own record, even when opened from All games.
+        Image {
+            objectName: "gameBackdrop"
+            anchors.fill: parent
+            visible: root.gameArt !== "" && (root.look === "launching" || root.screen === "game")
+            source: visible ? root.coverTexture(root.gameArt) : ""
+            fillMode: Image.PreserveAspectCrop
+        }
+    }
+
+    Item {
+        id: content
+        anchors.fill: parent
+        visible: root.screens
 
         Item {
             id: backdrop
@@ -88,7 +110,7 @@ Item {
                     opacity: selected ? 1 : 0
                     visible: opacity > 0
                     source: (selected || visible) && model.cover && model.cover.backdrop
-                            ? "../assets/covers/" + (Theme.light ? "light/" : "dark/") + model.cover.backdrop
+                            ? root.coverTexture(model.cover.backdrop)
                             : ""
                     fillMode: Image.PreserveAspectCrop
                     x: width * 0.028 * offset

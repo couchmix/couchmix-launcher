@@ -132,7 +132,6 @@ PROFILE_ERRORS = {"bad_name": "That name can't be used. Try another.",
                   "bad_color": "That colour can't be used.",
                   "no_such_profile": "That profile isn't there anymore.",
                   "last_profile": "The last profile can't be deleted."}
-APPEARANCES = ("light", "dark")
 ROOM_BACKGROUNDS = {"auto": "Automatic", "dawn": "Dawn", "midday": "Midday",
                     "golden-hour": "Golden hour", "dusk": "Dusk", "late-night": "Late night"}
 NOT_ANSWERING = "The console isn't answering. Try again in a moment."
@@ -394,8 +393,8 @@ def focus_of(focus):
 
 
 def read_place(path):
-    """What launcher-state.json keeps: home's place and the appearance,
-    {"focus": (...) or None, "index": n, "appearance": "light"|"dark",
+    """What launcher-state.json keeps: home's place and the room background,
+    {"focus": (...) or None, "index": n, "background": a room choice,
     "profile": the profile that place is, "places": {profile: {"focus",
     "index"}} for the others (milestone 017)}, or None. A place from before
     milestone 014 (the library grid's) keeps its index; one from before
@@ -407,12 +406,11 @@ def read_place(path):
         return None
     if not isinstance(p, dict):
         return None
-    look = p.get("appearance")
     background = string(p.get("background"))
     places = p.get("places") if isinstance(p.get("places"), dict) else {}
     return {"focus": focus_of(p.get("focus")), "index": slot_of(p.get("index")) or 0,
             "background": background if background in ROOM_BACKGROUNDS else "auto",
-            "appearance": look if look in APPEARANCES else APPEARANCES[0], "profile": string(p.get("profile")),
+            "profile": string(p.get("profile")),
             "places": {k: {"focus": focus_of(v.get("focus")), "index": slot_of(v.get("index")) or 0}
                        for k, v in places.items() if string(k) and isinstance(v, dict)}}
 
@@ -430,7 +428,7 @@ def write_place(path, place):
     try:
         with open(tmp, "w") as f:
             json.dump({"focus": list(place["focus"]) if place["focus"] else None, "index": place["index"],
-                       "appearance": place["appearance"], "background": place.get("background", "auto"),
+                       "background": place.get("background", "auto"),
                        "profile": place.get("profile"),
                        "places": places}, f)
         os.replace(tmp, path)
@@ -590,7 +588,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.page_idx = 0
         self.page_from = "home"  # where B on Game info goes
         self.background = "auto"
-        self.appearance = APPEARANCES[0]  # light, unless launcher-state.json says dark
+        self.local_hour = time.localtime().tm_hour
         self.confirm = None  # {"cmd", "id", "name"} while asking; "network" also has the launch
         # The dialog on screen (dialog_key) and its focused button, "yes"
         # (the action, at the left) or "no" (Cancel, at the right).
@@ -646,7 +644,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.power_wait_until = None
         self.power_last = None  # (when, via) of the last power press, for its echo
         self.low_storage = False  # said, until there's room again
-        # Home's place and the appearance, kept in launcher-state.json
+        # Home's place and the room background, kept in launcher-state.json
         # across restarts.
         self.place_path = place_path
         self.place_saved = None
@@ -3300,8 +3298,23 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return {"on": o["on"], "index": keys.index(o["key"]), "items": [label for label, _ in items],
                 "focus": self.options_index(items)}
 
+    def room_scene(self):
+        if self.background != "auto":
+            return self.background
+        if self.local_hour < 5 or self.local_hour >= 21:
+            return "late-night"
+        if self.local_hour < 9:
+            return "dawn"
+        if self.local_hour < 16:
+            return "midday"
+        if self.local_hour < 19:
+            return "golden-hour"
+        return "dusk"
+
     def theme_view(self):
-        return THEMES[self.appearance]
+        scene = self.room_scene()
+        palette = "dark" if scene in ("dusk", "late-night") else "light"
+        return {**THEMES[palette], "scene": scene}
 
     def header_view(self):
         """The active player badge, or the startup monogram until profiles arrive."""
@@ -3309,8 +3322,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # The first-time setup: "Step 2 of 4" where the buttons are. The
         # zone: the clock is drawn again as soon as it changes.
         step = {"step": self.step_text()} if self.setup else {}
-        if self.background != "auto":
-            step["background"] = self.background
         if self.tz.get("zone"):
             step["zone"] = self.tz["zone"]
         if not p:
@@ -4162,8 +4173,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.open_picker("pad", address=act[1], key=act[2])
         elif what == "test":
             self.open_padtest(act[1])
-        elif what == "look":
-            self.set_appearance(act[1])
         elif what == "mute":
             self.send_system("mute")
         elif what == "pair":
@@ -4194,7 +4203,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     # Lists over Settings, chosen from as the power menu is: the TV's modes
     # (milestone 015: a TV can offer 44, and listed in Display they pushed
-    # Appearance off the screen), Screen off after, and a pad's Test and
+    # other settings off the screen), Screen off after, and a pad's Test and
     # Forget (milestone 016).
     def picker_items(self, kind=None):
         """[(id, name, detail)] for the picker's kind. The TV's: Automatic
@@ -4276,8 +4285,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             chosen = items[i][0]
             self.log("picker_close", why="chosen", list=p["kind"], chosen=chosen)
             if p["kind"] == "background":
-                self.background = chosen
-                self.keep_place()
+                self.set_background(chosen)
             elif p["kind"] == "screen_off":
                 self.send_system("set_screen_off", seconds=chosen)
             elif p["kind"] == "pad" and chosen == "test":
@@ -4333,16 +4341,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return {"title": self.picker_title(), "rows": rows,
                 "more": f"{first + 1}–{min(n, first + PICKER_SHOWN)} of {n}" if n > PICKER_SHOWN else ""}
 
-    def set_appearance(self, look):
-        """Light or dark: the theme changes at once, and is kept across
-        restarts in launcher-state.json."""
-        if look in APPEARANCES and look != self.appearance:
-            self.appearance = look
-            self.log("appearance", appearance=look)
+    def set_background(self, scene):
+        if scene in ROOM_BACKGROUNDS and scene != self.background:
+            self.background = scene
             self.keep_place()
 
     # A section's settings: groups of rows, each group under a label, as
-    # the mockup's TV mode and Appearance. A row's act is what A (or left
+    # the TV mode and room background. A row's act is what A (or left
     # and right) does on it: a tuple, also how its focus is kept while the
     # rows change under it; None on a row that's only to read.
     @staticmethod
@@ -4384,8 +4389,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def display_groups(self):
         """The TV mode, one row saying what's in use ("Automatic  1920 x
         1080 at 60 Hz", or the player's own mode): A opens the picker with
-        every mode. Then Appearance, beside it, ticked as chosen (milestone
-        015: the TV's 44 modes had pushed it off the screen)."""
+        every mode offered by the TV."""
         R, G = self.setting_row, self.setting_group
         o = self.output()
         if not self.system.up:
@@ -4400,12 +4404,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             else:
                 row = R("picker", "Automatic", (auto or o["mode"] or {}).get("name") or "", ("modes",))
             modes = G("TV mode", [row])
-        looks = [R("choice", a.capitalize(), "", ("look", a), a == self.appearance) for a in APPEARANCES]
         # Screen off after (milestone 016): one row saying what's chosen; A
         # opens the choices. It dims a third of the way in.
         off = self.screen_setting()[0]
         label = dict(SCREEN_OFF_CHOICES).get(off) or lib.plural(round(off / 60), "minute")
-        return [modes, G("Appearance", looks), G("Screen off after", [R("picker", label, "", ("screen_off",))]),
+        return [modes, G("Screen off after", [R("picker", label, "", ("screen_off",))]),
                 G("Room background", [R("picker", ROOM_BACKGROUNDS[self.background], "", ("background",))])]
 
     def sound_groups(self):
@@ -4601,17 +4604,17 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.say(f"Storage is almost full: {lib.fmt_size(free)} free. Delete a game to make room.")
         self.low_storage = free < LOW_STORAGE or (self.low_storage and free < LOW_STORAGE * 1.25)
 
-    # ── home's place and the appearance, across restarts (launcher-state.json) ──
+    # ── home's place and the room background, across restarts (launcher-state.json) ──
     def restore_place(self):
         p = read_place(self.place_path) if self.place_path else None
         if not p:
             return
         self.background = p["background"]
-        self.row_key, self.row_idx, self.appearance = p["focus"], p["index"], p["appearance"]
+        self.row_key, self.row_idx = p["focus"], p["index"]
         self.places = {k: dict(v) for k, v in p["places"].items() if k != p["profile"]}
         self.place_pending = self.place_saved = p
         self.log("place_restored", focus=list(p["focus"]) if p["focus"] else None, index=p["index"],
-                 appearance=p["appearance"], profile=p["profile"])
+                 background=self.background, profile=p["profile"])
 
     def place_arrived(self):
         """The library is in. A restored game that's gone leaves focus at
@@ -4625,8 +4628,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def place(self):
         """Home's place for the profile playing (and which it is, once the
-        supervisor has said), the other profiles' places, the appearance."""
-        return {"focus": self.row_key, "index": self.row_idx, "appearance": self.appearance,
+        supervisor has said), the other profiles' places, the room background."""
+        return {"focus": self.row_key, "index": self.row_idx,
                 "background": self.background,
                 "profile": self.profile if self.profile is not None else (self.place_saved or {}).get("profile"),
                 "places": {k: dict(v) for k, v in self.places.items()}}
@@ -4634,7 +4637,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def keep_place(self):
         """Book a save of the place, if it moved. Called on every refresh
         (home_view), once the restored place has met the library, and when
-        the appearance changes."""
+        the room background changes."""
         if self.place_path and not self.place_due and self.place() != self.place_saved:
             self.place_due = True
             self.timer(PLACE_SAVE_S, self.save_place)

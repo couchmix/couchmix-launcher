@@ -22,6 +22,13 @@ Fader {
         return t === "busy" ? Theme.sky : t === "bad" ? Theme.coral : t === "dim" ? Theme.muted : Theme.text
     }
 
+    RoomGlass {
+        x: pw.edge - 24 * pw.u
+        y: 136 * pw.u
+        width: pw.width - 2 * x
+        height: keys.y + keys.height + 24 * pw.u - y
+    }
+
     Text {
         objectName: "passTitle"
         x: pw.edge
@@ -41,7 +48,7 @@ Fader {
         y: 222 * pw.u
         textFormat: Text.PlainText
         text: pw.info.line || ""
-        color: Theme.muted
+        color: Theme.text
         font.family: Theme.sans
         font.weight: Theme.medium
         font.pixelSize: 28 * pw.u

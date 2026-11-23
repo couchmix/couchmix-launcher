@@ -40,6 +40,13 @@ Fader {
 
     // The heading's line is 1.1 high, from 160 px down; the sort order sits
     // on its baseline.
+    RoomGlass {
+        x: all.edge - 28 * all.u
+        y: 136 * all.u
+        width: all.width - 2 * x
+        height: all.viewBottom + 16 * all.u - y
+    }
+
     Text {
         x: all.edge
         y: (160 + 0.55 * 48) * all.u - height / 2
@@ -63,13 +70,13 @@ Fader {
             width: 28 * all.u
             height: width
             path: Theme.icons.sort
-            color: Theme.muted
+            color: Theme.text
         }
         Text {
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
             text: "Recently played"
-            color: Theme.muted
+            color: Theme.text
             font.family: Theme.sans
             font.weight: Theme.medium
             font.pixelSize: 28 * all.u

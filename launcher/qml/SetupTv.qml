@@ -15,7 +15,13 @@ Fader {
     readonly property var info: backend.setuptv
     readonly property var buttons: info.buttons || []
 
+    RoomGlass {
+        anchors.fill: page
+        anchors.margins: -28 * root.u
+    }
+
     Column {
+        id: page
         objectName: "setupTvPage"
         x: (tv.width - width) / 2
         y: 300 * tv.u
@@ -58,7 +64,7 @@ Fader {
                 lineHeight: 44.8 * tv.u
                 textFormat: Text.PlainText
                 text: tv.info.line || ""
-                color: Theme.muted
+                color: Theme.text
                 font.family: Theme.sans
                 font.weight: Theme.medium
                 font.pixelSize: 32 * tv.u
@@ -115,7 +121,7 @@ Fader {
                 lineHeight: 39.2 * tv.u
                 textFormat: Text.PlainText
                 text: tv.info.zone || ""
-                color: Theme.muted
+                color: Theme.text
                 font.family: Theme.sans
                 font.weight: Theme.medium
                 font.pixelSize: 28 * tv.u

@@ -330,7 +330,9 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual((self.backend.look_, la.screen), ("content", "home"))
         tile = self.backend.row_.rows[0]
         self.assertEqual((tile["name"], tile["badge"]), ("Hello GL", "Suspended"))
-        self.assertEqual(self.backend.views["home"], {"focus": 0, "bar": "", "ring": True})
+        self.assertEqual(self.backend.views["home"], {
+            "focus": 0, "bar": "", "ring": True, "backdrop": "hello-gl.jpg",
+        })
         self.assertEqual(self.backend.views["hints"], [["≡", "Options"], ["A", "Resume"]])
         self.shot("home-suspended")
         self.tap("right")
@@ -1419,7 +1421,7 @@ class Design(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.games and la.look() == "content" and la.downloads.get("snowline")))
         self.assertEqual([g["name"] for g in la.games][:3], ["Breakout", "Planetoid", "Snowline"])
         for mode in ("light", "dark"):
-            self.backend.wrap(la.set_appearance)(mode)
+            self.look(mode)
             self.matches(f"G-Home-{mode}", f"design-home-{mode}")
         self.tap("right")
         self.tap("a")  # Planetoid starts
@@ -1427,7 +1429,7 @@ class Design(Driver, unittest.TestCase):
         self.tap("home")
         self.assertTrue(self.pump(lambda: la.state == "paused" and self.backend.look_ == "content"))
         for mode in ("light", "dark"):
-            self.backend.wrap(la.set_appearance)(mode)
+            self.look(mode)
             self.matches(f"G-Suspended-{mode}", f"design-suspended-{mode}")
             self.tap("start")
             self.matches(f"G-Options-{mode}", f"design-options-{mode}")

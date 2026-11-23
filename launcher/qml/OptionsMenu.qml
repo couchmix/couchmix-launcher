@@ -3,16 +3,13 @@
 // a gap of ground and the accent ring around it, as every focused row.
 import QtQuick
 
-Rectangle {
+RoomGlass {
     id: menu
     property var items: []
     property int current: 0
-    readonly property real u: root.u
 
     width: 560 * u
     height: (32 + items.length * 84 + Math.max(0, items.length - 1) * 10) * u
-    radius: 30 * u
-    color: Theme.raised
 
     Column {
         x: 16 * menu.u

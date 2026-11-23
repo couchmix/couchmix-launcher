@@ -26,6 +26,14 @@ Fader {
         return t === "busy" ? Theme.sky : t === "bad" ? Theme.coral : t === "dim" ? Theme.muted : Theme.text
     }
 
+    RoomGlass {
+        x: form.edge - 24 * form.u
+        y: 136 * form.u
+        width: form.width - 2 * x
+        height: keys.y + keys.height + 24 * form.u - y
+        visible: form.f.area !== "avatars"
+    }
+
     Text {
         x: form.edge
         y: 160 * form.u
@@ -45,7 +53,7 @@ Fader {
             y: 222 * form.u
             textFormat: Text.PlainText
             text: form.f.line || ""
-            color: Theme.muted
+            color: Theme.text
             font.family: Theme.sans
             font.weight: Theme.medium
             font.pixelSize: 28 * form.u
@@ -172,6 +180,7 @@ Fader {
                 Text {
                     id: avatarLabel
                     anchors.centerIn: parent
+                    textFormat: Text.PlainText
                     text: "Choose avatar"
                     color: Theme.text
                     font.family: Theme.sans

@@ -22,13 +22,11 @@ Item {
         color: Theme.scrim
     }
 
-    Rectangle {
+    RoomGlass {
         objectName: "picker"
         anchors.centerIn: parent
         width: 760 * pick.u
         height: list.y + list.height + 16 * pick.u
-        radius: 30 * pick.u
-        color: Theme.raised
 
         Text {
             objectName: "pickerTitle"

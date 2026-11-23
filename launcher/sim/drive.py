@@ -304,7 +304,7 @@ def screens(ctx):
     ctx.summary["memory_at_start"] = ctx.memory(pid)
     ctx.summary["appearance"] = a.appearance
     if a.appearance == "dark":
-        ctx.check("starts_dark", ctx.wait_log("place_restored", 0, timeout=1, appearance="dark"))
+        ctx.check("starts_dark", ctx.wait_log("place_restored", 0, timeout=1, background="late-night"))
 
     def library():
         return lib.sort_games((sup.call("library") or {}).get("games") or [])
@@ -760,8 +760,7 @@ def living_room(ctx, pad, sup, system, to, probe, blocks):
     t = pad.press("confirm", 0.5)  # the gear
     ctx.wait_log("screen", t, timeout=2, screen="settings")
     pad.press("confirm", 0.1)
-    for _ in range(3):
-        pad.press("down", 0.1)
+    pad.press("down", 0.1)
     ctx.shot("50-settings-screen-off", 0.4)
     t = pad.press("confirm", 0.3)
     ctx.check("screen_off_picker", ctx.wait_log("picker_open", t, timeout=2, list="screen_off"))
@@ -1367,7 +1366,7 @@ AVATAR = (1646, 46, 1730, 130)
 
 # What milestone 015 changed on purpose, left out of the comparison:
 # Display's TV mode is one row now (a picker has the modes), with
-# Appearance under it, so the pane at the right isn't the mockup's; and
+# the room background under it, so the pane at the right isn't the mockup's; and
 # the pairing screen's looking row is as tall as a pad's, which moves Done
 # down. Milestone 018 put Network after Controllers: the sections from it
 # down are a row lower than the mockup's.
@@ -1517,14 +1516,18 @@ def design(ctx):
         pad.press("confirm", 0.4)
 
     def look(mode):
-        """On Settings' Display: in among its settings (on the TV mode),
-        down to Light, or Dark under it, A; and back out to the
-        sections."""
+        """Choose a room through Display, then return to the sections."""
+        scene = "midday" if mode == "light" else "late-night"
         pad.press("confirm", 0.2)
-        for _ in range(1 if mode == "light" else 2):
+        pad.press("down", 0.12)
+        pad.press("down", 0.12)
+        pad.press("confirm", 0.2)
+        for _ in range(5):  # first entry is Automatic
+            pad.press("up", 0.1)
+        for _ in range(2 if mode == "light" else 5):
             pad.press("down", 0.12)
         t = pad.press("confirm", 0.3)
-        ctx.check(f"appearance_{mode}", ctx.wait_log("appearance", t, timeout=2, appearance=mode))
+        ctx.check(f"room_{scene}", ctx.wait_log("picker_close", t, timeout=2, chosen=scene))
         pad.press("back", 0.3)
 
     def appearance(mode):

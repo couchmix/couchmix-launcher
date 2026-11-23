@@ -26,14 +26,12 @@ Item {
         color: Theme.scrim
     }
 
-    Rectangle {
+    RoomGlass {
         id: box
         objectName: "dialogBox"
         anchors.centerIn: parent
         width: 1040 * dlg.u
         height: col.height + 112 * dlg.u
-        radius: 30 * dlg.u
-        color: Theme.raised
 
         Column {
             id: col

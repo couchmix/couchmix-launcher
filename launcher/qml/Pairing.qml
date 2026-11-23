@@ -32,6 +32,11 @@ Fader {
         return tone === "bad" ? Theme.coralOnPanel : tone === "ok" ? Theme.text : Theme.muted
     }
 
+    RoomGlass {
+        anchors.fill: page
+        anchors.margins: -28 * root.u
+    }
+
     Column {
         id: page
         objectName: "pairPage"
@@ -90,7 +95,7 @@ Fader {
                 lineHeight: 44.8 * pair.u
                 textFormat: Text.PlainText
                 text: pair.info.line || ""
-                color: Theme.muted
+                color: Theme.text
                 font.family: Theme.sans
                 font.weight: Theme.medium
                 font.pixelSize: 32 * pair.u

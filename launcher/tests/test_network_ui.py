@@ -123,9 +123,6 @@ class Network(Driver, unittest.TestCase):
         self.la.toast_queue.clear()
         self.la.toast = None
 
-    def look(self, mode):
-        self.backend.wrap(self.la.set_appearance)(mode)
-
     def both(self, name, then=None):
         self.backend.wrap(self.no_toasts)()
         for mode in ("light", "dark"):

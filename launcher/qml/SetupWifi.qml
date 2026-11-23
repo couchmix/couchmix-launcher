@@ -21,6 +21,11 @@ Fader {
     readonly property var rows: info.rows || []
     readonly property real rowH: 80 * u
 
+    RoomGlass {
+        anchors.fill: page
+        anchors.margins: -28 * root.u
+    }
+
     Column {
         id: page
         objectName: "setupWifiPage"
@@ -64,7 +69,7 @@ Fader {
                 lineHeight: 44.8 * sw.u
                 textFormat: Text.PlainText
                 text: sw.info.line || ""
-                color: Theme.muted
+                color: Theme.text
                 font.family: Theme.sans
                 font.weight: Theme.medium
                 font.pixelSize: 32 * sw.u
@@ -81,7 +86,7 @@ Fader {
                 anchors.bottomMargin: 6 * sw.u
                 textFormat: Text.PlainText
                 text: sw.info.more || ""
-                color: Theme.muted
+                color: Theme.text
                 font.family: Theme.sans
                 font.weight: Theme.medium
                 font.pixelSize: 28 * sw.u

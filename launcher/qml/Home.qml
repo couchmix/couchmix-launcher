@@ -42,6 +42,7 @@ Fader {
     Text {
         x: home.edge
         y: 158 * home.u
+        textFormat: Text.PlainText
         text: "Game library"
         color: Theme.text
         font.family: Theme.sans

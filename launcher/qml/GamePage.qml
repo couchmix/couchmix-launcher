@@ -29,6 +29,14 @@ Fader {
         return t === "busy" ? Theme.sky : t === "bad" ? Theme.coral : t === "dim" ? Theme.muted : Theme.text
     }
 
+    RoomGlass {
+        x: page.edge - 28 * page.u
+        y: page.headY - 24 * page.u
+        width: page.width - 2 * x
+        height: Math.min(page.floor, Math.max(buttons.y + buttons.height,
+                                              details.y + details.height)) + 24 * page.u - y
+    }
+
     Tile {
         objectName: "pageCover"
         x: page.edge
@@ -103,7 +111,7 @@ Fader {
             visible: text !== ""
             textFormat: Text.PlainText
             text: page.status.detail || ""
-            color: Theme.muted
+            color: Theme.text
             font.family: Theme.sans
             font.weight: Theme.medium
             font.pixelSize: 28 * page.u
@@ -219,7 +227,7 @@ Fader {
                     width: 200 * page.u
                     textFormat: Text.PlainText
                     text: parent.modelData.label
-                    color: Theme.muted
+                    color: Theme.text
                     font.family: Theme.sans
                     font.weight: Theme.medium
                     font.pixelSize: 28 * page.u
@@ -252,7 +260,7 @@ Fader {
                 opacity: y + height <= details.room ? 1 : 0
                 textFormat: Text.PlainText
                 text: modelData
-                color: Theme.muted
+                color: Theme.text
                 font.family: Theme.sans
                 font.weight: Theme.medium
                 font.pixelSize: 28 * page.u

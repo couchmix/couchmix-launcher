@@ -19,12 +19,16 @@ Item {
 
     visible: shown
 
-    Rectangle {
-        anchors.fill: parent
-        color: Theme.ground
+    RoomGlass {
+        anchors.centerIn: launchContent
+        width: Math.min(launching.width - 160 * launching.u,
+                        Math.max(504 * launching.u, title.implicitWidth + 96 * launching.u,
+                                 note.implicitWidth + 96 * launching.u))
+        height: launchContent.height + 72 * launching.u
     }
 
     Column {
+        id: launchContent
         anchors.centerIn: parent
         width: 960 * launching.u
 
@@ -41,6 +45,7 @@ Item {
         Item { width: 1; height: 56 * launching.u; visible: launching.art }
 
         Text {
+            id: title
             objectName: "launchTitle"
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
@@ -90,12 +95,13 @@ Item {
         // Some games take a while: said from LAUNCH_SLOW_S. The space is
         // kept, so nothing moves when it comes.
         Text {
+            id: note
             objectName: "launchNote"
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
             textFormat: Text.PlainText
             text: launching.info.note || " "
-            color: Theme.muted
+            color: Theme.text
             font.family: Theme.sans
             font.weight: Theme.medium
             font.pixelSize: 30 * launching.u
