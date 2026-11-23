@@ -182,10 +182,13 @@ class Fake:
         out = []
         for p in self.w["profiles"]:
             dev = next((k for k, v in self.w["active"].items() if v == p["uuid"]), "")
+            if dev:
+                p["timestamp"] = int(time.time())
             going = next((k for k in self.w["active"] if self.activating(k) == p["uuid"]), "") if not dev else ""
             out.append({"NAME": p["id"], "UUID": p["uuid"], "TYPE": TYPES["wifi"], "DEVICE": dev or going,
                         "AUTOCONNECT": "yes" if p["autoconnect"] else "no", "ACTIVE": "yes" if dev or going else "no",
-                        "STATE": "activated" if dev else "activating" if going else ""})
+                        "STATE": "activated" if dev else "activating" if going else "",
+                        "TIMESTAMP": p.get("timestamp", 0)})
         out.append({"NAME": "lo", "UUID": LO_UUID, "TYPE": "loopback", "DEVICE": "lo", "AUTOCONNECT": "no",
                     "ACTIVE": "yes", "STATE": "activated"})
         eth_up = next((k for k, v in self.w["active"].items() if v == ETH_UUID), "")
@@ -252,6 +255,11 @@ class Fake:
         return "".join(":".join(esc(r.get(f, "")) for f in fields) + "\n" for r in rows)
 
     def device(self, args, fields):
+        if args[:1] == ["show"] and fields == ["GENERAL.STATE", "GENERAL.REASON", "GENERAL.AUTOCONNECT"]:
+            dev = self.dev(args[1])
+            state = next(row[2] for row in self.dev_rows() if row[0] == args[1])
+            code = {"disconnected": 30, "connected": 100}.get(state, 70)
+            return 0, f"{code} ({state})\n{dev.get('reason', '0 (No reason given)')}\n{dev.get('auto', 'yes')}\n", ""
         if not args or args[0] in ("status", "s"):
             names = ["DEVICE", "TYPE", "STATE", "CONNECTION"]
             rows = [dict(zip(names, r)) for r in self.dev_rows()]

@@ -454,6 +454,41 @@ class Fake(NetworkTests, unittest.TestCase):
     def restarts(self):
         return self.fake.w.get("restarts", 0)
 
+    def test_idle_poll_rejoins_last_successful_wifi_when_it_returns(self):
+        w = world()
+        w["profiles"][0]["timestamp"] = 100
+        w["profiles"].append(dict(w["profiles"][0], id=UP, ssid=UP, uuid="older", timestamp=90))
+        net = self.start(w)
+        # Losing the AP leaves another saved network in range.
+        self.fake.w["active"]["wlan0"] = None
+        ap = self.fake.w["aps"].pop(0)
+        net.do_refresh("poll")
+        self.assertFalse(self.fake.activating("wlan0"))
+        self.fake.w["aps"].append(ap)
+        self.fake.w["join_s"] = 60
+        net.do_refresh("poll")
+        self.assertEqual(self.fake.activating("wlan0"), HOME_UUID)
+        net.do_refresh("poll")
+        self.assertEqual(self.restarts(), 0, "an association in progress gets to finish")
+        self.fake.w["activating"]["wlan0"]["until"] = time.monotonic()
+        self.assertEqual(self.settled()["wifi"]["uuid"], HOME_UUID)
+        net.do_refresh("poll")
+        self.assertEqual(sum(e["kind"] == "network_reconnect" for e in self.logged), 1)
+
+    def test_idle_poll_respects_disabled_and_explicitly_disconnected_wifi(self):
+        w = world()
+        w["active"]["wlan0"] = None
+        w["profiles"][0]["timestamp"] = 100
+        net = self.start(w)
+        dev = self.fake.wifi()
+        for profile_auto, device_auto, reason in ((False, "yes", "0 (none)"), (True, "no", "0 (none)"),
+                                                  (True, "yes", "39 (user requested)")):
+            with self.subTest(profile_auto=profile_auto, device_auto=device_auto, reason=reason):
+                dev.update(auto=device_auto, reason=reason)
+                self.fake.w["profiles"][0]["autoconnect"] = profile_auto
+                net.do_refresh("poll")
+                self.assertFalse(any(e["kind"] == "network_reconnect" for e in self.logged))
+
     def test_ethernet_when_plugged_in(self):
         w = world()
         w["devices"][1]["plugged"] = True

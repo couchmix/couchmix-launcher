@@ -98,8 +98,10 @@ repairs the observed scanout mismatch rather than patching labwc itself.
   NetworkManager's GNOME check URL itself, after a join and every five
   minutes. A check that fails or doesn't answer isn't a yes. Scans only
   while the launcher's Network screen asks. Read again whenever `nmcli
-  monitor` says something changed, and every minute (not over a game). No
-  password is ever logged.
+  monitor` says something changed, and every minute. During a game the
+  minute poll runs only while Wi-Fi is disconnected. If the last successfully
+  used Wi-Fi profile is still saved for automatic connection and its network
+  is visible, an idle device retries it once per poll. No password is ever logged.
 - **First-time setup:** while `~/couchmix/first-setup` exists the launcher
   runs it (`setup` in the state); it asks for the marker's removal when
   it's done. `{"cmd": "setup", "run": true}` makes it again.

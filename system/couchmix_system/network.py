@@ -439,7 +439,30 @@ class Network:
         return self.ssid_of[uuid] or None
 
     def do_refresh(self, why):
-        self.read(why)
+        if self.read(why) and why == "poll":
+            self.retry_last_wifi()
+
+    def retry_last_wifi(self):
+        """On the minute poll, recover from a dropped link after NetworkManager
+        has stopped trying. Its profile timestamps survive a service restart."""
+        wifi = self.st["wifi"]
+        if not wifi or wifi["state"] != "disconnected" or self.back or self.busy():
+            return
+        last = max((p for p in self.profiles if p["last_used"] and not p["id"].startswith(TRIAL)),
+                   key=lambda p: p["last_used"], default=None)
+        if not last or not last["autoconnect"] or not any(n["ssid"] == last["ssid"] for n in self.st["networks"]):
+            return
+        # Recheck the device just before activating: it may have started
+        # joining on its own, or someone may have explicitly disconnected it.
+        dev = wifi["device"]
+        rc, out, _ = self.nm("-g", "GENERAL.STATE,GENERAL.REASON,GENERAL.AUTOCONNECT", "dev", "show", dev)
+        fields = out.splitlines()
+        if rc != 0 or len(fields) != 3 or not fields[0].startswith("30 ") or fields[2] != "yes":
+            return
+        if fields[1].startswith(("38 ", "39 ")):  # connection removed or user-requested disconnect
+            return
+        rc, _, _ = self.nm("-w", "0", "con", "up", "uuid", last["uuid"], "ifname", dev)
+        self.log("network_reconnect", ssid=last["ssid"], requested=rc == 0)
 
     def do_scan(self):
         self.set(scanning=True)
@@ -506,10 +529,10 @@ class Network:
         return True
 
     def read_profiles(self):
-        rows, _ = self.nm.rows("-t", "-f", "NAME,UUID,TYPE,AUTOCONNECT,DEVICE", "con", "show")
+        rows, _ = self.nm.rows("-t", "-f", "NAME,UUID,TYPE,AUTOCONNECT,DEVICE,TIMESTAMP", "con", "show")
         out = []
         for r in rows or []:
-            if len(r) < 5 or r[2] not in WIFI_TYPES or r[1] in {p["uuid"] for p in out}:
+            if len(r) < 6 or r[2] not in WIFI_TYPES or r[1] in {p["uuid"] for p in out}:
                 continue
             name, uuid, _, auto, dev = r[:5]
             if uuid not in self.ssid_of:
@@ -518,7 +541,7 @@ class Network:
                     continue
                 self.ssid_of[uuid] = split(ssid.rstrip("\n"))[0] if ssid.strip() else ""
             out.append({"id": name, "uuid": uuid, "ssid": self.ssid_of[uuid], "autoconnect": auto == "yes",
-                        "device": dev or None})
+                        "device": dev or None, "last_used": int(r[5]) if r[5].isdigit() else 0})
         return out
 
     def read_networks(self, device):

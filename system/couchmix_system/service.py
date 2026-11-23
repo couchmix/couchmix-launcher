@@ -627,9 +627,8 @@ class Service:
         self.after(TIME_ZONE_EVERY_S, self.time_zone_poll)
 
     def network_poll(self):
-        """The network read again, but not over a game in front: nmcli
-        monitor still says when something changes."""
-        if self.sup_state not in FRONT_STATES:
+        """A disconnected Wi-Fi device still gets its retry during a game."""
+        if self.sup_state not in FRONT_STATES or (self.network.wire()["wifi"] or {}).get("state") == "disconnected":
             self.network.refresh("poll")
         self.after(NETWORK_EVERY_S, self.network_poll)
 
