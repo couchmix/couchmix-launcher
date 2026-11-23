@@ -46,6 +46,72 @@ Item {
             color: Theme.ground
         }
 
+        Item {
+            id: backdrop
+            anchors.fill: parent
+            visible: home.visible
+            clip: true
+            opacity: home.opacity
+
+            Repeater {
+                model: backend.rowTiles
+
+                Image {
+                    required property int index
+                    required property var model
+                    readonly property bool selected: index === home.sel
+                    readonly property bool moving: home.animate && (selected || opacity > 0)
+                    // Park each jacket on the side it will enter from. A reversal
+                    // retargets the same animation from its current position.
+                    property real offset: Math.sign(index - home.sel)
+                    width: backdrop.width
+                    height: backdrop.height
+                    opacity: selected ? 1 : 0
+                    visible: opacity > 0
+                    source: (selected || visible) && model.cover && model.cover.backdrop
+                            ? "../assets/covers/" + (Theme.light ? "light/" : "dark/") + model.cover.backdrop
+                            : ""
+                    fillMode: Image.PreserveAspectCrop
+                    x: width * 0.028 * offset
+                    scale: 1 + 0.07 * Math.abs(offset)
+
+                    Behavior on opacity {
+                        enabled: home.animate
+                        NumberAnimation {
+                            id: fadeArt
+                            duration: 370
+                            easing.type: Easing.InOutSine
+                            onRunningChanged: backend.anim("backdrop", running)
+                        }
+                    }
+                    Behavior on offset {
+                        enabled: moving
+                        NumberAnimation {
+                            id: drift
+                            duration: 460
+                            easing.type: Easing.OutCubic
+                            onRunningChanged: backend.anim("backdrop", running)
+                        }
+                    }
+                    Component.onDestruction: {
+                        if (fadeArt.running)
+                            backend.anim("backdrop", false)
+                        if (drift.running)
+                            backend.anim("backdrop", false)
+                    }
+                    Connections {
+                        target: home
+                        function onAnimateChanged() {
+                            if (!home.animate) {
+                                fadeArt.complete()
+                                drift.complete()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Under home's scrim when its Options menu is open.
         TopBar {
             objectName: "topBar"
@@ -61,7 +127,7 @@ Item {
             buttons: root.screen !== "whos"
         }
 
-        Home { anchors.fill: parent; active: root.screen === "home" }
+        Home { id: home; anchors.fill: parent; active: root.screen === "home" }
         AllGames { anchors.fill: parent; active: root.screen === "all" }
         GamePage { anchors.fill: parent; active: root.screen === "game" }
         AddGame { anchors.fill: parent; active: root.screen === "add" }

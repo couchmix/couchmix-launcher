@@ -19,6 +19,10 @@ turn] it came from}]}. Cached: the views ask on every refresh.
 """
 
 import functools
+from pathlib import Path
+
+# Only packaged artwork may be selected by a library record.
+BUILTIN_ART = {p.stem: p.name for p in (Path(__file__).resolve().parents[1] / "assets" / "covers").glob("*.jpg")}
 
 FAMILIES = [
     {"bg": "#C4432E", "title": "#FBF6EE", "inks": ["#FFA48A", "#FFD36E", "#FBF6EE"], "deep": "#7A2618"},

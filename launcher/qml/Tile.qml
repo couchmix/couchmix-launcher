@@ -54,6 +54,17 @@ Item {
         spec: tile.art ? tile.cover : ({})
     }
 
+    Rectangle {
+        anchors.fill: parent
+        visible: tile.art && !!tile.cover.image && tile.name !== ""
+        gradient: Gradient {
+            GradientStop { position: 0; color: "transparent" }
+            GradientStop { position: 0.48; color: "transparent" }
+            GradientStop { position: 0.83; color: "#ae101118" }
+            GradientStop { position: 1; color: "#f3101118" }
+        }
+    }
+
     // A plain tile's icon, at its top left: 26% of the side.
     Icon {
         visible: !tile.art

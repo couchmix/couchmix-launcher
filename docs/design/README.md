@@ -12,7 +12,7 @@ canvas linked from `docs/MILESTONE_014.md`. Each screen is drawn at
 - `G-Pairing.dc.html`: Connect a controller.
 - `G-Settings.dc.html`: Settings, on Display.
 
-The `.dc.html` files are the source of truth: the markup and inline styles
+The `.dc.html` files preserve the original milestone 014 designs: the markup and inline styles
 give every size and position, and the script at the bottom of each holds
 `theme()` (every colour, from the ground) and `cover()` (a game's cover
 from its id). The launcher ports both: `launcher/couchmix_launcher/theme.py`
@@ -24,9 +24,10 @@ They use a small template language (`sc-for`, `sc-if`, `{{...}}`).
 this folder (`python3 -m http.server`) and open a file, with `?mode=dark`
 for dark.
 
-`shots/` has each one rendered by headless Chrome at 1920x1080 in both
-modes, from these files: what the launcher's screenshots are compared
-against.
+`shots/` has the screenshot comparison references at 1920x1080 in both
+modes. The Home, Suspended, Options and AllGames references now capture
+the illustrated launcher rendered by Qt. Settings and Pairing retain the
+original Chrome references.
 
 `launcher/sim/compare.py` writes `compare/` (the launcher beside them, from
 the Docker sim) and `pi/` (the Pi's grim shots, light beside dark). Both are

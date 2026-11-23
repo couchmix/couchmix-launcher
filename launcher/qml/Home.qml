@@ -39,6 +39,33 @@ Fader {
         return edge - (sel - i) * (small + gap)
     }
 
+    Text {
+        x: home.edge
+        y: 158 * home.u
+        text: "Game library"
+        color: Theme.text
+        font.family: Theme.sans
+        font.weight: Theme.bold
+        font.pixelSize: 74 * home.u
+        font.letterSpacing: -3 * home.u
+    }
+
+    Row {
+        x: home.edge
+        y: home.mid + home.big / 2 + 62 * home.u
+        spacing: 9 * home.u
+        Repeater {
+            model: row.count
+            Rectangle {
+                required property int index
+                width: (index === home.sel ? 52 : 16) * home.u
+                height: 7 * home.u
+                radius: height / 2
+                color: index === home.sel ? Theme.ring : Theme.muted
+            }
+        }
+    }
+
     Repeater {
         id: row
         objectName: "homeRow"

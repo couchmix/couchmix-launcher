@@ -44,4 +44,11 @@ Item {
             }
         }
     }
+
+    Image {
+        anchors.fill: parent
+        source: c.spec.image || ""
+        fillMode: Image.PreserveAspectCrop
+        smooth: true
+    }
 }

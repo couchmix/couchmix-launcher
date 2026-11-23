@@ -128,7 +128,7 @@ def design_seed(now):
     for i, name in enumerate(DESIGN):
         gid = re.sub(r"\s+", "-", name.lower())
         url = f"https://design.example/{gid}.cmx"
-        g = dict(id=gid, url=url, normalized_url=normalize(url), name=name, version="1.0", size=4_000_000,
+        g = dict(id=gid, bundled_art=gid, url=url, normalized_url=normalize(url), name=name, version="1.0", size=4_000_000,
                  players=1, endpoints=[], network=None, state="installed", has_cart=True,
                  added=now - 30 * 86400, last_played=now - 60 * (i + 1))
         g["manifest"] = manifest_of(name, "1.0", 1)
@@ -191,6 +191,7 @@ def seed(kind):
     out = {}
     for g in games:
         g["id"] = game_id(g["url"])
+        g["bundled_art"] = urllib.parse.urlsplit(g["url"]).path.rsplit("/", 1)[-1][:-4].replace("_", "-")
         g.setdefault("network", None)
         g.setdefault("endpoints", [])
         g["normalized_url"] = normalize(g["url"])
@@ -267,7 +268,7 @@ class Fake:
 
     def summary(self, g):
         self.network_fields(g)
-        keep = ("id", "url", "name", "state", "size", "added", "error", "unplayable",
+        keep = ("id", "bundled_art", "url", "name", "state", "size", "added", "error", "unplayable",
                 "endpoints", "network", "network_policy_hash", "network_grant_hash", "partial")
         out = {k: g[k] for k in keep if k in g}
         p = self.mine(g)

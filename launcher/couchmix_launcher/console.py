@@ -335,10 +335,15 @@ def clean_download(d, gid):
             "error": err if isinstance(err, dict) else None}
 
 
-def cover_view(key):
-    """The game's generated cover (covers.py), as Cover.qml draws it.
-    Cached there: every refresh rebuilds every tile, on the way from a
-    game to home too. Nothing changes the dict it returns."""
+def cover_view(key, rec=None):
+    """Use packaged artwork for the example library and its local dev carts."""
+    art = string((rec or {}).get("bundled_art"))
+    if not rec and key and key.endswith(".cmx"):
+        art = key[:-4].replace("_", "-")
+    filename = covers.BUILTIN_ART.get(art)
+    if filename:
+        return {"image": "../assets/covers/" + filename, "backdrop": filename,
+                "title": "#ffffff", "bg": "#161820"}
     return covers.cover(key)
 
 
@@ -3214,7 +3219,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if key[0] == "game":
             dl = self.downloads.get(key[1])
             st = lib.state_of(rec, dl)
-            t.update(name=safe(lib.display_name(rec), 120), cover=cover_view(key[1]))
+            t.update(name=safe(lib.display_name(rec), 120), cover=cover_view(key[1], rec))
             if st == "downloading":
                 status, _ = lib.row_status(rec, dl)
                 frac, _ = lib.progress(dl)
@@ -3388,7 +3393,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         facts += [("Save data", lib.save_fact(rec)), ("Address", rec.get("url") or rec.get("normalized_url"))]
         acts = self.page_actions()
         return {
-            "id": self.page, "name": safe(lib.display_name(rec), 200), "cover": cover_view(self.page),
+            "id": self.page, "name": safe(lib.display_name(rec), 200), "cover": cover_view(self.page, rec),
             "facts": [{"label": k, "value": safe(v, 300)} for k, v in facts if v not in missing],
             "notes": [safe(n, 300) for n in lib.notes(rec)],
             "actions": [a[0] for a in acts], "focus": self.page_index(acts),
@@ -3537,7 +3542,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         name = self.name_of(gid) if gid and self.game_rec(gid) else pretty_cart(cart) if cart and not gid else None
         slow = self.clock() - self.starting_since >= LAUNCH_SLOW_S
         return {"title": safe(f"Starting {name}..." if name else "Starting a game...", 200),
-                "cover": cover_view(gid or cart) if name else {}, "name": safe(name or "", 120),
+                "cover": cover_view(gid or cart, self.game_rec(gid) if gid else None) if name else {}, "name": safe(name or "", 120),
                 "note": "Some games take a while to start." if slow else ""}
 
     def hints(self):
