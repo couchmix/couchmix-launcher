@@ -57,7 +57,7 @@ except ImportError:
     def Property(_kind, fget, notify=None, constant=False):
         return property(fget)
 
-    def Slot(*_types):
+    def Slot(*_types, **_options):
         return lambda fn: fn
 
     class QObject:
@@ -255,7 +255,7 @@ def view_property(name, kind):
 class Backend(QObject):
     # Animations that run on their own rather than in answer to a press:
     # the frame records' ui_* figures leave them out.
-    LOOPS = ("progress", "pairing", "joining", "devmode")
+    LOOPS = ("progress", "pairing", "joining", "devmode", "foil")
 
     firstFrame = Signal()
     cleared = Signal()  # a frame with nothing on it was swapped (render thread)
@@ -645,6 +645,11 @@ class Backend(QObject):
                  "action": k.action or ""} for r, row in enumerate(osk.PASSWORD) for k in row]
 
     passLayout = Property("QVariantList", _pass_layout, constant=True)
+
+    @Slot(str, bool, result="QStringList")
+    def foilColors(self, backdrop, light):
+        from .foil import backdrop_colors
+        return backdrop_colors(backdrop, light)
 
     @Slot(int)
     def setLocalHour(self, hour):

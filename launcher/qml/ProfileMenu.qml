@@ -51,35 +51,17 @@ Item {
 
             Repeater {
                 model: pm.rows
-                delegate: Item {
+                delegate: Ringed {
                     id: row
                     required property int index
                     required property var modelData
-                    readonly property bool focused: index === pm.current
+                    focused: index === pm.current
                     readonly property bool person: modelData.kind === "profile"
                     objectName: "profileRow"
                     width: actions.width
                     height: panel.rowHeight
 
-                    Rectangle {
-                        visible: row.focused
-                        x: -6 * pm.u
-                        y: x
-                        width: parent.width + 12 * pm.u
-                        height: parent.height + 12 * pm.u
-                        radius: 24 * pm.u
-                        color: "transparent"
-                        border.width: 6 * pm.u
-                        border.color: Theme.ring
-                    }
-                    Rectangle {
-                        anchors.fill: parent
-                        visible: row.focused
-                        radius: 18 * pm.u
-                        color: Theme.raised2
-                        border.width: 5 * pm.u
-                        border.color: Theme.ground
-                    }
+                    fill: focused ? Theme.raised2 : "transparent"
                     Avatar {
                         visible: row.person
                         x: 22 * pm.u

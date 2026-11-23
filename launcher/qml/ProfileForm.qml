@@ -216,8 +216,7 @@ Fader {
             }
         }
 
-        // The focus: the accent ring and, inside it, 5 px of ground over the
-        // edge of what's focused, moving to the next one.
+        // The foil follows focus as it moves between controls.
         Item {
             id: ring
             objectName: "profileFocus"
@@ -237,23 +236,7 @@ Fader {
             Behavior on width { enabled: ring.animate; NumberAnimation { duration: Theme.quick; easing.type: Easing.OutCubic } }
             Behavior on height { enabled: ring.animate; NumberAnimation { duration: Theme.quick; easing.type: Easing.OutCubic } }
 
-            Rectangle {
-                x: -6 * form.u
-                y: x
-                width: parent.width + 12 * form.u
-                height: parent.height + 12 * form.u
-                radius: ring.r + 6 * form.u
-                color: "transparent"
-                border.width: 6 * form.u
-                border.color: Theme.ring
-            }
-            Rectangle {
-                anchors.fill: parent
-                radius: ring.r
-                color: "transparent"
-                border.width: 5 * form.u
-                border.color: Theme.ground
-            }
+            HoloOutline { corner: ring.r }
         }
     }
 

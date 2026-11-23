@@ -6,17 +6,13 @@ Item {
     property bool highlighted: false
     height: width
 
-    Image {
+    HoloOutline {
+        visible: badge.highlighted && artwork.status === Image.Ready
         readonly property real unitScale: artwork.paintedWidth / Math.max(1, artwork.sourceSize.width)
-        readonly property real stroke: Math.max(2.5 * root.u, badge.width * 0.025)
-        readonly property int radius: Math.min(16, Math.max(1, Math.round(stroke / (unitScale || 1))))
-        anchors.centerIn: artwork
-        width: artwork.paintedWidth + 2 * radius * unitScale
-        height: artwork.paintedHeight + 2 * radius * unitScale
-        source: badge.highlighted && badge.visible && artwork.status === Image.Ready
-                ? "image://avataroutline/" + badge.art + "/" + radius + "/" + Theme.ring.toString().slice(1)
-                : ""
-        mipmap: true
+        readonly property int nativeRadius: Math.min(16, Math.max(1, Math.round(
+            Math.max(2.5 * root.u, badge.width * 0.025) / (unitScale || 1))))
+        stroke: nativeRadius * unitScale
+        silhouette: visible ? "image://avataroutline/" + badge.art + "/" + nativeRadius + "/ffffff" : ""
     }
 
     Image {

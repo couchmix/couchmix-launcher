@@ -3,7 +3,7 @@
 // Square, its corners rounded at 8% of its side. A badge only when
 // something's off (downloading, not installed, can't be played) or for
 // the suspended game, and a bar along the bottom while it downloads.
-// Focus is an accent ring 8 px wide, 10 px of ground away from the tile.
+// The focus stroke meets the rounded edge of the artwork.
 //
 // size is the side now (animated by the screen), target the side it's
 // heading for: the name and the icon are laid out for target and scaled
@@ -52,17 +52,9 @@ Item {
         scale: tile.size / tile.side
         transformOrigin: Item.TopLeft
         spec: tile.art ? tile.cover : ({})
-    }
-
-    Rectangle {
-        anchors.fill: parent
-        visible: tile.art && !!tile.cover.image && tile.name !== ""
-        gradient: Gradient {
-            GradientStop { position: 0; color: "transparent" }
-            GradientStop { position: 0.48; color: "transparent" }
-            GradientStop { position: 0.83; color: "#ae101118" }
-            GradientStop { position: 1; color: "#f3101118" }
-        }
+        shadeTitle: tile.name !== ""
+        progress: tile.progress
+        trackHeight: 12 * tile.u / Math.max(scale, 0.001)
     }
 
     // A plain tile's icon, at its top left: 26% of the side.
@@ -144,47 +136,10 @@ Item {
         }
     }
 
-    // A download's progress along the bottom: 12 px of ground, filled in
-    // the text's colour.
-    Rectangle {
-        visible: tile.progress >= 0
-        y: tile.size - height
-        width: tile.size
-        height: 12 * tile.u
-        color: Theme.ground
-        Rectangle {
-            width: parent.width * Math.max(0, Math.min(1, tile.progress))
-            height: parent.height
-            color: Theme.text
-        }
-    }
-
-    // The rounded corners: a frame of ground over everything outside the
-    // tile's rounded square, deep enough to cover its corners (the tiles
-    // sit on the ground, so it's invisible elsewhere). Cheaper than a mask.
-    Rectangle {
-        readonly property real b: Math.ceil(tile.radius * 0.42) + 2 * tile.u
-        x: -b
-        y: -b
-        width: tile.size + 2 * b
-        height: width
-        radius: tile.radius + b
-        color: "transparent"
-        border.width: b
-        border.color: Theme.ground
-    }
-
-    // Focus: the accent ring, with a gap of ground between it and the tile.
-    Rectangle {
+    HoloOutline {
         objectName: "tileRing"
         visible: tile.ring
-        x: -18 * tile.u
-        y: x
-        width: tile.size + 36 * tile.u
-        height: width
-        radius: tile.radius + 18 * tile.u
-        color: "transparent"
-        border.width: 8 * tile.u
-        border.color: Theme.ring
+        corner: tile.radius
+        stroke: 6 * tile.u
     }
 }

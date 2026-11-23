@@ -1,7 +1,7 @@
 // The top bar: the wordmark at left; the time, the profile's avatar and the
 // Settings gear at right. Nothing else. Up from home's row focuses the
 // avatar or the gear (backend.home.bar), which then get the ring the menus'
-// rows have: their own fill, a gap of ground, the accent. The avatar is the
+// rows have: a single iridescent edge. The avatar is the
 // active profile's (milestone 017): its illustration. Who's playing
 // has neither button: nobody's playing yet. In the first-time setup
 // (milestone 018) "Step 2 of 4" stands where the time and buttons are.
@@ -135,15 +135,9 @@ Item {
         width: 56 * bar.u
         height: width
 
-        Rectangle {
+        HoloOutline {
             visible: btn.on
-            anchors.centerIn: parent
-            width: parent.width + 22 * bar.u
-            height: width
-            radius: width / 2
-            color: "transparent"
-            border.width: 6 * bar.u
-            border.color: Theme.ring
+            corner: btn.width / 2
         }
         Rectangle {
             id: face

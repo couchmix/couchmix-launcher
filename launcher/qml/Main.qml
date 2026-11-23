@@ -44,6 +44,13 @@ Item {
                                       : screen === "game" ? ((backend.page.cover || {}).backdrop || "")
                                       : screen === "home" ? (backend.home.backdrop || "") : ""
     readonly property url glassTexture: gameArt ? coverTexture(gameArt) : "../assets/room/glass/" + Theme.roomScene + ".jpg"
+    readonly property var foilTones: backend.foilColors(
+        Qt.resolvedUrl(gameArt ? coverTexture(gameArt) : roomFallback.source).toString(), Theme.light)
+    property color foilPrimary: foilTones ? foilTones[0] : "#727272"
+    property color foilSecondary: foilTones ? foilTones[1] : "#ababab"
+    Behavior on foilPrimary { enabled: root.live; ColorAnimation { duration: 370 } }
+    Behavior on foilSecondary { enabled: root.live; ColorAnimation { duration: 370 } }
+
     // Keep the night room’s moon above the avatar.
     readonly property real roomZoom: Theme.roomScene === "late-night" ? 1.075 : 1
 
@@ -57,6 +64,7 @@ Item {
         }
 
         Image {
+            id: roomFallback
             objectName: "roomFallback"
             anchors.right: parent.right
             anchors.bottom: parent.bottom

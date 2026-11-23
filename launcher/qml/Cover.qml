@@ -1,54 +1,92 @@
-// A game's generated cover, without its name: its family's colour, one big
-// shape and a scatter of small ones, the same every time for the same id
-// (couchmix_launcher/covers.py, the mockups' cover()). The shapes come in
-// the mockups' 400 by 400 units, each a disc or a turned square seen
-// through an upright clip, and are scaled to the item. Drawn once into a
-// texture (layer): a tile that grows or moves scales one image, and an
-// idle screen costs nothing.
+// A cached, rounded jacket. Clip the artwork and progress track together so
+// the background shows through the corners at any carousel position.
 import QtQuick
 
-Item {
-    id: c
+Canvas {
+    id: cover
     property var spec: ({})
-    readonly property real k: width / 400
+    property real progress: -2
+    property real trackHeight: 0
+    property bool shadeTitle: false
+    readonly property url texture: spec.image ? Qt.resolvedUrl(spec.image) : ""
+    readonly property color paper: Theme.ground
+    readonly property color ink: Theme.text
+    property url loadedTexture
+    antialiasing: true
 
-    layer.enabled: true
-    layer.smooth: true
-
-    Rectangle {
-        anchors.fill: parent
-        color: c.spec.bg || Theme.raised
+    onTextureChanged: {
+        if (loadedTexture.toString()) unloadImage(loadedTexture)
+        loadedTexture = texture
+        if (texture.toString()) loadImage(texture)
+        requestPaint()
     }
+    onImageLoaded: requestPaint()
+    onWidthChanged: requestPaint()
+    onHeightChanged: requestPaint()
+    onSpecChanged: requestPaint()
+    onProgressChanged: requestPaint()
+    onTrackHeightChanged: if (progress >= 0) requestPaint()
+    onPaperChanged: requestPaint()
+    onShadeTitleChanged: requestPaint()
 
-    Repeater {
-        model: c.spec.shapes || []
-        delegate: Item {
-            required property var modelData
-            x: modelData.x * c.k
-            y: modelData.y * c.k
-            width: modelData.w * c.k
-            height: modelData.h * c.k
-            clip: modelData.clip
-
-            Rectangle {
-                x: parent.modelData.rx * c.k
-                y: parent.modelData.ry * c.k
-                width: parent.modelData.rw * c.k
-                height: parent.modelData.rh * c.k
-                radius: parent.modelData.radius * c.k
-                rotation: parent.modelData.rot
-                antialiasing: true
-                color: parent.modelData.fill ? parent.modelData.color : "transparent"
-                border.width: parent.modelData.border * c.k
-                border.color: parent.modelData.color
-            }
+    function drawShape(ctx, shape) {
+        ctx.save()
+        ctx.translate(shape.x, shape.y)
+        if (shape.clip) {
+            ctx.beginPath()
+            ctx.rect(0, 0, shape.w, shape.h)
+            ctx.clip()
         }
+        ctx.translate(shape.rx + shape.rw / 2, shape.ry + shape.rh / 2)
+        if (shape.rot) ctx.rotate(shape.rot * Math.PI / 180)
+        const inset = shape.border / 2
+        ctx.beginPath()
+        ctx.roundedRect(-shape.rw / 2 + inset, -shape.rh / 2 + inset,
+                        shape.rw - 2 * inset, shape.rh - 2 * inset,
+                        Math.max(0, shape.radius - inset), Math.max(0, shape.radius - inset))
+        if (shape.fill) {
+            ctx.fillStyle = shape.color
+            ctx.fill()
+        } else {
+            ctx.strokeStyle = shape.color
+            ctx.lineWidth = shape.border
+            ctx.stroke()
+        }
+        ctx.restore()
     }
 
-    Image {
-        anchors.fill: parent
-        source: c.spec.image || ""
-        fillMode: Image.PreserveAspectCrop
-        smooth: true
+    onPaint: {
+        const ctx = getContext("2d")
+        ctx.reset()
+        if (!width || !height) return
+        ctx.save()
+        ctx.beginPath()
+        ctx.roundedRect(0, 0, width, height, width * .08, height * .08)
+        ctx.clip()
+        ctx.fillStyle = spec.bg || paper
+        ctx.fillRect(0, 0, width, height)
+        if (texture.toString() && isImageLoaded(texture)) {
+            ctx.drawImage(texture, 0, 0, width, height)
+        } else {
+            ctx.save()
+            ctx.scale(width / 400, height / 400)
+            for (const shape of spec.shapes || []) drawShape(ctx, shape)
+            ctx.restore()
+        }
+        if (texture.toString() && shadeTitle) {
+            const shade = ctx.createLinearGradient(0, 0, 0, height)
+            shade.addColorStop(.48, "rgba(16,17,24,0)")
+            shade.addColorStop(.83, "rgba(16,17,24,0.68)")
+            shade.addColorStop(1, "rgba(16,17,24,0.95)")
+            ctx.fillStyle = shade
+            ctx.fillRect(0, 0, width, height)
+        }
+        if (progress >= 0) {
+            ctx.fillStyle = paper
+            ctx.fillRect(0, height - trackHeight, width, trackHeight)
+            ctx.fillStyle = ink
+            ctx.fillRect(0, height - trackHeight, width * Math.min(progress, 1), trackHeight)
+        }
+        ctx.restore()
     }
 }

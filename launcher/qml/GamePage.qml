@@ -141,9 +141,7 @@ Fader {
         width: 480 * page.u
         height: page.actions.length * page.step
 
-        // The focus, as Settings' rows have it: the row's fill inside a
-        // 5 px border of ground, and the accent ring around that. It
-        // slides to the focused row.
+        // The fill and foil slide together to the focused row.
         Item {
             id: focusBox
             objectName: "pageFocus"
@@ -159,22 +157,11 @@ Fader {
                     onRunningChanged: backend.anim("focus", running)
                 }
             }
-            Rectangle {
-                x: -6 * page.u
-                y: x
-                width: parent.width + 12 * page.u
-                height: parent.height + 12 * page.u
-                radius: 24 * page.u
-                color: "transparent"
-                border.width: 6 * page.u
-                border.color: Theme.ring
-            }
+            HoloOutline { corner: 18 * page.u }
             Rectangle {
                 anchors.fill: parent
                 radius: 18 * page.u
                 color: Theme.raised
-                border.width: 5 * page.u
-                border.color: Theme.ground
             }
         }
 

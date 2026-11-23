@@ -660,6 +660,32 @@ class Screens(Driver, unittest.TestCase):
         self.assertFalse(self.fake.running)
         self.shot("cancelled-home")
 
+    def test_foil_tracks_cover_and_room_backdrops(self):
+        from PySide6.QtGui import QColor
+
+        self.ready()
+        self.look("light")
+        root = self.view.rootObject()
+        def primary():
+            return QColor(root.property("foilTones")[0])
+
+        # Breakout's painted brick, then Planetoid's almost monochrome lunar surface.
+        self.assertEqual(root.property("gameArt"), "breakout.jpg")
+        brick = primary()
+        self.assertGreater(brick.red(), brick.blue() + 60)
+        self.tap("right")
+        self.assertEqual(root.property("gameArt"), "planetoid.jpg")
+        self.assertLess(primary().hslSaturationF(), .18)
+
+        self.open_settings()
+        self.backend.wrap(self.la.set_background)("golden-hour")
+        gold = primary()
+        self.assertGreater(gold.red(), gold.blue() + 60)
+        self.backend.wrap(self.la.set_background)("late-night")
+        night = primary()
+        self.assertGreater(night.blue(), night.red() + 50)
+        self.assertTrue(self.pump(lambda: root.property("foilPrimary") == night))
+
     def test_room_background_follows_clock_and_picker(self):
         la = self.ready()
         self.open_settings()

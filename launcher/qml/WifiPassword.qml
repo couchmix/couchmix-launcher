@@ -3,7 +3,7 @@
 // line under it (what went wrong), then the keyboard (osk.PASSWORD: every
 // key a US keyboard has, Shift giving each its other character). What's
 // typed shows as dots until the Show key; Join is in the accent. The
-// focus is the ring with its gap of ground, moving in 150 ms. In the
+// focus is an iridescent outline that moves in 150 ms. In the
 // first-time setup the top bar says the step.
 import QtQuick
 
@@ -174,8 +174,7 @@ Fader {
         }
     }
 
-    // The focus: the accent ring and, inside it, 5 px of ground over the
-    // edge of the focused key (or the field), moving to the next one.
+    // The foil follows focus as it moves between controls.
     Item {
         id: ring
         objectName: "passFocus"
@@ -194,22 +193,6 @@ Fader {
         Behavior on width { enabled: ring.animate; NumberAnimation { duration: Theme.quick; easing.type: Easing.OutCubic } }
         Behavior on height { enabled: ring.animate; NumberAnimation { duration: Theme.quick; easing.type: Easing.OutCubic } }
 
-        Rectangle {
-            x: -6 * pw.u
-            y: x
-            width: parent.width + 12 * pw.u
-            height: parent.height + 12 * pw.u
-            radius: ring.r + 6 * pw.u
-            color: "transparent"
-            border.width: 6 * pw.u
-            border.color: Theme.ring
-        }
-        Rectangle {
-            anchors.fill: parent
-            radius: ring.r
-            color: "transparent"
-            border.width: 5 * pw.u
-            border.color: Theme.ground
-        }
+        HoloOutline { corner: ring.r }
     }
 }

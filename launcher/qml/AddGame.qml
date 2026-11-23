@@ -2,9 +2,8 @@
 // type, the address field, one line under it (what went wrong, what's
 // happening), and the on-screen keyboard. The keyboard's logic is
 // couchmix_launcher/osk.py, run by the backend; this draws its layout as
-// raised keys, Add game in the accent, and moves the focus (the ring
-// with its gap of ground, as Settings' rows have it) to the focused key,
-// or the field, in 150 ms.
+// raised keys, Add game in the accent, and moves the foil outline to the focused
+// key or field in 150 ms.
 import QtQuick
 
 Fader {
@@ -194,8 +193,7 @@ Fader {
         }
     }
 
-    // The focus: the accent ring and, inside it, 5 px of ground over the
-    // edge of the focused key (or the field), moving to the next one.
+    // The foil follows focus as it moves between controls.
     Item {
         id: ring
         objectName: "addFocus"
@@ -214,22 +212,6 @@ Fader {
         Behavior on width { enabled: ring.animate; NumberAnimation { duration: Theme.quick; easing.type: Easing.OutCubic } }
         Behavior on height { enabled: ring.animate; NumberAnimation { duration: Theme.quick; easing.type: Easing.OutCubic } }
 
-        Rectangle {
-            x: -6 * kbs.u
-            y: x
-            width: parent.width + 12 * kbs.u
-            height: parent.height + 12 * kbs.u
-            radius: ring.r + 6 * kbs.u
-            color: "transparent"
-            border.width: 6 * kbs.u
-            border.color: Theme.ring
-        }
-        Rectangle {
-            anchors.fill: parent
-            radius: ring.r
-            color: "transparent"
-            border.width: 5 * kbs.u
-            border.color: Theme.ground
-        }
+        HoloOutline { corner: ring.r }
     }
 }

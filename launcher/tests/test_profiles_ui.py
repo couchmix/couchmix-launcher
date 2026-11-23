@@ -234,7 +234,7 @@ class Profiles(Driver, unittest.TestCase):
         self.assertEqual(self.item("headerAvatar").property("art"), "Wizard")
 
     def test_focus_outline_follows_the_avatar_art(self):
-        from PySide6.QtGui import QColor, QImage
+        from PySide6.QtGui import QImage
 
         self.ready(ONE + [SAM], active=SAM["id"])
         self.look("light")
@@ -243,28 +243,32 @@ class Profiles(Driver, unittest.TestCase):
                    if it.objectName() == "avatarArt" and it.parentItem().property("highlighted"))
         source = QImage(os.path.join(HERE, "../assets/avatars/otter.png"))
         left, top, right, bottom = self.box(art)
-        ring = QColor(self.backend.views["theme"]["ring"]).getRgb()[:3]
+        moving = self.draw()
+        art.parentItem().setProperty("highlighted", False)
+        plain = self.draw()
 
-        # The otter narrows below its whiskers and widens at its shoulder.
-        # At both heights the accent should sit immediately outside the painted edge.
+        def difference(first, second, x, y):
+            a = first.pixelColor(x, y).getRgb()[:3]
+            b = second.pixelColor(x, y).getRgb()[:3]
+            return max(abs(i - j) for i, j in zip(a, b))
+
+        # Compare the same selection with its foil hidden. The outline moves
+        # against the shoulder and stops before the fine tips of the whiskers.
+        edge_pixels = []
         for fraction in (0.58, 0.72):
             source_y = int(fraction * source.height())
             edge = max(x for x in range(source.width()) if source.pixelColor(x, source_y).alpha() > 128)
             x = round(left + (edge + 1) * (right - left) / source.width())
             y = round(top + fraction * (bottom - top))
-            samples = [frame.pixelColor(x + dx, y).getRgb()[:3] for dx in range(7)]
-            self.assertTrue(any(max(abs(a - b) for a, b in zip(rgb, ring)) <= 10 for rgb in samples),
-                            f"Missing focus outline at the avatar edge near {(x, y)}")
-
-        # Only the whisker tips occupy this part of the otter's 192px artwork.
-        # Stroking each hair turns the gaps between them into a solid accent.
+            samples = [(x + dx, y) for dx in range(6)]
+            self.assertTrue(any(difference(frame, plain, *p) > 35 for p in samples))
+            edge_pixels.extend(samples)
+        self.assertTrue(any(difference(frame, moving, *p) > 3 for p in edge_pixels))
         for sy in range(30, 60):
             for sx in range(176, 190):
                 x = round(left + sx * (right - left) / source.width())
                 y = round(top + sy * (bottom - top) / source.height())
-                rgb = frame.pixelColor(x, y).getRgb()[:3]
-                self.assertGreater(max(abs(a - b) for a, b in zip(rgb, ring)), 10,
-                                   f"Focus outline on the whisker tips at {(x, y)}")
+                self.assertLessEqual(difference(frame, plain, x, y), 3)
 
     def test_focus_stroke_is_solid_for_every_avatar(self):
         from PySide6.QtCore import QSize
