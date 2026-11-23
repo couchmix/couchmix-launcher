@@ -2,7 +2,7 @@
 // Settings gear at right. Nothing else. Up from home's row focuses the
 // avatar or the gear (backend.home.bar), which then get the ring the menus'
 // rows have: their own fill, a gap of ground, the accent. The avatar is the
-// active profile's (milestone 017): its letter in its colour. Who's playing
+// active profile's (milestone 017): its illustration and a small colour pip. Who's playing
 // has neither button: nobody's playing yet. In the first-time setup
 // (milestone 018) "Step 2 of 4" stands where the time and buttons are.
 import QtQuick
@@ -98,8 +98,15 @@ Item {
             objectName: "avatar"
             visible: bar.buttons
             on: bar.focused === "avatar"
-            fill: backend.header.fill || Theme.raised2
+            fill: backend.header.art ? "transparent" : Theme.raised2
+            Avatar {
+                objectName: "headerAvatar"
+                anchors.fill: parent
+                art: backend.header.art || ""
+                fill: backend.header.fill || Theme.raised2
+            }
             Text {
+                visible: !backend.header.art
                 objectName: "avatarInitial"
                 anchors.centerIn: parent
                 textFormat: Text.PlainText

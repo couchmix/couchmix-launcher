@@ -1,17 +1,7 @@
-"""Profiles (milestone 017), without Qt: the eight colours, an avatar from a
-profile, and the Add and Edit profile form's focus.
+"""Player avatars, colours and controller navigation for the profile form."""
 
-A profile is a name and one of eight colours; its avatar is a circle in the
-colour with the name's first letter. The colours are the covers' first
-eight families (covers.py, the mockups' cover()): their grounds and the ink
-their titles have on them, the same in light and dark, as covers are. The
-supervisor keeps the profiles; the launcher shows them and sends changes.
-
-The form: the name's field, the colour row under it, then the name keyboard
-(osk.NAMES). Up and down go field, colours, keyboard rows, and round; left
-and right move the caret in the field, along the colours, or along a row of
-keys. Edit profile has Delete profile at the colour row's right end.
-"""
+import secrets
+import zlib
 
 from . import covers, osk
 
@@ -20,12 +10,25 @@ COLORS = [{"fill": f["bg"], "ink": f["title"], "name": n} for f, n in zip(covers
 MAX = 8  # profiles at most (the supervisor's PROFILE_MAX)
 
 
-def initial(name):
-    """The avatar's letter: the name's first letter or digit, as a capital."""
-    for ch in str(name or ""):
-        if ch.isalnum():
-            return ch.upper()
-    return "?"
+# Persisted indices. Append new artwork at the end.
+AVATARS = ("Fox", "Cat", "Dog", "Panda", "Tiger", "Koala", "Frog", "Otter",
+           "Owl", "Penguin", "Whale", "Octopus", "Turtle", "Shark", "Butterfly", "Dinosaur",
+           "Dragon", "Unicorn", "Ghost", "Robot", "Alien", "Invader", "Wizard", "Genie",
+           "Rocket", "Saturn", "Comet", "Satellite", "Joystick", "Dice", "Gem", "Crown")
+AVATAR_COLUMNS = 8
+
+
+def avatar_index(p):
+    index = p.get("avatar")
+    if type(index) is int and 0 <= index < len(AVATARS):
+        return index
+    # An older supervisor can still list profiles without an avatar.
+    return zlib.crc32(str(p.get("id", "")).encode()) % len(AVATARS)
+
+
+def random_avatar(profiles):
+    used = {avatar_index(p) for p in profiles}
+    return secrets.choice([i for i in range(len(AVATARS)) if i not in used] or range(len(AVATARS)))
 
 
 def color(i):
@@ -33,18 +36,20 @@ def color(i):
 
 
 def avatar(p):
-    """{id, name, initial, fill, ink} for a profile {id, name, color}."""
+    """The player badge shared by the header, profile menu and switcher."""
     c = color(p.get("color"))
-    return {"id": p.get("id") or "", "name": p.get("name") or "", "initial": initial(p.get("name")),
-            "fill": c["fill"], "ink": c["ink"]}
+    return {"id": p.get("id") or "", "name": p.get("name") or "", "art": AVATARS[avatar_index(p)],
+            "fill": c["fill"]}
 
 
 class Form:
-    """Add profile (pid None) or Edit profile: the name on the keyboard and
-    a colour. area is "field", "colors" or "keys"; on the colour row, at is
-    the focused colour (or len(COLORS), Delete profile, when deletable)."""
+    """Add or edit a profile. The colour row also opens the avatar grid
+    and, for deletable profiles, the deletion prompt."""
 
-    def __init__(self, pid=None, name="", color_=0, deletable=False):
+    def __init__(self, pid=None, name="", color_=0, deletable=False, avatar=None):
+        self.avatar = random_avatar([]) if avatar is None else avatar
+        self.avatar_cursor = self.avatar
+        self.picked_avatar = False
         self.pid = pid
         self.kb = osk.Keyboard(name, names=True)
         self.color = color_ if 0 <= color_ < len(COLORS) else 0
@@ -56,13 +61,15 @@ class Form:
         self.setup = False  # the first-time setup's Who's playing (milestone 018): no Delete, Next
 
     def slots(self):
-        return len(COLORS) + (1 if self.deletable else 0)
+        return len(COLORS) + 1 + int(self.deletable)
 
     def on_delete(self):
-        return self.area == "colors" and self.deletable and self.at == len(COLORS)
+        return self.area == "colors" and self.deletable and self.at == len(COLORS) + 1
 
     def focus(self):
         """Where the focus is, for the log: [area, place]."""
+        if self.area == "avatars":
+            return ["avatars", self.avatar_cursor]
         if self.area == "colors":
             return ["colors", self.at]
         if self.area == "field":
@@ -71,7 +78,12 @@ class Form:
 
     def move(self, dx, dy):
         kb, last = self.kb, len(self.kb.layout) - 1
-        if self.area == "colors":
+        if self.area == "avatars":
+            row, col = divmod(self.avatar_cursor, AVATAR_COLUMNS)
+            row = max(0, min((len(AVATARS) - 1) // AVATAR_COLUMNS, row + dy))
+            col = max(0, min(AVATAR_COLUMNS - 1, col + dx))
+            self.avatar_cursor = min(len(AVATARS) - 1, row * AVATAR_COLUMNS + col)
+        elif self.area == "colors":
             if dx:
                 self.at = max(0, min(self.slots() - 1, self.at + dx))
             elif dy < 0:
@@ -97,11 +109,20 @@ class Form:
     def press(self):
         """A: "submit" (the field, or Done), "delete" (Delete profile), or
         None (a key typed, a colour chosen)."""
+        if self.area == "avatars":
+            self.avatar = self.avatar_cursor
+            self.picked_avatar = True
+            self.area = "colors"
+            return None
         if self.area == "field":
             return "submit"
         if self.area == "colors":
             if self.on_delete():
                 return "delete"
+            if self.at == len(COLORS):
+                self.avatar_cursor = self.avatar
+                self.area = "avatars"
+                return None
             self.color = self.at
             return None
         return self.kb.press()

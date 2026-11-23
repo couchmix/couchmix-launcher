@@ -4558,19 +4558,37 @@ class Profiles(ProfileCase):
             self.assertEqual(self.on_disk(self.save_file(a)), save)
             self.assertEqual(os.listdir(self.sup.dirs["saves"]), ["default"])
             p = self.c.call("profiles")
-            self.assertEqual((p["profiles"], p["active"]),
-                             ([{"id": "default", "name": "Player 1", "color": 0}], "default"))
+            self.assertEqual([(x["id"], x["name"], x["color"]) for x in p["profiles"]],
+                             [("default", "Player 1", 0)])
+            self.assertEqual(p["active"], "default")
             self.restart()
         evs = self.sup.events()
         self.assertEqual(sorted(e["detail"] for e in evs if e["kind"] == "reconcile" and e["what"] == "history_moved"),
                          sorted([a, b]), "moved once")
         self.assertEqual(len([e for e in evs if e["kind"] == "profiles_created"]), 2)  # setUp's, and this one
 
+    def test_migrates_letter_profiles_once(self):
+        self.add_profile("Sam")
+        self.assertTrue(self.c.call("sync")["ok"])
+        self.sup.kill()
+        data = self.sup.profiles()
+        for profile in data["profiles"]:
+            del profile["avatar"]
+        with open(os.path.join(self.root, "profiles.json"), "w") as f:
+            json.dump(data, f)
+        self.c = self.sup.start()
+        migrated = self.c.call("profiles")["profiles"]
+        self.assertEqual(len({p["avatar"] for p in migrated}), 2)
+        self.assertTrue(self.c.call("sync")["ok"])
+        self.restart()
+        self.assertEqual(self.c.call("profiles")["profiles"], migrated)
+
     def test_the_list_and_status(self):
         p = self.c.call("profiles")
-        self.assertEqual({k: p[k] for k in ("profiles", "active", "max", "colors")},
-                         {"profiles": [{"id": "default", "name": "Player 1", "color": 0}], "active": "default",
-                          "max": 8, "colors": 8})
+        self.assertEqual((p["active"], p["max"], p["colors"]), ("default", 8, 8))
+        player, = p["profiles"]
+        self.assertEqual((player["id"], player["name"], player["color"]), ("default", "Player 1", 0))
+        self.assertIn(player["avatar"], range(store.PROFILE_AVATARS))
         self.assertEqual(self.c.call("status")["profile"], "default")
         self.assertTrue(self.c.call("sync")["ok"])
         f = self.sup.profiles()
@@ -4583,7 +4601,12 @@ class Profiles(ProfileCase):
         sam = self.add_profile("  Sam ", 3)
         self.assertRegex(sam, r"^p[0-9a-f]{8}$")
         ev = self.c.wait_event("profiles", m)
-        self.assertEqual((ev["profiles"][1], ev["active"]), ({"id": sam, "name": "Sam", "color": 3}, "default"))
+        first_avatar, sam_avatar = [p["avatar"] for p in ev["profiles"]]
+        self.assertNotEqual(first_avatar, sam_avatar)
+        self.assertEqual((ev["profiles"][1], ev["active"]),
+                         ({"id": sam, "name": "Sam", "color": 3, "avatar": sam_avatar}, "default"))
+        self.assertEqual(self.error("edit_profile", id=sam, avatar=True), "bad_avatar")
+        self.assertEqual(self.error("add_profile", name="Kim", color=0, avatar=32), "bad_avatar")
         self.assertEqual(self.c.call("status")["profile"], "default", "adding doesn't switch")
         self.assertFalse(os.path.exists(self.saves_dir(sam)), "its saves directory comes with its first launch")
         for name in ("", "   ", "x" * 17, 5, None, "a\nb", "tab\there", "zero​width"):
@@ -4593,7 +4616,7 @@ class Profiles(ProfileCase):
         for color in (-1, 8, "1", True, 1.0, None):
             self.assertEqual(self.error("add_profile", name="Kim", color=color), "bad_color", color)
         self.add_profile("x" * 16, 7)
-        self.assertTrue(self.c.call("edit_profile", id=sam, name="Samantha", color=5)["ok"])
+        self.assertTrue(self.c.call("edit_profile", id=sam, name="Samantha", color=5, avatar=31)["ok"])
         self.assertTrue(self.c.call("edit_profile", id=sam, name="SAMANTHA")["ok"], "its own name, another case")
         self.assertTrue(self.c.call("edit_profile", id="default", color=2)["ok"])
         self.assertEqual(self.error("edit_profile", id=sam, name="player 1"), "name_taken")
@@ -4601,7 +4624,8 @@ class Profiles(ProfileCase):
         self.assertEqual(self.error("edit_profile", id=sam, color=9), "bad_color")
         self.assertEqual(self.error("edit_profile", id="nobody", name="Kim"), "no_such_profile")
         self.assertEqual(self.c.call("profiles")["profiles"][:2],
-                         [{"id": "default", "name": "Player 1", "color": 2}, {"id": sam, "name": "SAMANTHA", "color": 5}])
+                         [{"id": "default", "name": "Player 1", "color": 2, "avatar": first_avatar},
+                          {"id": sam, "name": "SAMANTHA", "color": 5, "avatar": 31}])
         n = 0
         while len(self.ids()) < 8:
             n += 1
@@ -4704,6 +4728,7 @@ class Profiles(ProfileCase):
         self.assertGreater(played["default"]["playtime_s"], 0.4)
 
     def test_delete(self):
+        original = self.c.call("profiles")["profiles"]
         a = self.install("/game.cmx")
         self.assertEqual(self.error("delete_profile", id="default"), "last_profile")
         sam, kim, lee = self.add_profile("Sam"), self.add_profile("Kim"), self.add_profile("Lee")
@@ -4730,7 +4755,7 @@ class Profiles(ProfileCase):
         r = self.c.call("delete_profile", id=sam)
         self.assertEqual((r["ok"], r["active"], r["saves_removed"]), (True, "default", True))
         ev = self.c.wait_event("profiles", m)
-        self.assertEqual((ev["profiles"], ev["active"]), ([{"id": "default", "name": "Player 1", "color": 0}], "default"))
+        self.assertEqual((ev["profiles"], ev["active"]), (original, "default"))
         self.assertTrue(self.c.events("library_changed", m, id=None))
         self.assertEqual(self.c.call("status")["profile"], "default")
         self.assertTrue(self.c.call("sync")["ok"])
@@ -4791,8 +4816,8 @@ class Profiles(ProfileCase):
             self.c = self.sup.start()
             self.assertEqual(self.read(f"{path}.bad-{n}"), junk)
             p = self.c.call("profiles")
-            self.assertEqual(p["profiles"], [{"id": pid, "name": f"Player {i + 1}", "color": i}
-                                             for i, pid in enumerate(ids)])
+            self.assertEqual([(x["id"], x["name"], x["color"]) for x in p["profiles"]],
+                             [(pid, f"Player {i + 1}", i) for i, pid in enumerate(ids)])
             self.assertEqual(p["active"], "default")
         self.restart()  # the list made again is a good one
         self.assertEqual(self.ids(), ids)

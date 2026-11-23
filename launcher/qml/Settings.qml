@@ -12,8 +12,6 @@ import QtQuick
 Fader {
     id: set
 
-    property string roomScene
-    readonly property url glassTexture: visible && roomScene ? "../assets/room/glass/" + roomScene + ".jpg" : ""
     readonly property real u: root.u
     readonly property var info: backend.settings
     readonly property var sections: info.sections || []
@@ -50,12 +48,10 @@ Fader {
     RoomGlass {
         anchors.fill: sectionsColumn
         anchors.margins: -20 * set.u
-        texture: set.glassTexture
     }
     RoomGlass {
         anchors.fill: side
         anchors.margins: -20 * set.u
-        texture: set.glassTexture
         visible: side.height > 0
     }
 

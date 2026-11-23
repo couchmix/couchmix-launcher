@@ -79,9 +79,8 @@ Fader {
                     }
                     Avatar {
                         anchors.fill: parent
-                        initial: person.modelData.initial || ""
+                        art: person.modelData.art || ""
                         fill: person.modelData.fill || Theme.raised2
-                        ink: person.modelData.ink || Theme.text
                     }
                 }
                 Component.onDestruction: if (grow.running) backend.anim("focus", false)

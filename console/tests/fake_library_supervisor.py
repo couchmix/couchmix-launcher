@@ -56,6 +56,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import selectors
 import socket
 import threading
@@ -227,7 +228,7 @@ class Fake:
         # the seed's (its games' last_played, playtime_s and save); another
         # profile's are in each game's "_by", so its recent order and saves
         # are its own.
-        self.profiles = [{"id": "default", "name": "Player 1", "color": 0}]
+        self.profiles = [{"id": "default", "name": "Player 1", "color": 0, "avatar": secrets.randbelow(32)}]
         self.active = "default"
         self.profile_seq = 0
         for gid, g in self.games.items():
@@ -705,6 +706,8 @@ class Fake:
             return {"ok": False, "error": "no_such_profile", "detail": "no such profile"}
         name, color = msg.get("name"), msg.get("color")
         if cmd in ("add_profile", "edit_profile"):
+            if "avatar" in msg and (type(msg["avatar"]) is not int or not 0 <= msg["avatar"] < 32):
+                return {"ok": False, "error": "bad_avatar"}
             if name is not None or cmd == "add_profile":
                 name = name.strip() if isinstance(name, str) else ""
                 if not 1 <= len(name) <= 16 or not name.isprintable():
@@ -719,9 +722,12 @@ class Fake:
                 return {"ok": False, "error": "too_many", "detail": "8 at most"}
             self.profile_seq += 1
             p = {"id": f"p{self.profile_seq:08x}", "name": name, "color": color}
+            p["avatar"] = msg["avatar"] if "avatar" in msg else secrets.randbelow(32)
             self.profiles.append(p)
             out = {"ok": True, "id": p["id"]}
         elif cmd == "edit_profile":
+            if "avatar" in msg:
+                p["avatar"] = msg["avatar"]
             if name is not None:
                 p["name"] = name
             if color is not None:

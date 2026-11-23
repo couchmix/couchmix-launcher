@@ -78,6 +78,7 @@ PROGRESS_EVERY = 0.25  # at most ~4 download events a second
 KILL_GRACE = 3.0
 PROFILE_MAX = 8
 PROFILE_COLORS = 8  # the theme's palette: a profile's colour is 0 to 7
+PROFILE_AVATARS = 32  # stable catalogue indices shared with the launcher
 PROFILE_NAME_MAX = 16
 def save_files(path):
     """(files, bytes, newest mtime) under a save directory; (0, 0, None)
@@ -106,6 +107,20 @@ def valid_profile_id(pid):
 
 def valid_color(c):
     return type(c) is int and 0 <= c < PROFILE_COLORS
+
+
+def valid_avatar(value):
+    return type(value) is int and 0 <= value < PROFILE_AVATARS
+
+
+def assign_avatars(profiles):
+    """Give old or recovered profiles an unused avatar where possible."""
+    used = {p["avatar"] for p in profiles if valid_avatar(p.get("avatar"))}
+    for p in profiles:
+        if not valid_avatar(p.get("avatar")):
+            choices = [i for i in range(PROFILE_AVATARS) if i not in used]
+            p["avatar"] = secrets.choice(choices or range(PROFILE_AVATARS))
+            used.add(p["avatar"])
 
 
 def clean_profile_name(name):
@@ -148,7 +163,7 @@ def parse_profiles(data):
             raise ValueError(f"profile {p['id']} has a bad colour")
         names.add(name.casefold())
         created = p.get("created")
-        out.append({"id": p["id"], "name": name, "color": p["color"],
+        out.append({"id": p["id"], "name": name, "color": p["color"], "avatar": p.get("avatar"),
                     "created": created if type(created) in (int, float) else None})
     active = data.get("active")
     if not any(p["id"] == active for p in out):
@@ -934,7 +949,8 @@ class Library:
             with open(self.profiles_path, "rb") as f:
                 data = json.loads(f.read())
             self.profiles, self.active = parse_profiles(data)
-            if data.get("active") != self.active:
+            if data.get("active") != self.active or any(not valid_avatar(p["avatar"]) for p in self.profiles):
+                assign_avatars(self.profiles)
                 self.write_profiles()
             return
         except FileNotFoundError:
@@ -968,6 +984,7 @@ class Library:
         now = time.time()
         self.profiles = [{"id": pid, "name": f"Player {i + 1}", "color": i % PROFILE_COLORS, "created": now}
                          for i, pid in enumerate(ids)]
+        assign_avatars(self.profiles)
         self.active = first
         self.write_profiles()
         self.sup.events.write(kind, profiles=[p["id"] for p in self.profiles], active=self.active,
@@ -981,7 +998,7 @@ class Library:
         return next((p for p in self.profiles if p["id"] == pid), None)
 
     def profile_list(self):
-        return [{"id": p["id"], "name": p["name"], "color": p["color"]} for p in self.profiles]
+        return [{k: p[k] for k in ("id", "name", "color", "avatar")} for p in self.profiles]
 
     def no_saves_dir(self, pid):
         """True if the profile has no saves directory (an empty one is
@@ -1051,10 +1068,14 @@ class Library:
             return self.bad_color()
         if len(self.profiles) >= PROFILE_MAX:
             return {"ok": False, "error": "too_many", "detail": f"{PROFILE_MAX} profiles at most"}
+        if "avatar" in msg and not valid_avatar(msg["avatar"]):
+            return {"ok": False, "error": "bad_avatar", "detail": f"an avatar is 0 to {PROFILE_AVATARS - 1}"}
         pid = None
         while pid is None or self.profile(pid) or os.path.lexists(self.profile_dir(pid)):
             pid = "p" + secrets.token_hex(4)  # never someone's saves left behind
-        self.profiles.append({"id": pid, "name": name, "color": msg["color"], "created": time.time()})
+        self.profiles.append({"id": pid, "name": name, "color": msg["color"], "avatar": msg.get("avatar"),
+                              "created": time.time()})
+        assign_avatars(self.profiles)
         self.write_profiles()
         self.sup.events.write("profile_added", id=pid, name=name, color=msg["color"])
         self.profiles_changed()
@@ -1073,8 +1094,11 @@ class Library:
             if not valid_color(msg["color"]):
                 return self.bad_color()
             color = msg["color"]
-        if (name, color) != (p["name"], p["color"]):
-            p.update(name=name, color=color)
+        avatar = msg.get("avatar", p["avatar"])
+        if not valid_avatar(avatar):
+            return {"ok": False, "error": "bad_avatar", "detail": f"an avatar is 0 to {PROFILE_AVATARS - 1}"}
+        if (name, color, avatar) != (p["name"], p["color"], p["avatar"]):
+            p.update(name=name, color=color, avatar=avatar)
             self.write_profiles()
             self.sup.events.write("profile_edited", id=p["id"], name=name, color=color)
             self.profiles_changed()

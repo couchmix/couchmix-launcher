@@ -25,8 +25,8 @@ from couchmix_launcher.console import Console  # noqa: E402
 from test_console import Base, Sock  # noqa: E402
 from test_console_living import screen  # noqa: E402
 
-ONE = [{"id": "default", "name": "Player 1", "color": 0}]
-TWO = ONE + [{"id": "p1", "name": "Sam", "color": 4}]
+ONE = [{"id": "default", "name": "Player 1", "color": 0, "avatar": 0}]
+TWO = ONE + [{"id": "p1", "name": "Sam", "color": 4, "avatar": 19}]
 
 
 def profiles_msg(ps, active="default", reply=True):
@@ -79,7 +79,7 @@ class OneProfile(ProfileBase):
         self.assertEqual(c.header_view(), {"initial": "C"}, "the mockups' until the supervisor says")
         c.on_sup(profiles_msg(ONE))
         red = prof.COLORS[0]
-        self.assertEqual(c.header_view(), {"initial": "P", "fill": red["fill"], "ink": red["ink"],
+        self.assertEqual(c.header_view(), {"art": "Fox", "fill": red["fill"],
                                            "name": "Player 1"})
 
     def test_nothing_asks_at_boot(self):
@@ -129,8 +129,8 @@ class WhosPlaying(ProfileBase):
         self.assertEqual(c.screen, "whos")
         v = c.whos_view()
         self.assertEqual((v["title"], v["focus"]), ("Who's playing?", 1))
-        self.assertEqual([(p["name"], p["initial"], p["active"]) for p in v["profiles"]],
-                         [("Player 1", "P", False), ("Sam", "S", True)])
+        self.assertEqual([(p["name"], p["art"], p["active"]) for p in v["profiles"]],
+                         [("Player 1", "Fox", False), ("Sam", "Robot", True)])
         self.assertEqual(c.hints(), [("A", "Select")])
         self.press("back", "up", "down", "start")
         self.assertEqual(c.screen, "whos", "someone has to say")
@@ -154,7 +154,7 @@ class WhosPlaying(ProfileBase):
         self.assertEqual(self.sup.last("set_profile"), {"cmd": "set_profile", "id": "p1"})
         self.assertEqual(c.screen, "whos", "until the supervisor says")
         self.switch_to(TWO, "p1")
-        self.assertEqual((c.screen, c.profile, c.header_view()["initial"]), ("home", "p1", "S"))
+        self.assertEqual((c.screen, c.profile, c.header_view()["art"]), ("home", "p1", "Robot"))
         self.assertEqual(self.kinds("profile")[-1], {"kind": "profile", "id": "p1", "from": "default", "ours": True})
 
     def test_after_the_screen_was_off(self):
@@ -330,10 +330,11 @@ class Form(ProfileBase):
             self.press("up")
         self.press("right", "right", "right", "confirm")  # colour 4
         v = c.pform_view()
-        self.assertEqual((v["at"], v["avatar"]["initial"], v["avatar"]["fill"]), (4, "S", prof.COLORS[4]["fill"]))
+        self.assertEqual((v["at"], v["avatar"]["art"], v["avatar"]["fill"]), (4, prof.AVATARS[c.pform.avatar], prof.COLORS[4]["fill"]))
         self.assertEqual(c.hints()[-1], ("A", "Select"))
         self.press("start")
-        self.assertEqual(self.sup.last("add_profile"), {"cmd": "add_profile", "name": "Sam", "color": 4})
+        self.assertEqual(self.sup.last("add_profile"), {"cmd": "add_profile", "name": "Sam", "color": 4,
+                                                       "avatar": c.pform.avatar})
         self.assertEqual(c.pform_view()["note"], "Adding...")
         self.press("x")
         self.assertEqual(c.pform.kb.text, "Sam", "nothing while it's on its way")
@@ -362,7 +363,7 @@ class Form(ProfileBase):
         self.assertEqual(f.at, 0, "no further")
         for _ in range(9):
             self.press("right")
-        self.assertEqual(f.at, 7, "Add profile has no Delete")
+        self.assertEqual(f.at, len(prof.COLORS), "Choose avatar is last on Add profile")
         self.press("down")
         self.assertEqual((f.area, f.kb.row), ("keys", 0))
 
@@ -410,10 +411,10 @@ class Form(ProfileBase):
         self.type_name("Chris")
         self.press("start")
         self.assertEqual(self.sup.last("edit_profile"),
-                         {"cmd": "edit_profile", "id": "default", "name": "Chris", "color": 0})
-        c.on_sup(profiles_msg([{"id": "default", "name": "Chris", "color": 0}], reply=False))
+                         {"cmd": "edit_profile", "id": "default", "name": "Chris", "color": 0, "avatar": 0})
+        c.on_sup(profiles_msg([{"id": "default", "name": "Chris", "color": 0, "avatar": 0}], reply=False))
         c.on_sup({"reply_to": "edit_profile", "ok": True})
-        self.assertEqual((c.screen, c.bar, c.header_view()["initial"]), ("home", "avatar", "C"))
+        self.assertEqual((c.screen, c.bar, c.header_view()["art"]), ("home", "avatar", "Fox"))
 
 
 class Delete(ProfileBase):

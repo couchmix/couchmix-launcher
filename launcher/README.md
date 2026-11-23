@@ -272,12 +272,13 @@ the marker goes. To run it again, a hidden command:
 
 ## Profiles
 
-A profile is a name (16 characters at most) and one of eight colours, the
-covers' first eight; its avatar is its first letter on a circle in that
-colour (`couchmix_launcher/profiles.py`). The supervisor keeps them, eight
-at most, and which is playing: saves, playtime, last played and home's
-recent order are that profile's, and the library, every setting and the
-player order are everyone's. The top bar's avatar is the active profile's,
+Each player gets an illustrated avatar and can pick from 32 designs in
+**Choose avatar** during setup or in **Add profile** or **Edit profile**.
+The console assigns an unused avatar at random to new and existing profiles
+that need one. The name (up to 16 characters) and eight badge colours can
+be edited independently. The supervisor remembers the active player and up to
+eight profiles. Each profile has its own saves, playtime and recent games.
+The library, settings and player order are shared. The top bar's avatar is the active profile's,
 and A on it opens the profile menu: every profile (the one playing
 ticked), Add profile and Edit profile. Choosing another switches to it;
 with a game suspended it asks "Close X and switch to Y?" first, as the save

@@ -121,13 +121,13 @@ Library commands (milestone 003; see library/store.py):
 
 Profile commands (milestone 017; see library/store.py). Errors are
 {"ok": false, "error": code, "detail": words}:
-  {"cmd": "profiles"}                  -> profiles [{id, name, color}], active,
+  {"cmd": "profiles"}                  -> profiles [{id, name, color, avatar}], active,
                                        max (8), colors (8)
-  {"cmd": "add_profile", "name": ..., "color": n}
+  {"cmd": "add_profile", "name": ..., "color": n, "avatar"?: 0-31}
                                        -> {id}; doesn't switch. Errors bad_name
                                        (1-16 printable characters), name_taken
                                        (case aside), bad_color (0-7), too_many
-  {"cmd": "edit_profile", "id": ..., "name"?: ..., "color"?: n}
+  {"cmd": "edit_profile", "id": ..., "name"?: ..., "color"?: n, "avatar"?: 0-31}
                                        errors no_such_profile, bad_name,
                                        name_taken, bad_color
   {"cmd": "set_profile", "id": ...}    -> {active, changed}; launches, saves and

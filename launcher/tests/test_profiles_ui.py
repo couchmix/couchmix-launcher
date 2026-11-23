@@ -31,8 +31,8 @@ if qt:
     from couchmix_launcher import osk, profiles as prof, theme
 
 MOCKS = os.path.join(os.path.dirname(CONSOLE), "docs", "design", "shots")
-SAM = {"id": "p00000001", "name": "Sam", "color": 4}
-KIM = {"id": "p00000002", "name": "Kim", "color": 2}
+SAM = {"id": "p00000001", "name": "Sam", "color": 4, "avatar": 7}
+KIM = {"id": "p00000002", "name": "Kim", "color": 2, "avatar": 22}
 ONE = [{"id": "default", "name": "Player 1", "color": 0}]
 
 
@@ -98,22 +98,18 @@ class Profiles(Driver, unittest.TestCase):
 
     def readable(self, name, fill_of):
         """Every word in item name holds 4.5:1 against what's under it
-        (fill_of(item, fill above) says, or the ground), or 3:1 for an
-        avatar's letter, which is large."""
+        (fill_of(item, fill above) says, or the ground)."""
         t = self.backend.views["theme"]
         seen = []
 
         def walk(it, fill):
             fill = fill_of(it, fill)
-            if it.property("letter") is not None:  # an Avatar: its letter is on its colour
-                fill = it.property("fill").name()
             if not it.isVisible():
                 return
             if it.inherits("QQuickText") and it.property("text"):
                 c = it.property("color").name()
-                least = 3 if it.objectName() == "avatarInitial" else 4.5
                 seen.append(it.property("text"))
-                self.assertGreaterEqual(theme.contrast(c, fill or t["ground"]), least,
+                self.assertGreaterEqual(theme.contrast(c, fill or t["ground"]), 4.5,
                                         f"{it.property('text')!r}: {c} on {fill or t['ground']}")
             for child in it.childItems():
                 walk(child, fill)
@@ -144,7 +140,7 @@ class Profiles(Driver, unittest.TestCase):
     def test_one_profile_is_home_as_before(self):
         la = self.ready()
         self.assertEqual((la.screen, la.whos, la.profile), ("home", None, "default"))
-        self.assertEqual(self.item("avatarInitial").property("text"), "P")
+        self.assertEqual(self.item("headerAvatar").property("art"), prof.AVATARS[self.fake.profiles[0]["avatar"]])
         img = self.draw()
         share = self.differs(img, os.path.join(MOCKS, "G-Home-light.png"), skip=(self.CLOCK, (1630, 50, 1730, 126)))
         self.assertLess(share, 0.01, f"{share:.2%} of home differs from its mockup, the avatar aside")
@@ -172,18 +168,33 @@ class Profiles(Driver, unittest.TestCase):
         self.assertEqual(la.screen, "profile")
         self.assertEqual(self.backend.views["pform"]["title"], "Add profile")
         self.both("profile-add", lambda m: self.clear_of_hints("profileKeys"))
+        original_art = self.item("headerAvatar").property("art")
         self.type_name("Sam")
         while la.pform.area != "colors":
             self.tap("up")
         self.tap("right", 3)
         self.tap("a")  # Blue
         self.assertEqual(la.pform.color, 4)
-        self.assertEqual(self.item("profilePreview").property("initial"), "S")
+        self.tap("right", 4)
+        self.tap("a")
+        self.assertEqual(la.pform.area, "avatars")
+        self.tap("left", 7)
+        self.tap("up", 3)
+        self.tap("down", 2)
+        self.tap("right", 3)
+        self.both("avatar-picker", lambda _: self.clear_of_hints("avatarGrid"))
+        self.assertFalse(any(it.inherits("QQuickText") for it, _ in self.drawn(self.item("avatarGrid"))))
+        self.tap("a")
+        self.assertEqual(self.item("profilePreview").property("art"), "Robot")
+        self.tap("a")
+        self.tap("right")
+        self.tap("b")
+        self.assertEqual(self.item("profilePreview").property("art"), "Robot")
         self.both("profile-add-typed", lambda m: (self.clear_of_hints("profileKeys"),
                                                   self.on_screen("profileColors")))
         self.tap("start")
         self.assertTrue(self.pump(lambda: la.profile and la.profile != "default" and la.screen == "home"))
-        self.assertEqual((self.fake.active, self.item("avatarInitial").property("text")), (la.profile, "S"))
+        self.assertEqual((self.fake.active, self.item("headerAvatar").property("art")), (la.profile, "Robot"))
         self.assertEqual(self.backend.views["header"]["fill"], prof.COLORS[4]["fill"])
         self.assertIsNone(la.whos, "nobody asked who's playing")
         # Sam's home: nothing played yet, so not Player 1's order.
@@ -210,7 +221,7 @@ class Profiles(Driver, unittest.TestCase):
         self.tap("left")
         self.tap("a")  # Delete
         self.assertTrue(self.pump(lambda: len(self.fake.profiles) == 1 and la.screen == "home"))
-        self.assertEqual((la.profile, self.item("avatarInitial").property("text")), ("default", "P"))
+        self.assertEqual((la.profile, self.item("headerAvatar").property("art")), ("default", original_art))
 
     # ── Who's playing ──
     def test_whos_playing_at_boot(self):
@@ -227,7 +238,7 @@ class Profiles(Driver, unittest.TestCase):
         self.tap("right")
         self.tap("a")
         self.assertTrue(self.pump(lambda: la.profile == KIM["id"] and la.screen == "home"))
-        self.assertEqual(self.item("avatarInitial").property("text"), "K")
+        self.assertEqual(self.item("headerAvatar").property("art"), "Wizard")
 
     def test_eight_fit(self):
         people = ONE + [{"id": f"p{i}", "name": n, "color": i}

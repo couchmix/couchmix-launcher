@@ -937,7 +937,8 @@ class NetSetup:
             # On the first profile, renamed. Before the supervisor's list is
             # in there's none yet: the form waits for it (setup_profiles).
             p = self.current()
-            self.pform = prof.Form(self.profile, p["name"] if p else "", p["color"] if p else 0, deletable=False)
+            self.pform = prof.Form(self.profile, p["name"] if p else "", p["color"] if p else 0,
+                                   avatar=p["avatar"] if p else None)
             self.pform.setup = True
             self.set_screen("profile")
             self.log("profile_form_open", id=self.profile, deletable=False, setup=True)
@@ -976,6 +977,8 @@ class NetSetup:
         if self.setup and f and f.setup and not f.pid and self.profile:
             p = self.current() or {}
             f.pid = self.profile
+            if not f.picked_avatar:
+                f.avatar = p["avatar"]
             if not f.kb.text:
                 f.kb.type_text(p.get("name") or "")
             if f.error == WAITING:

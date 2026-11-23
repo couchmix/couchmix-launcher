@@ -1890,7 +1890,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         """The keyboard a real keyboard types into here, or None."""
         if self.screen == "add":
             return self.kb
-        if self.screen == "profile" and self.pform:
+        if self.screen == "profile" and self.pform and self.pform.area != "avatars":
             return self.pform.kb
         if self.screen == "wifipass" and self.wifi:
             return self.wifi.get("kb")
@@ -1943,7 +1943,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             if pid and pid not in {q["id"] for q in ps}:
                 c = p.get("color")
                 ps.append({"id": safe(pid, 64), "name": safe(p.get("name") or "Player", 40),
-                           "color": c if isinstance(c, int) and not isinstance(c, bool) else 0})
+                           "color": c if isinstance(c, int) and not isinstance(c, bool) else 0,
+                           "avatar": prof.avatar_index(p)})
         self.profiles = ps
         self.has_profiles = True
         ids = [p["id"] for p in ps]
@@ -2131,11 +2132,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             if not p:
                 return
             self.pform = prof.Form(pid, p["name"], p["color"],
-                                   deletable=len(self.profiles) > 1 and self.state != "paused")
+                                   deletable=len(self.profiles) > 1 and self.state != "paused", avatar=p["avatar"])
         else:
             used = {p["color"] for p in self.profiles}
             free = [i for i in range(len(prof.COLORS)) if i not in used]
-            self.pform = prof.Form(None, "", free[0] if free else 0)
+            self.pform = prof.Form(None, "", free[0] if free else 0, avatar=prof.random_avatar(self.profiles))
         self.bar = "avatar"  # where B comes back to
         self.set_screen("profile")
         self.log("profile_form_open", id=pid, deletable=self.pform.deletable)
@@ -2150,6 +2151,14 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         f = self.pform
         if f is None:
             return self.set_screen("home")
+        if f.area == "avatars":
+            if action == "back":
+                f.area = "colors"
+            elif action == "confirm":
+                f.press()
+            elif action in osk.MOVES:
+                f.move(*osk.MOVES[action])
+            return
         if action == "back":
             if f.setup:
                 self.pform = None
@@ -2202,7 +2211,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return
         cmd = {"cmd": "edit_profile", "id": f.pid} if f.pid else {"cmd": "add_profile"}
         self.log("profile_submit", id=f.pid, name=name, color=f.color)
-        if self.sup.send(**cmd, name=name, color=f.color):
+        if self.sup.send(**cmd, name=name, color=f.color, avatar=f.avatar):
             sent = f.pending = self.clock()
             self.timer(ADD_TIMEOUT_S, lambda: self.pform_timeout(sent))
         else:
@@ -3295,9 +3304,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return THEMES[self.appearance]
 
     def header_view(self):
-        """The top bar's: the active profile's avatar, its initial in its
-        colour (fill, and ink for the letter); before the supervisor says
-        (or from one without profiles), the mockups' "C" on the panel."""
+        """The active player badge, or the startup monogram until profiles arrive."""
         p = self.current()
         # The first-time setup: "Step 2 of 4" where the buttons are. The
         # zone: the clock is drawn again as soon as it changes.
@@ -3309,7 +3316,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if not p:
             return {"initial": PROFILE_INITIAL, **step}
         a = prof.avatar(p)
-        return {"initial": a["initial"], "fill": a["fill"], "ink": a["ink"], "name": safe(a["name"], 40), **step}
+        return {"art": a["art"], "fill": a["fill"], "name": safe(a["name"], 40), **step}
 
     def pmenu_view(self):
         """The profile menu: its rows ({kind: profile, add or edit, label,
@@ -3321,10 +3328,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             if kind == "profile":
                 p = next(p for p in self.profiles if p["id"] == pid)
                 rows.append({"kind": kind, "label": p["name"], "check": pid == self.profile, **{
-                    k: v for k, v in prof.avatar(p).items() if k in ("initial", "fill", "ink")}})
+                    k: v for k, v in prof.avatar(p).items() if k in ("art", "fill")}})
             else:
                 rows.append({"kind": kind, "label": "Add profile" if kind == "add" else "Edit profile",
-                             "check": False, "initial": "", "fill": "", "ink": ""})
+                             "check": False})
         return {"rows": rows, "focus": max(0, min(self.pmenu["idx"], len(rows) - 1))}
 
     def whos_view(self):
@@ -3350,7 +3357,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             note, tone = "", "dim"
         c = prof.color(f.color)
         return {"title": "Who's playing?" if f.setup else "Edit profile" if f.pid else "Add profile",
-                "line": "Type your name and choose a colour." if f.setup else "Type a name and choose a colour.",
+                "line": "Choose a name, avatar and colour.",
+                "avatars": list(prof.AVATARS) if f.area == "avatars" else [],
+                "avatarCursor": f.avatar_cursor, "avatarColumns": prof.AVATAR_COLUMNS,
                 "text": kb.text, "cursor": kb.cursor, "before": kb.before(), "after": kb.after(),
                 "utf16_cursor": kb.utf16_cursor(), "shift": kb.shift, "area": f.area,
                 "row": kb.row if k else -1, "col": k.col if k else 0, "span": k.span if k else osk.COLS,
@@ -3360,8 +3369,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 # The keyboard's Done key, as the hints have it: the setup's
                 # step goes on, it isn't done (milestone 018's review).
                 "done": "Next" if f.setup else "",
-                "avatar": {"initial": prof.initial(kb.text) if kb.value() else "", "fill": c["fill"],
-                           "ink": c["ink"]}}
+                "avatar": {"art": prof.AVATARS[f.avatar], "fill": c["fill"]}}
 
     def page_status_view(self):
         """Game info's state line and progress, apart from the rest of
@@ -3574,6 +3582,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return HINTS["options"]
         if self.screen == "profile" and self.pform:
             f = self.pform
+            if f.area == "avatars":
+                return [("B", "Back"), ("A", "Select")]
             if f.pending:
                 return [("B", "Cancel")] if not f.setup else []
             if f.setup:

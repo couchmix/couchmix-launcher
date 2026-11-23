@@ -36,6 +36,7 @@ Item {
     readonly property int fade: Theme.fade  // Fader.qml's
     readonly property color ground: Theme.ground  // what test_settings_ui reads
     // Frame the night room from the bottom right to keep its moon above the avatar.
+    readonly property url roomGlassTexture: "../assets/room/glass/" + bar.roomScene + ".jpg"
     readonly property real roomZoom: bar.roomScene === "late-night" ? 1.075 : 1
 
     Item {
@@ -151,7 +152,7 @@ Item {
         GamePage { anchors.fill: parent; active: root.screen === "game" }
         AddGame { anchors.fill: parent; active: root.screen === "add" }
         Pairing { anchors.fill: parent; active: root.screen === "pairing" }
-        Settings { anchors.fill: parent; active: root.screen === "settings"; roomScene: bar.roomScene }
+        Settings { anchors.fill: parent; active: root.screen === "settings" }
         Order { anchors.fill: parent; active: root.screen === "order" }
         PadTest { anchors.fill: parent; active: root.screen === "padtest" }
         WhosPlaying { anchors.fill: parent; active: root.screen === "whos" }

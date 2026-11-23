@@ -39,9 +39,8 @@ Item {
         }
         Avatar {
             anchors.fill: parent
-            initial: backend.header.initial || ""
+            art: backend.header.art || ""
             fill: backend.header.fill || Theme.raised2
-            ink: backend.header.ink || Theme.text
         }
     }
 
@@ -96,9 +95,8 @@ Item {
                         x: 22 * pm.u
                         anchors.verticalCenter: parent.verticalCenter
                         width: 48 * pm.u
-                        initial: row.modelData.initial || ""
+                        art: row.modelData.art || ""
                         fill: row.modelData.fill || Theme.raised2
-                        ink: row.modelData.ink || Theme.text
                     }
                     Icon {
                         visible: !row.person

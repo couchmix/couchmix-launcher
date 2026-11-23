@@ -4,7 +4,7 @@ import QtQuick
 
 Canvas {
     id: glass
-    property url texture
+    readonly property url texture: visible ? root.roomGlassTexture : ""
     property url loadedTexture
     readonly property color tint: Theme.ground
     readonly property bool light: Theme.light
