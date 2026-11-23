@@ -718,11 +718,12 @@ class Headless(Driver, unittest.TestCase):
         la.row_key = ("game", gid)
         self.tap("a")
         d = self.backend.views["dialog"]
-        self.assertEqual((d["kind"], d["yes"], d["no"]), ("network", "Allow", "Not now"))
+        self.assertEqual((d["kind"], d["yes"], d["no"]), ("network", "Allow connections", "Play offline"))
         self.assertIn("scores.blocksparty.example", d["body"])
         self.assertEqual(self.backend.look_, "content")
         self.shot("network-question")
-        self.tap("b")  # Not now
+        self.tap("right")
+        self.tap("a")  # Play offline
         self.assertTrue(self.pump(lambda: la.state == "running"))
         self.assertEqual(self.fake.launches[-1], (gid, "deny"))
         self.assertTrue(self.pump(lambda: la.state == "idle" and la.look() == "content", timeout=8))
@@ -735,6 +736,8 @@ class Headless(Driver, unittest.TestCase):
         self.shot("game-network")
         self.tap_to("Allow network")
         self.tap("a")
+        self.tap("left")
+        self.tap("a")  # Confirm the listed connections.
         self.assertTrue(self.pump(lambda: self.fake.games[gid]["network"] == "allow"))
         self.assertEqual(la.page_actions()[la.page_index()][0], "Deny network")
         self.tap("b")
@@ -1017,7 +1020,8 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: "save" in la.page_rec))
         la.page_rec = dict(
             la.page_rec, name=long + " " + long, state="failed", version="1.0-" + "x" * 80, players=4,
-            net_domains=[f"api{i}.{'sub' * 12}.example" for i in range(8)],
+            endpoints=[{"host": f"api{i}.{'sub' * 12}.example", "port": 443, "proto": "tcp"} for i in range(8)],
+            network_policy_hash="test-policy", network=None,
             url="http://x.example/" + "path/" * 60 + "game.cmx",
             error={"kind": "publisher_unavailable", "detail": "HTTP 503 " + "y" * 200},
             notes=[long + " " + long + " " + long, "players is 9 in the manifest"],
@@ -1025,7 +1029,7 @@ class Headless(Driver, unittest.TestCase):
             has_save=True, save={"state": "saved", "last_saved": time.time()})
         clear_of_hints("about")
         details = clear_of_hints("details")
-        self.assertIn("Network", [it.property("text") for it, _ in details], "the facts are still there")
+        self.assertIn("Connection", [it.property("text") for it, _ in details], "the facts are still there")
 
         # The most buttons Game info has: Play anyway (blocked), Allow and
         # Deny (a game that asks for the network, with no answer yet),
