@@ -3,7 +3,6 @@
 // Square, its corners rounded at 8% of its side. A badge only when
 // something's off (downloading, not installed, can't be played) or for
 // the suspended game, and a bar along the bottom while it downloads.
-// The focus stroke meets the rounded edge of the artwork.
 //
 // size is the side now (animated by the screen), target the side it's
 // heading for: the name and the icon are laid out for target and scaled
@@ -36,6 +35,8 @@ Item {
 
     width: size
     height: size
+    // Home and All games already size the tile on focus entry.
+    transform: FocusLift { item: tile; selected: tile.ring; gain: 0; pulseGain: root.focusPulseAmount }
 
     // The tile's colour, or the cover (which brings its own).
     Rectangle {
@@ -134,13 +135,5 @@ Item {
             font.weight: Theme.semibold
             font.pixelSize: 28 * tile.u
         }
-    }
-
-    HoloOutline {
-        objectName: "tileRing"
-        visible: tile.ring
-        corner: tile.radius
-        stroke: 6 * tile.u
-        overlap: tile.u
     }
 }

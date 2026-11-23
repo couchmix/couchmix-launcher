@@ -141,33 +141,11 @@ Fader {
         width: 480 * page.u
         height: page.actions.length * page.step
 
-        // The fill and foil slide together to the focused row.
-        Item {
-            id: focusBox
-            objectName: "pageFocus"
-            visible: page.actions.length > 0
-            y: page.sel * page.step
-            width: parent.width
-            height: page.rowH
-            Behavior on y {
-                enabled: page.active && root.live
-                NumberAnimation {
-                    duration: Theme.quick
-                    easing.type: Easing.OutCubic
-                    onRunningChanged: backend.anim("focus", running)
-                }
-            }
-            HoloOutline { corner: 18 * page.u }
-            Rectangle {
-                anchors.fill: parent
-                radius: 18 * page.u
-                color: Theme.raised
-            }
-        }
-
         Repeater {
             model: page.actions
-            delegate: Item {
+            delegate: Ringed {
+                focused: index === page.sel && !root.modalOpen
+                fill: focused ? Theme.raised : "transparent"
                 required property int index
                 required property string modelData
                 objectName: "pageButton"

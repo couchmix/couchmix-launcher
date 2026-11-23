@@ -167,9 +167,10 @@ class TimeZone(Driver, unittest.TestCase):
 
         def walk(it, fill):
             n = it.objectName()
-            if n in ("setRow", "pickerRow"):
-                fill = t["raised2"] if it.property("focused") else t["raised"]
-            elif n in ("setupTvButton", "picker"):
+            if n in ("setRow", "pickerRow", "setupTvButton"):
+                background = it.property("fill")
+                fill = background.name() if background.alpha() else t["raised"]
+            elif n == "picker":
                 fill = t["raised"]
             if not it.isVisible():
                 return

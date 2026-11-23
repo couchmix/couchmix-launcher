@@ -3,8 +3,8 @@
 // settings at the right, from 720 px, in groups under a muted label (TV
 // mode, Room background), each group's rows 2 px apart on the ground with its
 // corners rounded. The focused section has its fill and, while the focus
-// is on the sections, the ring; once A takes it in among the settings,
-// the focused row there has it. A tick marks what's chosen. All of it is
+// is on the sections, grows; once A takes it in among the settings,
+// the focused row there grows. A tick marks what's chosen. All of it is
 // the backend's (console.settings_view), fed by couchmix-system,
 // couchmix-bt, couchmix-input and the supervisor.
 import QtQuick
@@ -20,16 +20,15 @@ Fader {
     // Lift dark controls off the room glass while keeping white labels and
     // amber status text legible on both the resting and focused surfaces.
     readonly property color rowFill: Theme.light ? Qt.alpha(Theme.raised, 0.58) : "#dc414a5d"
-    readonly property color focusedFill: Theme.light ? Theme.raised2 : "#495166"
 
     function ink(tone) {
         return tone === "coral" || tone === "bad" ? Theme.coral : Theme.text
     }
-    // On a group's panel (raised), or its focused row (raised2): muted and
-    // coral as fitted against those, so they hold 4.5:1 in light too.
+    // The warning color is fitted against both the resting panel and focus tint.
     function panelInk(tone, focused) {
-        return tone === "coral" || tone === "bad" ? Theme.coralOnPanel
-             : Theme.text
+        if (tone === "coral" || tone === "bad")
+            return focused ? Theme.focusWarning : Theme.coralOnPanel
+        return focused ? Theme.focusText : Theme.text
     }
 
     Text {
@@ -73,7 +72,7 @@ Fader {
                 width: 480 * set.u
                 height: 84 * set.u
                 focused: !root.modalOpen && here && !set.pane
-                fill: !here ? "transparent" : Theme.light ? Qt.alpha(Theme.raised, 0.78) : set.focusedFill
+                fill: focused ? Theme.focusTint : here ? set.rowFill : "transparent"
 
                 Text {
                     x: 31 * set.u
@@ -82,7 +81,7 @@ Fader {
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
                     text: parent.modelData.label
-                    color: Theme.text
+                    color: parent.labelColor
                     font.family: Theme.sans
                     font.weight: Theme.semibold
                     font.pixelSize: 30 * set.u
@@ -95,7 +94,7 @@ Fader {
                     visible: text !== ""
                     textFormat: Text.PlainText
                     text: parent.modelData.detail
-                    color: Theme.text
+                    color: parent.labelColor
                     font.family: Theme.sans
                     font.weight: Theme.medium
                     font.pixelSize: 28 * set.u
@@ -214,13 +213,13 @@ Fader {
         objectName: "setRow"
         width: side.width
         height: r.fact ? r.factH : (kind === "bar" ? 112 : 80) * set.u
-        z: focused ? 1 : 0  // its ring over the rows around it
+        z: focused ? 1 : 0  // keep the enlarged row above its neighbors
         focused: !root.modalOpen && row.focused === true
-        fill: focused ? set.focusedFill : "transparent"
+        fill: focused ? Theme.focusTint : "transparent"
 
         Rectangle {
             visible: !r.first
-            z: -1  // under its own ring
+            z: -1  // behind the row
             y: -2 * set.u
             width: r.width
             height: 2 * set.u
@@ -236,7 +235,7 @@ Fader {
             height: icon.height
             opacity: 0.3
             path: visible ? Theme.icons.wifi4 : ""
-            color: Theme.text
+            color: r.labelColor
             stroke: 1.9
         }
         Icon {
@@ -249,7 +248,7 @@ Fader {
             height: width
             path: (r.row.icon || "") !== "" ? Theme.icons[r.row.icon] || ""
                   : r.net && r.row.signal > 0 ? Theme.icons["wifi" + Math.min(4, r.row.signal)] : ""
-            color: Theme.text
+            color: r.labelColor
             stroke: r.net && (r.row.icon || "") === "" ? 1.9 : 1.7
         }
 
@@ -272,7 +271,7 @@ Fader {
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 text: r.row.label || ""
-                color: Theme.text
+                color: r.labelColor
                 font.family: Theme.sans
                 font.weight: Theme.semibold
                 font.pixelSize: (r.fact ? 28 : 30) * set.u
@@ -285,7 +284,7 @@ Fader {
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
                 text: r.row.player ? " · " + r.row.player : ""
-                color: Theme.text
+                color: r.labelColor
                 font: label.font
             }
             // A secured network's lock, after its name.
@@ -342,7 +341,7 @@ Fader {
                 width: 36 * set.u
                 height: width
                 path: Theme.icons.check
-                color: Theme.text
+                color: r.labelColor
                 stroke: 2
             }
             // The TV mode: A opens the list of modes.

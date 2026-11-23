@@ -88,7 +88,7 @@ from . import netsetup
 from . import osk
 from . import profiles as prof
 from . import timezone
-from .theme import THEMES
+from .theme import room_theme
 
 GAME_FRONT = ("launching", "running")
 SCREENS = ("content",)  # the looks with something to choose on them
@@ -3312,9 +3312,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return "dusk"
 
     def theme_view(self):
-        scene = self.room_scene()
-        palette = "dark" if scene in ("dusk", "late-night") else "light"
-        return {**THEMES[palette], "scene": scene}
+        return room_theme(self.room_scene())
 
     def header_view(self):
         """The active player badge, or the startup monogram until profiles arrive."""

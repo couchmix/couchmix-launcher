@@ -3,15 +3,13 @@
 // selected tile is 520 px and sits at the left margin, the rest are 368 px,
 // 40 px apart, running off the right edge, all centred 548 px down. Moving
 // along the row slides it (150 ms), the old tile shrinking as the new one
-// grows. The focus ring is on the selected tile while the row has the
-// focus (not the top bar, nor the Options menu).
+// grows and settles.
 //
 // Options on a game dims everything but its tile under the ground's scrim
 // and opens its menu beside it, at its top.
 //
 // Up to the top bar's avatar or gear, the selected tile goes back to the
-// others' size, with no ring: only what A presses is highlighted. Down
-// again, it grows back (milestone 015).
+// others' size. Moving down grows it again.
 import QtQuick
 
 Fader {
@@ -98,7 +96,13 @@ Fader {
 
             Behavior on size {
                 enabled: home.animate
-                NumberAnimation { id: grow; duration: Theme.quick; easing.type: Easing.OutCubic; onRunningChanged: backend.anim("focus", running) }
+                NumberAnimation {
+                    id: grow
+                    duration: t.ring ? 320 : Theme.quick
+                    easing.type: t.ring ? Easing.OutBack : Easing.OutCubic
+                    easing.overshoot: 1.25
+                    onRunningChanged: backend.anim("focus", running)
+                }
             }
             Behavior on x {
                 enabled: home.animate

@@ -118,7 +118,7 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
         return la
 
-    def test_generated_cover_stays_inside_the_foil_corners(self):
+    def test_generated_cover_stays_inside_the_rounded_corners(self):
         carts = os.path.join(self.tmp, "carts")
         os.mkdir(carts)
         # This cart's generated motif has a rectangular clip at the top right.
@@ -128,14 +128,42 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.carts and la.look() == "content"))
         row = self.item("homeRow")
         tile = next(item for item in row.parentItem().childItems() if item.property("name") == "Base Profile")
-        left, top, right, bottom = map(round, self.box(tile))
-        shown = self.draw()
-        tile.setVisible(False)
-        background = self.draw()
-        for x in (left + 2, right - 3):
-            for y in (top + 2, bottom - 3):
-                self.assertEqual(shown.pixel(x, y), background.pixel(x, y))
-        self.assertNotEqual(shown.pixel(right - 30, top + 30), background.pixel(right - 30, top + 30))
+        self.view.rootObject().setProperty("focusPulseAmount", 0.0)
+        for width, height in ((1920, 1080), (1280, 720)):
+            with self.subTest(width=width):
+                self.view.resize(width, height)
+                tile.setOpacity(1)
+                self.pump(timeout=0.4)
+                shown = self.draw()
+                left, top, right, bottom = map(round, self.box(tile))
+                tile.setOpacity(0)
+                background = self.draw()
+                # Include the outermost row and column; a fractional canvas
+                # side used to leave a one-pixel square around the curve.
+                for x in (*range(left - 1, left + 4), *range(right - 4, right + 1)):
+                    for y in (*range(top - 1, top + 4), *range(bottom - 4, bottom + 1)):
+                        self.assertEqual(shown.pixel(x, y), background.pixel(x, y), (x, y))
+                self.assertNotEqual(shown.pixel(right - 30, top + 30), background.pixel(right - 30, top + 30))
+
+    def test_held_game_pulses_while_its_neighbor_stays_still(self):
+        self.ready()
+        self.draw()
+        tiles = sorted((t for t in self.item("homeRow").parentItem().childItems()
+                        if t.objectName() == "homeTile"), key=lambda t: t.property("index"))
+
+        def width(tile):
+            left, _, right, _ = self.box(tile)
+            return right - left
+
+        # Observe two crests and the trough between them without another press.
+        neighbor = width(tiles[1])
+        for reached in (lambda: width(tiles[0]) > 540, lambda: width(tiles[0]) < 523,
+                        lambda: width(tiles[0]) > 540):
+            self.assertTrue(self.pump(reached, timeout=3))
+            self.assertAlmostEqual(width(tiles[1]), neighbor)
+        self.tap("right")
+        self.assertTrue(self.pump(lambda: width(tiles[1]) > 540, timeout=3))
+        self.assertAlmostEqual(width(tiles[0]), neighbor)
 
     def test_add_a_game_with_the_pad_then_play_and_remove_it(self):
         la = self.ready()
@@ -1425,7 +1453,7 @@ class Design(Driver, unittest.TestCase):
         self.assertEqual(self.qml_warnings(), [])
 
     def matches(self, mock, name):
-        img = self.draw()
+        img = self.draw_still()
         if self.shots:
             img.save(os.path.join(self.shots, name + ".png"))
         share = self.differs(img, os.path.join(self.MOCKS, mock + ".png"), skip=self.CLOCK)

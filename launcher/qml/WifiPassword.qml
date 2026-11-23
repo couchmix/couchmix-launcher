@@ -3,7 +3,7 @@
 // line under it (what went wrong), then the keyboard (osk.PASSWORD: every
 // key a US keyboard has, Shift giving each its other character). What's
 // typed shows as dots until the Show key; Join is in the accent. The
-// focus is an iridescent outline that moves in 150 ms. In the
+// focused control grows briefly as it settles. In the
 // first-time setup the top bar says the step.
 import QtQuick
 
@@ -57,13 +57,15 @@ Fader {
 
     Rectangle {
         id: field
+        readonly property bool selected: (pw.info.row ?? -1) < 0
+        transform: FocusLift { item: field; selected: field.selected }
         objectName: "passField"
         x: pw.edge
         y: 276 * pw.u
         width: pw.width - 2 * pw.edge
         height: 96 * pw.u
         radius: 18 * pw.u
-        color: Theme.raised
+        color: selected ? Theme.focusTint : Theme.raised
 
         TextMetrics {
             id: before
@@ -84,7 +86,7 @@ Fader {
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
                 text: pw.info.text || ""
-                color: Theme.text
+                color: field.selected ? Theme.focusText : Theme.text
                 font.family: Theme.sans
                 font.weight: Theme.medium
                 font.pixelSize: 36 * pw.u
@@ -95,7 +97,7 @@ Fader {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 3 * pw.u
                 height: 48 * pw.u
-                color: Theme.text
+                color: field.selected ? Theme.focusText : Theme.text
             }
         }
     }
@@ -145,7 +147,10 @@ Fader {
         Repeater {
             model: backend.passLayout
             delegate: Rectangle {
+                id: key
                 required property var modelData
+                readonly property bool selected: modelData.row === pw.info.row && modelData.col === pw.info.col
+                transform: FocusLift { item: key; selected: key.selected }
                 readonly property bool done: modelData.action === "done"
                 readonly property bool lit: (modelData.action === "shift" && pw.shift)
                                             || (modelData.action === "show" && pw.info.hidden === false)
@@ -156,7 +161,7 @@ Fader {
                 width: modelData.span * pw.colW + (modelData.span - 1) * pw.gap
                 height: pw.keyH
                 radius: 14 * pw.u
-                color: done ? Theme.accent : lit ? Theme.text : Theme.raised
+                color: selected ? Theme.focusTint : done ? Theme.accent : lit ? Theme.text : Theme.raised
                 Text {
                     anchors.centerIn: parent
                     width: parent.width - 16 * pw.u
@@ -165,7 +170,7 @@ Fader {
                     textFormat: Text.PlainText
                     text: parent.modelData.action === "show" ? (pw.info.show || "Show")
                           : pw.shift ? parent.modelData.upper : parent.modelData.label
-                    color: parent.done ? Theme.onAccent : parent.lit ? Theme.ground : Theme.text
+                    color: parent.selected ? Theme.focusText : parent.done ? Theme.onAccent : parent.lit ? Theme.ground : Theme.text
                     font.family: Theme.sans
                     font.weight: parent.done ? Theme.bold : Theme.semibold
                     font.pixelSize: (parent.word ? 28 : 34) * pw.u
@@ -174,25 +179,4 @@ Fader {
         }
     }
 
-    // The foil follows focus as it moves between controls.
-    Item {
-        id: ring
-        objectName: "passFocus"
-        readonly property bool onField: (pw.info.row === undefined ? -1 : pw.info.row) < 0
-        readonly property int row: pw.info.row || 0
-        readonly property int col: pw.info.col || 0
-        readonly property int span: pw.info.span || 1
-        readonly property bool animate: pw.active && root.live
-        readonly property real r: onField ? field.radius : 14 * pw.u
-        x: onField ? field.x : keys.x + col * (pw.colW + pw.gap)
-        y: onField ? field.y : keys.y + row * (pw.keyH + pw.gap)
-        width: onField ? field.width : span * pw.colW + (span - 1) * pw.gap
-        height: onField ? field.height : pw.keyH
-        Behavior on x { enabled: ring.animate; NumberAnimation { duration: Theme.quick; easing.type: Easing.OutCubic; onRunningChanged: backend.anim("focus", running) } }
-        Behavior on y { enabled: ring.animate; NumberAnimation { duration: Theme.quick; easing.type: Easing.OutCubic; onRunningChanged: backend.anim("focus", running) } }
-        Behavior on width { enabled: ring.animate; NumberAnimation { duration: Theme.quick; easing.type: Easing.OutCubic } }
-        Behavior on height { enabled: ring.animate; NumberAnimation { duration: Theme.quick; easing.type: Easing.OutCubic } }
-
-        HoloOutline { corner: ring.r }
-    }
 }

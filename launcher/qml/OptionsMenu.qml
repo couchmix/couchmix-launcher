@@ -1,5 +1,5 @@
 // A game's Options menu (Options on its tile): a raised panel beside the
-// tile, 560 px wide, its rows 84 px. The focused row uses the shared foil outline.
+// tile, 560 px wide, its rows 84 px. The focused row enlarges.
 import QtQuick
 
 RoomGlass {

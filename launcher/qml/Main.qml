@@ -18,6 +18,7 @@ Item {
     // Laid out for 1920x1080, and scaled to whatever mode the TV is in; a
     // narrower shape than 16:9 scales by its width.
     readonly property real u: Math.min(height / 1080, width / 1920)
+    property real focusPulseAmount: 0.045
     readonly property bool frozen: backend.frozen
     readonly property string look: backend.look
     readonly property string screen: backend.screen
@@ -44,12 +45,6 @@ Item {
                                       : screen === "game" ? ((backend.page.cover || {}).backdrop || "")
                                       : screen === "home" ? (backend.home.backdrop || "") : ""
     readonly property url glassTexture: gameArt ? coverTexture(gameArt) : "../assets/room/glass/" + Theme.roomScene + ".jpg"
-    readonly property var foilTones: backend.foilColors(
-        Qt.resolvedUrl(gameArt ? coverTexture(gameArt) : roomFallback.source).toString(), Theme.light)
-    property color foilPrimary: foilTones ? foilTones[0] : "#727272"
-    property color foilSecondary: foilTones ? foilTones[1] : "#ababab"
-    Behavior on foilPrimary { enabled: root.live; ColorAnimation { duration: 370 } }
-    Behavior on foilSecondary { enabled: root.live; ColorAnimation { duration: 370 } }
 
     // Keep the night room’s moon above the avatar.
     readonly property real roomZoom: Theme.roomScene === "late-night" ? 1.075 : 1
@@ -93,6 +88,7 @@ Item {
 
     Item {
         id: content
+        enabled: !root.modalOpen
         anchors.fill: parent
         visible: root.screens
 
@@ -165,6 +161,7 @@ Item {
         // Under home's scrim when its Options menu is open.
         TopBar {
             id: bar
+            enabled: !profileMenu.visible
             objectName: "topBar"
             visible: root.screen === "home" || root.screen === "all"
                      || root.screen === "game" || root.screen === "add"
@@ -197,7 +194,7 @@ Item {
         DevMode { anchors.fill: parent; active: root.screen === "devmode" }
 
         // The profile menu, under the avatar (milestone 017).
-        ProfileMenu { anchors.fill: parent; shown: root.screen === "home" }
+        ProfileMenu { id: profileMenu; anchors.fill: parent; shown: root.screen === "home" }
 
         // Over the scrim: the Options menu's hints are its own.
         Hints {

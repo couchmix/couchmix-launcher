@@ -156,7 +156,9 @@ class DevModeScreens(Driver, unittest.TestCase):
         seen = []
 
         def walk(it, fill):
-            if it.objectName() in ("devCode", "devKey", "devStatus", "devRows") or it.objectName() == "devButton":
+            if it.objectName() == "devButton":
+                fill = it.property("fill").name()
+            elif it.objectName() in ("devCode", "devKey", "devStatus", "devRows"):
                 fill = t["raised"]
             if not it.isVisible():
                 return

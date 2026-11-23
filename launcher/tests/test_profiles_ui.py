@@ -138,7 +138,7 @@ class Profiles(Driver, unittest.TestCase):
         la = self.ready()
         self.assertEqual((la.screen, la.whos, la.profile), ("home", None, "default"))
         self.assertEqual(self.item("headerAvatar").property("art"), prof.AVATARS[self.fake.profiles[0]["avatar"]])
-        img = self.draw()
+        img = self.draw_still()
         share = self.differs(img, os.path.join(MOCKS, "G-Home-light.png"), skip=(self.CLOCK, (1630, 50, 1730, 126)))
         self.assertLess(share, 0.01, f"{share:.2%} of home differs from its mockup, the avatar aside")
         self.assertEqual(self.backend.views["hints"], [["≡", "Options"], ["A", "Start"]])
@@ -233,54 +233,23 @@ class Profiles(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.profile == KIM["id"] and la.screen == "home"))
         self.assertEqual(self.item("headerAvatar").property("art"), "Wizard")
 
-    def test_focus_outline_follows_the_avatar_art(self):
-        from PySide6.QtGui import QImage
-
+    def test_selected_avatar_grows_and_returns_to_size_on_focus_change(self):
         self.ready(ONE + [SAM], active=SAM["id"])
-        self.look("light")
-        frame = self.draw()
-        art = next(it for it, _ in self.drawn(self.item("whosRow"))
-                   if it.objectName() == "avatarArt" and it.parentItem().property("highlighted"))
-        source = QImage(os.path.join(HERE, "../assets/avatars/otter.png"))
-        left, top, right, bottom = self.box(art)
-        moving = self.draw()
-        art.parentItem().setProperty("highlighted", False)
-        plain = self.draw()
+        self.draw()
 
-        def difference(first, second, x, y):
-            a = first.pixelColor(x, y).getRgb()[:3]
-            b = second.pixelColor(x, y).getRgb()[:3]
-            return max(abs(i - j) for i, j in zip(a, b))
+        def sizes():
+            self.assertTrue(self.pump(lambda: "focus" not in self.backend.anims))
+            return [round(bounds[2] - bounds[0]) for item, bounds in self.drawn(self.item("whosRow"))
+                    if item.objectName() == "avatarArt"]
 
-        # Compare the same selection with its foil hidden. The outline moves
-        # against the shoulder and stops before the fine tips of the whiskers.
-        edge_pixels = []
-        for fraction in (0.58, 0.72):
-            source_y = int(fraction * source.height())
-            edge = max(x for x in range(source.width()) if source.pixelColor(x, source_y).alpha() > 128)
-            x = round(left + (edge + 1) * (right - left) / source.width())
-            y = round(top + fraction * (bottom - top))
-            samples = [(x + dx, y) for dx in range(6)]
-            self.assertTrue(any(difference(frame, plain, *p) > 35 for p in samples))
-            edge_pixels.extend(samples)
-        self.assertTrue(any(difference(frame, moving, *p) > 3 for p in edge_pixels))
-        for sy in range(30, 60):
-            for sx in range(176, 190):
-                x = round(left + sx * (right - left) / source.width())
-                y = round(top + sy * (bottom - top) / source.height())
-                self.assertLessEqual(difference(frame, plain, x, y), 3)
-
-    def test_focus_stroke_is_solid_for_every_avatar(self):
-        from PySide6.QtCore import QSize
-        from PySide6.QtGui import QImage
-        from couchmix_launcher.avatar_outline import AvatarOutlines
-
-        provider = AvatarOutlines()
-        for avatar in prof.AVATARS:
-            with self.subTest(avatar=avatar):
-                image = provider.requestImage(f"{avatar}/5/f06216", QSize(), QSize())
-                rgba = image.convertToFormat(QImage.Format_RGBA8888)
-                self.assertEqual(set(bytes(rgba.constBits())[3::4]), {0, 255})
+        before = sizes()
+        self.assertEqual(len(before), 2)
+        self.assertGreater(before[1], before[0])
+        self.tap("left")
+        self.draw()
+        after = sizes()
+        self.assertEqual(after[1], before[0])
+        self.assertGreater(after[0], after[1])
 
     def test_eight_fit(self):
         people = ONE + [{"id": f"p{i}", "name": n}

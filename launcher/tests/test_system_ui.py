@@ -95,7 +95,7 @@ class Screens(Driver, unittest.TestCase):
         self.la.toast = None
 
     def matches(self, mock, name, skip=()):
-        img = self.draw()
+        img = self.draw_still()
         if self.shots:
             os.makedirs(self.shots, exist_ok=True)
             img.save(os.path.join(self.shots, name + ".png"))
@@ -274,11 +274,18 @@ class Screens(Driver, unittest.TestCase):
         self.tap("a")  # the picker
         self.assertTrue(self.item("picker").isVisible())
 
-        def has_focus_ring(name):
-            return any(it.objectName() == "ring" for it, _ in self.drawn(self.item(name)))
+        def has_enlarged_row(name):
+            self.draw()
+            for item, _ in self.drawn(self.item(name)):
+                row = item.parentItem()
+                if row.property("focused") is True:
+                    left, _, right, _ = self.box(row)
+                    if right - left > row.width() + 1:
+                        return True
+            return False
 
-        self.assertFalse(has_focus_ring("setPane"))
-        self.assertTrue(has_focus_ring("picker"))
+        self.assertFalse(has_enlarged_row("setPane"))
+        self.assertTrue(has_enlarged_row("picker"))
         v = self.backend.views["picker"]
         self.assertEqual((len(v["rows"]), v["more"]), (7, f"1–7 of {len(la.output()['modes'])}"))
         self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["A", "Select"]])
@@ -292,7 +299,7 @@ class Screens(Driver, unittest.TestCase):
         self.both("settings-display-picker-scrolled", lambda m: self.readable("picker"))
         self.tap("b")
         self.assertFalse(self.item("picker").isVisible())
-        self.assertTrue(has_focus_ring("setPane"))
+        self.assertTrue(has_enlarged_row("setPane"))
         self.assertEqual((la.screen, la.pane_key), ("settings", ("modes",)))
 
     def test_a_display_mode_tried_kept_and_undone(self):
@@ -441,15 +448,14 @@ class Screens(Driver, unittest.TestCase):
     def readable(self, name):
         """Every word on a panel's rows in item name (Settings' setting
         rows, the pairing screen's pads) holds 4.5:1 against the row's
-        fill: raised, or raised2 when it has the focus (milestone 014's
-        review: muted and coral there were 3.4-4.0:1 in light)."""
+        fill, including the tint when it has focus."""
         from couchmix_launcher import theme
         t = self.backend.views["theme"]
         seen = []
 
         def walk(it, fill):
             if it.objectName() in ("setRow", "pickerRow"):
-                fill = t["raised2"] if it.property("focused") else t["raised"]
+                fill = it.property("fill").name() if it.property("focused") else t["raised"]
             elif it.objectName() in ("pairRow", "pairLooking", "orderRow", "picker", "testPad"):
                 fill = t["raised"]
             elif it.objectName() == "testKey":  # the test screen's buttons: lit while held
@@ -660,32 +666,6 @@ class Screens(Driver, unittest.TestCase):
         self.assertFalse(self.fake.running)
         self.shot("cancelled-home")
 
-    def test_foil_tracks_cover_and_room_backdrops(self):
-        from PySide6.QtGui import QColor
-
-        self.ready()
-        self.look("light")
-        root = self.view.rootObject()
-        def primary():
-            return QColor(root.property("foilTones")[0])
-
-        # Breakout's painted brick, then Planetoid's almost monochrome lunar surface.
-        self.assertEqual(root.property("gameArt"), "breakout.jpg")
-        brick = primary()
-        self.assertGreater(brick.red(), brick.blue() + 60)
-        self.tap("right")
-        self.assertEqual(root.property("gameArt"), "planetoid.jpg")
-        self.assertLess(primary().hslSaturationF(), .18)
-
-        self.open_settings()
-        self.backend.wrap(self.la.set_background)("golden-hour")
-        gold = primary()
-        self.assertGreater(gold.red(), gold.blue() + 60)
-        self.backend.wrap(self.la.set_background)("late-night")
-        night = primary()
-        self.assertGreater(night.blue(), night.red() + 50)
-        self.assertTrue(self.pump(lambda: root.property("foilPrimary") == night))
-
     def test_room_background_follows_clock_and_picker(self):
         la = self.ready()
         self.open_settings()
@@ -791,9 +771,11 @@ class Screens(Driver, unittest.TestCase):
         self.no_toasts()
         for mode in ("dark", "light"):  # the appearance first: nothing changes on screen while it's dim
             self.look(mode)
+            self.assertTrue(self.pump(lambda: "focusPulse" in self.backend.anims))
             self.backend.wrap(la.go_dark)("dim", 300)
             self.assertTrue(self.pump(lambda: self.backend.frozen_, timeout=3))
             self.assertEqual(self.logged("frozen")[-1]["why"], "sleep")
+            self.assertNotIn("focusPulse", self.backend.anims)
             self.shot(f"dim-{mode}")
             if mode == "dark":
                 self.tap("left")  # wakes it, and does nothing else

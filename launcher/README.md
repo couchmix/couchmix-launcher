@@ -162,8 +162,7 @@ Remove from library); on the suspended game, only Close game and Game info
 suspends it and shows home, the game first; A on it, or Home again,
 resumes. Once Close game is chosen its tile says Closing... and nothing
 resumes it until it's gone. Up from the row is the top bar's avatar and
-Settings gear; with either focused, the game tile goes back to the others'
-size, with no ring, until down comes back to it.
+Settings gear. The focused item grows and gently pulses while it stays selected. When focus moves to the top bar, the game tile returns to its normal size.
 
 Every dialog has two buttons, the action at the left and Cancel at the
 right ("Close and start" | "Cancel"): left and right move the focus, A

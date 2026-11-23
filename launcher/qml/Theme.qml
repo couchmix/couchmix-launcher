@@ -9,6 +9,10 @@ QtObject {
     readonly property color ground: v.ground  // the background
     readonly property color raised: v.raised  // panels, a step from the ground
     readonly property color raised2: v.raised2  // a panel's focused row, the avatar
+    readonly property color focusTint: v.focusTint
+    readonly property color focusText: v.focusText
+    readonly property color focusDetail: v.focusDetail
+    readonly property color focusWarning: v.focusWarning
     readonly property color text: v.text
     readonly property color muted: v.muted
     readonly property color ring: v.ring  // focus: the accent, deepened to hold 3:1
@@ -16,9 +20,7 @@ QtObject {
     readonly property color onAccent: v.onAccent
     readonly property color sky: v.sky  // downloading
     readonly property color coral: v.coral  // can't be played, failed
-    // Fitted against the panels too (theme.py): muted on a focused row's
-    // raised2, coral on a raised panel or its focused row.
-    readonly property color mutedOnFocus: v.mutedOnFocus
+    // Fitted against the neutral panels in theme.py.
     readonly property color coralOnPanel: v.coralOnPanel
     readonly property color scrim: v.scrim  // behind a menu: translucent charcoal
     readonly property string sans: "Figtree"  // launcher/fonts, loaded by app.py

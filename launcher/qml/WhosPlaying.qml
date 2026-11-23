@@ -1,7 +1,7 @@
 // Who's playing? (milestone 017): with two or more profiles, at boot and
 // when the screen wakes from off. The title as the pairing screen's (64 px,
 // centred), then every profile's avatar in a row across the middle, its
-// name under it. The one playing last has the focus: the outlined artwork
+// name under it. The one playing last has the focus: the artwork
 // grows like a focused tile, so one A carries on.
 import QtQuick
 
@@ -12,7 +12,6 @@ Fader {
     readonly property var info: backend.whos
     readonly property var people: info.profiles || []
     readonly property int sel: info.focus || 0
-    readonly property bool animate: active && root.live
     readonly property real rowGap: 64 * u
     readonly property real gap: 40 * u
     // Up to five at full size; eight fit the 1680 px between the margins.
@@ -63,27 +62,14 @@ Fader {
                     anchors.horizontalCenter: parent.horizontalCenter
                     width: who.side
                     height: who.side
-                    scale: person.focused ? 1.08 : 1
-                    Behavior on scale {
-                        enabled: who.animate
-                        NumberAnimation { id: grow; duration: Theme.quick; easing.type: Easing.OutCubic; onRunningChanged: backend.anim("focus", running) }
-                    }
-                    Connections {
-                        target: who
-                        function onAnimateChanged() {
-                            if (!who.animate && grow.running)
-                                grow.complete()
-                        }
-                    }
+                    transform: FocusLift { item: disc; selected: person.focused; gain: 0.16; animate: who.active && root.live }
 
                     Avatar {
                         anchors.fill: parent
-                        highlighted: person.focused
                         art: person.modelData.art || ""
 
                     }
                 }
-                Component.onDestruction: if (grow.running) backend.anim("focus", false)
                 Text {
                     id: name
                     objectName: "whosName"

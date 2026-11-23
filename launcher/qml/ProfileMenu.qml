@@ -1,8 +1,8 @@
 // The profile menu (milestone 017), A on the top bar's avatar: everything
 // under the ground's scrim, as behind a game's Options menu, the avatar
-// kept clear with its ring, and a raised panel under it, at the right as
+// kept visible, and a raised panel under it, at the right as
 // the bar's buttons are. Its rows are the Options menu's (84 px, the
-// focused one filled and ringed): every profile with its avatar, the one
+// focused one enlarged): every profile with its avatar, the one
 // playing ticked, then Add profile and Edit profile.
 import QtQuick
 
@@ -19,12 +19,11 @@ Item {
     ModalBackdrop {}
 
     // The avatar, where the top bar has it (TopBar.qml: 120 px in, the
-    // gear 56 px, 28 px between), over the scrim and ringed.
+    // gear 56 px, 28 px between), over the scrim.
     Avatar {
         x: pm.width - (120 + 56 + 28 + 56) * pm.u
         y: 60 * pm.u
         width: 56 * pm.u
-        highlighted: true
         art: backend.header.art || ""
 
     }

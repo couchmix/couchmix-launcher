@@ -2,8 +2,7 @@
 // type, the address field, one line under it (what went wrong, what's
 // happening), and the on-screen keyboard. The keyboard's logic is
 // couchmix_launcher/osk.py, run by the backend; this draws its layout as
-// raised keys, Add game in the accent, and moves the foil outline to the focused
-// key or field in 150 ms.
+// raised keys, with Add game in the accent and the focused control enlarged.
 import QtQuick
 
 Fader {
@@ -55,6 +54,7 @@ Fader {
 
     Rectangle {
         id: field
+        transform: FocusLift { item: field; selected: (kbs.kb.row ?? -1) < 0 }
         objectName: "addField"
         x: kbs.edge
         y: 276 * kbs.u
@@ -114,7 +114,7 @@ Fader {
                     anchors.verticalCenter: parent.verticalCenter
                     width: 3 * kbs.u
                     height: 48 * kbs.u
-                    color: Theme.text  // the ring's orange is 2.8:1 on the field in light
+                    color: Theme.text
                 }
             }
         }
@@ -166,7 +166,10 @@ Fader {
         Repeater {
             model: backend.kbLayout
             delegate: Rectangle {
+                id: key
                 required property var modelData
+                readonly property bool selected: modelData.row === kbs.kb.row && modelData.col === kbs.kb.col
+                transform: FocusLift { item: key; selected: key.selected }
                 readonly property bool done: modelData.action === "done"
                 readonly property bool lit: modelData.action === "shift" && kbs.shift
                 readonly property bool word: modelData.label.length > 1
@@ -193,25 +196,4 @@ Fader {
         }
     }
 
-    // The foil follows focus as it moves between controls.
-    Item {
-        id: ring
-        objectName: "addFocus"
-        readonly property bool onField: (kbs.kb.row === undefined ? -1 : kbs.kb.row) < 0
-        readonly property int row: kbs.kb.row || 0
-        readonly property int col: kbs.kb.col || 0
-        readonly property int span: kbs.kb.span || 1
-        readonly property bool animate: kbs.active && root.live
-        readonly property real r: onField ? field.radius : 14 * kbs.u
-        x: onField ? field.x : keys.x + col * (kbs.colW + kbs.gap)
-        y: onField ? field.y : keys.y + row * (kbs.keyH + kbs.gap)
-        width: onField ? field.width : span * kbs.colW + (span - 1) * kbs.gap
-        height: onField ? field.height : kbs.keyH
-        Behavior on x { enabled: ring.animate; NumberAnimation { duration: Theme.quick; easing.type: Easing.OutCubic; onRunningChanged: backend.anim("focus", running) } }
-        Behavior on y { enabled: ring.animate; NumberAnimation { duration: Theme.quick; easing.type: Easing.OutCubic; onRunningChanged: backend.anim("focus", running) } }
-        Behavior on width { enabled: ring.animate; NumberAnimation { duration: Theme.quick; easing.type: Easing.OutCubic } }
-        Behavior on height { enabled: ring.animate; NumberAnimation { duration: Theme.quick; easing.type: Easing.OutCubic } }
-
-        HoloOutline { corner: ring.r }
-    }
 }

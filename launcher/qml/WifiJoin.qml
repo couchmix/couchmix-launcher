@@ -124,12 +124,12 @@ Fader {
                 width: 300 * join.u
                 height: 84 * join.u
                 focused: true
-                fill: Theme.raised
+                fill: focused ? Theme.focusTint : Theme.raised
                 Text {
                     anchors.centerIn: parent
                     textFormat: Text.PlainText
                     text: join.info.button || ""
-                    color: Theme.text
+                    color: parent.labelColor
                     font.family: Theme.sans
                     font.weight: Theme.bold
                     font.pixelSize: 32 * join.u

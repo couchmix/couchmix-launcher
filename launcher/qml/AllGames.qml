@@ -3,7 +3,7 @@
 // and 290 px down; the focused tile grows 10 px on every side. Two whole
 // rows show, as the mockup draws them, over plain ground: the grid slides
 // a row at a time to keep the focus in the two (backend.allGames.row),
-// under a clip from the focus ring's top. The next row peeks in under
+// under a clip from the enlarged tile's top. The next row peeks in under
 // them, its top quarter in view, so it's plain there's more (milestone
 // 015: the user couldn't find a game below the first two rows). Its
 // badges wait until it's in view: the clip would cut through them.
@@ -29,7 +29,7 @@ Fader {
     readonly property real pitch: tile + gap
     readonly property real edge: 120 * u
     readonly property real rowTop: 290 * u
-    // The grid's window: from the top of the focus ring on the first row
+    // The grid's window: from the top of the enlarged tile on the first row
     // to a quarter of the way into the third.
     readonly property real peek: Math.round(tile / u / 4) * u
     readonly property real focusInset: grow + 18 * u
@@ -147,7 +147,13 @@ Fader {
 
                     Behavior on size {
                         enabled: all.animate
-                        NumberAnimation { id: grow; duration: Theme.quick; easing.type: Easing.OutCubic; onRunningChanged: backend.anim("focus", running) }
+                        NumberAnimation {
+                            id: grow
+                            duration: t.ring ? 320 : Theme.quick
+                            easing.type: t.ring ? Easing.OutBack : Easing.OutCubic
+                            easing.overshoot: 1.25
+                            onRunningChanged: backend.anim("focus", running)
+                        }
                     }
                     Component.onDestruction: if (grow.running) backend.anim("focus", false)
                 }

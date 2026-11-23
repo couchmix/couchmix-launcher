@@ -2,7 +2,7 @@
 // paused. Restart, Shut down or Cancel (where focus starts), with a
 // confirm (Dialog.qml) after the first two. Drawn as the Options menu is
 // (OptionsMenu.qml): the screen under the ground's scrim, a raised panel,
-// 84 px rows, the focused one ringed; here in the middle, under its
+// 84 px rows, the focused one enlarged; here in the middle, under its
 // title. Then, while the console restarts or shuts down, a screen over
 // everything that says so.
 import QtQuick

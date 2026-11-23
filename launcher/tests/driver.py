@@ -188,6 +188,16 @@ class Driver:
         self.pump(timeout=0.3)  # let fades finish
         return self.view.grabWindow()
 
+    def draw_still(self):
+        """Capture the resting scale for comparisons with a static design reference."""
+        root = self.view.rootObject()
+        amount = root.property("focusPulseAmount")
+        root.setProperty("focusPulseAmount", 0.0)
+        try:
+            return self.draw()
+        finally:
+            root.setProperty("focusPulseAmount", amount)
+
     def shot(self, name):
         img = self.draw()
         if self.shots:

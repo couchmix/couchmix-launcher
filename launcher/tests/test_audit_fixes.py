@@ -109,9 +109,10 @@ class QmlHardeningAndFixesTest(unittest.TestCase):
         self.assertIn("menuOpen && opts.index !== undefined ? opts.index", all_qml)
 
         whos_qml = read_qml("WhosPlaying.qml")
-        self.assertIn("id: grow", whos_qml)
-        self.assertIn("Component.onDestruction: if (grow.running) backend.anim(\"focus\", false)", whos_qml)
-        self.assertIn("function onAnimateChanged()", whos_qml)
+        self.assertIn("transform: FocusLift", whos_qml)
+        lift_qml = read_qml("FocusLift.qml")
+        self.assertIn("if (motion.running) backend.anim(\"focus\", false)", lift_qml)
+        self.assertIn("onAnimateChanged: if (!animate && motion.running) motion.complete()", lift_qml)
 
         padtest_qml = read_qml("PadTest.qml")
         self.assertIn("function onLiveChanged()", padtest_qml)

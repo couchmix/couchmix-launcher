@@ -6,8 +6,7 @@
 // mode, Forget, Restart and Shut down.
 //
 // Every one has buttons you select (milestone 015): the action at the
-// left, Cancel (or what stands for it) at the right; the focused one has
-// the ring (info.focus "yes" or "no"), left and right move it, A presses
+// left, Cancel (or what stands for it) at the right; the focused one grows (info.focus "yes" or "no"), left and right move it, A presses
 // it and B cancels, as the hints say where they always are. The focus
 // starts on the action, or on Cancel where the action can't be taken back.
 import QtQuick
@@ -112,8 +111,7 @@ Item {
         hints: backend.hints
     }
 
-    // A button: the raised step's fill, and the focus ring when it has
-    // the focus, as every focused row has (Ringed.qml).
+    // The buttons share the menu rows’ focus motion.
     component Answer: Ringed {
         id: a
         property string which
@@ -121,7 +119,7 @@ Item {
         width: (col.width - 24 * dlg.u) / 2
         height: 84 * dlg.u
         focused: dlg.focusOn === which
-        fill: Theme.raised2
+        fill: focused ? Theme.focusTint : Theme.raised2
 
         Text {
             anchors.centerIn: parent
@@ -130,7 +128,7 @@ Item {
             elide: Text.ElideRight
             textFormat: Text.PlainText
             text: a.text
-            color: Theme.text
+            color: parent.labelColor
             font.family: Theme.sans
             font.weight: Theme.semibold
             font.pixelSize: 30 * dlg.u

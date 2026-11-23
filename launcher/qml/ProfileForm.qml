@@ -61,13 +61,15 @@ Fader {
 
         Rectangle {
             id: field
+            readonly property bool selected: form.f.area === "field"
+            transform: FocusLift { item: field; selected: field.selected }
             objectName: "profileField"
             x: form.edge + 120 * form.u
             y: 276 * form.u
             width: form.width - 2 * form.edge - 120 * form.u
             height: 96 * form.u
             radius: 18 * form.u
-            color: Theme.raised
+            color: selected ? Theme.focusTint : Theme.raised
 
             TextMetrics {
                 id: before
@@ -80,7 +82,7 @@ Fader {
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
                 text: form.f.text || ""
-                color: Theme.text
+                color: field.selected ? Theme.focusText : Theme.text
                 font.family: Theme.sans
                 font.weight: Theme.medium
                 font.pixelSize: 36 * form.u
@@ -91,7 +93,7 @@ Fader {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 3 * form.u
                 height: 48 * form.u
-                color: Theme.text
+                color: field.selected ? Theme.focusText : Theme.text
             }
         }
 
@@ -139,16 +141,18 @@ Fader {
 
             Rectangle {
                 id: chooseAvatar
+                readonly property bool selected: form.f.area === "avatar"
+                transform: FocusLift { item: chooseAvatar; selected: chooseAvatar.selected }
                 width: avatarLabel.implicitWidth + 56 * form.u
                 height: actions.height
                 radius: height / 2
-                color: Theme.raised
+                color: selected ? Theme.focusTint : Theme.raised
                 Text {
                     id: avatarLabel
                     anchors.centerIn: parent
                     textFormat: Text.PlainText
                     text: "Choose avatar"
-                    color: Theme.text
+                    color: chooseAvatar.selected ? Theme.focusText : Theme.text
                     font.family: Theme.sans
                     font.weight: Theme.semibold
                     font.pixelSize: 28 * form.u
@@ -156,19 +160,21 @@ Fader {
             }
             Rectangle {
                 id: del
+                readonly property bool selected: form.f.area === "delete"
+                transform: FocusLift { item: del; selected: del.selected }
                 objectName: "profileDelete"
                 visible: form.f.deletable === true
                 anchors.right: parent.right
                 width: delText.implicitWidth + 64 * form.u
                 height: actions.height
                 radius: height / 2
-                color: Theme.raised
+                color: selected ? Theme.focusTint : Theme.raised
                 Text {
                     id: delText
                     anchors.centerIn: parent
                     textFormat: Text.PlainText
                     text: "Delete profile"
-                    color: Theme.coralOnPanel
+                    color: del.selected ? Theme.focusWarning : Theme.coralOnPanel
                     font.family: Theme.sans
                     font.weight: Theme.semibold
                     font.pixelSize: 28 * form.u
@@ -187,7 +193,11 @@ Fader {
             Repeater {
                 model: backend.nameLayout
                 delegate: Rectangle {
+                    id: key
                     required property var modelData
+                    readonly property bool selected: form.f.area === "keys" && modelData.row === form.f.row
+                                                     && modelData.col === form.f.col
+                    transform: FocusLift { item: key; selected: key.selected }
                     readonly property bool done: modelData.action === "done"
                     readonly property bool lit: modelData.action === "shift" && form.shift
                     readonly property bool word: modelData.label.length > 1
@@ -197,7 +207,7 @@ Fader {
                     width: modelData.span * form.colW + (modelData.span - 1) * form.gap
                     height: form.keyH
                     radius: 14 * form.u
-                    color: done ? Theme.accent : lit ? Theme.text : Theme.raised
+                    color: selected ? Theme.focusTint : done ? Theme.accent : lit ? Theme.text : Theme.raised
                     Text {
                         anchors.centerIn: parent
                         width: parent.width - 16 * form.u
@@ -207,36 +217,13 @@ Fader {
                         // Done reads Next in the first-time setup (f.done).
                         text: parent.done && form.f.done ? form.f.done
                               : form.shift ? parent.modelData.upper : parent.modelData.label
-                        color: parent.done ? Theme.onAccent : parent.lit ? Theme.ground : Theme.text
+                        color: parent.selected ? Theme.focusText : parent.done ? Theme.onAccent : parent.lit ? Theme.ground : Theme.text
                         font.family: Theme.sans
                         font.weight: parent.done ? Theme.bold : Theme.semibold
                         font.pixelSize: (parent.word ? 28 : 34) * form.u
                     }
                 }
             }
-        }
-
-        // The foil follows focus as it moves between controls.
-        Item {
-            id: ring
-            objectName: "profileFocus"
-            readonly property string area: form.f.area || "keys"
-            readonly property Item action: area === "avatar" ? chooseAvatar : area === "delete" ? del : null
-            readonly property bool animate: form.active && root.live
-            readonly property real r: area === "field" ? field.radius : action ? action.radius : 14 * form.u
-            x: area === "field" ? field.x : action ? actions.x + action.x
-               : keys.x + (form.f.col || 0) * (form.colW + form.gap)
-            y: area === "field" ? field.y : action ? actions.y
-               : keys.y + Math.max(0, form.f.row || 0) * (form.keyH + form.gap)
-            width: area === "field" ? field.width : action ? action.width
-                   : (form.f.span || 1) * form.colW + ((form.f.span || 1) - 1) * form.gap
-            height: area === "field" ? field.height : action ? action.height : form.keyH
-            Behavior on x { enabled: ring.animate; NumberAnimation { duration: Theme.quick; easing.type: Easing.OutCubic; onRunningChanged: backend.anim("focus", running) } }
-            Behavior on y { enabled: ring.animate; NumberAnimation { duration: Theme.quick; easing.type: Easing.OutCubic; onRunningChanged: backend.anim("focus", running) } }
-            Behavior on width { enabled: ring.animate; NumberAnimation { duration: Theme.quick; easing.type: Easing.OutCubic } }
-            Behavior on height { enabled: ring.animate; NumberAnimation { duration: Theme.quick; easing.type: Easing.OutCubic } }
-
-            HoloOutline { corner: ring.r }
         }
     }
 
@@ -262,15 +249,11 @@ Fader {
                 height: 148 * form.u
 
                 Avatar {
+                    id: avatar
                     anchors.centerIn: parent
                     width: 102 * form.u
-                    highlighted: choice.current
+                    transform: FocusLift { item: avatar; selected: choice.current; gain: 0.18 }
                     art: choice.modelData
-                    scale: choice.current ? 1.18 : 1
-                    Behavior on scale {
-                        enabled: form.active && root.live
-                        NumberAnimation { duration: Theme.quick; easing.type: Easing.OutCubic }
-                    }
                 }
             }
         }

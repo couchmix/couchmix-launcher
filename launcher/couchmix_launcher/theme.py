@@ -142,14 +142,15 @@ def theme(mode, pal=GRAPHITE):
     # fits muted to the ground and raised only, coral to the ground only:
     # in light that's 3.97:1 and 3.38:1 (milestone 014's review). Fitted
     # the same way against those surfaces too; in dark they're unchanged.
-    panels = [ground, raised, raised2]
+    focus_tint = "#FFD2A8" if light else "#603121"
+    panels = [ground, raised, raised2, focus_tint]
     muted_on_focus = fit(0.5 if light else 0.74, min(max(C, pC) * (2.4 if light else 0.7), 0.03), pH,
                          panels, 4.6, step)
     coral_on_panel = fit(*err, panels, 4.6, step)
 
     return {"light": light, "ground": ground, "accent": fill, "onAccent": on_accent, "mark": ring,
             "ring": ring, "raised": raised, "raised2": raised2, "text": text, "muted": muted, "sky": sky,
-            "coral": coral, "mutedOnFocus": muted_on_focus, "coralOnPanel": coral_on_panel,
+            "focusTint": focus_tint, "coral": coral, "mutedOnFocus": muted_on_focus, "coralOnPanel": coral_on_panel,
             "scrim": alpha(pal["dark"], 0.18 if light else 0.40)}
 
 
@@ -159,3 +160,13 @@ def alpha(h, a):
 
 
 THEMES = {mode: theme(mode) for mode in ("light", "dark")}
+
+BRIGHT_FOCUS_TINTS = {"midday": "#9FDEFF", "late-night": "#38F2DE"}
+
+
+def room_theme(scene):
+    palette = THEMES["dark" if scene in ("dusk", "late-night") else "light"]
+    # The two bright fills take dark ink even when the surrounding room is dark.
+    ink = THEMES["light"] if scene in BRIGHT_FOCUS_TINTS else palette
+    return {**palette, "scene": scene, "focusTint": BRIGHT_FOCUS_TINTS.get(scene, palette["focusTint"]),
+            "focusText": ink["text"], "focusDetail": ink["mutedOnFocus"], "focusWarning": ink["coralOnPanel"]}

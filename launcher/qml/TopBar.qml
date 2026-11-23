@@ -1,7 +1,6 @@
 // The top bar: the wordmark at left; the time, the profile's avatar and the
 // Settings gear at right. Nothing else. Up from home's row focuses the
-// avatar or the gear (backend.home.bar), which then get the ring the menus'
-// rows have: a single iridescent edge. The avatar is the
+// avatar or the gear (backend.home.bar), enlarging the focused button. The avatar is the
 // active profile's (milestone 017): its illustration. Who's playing
 // has neither button: nobody's playing yet. In the first-time setup
 // (milestone 018) "Step 2 of 4" stands where the time and buttons are.
@@ -84,17 +83,20 @@ Item {
             }
         }
 
-        FocusRing {
+        HeaderButton {
             objectName: "avatar"
             visible: bar.buttons
-            on: bar.focused === "avatar" && !backend.header.art
-            fill: backend.header.art ? "transparent" : Theme.raised2
+            on: bar.focused === "avatar"
+            Rectangle {
+                anchors.fill: parent
+                visible: !backend.header.art
+                radius: width / 2
+                color: Theme.raised2
+            }
             Avatar {
                 objectName: "headerAvatar"
                 anchors.fill: parent
-                highlighted: bar.focused === "avatar"
                 art: backend.header.art || ""
-
             }
             Text {
                 visible: !backend.header.art
@@ -109,15 +111,16 @@ Item {
             }
         }
 
-        FocusRing {
+        HeaderButton {
             objectName: "gear"
             visible: bar.buttons
             on: bar.focused === "gear"
-            fill: on ? Theme.raised2 : "transparent"
             Icon {
                 anchors.centerIn: parent
-                width: 40 * bar.u
+                // Draw at double resolution so the teeth stay crisp at peak scale.
+                width: 80 * bar.u
                 height: width
+                scale: 0.5
                 path: Theme.icons.gear
                 color: Theme.text
                 stroke: 1.6
@@ -125,25 +128,19 @@ Item {
         }
     }
 
-    // A 56 px round button, ringed when focused.
-    component FocusRing: Item {
+    // Keep the layout fixed while the small header icons pulse in place.
+    component HeaderButton: Item {
         id: btn
         property bool on
-        property color fill
-        default property alias content: face.data
         anchors.verticalCenter: parent.verticalCenter
         width: 56 * bar.u
         height: width
 
-        HoloOutline {
-            visible: btn.on
-            corner: btn.width / 2
-        }
-        Rectangle {
-            id: face
-            anchors.fill: parent
-            radius: width / 2
-            color: btn.fill
+        transform: FocusLift {
+            item: btn
+            selected: btn.on
+            gain: 0.18
+            pulseGain: 6 * root.focusPulseAmount
         }
     }
 }

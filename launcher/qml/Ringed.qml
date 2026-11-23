@@ -5,14 +5,11 @@ Item {
     id: box
     property bool focused
     property color fill: "transparent"
+    readonly property color labelColor: focused ? Theme.focusText : Theme.text
     property real radius: 18 * root.u
     readonly property real u: root.u
 
-    HoloOutline {
-        objectName: "ring"
-        visible: box.focused
-        corner: box.radius
-    }
+    transform: FocusLift { item: box; selected: box.focused }
 
     Rectangle {
         anchors.fill: parent

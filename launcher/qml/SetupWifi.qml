@@ -5,7 +5,7 @@
 // when it's secured and Saved when the console knows it. Four networks
 // show at a time, scrolling past that and saying which, and the last row
 // is always Set up Wi-Fi later (milestone 018's review). The focused row
-// has the ring Settings' rows have. The top bar says the step.
+// enlarges like a Settings row. The top bar says the step.
 //
 // The Wi-Fi country (milestone 020) uses the same page: while it's being
 // found, only Set up Wi-Fi later, and "Finding Wi-Fi..." under it; when no
@@ -122,7 +122,7 @@ Fader {
                         height: sw.rowH
                         z: focused ? 1 : 0
                         focused: modelData.focused === true
-                        fill: focused ? Theme.raised2 : "transparent"
+                        fill: focused ? Theme.focusTint : "transparent"
 
                         Rectangle {
                             visible: row.index > 0
@@ -140,7 +140,7 @@ Fader {
                             height: fan.height
                             opacity: 0.3
                             path: visible ? Theme.icons.wifi4 : ""
-                            color: Theme.text
+                            color: row.labelColor
                             stroke: 1.9
                         }
                         Icon {
@@ -151,7 +151,7 @@ Fader {
                             width: 44 * sw.u
                             height: width
                             path: visible ? Theme.icons["wifi" + Math.min(4, row.modelData.signal)] : ""
-                            color: Theme.text
+                            color: row.labelColor
                             stroke: 1.9
                         }
                         Text {
@@ -163,7 +163,7 @@ Fader {
                             elide: Text.ElideRight
                             textFormat: Text.PlainText
                             text: row.modelData.label
-                            color: Theme.text
+                            color: row.labelColor
                             font.family: Theme.sans
                             font.weight: Theme.semibold
                             font.pixelSize: 30 * sw.u
@@ -176,7 +176,7 @@ Fader {
                             width: 28 * sw.u
                             height: width
                             path: visible ? Theme.icons.lock : ""
-                            color: row.focused ? Theme.mutedOnFocus : Theme.muted
+                            color: row.focused ? Theme.focusDetail : Theme.muted
                             stroke: 2
                         }
                         Text {
@@ -186,7 +186,7 @@ Fader {
                             anchors.verticalCenter: parent.verticalCenter
                             textFormat: Text.PlainText
                             text: row.modelData.detail || ""
-                            color: row.focused ? Theme.mutedOnFocus : Theme.muted
+                            color: row.focused ? Theme.focusDetail : Theme.muted
                             font.family: Theme.sans
                             font.weight: Theme.medium
                             font.pixelSize: 28 * sw.u

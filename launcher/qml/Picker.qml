@@ -1,7 +1,7 @@
 // The TV's modes, picked from a list over Settings (milestone 015): A on
 // Display's TV mode opens it. Drawn as the power menu is (Power.qml): the
 // screen under the ground's scrim, a raised panel in the middle under its
-// title, 84 px rows, the focused one ringed. Automatic first, saying what
+// title, 84 px rows, the focused one enlarged. Automatic first, saying what
 // it would pick; the mode in use ticked. A TV can offer 44, so seven show
 // at a time, the list scrolling to the focus, and the title row says
 // which ("1–7 of 44"). A chooses (the Keep dialog follows), B goes back.
@@ -71,7 +71,7 @@ Item {
                     width: list.width
                     height: 84 * pick.u
                     focused: modelData.focused === true
-                    fill: focused ? Theme.raised2 : "transparent"
+                    fill: focused ? Theme.focusTint : "transparent"
 
                     Text {
                         id: label
@@ -82,7 +82,7 @@ Item {
                         elide: Text.ElideRight
                         textFormat: Text.PlainText
                         text: row.modelData.label
-                        color: Theme.text
+                        color: row.labelColor
                         font.family: Theme.sans
                         font.weight: Theme.semibold
                         font.pixelSize: 30 * pick.u
@@ -96,7 +96,7 @@ Item {
                         textFormat: Text.PlainText
                         text: row.modelData.detail || ""
                         // Muted as fitted against the panel and its focused row.
-                        color: row.focused ? Theme.mutedOnFocus : Theme.muted
+                        color: row.focused ? Theme.focusDetail : Theme.muted
                         font.family: Theme.sans
                         font.weight: Theme.medium
                         font.pixelSize: 28 * pick.u
@@ -110,7 +110,7 @@ Item {
                         width: 36 * pick.u
                         height: width
                         path: Theme.icons.check
-                        color: Theme.text
+                        color: row.labelColor
                         stroke: 2
                     }
                 }

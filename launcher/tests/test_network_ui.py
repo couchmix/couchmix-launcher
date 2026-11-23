@@ -169,9 +169,9 @@ class Network(Driver, unittest.TestCase):
     def panel_fill(self, it, fill):
         t = self.backend.views["theme"]
         n = it.objectName()
-        if n in ("setRow", "setupWifiRow"):
-            return t["raised2"] if it.property("focused") else t["raised"]
-        if n in ("joinRow", "setupTvButton", "joinButton"):
+        if n in ("setRow", "setupWifiRow", "setupTvButton", "joinButton"):
+            return it.property("fill").name() if it.property("focused") else t["raised"]
+        if n == "joinRow":
             return t["raised"]
         return fill
 

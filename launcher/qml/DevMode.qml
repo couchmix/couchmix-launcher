@@ -6,7 +6,7 @@
 // something went (the pairing screen's spinner while it turns on or off,
 // a tick for a key added, the mark for a code run out), and what's on, as
 // Settings' rows: a label, and what it is at the right. Then a note, and
-// the buttons side by side as a dialog's, the focused one ringed. It
+// the buttons side by side as a dialog's, the focused one enlarged. It
 // moves up to fit, the buttons ending 32 px clear of the hints.
 import QtQuick
 
@@ -361,12 +361,12 @@ Fader {
                     width: 380 * dev.u
                     height: 84 * dev.u
                     focused: index === dev.info.focus
-                    fill: Theme.raised
+                    fill: focused ? Theme.focusTint : Theme.raised
                     Text {
                         anchors.centerIn: parent
                         textFormat: Text.PlainText
                         text: parent.modelData
-                        color: Theme.text
+                        color: parent.labelColor
                         font.family: Theme.sans
                         font.weight: Theme.bold
                         font.pixelSize: 32 * dev.u

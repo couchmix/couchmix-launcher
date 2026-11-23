@@ -117,7 +117,7 @@ class Design(Base, unittest.TestCase):
     MOST = 0.0125  # of pixels that may differ by more than 40 in a channel
 
     def matches(self, mock, name):
-        img = self.draw()
+        img = self.draw_still()
         if self.shots:
             os.makedirs(self.shots, exist_ok=True)
             img.save(os.path.join(self.shots, name + ".png"))
@@ -185,7 +185,9 @@ class AllGames(Base, unittest.TestCase):
         self.assertEqual((la.all_index(), self.backend.views["allGames"]["row"]), (2 * console.COLS, 1))
         self.draw()
         focused = next(b for t, b in self.tiles() if t.property("focused"))
-        self.assertEqual((round(focused[1]), round(focused[3])), (566, 832), "the focus in the second row")
+        self.assertAlmostEqual((focused[1] + focused[3]) / 2, 699, places=3, msg="center of the second row")
+        self.assertGreaterEqual(focused[3] - focused[1], 266)
+        self.assertLess(focused[3], 862, "pulse stays above the next row")
         self.assertGreaterEqual(min(round(b[1]) for it, b in self.drawn(self.item("allView"))), 262)
         self.shot("all-games-scrolled")
         self.tap("start")
@@ -283,8 +285,11 @@ class GameInfo(Base, unittest.TestCase):
         self.assertEqual(la.page_actions()[0][0], "Play")
         self.tap("down", 2)
         self.draw()
-        button = self.box(self.under("buttons", "pageButton")[2])
-        self.assertEqual([round(x) for x in self.box(self.item("pageFocus"))], [round(x) for x in button])
+        buttons = self.under("buttons", "pageButton")
+        self.assertEqual([i for i, button in enumerate(buttons) if button.property("focused")], [2])
+        button = buttons[2]
+        left, _, right, _ = self.box(button)
+        self.assertGreater(right - left, button.width())
         self.shot("game-info-focus")
 
     def test_downloading_then_ready(self):
@@ -336,7 +341,9 @@ class AddGame(Base, unittest.TestCase):
         self.assertEqual(la.kb.focused().action, osk.DONE)
         self.draw()
         done = next(k for k in keys if k.property("done"))
-        self.assertEqual([round(x) for x in self.box(self.item("addFocus"))], [round(x) for x in self.box(done)])
+        self.assertEqual([key for key in keys if key.property("selected")], [done])
+        left, _, right, _ = self.box(done)
+        self.assertGreater(right - left, done.width())
         self.tap("y")  # shift
         self.assertEqual(self.backend.views["kb"]["note"], "Shift is on: letters are capitals.")
         self.both("add-shift-done")

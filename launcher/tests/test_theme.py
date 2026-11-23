@@ -31,6 +31,14 @@ class Theme(unittest.TestCase):
                     continue
                 self.assertEqual(ours[k], v, f"{mode} {k}")
 
+    def test_focus_colors_for_each_room(self):
+        for scene, fill in (("dawn", "#FFD2A8"), ("midday", "#9FDEFF"), ("golden-hour", "#FFD2A8"),
+                            ("dusk", "#603121"), ("late-night", "#38F2DE")):
+            t = theme.room_theme(scene)
+            self.assertEqual(t["focusTint"], fill)
+            for ink in ("focusText", "focusDetail", "focusWarning"):
+                self.assertGreaterEqual(theme.contrast(t[ink], fill), 4.5, (scene, ink))
+
     def test_menus_dim_the_scene_in_both_palettes(self):
         for mode in ("light", "dark"):
             scrim = theme.THEMES[mode]["scrim"]
@@ -52,7 +60,7 @@ class Theme(unittest.TestCase):
         (milestone 014's review); in dark, the mockups' own colours."""
         for mode in ("light", "dark"):
             t = theme.THEMES[mode]
-            for bg in ("ground", "raised", "raised2"):
+            for bg in ("ground", "raised", "raised2", "focusTint"):
                 for k in ("mutedOnFocus", "coralOnPanel"):
                     self.assertGreaterEqual(theme.contrast(t[k], t[bg]), 4.5, f"{mode} {k} on {bg}")
         light, dark = theme.THEMES["light"], theme.THEMES["dark"]

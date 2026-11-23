@@ -86,7 +86,8 @@ Canvas {
         // A motif can set its own rectangular clip. Cut the jacket after
         // composing all its layers so those clips cannot expose a corner.
         ctx.beginPath()
-        ctx.rect(0, 0, width, height)
+        // Extend past fractional canvas bounds to erase every outer-edge sample.
+        ctx.rect(-2, -2, width + 4, height + 4)
         ctx.roundedRect(0, 0, width, height, width * .08, height * .08)
         ctx.fillRule = Qt.OddEvenFill
         ctx.globalCompositeOperation = "destination-out"
