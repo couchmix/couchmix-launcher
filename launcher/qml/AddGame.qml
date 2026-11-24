@@ -30,6 +30,18 @@ Fader {
         text: "Add a game"
     }
     Text {
+        objectName: "addShortcuts"
+        anchors.right: parent.right
+        anchors.rightMargin: kbs.edge
+        y: surface.contentTop + 10 * kbs.u
+        textFormat: Text.PlainText
+        text: "Browse itch.io  ·  Stream from PC"
+        color: Theme.muted
+        font.family: Theme.sans
+        font.weight: Theme.semibold
+        font.pixelSize: 26 * kbs.u
+    }
+    Text {
         x: kbs.edge
         y: 222 * kbs.u
         width: kbs.width - 2 * kbs.edge
