@@ -28,7 +28,7 @@ PKGS_RUNTIMES=(
 )
 # The host-side transport, firewall and DNS worker for a game's private
 # network namespace. Games use ordinary sockets and need none of these.
-PKGS_NETWORK=(slirp4netns nftables libnftables1 python3-dnspython iproute2)
+PKGS_NETWORK=(passt nftables libnftables1 python3-dnspython iproute2)
 # What the console runs on. The image has these.
 PKGS_CONSOLE=(
   curl ca-certificates rsync

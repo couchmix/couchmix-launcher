@@ -193,7 +193,7 @@ dev-<name>/), bound into its jail as /save, so they live outside the
 library. Games are offline unless their current manifest has a matching
 committed network grant (or an explicit per-run grant for a dev cart).
 Approved games retain the private network namespace, with managed DNS,
-default-deny endpoint rules and a separate slirp transport. They use normal
+default-deny endpoint rules and a separate pasta transport. They use normal
 sockets; see docs/NETWORK.md for the IPv4 policy and its limitations.
 
 Durable saves (milestone 021): games don't fsync their saves (SDL leaves

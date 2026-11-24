@@ -1,8 +1,11 @@
 """Linux plumbing for one granted game network (see docs/NETWORK.md).
 
-Only the disposable helper joins namespaces. The caller and slirp retain the
-host network namespace; the game receives neither their sockets nor capabilities.
-The helper uses libnftables in-process: exec after setns would lose its caps.
+Only the disposable helper joins namespaces for nftables and DNS sockets;
+pasta attaches to the helper's owner user/network namespaces to create and
+serve the cmx0 TAP device while retaining host-side sockets and self-sandboxing
+with pivot_root and seccomp. The game receives neither host sockets nor
+capabilities. The helper uses libnftables in-process: exec after setns would
+lose its caps.
 """
 
 import array
@@ -15,17 +18,29 @@ import math
 import os
 import resource
 import select
+import shutil
 import signal
 import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 DNS_ADDRESS = "127.0.0.53"
 TAP_NAME = "cmx0"
 TAP_ADDRESS = "10.0.2.100"
+TAP_NETMASK = "24"
 GATEWAY = "10.0.2.2"
+# pasta drops IPv4 fragments coming from TAP (passt tap.c), so MTU 1500 silently
+# drops UDP payloads over 1472 bytes. Use pasta's default 65520 MTU on cmx0; the
+# host kernel handles wire-MTU fragmentation on pasta's host sockets.
+TAP_MTU = 65520
+# pasta maps a ~196 MiB static demand-paged .bss on 64-bit Linux (~15-26 MiB
+# idle RSS; bounded by MemoryMax=128M when systemd scopes are enabled).
+PASTA_RLIMIT_NOFILE = 1024
+PASTA_RLIMIT_AS = 512 << 20
+PASTA_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C"}
 MAX_ENDPOINTS = 1024
 MAX_MESSAGE = 65536
 MAX_TTL = 60
@@ -113,18 +128,110 @@ def _stop(process):
     if process is None:
         return
     if process.poll() is None:
+        denied = False
         try:
             os.killpg(process.pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
+        except PermissionError:
+            denied = True
         try:
-            process.wait(timeout=0.4)
+            process.wait(timeout=0.05 if denied else 0.4)
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-    process.wait(timeout=1)
+            except PermissionError:
+                denied = True
+        if process.poll() is None:
+            try:
+                process.wait(timeout=0.05 if denied else 1)
+            except subprocess.TimeoutExpired:
+                if not denied:
+                    raise
+    else:
+        process.wait(timeout=1)
+
+
+def _pasta_command(helper_pid, pidfile):
+    """Build a locked-down pasta argv targeting the helper's namespaces."""
+    if type(helper_pid) is not int or helper_pid <= 0:
+        raise ValueError("invalid helper process id")
+    if not isinstance(pidfile, str) or not pidfile:
+        raise ValueError("invalid pasta pid file path")
+    return [
+        "pasta",
+        "--foreground",
+        "--quiet",
+        "--ipv4-only",
+        "--config-net",
+        # Pin loopback as the template interface so pasta never falls back to
+        # IPv6 local mode when the host has no non-link-local IPv4 route yet.
+        "--interface", "lo",
+        "--ns-ifname", TAP_NAME,
+        "--address", TAP_ADDRESS,
+        "--netmask", TAP_NETMASK,
+        "--gateway", GATEWAY,
+        "--mtu", str(TAP_MTU),
+        "--tcp-ports", "none",
+        "--tcp-ns", "none",
+        "--udp-ports", "none",
+        "--udp-ns", "none",
+        "--map-host-loopback", "none",
+        "--map-guest-addr", "none",
+        "--no-map-gw",
+        "--no-splice",
+        # Keep no open /proc/<pid>/ns dirfd across pasta's pivot_root().
+        "--no-netns-quit",
+        "--no-dhcp",
+        "--no-ndp",
+        "--no-dhcpv6",
+        "--no-ra",
+        "--no-icmp",
+        "--pid", pidfile,
+        str(helper_pid),
+    ]
+
+
+def _read_stderr_summary(stderr_path):
+    if not stderr_path:
+        return ""
+    try:
+        with open(stderr_path, "rb") as handle:
+            raw = handle.read(4096).decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    lines = [line.strip() for line in raw.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    return "; ".join(lines[-2:])[:256]
+
+
+def _wait_for_pidfile(process, pidfile, timeout, *, poll_interval=0.005, stderr_path=None):
+    """Wait until pasta writes its PID line (signaling setup complete) or exits."""
+    deadline = time.monotonic() + timeout
+    while True:
+        rc = process.poll()
+        if rc is not None:
+            detail = _read_stderr_summary(stderr_path)
+            if detail:
+                raise NetworkError(f"pasta failed to become ready (exit {rc}): {detail}")
+            raise NetworkError(f"pasta failed to become ready (exit {rc})")
+        try:
+            with open(pidfile, "rb") as handle:
+                data = handle.read(64)
+        except OSError:
+            data = b""
+        if data.endswith(b"\n") and data.strip().isdigit():
+            return int(data.strip())
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            detail = _read_stderr_summary(stderr_path)
+            if detail:
+                raise NetworkError(f"pasta failed to become ready: {detail}")
+            raise NetworkError("pasta failed to become ready")
+        time.sleep(min(poll_interval, remaining))
 
 
 class NetworkBackend:
@@ -146,7 +253,7 @@ class NetworkBackend:
         self.setup_timeout = max(0.1, min(float(setup_timeout), 10.0))
         self.dns_udp = self.dns_tcp = None
         self._control = self._helper = self._transport = None
-        self._exit_fd = self._pidfd = None
+        self._pidfd = None
         self._closed = False
         self._sequence = 0
         self._error = None
@@ -154,7 +261,7 @@ class NetworkBackend:
     def start(self):
         if self._closed or self._helper is not None:
             raise NetworkError("network backend already started or closed")
-        netfd = ownerfd = child = tapfd = None
+        netfd = ownerfd = child = None
         try:
             self._pidfd = os.pidfd_open(self.target_pid)
             netfd = os.open(f"/proc/{self.target_pid}/ns/net", os.O_RDONLY | os.O_CLOEXEC)
@@ -178,19 +285,22 @@ class NetworkBackend:
                 stderr=subprocess.DEVNULL, start_new_session=True)
             child.close()
             child = None
-            message, fds = _receive(self._control, 3)
+            message, fds = _receive(self._control, 2)
             if message != {"ready": self.generation}:
                 for fd in fds:
                     os.close(fd)
                 raise NetworkError("invalid network helper readiness")
-            tapfd, udpfd, tcpfd = fds
+            udpfd, tcpfd = fds
             self.dns_udp = socket.socket(fileno=udpfd)
             self.dns_tcp = socket.socket(fileno=tcpfd)
             self.dns_udp.setblocking(False)
             self.dns_tcp.setblocking(False)
-            self._start_transport(tapfd)
-            os.close(tapfd)
-            tapfd = None
+            if self._helper.poll() is not None:
+                raise NetworkError("network helper exited")
+            # Attach pasta via the helper's PID: bwrap --disable-userns places
+            # target_pid in a nested child userns without CAP_SYS_ADMIN over the
+            # netns, whereas the helper sits in the netns's owning userns.
+            self._start_transport(self._helper.pid)
             if not self.alive():
                 raise NetworkError(self._error or "network helper exited")
             return self
@@ -200,48 +310,24 @@ class NetworkBackend:
         finally:
             if child is not None:
                 child.close()
-            for fd in (netfd, ownerfd, tapfd):
+            for fd in (netfd, ownerfd):
                 if fd is not None:
                     os.close(fd)
 
-    def _start_transport(self, tapfd):
-        from runner import jail
-        ready_r, ready_w = os.pipe2(os.O_CLOEXEC)
-        exit_r, self._exit_fd = os.pipe2(os.O_CLOEXEC)
-        filterfd = None
+    def _start_transport(self, helper_pid):
+        pid_dir = tempfile.mkdtemp(prefix="couchmix-pasta-")
+        pidfile = os.path.join(pid_dir, "pasta.pid")
+        stderr_path = os.path.join(pid_dir, "pasta.stderr")
         try:
-            filterfd = jail.seccomp_filter_fd()
-            argv = ["bwrap", "--unshare-user", "--unshare-pid", "--unshare-ipc",
-                    "--unshare-uts", "--disable-userns", "--assert-userns-disabled",
-                    "--die-with-parent", "--new-session", "--cap-drop", "ALL",
-                    "--ro-bind", "/usr", "/usr", "--proc", "/proc", "--dev", "/dev",
-                    "--tmpfs", "/tmp", "--dir", "/etc", "--clearenv",
-                    "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LANG", "C",
-                    "--seccomp", str(filterfd)]
-            for path in ("/bin", "/sbin", "/lib", "/lib64"):
-                if os.path.islink(path):
-                    argv += ["--symlink", os.readlink(path), path]
-                elif os.path.exists(path):
-                    argv += ["--ro-bind", path, path]
-            if os.path.isfile("/etc/ld.so.cache"):
-                argv += ["--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache"]
-            argv += ["--", "slirp4netns", "--netns-type=tapfd", "--disable-host-loopback",
-                     "--disable-dns", "--mtu=1500", f"--ready-fd={ready_w}",
-                     f"--exit-fd={exit_r}", str(tapfd)]
-            self._transport = subprocess.Popen(
-                [sys.executable, os.path.abspath(__file__), "--transport", *argv],
-                pass_fds=(tapfd, ready_w, exit_r, filterfd), stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-            os.close(ready_w)
-            ready_w = None
-            os.close(exit_r)
-            exit_r = None
-            if not select.select([ready_r], [], [], self.setup_timeout)[0] or os.read(ready_r, 1) != b"1":
-                raise NetworkError("slirp4netns failed to become ready")
+            argv = _pasta_command(helper_pid, pidfile)
+            with open(stderr_path, "wb") as err_file:
+                self._transport = subprocess.Popen(
+                    [sys.executable, os.path.abspath(__file__), "--transport", str(os.getpid()), *argv],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=err_file, env=dict(PASTA_ENV), start_new_session=True)
+            _wait_for_pidfile(self._transport, pidfile, self.setup_timeout, stderr_path=stderr_path)
         finally:
-            for fd in (ready_r, ready_w, exit_r, filterfd):
-                if fd is not None:
-                    os.close(fd)
+            shutil.rmtree(pid_dir, ignore_errors=True)
 
     def _request(self, command, **kwargs):
         if self._closed or self._control is None:
@@ -287,10 +373,6 @@ class NetworkBackend:
             except (OSError, ValueError, EOFError, NetworkError):
                 pass
         self._closed = True
-        # Closing the only exit writer also stops slirp after abrupt worker death.
-        if self._exit_fd is not None:
-            os.close(self._exit_fd)
-            self._exit_fd = None
         for sock in (self.dns_udp, self.dns_tcp, self._control):
             if sock is not None:
                 sock.close()
@@ -400,10 +482,29 @@ def _setns(fd, kind):
     _check_c(libc.setns(fd, kind), "setns")
 
 
+def _parent_death(expected_parent):
+    libc = ctypes.CDLL(None, use_errno=True)
+    _check_c(libc.prctl(1, signal.SIGKILL, 0, 0, 0), "parent-death signal")
+    if os.getppid() != expected_parent:
+        os.kill(os.getpid(), signal.SIGKILL)
+
+
 def _limits():
-    resource.setrlimit(resource.RLIMIT_NOFILE, (256, 256))
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    resource.setrlimit(resource.RLIMIT_AS, (128 << 20, 128 << 20))
+    for kind, desired in ((resource.RLIMIT_NOFILE, 256),
+                          (resource.RLIMIT_CORE, 0),
+                          (resource.RLIMIT_AS, 128 << 20)):
+        _, hard = resource.getrlimit(kind)
+        value = desired if hard == resource.RLIM_INFINITY else min(desired, hard)
+        resource.setrlimit(kind, (value, value))
+
+
+def _transport_limits():
+    for kind, desired in ((resource.RLIMIT_NOFILE, PASTA_RLIMIT_NOFILE),
+                          (resource.RLIMIT_CORE, 0),
+                          (resource.RLIMIT_AS, PASTA_RLIMIT_AS)):
+        _, hard = resource.getrlimit(kind)
+        value = desired if hard == resource.RLIM_INFINITY else min(desired, hard)
+        resource.setrlimit(kind, (value, value))
 
 
 def _restrict_helper():
@@ -450,37 +551,12 @@ def _netlink(request, kind, flags, body):
             offset += (length + 3) & ~3
 
 
-def _attribute(kind, value):
-    size = 4 + len(value)
-    return struct.pack("HH", size, kind) + value + b"\x00" * ((-size) % 4)
-
-
-def _configure_tap():
-    tun = os.open("/dev/net/tun", os.O_RDWR | os.O_CLOEXEC)
-    try:
-        fcntl.ioctl(tun, 0x400454CA, struct.pack("16sH22x", TAP_NAME.encode(), 0x1002))
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as control:
-            def ifreq(name, tail):
-                return name.encode().ljust(16, b"\x00") + tail.ljust(24, b"\x00")
-            for name in ("lo", TAP_NAME):
-                flags = fcntl.ioctl(control, 0x8913, ifreq(name, b""))  # SIOCGIFFLAGS
-                current = struct.unpack_from("H", flags, 16)[0]
-                fcntl.ioctl(control, 0x8914, ifreq(name, struct.pack("H", current | 1)))
-            for operation, address in ((0x8916, TAP_ADDRESS), (0x891C, "255.255.255.0")):
-                fcntl.ioctl(control, operation, ifreq(TAP_NAME, struct.pack("H", socket.AF_INET) +
-                                                    b"\x00\x00" + socket.inet_aton(address)))
-            fcntl.ioctl(control, 0x8922, ifreq(TAP_NAME, struct.pack("i", 1500)))
-        # RTM_NEWROUTE, main table, static unicast default route via slirp.
-        with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0) as route:
-            route.settimeout(1)
-            body = struct.pack("BBBBBBBBI", socket.AF_INET, 0, 0, 0, 254, 4, 0, 1, 0)
-            body += _attribute(5, socket.inet_aton(GATEWAY))
-            body += _attribute(4, struct.pack("I", socket.if_nametoindex(TAP_NAME)))
-            _netlink(route, 24, 0x600, body)  # NLM_F_CREATE | NLM_F_EXCL
-        return tun
-    except BaseException:
-        os.close(tun)
-        raise
+def _bring_up_loopback():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as control:
+        name = b"lo".ljust(16, b"\x00")
+        flags = fcntl.ioctl(control, 0x8913, name + b"\x00" * 24)  # SIOCGIFFLAGS
+        current = struct.unpack_from("H", flags, 16)[0]
+        fcntl.ioctl(control, 0x8914, name + struct.pack("H", current | 1) + b"\x00" * 22)
 
 
 def _flush_conntrack():
@@ -528,7 +604,7 @@ def _helper(control_fd, ownerfd, netfd, pidfd, generation):
         nft.run(_initial_rules(generation))
         configured = True
         _configure_sysctls()
-        descriptors.append(_configure_tap())
+        _bring_up_loopback()
         for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
             dns = socket.socket(socket.AF_INET, kind)
             sockets.append(dns)
@@ -538,7 +614,6 @@ def _helper(control_fd, ownerfd, netfd, pidfd, generation):
             descriptors.append(dns.fileno())
         _restrict_helper()
         _send(control, {"ready": generation}, descriptors)
-        os.close(descriptors[0])
         descriptors.clear()
         for dns in sockets:
             dns.close()
@@ -577,8 +652,6 @@ def _helper(control_fd, ownerfd, netfd, pidfd, generation):
                 pass
         for dns in sockets:
             dns.close()
-        if descriptors:
-            os.close(descriptors[0])
         if nft is not None:
             nft.close()
         control.close()
@@ -588,8 +661,13 @@ def _helper(control_fd, ownerfd, netfd, pidfd, generation):
 if __name__ == "__main__":
     if len(sys.argv) == 7 and sys.argv[1] == "--helper":
         _helper(*(int(value) for value in sys.argv[2:]))
-    elif len(sys.argv) > 2 and sys.argv[1] == "--transport":
-        _limits()
-        os.execvp(sys.argv[2], sys.argv[2:])
+    elif len(sys.argv) > 3 and sys.argv[1] == "--transport":
+        _parent_death(int(sys.argv[2]))
+        _transport_limits()
+        try:
+            os.execvpe(sys.argv[3], sys.argv[3:], dict(PASTA_ENV))
+        except OSError as exc:
+            sys.stderr.write(f"{sys.argv[3]}: {exc.strerror or exc}\n")
+            raise SystemExit(127 if exc.errno == errno.ENOENT else 126) from None
     else:
         raise SystemExit("private network helper; launch through NetworkBackend")

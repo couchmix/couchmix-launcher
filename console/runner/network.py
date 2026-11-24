@@ -2,7 +2,7 @@
 
 The public NetworkSession owns a separate process. Its synchronous start()
 belongs on the launch thread, never on the supervisor's lock/watchdog loop.
-The child owns network_linux's namespace helper and slirp process. DNS uses
+The child owns network_linux's namespace helper and pasta transport. DNS uses
 dnspython, with at most two disposable resolver processes and no recursive
 resolver exposed to the game.
 """
@@ -39,6 +39,8 @@ RESOLVE_TIMEOUT = 3.0
 DNS_CLIENT_TIMEOUT = 5.0
 MAX_MESSAGE = 65536
 CLEAN_ERROR_EXIT = 2  # a handled worker error, followed by successful teardown
+TRANSPORT_RLIMIT_NOFILE = 1024
+TRANSPORT_RLIMIT_AS = 512 << 20
 
 # Conservative public IPv4 policy. In particular, CGNAT and documentation
 # ranges are not covered by RFC1918. Denying all of 192.0.0/24 is intentional,
@@ -176,13 +178,21 @@ def _parent_death(expected_parent):
         os.kill(os.getpid(), signal.SIGKILL)
 
 
-def _limits():
-    for kind, desired in ((resource.RLIMIT_NOFILE, 256),
-                          (resource.RLIMIT_AS, 128 << 20),
-                          (resource.RLIMIT_CORE, 0)):
-        soft, hard = resource.getrlimit(kind)
-        value = desired if hard == resource.RLIM_INFINITY else min(desired, hard)
-        resource.setrlimit(kind, (value, value))
+def _limits(*, preserve_transport_hard=False):
+    # The worker keeps its own soft limits at 256 fds / 128 MiB while preserving
+    # hard-limit headroom so its pasta transport child can raise soft limits to
+    # fit pasta's ~196 MiB static .bss and 1024 fds. Disposable resolvers and
+    # the namespace helper clamp both soft and hard down to 256 / 128 MiB.
+    for kind, desired_soft, desired_hard in (
+        (resource.RLIMIT_NOFILE, 256, TRANSPORT_RLIMIT_NOFILE),
+        (resource.RLIMIT_AS, 128 << 20, TRANSPORT_RLIMIT_AS),
+        (resource.RLIMIT_CORE, 0, 0),
+    ):
+        _, current_hard = resource.getrlimit(kind)
+        cap = desired_hard if preserve_transport_hard else desired_soft
+        hard = cap if current_hard == resource.RLIM_INFINITY else min(cap, current_hard)
+        soft = min(desired_soft, hard)
+        resource.setrlimit(kind, (soft, hard))
 
 
 def _send(channel, message):
@@ -679,7 +689,7 @@ def _main():
     # PR_SET_PDEATHSIG observes that thread's lifetime, not the whole supervisor,
     # so the private control socket's EOF is the top worker's lifetime signal.
     # Our resolver/helper children are created by this persistent main thread.
-    _limits()
+    _limits(preserve_transport_hard=True)
     channel = socket.socket(fileno=int(sys.argv[2]))
     channel.settimeout(5)
     worker = None

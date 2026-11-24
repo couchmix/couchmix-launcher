@@ -1,7 +1,8 @@
 # Game networking
 
-Implemented in the repository on 2026-10-17. Games use ordinary IPv4 TCP,
-UDP and DNS through a private network namespace, nftables and slirp4netns.
+Implemented in the repository on 2026-10-17 (migrated from `slirp4netns` to
+`pasta` from `passt` on 2026-11-24). Games use ordinary IPv4 TCP,
+UDP and DNS through a private network namespace, nftables and `pasta`.
 The manifest declares the endpoints; the player grants that exact set;
 the firewall admits the public addresses resolved for those endpoints.
 Games need no proxy settings or Couchmix networking SDK. An unapproved
@@ -20,7 +21,7 @@ flowchart LR
     SUP[Supervisor: committed grant and game lifetime]
     POLICY[Python DNS and policy worker]
     ADMIN[Python namespace helper]
-    TRANSPORT[slirp4netns: host network]
+    TRANSPORT[pasta: host network]
     REMOTE[Approved remote servers]
 
     subgraph JAIL[Game network namespace]
@@ -39,33 +40,42 @@ flowchart LR
     POLICY -->|Start and stop| TRANSPORT
     DNS <-->|Passed UDP and TCP descriptors| POLICY
     ADMIN -->|Atomic firewall updates| FW
-    TAP <-->|Passed TAP descriptor| TRANSPORT
+    TAP <-->|Owner userns + netns| TRANSPORT
     TRANSPORT <-->|Ordinary host sockets| REMOTE
 ```
 
-The firewall enforces destination policy. slirp4netns supplies transport
-through an already-created TAP descriptor. Its process keeps the host
-network namespace, but runs in a separate bubblewrap filesystem sandbox
-with a cleared environment, no capabilities and the runner's seccomp
-filter. It receives no game files, saves, host home directory or API socket.
-Host-loopback access, slirp DNS and port forwarding are disabled.
-[slirp4netns manual](https://github.com/rootless-containers/slirp4netns/blob/v1.3.3/slirp4netns.1).
+The firewall enforces destination policy. `pasta` (from the `passt` package)
+attaches to the helper's owning user and network namespaces to create and
+configure the `cmx0` TAP interface (`10.0.2.100/24`, gateway `10.0.2.2`,
+MTU 65520, template `--interface lo`) and supplies transport while keeping
+host-side sockets and a minimal environment (`PATH`, `LANG`). `pasta`
+self-sandboxes with `pivot_root` into an empty tmpfs and its own seccomp filter
+(retaining effective `CAP_SYS_ADMIN` and `CAP_NET_BIND_SERVICE` inside the
+game's outer user namespace—spanning all of the game's namespaces, with no
+host-root privileges); `--no-netns-quit` prevents it from holding an open
+`/proc/<helper>/ns` directory descriptor across `pivot_root`, and it receives no
+game files, saves or API socket.
+Automatic port forwarding (`-t none -T none -u none -U none`), host-loopback
+and guest-address remapping (`--map-host-loopback none --map-guest-addr none
+--no-map-gw`), local-traffic splicing (`--no-splice`), DHCP/NDP/RA, IPv6 and
+ICMP echo are all disabled.
+[pasta manual (587980c)](https://passt.top/passt/tree/passt.1?id=587980c).
 
 The Python helper joins the network namespace's owning user namespace,
 then the network namespace. It installs nftables rules through
-`libnftables.so.1` in-process, configures TAP through ioctl/netlink, and
-binds the DNS sockets. It then keeps only `CAP_NET_ADMIN` in that user
-namespace and installs a seccomp filter that denies further namespace
-changes, exec, process creation and other unnecessary operations. Its
-private socket accepts sequenced, typed updates and revocation commands;
-the game cannot send it commands or supply nftables source text.
+`libnftables.so.1` in-process, brings loopback up and binds the DNS sockets.
+It then keeps only `CAP_NET_ADMIN` in that user namespace and installs a
+seccomp filter that denies further namespace changes, exec, process creation
+and other unnecessary operations. Its private socket accepts sequenced, typed
+updates and revocation commands; the game cannot send it commands or supply
+nftables source text.
 
 The DNS/policy worker and its disposable resolver processes are trusted
 host processes running as the console user. They have resource limits and,
 when launched with scopes enabled, a separate systemd scope. They do not
 currently have a filesystem sandbox. The namespace helper also retains
 the host filesystem view. Treat this code, dnspython and the host resolver
-configuration as part of the trusted implementation; slirp's filesystem
+configuration as part of the trusted implementation; `pasta`'s filesystem
 confinement does not extend to them.
 
 The game retains its own bubblewrap capability and seccomp restrictions.
@@ -163,7 +173,7 @@ documentation and other special-use IPv4 ranges. It also excludes the
 console's own addresses and directly connected non-default prefixes from
 the host route snapshot. Safe addresses from a mixed answer can still be
 used. The firewall separately rejects its fixed special-use ranges,
-including slirp's private gateway and DNS aliases. The policy is deliberately
+including `pasta`'s private gateway (`10.0.2.2`). The policy is deliberately
 conservative, including all of `192.0.0.0/24`.
 [IANA IPv4 special-use registry](https://www.iana.org/assignments/iana-ipv4-special-registry).
 
@@ -187,17 +197,25 @@ own cache. The firewall cannot distinguish TLS SNI or HTTP Host values on
 a shared CDN address, and an approved server can relay traffic elsewhere.
 TLS stays end to end; certificate verification belongs to the game.
 
-This first implementation supports IPv4 TCP and UDP at MTU 1500. IPv6 is
+This implementation supports IPv4 TCP and UDP. `cmx0` uses `pasta`'s 65520 MTU
+because `pasta` drops IPv4 fragments coming from the TAP device rather than
+reassembling them; the host kernel handles real wire-MTU fragmentation on
+`pasta`'s outbound host sockets. IPv6 is
 disabled and rejected by the firewall. Dynamic undeclared peers, extra
 ports, LAN discovery and inbound hosting have no permission. An unmodified
 ENet client can use an approved server/port, but that does not grant arbitrary
-P2P access. External DNS requires its own approved tuple. DoH may fit inside
+P2P access. Upstream `pasta` preserves the guest's UDP source port when binding
+its host socket rather than choosing a new ephemeral host port: a game can hold
+chosen host UDP ports `>= 1024` for up to 180 seconds, and if another console
+process already holds that exact UDP port exclusively on the host, the flow's
+host bind fails and datagrams on that source port are dropped until the game
+uses another source port. External DNS requires its own approved tuple. DoH may fit inside
 approved HTTPS traffic, but learning an address does not admit it.
 
 ## Firewall and session lifetime
 
-The helper installs an `inet couchmix` table before configuring TAP or the
-default route. Input, output and forwarding default to drop. An IPv4
+The helper installs an `inet couchmix` table before `pasta` creates the `cmx0`
+TAP interface or default route. Input, output and forwarding default to drop. An IPv4
 session gate precedes loopback and conntrack rules. Local IPv4 loopback
 remains available; external traffic uses separate timed TCP and UDP
 destination sets.
@@ -215,7 +233,7 @@ address. A UDP flow is a conntrack tuple, so reusing the same addresses and
 ports before its idle expiry retains that flow's permission.
 
 Revocation clears the active gate, flushes conntrack, stops the DNS worker
-and kills and reaps slirp and the helper. Removing an address entry alone
+and kills and reaps `pasta` and the helper. Removing an address entry alone
 would leave established flows alive. No session is restarted automatically.
 The worker watches host link, IPv4 address and route changes through netlink
 and checks its snapshot every five seconds; a changed snapshot closes the
@@ -224,8 +242,13 @@ session instead of rebuilding access in place.
 Home leaves the network session running. Cooperative pause can leave game
 network threads running too; it does not pause a remote match. Quit, exit,
 crash, cancelled launch and supervisor shutdown close the session. Worker
-control-socket EOF, helper control-socket EOF, a game pidfd, resolver
-parent-death signals and slirp's exit pipe cover process loss. On supervisor
+control-socket EOF, helper control-socket EOF, a game pidfd, resolver and
+`pasta` parent-death signals (`PR_SET_PDEATHSIG`, effective when AppArmor is
+not confining `pasta`), and systemd user-scope teardown (`kill --kill-whom=all`
+when scopes are enabled) cover process loss. On AppArmor-enforcing hosts, exec
+into the `pasta` profile clears `PR_SET_PDEATHSIG` and may reject cross-profile
+`killpg` signals, so scoped runs rely on systemd scope teardown and `_stop()`
+treats `PermissionError` as non-fatal. On supervisor
 restart, stale network scopes are reaped before stale game scopes.
 
 The supervisor sets up networking on a launch thread, outside its lock and
@@ -248,8 +271,14 @@ so failure cleanup must precede release.
 When the caller enables scopes, each session uses a separate
 `couchmix-network-*.scope` with `MemoryMax=128M`, `MemorySwapMax=0`,
 `TasksMax=16` and `CPUWeight=25`. The direct runner does not create this
-scope. Worker, resolver and backend processes also set per-process
-`RLIMIT_NOFILE=256`, `RLIMIT_AS=128 MiB` and disable core dumps.
+scope. The top network worker sets soft limits of `RLIMIT_NOFILE=256`,
+`RLIMIT_AS=128 MiB` and hard `RLIMIT_CORE=0` while preserving hard-limit
+headroom (`1024` fds, `512 MiB` address space) for spawning `pasta`. Resolver
+and helper processes clamp both soft and hard limits to `256` fds and `128 MiB`;
+`pasta` raises its soft limits to `RLIMIT_NOFILE=1024`, `RLIMIT_AS=512 MiB`
+(for its ~196 MiB static demand-paged `.bss`; measured idle RSS is ~15–26 MiB,
+and `MemoryMax=128M` applies when systemd scopes are enabled) and locks core
+dumps off.
 
 DNS accepts at most 16 TCP clients, 32 pending requests and two resolver
 processes. Wire messages are capped at 4096 bytes, resolver time at three
@@ -271,13 +300,13 @@ denials and bandwidth shaping are not implemented.
 | `console/runner/network_policy.py` | Shared endpoint validation, canonicalization and grant identity |
 | `console/runner/network_grant.py` | Explicit developer endpoint grants and exact-set matching |
 | `console/runner/network.py` | Session process, managed DNS, address leases, route monitoring and resource limits |
-| `console/runner/network_linux.py` | Python namespace helper, ctypes/libnftables rules, TAP setup, descriptor handoff and slirp sandbox |
+| `console/runner/network_linux.py` | Python namespace helper, ctypes/libnftables rules, DNS descriptor handoff and `pasta` transport lifecycle |
 | `console/runner/jail.py`, `run.py` | Launch barrier, resolver file and standalone-runner lifecycle |
 | Supervisor and library | Committed permissions, launch snapshots, revocation and recovery |
 | Launcher | Endpoint display, paged consent and durable permission acknowledgement |
 | Pi setup, image and Docker | Packages, kernel prerequisites and TUN availability |
 
-The image installs slirp4netns, nftables/libnftables, dnspython and iproute2
+The image installs `passt` (`pasta`), nftables/libnftables, dnspython and iproute2
 alongside the existing bubblewrap and seccomp dependencies. Pi setup
 arranges boot-time loading of `tun`, `nf_tables`, `nf_conntrack`, `nft_ct`,
 `nf_conncount`, `nft_connlimit` and `nf_conntrack_netlink`. It does not change
@@ -295,11 +324,13 @@ no development-only LAN exception.
 
 ## Validation and remaining work
 
-The Linux integration checks below passed in disposable Docker containers
-on 2026-10-17. The fixtures create synthetic remote addresses inside the
-container; the networking implementation runs as UID 1000. These checks
-exercise the kernel firewall and slirp with real packets, without internet
-access or changes to the host's network configuration.
+The Linux integration checks below are **historical pre-`pasta` validation**
+recorded on 2026-10-17 against the earlier `slirp4netns` transport; they have
+not yet been re-run end to end against `pasta` on a TUN-capable host. The
+fixtures create synthetic remote addresses inside the container; the networking
+implementation runs as UID 1000. These checks exercised the kernel firewall and
+`slirp4netns` with real packets, without internet access or changes to the
+host's network configuration.
 
 | Check | Verified behavior |
 |---|---|
@@ -350,19 +381,22 @@ The release checks still need to cover:
   and confirm descriptor, namespace and scope cleanup.
 - DNS and connection floods, conntrack pressure, large transfers and paused
   games while checking Home latency and watchdog responsiveness.
-- Pi latency, UDP loss, throughput and CPU against an unrestricted baseline.
-  Add worker/helper filesystem confinement and evaluate further syscall
+- Pi/ROCK 5C latency, UDP loss, occupied-UDP-source-port behavior, throughput
+  and CPU against an unrestricted baseline, plus TUN-enabled `NetworkSession`
+  checks for allowed TCP/UDP traffic, denied traffic and teardown after worker
+  loss. Add worker/helper filesystem confinement and evaluate further syscall
   restrictions without breaking the required namespace and resolver work.
 - Expose network counters to the launcher and developer tools. Add byte
   accounting before choosing a bandwidth cap.
 
 IPv6 requires equivalent address policy and tests. LAN/P2P access needs a
-separate permission contract. If slirp performance proves inadequate,
-pasta is a possible transport replacement; its automatic forwarding and
-host-address mapping defaults need review. A veth/NAT implementation would
+separate permission contract. `pasta` (from `passt`) replaced `slirp4netns` as
+the unprivileged transport with automatic forwarding, host-loopback/gateway
+mapping and local-traffic splicing disabled; live hardware load and latency
+checks on Pi 5 and ROCK 5C remain to be recorded. A veth/NAT implementation would
 instead require a privileged broker and host-rule cleanup. The explicit
 proxy alternative reduces the transport surface but requires game support.
-[pasta manual](https://passt.top/builds/latest/web/passt.1.html),
+[pasta manual (587980c)](https://passt.top/passt/tree/passt.1?id=587980c),
 [nftables manual](https://netfilter.org/projects/nftables/manpage.html).
 
 ## Switch and Steam
