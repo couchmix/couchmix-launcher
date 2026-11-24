@@ -26,6 +26,7 @@
 #include <unistd.h>
 
 #define MAX_JSON_BYTES (16 * 1024)
+#define MAX_CONF_BYTES (1024 * 1024)
 #define MAX_JSON_DEPTH 16
 #define MAX_KEYS 64
 
@@ -186,7 +187,7 @@ enum json_kind {
 
 struct json_val {
     enum json_kind kind;
-    char str[257];
+    char str[513];
     int64_t num;
     bool boolean;
 };
@@ -208,6 +209,53 @@ static int hex_digit(char c)
     return -1;
 }
 
+static bool parse_hex4(const char *p, uint32_t *out)
+{
+    uint32_t code = 0;
+    for (int i = 0; i < 4; i++) {
+        int d = hex_digit(p[i]);
+        if (d < 0)
+            return false;
+        code = (code << 4) | (uint32_t)d;
+    }
+    *out = code;
+    return true;
+}
+
+static bool emit_utf8(uint32_t cp, char *out, size_t cap, size_t *n)
+{
+    if (cp < 0x20 || cp == 0x7f || cp > 0x10ffffu || (cp >= 0xd800u && cp <= 0xdfffu))
+        return false;
+    unsigned char buf[4];
+    size_t len = 0;
+    if (cp <= 0x7fu) {
+        buf[0] = (unsigned char)cp;
+        len = 1;
+    } else if (cp <= 0x7ffu) {
+        buf[0] = (unsigned char)(0xc0u | (cp >> 6));
+        buf[1] = (unsigned char)(0x80u | (cp & 0x3fu));
+        len = 2;
+    } else if (cp <= 0xffffu) {
+        buf[0] = (unsigned char)(0xe0u | (cp >> 12));
+        buf[1] = (unsigned char)(0x80u | ((cp >> 6) & 0x3fu));
+        buf[2] = (unsigned char)(0x80u | (cp & 0x3fu));
+        len = 3;
+    } else {
+        buf[0] = (unsigned char)(0xf0u | (cp >> 18));
+        buf[1] = (unsigned char)(0x80u | ((cp >> 12) & 0x3fu));
+        buf[2] = (unsigned char)(0x80u | ((cp >> 6) & 0x3fu));
+        buf[3] = (unsigned char)(0x80u | (cp & 0x3fu));
+        len = 4;
+    }
+    if (out) {
+        if (*n + len >= cap)
+            return false;
+        memcpy(out + *n, buf, len);
+        *n += len;
+    }
+    return true;
+}
+
 static bool parse_string(struct json_parser *jp, char *out, size_t cap)
 {
     if (*jp->p != '"')
@@ -216,20 +264,22 @@ static bool parse_string(struct json_parser *jp, char *out, size_t cap)
     size_t n = 0;
     while (*jp->p && *jp->p != '"') {
         unsigned char c = (unsigned char)*jp->p++;
-        if (c < 0x20)
+        if (c < 0x20 || c == 0x7f)
             return false;
         if (c == '\\') {
             char esc = *jp->p++;
-            unsigned char decoded = 0;
             switch (esc) {
             case '"':
-                decoded = '"';
+                if (!emit_utf8('"', out, cap, &n))
+                    return false;
                 break;
             case '\\':
-                decoded = '\\';
+                if (!emit_utf8('\\', out, cap, &n))
+                    return false;
                 break;
             case '/':
-                decoded = '/';
+                if (!emit_utf8('/', out, cap, &n))
+                    return false;
                 break;
             case 'b':
             case 'f':
@@ -239,34 +289,88 @@ static bool parse_string(struct json_parser *jp, char *out, size_t cap)
                 /* Control characters are forbidden inside Couchmix stream fields. */
                 return false;
             case 'u': {
-                uint32_t code = 0;
-                for (int i = 0; i < 4; i++) {
-                    int d = hex_digit(jp->p[i]);
-                    if (d < 0)
-                        return false;
-                    code = (code << 4) | (uint32_t)d;
-                }
-                jp->p += 4;
-                if (code < 0x20 || code == 0x7f || code > 0x7e)
+                uint32_t hi = 0;
+                if (!parse_hex4(jp->p, &hi))
                     return false;
-                decoded = (unsigned char)code;
+                jp->p += 4;
+                uint32_t cp = hi;
+                if (hi >= 0xdc00u && hi <= 0xdfffu)
+                    return false; /* lone low surrogate */
+                if (hi >= 0xd800u && hi <= 0xdbffu) {
+                    if (jp->p[0] != '\\' || jp->p[1] != 'u')
+                        return false; /* lone high surrogate */
+                    jp->p += 2;
+                    uint32_t lo = 0;
+                    if (!parse_hex4(jp->p, &lo) || lo < 0xdc00u || lo > 0xdfffu)
+                        return false;
+                    jp->p += 4;
+                    cp = 0x10000u + (((hi - 0xd800u) << 10) | (lo - 0xdc00u));
+                }
+                if (!emit_utf8(cp, out, cap, &n))
+                    return false;
                 break;
             }
             default:
                 return false;
             }
-            if (out) {
-                if (n + 1 >= cap)
-                    return false;
-                out[n++] = (char)decoded;
-            }
-        } else {
-            if (c == 0x7f)
-                return false;
+        } else if (c < 0x80) {
             if (out) {
                 if (n + 1 >= cap)
                     return false;
                 out[n++] = (char)c;
+            }
+        } else {
+            /* Validate raw UTF-8 multibyte sequence per RFC 3629. */
+            unsigned char seq[4];
+            size_t seq_len = 0;
+            seq[0] = c;
+            if (c >= 0xc2u && c <= 0xdfu) {
+                unsigned char b1 = (unsigned char)jp->p[0];
+                if ((b1 & 0xc0u) != 0x80u)
+                    return false;
+                seq[1] = b1;
+                seq_len = 2;
+            } else if (c >= 0xe0u && c <= 0xefu) {
+                unsigned char b1 = (unsigned char)jp->p[0];
+                if ((b1 & 0xc0u) != 0x80u)
+                    return false;
+                unsigned char b2 = (unsigned char)jp->p[1];
+                if ((b2 & 0xc0u) != 0x80u)
+                    return false;
+                if (c == 0xe0u && b1 < 0xa0u)
+                    return false; /* overlong */
+                if (c == 0xedu && b1 >= 0xa0u)
+                    return false; /* UTF-16 surrogate */
+                seq[1] = b1;
+                seq[2] = b2;
+                seq_len = 3;
+            } else if (c >= 0xf0u && c <= 0xf4u) {
+                unsigned char b1 = (unsigned char)jp->p[0];
+                if ((b1 & 0xc0u) != 0x80u)
+                    return false;
+                unsigned char b2 = (unsigned char)jp->p[1];
+                if ((b2 & 0xc0u) != 0x80u)
+                    return false;
+                unsigned char b3 = (unsigned char)jp->p[2];
+                if ((b3 & 0xc0u) != 0x80u)
+                    return false;
+                if (c == 0xf0u && b1 < 0x90u)
+                    return false; /* overlong */
+                if (c == 0xf4u && b1 > 0x8fu)
+                    return false; /* > U+10FFFF */
+                seq[1] = b1;
+                seq[2] = b2;
+                seq[3] = b3;
+                seq_len = 4;
+            } else {
+                return false;
+            }
+            jp->p += (seq_len - 1);
+            if (out) {
+                if (n + seq_len >= cap)
+                    return false;
+                memcpy(out + n, seq, seq_len);
+                n += seq_len;
             }
         }
     }
@@ -530,7 +634,7 @@ struct launch_info {
     int64_t app_id;
     bool has_host_uuid;
     char host_uuid[129];
-    char app_name[257];
+    char app_name[513];
     int https_port;
     int http_port;
     bool has_width;
@@ -543,7 +647,7 @@ struct launch_info {
     int fps;
     int bitrate_kbps;
     char codec[16];
-    char audio_config[16];
+    char audio_config[24];
     char decoder[16];
     bool stats_overlay;
     char creds_dir[PATH_MAX];
@@ -671,8 +775,9 @@ static bool launch_field(const char *key, const struct json_val *val, void *ctx)
     if (strcmp(key, "audio_config") == 0) {
         if (val->kind != J_STRING)
             return false;
-        if (strcmp(val->str, "stereo") != 0 && strcmp(val->str, "5.1") != 0 &&
-            strcmp(val->str, "7.1") != 0)
+        if (strcmp(val->str, "stereo") != 0 &&
+            strcmp(val->str, "5.1") != 0 && strcmp(val->str, "5.1-surround") != 0 &&
+            strcmp(val->str, "7.1") != 0 && strcmp(val->str, "7.1-surround") != 0)
             return false;
         return copy_bounded(l->audio_config, sizeof l->audio_config, val->str);
     }
@@ -701,6 +806,145 @@ static bool launch_field(const char *key, const struct json_val *val, void *ctx)
         return copy_bounded(l->creds_dir, sizeof l->creds_dir, val->str);
     }
     return true;
+}
+
+static bool ensure_dir_0700(const char *path)
+{
+    if (mkdir(path, 0700) != 0 && errno != EEXIST)
+        return false;
+    struct stat st;
+    if (lstat(path, &st) != 0 || !S_ISDIR(st.st_mode))
+        return false;
+    (void)chmod(path, 0700);
+    return true;
+}
+
+static bool write_all(int fd, const char *buf, size_t len)
+{
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, buf + off, len - off);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            return false;
+        off += (size_t)n;
+    }
+    return true;
+}
+
+static bool stage_moonlight_conf(const char *creds_dir, const char *tmp_base,
+                                 char *xdg_config, size_t xdg_config_cap,
+                                 char *xdg_data, size_t xdg_data_cap)
+{
+    int dirfd = open(creds_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dirfd < 0)
+        return false;
+    int src_fd = openat(dirfd, "Moonlight.conf", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    close(dirfd);
+    if (src_fd < 0)
+        return false;
+    struct stat st;
+    if (fstat(src_fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_size <= 0 || (size_t)st.st_size > MAX_CONF_BYTES) {
+        close(src_fd);
+        return false;
+    }
+
+    int n1 = snprintf(xdg_config, xdg_config_cap, "%s/moonlight-config", tmp_base);
+    int n2 = snprintf(xdg_data, xdg_data_cap, "%s/moonlight-data", tmp_base);
+    if (n1 < 0 || (size_t)n1 >= xdg_config_cap || n2 < 0 || (size_t)n2 >= xdg_data_cap) {
+        close(src_fd);
+        return false;
+    }
+    char app_dir[PATH_MAX + 64];
+    int n3 = snprintf(app_dir, sizeof app_dir, "%s/Moonlight Game Streaming Project", xdg_config);
+    if (n3 < 0 || (size_t)n3 >= PATH_MAX) {
+        close(src_fd);
+        return false;
+    }
+
+    if (!ensure_dir_0700(xdg_config) || !ensure_dir_0700(app_dir) || !ensure_dir_0700(xdg_data)) {
+        close(src_fd);
+        return false;
+    }
+
+    int app_dirfd = open(app_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (app_dirfd < 0) {
+        close(src_fd);
+        return false;
+    }
+    int dst_fd = openat(app_dirfd, "Moonlight.conf",
+                        O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    close(app_dirfd);
+    if (dst_fd < 0) {
+        close(src_fd);
+        return false;
+    }
+    if (fchmod(dst_fd, 0600) != 0) {
+        close(src_fd);
+        close(dst_fd);
+        return false;
+    }
+
+    char buf[8192];
+    size_t total = 0;
+    for (;;) {
+        ssize_t r = read(src_fd, buf, sizeof buf);
+        if (r < 0 && errno == EINTR)
+            continue;
+        if (r < 0) {
+            close(src_fd);
+            close(dst_fd);
+            return false;
+        }
+        if (r == 0)
+            break;
+        if (total + (size_t)r > MAX_CONF_BYTES) {
+            close(src_fd);
+            close(dst_fd);
+            return false;
+        }
+        if (!write_all(dst_fd, buf, (size_t)r)) {
+            close(src_fd);
+            close(dst_fd);
+            return false;
+        }
+        total += (size_t)r;
+    }
+    close(src_fd);
+    if (close(dst_fd) != 0 || total == 0)
+        return false;
+    return true;
+}
+
+static const char *map_video_codec(const char *codec)
+{
+    if (strcmp(codec, "h264") == 0)
+        return "H.264";
+    if (strcmp(codec, "hevc") == 0)
+        return "HEVC";
+    if (strcmp(codec, "av1") == 0)
+        return "AV1";
+    return "auto";
+}
+
+static const char *map_audio_config(const char *ac)
+{
+    if (strcmp(ac, "5.1") == 0 || strcmp(ac, "5.1-surround") == 0)
+        return "5.1-surround";
+    if (strcmp(ac, "7.1") == 0 || strcmp(ac, "7.1-surround") == 0)
+        return "7.1-surround";
+    return "stereo";
+}
+
+static const char *map_video_decoder(const char *dec)
+{
+    if (strcmp(dec, "hardware") == 0 || strcmp(dec, "v4l2") == 0 || strcmp(dec, "rkmpp") == 0)
+        return "hardware";
+    if (strcmp(dec, "software") == 0 || strcmp(dec, "sw") == 0)
+        return "software";
+    return "auto";
 }
 
 static const char *find_moonlight_bin(bool elevated)
@@ -810,6 +1054,26 @@ int main(int argc, char **argv)
         return 2;
     }
 
+    const char *tmp_base = "/tmp";
+    if (allow_test_paths) {
+        const char *tmp_override = !elevated ? getenv("COUCHMIX_MOONLIGHT_TMPDIR") : NULL;
+        if (tmp_override && *tmp_override) {
+            if (!valid_path_common(tmp_override) || tmp_override[0] != '/') {
+                fprintf(stderr, "couchmix-moonlight: invalid COUCHMIX_MOONLIGHT_TMPDIR\n");
+                return 2;
+            }
+            tmp_base = tmp_override;
+        }
+    }
+
+    char xdg_config[PATH_MAX], xdg_data[PATH_MAX];
+    if (!stage_moonlight_conf(launch.creds_dir, tmp_base,
+                              xdg_config, sizeof xdg_config,
+                              xdg_data, sizeof xdg_data)) {
+        fprintf(stderr, "couchmix-moonlight: missing or unreadable %s/Moonlight.conf\n", launch.creds_dir);
+        return 2;
+    }
+
     const char *bin = find_moonlight_bin(elevated);
     if (!bin) {
         fprintf(stderr, "couchmix-moonlight: moonlight-qt binary is not installed\n");
@@ -823,38 +1087,35 @@ int main(int argc, char **argv)
     setenv("SDL_JOYSTICK_DISABLE_UDEV", "1", 1);
     setenv("SDL_GAMECONTROLLER_USE_BUTTON_LABELS", "0", 1);
     setenv("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1", 1);
-    setenv("XDG_CONFIG_HOME", launch.creds_dir, 1);
-    setenv("XDG_DATA_HOME", launch.creds_dir, 1);
+    setenv("XDG_CONFIG_HOME", xdg_config, 1);
+    setenv("XDG_DATA_HOME", xdg_data, 1);
     setenv("COUCHMIX_MOONLIGHT_CREDS_DIR", launch.creds_dir, 1);
-    setenv("HOME", "/tmp", 1);
+    setenv("HOME", tmp_base, 1);
 
-    char bitrate_arg[32], fps_arg[16], res_arg[32], app_id_arg[32];
+    char bitrate_arg[32], fps_arg[16], res_arg[32], app_id_arg[32], host_arg[64];
     snprintf(bitrate_arg, sizeof bitrate_arg, "%d", launch.bitrate_kbps);
     snprintf(fps_arg, sizeof fps_arg, "%d", launch.fps);
     snprintf(res_arg, sizeof res_arg, "%dx%d", launch.width, launch.height);
     snprintf(app_id_arg, sizeof app_id_arg, "%lld", (long long)launch.app_id);
+    if (launch.http_port != 47989)
+        snprintf(host_arg, sizeof host_arg, "%s:%d", launch.host, launch.http_port);
+    else
+        snprintf(host_arg, sizeof host_arg, "%s", launch.host);
 
-    const char *decoder_arg = NULL;
-    if (strcmp(launch.decoder, "hardware") == 0 ||
-        strcmp(launch.decoder, "v4l2") == 0 ||
-        strcmp(launch.decoder, "rkmpp") == 0) {
-        decoder_arg = "hardware";
-    } else if (strcmp(launch.decoder, "software") == 0 ||
-               strcmp(launch.decoder, "sw") == 0) {
-        decoder_arg = "software";
-    }
+    const char *codec_arg = map_video_codec(launch.codec);
+    const char *audio_arg = map_audio_config(launch.audio_config);
+    const char *decoder_arg = map_video_decoder(launch.decoder);
 
     char *exec_argv[32];
     int n = 0;
     exec_argv[n++] = (char *)bin;
     exec_argv[n++] = "stream";
-    exec_argv[n++] = "--fullscreen";
+    exec_argv[n++] = "--display-mode";
+    exec_argv[n++] = "fullscreen";
     exec_argv[n++] = "--video-codec";
-    exec_argv[n++] = launch.codec;
-    if (decoder_arg) {
-        exec_argv[n++] = "--video-decoder";
-        exec_argv[n++] = (char *)decoder_arg;
-    }
+    exec_argv[n++] = (char *)codec_arg;
+    exec_argv[n++] = "--video-decoder";
+    exec_argv[n++] = (char *)decoder_arg;
     exec_argv[n++] = "--bitrate";
     exec_argv[n++] = bitrate_arg;
     exec_argv[n++] = "--fps";
@@ -862,11 +1123,11 @@ int main(int argc, char **argv)
     exec_argv[n++] = "--resolution";
     exec_argv[n++] = res_arg;
     exec_argv[n++] = "--audio-config";
-    exec_argv[n++] = launch.audio_config;
+    exec_argv[n++] = (char *)audio_arg;
     exec_argv[n++] = "--no-quit-after";
     if (launch.stats_overlay)
         exec_argv[n++] = "--performance-overlay";
-    exec_argv[n++] = launch.host;
+    exec_argv[n++] = host_arg;
     exec_argv[n++] = launch.app_name[0] ? launch.app_name : app_id_arg;
     exec_argv[n] = NULL;
 

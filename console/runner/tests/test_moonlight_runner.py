@@ -287,7 +287,8 @@ class MoonlightJailWallsTests(unittest.TestCase):
         self.assertIn("--dir /save", joined)
         self.assertNotIn("--bind " + self.save, joined)
         for node in decoders:
-            self.assertIn(f"--dev-bind {node} {node}", joined)
+            self.assertIn(f"--dev-bind-try {node} {node}", joined)
+            self.assertNotIn(f"--dev-bind {node} {node}", joined)
         self.assertIn("--ro-bind-try /sys/class/video4linux /sys/class/video4linux", joined)
         sep = argv.index("--")
         self.assertEqual(argv[sep + 1:], [f"{manifest.RUNTIMES_DIR}/couchmix-moonlight", "/app/payload/stream.json"])
@@ -297,20 +298,61 @@ class MoonlightJailWallsTests(unittest.TestCase):
             self.root, self.save, man,
             shim=self.shim, runtimes_dir=self.runtimes, dri=[],
             network_mode="lan_stream", lan_stream_host="192.168.1.50",
+            lan_stream_https_port=48984, lan_stream_http_port=48989,
             native_scale=False, video_decoders=[],
         )
         self.assertEqual(j1080.env()["COUCHMIX_HIDE_SCALE"], "1")
+        self.assertEqual(j1080.lan_stream_https_port, 48984)
+        self.assertEqual(j1080.lan_stream_http_port, 48989)
         self.assertFalse(j1080.has_writable_save)
         self.assertNotIn(f"--bind {self.save} /save", " ".join(j1080.argv(10, 11, 12, 13)))
 
-    def test_video_decoder_nodes_discovery(self):
-        with tempfile.TemporaryDirectory() as dev_dir:
-            for name in ("null", "zero", "video0", "video19", "media0", "mpp_service", "rga", "dma_heap", "sda"):
+    def test_moonlight_jail_refuses_host_store_creds_dir(self):
+        man = manifest.Manifest(_moonlight_manifest(), allow_internal_runtime=True)
+        for forbidden in ("hosts.json", "settings.json"):
+            with self.subTest(forbidden=forbidden), tempfile.TemporaryDirectory() as bad_creds:
+                open(os.path.join(bad_creds, "Moonlight.conf"), "w").close()
+                open(os.path.join(bad_creds, forbidden), "w").close()
+                with self.assertRaises(ValueError):
+                    jail.Jail(
+                        self.root, None, man,
+                        shim=self.shim, runtimes_dir=self.runtimes, dri=[],
+                        network_mode="lan_stream", lan_stream_host="192.168.1.50",
+                        moonlight_launch=self.launch_json, moonlight_creds_dir=bad_creds,
+                        video_decoders=[],
+                    )
+
+    def test_video_decoder_nodes_discovery_filters_cameras(self):
+        with tempfile.TemporaryDirectory() as dev_dir, tempfile.TemporaryDirectory() as sys_dir:
+            for name in (
+                "null", "zero", "video0", "video1", "video19", "video20",
+                "media0", "media1", "media2", "mpp_service", "rga", "dma_heap", "sda",
+            ):
                 open(os.path.join(dev_dir, name), "wb").close()
-            found = jail.video_decoder_nodes(dev_dir)
+
+            def write_sys(rel, content):
+                p = os.path.join(sys_dir, rel)
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "w") as f:
+                    f.write(content)
+
+            # USB webcam + Pi CSI camera: MUST be excluded.
+            write_sys("class/video4linux/video0/name", "UVC Camera (046d:0825)\n")
+            write_sys("class/video4linux/video0/device/uevent", "DRIVER=uvcvideo\n")
+            write_sys("class/video4linux/video1/name", "rp1-cfe-csi2_ch0\n")
+            write_sys("bus/media/devices/media0/model", "UVC Camera (046d:0825)\n")
+            write_sys("bus/media/devices/media0/device/uevent", "DRIVER=uvcvideo\n")
+
+            # Pi 5 HEVC stateless decoder + ROCK 5C rkvdec + media controller: MUST be included.
+            write_sys("class/video4linux/video19/name", "rpi-hevc-dec\n")
+            write_sys("class/video4linux/video20/name", "rkvdec\n")
+            write_sys("bus/media/devices/media1/model", "rpi-hevc-dec\n")
+            # media2 has no sysfs metadata: fail closed (excluded).
+
+            found = jail.video_decoder_nodes(dev_dir, sys_dir)
             self.assertEqual(
                 [os.path.basename(p) for p in found],
-                ["dma_heap", "media0", "mpp_service", "rga", "video0", "video19"],
+                ["dma_heap", "media1", "mpp_service", "rga", "video19", "video20"],
             )
 
 
@@ -355,22 +397,52 @@ class LanStreamNetworkPolicyTests(unittest.TestCase):
         self.assertNotIn("10.0.2.2", rules)
         self.assertNotIn("53", rules)
 
+        # Custom Sunshine ports (finding #14): TCP {https, http, http+21}, UDP {http+9, +10, +11, +21}.
+        tcp_p, udp_p = network_linux.lan_stream_ports(https_port=48984, http_port=48989)
+        self.assertEqual(tcp_p, (48984, 48989, 49010))
+        self.assertEqual(udp_p, (48998, 48999, 49000, 49010))
+        custom_rules = network_linux.lan_stream_rules(
+            "192.168.1.50", 7, https_port=48984, http_port=48989
+        )
+        self.assertIn("ip daddr 192.168.1.50 tcp dport { 48984, 48989, 49010 }", custom_rules)
+        self.assertIn("ip daddr 192.168.1.50 udp dport { 48998, 48999, 49000, 49010 }", custom_rules)
+        for bad_kwargs in (
+            {"https_port": 0, "http_port": 47989},
+            {"https_port": 70000, "http_port": 47989},
+            {"https_port": 47984, "http_port": 65520},  # +21 overflows 65535
+            {"https_port": "47984", "http_port": 47989},
+            {"https_port": True, "http_port": 47989},
+        ):
+            with self.subTest(bad_ports=bad_kwargs), self.assertRaises(network_linux.NetworkError):
+                network_linux.lan_stream_ports(**bad_kwargs)
+
     def test_lan_stream_session_validation(self):
-        s = network.LanStreamNetwork(12345, "192.168.1.50")
+        s = network.LanStreamNetwork(12345, "192.168.1.50", https_port=48984, http_port=48989)
         self.assertEqual(s.mode, "lan_stream")
         self.assertEqual(s.host, "192.168.1.50")
+        self.assertEqual(s.https_port, 48984)
+        self.assertEqual(s.http_port, 48989)
 
-        s2 = network.NetworkSession(12345, mode="lan_stream", lan_stream_host="10.0.1.9")
+        s2 = network.NetworkSession(
+            12345, mode="lan_stream", lan_stream_host="10.0.1.9",
+            lan_stream_https_port=48984, lan_stream_http_port=48989,
+        )
         self.assertEqual(s2.mode, "lan_stream")
         self.assertEqual(s2.lan_stream_host, "10.0.1.9")
+        self.assertEqual(s2.lan_stream_https_port, 48984)
+        self.assertEqual(s2.lan_stream_http_port, 48989)
 
         with self.assertRaises(network_linux.NetworkError):
             network.LanStreamNetwork(12345, "127.0.0.1")
         with self.assertRaises(network_linux.NetworkError):
             network.LanStreamNetwork(12345, "10.0.2.2")
+        with self.assertRaises(network_linux.NetworkError):
+            network.LanStreamNetwork(12345, "192.168.1.50", http_port=65530)
         with self.assertRaises(ValueError):
             network.NetworkSession(12345, [{"host": "example.com", "port": 443, "proto": "tcp"}],
                                    mode="lan_stream", lan_stream_host="192.168.1.50")
+        with self.assertRaises(ValueError):
+            network.NetworkSession(12345, lan_stream_https_port=47984)
         with self.assertRaises(ValueError):
             network.NetworkSession(12345, mode="invalid")
 
@@ -388,17 +460,61 @@ class MoonlightCWrapperAndShimTests(unittest.TestCase):
             self.assertEqual(c_res.returncode, 0, c_res.stdout + c_res.stderr)
             self.assertEqual(c_res.stderr, "")
 
-            # Test double that dumps argv + relevant env as JSON.
+            # Strict upstream moonlight-qt v6.1.0 CLI validator test double
+            # (matches app/cli/commandlineparser.cpp option & choice tables).
             fake_ml = os.path.join(tmp, "fake-moonlight-qt")
             with open(fake_ml, "w") as f:
                 f.write(
                     "#!/usr/bin/env python3\n"
-                    "import json, os, sys\n"
-                    "print(json.dumps({'argv': sys.argv[1:], 'env': {\n"
+                    "import json, os, re, sys\n"
+                    "args = sys.argv[1:]\n"
+                    "if not args or args[0] != 'stream':\n"
+                    "    sys.stderr.write('expected stream subcommand\\n')\n"
+                    "    sys.exit(1)\n"
+                    "FLAGS = {'--no-quit-after', '--quit-after', '--performance-overlay'}\n"
+                    "CHOICES = {\n"
+                    "    '--display-mode': {'fullscreen', 'windowed', 'borderless'},\n"
+                    "    '--video-codec': {'auto', 'h.264', 'hevc', 'av1'},\n"
+                    "    '--video-decoder': {'auto', 'software', 'hardware'},\n"
+                    "    '--audio-config': {'stereo', '5.1-surround', '7.1-surround'},\n"
+                    "}\n"
+                    "VALUE_OPTS = set(CHOICES) | {'--bitrate', '--fps', '--resolution'}\n"
+                    "pos = []\n"
+                    "i = 1\n"
+                    "while i < len(args):\n"
+                    "    tok = args[i]\n"
+                    "    if tok in FLAGS:\n"
+                    "        i += 1\n"
+                    "    elif tok in VALUE_OPTS:\n"
+                    "        if i + 1 >= len(args):\n"
+                    "            sys.stderr.write(f'Missing value for {tok}\\n')\n"
+                    "            sys.exit(1)\n"
+                    "        val = args[i + 1]\n"
+                    "        if tok in CHOICES and val.lower() not in CHOICES[tok]:\n"
+                    "            sys.stderr.write(f'Invalid {tok} choice: {val}\\n')\n"
+                    "            sys.exit(1)\n"
+                    "        if tok == '--resolution' and not re.fullmatch(r'\\d+x\\d+', val):\n"
+                    "            sys.stderr.write(f'Invalid resolution: {val}\\n')\n"
+                    "            sys.exit(1)\n"
+                    "        i += 2\n"
+                    "    elif tok.startswith('-'):\n"
+                    "        sys.stderr.write(f'Unknown options: {tok}\\n')\n"
+                    "        sys.exit(1)\n"
+                    "    else:\n"
+                    "        pos.append(tok)\n"
+                    "        i += 1\n"
+                    "if len(pos) != 2:\n"
+                    "    sys.stderr.write(f'Expected 2 positional args, got {pos}\\n')\n"
+                    "    sys.exit(1)\n"
+                    "xdg_cfg = os.environ.get('XDG_CONFIG_HOME', '')\n"
+                    "staged_conf = os.path.join(xdg_cfg, 'Moonlight Game Streaming Project', 'Moonlight.conf')\n"
+                    "conf_text = open(staged_conf, 'r', encoding='utf-8').read() if os.path.isfile(staged_conf) else None\n"
+                    "conf_mode = (os.stat(staged_conf).st_mode & 0o777) if os.path.isfile(staged_conf) else None\n"
+                    "print(json.dumps({'argv': args, 'conf_text': conf_text, 'conf_mode': conf_mode, 'env': {\n"
                     "  k: os.environ.get(k) for k in (\n"
                     "    'QT_QPA_PLATFORM', 'SDL_VIDEODRIVER', 'SDL_JOYSTICK_HIDAPI',\n"
                     "    'SDL_JOYSTICK_DISABLE_UDEV', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME',\n"
-                    "    'LD_PRELOAD', 'HOME'\n"
+                    "    'COUCHMIX_MOONLIGHT_CREDS_DIR', 'LD_PRELOAD', 'HOME'\n"
                     "  )}}))\n"
                 )
             os.chmod(fake_ml, 0o755)
@@ -406,7 +522,12 @@ class MoonlightCWrapperAndShimTests(unittest.TestCase):
             stream_json = os.path.join(tmp, "stream.json")
             launch_json = os.path.join(tmp, "stream-launch.json")
             creds_dir = os.path.join(tmp, "creds")
+            stage_tmp = os.path.join(tmp, "stage-tmp")
             os.makedirs(creds_dir)
+            os.makedirs(stage_tmp)
+            sample_conf = "[General]\nuniqueid=0123456789abcdef\n[hosts]\nsize=1\n"
+            with open(os.path.join(creds_dir, "Moonlight.conf"), "w", encoding="utf-8") as f:
+                f.write(sample_conf)
 
             with open(stream_json, "w") as f:
                 json.dump({"host_uuid": "a1b2c3d4-e5f6-4789-abcd-0123456789ab", "app_id": 881448767}, f)
@@ -439,13 +560,16 @@ class MoonlightCWrapperAndShimTests(unittest.TestCase):
             env = dict(os.environ,
                        COUCHMIX_MOONLIGHT_BIN=fake_ml,
                        COUCHMIX_MOONLIGHT_LAUNCH=launch_json,
+                       COUCHMIX_MOONLIGHT_TMPDIR=stage_tmp,
                        LD_PRELOAD=shim_so)
             r = subprocess.run([wrapper_bin, stream_json], env=env, capture_output=True, text=True, timeout=15)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             out = json.loads(r.stdout)
+            self.assertNotIn("--fullscreen", out["argv"])
             self.assertEqual(out["argv"], [
-                "stream", "--fullscreen",
-                "--video-codec", "hevc",
+                "stream", "--display-mode", "fullscreen",
+                "--video-codec", "HEVC",
+                "--video-decoder", "auto",
                 "--bitrate", "45000",
                 "--fps", "60",
                 "--resolution", "3840x2160",
@@ -458,25 +582,112 @@ class MoonlightCWrapperAndShimTests(unittest.TestCase):
             self.assertEqual(out["env"]["SDL_VIDEODRIVER"], "wayland")
             self.assertEqual(out["env"]["SDL_JOYSTICK_HIDAPI"], "0")
             self.assertEqual(out["env"]["SDL_JOYSTICK_DISABLE_UDEV"], "1")
-            self.assertEqual(out["env"]["XDG_CONFIG_HOME"], creds_dir)
-            self.assertEqual(out["env"]["XDG_DATA_HOME"], creds_dir)
+            self.assertEqual(out["env"]["XDG_CONFIG_HOME"], os.path.join(stage_tmp, "moonlight-config"))
+            self.assertEqual(out["env"]["XDG_DATA_HOME"], os.path.join(stage_tmp, "moonlight-data"))
+            self.assertEqual(out["env"]["COUCHMIX_MOONLIGHT_CREDS_DIR"], creds_dir)
             self.assertEqual(out["env"]["LD_PRELOAD"], shim_so)
+            self.assertEqual(out["conf_text"], sample_conf)
+            self.assertEqual(out["conf_mode"], 0o600)
+
+            # Test every upstream v6.1.0 choice mapping (codec, audio, decoder, custom port).
+            choice_cases = [
+                ("h264", "H.264", "5.1", "5.1-surround", "rkmpp", "hardware", 48989, "192.168.1.50:48989"),
+                ("av1", "AV1", "7.1", "7.1-surround", "v4l2", "hardware", 47989, "192.168.1.50"),
+                ("auto", "auto", "5.1-surround", "5.1-surround", "sw", "software", 47989, "192.168.1.50"),
+                ("hevc", "HEVC", "7.1-surround", "7.1-surround", "software", "software", 48000, "192.168.1.50:48000"),
+            ]
+            for codec_in, codec_out, audio_in, audio_out, dec_in, dec_out, port_in, host_out in choice_cases:
+                with self.subTest(codec=codec_in, audio=audio_in, dec=dec_in, port=port_in):
+                    with open(launch_json, "w") as f:
+                        json.dump({
+                            "host": "192.168.1.50",
+                            "https_port": port_in - 5,
+                            "http_port": port_in,
+                            "app_id": 881448767,
+                            "app_name": "Desktop",
+                            "codec": codec_in,
+                            "audio_config": audio_in,
+                            "decoder": dec_in,
+                            "creds_dir": creds_dir,
+                        }, f)
+                    cr = subprocess.run([wrapper_bin, stream_json], env=env, capture_output=True, text=True, timeout=10)
+                    self.assertEqual(cr.returncode, 0, cr.stdout + cr.stderr)
+                    cout = json.loads(cr.stdout)
+                    self.assertEqual(cout["argv"], [
+                        "stream", "--display-mode", "fullscreen",
+                        "--video-codec", codec_out,
+                        "--video-decoder", dec_out,
+                        "--bitrate", "20000",
+                        "--fps", "60",
+                        "--resolution", "1920x1080",
+                        "--audio-config", audio_out,
+                        "--no-quit-after",
+                        host_out, "Desktop",
+                    ])
+
+            # Test non-ASCII UTF-8, \uXXXX escapes (including surrogate pairs), and >100-char app_name.
+            long_title = "Pokémon Café — NieR:Automata™ 🎮 " + ("A" * 160)
+            for ensure_ascii in (True, False):
+                with self.subTest(ensure_ascii=ensure_ascii):
+                    with open(launch_json, "w", encoding="utf-8") as f:
+                        json.dump({
+                            "host": "192.168.1.50",
+                            "app_id": 881448767,
+                            "app_name": long_title,
+                            "creds_dir": creds_dir,
+                        }, f, ensure_ascii=ensure_ascii)
+                    ur = subprocess.run([wrapper_bin, stream_json], env=env, capture_output=True, text=True, timeout=10)
+                    self.assertEqual(ur.returncode, 0, ur.stdout + ur.stderr)
+                    uout = json.loads(ur.stdout)
+                    self.assertEqual(uout["argv"][-1], long_title)
+
+            # Missing or symlinked Moonlight.conf must fail closed.
+            missing_creds = os.path.join(tmp, "missing-creds")
+            os.makedirs(missing_creds)
+            with open(launch_json, "w") as f:
+                json.dump({"host": "192.168.1.50", "app_id": 881448767, "creds_dir": missing_creds}, f)
+            mr = subprocess.run([wrapper_bin, stream_json], env=env, capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(mr.returncode, 0)
+            self.assertIn("Moonlight.conf", mr.stderr)
+
+            os.symlink(os.path.join(creds_dir, "Moonlight.conf"), os.path.join(missing_creds, "Moonlight.conf"))
+            sr = subprocess.run([wrapper_bin, stream_json], env=env, capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(sr.returncode, 0)
+
+            # Invalid JSON escapes / control chars / lone surrogates / bad UTF-8 must fail closed.
+            bad_raw_jsons = [
+                '{"host":"192.168.1.50","app_id":881448767,"app_name":"bad\\u0000null","creds_dir":"' + creds_dir + '"}',
+                '{"host":"192.168.1.50","app_id":881448767,"app_name":"bad\\ud800lone","creds_dir":"' + creds_dir + '"}',
+                '{"host":"192.168.1.50","app_id":881448767,"app_name":"bad\\udc00lone","creds_dir":"' + creds_dir + '"}',
+                '{"host":"192.168.1.50","app_id":881448767,"app_name":"bad\\u0007bell","creds_dir":"' + creds_dir + '"}',
+                '{"host":"192.168.1.50","app_id":881448767,"app_name":"bad\\u007fdel","creds_dir":"' + creds_dir + '"}',
+            ]
+            for raw in bad_raw_jsons:
+                with self.subTest(bad_raw=raw):
+                    with open(launch_json, "w", encoding="utf-8") as f:
+                        f.write(raw)
+                    rr = subprocess.run([wrapper_bin, stream_json], env=env, capture_output=True, text=True, timeout=10)
+                    self.assertNotEqual(rr.returncode, 0, f"unexpectedly accepted {raw}")
+            with open(launch_json, "wb") as f:
+                f.write(b'{"host":"192.168.1.50","app_id":881448767,"app_name":"bad\xffutf8","creds_dir":"' + creds_dir.encode() + b'"}')
+            br_utf8 = subprocess.run([wrapper_bin, stream_json], env=env, capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(br_utf8.returncode, 0)
 
             # Negative cases: tampered app_id, non-IPv4/forbidden host, bad codec,
             # bad audio, out-of-bounds bitrate, flag-injected app_name, invalid JSON.
             bad_launches = [
-                {"host": "192.168.1.50", "app_id": 999},  # mismatched app_id
-                {"host": "127.0.0.1", "app_id": 881448767},  # loopback
-                {"host": "10.0.2.2", "app_id": 881448767},  # pasta gateway
-                {"host": "--evil-flag", "app_id": 881448767},  # flag injection
-                {"host": "pc.local", "app_id": 881448767},  # hostname instead of IPv4
-                {"host": "192.168.1.50", "app_id": 881448767, "codec": "vp9"},
-                {"host": "192.168.1.50", "app_id": 881448767, "audio_config": "atmos"},
-                {"host": "192.168.1.50", "app_id": 881448767, "fps": 999},
-                {"host": "192.168.1.50", "app_id": 881448767, "bitrate_kbps": 999999},
-                {"host": "192.168.1.50", "app_id": 881448767, "width": 100, "height": 100},
-                {"host": "192.168.1.50", "app_id": 881448767, "app_name": "--quit-after"},
-                {"host": "192.168.1.50", "app_id": 881448767, "host_uuid": "wrong-uuid"},
+                {"host": "192.168.1.50", "app_id": 999, "creds_dir": creds_dir},  # mismatched app_id
+                {"host": "127.0.0.1", "app_id": 881448767, "creds_dir": creds_dir},  # loopback
+                {"host": "10.0.2.2", "app_id": 881448767, "creds_dir": creds_dir},  # pasta gateway
+                {"host": "--evil-flag", "app_id": 881448767, "creds_dir": creds_dir},  # flag injection
+                {"host": "pc.local", "app_id": 881448767, "creds_dir": creds_dir},  # hostname instead of IPv4
+                {"host": "192.168.1.50", "app_id": 881448767, "codec": "vp9", "creds_dir": creds_dir},
+                {"host": "192.168.1.50", "app_id": 881448767, "audio_config": "atmos", "creds_dir": creds_dir},
+                {"host": "192.168.1.50", "app_id": 881448767, "fps": 999, "creds_dir": creds_dir},
+                {"host": "192.168.1.50", "app_id": 881448767, "bitrate_kbps": 999999, "creds_dir": creds_dir},
+                {"host": "192.168.1.50", "app_id": 881448767, "width": 100, "height": 100, "creds_dir": creds_dir},
+                {"host": "192.168.1.50", "app_id": 881448767, "app_name": "--quit-after", "creds_dir": creds_dir},
+                {"host": "192.168.1.50", "app_id": 881448767, "host_uuid": "wrong-uuid", "creds_dir": creds_dir},
             ]
             for idx, bad in enumerate(bad_launches):
                 with self.subTest(case=idx, bad=bad):
