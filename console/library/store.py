@@ -1317,15 +1317,17 @@ class Library:
                     installed = self._installed_itch_ids()
                 collections_out = []
                 for col in picks:
+                    bundled = itch.seed_games_for_collection(col["id"])
                     try:
                         games = self.itch_client.list_collection_games(col["id"], token=tok, force=force)
                     except itch.ItchError as e:
-                        if e.status in (401, 403) or e.code in ("access_denied", "forbidden", "unauthorized", "auth_required"):
-                            games = itch.seed_games_for_collection(col["id"])
-                            if not games:
-                                raise
-                        else:
+                        denied = e.status in (401, 403) or e.code in ("access_denied", "forbidden", "unauthorized", "auth_required")
+                        if not (denied and bundled):
                             raise
+                        games = []
+                    # Keep itch.io's order and current metadata, then show any additional Couchmix picks.
+                    live_ids = {int(g["id"]) for g in games}
+                    games = games + [g for g in bundled if int(g["id"]) not in live_ids]
                     items = []
                     for g in games:
                         igid = int(g["id"])

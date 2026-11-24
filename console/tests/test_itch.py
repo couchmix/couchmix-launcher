@@ -536,7 +536,13 @@ class ItchUnitAndIntegrationTests(unittest.TestCase):
         # Browse curated picks
         picks = lib.cmd_itch_picks({})
         self.assertTrue(picks["ok"])
-        self.assertEqual(len(picks["collections"][0]["games"]), 5)
+        games = picks["collections"][0]["games"]
+        ids = [g["itch_id"] for g in games]
+        live_ids = [101, 102, 103, 104, 415749]
+        bundled = itch.seed_games_for_collection(8552871)
+        self.assertEqual(ids, live_ids + [g["id"] for g in bundled if g["id"] not in live_ids])
+        self.assertIn(4071829, ids)  # A 20 Second Metroidvania is a bundled pick.
+        self.assertEqual(games[4]["page_url"], self.fake_itch.games[415749]["url"])
 
         # Paid game is gated until owned
         r_paid = lib.cmd_itch_add({"game_id": 415749})
