@@ -136,33 +136,35 @@ Fader {
     }
 
     Row {
+        id: actionBar
         objectName: "allActions"
-        visible: !all.menuOpen && (backend.allGames.actions || []).length > 0
+        readonly property var pills: (backend.allGames.actions || []).concat(backend.allGames.extra_actions || [])
+        visible: !all.menuOpen && pills.length > 0
         x: all.edge
         y: parent.height - (48 + 56) * all.u
         height: 56 * all.u
-        spacing: 16 * all.u
+        spacing: 12 * all.u
 
         Repeater {
-            model: backend.allGames.actions || []
+            model: actionBar.pills
             delegate: Rectangle {
                 required property var modelData
-                height: 48 * all.u
-                width: actionRow.implicitWidth + 32 * all.u
+                height: 46 * all.u
+                width: actionRow.implicitWidth + 26 * all.u
                 anchors.verticalCenter: parent.verticalCenter
-                radius: 24 * all.u
+                radius: 23 * all.u
                 color: Theme.raised
 
                 Row {
                     id: actionRow
                     anchors.centerIn: parent
-                    spacing: 10 * all.u
+                    spacing: 8 * all.u
 
                     Rectangle {
-                        height: 30 * all.u
-                        width: Math.max(30 * all.u, glyphText.implicitWidth + 14 * all.u)
+                        height: 28 * all.u
+                        width: Math.max(28 * all.u, glyphText.implicitWidth + 12 * all.u)
                         anchors.verticalCenter: parent.verticalCenter
-                        radius: 15 * all.u
+                        radius: 14 * all.u
                         color: Theme.ground
                         Text {
                             id: glyphText
@@ -172,7 +174,7 @@ Fader {
                             color: Theme.accent
                             font.family: Theme.sans
                             font.weight: Theme.bold
-                            font.pixelSize: 20 * all.u
+                            font.pixelSize: 18 * all.u
                         }
                     }
 
@@ -183,7 +185,7 @@ Fader {
                         color: Theme.text
                         font.family: Theme.sans
                         font.weight: Theme.semibold
-                        font.pixelSize: 24 * all.u
+                        font.pixelSize: 21 * all.u
                     }
                 }
             }

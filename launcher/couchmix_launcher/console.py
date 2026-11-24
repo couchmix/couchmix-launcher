@@ -89,6 +89,7 @@ from . import netsetup
 from . import osk
 from . import profiles as prof
 from . import timezone
+from . import wave34_ui
 from .theme import room_theme
 
 GAME_FRONT = ("launching", "running")
@@ -237,7 +238,8 @@ POWER_HINTS = [("B", "Cancel"), ("A", "Select")]
 # taken back: then on Cancel, and A takes a move left first (milestone 015;
 # Restart and Shut down since milestone 012). Forget is one: the pad has to
 # be paired again.
-DESTRUCTIVE = ("remove", "clear_save", "forget", "itch_unlink", "delete_profile", "forget_net", "discard_download", "devmode_off")
+DESTRUCTIVE = ("remove", "clear_save", "forget", "itch_unlink", "ra_unlink", "gog_unlink",
+               "delete_profile", "forget_net", "discard_download", "devmode_off")
 POWER_WORDS = {"reboot": ("Restart", "Restarting..."), "poweroff": ("Shut down", "Shutting down...")}
 # The hints on a Settings row whose A isn't Select, by what the row does.
 SETTING_HINTS = {"volume": [("B", "Back"), ("←→", "Volume")], "forget": [("B", "Back"), ("A", "Forget")],
@@ -502,7 +504,7 @@ def write_boot_mark(path, text):
 
 
 class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens,
-              itch_ui.ItchMixin, catalog_ui.CatalogMixin):
+              itch_ui.ItchMixin, catalog_ui.CatalogMixin, wave34_ui.Wave34Mixin):
     NO_SYSTEM = NO_SYSTEM
     safe_text = staticmethod(safe)
 
@@ -515,6 +517,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.started = clock()
         self.init_itch()
         self.init_catalog()
+        self.init_wave34()
         # The supervisor.
         self.state = "idle"
         self.state_known = False  # nothing on screen until it says what's in front
@@ -730,6 +733,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.devmode_left()  # a code on it goes with it
         if self.screen == "landrop" and name != "landrop":
             self.stop_lan_drop_server()
+        if self.screen == "gog" and name != "gog":
+            self.cancel_gog_auth()
+        if self.screen == "streaming" and name != "streaming":
+            self.cancel_all_cloud_auth()
         if name != self.screen:
             if "wifipass" in (name, self.screen):
                 # The password keyboard: couchmix-input logs presses unnamed
@@ -889,6 +896,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                    "add": self.press_add, "all": self.press_all,
                    "itch": self.press_itch, "itchauth": self.press_itchauth,
                    "catalog": self.press_catalog, "landrop": self.press_landrop,
+                   "gog": self.press_gog, "streaming": self.press_streaming,
+                   "consolepair": self.press_consolepair,
                    "padtest": self.press_padtest, "whos": self.press_whos,
                    "profile": self.press_pform, "wifipass": self.press_wifipass,
                    "wifijoin": self.press_wifijoin, "setupwifi": self.press_setupwifi,
@@ -1001,6 +1010,14 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.confirm = None
         if cmd == "itch_unlink":
             if c["id"] == self.profile and not self.sup.send(cmd="itch_sign_out"):
+                self.say(NOT_ANSWERING)
+            return
+        if cmd == "ra_unlink":
+            if c["id"] == self.profile and not self.sup.send(cmd="ra_sign_out"):
+                self.say(NOT_ANSWERING)
+            return
+        if cmd == "gog_unlink":
+            if c["id"] == self.profile and not self.sup.send(cmd="gog_sign_out"):
                 self.say(NOT_ANSWERING)
             return
         if cmd == "delete_profile":
@@ -1234,6 +1251,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.itch_auth_state = {"state": "idle"}
         if self.screen == "landrop":
             self.stop_lan_drop_server()
+        if self.screen == "gog":
+            self.cancel_gog_auth()
+        if self.screen == "streaming":
+            self.cancel_all_cloud_auth()
+        if self.screen == "consolepair":
+            self.consolepair["pairing"] = False
         if self.screen == "pairing":
             self.pair_return = "home"
             self.close_pairing("home")
@@ -1321,6 +1344,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.open_catalog(back_to=self.screen)
         if kind == "landrop":
             return self.open_lan_drop(back_to=self.screen)
+        if kind == "gog":
+            return self.open_gog_browse(back_to=self.screen)
+        if kind == "streaming":
+            return self.open_streaming_browse(back_to=self.screen)
         if key == self.paused_key():
             return self.resume("tile")
         if kind == "cart":
@@ -1343,7 +1370,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def a_does(self, key):
         """What A does on a tile, for the hints."""
-        if key[0] in ("all", "add", "catalog", "landrop"):
+        if key[0] in ("all", "add", "catalog", "landrop", "gog", "streaming"):
             return "Select"
         if key == self.paused_key():
             return "Resume"
@@ -1438,7 +1465,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if key == self.paused_key():
             if self.quitting():
                 return []
-            return [("Close game", "close")] + ([("Game info", "info")] if key[0] == "game" else [])
+            rec = self.game_rec(key[1]) if key[0] == "game" else None
+            close_label = "Disconnect stream" if wave34_ui.is_stream_only(rec) else "Close game"
+            return [(close_label, "close")] + ([("Game info", "info")] if key[0] == "game" else [])
         items = []
         if key[0] == "game":
             gid = key[1]
@@ -1564,6 +1593,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.open_catalog(back_to="all")
         elif action == "rb" and self.has_library:
             return self.open_lan_drop(back_to="all")
+        elif action == "lb" and self.has_library:
+            return self.open_streaming_browse(back_to="all")
+        elif action in ("lt", "select") and self.has_library:
+            return self.open_gog_browse(back_to="all")
         elif action == "start":
             return self.open_options(items[i][0], "all")
         if j != i:
@@ -1592,7 +1625,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def refresh_details(self):
         self.sup.send(cmd="storage")
-        if self.page and not (self.page_rec and self.page_rec.get("state") in ("itch_preview", "catalog_preview")):
+        if self.page and not (self.page_rec and self.page_rec.get("state") in (
+                "itch_preview", "catalog_preview", "gog_preview", "cloud_preview")):
             self.send_game_cmd("game", self.page)
 
     def send_game_cmd(self, cmd, gid):
@@ -1621,7 +1655,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.row_key = ("game", gid)
             self.place_pending = None
         self.set_screen("game")
+        self.ra_progress_requested_gid = None
         self.send_game_cmd("game", gid)
+        if wave34_ui.is_ra_eligible(self.page_rec):
+            self.fetch_ra_game_progress(gid)
         err = lib.error_of(self.page_rec, self.downloads.get(gid))
         self.log("game_open", id=gid, state=self.page_rec.get("state"),
                  error=err.get("kind") if err else None)
@@ -1634,6 +1671,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.catalog_preview = None
         self.catalog_preview_loading = False
         self.catalog_adding = False
+        self.gog_preview = None
+        self.gog_adding = False
+        self.cloud_preview = None
+        self.cloud_pinning = False
+        self.ra_progress_requested_gid = None
         self.close_itch_modal()
         self.confirm = None  # a question about this game has no answer now
         self.set_screen(self.page_from)
@@ -1651,6 +1693,14 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         Close game is in its Options menu. While it closes, nothing."""
         gid = self.page
         rec = self.page_rec or {}
+        if rec.get("state") == "gog_preview" and self.gog_preview:
+            if self.gog_adding:
+                return []
+            rk = self.gog_preview.get("recipe_kind") or rec.get("recipe_kind") or ""
+            label = "Bridge to PortMaster" if rk == "portmaster_bridge" else "Install"
+            return [(label, "gog_install")]
+        if rec.get("state") == "cloud_preview" and self.cloud_preview:
+            return [] if self.cloud_pinning else [("Pin to Home", "cloud_pin")]
         if rec.get("state") == "catalog_preview" and self.catalog_preview:
             return [] if self.catalog_adding else [("Download", "catalog_download")]
         if rec.get("state") == "itch_preview" and self.itch_preview:
@@ -1677,6 +1727,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if lib.state_of(rec, self.downloads.get(gid)) == "needs_data":
             acts.insert(0, ("Drop game files", "lan_drop_data"))
         src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+        if wave34_ui.is_stream_only(rec):
+            acts = [a for a in acts if a[1] != "clear_save"]
+            if src.get("kind") == "chiaki" and src.get("host_id"):
+                insert_at = 1 if acts and acts[0][1] == "play" else 0
+                acts.insert(insert_at, ("Wake console", "chiaki_wake"))
         if src.get("kind") == "itch":
             if rec.get("update_available") and rec.get("state") == "installed":
                 acts.insert(1, ("Update game", "update_game"))
@@ -1763,6 +1818,15 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.sup.send(cmd="update_game", id=gid)
         elif cmd == "catalog_download" and self.catalog_preview:
             self.start_catalog_add()
+        elif cmd == "gog_install" and self.gog_preview:
+            self.start_gog_add()
+        elif cmd == "cloud_pin" and self.cloud_preview:
+            self.start_cloud_pin()
+        elif cmd == "chiaki_wake":
+            src = (self.page_rec or {}).get("source")
+            hid = src.get("host_id") if isinstance(src, dict) else None
+            if hid and not self.sup.send(cmd="chiaki_wake", host_id=hid):
+                self.say(NOT_ANSWERING)
         elif cmd == "lan_drop_data" and gid:
             self.open_lan_drop(back_to="game", target_game_id=gid)
 
@@ -2130,6 +2194,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.itch_acct = {}
         self.pmenu = None
         self.refresh_itch_status()
+        self.on_wave34_profile_changed()
         if self.profile_sent == new:
             self.profile_sent = None
             if self.at_screens() and self.screen in ("home", "whos", "profile"):
@@ -2257,8 +2322,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if not self.has_profiles or not self.current():
             return
         ids = [p["id"] for p in self.profiles]
-        self.pmenu = {"idx": ids.index(self.profile), "section": 2, "inside": False}
+        self.pmenu = {"idx": ids.index(self.profile), "section": 2, "inside": False, "linkedRow": 0}
         self.refresh_itch_status()
+        self.refresh_ra_status()
+        self.refresh_gog_status()
         self.log("profile_menu_open", profiles=len(ids), active=self.profile)
 
     def press_pmenu(self, action):
@@ -2280,12 +2347,29 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             menu["inside"] = False
             return
         if menu["section"] == 1:
+            row = max(0, min(menu.get("linkedRow", 0), 2))
+            if action in ("up", "down"):
+                menu["linkedRow"] = max(0, min(2, row + (1 if action == "down" else -1)))
+                return
             if action == "confirm":
-                if self.itch_acct.get("linked"):
-                    self.confirm = {"cmd": "itch_unlink", "id": self.profile, "name": self.profile_name(self.profile)}
-                else:
-                    self.pmenu = None
-                    self.open_itch_auth(back_to="profile_menu")
+                if row == 0:
+                    if self.itch_acct.get("linked"):
+                        self.confirm = {"cmd": "itch_unlink", "id": self.profile, "name": self.profile_name(self.profile)}
+                    else:
+                        self.pmenu = None
+                        self.open_itch_auth(back_to="profile_menu")
+                elif row == 1:
+                    if self.ra_acct.get("linked"):
+                        self.confirm = {"cmd": "ra_unlink", "id": self.profile, "name": self.profile_name(self.profile)}
+                    else:
+                        self.refresh_ra_status()
+                        self.say("Sign in to RetroAchievements from the Couchmix setup helper.")
+                elif row == 2:
+                    if self.gog_acct.get("linked"):
+                        self.confirm = {"cmd": "gog_unlink", "id": self.profile, "name": self.profile_name(self.profile)}
+                    else:
+                        self.pmenu = None
+                        self.open_gog_browse(back_to="profile_menu", start_auth=True)
             return
         tiles = self.pmenu_items()
         last = len(tiles) - 1
@@ -3080,6 +3164,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.sup.send(cmd="status")
         self.refresh_library()
         self.sup.send(cmd="profiles")
+        self.refresh_ra_status()
 
     def on_sup_down(self):
         self.switch = None
@@ -3104,6 +3189,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.say(NOT_ANSWERING)
         self.downloads.clear()
         self.on_catalog_sup_down()
+        self.on_wave34_sup_down()
         self.launch_failed()
 
     def set_state(self, msg, event):
@@ -3201,6 +3287,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.on_itch_sup(msg):
             return
         if self.on_catalog_sup(msg):
+            return
+        if self.on_wave34_sup(msg):
             return
         ev, rt = msg.get("event"), msg.get("reply_to")
         if ev == "state":
@@ -3368,7 +3456,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         asked = self.replied("game")
         rec = msg.get("game") if isinstance(msg.get("game"), dict) else msg
         if not msg.get("ok"):
-            if self.page_rec and self.page_rec.get("state") in ("itch_preview", "catalog_preview"):
+            if self.page_rec and self.page_rec.get("state") in (
+                    "itch_preview", "catalog_preview", "gog_preview", "cloud_preview"):
                 return
             gone = asked or msg.get("id")
             if self.page and gone == self.page and self.screen == "game":
@@ -3382,6 +3471,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.sync_download(rec)
         if gid and gid == self.page:
             self.page_rec = rec
+            if wave34_ui.is_ra_eligible(rec):
+                self.fetch_ra_game_progress(gid)
         for i, g in enumerate(self.games):
             if g.get("id") == gid:
                 self.games[i] = {**g, **{k: rec[k] for k in ("state", "name", "has_save", "size",
@@ -3574,12 +3665,24 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             {"id": "itch", "label": "Browse itch.io", "glyph": self.glyph("Y")},
         ]
 
+    def all_extra_actions(self):
+        if not self.has_library:
+            return []
+        layout = self.pad_layout()
+        lb = {"playstation": "L1", "nintendo": "L"}.get(layout, "LB")
+        lt = {"playstation": "L2", "nintendo": "ZL"}.get(layout, "LT")
+        return [
+            {"id": "gog", "label": "GOG.com", "glyph": lt},
+            {"id": "streaming", "label": "Streaming", "glyph": lb},
+        ]
+
     def all_view(self):
         if self.screen != "all":
-            return {"focus": self.all_index(), "row": self.all_row, "ring": False, "actions": []}
+            return {"focus": self.all_index(), "row": self.all_row, "ring": False, "actions": [], "extra_actions": []}
         return {"focus": self.all_index(), "row": self.all_first_row(),
                 "ring": not (self.opts and self.opts["on"] == "all"),
-                "actions": self.all_actions()}
+                "actions": self.all_actions(),
+                "extra_actions": self.all_extra_actions()}
 
     def options_view(self):
         """The Options menu, beside its tile: {on: "home" | "all", index:
@@ -3635,6 +3738,32 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             rows.append({"kind": "add", "label": "Add profile", "check": False})
         form = self.pmenu.get("form")
         kb = form.kb if form else None
+        itch_linked = bool(self.itch_acct.get("linked", False))
+        itch_user = (self.itch_acct.get("user") or {}).get("username", "")
+        ra_linked = bool(self.ra_acct.get("linked", False))
+        ra_user = self.ra_acct.get("username", "")
+        gog_linked = bool(self.gog_acct.get("linked", False))
+        gog_user = self.gog_acct.get("username", "")
+        linked_accounts = [
+            {
+                "id": "itch",
+                "label": "Unlink itch.io account" if itch_linked else "Link itch.io account",
+                "detail": ("@" + itch_user) if itch_linked and itch_user else ("Linked" if itch_linked else ""),
+                "linked": itch_linked,
+            },
+            {
+                "id": "ra",
+                "label": "Unlink RetroAchievements" if ra_linked else "RetroAchievements",
+                "detail": ra_user if ra_linked and ra_user else ("Linked" if ra_linked else "Not linked"),
+                "linked": ra_linked,
+            },
+            {
+                "id": "gog",
+                "label": "Unlink GOG.com account" if gog_linked else "Link GOG.com account",
+                "detail": gog_user if gog_linked and gog_user else ("Linked" if gog_linked else ""),
+                "linked": gog_linked,
+            },
+        ]
         return {"editRow": min(self.pmenu.get("editRow", 0), 2 if self.profile_deletable() else 1),
                 "editor": self.pmenu.get("editor", ""), "avatars": list(prof.AVATARS),
                 "columns": prof.GRID_COLUMNS, "art": prof.avatar(self.current())["art"],
@@ -3645,8 +3774,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 "shift": kb.shift if kb else False, "deletable": self.profile_deletable(),
                 "rows": rows, "focus": self.pmenu["idx"], "section": self.pmenu["section"],
                 "inside": self.pmenu["inside"], "player": self.profile_name(self.profile),
-                "linked": self.itch_acct.get("linked", False),
-                "user": (self.itch_acct.get("user") or {}).get("username", "")}
+                "linked": itch_linked,
+                "user": itch_user,
+                "linkedRow": max(0, min(self.pmenu.get("linkedRow", 0), 2)),
+                "linkedAccounts": linked_accounts,
+                "ra_linked": ra_linked, "ra_username": ra_user,
+                "gog_linked": gog_linked, "gog_username": gog_user}
 
     def whos_view(self):
         """Who's playing: every profile's avatar, the focused one."""
@@ -3690,6 +3823,27 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if ("game", self.page) == self.paused_key():
             return {"tone": "accent", "status": "Suspended.", "icon": "pause",
                     "detail": "", "progress": -2.0}
+        if self.screen == "game" and self.page_rec and self.page_rec.get("state") == "gog_preview" and self.gog_preview:
+            p = self.gog_preview
+            rbadge = wave34_ui.gog_recipe_badge(p)
+            if self.gog_adding:
+                return {"tone": "busy", "status": "Installing from GOG.com...", "icon": "busy",
+                        "detail": "From GOG.com", "progress": -1.0}
+            if p.get("recipe_kind") == "portmaster_bridge":
+                return {"tone": "accent",
+                        "status": f"Ready to bridge ({rbadge})." if rbadge else "Ready to bridge to PortMaster.",
+                        "icon": "", "detail": "From GOG.com", "progress": -2.0}
+            return {"tone": "ok",
+                    "status": f"Ready to play on Couchmix ({rbadge})." if rbadge else "Ready to play on Couchmix.",
+                    "icon": "", "detail": "From GOG.com", "progress": -2.0}
+        if self.screen == "game" and self.page_rec and self.page_rec.get("state") == "cloud_preview" and self.cloud_preview:
+            p = self.cloud_preview
+            prov_name = wave34_ui.CLOUD_PROVIDER_NAMES.get(p.get("provider") or "", "Cloud Gaming")
+            if self.cloud_pinning:
+                return {"tone": "busy", "status": "Pinning to Home...", "icon": "busy",
+                        "detail": prov_name, "progress": -1.0}
+            return {"tone": "ok", "status": f"Ready to stream on {prov_name}.",
+                    "icon": "", "detail": "Gamepad verified · 1080p60", "progress": -2.0}
         if self.screen == "game" and self.page_rec and self.page_rec.get("state") == "catalog_preview" and self.catalog_preview:
             p = self.catalog_preview
             badge = itch_ui.runtime_badge(p)
@@ -3759,11 +3913,20 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         facts.extend(("Connection", label) for label in lib.endpoint_labels(rec))
         if lib.wants_network(rec):
             facts.append(("Network use", lib.network_use_text(rec)))
-        facts += [("Save data", lib.save_fact(rec)), ("Address", rec.get("url") or rec.get("normalized_url"))]
+        ra_prog = self.ra_progress_for(self.page)
+        if ra_prog:
+            facts.append(("Achievements", ra_prog["fact"]))
+        if not wave34_ui.is_stream_only(rec):
+            facts.append(("Save data", lib.save_fact(rec)))
+        facts.append(("Address", rec.get("url") or rec.get("normalized_url")))
         acts = self.page_actions()
         page_notes = [safe(n, 300) for n in lib.notes(rec)]
         st = lib.state_of(rec, dl)
-        if st == "catalog_preview":
+        if st in ("gog_preview", "cloud_preview"):
+            desc = string(rec.get("description"))
+            if desc:
+                page_notes.append(safe(desc, 300))
+        elif st == "catalog_preview":
             desc = string(rec.get("description"))
             if desc:
                 page_notes.append(safe(desc, 300))
@@ -3788,6 +3951,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             "id": self.page, "name": safe(lib.display_name(rec), 200), "cover": cover_view(self.page, rec),
             "facts": [{"label": k, "value": safe(v, 300)} for k, v in facts if v not in missing],
             "notes": page_notes,
+            "ra_progress": ra_prog,
             "actions": [a[0] for a in acts], "focus": self.page_index(acts),
         }
 
@@ -3895,6 +4059,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                     "yes": "Close and switch", "no": "Cancel"}
         if self.confirm and self.at_screens() and self.confirm["cmd"] == "itch_unlink":
             return {"kind": "confirm", "title": f"Unlink itch.io from {self.confirm['name']}?",
+                    "body": "Installed games stay playable offline.", "yes": "Unlink", "no": "Cancel"}
+        if self.confirm and self.at_screens() and self.confirm["cmd"] == "ra_unlink":
+            return {"kind": "confirm", "title": f"Unlink RetroAchievements from {self.confirm['name']}?",
+                    "body": "Synced achievements stay on your RetroAchievements profile.", "yes": "Unlink", "no": "Cancel"}
+        if self.confirm and self.at_screens() and self.confirm["cmd"] == "gog_unlink":
+            return {"kind": "confirm", "title": f"Unlink GOG.com from {self.confirm['name']}?",
                     "body": "Installed games stay playable offline.", "yes": "Unlink", "no": "Cancel"}
         if self.confirm and self.at_screens() and self.confirm["cmd"] == "delete_profile":
             name = self.confirm["name"]
@@ -4023,6 +4193,34 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             if self.landrop_state.get("error") and not self.landrop_state.get("active"):
                 return [("B", "Back"), ("A", "Try again")]
             return [("B", "Back"), ("X", "Refresh")]
+        if self.screen == "gog":
+            ast = self.gog_auth_state.get("state")
+            if ast in ("starting", "pending"):
+                return [("B", "Cancel")]
+            if ast == "error":
+                return [("B", "Back"), ("A", "Try again")]
+            if not self.gog_acct.get("linked") and not self.gog_games:
+                return [("B", "Back"), ("A", "Connect GOG.com")]
+            if not self.gog_acct.get("linked"):
+                return [("B", "Back"), ("Y", "Connect GOG.com"), ("X", "Refresh"), ("A", "View")]
+            return [("B", "Back"), ("X", "Refresh"), ("A", "View")]
+        if self.screen == "streaming":
+            if self.streaming_tab == "playstation":
+                return [("B", "Back"), ("LB/RB", "Switch tab"), ("X", "Discover"), ("A", "Select")]
+            ca = self.cloud_auth.get(self.streaming_tab) or {}
+            if ca.get("state") in ("starting", "pending"):
+                return [("B", "Cancel")]
+            if ca.get("state") == "error":
+                return [("B", "Back"), ("A", "Try again")]
+            linked = bool((self.cloud_accts.get(self.streaming_tab) or {}).get("linked"))
+            games = self.cloud_games.get(self.streaming_tab) or []
+            if not linked and not games:
+                return [("B", "Back"), ("LB/RB", "Switch tab"), ("A", "Connect")]
+            if not linked:
+                return [("B", "Back"), ("LB/RB", "Switch tab"), ("Y", "Connect"), ("X", "Refresh"), ("A", "View")]
+            return [("B", "Back"), ("LB/RB", "Switch tab"), ("X", "Refresh"), ("A", "View")]
+        if self.screen == "consolepair":
+            return [("B", "Back"), ("Y", "PS5/PS4"), ("X", "Delete"), ("Start", "Pair"), ("A", "Select")]
         if self.screen == "home":
             if self.bar:
                 menu = self.bar != "avatar" or self.current() is not None

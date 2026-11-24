@@ -51,31 +51,40 @@ Fader {
                 font.weight: Theme.semibold
                 font.pixelSize: 28 * panel.u
             }
-            Ringed {
+            Column {
                 visible: pm.info.section === 1
                 width: parent.width
-                height: 84 * panel.u
-                focused: pm.info.inside === true && visible
-                fill: focused ? Theme.focusTint : Theme.glassRow
-                Text {
-                    textFormat: Text.PlainText
-                    x: 28 * panel.u
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: pm.info.linked ? "Unlink itch.io account" : "Link itch.io account"
-                    color: parent.labelColor
-                    font.family: Theme.sans
-                    font.weight: Theme.semibold
-                    font.pixelSize: 30 * panel.u
-                }
-                Text {
-                    textFormat: Text.PlainText
-                    anchors.right: parent.right
-                    anchors.rightMargin: 28 * panel.u
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: (pm.info.section === 1 && pm.info.linked ? "@" + pm.info.user + "    " : "") + "›"
-                    color: parent.labelColor
-                    font.family: Theme.sans
-                    font.pixelSize: 28 * panel.u
+                spacing: 12 * panel.u
+                Repeater {
+                    model: pm.info.linkedAccounts || []
+                    delegate: Ringed {
+                        required property int index
+                        required property var modelData
+                        width: parent.width
+                        height: 84 * panel.u
+                        focused: pm.info.inside === true && (pm.info.linkedRow || 0) === index && !root.modalOpen
+                        fill: focused ? Theme.focusTint : Theme.glassRow
+                        Text {
+                            textFormat: Text.PlainText
+                            x: 28 * panel.u
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: modelData.label || ""
+                            color: parent.labelColor
+                            font.family: Theme.sans
+                            font.weight: Theme.semibold
+                            font.pixelSize: 30 * panel.u
+                        }
+                        Text {
+                            textFormat: Text.PlainText
+                            anchors.right: parent.right
+                            anchors.rightMargin: 28 * panel.u
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: ((modelData.detail || "") !== "" ? (modelData.detail + "    ") : "") + "›"
+                            color: parent.labelColor
+                            font.family: Theme.sans
+                            font.pixelSize: 28 * panel.u
+                        }
+                    }
                 }
             }
             Column {

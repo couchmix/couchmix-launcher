@@ -174,7 +174,8 @@ Item {
                      || root.screen === "setupwifi" || root.screen === "setuptv"
                      || root.screen === "devmode" || root.screen === "itch"
                      || root.screen === "itchauth" || root.screen === "catalog"
-                     || root.screen === "landrop"
+                     || root.screen === "landrop" || root.screen === "gog"
+                     || root.screen === "streaming" || root.screen === "consolepair"
             heading: root.profilePage ? "Profile" : root.screen === "settings" ? "Settings"
                      : root.screen === "home" || root.screen === "all" ? "Library" : ""
             focused: root.modalOpen ? "" : root.tabFocus
@@ -218,6 +219,10 @@ Item {
         // Milestone 023: catalog browser and QR LAN Drop.
         CatalogBrowse { anchors.fill: parent; active: root.screen === "catalog" }
         LanDrop { anchors.fill: parent; active: root.screen === "landrop" }
+        // Milestone 024: GOG native recipes, Streaming Hub, and PlayStation pairing.
+        GogBrowse { anchors.fill: parent; active: root.screen === "gog" }
+        StreamingBrowse { anchors.fill: parent; active: root.screen === "streaming" }
+        ConsolePair { anchors.fill: parent; active: root.screen === "consolepair" }
 
         // Over the scrim: the Options menu's hints are its own.
         Hints {
@@ -267,6 +272,10 @@ Item {
     Toast {
         leftLimit: bar.visible && bar.buttons && !bar.step ? bar.navRight + 20 * root.u : 0
         rightLimit: bar.visible && !bar.step ? bar.clockLeft - 20 * root.u : root.width
+        shown: root.screens
+    }
+
+    AchievementToast {
         shown: root.screens
     }
 
