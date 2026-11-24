@@ -56,6 +56,7 @@ in replies, are the active profile's.
 
 import base64
 import collections
+import hashlib
 import http.client
 import json
 import os
@@ -69,7 +70,7 @@ import threading
 import time
 import traceback
 
-from library import curation, itch, urls, validate
+from library import curation, itch, moonlight, urls, validate
 from runner import manifest as mf
 from runner import network_policy
 
@@ -450,6 +451,14 @@ class Library:
             self.itch_accounts,
             on_event=self._on_itch_auth_event,
         )
+        self.moonlight_covers_dir = os.path.join(self.caches_root, "moonlight-covers")
+        self.moonlight_store = moonlight.HostStore(self.accounts_root)
+        self.moonlight_client = moonlight.SunshineClient(self.moonlight_store)
+        self.moonlight_pair = moonlight.MoonlightPairManager(
+            self.moonlight_client,
+            self.moonlight_store,
+            on_event=self._on_moonlight_pair_event,
+        )
         self._pending_jobs = {}  # gid -> stdin job payload (kept in RAM only, never in game.json)
         self.profiles = []  # [{"id", "name", "avatar", "created"}], in the order they were made
         self.active = a.profile
@@ -592,11 +601,13 @@ class Library:
         self.sup.broadcast({"event": "library_changed", "id": gid})
 
     def new_record(self, entered, url, gid):
-        stem = "" if urls.is_itch_uri(url) else urls.file_stem(url)
+        stem = "" if (urls.is_itch_uri(url) or urls.is_moonlight_url(url)) else urls.file_stem(url)
         return {"id": gid, "url": entered, "normalized_url": url, "state": "not_installed",
                 "added": time.time(), "name": stem or "Untitled game",
                 "name_source": "url" if stem else "default", "version": None, "players": None,
                 "domains": [], "endpoints": [], "notes": [], "runtime": None, "adapter": None,
+                "runtime_label": None, "online_only": False, "no_local_saves": False,
+                "stream_preset": None,
                 "creator": None, "description": None, "cover": None, "cover_file": None,
                 "source": {"kind": "url"}, "update_available": None,
                 "size": None, "sha256": None, "etag": None, "last_modified": None,
@@ -643,13 +654,27 @@ class Library:
         """saved, cleared or none, for a profile (the active one by
         default): saved is a save directory with a file in it; cleared, one
         moved aside here (Clear save) and not saved again since."""
-        played = self.played_by(self.games.get(gid) or {}, profile)
+        rec = self.games.get(gid) or {}
+        if rec.get("no_local_saves"):
+            return {"state": "none", "last_saved": None, "no_local_saves": True}
+        played = self.played_by(rec, profile)
         files, size, newest = save_files(self.save_dir(gid, profile))
         if files:
             return {"state": "saved", "last_saved": newest, "bytes": size}
         if played.get("save_cleared_at"):
             return {"state": "cleared", "last_saved": None, "cleared_at": played["save_cleared_at"]}
         return {"state": "none", "last_saved": None}
+
+    @staticmethod
+    def _runtime_label(rec):
+        if rec.get("runtime_label"):
+            return rec["runtime_label"]
+        rt = rec.get("runtime")
+        if rt == "couchmix-moonlight":
+            return "Stream"
+        if rt:
+            return mf.adapter_label(rt, rec.get("adapter"))
+        return None
 
     def summary(self, rec):
         """What the library's lists show: the save and the history are the
@@ -666,6 +691,10 @@ class Library:
                "endpoints": rec["endpoints"], "network_policy_hash": rec["network_policy_hash"],
                "network_grant_hash": rec.get("network_grant_hash"),
                "runtime": rec.get("runtime"), "adapter": rec.get("adapter"),
+               "runtime_label": self._runtime_label(rec),
+               "online_only": bool(rec.get("online_only")),
+               "no_local_saves": bool(rec.get("no_local_saves")),
+               "stream_preset": rec.get("stream_preset"),
                "source": rec.get("source") or {"kind": "url"},
                "cover_file": rec.get("cover_file"),
                "update_available": rec.get("update_available"),
@@ -727,7 +756,8 @@ class Library:
                     save_set_aside_at=played.get("save_set_aside_at"), profile=self.active)
         game["save"] = self.save_status(gid)
         game["has_save"] = game["save"]["state"] == "saved"
-        game["save_path"] = self.save_path(gid)
+        game["save_path"] = None if rec.get("no_local_saves") else self.save_path(gid)
+        game["runtime_label"] = self._runtime_label(rec)
         game["running"] = self.sup.running_game_id() == gid
         game["failures"] = self.sup.failures.get(gid, 0)
         game["playtime_s"] = self.playtime(gid)
@@ -860,6 +890,8 @@ class Library:
             return {"ok": False, "error": "no_such_game"}
         if self.sup.running_game_id() == gid:
             return {"ok": False, "error": "running", "detail": "quit the game first"}
+        if rec.get("no_local_saves"):
+            return {"ok": True, "had_save": False, "moved_to": None}
         moved = self.move_save_aside(self.save_dir(gid))
         if moved:  # nothing to clear isn't "cleared"
             self.played_entry(rec, self.active)["save_cleared_at"] = time.time()
@@ -1852,6 +1884,613 @@ class Library:
             reply=reply,
         )
 
+    # ── Moonlight PC streaming integration (milestone 023) ──
+    def _on_moonlight_pair_event(self, ev):
+        safe = moonlight.redact(ev)
+        self.sup.events.write("moonlight_pair", **{k: v for k, v in safe.items() if k != "event"})
+        # Broadcast full event (including 4-digit PIN for TV display) to local UI clients only.
+        self.sup.broadcast(ev)
+
+    def _moonlight_cover_stem(self, host_uuid, app_id):
+        safe_uid = re.sub(r"[^a-z0-9._-]", "_", str(host_uuid).strip().lower())
+        return os.path.join(self.moonlight_covers_dir, f"{safe_uid}-{int(app_id)}")
+
+    def _existing_moonlight_cover(self, host_uuid, app_id):
+        stem = self._moonlight_cover_stem(host_uuid, app_id)
+        for ext in (".png", ".jpg"):
+            p = stem + ext
+            if os.path.isfile(p):
+                return p
+        return None
+
+    def _pinned_moonlight_apps(self, host_uuid):
+        target = str(host_uuid or "").strip().lower()
+        out = {}
+        for gid, rec in self.games.items():
+            src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+            if src.get("kind") == "moonlight" and str(src.get("host_uuid") or "").lower() == target:
+                aid = src.get("app_id")
+                if isinstance(aid, int) and aid > 0:
+                    out[aid] = gid
+        return out
+
+    def _moonlight_env_params(self):
+        fn = getattr(self.sup, "moonlight_env", None)
+        if callable(fn):
+            try:
+                return dict(fn())
+            except Exception:  # noqa: BLE001
+                pass
+        return {}
+
+    def _write_moonlight_tree(self, gid, host, app_id, app_name, cover_bytes=None, cover_ext=None):
+        """Atomically write library/<gid>/root.part -> root/ + installed.json."""
+        gdir = self.dir(gid)
+        os.makedirs(gdir, exist_ok=True)
+        self.writer.dirty(self.root)
+        part_dir = self.root_part(gid)
+        if os.path.lexists(part_dir):
+            shutil.rmtree(part_dir, ignore_errors=True)
+        payload_dir = os.path.join(part_dir, "payload")
+        os.makedirs(payload_dir, mode=0o755, exist_ok=True)
+
+        cover_rel = None
+        if cover_bytes:
+            cover_rel = "cover.png" if cover_ext == ".png" else "cover.jpg"
+
+        manifest_obj = {
+            "couchmix": 1,
+            "name": app_name,
+            "runtime": "couchmix-moonlight",
+            "adapter": "moonlight",
+            "payload": "payload/stream.json",
+            "save": {"max_bytes": 0},
+        }
+        if cover_rel:
+            manifest_obj["cover"] = cover_rel
+
+        stream_obj = {
+            "host_uuid": host["uuid"],
+            "app_id": int(app_id),
+        }
+
+        manifest_bytes = (json.dumps(manifest_obj, indent=1, sort_keys=True) + "\n").encode("utf-8")
+        stream_bytes = (json.dumps(stream_obj, indent=1, sort_keys=True) + "\n").encode("utf-8")
+
+        files_to_write = [
+            (os.path.join(part_dir, "manifest.json"), manifest_bytes),
+            (os.path.join(payload_dir, "stream.json"), stream_bytes),
+        ]
+        if cover_rel and cover_bytes:
+            files_to_write.append((os.path.join(part_dir, cover_rel), cover_bytes))
+
+        total_bytes = 0
+        h = hashlib.sha256()
+        for fpath, data in files_to_write:
+            with open(fpath, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(fpath, 0o644)
+            total_bytes += len(data)
+            h.update(data)
+        fsync_dir(payload_dir)
+        fsync_dir(part_dir)
+
+        digest = h.hexdigest()
+        source_rec = {
+            "kind": "moonlight",
+            "host_uuid": host["uuid"],
+            "host_name": host["name"],
+            "app_id": int(app_id),
+            "app_name": app_name,
+            "mac": host.get("mac") or "",
+        }
+        validation = {
+            "ok": True,
+            "reason": None,
+            "detail": None,
+            "size": total_bytes,
+            "full": True,
+            "took_s": 0.0,
+            "manifest": manifest_obj,
+            "meta": {
+                "name": app_name,
+                "name_source": "manifest",
+                "version": None,
+                "players": 4,
+                "creator": host["name"],
+                "description": f"Streamed from {host['name']}",
+                "cover": cover_rel,
+                "notes": [],
+                "runtime": "couchmix-moonlight",
+                "adapter": "moonlight",
+                "save_max": 0,
+                "endpoints": [],
+                "domains": [],
+                "network_policy_hash": network_policy.policy_hash([]),
+            },
+            "program": {
+                "exec": ["payload/stream.json"],
+                "path": "payload/stream.json",
+                "bytes": len(stream_bytes),
+                "compressed_bytes": len(stream_bytes),
+                "runtime": "couchmix-moonlight",
+                "adapter": "moonlight",
+            },
+            "save_max": 0,
+            "runtime": "couchmix-moonlight",
+            "files": len(files_to_write),
+            "unpacked_total": total_bytes,
+        }
+        installed_obj = {
+            "size": total_bytes,
+            "sha256": digest,
+            "validation": validation,
+            "source": source_rec,
+            "installed_at": time.time(),
+            "insecure": False,
+            "redirects": [],
+        }
+        inst_new = self.installed_path(gid) + ".new"
+        with open(inst_new, "wb") as f:
+            f.write((json.dumps(installed_obj, indent=1, sort_keys=True) + "\n").encode("utf-8"))
+            f.flush()
+            os.fsync(f.fileno())
+
+        root_dir = self.cart(gid)
+        backup = None
+        if os.path.lexists(root_dir):
+            backup = os.path.join(gdir, f".root-old-{time.time_ns()}")
+            os.rename(root_dir, backup)
+        try:
+            os.rename(part_dir, root_dir)
+            os.replace(inst_new, self.installed_path(gid))
+            fsync_dir(gdir)
+        except BaseException:
+            if backup and not os.path.lexists(root_dir):
+                try:
+                    os.rename(backup, root_dir)
+                except OSError:
+                    pass
+            raise
+        if backup:
+            self.trash(backup)
+
+        cover_abs = os.path.join(root_dir, cover_rel) if cover_rel else None
+        return total_bytes, digest, validation, source_rec, cover_rel, cover_abs
+
+    def cmd_moonlight_hosts(self, msg, reply=None):
+        def work():
+            try:
+                hosts = self.moonlight_store.list_hosts()
+                probed = self.moonlight_client.probe_hosts(hosts)
+                out = []
+                for h in hosts:
+                    uid = h["uuid"]
+                    info = probed.get(uid)
+                    if info is not None:
+                        if info.get("mac") and info["mac"] != h.get("mac"):
+                            updated = self.moonlight_store.update_host_address(
+                                uid, h["address"], mac=info["mac"], name=info.get("hostname") or None
+                            )
+                            if updated:
+                                h = updated
+                        pub = self.moonlight_store.public_host(
+                            h, online=True, status="online", current_game=info.get("current_game", 0)
+                        )
+                        if info.get("codecs"):
+                            pub["codecs"] = info["codecs"]
+                    else:
+                        st = "asleep" if h.get("mac") else "unreachable"
+                        pub = self.moonlight_store.public_host(h, online=False, status=st, current_game=0)
+                    out.append(pub)
+                res = {"ok": True, "hosts": out}
+            except moonlight.MoonlightError as e:
+                res = {"ok": False, "error": e.code, "detail": e.detail}
+            except Exception as e:  # noqa: BLE001
+                self.sup.events.write("moonlight_cmd_failed", cmd="moonlight_hosts", error=moonlight.redact(str(e)))
+                res = {"ok": False, "error": "internal_error", "detail": moonlight.redact(str(e))}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name="moonlight-hosts").start()
+        return None
+
+    def cmd_moonlight_discover(self, msg, reply=None):
+        def work():
+            try:
+                paired_uuids = {h["uuid"].lower() for h in self.moonlight_store.list_hosts()}
+                found = moonlight.discover_lan_hosts(
+                    probe=True,
+                    client=self.moonlight_client,
+                    avahi_bin=self.moonlight_client.avahi_bin,
+                )
+                out = []
+                for item in found:
+                    uid = (item.get("uuid") or "").lower()
+                    out.append({
+                        "uuid": uid,
+                        "name": item.get("name") or item.get("address") or "",
+                        "address": item.get("address") or "",
+                        "port": int(item.get("port") or moonlight.DEFAULT_HTTPS_PORT),
+                        "http_port": int(item.get("http_port") or moonlight.DEFAULT_HTTP_PORT),
+                        "mac": item.get("mac") or "",
+                        "paired": bool(uid and uid in paired_uuids),
+                        "online": bool(item.get("online")),
+                    })
+                res = {"ok": True, "hosts": out}
+            except moonlight.MoonlightError as e:
+                res = {"ok": False, "error": e.code, "detail": e.detail}
+            except Exception as e:  # noqa: BLE001
+                self.sup.events.write("moonlight_cmd_failed", cmd="moonlight_discover", error=moonlight.redact(str(e)))
+                res = {"ok": False, "error": "internal_error", "detail": moonlight.redact(str(e))}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name="moonlight-discover").start()
+        return None
+
+    def cmd_moonlight_pair_start(self, msg, reply=None):
+        address = msg.get("address") or msg.get("host")
+        port = msg.get("port")
+        name = msg.get("name")
+        timeout = msg.get("timeout")
+
+        def work():
+            try:
+                kw = {"port": port, "name": name}
+                if timeout is not None:
+                    kw["timeout"] = float(timeout)
+                started = self.moonlight_pair.start(address, **kw)
+                res = {"ok": True, **started}
+            except moonlight.MoonlightError as e:
+                res = {"ok": False, "error": e.code, "detail": e.detail}
+            except Exception as e:  # noqa: BLE001
+                self.sup.events.write("moonlight_cmd_failed", cmd="moonlight_pair_start", error=moonlight.redact(str(e)))
+                res = {"ok": False, "error": "internal_error", "detail": moonlight.redact(str(e))}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name="moonlight-pair-start").start()
+        return None
+
+    def cmd_moonlight_pair_cancel(self, msg):
+        return self.moonlight_pair.cancel()
+
+    def cmd_moonlight_unpair(self, msg):
+        host_uuid = str(msg.get("host_uuid") or "").strip().lower()
+        if not host_uuid:
+            return {"ok": False, "error": "bad_request", "detail": "host_uuid is required"}
+        remove_pinned = bool(msg.get("remove_pinned"))
+        running_gid = self.sup.running_game_id()
+        pinned = self._pinned_moonlight_apps(host_uuid)
+        if remove_pinned and running_gid in pinned.values():
+            return {"ok": False, "error": "running", "detail": "quit the stream first"}
+        removed = self.moonlight_store.delete_host(host_uuid)
+        self.moonlight_client.invalidate_applist(host_uuid)
+        unpinned = []
+        if remove_pinned:
+            for gid in list(pinned.values()):
+                r = self.cmd_remove({"id": gid})
+                if r.get("ok"):
+                    unpinned.append(gid)
+        elif pinned:
+            self.changed(None)
+        self.sup.events.write("moonlight_unpair", host_uuid=host_uuid, removed=removed, unpinned=unpinned)
+        return {"ok": True, "removed": removed, "unpinned": unpinned}
+
+    def cmd_moonlight_apps(self, msg, reply=None):
+        host_uuid = str(msg.get("host_uuid") or "").strip().lower()
+        force = bool(msg.get("force"))
+        if not host_uuid:
+            return {"ok": False, "error": "bad_request", "detail": "host_uuid is required"}
+
+        def work():
+            try:
+                host = self.moonlight_store.get_host(host_uuid)
+                if not host:
+                    res = {"ok": False, "error": "no_such_host", "detail": "Paired PC not found."}
+                else:
+                    info = self.moonlight_client.probe_server_info(host["address"], host["http_port"])
+                    if info is None:
+                        updated = self.moonlight_client.rediscover_host_ip(host_uuid)
+                        if updated:
+                            host = updated
+                            info = self.moonlight_client.probe_server_info(host["address"], host["http_port"])
+                    current_game = info.get("current_game", 0) if info else 0
+                    apps = self.moonlight_client.app_list(host, force=force)
+                    with self.sup.lock:
+                        pinned_map = self._pinned_moonlight_apps(host_uuid)
+                    os.makedirs(self.moonlight_covers_dir, exist_ok=True)
+                    out_apps = []
+                    for app in apps:
+                        aid = app["app_id"]
+                        cpath = self._existing_moonlight_cover(host_uuid, aid)
+                        if not cpath:
+                            try:
+                                cpath = self.moonlight_client.app_asset(
+                                    host, aid, dest_stem=self._moonlight_cover_stem(host_uuid, aid), timeout=3.0
+                                )
+                            except moonlight.MoonlightError:
+                                cpath = None
+                        gid = pinned_map.get(aid)
+                        out_apps.append({
+                            "app_id": aid,
+                            "name": app["name"],
+                            "is_hdr_supported": bool(app.get("is_hdr_supported")),
+                            "pinned": gid is not None,
+                            "game_id": gid,
+                            "cover": cpath,
+                            "running": bool(current_game and aid == current_game),
+                        })
+                    pub_host = self.moonlight_store.public_host(
+                        host,
+                        online=True,
+                        status="online",
+                        current_game=current_game,
+                    )
+                    res = {"ok": True, "host": pub_host, "current_game": current_game, "apps": out_apps}
+            except moonlight.MoonlightError as e:
+                res = {"ok": False, "error": e.code, "detail": e.detail}
+            except Exception as e:  # noqa: BLE001
+                self.sup.events.write("moonlight_cmd_failed", cmd="moonlight_apps", error=moonlight.redact(str(e)))
+                res = {"ok": False, "error": "internal_error", "detail": moonlight.redact(str(e))}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name="moonlight-apps").start()
+        return None
+
+    def cmd_moonlight_pin_app(self, msg, reply=None):
+        host_uuid = str(msg.get("host_uuid") or "").strip().lower()
+        raw_app_id = msg.get("app_id")
+        app_name_hint = msg.get("app_name")
+        if not host_uuid:
+            return {"ok": False, "error": "bad_request", "detail": "host_uuid is required"}
+        if isinstance(raw_app_id, bool):
+            return {"ok": False, "error": "bad_request", "detail": "app_id must be a positive integer"}
+        try:
+            app_id = int(raw_app_id)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "bad_request", "detail": "app_id must be a positive integer"}
+        if app_id <= 0:
+            return {"ok": False, "error": "bad_request", "detail": "app_id must be a positive integer"}
+
+        def work():
+            try:
+                host = self.moonlight_store.get_host(host_uuid)
+                if not host:
+                    res = {"ok": False, "error": "no_such_host", "detail": "Paired PC not found."}
+                else:
+                    app_name = urls.display_text(str(app_name_hint), 100) if isinstance(app_name_hint, str) and app_name_hint.strip() else ""
+                    if not app_name:
+                        try:
+                            apps = self.moonlight_client.app_list(host, force=False)
+                            match = next((a for a in apps if a["app_id"] == app_id), None)
+                            if match:
+                                app_name = urls.display_text(match["name"], 100)
+                        except moonlight.MoonlightError:
+                            pass
+                    if not app_name:
+                        app_name = f"PC App {app_id}"
+
+                    cover_bytes = None
+                    cover_ext = None
+                    existing_cover = self._existing_moonlight_cover(host_uuid, app_id)
+                    if existing_cover:
+                        try:
+                            with open(existing_cover, "rb") as cf:
+                                data = cf.read(moonlight.COVER_MAX_BYTES + 1)
+                            if len(data) <= moonlight.COVER_MAX_BYTES:
+                                for magic, suffix in moonlight.IMAGE_MAGIC:
+                                    if data.startswith(magic):
+                                        cover_bytes, cover_ext = data, suffix
+                                        break
+                        except OSError:
+                            pass
+                    if cover_bytes is None:
+                        try:
+                            cover_bytes, cover_ext = self.moonlight_client.app_asset(host, app_id, timeout=4.0)
+                        except moonlight.MoonlightError:
+                            cover_bytes, cover_ext = None, None
+
+                    ident = urls.moonlight_url(host["uuid"], app_id)
+                    gid = urls.game_id(ident)
+
+                    with self.sup.lock:
+                        if self.sup.running_game_id() == gid:
+                            res = {"ok": False, "error": "running", "detail": "quit the stream first"}
+                        else:
+                            total_bytes, digest, validation, source_rec, cover_rel, cover_abs = self._write_moonlight_tree(
+                                gid, host, app_id, app_name, cover_bytes=cover_bytes, cover_ext=cover_ext
+                            )
+                            existing = self.games.get(gid)
+                            rec = existing if existing is not None else self.new_record(ident, ident, gid)
+                            rec.update(
+                                url=ident,
+                                normalized_url=ident,
+                                state="installed",
+                                name=app_name,
+                                name_source="manifest",
+                                players=4,
+                                creator=host["name"],
+                                description=f"Streamed from {host['name']}",
+                                runtime="couchmix-moonlight",
+                                adapter="moonlight",
+                                runtime_label="Stream",
+                                online_only=True,
+                                no_local_saves=True,
+                                cover=cover_rel,
+                                cover_file=cover_abs,
+                                source=source_rec,
+                                size=total_bytes,
+                                sha256=digest,
+                                installed_at=time.time(),
+                                validation=validation,
+                                error=None,
+                                unplayable=None,
+                                partial=None,
+                                insecure=False,
+                            )
+                            self.games[gid] = rec
+                            self.write(rec)
+                            self.sup.events.write(
+                                "moonlight_pinned",
+                                id=gid,
+                                host_uuid=host["uuid"],
+                                app_id=app_id,
+                                name=app_name,
+                            )
+                            self.changed(gid)
+                            res = {"ok": True, "id": gid, "game": self.summary(rec)}
+            except (moonlight.MoonlightError, urls.BadURL) as e:
+                code = getattr(e, "code", None) or getattr(e, "reason", "bad_request")
+                res = {"ok": False, "error": code, "detail": getattr(e, "detail", str(e))}
+            except Exception as e:  # noqa: BLE001
+                self.sup.events.write("moonlight_cmd_failed", cmd="moonlight_pin_app", error=moonlight.redact(str(e)))
+                res = {"ok": False, "error": "internal_error", "detail": moonlight.redact(str(e))}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name="moonlight-pin-app").start()
+        return None
+
+    def cmd_moonlight_unpin_app(self, msg):
+        gid = msg.get("game_id") or msg.get("id")
+        if not gid:
+            host_uuid = msg.get("host_uuid")
+            app_id = msg.get("app_id")
+            if not host_uuid or app_id is None:
+                return {"ok": False, "error": "bad_request", "detail": "Provide game_id or host_uuid + app_id."}
+            try:
+                gid = urls.game_id(urls.moonlight_url(host_uuid, app_id))
+            except urls.BadURL as e:
+                return {"ok": False, "error": e.reason, "detail": e.detail}
+        rec = self.games.get(gid)
+        if not rec:
+            return {"ok": False, "error": "no_such_game"}
+        src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+        if src.get("kind") != "moonlight":
+            return {"ok": False, "error": "not_moonlight_game", "detail": "That game is not a pinned PC stream."}
+        return self.cmd_remove({"id": gid})
+
+    def cmd_moonlight_quit_remote(self, msg, reply=None):
+        host_uuid = str(msg.get("host_uuid") or "").strip().lower()
+        close_stream = bool(msg.get("close_stream"))
+        if not host_uuid:
+            return {"ok": False, "error": "bad_request", "detail": "host_uuid is required"}
+
+        def work():
+            try:
+                host = self.moonlight_store.get_host(host_uuid)
+                if not host:
+                    res = {"ok": False, "error": "no_such_host", "detail": "Paired PC not found."}
+                else:
+                    cancelled = self.moonlight_client.cancel_session(host)
+                    closed_local = False
+                    if close_stream:
+                        with self.sup.lock:
+                            g = getattr(self.sup, "game", None)
+                            if g is not None and getattr(g, "game_id", None):
+                                rec = self.games.get(g.game_id) or {}
+                                src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+                                if src.get("kind") == "moonlight" and str(src.get("host_uuid") or "").lower() == host_uuid:
+                                    q_res = self.sup.quit(force=False)
+                                    closed_local = bool(q_res.get("ok"))
+                    self.sup.events.write(
+                        "moonlight_quit_remote",
+                        host_uuid=host_uuid,
+                        cancelled=cancelled,
+                        closed_local=closed_local,
+                    )
+                    res = {"ok": True, "cancelled": cancelled, "closed_stream": closed_local}
+            except moonlight.MoonlightError as e:
+                res = {"ok": False, "error": e.code, "detail": e.detail}
+            except Exception as e:  # noqa: BLE001
+                self.sup.events.write("moonlight_cmd_failed", cmd="moonlight_quit_remote", error=moonlight.redact(str(e)))
+                res = {"ok": False, "error": "internal_error", "detail": moonlight.redact(str(e))}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name="moonlight-quit-remote").start()
+        return None
+
+    def cmd_moonlight_settings_get(self, msg):
+        gid = msg.get("game_id") or msg.get("id")
+        settings = self.moonlight_store.load_settings()
+        override = None
+        host_codecs = None
+        if gid:
+            rec = self.games.get(gid)
+            if not rec:
+                return {"ok": False, "error": "no_such_game"}
+            override = rec.get("stream_preset") if isinstance(rec.get("stream_preset"), dict) else None
+            src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+            if src.get("kind") == "moonlight" and src.get("host_uuid"):
+                host = self.moonlight_store.get_host(src["host_uuid"])
+                if host:
+                    host_codecs = host.get("codecs")
+        effective = moonlight.resolve_stream_settings(
+            settings,
+            game_override=override,
+            host_codecs=host_codecs,
+            **self._moonlight_env_params(),
+        )
+        return {"ok": True, "settings": settings, "effective": effective, "game_override": override}
+
+    def cmd_moonlight_settings_set(self, msg):
+        gid = msg.get("game_id") or msg.get("id")
+        raw = msg.get("settings")
+        try:
+            if gid:
+                rec = self.games.get(gid)
+                if not rec:
+                    return {"ok": False, "error": "no_such_game"}
+                src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+                if src.get("kind") != "moonlight":
+                    return {"ok": False, "error": "not_moonlight_game", "detail": "Stream presets apply only to PC stream games."}
+                if raw is None or (isinstance(raw, dict) and (not raw or raw.get("reset"))):
+                    rec["stream_preset"] = None
+                else:
+                    rec["stream_preset"] = moonlight.normalize_settings(raw, partial=True)
+                self.write(rec)
+                self.changed(gid)
+                settings = self.moonlight_store.load_settings()
+                host = self.moonlight_store.get_host(src.get("host_uuid"))
+                effective = moonlight.resolve_stream_settings(
+                    settings,
+                    game_override=rec["stream_preset"],
+                    host_codecs=host.get("codecs") if host else None,
+                    **self._moonlight_env_params(),
+                )
+                return {"ok": True, "settings": settings, "effective": effective, "game_override": rec["stream_preset"]}
+            if not isinstance(raw, dict):
+                return {"ok": False, "error": "bad_settings", "detail": "settings must be an object"}
+            saved = self.moonlight_store.save_settings(raw)
+            effective = moonlight.resolve_stream_settings(saved, **self._moonlight_env_params())
+            return {"ok": True, "settings": saved, "effective": effective, "game_override": None}
+        except moonlight.MoonlightError as e:
+            return {"ok": False, "error": e.code, "detail": e.detail}
+
     # ── downloads ──
     def start_download(self, gid, job=None, allow_update=False, pending_source=None, pending_meta=None):
         rec = self.games[gid]
@@ -2454,7 +3093,7 @@ class Library:
                 url = rec.get("normalized_url")
                 if not isinstance(url, str) or urls.game_id(url) != name:
                     raise ValueError("its URL isn't this game's")
-                if not urls.is_itch_uri(url):
+                if not urls.is_itch_uri(url) and not urls.is_moonlight_url(url):
                     urls.normalize(url)
             except (OSError, ValueError, RecursionError) as e:
                 # No record: the add was cut off before game.json landed
@@ -2526,7 +3165,7 @@ class Library:
                 shutil.rmtree(path, ignore_errors=True)
                 notes.append(("trash_emptied", "caches/" + name))
                 continue
-            if name in ("itch-covers", "itch-meta.json"):
+            if name in ("itch-covers", "itch-meta.json", "moonlight-covers"):
                 continue
             if name.startswith("dev-") and name[4:] in dev:
                 continue
@@ -2549,14 +3188,16 @@ class Library:
         if self.clear_half_install(gid):
             notes.append(("half_install_removed", gid))
         u = rec.get("unplayable") or {}
+        src_kind = (rec.get("source") or {}).get("kind") if isinstance(rec.get("source"), dict) else None
+        is_moonlight = src_kind == "moonlight"
         inst = self.installed_info(gid)
         if inst is not None:
             same = inst["sha256"] == rec.get("sha256")
             if rec["state"] == "installed" and same:
                 # Installed for a format or runtime this console no longer
                 # has: refused now, so its page says why before anyone
-                # presses Play.
-                refusal = validate.runtime_refusal((rec.get("validation") or {}).get("manifest"))
+                # presses Play. Console-owned Moonlight stream tiles are allowed.
+                refusal = None if is_moonlight else validate.runtime_refusal((rec.get("validation") or {}).get("manifest"))
                 if refusal is None:
                     return
                 self.remove_tree(gid)
@@ -2571,7 +3212,7 @@ class Library:
                 # adopted below, and the runner judges it on Play.
                 if u.get("reason") not in RUNTIME_REASONS:
                     return
-                refusal = validate.runtime_refusal(inst["validation"].get("manifest"))
+                refusal = None if is_moonlight else validate.runtime_refusal(inst["validation"].get("manifest"))
                 if refusal:
                     if (u["reason"], u.get("detail")) != refusal:
                         self.set_unplayable(rec, *refusal, "runner")
@@ -2582,7 +3223,7 @@ class Library:
             # after its full check, so what it says is taken, judged again
             # only for the format and runtime.
             res = inst["validation"]
-            refusal = validate.runtime_refusal(res.get("manifest"))
+            refusal = None if is_moonlight else validate.runtime_refusal(res.get("manifest"))
             if refusal:
                 self.remove_tree(gid)
                 self.apply_validation(rec, res)

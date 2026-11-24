@@ -196,6 +196,17 @@ def page_meta(obj, url):
 # (runner/manifest.py). The store judges these again at every start, so a
 # console that gains a runtime takes its carts.
 RUNTIME_REASONS = ("format_unsupported", "runtime_unsupported")
+_INTERNAL_ONLY_RUNTIMES = frozenset(("couchmix-moonlight",))
+
+
+def _check_untrusted_runtime(obj):
+    if not isinstance(obj, dict):
+        return
+    rt = obj.get("runtime")
+    internal = getattr(mf, "INTERNAL_RUNTIMES", _INTERNAL_ONLY_RUNTIMES)
+    if isinstance(rt, str) and (rt in internal or rt in _INTERNAL_ONLY_RUNTIMES):
+        raise Refused("runtime_unsupported",
+                      f"{rt} is a console-only streaming runtime and cannot be used by cartridges")
 
 
 def runtime_refusal(obj):
@@ -204,6 +215,7 @@ def runtime_refusal(obj):
     if not isinstance(obj, dict):
         return None
     try:
+        _check_untrusted_runtime(obj)
         mf.Manifest(obj)
     except Refused as r:
         if r.reason in RUNTIME_REASONS:
@@ -547,6 +559,7 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None):
         obj = _read_manifest(z, files, caps)
         res["manifest"] = obj
         meta = res["meta"] = page_meta(obj, url)
+        _check_untrusted_runtime(obj)
         m = mf.Manifest(obj)
         res["runtime"] = meta["runtime"] = m.runtime
         meta["adapter"] = m.adapter
@@ -740,7 +753,9 @@ def extract(path, dest, progress=None, metrics=None):
         with zipfile.ZipFile(path) as z:
             infos = z.infolist()
             files, dirs = _check_tree(infos)
-            man = mf.Manifest(_read_manifest(z, files, CAPS))
+            raw_man = _read_manifest(z, files, CAPS)
+            _check_untrusted_runtime(raw_man)
+            man = mf.Manifest(raw_man)
             exe = None if man.is_builtin_runtime else man.exec[0]
             total = sum(i.file_size for i in files.values())
             os.mkdir(dest, 0o755)
