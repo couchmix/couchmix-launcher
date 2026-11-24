@@ -155,6 +155,8 @@ class MoonlightMixin:
     def init_moonlight(self):
         self.ml_hosts = []
         self.ml_hosts_loaded = False
+        self.ml_hosts_requested = False
+        self.ml_auto_route_browse = False
         self.ml_settings = {
             "preset": "auto",
             "resolution": "1920x1080",
@@ -167,6 +169,11 @@ class MoonlightMixin:
         }
         self.ml_effective = {}
         self.ml_game_overrides = {}  # game_id -> override dict or None
+        self.ml_pending_unpin = None  # {"host_uuid", "app_id", "game_id"}
+        self.ml_pending_unpins = []
+        self.ml_pending_settings = []  # FIFO of {"kind", "game_id", "prev", ...}
+        self.ml_pending_game_preset = None  # {"game_id", "prev", "new"}
+        self.ml_pending_quit_remote = None  # host_uuid
         # Pairing screen (MoonlightPair.qml)
         self.ml_pair_from = "all"
         self.ml_pair_mode = "discover"  # discover | manual_ip | pin | paired | failed
@@ -176,7 +183,7 @@ class MoonlightMixin:
         self.ml_pair_sel = 0
         self.ml_pair_kb = None
         self.ml_pair_ip_error = ""
-        self.ml_pair_target = {}  # {address, port, name}
+        self.ml_pair_target = {}  # {address, http_port, name}
         self.ml_pair_state = {}
         self.ml_pair_post_sel = 0
         self.ml_pair_pinned_steam = False
@@ -201,7 +208,9 @@ class MoonlightMixin:
 
     def refresh_moonlight_hosts(self):
         if self.sup.up:
-            return self.sup.send(cmd="moonlight_hosts")
+            if self.sup.send(cmd="moonlight_hosts"):
+                self.ml_hosts_requested = True
+                return True
         return False
 
     def refresh_moonlight_settings(self, game_id=None):
@@ -214,6 +223,29 @@ class MoonlightMixin:
         self.refresh_moonlight_hosts()
         self.refresh_moonlight_settings(game_id=gid)
 
+    def sync_moonlight_pinned_from_library(self):
+        """Reconcile cached Browse app pinned state against the live library."""
+        if not self.ml_apps:
+            return
+        by_pair = {}
+        live_ids = set()
+        for g in self.games:
+            gid = g.get("id")
+            if gid:
+                live_ids.add(gid)
+            src = lib.moonlight_source(g)
+            if src and src.get("host_uuid") and src.get("app_id") is not None:
+                by_pair[(src["host_uuid"], src["app_id"])] = gid
+        for huuid, apps in self.ml_apps.items():
+            for a in apps:
+                key = (huuid, a.get("app_id"))
+                if key in by_pair:
+                    a["pinned"] = True
+                    a["game_id"] = by_pair[key]
+                elif a.get("game_id") and a["game_id"] not in live_ids:
+                    a["pinned"] = False
+                    a["game_id"] = None
+
     # ── Entry point: Stream from PC ──
     def open_moonlight(self, back_to=None):
         """Stream from PC entry point: browse if PCs are paired, otherwise pair."""
@@ -221,12 +253,16 @@ class MoonlightMixin:
         if origin is None:
             origin = self.screen if self.screen in ("home", "all", "add", "settings") else "home"
         if self.ml_hosts:
+            self.ml_auto_route_browse = False
             self.open_moonlight_browse(back_to=origin)
         else:
+            auto_route = not self.ml_hosts_loaded
             self.open_moonlight_pair(back_to=origin)
+            self.ml_auto_route_browse = auto_route
 
     # ── Pairing screen (MoonlightPair.qml) ──
     def open_moonlight_pair(self, back_to=None):
+        self.ml_auto_route_browse = False
         if back_to is not None:
             self.ml_pair_from = back_to
         elif self.screen in ("home", "all", "add", "settings", "moonlight_browse"):
@@ -250,8 +286,10 @@ class MoonlightMixin:
             self.ml_discovering = False
             self.ml_discover_error = "The console isn't answering."
 
-    def start_moonlight_pair(self, address, port=None, name=None):
-        self.ml_pair_target = {"address": address, "port": port, "name": name or address}
+    def start_moonlight_pair(self, address, port=None, name=None, http_port=None):
+        self.ml_auto_route_browse = False
+        pair_port = http_port if http_port is not None else port
+        self.ml_pair_target = {"address": address, "http_port": pair_port, "name": name or address}
         self.ml_pair_mode = "pin"
         self.ml_pair_state = {
             "state": "starting",
@@ -265,8 +303,8 @@ class MoonlightMixin:
         self.ml_pair_post_sel = 0
         self.ml_pair_pinned_steam = False
         req = {"cmd": "moonlight_pair_start", "address": address}
-        if port is not None:
-            req["port"] = port
+        if pair_port is not None:
+            req["http_port"] = pair_port
         if name:
             req["name"] = name
         if not self.sup.send(**req):
@@ -281,6 +319,7 @@ class MoonlightMixin:
         self.ml_pair_mode = "discover"
 
     def close_moonlight_pair(self):
+        self.ml_auto_route_browse = False
         if self.ml_pair_mode == "pin":
             self.sup.send(cmd="moonlight_pair_cancel")
         self.ml_pair_kb = None
@@ -297,6 +336,7 @@ class MoonlightMixin:
             self.set_screen("home")
 
     def open_moonlight_manual_ip(self):
+        self.ml_auto_route_browse = False
         kb = osk.Keyboard("")
         kb.prefill = ""
         self.ml_pair_kb = kb
@@ -317,7 +357,7 @@ class MoonlightMixin:
             return
         self.ml_pair_ip_error = ""
         self.ml_pair_kb = None
-        self.start_moonlight_pair(addr, port=port)
+        self.start_moonlight_pair(addr, http_port=port)
 
     def _pair_discover_rows(self):
         rows = []
@@ -368,7 +408,11 @@ class MoonlightMixin:
                     if row.get("paired") and h.get("uuid") and self.ml_host(h["uuid"]):
                         self.open_moonlight_browse(host_uuid=h["uuid"], back_to=self.ml_pair_from)
                     else:
-                        self.start_moonlight_pair(h.get("address") or "", port=h.get("port"), name=h.get("name"))
+                        self.start_moonlight_pair(
+                            h.get("address") or "",
+                            http_port=h.get("http_port"),
+                            name=h.get("name"),
+                        )
             return
 
         if mode == "manual_ip":
@@ -445,7 +489,7 @@ class MoonlightMixin:
                 if i == 0 and self.ml_pair_target.get("address"):
                     self.start_moonlight_pair(
                         self.ml_pair_target["address"],
-                        port=self.ml_pair_target.get("port"),
+                        http_port=self.ml_pair_target.get("http_port"),
                         name=self.ml_pair_target.get("name"),
                     )
                 else:
@@ -621,7 +665,11 @@ class MoonlightMixin:
                 req = {"cmd": "moonlight_unpin_app", "host_uuid": huuid, "app_id": app["app_id"]}
                 if gid:
                     req["game_id"] = gid
-                if not self.sup.send(**req):
+                pending_unpin = {"host_uuid": huuid, "app_id": app["app_id"], "game_id": gid}
+                if self.sup.send(**req):
+                    self.ml_pending_unpin = pending_unpin
+                    self.ml_pending_unpins.append(pending_unpin)
+                else:
                     self.say("The console isn't answering. Try again in a moment.")
             else:
                 if not self.sup.send(cmd="moonlight_pin_app", host_uuid=huuid,
@@ -789,15 +837,23 @@ class MoonlightMixin:
             self.open_picker(what)
             return True
         if what == "ml_wol":
+            prev = dict(self.ml_settings)
             val = not bool(self.ml_settings.get("wol_enabled", True))
             self.ml_settings["wol_enabled"] = val
-            if not self.sup.send(cmd="moonlight_settings_set", settings={"wol_enabled": val}):
+            if self.sup.send(cmd="moonlight_settings_set", settings={"wol_enabled": val}):
+                self.ml_pending_settings.append({"kind": "global", "game_id": None, "prev": prev})
+            else:
+                self.ml_settings = prev
                 self.say("The console isn't answering. Try again in a moment.")
             return True
         if what == "ml_stats":
+            prev = dict(self.ml_settings)
             val = not bool(self.ml_settings.get("stats_overlay", False))
             self.ml_settings["stats_overlay"] = val
-            if not self.sup.send(cmd="moonlight_settings_set", settings={"stats_overlay": val}):
+            if self.sup.send(cmd="moonlight_settings_set", settings={"stats_overlay": val}):
+                self.ml_pending_settings.append({"kind": "global", "game_id": None, "prev": prev})
+            else:
+                self.ml_settings = prev
                 self.say("The console isn't answering. Try again in a moment.")
             return True
         return False
@@ -859,23 +915,38 @@ class MoonlightMixin:
                 self.log("confirm_open", cmd="ml_unpair", id=huuid)
             return True
         if kind == "ml_preset":
+            prev = dict(self.ml_settings)
             patch = dict(PRESET_PARAMS.get(chosen, {"preset": chosen}))
             self.ml_settings.update(patch)
-            if not self.sup.send(cmd="moonlight_settings_set", settings=patch):
+            if self.sup.send(cmd="moonlight_settings_set", settings=patch):
+                self.ml_pending_settings.append({"kind": "global", "game_id": None, "prev": prev})
+            else:
+                self.ml_settings = prev
                 self.say("The console isn't answering. Try again in a moment.")
             return True
         if kind == "ml_codec":
+            prev = dict(self.ml_settings)
             self.ml_settings["codec"] = chosen
-            if not self.sup.send(cmd="moonlight_settings_set", settings={"codec": chosen}):
+            if self.sup.send(cmd="moonlight_settings_set", settings={"codec": chosen}):
+                self.ml_pending_settings.append({"kind": "global", "game_id": None, "prev": prev})
+            else:
+                self.ml_settings = prev
                 self.say("The console isn't answering. Try again in a moment.")
             return True
         if kind == "ml_bitrate":
+            prev = dict(self.ml_settings)
             self.ml_settings["bitrate_kbps"] = int(chosen)
-            if not self.sup.send(cmd="moonlight_settings_set", settings={"bitrate_kbps": int(chosen)}):
+            if self.sup.send(cmd="moonlight_settings_set", settings={"bitrate_kbps": int(chosen)}):
+                self.ml_pending_settings.append({"kind": "global", "game_id": None, "prev": prev})
+            else:
+                self.ml_settings = prev
                 self.say("The console isn't answering. Try again in a moment.")
             return True
         if kind == "ml_game_preset":
             gid = p.get("game_id")
+            had_prev = gid in self.ml_game_overrides
+            raw_prev = self.ml_game_overrides.get(gid)
+            prev_ov = dict(raw_prev) if isinstance(raw_prev, dict) else raw_prev
             if chosen == "default":
                 self.ml_game_overrides[gid] = None
                 payload = None
@@ -883,7 +954,16 @@ class MoonlightMixin:
                 patch = dict(PRESET_PARAMS.get(chosen, {"preset": chosen}))
                 self.ml_game_overrides[gid] = patch
                 payload = patch
-            if not self.sup.send(cmd="moonlight_settings_set", game_id=gid, settings=payload):
+            if self.sup.send(cmd="moonlight_settings_set", game_id=gid, settings=payload):
+                self.ml_pending_game_preset = {"game_id": gid, "prev": prev_ov, "new": payload}
+                self.ml_pending_settings.append({
+                    "kind": "game", "game_id": gid, "had_prev": had_prev, "prev": prev_ov, "new": payload,
+                })
+            else:
+                if had_prev:
+                    self.ml_game_overrides[gid] = prev_ov
+                else:
+                    self.ml_game_overrides.pop(gid, None)
                 self.say("The console isn't answering. Try again in a moment.")
             return True
         return False
@@ -931,15 +1011,39 @@ class MoonlightMixin:
             return host_status_of(host)[1]
         return "Asleep" if src.get("mac") else "Unreachable"
 
+    def moonlight_is_running_remote(self, rec):
+        src = lib.moonlight_source(rec)
+        huuid = src.get("host_uuid")
+        app_id = _safe_int(src.get("app_id"), 0)
+        if not huuid or app_id <= 0:
+            return False
+        host = self.ml_host(huuid)
+        if not host:
+            return False
+        st_key, _, _ = host_status_of(host)
+        if st_key != "online":
+            return False
+        cur = _safe_int(host.get("current_game"), 0) or _safe_int(self.ml_apps_current.get(huuid), 0)
+        return cur == app_id
+
     def moonlight_quit_remote(self, gid, source="options"):
         rec = self.game_rec(gid) or {}
         src = lib.moonlight_source(rec)
         huuid = src.get("host_uuid")
-        self.log("moonlight_quit_remote_press", source=source, game=gid, host_uuid=huuid)
+        is_local_paused = ("game", gid) == self.paused_key()
+        self.log("moonlight_quit_remote_press", source=source, game=gid, host_uuid=huuid,
+                 close_stream=is_local_paused)
         if not huuid:
-            return self.close_suspended(source)
-        if self.sup.send(cmd="moonlight_quit_remote", host_uuid=huuid, close_stream=True):
-            self.closing = True
+            if is_local_paused:
+                return self.close_suspended(source)
+            return
+        req = {"cmd": "moonlight_quit_remote", "host_uuid": huuid}
+        if is_local_paused:
+            req["close_stream"] = True
+        if self.sup.send(**req):
+            self.ml_pending_quit_remote = huuid
+            if is_local_paused:
+                self.closing = True
         else:
             self.say("The console isn't answering. Try again in a moment.")
 
@@ -950,17 +1054,32 @@ class MoonlightMixin:
         Returns True when handled (suppressing generic crash toast).
         """
         self.ml_waking = None
+        is_rejected = msg.get("event") == "rejected"
+        raw_reason = msg.get("reason") if isinstance(msg.get("reason"), str) else ""
         stream_reason = msg.get("stream_disconnect_reason")
         reconnectable = msg.get("reconnectable") is True
-        if not isinstance(stream_reason, str) and not reconnectable:
-            return False
         gid = msg.get("game_id") or msg.get("game") or msg.get("id")
+        if not isinstance(gid, str) or not gid:
+            gid = (self.starting or {}).get("game") or ""
         gid = gid if isinstance(gid, str) and gid else ""
         rec = self.game_rec(gid) if gid else None
+        is_ml = lib.is_moonlight(rec) if rec else False
+
+        ml_reasons = ("host_unreachable", "host_not_paired", "cert_mismatch", "moonlight_offline")
+        if not isinstance(stream_reason, str) and not reconnectable:
+            if is_rejected and raw_reason in ml_reasons:
+                stream_reason = raw_reason
+                if raw_reason in ("host_unreachable", "moonlight_offline"):
+                    reconnectable = True
+            else:
+                return False
+        elif is_rejected and not isinstance(stream_reason, str) and raw_reason in ml_reasons:
+            stream_reason = raw_reason
+
         src = lib.moonlight_source(rec)
         host_name = msg.get("host_name") if isinstance(msg.get("host_name"), str) and msg.get("host_name") else (
             src.get("host_name") or "your PC")
-        if msg.get("event") == "rejected":
+        if is_rejected:
             self.launch_failed()
         if reconnectable:
             self.confirm = {
@@ -969,16 +1088,24 @@ class MoonlightMixin:
                 "name": self.name_of(gid) if gid and rec else host_name,
                 "host_name": host_name,
                 "reason": stream_reason or "network_lost",
+                "rejected": is_rejected,
             }
-            self.log("moonlight_disconnect_dialog", game=gid, host_name=host_name, reason=stream_reason)
+            self.log("moonlight_disconnect_dialog", game=gid, host_name=host_name, reason=stream_reason,
+                     rejected=is_rejected)
         elif stream_reason == "clean_disconnect":
             pass  # Player disconnected cleanly; no crash toast.
         elif stream_reason == "remote_closed":
             self.say(f"{self.title_of(msg)} closed on {host_name}.", quiet=True)
         elif stream_reason == "decoder_init_failed":
             self.say(f"Couldn't start video decoder for {host_name}. Try another codec in Settings > PC Streaming.")
-        elif stream_reason == "host_unreachable":
+        elif stream_reason == "host_not_paired":
+            self.say(f"{host_name} isn't paired anymore. Pair it again in Settings > PC Streaming.")
+        elif stream_reason == "cert_mismatch":
+            self.say(f"Couldn't verify {host_name}'s security certificate. Re-pair it in Settings > PC Streaming.")
+        elif stream_reason in ("host_unreachable", "moonlight_offline"):
             self.say(f"Couldn't reach {host_name}. Check that your PC is awake and Sunshine is running.")
+        elif is_ml and is_rejected:
+            self.say(f"Couldn't connect to {host_name}.")
         else:
             self.say(f"Lost connection to {host_name}.")
         self.sup.send(cmd="list")
@@ -1044,6 +1171,9 @@ class MoonlightMixin:
             return True
 
         if rt == "moonlight_hosts":
+            self.ml_hosts_requested = False
+            auto_route = self.ml_auto_route_browse
+            self.ml_auto_route_browse = False
             if msg.get("ok"):
                 hosts = msg.get("hosts")
                 self.ml_hosts = [dict(h) for h in hosts if isinstance(h, dict) and isinstance(h.get("uuid"), str)] \
@@ -1051,6 +1181,9 @@ class MoonlightMixin:
                 self.ml_hosts_loaded = True
                 if self.ml_browse_host_uuid and not self.ml_host(self.ml_browse_host_uuid):
                     self.ml_browse_host_uuid = self.ml_hosts[0]["uuid"] if self.ml_hosts else None
+                if (auto_route and self.ml_hosts and self.screen == "moonlight_pair"
+                        and self.ml_pair_mode == "discover"):
+                    self.open_moonlight_browse(back_to=self.ml_pair_from)
             return True
 
         if rt == "moonlight_discover":
@@ -1142,11 +1275,21 @@ class MoonlightMixin:
             return True
 
         if rt == "moonlight_unpin_app":
+            pending = self.ml_pending_unpins.pop(0) if self.ml_pending_unpins else self.ml_pending_unpin
+            self.ml_pending_unpin = self.ml_pending_unpins[0] if self.ml_pending_unpins else None
             if msg.get("ok"):
-                gid = msg.get("game_id") or msg.get("id")
-                huuid = msg.get("host_uuid")
+                gid = msg.get("game_id") or msg.get("id") or (pending or {}).get("game_id")
+                huuid = msg.get("host_uuid") or (pending or {}).get("host_uuid")
                 aid = msg.get("app_id")
+                if aid is None and pending:
+                    aid = pending.get("app_id")
                 if gid:
+                    rec = self.game_rec(gid)
+                    if rec and (not huuid or aid is None):
+                        src = lib.moonlight_source(rec)
+                        huuid = huuid or src.get("host_uuid")
+                        if aid is None:
+                            aid = src.get("app_id")
                     self.games = [g for g in self.games if g.get("id") != gid]
                     if self.page == gid and self.screen == "game":
                         self.close_game()
@@ -1162,7 +1305,22 @@ class MoonlightMixin:
             return True
 
         if rt == "moonlight_quit_remote":
-            if not msg.get("ok"):
+            huuid = self.ml_pending_quit_remote
+            self.ml_pending_quit_remote = None
+            if msg.get("ok"):
+                if huuid:
+                    self.ml_apps_current[huuid] = 0
+                    for h in self.ml_hosts:
+                        if h.get("uuid") == huuid:
+                            h["current_game"] = 0
+                    for a in self.ml_apps.get(huuid, []):
+                        a["running"] = False
+                if not msg.get("closed_stream"):
+                    self.say("Closed the game on your PC.", quiet=True)
+                self.refresh_moonlight_hosts()
+                if huuid and huuid in self.ml_apps:
+                    self.fetch_moonlight_apps(huuid, force=True)
+            else:
                 self.closing = False
                 self.say(msg.get("detail") or msg.get("error") or "Couldn't quit the PC game.")
             return True
@@ -1171,7 +1329,7 @@ class MoonlightMixin:
             if msg.get("ok"):
                 if isinstance(msg.get("settings"), dict):
                     self.ml_settings.update(msg["settings"])
-                if isinstance(msg.get("effective"), dict):
+                if isinstance(msg.get("effective"), dict) and not msg.get("game_id"):
                     self.ml_effective = dict(msg["effective"])
                 gid = msg.get("game_id") or (self.page if self.screen == "game" else None)
                 if gid and "game_override" in msg:
@@ -1179,16 +1337,37 @@ class MoonlightMixin:
             return True
 
         if rt == "moonlight_settings_set":
+            pending = self.ml_pending_settings.pop(0) if self.ml_pending_settings else None
+            if pending and pending.get("kind") == "game":
+                self.ml_pending_game_preset = next(
+                    ({"game_id": x["game_id"], "prev": x["prev"], "new": x["new"]}
+                     for x in self.ml_pending_settings if x.get("kind") == "game"),
+                    None,
+                )
+            gid = msg.get("game_id") or (pending.get("game_id") if pending and pending.get("kind") == "game" else None)
             if msg.get("ok"):
-                if isinstance(msg.get("settings"), dict) and not msg.get("game_id"):
-                    self.ml_settings.update(msg["settings"])
-                if isinstance(msg.get("effective"), dict):
-                    self.ml_effective = dict(msg["effective"])
-                if msg.get("game_id") and "game_override" in msg:
-                    ov = msg.get("game_override")
-                    self.ml_game_overrides[msg["game_id"]] = dict(ov) if isinstance(ov, dict) else None
+                if gid:
+                    if "game_override" in msg:
+                        ov = msg.get("game_override")
+                        self.ml_game_overrides[gid] = dict(ov) if isinstance(ov, dict) else None
+                else:
+                    if isinstance(msg.get("settings"), dict):
+                        self.ml_settings.update(msg["settings"])
+                    if isinstance(msg.get("effective"), dict):
+                        self.ml_effective = dict(msg["effective"])
             else:
-                self.say(msg.get("detail") or msg.get("error") or "Couldn't save streaming settings.")
+                if pending:
+                    if pending.get("kind") == "global" and isinstance(pending.get("prev"), dict):
+                        self.ml_settings = dict(pending["prev"])
+                    elif pending.get("kind") == "game":
+                        pgid = pending.get("game_id")
+                        if pgid:
+                            if pending.get("had_prev"):
+                                self.ml_game_overrides[pgid] = pending.get("prev")
+                            else:
+                                self.ml_game_overrides.pop(pgid, None)
+                self.refresh_moonlight_settings(game_id=gid)
+                self.say(msg.get("detail") or "Couldn't save streaming settings.")
             return True
 
         return False

@@ -115,13 +115,15 @@ class MoonlightScreens(Base, unittest.TestCase):
             self.assertTrue(self.pump(lambda: not la.ml_discovering))
             self.both("moonlight-pair-discover")
             self.tap("a")
-            self.assertTrue(self.pump(lambda: la.moonlight_pair_view().get("pin") == "4829"))
+            self.assertTrue(self.pump(lambda: la.moonlight_pair_view().get("pin") == "4829"
+                                      and self.item("moonlightPin").property("text") == "4 8 2 9"))
             self.assertEqual(self.item("moonlightPin").property("text"), "4 8 2 9")
             self.both("moonlight-pair-pin")
 
             # 2. MoonlightBrowse with multi-PC switcher & active session banner
             la.open_moonlight_browse(host_uuid=HOST_1["uuid"], back_to="home")
-            self.assertTrue(self.pump(lambda: len(la.moonlight_browse_view().get("apps", [])) == 2))
+            self.assertTrue(self.pump(lambda: len(la.moonlight_browse_view().get("apps", [])) == 2
+                                      and self.item("moonlightActiveSession").isVisible()))
             self.assertTrue(self.item("moonlightActiveSession").isVisible())
             self.both("moonlight-browse")
 
@@ -134,8 +136,7 @@ class MoonlightScreens(Base, unittest.TestCase):
             # 4. Streamed GamePage
             la.games.insert(0, dict(ML_GAME))
             la.open_game("ml_steam_1")
-            self.pump(timeout=0.2)
-            self.assertTrue(self.item("streamBadge").isVisible())
+            self.assertTrue(self.pump(lambda: self.item("streamBadge").isVisible()))
             self.both("game-page-moonlight")
 
             # 5. Wake-on-LAN Launching progress
@@ -145,8 +146,8 @@ class MoonlightScreens(Base, unittest.TestCase):
                 "host_uuid": HOST_1["uuid"], "host_name": "Living Room PC",
                 "state": "waking", "elapsed_s": 15, "timeout_s": 45,
             })
-            self.assertEqual(self.item("launchTitle").property("text"), "Waking Living Room PC...")
-            self.assertTrue(self.item("launchProgressFill").isVisible())
+            self.assertTrue(self.pump(lambda: self.item("launchTitle").property("text") == "Waking Living Room PC..."
+                                      and self.item("launchProgressFill").isVisible()))
             self.both("launching-wol")
 
 
