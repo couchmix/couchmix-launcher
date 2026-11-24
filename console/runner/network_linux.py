@@ -56,6 +56,8 @@ FORBIDDEN4 = ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
 # Dedicated LAN streaming scope for the console-owned couchmix-moonlight
 # runtime only (docs/MILESTONE_023.md). Public-internet cart policy above
 # remains completely unchanged.
+DEFAULT_LAN_STREAM_HTTPS_PORT = 47984
+DEFAULT_LAN_STREAM_HTTP_PORT = 47989
 LAN_STREAM_TCP_PORTS = (47984, 47989, 48010)
 LAN_STREAM_UDP_PORTS = (47998, 47999, 48000, 48010)
 LAN_STREAM_FORBIDDEN4 = (
@@ -74,6 +76,24 @@ _LAN_STREAM_FORBIDDEN_HOSTS = frozenset((
 
 class NetworkError(RuntimeError):
     """A fail-closed network setup or control failure."""
+
+
+def lan_stream_ports(https_port=DEFAULT_LAN_STREAM_HTTPS_PORT, http_port=DEFAULT_LAN_STREAM_HTTP_PORT):
+    """Validate and derive Sunshine TCP and UDP ports for lan_stream.
+
+    Default (https_port=47984, http_port=47989) yields:
+      TCP: (47984, 47989, 48010)
+      UDP: (47998, 47999, 48000, 48010)
+    """
+    if type(https_port) is not int or not 1 <= https_port <= 65535:
+        raise NetworkError(f"invalid lan_stream https_port: {https_port!r}")
+    if type(http_port) is not int or not 1 <= http_port <= 65535:
+        raise NetworkError(f"invalid lan_stream http_port: {http_port!r}")
+    if http_port + 21 > 65535:
+        raise NetworkError(f"lan_stream http_port derived ports exceed 65535: {http_port}")
+    tcp_ports = tuple(sorted({https_port, http_port, http_port + 21}))
+    udp_ports = tuple(sorted({http_port + 9, http_port + 10, http_port + 11, http_port + 21}))
+    return tcp_ports, udp_ports
 
 
 def validate_lan_stream_host(host):
@@ -510,19 +530,22 @@ def _replace_rules(values, published_at=None, now=None):
     return "\n".join(commands) + "\n"
 
 
-def _lan_stream_rules(host, generation):
+def _lan_stream_rules(host, generation, *,
+                      https_port=DEFAULT_LAN_STREAM_HTTPS_PORT,
+                      http_port=DEFAULT_LAN_STREAM_HTTP_PORT):
     """Strict default-drop nftables ruleset for couchmix-moonlight lan_stream.
 
     Allows ONLY established/related return traffic + outbound TCP to <host> on
-    LAN_STREAM_TCP_PORTS and outbound UDP to <host> on LAN_STREAM_UDP_PORTS via
+    Sunshine's TCP ports and outbound UDP to <host> on Sunshine's UDP ports via
     cmx0. Blocks DNS, loopback (127.0.0.1), pasta gateway (10.0.2.2), TAP
     (10.0.2.100), every other LAN IP, and the public internet.
     """
     if type(generation) is not int or not 1 <= generation <= 0x7FFFFFFF:
         raise ValueError("invalid network generation")
     target = validate_lan_stream_host(host)
-    tcp_ports = ", ".join(str(p) for p in LAN_STREAM_TCP_PORTS)
-    udp_ports = ", ".join(str(p) for p in LAN_STREAM_UDP_PORTS)
+    tcp_tuple, udp_tuple = lan_stream_ports(https_port=https_port, http_port=http_port)
+    tcp_ports = ", ".join(str(p) for p in tcp_tuple)
+    udp_ports = ", ".join(str(p) for p in udp_tuple)
     return f"""add table inet {TABLE}
 add set inet {TABLE} active {{ type nf_proto; elements = {{ ipv4 }}; }}
 add chain inet {TABLE} gate
@@ -560,13 +583,18 @@ class LanStreamBackend:
     exposes DNS, loopback, pasta gateway, other LAN hosts, or public internet.
     """
 
-    def __init__(self, target_pid, host, namespace_ids=None, generation=1, setup_timeout=3.0):
+    def __init__(self, target_pid, host, namespace_ids=None, generation=1, setup_timeout=3.0, *,
+                 https_port=DEFAULT_LAN_STREAM_HTTPS_PORT,
+                 http_port=DEFAULT_LAN_STREAM_HTTP_PORT):
         if type(target_pid) is not int or target_pid <= 0:
             raise ValueError("invalid network namespace process")
         if type(generation) is not int or not 1 <= generation <= 0x7FFFFFFF:
             raise ValueError("invalid network generation")
         self.target_pid = target_pid
         self.host = validate_lan_stream_host(host)
+        self.tcp_ports, self.udp_ports = lan_stream_ports(https_port=https_port, http_port=http_port)
+        self.https_port = https_port
+        self.http_port = http_port
         self.namespace_ids = namespace_ids
         self.generation = generation
         self.setup_timeout = max(0.1, min(float(setup_timeout), 10.0))
@@ -597,7 +625,8 @@ class LanStreamBackend:
             self._control.settimeout(self.setup_timeout)
             self._helper = subprocess.Popen(
                 [sys.executable, os.path.abspath(__file__), "--lan-helper", str(child.fileno()),
-                 str(ownerfd), str(netfd), str(self._pidfd), str(self.generation), self.host],
+                 str(ownerfd), str(netfd), str(self._pidfd), str(self.generation), self.host,
+                 "--lan-https-port", str(self.https_port), "--lan-http-port", str(self.http_port)],
                 pass_fds=(child.fileno(), ownerfd, netfd, self._pidfd),
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, start_new_session=True)
@@ -871,19 +900,22 @@ def _helper(control_fd, ownerfd, netfd, pidfd, generation):
         os.close(pidfd)
 
 
-def _lan_helper(control_fd, ownerfd, netfd, pidfd, generation, host):
+def _lan_helper(control_fd, ownerfd, netfd, pidfd, generation, host,
+                https_port=DEFAULT_LAN_STREAM_HTTPS_PORT,
+                http_port=DEFAULT_LAN_STREAM_HTTP_PORT):
     _limits()
     control = socket.socket(fileno=control_fd)
     nft = None
     configured = False
     try:
         target = validate_lan_stream_host(host)
+        lan_stream_ports(https_port=https_port, http_port=http_port)
         _setns(ownerfd, CLONE_NEWUSER)
         _setns(netfd, CLONE_NEWNET)
         os.close(ownerfd)
         os.close(netfd)
         nft = _Nft()
-        nft.run(_lan_stream_rules(target, generation))
+        nft.run(_lan_stream_rules(target, generation, https_port=https_port, http_port=http_port))
         configured = True
         _configure_sysctls()
         _restrict_helper()
@@ -922,11 +954,31 @@ def _lan_helper(control_fd, ownerfd, netfd, pidfd, generation, host):
         os.close(pidfd)
 
 
+def _parse_lan_port_flags(args):
+    https_port = DEFAULT_LAN_STREAM_HTTPS_PORT
+    http_port = DEFAULT_LAN_STREAM_HTTP_PORT
+    i = 0
+    while i < len(args):
+        flag = args[i]
+        if i + 1 >= len(args):
+            raise SystemExit("private network helper; missing port argument")
+        if flag == "--lan-https-port":
+            https_port = int(args[i + 1])
+        elif flag == "--lan-http-port":
+            http_port = int(args[i + 1])
+        else:
+            raise SystemExit("private network helper; unexpected argument")
+        i += 2
+    return https_port, http_port
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 7 and sys.argv[1] == "--helper":
         _helper(*(int(value) for value in sys.argv[2:]))
-    elif len(sys.argv) == 8 and sys.argv[1] == "--lan-helper":
-        _lan_helper(*(int(value) for value in sys.argv[2:7]), sys.argv[7])
+    elif len(sys.argv) >= 8 and sys.argv[1] == "--lan-helper":
+        _https_port, _http_port = _parse_lan_port_flags(sys.argv[8:])
+        _lan_helper(*(int(value) for value in sys.argv[2:7]), sys.argv[7],
+                    https_port=_https_port, http_port=_http_port)
     elif len(sys.argv) > 3 and sys.argv[1] == "--transport":
         _parent_death(int(sys.argv[2]))
         _transport_limits()

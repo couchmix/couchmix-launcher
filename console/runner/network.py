@@ -30,8 +30,11 @@ if CONSOLE not in sys.path:
     sys.path.insert(0, CONSOLE)
 
 from runner.network_linux import (  # noqa: E402
+    DEFAULT_LAN_STREAM_HTTP_PORT,
+    DEFAULT_LAN_STREAM_HTTPS_PORT,
     LAN_STREAM_TCP_PORTS,
     LAN_STREAM_UDP_PORTS,
+    lan_stream_ports,
     validate_lan_stream_host,
 )
 
@@ -239,19 +242,30 @@ class NetworkSession:
     """A disposable network worker, started after the game reaches its barrier."""
 
     def __init__(self, target_pid, endpoints=(), *, namespace_ids=None, launch_id=None, scope=False,
-                 mode="public-internet", lan_stream_host=None):
+                 mode="public-internet", lan_stream_host=None,
+                 lan_stream_https_port=None, lan_stream_http_port=None):
         if mode not in ("public-internet", "lan_stream"):
             raise ValueError(f"unsupported network mode: {mode!r}")
         if mode == "lan_stream":
             if endpoints:
                 raise ValueError("lan_stream mode does not accept public-internet endpoints")
             lan_stream_host = validate_lan_stream_host(lan_stream_host)
-        elif lan_stream_host is not None:
-            raise ValueError("lan_stream_host requires mode='lan_stream'")
+            https_port = DEFAULT_LAN_STREAM_HTTPS_PORT if lan_stream_https_port is None else lan_stream_https_port
+            http_port = DEFAULT_LAN_STREAM_HTTP_PORT if lan_stream_http_port is None else lan_stream_http_port
+            lan_stream_ports(https_port=https_port, http_port=http_port)
+        else:
+            if lan_stream_host is not None:
+                raise ValueError("lan_stream_host requires mode='lan_stream'")
+            if lan_stream_https_port is not None or lan_stream_http_port is not None:
+                raise ValueError("lan_stream ports require mode='lan_stream'")
+            https_port = None
+            http_port = None
         self.target_pid = target_pid
         self.endpoints = endpoints
         self.mode = mode
         self.lan_stream_host = lan_stream_host
+        self.lan_stream_https_port = https_port
+        self.lan_stream_http_port = http_port
         self.namespace_ids = namespace_ids
         self.launch_id = launch_id
         suffix = re.sub(r"[^a-zA-Z0-9_-]", "-", str(launch_id or "run"))[:40]
@@ -274,6 +288,9 @@ class NetworkSession:
             worker_flag = "--lan-worker" if self.mode == "lan_stream" else "--worker"
             command = [sys.executable, os.path.abspath(__file__), worker_flag,
                        str(child.fileno()), str(os.getpid())]
+            if self.mode == "lan_stream":
+                command += ["--lan-https-port", str(self.lan_stream_https_port),
+                            "--lan-http-port", str(self.lan_stream_http_port)]
             if self.unit:
                 command = ["systemd-run", "--user", "--scope", "--quiet", f"--unit={self.unit}",
                            "-pMemoryMax=128M", "-pMemorySwapMax=0", "-pTasksMax=16",
@@ -293,6 +310,8 @@ class NetworkSession:
         try:
             if self.mode == "lan_stream":
                 payload = {"pid": self.target_pid, "host": self.lan_stream_host,
+                           "https_port": self.lan_stream_https_port,
+                           "http_port": self.lan_stream_http_port,
                            "namespace_ids": self.namespace_ids, "launch_id": self.launch_id,
                            "timeout": timeout}
             else:
@@ -709,7 +728,9 @@ class LanStreamNetwork(NetworkSession):
     other LAN hosts, and no public internet.
     """
 
-    def __init__(self, target_pid, host, *, namespace_ids=None, launch_id=None, scope=False):
+    def __init__(self, target_pid, host, *, namespace_ids=None, launch_id=None, scope=False,
+                 https_port=DEFAULT_LAN_STREAM_HTTPS_PORT,
+                 http_port=DEFAULT_LAN_STREAM_HTTP_PORT):
         super().__init__(
             target_pid,
             (),
@@ -718,8 +739,12 @@ class LanStreamNetwork(NetworkSession):
             scope=scope,
             mode="lan_stream",
             lan_stream_host=host,
+            lan_stream_https_port=https_port,
+            lan_stream_http_port=http_port,
         )
         self.host = self.lan_stream_host
+        self.https_port = self.lan_stream_https_port
+        self.http_port = self.lan_stream_http_port
 
 
 LanStreamSession = LanStreamNetwork
@@ -731,13 +756,20 @@ class _LanWorker:
         self.channel = channel
         self.config = config
         self.host = validate_lan_stream_host(config.get("host"))
+        self.https_port = config.get("https_port", DEFAULT_LAN_STREAM_HTTPS_PORT)
+        self.http_port = config.get("http_port", DEFAULT_LAN_STREAM_HTTP_PORT)
+        self.tcp_ports, self.udp_ports = lan_stream_ports(
+            https_port=self.https_port, http_port=self.http_port
+        )
         self.route_monitor = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE)
         self.route_monitor.bind((0, 0x51))
         self.route_monitor.setblocking(False)
         self.snapshot = HostSnapshot.read()
         self.backend = LanStreamBackend(config["pid"], self.host,
                                         namespace_ids=config.get("namespace_ids"),
-                                        generation=1, setup_timeout=3)
+                                        generation=1, setup_timeout=3,
+                                        https_port=self.https_port,
+                                        http_port=self.http_port)
         self.selector = selectors.DefaultSelector()
         self.selector.register(self.route_monitor, selectors.EVENT_READ, ("route", None))
         self.closed = False
@@ -778,8 +810,8 @@ class _LanWorker:
                     _send(self.channel, {"event": "stats", "stats": {
                         "mode": "lan_stream",
                         "host": self.host,
-                        "tcp_ports": list(LAN_STREAM_TCP_PORTS),
-                        "udp_ports": list(LAN_STREAM_UDP_PORTS),
+                        "tcp_ports": list(self.tcp_ports),
+                        "udp_ports": list(self.udp_ports),
                     }})
                 except BlockingIOError:
                     pass
@@ -796,13 +828,47 @@ class _LanWorker:
             self.route_monitor.close()
 
 
+def _parse_lan_worker_ports(args):
+    https_port = None
+    http_port = None
+    i = 0
+    while i < len(args):
+        flag = args[i]
+        if i + 1 >= len(args):
+            return None, None, False
+        if flag == "--lan-https-port":
+            try:
+                https_port = int(args[i + 1])
+            except ValueError:
+                return None, None, False
+        elif flag == "--lan-http-port":
+            try:
+                http_port = int(args[i + 1])
+            except ValueError:
+                return None, None, False
+        else:
+            return None, None, False
+        i += 2
+    return https_port, http_port, True
+
+
 def _main():
-    if len(sys.argv) != 4:
+    if len(sys.argv) < 4:
         return 2
     if sys.argv[1] == "--resolve":
+        if len(sys.argv) != 4:
+            return 2
         _resolver(sys.argv[2], int(sys.argv[3]))
         return 0
-    if sys.argv[1] not in ("--worker", "--lan-worker"):
+    if sys.argv[1] == "--worker":
+        if len(sys.argv) != 4:
+            return 2
+        cli_https_port = cli_http_port = None
+    elif sys.argv[1] == "--lan-worker":
+        cli_https_port, cli_http_port, ok = _parse_lan_worker_ports(sys.argv[4:])
+        if not ok:
+            return 2
+    else:
         return 2
     # start() is normally called from a short-lived supervisor launch thread.
     # PR_SET_PDEATHSIG observes that thread's lifetime, not the whole supervisor,
@@ -814,6 +880,11 @@ def _main():
     worker = None
     try:
         config = _receive(channel)
+        if sys.argv[1] == "--lan-worker":
+            if cli_https_port is not None:
+                config.setdefault("https_port", cli_https_port)
+            if cli_http_port is not None:
+                config.setdefault("http_port", cli_http_port)
         worker_cls = _LanWorker if sys.argv[1] == "--lan-worker" else _Worker
         worker = worker_cls(channel, config)
         worker.start()

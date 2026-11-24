@@ -260,6 +260,27 @@ int main(int argc, char **argv)
     CHECK(pulse_sample(0) == 0 && pulse_sample(126) == 0, "pulse muted silence 2");
     CHECK(atomic_load(&stub_pulse_calls) == calls_before + 3, "pulse did not block producer");
 
+    /* Opening a new SDL2 callback or queued audio device while already in Home pause (S)
+     * must initialize muted/silent immediately and stay silent until R (Resume). */
+    SDL_CloseAudioDevice(dev_q);
+    SDL_CloseAudioDevice(dev_cb);
+    dev_cb = SDL_OpenAudioDevice(NULL, 0, &want_cb, &got_cb, 0);
+    CHECK(dev_cb != 0, "reopened cb device while paused");
+    dev_q = SDL_OpenAudioDevice("queued", 0, &want_q, &got_q, 0);
+    CHECK(dev_q != 0, "reopened queued device while paused");
+
+    int calls_mid = game_cb_calls;
+    stub_cb(stub_userdata, (uint8_t *)cb_buf, sizeof cb_buf);
+    CHECK(game_cb_calls == calls_mid + 1 && cb_buf[0] == 0.0f && cb_buf[127] == 0.0f,
+          "mid-pause opened sdl2 cb immediately silent: %g .. %g", cb_buf[0], cb_buf[127]);
+
+    fill_s16(pcm, sizeof pcm, 10000);
+    CHECK(SDL_QueueAudio(dev_q, pcm, sizeof pcm) == 0, "mid-pause opened sdl2 queue write");
+    int16_t q_new_start = (int16_t)((uint16_t)stub_queue_last[0] | (uint16_t)stub_queue_last[1] << 8);
+    int16_t q_new_end = (int16_t)((uint16_t)stub_queue_last[254] | (uint16_t)stub_queue_last[255] << 8);
+    CHECK(q_new_start == 0 && q_new_end == 0,
+          "mid-pause opened sdl2 queue immediately silent: %d .. %d", q_new_start, q_new_end);
+
     /* Send R (Resume): emits R, ramps audio back in, resumes F heartbeats. */
     CHECK(write(ctl, "R", 1) == 1, "write R");
     int saw_r = 0;

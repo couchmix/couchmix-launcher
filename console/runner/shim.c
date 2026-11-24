@@ -739,6 +739,13 @@ struct device {
 #define MAX_DEVICES 8
 static struct device devices[MAX_DEVICES];
 static pthread_mutex_t dev_mu = PTHREAD_MUTEX_INITIALIZER;
+/* Protected by dev_mu; updated by audio_pause() and audio_quit(). */
+static int audio_paused_active;
+static int audio_quitting_active;
+
+static int current_audio_initial_state(void);
+static void sdl3_ensure_init(void);
+static void oal_mute_new_ctx(void *ctx, void *dev);
 
 static void ramp(struct device *d, uint8_t *stream, int len, int up)
 {
@@ -797,22 +804,26 @@ static void wrapped_cb(void *userdata, uint8_t *stream, int len)
     }
 }
 
-static int live_initial_audio_state(void)
+/* Must be called with dev_mu held (lock order: fade_mu -> dev_mu -> mu). */
+static int current_audio_initial_state(void)
 {
-    if (!live_stream)
-        return PLAYING;
     pthread_mutex_lock(&mu);
-    int st = quitting ? QUIET : live_paused ? MUTED : PLAYING;
+    int is_quitting = quitting;
+    int is_paused = live_stream ? live_paused : (stopped > 0 && pause_wanted);
     pthread_mutex_unlock(&mu);
-    return st;
+    if (is_quitting || audio_quitting_active)
+        return QUIET;
+    if (is_paused || audio_paused_active)
+        return MUTED;
+    return PLAYING;
 }
 
 static struct device *wrap_spec(const sdl_audio_spec *desired, sdl_audio_spec *copy)
 {
     if (hb_fd < 0 || !desired || !desired->callback)
         return NULL; /* inactive, or queued audio: SDL drains the queue */
-    int init_state = live_initial_audio_state();
     pthread_mutex_lock(&dev_mu);
+    int init_state = current_audio_initial_state();
     struct device *d = NULL;
     for (int i = 0; i < MAX_DEVICES && !d; i++)
         if (devices[i].cb == NULL && !devices[i].queued)
@@ -837,8 +848,8 @@ static void track_queued_sdl2(uint32_t id, const sdl_audio_spec *spec)
 {
     if (!live_stream || !id || !spec || hb_fd < 0)
         return;
-    int init_state = live_initial_audio_state();
     pthread_mutex_lock(&dev_mu);
+    int init_state = current_audio_initial_state();
     for (int i = 0; i < MAX_DEVICES; i++) {
         if (devices[i].cb == NULL && !devices[i].queued) {
             devices[i].id = id;
@@ -1030,14 +1041,57 @@ static struct {
     int paused_by_us;
 } dev3[MAX_DEVICES];
 
+static struct {
+    float (*get_gain)(uint32_t);
+    _Bool (*set_gain)(uint32_t, float);
+    _Bool (*pause)(uint32_t), (*resume)(uint32_t), (*paused)(uint32_t);
+} sdl3;
+static pthread_mutex_t sdl3_init_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static void sdl3_ensure_init(void)
+{
+    if (__atomic_load_n(&sdl3.set_gain, __ATOMIC_ACQUIRE))
+        return;
+    pthread_mutex_lock(&sdl3_init_mu);
+    if (!sdl3.set_gain) {
+        float (*get_gain)(uint32_t) = sdl_find("SDL_GetAudioDeviceGain");
+        _Bool (*set_gain)(uint32_t, float) = sdl_find("SDL_SetAudioDeviceGain");
+        _Bool (*pause)(uint32_t) = sdl_find("SDL_PauseAudioDevice");
+        _Bool (*resume)(uint32_t) = sdl_find("SDL_ResumeAudioDevice");
+        _Bool (*paused)(uint32_t) = sdl_find("SDL_AudioDevicePaused");
+        if (set_gain && get_gain && pause && resume && paused &&
+            sdl_major((void *)set_gain) == 3) {
+            sdl3.get_gain = get_gain;
+            sdl3.pause = pause;
+            sdl3.resume = resume;
+            sdl3.paused = paused;
+            __atomic_store_n(&sdl3.set_gain, set_gain, __ATOMIC_RELEASE);
+        }
+    }
+    pthread_mutex_unlock(&sdl3_init_mu);
+}
+
 static void track3(uint32_t id)
 {
     if (!id || hb_fd < 0)
         return;
+    sdl3_ensure_init();
     pthread_mutex_lock(&dev_mu);
+    int st = current_audio_initial_state();
     for (int i = 0; i < MAX_DEVICES; i++)
         if (!dev3[i].id || dev3[i].id == id) {
-            dev3[i].id = id, dev3[i].paused_by_us = 0;
+            dev3[i].id = id;
+            if (st != PLAYING && __atomic_load_n(&sdl3.set_gain, __ATOMIC_ACQUIRE)) {
+                float g = sdl3.get_gain(id);
+                dev3[i].gain = g < 0 ? 1.0f : g;
+                dev3[i].paused_by_us = (st == MUTED);
+                sdl3.set_gain(id, 0.0f);
+                if (st == MUTED && !live_stream)
+                    sdl3.pause(id);
+            } else {
+                dev3[i].gain = 1.0f;
+                dev3[i].paused_by_us = 0;
+            }
             break;
         }
     pthread_mutex_unlock(&dev_mu);
@@ -1121,12 +1175,18 @@ EXPORT void *alcCreateContext(void *dev, const int *attrs)
     void *ctx = next(dev, attrs);
     if (ctx && hb_fd >= 0) {
         pthread_mutex_lock(&dev_mu);
+        int init_st = current_audio_initial_state();
         for (int i = 0; i < MAX_DEVICES; i++)
             if (!al[i].ctx) {
-                al[i].ctx = ctx, al[i].dev = dev, al[i].paused_by_us = 0;
+                al[i].ctx = ctx;
+                al[i].dev = dev;
+                al[i].gain = 1.0f;
+                al[i].paused_by_us = (init_st == MUTED);
                 break;
             }
         pthread_mutex_unlock(&dev_mu);
+        if (init_st != PLAYING)
+            oal_mute_new_ctx(ctx, dev);
     }
     return ctx;
 }
@@ -1210,6 +1270,36 @@ static float al_gain(void *ctx, float g, int get)
     return g;
 }
 
+static void oal_mute_new_ctx(void *ctx, void *dev)
+{
+    pthread_once(&oal_once, oal_init);
+    if (!oal.has_ext)
+        return;
+    float orig_gain = al_gain(ctx, 0, 1);
+    int can_pause = !live_stream && oal.pause &&
+                    oal.has_ext(dev, "ALC_SOFT_pause_device") != 0;
+    int st = PLAYING;
+    pthread_mutex_lock(&dev_mu);
+    st = current_audio_initial_state();
+    for (int i = 0; i < MAX_DEVICES; i++) {
+        if (al[i].ctx == ctx) {
+            if (st != PLAYING) {
+                al[i].gain = orig_gain;
+                al[i].paused_by_us = (st == MUTED);
+            } else {
+                al[i].paused_by_us = 0;
+            }
+            break;
+        }
+    }
+    pthread_mutex_unlock(&dev_mu);
+    if (st != PLAYING) {
+        al_gain(ctx, 0.0f, 0);
+        if (st == MUTED && can_pause)
+            oal.pause(dev);
+    }
+}
+
 /* One fade's devices: SDL3's and OpenAL's, whose gain the shim can set. */
 struct fade {
     int n3, nal;
@@ -1219,33 +1309,20 @@ struct fade {
     float fullal[MAX_DEVICES];
 };
 
-static struct {
-    float (*get_gain)(uint32_t);
-    _Bool (*set_gain)(uint32_t, float);
-    _Bool (*pause)(uint32_t), (*resume)(uint32_t), (*paused)(uint32_t);
-} sdl3;
-
 /* pause: the devices the game hasn't paused, at their gains (marked
  * paused by us, but for a quit, which pauses nothing); else those marked. */
 static void sdl3_begin(struct fade *f, int pause, int quit)
 {
-    if (!sdl3.set_gain) {
-        sdl3.get_gain = sdl_find("SDL_GetAudioDeviceGain");
-        sdl3.set_gain = sdl_find("SDL_SetAudioDeviceGain");
-        sdl3.pause = sdl_find("SDL_PauseAudioDevice");
-        sdl3.resume = sdl_find("SDL_ResumeAudioDevice");
-        sdl3.paused = sdl_find("SDL_AudioDevicePaused");
-        if (!sdl3.set_gain || !sdl3.get_gain || !sdl3.pause || !sdl3.resume || !sdl3.paused ||
-            sdl_major((void *)sdl3.set_gain) != 3) {
-            sdl3.set_gain = NULL;
-            return;
-        }
-    }
+    sdl3_ensure_init();
+    if (!__atomic_load_n(&sdl3.set_gain, __ATOMIC_ACQUIRE))
+        return;
     pthread_mutex_lock(&dev_mu);
     for (int i = 0; i < MAX_DEVICES; i++) {
         if (!dev3[i].id)
             continue;
         if (pause) {
+            if (dev3[i].paused_by_us)
+                continue; /* already muted on open during this pause */
             int playing = !sdl3.paused(dev3[i].id);
             dev3[i].paused_by_us = playing && !quit;
             if (!playing)
@@ -1253,6 +1330,8 @@ static void sdl3_begin(struct fade *f, int pause, int quit)
             dev3[i].gain = sdl3.get_gain(dev3[i].id);
         } else if (!dev3[i].paused_by_us) {
             continue;
+        } else {
+            dev3[i].paused_by_us = 0;
         }
         f->id3[f->n3] = dev3[i].id;
         f->full3[f->n3++] = dev3[i].gain < 0 ? 1.0f : dev3[i].gain;
@@ -1270,7 +1349,7 @@ static void al_begin(struct fade *f, int pause, int quit, int live)
     int n = 0;
     pthread_mutex_lock(&dev_mu);
     for (int i = 0; i < MAX_DEVICES; i++)
-        if (al[i].ctx && (pause || al[i].paused_by_us))
+        if (al[i].ctx && (pause ? !al[i].paused_by_us : al[i].paused_by_us))
             ctx[n] = al[i].ctx, dev[n++] = al[i].dev;
     pthread_mutex_unlock(&dev_mu);
     if (!n)
@@ -1294,6 +1373,8 @@ static void al_begin(struct fade *f, int pause, int quit, int live)
             if (al[i].paused_by_us || (quit && can[k])) {
                 f->ctx[f->nal] = al[i].ctx, f->dev[f->nal] = al[i].dev;
                 f->fullal[f->nal++] = al[i].gain;
+                if (!pause)
+                    al[i].paused_by_us = 0;
             }
             break;
         }
@@ -1381,6 +1462,16 @@ static void audio_pause(int pause, int quit)
         pthread_mutex_unlock(&mu);
     }
     cm_pulse_pause(pause, quit);
+    pthread_mutex_lock(&dev_mu);
+    if (pause)
+        audio_paused_active = 1;
+    else if (quit) {
+        audio_paused_active = 0;
+        audio_quitting_active = 1;
+    } else {
+        audio_paused_active = 0;
+    }
+    pthread_mutex_unlock(&dev_mu);
     int fmode = live_stream ? (pause ? FADE_LIVE_PAUSE : quit ? FADE_RESUME_QUIET : FADE_LIVE_RESUME)
                             : (pause ? FADE_PAUSE : quit ? FADE_RESUME_QUIET : FADE_RESUME);
     fade(fmode);
@@ -1425,6 +1516,7 @@ static void audio_quit(void)
     if (fade_holders == 0) {
         cm_pulse_pause(0, 1);
         pthread_mutex_lock(&dev_mu);
+        audio_quitting_active = 1;
         for (int i = 0; i < MAX_DEVICES; i++) {
             struct device *d = &devices[i];
             int want = PLAYING;
