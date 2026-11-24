@@ -25,8 +25,7 @@ def run_test(kind, tmp):
     payload.mkdir()
     save.mkdir()
     cmd = ["bwrap", "--die-with-parent", "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib",
-           "--symlink", "usr/bin", "/bin", "--ro-bind", "/etc", "/etc", "--ro-bind", "/sys", "/sys", "--proc", "/proc", "--dev-bind",
-           "/dev", "/dev", "--tmpfs", "/tmp", "--ro-bind", str(payload), "/app/payload",
+           "--symlink", "usr/bin", "/bin", "--ro-bind", "/etc", "/etc", "--ro-bind", "/sys", "/sys", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--ro-bind", str(payload), "/app/payload",
            "--bind", str(save), "/save", "--ro-bind", str(tmp / "runtime"), "/runtime"]
     if Path("/lib64").exists():
         cmd += ["--symlink", "usr/lib64", "/lib64"]
@@ -44,6 +43,9 @@ def run_test(kind, tmp):
         compile_c(tmp / "runtime", RUNTIMES / "couchmix_web.c", packages, "-DHAVE_WPE_WEBKIT", "-pthread")
         compile_c(tmp / "probe.so", HERE / "web_probe.c", packages, "-shared", "-fPIC", "-ldl")
         shutil.copyfile(HERE / "index.html", payload / "index.html")
+        # Keep physical controllers out of slot zero while allowing EGL to access the GPU.
+        if Path("/dev/dri").exists():
+            cmd += ["--dev-bind", "/dev/dri", "/dev/dri"]
         xdg = os.environ["XDG_RUNTIME_DIR"]
         cmd += ["--setenv", "SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1", "--bind", xdg, xdg, "--ro-bind", str(tmp / "probe.so"), "/probe.so",
                 "--setenv", "LD_PRELOAD", "/probe.so", "/runtime", "--keymap", "arrows-zx"]
