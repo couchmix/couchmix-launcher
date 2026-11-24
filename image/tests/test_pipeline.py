@@ -630,5 +630,325 @@ class HardeningAndAudioTest(unittest.TestCase):
             self.assertIn("usage: image/check-rootfs.sh", r.stderr)
 
 
+from unittest import mock
+
+
+class MoonlightAndRockchipPackaging(unittest.TestCase):
+    """Milestone 023: Moonlight-Qt + ROCK 5C RKMPP/RGA/FFmpeg packaging,
+    BUILD_ONLY_LIST stripping, GPL/LGPL source offers, and check_rootfs.py."""
+
+    def _load_check_rootfs(self):
+        check_dir = os.path.join(REPO, "image", "check")
+        if check_dir not in sys.path:
+            sys.path.insert(0, check_dir)
+        import check_rootfs
+        return check_rootfs
+
+    def test_packages_moonlight_runtime_and_build_only_no_duplicates(self):
+        check_rootfs = self._load_check_rootfs()
+        pkgs_text = read("console", "pi", "steps", "packages.sh")
+        console = check_rootfs.shell_array(pkgs_text, "PKGS_CONSOLE")
+        moonlight = check_rootfs.shell_array(pkgs_text, "PKGS_MOONLIGHT")
+        build = check_rootfs.shell_array(pkgs_text, "PKGS_BUILD")
+        build_rk = check_rootfs.shell_array(pkgs_text, "PKGS_BUILD_ROCK5C")
+
+        self.assertEqual(len(console), len(set(console)), "duplicate package in PKGS_CONSOLE")
+        self.assertEqual(len(build), len(set(build)), "duplicate package in PKGS_BUILD")
+        self.assertEqual(len(build_rk), len(set(build_rk)), "duplicate package in PKGS_BUILD_ROCK5C")
+        self.assertTrue(set(console).isdisjoint(set(build) | set(build_rk)),
+                        "build-only packages must not appear in PKGS_CONSOLE")
+        for p in moonlight:
+            self.assertIn(p, console)
+        for want_rt in ("openssl", "avahi-utils", "libqt6waylandclient6", "libqt6svg6",
+                        "libqt6quick6", "libqt6network6", "libavcodec61", "libavutil59",
+                        "libswscale8", "libopus0", "libssl3t64", "libdrm2",
+                        "libva2", "libva-drm2", "libva-wayland2"):
+            self.assertIn(want_rt, console, f"missing moonlight runtime pkg {want_rt}")
+        for want_build in ("qmake6", "qt6-base-dev", "qt6-declarative-dev", "qt6-svg-dev",
+                           "qt6-wayland-dev", "libsdl2-ttf-dev", "libavcodec-dev",
+                           "libavutil-dev", "libswscale-dev", "libssl-dev",
+                           "libopus-dev", "libdrm-dev", "libva-dev", "cmake"):
+            self.assertIn(want_build, build, f"missing moonlight build pkg {want_build}")
+        for want_rk in ("meson", "ninja-build"):
+            self.assertIn(want_rk, build_rk, f"missing rock5c build pkg {want_rk}")
+        # Image mode must install board_build_pkgs inside the BUILD_ONLY_LIST diff window.
+        img_block = pkgs_text[pkgs_text.index("before=$(installed_packages)"):]
+        self.assertIn("board_build_pkgs", img_block)
+        self.assertIn("PKGS_BUILD_ROCK5C", read("image", "customize.sh"))
+
+    def test_runner_builds_moonlight_and_rock5c_hardware_decode_stack(self):
+        runner = read("console", "pi", "steps", "runner.sh")
+        self.assertIn("couchmix-moonlight", runner)
+        self.assertIn("/usr/lib/couchmix/runtimes/bin/moonlight-qt", runner)
+        self.assertIn("couchmix-moonlight-qt.stamp", runner)
+        self.assertIn("https://github.com/moonlight-stream/moonlight-qt.git", runner)
+        self.assertIn("v6.1.0", runner)
+        self.assertRegex(runner, r'COUCHMIX_MOONLIGHT_COMMIT:-[0-9a-f]{40}',
+                         "moonlight-qt must be pinned to a full 40-char commit SHA")
+        self.assertIn("f786e94c7b2f943e24e65d7d74deb539b827fc84", runner)
+        self.assertIn("mem_mb / 1536", runner)
+        self.assertIn("-Wl,-z,max-page-size=16384", runner)
+        self.assertIn("qmake6", runner)
+        self.assertIn("mktemp -d -p /var/tmp couchmix-moonlight-qt.XXXXXX", runner)
+        self.assertIn("GPL-3.0-or-later", runner)
+
+        # Phase 2 ROCK 5C hardware decode stack (mpp, librga, ffmpeg-rockchip)
+        self.assertIn('if [ "$target_board" = rock5c ]; then', runner)
+        self.assertIn("https://github.com/rockchip-linux/mpp.git", runner)
+        self.assertRegex(runner, r'COUCHMIX_MPP_COMMIT:-[0-9a-f]{40}',
+                         "mpp must be pinned to a full 40-char commit SHA")
+        self.assertIn("8015136387712ad80257b01337fa36865823117e", runner)
+        self.assertIn("librockchip_mpp", runner)
+        self.assertIn("https://github.com/nyanmisaka/rk-mirrors.git", runner)
+        self.assertRegex(runner, r'COUCHMIX_RGA_COMMIT:-[0-9a-f]{40}',
+                         "librga must be pinned to a full 40-char commit SHA")
+        self.assertIn("1d330cc28551943bed3380261a5a9c6fbd58ff53", runner)
+        self.assertIn("librga", runner)
+        self.assertIn("https://github.com/nyanmisaka/ffmpeg-rockchip.git", runner)
+        self.assertRegex(runner, r'COUCHMIX_FFMPEG_ROCKCHIP_COMMIT:-[0-9a-f]{40}',
+                         "ffmpeg-rockchip must be pinned to a full 40-char commit SHA")
+        self.assertIn("9f4b3ed30399f2fb84579c4597482940638e0442", runner)
+        for flag in (
+            "--enable-rkmpp",
+            "--enable-rkrga",
+            "--enable-rga",
+            "--enable-libdrm",
+            "--disable-programs",
+            "--disable-doc",
+            "--disable-encoders",
+            "--disable-muxers",
+            "--disable-avdevice",
+            "--disable-postproc",
+            "--enable-decoder=h264_rkmpp,hevc_rkmpp,av1_rkmpp,h264,hevc,opus,aac,pcm_s16le",
+        ):
+            self.assertIn(flag, runner, f"missing ffmpeg-rockchip flag {flag}")
+        self.assertIn('/usr/lib/couchmix/runtimes', runner)
+        self.assertIn('PKG_CONFIG_PATH="$rt_libdir/pkgconfig', runner)
+        self.assertIn("-Wl,-rpath,$rt_libdir", runner)
+        self.assertIn("LGPL-3.0-or-later", runner)
+
+    def test_customize_verifies_moonlight_rock5c_libs_cma_and_source_offers(self):
+        custom = read("image", "customize.sh")
+        for needle in (
+            "/usr/lib/couchmix/runtimes/couchmix-moonlight",
+            "/usr/lib/couchmix/runtimes/bin/moonlight-qt",
+            "librockchip_mpp librga libavcodec libavutil libswscale",
+            "/usr/lib/couchmix/runtimes/lib/libavcodec",
+            "source-offers.tsv",
+            "SOURCE_OFFERS_DIR=/usr/share/doc/couchmix/source-offers",
+            "req_offers=(moonlight-qt)",
+            "req_offers+=(mpp librga ffmpeg-rockchip)",
+            "^cma=[0-9]\\+M$",
+        ):
+            self.assertIn(needle, custom, f"customize.sh missing {needle}")
+
+    def _make_fake_rootfs(self, board, extraargs="cgroup_enable=memory video=HDMI-A-1:1920x1080@60 cma=256M quiet",
+                          include_moonlight=True, include_rk_libs=True, include_offers=True,
+                          leaked_build_pkgs=()):
+        tmp = tempfile.mkdtemp(prefix=f"m23-rootfs-{board}-")
+        self.addCleanup(shutil.rmtree, tmp)
+        root = os.path.join(tmp, "root")
+        boot = os.path.join(tmp, "boot")
+        records = os.path.join(tmp, "records")
+        for d in (
+            os.path.join(root, "home/couchmix/couchmix/lib"),
+            os.path.join(root, "home/couchmix/couchmix-console"),
+            os.path.join(root, "home/couchmix/couchmix-launcher"),
+            os.path.join(root, "home/couchmix/couchmix-system"),
+            os.path.join(root, "usr/lib/couchmix/runtimes/bin"),
+            os.path.join(root, "usr/lib/couchmix/runtimes/lib"),
+            os.path.join(root, "usr/lib/aarch64-linux-gnu"),
+            os.path.join(root, "usr/share/doc/couchmix/source-offers"),
+            os.path.join(root, "var/lib/dpkg"),
+            os.path.join(root, "etc/NetworkManager/system-connections"),
+            os.path.join(root, "var/lib/apt/lists"),
+            os.path.join(root, "tmp"),
+            os.path.join(root, "var/tmp"),
+            os.path.join(root, "var/log"),
+            boot,
+            records,
+        ):
+            os.makedirs(d, exist_ok=True)
+        for d in ("couchmix-console", "couchmix-launcher", "couchmix-system"):
+            with open(os.path.join(root, "home/couchmix", d, "REVISION"), "w") as f:
+                f.write("deadbeef\n")
+        with open(os.path.join(root, "etc/couchmix-release"), "w") as f:
+            f.write(f"IMAGE=test\nBOARD={board}\nREVISION=deadbeef\nRUNTIME=couchmix-1\n")
+        with open(os.path.join(root, "etc/group"), "w") as f:
+            f.write("root:x:0:\npolkitd:x:999:\n")
+        with open(os.path.join(root, "home/couchmix/couchmix/lib/couchmix-shim.so"), "wb") as f:
+            f.write(b"\x7fELF")
+        rt_bins = [
+            "usr/lib/couchmix/runtimes/couchmix-libretro",
+            "usr/lib/couchmix/runtimes/couchmix-tic80",
+            "usr/lib/couchmix/runtimes/couchmix-love",
+            "usr/lib/couchmix/runtimes/couchmix-web",
+            "usr/lib/couchmix/runtimes/bin/tic80",
+        ]
+        if include_moonlight:
+            rt_bins += [
+                "usr/lib/couchmix/runtimes/couchmix-moonlight",
+                "usr/lib/couchmix/runtimes/bin/moonlight-qt",
+            ]
+        for rel in rt_bins:
+            p = os.path.join(root, rel)
+            with open(p, "wb") as f:
+                f.write(b"\x7fELF")
+            os.chmod(p, 0o755)
+        if board == "rock5c" and include_rk_libs:
+            for lib in ("librockchip_mpp.so.1", "librga.so.2", "libavcodec.so.61", "libavutil.so.59", "libswscale.so.8"):
+                with open(os.path.join(root, "usr/lib/couchmix/runtimes/lib", lib), "wb") as f:
+                    f.write(b"\x7fELF")
+        if include_offers:
+            offers = [("moonlight-qt", "GPL-3.0-or-later", "https://github.com/moonlight-stream/moonlight-qt.git", "v6.1.0", "f786e94", "/usr/lib/couchmix/runtimes/bin/moonlight-qt")]
+            if board == "rock5c":
+                offers += [
+                    ("mpp", "Apache-2.0", "https://github.com/rockchip-linux/mpp.git", "1.0.10", "abc123", "/usr/lib/couchmix/runtimes/lib"),
+                    ("librga", "Apache-2.0", "https://github.com/nyanmisaka/rk-mirrors.git", "jellyfin-rga", "def456", "/usr/lib/couchmix/runtimes/lib"),
+                    ("ffmpeg-rockchip", "LGPL-3.0-or-later", "https://github.com/nyanmisaka/ffmpeg-rockchip.git", "master", "789abc", "/usr/lib/couchmix/runtimes/lib"),
+                ]
+            tsv_lines = ["component\tlicense\trepo\tref\tcommit\tinstall_path"]
+            for comp, lic, repo_url, ref, commit, path in offers:
+                with open(os.path.join(root, "usr/share/doc/couchmix/source-offers", f"{comp}.txt"), "w") as f:
+                    f.write(
+                        f"COMPONENT={comp}\nLICENSE={lic}\nREPO={repo_url}\nREF={ref}\n"
+                        f"COMMIT={commit}\nINSTALL_PATH={path}\n"
+                        f"SOURCE_OFFER=Available at {repo_url} ({commit}).\n"
+                    )
+                tsv_lines.append(f"{comp}\t{lic}\t{repo_url}\t{ref}\t{commit}\t{path}")
+            with open(os.path.join(root, "usr/share/doc/couchmix/source-offers.tsv"), "w") as f:
+                f.write("\n".join(tsv_lines) + "\n")
+        if board == "pi5":
+            with open(os.path.join(boot, "cmdline.txt"), "w") as f:
+                f.write("console=tty1 resize cgroup_enable=memory video=HDMI-A-1:1920x1080@60 quiet\n")
+        else:
+            with open(os.path.join(boot, "armbianEnv.txt"), "w") as f:
+                f.write(
+                    "verbosity=1\nconsole=serial\noverlay_prefix=rockchip-rk3588\n"
+                    f"overlays=panthor-gpu\nextraargs={extraargs}\n"
+                )
+            fw = os.path.join(root, "usr/lib/firmware/arm/mali/arch10.8")
+            os.makedirs(fw, exist_ok=True)
+            open(os.path.join(fw, "mali_csffw.bin"), "wb").close()
+            dkms_dir = os.path.join(root, "usr/lib/modules/6.1.115/updates/dkms")
+            os.makedirs(dkms_dir, exist_ok=True)
+            open(os.path.join(dkms_dir, "aic8800_fdrv_usb.ko"), "wb").close()
+            open(os.path.join(dkms_dir, "aic_btusb_usb.ko"), "wb").close()
+
+        # Populate dpkg/status with console + launcher + base packages (+ any leaked build pkgs).
+        check_rootfs = self._load_check_rootfs()
+        pkgs_text = read("console", "pi", "steps", "packages.sh")
+        want_pkgs = set(check_rootfs.shell_array(pkgs_text, "PKGS_CONSOLE"))
+        if board == "rock5c":
+            want_pkgs.update(check_rootfs.shell_array(pkgs_text, "PKGS_ROCK5C"))
+        for line in read("launcher", "packages.txt").splitlines():
+            s = line.strip()
+            if s and not s.startswith("#"):
+                want_pkgs.add(s)
+        want_pkgs.update(("openssh-server", "sudo", "iw", "avahi-daemon", "polkitd", "tzdata", "wireless-regdb"))
+        want_pkgs.update(leaked_build_pkgs)
+        with open(os.path.join(root, "var/lib/dpkg/status"), "w") as f:
+            for p in sorted(want_pkgs):
+                f.write(f"Package: {p}\nStatus: install ok installed\nVersion: 1.0\n\n")
+        build_only = list(check_rootfs.shell_array(pkgs_text, "PKGS_BUILD"))
+        if board == "rock5c":
+            build_only += check_rootfs.shell_array(pkgs_text, "PKGS_BUILD_ROCK5C")
+        with open(os.path.join(records, "build-only-packages.txt"), "w") as f:
+            f.write("\n".join(build_only) + "\n")
+        return root, boot, records
+
+    def test_check_rootfs_pi5_and_rock5c_pass_and_detect_regressions(self):
+        check_rootfs = self._load_check_rootfs()
+
+        def run_checks(board, rpath_ok=True, **kwargs):
+            root, boot, records = self._make_fake_rootfs(board, **kwargs)
+            img = check_rootfs.Image(root, boot)
+
+            def fake_run(*argv):
+                if argv[0] == "ldd":
+                    target = argv[1]
+                    out = "\tlibc.so.6 => /lib/aarch64-linux-gnu/libc.so.6\n"
+                    if target.endswith("/couchmix-web"):
+                        out += "\tlibWPEWebKit-2.0.so.1 => /usr/lib/aarch64-linux-gnu/libWPEWebKit-2.0.so.1\n"
+                    if target.endswith("/moonlight-qt") and board == "rock5c" and rpath_ok:
+                        out += "\tlibavcodec.so.61 => /usr/lib/couchmix/runtimes/lib/libavcodec.so.61\n"
+                    return subprocess.CompletedProcess(argv, 0, out, "")
+                return subprocess.CompletedProcess(argv, 0, "ok\n", "")
+
+            seen = {}
+            def capture(status, name, detail=""):
+                seen[name] = (status, detail)
+
+            with mock.patch.object(img, "run", side_effect=fake_run), \
+                 mock.patch.object(check_rootfs, "report", side_effect=capture), \
+                 mock.patch.object(check_rootfs, "UID", os.getuid()):
+                check_rootfs.check_code(img, REPO, board)
+                check_rootfs.check_packages(img, REPO, records, None, board)
+                check_rootfs.check_system(img, REPO, board)
+            return seen
+
+        # Happy path: pi5
+        pi5 = run_checks("pi5")
+        for key in (
+            "built-in runtime /usr/lib/couchmix/runtimes/couchmix-moonlight present",
+            "built-in runtime /usr/lib/couchmix/runtimes/bin/moonlight-qt present",
+            "source-offer metadata moonlight-qt (GPL-3.0)",
+            "source-offers.tsv lists moonlight-qt",
+            "the console's packages",
+            "the build's packages gone, but libraries the image uses",
+            "no qmake6",
+            "no qt6-base-dev",
+            "no libavcodec-dev",
+        ):
+            self.assertEqual(pi5[key][0], "PASS", f"pi5 {key}: {pi5[key]}")
+
+        # Happy path: rock5c
+        rk = run_checks("rock5c")
+        for key in (
+            "built-in runtime /usr/lib/couchmix/runtimes/couchmix-moonlight present",
+            "built-in runtime /usr/lib/couchmix/runtimes/bin/moonlight-qt present",
+            "moonlight-qt links private ROCK 5C ffmpeg-rockchip via RPATH",
+            "ROCK 5C hardware decode library librockchip_mpp present",
+            "ROCK 5C hardware decode library librga present",
+            "ROCK 5C hardware decode library libavcodec present",
+            "ROCK 5C hardware decode library libavutil present",
+            "ROCK 5C hardware decode library libswscale present",
+            "source-offer metadata moonlight-qt (GPL-3.0)",
+            "source-offer metadata mpp (Apache-2.0)",
+            "source-offer metadata librga (Apache-2.0)",
+            "source-offer metadata ffmpeg-rockchip (LGPL-3.0)",
+            "source-offers.tsv lists ffmpeg-rockchip",
+            "armbianEnv.txt extraargs single cma=<N>M reservation",
+            "the console's packages",
+            "the build's packages gone, but libraries the image uses",
+            "no meson",
+            "no ninja-build",
+            "no qmake6",
+        ):
+            self.assertEqual(rk[key][0], "PASS", f"rock5c {key}: {rk[key]}")
+
+        # Regressions must FAIL cleanly.
+        bad_rk = run_checks(
+            "rock5c",
+            rpath_ok=False,
+            include_rk_libs=False,
+            include_offers=False,
+            extraargs="cgroup_enable=memory video=HDMI-A-1:1920x1080@60 cma=256M cma=512M quiet",
+            leaked_build_pkgs=("qmake6", "meson", "qt6-base-dev"),
+        )
+        for fail_key in (
+            "moonlight-qt links private ROCK 5C ffmpeg-rockchip via RPATH",
+            "ROCK 5C hardware decode library librockchip_mpp present",
+            "source-offer metadata moonlight-qt (GPL-3.0)",
+            "source-offer metadata ffmpeg-rockchip (LGPL-3.0)",
+            "armbianEnv.txt extraargs single cma=<N>M reservation",
+            "the build's packages gone, but libraries the image uses",
+            "no qmake6",
+            "no meson",
+            "no qt6-base-dev",
+        ):
+            self.assertEqual(bad_rk[fail_key][0], "FAIL", f"expected FAIL for {fail_key}: {bad_rk[fail_key]}")
+
+
 if __name__ == "__main__":
     unittest.main()
