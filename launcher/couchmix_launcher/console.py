@@ -2069,6 +2069,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.wifi["kb"].focus_field()  # Enter joins
                 self.wifi["error"] = None
             return
+        if self.screen == "consolepair":
+            if isinstance(text, str) and text:
+                cleaned = osk.clean(text.strip()[:512]) if paste else text
+                if cleaned:
+                    self.type_consolepair(cleaned)
+            return
         if self.add_pending:
             return
         n = self.kb.type_text(text, paste=paste)
@@ -2082,10 +2088,17 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.add_error = None
 
     def typing(self):
-        """Is a real keyboard typing into Add a game's field, or a
-        profile's name?"""
-        kb = self.text_kb()
-        return bool(kb) and not self.prompt and self.look() == "content"
+        """Is a real keyboard typing into Add a game's field, a profile's
+        name, a Wi-Fi password, or PlayStation pairing?"""
+        if self.prompt or self.look() != "content":
+            return False
+        if self.text_kb():
+            return True
+        if (self.screen == "consolepair" and isinstance(self.consolepair, dict)
+                and not self.consolepair.get("pairing") and not self.confirm
+                and not self.power_menu and not self.power_ask and not self.pmenu):
+            return True
+        return False
 
     def text_kb(self):
         """The keyboard a real keyboard types into here, or None."""
@@ -2102,7 +2115,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def caret_home_end(self, end):
         if self.typing():
             kb = self.text_kb()
-            kb.caret_end() if end else kb.caret_home()
+            if kb:
+                kb.caret_end() if end else kb.caret_home()
 
     def submit_add(self):
         kb = self.kb

@@ -900,6 +900,72 @@ class ConsoleWave34Tests(unittest.TestCase):
         self.assertIsNotNone(c.gog_preview)
         self.assertEqual(c.page_view()["actions"], ["Bridge to PortMaster"])
 
+    def test_consolepair_keyboard_typing_paste_caret_and_backspace(self):
+        """Regression #7 wiring: real keyboard typing, Ctrl+V paste, Home/End, and Backspace on consolepair."""
+        c, sup, _ = self.make_console()
+        self.assertFalse(c.typing())
+
+        c.open_console_pair({
+            "host_name": "Living Room PS5",
+            "host_ip": "192.168.1.50",
+            "host_type": "ps5",
+            "mac": "AA:BB:CC:DD:EE:FF",
+        })
+        self.assertEqual(c.screen, "consolepair")
+        self.assertTrue(c.typing())
+
+        # Home / End on consolepair must not raise AttributeError when text_kb() is None
+        self.assertIsNone(c.text_kb())
+        c.caret_home_end(True)
+        c.caret_home_end(False)
+
+        # Focus PSN Account ID field and paste via type_text(..., paste=True)
+        c.press("up", "keyboard")
+        self.assertEqual(c.consolepair_view()["edit_field"], "psn_account_id")
+        c.type_text("  QWERTY123456==\r\n", paste=True)
+        self.assertEqual(c.consolepair_view()["psn_account_id"], "QWERTY123456==")
+
+        # Keyboard Backspace (mapped to "x" in backend.KEYS) removes one character
+        c.press("x", "keyboard")
+        self.assertEqual(c.consolepair_view()["psn_account_id"], "QWERTY123456=")
+        # Typing another printable char restores it; Delete also backspaces
+        c.type_text("=")
+        self.assertEqual(c.consolepair_view()["psn_account_id"], "QWERTY123456==")
+        c.press("delete", "keyboard")
+        self.assertEqual(c.consolepair_view()["psn_account_id"], "QWERTY123456=")
+        c.type_text("=")
+        self.assertEqual(c.consolepair_view()["psn_account_id"], "QWERTY123456==")
+
+        # Home / End while editing PSN Account ID still safe
+        c.caret_home_end(True)
+        c.caret_home_end(False)
+
+        # Toggle to PIN field via Y and type PIN digits via type_text + backspace via keyboard
+        c.press("y", "keyboard")
+        self.assertEqual(c.consolepair_view()["edit_field"], "pin")
+        c.type_text("12345679")
+        self.assertEqual(c.consolepair_view()["pin"], "12345679")
+        c.press("x", "keyboard")
+        self.assertEqual(c.consolepair_view()["pin"], "1234567")
+        c.type_text("8")
+        self.assertEqual(c.consolepair_view()["pin"], "12345678")
+
+        # Modal / pairing states disable typing()
+        c.confirm = {"cmd": "remove", "id": "x", "name": "X"}
+        self.assertFalse(c.typing())
+        c.type_text("IGNORED")
+        self.assertEqual(c.consolepair_view()["pin"], "12345678")
+        c.confirm = None
+
+        c.prompt = {"id": "p1", "text": "Pair?"}
+        self.assertFalse(c.typing())
+        c.prompt = None
+
+        c.consolepair["pairing"] = True
+        self.assertFalse(c.typing())
+        c.consolepair["pairing"] = False
+        self.assertTrue(c.typing())
+
 
 if __name__ == "__main__":
     unittest.main()
